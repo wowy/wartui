@@ -46,7 +46,7 @@ mod keep;
 mod plan;
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use wartui_core::territory::{Region, Territories, TerritoryError};
 
@@ -83,8 +83,8 @@ const REQUEST_ZOOM: u8 = 8;
 /// The endpoint's path.
 const PATH: &str = "/api/member-territories";
 
-/// What a fetch stored.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What a fetch stored, and how long each part took.
+#[derive(Debug, Clone, Copy)]
 pub struct Fetched {
     /// The region's tiles, each now fetched.
     pub tiles: u32,
@@ -93,6 +93,15 @@ pub struct Fetched {
     /// The cells the answer listed that the region does not own: they only touch its edges, or
     /// lie off the globe.
     pub skipped: u32,
+    /// The answer's bytes once decoded, as the import read them.
+    pub decoded: u64,
+    /// From sending the request to its headers: the connect and the site's wait.
+    pub waited: Duration,
+    /// From the headers to the import's commit. The body streams into the database, so this is
+    /// the download and the import together: neither can be timed alone.
+    pub imported: Duration,
+    /// The trim after the commit.
+    pub trimmed: Duration,
 }
 
 /// Why a fetch stored nothing. The region keeps what it held.
@@ -217,6 +226,7 @@ impl Client {
             region.east(),
             region.north()
         );
+        let sent = Instant::now();
         let response = self
             .agent
             .get(&format!("{url}?{query}"))
@@ -227,14 +237,24 @@ impl Client {
                 let error = error.to_string().replace(&format!("?{query}"), "");
                 SiteError::Unreached { url: url.clone(), error }
             })?;
+        let headers = Instant::now();
         let body = wdgwars_status(response).map_err(without_query)?.into_body().into_reader();
-        let imported = answer::import(body, region, into, now, cancel, limits.decoded)?;
+        let stored = answer::import(body, region, into, now, cancel, limits.decoded)?;
+        let committed = Instant::now();
         // The region just stored is kept too, so a fetch never evicts what it stored.
         let keep = [keep, &[region]].concat();
         if let Err(error) = into.trim(limits.stored, now, &keep) {
             tracing::warn!("trimming the territory database failed: {error}");
         }
-        Ok(Fetched { tiles: region.tiles(), cells: imported.cells, skipped: imported.skipped })
+        Ok(Fetched {
+            tiles: region.tiles(),
+            cells: stored.cells,
+            skipped: stored.skipped,
+            decoded: stored.decoded,
+            waited: headers - sent,
+            imported: committed - headers,
+            trimmed: committed.elapsed(),
+        })
     }
 }
 

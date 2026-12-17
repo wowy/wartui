@@ -31,7 +31,9 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import racing.deadbear.wartui.BuildConfig
 import racing.deadbear.wartui.R
+import racing.deadbear.wartui.appcore.LogcatBenchLog
 import racing.deadbear.wartui.core.EmptyWhy
 import racing.deadbear.wartui.core.Heat
 import racing.deadbear.wartui.core.HeatStep
@@ -309,6 +311,8 @@ private fun TrailMap(
                 onDrag = { drag() },
                 onCameraRest = { cameraRest(it) },
                 onTap = { tap(it) },
+                // A release ships a debug build, so only the bench flag keeps this out of it.
+                bench = if (BuildConfig.BENCH) MapBench(LogcatBenchLog()) else null,
             )
         }
     val binder = remember { MapBinder() }

@@ -23,6 +23,8 @@ use crate::http::SiteError;
 pub(super) struct Imported {
     pub cells: u32,
     pub skipped: u32,
+    /// The decoded body's bytes, as the parse read them.
+    pub decoded: u64,
 }
 
 /// Why the reader stopped the parse.
@@ -45,7 +47,8 @@ pub(super) fn import(
     max_decoded: u64,
 ) -> Result<Imported, FetchError> {
     let stop = Slot::new(None);
-    let guard = Guard { inner: body, cancel, left: max_decoded, stop: &stop };
+    let read = Slot::new(0);
+    let guard = Guard { inner: body, cancel, left: max_decoded, read: &read, stop: &stop };
     let mut answer = Answer::new(into.import(region)?);
     let mut de = serde_json::Deserializer::from_reader(BufReader::new(guard));
     let parsed = AnswerSeed(&mut answer).deserialize(&mut de).and_then(|()| de.end());
@@ -91,15 +94,18 @@ pub(super) fn import(
     let grid =
         Grid { through, fetched_at: now, lat_step: step(lat_step)?, lng_step: step(lng_step)? };
     import.finish(&grid)?;
-    Ok(Imported { cells: stored, skipped })
+    Ok(Imported { cells: stored, skipped, decoded: read.get() })
 }
 
-/// The body's reader, stopping the parse when `cancel` is set or past `left` decoded bytes.
+/// The body's reader, stopping the parse when `cancel` is set or past `left` decoded bytes, and
+/// counting the bytes it passes in `read`.
 struct Guard<'a, R> {
     inner: R,
     cancel: &'a AtomicBool,
     /// The bytes still allowed.
     left: u64,
+    /// The bytes passed to the parse.
+    read: &'a Slot<u64>,
     stop: &'a Slot<Option<Stop>>,
 }
 
@@ -121,6 +127,7 @@ impl<R: Read> Read for Guard<'_, R> {
         match self.left.checked_sub(n as u64) {
             Some(left) => {
                 self.left = left;
+                self.read.set(self.read.get() + n as u64);
                 Ok(n)
             }
             None => halt(Stop::TooLarge),
@@ -573,7 +580,7 @@ mod tests {
         let cap = ANSWER.len() as u64;
         let imported =
             import(ANSWER.as_bytes(), region(), &mut territories, 200, &cancel, cap).unwrap();
-        assert_eq!((imported.cells, imported.skipped), (2, 0));
+        assert_eq!((imported.cells, imported.skipped, imported.decoded), (2, 0, cap));
     }
 
     #[test]

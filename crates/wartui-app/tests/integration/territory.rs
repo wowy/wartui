@@ -77,6 +77,11 @@ fn fetch(
     (outcome, String::from_utf8_lossy(&server.join().unwrap()).into_owned())
 }
 
+/// What `fetched` stored: its tiles, cells and skipped cells.
+fn counts(fetched: &Fetched) -> (u32, u32, u32) {
+    (fetched.tiles, fetched.cells, fetched.skipped)
+}
+
 /// A database holding [`SEED_CELLS`] in [`region`], fetched at [`SEEDED_AT`].
 fn seeded(dir: &Path) -> (PathBuf, Territories) {
     let (path, mut territories) = open(dir);
@@ -157,9 +162,29 @@ fn territory_client_imports_same_when_body_gzipped() {
     let body = gzip(good().as_bytes());
     let (outcome, _) =
         fetch(&mut gzipped, region(), NOW, ("200 OK", "Content-Encoding: gzip\r\n", &body));
-    assert_eq!(outcome.unwrap(), plain_fetched);
+    assert_eq!(counts(&outcome.unwrap()), counts(&plain_fetched));
     assert_eq!(cells(&gzip_path, inside()), cells(&plain_path, inside()));
     assert_eq!(cells(&gzip_path, inside()).len(), 3);
+}
+
+#[test]
+fn territory_client_counts_answer_bytes_as_decoded_when_body_plain() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, mut territories) = open(dir.path());
+    let (outcome, _) = fetch(&mut territories, region(), NOW, ("200 OK", "", good().as_bytes()));
+    assert_eq!(outcome.unwrap().decoded, good().len() as u64);
+}
+
+#[test]
+fn territory_client_counts_decoded_bytes_not_sent_ones_when_body_gzipped() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, mut territories) = open(dir.path());
+    let body = gzip(good().as_bytes());
+    let (outcome, _) =
+        fetch(&mut territories, region(), NOW, ("200 OK", "Content-Encoding: gzip\r\n", &body));
+    let decoded = outcome.unwrap().decoded;
+    assert_eq!(decoded, good().len() as u64);
+    assert_ne!(decoded, body.len() as u64);
 }
 
 #[test]
@@ -169,7 +194,7 @@ fn territory_client_stores_cells_gangs_grid_and_tiles_when_answer_ok() {
     // Two tiles, the eastern one empty.
     let two = Region::new(0, -31, 1, -29).unwrap();
     let (outcome, _) = fetch(&mut territories, two, NOW, ("200 OK", "", good().as_bytes()));
-    assert_eq!(outcome.unwrap(), Fetched { tiles: 2, cells: 3, skipped: 0 });
+    assert_eq!(counts(&outcome.unwrap()), (2, 3, 0));
 
     let reader = Reader::open(&path).unwrap();
     let status = reader.status().unwrap().unwrap();
@@ -256,7 +281,7 @@ fn territory_client_ignores_unknown_keys_when_at_any_level() {
         "cells":[{"lat":0.5,"lng":-30.5,"gang_id":7,"gang":"Synthetic","color":"#123456",
                   "logo":null,"extra":[1,{"y":2}]}]}"##;
     let (outcome, _) = fetch(&mut territories, region(), NOW, ("200 OK", "", body.as_bytes()));
-    assert_eq!(outcome.unwrap(), Fetched { tiles: 1, cells: 1, skipped: 0 });
+    assert_eq!(counts(&outcome.unwrap()), (1, 1, 0));
     assert_eq!(cells(&path, inside()), [(500_000, -30_500_000, 0x12_3456)]);
 }
 
@@ -273,7 +298,7 @@ fn territory_client_imports_same_when_keys_in_another_order() {
         let dir = tempfile::tempdir().unwrap();
         let (path, mut territories) = open(dir.path());
         let (outcome, _) = fetch(&mut territories, region(), NOW, ("200 OK", "", body.as_bytes()));
-        assert_eq!(outcome.unwrap(), Fetched { tiles: 1, cells: 3, skipped: 0 }, "{body}");
+        assert_eq!(counts(&outcome.unwrap()), (1, 3, 0), "{body}");
         imported.push(cells(&path, inside()));
     }
     assert!(imported.windows(2).all(|pair| pair[0] == pair[1]), "{imported:?}");
@@ -291,7 +316,7 @@ fn territory_client_skips_status_keys_when_not_bool_or_string() {
         let (path, mut territories) = open(dir.path());
         let body = answer(&[&status, GRID, GANGS, CELLS]);
         let (outcome, _) = fetch(&mut territories, region(), NOW, ("200 OK", "", body.as_bytes()));
-        assert_eq!(outcome.unwrap(), Fetched { tiles: 1, cells: 3, skipped: 0 }, "{odd}");
+        assert_eq!(counts(&outcome.unwrap()), (1, 3, 0), "{odd}");
         assert_eq!(cells(&path, inside()).len(), 3);
     }
     // A string where a bool belongs is absent too.
@@ -354,7 +379,7 @@ fn territory_client_skips_cell_when_off_globe() {
             {"lat":0.5,"lng":-30.5,"gang_id":7},{"lat":0.5,"lng":180.5,"gang_id":9}]"#,
     ]);
     let (outcome, _) = fetch(&mut territories, region(), NOW, ("200 OK", "", body.as_bytes()));
-    assert_eq!(outcome.unwrap(), Fetched { tiles: 1, cells: 1, skipped: 3 });
+    assert_eq!(counts(&outcome.unwrap()), (1, 1, 3));
     assert_eq!(cells(&path, inside()), [(500_000, -30_500_000, 0x12_3456)]);
 }
 
@@ -439,7 +464,7 @@ fn territory_client_skips_cell_when_it_only_touches_region_edge() {
             {"lat":0.5,"lng":-30.0,"gang_id":7},{"lat":-0.02,"lng":-31.02,"gang_id":9}]"#,
     ]);
     let (outcome, _) = fetch(&mut territories, region(), NOW, ("200 OK", "", body.as_bytes()));
-    assert_eq!(outcome.unwrap(), Fetched { tiles: 1, cells: 1, skipped: 3 });
+    assert_eq!(counts(&outcome.unwrap()), (1, 1, 3));
     let around = Bounds::from_degrees(-0.5, -31.5, 1.5, -29.5).unwrap();
     assert_eq!(cells(&path, around), [(500_000, -30_500_000, 0x12_3456)]);
 }
@@ -450,7 +475,7 @@ fn territory_client_stores_empty_tiles_when_cells_empty() {
     let (path, mut territories) = seeded(dir.path());
     let body = answer(&[r#""ok":true"#, GRID, r#""gangs":{}"#, r#""cells":[]"#]);
     let (outcome, _) = fetch(&mut territories, region(), NOW, ("200 OK", "", body.as_bytes()));
-    assert_eq!(outcome.unwrap(), Fetched { tiles: 1, cells: 0, skipped: 0 });
+    assert_eq!(counts(&outcome.unwrap()), (1, 0, 0));
     assert_eq!(cells(&path, inside()), []);
     let tiles = Reader::open(&path).unwrap().tiles_in(inside()).unwrap();
     assert_eq!(tiles, [Tile { lat: 0, lng: -31, fetched_at: NOW, cells: 0 }]);
