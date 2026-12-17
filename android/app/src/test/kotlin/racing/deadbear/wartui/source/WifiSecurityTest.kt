@@ -42,6 +42,9 @@ class WifiSecurityTest {
                 Arguments.of("[RSN-PSK-SHA256-CCMP][ESS]", WifiSecurity.WPA2_PSK),
                 // A list of ciphers after the key.
                 Arguments.of("[RSN-PSK-CCMP+TKIP][ESS]", WifiSecurity.WPA2_PSK),
+                // Android writes `?` for a cipher it has no name for, GCMP-128 among them.
+                Arguments.of("[RSN-SAE-?][ESS]", WifiSecurity.WPA3_PSK),
+                Arguments.of("[RSN-OWE_TRANSITION-?][ESS]", WifiSecurity.OPEN),
                 Arguments.of("[RSN-FT/SAE_EXT_KEY-GCMP-256][ESS]", WifiSecurity.WPA3_PSK),
                 Arguments.of("[WPA2-PSK-CCMP][RSN-PSK+SAE_EXT_KEY-CCMP][ESS]", WifiSecurity.WPA2_WPA3_PSK),
                 // Android's `?` for AKM 11, 20, 22 or 23, which the node reads onto a rung.
