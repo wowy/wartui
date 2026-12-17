@@ -6,8 +6,7 @@
 //! feeds [`LocationFeed`] and [`HealthFeed`], sets [`log_to`](crate::log_to), and reads
 //! [`link_uuids`](crate::link_uuids) and [`max_fix_accuracy_m`](crate::max_fix_accuracy_m). [`App`]
 //! runs the rest: the link, the captures, their exports and uploads, and the updates. The binding
-//! carries nothing else but the settings' `save` and `saved`, which its tests use, and the
-//! `testing` feature's seams below.
+//! carries nothing else but the `testing` feature's seams below.
 //!
 //! **Threads.** The app core spawns its tasks when it starts, so [`App::start`] enters the
 //! library's runtime first, as `WireSim::start` does; a Rust test's seam, `start_with_simulator`,

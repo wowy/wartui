@@ -3,13 +3,12 @@
 //! `wartui_app::settings` holds the schema, its rules and the one path that saves the settings;
 //! its `SettingsStore` is the seam. The phone implements [`SettingsStore`] over app storage, and
 //! optionally [`SecretStore`] over the Keychain or the Keystore for the API keys, which
-//! `wartui_app::settings::Split` keeps apart. [`Settings`] holds the app's settings over them. The
-//! text is the same TOML a desktop keeps in `wartui.toml`, so the rules are one.
+//! `wartui_app::settings::Split` keeps apart. The text is the same TOML a desktop keeps in
+//! `wartui.toml`, so the rules are one.
 //!
-//! **A save converts the edit first.** A [`SettingsEdit`] is a settings screen's rows, and
-//! [`Settings::save`] saves the rows the host holds. A value the app's types or the excluded list's
-//! rules refuse is a [`SteerError`] with nothing saved. What the save came to is a [`Saved`], typed
-//! as far as the app types it.
+//! **An app opens [`Settings`] over its stores and hands it to `App`**, which saves through the
+//! app core's `SettingsIntent`. The app core holds the settings screen, so the edit is checked
+//! and saved where its rows live, and the binding carries no second path to the store.
 //!
 //! **The phone's store fails as a value.** A [`StoreFailure`] reaches the app layer as an
 //! `io::Error` carrying its detail, as a file's failure does on a desktop. A store whose `place`
@@ -18,15 +17,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use wartui_app::settings::{
-    self as app, ApiKeys, GPS_RATE_HZ, Invalid, Malformed, SSID_MAX_BYTES, SaveError,
-    SerializeError, SettingsError as AppError, Split, SsidRefusal,
-};
-use wartui_app::view::PlannerShown;
-use wartui_proto::fan::FanDuty;
-use wartui_proto::mac;
-use wartui_proto::plan::{ChannelPool, PlanSettings, SparseNodes};
-use wartui_proto::sd::SdSpeed;
+use wartui_app::settings::{self as app, Invalid, Malformed, SettingsError as AppError, Split};
 
 /// What a store whose `place` throws is called.
 pub const UNNAMED_PLACE: &str = "settings";
@@ -72,7 +63,7 @@ pub trait SecretStore: Send + Sync {
 /// A rule the settings break.
 #[uniffi::remote(Enum)]
 pub enum Invalid {
-    /// `[gps] rate-hz` is outside [`settings_limits`]' range.
+    /// `[gps] rate-hz` is outside the receiver's rates.
     GpsRate(u8),
     /// A device address is remembered beside `remember = false`.
     ForgottenMac,
@@ -82,32 +73,10 @@ pub enum Invalid {
     ForgottenBluetoothAddress,
     /// An excluded SSID is empty.
     EmptySsid,
-    /// An excluded SSID is longer than [`settings_limits`]' `ssid_max_bytes`.
+    /// An excluded SSID is longer than an SSID holds.
     LongSsid(String),
     /// An excluded SSID is listed twice.
     ListedSsid(String),
-}
-
-/// Why an SSID cannot join the excluded list.
-#[uniffi::remote(Enum)]
-pub enum SsidRefusal {
-    /// Nothing typed. A hidden network's empty SSID is not excludable.
-    Empty,
-    /// Longer than [`settings_limits`]' `ssid_max_bytes`, so no sighting could match it.
-    TooLong,
-    /// Already in the list.
-    Listed,
-}
-
-/// The `[api-keys]` table. An empty string means not set.
-#[uniffi::remote(Record)]
-pub struct ApiKeys {
-    /// WDGWars' API key.
-    pub wdgwars: String,
-    /// WiGLE's API Name, as its account page gives it.
-    pub wigle_name: String,
-    /// WiGLE's API Token, as its account page gives it.
-    pub wigle_token: String,
 }
 
 /// Why the stored settings were refused. `place` is the store's.
@@ -146,206 +115,7 @@ fn at(malformed: &Malformed) -> Option<String> {
     error.at.map(|(line, column)| format!("line {line}, column {column}"))
 }
 
-/// `error` and every source under it, joined.
-fn chain(error: &dyn std::error::Error) -> String {
-    let mut text = error.to_string();
-    let mut source = error.source();
-    while let Some(cause) = source {
-        text.push_str(": ");
-        text.push_str(&cause.to_string());
-        source = cause.source();
-    }
-    text
-}
-
-/// Why a settings edit was refused. Nothing is saved.
-#[derive(Debug, thiserror::Error, uniffi::Error)]
-pub enum SteerError {
-    /// The fan duty is past [`settings_limits`]' `fan_duty_pct_max`.
-    #[error("fan duty {pct} is out of range")]
-    FanDuty { pct: u8 },
-    /// The sparse node count is outside 1 to [`settings_limits`]' `sparse_nodes_max`.
-    #[error("{count} sparse nodes is out of range")]
-    SparseNodes { count: u8 },
-    /// The receiver rate is outside [`settings_limits`]' range.
-    #[error("{hz} Hz is out of range")]
-    GpsRate { hz: u8 },
-    /// The first entry of the excluded list that cannot join it, and why.
-    #[error("SSID {ssid:?} cannot be excluded: {refusal:?}")]
-    ExcludedSsid { ssid: String, refusal: SsidRefusal },
-}
-
-/// A settings screen's rows, as the app's `SettingsEdit` takes them. Each row the bridge holds,
-/// and the receiver's rate, defaults to unmoved.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct SettingsEdit {
-    /// `Some` only when the row moved, as each row the bridge holds.
-    #[uniffi(default)]
-    pub pool: Option<ChannelPool>,
-    /// The planner and its sparse node count, `Some` when either moved.
-    #[uniffi(default)]
-    pub planner: Option<PlannerShown>,
-    /// The lid fan's duty, in percent, within [`settings_limits`].
-    #[uniffi(default)]
-    pub fan_duty_pct: Option<u8>,
-    /// Whether a phone may link as a WardriveESP board.
-    #[uniffi(default)]
-    pub wardrive_esp: Option<bool>,
-    /// Whether the bridge logs to its SD card.
-    #[uniffi(default)]
-    pub sd_log: Option<bool>,
-    /// The SD card's bus clock.
-    #[uniffi(default)]
-    pub sd_speed: Option<SdSpeed>,
-    /// The GPS receiver's rate, in hertz, within [`settings_limits`]. Unmoved is the rate in
-    /// force.
-    #[uniffi(default)]
-    pub gps_rate_hz: Option<u8>,
-    /// Whether the bridge connected to is remembered.
-    pub remember_bridge: bool,
-    /// Whether a capture holds its scan for a GPS fix, from the next capture.
-    pub wait_for_fix: bool,
-    /// The keys as typed, which are trimmed before they are saved.
-    pub api_keys: ApiKeys,
-    /// The list in force, which is saved and not sent.
-    pub excluded_ssids: Vec<String>,
-}
-
-impl SettingsEdit {
-    /// The app's edit, or the first value its types refuse.
-    fn into_app(self) -> Result<app::SettingsEdit, SteerError> {
-        let fan = match self.fan_duty_pct {
-            Some(pct) => Some(FanDuty::new(pct).ok_or(SteerError::FanDuty { pct })?),
-            None => None,
-        };
-        let planner = match self.planner {
-            Some(PlannerShown { planner, sparse_nodes: Some(count) }) => {
-                let sparse_nodes =
-                    SparseNodes::fixed(count).ok_or(SteerError::SparseNodes { count })?;
-                Some(PlanSettings { planner, sparse_nodes })
-            }
-            Some(PlannerShown { planner, sparse_nodes: None }) => {
-                Some(PlanSettings { planner, sparse_nodes: SparseNodes::AUTO })
-            }
-            None => None,
-        };
-        if let Some(hz) = self.gps_rate_hz.filter(|hz| !GPS_RATE_HZ.contains(hz)) {
-            return Err(SteerError::GpsRate { hz });
-        }
-        check_excluded(&self.excluded_ssids)?;
-        Ok(app::SettingsEdit {
-            pool: self.pool,
-            planner,
-            fan,
-            wardrive_esp: self.wardrive_esp,
-            sd_log: self.sd_log,
-            sd_speed: self.sd_speed,
-            gps_rate: self.gps_rate_hz,
-            remember_bridge: self.remember_bridge,
-            wait_for_fix: self.wait_for_fix,
-            // The Pager app's alone: a save from a phone keeps what is stored.
-            pager_screen: None,
-            api_keys: self.api_keys,
-            excluded_ssids: self.excluded_ssids,
-        })
-    }
-}
-
-/// The first entry of `ssids` the excluded list's rules refuse, as a load would refuse it.
-fn check_excluded(ssids: &[String]) -> Result<(), SteerError> {
-    for (index, ssid) in ssids.iter().enumerate() {
-        app::check_excluded_ssid(ssid, &ssids[..index])
-            .map_err(|refusal| SteerError::ExcludedSsid { ssid: ssid.clone(), refusal })?;
-    }
-    Ok(())
-}
-
-/// What a save came to.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-pub enum Saved {
-    /// Saved to the store, which calls itself `place`.
-    At { place: String },
-    /// There is no store: the settings are [`Settings::unsaved`].
-    Nowhere,
-    /// The settings break a rule, so nothing was written.
-    Invalid { reason: Invalid },
-    /// TOML cannot hold the settings, so nothing was written.
-    Unserializable { detail: String },
-    /// The store failed.
-    Store { detail: String },
-}
-
-impl From<Result<String, SaveError>> for Saved {
-    fn from(saved: Result<String, SaveError>) -> Self {
-        match saved {
-            Ok(place) => Self::At { place },
-            Err(SaveError::Nowhere) => Self::Nowhere,
-            Err(SaveError::Invalid(SerializeError::Invalid(reason))) => Self::Invalid { reason },
-            Err(SaveError::Invalid(SerializeError::Toml(error))) => {
-                Self::Unserializable { detail: chain(&error) }
-            }
-            Err(SaveError::Store(error)) => Self::Store { detail: chain(&error) },
-        }
-    }
-}
-
-/// The settings as last loaded or saved, for a settings screen outside a capture.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct SavedSettings {
-    /// The Wi-Fi networks never captured.
-    pub excluded_ssids: Vec<String>,
-    /// Whether the bridge connected to is remembered.
-    pub remember_bridge: bool,
-    /// The bridge remembered, its whole address as `AA:BB:CC:DD:EE:FF`.
-    pub bridge_mac: Option<String>,
-    /// The key the phone's OS knows the remembered bridge by.
-    pub bluetooth_address: Option<String>,
-    /// The GPS receiver's rate, in hertz, or `None` for the default.
-    pub gps_rate_hz: Option<u8>,
-    /// Whether a capture holds its scan for a GPS fix.
-    pub wait_for_fix: bool,
-    /// The API keys.
-    pub api_keys: ApiKeys,
-}
-
-/// The ranges a settings screen offers, so the edit it builds is one the app takes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
-pub struct SettingsLimits {
-    /// The slowest bridge receiver rate, in hertz.
-    pub gps_rate_hz_min: u8,
-    /// The fastest bridge receiver rate, in hertz.
-    pub gps_rate_hz_max: u8,
-    /// The most bytes an excluded SSID holds.
-    pub ssid_max_bytes: u32,
-    /// The highest lid fan duty, in percent; the lowest is 0.
-    pub fan_duty_pct_max: u8,
-    /// The most sparse nodes the weighted planner takes; the fewest is 1, and `None` is
-    /// automatic.
-    pub sparse_nodes_max: u8,
-}
-
-/// The ranges a settings screen offers.
-#[uniffi::export]
-#[must_use]
-pub fn settings_limits() -> SettingsLimits {
-    SettingsLimits {
-        gps_rate_hz_min: *GPS_RATE_HZ.start(),
-        gps_rate_hz_max: *GPS_RATE_HZ.end(),
-        ssid_max_bytes: u32::try_from(SSID_MAX_BYTES).unwrap_or(u32::MAX),
-        fan_duty_pct_max: FanDuty::FULL.get(),
-        sparse_nodes_max: SparseNodes::MAX,
-    }
-}
-
-/// Why `ssid` cannot join the excluded list after `listed`, or `None` when it can. A load refuses
-/// the same entries.
-#[uniffi::export]
-#[must_use]
-pub fn check_excluded_ssid(ssid: String, listed: Vec<String>) -> Option<SsidRefusal> {
-    app::check_excluded_ssid(&ssid, &listed).err()
-}
-
-/// The operator's settings, and the one path that saves them.
+/// The operator's settings, over the phone's stores.
 #[derive(Debug, uniffi::Object)]
 pub struct Settings {
     inner: app::Settings,
@@ -384,32 +154,6 @@ impl Settings {
     #[must_use]
     pub fn place(&self) -> Option<String> {
         self.inner.place()
-    }
-
-    /// The settings as last loaded or saved, and the bridge remembered now.
-    #[must_use]
-    pub fn saved(&self) -> SavedSettings {
-        let saved = self.inner.saved();
-        let memory = self.inner.memory();
-        SavedSettings {
-            excluded_ssids: saved.excluded_ssids,
-            remember_bridge: memory.is_enabled(),
-            bridge_mac: memory.recall().map(|mac| mac::full(&mac).to_string()),
-            bluetooth_address: memory.recall_bluetooth(),
-            gps_rate_hz: saved.gps.rate_hz,
-            wait_for_fix: saved.gps.waits_for_fix(),
-            api_keys: saved.api_keys,
-        }
-    }
-
-    /// Save the rows the host holds. Rows a bridge holds are ignored, once the edit converts.
-    ///
-    /// # Errors
-    /// A value the app's types refuse, or [`SteerError::ExcludedSsid`] for an excluded list the
-    /// settings' rules refuse; then nothing is saved.
-    pub fn save(&self, edit: SettingsEdit) -> Result<Saved, SteerError> {
-        let edit = edit.into_app()?;
-        Ok(self.inner.save(&edit, None).into())
     }
 }
 

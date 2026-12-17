@@ -13,8 +13,8 @@ rules as the terminal (`crates/wartui-app/src/view/mod.rs`).
 | `RadioDriver` | `Radio`: `heard`, `completed`, `notified`, `dropped` |
 | (nothing) | `WartuiApp`: `start`, `send`, `model`, `nextModel`, `nextTrail`, `territoryCells`, `shutdown` |
 | | `UsbPorts`: `attach`, `detach`, the phone's USB port, which `WartuiApp` opens |
-| `SettingsStore` | `Settings`: `open`, `unsaved`, `place`, `saved`, `save` |
-| `SecretStore` | `settingsLimits`, `checkExcludedSsid` |
+| `SettingsStore` | `Settings`: `open`, `unsaved`, `place` |
+| `SecretStore` | |
 | `LogSink` | `logTo` |
 | | `LocationFeed`: `push`, `lost`, `wanted`, `nextWanted`, `state` |
 | | `HealthFeed`: `set` |
@@ -42,12 +42,11 @@ describes. `nextTrail` returns null once the app has shut down.
 
 | An app built on `WartuiApp` uses | It leaves to `WartuiApp` |
 |---|---|
-| `Radio` over its `RadioDriver`; `UsbPorts`, where the phone can be a USB host; `Settings.open` over its two stores; `LocationFeed`; `HealthFeed`; `logTo`; `linkUuids`; `maxFixAccuracyM` | `Settings.save` and its `SettingsEdit`, `settingsLimits` and `checkExcludedSsid`, and `Settings.saved`, which returns the keys' text |
+| `Radio` over its `RadioDriver`; `UsbPorts`, where the phone can be a USB host; `Settings.open` over its two stores; `LocationFeed`; `HealthFeed`; `logTo`; `linkUuids`; `maxFixAccuracyM` | The link, the captures, their exports and uploads, the updates, and saving the settings, through `SettingsIntent` |
 
-The binding carries nothing else beside the `testing` feature's seams (§ "Smoke tests"). The
-settings' save is the binding's tests' alone: an app saves through `SettingsIntent`.
-`AppConfig.capturesDir` holds every capture, `tempDir` is where an
-upload's parts are built, and `dataDir` holds what the app keeps that is not a capture:
+The binding carries nothing else beside the `testing` feature's seams (§ "Smoke tests").
+`AppConfig.capturesDir` holds every capture, `tempDir` is where an upload's parts are built, and
+`dataDir` holds what the app keeps that is not a capture:
 `territories.db`, the WDGWars territory cache, and under `firmware/` the release images UPDATE
 downloads. On Android `dataDir` is the files directory, since the cache directory may be emptied
 under an open connection. On Android, `WartuiApp.start` throws `AppException.NoTempDir` until the
@@ -147,11 +146,6 @@ the Keystore, and the rest in the settings store. A save writes both, the keys f
 
 The app core saves through `SettingsIntent`: `Apply` puts the staged rows in force and saves them,
 and `SetKey`, `AddExcluded` and `RemoveExcluded` save at once.
-
-`Settings.save` saves a `SettingsEdit`'s host rows and ignores the device's. `settingsLimits` gives
-the ranges an edit must keep to, and a value outside them, or an excluded list `checkExcludedSsid`
-refuses, is a `SteerError` with nothing saved. What a save came to is a `Saved`, its rule typed
-when the settings break one.
 
 ## Uploads
 
