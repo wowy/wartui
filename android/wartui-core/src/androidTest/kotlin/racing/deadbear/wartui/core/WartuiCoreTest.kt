@@ -17,9 +17,9 @@ import java.util.concurrent.ConcurrentLinkedQueue
 const val DEADLINE_MS = 30_000L
 
 /**
- * The shipped binding on ART, through JNA, with no `testing` feature: the library loads, a store
- * written in Kotlin is called back, and the app core runs a capture from intents, exports it,
- * offers no update to a current fleet, and a log sink hears it.
+ * The shipped binding on ART, through JNA, with no `testing` feature: the library loads, the app
+ * core saves a settings edit through a store written in Kotlin and reads it back, and it runs a
+ * capture from intents, exports it, offers no update to a current fleet, and a log sink hears it.
  */
 class WartuiCoreTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -68,10 +68,11 @@ class WartuiCoreTest {
     private fun simulating(
         captures: File,
         location: LocationFeed? = null,
+        settings: Settings = Settings.unsaved(),
     ): WartuiApp {
         // An app sets it before it starts the app core; the test process starts with none.
         Os.setenv("SQLITE_TMPDIR", context.cacheDir.absolutePath, true)
-        return WartuiApp.start(appConfig(captures), null, Settings.unsaved(), location, null)
+        return WartuiApp.start(appConfig(captures), null, settings, location, null)
     }
 
     /** A fix that is synthetic and mid-ocean, taken now on this device's clock. */
@@ -151,23 +152,34 @@ class WartuiCoreTest {
     }
 
     @Test
-    fun `settings keep an edit when store is kotlin`() {
-        val store = MemoryStore()
-        val settings = Settings.open(store, null)
-        val saved = settings.saved()
-        val edit =
-            SettingsEdit(
-                rememberBridge = saved.rememberBridge,
-                waitForFix = saved.waitForFix,
-                apiKeys = saved.apiKeys,
-                excludedSsids = listOf("example-network"),
-            )
-        val outcome = settings.save(edit)
-        assertTrue(outcome is Saved.At, "the save came to $outcome")
-        assertTrue(store.text?.contains("example-network") == true, "the store holds ${store.text}")
-        // Read back through the store's `load`.
-        assertEquals(listOf("example-network"), Settings.open(store, null).saved().excludedSsids)
-    }
+    fun `settings keep an edit made through the app core when store is kotlin`() =
+        runBlocking {
+            val store = MemoryStore()
+            val captures = freshCaptures("captures-settings")
+            val app = simulating(captures, settings = Settings.open(store, null))
+            running(app) {
+                // A list edit saves at once, with no device.
+                app.send(WartuiIntent.Settings(SettingsIntent.AddExcluded("example-network")))
+                until(app, "the list in force") { it.settings.excluded == listOf("example-network") }
+                // With no device, Apply saves the staged phone row through the store.
+                app.send(WartuiIntent.Settings(SettingsIntent.Step(SettingsRow.WAIT_FOR_FIX, 1)))
+                app.send(WartuiIntent.Settings(SettingsIntent.Apply))
+                until(app, "the save") { it.notice?.line?.text == "settings saved" }
+            }
+            val text = store.text
+            assertTrue(text?.contains("example-network") == true, "the store holds $text")
+            assertTrue(text?.contains("wait-for-fix = false") == true, "the store holds $text")
+
+            // Read back through the store's `load`.
+            val second = simulating(captures, settings = Settings.open(store, null))
+            running(second) {
+                val settings = second.model().value.settings
+                assertEquals(listOf("example-network"), settings.excluded)
+                val wait = settings.rows.find { it.row == SettingsRow.WAIT_FOR_FIX }
+                assertNotNull(wait, "no wait-for-fix row in ${settings.rows}")
+                assertEquals("off", wait.value.text)
+            }
+        }
 
     @Test
     fun `app exports a capture when temporary directory is named`() =

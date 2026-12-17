@@ -1,7 +1,7 @@
 // The shipped binding in an iOS simulator, with no `testing` feature: the static library loads,
-// the Rust crates' license notices load, a store written in Swift is called back, and the app core
-// runs a capture from intents, exports it, offers no update to a current fleet, and a log sink
-// hears it.
+// the Rust crates' license notices load, the app core saves a settings edit through a store written
+// in Swift and reads it back, and it runs a capture from intents, exports it, offers no update to a
+// current fleet, and a log sink hears it.
 
 import Foundation
 import Testing
@@ -84,7 +84,9 @@ func until(
 }
 
 /// An app over the simulator, its files in `dir`, with no radio and no health feed.
-func simulating(_ dir: URL, location: LocationFeed? = nil) throws -> WartuiApp {
+func simulating(
+    _ dir: URL, location: LocationFeed? = nil, settings: Settings = Settings.unsaved()
+) throws -> WartuiApp {
     try WartuiApp.start(
         config: AppConfig(
             capturesDir: dir.appendingPathComponent("captures").path,
@@ -93,7 +95,7 @@ func simulating(_ dir: URL, location: LocationFeed? = nil) throws -> WartuiApp {
             build: HostBuild(hostVersion: "ios-test", hostCommit: nil, releaseTag: nil)
         ),
         radio: nil,
-        settings: Settings.unsaved(),
+        settings: settings,
         location: location,
         health: nil
     )
@@ -142,24 +144,33 @@ func freshDirectory() throws -> URL {
     #expect(text.contains("uniffi"))
 }
 
-@Test func settingsKeepAnEditWhenStoreIsSwift() throws {
+@Test func settingsKeepAnEditMadeThroughTheAppCoreWhenStoreIsSwift() async throws {
     let store = MemoryStore()
-    let settings = try Settings.open(store: store, secrets: nil)
-    let saved = settings.saved()
-    let edit = SettingsEdit(
-        rememberBridge: saved.rememberBridge,
-        waitForFix: saved.waitForFix,
-        apiKeys: saved.apiKeys,
-        excludedSsids: ["example-network"]
-    )
-    guard case .at = try settings.save(edit: edit) else {
-        Issue.record("the settings were not saved")
-        return
+    let dir = try freshDirectory()
+    let app = try simulating(dir, settings: try Settings.open(store: store, secrets: nil))
+    try await running(app) {
+        // A list edit saves at once, with no device.
+        try app.send(intent: .settings(.addExcluded("example-network")))
+        _ = try await until(app, "the list in force") {
+            $0.settings.excluded == ["example-network"]
+        }
+        // With no device, Apply saves the staged phone row through the store.
+        try app.send(intent: .settings(.step(row: .waitForFix, delta: 1)))
+        try app.send(intent: .settings(.apply))
+        _ = try await until(app, "the save") { $0.notice?.line.text == "settings saved" }
     }
-    #expect(store.text?.contains("example-network") == true)
+    let text = store.text ?? ""
+    #expect(text.contains("example-network"), "the store holds \(text)")
+    #expect(text.contains("wait-for-fix = false"), "the store holds \(text)")
+
     // Read back through the store's `load`.
-    let reopened = try Settings.open(store: store, secrets: nil)
-    #expect(reopened.saved().excludedSsids == ["example-network"])
+    let second = try simulating(dir, settings: try Settings.open(store: store, secrets: nil))
+    try await running(second) {
+        let settings = second.model().value.settings
+        #expect(settings.excluded == ["example-network"])
+        let wait = try #require(settings.rows.first { $0.row == .waitForFix })
+        #expect(wait.value.text == "off")
+    }
 }
 
 @Test func appExportsACaptureWhenTemporaryDirectoryIsNamed() async throws {
