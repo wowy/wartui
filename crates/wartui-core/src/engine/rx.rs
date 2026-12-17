@@ -8,6 +8,7 @@ use wartui_proto::plan::channel_info;
 
 #[cfg(doc)]
 use super::Counters;
+use super::deaf::DeafCycle;
 use super::source::scan_index;
 use super::{ActionBatch, FleetEngine, NodeState, Now};
 use crate::record::{
@@ -268,6 +269,10 @@ impl FleetEngine {
             node.held_epoch = None;
             // A deaf channel lasts one power-on, so the new life is judged afresh.
             node.deaf.clear();
+            // The restart answers a power-cycle whose answer the link lost.
+            if node.deaf_cycle == DeafCycle::Asked {
+                node.deaf_cycle = DeafCycle::Done;
+            }
         }
         node.capabilities = Some(heartbeat.capabilities);
         node.reset_cause = Some(heartbeat.reset_cause);

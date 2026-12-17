@@ -36,7 +36,8 @@
 //! the link up and a carrier to switch node power: a watch never cycles a node. The count does not
 //! reset when the node restarts, so a node deaf again after its cycle stays deaf, and the view says
 //! so. A cycle the carrier could not carry out uses it up too, since a second ask would meet the
-//! same switch. The P4 serves power-cycles one at a time, each a second off, so two deaf nodes come
+//! same switch, and so does one whose answer a link change lost, unless the node's restart shows
+//! it was carried out. The P4 serves power-cycles one at a time, each a second off, so two deaf nodes come
 //! back more than 500 ms apart.
 //!
 //! [`EngineConfig::recover_deaf`]: super::EngineConfig::recover_deaf
@@ -246,6 +247,18 @@ impl FleetEngine {
             && self.startup == Startup::Done
             && self.bridge_connected()
             && self.node_board().is_carrier()
+    }
+
+    /// A link change: an answer to a power-cycle still asked will not come, since the bridge clears
+    /// its host queue when a host connects. Each such cycle counts as failed, so the node's one
+    /// cycle is used and the view leaves a node still deaf to the operator. A restart heard before
+    /// this counts as the answer instead (`rx.rs`, `on_heartbeat`).
+    pub(super) fn lose_deaf_answers(&mut self) {
+        for node in self.nodes.values_mut() {
+            if node.deaf_cycle == DeafCycle::Asked {
+                node.deaf_cycle = DeafCycle::Failed;
+            }
+        }
     }
 
     /// The bridge's answer to a power-cycle of `slot`: record it, with whether the engine asked

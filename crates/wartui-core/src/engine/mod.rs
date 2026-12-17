@@ -367,6 +367,7 @@ impl FleetEngine {
                 self.link_cause = None;
                 self.forget_bus();
                 self.aid.on_link_change();
+                self.lose_deaf_answers();
                 // Start caught up. Every record from here on was produced after this connection
                 // began: the bridge queues nothing for an absent host and clears its queue when one
                 // connects, and the transport drops what was already past that queue, which
@@ -388,6 +389,7 @@ impl FleetEngine {
                 self.link_cause = Some(cause);
                 self.forget_bus();
                 self.aid.on_link_change();
+                self.lose_deaf_answers();
                 self.reset_arrivals();
             }
             // Reached, and not usable for a capture: no `BridgeInfo`, and the link stays down for
@@ -410,6 +412,7 @@ impl FleetEngine {
                 self.link_cause = None;
                 self.forget_bus();
                 self.aid.on_link_change();
+                self.lose_deaf_answers();
                 self.reset_arrivals();
             }
             // Counted only while the link is up. Ahead of a connection's first `Ready`, or after

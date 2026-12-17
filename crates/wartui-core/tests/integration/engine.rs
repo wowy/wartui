@@ -6808,6 +6808,38 @@ fn engine_counts_failed_answer_as_the_nodes_one_cycle() {
 }
 
 #[test]
+fn engine_counts_cycle_as_done_when_restart_comes_before_a_lost_answer() {
+    let clock = Clock::new();
+    let mut engine = recovering(&clock);
+    engine.handle(heartbeat(NODE, 40), clock.at(2));
+    engine.handle(listening(NODE, &[heard(48, 1_000, 50, -80)]), clock.at(2));
+
+    // The answer never arrives, and the node's next heartbeat shows the restart.
+    engine.handle(heartbeat(NODE, 1), clock.at(5));
+
+    let node = node_at(&engine, NODE);
+    assert_eq!(node.deaf_cycle, DeafCycle::Done);
+    assert!(node.deaf_channels().is_empty(), "a new life");
+}
+
+#[test]
+fn engine_counts_cycle_as_failed_when_link_drops_before_its_answer() {
+    let clock = Clock::new();
+    let mut engine = recovering(&clock);
+    engine.handle(listening(NODE, &[heard(48, 1_000, 50, -80)]), clock.at(2));
+
+    // The bridge clears its host queue when a host connects, so the answer is gone.
+    engine.handle(disconnected("link lost"), clock.at(3));
+    engine.handle(connected_board(OTHER, NodeBoard::Carrier14), clock.at(4));
+    let later = engine.handle(listening(NODE, &[heard(48, 10, 1, -80)]), clock.at(6));
+
+    let node = node_at(&engine, NODE);
+    assert_eq!(node.deaf_cycle, DeafCycle::Failed);
+    assert_eq!(node.deaf_channels(), [48], "no restart seen, so the same life");
+    assert!(cycles(&later).is_empty(), "the node's one cycle is used");
+}
+
+#[test]
 fn engine_records_power_cycle_reason_when_bridge_answers() {
     let clock = Clock::new();
     let mut engine = recovering(&clock);
