@@ -420,7 +420,8 @@ throttling is on raises a sheet that says so:
 
 NOT NOW, or swiping the sheet away, closes it and leaves the switch on. While the switch and the
 throttling are both on, a note under the switch says `Wi-Fi scan throttling is on: the phone scans
-about every 30 seconds`, and Wartui scans every 32 seconds. Coming back to the tab reads the
+about every 30 seconds`, and Wartui scans every 32 seconds. With it off, Wartui starts each scan
+as the last one's results arrive, about every 4 seconds. Coming back to the tab reads the
 throttling again, so the note clears once it is off. Turning Developer options off turns the
 throttling back on.
 
