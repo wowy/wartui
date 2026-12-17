@@ -3,7 +3,6 @@ package racing.deadbear.wartui.ui.map
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
-import racing.deadbear.wartui.core.CellRun
 import racing.deadbear.wartui.core.GridStep
 import racing.deadbear.wartui.core.StoredTile
 import racing.deadbear.wartui.ui.theme.WartuiColors
@@ -87,40 +86,6 @@ class MapPartsTest {
     @Test
     fun `selected cell draws nothing when none is selected`() {
         assertEquals(GeoJson.EMPTY, GeoJson.cell(null))
-    }
-
-    @Test
-    fun `territory polygon runs north and east when drawn from the south west corner`() {
-        val json = GeoJson.territory(listOf(CellRun(south = 0.5, west = 0.25, cells = 1u, color = 0x112233u)), GridStep(0.25, 0.125))
-
-        assertTrue(json.contains("[[[0.25,0.5],[0.375,0.5],[0.375,0.75],[0.25,0.75],[0.25,0.5]]]"), json)
-    }
-
-    @Test
-    fun `territory polygon spans every cell when a run holds several`() {
-        val json = GeoJson.territory(listOf(CellRun(south = 0.0, west = 0.0, cells = 3u, color = 0x112233u)), GridStep(0.5, 0.25))
-
-        assertTrue(json.contains("[[[0.0,0.0],[0.75,0.0],[0.75,0.5],[0.0,0.5],[0.0,0.0]]]"), json)
-    }
-
-    @Test
-    fun `territory polygon writes its color as lowercase hex when the color has leading zeros`() {
-        val json = GeoJson.territory(listOf(CellRun(south = 0.0, west = 0.0, cells = 1u, color = 0x00AB0Cu)), GridStep(0.5, 0.5))
-
-        assertTrue(json.contains(""""properties":{"color":"#00ab0c"}"""), json)
-    }
-
-    @Test
-    fun `territory polygons stay one per record when two runs abut`() {
-        val runs =
-            listOf(
-                CellRun(south = 0.0, west = 0.0, cells = 1u, color = 0xFF0000u),
-                CellRun(south = 0.0, west = 0.5, cells = 1u, color = 0xFF0000u),
-            )
-
-        val json = GeoJson.territory(runs, GridStep(0.5, 0.5))
-
-        assertEquals(2, Regex("\"Polygon\"").findAll(json).count())
     }
 
     /** Each line as (constant lat or lon, from, to), the axis it runs along named by [rows]. */

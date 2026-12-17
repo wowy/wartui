@@ -1,15 +1,15 @@
 package racing.deadbear.wartui.ui.map
 
-import racing.deadbear.wartui.core.CellRun
-import racing.deadbear.wartui.core.GridStep
 import racing.deadbear.wartui.core.Here
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
 /**
- * The trail, "here" and the WDGWars territories as GeoJSON text, which a map source parses in
- * native code. Kept apart from the map's own types so the shapes are plain functions.
+ * The trail, "here", the selected cell's outline and lines as GeoJSON text, which a map source
+ * parses in native code. Kept apart from the map's own types so the shapes are plain functions.
+ * The territories' cells are not built here: the core writes their text, so Android and iOS draw
+ * the same shapes.
  */
 internal object GeoJson {
     /** The property a trail feature carries its heat in, which the line layer's color matches on. */
@@ -31,31 +31,8 @@ internal object GeoJson {
         return collection(listOfNotNull(ring, feature(point(at)))) { it }
     }
 
-    /** The property a territory polygon carries its gang's color in, as `#rrggbb`. */
+    /** The property the core's territory polygons carry their gang's color in, as `#rrggbb`. */
     const val COLOR = "color"
-
-    /**
-     * One polygon per record the core gave, each from its south-west corner, which is where a
-     * cell's latitude and longitude put it, north and east by [step]; a run of n cells is n steps
-     * wide. Records are never merged here: the core alone decides which cells read as one run.
-     */
-    fun territory(
-        cells: List<CellRun>,
-        step: GridStep,
-    ): String =
-        collection(cells) { run ->
-            val east = run.west + run.cells.toDouble() * step.lng
-            val north = run.south + step.lat
-            val ring =
-                listOf(
-                    LatLon(run.south, run.west),
-                    LatLon(run.south, east),
-                    LatLon(north, east),
-                    LatLon(north, run.west),
-                    LatLon(run.south, run.west),
-                )
-            feature(polygon(ring), """{"$COLOR":"${hex(run.color)}"}""")
-        }
 
     /** The selected cell's closed ring, south-west first, as one line: the map outlines it over the cells. */
     fun cell(bounds: CellBounds?): String {
@@ -97,13 +74,6 @@ internal object GeoJson {
 
     // Double.toString is the same in every locale, so a decimal comma never reaches the JSON.
     private fun position(at: LatLon) = "[${at.lon},${at.lat}]"
-
-    /** `0xRRGGBB` as `#rrggbb`, lowercase and zero-padded, with no locale's formatting. */
-    private fun hex(color: UInt) = "#" + (color and RGB).toString(HEX).padStart(RGB_DIGITS, '0')
-
-    private const val RGB = 0xFFFFFFu
-    private const val HEX = 16
-    private const val RGB_DIGITS = 6
 }
 
 private const val RING_POINTS = 48

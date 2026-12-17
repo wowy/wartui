@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
@@ -36,7 +37,8 @@ import racing.deadbear.wartui.appcore.NoBenchLog
 import racing.deadbear.wartui.appcore.appModel
 import racing.deadbear.wartui.appcore.mapModel
 import racing.deadbear.wartui.appcore.territoryModel
-import racing.deadbear.wartui.core.CellRun
+import racing.deadbear.wartui.appcore.territoryText
+import racing.deadbear.wartui.appcore.territoryView
 import racing.deadbear.wartui.core.GridStep
 import racing.deadbear.wartui.core.MapBounds
 import racing.deadbear.wartui.core.MapCamera
@@ -84,18 +86,10 @@ class TerritoryFollowerTest {
     }
 
     private fun cells(
-        color: UInt,
+        color: String,
         revision: ULong = 0UL,
         band: TerritoryBand = TerritoryBand.CELLS,
-    ) = TerritoryCells.View(
-        TerritoryView(
-            revision = revision,
-            band = band,
-            step = GridStep(0.25, 0.25),
-            cells = listOf(CellRun(south = 0.5, west = 0.5, cells = 1u, color = color)),
-            tiles = listOf(StoredTile(0, 0, 0L)),
-        ),
-    )
+    ) = TerritoryCells.View(territoryView(color, revision = revision, band = band))
 
     private fun camera(of: CameraView) =
         WartuiIntent.Map(MapIntent.Camera(MapCamera(of.bounds.south, of.bounds.west, of.bounds.north, of.bounds.east, of.zoom)))
@@ -131,7 +125,7 @@ class TerritoryFollowerTest {
     @Test
     fun `territory follower reads the padded window when the camera rests at the draw zoom`() =
         runTest(dispatcher) {
-            whenever { core.territoryCells(window, 10.0) }.thenReturn(cells(0xFF0000u))
+            whenever { core.territoryCells(window, 10.0) }.thenReturn(cells("#ff0000"))
             val follower = follower()
 
             follower.rested(view)
@@ -144,9 +138,44 @@ class TerritoryFollowerTest {
         }
 
     @Test
+    fun `territory follower draws the core's text as it is when a read lands`() =
+        runTest(dispatcher) {
+            val answer = cells("#ff0000")
+            whenever { core.territoryCells(window, 10.0) }.thenReturn(answer)
+            val follower = follower()
+
+            follower.rested(view)
+            runCurrent()
+
+            assertSame(answer.v1.geojson, follower.drawing.value.cells)
+        }
+
+    @Test
+    fun `territory follower draws empty text that counts as no territory when the view holds no cell`() =
+        runTest(dispatcher) {
+            val empty =
+                TerritoryView(0UL, TerritoryBand.CELLS, GridStep(0.25, 0.25), territoryText(), 0u, 0UL, listOf(StoredTile(0, 0, 0L)))
+            whenever { core.territoryCells(window, 10.0) }.thenReturn(TerritoryCells.View(empty))
+            val follower = follower()
+            val lines = mutableListOf<String>()
+            val bench = MapBench(BenchLog { lines += it() }, testScheduler.timeSource)
+
+            follower.rested(view)
+            runCurrent()
+            val drawing = follower.drawing.value
+            bench.territorySet(cells = 1.milliseconds, grid = 1.milliseconds, drawing = drawing, rest = null)
+            bench.frame(fully = false, encodingS = 0.001, renderingS = 0.001, drawCalls = 1, memBuffers = 1)
+            bench.idle()
+
+            assertTrue(drawing.id != 0L, "a drawing is published")
+            assertEquals(GeoJson.EMPTY, drawing.cells)
+            assertTrue(lines.last().startsWith("frames cause=idle territory=none "), lines.last())
+        }
+
+    @Test
     fun `territory follower reads again when the revision moves`() =
         runTest(dispatcher) {
-            whenever { core.territoryCells(window, 10.0) }.thenReturn(cells(0xFF0000u), cells(0x00FF00u, revision = 1UL))
+            whenever { core.territoryCells(window, 10.0) }.thenReturn(cells("#ff0000"), cells("#00ff00", revision = 1UL))
             val follower = follower()
             follower.rested(view)
             runCurrent()
@@ -164,7 +193,7 @@ class TerritoryFollowerTest {
     @Test
     fun `territory follower reads nothing when the camera rests inside the loaded window`() =
         runTest(dispatcher) {
-            whenever { core.territoryCells(window, 10.0) }.thenReturn(cells(0xFF0000u))
+            whenever { core.territoryCells(window, 10.0) }.thenReturn(cells("#ff0000"))
             val follower = follower()
             follower.rested(view)
             runCurrent()
@@ -180,8 +209,8 @@ class TerritoryFollowerTest {
     @Test
     fun `territory follower reads again when the camera rests outside the loaded window`() =
         runTest(dispatcher) {
-            whenever { core.territoryCells(window, 10.0) }.thenReturn(cells(0xFF0000u))
-            whenever { core.territoryCells(outsideWindow, 10.0) }.thenReturn(cells(0x0000FFu))
+            whenever { core.territoryCells(window, 10.0) }.thenReturn(cells("#ff0000"))
+            whenever { core.territoryCells(outsideWindow, 10.0) }.thenReturn(cells("#0000ff"))
             val follower = follower()
             follower.rested(view)
             runCurrent()
@@ -199,8 +228,8 @@ class TerritoryFollowerTest {
     fun `territory follower reads again when the camera crosses the merge boundary`() =
         runTest(dispatcher) {
             overlay(territoryModel(TerritoryState.READY, drawZoom = 6.0, mergeZoom = 8.0))
-            whenever { core.territoryCells(eq(window), any()) }.thenReturn(cells(0xFF0000u))
-            whenever { core.territoryCells(MapBounds(0.25, 0.25, 0.75, 0.75), 8.5) }.thenReturn(cells(0x00FF00u))
+            whenever { core.territoryCells(eq(window), any()) }.thenReturn(cells("#ff0000"))
+            whenever { core.territoryCells(MapBounds(0.25, 0.25, 0.75, 0.75), 8.5) }.thenReturn(cells("#00ff00"))
             val follower = follower()
             follower.rested(view.copy(zoom = 7.0))
             runCurrent()
@@ -225,14 +254,14 @@ class TerritoryFollowerTest {
             val stale = CompletableDeferred<TerritoryCells>()
             // The first answer lands whatever its cancellation, as a read racing it would.
             whenever { core.territoryCells(window, 10.0) } doSuspendableAnswer { withContext(NonCancellable) { stale.await() } }
-            whenever { core.territoryCells(outsideWindow, 10.0) }.thenReturn(cells(0x0000FFu))
+            whenever { core.territoryCells(outsideWindow, 10.0) }.thenReturn(cells("#0000ff"))
             val follower = follower()
             follower.rested(view)
             runCurrent()
 
             follower.rested(outside)
             runCurrent()
-            stale.complete(cells(0xFF0000u))
+            stale.complete(cells("#ff0000"))
             runCurrent()
 
             val drawing = follower.drawing.value
@@ -242,7 +271,7 @@ class TerritoryFollowerTest {
     @Test
     fun `territory follower empties the drawing when the camera rests below the draw zoom`() =
         runTest(dispatcher) {
-            whenever { core.territoryCells(window, 10.0) }.thenReturn(cells(0xFF0000u))
+            whenever { core.territoryCells(window, 10.0) }.thenReturn(cells("#ff0000"))
             val follower = follower()
             follower.rested(view)
             runCurrent()
@@ -256,7 +285,7 @@ class TerritoryFollowerTest {
     @Test
     fun `territory follower empties the drawing when the overlay turns off`() =
         runTest(dispatcher) {
-            whenever { core.territoryCells(window, 10.0) }.thenReturn(cells(0xFF0000u))
+            whenever { core.territoryCells(window, 10.0) }.thenReturn(cells("#ff0000"))
             val follower = follower()
             follower.rested(view)
             runCurrent()
@@ -271,7 +300,7 @@ class TerritoryFollowerTest {
     fun `territory follower reads the bare view when the padded window is past the cap`() =
         runTest(dispatcher) {
             whenever { core.territoryCells(window, 10.0) }.thenReturn(TerritoryCells.TooMany(0UL))
-            whenever { core.territoryCells(MapBounds(0.25, 0.25, 0.75, 0.75), 10.0) }.thenReturn(cells(0xFF0000u))
+            whenever { core.territoryCells(MapBounds(0.25, 0.25, 0.75, 0.75), 10.0) }.thenReturn(cells("#ff0000"))
             val follower = follower()
 
             follower.rested(view)
@@ -287,8 +316,8 @@ class TerritoryFollowerTest {
     fun `territory follower reads again when the camera rests outside the bare view it fell back to`() =
         runTest(dispatcher) {
             whenever { core.territoryCells(window, 10.0) }.thenReturn(TerritoryCells.TooMany(0UL))
-            whenever { core.territoryCells(MapBounds(0.25, 0.25, 0.75, 0.75), 10.0) }.thenReturn(cells(0xFF0000u))
-            whenever { core.territoryCells(MapBounds(0.0, 0.0, 0.5, 0.5), 10.0) }.thenReturn(cells(0x0000FFu))
+            whenever { core.territoryCells(MapBounds(0.25, 0.25, 0.75, 0.75), 10.0) }.thenReturn(cells("#ff0000"))
+            whenever { core.territoryCells(MapBounds(0.0, 0.0, 0.5, 0.5), 10.0) }.thenReturn(cells("#0000ff"))
             val follower = follower()
             follower.rested(view)
             runCurrent()
@@ -307,7 +336,7 @@ class TerritoryFollowerTest {
     @Test
     fun `territory follower marks a drawing closest when it was read in the closest band`() =
         runTest(dispatcher) {
-            whenever { core.territoryCells(window, 10.0) }.thenReturn(cells(0xFF0000u))
+            whenever { core.territoryCells(window, 10.0) }.thenReturn(cells("#ff0000"))
             val follower = follower()
 
             follower.rested(view)
@@ -322,7 +351,7 @@ class TerritoryFollowerTest {
     fun `territory follower marks a drawing not closest when it was read in the merged band`() =
         runTest(dispatcher) {
             overlay(territoryModel(TerritoryState.READY, drawZoom = 6.0, mergeZoom = 8.0))
-            whenever { core.territoryCells(window, 7.0) }.thenReturn(cells(0xFF0000u, band = TerritoryBand.MERGED))
+            whenever { core.territoryCells(window, 7.0) }.thenReturn(cells("#ff0000", band = TerritoryBand.MERGED))
             val follower = follower()
 
             follower.rested(view.copy(zoom = 7.0))
@@ -341,8 +370,8 @@ class TerritoryFollowerTest {
         runTest(dispatcher) {
             // The last stub that matches answers: every window at zoom 10 but the first is refused.
             whenever { core.territoryCells(any(), eq(10.0)) }.thenReturn(TerritoryCells.TooMany(0UL))
-            whenever { core.territoryCells(outsideWindow, 10.0) }.thenReturn(cells(0x0000FFu))
-            whenever { core.territoryCells(any(), eq(11.0)) }.thenReturn(cells(0xFF0000u))
+            whenever { core.territoryCells(outsideWindow, 10.0) }.thenReturn(cells("#0000ff"))
+            whenever { core.territoryCells(any(), eq(11.0)) }.thenReturn(cells("#ff0000"))
             val follower = follower()
             follower.rested(outside)
             runCurrent()
@@ -364,7 +393,7 @@ class TerritoryFollowerTest {
     fun `territory follower reads again on the next change when the read answers off`() =
         runTest(dispatcher) {
             // The second answer's tag, 0, is behind the model's revision: it is drawn, and read once.
-            whenever { core.territoryCells(window, 10.0) }.thenReturn(TerritoryCells.Off, cells(0xFF0000u))
+            whenever { core.territoryCells(window, 10.0) }.thenReturn(TerritoryCells.Off, cells("#ff0000"))
             val follower = follower()
             follower.rested(view)
             runCurrent()
@@ -384,7 +413,7 @@ class TerritoryFollowerTest {
         runTest(dispatcher) {
             // The map reports a view across the antimeridian with its west edge east of its east.
             val across = CameraView(LatLon(0.0, 180.0), zoom = 10.0, bounds = ViewBounds(-0.25, 179.75, 0.25, -179.75))
-            whenever { core.territoryCells(MapBounds(-0.5, 179.5, 0.5, 180.5), 10.0) }.thenReturn(cells(0xFF0000u))
+            whenever { core.territoryCells(MapBounds(-0.5, 179.5, 0.5, 180.5), 10.0) }.thenReturn(cells("#ff0000"))
             val follower = follower()
             follower.rested(across)
             runCurrent()
@@ -403,7 +432,7 @@ class TerritoryFollowerTest {
     @Test
     fun `territory follower keeps the old drawing while a read runs`() =
         runTest(dispatcher) {
-            whenever { core.territoryCells(window, 10.0) }.thenReturn(cells(0xFF0000u))
+            whenever { core.territoryCells(window, 10.0) }.thenReturn(cells("#ff0000"))
             whenever { core.territoryCells(outsideWindow, 10.0) } doSuspendableAnswer { awaitCancellation() }
             val follower = follower()
             follower.rested(view)
@@ -426,15 +455,14 @@ class TerritoryFollowerTest {
             val lines = mutableListOf<String>()
             val answer =
                 TerritoryCells.View(
+                    // The counts are the record's own: the text alone could not give five cells.
                     TerritoryView(
                         revision = 0UL,
                         band = TerritoryBand.CELLS,
                         step = GridStep(0.25, 0.25),
-                        cells =
-                            listOf(
-                                CellRun(south = 0.5, west = 0.25, cells = 2u, color = 0xFF0000u),
-                                CellRun(south = 0.25, west = 0.5, cells = 3u, color = 0x00FF00u),
-                            ),
+                        geojson = territoryText("#ff0000", "#00ff00"),
+                        runs = 2u,
+                        cells = 5UL,
                         tiles = listOf(StoredTile(0, 0, 0L)),
                     ),
                 )
@@ -454,7 +482,7 @@ class TerritoryFollowerTest {
             assertEquals(
                 listOf(
                     "read seq=2 padded=true read_ms=12.0 zoom=10.00 answer=view band=CELLS runs=2 cells=5 tiles=1",
-                    "build seq=2 build_ms=0.0 cells_chars=${drawing.cells.length} grid_chars=${drawing.grid.length}",
+                    "build seq=2 build_ms=0.0 cells_chars=${answer.v1.geojson.length} grid_chars=${drawing.grid.length}",
                     "drawn seq=2 rest_to_drawn_ms=12.0",
                 ),
                 lines,
@@ -464,7 +492,7 @@ class TerritoryFollowerTest {
     @Test
     fun `territory follower marks a drawing with its rest only when the read served one`() =
         runTest(dispatcher) {
-            whenever { core.territoryCells(window, 10.0) }.thenReturn(cells(0xFF0000u), cells(0x00FF00u, revision = 1UL))
+            whenever { core.territoryCells(window, 10.0) }.thenReturn(cells("#ff0000"), cells("#00ff00", revision = 1UL))
             val follower = follower()
             follower.rested(view)
             runCurrent()
@@ -484,7 +512,7 @@ class TerritoryFollowerTest {
     fun `territory follower logs a kept rest when the window covers it`() =
         runTest(dispatcher) {
             val lines = mutableListOf<String>()
-            whenever { core.territoryCells(window, 10.0) }.thenReturn(cells(0xFF0000u))
+            whenever { core.territoryCells(window, 10.0) }.thenReturn(cells("#ff0000"))
             val follower = follower(BenchLog { lines += it() })
             follower.rested(view)
             runCurrent()
@@ -508,7 +536,9 @@ class TerritoryFollowerTest {
                         revision = 0UL,
                         band = TerritoryBand.CELLS,
                         step = GridStep(0.25, 0.25),
-                        cells = listOf(CellRun(south = 12.3456, west = -45.6789, cells = 1u, color = 0xFF0000u)),
+                        geojson = territoryText("#ff0000"),
+                        runs = 1u,
+                        cells = 1UL,
                         tiles = listOf(StoredTile(12, -46, 0L)),
                     ),
                 )

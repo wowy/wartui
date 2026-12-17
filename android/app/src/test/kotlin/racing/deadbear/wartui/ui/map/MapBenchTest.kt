@@ -6,26 +6,23 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import racing.deadbear.wartui.appcore.BenchLog
-import racing.deadbear.wartui.core.CellRun
-import racing.deadbear.wartui.core.GridStep
+import racing.deadbear.wartui.appcore.territoryText
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.TestTimeSource
 
 class MapBenchTest {
-    private val step = GridStep(0.5, 0.5)
-
-    /** A drawing of [cells], as the follower builds one for a view. */
-    private fun drawing(cells: List<CellRun>) =
+    /** A drawing of [cells], the core's text for a view, as the follower publishes one. */
+    private fun drawing(cells: String) =
         TerritoryDrawing(
             id = 7L,
-            cells = GeoJson.territory(cells, step),
+            cells = cells,
             grid = GeoJson.EMPTY,
             drawZoom = 0.0,
             mergeZoom = 0.0,
             closest = false,
         )
 
-    private val oneCell = listOf(CellRun(south = 0.0, west = 0.0, cells = 1u, color = 0x112233u))
+    private val oneCell = territoryText("#112233")
 
     private fun counts(vararg frames: Double): IntArray {
         val counts = IntArray(FRAME_EDGES_MS.size + 1)
@@ -189,7 +186,7 @@ class MapBenchTest {
     fun `map bench logs frames as territory none when an empty view's drawing is set`() {
         val lines = mutableListOf<String>()
         val bench = MapBench(BenchLog { lines += it() }, TestTimeSource())
-        val empty = drawing(emptyList())
+        val empty = drawing(territoryText())
         // A read of an empty view gives a new drawing, not the None one.
         assertNotEquals(TerritoryDrawing.None, empty)
 

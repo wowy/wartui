@@ -150,7 +150,7 @@ It also logs what a bench of the WDGWars territories measures. The app's lines a
 
 | Event | What it measures |
 |---|---|
-| `read`, `build`, `drawn` | each read of the cells in view: the core's time, the padded window or the bare view, the band, runs, cells and tiles; the GeoJSON's build time and length; the time from the camera's rest to the drawing |
+| `read`, `build`, `drawn` | each read of the cells in view: the call's time (`read_ms`), which holds the core's read, its GeoJSON text and that text's copy into the app; the padded window or the bare view, the band, runs, cells and tiles; the grid's build time (`build_ms`), and the cells' and the grid's text lengths; the time from the camera's rest to the drawing |
 | `kept`, `refused`, `off`, `dropped` | a rest the padded window already covers; a view past the cell cap; the overlay off; an answer a newer read overtook |
 | `set`, `set_selected`, `rendered` | the main thread's time handing the GeoJSON to the map; the time from that, and from the rest the drawing answers when it answers one, to the first frame after it (`set_to_frame_ms`, `rest_to_frame_ms`) and to the first fully rendered frame (`set_to_rendered_ms`, `rest_to_rendered_ms`) |
 | `frames` | at each camera idle, the frames since the last: count, p50, p90 and p99, frames of 16.7 and 33.3 ms or more, the longest, the most draw calls, buffer memory. A frame's time is MapLibre's CPU time to encode and render it. |
@@ -164,7 +164,8 @@ plain grid that loads no tiles. A `frames` line's `territory=drawn` means the dr
 an empty view's frames count as `territory=none`, with the overlay's off ones.
 
 The library logs at debug: `fetched WDGWars territories` and `read WDGWars territory cells in view`
-carry the fetch's and the read's times. No line carries a coordinate: the library logs a camera
+carry the fetch's and the read's times. The read's line also gives the time and size of the cells'
+GeoJSON text (`geojson_ms`, `geojson_bytes`). No line carries a coordinate: the library logs a camera
 by its zoom alone, and a tap and a keep without their place (`crates/wartui-mobile/src/map/territory.rs`).
 
 adb places the camera and sets the switch. Each extra is optional, but a place needs all three of

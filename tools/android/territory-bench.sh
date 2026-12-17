@@ -187,7 +187,7 @@ awk '
 ' "$pairs"
 
 echo "== times (ms): count, median, p90"
-grep -E '^(read\.read_ms|build\.build_ms|drawn\.rest_to_drawn_ms|set\.set_ms|rendered\.set_to_frame_ms|rendered\.set_to_rendered_ms|rendered\.rest_to_frame_ms|rendered\.rest_to_rendered_ms|core_read\.read_ms|core_fetch\.waited_ms|core_fetch\.imported_ms|core_fetch\.rest_to_commit_ms|fetching\.span_ms) ' "$pairs" |
+grep -E '^(read\.read_ms|build\.build_ms|drawn\.rest_to_drawn_ms|set\.set_ms|rendered\.set_to_frame_ms|rendered\.set_to_rendered_ms|rendered\.rest_to_frame_ms|rendered\.rest_to_rendered_ms|core_read\.read_ms|core_read\.geojson_ms|core_fetch\.waited_ms|core_fetch\.imported_ms|core_fetch\.rest_to_commit_ms|fetching\.span_ms) ' "$pairs" |
     sort -k1,1 -k2,2n |
     awk '
         function report() {

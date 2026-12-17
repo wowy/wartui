@@ -31,22 +31,19 @@ import racing.deadbear.wartui.appcore.AppCore
 import racing.deadbear.wartui.appcore.appModel
 import racing.deadbear.wartui.appcore.mapModel
 import racing.deadbear.wartui.appcore.territoryModel
+import racing.deadbear.wartui.appcore.territoryView
 import racing.deadbear.wartui.appcore.trailDelta
 import racing.deadbear.wartui.appcore.trailSegment
-import racing.deadbear.wartui.core.CellRun
 import racing.deadbear.wartui.core.EmptyWhy
-import racing.deadbear.wartui.core.GridStep
 import racing.deadbear.wartui.core.Here
 import racing.deadbear.wartui.core.MapCamera
 import racing.deadbear.wartui.core.MapIntent
 import racing.deadbear.wartui.core.MapModel
 import racing.deadbear.wartui.core.MapPoint
 import racing.deadbear.wartui.core.SelectedCell
-import racing.deadbear.wartui.core.StoredTile
 import racing.deadbear.wartui.core.TerritoryBand
 import racing.deadbear.wartui.core.TerritoryCells
 import racing.deadbear.wartui.core.TerritoryState
-import racing.deadbear.wartui.core.TerritoryView
 import racing.deadbear.wartui.core.TextLine
 import racing.deadbear.wartui.core.Tone
 import racing.deadbear.wartui.core.TrailDelta
@@ -553,8 +550,7 @@ class MapViewModelTest {
     fun `map view model shows the territory drawing when a read lands`() =
         runTest(dispatcher) {
             show(mapModel(territory = territoryModel(TerritoryState.READY)))
-            val cell = CellRun(south = 0.5, west = 0.5, cells = 1u, color = 0xFF0000u)
-            val view = TerritoryView(0UL, TerritoryBand.CELLS, GridStep(0.25, 0.25), listOf(cell), listOf(StoredTile(0, 0, 0L)))
+            val view = territoryView("#ff0000")
             whenever { core.territoryCells(any(), any()) }.thenReturn(TerritoryCells.View(view))
             val map = viewModel()
 
@@ -563,7 +559,7 @@ class MapViewModelTest {
 
             val drawing = map.uiState.value.territoryDrawing
             assertTrue(drawing.id != 0L, "a drawing is published")
-            assertTrue(drawing.cells.contains("#ff0000"), "the cell is drawn in its gang's color")
+            assertEquals(view.geojson, drawing.cells)
         }
 
     /** Boundaries that differ, so each band and the tap fall at a zoom of their own. */
