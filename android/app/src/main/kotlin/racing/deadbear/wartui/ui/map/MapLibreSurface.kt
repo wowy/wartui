@@ -40,6 +40,7 @@ import racing.deadbear.wartui.platform.prefs.MapCache
 import racing.deadbear.wartui.ui.kit.Heat
 import racing.deadbear.wartui.ui.theme.WartuiColors
 import kotlin.time.Duration
+import kotlin.time.TimeMark
 
 /**
  * [MapSurface] on MapLibre: the one class that draws the map, and with [MapLibreSetup] the only
@@ -237,12 +238,22 @@ class MapLibreSurface(
         source(HERE)?.setGeoJson(GeoJson.here(here))
     }
 
-    override fun setTerritory(drawing: TerritoryDrawing) {
+    override fun setTerritory(drawing: TerritoryDrawing) = showTerritory(drawing, drawing.rest)
+
+    /**
+     * Hands [drawing] to the style, timed from [rest] in a bench build. A style's load hands the
+     * drawing again with no rest: its rest may be long past, as on a return to the tab.
+     */
+    private fun showTerritory(
+        drawing: TerritoryDrawing,
+        rest: TimeMark?,
+    ) {
         territory = drawing
         val style = style ?: return
         val cells = timed { source(TERRITORY)?.setGeoJson(drawing.cells) }
         val grid = timed { source(TERRITORY_GRID)?.setGeoJson(drawing.grid) }
-        bench?.territorySet(cells, grid, drawing.cells.length, drawing.grid.length, drawn = drawing.id != TerritoryDrawing.None.id)
+        val drawn = drawing.id != TerritoryDrawing.None.id
+        bench?.territorySet(cells, grid, drawing.cells.length, drawing.grid.length, drawn = drawn, rest = rest)
         val zooms = TerritoryZooms(drawing)
         if (zooms != territoryZooms) {
             territoryZooms = zooms
@@ -319,7 +330,6 @@ class MapLibreSurface(
         val position = map.cameraPosition
         val target = position.target ?: return
         val bounds = map.projection.visibleRegion.latLngBounds
-        bench?.rested()
         onCameraRest(
             CameraView(
                 center = LatLon(target.latitude, target.longitude),
@@ -357,7 +367,7 @@ class MapLibreSurface(
             setClosed(closed)
             setOpen(open)
             setHere(here)
-            setTerritory(territory)
+            showTerritory(territory, rest = null)
             setSelected(selected)
             drawGrid()
             onStyleLoaded(basemap)

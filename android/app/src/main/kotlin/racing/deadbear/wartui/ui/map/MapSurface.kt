@@ -2,6 +2,7 @@ package racing.deadbear.wartui.ui.map
 
 import racing.deadbear.wartui.core.Here
 import racing.deadbear.wartui.ui.kit.Heat
+import kotlin.time.TimeMark
 
 /**
  * What the Map tab asks of a map. MapLibre implements it; tests mock it.
@@ -126,7 +127,9 @@ data class SelectedOutline(
  * The WDGWars territories as GeoJSON text, built off the main thread: [cells], a polygon per held
  * record, and [grid], the gray grid's lines over the stored tiles. [drawZoom] and [mergeZoom] are
  * the core's boundaries, the zooms the fill and the outlines and grid start at. [closest] says the
- * cells were read in the closest band, one cell per record: only those are outlined.
+ * cells were read in the closest band, one cell per record: only those are outlined. [rest] is when
+ * the camera's rest this drawing answers came, null when a change to the overlay alone read it: a
+ * bench build times the rendered frame from it, so no rest a drawing did not serve is timed.
  *
  * Two drawings are equal when their [id]s are: [MapUiState] is compared on every update and the
  * text can run to megabytes, so a comparison never reads it. A new drawing takes a new id.
@@ -138,6 +141,7 @@ class TerritoryDrawing(
     val drawZoom: Double,
     val mergeZoom: Double,
     val closest: Boolean,
+    val rest: TimeMark? = null,
 ) {
     /**
      * The zoom the cells' outlines start at. Runs read further out are outlined from no zoom the

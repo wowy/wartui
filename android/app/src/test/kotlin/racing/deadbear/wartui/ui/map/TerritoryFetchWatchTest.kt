@@ -20,7 +20,7 @@ class TerritoryFetchWatchTest {
     private val clock = TestTimeSource()
 
     @Test
-    fun `fetch watch logs the bytes received once when a fetch ends`() {
+    fun `fetch watch logs the span and bytes once when the state leaves fetching`() {
         whenever(rx.received()).thenReturn(1_000L, 251_000L)
         val watch = TerritoryFetchWatch(rx, BenchLog { lines += it() }, clock)
 
@@ -31,7 +31,7 @@ class TerritoryFetchWatchTest {
         watch.on(TerritoryState.READY)
         watch.on(TerritoryState.READY)
 
-        assertEquals(listOf("fetch rx_bytes=250000 fetching_ms=840.0 state_after=READY"), lines)
+        assertEquals(listOf("fetching span_ms=840.0 rx_bytes=250000 state_after=READY"), lines)
     }
 
     @Test
@@ -42,6 +42,6 @@ class TerritoryFetchWatchTest {
         watch.on(TerritoryState.FETCHING)
         watch.on(TerritoryState.OFF)
 
-        assertEquals(listOf("fetch rx_bytes=na fetching_ms=0.0 state_after=OFF"), lines)
+        assertEquals(listOf("fetching span_ms=0.0 rx_bytes=na state_after=OFF"), lines)
     }
 }

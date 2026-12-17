@@ -62,7 +62,8 @@ private const val TURN = 360.0
  *
  * Nothing here logs a place: a camera's and a cell's edges say where the operator looks. A bench
  * build's [bench] takes each read's counts and times on [clock], and an answer's time from the
- * rest it serves.
+ * rest it serves. The drawing carries that rest's mark, so the map times its rendered frame from
+ * the same rest.
  */
 class TerritoryFollower(
     private val core: AppCore,
@@ -138,6 +139,8 @@ class TerritoryFollower(
                     reading = null
                     // The window drawn, which is the bare view when the padded one was past the cap.
                     target = target?.copy(window = event.window, revision = event.revision)
+                    val rest = served
+                    served = null
                     state.value =
                         TerritoryDrawing(
                             id = ++ids,
@@ -146,9 +149,9 @@ class TerritoryFollower(
                             drawZoom = event.inputs.drawZoom,
                             mergeZoom = event.inputs.mergeZoom,
                             closest = event.closest,
+                            rest = rest,
                         )
-                    val since = served?.elapsedNow()
-                    served = null
+                    val since = rest?.elapsedNow()
                     bench.line {
                         "drawn seq=${event.seq}" + since?.let { " rest_to_drawn_ms=${it.benchMs()}" }.orEmpty()
                     }

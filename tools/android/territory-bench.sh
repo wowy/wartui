@@ -186,7 +186,7 @@ awk '
 ' "$pairs"
 
 echo "== times (ms): count, median, p90"
-grep -E '^(read\.read_ms|build\.build_ms|drawn\.rest_to_drawn_ms|set\.set_ms|rendered\.set_to_rendered_ms|rendered\.rest_to_rendered_ms|core_read\.read_ms|core_fetch\.waited_ms|core_fetch\.imported_ms|core_fetch\.rest_to_commit_ms|fetch\.fetching_ms) ' "$pairs" |
+grep -E '^(read\.read_ms|build\.build_ms|drawn\.rest_to_drawn_ms|set\.set_ms|rendered\.set_to_rendered_ms|rendered\.rest_to_rendered_ms|core_read\.read_ms|core_fetch\.waited_ms|core_fetch\.imported_ms|core_fetch\.rest_to_commit_ms|fetching\.span_ms) ' "$pairs" |
     sort -k1,1 -k2,2n |
     awk '
         function report() {
@@ -203,7 +203,7 @@ grep -E '^(read\.read_ms|build\.build_ms|drawn\.rest_to_drawn_ms|set\.set_ms|ren
 echo "== counts"
 grep -c ' I/wartui-bench(.*: kept' "$out/bench.log" | sed 's/^/rests kept by the padding: /' || true
 grep -c ' I/wartui-bench(.*: refused' "$out/bench.log" | sed 's/^/reads refused past the cap: /' || true
-awk '$1 == "fetch.rx_bytes" { printf "fetch rx_bytes=%s\n", $2 }' "$pairs"
+awk '$1 == "fetching.rx_bytes" { printf "fetching rx_bytes=%s\n", $2 }' "$pairs"
 
 echo "== memory"
 awk -F, 'NR > 1 && $2 + 0 > peak { peak = $2 + 0 } END { printf "peak total PSS: %d kB over %d samples\n", peak, NR - 1 }' "$out/meminfo.csv"

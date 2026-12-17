@@ -8,13 +8,14 @@ import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 
 /**
- * The bench build's count of what a territory fetch brought over the air: the bytes the app
- * received from the model's territory state going into `FETCHING` to its leaving it, and how
- * long that took.
+ * The bench build's `fetching` line: how long the model's territory state spent in `FETCHING`, and
+ * the bytes the app received over that span.
  *
- * The count is the whole app's traffic, as the system keeps it per app: a basemap tile fetched
- * meanwhile is in it. A bench that wants the fetch alone uses the grid basemap, which requests
- * nothing.
+ * The span runs from the state entering `FETCHING` to its leaving it. That holds the settle wait,
+ * the plan and every region a view's chain fetches, so it is a view's time, not one region's: the
+ * library's `fetched WDGWars territories` line times each region. The bytes are the whole app's,
+ * as the system counts them per app, a basemap tile fetched meanwhile included: a view's bytes on
+ * the wire. A bench that wants the territories alone uses the grid basemap, which requests nothing.
  */
 class TerritoryFetchWatch(
     private val rx: RxBytes,
@@ -34,7 +35,7 @@ class TerritoryFetchWatch(
         fetching = null
         val took = started.at.elapsedNow()
         val bytes = started.bytes?.let { before -> rx.received()?.let { it - before } }
-        log.line { "fetch rx_bytes=${bytes ?: "na"} fetching_ms=${took.benchMs()} state_after=${state.name}" }
+        log.line { "fetching span_ms=${took.benchMs()} rx_bytes=${bytes ?: "na"} state_after=${state.name}" }
     }
 
     private class Started(

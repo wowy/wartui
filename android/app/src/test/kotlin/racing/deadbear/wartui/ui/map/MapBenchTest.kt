@@ -107,13 +107,13 @@ class MapBenchTest {
     }
 
     @Test
-    fun `map bench logs the render times once when a full frame follows a set`() {
+    fun `map bench logs the render times once when a full frame follows a set with a rest`() {
         val lines = mutableListOf<String>()
         val clock = TestTimeSource()
         val bench = MapBench(BenchLog { lines += it() }, clock)
-        bench.rested()
+        val rest = clock.markNow()
         clock += 30.milliseconds
-        bench.territorySet(cells = 2.milliseconds, grid = 1.milliseconds, cellsChars = 120, gridChars = 40, drawn = true)
+        bench.territorySet(cells = 2.milliseconds, grid = 1.milliseconds, cellsChars = 120, gridChars = 40, drawn = true, rest = rest)
         clock += 5.milliseconds
         bench.frame(fully = false, encodingS = 0.001, renderingS = 0.001, drawCalls = 1, memBuffers = 1)
         clock += 5.milliseconds
@@ -131,16 +131,17 @@ class MapBenchTest {
     }
 
     @Test
-    fun `map bench times a set from no rest when none came since the last set`() {
+    fun `map bench logs no rest time when the drawing set answers no rest`() {
         val lines = mutableListOf<String>()
         val clock = TestTimeSource()
         val bench = MapBench(BenchLog { lines += it() }, clock)
-        bench.rested()
-        bench.territorySet(cells = 1.milliseconds, grid = 1.milliseconds, cellsChars = 1, gridChars = 1, drawn = true)
+        val rest = clock.markNow()
+        bench.territorySet(cells = 1.milliseconds, grid = 1.milliseconds, cellsChars = 1, gridChars = 1, drawn = true, rest = rest)
         bench.frame(fully = true, encodingS = 0.0, renderingS = 0.0, drawCalls = 0, memBuffers = 0)
         lines.clear()
 
-        bench.territorySet(cells = 1.milliseconds, grid = 1.milliseconds, cellsChars = 1, gridChars = 1, drawn = true)
+        // A rest was seen, but this drawing answers a change to the overlay alone.
+        bench.territorySet(cells = 1.milliseconds, grid = 1.milliseconds, cellsChars = 1, gridChars = 1, drawn = true, rest = null)
         clock += 7.milliseconds
         bench.frame(fully = true, encodingS = 0.0, renderingS = 0.0, drawCalls = 0, memBuffers = 0)
 

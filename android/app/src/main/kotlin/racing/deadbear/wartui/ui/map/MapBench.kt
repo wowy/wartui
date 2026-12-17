@@ -19,8 +19,10 @@ import kotlin.time.measureTime
  * since the last one. Nothing else runs per frame.
  *
  * A territory set is timed on the main thread, and the first fully rendered frame after it logs
- * the time from the set and from the rest before it. A rest's read lands once the map is idle, so
- * no frame from before the set is still on its way.
+ * the time from the set and, when the drawing answers a rest, from that rest. The rest comes with
+ * the drawing, whose follower knows which rest a read served: a rest the padded window already
+ * covers is followed by no read, and the next set answers a later change, not it. A rest's read
+ * lands once the map is idle, so no frame from before the set is still on its way.
  */
 class MapBench(
     private val log: BenchLog,
@@ -28,10 +30,7 @@ class MapBench(
 ) {
     private val frames = FrameStats()
 
-    /** The latest rest no territory set has followed. */
-    private var rested: TimeMark? = null
-
-    /** The territory set the next fully rendered frame shows, and the rest before it. */
+    /** The territory set the next fully rendered frame shows, and the rest it answers. */
     private var shown: Shown? = null
 
     /** Whether the territories drawn hold any cell, for the frames line. */
@@ -68,25 +67,23 @@ class MapBench(
     /** The camera went idle: the frames since the last idle. */
     fun idle() = flush("idle")
 
-    /** The camera's rest was reported, the one a territory read is made for. */
-    fun rested() {
-        rested = clock.markNow()
-    }
-
     /** [block]'s time. */
     fun time(block: () -> Unit): Duration = clock.measureTime(block)
 
-    /** The territories were set: the cells' and the grid's times and lengths. */
+    /**
+     * The territories were set: the cells' and the grid's times and lengths, and [rest], the
+     * drawing's rest, or null when it answers none.
+     */
     fun territorySet(
         cells: Duration,
         grid: Duration,
         cellsChars: Int,
         gridChars: Int,
         drawn: Boolean,
+        rest: TimeMark?,
     ) {
         territoryDrawn = drawn
-        shown = Shown(set = clock.markNow(), rest = rested)
-        rested = null
+        shown = Shown(set = clock.markNow(), rest = rest)
         log.line {
             "set set_ms=${(cells + grid).benchMs()} cells_ms=${cells.benchMs()} grid_ms=${grid.benchMs()} " +
                 "cells_chars=$cellsChars grid_chars=$gridChars"

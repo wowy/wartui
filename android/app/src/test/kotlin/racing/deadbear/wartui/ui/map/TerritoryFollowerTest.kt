@@ -15,6 +15,8 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotEquals
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
@@ -46,6 +48,7 @@ import racing.deadbear.wartui.core.TerritoryModel
 import racing.deadbear.wartui.core.TerritoryState
 import racing.deadbear.wartui.core.TerritoryView
 import racing.deadbear.wartui.core.WartuiIntent
+import kotlin.time.Duration.Companion.milliseconds
 
 // Every place here is open ocean near 0° N 0° E, or on the antimeridian at the equator.
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -456,6 +459,25 @@ class TerritoryFollowerTest {
                 ),
                 lines,
             )
+        }
+
+    @Test
+    fun `territory follower marks a drawing with its rest only when the read served one`() =
+        runTest(dispatcher) {
+            whenever { core.territoryCells(window, 10.0) }.thenReturn(cells(0xFF0000u), cells(0x00FF00u, revision = 1UL))
+            val follower = follower()
+            follower.rested(view)
+            runCurrent()
+            val served = follower.drawing.value
+            advanceTimeBy(30)
+
+            overlay(territoryModel(TerritoryState.READY, revision = 1UL))
+            runCurrent()
+
+            val changed = follower.drawing.value
+            assertNotEquals(served.id, changed.id)
+            assertEquals(30.milliseconds, served.rest?.elapsedNow())
+            assertNull(changed.rest)
         }
 
     @Test
