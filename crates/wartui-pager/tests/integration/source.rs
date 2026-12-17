@@ -313,7 +313,7 @@ fn security_maps_each_observed_bitmask_onto_node_token() {
 }
 
 #[test]
-fn security_gives_undefined_when_no_bits_are_unread() {
+fn security_gives_undefined_when_no_bits_are_on_6_ghz() {
     assert_eq!(security(0, true), Security::Undefined);
     assert_eq!(security(0, false), Security::Open);
 }
@@ -755,14 +755,14 @@ fn recon_takes_every_band_with_its_channel_when_all_channels_are_asked() {
 }
 
 #[test]
-fn recon_reads_no_bits_as_open_only_when_a_named_entry_is_off_6_ghz() {
-    // 6 GHz has no open network, and a hidden one still beacons its RSN: no bits there means
-    // `pineapd` did not read the security.
+fn recon_reads_no_bits_as_open_when_an_entry_is_off_6_ghz() {
+    // 6 GHz has no open network, so no bits there means `pineapd` did not read the security. Off
+    // it, a hidden network with no bits is open too: the nodes read the same BSSIDs `[OPEN]`.
     let cases = [
         (2412, "named2", Security::Open),
-        (2412, "", Security::Undefined),
+        (2412, "", Security::Open),
         (5745, "named5", Security::Open),
-        (5745, "", Security::Undefined),
+        (5745, "", Security::Open),
         (5955, "named6", Security::Undefined),
         (5955, "", Security::Undefined),
     ];

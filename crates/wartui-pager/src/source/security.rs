@@ -38,13 +38,15 @@ pub const AKM_8021X_SHA256: u64 = 1 << 37;
 /// The SAE AKM. Observed on `[WPA3-SAE-CCMP128]`.
 pub const AKM_SAE: u64 = 1 << 41;
 
-/// The node's token for `bits`. No bits is open, unless `unread`: then it is an entry whose
-/// security `pineapd` did not read, which is `[UNDEFINED]` (`super::recon`).
+/// The node's token for `bits`, heard on 6 GHz when `six_ghz`.
+///
+/// No bits is open, except on 6 GHz, which admits no open network: there it is a BSSID whose
+/// security `pineapd` did not read, so it is `[UNDEFINED]`.
 #[must_use]
-pub fn security(bits: u64, unread: bool) -> Security {
+pub fn security(bits: u64, six_ghz: bool) -> Security {
     let has = |bit: u64| bits & bit != 0;
     if bits == 0 {
-        return if unread { Security::Undefined } else { Security::Open };
+        return if six_ghz { Security::Undefined } else { Security::Open };
     }
     if has(AKM_SAE) {
         return if has(AKM_PSK) { Security::Wpa2Wpa3Psk } else { Security::Wpa3Psk };
