@@ -282,7 +282,7 @@ queued as a command's answer is, so a backlog of stream lines never holds them.
   scan.
 - **The Bluetooth scan is passive**, so a `WD:BT` carries a name only when the advertisement
   itself carried one.
-- **A node reports a device once**, then again after 5 minutes or when it is 5 dB stronger
+- **A node reports a device once**, then again after 60 s or when it is 5 dB stronger
   (`wartui_proto::dedup`). A WardriveESP board reports every access point on every sweep, and
   every Bluetooth device once per 10 s window, so a phone sees fewer lines for the same
   neighborhood from the device.

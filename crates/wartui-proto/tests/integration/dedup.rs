@@ -78,6 +78,16 @@ fn mac_ring_permits_retransmission_when_refresh_window_elapses() {
 }
 
 #[test]
+fn mac_ring_reports_again_when_sixty_seconds_pass() {
+    // The figure matches the host's deduplication of other sources (`docs/sources.md`), so a
+    // capture's sources stay comparable.
+    let mut ring: MacRing<4, 8> = MacRing::new();
+    assert!(offer_wifi(&mut ring, mac(1), Some(-70), T0));
+    assert!(!is_due_wifi(&ring, &mac(1), Some(-70), T0 + 59_999));
+    assert!(is_due_wifi(&ring, &mac(1), Some(-70), T0 + 60_000));
+}
+
+#[test]
 fn mac_ring_handles_refresh_correctly_when_millisecond_clock_wraps() {
     let mut ring: MacRing<4, 8> = MacRing::new();
     let before_wrap = u32::MAX - 10;
