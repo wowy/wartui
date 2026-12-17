@@ -2631,7 +2631,12 @@ def compare_boards(a, b, counts):
                 low, heard = c.low(slot, mine)
                 if mine:
                     low_text = "" if low is None else f", {low:.0%} <={FLOOR_DBM}"
-                    diffs = [c.best[(slot, ch)][s] - other.holder_best(ch)[s] for ch in mine
+                    # As the rssi flag does, leave out a channel either holder held mixed or
+                    # reads deaf on: a deaf holder's few networks read strong.
+                    fair = [ch for ch in mine if not reads_deaf(c, ch) and not reads_deaf(other, ch)
+                            and not c.holders[ch][2] and other.holder(ch) is not None
+                            and not other.holder(ch)[3]]
+                    diffs = [c.best[(slot, ch)][s] - other.holder_best(ch)[s] for ch in fair
                              for s in (c.best.get((slot, ch), {}).keys()
                                        & other.holder_best(ch).keys() & counts[ch][3])]
                     shift_part = ("" if len(diffs) < FLOOR_MIN_NETWORKS else
