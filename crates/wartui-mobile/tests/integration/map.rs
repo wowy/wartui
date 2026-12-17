@@ -831,25 +831,6 @@ async fn territory_asks_nothing_when_zoomed_out_past_six() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn territory_asks_nothing_when_refresh_is_never_and_every_tile_is_stored() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let ten_days = 10 * 86_400;
-    seed(&cache(dir.path()), Region::new(0, 0, 1, 1).expect("a region"), unix_now() - ten_days);
-    let site = Site::answering();
-    let app = overlay(dir.path(), &site, RefreshAge::Never);
-
-    send(&app, over(0.0, 0.0));
-    let model = territory(&app, |model| model.age.is_some()).await;
-    tokio::time::sleep(Duration::from_secs(150)).await;
-
-    assert_eq!(site.asked(), 0);
-    assert_eq!(model.state, TerritoryState::Ready);
-    // "Never" is never past.
-    assert_eq!(model.age, Some(TextLine::new("10 d old", Tone::Hint)));
-    app.shutdown().await;
-}
-
-#[tokio::test(start_paused = true)]
 async fn territory_refetches_only_tiles_older_than_five_minutes_when_refresh_is_pressed() {
     let dir = tempfile::tempdir().expect("temp dir");
     let path = cache(dir.path());
@@ -966,8 +947,10 @@ async fn territory_asks_nothing_for_new_view_when_camera_moves_during_a_refresh(
     let hour_ago = unix_now() - 3600;
     seed(&path, Region::new(0, 0, 1, 1).expect("a region"), hour_ago);
     seed(&path, Region::new(0, 2, 1, 3).expect("a region"), hour_ago);
+    // Fresh at the setting but past `MIN_REFETCH`, so only a refresh that outlived its view asks
+    // for the second view's tile.
     let site = Site::holding();
-    let app = overlay(dir.path(), &site, RefreshAge::Never);
+    let app = overlay(dir.path(), &site, RefreshAge::ThreeHours);
 
     send(&app, over(0.0, 0.0));
     territory(&app, |model| model.age.is_some()).await;

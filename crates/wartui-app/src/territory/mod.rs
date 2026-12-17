@@ -353,7 +353,7 @@ mod tests {
         // The plan finds nothing left to ask for, so plan, fetch and plan again ends.
         let view = Bounds::from_degrees(0.0, -31.0, 0.9, -29.1).unwrap();
         let stored = reader.tiles_in(view).unwrap();
-        let hour = Some(Duration::from_secs(3600));
+        let hour = Duration::from_secs(3600);
         assert_eq!(next_request(view, 8.0, &stored, 201, hour), None);
     }
 

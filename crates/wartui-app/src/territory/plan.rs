@@ -14,16 +14,12 @@ use wartui_core::territory::{Bounds, Region, Tile};
 use super::{MAX_SIDE, MIN_ZOOM};
 
 /// Whether a tile is due. `fetched_at` is `None` for a tile never fetched, which is always due.
-/// With `age` `None`, the operator's "never", a stored tile is never due. Otherwise a stored tile
-/// is due once `age` has passed since `fetched_at`, or when it is stamped later than `now`, so a
-/// clock that moved back heals at the next fetch.
+/// A stored tile is due once `age` has passed since `fetched_at`, or when it is stamped later than
+/// `now`, so a clock that moved back heals at the next fetch.
 #[must_use]
-pub fn due(now: i64, fetched_at: Option<i64>, age: Option<Duration>) -> bool {
+pub fn due(now: i64, fetched_at: Option<i64>, age: Duration) -> bool {
     let Some(fetched_at) = fetched_at else {
         return true;
-    };
-    let Some(age) = age else {
-        return false;
     };
     if fetched_at > now {
         return true;
@@ -42,7 +38,7 @@ pub fn next_request(
     zoom: f64,
     stored: &[Tile],
     now: i64,
-    age: Option<Duration>,
+    age: Duration,
 ) -> Option<Region> {
     if !zoom.is_finite() || zoom < MIN_ZOOM {
         return None;

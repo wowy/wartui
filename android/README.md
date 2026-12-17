@@ -433,7 +433,7 @@ the Settings tab's `map` page or under the map's LAYERS.
 - **What it keeps**: the territories fetched stay on the phone in `territories.db`, in the app's
   files. It is a cache, not a capture: no share, save or upload takes it.
 - **When it asks again**: a territory the phone holds is asked for again once it is older than
-  `refresh after`, 30 min to 24 h or never, 3 h by default, while the map shows it.
+  `refresh after`, 30 min to 24 h, 3 h by default, while the map shows it.
 - **What it needs**: no permission beyond `INTERNET`.
 
 What the Map tab draws:

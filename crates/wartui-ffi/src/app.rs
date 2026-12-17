@@ -1041,8 +1041,6 @@ pub enum RefreshAge {
     TwelveHours,
     /// 24 hours.
     OneDay,
-    /// A stored tile is never asked for again by a view. REFRESH still asks.
-    Never,
 }
 
 /// Where the map's camera rests, sent when it comes to rest. Never logged.
