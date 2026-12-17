@@ -11,6 +11,7 @@
 //! clipped rather than wrapped.
 
 use wartui_core::engine::{StopReason, board_text, nodes_restarted_text, power_cycled_text};
+use wartui_core::record::{SourceKind, SourceRadio};
 use wartui_core::space::{RESERVE, whole_mib};
 use wartui_proto::bus::{
     Heartbeat, ListenMsg, NodeBoard, NodeBus, Slot, UpMsg, UpdateState, Version,
@@ -451,6 +452,29 @@ pub(crate) const fn update_state_text(state: UpdateState) -> &'static str {
     }
 }
 
+/// What an operator calls a sighting source: the receiver and its radio, "phone Wi-Fi" or "Pager
+/// Bluetooth", never the interface or the API its row names. `None` is a source the capture
+/// holds no row for, and a radio `None` is one the row leaves blank, as the fleet's does: its
+/// nodes hear both.
+pub(crate) const fn source_name(
+    kind: Option<SourceKind>,
+    radio: Option<SourceRadio>,
+) -> &'static str {
+    match (kind, radio) {
+        (None, _) => "another source",
+        (Some(SourceKind::Fleet), _) => "nodes",
+        (Some(SourceKind::Phone), Some(SourceRadio::Wifi)) => "phone Wi-Fi",
+        (Some(SourceKind::Phone), Some(SourceRadio::Bluetooth)) => "phone Bluetooth",
+        (Some(SourceKind::Phone), None) => "phone",
+        (Some(SourceKind::Pager), Some(SourceRadio::Wifi)) => "Pager Wi-Fi",
+        (Some(SourceKind::Pager), Some(SourceRadio::Bluetooth)) => "Pager Bluetooth",
+        (Some(SourceKind::Pager), None) => "Pager",
+        (Some(SourceKind::Sim), Some(SourceRadio::Wifi)) => "simulated Wi-Fi",
+        (Some(SourceKind::Sim), Some(SourceRadio::Bluetooth)) => "simulated Bluetooth",
+        (Some(SourceKind::Sim), None) => "simulated source",
+    }
+}
+
 /// Words an everyday screen never says, in lowercase: the board's parts, and states named for
 /// them. `sniff` and `sd-log` keep them, being diagnostics.
 #[cfg(test)]
@@ -871,6 +895,37 @@ mod tests {
     fn sd_text_rounds_to_one_decimal_when_size_is_not_whole_gb() {
         let sd = Some(SdStatus::card(SdState::NoFat32, 30_436, None));
         assert_eq!(sd_text(sd, SdForm::Line), "29.7 GB, not FAT32");
+    }
+
+    #[test]
+    fn source_name_says_receiver_and_radio_without_jargon_when_any_source_is_named() {
+        use wartui_core::record::{SourceKind, SourceRadio};
+
+        assert_eq!(
+            super::source_name(Some(SourceKind::Phone), Some(SourceRadio::Wifi)),
+            "phone Wi-Fi"
+        );
+        assert_eq!(
+            super::source_name(Some(SourceKind::Pager), Some(SourceRadio::Bluetooth)),
+            "Pager Bluetooth"
+        );
+        assert_eq!(super::source_name(Some(SourceKind::Fleet), None), "nodes");
+        assert_eq!(super::source_name(None, Some(SourceRadio::Wifi)), "another source");
+        let kinds = [
+            None,
+            Some(SourceKind::Fleet),
+            Some(SourceKind::Pager),
+            Some(SourceKind::Phone),
+            Some(SourceKind::Sim),
+        ];
+        let radios = [None, Some(SourceRadio::Wifi), Some(SourceRadio::Bluetooth)];
+        for kind in kinds {
+            for radio in radios {
+                let name = super::source_name(kind, radio);
+                assert_eq!(jargon_in(name), None, "{name}");
+                assert!(name.len() <= 20, "{name} fits a report's column");
+            }
+        }
     }
 
     #[test]
