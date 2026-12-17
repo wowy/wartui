@@ -109,7 +109,7 @@ fn source_spans(sources: &[SourceRow]) -> Vec<Span<'static>> {
 /// One host source: its name, then its count or why it has none.
 pub(super) fn source_text(source: &SourceRow) -> String {
     let name = crate::text::source_name(Some(source.kind), Some(source.radio));
-    let state = crate::text::source_state_text(source.state, source.radio, source.recorded);
+    let state = crate::text::source_state_text(source.state, source.recorded);
     format!("{name} {state}")
 }
 
@@ -1342,6 +1342,14 @@ mod tests {
         let x_of = |word: &str| u16::try_from(row.find(word).expect("the word")).expect("a column");
         assert_eq!(buffer[(x_of("1,204"), y)].fg, Color::Green);
         assert_eq!(buffer[(x_of("not allowed"), y)].fg, Color::Yellow);
+    }
+
+    #[test]
+    fn footer_names_radio_once_when_source_radio_is_off() {
+        let mut snapshot = with_sources();
+        snapshot.sources[1].state = SourceState::RadioOff;
+        let row = source_row(&rendered(&snapshot)).expect("the source line");
+        assert_eq!(row, "  phone Wi-Fi 1,204 · phone Bluetooth radio off");
     }
 
     #[test]

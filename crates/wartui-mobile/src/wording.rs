@@ -372,13 +372,7 @@ pub fn source_line(source: &SourceRow) -> TextLine {
         SourceState::Running => (thousands(source.recorded), Tone::Ok),
         SourceState::Waiting => ("waiting".to_owned(), Tone::Warning),
         SourceState::Silent => ("not answering".to_owned(), Tone::Warning),
-        SourceState::RadioOff => {
-            let off = match source.radio {
-                SourceRadio::Wifi => "Wi-Fi off",
-                SourceRadio::Bluetooth => "Bluetooth off",
-            };
-            (off.to_owned(), Tone::Warning)
-        }
+        SourceState::RadioOff => ("radio off".to_owned(), Tone::Warning),
         SourceState::Refused => ("not allowed".to_owned(), Tone::Warning),
         SourceState::Absent => ("no radio".to_owned(), Tone::Warning),
         SourceState::Off => ("off".to_owned(), Tone::Hint),
@@ -1244,6 +1238,11 @@ mod tests {
         assert_eq!(
             line(SourceRadio::Wifi, SourceState::Off),
             TextLine::new("phone Wi-Fi off", Tone::Hint)
+        );
+        // The radio is named once.
+        assert_eq!(
+            line(SourceRadio::Bluetooth, SourceState::RadioOff),
+            TextLine::new("phone Bluetooth radio off", Tone::Warning)
         );
     }
 

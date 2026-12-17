@@ -292,10 +292,7 @@ pub fn source_line(source: &SourceRow) -> String {
         SourceState::Running => thousands(source.recorded),
         SourceState::Waiting => "waiting".to_owned(),
         SourceState::Silent => "not answering".to_owned(),
-        SourceState::RadioOff => match source.radio {
-            SourceRadio::Wifi => "Wi-Fi off".to_owned(),
-            SourceRadio::Bluetooth => "Bluetooth off".to_owned(),
-        },
+        SourceState::RadioOff => "radio off".to_owned(),
         SourceState::Refused => "not allowed".to_owned(),
         SourceState::Absent => "no radio".to_owned(),
         SourceState::Off => "off".to_owned(),

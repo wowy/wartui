@@ -477,17 +477,13 @@ pub(crate) const fn source_name(
 }
 
 /// What a host source is doing, after its [`source_name`]: its `recorded` sightings while it
-/// runs, else why it records none. A radio that is off is named, since the operator turns that one
-/// on.
-pub(crate) fn source_state_text(state: SourceState, radio: SourceRadio, recorded: u64) -> String {
+/// runs, else why it records none.
+pub(crate) fn source_state_text(state: SourceState, recorded: u64) -> String {
     match state {
         SourceState::Running => thousands(recorded),
         SourceState::Waiting => "waiting".to_owned(),
         SourceState::Silent => "not answering".to_owned(),
-        SourceState::RadioOff => match radio {
-            SourceRadio::Wifi => "Wi-Fi off".to_owned(),
-            SourceRadio::Bluetooth => "Bluetooth off".to_owned(),
-        },
+        SourceState::RadioOff => "radio off".to_owned(),
         SourceState::Refused => "not allowed".to_owned(),
         SourceState::Absent => "no radio".to_owned(),
         SourceState::Off => "off".to_owned(),

@@ -387,6 +387,8 @@ fn wording_never_says_jargon_when_given_any_source_in_any_state() {
     let line = |radio, state| wording::source_line(&row(SourceKind::Pager, radio, state));
     assert_eq!(line(SourceRadio::Wifi, SourceState::Running), "Pager Wi-Fi 1,204");
     assert_eq!(line(SourceRadio::Bluetooth, SourceState::Refused), "Pager Bluetooth not allowed");
+    // The radio is named once.
+    assert_eq!(line(SourceRadio::Bluetooth, SourceState::RadioOff), "Pager Bluetooth radio off");
 }
 
 #[test]

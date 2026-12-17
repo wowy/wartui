@@ -110,8 +110,8 @@ temperature as its About menu shows it, and its battery charge, green above 30%,
 red below. The capture menu shows the link, the scan, the planner and the sightings beside its
 items. Under them, a row for each of the Pager's own radios scanning beside the nodes, such as
 `Pager Wi-Fi 1,204`: its sightings in green while it records, or in yellow why it does not
-(`waiting`, `not answering`, `Wi-Fi off` or `Bluetooth off`, `not allowed`, `no radio`), and `off`
-in gray when it is not turned on. Its sightings count in the unique counts too. With only the nodes
+(`waiting`, `not answering`, `radio off`, `not allowed`, `no radio`), and `off` in gray when it is
+not turned on. Its sightings count in the unique counts too. With only the nodes
 scanning there is no such row.
 
 The settings are the terminal's settings modal, less the API keys and excluded SSIDs, which are

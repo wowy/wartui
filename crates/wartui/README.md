@@ -1761,7 +1761,7 @@ radio, then its sightings in green while it records, or in yellow why it does no
 |------------------------------|-----------------------------------------------------------|
 | `waiting`                    | The platform is holding its scans back for now            |
 | `not answering`              | It has said nothing for a while                           |
-| `Wi-Fi off`, `Bluetooth off` | Its radio, or a service its scan needs, is off            |
+| `radio off`                  | Its radio, or a service its scan needs, is off            |
 | `not allowed`                | The platform refused it, as with a permission not granted |
 | `no radio`                   | The host has no such radio                                |
 | `off`                        | Not turned on, or not wanted by this run; plain           |
