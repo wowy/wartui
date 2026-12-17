@@ -37,7 +37,8 @@ interface AppCore {
      * revision the read began at. Read again once the model's territory revision moves past the
      * answer's, or once its territory state leaves `OFF`: a read sent just after the overlay
      * turns on can arrive before the model shows it on. `Off` means the overlay was off when the
-     * read began, and `TooMany` that the view is past the cell cap. Nothing is drawn for either.
+     * read began, and `TooMany` that the view is past the cell cap, with the core's line to show
+     * over the map while that view stands. Nothing is drawn for either.
      */
     suspend fun territoryCells(
         bounds: MapBounds,

@@ -27,6 +27,7 @@ import racing.deadbear.wartui.core.TerritoryCells
 import racing.deadbear.wartui.core.TerritoryModel
 import racing.deadbear.wartui.core.TerritoryState
 import racing.deadbear.wartui.core.TerritoryView
+import racing.deadbear.wartui.core.TextLine
 import racing.deadbear.wartui.core.WartuiIntent
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicReference
@@ -37,7 +38,9 @@ import kotlin.time.TimeSource
 /**
  * How far a read reaches past the view on each side, as a share of the view's span. Half the view
  * each way makes the window twice the view's size each way, so a pan of up to half a screen, or
- * FOLLOW's camera moving with each fix, rests inside it and reads nothing. #700 sets it.
+ * FOLLOW's camera moving with each fix, rests inside it and reads nothing. At a quarter, an
+ * ordinary pan leaves the window and its new edge stays blank until a read lands
+ * (`docs/territory-findings.md` § "The overlay on a phone").
  */
 internal const val PAD = 0.5
 
@@ -60,6 +63,12 @@ private const val TURN = 360.0
  * overtaken is dropped even when it races its cancellation. While a read runs the drawing already
  * published stays, so the old cells stay on the map until the new ones land.
  *
+ * A view past the core's cell cap, padded and bare, draws nothing, and [refused] holds the core's
+ * line for it apart from [drawing]: the drawing is what the map parses, compared by id, and a
+ * refusal changes only the words over the map. The line stays while a later read runs, as the
+ * drawing does, and clears when a read draws, the overlay goes off or the camera rests below the
+ * draw boundary.
+ *
  * Nothing here logs a place: a camera's and a cell's edges say where the operator looks. A bench
  * build's [bench] takes each read's counts and times on [clock], and an answer's time from the
  * rest it serves. The drawing carries that rest's mark, so the map times its rendered frame from
@@ -79,6 +88,11 @@ class TerritoryFollower(
 
     /** [TerritoryDrawing.None] until the first read lands. */
     val drawing: StateFlow<TerritoryDrawing> = state.asStateFlow()
+
+    private val refusal = MutableStateFlow<TextLine?>(null)
+
+    /** The core's line for the view past the cell cap, while it stands refused; null otherwise. */
+    val refused: StateFlow<TextLine?> = refusal.asStateFlow()
 
     /**
      * The camera came to rest at [view]. The core is told on every rest, the overlay off and
@@ -141,6 +155,7 @@ class TerritoryFollower(
                     target = target?.copy(window = event.window, revision = event.revision)
                     val rest = served
                     served = null
+                    refusal.value = null
                     state.value =
                         TerritoryDrawing(
                             id = ++ids,
@@ -166,6 +181,7 @@ class TerritoryFollower(
                     // rest the window covered while the read ran is read now.
                     target = Target(event.view.bounds.held(), event.band, event.revision, refused = event.view)
                     state.value = TerritoryDrawing.None
+                    refusal.value = event.line
                     last?.let { act(it, rested = null) }
                 }
 
@@ -177,6 +193,7 @@ class TerritoryFollower(
                     bench.line { "off seq=${event.seq}" }
                     target = null
                     state.value = TerritoryDrawing.None
+                    refusal.value = null
                 }
             }
         }
@@ -197,6 +214,7 @@ class TerritoryFollower(
                     latest++
                     target = null
                     state.value = TerritoryDrawing.None
+                    refusal.value = null
                 }
 
                 Plan.Keep -> {
@@ -258,7 +276,7 @@ class TerritoryFollower(
             }
 
             is TerritoryCells.TooMany -> {
-                Answer.Refused(seq, maxOf(answer.revision, target.revision), target.band, view)
+                Answer.Refused(seq, maxOf(answer.revision, target.revision), target.band, view, answer.line)
             }
 
             TerritoryCells.Off -> {
@@ -446,12 +464,13 @@ private sealed interface Answer : Event {
         val inputs: TerritoryInputs,
     ) : Answer
 
-    /** The bare [view] is past the cap too, at [revision]. */
+    /** The bare [view] is past the cap too, at [revision]: the core says so in [line]. */
     class Refused(
         override val seq: Long,
         val revision: ULong,
         val band: TerritoryBand,
         val view: CameraView,
+        val line: TextLine,
     ) : Answer
 
     /** The overlay was off when the read began. */

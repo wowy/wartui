@@ -14,6 +14,8 @@ import org.mockito.kotlin.whenever
 import racing.deadbear.wartui.core.DeviceIntent
 import racing.deadbear.wartui.core.MapBounds
 import racing.deadbear.wartui.core.TerritoryCells
+import racing.deadbear.wartui.core.TextLine
+import racing.deadbear.wartui.core.Tone
 import racing.deadbear.wartui.core.WartuiIntent
 
 @ExtendWith(MockitoExtension::class)
@@ -43,7 +45,7 @@ class BindingAppCoreTest {
         runTest {
             whenever(handle.model()).thenReturn(numbered(1UL))
             val bounds = MapBounds(south = -0.5, west = -0.5, north = 0.5, east = 0.5)
-            val cells = TerritoryCells.TooMany(revision = 3UL)
+            val cells = TerritoryCells.TooMany(revision = 3UL, line = TextLine("too many WDGWars territories in view: zoom in", Tone.HINT))
             whenever(handle.territoryCells(bounds, 12.0)).thenReturn(cells)
             val repository = ModelRepository(handle, backgroundScope, StandardTestDispatcher(testScheduler))
 
