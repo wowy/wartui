@@ -8,19 +8,19 @@
 //! open with its edits, as the terminal's does.
 //!
 //! **The `screen` row goes in force with an apply, saved or not**, as the terminal's rows do. Every
-//! apply carries it, so one that failed to save is saved by the next. The notice names it only when
-//! it moved. What is in force is `UiState::pager_screen`, which the loop hands to `crate::awake`.
+//! apply carries it, so one that failed to save is saved by the next. What is in force is
+//! `UiState::pager_screen`, which the loop hands to `crate::awake`.
 //!
 //! **The `6 GHz Wi-Fi` row is saved by an apply, and changes nothing in the running capture.** The
-//! next capture's start reads it from the saved settings, so the row opens on the saved value, and
-//! the notice says it holds from the next capture only once the save lands.
+//! next capture's start reads it from the saved settings, so the row opens on the saved value.
 //!
 //! **Home's Settings saves the Pager's two rows with no capture** ([`open_own`], [`save_own`]), by
-//! the same rules: `screen` goes in force saved or not, and `6 GHz Wi-Fi` holds from the next
-//! capture once saved. Its notice says only whether the settings were applied and saved: the
-//! operator has just set both rows, so naming them again says nothing new. The save's error is
-//! neither shown nor logged, since a toml error can quote a key. A save there has no device to
-//! tell, so it never finds the engine busy.
+//! the same rules. A save there has no device to tell, so it never finds the engine busy.
+//!
+//! **Either Settings' notice says only whether the settings were applied and saved**
+//! ([`wording::SETTINGS_SAVED`], [`wording::SETTINGS_NOT_SAVED`]). The operator has just set each
+//! row, so naming them again says nothing new, and a line that lists them runs past the Pager's
+//! width. The save's error is neither shown nor logged, since a toml error can quote a key.
 
 use wartui_app::session::Controls;
 use wartui_app::settings::form::Form;
@@ -63,15 +63,13 @@ pub fn steer(ui: &mut UiState, effect: Effect, controls: &Controls, snapshot: &S
                 pager_wifi_6ghz: Some(wifi_6ghz),
                 ..form.edit()
             };
-            let wifi_moved =
-                (wifi_6ghz != controls.settings().saved().pager.wifi_6ghz()).then_some(wifi_6ghz);
             match controls.apply(&edit, snapshot) {
                 Ok(applied) => {
-                    let moved = (screen != ui.pager_screen).then_some(screen);
                     ui.pager_screen = screen;
                     ui.screen = Screen::Menu { cursor: MENU_SETTINGS };
-                    let said = wording::Moved { screen: moved, wifi_6ghz: wifi_moved };
-                    ui.say(wording::applied(&edit, said, &applied), now);
+                    // The error is not shown or logged (the module's `//!`).
+                    let (said, tone) = saved_notice(applied.saved.is_ok());
+                    ui.say_in(said.to_owned(), now, tone);
                 }
                 // The screen stays open with its edits, for another A.
                 Err(Busy) => ui.say(wording::ENGINE_BUSY.to_owned(), now),
@@ -133,10 +131,15 @@ pub fn save_own(ui: &mut UiState, settings: &Settings) {
     let saved = settings.save_pager(screen, wifi_6ghz).is_ok();
     ui.pager_screen = screen;
     ui.screen = Screen::Home { cursor: HomeItem::Settings };
-    let (said, tone) = if saved {
+    let (said, tone) = saved_notice(saved);
+    ui.say_in(said.to_owned(), None, tone);
+}
+
+/// Either Settings' notice once applied, and its tone: whether the save landed.
+const fn saved_notice(saved: bool) -> (&'static str, Tone) {
+    if saved {
         (wording::SETTINGS_SAVED, Tone::Ok)
     } else {
         (wording::SETTINGS_NOT_SAVED, Tone::Warning)
-    };
-    ui.say_in(said.to_owned(), None, tone);
+    }
 }

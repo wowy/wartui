@@ -22,7 +22,7 @@ use wartui_app::capture::Deleted;
 use wartui_app::export::ExportError;
 use wartui_app::ops::{self, NotReady, PairFailure, PairStep, Paired};
 use wartui_app::settings::form::Form;
-use wartui_app::settings::{Applied, Link, PagerScreen, SaveError, Settings, SettingsEdit};
+use wartui_app::settings::{Link, PagerScreen, Settings};
 use wartui_app::upload::{SendError, SiteError};
 use wartui_app::view::{RateShown, ReceiverStatus, ReceiverSummary, View};
 use wartui_bridge::{DisconnectCause, TransportError, reasons};
@@ -134,22 +134,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut noticed = UiState::at(Screen::Fleet { selected: 2 });
     noticed.say("power-cycling N3".to_owned(), Some(fleet.now_ms));
     let mut applied = UiState::at(Screen::Menu { cursor: 1 });
-    applied.say(
-        "channels EU sent to the device; wardrive esp on sent to the device, open to any phone in \
-         range; screen awake, dimmed; saved to /root/.config/wartui/wartui.toml"
-            .to_owned(),
-        Some(fleet.now_ms),
-    );
+    applied.say_in(wording::SETTINGS_SAVED.to_owned(), Some(fleet.now_ms), Tone::Ok);
     let mut unsaved_applied = UiState::at(Screen::Menu { cursor: 1 });
-    let store_failed = Applied {
-        remember: None,
-        wait_for_fix_moved: false,
-        saved: Err(SaveError::Store(std::io::Error::other(POISON))),
-    };
-    let edit =
-        SettingsEdit { fan: Some(wartui_proto::fan::FanDuty::FULL), ..SettingsEdit::default() };
-    let moved = wording::Moved::default();
-    unsaved_applied.say(wording::applied(&edit, moved, &store_failed), Some(fleet.now_ms));
+    let unsaved_said = wording::SETTINGS_NOT_SAVED.to_owned();
+    unsaved_applied.say_in(unsaved_said, Some(fleet.now_ms), Tone::Warning);
     let mut busy = settings(PagerScreen::Normal, 0);
     busy.say(wording::ENGINE_BUSY.to_owned(), Some(fleet.now_ms));
     let summary = UiState::at(Screen::Summary(Summary {

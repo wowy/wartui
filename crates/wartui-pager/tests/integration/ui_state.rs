@@ -802,6 +802,12 @@ fn ui_state_sends_start_without_fix_when_a_is_pressed_while_awaiting_fix() {
     assert!(matches!(ui.screen, Screen::Menu { .. }));
 }
 
+/// Either Settings' notice once the save lands.
+const SAVED: Option<(&str, Tone)> = Some((wording::SETTINGS_SAVED, Tone::Ok));
+
+/// Either Settings' notice once the save fails.
+const NOT_SAVED: Option<(&str, Tone)> = Some((wording::SETTINGS_NOT_SAVED, Tone::Warning));
+
 #[test]
 fn ui_state_sends_each_row_when_it_is_stepped_and_applied() {
     let dir = tempfile::tempdir().expect("a temp dir");
@@ -827,22 +833,17 @@ fn ui_state_sends_each_row_when_it_is_stepped_and_applied() {
         assert_eq!(ui.screen, Screen::Menu { cursor: MENU_SETTINGS }, "{row:?}");
         let commands = sent(&mut rx);
         assert_eq!(commands, command_for(row, &edit).into_iter().collect::<Vec<_>>(), "{row:?}");
-        let notice = ui.notice(Some(snapshot.now_ms)).expect("a notice").to_owned();
-        assert!(notice.contains("; saved to "), "{row:?}: {notice}");
+        assert_eq!(ui.notice_in(Some(snapshot.now_ms)), SAVED, "{row:?}");
         match row {
             Row::RememberBridge => {
                 let now = !BridgeMemory::default().is_enabled();
                 assert_eq!(edit.remember_bridge, now);
                 assert_eq!(controls.settings().memory().is_enabled(), now);
-                let said = if now { "device remembered" } else { "device forgotten" };
-                assert!(notice.contains(said), "{notice}");
             }
             Row::WaitForFix => {
                 assert!(!edit.wait_for_fix);
                 assert!(!controls.settings().saved().gps.waits_for_fix());
-                assert!(notice.contains("gps wait from the next launch"), "{notice}");
             }
-            Row::WardriveEsp => assert!(notice.contains("open to any phone in range"), "{notice}"),
             _ => assert!(!commands.is_empty(), "{row:?}"),
         }
     }
@@ -949,26 +950,20 @@ fn ui_state_saves_wifi_6ghz_for_the_next_capture_when_settings_are_applied() {
     assert_eq!(controls.settings().saved().pager.wifi_6ghz, Some(true));
     assert!(sent(&mut rx).is_empty(), "nothing goes to the engine");
     assert_eq!(ui.pager_screen, PagerScreen::Normal, "the screen is unmoved");
-    let notice = ui.notice(Some(snapshot.now_ms)).expect("a notice");
-    assert!(
-        notice.starts_with("settings applied; 6 GHz Wi-Fi on from the next capture; saved to "),
-        "{notice}"
-    );
+    assert_eq!(ui.notice_in(Some(snapshot.now_ms)), SAVED);
 
-    // Opened again, the row holds what was saved, and an unmoved apply leaves it out.
+    // Opened again, the row holds what was saved.
     let mut ui = reopened(ui, &snapshot, &controls);
     assert!(wifi_6ghz_row(&ui));
     steer(&mut ui, Effect::Apply, &controls, &snapshot);
-    let notice = ui.notice(Some(snapshot.now_ms)).expect("a notice");
-    assert!(!notice.contains("6 GHz"), "{notice}");
+    assert_eq!(controls.settings().saved().pager.wifi_6ghz, Some(true));
 
     // And off again: the key drops out.
     let mut ui = reopened(ui, &snapshot, &controls);
     press(&mut ui, &[Buttons::DOWN, Buttons::LEFT], Some(&view(&snapshot)));
     steer(&mut ui, Effect::Apply, &controls, &snapshot);
     assert_eq!(controls.settings().saved().pager.wifi_6ghz, None);
-    let notice = ui.notice(Some(snapshot.now_ms)).expect("a notice");
-    assert!(notice.contains("; 6 GHz Wi-Fi off from the next capture"), "{notice}");
+    assert_eq!(ui.notice_in(Some(snapshot.now_ms)), SAVED);
 }
 
 /// The `screen` row's value on the settings `ui` has up.
@@ -1011,15 +1006,13 @@ fn ui_state_puts_screen_in_force_and_saves_it_when_settings_are_applied() {
     assert_eq!(ui.pager_screen, PagerScreen::AwakeDimmed);
     assert_eq!(controls.settings().saved().pager.screen, Some(PagerScreen::AwakeDimmed));
     assert!(sent(&mut rx).is_empty(), "nothing goes to the engine");
-    let notice = ui.notice(Some(snapshot.now_ms)).expect("a notice");
-    assert!(notice.starts_with("settings applied; screen awake, dimmed; saved to "), "{notice}");
+    assert_eq!(ui.notice_in(Some(snapshot.now_ms)), SAVED);
 
-    // Applied again, unmoved: the row opens where it stands, and the notice leaves it out.
+    // Applied again, unmoved: the row opens where it stands.
     let mut ui = reopened(ui, &snapshot, &controls);
     assert_eq!(screen_row(&ui), PagerScreen::AwakeDimmed);
     steer(&mut ui, Effect::Apply, &controls, &snapshot);
-    let notice = ui.notice(Some(snapshot.now_ms)).expect("a notice");
-    assert!(!notice.contains("screen"), "{notice}");
+    assert_eq!(ui.pager_screen, PagerScreen::AwakeDimmed);
 
     // And back to the Pager's own.
     let mut ui = reopened(ui, &snapshot, &controls);
@@ -1027,8 +1020,7 @@ fn ui_state_puts_screen_in_force_and_saves_it_when_settings_are_applied() {
     steer(&mut ui, Effect::Apply, &controls, &snapshot);
     assert_eq!(ui.pager_screen, PagerScreen::Normal);
     assert_eq!(controls.settings().saved().pager.screen, None);
-    let notice = ui.notice(Some(snapshot.now_ms)).expect("a notice");
-    assert!(notice.contains("; screen normal"), "{notice}");
+    assert_eq!(ui.notice_in(Some(snapshot.now_ms)), SAVED);
 }
 
 /// The settings opened again from the menu `ui` is on.
@@ -1050,17 +1042,34 @@ fn ui_state_saves_screen_with_the_next_apply_when_an_earlier_save_failed() {
     let mut ui = settings_open(&snapshot, &controls);
     ui.on_button(Buttons::LEFT, Some(&view(&snapshot)));
     steer(&mut ui, Effect::Apply, &controls, &snapshot);
-    let notice = ui.notice(Some(snapshot.now_ms)).expect("a notice");
-    assert!(notice.contains("; screen awake, full; could not save"), "{notice}");
+    assert_eq!(ui.notice_in(Some(snapshot.now_ms)), NOT_SAVED);
     assert_eq!(ui.pager_screen, PagerScreen::AwakeFull, "in force all the same");
 
     std::fs::remove_file(&blocker).expect("removed");
     let mut ui = reopened(ui, &snapshot, &controls);
     steer(&mut ui, Effect::Apply, &controls, &snapshot);
     assert_eq!(controls.settings().saved().pager.screen, Some(PagerScreen::AwakeFull));
+    assert_eq!(ui.notice_in(Some(snapshot.now_ms)), SAVED);
+}
+
+#[test]
+fn ui_state_says_not_saved_alone_when_capture_settings_store_fails_in_stack_words() {
+    let snapshot = unlocked();
+    let store = Some(Arc::new(Poisoned) as Arc<dyn SettingsStore>);
+    let settings = Settings::new(store, Config::default(), BridgeMemory::default());
+    let (controls, mut rx) = controls(settings);
+    let mut ui = settings_open(&snapshot, &controls);
+    // The screen, then the channels, which go to the engine all the same.
+    let keys = [Buttons::RIGHT, Buttons::DOWN, Buttons::DOWN, Buttons::RIGHT];
+    press(&mut ui, &keys, Some(&view(&snapshot)));
+    steer(&mut ui, Effect::Apply, &controls, &snapshot);
+
+    assert_eq!(ui.screen, Screen::Menu { cursor: MENU_SETTINGS });
+    assert_eq!(ui.pager_screen, PagerScreen::AwakeDimmed, "in force all the same");
+    assert!(matches!(sent(&mut rx)[..], [Command::SetPool { .. }]), "sent all the same");
+    assert_eq!(ui.notice_in(Some(snapshot.now_ms)), NOT_SAVED);
     let notice = ui.notice(Some(snapshot.now_ms)).expect("a notice");
-    assert!(notice.contains("; saved to "), "{notice}");
-    assert!(!notice.contains("; screen"), "it did not move: {notice}");
+    assert!(!notice.contains(common::POISON), "{notice}");
 }
 
 #[test]
@@ -1145,15 +1154,14 @@ fn steer_saves_own_rows_and_goes_home_when_a_is_pressed_from_home() {
     assert!(text.contains("[pager]\nscreen = \"awake-dimmed\"\nwifi-6ghz = true"), "{text}");
     assert_eq!(ui.pager_screen, PagerScreen::AwakeDimmed);
     assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Settings });
-    let said = Some(("settings applied and saved", Tone::Ok));
-    assert_eq!(ui.notice_in(None), said, "said as done");
+    assert_eq!(ui.notice_in(None), SAVED, "said as done");
 
     // Opened again, both rows hold what was saved, and an unmoved save says the same.
     let mut ui = own_open(&settings.saved(), ui.pager_screen);
     assert_eq!((screen_row(&ui), wifi_6ghz_row(&ui)), (PagerScreen::AwakeDimmed, true));
     ui.on_button(Buttons::A, None);
     steer::save_own(&mut ui, &settings);
-    assert_eq!(ui.notice_in(None), said);
+    assert_eq!(ui.notice_in(None), SAVED);
 }
 
 #[test]
@@ -1165,8 +1173,7 @@ fn steer_puts_screen_in_force_and_says_not_saved_when_home_settings_have_no_stor
 
     assert_eq!(ui.pager_screen, PagerScreen::AwakeDimmed, "in force all the same");
     assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Settings });
-    let said = Some(("settings applied, not saved", Tone::Warning));
-    assert_eq!(ui.notice_in(None), said, "said as a warning");
+    assert_eq!(ui.notice_in(None), NOT_SAVED, "said as a warning");
 }
 
 /// A store whose every save fails in a stack's words.
@@ -1196,7 +1203,7 @@ fn steer_says_not_saved_alone_when_home_settings_store_fails_in_stack_words() {
     steer::save_own(&mut ui, &settings);
 
     assert_eq!(ui.pager_screen, PagerScreen::AwakeDimmed, "in force all the same");
-    assert_eq!(ui.notice_in(None), Some(("settings applied, not saved", Tone::Warning)));
+    assert_eq!(ui.notice_in(None), NOT_SAVED);
     let notice = ui.notice(None).expect("a notice");
     assert!(!notice.contains(common::POISON), "{notice}");
 }

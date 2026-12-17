@@ -68,8 +68,7 @@
 //! **Home's Settings opens only the Pager's own rows** ([`settings_rows`]), since every other row
 //! needs a connected device. Both screens step a row with the same code. A from Home asks the
 //! loop to save the two rows ([`Effect::SaveOwnSettings`]): with no device to tell,
-//! `crate::steer::save_own` saves them and puts `screen` in force, by the rules an apply follows,
-//! and says only whether they were saved.
+//! `crate::steer::save_own` saves them and puts `screen` in force, by the rules an apply follows.
 //!
 //! The GPS screen asks the session for the receiver's sky as it opens and stops asking as it closes
 //! ([`Effect::ShowSky`]), as the terminal's GPS modal does.
