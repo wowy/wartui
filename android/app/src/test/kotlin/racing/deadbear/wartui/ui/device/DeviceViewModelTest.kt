@@ -22,6 +22,7 @@ import org.junit.jupiter.api.extension.ExtendWith
 import org.mockito.Mock
 import org.mockito.junit.jupiter.MockitoExtension
 import org.mockito.kotlin.any
+import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.never
@@ -57,6 +58,7 @@ import racing.deadbear.wartui.core.UpdateOutcome
 import racing.deadbear.wartui.core.UpdateRunning
 import racing.deadbear.wartui.core.WartuiIntent
 import racing.deadbear.wartui.platform.permissions.AppPermission
+import racing.deadbear.wartui.platform.permissions.BluetoothPrompter
 import racing.deadbear.wartui.platform.permissions.Grant
 import racing.deadbear.wartui.platform.permissions.NotificationPrompter
 import racing.deadbear.wartui.platform.permissions.PermissionGate
@@ -91,7 +93,12 @@ class DeviceViewModelTest {
 
     private val port = MutableStateFlow<UsbState>(UsbState.Absent)
 
-    /** The prompter the last [viewModel] took, so a test can answer its message. */
+    /** The messages the store holds as answered NO THANKS. */
+    private val held = MutableStateFlow<Set<AppPermission>>(emptySet())
+
+    /** The prompters the last [viewModel] took, so a test can answer their messages. */
+    private lateinit var bluetooth: BluetoothPrompter
+
     private lateinit var notifications: NotificationPrompter
 
     @BeforeEach
@@ -112,9 +119,17 @@ class DeviceViewModelTest {
         whenever(core.models).thenReturn(models)
         whenever(gate.state).thenReturn(permissions)
         whenever(usb.state).thenReturn(port)
-        whenever(skipped.skipped).thenReturn(MutableStateFlow(emptySet()))
+        whenever(skipped.skipped).thenReturn(held)
+        bluetooth = BluetoothPrompter(gate, skipped)
         notifications = NotificationPrompter(gate, skipped)
-        return DeviceViewModel(core, gate, notifications, usb, screens, debug).also { advanceUntilIdle() }
+        return DeviceViewModel(core, gate, bluetooth, notifications, usb, screens, debug).also { advanceUntilIdle() }
+    }
+
+    /** NO THANKS on Bluetooth's message is kept, as the phone's store keeps it. */
+    private fun bluetoothSkipHolds() {
+        whenever(skipped.skip(AppPermission.Bluetooth)).doAnswer {
+            held.value = held.value + AppPermission.Bluetooth
+        }
     }
 
     /** The gate reads Bluetooth as [grant]. Location stays never asked throughout. */
@@ -161,6 +176,8 @@ class DeviceViewModelTest {
 
             device.find()
             advanceUntilIdle()
+            bluetooth.proceed()
+            advanceUntilIdle()
 
             // The order is the behavior: the system's request comes before the survey.
             inOrder(gate, core) {
@@ -178,6 +195,8 @@ class DeviceViewModelTest {
             val device = viewModel()
 
             device.find()
+            advanceUntilIdle()
+            bluetooth.proceed()
             advanceUntilIdle()
 
             sent(DeviceIntent.FindBridges)
@@ -597,6 +616,8 @@ class DeviceViewModelTest {
 
             device.pick("44:C0")
             advanceUntilIdle()
+            bluetooth.proceed()
+            advanceUntilIdle()
 
             // Location waits for Start or the Map tab: connecting needs no position.
             sent(DeviceIntent.Connect("44:C0"))
@@ -611,6 +632,8 @@ class DeviceViewModelTest {
             val device = viewModel()
 
             device.find()
+            advanceUntilIdle()
+            bluetooth.proceed()
             advanceUntilIdle()
 
             sent(DeviceIntent.FindBridges)
@@ -965,6 +988,7 @@ class DeviceViewModelTest {
     fun `device view model sends one find devices when tapped again during a held request`() =
         runTest(dispatcher) {
             // A USB dialog lost out of sight holds the request back, so the operator taps again.
+            // Each tap gives up the request held, so its message shows again and is answered again.
             bluetoothReads(Grant.NotAsked)
             val answer = CompletableDeferred<Grant>()
             whenever { gate.request(AppPermission.Bluetooth) }.doSuspendableAnswer { answer.await() }
@@ -972,6 +996,8 @@ class DeviceViewModelTest {
 
             repeat(3) {
                 device.find()
+                advanceUntilIdle()
+                bluetooth.proceed()
                 advanceUntilIdle()
             }
             answer.complete(Grant.Granted)
@@ -991,6 +1017,8 @@ class DeviceViewModelTest {
             val device = viewModel()
 
             device.find()
+            advanceUntilIdle()
+            bluetooth.proceed()
             advanceUntilIdle()
             device.connectUsb()
             advanceUntilIdle()
@@ -1053,12 +1081,148 @@ class DeviceViewModelTest {
 
             device.find()
             advanceUntilIdle()
+            bluetooth.proceed()
+            advanceUntilIdle()
             permissions.value = bluetoothGranted()
             advanceUntilIdle()
             answer.complete(Grant.Granted)
             advanceUntilIdle()
 
             sentAlone(DeviceIntent.FindBridges)
+        }
+
+    @Test
+    fun `device view model says why and sends nothing when find is tapped and bluetooth was never asked`() =
+        runTest(dispatcher) {
+            bluetoothReads(Grant.NotAsked)
+            val device = viewModel()
+
+            device.find()
+            advanceUntilIdle()
+
+            // The survey needs the grant, so it waits for the message's answer.
+            assertTrue(bluetooth.explaining.value)
+            verify(core, never()).send(any())
+            verifyBlocking(gate, never()) { request(any()) }
+        }
+
+    @Test
+    fun `device view model sends find devices and asks nothing when bluetooth message is answered no thanks`() =
+        runTest(dispatcher) {
+            bluetoothReads(Grant.NotAsked)
+            bluetoothSkipHolds()
+            val device = viewModel()
+
+            device.find()
+            advanceUntilIdle()
+            bluetooth.noThanks()
+            advanceUntilIdle()
+
+            // The radio's refusal comes back as the model's problem, which offers ALLOW BLUETOOTH.
+            sentAlone(DeviceIntent.FindBridges)
+            verify(skipped).skip(AppPermission.Bluetooth)
+            verifyBlocking(gate, never()) { request(any()) }
+        }
+
+    @Test
+    fun `device view model sends connect and asks nothing when bluetooth message is answered no thanks on a pick`() =
+        runTest(dispatcher) {
+            bluetoothReads(Grant.NotAsked)
+            bluetoothSkipHolds()
+            val device = viewModel()
+
+            device.pick("44:C0")
+            advanceUntilIdle()
+            assertTrue(bluetooth.explaining.value)
+            bluetooth.noThanks()
+            advanceUntilIdle()
+
+            sentAlone(DeviceIntent.Connect("44:C0"))
+            verify(skipped).skip(AppPermission.Bluetooth)
+            verifyBlocking(gate, never()) { request(any()) }
+        }
+
+    @Test
+    fun `device view model retries and asks nothing when bluetooth message is answered no thanks on try again`() =
+        runTest(dispatcher) {
+            bluetoothReads(Grant.NotAsked)
+            bluetoothSkipHolds()
+            val connect = connectModel(problem = problem(Remedy.RETRY, bridge = "44:C0"))
+            val device = viewModel(finding(deviceModel(connect = connect)))
+
+            device.remedy(RemedyButton.TryAgain)
+            advanceUntilIdle()
+            assertTrue(bluetooth.explaining.value)
+            bluetooth.noThanks()
+            advanceUntilIdle()
+
+            sentAlone(DeviceIntent.Connect("44:C0"))
+            verify(skipped).skip(AppPermission.Bluetooth)
+            verifyBlocking(gate, never()) { request(any()) }
+        }
+
+    @Test
+    fun `device view model sends find devices and says why again when bluetooth message is dismissed`() =
+        runTest(dispatcher) {
+            bluetoothReads(Grant.NotAsked)
+            val device = viewModel()
+
+            device.find()
+            advanceUntilIdle()
+            bluetooth.dismissed()
+            advanceUntilIdle()
+
+            sentAlone(DeviceIntent.FindBridges)
+            verify(skipped, never()).skip(any())
+            verifyBlocking(gate, never()) { request(any()) }
+
+            // A stray swipe silences nothing: the next FIND DEVICES says why again.
+            device.find()
+            advanceUntilIdle()
+
+            assertTrue(bluetooth.explaining.value)
+        }
+
+    @Test
+    fun `device view model asks android directly when allow bluetooth is tapped after no thanks`() =
+        runTest(dispatcher) {
+            bluetoothReads(Grant.NotAsked)
+            bluetoothSkipHolds()
+            whenever { gate.request(AppPermission.Bluetooth) }.thenReturn(Grant.Denied)
+            val device = viewModel()
+            device.find()
+            advanceUntilIdle()
+            bluetooth.noThanks()
+            advanceUntilIdle()
+            // The radio refused the survey, and the model offers ALLOW BLUETOOTH.
+            models.value = finding(deviceModel(connect = connectModel(problem = problem(Remedy.GRANT_BLUETOOTH))))
+            advanceUntilIdle()
+
+            device.remedy(RemedyButton.Allow)
+            advanceUntilIdle()
+
+            // The button names the permission and the problem's line says why, so no message.
+            assertFalse(bluetooth.explaining.value)
+            verifyBlocking(gate, times(1)) { request(AppPermission.Bluetooth) }
+        }
+
+    @Test
+    fun `device view model closes bluetooth message and sends connect usb alone when usb is connected`() =
+        runTest(dispatcher) {
+            bluetoothReads(Grant.NotAsked)
+            port.value = pluggedIn()
+            whenever { usb.connect() }.thenReturn(true)
+            val device = viewModel()
+            device.find()
+            advanceUntilIdle()
+            assertTrue(bluetooth.explaining.value)
+
+            device.connectUsb()
+            advanceUntilIdle()
+
+            assertFalse(bluetooth.explaining.value)
+            sentAlone(DeviceIntent.ConnectUsb)
+            verifyBlocking(gate, never()) { request(any()) }
         }
 
     /** The model's UPDATE: [offer], [running] and [outcome], each absent unless a test gives it. */

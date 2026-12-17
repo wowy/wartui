@@ -276,13 +276,13 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   USB dialog included, since a prompt opened over that dialog leaves it out of reach. Its
   `LocationPrompter` asks for location only on an operator's action that needs it (Start, Start
   without a fix, opening the Map tab and keep for offline's REFRESH), never at launch and never on a
-  model change: a device connects at launch and wants location with nobody having acted. It and
-  `NotificationPrompter` share `PermissionPrompter`, which says why before Android's dialog.
-  Connect asks for Bluetooth only. Package `platform/usb` is the phone's USB port: `PlatformUsbGate`
-  asks for the device, hands its descriptor to the binding's `UsbPorts` through `PortsSink`,
-  detaches it as the cable goes, and attaches a replugged one by itself while the app core's link is
-  over USB. It meets Android only through `UsbHost` (`AndroidUsbHost`), and which device is on the
-  port is its state, never the model's. The host numbers each plug (`PlugNumbers`), since Android
+  model change: a device connects at launch and wants location with nobody having acted. It,
+  `NotificationPrompter` and `BluetoothPrompter` share `PermissionPrompter`, which says why before
+  Android's dialog. Connecting asks for Bluetooth only, through `BluetoothPrompter`. Package
+  `platform/usb` is the phone's USB port: `PlatformUsbGate` asks for the device, hands its
+  descriptor to the binding's `UsbPorts` through `PortsSink`, detaches it as the cable goes, and
+  attaches a replugged one by itself while the app core's link is over USB. It meets Android only
+  through `UsbHost` (`AndroidUsbHost`), and which device is on the port is its state, never the model's. The host numbers each plug (`PlugNumbers`), since Android
   may give a replugged device the id it had. `UsbAutoConnect` connects a device Android already lets
   the app use, once a plug, while no device is connected, and asks for nothing. The other adapters
   the core starts with each sit behind an interface the project owns, so their rules run in JVM tests:

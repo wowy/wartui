@@ -383,7 +383,7 @@ with nobody having acted, so that asks for nothing.
 
 | Permission | Why | When it is asked |
 |---|---|---|
-| `BLUETOOTH_SCAN`, `BLUETOOTH_CONNECT` | To find the device and link to it. The scan is declared `neverForLocation`. | FIND DEVICES, a tap on a device or TRY AGAIN, while never asked; afterwards ALLOW BLUETOOTH. SIMULATE asks nothing. |
+| `BLUETOOTH_SCAN`, `BLUETOOTH_CONNECT` | To find the device and link to it. The scan is declared `neverForLocation`. | FIND DEVICES, a tap on a device or TRY AGAIN, while never asked. A message saying why comes first: CONTINUE opens Android's dialog, NO THANKS asks nothing until Settings' SHOW SKIPPED MESSAGES AGAIN, and swiping the message away answers nothing. Either way the action goes on, and without the grant the Device tab offers ALLOW BLUETOOTH, which asks Android directly. SIMULATE asks nothing. |
 | `ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION` | The phone's location places a capture's rows where the device has no receiver, and centers keep for offline. Only precise location feeds the capture. Nothing runs location in the background. | Start, Start without a fix, opening the Map tab and keep for offline's REFRESH, while never asked. A message saying why comes first: CONTINUE opens Android's dialog, NO THANKS asks nothing until Settings' SHOW SKIPPED MESSAGES AGAIN, and swiping the message away answers nothing. The Scan tab's GRANT LOCATION or ALLOW PRECISE LOCATION ask Android directly. Connecting asks for Bluetooth only. |
 | `POST_NOTIFICATIONS` | The notification of a capture or an update. Each runs without it. | Start and Start without a fix, after location, and UPDATE's confirm, while never asked. A message saying why comes first: CONTINUE opens Android's dialog, NO THANKS asks nothing until Settings' SHOW SKIPPED MESSAGES AGAIN, and swiping the message away answers nothing. |
 | The device on USB | To use the device over a cable. It is Android's grant of that one device, not a permission in the app's settings, and Android may ask again after the device is unplugged. | CONNECT on `device on USB` or TRY AGAIN after a USB problem, and a cable plugged back in while the link is over USB, whenever Android has not granted the device. Accepting Android's offer to open Wartui grants it too. |
@@ -393,10 +393,10 @@ with nobody having acted, so that asks for nothing.
 | `INTERNET` | Street tiles, WDGWars territories and uploads. | Never: it is not a runtime permission. |
 
 An action asks only until the operator answers: a dismissed dialog answers nothing, so the next
-action asks again. The messages before location's and notifications' dialogs work the same way
-when swiped away. NO THANKS on one is kept on the phone, so it stays down until SHOW SKIPPED
-MESSAGES AGAIN, in the Settings tab's phone box, shows it the next time Wartui asks. After a
-refusal, the remedy buttons above are the way back.
+action asks again. The messages before each dialog work the same way when swiped away. NO THANKS
+on one is kept on the phone, so it stays down until SHOW SKIPPED MESSAGES AGAIN, in the Settings
+tab's phone box, shows it the next time Wartui asks. After a refusal, the remedy buttons above are
+the way back.
 
 Wartui asks for no storage permission: SAVE TO goes through Android's own file picker.
 

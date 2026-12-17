@@ -28,6 +28,7 @@ import racing.deadbear.wartui.core.Stage
 import racing.deadbear.wartui.core.UpdateOffer
 import racing.deadbear.wartui.core.WartuiIntent
 import racing.deadbear.wartui.platform.permissions.AppPermission
+import racing.deadbear.wartui.platform.permissions.BluetoothPrompter
 import racing.deadbear.wartui.platform.permissions.Grant
 import racing.deadbear.wartui.platform.permissions.NotificationPrompter
 import racing.deadbear.wartui.platform.permissions.PermissionGate
@@ -45,12 +46,13 @@ import racing.deadbear.wartui.platform.usb.UsbState
  * its YES reads the model again before sending.
  *
  * Only an operator's action asks for a permission. FIND DEVICES, a tap on a device and a retry
- * ask for Bluetooth while it was never asked, then send their intent whatever the answer: a
- * refusal comes back as the model's problem, which offers ALLOW BLUETOOTH. Nothing here asks for
- * location, which waits for Start or the Map tab (`LocationPrompter`), and SIMULATE asks nothing.
- * UPDATE's YES asks for notifications through [notifications] once it sends the update, as Start
- * does, so the update's notification shows in the shade. The prompter says why before Android's
- * dialog, and the update runs whatever the operator answers to either.
+ * ask for Bluetooth through [bluetooth] while it was never asked, after a message saying why, then
+ * send their intent whatever the answer. NO THANKS, a swipe or a refusal still sends it, and the
+ * radio's refusal comes back as the model's problem, which offers ALLOW BLUETOOTH. Nothing here
+ * asks for location, which waits for Start or the Map tab (`LocationPrompter`), and SIMULATE asks
+ * nothing. UPDATE's YES asks for notifications through [notifications] once it sends the update,
+ * as Start does, so the update's notification shows in the shade. Each prompter says why before
+ * Android's dialog, and the update runs whatever the operator answers to either.
  * Nothing is sent at construction either: the core connects a remembered device itself, and
  * `UsbAutoConnect` a device on USB that is granted already, for the process rather than this tab.
  *
@@ -75,6 +77,7 @@ import racing.deadbear.wartui.platform.usb.UsbState
 class DeviceViewModel(
     private val core: AppCore,
     private val gate: PermissionGate,
+    private val bluetooth: BluetoothPrompter,
     private val notifications: NotificationPrompter,
     private val usb: UsbGate,
     private val screens: SystemScreens,
@@ -117,7 +120,7 @@ class DeviceViewModel(
 
     fun find() {
         choose(Choosing.Bluetooth) {
-            askBluetoothIfNeverAsked()
+            bluetooth.onAction()
             send(DeviceIntent.FindBridges)
         }
     }
@@ -125,7 +128,7 @@ class DeviceViewModel(
     /** Connect to the nearby device keyed [key]. */
     fun pick(key: String) {
         choose(Choosing.Bluetooth) {
-            askBluetoothIfNeverAsked()
+            bluetooth.onAction()
             send(DeviceIntent.Connect(key))
         }
     }
@@ -323,12 +326,8 @@ class DeviceViewModel(
     private fun waiting(choosing: Choosing): Boolean = choice?.let { it.choosing == choosing && it.wait.isActive } ?: false
 
     private suspend fun retry(bridge: String?) {
-        askBluetoothIfNeverAsked()
+        bluetooth.onAction()
         send(bridge?.let { DeviceIntent.Connect(it) } ?: DeviceIntent.FindBridges)
-    }
-
-    private suspend fun askBluetoothIfNeverAsked() {
-        if (gate.state.value.bluetooth == Grant.NotAsked) gate.request(AppPermission.Bluetooth)
     }
 
     private fun send(intent: DeviceIntent) = core.send(WartuiIntent.Device(intent))
