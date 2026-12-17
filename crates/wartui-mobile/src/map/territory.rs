@@ -2469,7 +2469,7 @@ mod tests {
             assert_eq!(
                 model.keep_told,
                 Some(TextLine::new(
-                    "no position yet to refresh the territories around",
+                    "no position yet to refresh the territories around; try again in a moment",
                     Tone::Warning
                 ))
             );

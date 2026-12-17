@@ -458,6 +458,22 @@ async fn map_model_gives_here_from_the_feed_when_no_bridge_is_connected() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn app_wants_location_when_keep_box_is_shown() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let app = App::start(deps(dir.path(), Some(FixFeed::new(DEFAULT_MAX_AGE))));
+    assert!(!app.model().value.wants.location, "no device, and the map hidden");
+
+    send(&app, MapIntent::KeepShown(true));
+    let shown = until(&app, |model| model.wants.location).await.value;
+    send(&app, MapIntent::KeepShown(false));
+    let hidden = until(&app, |model| !model.wants.location).await.value;
+
+    assert_eq!(shown.stage, Stage::NoBridge);
+    assert_eq!(hidden.stage, Stage::NoBridge);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn app_builds_same_trail_live_and_saved_when_capture_stops() {
     let dir = tempfile::tempdir().expect("temp dir");
     let feed = FixFeed::new(DEFAULT_MAX_AGE);
@@ -1615,7 +1631,10 @@ async fn territory_keep_asks_nothing_and_says_so_when_no_position() {
 
     assert_eq!(
         model.keep_told,
-        Some(TextLine::new("no position yet to refresh the territories around", Tone::Warning))
+        Some(TextLine::new(
+            "no position yet to refresh the territories around; try again in a moment",
+            Tone::Warning
+        ))
     );
     assert_eq!(model.keep_progress, None);
     assert_eq!(site.asked(), 0);
@@ -1797,6 +1816,23 @@ async fn territory_keep_runs_when_map_hidden_or_zoomed_out() {
     assert_eq!(model.keep_told, Some(TextLine::new("refreshed 0 cells within 80 km", Tone::Ok)));
     assert_eq!(site.boxes(), ["-32,-1,-29,2"]);
     assert!(fetched_at(dir.path(), 0, -31).is_some());
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn territory_keep_asks_around_phone_fix_when_keep_box_is_shown() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let site = Site::answering();
+    let feed = FixFeed::new(DEFAULT_MAX_AGE);
+    let app = keeping_app(dir.path(), &site, &feed);
+    send(&app, MapIntent::KeepShown(true));
+    until(&app, |model| model.wants.location).await;
+
+    keep(&app, &feed, KeepRadius::Small);
+    let model = territory(&app, |model| model.keep_told.is_some()).await;
+
+    assert_eq!(model.keep_told, Some(TextLine::new("refreshed 0 cells within 80 km", Tone::Ok)));
+    assert_eq!(site.boxes(), ["-32,-1,-29,2"]);
     app.shutdown().await;
 }
 

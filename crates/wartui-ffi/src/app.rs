@@ -963,6 +963,9 @@ pub enum MapIntent {
     /// The map is on screen, or not. The trail is read, and territories asked for, only while it
     /// is.
     Visible(bool),
+    /// The keep-for-offline box is on screen, or not. The core wants the phone's location while it
+    /// is, so REFRESH has a position to center on.
+    KeepShown(bool),
     /// Show the capture with this file name, or with `None` return to the default.
     Show { capture: Option<String> },
     /// The territory overlay's preferences, which the phone keeps: sent at start and on each

@@ -825,6 +825,8 @@ enum UpdateTask {
 struct MapShown {
     /// The map is on screen.
     visible: bool,
+    /// The keep-for-offline box is on screen.
+    keep_shown: bool,
     /// How many times it has come on screen.
     shows: u32,
     /// The trail's epoch: it moves whenever `shown` changes.
@@ -900,6 +902,7 @@ impl Core {
             ticket: 0,
             map: MapShown {
                 visible: false,
+                keep_shown: false,
                 shows: 0,
                 epoch: map::FIRST_EPOCH,
                 shown: None,
@@ -936,7 +939,10 @@ impl Core {
         let running = self.update_running();
         AppModel {
             stage,
-            wants: Wants { location: wants.location || self.map.visible, ..wants },
+            wants: Wants {
+                location: wants.location || self.map.visible || self.map.keep_shown,
+                ..wants
+            },
             link: LinkModel {
                 kind: self.over,
                 up: self.view.as_ref().is_some_and(|view| view.link.up),
@@ -2301,6 +2307,7 @@ impl Core {
                 let ask = self.overlay.visible(visible, Instant::now());
                 self.spawn_territory(ask);
             }
+            MapIntent::KeepShown(shown) => self.map.keep_shown = shown,
             MapIntent::Show { capture: None } => {
                 self.map.pinned = false;
                 self.pick_map();

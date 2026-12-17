@@ -86,7 +86,8 @@ pub const KEEP_STARTING: &str = "starting";
 pub const KEEP_CANCELED: &str = "refreshing the territories for offline use was canceled";
 
 /// A keep was asked for with no position to center it on.
-pub const KEEP_NO_POSITION: &str = "no position yet to refresh the territories around";
+pub const KEEP_NO_POSITION: &str =
+    "no position yet to refresh the territories around; try again in a moment";
 
 /// One of KEEP FOR OFFLINE's radii: `50 mi` with feet, `80 km` with meters.
 #[must_use]

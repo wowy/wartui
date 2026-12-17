@@ -437,5 +437,11 @@ private fun MapPageKeepFailedPreview() {
 @Preview(widthDp = 411, heightDp = 1400)
 @Composable
 private fun MapPageKeepNoPositionPreview() {
-    KeepPreview(keepTold = TextLine("no position yet to refresh the territories around", Tone.WARNING))
+    KeepPreview(
+        keepTold =
+            TextLine(
+                "no position yet to refresh the territories around; try again in a moment",
+                Tone.WARNING,
+            ),
+    )
 }
