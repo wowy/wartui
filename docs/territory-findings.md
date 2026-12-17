@@ -428,6 +428,27 @@ of 24 scripted pans of a third to half a screen left the smaller window, each ne
 left the new edge blank for 0.4 to 0.6 s, with up to five frames over 33 ms per zoom. At 0.5 all 24
 stayed inside the window, and nothing was read.
 
+### Memory
+
+The tablet's total PSS at zoom 6 over the densest window, through 10 scripted pans each, from
+`dumpsys meminfo`:
+
+| `PAD` | Overlay off | Overlay on | Off again | Pans that read |
+| --- | --- | --- | --- | --- |
+| 0.5 | 232 to 244 MiB | 328 to 354 MiB, flat | 232 to 238 MiB | 0 of 10 |
+| 0.25 | 182 to 193 MiB | 284 to 387 MiB, climbing | 199 to 209 MiB | 10 of 10 |
+
+Each row is its own install, so their baselines differ. At 0.5 the overlay costs a steady 95 MiB
+or so, nearly all of it native heap: MapLibre's index of the padded window's polygons. It does not
+grow across pans, and turning the overlay off frees it. That misses the budget of 64 MiB, and the
+operator accepted it: the whole app stays near 340 MiB on a 3.7 GB device, and sparser views cost
+less.
+
+A smaller window does not save memory. At 0.25 it holds fewer cells, but every pan reads again,
+and each read brings a new text, a new index and old tiles still to be freed, so the overlay's cost
+climbed from about 100 to 200 MiB over the 10 pans. #767's source, which holds only the tiles
+drawn, is what would cut it.
+
 ### Rest to screen
 
 Merged below zoom 7.5, `PAD = 0.5`, over rests that each needed a read:
@@ -486,12 +507,11 @@ file. The tablet's loading fetches of up to 36 tiles waited 381 to 962 ms on the
 | `MERGE_ZOOM` | 7.5 | The grid and outlines start there, where they read as lines. Below it merging halves the polygons and looks fitting for that far out. |
 | `TAP_ZOOM` | 9 | Aimed taps land 9 or 10 times in 10 there. |
 | `CELL_CAP` | 60,000 cells | At least 1.25 times the densest padded read at zoom 6 on the widest view, 40,556 cells. |
-| `PAD` | 0.5 | At 0.25 an ordinary pan leaves the window and its edge stays blank. |
+| `PAD` | 0.5 | At 0.25 an ordinary pan leaves the window, its edge stays blank, and memory climbs. |
 | `MAX_SIDE`, `MAX_STORED_CELLS` | 8°, 160,000 | Unchanged: nothing measured here calls for a change. |
 
 ### Not measured
 
-- **Memory.** The frame runs sampled no memory, so the memory budget is unchecked.
 - **The largest fetch**, an 8° × 8° keep for offline use, and its import's frames.
 - **Mobile data on more than one device**, and Wi-Fi on the Pixel 8.
 - **Minnesota, and the Netherlands and the Ruhr**, beyond loading them: every sweep was over the
