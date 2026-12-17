@@ -42,8 +42,14 @@
 //!   (`crates/wartui-ffi/package/build.sh`), and the app names their directory in
 //!   `SQLITE_TMPDIR` (`crates/wartui-ffi/src/temp.rs`).
 //!
+//! Every source competes for a window's row: the fold has no source filter, so the strongest
+//! positioned sighting wins whichever source heard it, a node or a receiver on the host, and a
+//! network only a host source heard is exported like any other. Two sources never deduplicate each
+//! other in the store (`docs/sources.md` § "Deduplication"), so the fold is where their sightings
+//! of one network meet.
+//!
 //! The [`ExportSummary`] counts are exact, because the fold walks networks in order and knows where
-//! each begins. Their cost is the slot and position-source columns riding through the sort
+//! each begins. Their cost is the slot, source and position-source columns riding through the sort
 //! ([`SELECT_SIGHTINGS`]).
 //!
 //! WiGLE rejects files without two details: a zero-padded timestamp (`2026-05-01 13:34:37`, where
@@ -71,12 +77,18 @@
 //! what a network sent before it was excluded mid-run; removing the exclusion brings them back to
 //! `export`, and to an upload only with `--resend`, because they sit behind the cutoff.
 //!
-//! The columns v1.6 added over v1.4 are derived or blank, never stored. `Frequency` is a function
-//! of the stored channel. `RCOIs` and `MfgrId` carry a Passpoint access point's roaming consortium
-//! identifiers and a BLE advertiser's manufacturer identifier. They are blank when the capture
-//! holds none: the store's NULL becomes a blank without claiming the beacon carried nothing. A BLE
-//! row's `Frequency` is blank on purpose: WiGLE wants a Bluetooth class-of-device code there, which
-//! only an active inquiry produces, and a node never transmits while scanning.
+//! `Channel` is the stored channel number within its band, and `Frequency` the stored `freq_mhz`,
+//! as WiGLE's v1.6 format defines them ("Integer channel value for the observed signal", "Integer
+//! center frequency value in MHz for the observed signal"). So a 6 GHz row carries its own channel
+//! number, `37` beside `6135`. A band is read from the frequency, never the channel number, which a
+//! 6 GHz channel shares with a 2.4 or 5 GHz one (`docs/sources.md` § "In the store"), so the
+//! summary's bands read it too. A NULL frequency is no known band, and a blank `Frequency`.
+//!
+//! `RCOIs` and `MfgrId` carry a Passpoint access point's roaming consortium identifiers and a BLE
+//! advertiser's manufacturer identifier. They are blank when the capture holds none: the store's
+//! NULL becomes a blank without claiming the beacon carried nothing. A BLE row's `Frequency` is
+//! blank on purpose: WiGLE wants a Bluetooth class-of-device code there, which only an active
+//! inquiry produces, and a node never transmits while scanning.
 
 use std::collections::HashSet;
 use std::io::Write;
@@ -86,9 +98,8 @@ use rusqlite::{Connection, Row, Statement};
 use wartui_proto::beacon::{rcoi_text, visible_ssid};
 use wartui_proto::bus::{MAX_SLOTS, RecordKind, Slot};
 use wartui_proto::mac::{self, Mac};
-use wartui_proto::plan::{Band, ChannelInfo, channel_info};
 
-use crate::record::ssid_text;
+use crate::record::{SourceId, SourceKind, SourceRadio, ssid_text};
 use crate::store::{UploadSite, kind_name, parse_kind};
 
 /// The pre-header WiGLE reads for provenance, then the column header.
@@ -150,7 +161,7 @@ impl Default for ExportFilter {
 
 /// What an export did.
 ///
-/// Kind, band, position, slot and time-span totals cover accepted Wi-Fi and BLE sightings,
+/// Kind, band, position, slot, source and time-span totals cover accepted Wi-Fi and BLE sightings,
 /// including unpositioned ones. Skipped sightings count only in their diagnostic and `last_id`.
 /// Channel-zero diagnostics cover all Wi-Fi sightings, including invalid addresses, so diagnostic
 /// counts can overlap. Neither diagnostic counts CSV rows or distinct networks. Totaled over a
@@ -187,6 +198,9 @@ pub struct ExportSummary {
     /// Sightings per slot, sorted by slot. A sighting whose stored slot does not read as one
     /// counts in every other total and in no slot's.
     pub nodes: Vec<NodeStats>,
+    /// Sightings per source, sorted by id. A sighting counts in its source's total whether or not
+    /// its slot reads as one, so the fleet's total covers every node's sightings.
+    pub sources: Vec<SourceStats>,
     /// The earliest sighting's receive time, in unix milliseconds, or `None` with no sightings.
     pub first_rx: Option<i64>,
     /// The latest sighting's receive time, in unix milliseconds.
@@ -197,7 +211,8 @@ pub struct ExportSummary {
 
 impl ExportSummary {
     /// Add `other`, another part of a split export, to this one: counts sum, the time span widens
-    /// to cover both, `last_id` is the higher, and each slot's sightings sum, kept in slot order.
+    /// to cover both, `last_id` is the higher, and each slot's and each source's sightings sum,
+    /// kept in slot and id order. A source's kind and radio come from whichever part read its row.
     pub fn absorb(&mut self, other: &ExportSummary) {
         self.rows += other.rows;
         self.unpositioned += other.unpositioned;
@@ -209,6 +224,7 @@ impl ExportSummary {
         self.ble.absorb(other.ble);
         self.wifi_bands.ghz2_4 += other.wifi_bands.ghz2_4;
         self.wifi_bands.ghz5 += other.wifi_bands.ghz5;
+        self.wifi_bands.ghz6 += other.wifi_bands.ghz6;
         self.wifi_bands.other += other.wifi_bands.other;
         self.positions.gps += other.positions.gps;
         self.positions.platform += other.positions.platform;
@@ -221,6 +237,18 @@ impl ExportSummary {
                     self.nodes[at].ble += node.ble;
                 }
                 Err(at) => self.nodes.insert(at, node.clone()),
+            }
+        }
+        for source in &other.sources {
+            match self.sources.binary_search_by_key(&source.id, |mine| mine.id) {
+                Ok(at) => {
+                    let mine = &mut self.sources[at];
+                    mine.wifi += source.wifi;
+                    mine.ble += source.ble;
+                    mine.kind = mine.kind.or(source.kind);
+                    mine.radio = mine.radio.or(source.radio);
+                }
+                Err(at) => self.sources.insert(at, source.clone()),
             }
         }
         self.first_rx = lowest(self.first_rx, other.first_rx);
@@ -262,14 +290,17 @@ impl KindStats {
     }
 }
 
-/// Wi-Fi networks per band, each counted once in every band it was heard on.
+/// Wi-Fi networks per band, each counted once in every band it was heard on. A band is read from
+/// the stored frequency, since a 6 GHz channel number is also a 2.4 or 5 GHz one.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Bands {
-    /// 2.4 GHz channels in the scan table.
+    /// 2.4 GHz: 2400 to 2500 MHz.
     pub ghz2_4: u64,
-    /// 5 GHz channels in the scan table.
+    /// 5 GHz: 4900 to 5900 MHz.
     pub ghz5: u64,
-    /// Any channel outside the scan table.
+    /// 6 GHz: 5925 to 7125 MHz.
+    pub ghz6: u64,
+    /// No known band: no stored frequency, or one outside the three bands.
     pub other: u64,
 }
 
@@ -294,6 +325,22 @@ pub struct NodeStats {
     /// Wi-Fi sightings it reported.
     pub wifi: u64,
     /// Bluetooth sightings it reported.
+    pub ble: u64,
+}
+
+/// One source's sightings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceStats {
+    /// The `source` row the sightings name.
+    pub id: SourceId,
+    /// Who the source is, or `None` when the capture holds no row for it: `observation.source`
+    /// carries no foreign key, so a sighting outlives a lost batch that held its row.
+    pub kind: Option<SourceKind>,
+    /// What it hears with. `None` for the fleet, whose nodes do both, and for a source with no row.
+    pub radio: Option<SourceRadio>,
+    /// Wi-Fi sightings it heard.
+    pub wifi: u64,
+    /// Bluetooth sightings it heard.
     pub ble: u64,
 }
 
@@ -340,7 +387,7 @@ pub fn wigle_csv<W: Write>(
         let mut window: Option<Window> = None;
 
         while let Some(row) = rows.next()? {
-            let (slot, pos_source, id) = heard_by(row)?;
+            let (slot, source, pos_source, id) = heard_by(row)?;
             let Some(mut candidate) = Candidate::of(row)? else {
                 tally.skip(id);
                 continue;
@@ -364,7 +411,7 @@ pub fn wigle_csv<W: Write>(
             let new_network = window
                 .as_ref()
                 .is_none_or(|w| w.best.bssid != candidate.bssid || w.best.kind != candidate.kind);
-            tally.see(&candidate, new_network, slot, pos_source, id);
+            tally.see(&candidate, new_network, slot, source, pos_source, id);
             let opens_window = new_network
                 || window.as_ref().is_some_and(|w| match recapture_ms {
                     // No fold: each sighting is a window of its own.
@@ -400,19 +447,41 @@ pub fn wigle_csv<W: Write>(
         while let Some(row) = rows.next()? {
             // Every row here was written by `close` with `kind_name`, so it parses.
             let Some(best) = Candidate::of(row)? else { continue };
-            write_row(&Window { first_seen: row.get(13)?, best }, out)?;
+            write_row(&Window { first_seen: row.get(14)?, best }, out)?;
         }
     }
     tx.execute_batch("DROP TABLE temp.export_row")?;
+    // In the walk's transaction, so a source row is read from the snapshot its sightings came from.
+    let known = sources(&tx)?;
     tx.commit()?;
-    Ok(tally.finish())
+    Ok(tally.finish(&known))
+}
+
+/// Each `source` row's id, kind and radio. A row whose id or kind does not read is left out, and
+/// its sightings count under a source with neither.
+fn sources(
+    conn: &Connection,
+) -> rusqlite::Result<Vec<(SourceId, SourceKind, Option<SourceRadio>)>> {
+    let mut stmt = conn.prepare("SELECT id, kind, radio FROM source")?;
+    let mut rows = stmt.query([])?;
+    let mut known = Vec::new();
+    while let Some(row) = rows.next()? {
+        let id = row.get_ref(0)?.as_i64().ok().and_then(|id| u32::try_from(id).ok());
+        let kind = row.get_ref(1)?.as_str().ok().and_then(SourceKind::parse);
+        let radio = row.get_ref(2)?.as_str_or_null().ok().flatten().and_then(SourceRadio::parse);
+        if let (Some(id), Some(kind)) = (id, kind) {
+            known.push((SourceId(id), kind, radio));
+        }
+    }
+    Ok(known)
 }
 
 /// Counts what the export walked over, for its [`ExportSummary`].
 ///
 /// Exact, because the fold walks networks (address and kind) in order and says where each begins.
-/// Memory is bounded by the bus, not the capture: one count pair per slot, and band bits reset per
-/// network. Nothing allocates per sighting.
+/// Memory is bounded by the bus and the capture's sources, not its sightings: one count pair per
+/// slot, one per source, of which a capture holds a handful, and band bits reset per network.
+/// Nothing allocates per sighting: a source's pair is pushed once, at its first sighting.
 #[derive(Default)]
 struct Tally {
     summary: ExportSummary,
@@ -420,16 +489,19 @@ struct Tally {
     bands: u8,
     /// Wi-Fi and BLE sightings per slot, indexed by [`Slot::as_u8`].
     slots: [(u64, u64); MAX_SLOTS],
+    /// Wi-Fi and BLE sightings per source, in the order each was first heard.
+    sources: Vec<(SourceId, u64, u64)>,
 }
 
 impl Tally {
-    /// Count one sighting, the first of its network when `new_network`, heard from `slot`,
-    /// positioned by the `pos_source` code [`SELECT_SIGHTINGS`] gives it, stored as `id`.
+    /// Count one sighting, the first of its network when `new_network`, heard by `source` from
+    /// `slot`, positioned by the `pos_source` code [`SELECT_SIGHTINGS`] gives it, stored as `id`.
     fn see(
         &mut self,
         c: &Candidate,
         new_network: bool,
         slot: Option<Slot>,
+        source: Option<SourceId>,
         pos_source: i64,
         id: i64,
     ) {
@@ -442,9 +514,10 @@ impl Tally {
             stats.networks += 1;
         }
         if !ble {
-            let (bit, count) = match info(c.channel).map(|i| i.band) {
-                Some(Band::Ghz2_4) => (1, &mut summary.wifi_bands.ghz2_4),
-                Some(Band::Ghz5) => (2, &mut summary.wifi_bands.ghz5),
+            let (bit, count) = match wifi_band(c.freq_mhz) {
+                Some(WifiBand::Ghz2_4) => (1, &mut summary.wifi_bands.ghz2_4),
+                Some(WifiBand::Ghz5) => (2, &mut summary.wifi_bands.ghz5),
+                Some(WifiBand::Ghz6) => (8, &mut summary.wifi_bands.ghz6),
                 None => (4, &mut summary.wifi_bands.other),
             };
             if self.bands & bit == 0 {
@@ -466,6 +539,21 @@ impl Tally {
                 *wifi += 1;
             }
         }
+        if let Some(source) = source {
+            let at = match self.sources.iter().position(|(id, ..)| *id == source) {
+                Some(at) => at,
+                None => {
+                    self.sources.push((source, 0, 0));
+                    self.sources.len() - 1
+                }
+            };
+            let (_, wifi, ble_count) = &mut self.sources[at];
+            if ble {
+                *ble_count += 1;
+            } else {
+                *wifi += 1;
+            }
+        }
         summary.first_rx = Some(summary.first_rx.map_or(c.rx_at, |t| t.min(c.rx_at)));
         summary.last_rx = Some(summary.last_rx.map_or(c.rx_at, |t| t.max(c.rx_at)));
         summary.last_id = Some(summary.last_id.map_or(id, |t| t.max(id)));
@@ -479,8 +567,9 @@ impl Tally {
         summary.last_id = Some(summary.last_id.map_or(id, |t| t.max(id)));
     }
 
-    /// The summary, with a [`NodeStats`] for each slot that reported, in slot order.
-    fn finish(self) -> ExportSummary {
+    /// The summary, with a [`NodeStats`] for each slot that reported, in slot order, and a
+    /// [`SourceStats`] for each source heard, in id order, named by its row in `known`.
+    fn finish(self, known: &[(SourceId, SourceKind, Option<SourceRadio>)]) -> ExportSummary {
         let mut summary = self.summary;
         summary.nodes = (0..)
             .zip(self.slots)
@@ -489,6 +578,21 @@ impl Tally {
                 Slot::from_u8(byte).map(|slot| NodeStats { slot, wifi, ble })
             })
             .collect();
+        summary.sources = self
+            .sources
+            .into_iter()
+            .map(|(id, wifi, ble)| {
+                let row = known.iter().find(|(known, ..)| *known == id);
+                SourceStats {
+                    id,
+                    kind: row.map(|(_, kind, _)| *kind),
+                    radio: row.and_then(|(.., radio)| *radio),
+                    wifi,
+                    ble,
+                }
+            })
+            .collect();
+        summary.sources.sort_unstable_by_key(|source| source.id);
         summary
     }
 }
@@ -507,6 +611,7 @@ fn close(
             best.ssid,
             best.security,
             best.channel,
+            best.freq_mhz,
             best.rssi,
             best.lat,
             best.lon,
@@ -540,12 +645,12 @@ macro_rules! after {
 }
 
 /// Every sighting in the filter, in fold order: address, kind, then time, with `id` breaking ties
-/// so the submitted sighting is deterministic. Columns 0 to 12 are a [`Candidate`], and the last
-/// three feed only the [`Tally`]. The position source arrives as `0` for `gps`, `1` for `static`,
+/// so the submitted sighting is deterministic. Columns 0 to 13 are a [`Candidate`], and the last
+/// four feed only the [`Tally`]. The position source arrives as `0` for `gps`, `1` for `static`,
 /// `3` for `platform` and `2` otherwise: every column rides through the whole-table sort, and a
 /// small integer is the narrowest a sort row carries. That measured a quarter of what the node and
 /// source columns cost the export, with the node a six-byte address. The slot column is its
-/// two-character text, left unconverted.
+/// two-character text, left unconverted, and the source its row's integer id.
 ///
 /// `?1` and `?2` are [`ExportFilter::after`] and [`ExportFilter::through`], or NULL for none. `?3`
 /// is the name of [`ExportFilter::after_uploads`]'s site, or NULL for none, read only when `?1` is
@@ -553,9 +658,11 @@ macro_rules! after {
 /// (`docs/store-io-findings.md`).
 const SELECT_SIGHTINGS: &str = concat!(
     r"
-SELECT bssid, ssid, security, channel, rssi, lat, lon, alt, accuracy, kind, rcoi, mfgr_id, rx_at,
+SELECT bssid, ssid, security, channel, freq_mhz, rssi, lat, lon, alt, accuracy, kind, rcoi,
+       mfgr_id, rx_at,
        o.slot,
        CASE pos_source WHEN 'gps' THEN 0 WHEN 'static' THEN 1 WHEN 'platform' THEN 3 ELSE 2 END,
+       o.source,
        o.id
 FROM observation o
 WHERE o.id > ",
@@ -588,21 +695,21 @@ pub fn bounds(conn: &Connection, filter: &ExportFilter) -> Result<(i64, i64), Ex
 const CREATE_EXPORT_ROWS: &str = r"
 DROP TABLE IF EXISTS temp.export_row;
 CREATE TEMP TABLE export_row (
-  bssid BLOB, ssid BLOB, security TEXT, channel INTEGER, rssi INTEGER,
+  bssid BLOB, ssid BLOB, security TEXT, channel INTEGER, freq_mhz INTEGER, rssi INTEGER,
   lat REAL, lon REAL, alt REAL, accuracy REAL, kind TEXT, rcoi BLOB, mfgr_id INTEGER,
   rx_at INTEGER, first_seen INTEGER
 );
 ";
 
 const INSERT_EXPORT_ROW: &str = "INSERT INTO temp.export_row VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, \
-?8, ?9, ?10, ?11, ?12, ?13, ?14)";
+?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)";
 
 /// One address's Wi-Fi and BLE windows can open at the same instant, so `kind` breaks that tie.
 /// With nothing folded, two nodes can also hear one network in the same millisecond, a row each.
 /// `rowid` breaks that one: rows are inserted in fold order, time then `id`, so the order is total.
 const SELECT_EXPORT_ROWS: &str = r"
-SELECT bssid, ssid, security, channel, rssi, lat, lon, alt, accuracy, kind, rcoi, mfgr_id, rx_at,
-       first_seen
+SELECT bssid, ssid, security, channel, freq_mhz, rssi, lat, lon, alt, accuracy, kind, rcoi,
+       mfgr_id, rx_at, first_seen
 FROM temp.export_row
 ORDER BY first_seen, bssid, kind, rowid
 ";
@@ -614,10 +721,11 @@ pub(crate) fn names_access_point(bssid: &Mac) -> bool {
 }
 
 /// The slot that heard a [`SELECT_SIGHTINGS`] row, `None` when its text names none, then its
-/// position source and its id.
-fn heard_by(row: &Row<'_>) -> rusqlite::Result<(Option<Slot>, i64, i64)> {
-    let slot = row.get_ref(13)?.as_str().ok().and_then(Slot::parse);
-    Ok((slot, row.get_ref(14)?.as_i64()?, row.get_ref(15)?.as_i64()?))
+/// source, `None` when it reads as no id, its position source and its id.
+fn heard_by(row: &Row<'_>) -> rusqlite::Result<(Option<Slot>, Option<SourceId>, i64, i64)> {
+    let slot = row.get_ref(14)?.as_str().ok().and_then(Slot::parse);
+    let source = row.get_ref(16)?.as_i64().ok().and_then(|id| u32::try_from(id).ok()).map(SourceId);
+    Ok((slot, source, row.get_ref(15)?.as_i64()?, row.get_ref(17)?.as_i64()?))
 }
 
 /// One sighting in flight through the fold, carrying all a submitted row needs, so the winner is
@@ -627,6 +735,7 @@ struct Candidate {
     ssid: Option<Vec<u8>>,
     security: String,
     channel: i64,
+    freq_mhz: Option<i64>,
     rssi: i64,
     lat: Option<f64>,
     lon: Option<f64>,
@@ -641,7 +750,7 @@ struct Candidate {
 impl Candidate {
     /// Read one sighting off a query row, or `None` when its kind does not parse.
     fn of(row: &Row<'_>) -> rusqlite::Result<Option<Self>> {
-        let Some(kind) = row.get_ref(9)?.as_str().ok().and_then(parse_kind) else {
+        let Some(kind) = row.get_ref(10)?.as_str().ok().and_then(parse_kind) else {
             return Ok(None);
         };
         Ok(Some(Self {
@@ -649,15 +758,16 @@ impl Candidate {
             ssid: row.get(1)?,
             security: row.get(2)?,
             channel: row.get(3)?,
-            rssi: row.get(4)?,
-            lat: row.get(5)?,
-            lon: row.get(6)?,
-            alt: row.get(7)?,
-            accuracy: row.get(8)?,
+            freq_mhz: row.get(4)?,
+            rssi: row.get(5)?,
+            lat: row.get(6)?,
+            lon: row.get(7)?,
+            alt: row.get(8)?,
+            accuracy: row.get(9)?,
             kind,
-            rcoi: row.get(10)?,
-            mfgr_id: row.get(11)?,
-            rx_at: row.get(12)?,
+            rcoi: row.get(11)?,
+            mfgr_id: row.get(12)?,
+            rx_at: row.get(13)?,
         }))
     }
 
@@ -713,7 +823,7 @@ fn write_row<W: Write>(row: &Window, out: &mut W) -> Result<(), ExportError> {
     let rssi = best.rssi;
     let lat = degrees(best.lat.unwrap_or(0.0));
     let lon = degrees(best.lon.unwrap_or(0.0));
-    let frequency = frequency_column(channel, best.kind);
+    let frequency = frequency_column(best.freq_mhz, best.kind);
     // WiGLE's spellings: the roaming consortium body as hex identifiers, the company identifier as
     // a number. NULL in the store is a blank here.
     let rcois = best.rcoi.as_deref().map_or_else(String::new, |body| rcoi_text(body).to_string());
@@ -737,21 +847,35 @@ fn write_row<W: Write>(row: &Window, out: &mut W) -> Result<(), ExportError> {
     Ok(())
 }
 
-/// The center frequency of a sighting's channel, for WiGLE's `Frequency` column, derived from the
-/// stored channel.
+/// The stored center frequency, for WiGLE's `Frequency` column.
 ///
-/// A channel `wartui_proto::beacon::parse_mgmt` stores is in the scan table. Anything else, such as
-/// channel 0, gets a blank rather than a guess, as does every BLE row (see the module docs).
-fn frequency_column(channel: i64, kind: RecordKind) -> String {
+/// A node's row whose channel is not in the scan table, such as channel 0, stores none and gets a
+/// blank rather than a guess, as does every BLE row (see the module docs).
+fn frequency_column(freq_mhz: Option<i64>, kind: RecordKind) -> String {
     if kind == RecordKind::Ble {
         return String::new();
     }
-    info(channel).map_or_else(String::new, |i| i.center_mhz.to_string())
+    freq_mhz.map_or_else(String::new, |mhz| mhz.to_string())
 }
 
-/// What the scan table says about `channel`, or `None` when it is not in `SCAN_CHANNELS`.
-fn info(channel: i64) -> Option<ChannelInfo> {
-    channel_info(u8::try_from(channel).ok()?)
+/// A Wi-Fi band, as [`Bands`] counts it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WifiBand {
+    Ghz2_4,
+    Ghz5,
+    Ghz6,
+}
+
+/// The band `freq_mhz` lies in, or `None` with no frequency or one outside the three bands. The
+/// ranges are wide enough to hold every channel a regulator allows in each, and leave the gap
+/// between 5 and 6 GHz to neither.
+fn wifi_band(freq_mhz: Option<i64>) -> Option<WifiBand> {
+    match freq_mhz? {
+        2400..=2500 => Some(WifiBand::Ghz2_4),
+        4900..=5900 => Some(WifiBand::Ghz5),
+        5925..=7125 => Some(WifiBand::Ghz6),
+        _ => None,
+    }
 }
 
 /// A coordinate to seven decimals, for WiGLE's `CurrentLatitude` and `CurrentLongitude` columns.
@@ -793,6 +917,17 @@ fn quote(field: &str) -> String {
 mod tests {
     use super::*;
 
+    /// A source's totals.
+    fn source(
+        id: SourceId,
+        kind: Option<SourceKind>,
+        radio: Option<SourceRadio>,
+        wifi: u64,
+        ble: u64,
+    ) -> SourceStats {
+        SourceStats { id, kind, radio, wifi, ble }
+    }
+
     #[test]
     fn export_summary_absorb_totals_parts_when_split() {
         let a1 = Slot::new(0, 0).expect("A1");
@@ -802,11 +937,15 @@ mod tests {
             rows: 3,
             unpositioned: 1,
             wifi: KindStats { networks: 2, sightings: 10, rows: 3 },
-            wifi_bands: Bands { ghz2_4: 2, ghz5: 0, other: 0 },
+            wifi_bands: Bands { ghz2_4: 2, ghz5: 0, ghz6: 1, other: 0 },
             positions: Positions { gps: 9, none: 1, ..Positions::default() },
             nodes: vec![
                 NodeStats { slot: a1, wifi: 4, ble: 0 },
                 NodeStats { slot: b1, wifi: 6, ble: 0 },
+            ],
+            sources: vec![
+                source(SourceId::FLEET, Some(SourceKind::Fleet), None, 10, 0),
+                source(SourceId(3), None, None, 2, 0),
             ],
             first_rx: Some(2_000),
             last_rx: Some(5_000),
@@ -818,9 +957,16 @@ mod tests {
             excluded_ssid: 1,
             ble: KindStats { networks: 1, sightings: 4, rows: 2 },
             positions: Positions { platform: 4, ..Positions::default() },
+            wifi_bands: Bands { ghz2_4: 0, ghz5: 1, ghz6: 2, other: 1 },
             nodes: vec![
                 NodeStats { slot: a2, wifi: 0, ble: 1 },
                 NodeStats { slot: b1, wifi: 0, ble: 3 },
+            ],
+            sources: vec![
+                source(SourceId::FLEET, Some(SourceKind::Fleet), None, 0, 4),
+                source(SourceId(2), Some(SourceKind::Phone), Some(SourceRadio::Bluetooth), 0, 5),
+                // The row the first part's walk did not find.
+                source(SourceId(3), Some(SourceKind::Pager), Some(SourceRadio::Wifi), 1, 0),
             ],
             first_rx: Some(1_000),
             last_rx: Some(9_000),
@@ -835,6 +981,15 @@ mod tests {
         assert_eq!(total.sightings(), 14);
         assert_eq!(total.ble, KindStats { networks: 1, sightings: 4, rows: 2 });
         assert_eq!(total.positions, Positions { gps: 9, platform: 4, fixed: 0, none: 1 });
+        assert_eq!(total.wifi_bands, Bands { ghz2_4: 2, ghz5: 1, ghz6: 3, other: 1 });
+        assert_eq!(
+            total.sources,
+            [
+                source(SourceId::FLEET, Some(SourceKind::Fleet), None, 10, 4),
+                source(SourceId(2), Some(SourceKind::Phone), Some(SourceRadio::Bluetooth), 0, 5),
+                source(SourceId(3), Some(SourceKind::Pager), Some(SourceRadio::Wifi), 3, 0),
+            ]
+        );
         assert_eq!(
             total.nodes,
             [
@@ -879,30 +1034,39 @@ mod tests {
     }
 
     #[test]
-    fn frequency_column_gives_center_mhz_when_wifi_channel_in_scan_table() {
-        assert_eq!(frequency_column(1, RecordKind::Wifi), "2412");
-        assert_eq!(frequency_column(6, RecordKind::Wifi), "2437");
-        assert_eq!(frequency_column(13, RecordKind::Wifi), "2472");
+    fn frequency_column_gives_stored_mhz_when_wifi_row_has_frequency() {
+        assert_eq!(frequency_column(Some(2412), RecordKind::Wifi), "2412");
         // Channel 14 is the one 2.4 GHz channel that breaks the 5 MHz ladder.
-        assert_eq!(frequency_column(14, RecordKind::Wifi), "2484");
-        assert_eq!(frequency_column(36, RecordKind::Wifi), "5180");
-        assert_eq!(frequency_column(165, RecordKind::Wifi), "5825");
-        assert_eq!(frequency_column(177, RecordKind::Wifi), "5885");
+        assert_eq!(frequency_column(Some(2484), RecordKind::Wifi), "2484");
+        assert_eq!(frequency_column(Some(5180), RecordKind::Wifi), "5180");
+        assert_eq!(frequency_column(Some(5885), RecordKind::Wifi), "5885");
+        // 6 GHz channel 37.
+        assert_eq!(frequency_column(Some(6135), RecordKind::Wifi), "6135");
     }
 
     #[test]
-    fn frequency_column_is_blank_when_ble_or_channel_not_in_scan_table() {
+    fn frequency_column_is_blank_when_ble_or_frequency_unknown() {
         // A BLE row's frequency column means a "device type" code a passive scan
-        // cannot produce, so it is blank whatever the channel field holds.
-        assert_eq!(frequency_column(0, RecordKind::Ble), "");
-        // A channel outside the scan table is not something to guess a frequency for.
-        assert_eq!(frequency_column(0, RecordKind::Wifi), "");
-        assert_eq!(frequency_column(15, RecordKind::Wifi), "");
-        assert_eq!(frequency_column(31, RecordKind::Wifi), "");
-        assert_eq!(frequency_column(32, RecordKind::Wifi), "");
-        assert_eq!(frequency_column(33, RecordKind::Wifi), "");
-        assert_eq!(frequency_column(41, RecordKind::Wifi), "");
-        assert_eq!(frequency_column(68, RecordKind::Wifi), "");
-        assert_eq!(frequency_column(200, RecordKind::Wifi), "");
+        // cannot produce, so it is blank whatever the store holds.
+        assert_eq!(frequency_column(None, RecordKind::Ble), "");
+        assert_eq!(frequency_column(Some(2402), RecordKind::Ble), "");
+        // A node's channel outside the scan table stores no frequency, and gets no guess.
+        assert_eq!(frequency_column(None, RecordKind::Wifi), "");
+    }
+
+    #[test]
+    fn wifi_band_reads_band_from_frequency_when_in_a_known_range() {
+        assert_eq!(wifi_band(Some(2412)), Some(WifiBand::Ghz2_4));
+        assert_eq!(wifi_band(Some(2484)), Some(WifiBand::Ghz2_4));
+        assert_eq!(wifi_band(Some(5180)), Some(WifiBand::Ghz5));
+        assert_eq!(wifi_band(Some(5885)), Some(WifiBand::Ghz5));
+        // 6 GHz channel 2, below channel 1, and the band's last channel.
+        assert_eq!(wifi_band(Some(5935)), Some(WifiBand::Ghz6));
+        assert_eq!(wifi_band(Some(6135)), Some(WifiBand::Ghz6));
+        assert_eq!(wifi_band(Some(7115)), Some(WifiBand::Ghz6));
+        assert_eq!(wifi_band(None), None);
+        assert_eq!(wifi_band(Some(0)), None);
+        assert_eq!(wifi_band(Some(5910)), None);
+        assert_eq!(wifi_band(Some(60_480)), None);
     }
 }

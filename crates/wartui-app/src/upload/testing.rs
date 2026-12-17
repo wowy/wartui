@@ -8,7 +8,9 @@ use std::time::Duration;
 
 use wartui_core::export::ExportSummary;
 use wartui_core::position::{Fix, PositionSource};
-use wartui_core::record::{Observation, Origin, Record};
+use wartui_core::record::{
+    Observation, Origin, Record, SourceId, SourceKind, SourceRadio, SourceSeen,
+};
 use wartui_core::store::{CaptureInfo, Store, StoreConfig, UploadRecord, UploadSite};
 use wartui_proto::bus::{RecordKind, Slot};
 
@@ -43,6 +45,36 @@ pub fn sighting(bssid: [u8; 6], at_ms: i64, lat: Option<f64>) -> Record {
         },
         raw_body: Some(Vec::new()),
     })
+}
+
+/// The source [`phone_sighting`] names: a phone's Wi-Fi radio.
+pub const PHONE: SourceId = SourceId(2);
+
+/// [`PHONE`]'s `source` row.
+#[must_use]
+pub fn phone_source() -> Record {
+    Record::Source(SourceSeen {
+        id: PHONE,
+        kind: SourceKind::Phone,
+        radio: Some(SourceRadio::Wifi),
+        name: "example phone".to_owned(),
+        capabilities: "2.4;5;6".to_owned(),
+        at_ms: EPOCH_MS,
+    })
+}
+
+/// One Wi-Fi sighting of `bssid` that [`PHONE`] heard on 6 GHz channel 37, positioned when `lat`
+/// is given: a host source's row, with no slot and no node record.
+#[must_use]
+pub fn phone_sighting(bssid: [u8; 6], at_ms: i64, lat: Option<f64>) -> Record {
+    let mut record = sighting(bssid, at_ms, lat);
+    if let Record::Observation(obs) = &mut record {
+        obs.origin = Origin::Host(PHONE);
+        obs.channel = 37;
+        obs.freq_mhz = Some(6135);
+        obs.raw_body = None;
+    }
+    record
 }
 
 /// A capture at `dir/wartui.db` holding `records`.
