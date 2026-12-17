@@ -16,6 +16,9 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import racing.deadbear.wartui.appcore.AppCore
+import racing.deadbear.wartui.appcore.BenchLog
+import racing.deadbear.wartui.appcore.NoBenchLog
+import racing.deadbear.wartui.appcore.benchMs
 import racing.deadbear.wartui.core.MapBounds
 import racing.deadbear.wartui.core.MapCamera
 import racing.deadbear.wartui.core.MapIntent
@@ -25,7 +28,11 @@ import racing.deadbear.wartui.core.TerritoryModel
 import racing.deadbear.wartui.core.TerritoryState
 import racing.deadbear.wartui.core.TerritoryView
 import racing.deadbear.wartui.core.WartuiIntent
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.floor
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 
 /**
  * How far a read reaches past the view on each side, as a share of the view's span. Half the view
@@ -53,13 +60,20 @@ private const val TURN = 360.0
  * overtaken is dropped even when it races its cancellation. While a read runs the drawing already
  * published stays, so the old cells stay on the map until the new ones land.
  *
- * Nothing here logs: a camera's and a cell's edges say where the operator looks.
+ * Nothing here logs a place: a camera's and a cell's edges say where the operator looks. A bench
+ * build's [bench] takes each read's counts and times on [clock], and an answer's time from the
+ * rest it serves.
  */
 class TerritoryFollower(
     private val core: AppCore,
     private val build: CoroutineDispatcher,
+    private val bench: BenchLog = NoBenchLog,
+    private val clock: TimeSource = TimeSource.Monotonic,
 ) {
     private val camera = MutableStateFlow<CameraView?>(null)
+
+    /** The latest rest no read has acted on yet, with when it came. */
+    private val rest = AtomicReference<Rest?>(null)
     private val state = MutableStateFlow(TerritoryDrawing.None)
 
     /** [TerritoryDrawing.None] until the first read lands. */
@@ -73,6 +87,8 @@ class TerritoryFollower(
         val bounds = view.bounds
         val at = MapCamera(south = bounds.south, west = bounds.west, north = bounds.north, east = bounds.east, zoom = view.zoom)
         core.send(WartuiIntent.Map(MapIntent.Camera(at)))
+        // A rest at the view already held moves nothing, so nothing acts on it.
+        if (view != camera.value) rest.set(Rest(view, clock.markNow()))
         camera.value = view
     }
 
@@ -105,15 +121,20 @@ class TerritoryFollower(
         private var ids = 0L
         private var last: Moved? = null
 
+        /** When the rest the latest read serves came, null when it serves none. */
+        private var served: TimeMark? = null
+
         fun on(event: Event) {
             when (event) {
                 is Moved -> {
                     last = event
-                    act(event)
+                    // Taken whatever the plan, so a later read for another reason is not timed from it.
+                    val rested = rest.getAndUpdate { held -> held?.takeUnless { it.view == event.view } }?.takeIf { it.view == event.view }
+                    act(event, rested?.at)
                 }
 
                 is Answer.Drawn -> {
-                    if (event.seq != latest) return
+                    if (event.seq != latest) return dropped(event)
                     reading = null
                     // The window drawn, which is the bare view when the padded one was past the cap.
                     target = target?.copy(window = event.window, revision = event.revision)
@@ -126,43 +147,63 @@ class TerritoryFollower(
                             mergeZoom = event.inputs.mergeZoom,
                             closest = event.closest,
                         )
+                    val since = served?.elapsedNow()
+                    served = null
+                    bench.line {
+                        "drawn seq=${event.seq}" + since?.let { " rest_to_drawn_ms=${it.benchMs()}" }.orEmpty()
+                    }
                 }
 
                 is Answer.Refused -> {
-                    if (event.seq != latest) return
+                    if (event.seq != latest) return dropped(event)
                     reading = null
+                    served = null
+                    bench.line { "refused seq=${event.seq}" }
                     // Only this exact view is known refused: a zoom in from it may fit the cap, and a
                     // rest the window covered while the read ran is read now.
                     target = Target(event.view.bounds.held(), event.band, event.revision, refused = event.view)
                     state.value = TerritoryDrawing.None
-                    last?.let(::act)
+                    last?.let { act(it, rested = null) }
                 }
 
                 is Answer.Off -> {
-                    if (event.seq != latest) return
+                    if (event.seq != latest) return dropped(event)
                     // The overlay was off when the read began: the next input reads again.
                     reading = null
+                    served = null
+                    bench.line { "off seq=${event.seq}" }
                     target = null
                     state.value = TerritoryDrawing.None
                 }
             }
         }
 
-        private fun act(moved: Moved) {
+        /** An answer a newer read overtook. */
+        private fun dropped(answer: Answer) = bench.line { "dropped seq=${answer.seq}" }
+
+        /** Acts on [moved], which [rested] brought when it is a rest's, null otherwise. */
+        private fun act(
+            moved: Moved,
+            rested: TimeMark?,
+        ) {
             when (val next = plan(target, moved.view, moved.inputs)) {
                 Plan.Empty -> {
                     reading?.cancel()
                     reading = null
+                    served = null
                     latest++
                     target = null
                     state.value = TerritoryDrawing.None
                 }
 
                 Plan.Keep -> {
-                    Unit
+                    // A rest the padded window already covers: what the padding saves.
+                    if (rested != null) bench.line { "kept" }
                 }
 
                 is Plan.Read -> {
+                    // A read that overtakes one in flight serves that one's rest when it has none of its own.
+                    if (rested != null || reading == null) served = rested
                     reading?.cancel()
                     target = next.target
                     val seq = ++latest
@@ -184,12 +225,12 @@ class TerritoryFollower(
         view: CameraView,
         inputs: TerritoryInputs,
     ): Answer {
-        val padded = core.territoryCells(target.window.mapBounds(), view.zoom)
+        val padded = timedRead(seq, padded = true, target.window, view.zoom)
         val (window, answer) =
             when (padded) {
                 is TerritoryCells.TooMany -> {
                     val bare = view.bounds.held()
-                    bare to core.territoryCells(bare.mapBounds(), view.zoom)
+                    bare to timedRead(seq, padded = false, bare, view.zoom)
                 }
 
                 is TerritoryCells.View, TerritoryCells.Off -> {
@@ -198,7 +239,12 @@ class TerritoryFollower(
             }
         return when (answer) {
             is TerritoryCells.View -> {
+                val built = clock.markNow()
                 val (cells, grid) = shapes(answer.v1)
+                val took = built.elapsedNow()
+                bench.line {
+                    "build seq=$seq build_ms=${took.benchMs()} cells_chars=${cells.length} grid_chars=${grid.length}"
+                }
                 val closest =
                     when (answer.v1.band) {
                         TerritoryBand.CELLS -> true
@@ -215,6 +261,37 @@ class TerritoryFollower(
                 Answer.Off(seq)
             }
         }
+    }
+
+    /** One read of [window] from the core, timed for a bench: whether it is [padded], its time and what it holds. */
+    private suspend fun timedRead(
+        seq: Long,
+        padded: Boolean,
+        window: ViewBounds,
+        zoom: Double,
+    ): TerritoryCells {
+        val started = clock.markNow()
+        val answer = core.territoryCells(window.mapBounds(), zoom)
+        val took = started.elapsedNow()
+        bench.line {
+            val head = "read seq=$seq padded=$padded read_ms=${took.benchMs()} zoom=${String.format(Locale.ROOT, "%.2f", zoom)}"
+            when (answer) {
+                is TerritoryCells.View -> {
+                    val view = answer.v1
+                    "$head answer=view band=${view.band.name} runs=${view.cells.size} " +
+                        "cells=${view.cells.sumOf { it.cells.toLong() }} tiles=${view.tiles.size}"
+                }
+
+                is TerritoryCells.TooMany -> {
+                    "$head answer=too_many"
+                }
+
+                TerritoryCells.Off -> {
+                    "$head answer=off"
+                }
+            }
+        }
+        return answer
     }
 
     /** The cells' polygons and, in the closest band, the grid over the stored tiles. */
@@ -336,6 +413,12 @@ internal fun ViewBounds.contains(view: ViewBounds): Boolean {
 private fun ViewBounds.mapBounds() = MapBounds(south = south, west = west, north = north, east = east)
 
 private sealed interface Event
+
+/** A rest at [view], which came [at]. */
+private class Rest(
+    val view: CameraView,
+    val at: TimeMark,
+)
 
 private data class Moved(
     val view: CameraView?,

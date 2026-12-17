@@ -1,6 +1,8 @@
 package racing.deadbear.wartui.ui.map
 
 import android.content.Context
+import android.hardware.display.DisplayManager
+import android.view.Display
 import android.view.View
 import androidx.compose.ui.graphics.toArgb
 import androidx.lifecycle.Lifecycle
@@ -37,6 +39,7 @@ import racing.deadbear.wartui.core.Here
 import racing.deadbear.wartui.platform.prefs.MapCache
 import racing.deadbear.wartui.ui.kit.Heat
 import racing.deadbear.wartui.ui.theme.WartuiColors
+import kotlin.time.Duration
 
 /**
  * [MapSurface] on MapLibre: the one class that draws the map, and with [MapLibreSetup] the only
@@ -68,6 +71,9 @@ import racing.deadbear.wartui.ui.theme.WartuiColors
  * A point is shown at street scale from that world view, and the operator's zoom stands after,
  * unless the move names a zoom. A fit stops at [FIT_ZOOM_MAX], so a short trail does not fill the
  * screen down to the curb.
+ *
+ * A bench build passes [bench], which times each territory set and each frame MapLibre finishes.
+ * Any other build passes null, and the surface registers nothing for it.
  */
 class MapLibreSurface(
     context: Context,
@@ -76,6 +82,7 @@ class MapLibreSurface(
     private val onDrag: () -> Unit,
     private val onCameraRest: (CameraView) -> Unit,
     private val onTap: (LatLon) -> Unit,
+    private val bench: MapBench? = null,
 ) : MapSurface {
     private val density = context.resources.displayMetrics.density
 
@@ -107,6 +114,14 @@ class MapLibreSurface(
     private var started = false
     private var resumed = false
 
+    /** Each frame's stats to [bench], in a bench build alone. */
+    private val frames: MapView.OnDidFinishRenderingFrameWithStatsListener? =
+        bench?.let { bench ->
+            MapView.OnDidFinishRenderingFrameWithStatsListener { fully, stats ->
+                bench.frame(fully, stats.encodingTime, stats.renderingTime, stats.numDrawCalls, stats.memBuffers)
+            }
+        }
+
     init {
         MapLibreSetup.ensure(context)
         val options =
@@ -123,6 +138,11 @@ class MapLibreSurface(
                 .foregroundLoadColor(colors.ground.toArgb())
         mapView = MapView(context, options)
         mapView.onCreate(null)
+        frames?.let(mapView::addOnDidFinishRenderingFrameListener)
+        bench?.let { bench ->
+            val display = context.getSystemService(DisplayManager::class.java)?.getDisplay(Display.DEFAULT_DISPLAY)
+            if (display != null) bench.display(display.refreshRate, display.supportedModes.map { it.refreshRate })
+        }
         mapView.getMapAsync(::ready)
     }
 
@@ -143,6 +163,8 @@ class MapLibreSurface(
         // A camera still waiting for a layout is dropped with the view.
         waitingRestore = null
         waitingMove = null
+        frames?.let(mapView::removeOnDidFinishRenderingFrameListener)
+        bench?.released()
         pause()
         stop()
         mapView.onDestroy()
@@ -187,6 +209,7 @@ class MapLibreSurface(
             false
         }
         ready.addOnCameraIdleListener {
+            bench?.idle()
             drawGrid()
             rested()
         }
@@ -217,8 +240,9 @@ class MapLibreSurface(
     override fun setTerritory(drawing: TerritoryDrawing) {
         territory = drawing
         val style = style ?: return
-        source(TERRITORY)?.setGeoJson(drawing.cells)
-        source(TERRITORY_GRID)?.setGeoJson(drawing.grid)
+        val cells = timed { source(TERRITORY)?.setGeoJson(drawing.cells) }
+        val grid = timed { source(TERRITORY_GRID)?.setGeoJson(drawing.grid) }
+        bench?.territorySet(cells, grid, drawing.cells.length, drawing.grid.length, drawn = drawing.id != TerritoryDrawing.None.id)
         val zooms = TerritoryZooms(drawing)
         if (zooms != territoryZooms) {
             territoryZooms = zooms
@@ -230,7 +254,8 @@ class MapLibreSurface(
 
     override fun setSelected(outline: SelectedOutline?) {
         selected = outline
-        source(TERRITORY_SELECTED)?.setGeoJson(GeoJson.cell(outline?.bounds))
+        val took = timed { source(TERRITORY_SELECTED)?.setGeoJson(GeoJson.cell(outline?.bounds)) }
+        bench?.selectedSet(took)
         // With no style, the next load's layer takes the stored outline's zoom.
         if (outline != null) style?.getLayer(TERRITORY_SELECTED_LINE)?.minZoom = outline.fromZoom.toFloat()
     }
@@ -294,6 +319,7 @@ class MapLibreSurface(
         val position = map.cameraPosition
         val target = position.target ?: return
         val bounds = map.projection.visibleRegion.latLngBounds
+        bench?.rested()
         onCameraRest(
             CameraView(
                 center = LatLon(target.latitude, target.longitude),
@@ -310,6 +336,12 @@ class MapLibreSurface(
     }
 
     private fun source(id: String): GeoJsonSource? = style?.getSourceAs(id)
+
+    /** [block]'s time on the main thread in a bench build; without one it is run untimed, and the time is zero. */
+    private fun timed(block: () -> Unit): Duration {
+        val bench = bench ?: return Duration.ZERO.also { block() }
+        return bench.time(block)
+    }
 
     private fun load(basemap: Basemap) {
         val map = map ?: return
@@ -473,6 +505,14 @@ class MapLibreSurface(
                 // MapLibre gives no camera for bounds it cannot fit: the camera stays where it is.
                 val fit = map.getCameraForLatLngBounds(bounds, intArrayOf(padding, padding, padding, padding)) ?: return
                 map.moveCamera(CameraUpdateFactory.newCameraPosition(CameraPosition.Builder(fit).zoom(fitZoom(fit.zoom)).build()))
+            }
+
+            is CameraTarget.Sweep -> {
+                to.from?.let { from ->
+                    val zoom = from.zoom ?: map.cameraPosition.zoom
+                    map.moveCamera(CameraUpdateFactory.newLatLngZoom(LatLng(from.at.lat, from.at.lon), zoom))
+                }
+                map.animateCamera(CameraUpdateFactory.zoomTo(to.toZoom), to.durationMs)
             }
         }
     }

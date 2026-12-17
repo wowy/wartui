@@ -14,6 +14,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import racing.deadbear.wartui.BuildConfig
 import racing.deadbear.wartui.appcore.AppCore
+import racing.deadbear.wartui.appcore.BenchLog
+import racing.deadbear.wartui.appcore.NoBenchLog
 import racing.deadbear.wartui.core.MapIntent
 import racing.deadbear.wartui.core.MapModel
 import racing.deadbear.wartui.core.MapPoint
@@ -49,7 +51,8 @@ import racing.deadbear.wartui.ui.territoryLines
  * back in the model, and a tap leaves following alone.
  *
  * [bench] adds the bench build's [ZoomReadout]: a release ships a debug build, so `DEBUG` cannot
- * keep it out.
+ * keep it out. A bench build also passes [benchLog], which the territory reads log their counts
+ * and times to, and [fetchWatch], which counts what each territory fetch brought.
  */
 class MapViewModel(
     private val core: AppCore,
@@ -57,9 +60,11 @@ class MapViewModel(
     private val tiles: TileCache,
     build: CoroutineDispatcher,
     private val bench: Boolean = BuildConfig.BENCH,
+    benchLog: BenchLog = NoBenchLog,
+    fetchWatch: TerritoryFetchWatch? = null,
 ) : ViewModel() {
     private val follower = TrailFollower(core)
-    private val territories = TerritoryFollower(core, build)
+    private val territories = TerritoryFollower(core, build, benchLog)
 
     private val fold = MutableStateFlow(Fold(model = core.models.value.map))
 
@@ -89,6 +94,14 @@ class MapViewModel(
                 .distinctUntilChanged()
                 .collect { basemap -> fold.update { it.copy(basemap = basemap) } }
         }
+        fetchWatch?.let { watch ->
+            viewModelScope.launch {
+                core.models
+                    .map { it.map.territory.state }
+                    .distinctUntilChanged()
+                    .collect(watch::on)
+            }
+        }
         viewModelScope.launch {
             prefs.state
                 .map { it?.territoriesShown }
@@ -117,6 +130,15 @@ class MapViewModel(
 
     /** The operator tapped the map at [at]. */
     fun tapped(at: LatLon) = core.send(WartuiIntent.Map(MapIntent.Tap(MapPoint(at.lat, at.lon))))
+
+    /**
+     * A bench's camera from adb ([benchCamera]): FOLLOW stops, or it would move the camera back,
+     * and the move publishes as any other. Its overlay sets the switch as LAYERS does.
+     */
+    fun benchCamera(camera: BenchCamera) {
+        camera.move?.let { to -> fold.update { it.copy(following = false).moved(to) } }
+        camera.overlay?.let(::setTerritories)
+    }
 
     /** The operator dragged the map, so it stops following. */
     fun dragged() = fold.update { it.copy(following = false) }

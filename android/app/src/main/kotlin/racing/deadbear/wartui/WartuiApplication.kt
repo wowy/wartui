@@ -151,7 +151,11 @@ class WartuiApplication : Application() {
         // Before anything touches the binding: `WartuiApp.start` refuses without it
         // (`crates/wartui-ffi/README.md` § "Packaging").
         Os.setenv("SQLITE_TMPDIR", cacheDir.absolutePath, true)
-        logTo(LogcatSink(), LogLevel.INFO)
+        // A bench build reads the library's debug lines, which time the territory fetches and
+        // reads. The library bridges no `log`, so ureq's lines, which carry a request's box and
+        // keys, never arrive at any level (`crates/wartui-ffi/src/log.rs`), and the library's own lines
+        // name a camera by its zoom alone. Debug lines are many, so only a bench build asks for them.
+        logTo(LogcatSink(), if (BuildConfig.BENCH) LogLevel.DEBUG else LogLevel.INFO)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
         androidPermissions = AndroidPermissionPlatform(this, Dispatchers.Main)

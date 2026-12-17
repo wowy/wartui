@@ -154,6 +154,36 @@ class MapViewModelTest {
         }
 
     @Test
+    fun `map view model stops following and publishes the move when a bench camera arrives`() =
+        runTest(dispatcher) {
+            trailIs(trailDelta(epoch = 1u))
+            show(mapModel(epoch = 1u, state = TrailState.Live, here = Here(10.0, 20.0, 5.0)))
+            val map = viewModel(bench = true)
+            val followed = map.uiState.value.camera
+            val sweep = CameraTarget.Sweep(from = CameraTarget.Point(LatLon(1.0, 2.0), 7.0), toZoom = 10.0, durationMs = 3000)
+
+            map.benchCamera(BenchCamera(sweep, overlay = null))
+            // FOLLOW would move the camera back to the next "here".
+            show(mapModel(epoch = 1u, state = TrailState.Live, here = Here(10.001, 20.0, 5.0)))
+            advanceUntilIdle()
+
+            assertTrue(followed != null, "follow moved the camera first")
+            assertFalse(map.uiState.value.following)
+            assertEquals(
+                sweep,
+                map.uiState.value.camera
+                    ?.to,
+            )
+            assertTrue(
+                (
+                    map.uiState.value.camera
+                        ?.id ?: 0L
+                ) > (followed?.id ?: 0L),
+                "a new move has a new id",
+            )
+        }
+
+    @Test
     fun `map view model stops following when map is dragged`() =
         runTest(dispatcher) {
             trailIs(trailDelta(epoch = 1u))

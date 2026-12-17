@@ -145,6 +145,40 @@ It is signed with the debug key, so it updates the installed app in place, captu
 kept, and any debug APK goes back over it the same way. No CI run or release builds it: a release
 ships the debug build, which shows none of these tools.
 
+It also logs what a bench of the WDGWars territories measures. The app's lines are under the
+`wartui-bench` tag, an event word and then `key=value` pairs:
+
+| Event | What it measures |
+|---|---|
+| `read`, `build`, `drawn` | each read of the cells in view: the core's time, the padded window or the bare view, the band, runs, cells and tiles; the GeoJSON's build time and length; the time from the camera's rest to the drawing |
+| `kept`, `refused`, `off`, `dropped` | a rest the padded window already covers; a view past the cell cap; the overlay off; an answer a newer read overtook |
+| `set`, `set_selected`, `rendered` | the main thread's time handing the GeoJSON to the map; the time from that, and from the rest, to the first fully rendered frame |
+| `frames` | at each camera idle, the frames since the last: count, p50, p90 and p99, frames of 16.7 and 33.3 ms or more, the longest, the most draw calls, buffer memory. A frame's time is MapLibre's CPU time to encode and render it. |
+| `display` | the display's refresh rate, at the map's start |
+| `fetch` | the bytes the app received while a territory fetch ran, and how long it ran. Any map tile fetched meanwhile is in the count. |
+
+The library logs at debug: `fetched WDGWars territories` and `read WDGWars territory cells in view`
+carry the fetch's and the read's times. No line carries a coordinate: the library logs a camera
+by its zoom alone, and a tap and a keep without their place (`crates/wartui-mobile/src/map/territory.rs`).
+
+adb places the camera and sets the switch. Each extra is optional, but a place needs all three of
+`lat`, `lon` and `zoom`, and a sweep both `to_zoom` and `ms`:
+
+```sh
+adb shell am start -n racing.deadbear.wartui/.MainActivity \
+  --ef lat <lat> --ef lon <lon> --ef zoom 7 --ez overlay true
+adb shell am start -n racing.deadbear.wartui/.MainActivity --ef to_zoom 10 --el ms 3000
+```
+
+Either shows the Map tab and turns FOLLOW off. A sweep zooms about the map's center over `ms`, from
+the placed camera when the same intent places one. Any other build ignores these extras.
+
+`tools/android/territory-bench.sh -s SERIAL -o OUTDIR` then pans the camera (`-m pans`), sweeps the
+zoom (`-m zoom`) or waits while you pinch (`-m idle`). Run it with no WDGWars key set: the stored
+cells still draw, and a camera that rests over a tile never stored asks the site for nothing. It samples the app's memory up to four times
+a second, keeps `gfxinfo.txt`, `bench.log` and `meminfo.csv`, and prints each time's median and
+p90. `-h` lists its options.
+
 ### On an emulator
 
 Use an arm64 or x86_64 emulator on API 33 or later: the binding ships for those two ABIs. A debug

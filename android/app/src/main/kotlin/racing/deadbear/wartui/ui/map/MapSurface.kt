@@ -50,7 +50,7 @@ data class DrawnSegment(
     val heat: Heat,
 )
 
-/** Where the camera goes: a point, or bounds to fit. */
+/** Where the camera goes: a point, bounds to fit, or a bench's zoom sweep. */
 sealed interface CameraTarget {
     /** A point at [zoom], or at the zoom the camera holds when it is null. */
     data class Point(
@@ -61,6 +61,16 @@ sealed interface CameraTarget {
     data class Bounds(
         val southWest: LatLon,
         val northEast: LatLon,
+    ) : CameraTarget
+
+    /**
+     * A bench's zoom sweep: the camera jumps to [from] when it is given, then zooms to [toZoom]
+     * over [durationMs] about its center. Only a bench build's adb extras make one ([benchCamera]).
+     */
+    data class Sweep(
+        val from: Point?,
+        val toZoom: Double,
+        val durationMs: Int,
     ) : CameraTarget
 }
 

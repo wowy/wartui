@@ -21,7 +21,10 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import racing.deadbear.wartui.appcore.AppCore
+import racing.deadbear.wartui.appcore.LogcatBenchLog
+import racing.deadbear.wartui.appcore.NoBenchLog
 import racing.deadbear.wartui.core.SettingsException
+import racing.deadbear.wartui.platform.net.TrafficRxBytes
 import racing.deadbear.wartui.platform.permissions.PermissionGate
 import racing.deadbear.wartui.platform.store.SettingsGateState
 import racing.deadbear.wartui.service.NotificationTap
@@ -29,7 +32,11 @@ import racing.deadbear.wartui.service.notificationTap
 import racing.deadbear.wartui.ui.captures.CapturesViewModel
 import racing.deadbear.wartui.ui.device.DeviceViewModel
 import racing.deadbear.wartui.ui.kit.Tab
+import racing.deadbear.wartui.ui.map.BenchCamera
+import racing.deadbear.wartui.ui.map.BenchExtras
 import racing.deadbear.wartui.ui.map.MapViewModel
+import racing.deadbear.wartui.ui.map.TerritoryFetchWatch
+import racing.deadbear.wartui.ui.map.benchCamera
 import racing.deadbear.wartui.ui.scan.ScanViewModel
 import racing.deadbear.wartui.ui.settings.SettingsRefusedScreen
 import racing.deadbear.wartui.ui.settings.SettingsRefusedViewModel
@@ -47,6 +54,9 @@ import racing.deadbear.wartui.ui.theme.WartuiTheme
  * The capture's notification opens it with an action, read into [taps] until the tabs act on it.
  * Android opens it too, as the device is plugged in and the operator accepts. It is single-top, so
  * either while it is up arrives in [onNewIntent] rather than a second copy.
+ *
+ * A bench build also reads a camera from adb's extras into [benchCameras], which shows the Map tab
+ * and moves its camera there (`android/README.md` § "A bench build"). Any other build ignores them.
  */
 class MainActivity : ComponentActivity() {
     private val app: WartuiApplication
@@ -56,6 +66,8 @@ class MainActivity : ComponentActivity() {
         get() = app.permissions
 
     private val taps = MutableStateFlow<NotificationTap?>(null)
+
+    private val benchCameras = MutableStateFlow<BenchCamera?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // The app is dark whatever the system's mode, so its bars keep light icons.
@@ -96,6 +108,7 @@ class MainActivity : ComponentActivity() {
     private fun read(intent: Intent) {
         if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
         notificationTap(intent.action)?.let { taps.value = it }
+        benchCamera(BuildConfig.BENCH, intent.benchExtras())?.let { benchCameras.value = it }
     }
 
     override fun onResume() {
@@ -120,7 +133,13 @@ class MainActivity : ComponentActivity() {
         val shell = viewModel { ShellViewModel(core, app.prompter) }
         val scan = viewModel { ScanViewModel(core, permissions, app.screens, app.prompter, app.notifications, app.serviceStarter.refused) }
         val device = viewModel { DeviceViewModel(core, permissions, app.notifications, app.usb, app.screens) }
-        val map = viewModel { MapViewModel(core, app.phonePrefs, app.tileCache, Dispatchers.Default) }
+        val map =
+            viewModel {
+                // A release ships a debug build, so only the bench flag keeps the bench's tools out of it.
+                val benchLog = if (BuildConfig.BENCH) LogcatBenchLog() else NoBenchLog
+                val fetchWatch = if (BuildConfig.BENCH) TerritoryFetchWatch(TrafficRxBytes(), benchLog) else null
+                MapViewModel(core, app.phonePrefs, app.tileCache, Dispatchers.Default, benchLog = benchLog, fetchWatch = fetchWatch)
+            }
         val settings = viewModel { SettingsViewModel(core, app.phonePrefs, app.tileCache) }
         val captures = viewModel { CapturesViewModel(core, app.androidFiles) }
         LaunchedEffect(core) { keepScreenOn(core) }
@@ -145,6 +164,13 @@ class MainActivity : ComponentActivity() {
                 }
             }
             taps.value = null
+        }
+        val benchCamera by benchCameras.collectAsStateWithLifecycle()
+        LaunchedEffect(benchCamera) {
+            val camera = benchCamera ?: return@LaunchedEffect
+            shell.show(Tab.Map)
+            map.benchCamera(camera)
+            benchCameras.value = null
         }
         Shell(shell = shell, scan = scan, device = device, map = map, settings = settings, captures = captures)
     }
@@ -191,3 +217,16 @@ class MainActivity : ComponentActivity() {
         )
     }
 }
+
+/** The bench's camera extras, each null when absent. */
+private fun Intent.benchExtras() =
+    BenchExtras(
+        lat = floatExtra("lat"),
+        lon = floatExtra("lon"),
+        zoom = floatExtra("zoom"),
+        toZoom = floatExtra("to_zoom"),
+        ms = if (hasExtra("ms")) getLongExtra("ms", 0L) else null,
+        overlay = if (hasExtra("overlay")) getBooleanExtra("overlay", false) else null,
+    )
+
+private fun Intent.floatExtra(name: String): Float? = if (hasExtra(name)) getFloatExtra(name, Float.NaN) else null

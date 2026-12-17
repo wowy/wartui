@@ -4,10 +4,12 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
@@ -27,6 +29,8 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import racing.deadbear.wartui.appcore.AppCore
+import racing.deadbear.wartui.appcore.BenchLog
+import racing.deadbear.wartui.appcore.NoBenchLog
 import racing.deadbear.wartui.appcore.appModel
 import racing.deadbear.wartui.appcore.mapModel
 import racing.deadbear.wartui.appcore.territoryModel
@@ -64,9 +68,9 @@ class TerritoryFollowerTest {
     private val outside = CameraView(LatLon(0.5, 2.5), zoom = 10.0, bounds = ViewBounds(0.25, 2.25, 0.75, 2.75))
     private val outsideWindow = MapBounds(0.0, 2.0, 1.0, 3.0)
 
-    private fun TestScope.follower(): TerritoryFollower {
+    private fun TestScope.follower(bench: BenchLog = NoBenchLog): TerritoryFollower {
         whenever(core.models).thenReturn(models)
-        return TerritoryFollower(core, dispatcher).also { follower ->
+        return TerritoryFollower(core, dispatcher, bench, testScheduler.timeSource).also { follower ->
             backgroundScope.launch { follower.run() }
             runCurrent()
         }
@@ -412,4 +416,102 @@ class TerritoryFollowerTest {
                     .contains("#ff0000"),
             )
         }
+
+    @Test
+    fun `territory follower logs the read build and drawn lines when benched`() =
+        runTest(dispatcher) {
+            val lines = mutableListOf<String>()
+            val answer =
+                TerritoryCells.View(
+                    TerritoryView(
+                        revision = 0UL,
+                        band = TerritoryBand.CELLS,
+                        step = GridStep(0.25, 0.25),
+                        cells =
+                            listOf(
+                                CellRun(south = 0.5, west = 0.25, cells = 2u, color = 0xFF0000u),
+                                CellRun(south = 0.25, west = 0.5, cells = 3u, color = 0x00FF00u),
+                            ),
+                        tiles = listOf(StoredTile(0, 0, 0L)),
+                    ),
+                )
+            whenever { core.territoryCells(window, 10.0) } doSuspendableAnswer {
+                delay(12)
+                answer
+            }
+            val follower = follower(BenchLog { lines += it() })
+
+            follower.rested(view)
+            runCurrent()
+            advanceTimeBy(12)
+            runCurrent()
+
+            val drawing = follower.drawing.value
+            // The first number went to the empty plan before the first rest.
+            assertEquals(
+                listOf(
+                    "read seq=2 padded=true read_ms=12.0 zoom=10.00 answer=view band=CELLS runs=2 cells=5 tiles=1",
+                    "build seq=2 build_ms=0.0 cells_chars=${drawing.cells.length} grid_chars=${drawing.grid.length}",
+                    "drawn seq=2 rest_to_drawn_ms=12.0",
+                ),
+                lines,
+            )
+        }
+
+    @Test
+    fun `territory follower logs a kept rest when the window covers it`() =
+        runTest(dispatcher) {
+            val lines = mutableListOf<String>()
+            whenever { core.territoryCells(window, 10.0) }.thenReturn(cells(0xFF0000u))
+            val follower = follower(BenchLog { lines += it() })
+            follower.rested(view)
+            runCurrent()
+            lines.clear()
+
+            follower.rested(inside)
+            runCurrent()
+
+            assertEquals(listOf("kept"), lines)
+        }
+
+    @Test
+    fun `territory follower logs no coordinate when benched`() =
+        runTest(dispatcher) {
+            val lines = mutableListOf<String>()
+            // Distinctive digits: none may reach a line, in any rounding.
+            val placed = CameraView(LatLon(12.3456, -45.6789), zoom = 10.0, bounds = ViewBounds(12.3456, -45.6789, 12.4567, -45.5678))
+            val answer =
+                TerritoryCells.View(
+                    TerritoryView(
+                        revision = 0UL,
+                        band = TerritoryBand.CELLS,
+                        step = GridStep(0.25, 0.25),
+                        cells = listOf(CellRun(south = 12.3456, west = -45.6789, cells = 1u, color = 0xFF0000u)),
+                        tiles = listOf(StoredTile(12, -46, 0L)),
+                    ),
+                )
+            // Past the cap padded, so both the padded and the bare read log.
+            whenever { core.territoryCells(any(), eq(10.0)) }.thenReturn(TerritoryCells.TooMany(0UL), answer)
+            val follower = follower(BenchLog { lines += it() })
+
+            follower.rested(placed)
+            runCurrent()
+
+            assertEquals(4, lines.size, lines.toString())
+            for (digits in listOf("12.3", "12.4", "45.6", "45.5", "3456", "6789", "4567", "5678", "-46")) {
+                assertTrue(lines.none { digits in it }, "$digits in $lines")
+            }
+        }
+
+    @Test
+    fun `no bench log never builds its text`() {
+        var built = false
+
+        NoBenchLog.line {
+            built = true
+            "read"
+        }
+
+        assertFalse(built)
+    }
 }
