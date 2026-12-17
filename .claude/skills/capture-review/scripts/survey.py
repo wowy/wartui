@@ -1550,15 +1550,18 @@ def observations(db, ctx):
         flag("WARN", "decode", f"{mcast} wifi observations whose bssid has the multicast bit set",
              "SELECT hex(bssid), COUNT(*) FROM observation WHERE kind='wifi' AND "
              "instr('13579BDF', substr(hex(bssid), 2, 1)) > 0 GROUP BY 1")
-    off = db.q(f"SELECT channel, COUNT(*) FROM observation WHERE kind='wifi' AND channel NOT IN "
-               f"({','.join(map(str, SCAN_CHANNELS))}) GROUP BY 1")
+    # A node's rows only: a node tunes only the scan table, so a channel outside it is a decode
+    # to look at. A source beside the nodes hears what its radio hears, 6 GHz included.
+    off = db.q(f"SELECT channel, COUNT(*) FROM observation WHERE kind='wifi' AND slot IS NOT NULL "
+               f"AND channel NOT IN ({','.join(map(str, SCAN_CHANNELS))}) GROUP BY 1")
     if off:
         print("  channels outside the scan table: "
               + "  ".join(f"{c}:{n}" for c, n in off))
         flag("WARN", "decode",
-             f"{sum(n for _, n in off)} wifi observations on channels outside the scan table "
+             f"{sum(n for _, n in off)} node wifi observations on channels outside the scan table "
              f"{[c for c, _ in off]}",
-             "SELECT channel, slot, COUNT(*) FROM observation WHERE channel NOT IN (...) "
+             "SELECT channel, slot, COUNT(*) FROM observation WHERE slot IS NOT NULL "
+             "AND channel NOT IN (...) "
              "GROUP BY 1, 2")
 
     rev = db.one("SELECT COUNT(*) FROM (SELECT rx_at - LAG(rx_at) OVER (ORDER BY id) d "
