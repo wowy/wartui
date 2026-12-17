@@ -187,7 +187,7 @@ awk '
 ' "$pairs"
 
 echo "== times (ms): count, median, p90"
-grep -E '^(read\.read_ms|build\.build_ms|drawn\.rest_to_drawn_ms|set\.set_ms|rendered\.set_to_frame_ms|rendered\.set_to_rendered_ms|rendered\.rest_to_frame_ms|rendered\.rest_to_rendered_ms|core_read\.read_ms|core_read\.geojson_ms|core_fetch\.waited_ms|core_fetch\.imported_ms|core_fetch\.rest_to_commit_ms|fetching\.span_ms) ' "$pairs" |
+grep -E '^(read\.read_ms|build\.build_ms|drawn\.rest_to_drawn_ms|set\.set_ms|rendered\.set_to_frame_ms|rendered\.set_to_rendered_ms|rendered\.rest_to_frame_ms|rendered\.rest_to_rendered_ms|shown\.set_to_parsed_ms|shown\.set_to_shown_ms|shown\.rest_to_shown_ms|shown\.max_frame_ms|core_read\.read_ms|core_read\.geojson_ms|core_fetch\.waited_ms|core_fetch\.imported_ms|core_fetch\.rest_to_commit_ms|fetching\.span_ms) ' "$pairs" |
     sort -k1,1 -k2,2n |
     awk '
         function report() {
@@ -204,6 +204,8 @@ grep -E '^(read\.read_ms|build\.build_ms|drawn\.rest_to_drawn_ms|set\.set_ms|ren
 echo "== counts"
 grep -c ' I/wartui-bench(.*: kept' "$out/bench.log" | sed 's/^/rests kept by the padding: /' || true
 grep -c ' I/wartui-bench(.*: refused' "$out/bench.log" | sed 's/^/reads refused past the cap: /' || true
+grep -c ' I/wartui-bench(.*: shown superseded' "$out/bench.log" | sed 's/^/sets replaced before shown: /' || true
+grep -c ' I/wartui-bench(.*: shown unparsed' "$out/bench.log" | sed 's/^/sets whose tiles never parsed: /' || true
 awk '$1 == "fetching.rx_bytes" { printf "fetching rx_bytes=%s\n", $2 }' "$pairs"
 
 echo "== memory"
