@@ -1,73 +1,72 @@
-// The binding end to end from Kotlin: a simulated capture steered and exported, its nodes updated
-// between captures, then one over a radio written here that loops back to a simulated bridge, the
-// first capture refused for upload as test data, and a capture the app core runs from intents.
-// Also the first example a phone developer reads: the loopback driver is shaped as an Android
-// `BluetoothGattCallback` adapter is.
+// The binding end to end from Kotlin: the app core run from intents over a simulated fleet behind
+// this build, through an update from a release served on this machine, a capture, its export and
+// an upload refused as test data, then the app core over a radio written here that loops back to
+// a simulated bridge. Also the first example a phone developer reads: the loopback driver is
+// shaped as an Android `BluetoothGattCallback` adapter is. Nothing here reaches a site off this
+// machine.
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import racing.deadbear.wartui.core.AppConfig
 import racing.deadbear.wartui.core.AppModel
-import racing.deadbear.wartui.core.Board
-import racing.deadbear.wartui.core.CaptureConfig
-import racing.deadbear.wartui.core.ChannelPool
+import racing.deadbear.wartui.core.CapturesIntent
 import racing.deadbear.wartui.core.Completion
 import racing.deadbear.wartui.core.DeviceIntent
-import racing.deadbear.wartui.core.ExportOptions
-import racing.deadbear.wartui.core.HealthFeed
 import racing.deadbear.wartui.core.Heard
 import racing.deadbear.wartui.core.HostBuild
-import racing.deadbear.wartui.core.Link
+import racing.deadbear.wartui.core.JobModel
+import racing.deadbear.wartui.core.KeyName
+import racing.deadbear.wartui.core.LinkOver
 import racing.deadbear.wartui.core.LocationFeed
 import racing.deadbear.wartui.core.LocationFix
 import racing.deadbear.wartui.core.LogLevel
 import racing.deadbear.wartui.core.LogSink
 import racing.deadbear.wartui.core.MapIntent
-import racing.deadbear.wartui.core.NodeImage
-import racing.deadbear.wartui.core.NodeOutcome
-import racing.deadbear.wartui.core.NodeUpdateListener
-import racing.deadbear.wartui.core.NodeUpdateProgress
-import racing.deadbear.wartui.core.PositionSource
-import racing.deadbear.wartui.core.PositionSources
 import racing.deadbear.wartui.core.Pushed
 import racing.deadbear.wartui.core.Radio
 import racing.deadbear.wartui.core.RadioDriver
 import racing.deadbear.wartui.core.RefreshAge
-import racing.deadbear.wartui.core.Saved
+import racing.deadbear.wartui.core.ReleaseServer
 import racing.deadbear.wartui.core.ScanIntent
 import racing.deadbear.wartui.core.SecretStore
-import racing.deadbear.wartui.core.Session
 import racing.deadbear.wartui.core.Settings
-import racing.deadbear.wartui.core.SettingsEdit
+import racing.deadbear.wartui.core.SettingsIntent
 import racing.deadbear.wartui.core.SettingsStore
 import racing.deadbear.wartui.core.Stage
 import racing.deadbear.wartui.core.TerritoryPrefs
 import racing.deadbear.wartui.core.TerritoryState
-import racing.deadbear.wartui.core.UploadOptions
-import racing.deadbear.wartui.core.UploadRefusal
-import racing.deadbear.wartui.core.View
+import racing.deadbear.wartui.core.UploadEndpoints
+import racing.deadbear.wartui.core.UploadWhich
 import racing.deadbear.wartui.core.WartuiApp
 import racing.deadbear.wartui.core.WartuiIntent
 import racing.deadbear.wartui.core.WireSim
-import racing.deadbear.wartui.core.bridgesNearby
-import racing.deadbear.wartui.core.exportWigleCsv
 import racing.deadbear.wartui.core.logTo
-import racing.deadbear.wartui.core.prepareUpload
-import racing.deadbear.wartui.core.testingNodeImage
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicInteger
 import kotlin.system.exitProcess
 
 /** The longest any wait takes. */
 const val DEADLINE_MS = 30_000L
+
+/**
+ * The longest the update takes. It listens 12 s for the nodes before it sends, and a run on a
+ * laptop takes 12 s in all, so this leaves a slow runner five times that.
+ */
+const val UPDATE_DEADLINE_MS = 60_000L
+
+/** The release the app's build names, which `ReleaseServer` serves. */
+const val TAG = "v9.9.9"
+
+/** Where the upload sites are: a port nothing listens on, so nothing is sent anywhere. */
+const val NOWHERE = "http://127.0.0.1:9"
 
 /** The key the loopback radio knows its one bridge by. */
 const val PEER = "loopback"
@@ -196,41 +195,32 @@ class LoopbackDriver(
     ) {}
 }
 
-/** Counts the steps a node update reports. */
-class Counting : NodeUpdateListener {
-    val calls = AtomicInteger()
-
-    override fun progress(progress: NodeUpdateProgress) {
-        calls.incrementAndGet()
-    }
-}
-
-/** Follow [session]'s views until [done] holds for one, within the deadline. */
+/** Follow [app]'s models until [done] holds for one, within [deadlineMs]. */
 suspend fun until(
-    session: Session,
+    app: WartuiApp,
     what: String,
-    done: (View) -> Boolean,
-): View =
-    withTimeout(DEADLINE_MS) {
-        var viewed = session.nextView(0UL) ?: error("the capture ended waiting for $what")
-        while (!done(viewed.view)) {
-            viewed = session.nextView(viewed.seq) ?: error("the capture ended waiting for $what")
+    deadlineMs: Long = DEADLINE_MS,
+    done: (AppModel) -> Boolean,
+): AppModel =
+    withTimeout(deadlineMs) {
+        var numbered = app.model()
+        while (!done(numbered.value)) {
+            numbered = app.nextModel(numbered.seq) ?: error("the app shut down waiting for $what")
         }
-        viewed.view
+        numbered.value
     }
 
-/** What a settings screen holds before the operator moves a row: nothing to send. */
-fun unmoved(
-    settings: Settings,
-    view: View?,
-): SettingsEdit {
-    val saved = settings.saved()
-    return SettingsEdit(
-        rememberBridge = saved.rememberBridge,
-        waitForFix = saved.waitForFix,
-        apiKeys = saved.apiKeys,
-        excludedSsids = view?.settings?.excludedSsids ?: saved.excludedSsids,
-    )
+/** Run [work] on [app], then shut it down, a thrown error included, and check its models end. */
+suspend fun running(
+    app: WartuiApp,
+    work: suspend () -> Unit,
+) {
+    try {
+        work()
+    } finally {
+        withTimeout(DEADLINE_MS) { app.shutdown() }
+    }
+    check(app.nextModel(app.model().seq) == null) { "models after shutdown" }
 }
 
 /** A fix that is synthetic and mid-ocean, taken now on this device's clock. */
@@ -244,203 +234,154 @@ fun midOcean() =
         mock = false,
     )
 
-fun capture(db: Path) =
-    CaptureConfig(
-        dbPath = db.toString(),
-        notes = null,
-        recordRaw = false,
-        build = HostBuild(hostVersion = "smoke", hostCommit = null, releaseTag = null),
-    )
+/**
+ * The app core over a simulated fleet behind this build, run from intents: the territory overlay
+ * asking for a key, an API key kept in the secret store, UPDATE bringing the nodes up to this build
+ * from a release served on this machine, then a Wi-Fi and Bluetooth scan placed by a pushed fix,
+ * its summary, its export and its upload refused as test data.
+ */
+suspend fun app(dir: Path) =
+    ReleaseServer.start(TAG).use { release ->
+        val location = LocationFeed()
+        val store = MemoryStore()
+        val secrets = MemorySecrets()
+        val captures = dir.resolve("app-captures")
+        val config =
+            AppConfig(
+                capturesDir = captures.toString(),
+                tempDir = dir.toString(),
+                dataDir = dir.resolve("app-data").toString(),
+                build = HostBuild(hostVersion = "smoke", hostCommit = null, releaseTag = TAG),
+            )
+        val app =
+            WartuiApp.startWithFleetBehind(
+                config,
+                location,
+                Settings.open(store, secrets),
+                UploadEndpoints(wdgwars = NOWHERE, wigle = NOWHERE),
+                release.base(),
+            )
+        running(app) {
+            // The territory overlay with no WDGWars key asks for one, and contacts nothing.
+            val prefs = TerritoryPrefs(shown = true, refresh = RefreshAge.THREE_HOURS)
+            app.send(WartuiIntent.Map(MapIntent.Territories(prefs)))
+            until(app, "the overlay asking for a key") {
+                it.map.territory.state == TerritoryState.NEEDS_KEY
+            }
+            app.send(WartuiIntent.Device(DeviceIntent.Simulate(3u)))
+            until(app, "idle on three nodes, offering an update") {
+                it.stage == Stage.IDLE && it.device.nodes.size == 3 && it.device.update.offer != null
+            }
+
+            // Obviously fake.
+            val key = "AAAAAAAAAA"
+            app.send(WartuiIntent.Settings(SettingsIntent.SetKey(KeyName.WDGWARS, key)))
+            app.send(WartuiIntent.Settings(SettingsIntent.Apply))
+            until(app, "the key shown") { it.settings.keys.wdgwars != null }
+            check(secrets.text?.contains(key) == true) { "the secret store holds ${secrets.text}" }
+            check(store.text?.contains(key) != true) { "the key is in the settings: ${store.text}" }
+
+            // A node behind this build is never assigned, so the fleet is brought up to date
+            // before it can scan.
+            app.send(WartuiIntent.Device(DeviceIntent.Update))
+            val updated =
+                until(app, "the update", UPDATE_DEADLINE_MS) {
+                    it.stage == Stage.IDLE && it.device.update.outcome != null
+                }
+            val outcome = updated.device.update.outcome
+            check(outcome?.line?.text == "3 nodes updated") { "the update: $outcome" }
+            app.send(WartuiIntent.Device(DeviceIntent.DismissUpdate))
+            until(app, "idle on three nodes, up to date") {
+                it.stage == Stage.IDLE &&
+                    it.scan.nodesOk == 3u &&
+                    it.device.update.outcome == null &&
+                    it.device.update.offer == null
+            }
+
+            app.send(WartuiIntent.Scan(ScanIntent.Start(bluetooth = true, utcOffsetS = 0)))
+            until(app, "the wait for a fix") { it.stage == Stage.WAITING_FOR_FIX }
+            check(location.push(midOcean()) == Pushed.TAKEN) { "the fix was refused" }
+            until(app, "scanning, placed by the phone") {
+                it.stage == Stage.SCANNING &&
+                    it.scan.position.text == "pos (phone) ±5 m" &&
+                    it.scan.noticePosition == "pos ±5 m" &&
+                    it.scan.scansBluetooth &&
+                    it.scan.wifiSightings > 0UL
+            }
+            app.send(WartuiIntent.Scan(ScanIntent.Stop))
+            val stopped = until(app, "the summary") { it.stage == Stage.SUMMARY }
+            val summary = checkNotNull(stopped.scan.summary) { "the summary stage has no summary" }
+            check(summary.written > 0UL) { "the summary: $summary" }
+            val name = summary.file
+            check(Files.exists(captures.resolve(name))) { "no capture named $name" }
+
+            until(app, "the capture listed, stopped") { model ->
+                model.captures.rows.any { it.capture == name && !it.running && it.can.export == null }
+            }
+            app.send(WartuiIntent.Captures(CapturesIntent.Export(name)))
+            val exported =
+                until(app, "the export") {
+                    it.captures.job is JobModel.Exported || it.captures.job is JobModel.Failed
+                }
+            val job = exported.captures.job
+            check(
+                job is JobModel.Exported &&
+                    job.files.size == 1 &&
+                    job.files[0].endsWith(".csv.gz") &&
+                    Files.exists(captures.resolve(job.files[0])),
+            ) { "the export: $job" }
+
+            // A simulated capture is test data, which is never uploaded. This contacts nothing.
+            app.send(WartuiIntent.Captures(CapturesIntent.PrepareUpload(UploadWhich.One(name))))
+            val refused =
+                until(app, "the upload refused") {
+                    it.captures.job is JobModel.UploadRefused || it.captures.job is JobModel.UploadConfirm
+                }
+            val upload = refused.captures.job
+            check(
+                upload is JobModel.UploadRefused &&
+                    !upload.needsKeys &&
+                    upload.lines.map { it.text } == listOf("a simulated capture is never uploaded"),
+            ) { "the upload: $upload" }
+            app.send(WartuiIntent.Scan(ScanIntent.DismissSummary))
+            until(app, "idle again") { it.stage == Stage.IDLE }
+        }
+    }
 
 /**
- * A simulated capture, placed by a fix the platform pushes, steered, then exported, and its nodes
- * updated over the link once it has stopped. Returns the capture's path.
+ * The app core over the loopback radio: the only device nearby connected to, with no device named,
+ * and remembered in the settings.
  */
-suspend fun simulated(dir: Path): Path {
-    val db = dir.resolve("simulated.db")
-    val location = LocationFeed()
-    val settings = Settings.unsaved()
-    val link = Link.simulated(3u)
-    val session =
-        Session.start(
-            capture(db),
-            link,
-            settings,
-            PositionSources(bridgeReceiver = false, location = location, fixed = null),
-            HealthFeed(),
-        )
-    val shown =
-        until(session, "three nodes, the link up and the pool") {
-            it.nodes.size == 3 && it.link.up && it.settings.pool != null
-        }
-    check(location.push(midOcean()) == Pushed.TAKEN) { "the fix was refused" }
-    until(session, "rows placed by the platform") {
-        it.position.located && it.position.source == PositionSource.PLATFORM
-    }
-    // The operator moves the pool; the view shows it once the bridge holds it.
-    val pool = if (shown.settings.pool == ChannelPool.EU) ChannelPool.US else ChannelPool.EU
-    val applied = session.apply(unmoved(settings, shown).copy(pool = pool))
-    check(applied.saved == Saved.Nowhere) { "unsaved settings were saved: ${applied.saved}" }
-    until(session, "the pool moved") { it.settings.pool == pool }
-    until(session, "every node heartbeating and heard") { view ->
-        view.nodes.size == 3 && view.nodes.all { it.firmware != null && it.sightings > 0UL }
-    }
-    val end = withTimeout(DEADLINE_MS) { session.stop() }
-    check(end.written > 0UL) { "no rows were written" }
-    check(Files.exists(db)) { "no capture at $db" }
-
-    val csv = dir.resolve("simulated.csv")
-    val exported =
-        withTimeout(DEADLINE_MS) {
-            exportWigleCsv(settings, db.toString(), csv.toString(), ExportOptions(), "smoke")
-        }
-    // Gzipped, under the name with `.gz` added.
-    val gz = dir.resolve("simulated.csv.gz")
-    check(exported.files == listOf(gz.toString())) { "the export wrote ${exported.files}" }
-    check(Files.exists(gz)) { "no export at $gz" }
-    check(exported.nodes.size == 3) { "the export names ${exported.nodes.map { it.name }}" }
-
-    updateNodes(link)
-    return db
-}
-
-/** Every node [link] hears updated, forced, to an image of the version they run. */
-suspend fun updateNodes(link: Link) {
-    val heard = withTimeout(DEADLINE_MS) { link.hearNodes(3_000u) }
-    // No slot named: every node heard.
-    val version =
-        heard
-            .targets(listOf())
-            .first()
-            .capabilities.version
-    val image = NodeImage.parse(testingNodeImage(Board.Esp32c5, version))
-    val plan = heard.plan(listOf(), listOf(image), true)
-    check(plan.chosen() == 3u) { "the plan chooses ${plan.rows()}" }
-    val counting = Counting()
-    val updated = withTimeout(DEADLINE_MS) { link.updateNodes(plan, null, counting) }
-    check(updated.failed == null && updated.outcomes.size == 3) { "updated: $updated" }
-    check(updated.outcomes.all { it.outcome is NodeOutcome.Done }) { "updated: $updated" }
-    check(counting.calls.get() > 0) { "the listener heard nothing" }
-}
-
-/** A simulated capture is test data, which is never uploaded. This contacts nothing. */
-suspend fun refusedAsTestData(
-    settings: Settings,
-    db: Path,
-) {
-    try {
-        prepareUpload(settings, db.toString(), UploadOptions(appVersion = "smoke"))
-        error("a simulated capture was prepared for upload")
-    } catch (refused: UploadRefusal.TestData) {
-        // As it should be.
-    }
-}
-
-/**
- * A capture over the loopback radio: the bridge picked from those nearby and announced before the
- * capture, remembered in the settings, and an API key typed in afterwards kept in the secret store.
- * Returns the settings, which hold the key.
- */
-suspend fun loopback(dir: Path): Settings {
+suspend fun loopback(dir: Path) {
     val pumps = CoroutineScope(Dispatchers.Default + SupervisorJob())
     val driver = LoopbackDriver(WireSim.start(3u, 185u), pumps)
     val radio = Radio(driver)
     driver.radio = radio
-    val nearby = withTimeout(DEADLINE_MS) { bridgesNearby(radio, 500u) }
-    check(nearby.size == 1 && nearby[0].peer == PEER && nearby[0].live) { "nearby: $nearby" }
-    val bridge = nearby[0].tail
-
     val store = MemoryStore()
-    val secrets = MemorySecrets()
-    val settings = Settings.open(store, secrets)
-    val link = Link.bluetooth(radio, settings, bridge)
-    val announced = withTimeout(DEADLINE_MS) { link.ready(15_000u, null) }
-    check(announced.bridge.macTail == bridge) { "announced ${announced.bridge}, not $bridge" }
-    val session =
-        Session.start(
-            capture(dir.resolve("loopback.db")),
-            link,
-            settings,
-            PositionSources(bridgeReceiver = false, location = null, fixed = null),
-            null,
-        )
-    until(session, "three nodes and a bridge") { it.nodes.size == 3 && it.bridge != null }
-    withTimeout(DEADLINE_MS) {
-        session.stop()
-        link.disconnect()
-    }
-    pumps.cancel()
-    val saved = store.text
-    check(saved != null && saved.contains("\"$PEER\"")) { "the bridge was not remembered: $saved" }
-
-    // Obviously fake.
-    val key = "AAAAAAAAAA"
-    val typed = unmoved(settings, null).let { it.copy(apiKeys = it.apiKeys.copy(wdgwars = key)) }
-    val keyed = settings.save(typed)
-    check(keyed is Saved.At) { "the key was not saved: $keyed" }
-    check(secrets.text?.contains(key) == true) { "the secret store holds ${secrets.text}" }
-    check(store.text?.contains(key) == false) { "the key is in the settings: ${store.text}" }
-    return settings
-}
-
-/** Follow [app]'s models until [done] holds for one, within the deadline. */
-suspend fun until(
-    app: WartuiApp,
-    what: String,
-    done: (AppModel) -> Boolean,
-): AppModel =
-    withTimeout(DEADLINE_MS) {
-        var numbered = app.model()
-        while (!done(numbered.value)) {
-            numbered = app.nextModel(numbered.seq) ?: error("the app shut down waiting for $what")
-        }
-        numbered.value
-    }
-
-/**
- * A capture the app core runs from intents: the territory overlay asking for a key, the simulator,
- * a Wi-Fi and Bluetooth scan placed by a pushed fix, and its summary.
- */
-suspend fun app(dir: Path) {
-    val location = LocationFeed()
-    val captures = dir.resolve("app-captures")
     val config =
         AppConfig(
-            capturesDir = captures.toString(),
+            capturesDir = dir.resolve("loopback-captures").toString(),
             tempDir = dir.toString(),
-            dataDir = dir.resolve("app-data").toString(),
+            dataDir = dir.resolve("loopback-data").toString(),
             build = HostBuild(hostVersion = "smoke", hostCommit = null, releaseTag = null),
         )
-    val app = WartuiApp.start(config, null, Settings.unsaved(), location, null)
+    val app = WartuiApp.start(config, radio, Settings.open(store, MemorySecrets()), null, null)
     try {
-        // The territory overlay with no WDGWars key asks for one, and contacts nothing.
-        val prefs = TerritoryPrefs(shown = true, refresh = RefreshAge.THREE_HOURS)
-        app.send(WartuiIntent.Map(MapIntent.Territories(prefs)))
-        until(app, "the overlay asking for a key") {
-            it.map.territory.state == TerritoryState.NEEDS_KEY
+        running(app) {
+            app.send(WartuiIntent.Device(DeviceIntent.Connect(null)))
+            val idle =
+                until(app, "idle on three nodes over Bluetooth") {
+                    it.stage == Stage.IDLE && it.scan.nodesOk == 3u
+                }
+            check(idle.link.kind == LinkOver.BLUETOOTH) { "the link: ${idle.link}" }
+            // Saved behind the announcement.
+            withTimeout(DEADLINE_MS) {
+                while (store.text?.contains("\"$PEER\"") != true) delay(50)
+            }
         }
-        app.send(WartuiIntent.Device(DeviceIntent.Simulate(3u)))
-        until(app, "idle on three nodes") { it.stage == Stage.IDLE && it.scan.nodesOk == 3u }
-        app.send(WartuiIntent.Scan(ScanIntent.Start(bluetooth = true, utcOffsetS = 0)))
-        until(app, "the wait for a fix") { it.stage == Stage.WAITING_FOR_FIX }
-        check(location.push(midOcean()) == Pushed.TAKEN) { "the fix was refused" }
-        until(app, "scanning, placed by the phone") {
-            it.stage == Stage.SCANNING &&
-                it.scan.position.text == "pos (phone) ±5 m" &&
-                it.scan.noticePosition == "pos ±5 m" &&
-                it.scan.scansBluetooth &&
-                it.scan.wifiSightings > 0UL
-        }
-        app.send(WartuiIntent.Scan(ScanIntent.Stop))
-        val stopped = until(app, "the summary") { it.stage == Stage.SUMMARY }
-        val summary = checkNotNull(stopped.scan.summary) { "the summary stage has no summary" }
-        check(summary.written > 0UL) { "the summary: $summary" }
-        val file = captures.resolve(summary.file)
-        check(Files.exists(file)) { "no capture at $file" }
     } finally {
-        withTimeout(DEADLINE_MS) { app.shutdown() }
+        pumps.cancel()
     }
-    check(app.nextModel(app.model().seq) == null) { "models after shutdown" }
 }
 
 fun main() {
@@ -449,10 +390,8 @@ fun main() {
             val sink = Lines()
             check(logTo(sink, LogLevel.INFO)) { "a log sink was already set" }
             val dir = Files.createTempDirectory("wartui-smoke")
-            val simulatedDb = simulated(dir)
-            val keyed = loopback(dir)
-            refusedAsTestData(keyed, simulatedDb)
             app(dir)
+            loopback(dir)
             check(sink.lines.isNotEmpty()) { "the log sink saw nothing" }
         }
     } catch (failure: Throwable) {
