@@ -2166,9 +2166,11 @@ async fn streets_keep_words_each_end_when_phone_reports_it() {
     let app = streets_app(dir.path(), &feed);
     let ends = [
         (StreetsEnd::Kept, "kept 2,475 street tiles to zoom 13 within 80 km", Tone::Ok),
+        // No progress before it: none counts as kept.
         (
             StreetsEnd::Capped,
-            "stopped at 50 MB: kept the street tiles nearest the phone, to zoom 13",
+            "stopped at 50 MB with 0 of 2,475 street tiles kept; part of the area may show less \
+             detail",
             Tone::Hint,
         ),
         (
@@ -2191,6 +2193,24 @@ async fn streets_keep_words_each_end_when_phone_reports_it() {
         assert_eq!(model.told, Some(TextLine::new(text, tone)), "{end:?}");
         assert_eq!(model.progress, None, "{end:?}");
     }
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn streets_keep_words_tiles_last_reported_when_capped() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let feed = FixFeed::new(DEFAULT_MAX_AGE);
+    let app = streets_app(dir.path(), &feed);
+    let order = keep_streets(&app, &feed, KeepRadius::Small).await;
+
+    send(&app, MapIntent::StreetsProgress { id: order.id, tiles: 1_200, bytes: 18_300_000 });
+    send(&app, MapIntent::StreetsProgress { id: order.id, tiles: 1_900, bytes: 49_800_000 });
+    send(&app, MapIntent::StreetsEnded { id: order.id, end: StreetsEnd::Capped });
+    let model = streets(&app, |model| model.order.is_none()).await;
+
+    let text = "stopped at 50 MB with 1,900 of 2,475 street tiles kept; part of the area may show \
+                less detail";
+    assert_eq!(model.told, Some(TextLine::new(text, Tone::Hint)));
     app.shutdown().await;
 }
 

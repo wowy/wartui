@@ -29,6 +29,11 @@
 //! canceled or replaced changes nothing when it reports late. CANCEL is the core's own: the order
 //! leaves the model, and the phone stops the download when it does.
 //!
+//! **A keep stopped at the byte cap holds part of its area.** MapLibre fetches each zoom in turn,
+//! row by row, so it holds the lower zooms and part of the top one. Its line counts the tiles the
+//! phone last reported and says part of the area may show less detail: the core does not know
+//! which part.
+//!
 //! **It is apart from the territories' keep** ([`territory`](super::territory)): another site,
 //! other terms, and no WDGWars key or overlay to wait for. Only the wait for a position is shared
 //! ([`locate`](super::locate)), with its reasons. Turning the streets off ends a keep and forgets
@@ -372,13 +377,15 @@ impl StreetsKeep {
         if running.id != id {
             return;
         }
-        let top_zoom = running.plan.top_zoom;
         let told = match end {
             StreetsEnd::Kept => TextLine::new(
-                words::streets_kept(running.plan.tiles, top_zoom, &running.label),
+                words::streets_kept(running.plan.tiles, running.plan.top_zoom, &running.label),
                 Tone::Ok,
             ),
-            StreetsEnd::Capped => TextLine::new(words::streets_capped(top_zoom), Tone::Hint),
+            StreetsEnd::Capped => {
+                let kept = running.reported.map_or(0, |(tiles, _)| tiles);
+                TextLine::new(words::streets_capped(kept, running.plan.tiles), Tone::Hint)
+            }
             StreetsEnd::Failed(StreetsFault::Network) => {
                 TextLine::new(words::STREETS_UNFETCHED, Tone::Warning)
             }

@@ -1680,7 +1680,7 @@ mod tests {
         .to_vec();
         texts.extend([map::streets_estimate(13, 2_475), map::streets_estimate(0, 1)]);
         texts.push(map::streets_progress(1_200, 2_475, 18_300_000));
-        texts.push(map::streets_capped(13));
+        texts.extend([map::streets_capped(1_900, 2_475), map::streets_capped(0, 1)]);
         for distance in [crate::settings::Distance::Feet, crate::settings::Distance::Meters] {
             for radius in crate::map::KeepRadius::ALL {
                 let label = map::keep_radius(radius, distance);

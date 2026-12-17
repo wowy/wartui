@@ -96,7 +96,8 @@ While a keep runs, `order` says what to download: the box (`south`, `west`, `nor
 across the antimeridian), `minZoom` to `topZoom`, the `tiles` planned, at most `maxBytes` and at
 most `parallel` requests at once, as OpenFreeMap's terms allow one download. Report its progress
 with `streetsProgress(id, tiles, bytes)` and its end with `streetsEnded(id, end)`: `kept`,
-`capped` at `maxBytes`, or `failed` for the `network` or `storage`. A report with any other `id` is
+`capped` at `maxBytes`, or `failed` for the `network` or `storage`. A `capped` keep is worded from
+the last progress reported, so report the tiles kept before the end. A report with any other `id` is
 ignored. CANCEL and the streets turned off take the order out of the model: stop the download then,
 and report nothing. Send `streetsHeld` with what the phone holds, or `None` for nothing. The order's
 box is never logged.

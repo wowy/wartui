@@ -184,14 +184,18 @@ pub fn streets_kept(tiles: u32, top_zoom: u8, radius: &str) -> String {
     format!("kept {} {street} to zoom {top_zoom} within {radius}", thousands(u64::from(tiles)))
 }
 
-/// A streets keep that stopped at the byte cap. MapLibre keeps each zoom from the box's center
-/// out, so what it kept of the top zoom is nearest the phone:
-/// `stopped at 50 MB: kept the street tiles nearest the phone, to zoom 13`.
+/// A streets keep that stopped at the byte cap with `kept` of the `of` tiles planned. MapLibre
+/// fetches each zoom in turn, row by row, so the keep holds the lower zooms and part of the top
+/// one, and which part the core does not know: `stopped at 50 MB with 1,900 of 2,475 street tiles
+/// kept; part of the area may show less detail`.
 #[must_use]
-pub fn streets_capped(top_zoom: u8) -> String {
+pub fn streets_capped(kept: u32, of: u32) -> String {
+    let street = if of == 1 { "street tile" } else { "street tiles" };
     format!(
-        "stopped at {}: kept the street tiles nearest the phone, to zoom {top_zoom}",
-        byte_cap()
+        "stopped at {} with {} of {} {street} kept; part of the area may show less detail",
+        byte_cap(),
+        thousands(u64::from(kept)),
+        thousands(u64::from(of)),
     )
 }
 
