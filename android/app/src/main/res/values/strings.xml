@@ -321,7 +321,6 @@
     <string name="map_refresh_6h">6 h</string>
     <string name="map_refresh_12h">12 h</string>
     <string name="map_refresh_24h">24 h</string>
-    <string name="map_refresh_never">never</string>
     <string name="map_refresh_summary">Territories this phone holds are asked for again once older than this, while the map shows them.</string>
     <string name="map_territories_cancel">CANCEL</string>
     <string name="map_territories_keys">API KEYS</string>

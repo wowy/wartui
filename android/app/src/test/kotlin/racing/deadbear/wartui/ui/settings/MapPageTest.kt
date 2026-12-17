@@ -148,13 +148,13 @@ class MapPageTest {
         val steps = generateSequence(RefreshAge.HALF_HOUR) { it.longer() }.toList()
 
         assertEquals(RefreshAge.entries.toList(), steps)
-        assertEquals(steps.reversed(), generateSequence(RefreshAge.NEVER) { it.shorter() }.toList())
+        assertEquals(steps.reversed(), generateSequence(RefreshAge.ONE_DAY) { it.shorter() }.toList())
     }
 
     @Test
     fun `refresh after stops at each end`() {
         assertNull(RefreshAge.HALF_HOUR.shorter())
-        assertNull(RefreshAge.NEVER.longer())
+        assertNull(RefreshAge.ONE_DAY.longer())
         assertEquals(RefreshAge.SIX_HOURS, RefreshAge.THREE_HOURS.longer())
         assertEquals(RefreshAge.TWO_HOURS, RefreshAge.THREE_HOURS.shorter())
     }

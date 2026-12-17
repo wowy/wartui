@@ -163,13 +163,12 @@ internal val RefreshSteps =
         RefreshAge.SIX_HOURS,
         RefreshAge.TWELVE_HOURS,
         RefreshAge.ONE_DAY,
-        RefreshAge.NEVER,
     )
 
 /** The next step down, or null at the shortest. */
 internal fun RefreshAge.shorter(): RefreshAge? = RefreshSteps.getOrNull(RefreshSteps.indexOf(this) - 1)
 
-/** The next step up, or null at never. */
+/** The next step up, or null at the longest. */
 internal fun RefreshAge.longer(): RefreshAge? = RefreshSteps.indexOf(this).takeIf { it >= 0 }?.let { RefreshSteps.getOrNull(it + 1) }
 
 @StringRes
@@ -182,7 +181,6 @@ internal fun RefreshAge.label(): Int =
         RefreshAge.SIX_HOURS -> R.string.map_refresh_6h
         RefreshAge.TWELVE_HOURS -> R.string.map_refresh_12h
         RefreshAge.ONE_DAY -> R.string.map_refresh_24h
-        RefreshAge.NEVER -> R.string.map_refresh_never
     }
 
 /** [bytes] in tenths of a megabyte, rounded to the nearest, a megabyte counted as MapLibre's cap is. */
@@ -367,6 +365,6 @@ private fun MapPagePartlyMissingPreview() {
             told = TextLine("the WDGWars territory data could not be saved", Tone.FAULT),
             age = TextLine("2 h old", Tone.HINT),
         ),
-        prefs = PhonePrefsState(territoriesShown = true, territoryRefresh = RefreshAge.NEVER),
+        prefs = PhonePrefsState(territoriesShown = true, territoryRefresh = RefreshAge.ONE_DAY),
     )
 }

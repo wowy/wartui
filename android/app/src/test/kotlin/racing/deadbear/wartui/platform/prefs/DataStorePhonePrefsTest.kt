@@ -138,6 +138,24 @@ class DataStorePhonePrefsTest {
         }
 
     @Test
+    fun `phone prefs read 3 h refresh after when never was saved`() =
+        runTest {
+            val (scope, job) = storeScope()
+            val store = phonePrefsStore(scope) { file }
+            store.edit { saved ->
+                // Never is not a choice, so a phone that saved it reads the default.
+                saved[stringPreferencesKey("territory_refresh")] = "NEVER"
+                saved[booleanPreferencesKey("territories_shown")] = true
+            }
+            val prefs = DataStorePhonePrefs(store, scope, log)
+
+            val read = prefs.state.filterNotNull().first()
+            assertEquals(RefreshAge.THREE_HOURS, read.territoryRefresh)
+            assertTrue(read.territoriesShown)
+            job.cancelAndJoin()
+        }
+
+    @Test
     fun `phone prefs read defaults when nothing was saved`() =
         runTest {
             val (prefs, job) = open()
