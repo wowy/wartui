@@ -908,3 +908,82 @@ port open. The screens are the operator's word.
 - **A receiver plugged in after a capture started without one**, and one that comes back under
   another name.
 - **A USB capture started while the helper is still giving back**, which is refused.
+
+## 6 GHz Wi-Fi from the Pager's radio — spike, 2026-12-17
+
+The spike for #749: can a capture take the Pager's 6 GHz sightings, which the nodes cannot hear?
+It ran on the same Pager, on firmware 24.10.1 build 20261116, over SSH, with reads only: `iw`,
+`uci show`, `ps`, `/proc`, `sqlite3 -readonly`, `pineapd`'s query client and `GET` requests to the
+`pineapple` daemon's socket. Nothing was written, started or stopped. No device was attached.
+
+**It can, and without changing anything on the Pager.** `pineapd` already hops every 6 GHz channel
+on the MT7921U, and the daemon serves what it hears as JSON.
+
+| Check | Result |
+| --- | --- |
+| Regulatory domain | `country US: DFS-FCC`. 5925–7125 MHz is `NO-OUTDOOR, PASSIVE-SCAN` at 12 dBm |
+| 6 GHz channels | The MT7921U (`phy1`) lists all 59 20 MHz channels, 1 to 233, each `no IR`: it listens and never transmits there. The MT7628 (`phy0`) has no 6 GHz |
+| Does `pineapd` hop 6 GHz? | Yes, by default. `pineapd.wlan1mon.bands` is `2,5,6`, and it hops 95 channels on `wlan1mon`: 11 at 2.4, 25 at 5 and 59 at 6 GHz, 200 ms each |
+| The hop, sampled 45 s from `iw dev wlan1mon info` | Each channel revisited every 19.6 to 19.9 s, and 64% of the time on 6 GHz |
+| Recon while `pineapd` runs `--recon=false` | Live. The flag only stops the log to `/root/recon/recon.db`. Recon held 104 access points, 19 of them on 6 GHz |
+| What it heard on 6 GHz | 5 channels at the desk. Every network named was WPA3-SAE. The rest were hidden, with no SSID |
+
+### Three ways to read it
+
+| Route | What it is | Cost at one read a second |
+| --- | --- | --- |
+| `GET /api/recon/wifi/devices?type=ap&pagesize=N&page=K` on `/tmp/api.sock` | The `pineapple` daemon's API, which Hak5's payload commands call and the app already wakes the screen through | The daemon from 1.7% to 5.3% of the core at `pagesize=32`. `pineapd` unchanged, 1.6–1.8%. 0.02–0.07 s a request |
+| `_pineap RECON APS format=json bytime=true` | `pineapd`'s query client, a C++ program, over its own socket | 16–21% more of the core, nearly all of it starting the program: 0.23 s wall a run. `pineapd` +0.5% |
+| `/root/recon/recon.db` | SQLite, written only while recon logging is on | Not written: logging is off by default |
+
+The client's socket speaks an undocumented protocol, so the API is the route: one request from the
+app costs no program start, and `std`'s Unix socket reaches it with no `libc` and no `unsafe`.
+
+- **The API answers newest first**, in pages of `pagesize` (50 by default), with the server's time
+  beside them. `type=ap` leaves the clients out. It takes no filter by band or time.
+- **An HTTP/1.0 request gets a `Content-Length` and a plain body.** HTTP/1.1 gets a chunked one.
+- `pineapple` was 67 MB resident and `pineapd` 9.4 MB, with 109 MB available.
+
+### What a result carries
+
+Each access point has its BSSID, when it was last heard, in Unix seconds, its signal, frequency and
+channel, and one entry per SSID it beaconed: the SSID, its bytes as hex, channel, frequency, signal,
+a frame count, when that SSID was last heard, and an `encryption` bitmask. The API's
+`encryption_str` is only the protocol (`WPA2`), so the bitmask is the detail. Hidden networks have
+an empty SSID.
+
+The bitmask, read against the client's detailed strings for the same networks:
+
+| Bits | Meaning | How it is known |
+| --- | --- | --- |
+| 1, 2, 3, 4 | WEP, WPA, WPA2, WPA3 | The client's help |
+| 4 + suite | The group cipher: 6 TKIP, 8 CCMP-128 | Observed |
+| 18 + suite | Pairwise ciphers: 20 TKIP, 22 CCMP-128 | Observed |
+| 33, 34, 37, 41 | The AKMs 802.1X, PSK, 802.1X-SHA256 and SAE | Observed |
+
+Eight values were seen, from `0` (open) to WPA2/WPA3 transition (bits 3, 4, 34 and 41). Every 6 GHz
+network that named itself was `[WPA3-SAE-CCMP128]`. The hidden 6 GHz entries with value `0` sat
+beside SAE BSSIDs of the same access point, so they are BSSIDs whose security `pineapd` did not
+read, not open networks: 6 GHz allows none. Bits for OWE and Suite B were not seen.
+
+### How fresh it is
+
+Read every second for 30 s, each entry whose last-heard time had moved was 0 to 2 s old at the
+read: 285 in all, 28 of them on 6 GHz. The stamp is whole seconds. A 6 GHz network is heard only
+in its channel's 200 ms, once every 20 s, and its stamp then moves.
+
+### What this settles
+
+- **A capture can take the Pager's 6 GHz sightings by reading `pineapd`'s recon** through the
+  daemon's API, once a second. Scanning beside `pineapd` is not needed, and reading `wlan1mon`
+  directly would need `libc` or `unsafe`.
+- **The source changes nothing on the Pager**, so nothing needs giving back, on any exit.
+- **6 GHz only.** The nodes dwell on 2.4 and 5 GHz, and `wlan1mon` gives each of those channels
+  200 ms in 20 s. Its sightings there would be networks the fleet hears, stored again under another
+  source, for almost nothing new.
+- **The feed's 5 s limit holds**, on ages of 0 to 2 s at the read.
+
+### What this does not settle
+
+The bench of the source itself, below, settles wartui's own processor and memory, the store's
+write rate and the age the engine measures.
