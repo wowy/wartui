@@ -66,8 +66,8 @@ minute.
 
 KEEP FOR OFFLINE fetches the territories around the phone before a drive out of coverage. The
 phone's keep-for-offline box sends `MapIntent.keepOffline(radius)` from its REFRESH, with the
-radius the operator chose from `keepRadii`, and `cancelKeepOffline` for its CANCEL. The core centers the circle on the model's `here`; with none it says so in `keepTold`
-and asks nothing. It asks for every tile of the circle fetched more than five minutes ago, or
+radius the operator chose from `keepRadii`, and `cancelKeepOffline` for its CANCEL. The core
+centers the circle on the model's `here`; with none it says so in `keepTold` and asks nothing. It asks for every tile of the circle fetched more than five minutes ago, or
 never, one request at a time, with the overlay on and a WDGWars key set, whatever the map shows.
 It shares the view's one request at a time: a keep waits for a view's fetch, and the view's plan
 waits for the keep. What landed stays after a cancel or a failure, and a failure is not retried.
