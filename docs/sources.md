@@ -165,20 +165,20 @@ API or a chip.
 A capture takes Bluetooth from one place: the fleet, or a host source. Two at once would cost
 the fleet a node and add little.
 
-- **The choice is the engine's configuration, not one command.** The engine holds that a host
-  source may take the capture's Bluetooth, as it holds `start_bluetooth`. A single
-  `SetBluetooth(false)` would not hold: the engine adopts what a device reports at a reconnect.
-- **The operator's Bluetooth setting is always recorded.** A `SetBluetooth`, on or off, sets what
-  the operator wants whoever has the job. Off stops the host source's Bluetooth too. While the
-  source has the job, on changes nothing the fleet is asked for.
-- **The fleet gives Bluetooth up only to a source that is running.** A capture starts with the
-  fleet scanning Bluetooth, as the operator's setting says. When the source's state reaches the
+- **A run's scan type is picked at its start and holds for the run**: Wi-Fi, or Wi-Fi and
+  Bluetooth. An operator who wants the other stops the capture and starts it again. A host source
+  takes Bluetooth only in a run started with it, and a run started on Wi-Fi alone runs no
+  Bluetooth source.
+- **Who has Bluetooth is the engine's configuration, not one request to the fleet.** The engine
+  holds that a host source may take the run's Bluetooth, as it holds `start_bluetooth`. One
+  request would not hold: the engine adopts what a device reports at a reconnect.
+- **The fleet gives Bluetooth up only to a source that is running.** A Wi-Fi and Bluetooth run
+  starts with the fleet scanning Bluetooth. When the source's state reaches the
   engine as `Running`, the engine asks the fleet for Wi-Fi alone, and does so at every restart
   and reconnect while the source has the job. A source that is off, refused, absent, has its
   radio off or has only ever waited takes nothing, so a denied permission never leaves a capture
   with no Bluetooth.
-- **A source that stops running gives Bluetooth back**, and the fleet scans it as the operator's
-  latest setting says. So does one that has been `Waiting` for 60 s: a throttled scanner keeps the
+- **A source that stops running gives Bluetooth back**, and the fleet scans it again. So does one that has been `Waiting` for 60 s: a throttled scanner keeps the
   job through a short hold, not a long one.
 - **A change of hands replans the fleet, so it is held down.** After giving Bluetooth back, the
   engine lets the source take it again only once it has been `Running` for 60 s.
