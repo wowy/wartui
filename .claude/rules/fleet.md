@@ -31,8 +31,8 @@ the pointer before changing the rule.
   mode, stopped too by a `Begin` the P4 takes for its own image, and kept nowhere; and a linked
   phone's channel list, which outranks the pool while the phone holds it and is kept nowhere.
   Which node scans Bluetooth is its pick, not an input. The host's `Command::SetPool`,
-  `SetPlanner`, `SetBluetooth` and `StopScan` only ask, and the engine believes what the next
-  `Status` or `Fleet` report says.
+  `SetPlanner` and `StopScan`, and a run's `StartScan`, only ask, and the engine believes what the
+  next `Status` or `Fleet` report says.
   → `crates/wartui-proto/src/fleet.rs` `//!`; `crates/wartui-core/src/engine/scan.rs` `//!`
 - **Only heartbeating nodes are assignable or in the plan.** The P4 plans by slot: a member is a
   present slot that has heartbeated within `fleet::HEARTBEAT_TIMEOUT_MS` (20 s), and its
@@ -86,10 +86,11 @@ the pointer before changing the rule.
   indices are the wire format. → `crates/wartui-proto/src/plan/channels.rs`, `UNSUPPORTED_INDEX`
 - **At most one node scans Bluetooth, by default none does, and it is that node's whole job.**
   `ASSIGN_FLAG_BLE` is never a property of the flashed firmware. Whether a node scans Bluetooth is
-  the operator's choice of scan mode (the settings' `scan bt` row, `wartui scan start --bluetooth`,
-  or the mode a front end starts a capture in, `SessionConfig::bluetooth`, such as the Pager's two
-  Start items); which node is the P4's pick: none below two members, so a lone node keeps Wi-Fi,
-  the current pick while it stays a member, and else the highest member slot.
+  the operator's choice of scan mode, made as a capture starts and held for the run
+  (`SessionConfig::bluetooth`: `wartui run`'s scan pop-up or `--scan`, the Pager's and the phone's
+  two Start items), or `wartui scan start --bluetooth` with no run attached; which node is the
+  P4's pick: none below two members, so a lone node keeps Wi-Fi, the current pick while it stays a
+  member, and else the highest member slot.
   The node holding it is dealt no channels and is counted in `Plan::node_count` anyway, because
   that reports the fleet size the plan was cut for rather than a census of who is sniffing. An
   empty `ChannelSet` is sent only with the flag beside it; without it, a node told to scan nothing

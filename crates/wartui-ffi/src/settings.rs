@@ -188,9 +188,6 @@ pub struct SettingsEdit {
     /// The lid fan's duty, in percent, within [`settings_limits`].
     #[uniffi(default)]
     pub fan_duty_pct: Option<u8>,
-    /// Whether Bluetooth is in the scan.
-    #[uniffi(default)]
-    pub bluetooth: Option<bool>,
     /// Whether a phone may link as a WardriveESP board.
     #[uniffi(default)]
     pub wardrive_esp: Option<bool>,
@@ -240,7 +237,6 @@ impl SettingsEdit {
             pool: self.pool,
             planner,
             fan,
-            bluetooth: self.bluetooth,
             wardrive_esp: self.wardrive_esp,
             sd_log: self.sd_log,
             sd_speed: self.sd_speed,

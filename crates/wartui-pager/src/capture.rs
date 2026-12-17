@@ -190,7 +190,7 @@ pub fn session_config(
         test_data: sim,
         link: (!sim).then(|| Link::Usb.into()),
         position: sources.chain(GPS_MAX_AGE),
-        bluetooth: Some(bluetooth),
+        bluetooth,
         wait_for_fix: sources.waits_for_fix(saved.gps.waits_for_fix(), sim),
         record_raw: false,
         excluded_ssids: saved.excluded_ssids.clone(),
@@ -223,7 +223,7 @@ pub fn start(
         planned.config.link = Some(over.into());
     }
     let health = Box::new(wartui_desktop::health::read);
-    let bluetooth = planned.config.bluetooth == Some(true);
+    let bluetooth = planned.config.bluetooth;
     match Session::start(planned.config, link, announced, Some(health), settings) {
         Ok(session) => {
             tracing::info!(db = %planned.path.display(), bluetooth, "capture started");

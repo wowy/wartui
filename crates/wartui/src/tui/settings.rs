@@ -10,9 +10,8 @@
 //! The rows' rules are [`Form`]'s (`wartui_app::settings::form` `//!`): what each is seeded from,
 //! how it steps, when it is locked and what `Enter` sends. The modal words them, and adds the
 //! pages, the typed rows and the format row. The device's rows are never written to
-//! `wartui.toml`. The device keeps no scan mode, so the scan bt row is held by the run, which
-//! starts the scan in that mode again after the device reboots. The device picks which node scans
-//! Bluetooth.
+//! `wartui.toml`. The scan type is no row: a capture picks it at its start, in the scan pop-up or
+//! with `--scan`, and holds it for the run.
 //!
 //! The sd card's format row is an action, not a setting: nothing in it is applied or saved. Its
 //! value is drawn from the live view on every frame, so a format's progress shows while the
@@ -62,7 +61,6 @@ enum Field {
     Planner,
     SparseNodes,
     Fan,
-    Bluetooth,
     WardriveEsp,
     RememberBridge,
     ExcludedSsids,
@@ -77,12 +75,11 @@ enum Field {
 }
 
 /// Every row of the settings modal, top to bottom, in the order `next` and `prev` walk.
-const FIELDS: [Field; 16] = [
+const FIELDS: [Field; 15] = [
     Field::Pool,
     Field::Planner,
     Field::SparseNodes,
     Field::Fan,
-    Field::Bluetooth,
     Field::WardriveEsp,
     Field::RememberBridge,
     Field::ExcludedSsids,
@@ -117,7 +114,6 @@ impl Field {
             Self::Planner => Some(Row::Planner),
             Self::SparseNodes => Some(Row::SparseNodes),
             Self::Fan => Some(Row::Fan),
-            Self::Bluetooth => Some(Row::Bluetooth),
             Self::WardriveEsp => Some(Row::WardriveEsp),
             Self::RememberBridge => Some(Row::RememberBridge),
             Self::WaitForGps => Some(Row::WaitForFix),
@@ -211,7 +207,6 @@ impl ConfigModal {
             | Field::Planner
             | Field::SparseNodes
             | Field::Fan
-            | Field::Bluetooth
             | Field::WardriveEsp
             | Field::SdLog
             | Field::SdSpeed
@@ -389,9 +384,6 @@ pub(super) fn apply(
     if let Some(duty) = edit.fan {
         text.push_str(&format!("; fan {duty} sent to the device"));
     }
-    if let Some(on) = edit.bluetooth {
-        text.push_str(if on { "; scan bt on" } else { "; scan bt off" });
-    }
     if let Some(on) = edit.wardrive_esp {
         text.push_str(if on {
             "; wardrive esp on sent to the device, open to any phone in range"
@@ -509,7 +501,6 @@ fn lock_text(lock: Lock) -> &'static str {
     match lock {
         Lock::NoBridge => "no device",
         Lock::NoFan => "no fan",
-        Lock::ScanStopped => "scan stopped",
         Lock::EvenDeal => "even plan",
         Lock::NoSlot => "no slot",
     }
@@ -591,13 +582,6 @@ pub(super) fn draw_settings_modal(frame: &mut Frame<'_>, modal: &mut ConfigModal
             match modal.form.fan() {
                 Some(duty) => row("fan", &duty, Field::Fan),
                 None => locked("fan", Field::Fan),
-            },
-        ),
-        (
-            Some(Field::Bluetooth),
-            match modal.form.bluetooth() {
-                Some(on) => row("scan bt", &on_off(on), Field::Bluetooth),
-                None => locked("scan bt", Field::Bluetooth),
             },
         ),
         (
@@ -802,7 +786,6 @@ mod tests {
     use wartui_core::engine::Command;
     use wartui_core::ubx;
     use wartui_proto::fan::FanDuty;
-    use wartui_proto::fleet::ScanMode;
     use wartui_proto::link::SdStatus;
     use wartui_proto::plan::{ChannelPool, SparseNodes};
     use wartui_proto::sd::SdSpeed;
@@ -873,9 +856,6 @@ mod tests {
 
         ui.on_modal_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE), &snapshot);
         assert_eq!(ui.modal().expect("still open").selected, Field::Fan);
-
-        ui.on_modal_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE), &snapshot);
-        assert_eq!(ui.modal().expect("still open").selected, Field::Bluetooth);
 
         ui.on_modal_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE), &snapshot);
         assert_eq!(ui.modal().expect("still open").selected, Field::WardriveEsp);
@@ -1439,12 +1419,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("wartui.toml");
         let snapshot = fan_snapshot(40);
-        let (tx, mut rx) = mpsc::channel(4);
+        let (tx, mut rx) = mpsc::channel(3);
         tx.try_send(Command::StopScan).unwrap();
         let mut ui = steering(&tx, saving_to(&target));
         ui.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE), &snapshot);
-        // The pool, planner, fan and scan bt rows moved, so the modal sends four commands.
-        for row in [Field::Pool, Field::Planner, Field::Fan, Field::Bluetooth] {
+        // The pool, planner and fan rows moved, so the modal sends three commands.
+        for row in [Field::Pool, Field::Planner, Field::Fan] {
             while ui.modal().expect("open").selected != row {
                 ui.on_modal_key(key(KeyCode::Char('j')), &snapshot);
             }
@@ -1453,7 +1433,7 @@ mod tests {
 
         ui.on_modal_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &snapshot);
 
-        // Room for three of the modal's four commands, so none goes out.
+        // Room for two of the modal's three commands, so none goes out.
         assert_eq!(rx.try_recv().unwrap(), Command::StopScan);
         assert!(rx.try_recv().is_err(), "nothing else was sent");
         assert!(!target.exists(), "nothing was written");
@@ -2800,95 +2780,6 @@ mod tests {
         terminal.backend().to_string()
     }
 
-    #[test]
-    fn ui_sends_bluetooth_on_and_saves_none_of_it_when_row_turned_on() {
-        let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().join("wartui.toml");
-        let snapshot = busy();
-        let (tx, mut rx) = mpsc::channel(4);
-        let mut ui = steering(&tx, saving_to(&target));
-        select(Field::Bluetooth, &mut ui, &snapshot);
-        assert!(modal_screen(&snapshot, &mut ui).contains("scan bt           ◂ off ▸"));
-        ui.on_modal_key(key(KeyCode::Char('l')), &snapshot);
-
-        ui.on_modal_key(key(KeyCode::Enter), &snapshot);
-
-        assert_eq!(rx.try_recv().unwrap(), Command::SetBluetooth(true));
-        assert!(rx.try_recv().is_err(), "nothing else was sent");
-        let notice = ui.notice(snapshot.now_ms).expect("a notice");
-        assert!(notice.contains("scan bt on"), "{notice}");
-        let file = std::fs::read_to_string(&target).expect("the other rows were saved");
-        assert!(!file.contains("bluetooth"), "the device's scan, not the file's: {file}");
-    }
-
-    #[test]
-    fn ui_sends_bluetooth_off_when_row_turned_off_with_bluetooth_scanning() {
-        let snapshot = Snapshot { scan: Some(ScanMode::WifiBluetooth), ..busy() };
-        let (tx, mut rx) = mpsc::channel(4);
-        let mut ui = steering(&tx, Settings::default());
-        select(Field::Bluetooth, &mut ui, &snapshot);
-        let screen = modal_screen(&snapshot, &mut ui);
-        assert!(screen.contains("scan bt           ◂ on ▸"), "{screen}");
-        ui.on_modal_key(key(KeyCode::Char('h')), &snapshot);
-
-        ui.on_modal_key(key(KeyCode::Enter), &snapshot);
-
-        assert_eq!(rx.try_recv().unwrap(), Command::SetBluetooth(false));
-        let notice = ui.notice(snapshot.now_ms).expect("a notice");
-        assert!(notice.contains("scan bt off"), "{notice}");
-    }
-
-    #[test]
-    fn ui_sends_no_bluetooth_when_enter_pressed_with_row_unmoved() {
-        let snapshot = busy();
-        let (tx, mut rx) = mpsc::channel(4);
-        let mut ui = steering(&tx, Settings::default());
-        select(Field::Bluetooth, &mut ui, &snapshot);
-        // Out and back: the scan the bridge already runs.
-        ui.on_modal_key(key(KeyCode::Char('l')), &snapshot);
-        ui.on_modal_key(key(KeyCode::Char('h')), &snapshot);
-
-        ui.on_modal_key(key(KeyCode::Enter), &snapshot);
-
-        assert!(rx.try_recv().is_err(), "no SetBluetooth");
-        let notice = ui.notice(snapshot.now_ms).expect("a notice");
-        assert!(!notice.contains("scan bt"), "{notice}");
-    }
-
-    #[test]
-    fn ui_shows_scan_stopped_and_steps_nothing_when_scan_is_stopped() {
-        // The run starts the scan once the bridge reports it stopped, so there is nothing to
-        // toggle until then.
-        let snapshot = Snapshot { scan: Some(ScanMode::Stopped), ..busy() };
-        let (tx, mut rx) = mpsc::channel(4);
-        let mut ui = steering(&tx, Settings::default());
-        select(Field::Bluetooth, &mut ui, &snapshot);
-        ui.on_modal_key(key(KeyCode::Char('l')), &snapshot);
-        assert_eq!(ui.modal().expect("open").form.bluetooth(), None);
-        let screen = modal_screen(&snapshot, &mut ui);
-        assert!(screen.contains("scan bt             scan stopped"), "{screen}");
-
-        ui.on_modal_key(key(KeyCode::Enter), &snapshot);
-
-        assert!(rx.try_recv().is_err(), "no SetBluetooth");
-    }
-
-    #[test]
-    fn ui_sends_bluetooth_when_row_turned_on_before_bridge_reports_a_scan() {
-        // The engine starts the scan on the bridge's first report, in the mode asked for
-        // meanwhile.
-        let snapshot = Snapshot { scan: None, ..busy() };
-        let (tx, mut rx) = mpsc::channel(4);
-        let mut ui = steering(&tx, Settings::default());
-        select(Field::Bluetooth, &mut ui, &snapshot);
-        assert_eq!(ui.modal().expect("open").form.bluetooth(), Some(false));
-        ui.on_modal_key(key(KeyCode::Char('l')), &snapshot);
-
-        ui.on_modal_key(key(KeyCode::Enter), &snapshot);
-
-        assert_eq!(rx.try_recv().unwrap(), Command::SetBluetooth(true));
-    }
-
     /// [`busy`] with the bridge reporting `sd`.
     fn sd_snapshot(sd: Option<SdStatus>) -> Snapshot {
         let mut snapshot = busy();
@@ -2910,7 +2801,7 @@ mod tests {
 
     #[test]
     fn settings_modal_never_says_jargon_when_drawn_in_any_link_or_card_state() {
-        let locks = [Lock::NoBridge, Lock::NoFan, Lock::ScanStopped, Lock::EvenDeal, Lock::NoSlot];
+        let locks = [Lock::NoBridge, Lock::NoFan, Lock::EvenDeal, Lock::NoSlot];
         for lock in locks {
             assert_eq!(crate::text::jargon_in(lock_text(lock)), None, "{lock:?}");
         }
@@ -3131,8 +3022,8 @@ mod tests {
         let terminal = handheld(&snapshot, &mut ui);
         let rendered = terminal.backend().to_string();
 
-        // 48×26, centered in 58×26: columns 5 to 52, every row, so the modal fills the screen's
-        // height with every blank kept.
+        // 48×25, centered in 58×26: columns 5 to 52, rows 0 to 24, so the modal shows whole
+        // with every blank kept.
         let buffer = terminal.backend().buffer();
         let row = |y: u16| -> String { (5..53).map(|x| buffer[(x, y)].symbol()).collect() };
         assert!(row(0).starts_with("┌ settings "), "{rendered}");
@@ -3140,18 +3031,18 @@ mod tests {
         assert!(row(2).starts_with("│scan plan         ◂ weighted ▸"), "{rendered}");
         assert!(row(3).starts_with("│sparse nodes      ◂ auto ▸"), "{rendered}");
         assert!(row(4).starts_with("│fan "), "{rendered}");
-        assert_eq!(row(25), format!("└{}┘", "─".repeat(46)), "{rendered}");
-        assert_eq!(row(24), format!("│{FORMAT_TIP:<46}│"), "{rendered}");
-        assert!(row(23).trim_matches('│').trim().is_empty(), "{rendered}");
-        assert!(row(22).starts_with("│format              53.7 of 58.9 GB free"), "{rendered}");
-        assert!(row(21).starts_with("│speed             ◂ 8 MHz ▸"), "{rendered}");
-        assert!(row(20).starts_with("│debug log         ◂ on ▸"), "{rendered}");
-        assert!(row(19).starts_with("│sd card "), "{rendered}");
-        assert!(row(12).starts_with("│update rate       ◂ 5 Hz ▸"), "{rendered}");
-        assert!(row(11).starts_with("│wait for gps      ◂ on ▸"), "{rendered}");
-        assert!(row(10).starts_with("│gps "), "{rendered}");
+        assert_eq!(row(24), format!("└{}┘", "─".repeat(46)), "{rendered}");
+        assert_eq!(row(23), format!("│{FORMAT_TIP:<46}│"), "{rendered}");
+        assert!(row(22).trim_matches('│').trim().is_empty(), "{rendered}");
+        assert!(row(21).starts_with("│format              53.7 of 58.9 GB free"), "{rendered}");
+        assert!(row(20).starts_with("│speed             ◂ 8 MHz ▸"), "{rendered}");
+        assert!(row(19).starts_with("│debug log         ◂ on ▸"), "{rendered}");
+        assert!(row(18).starts_with("│sd card "), "{rendered}");
+        assert!(row(11).starts_with("│update rate       ◂ 5 Hz ▸"), "{rendered}");
+        assert!(row(10).starts_with("│wait for gps      ◂ on ▸"), "{rendered}");
+        assert!(row(9).starts_with("│gps "), "{rendered}");
         // Every row fits, so the right border carries no scrollbar.
-        assert!((1..25).all(|y| buffer[(52, y)].symbol() == "│"), "{rendered}");
+        assert!((1..24).all(|y| buffer[(52, y)].symbol() == "│"), "{rendered}");
     }
 
     /// The settings modal drawn at 80 columns and `rows` rows.
@@ -3170,8 +3061,8 @@ mod tests {
         terminal.draw(|frame| draw(frame, snapshot, ui)).expect("drawing");
         let rendered = terminal.backend().to_string();
 
-        // 48 wide, centered in 80: columns 16 to 63. At most 26 tall, centered too.
-        let height = rows.min(26);
+        // 48 wide, centered in 80: columns 16 to 63. At most 25 tall, centered too.
+        let height = rows.min(25);
         let top = (rows - height) / 2;
         let buffer = terminal.backend().buffer();
         let row = |y: u16, xs: std::ops::Range<u16>| -> String {
@@ -3198,12 +3089,11 @@ mod tests {
         }
     }
 
-    const TOP_ROWS: [&str; 8] = [
+    const TOP_ROWS: [&str; 7] = [
         "channels",
         "scan plan",
         "sparse nodes",
         "fan",
-        "scan bt",
         "wardrive esp",
         "remember device",
         "excluded ssids",
@@ -3234,12 +3124,12 @@ mod tests {
     }
 
     #[test]
-    fn draw_scrolls_off_format_and_keeps_every_blank_when_terminal_is_80_by_25() {
+    fn draw_scrolls_off_format_and_keeps_every_blank_when_terminal_is_80_by_24() {
         let snapshot = busy();
         let (tx, _rx) = mpsc::channel(4);
         let mut ui = steering(&tx, Settings::default());
         ui.on_key(key(KeyCode::Char('c')), &snapshot);
-        let drawn = draw_at(&snapshot, &mut ui, 25);
+        let drawn = draw_at(&snapshot, &mut ui, 24);
 
         let mut expected = TOP_ROWS.to_vec();
         expected.extend([

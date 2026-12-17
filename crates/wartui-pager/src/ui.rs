@@ -418,13 +418,12 @@ pub enum SettingsRow {
 
 /// The settings screen's rows, in order: the Pager's own first. The API keys and the excluded
 /// SSIDs are not shown: the form carries them through from its seed.
-pub const ROWS: [SettingsRow; 12] = [
+pub const ROWS: [SettingsRow; 11] = [
     SettingsRow::Screen,
     SettingsRow::Shared(Row::Pool),
     SettingsRow::Shared(Row::Planner),
     SettingsRow::Shared(Row::SparseNodes),
     SettingsRow::Shared(Row::Fan),
-    SettingsRow::Shared(Row::Bluetooth),
     SettingsRow::Shared(Row::WardriveEsp),
     SettingsRow::Shared(Row::RememberBridge),
     SettingsRow::Shared(Row::WaitForFix),

@@ -83,7 +83,12 @@ board, swapped while the device was off, and starts afresh.
 | `--sim N`               | —           | Run fake nodes instead of a device                     |
 | `--record-raw`          | off         | Also keep the undecoded bytes of every frame           |
 | `--notes TEXT`          | —           | A note about this run, stored with the capture         |
+| `--scan wifi\|wifi-bt`  | asked       | The scan type, which holds for the run; see below      |
 | `--config PATH`         | per-OS path | See "Config file"                                      |
+
+Without `--scan`, `run` asks for the scan type in a pop-up before it connects to the device or
+creates the capture file; see "Picking the scan". `wifi-bt` gives one node Bluetooth (see
+"Bluetooth"). Quitting at the pop-up creates no capture and sends the device nothing.
 
 The device's GPS rate has no flag; it has a settings row and a config key, see "Config file". The
 channels have a command, `wartui channels`, and a settings row; see "Setting the channels".
@@ -1309,7 +1314,8 @@ device gives Bluetooth to a node once a second joins.
 
 `run` holds the device's port, so `wartui scan` reaches a device only while no `run` is attached.
 In `run`, the scan starts on connecting, once a GPS receiver holds a fix (§ "How channels are
-assigned"), the settings' `scan bt` row toggles Bluetooth, and quitting stops it.
+assigned"), in the scan type picked as the run started, and quitting stops it. The type holds
+until the run ends: to change it, quit and start again.
 
 ## Keyboard commands
 
@@ -1322,6 +1328,19 @@ assigned"), the settings' `scan bt` row toggles Bluetooth, and quitting stops it
 | `p`                    | Power-cycle the selected node, after asking                                  |
 | `u`                    | Upload this capture to WDGWars and WiGLE, after asking                       |
 | `q` / `Esc` / `ctrl-c` | Quit: stop the device's scan and commit the last batch                       |
+
+### Picking the scan
+
+| Key                    | What it does                                                     |
+|------------------------|------------------------------------------------------------------|
+| `↑` `↓` / `k` `j`      | Move between `wifi` and `wifi + bt`                              |
+| `Enter`                | Start the capture in the scan type under the cursor              |
+| `q` / `Esc` / `ctrl-c` | Quit before anything starts: no capture is made                  |
+
+The scan pop-up comes up at launch, before the device is connected and before the capture file
+exists, unless `--scan` names the type. The cursor starts on `wifi`, and the choice is not saved.
+Every other key does nothing, a paste included. Once a type is picked, the run connects, and the
+waiting-for-GPS pop-up follows if the run waits for a fix. `--sim` asks too.
 
 ### While waiting for GPS
 
@@ -1339,8 +1358,9 @@ takes every key until `Esc`, `q` or `g` closes it; the pop-up is then back if th
 to. The box is the file's `[gps] wait-for-fix`: ticked, later launches skip the wait. `wait for
 gps` in settings turns it back on.
 
-Only `c`, `p`, the pop-up's `Enter` and opening or closing `g` reach the engine, and no key sets
-channels; the device authors every share.
+Only `c`, `p`, the waiting-for-GPS pop-up's `Enter` and opening or closing `g` reach the engine,
+and no key sets channels; the device authors every share. The scan pop-up's pick reaches no
+engine: none runs yet, and the pick is what the capture starts in.
 
 `u` asks before it sends, sends each site only what is new since its last upload, and leaves the
 capture running; see "Uploading".
@@ -1359,7 +1379,7 @@ key help for a few seconds; see "Power-cycling a node".
 | Type / paste        | On `wdgwars`, `wigle name` or `wigle token`: enter it (`Backspace`, `ctrl-u` clears)                                                           |
 | `Enter` / `→` / `l` | On the `excluded ssids` row: open its page                                                                                                     |
 | `Enter`             | On the `format` row: ask to format the SD card, then `y` erases and formats it                                                                 |
-| `Enter`             | Apply every row; channels, scan plan, sparse nodes, fan, scan bt, wardrive esp, sd debug log and sd speed to the device, rest to `wartui.toml` |
+| `Enter`             | Apply every row; channels, scan plan, sparse nodes, fan, wardrive esp, sd debug log and sd speed to the device, rest to `wartui.toml`          |
 | `Esc` / `q`         | Close without changing anything                                                                                                                |
 | `ctrl-c`            | Quit                                                                                                                                           |
 
@@ -1377,7 +1397,7 @@ On the `excluded ssids` page:
 
 The rows are `channels` (`all → eu → us`; see "Setting the channels"), the `scan plan`
 (`even`, `weighted`; see "Choosing channels"), `sparse nodes` (`auto`, 1 to 4; the count `weighted` asks
-for), the `fan` (0 to 100 %, by 5; see "The lid fan"), `scan bt` (`off`, `on`; see "Bluetooth"),
+for), the `fan` (0 to 100 %, by 5; see "The lid fan"),
 `wardrive esp` (`off`, `on`; lets a phone link to the device as a WardriveESP board with no pairing;
 see "The Bluetooth link"), `remember device` (`off`, `on`), `excluded ssids`, under `gps` the
 `wait for gps` row (`off`, `on`; from the next launch, see "Positions") and the `update rate` row (1
@@ -1395,17 +1415,15 @@ rows; edits to the rows stay pending. On a key row, letters type, so `h` `j` `k`
 move nor close; `↑` and `↓` leave it, and the footer shows the `ctrl-u` tip while the row holds
 text. `wdgwars`, `wigle name` and `wigle token` show their last three characters, up to six
 bullets before them, and from ten characters their first one to three. `Enter` sends the rows to the engine and writes every row shown
-but `channels`, `scan plan`, `sparse nodes`, `fan`, `scan bt`, `wardrive esp`, `debug log` and
+but `channels`, `scan plan`, `sparse nodes`, `fan`, `wardrive esp`, `debug log` and
 `speed` to `excluded-ssids`, `[device]`, `[gps]` and `[api-keys]`, whatever was there, and settings
 closes. `update rate` goes to the engine and to a USB receiver only when it moved, which sets the
 receiver at once; unmoved, `rate-hz` stays as the file had it. `channels`, `scan plan`,
-`sparse nodes`, `fan`, `scan bt`, `wardrive esp`, `debug log` and `speed` go to the device only when their rows moved, and
+`sparse nodes`, `fan`, `wardrive esp`, `debug log` and `speed` go to the device only when their rows moved, and
 none is written to `wartui.toml`; `scan plan` and `sparse nodes` go together when either moved. The
 device keeps `channels`, `scan plan`, `sparse nodes`, `fan`, `wardrive esp`, `debug log` and
-`speed`; the run keeps `scan bt` and asks for it again when the device reboots. While the device
-reports the scan stopped, `scan bt` reads `scan stopped` and does not step, since the run starts the
-scan once the device answers. Before the device has reported a scan, it reads `off`, and the run
-starts the scan in the mode it holds. If the engine is not accepting commands, nothing is sent or
+`speed`. The scan type has no row: it is picked as the run starts (see "Picking the scan"). If
+the engine is not accepting commands, nothing is sent or
 written, and settings stays open with its edits. The device splits the channels again as soon as it
 takes new channels or a new planner, and sends each node its new share at once. A node empties its dedup ring when
 its share changes, and its next heartbeat shows the share held.
@@ -1419,10 +1437,10 @@ channels, the planner or its sparse node count changes (§ "Choosing channels").
 second for the rest of its group, so nodes that drop off or return together cost one re-cut. The
 header shows `4 of 5`: four of the five nodes heard hold a share.
 
-**`run` starts the scan, and a clean quit stops it.** A device found stopped starts on Wi-Fi. A
-`run` that is killed leaves the device scanning. One found scanning, left so by such a run or by
-`wartui scan start`, is stopped and started again in its mode, so every node's dedup ring starts
-empty. The start waits for a GPS fix (§ "Positions"); a device found scanning is still stopped at
+**`run` starts the scan, and a clean quit stops it.** A device found stopped starts in the run's
+scan type. A `run` that is killed leaves the device scanning. One found scanning, left so by such a
+run or by `wartui scan start`, is stopped and started again in the run's scan type, whatever it
+held, so every node's dedup ring starts empty. The start waits for a GPS fix (§ "Positions"); a device found scanning is still stopped at
 once. A reconnect later in the run leaves the
 scan alone and takes its mode as the run's. After that, a status naming another mode than the
 run's asks for the run's again, and a device that reboots mid-run, and so boots stopped, is started
@@ -1437,9 +1455,9 @@ dozen scattered channels, too many for one line.
 
 ## Bluetooth
 
-**At most one node scans Bluetooth, none by default, and it is that node's whole job.** The
-`scan bt` row in settings asks the device to add Bluetooth to the scan, or take it off, and
-`wartui scan start --bluetooth` does the same with no run attached. The device picks the node: the
+**At most one node scans Bluetooth, none by default, and it is that node's whole job.** Picking
+`wifi + bt` as `run` starts, or `--scan wifi-bt`, asks the device to add Bluetooth to the scan for
+the whole run, and `wartui scan start --bluetooth` does the same with no run attached. The device picks the node: the
 highest slot that can scan, kept while that node stays, and none while only one node can scan.
 That node's block reads `bluetooth` where its channels would be, since it is dealt no channels, or
 `bluetooth…` until its heartbeat says it holds the scan, and its border turns blue. The header

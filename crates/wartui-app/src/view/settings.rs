@@ -3,14 +3,12 @@
 //!
 //! **The bridge's settings are what its last `Status` said, and nothing while the link is down.**
 //! A value sent then would be dropped rather than stored, so a screen shows no value to step. The
-//! Bluetooth scan is the exception: the run holds it, and starts the scan in that mode once the
-//! bridge reports it stopped, so it is `None` only while the scan is reported stopped.
+//! scan type is not among them: a capture picks it at its start and holds it for the run.
 //!
 //! **The SD card is what a screen decides its format row from**, typed: whether it can be formatted
 //! now is decided here, and the words for each case are the front end's.
 
 use wartui_core::engine::Snapshot;
-use wartui_proto::fleet::ScanMode;
 use wartui_proto::link::{PowerOutcome, SdFormatOutcome, SdLog, SdLogState, SdState, SdStatus};
 use wartui_proto::plan::{ChannelPool, PlanSettings, Planner, SparseNodes};
 use wartui_proto::sd::SdSpeed;
@@ -32,8 +30,6 @@ pub struct SettingsShown {
     pub sd_log: Option<bool>,
     /// The SD card's bus clock. `None` likewise, and with no card slot.
     pub sd_speed: Option<SdSpeed>,
-    /// Whether Bluetooth is in the scan. `None` while the scan is stopped: nothing to toggle.
-    pub bluetooth: Option<bool>,
     /// The GPS receiver's rate, in hertz, as the engine holds it.
     pub gps_rate_hz: u8,
     /// The Wi-Fi networks never captured.
@@ -169,12 +165,6 @@ pub(super) fn of(snapshot: &Snapshot) -> SettingsShown {
         wardrive_esp: snapshot.wardrive_esp.filter(|_| up),
         sd_log: snapshot.sd_log.filter(|_| up),
         sd_speed: snapshot.sd_speed.filter(|_| up),
-        // Before the first report the scan is off, and the engine starts it in the mode asked for
-        // meanwhile.
-        bluetooth: match snapshot.scan {
-            Some(ScanMode::Stopped) => None,
-            scan => Some(scan == Some(ScanMode::WifiBluetooth)),
-        },
         gps_rate_hz: snapshot.gps_rate_hz,
         excluded_ssids: snapshot.excluded_ssids.clone(),
         sd: sd(snapshot),

@@ -9,6 +9,10 @@
 //! layout.
 //!
 //! A capture that ends itself keeps the view up, under a box that says why (`stopped.rs`).
+//!
+//! One terminal session covers the scan pop-up (`pick.rs`) and the capture after it, so the
+//! screen does not flicker back to the shell between them. A start refused after the pick
+//! restores the terminal first, so its error prints on a readable screen.
 
 mod blocks;
 mod chart;
@@ -18,6 +22,7 @@ mod format;
 mod gps;
 mod header;
 mod input;
+mod pick;
 mod settings;
 mod stopped;
 mod ui;
@@ -27,7 +32,7 @@ mod upload;
 mod fixtures;
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result};
 use ratatui::backend::Backend;
@@ -36,13 +41,15 @@ use ratatui::crossterm::execute;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::text::Line;
 use ratatui::widgets::Block;
-use ratatui::{Frame, Terminal};
+use ratatui::{DefaultTerminal, Frame, Terminal};
 use tokio::sync::{mpsc, watch};
 use wartui_app::session::{Controls, Panicked, Session};
+use wartui_app::settings::Settings;
 use wartui_app::upload::CANCEL_WAIT;
 use wartui_app::view::View;
-use wartui_core::engine::Snapshot;
+use wartui_core::engine::{EngineConfig, Snapshot};
 use wartui_core::runtime::TICK;
+use wartui_desktop::Terminate;
 
 use blocks::draw_blocks;
 use chart::draw_chart;
@@ -50,6 +57,7 @@ use footer::{draw_footer, fault_lines, fault_texts};
 use gps::draw_gps_modal;
 use header::draw_header;
 use input::{Input, is_ctrl_c, quits, spawn_input};
+use pick::Picked;
 use settings::draw_settings_modal;
 pub use stopped::End;
 use stopped::{Stop, Stopped, draw_stopped};
@@ -57,51 +65,133 @@ use ui::Ui;
 pub use upload::UploadTarget;
 use upload::draw_confirm_modal;
 
-/// Run the view over `session` until the operator quits or the capture ends, uploading with `u` to
-/// `upload`, and stop the session. Returns how the view went, and how the capture ended.
-///
-/// The ways out are a keypress, ctrl-c, or the engine ending on its own. The session is stopped on
-/// every one, a view that failed included: that is what commits the last batch and writes the
-/// capture's end time. It is stopped once the terminal is restored, so anything the capture logs on
-/// the way out lands on a readable screen. A capture that ended itself is the exception: the box
-/// that says so stops it, and stays up until the operator leaves.
-pub async fn run(session: Session, upload: UploadTarget) -> (Result<()>, Result<End, Panicked>) {
-    let (snapshots, controls) = (session.snapshots(), session.controls());
-    let mut stop = Stop::of(session);
-    let outcome = on_terminal(snapshots, controls, upload, &mut stop).await;
-    (outcome, stop.end().await)
+/// How a run's view ended.
+pub enum Ran {
+    /// The operator quit at the scan pop-up, so no capture started.
+    NotStarted,
+    /// The capture ran: how the view went, and how the capture ended.
+    Captured(Result<()>, Result<End, Panicked>),
 }
 
-/// Run the view on this process's terminal, and restore it.
+/// Start a capture in the scan type `scan` names, or ask for one first with the scan pop-up over
+/// the view an engine built from `behind` draws, over `settings`. `start` opens the link and starts
+/// the session in the type picked. Then run the view over that session until the operator quits or
+/// the capture ends, uploading with `u` to `upload`, and stop the session.
+///
+/// The ways out of a capture are a keypress, ctrl-c, or the engine ending on its own. The session
+/// is stopped on every one, a view that failed included: that is what commits the last batch and
+/// writes the capture's end time. It is stopped once the terminal is restored, so anything the
+/// capture logs on the way out lands on a readable screen. A capture that ended itself is the
+/// exception: the box that says so stops it, and stays up until the operator leaves.
+///
+/// # Errors
+/// When the terminal cannot be prepared for the pop-up, or `start` fails. The terminal is
+/// restored by then.
+pub async fn run(
+    scan: Option<bool>,
+    behind: EngineConfig,
+    settings: &Settings,
+    upload: UploadTarget,
+    start: impl FnOnce(bool) -> Result<Session>,
+) -> Result<Ran> {
+    let (session, screen) = match scan {
+        Some(bluetooth) => (start(bluetooth)?, None),
+        None => {
+            let mut screen = Screen::open()?;
+            let Screen { terminal, inputs, terminate, .. } = &mut screen;
+            let picked = pick::pick(terminal, inputs, terminate, behind, settings).await;
+            let started = match picked {
+                Ok(Picked::Scan(bluetooth)) => start(bluetooth).map(Some),
+                Ok(Picked::Quit) => Ok(None),
+                Err(error) => Err(error),
+            };
+            match started {
+                Ok(Some(session)) => (session, Some(screen)),
+                Ok(None) => {
+                    screen.close();
+                    return Ok(Ran::NotStarted);
+                }
+                Err(error) => {
+                    screen.close();
+                    return Err(error);
+                }
+            }
+        }
+    };
+    let (snapshots, controls) = (session.snapshots(), session.controls());
+    let mut stop = Stop::of(session);
+    let outcome = on_terminal(screen, snapshots, controls, upload, &mut stop).await;
+    Ok(Ran::Captured(outcome, stop.end().await))
+}
+
+/// This process's terminal, prepared for the view, the keyboard thread that reads it, and the
+/// stop signals both the scan pop-up and the view answer.
+struct Screen {
+    terminal: DefaultTerminal,
+    inputs: mpsc::Receiver<Input>,
+    /// Cleared to stop the keyboard thread.
+    running: Arc<AtomicBool>,
+    /// Built once for the pop-up and the view after it, so a signal sent while the capture starts
+    /// between them is still heard. See `wartui_desktop::Terminate`.
+    terminate: Terminate,
+}
+
+impl Screen {
+    /// Prepare the terminal and start the keyboard thread. A thread that cannot start restores the
+    /// terminal before the error is returned.
+    fn open() -> Result<Self> {
+        let terminal = ratatui::try_init().context("preparing the terminal")?;
+        // A paste arrives as one event rather than as keystrokes, so a pasted newline
+        // cannot press `Enter`. A terminal that refuses it still types the paste in.
+        let _ = execute!(std::io::stdout(), EnableBracketedPaste);
+        // ratatui's panic hook restores raw mode and the alternate screen, but not this.
+        // Left on, the operator's shell would wrap every paste in escape codes.
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let _ = execute!(std::io::stdout(), DisableBracketedPaste);
+            previous(info);
+        }));
+        match spawn_input() {
+            Ok((inputs, running)) => {
+                Ok(Self { terminal, inputs, running, terminate: Terminate::new() })
+            }
+            Err(error) => {
+                restore();
+                Err(error)
+            }
+        }
+    }
+
+    /// Stop the keyboard thread and restore the terminal.
+    fn close(self) {
+        self.running.store(false, Ordering::Relaxed);
+        restore();
+    }
+}
+
+/// Give the terminal back as the view found it.
+fn restore() {
+    let _ = execute!(std::io::stdout(), DisableBracketedPaste);
+    ratatui::restore();
+}
+
+/// Run the view on `screen`, or on this process's terminal prepared now, and restore it.
 async fn on_terminal(
+    screen: Option<Screen>,
     mut snapshot: watch::Receiver<Arc<Snapshot>>,
     controls: Controls,
     upload: UploadTarget,
     stop: &mut Stop,
 ) -> Result<()> {
-    let mut terminal = ratatui::try_init().context("preparing the terminal")?;
-    // A paste arrives as one event rather than as keystrokes, so a pasted newline
-    // cannot press `Enter`. A terminal that refuses it still types the paste in.
-    let _ = execute!(std::io::stdout(), EnableBracketedPaste);
-    // ratatui's panic hook restores raw mode and the alternate screen, but not this.
-    // Left on, the operator's shell would wrap every paste in escape codes.
-    let previous = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        let _ = execute!(std::io::stdout(), DisableBracketedPaste);
-        previous(info);
-    }));
-    let result = match spawn_input() {
-        Ok((mut inputs, running)) => {
-            let mut ui = Ui::new(controls).uploading_to(upload);
-            let outcome = view(&mut terminal, &mut inputs, &mut snapshot, &mut ui, stop).await;
-            running.store(false, Ordering::Relaxed);
-            outcome
-        }
-        Err(error) => Err(error),
+    let mut screen = match screen {
+        Some(screen) => screen,
+        None => Screen::open()?,
     };
-    let _ = execute!(std::io::stdout(), DisableBracketedPaste);
-    ratatui::restore();
-    result
+    let mut ui = Ui::new(controls).uploading_to(upload);
+    let Screen { terminal, inputs, terminate, .. } = &mut screen;
+    let outcome = view(terminal, inputs, terminate, &mut snapshot, &mut ui, stop).await;
+    screen.close();
+    outcome
 }
 
 /// Draw `snapshot` and take `inputs` until something ends the view. Stops the session through
@@ -109,6 +199,7 @@ async fn on_terminal(
 async fn view<B>(
     terminal: &mut Terminal<B>,
     inputs: &mut mpsc::Receiver<Input>,
+    terminate: &mut Terminate,
     snapshot: &mut watch::Receiver<Arc<Snapshot>>,
     ui: &mut Ui,
     stop: &mut Stop,
@@ -119,8 +210,6 @@ where
     // With the capture ended, what draws the upload's progress behind the box.
     let mut redraw = tokio::time::interval(TICK);
     redraw.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    // Built before the loop, not inside the arm below. See `wartui_desktop::Terminate`.
-    let mut terminate = wartui_desktop::Terminate::new();
     let outcome = loop {
         let current = snapshot.borrow_and_update().clone();
         ui.clamp(current.nodes.len());
@@ -423,7 +512,7 @@ mod tests {
             test_data: false,
             link: None,
             position: PositionChain::new(tiers, DEFAULT_MAX_AGE),
-            bluetooth: None,
+            bluetooth: false,
             wait_for_fix: false,
             record_raw: false,
             excluded_ssids: Vec::new(),
@@ -441,6 +530,7 @@ mod tests {
         terminal: Terminal<TestBackend>,
         keys: mpsc::Sender<Input>,
         inputs: mpsc::Receiver<Input>,
+        terminate: Terminate,
         snapshot: watch::Receiver<Arc<Snapshot>>,
         ui: Ui,
         stop: Stop,
@@ -457,6 +547,7 @@ mod tests {
                 terminal: Terminal::new(TestBackend::new(58, 26)).expect("test backend"),
                 keys,
                 inputs,
+                terminate: Terminate::new(),
                 snapshot: session.snapshots(),
                 ui: Ui::new(session.controls()).uploading_to(target),
                 stop: Stop::of(session),
@@ -487,8 +578,8 @@ mod tests {
 
         /// Whether the view left within half a simulated minute.
         async fn leaves(&mut self) -> bool {
-            let Self { terminal, inputs, snapshot, ui, stop, .. } = self;
-            let shown = super::view(terminal, inputs, snapshot, ui, stop);
+            let Self { terminal, inputs, terminate, snapshot, ui, stop, .. } = self;
+            let shown = super::view(terminal, inputs, terminate, snapshot, ui, stop);
             match timeout(Duration::from_secs(30), shown).await {
                 Ok(outcome) => outcome.map(|()| true).expect("the view did not fail"),
                 Err(_) => false,

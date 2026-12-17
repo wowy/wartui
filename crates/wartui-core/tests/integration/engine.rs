@@ -3823,16 +3823,16 @@ fn engine_clears_mirror_when_link_connects() {
 
 // ---------------------------------------------------------------------------
 // Starting and stopping the bridge's scan: a run starts it once, on its first
-// connection, and the operator toggles Bluetooth or stops it.
+// connection, in the run's scan type, and the operator stops it.
 // ---------------------------------------------------------------------------
 
 /// An engine that drives a capture, connected to a bridge that has not answered yet.
 fn capture(clock: &Clock) -> FleetEngine {
-    capture_in(None, clock)
+    capture_in(false, clock)
 }
 
-/// [`capture`], started in the scan mode `start_bluetooth` picks.
-fn capture_in(start_bluetooth: Option<bool>, clock: &Clock) -> FleetEngine {
+/// [`capture`], in the scan type `start_bluetooth` picks.
+fn capture_in(start_bluetooth: bool, clock: &Clock) -> FleetEngine {
     let config = EngineConfig { auto_start: true, start_bluetooth, ..EngineConfig::default() };
     let mut engine = FleetEngine::new(config, clock.at(0));
     engine.handle(connected(), clock.at(0));
@@ -3863,12 +3863,12 @@ fn engine_starts_wifi_when_first_status_says_stopped() {
 }
 
 #[test]
-fn engine_stops_then_restarts_in_same_mode_when_first_status_says_scanning() {
+fn engine_stops_then_restarts_when_first_status_says_scanning_run_scan_type() {
     // Found scanning, left so by a run that did not quit cleanly: stopped first, so every
-    // node's dedup ring is emptied for this capture.
+    // node's dedup ring is emptied for this capture, even in the type the run wants.
     for (mode, bluetooth) in [(ScanMode::Wifi, false), (ScanMode::WifiBluetooth, true)] {
         let clock = Clock::new();
-        let mut engine = capture(&clock);
+        let mut engine = capture_in(bluetooth, &clock);
 
         let batch = engine.handle(scan_status(mode), clock.at(1));
         assert_eq!(scans(&batch), [HostToBridge::StopScan], "{mode:?}");
@@ -3894,9 +3894,15 @@ fn engine_stops_then_restarts_in_same_mode_when_first_status_says_scanning() {
 
 /// [`capture`] with its scan started on Wi-Fi.
 fn scanning_capture(clock: &Clock) -> FleetEngine {
-    let mut engine = capture(clock);
+    scanning_capture_in(false, clock)
+}
+
+/// [`capture_in`] with its scan started in the scan type `bluetooth` picks.
+fn scanning_capture_in(bluetooth: bool, clock: &Clock) -> FleetEngine {
+    let mut engine = capture_in(bluetooth, clock);
     engine.handle(scan_status(ScanMode::Stopped), clock.at(1));
-    engine.handle(scan_status(ScanMode::Wifi), clock.at(2));
+    let mode = if bluetooth { ScanMode::WifiBluetooth } else { ScanMode::Wifi };
+    engine.handle(scan_status(mode), clock.at(2));
     engine
 }
 
@@ -3999,11 +4005,12 @@ fn engine_resends_stop_when_status_still_scanning_while_stopping() {
 }
 
 #[test]
-fn engine_resends_bluetooth_start_when_stale_status_follows_set_bluetooth() {
-    // A `Status` already on its way when the operator turned Bluetooth on still says Wi-Fi.
+fn engine_resends_bluetooth_start_when_status_after_start_names_wifi() {
+    // The start may have been lost on the link: a later `Status` still says Wi-Fi.
     let clock = Clock::new();
-    let mut engine = scanning_capture(&clock);
-    engine.handle(Event::Command(Command::SetBluetooth(true)), clock.at(3));
+    let mut engine = capture_in(true, &clock);
+    let batch = engine.handle(scan_status(ScanMode::Stopped), clock.at(1));
+    assert_eq!(scans(&batch), [HostToBridge::StartScan { bluetooth: true }]);
 
     let batch = engine.handle(scan_status(ScanMode::Wifi), clock.at(3));
     assert_eq!(batch.urgent, [HostToBridge::StartScan { bluetooth: true }]);
@@ -4041,11 +4048,7 @@ fn engine_restarts_scan_in_wanted_mode_when_bridge_reports_stopped_mid_run() {
     for via_fleet in [false, true] {
         for bluetooth in [false, true] {
             let clock = Clock::new();
-            let mut engine = scanning_capture(&clock);
-            if bluetooth {
-                engine.handle(Event::Command(Command::SetBluetooth(true)), clock.at(3));
-                engine.handle(scan_status(ScanMode::WifiBluetooth), clock.at(3));
-            }
+            let mut engine = scanning_capture_in(bluetooth, &clock);
 
             let stopped = if via_fleet {
                 fleet(ScanMode::Stopped, &[])
@@ -4100,50 +4103,43 @@ fn engine_starts_nothing_when_auto_start_is_off() {
 }
 
 #[test]
-fn engine_sends_start_scan_with_flag_when_set_bluetooth_commanded() {
-    let clock = Clock::new();
-    let mut engine = capture(&clock);
-    engine.handle(scan_status(ScanMode::Stopped), clock.at(1));
-    engine.handle(scan_status(ScanMode::Wifi), clock.at(2));
-
-    for bluetooth in [true, false] {
-        let batch = engine.handle(Event::Command(Command::SetBluetooth(bluetooth)), clock.at(3));
-        assert_eq!(batch.urgent, [HostToBridge::StartScan { bluetooth }]);
-        assert_eq!(batch.bulk, [HostToBridge::GetStatus]);
-    }
-}
-
-#[test]
-fn engine_starts_in_chosen_mode_when_bluetooth_set_before_first_status() {
-    let clock = Clock::new();
-    let mut engine = capture(&clock);
-    let batch = engine.handle(Event::Command(Command::SetBluetooth(true)), clock.at(1));
-    assert!(scans(&batch).is_empty(), "the run's start sends it");
-
-    let batch = engine.handle(scan_status(ScanMode::Stopped), clock.at(2));
-    assert_eq!(scans(&batch), [HostToBridge::StartScan { bluetooth: true }]);
-}
-
-#[test]
 fn engine_starts_bluetooth_scan_when_config_picks_it_and_bridge_is_stopped() {
     let clock = Clock::new();
-    let mut engine = capture_in(Some(true), &clock);
+    let mut engine = capture_in(true, &clock);
 
     let batch = engine.handle(scan_status(ScanMode::Stopped), clock.at(1));
     assert_eq!(scans(&batch), [HostToBridge::StartScan { bluetooth: true }]);
 }
 
 #[test]
-fn engine_restarts_in_picked_mode_when_bridge_is_found_scanning_another() {
-    // The pick outranks the mode an earlier run left, in either direction.
-    for (picked, found) in [(false, ScanMode::WifiBluetooth), (true, ScanMode::Wifi)] {
+fn engine_restarts_scan_in_run_scan_type_when_device_found_stopped() {
+    // The run's type, picked at its start, is the one a device that reset mid-run comes back in.
+    for bluetooth in [false, true] {
         let clock = Clock::new();
-        let mut engine = capture_in(Some(picked), &clock);
+        let mut engine = capture_in(bluetooth, &clock);
+        let batch = engine.handle(scan_status(ScanMode::Stopped), clock.at(1));
+        assert_eq!(scans(&batch), [HostToBridge::StartScan { bluetooth }], "{bluetooth}");
+        let mode = if bluetooth { ScanMode::WifiBluetooth } else { ScanMode::Wifi };
+        let batch = engine.handle(scan_status(mode), clock.at(2));
+        assert!(scans(&batch).is_empty(), "{bluetooth}: started");
+
+        let batch = engine.handle(scan_status(ScanMode::Stopped), clock.at(3));
+
+        assert_eq!(scans(&batch), [HostToBridge::StartScan { bluetooth }], "{bluetooth}");
+    }
+}
+
+#[test]
+fn engine_starts_in_run_scan_type_when_device_found_scanning_other_type() {
+    // The run's type outranks the one an earlier run left, in either direction.
+    for (bluetooth, found) in [(false, ScanMode::WifiBluetooth), (true, ScanMode::Wifi)] {
+        let clock = Clock::new();
+        let mut engine = capture_in(bluetooth, &clock);
 
         let batch = engine.handle(scan_status(found), clock.at(1));
         assert_eq!(scans(&batch), [HostToBridge::StopScan], "{found:?}");
         let batch = engine.handle(scan_status(ScanMode::Stopped), clock.at(2));
-        assert_eq!(scans(&batch), [HostToBridge::StartScan { bluetooth: picked }], "{found:?}");
+        assert_eq!(scans(&batch), [HostToBridge::StartScan { bluetooth }], "{found:?}");
     }
 }
 
@@ -4151,7 +4147,7 @@ fn engine_restarts_in_picked_mode_when_bridge_is_found_scanning_another() {
 fn engine_holds_picked_mode_through_fix_wait_when_config_picks_bluetooth() {
     let clock = Clock::new();
     let gps = Gps::detached();
-    let mut engine = fix_capture_in(Some(true), &gps, &clock);
+    let mut engine = fix_capture_in(true, &gps, &clock);
 
     let batch = engine.handle(scan_status(ScanMode::Stopped), clock.at(1));
     assert!(scans(&batch).is_empty(), "the start waits for a fix");
@@ -4174,8 +4170,6 @@ fn engine_leaves_scan_stopped_when_operator_stopped_it() {
     assert!(scans(&batch).is_empty(), "stopped stays stopped");
     let batch = engine.handle(fleet(ScanMode::Stopped, &[]), clock.at(5));
     assert!(scans(&batch).is_empty(), "a report says the same, and restarts nothing");
-    let batch = engine.handle(Event::Command(Command::SetBluetooth(true)), clock.at(6));
-    assert!(batch.urgent.is_empty(), "a stopped fleet has no Bluetooth to toggle");
 }
 
 #[test]
@@ -4811,11 +4805,11 @@ const GGA_NO_FIX: &[u8] = b"$GPGGA,123520.00,4807.038,N,01131.000,E,0,00,,,M,,M,
 
 /// [`capture`], waiting for a fix from `gps`.
 fn fix_capture(gps: &Gps, clock: &Clock) -> FleetEngine {
-    fix_capture_in(None, gps, clock)
+    fix_capture_in(false, gps, clock)
 }
 
-/// [`fix_capture`], started in the scan mode `start_bluetooth` picks.
-fn fix_capture_in(start_bluetooth: Option<bool>, gps: &Gps, clock: &Clock) -> FleetEngine {
+/// [`fix_capture`], in the scan type `start_bluetooth` picks.
+fn fix_capture_in(start_bluetooth: bool, gps: &Gps, clock: &Clock) -> FleetEngine {
     let config = EngineConfig {
         auto_start: true,
         start_bluetooth,
@@ -5025,15 +5019,15 @@ fn engine_starts_scan_when_operator_starts_without_fix() {
 fn engine_stops_scanning_bridge_at_once_and_starts_after_fix_when_waiting() {
     let clock = Clock::new();
     let gps = Gps::detached();
-    let mut engine = fix_capture(&gps, &clock);
+    let mut engine = fix_capture_in(true, &gps, &clock);
 
-    let batch = engine.handle(scan_status(ScanMode::WifiBluetooth), clock.at(1));
+    let batch = engine.handle(scan_status(ScanMode::Wifi), clock.at(1));
     assert_eq!(scans(&batch), [HostToBridge::StopScan], "the stop does not wait");
     let batch = engine.handle(scan_status(ScanMode::Stopped), clock.at(2));
     assert!(scans(&batch).is_empty(), "the start does");
 
     let sent = fixes_ticked(&mut engine, &gps, &clock, [2_000, 3_000, 4_000]);
-    assert_eq!(sent, [HostToBridge::StartScan { bluetooth: true }], "in the mode held");
+    assert_eq!(sent, [HostToBridge::StartScan { bluetooth: true }], "in the run's scan type");
 }
 
 #[test]
@@ -5047,19 +5041,6 @@ fn engine_starts_on_first_status_when_fix_held_before_connect() {
     assert!(!awaiting_fix(&engine, &clock));
     let batch = engine.handle(scan_status(ScanMode::Stopped), clock.at(3));
     assert_eq!(scans(&batch), [HostToBridge::StartScan { bluetooth: false }]);
-}
-
-#[test]
-fn engine_keeps_bluetooth_choice_when_set_during_fix_wait() {
-    let clock = Clock::new();
-    let gps = Gps::detached();
-    let mut engine = fix_capture(&gps, &clock);
-    engine.handle(scan_status(ScanMode::Stopped), clock.at(1));
-
-    let batch = engine.handle(Event::Command(Command::SetBluetooth(true)), clock.at(2));
-    assert!(scans(&batch).is_empty(), "still waiting");
-    let batch = engine.handle(Event::Command(Command::StartWithoutFix), clock.at(3));
-    assert_eq!(scans(&batch), [HostToBridge::StartScan { bluetooth: true }]);
 }
 
 #[test]
@@ -6286,8 +6267,6 @@ fn engine_sends_nothing_when_bridge_is_incompatible() {
         let batch = engine.handle(Event::Tick, clock.at(secs));
         assert!(batch.bulk.is_empty() && batch.urgent.is_empty(), "at {secs}s: {batch:?}");
     }
-    let asked = engine.handle(Event::Command(Command::SetBluetooth(true)), clock.at(30));
-    assert!(asked.bulk.is_empty() && asked.urgent.is_empty(), "{asked:?}");
     let stopped = engine.handle(Event::Command(Command::StopScan), clock.at(30));
     assert!(stopped.bulk.is_empty() && stopped.urgent.is_empty(), "{stopped:?}");
     // An update's answer, the one other message such a bridge sends, records nothing.
@@ -6324,17 +6303,17 @@ fn engine_drops_bridge_info_when_bridge_turns_incompatible() {
 #[test]
 fn engine_drops_setting_command_when_bridge_is_incompatible() {
     // A setting only asks, and the engine keeps no record of it, so none is replayed. The scan
-    // mode is a want the engine holds, and is asked for again.
+    // type is the run's, which the engine holds, and is asked for once the device answers.
     let clock = Clock::new();
-    let config = EngineConfig { auto_start: true, ..EngineConfig::default() };
+    let config =
+        EngineConfig { auto_start: true, start_bluetooth: true, ..EngineConfig::default() };
     let mut engine = FleetEngine::new(config, clock.at(0));
     engine.handle(incompatible(), clock.at(0));
     let pool =
         engine.handle(Event::Command(Command::SetPool { pool: ChannelPool::Us }), clock.at(1));
     let fan = FanDuty::new(60).expect("in range");
     let duty = engine.handle(Event::Command(Command::SetFanDuty { duty: fan }), clock.at(1));
-    let mode = engine.handle(Event::Command(Command::SetBluetooth(true)), clock.at(1));
-    for batch in [&pool, &duty, &mode] {
+    for batch in [&pool, &duty] {
         assert!(batch.urgent.is_empty() && batch.bulk.is_empty(), "{batch:?}");
     }
 

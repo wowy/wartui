@@ -409,7 +409,6 @@ private val SampleDeviceRows =
         sampleRow(SettingsRow.PLANNER, "weighted"),
         sampleRow(SettingsRow.SPARSE_NODES, "auto"),
         sampleRow(SettingsRow.FAN, "40%"),
-        sampleRow(SettingsRow.BLUETOOTH, "on", RowKind.Switch(true)),
         sampleRow(SettingsRow.WARDRIVE_ESP, "on", RowKind.Switch(true), note = "open to any phone in range"),
         sampleRow(SettingsRow.SD_LOG, "on", RowKind.Switch(true)),
         sampleRow(SettingsRow.SD_SPEED, "fast", canStepUp = false),

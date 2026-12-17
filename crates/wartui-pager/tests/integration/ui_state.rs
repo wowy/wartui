@@ -778,7 +778,6 @@ fn command_for(row: Row, edit: &SettingsEdit) -> Option<Command> {
         Row::Pool => edit.pool.map(|pool| Command::SetPool { pool }),
         Row::Planner | Row::SparseNodes => edit.planner.map(Command::SetPlanner),
         Row::Fan => edit.fan.map(|duty| Command::SetFanDuty { duty }),
-        Row::Bluetooth => edit.bluetooth.map(Command::SetBluetooth),
         Row::WardriveEsp => edit.wardrive_esp.map(Command::SetWardriveEsp),
         Row::SdLog => edit.sd_log.map(Command::SetSdLog),
         Row::SdSpeed => edit.sd_speed.map(Command::SetSdSpeed),

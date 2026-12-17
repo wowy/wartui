@@ -116,12 +116,12 @@ class SettingsViewModelTest {
     fun `settings view model does not step when row is locked`() =
         runTest(dispatcher) {
             val locked = rowCard(SettingsRow.FAN, value = "", lock = TextLine("no device", Tone.HINT))
-            val bluetooth =
-                rowCard(SettingsRow.BLUETOOTH, kind = RowKind.Switch(false), value = "", lock = TextLine("no device", Tone.HINT))
-            val settings = viewModel(appModel(settings = settingsModel(rows = listOf(locked, bluetooth))))
+            val wardriveEsp =
+                rowCard(SettingsRow.WARDRIVE_ESP, kind = RowKind.Switch(false), value = "", lock = TextLine("no device", Tone.HINT))
+            val settings = viewModel(appModel(settings = settingsModel(rows = listOf(locked, wardriveEsp))))
 
             settings.nudge(SettingsRow.FAN, 1)
-            settings.toggle(SettingsRow.BLUETOOTH)
+            settings.toggle(SettingsRow.WARDRIVE_ESP)
 
             verify(core, never()).send(any())
         }
@@ -157,8 +157,8 @@ class SettingsViewModelTest {
     @Test
     fun `settings view model draws a switch when row kind is switch`() =
         runTest(dispatcher) {
-            val bluetooth = rowCard(SettingsRow.BLUETOOTH, kind = RowKind.Switch(true), value = "on")
-            val settings = viewModel(appModel(settings = settingsModel(rows = listOf(bluetooth))))
+            val wardriveEsp = rowCard(SettingsRow.WARDRIVE_ESP, kind = RowKind.Switch(true), value = "on")
+            val settings = viewModel(appModel(settings = settingsModel(rows = listOf(wardriveEsp))))
 
             val kind =
                 assertInstanceOf(
@@ -170,8 +170,8 @@ class SettingsViewModelTest {
             assertEquals(true, kind.on)
 
             // A switch flips on a step of 1, whichever way it stands.
-            settings.toggle(SettingsRow.BLUETOOTH)
-            sent(SettingsIntent.Step(SettingsRow.BLUETOOTH, 1))
+            settings.toggle(SettingsRow.WARDRIVE_ESP)
+            sent(SettingsIntent.Step(SettingsRow.WARDRIVE_ESP, 1))
         }
 
     @Test

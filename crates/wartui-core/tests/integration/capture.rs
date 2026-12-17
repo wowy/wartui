@@ -158,7 +158,7 @@ async fn drive_stores_sightings_that_export_when_fleet_simulated() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn drive_records_settings_history_when_operator_changes_pool_bluetooth_and_planner() {
+async fn drive_records_settings_history_when_bluetooth_run_changes_pool_and_planner() {
     let dir = tempfile::tempdir().expect("temp dir");
     let path = dir.path().join("settings.db");
     // The bridge starts on the even planner, so the change to weighted below is a change.
@@ -168,7 +168,9 @@ async fn drive_records_settings_history_when_operator_changes_pool_bluetooth_and
     let started = now();
     let store = Store::create(&StoreConfig::new(&path), &CaptureInfo::default(), started.unix_ms)
         .expect("store");
-    let config = EngineConfig { auto_start: true, ..EngineConfig::default() };
+    // A Bluetooth run, so the bridge's pick of a node for it is a change too.
+    let config =
+        EngineConfig { auto_start: true, start_bluetooth: true, ..EngineConfig::default() };
     let engine = FleetEngine::new(config, started);
     let (snapshot_tx, mut snapshot_rx) =
         watch::channel(Arc::new(engine.snapshot(started, StoreStats::default())));
@@ -181,9 +183,13 @@ async fn drive_records_settings_history_when_operator_changes_pool_bluetooth_and
     // The bridge's first `Status`, so the change below is told apart from it, and both nodes,
     // so the bridge has two to give Bluetooth to one of.
     snapshot_rx
-        .wait_for(|s| s.pool.is_some() && s.nodes.iter().filter(|n| n.adopted).count() == 2)
+        .wait_for(|s| {
+            s.pool.is_some()
+                && s.ble_slot.is_some()
+                && s.nodes.iter().filter(|n| n.adopted).count() == 2
+        })
         .await
-        .expect("the device reports a pool and the scan starts");
+        .expect("the device reports a pool and gives one node the scan");
     command_tx
         .send(Command::SetPool { pool: wartui_proto::plan::ChannelPool::Us })
         .await
@@ -192,16 +198,11 @@ async fn drive_records_settings_history_when_operator_changes_pool_bluetooth_and
         .send(Command::SetPool { pool: wartui_proto::plan::ChannelPool::Us })
         .await
         .expect("same pool");
-    // The bridge's answer, so the pool and the Bluetooth slot change in separate rows.
+    // The bridge's answer, so the pool and the planner change in separate rows.
     snapshot_rx
         .wait_for(|s| s.pool == Some(wartui_proto::plan::ChannelPool::Us))
         .await
         .expect("the device takes the pool");
-    command_tx.send(Command::SetBluetooth(true)).await.expect("bluetooth command");
-    snapshot_rx
-        .wait_for(|s| s.ble_slot.is_some())
-        .await
-        .expect("the device gives one node the scan");
     let weighted = PlanSettings { planner: Planner::Weighted, ..PlanSettings::DEFAULT };
     command_tx.send(Command::SetPlanner(weighted)).await.expect("planner command");
     snapshot_rx
@@ -221,7 +222,7 @@ async fn drive_records_settings_history_when_operator_changes_pool_bluetooth_and
         .collect::<Result<Vec<_>, _>>()
         .expect("settings strings");
     // The scan mode changes in rows of its own as the run starts and stops the P4, so set it and
-    // the time aside to read the pool, Bluetooth and planner history.
+    // the time aside to read the pool, Bluetooth slot and planner history.
     let mut history: Vec<String> = values
         .iter()
         .map(|v| {
@@ -236,16 +237,19 @@ async fn drive_records_settings_history_when_operator_changes_pool_bluetooth_and
     assert!(history[0].contains("pool=none;"), "before the device's first `Status`");
     assert!(history[0].ends_with(";planner=none;sparse_nodes=none"), "{}", history[0]);
     assert!(history[1].ends_with(";planner=even;sparse_nodes=auto"), "{}", history[1]);
-    assert!(history[1].contains("pool=all;"));
-    assert!(history[2].contains("pool=us;") && history[2].contains("ble_slot=none;"));
+    assert!(history[1].contains("pool=all;") && history[1].contains("ble_slot=none;"));
     assert!(values.iter().any(|v| v.contains(";mode=wifi+bluetooth;")), "{values:?}");
     assert!(values.last().expect("a row").contains(";mode=stopped;"), "a clean quit stops");
     // The highest slot, which the bridge's planner picks.
     let node = wartui_proto::mac::full(&SimTransport::node_mac(1)).to_string();
     assert!(
-        history[3].contains("ble_slot=A2;")
-            && history[3].contains(&format!(";ble_node={node};planner=even;"))
+        history[2].contains("pool=all;")
+            && history[2].contains("ble_slot=A2;")
+            && history[2].contains(&format!(";ble_node={node};planner=even;")),
+        "{}",
+        history[2]
     );
+    assert!(history[3].contains("pool=us;") && history[3].contains("ble_slot=A2;"));
     assert!(history[4].ends_with(";planner=weighted;sparse_nodes=auto"), "{}", history[4]);
 }
 
@@ -273,8 +277,13 @@ async fn drive_attaches_gps_positions_when_receiver_moves() {
 
     let gps = Gps::detached();
     gps.feed(FIRST, started.unix_ms);
+    // One node scans Bluetooth, which is what keeps observations arriving for the
+    // whole drive: advertisers rotate their addresses and never fall into the dedup
+    // ring, while the access points are all reported in the first sweep. Without a
+    // live stream there is nothing for the second fix to be attached to.
     let config = EngineConfig {
         auto_start: true,
+        start_bluetooth: true,
         // A static position underneath, to prove the receiver is what the rows
         // actually used rather than the only thing they could have used.
         position: PositionChain::new(
@@ -287,17 +296,12 @@ async fn drive_attaches_gps_positions_when_receiver_moves() {
     let (snapshot_tx, _snapshot_rx) =
         watch::channel(Arc::new(engine.snapshot(started, StoreStats::default())));
     let (stop_tx, stop_rx) = oneshot::channel();
-    let (command_tx, command_rx) = tokio::sync::mpsc::channel(4);
+    let (_command_tx, command_rx) = tokio::sync::mpsc::channel(4);
 
     let capture = tokio::spawn(async move {
         let mut link = link;
         drive(&mut link, None, store, engine, snapshot_tx, command_rx, stop_rx, None, None).await
     });
-    // One node scans Bluetooth, which is what keeps observations arriving for the
-    // whole drive: advertisers rotate their addresses and never fall into the dedup
-    // ring, while the access points are all reported in the first sweep. Without a
-    // live stream there is nothing for the second fix to be attached to.
-    command_tx.send(Command::SetBluetooth(true)).await.expect("the engine is listening");
     tokio::time::sleep(Duration::from_millis(700)).await;
     gps.feed(SECOND, now().unix_ms);
     tokio::time::sleep(Duration::from_millis(700)).await;

@@ -68,7 +68,7 @@ private fun SwitchRowPreview() {
     PreviewFrame {
         SwitchRow(label = "remember this device", on = true, onToggle = {})
         SwitchRow(label = "upload when done", on = false, onToggle = {})
-        SwitchRow(label = "scan bt", on = false, onToggle = {}, lockReason = "no device")
+        SwitchRow(label = "wardrive esp", on = false, onToggle = {}, lockReason = "no device")
         SwitchRow(label = "keep screen on", on = true, onToggle = {}, enabled = false)
     }
 }

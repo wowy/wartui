@@ -278,7 +278,6 @@ fn wording_never_says_jargon_when_given_any_settings_row_or_lock() {
         Row::Planner,
         Row::SparseNodes,
         Row::Fan,
-        Row::Bluetooth,
         Row::WardriveEsp,
         Row::SdLog,
         Row::SdSpeed,
@@ -293,7 +292,7 @@ fn wording_never_says_jargon_when_given_any_settings_row_or_lock() {
     for screen in PagerScreen::ALL {
         assert_plain(wording::pager_screen(screen));
     }
-    let locks = [Lock::NoBridge, Lock::NoFan, Lock::ScanStopped, Lock::EvenDeal, Lock::NoSlot];
+    let locks = [Lock::NoBridge, Lock::NoFan, Lock::EvenDeal, Lock::NoSlot];
     for lock in locks {
         assert_plain(wording::lock(lock));
     }
@@ -306,7 +305,6 @@ fn wording_never_says_jargon_when_every_setting_is_applied() {
             pool: Some(ChannelPool::All),
             planner: Some(PlanSettings::default()),
             fan: Some(FanDuty::FULL),
-            bluetooth: Some(on),
             wardrive_esp: Some(on),
             sd_log: Some(on),
             sd_speed: Some(SdSpeed::Mhz20),

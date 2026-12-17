@@ -17,13 +17,12 @@
 //! save is in progress", taken before the state's. A store's `save` deadlocks on it only by saving
 //! from inside a save.
 //!
-//! **[`apply`], behind `Controls::apply`, puts a front end's rows in force, then saves them.** It reserves a command slot
-//! for every row that moved before it sends any, so a full queue sends nothing and saves nothing:
-//! the saved copy would claim settings the engine is not running. The bridge's rows go only when
-//! they moved, and never reach the store: the bridge stores every pool, planner, duty,
-//! wardrive esp and log setting it is sent, and an unmoved bluetooth row would restate the scan. A
-//! row left where the store put it keeps the store's spelling, a hand-written `true` included;
-//! only a moved row is rewritten. The `[pager]` table is the Pager app's alone, so an edit from any
+//! **[`apply`], behind `Controls::apply`, puts a front end's rows in force, then saves them.** It
+//! reserves a command slot for every row that moved before it sends any, so a full queue sends
+//! nothing and saves nothing: the saved copy would claim settings the engine is not running. The
+//! bridge's rows go only when they moved, and never reach the store: the bridge stores every pool,
+//! planner, duty, wardrive esp and log setting it is sent. A row left where the store put it keeps
+//! the store's spelling, a hand-written `true` included; only a moved row is rewritten. The `[pager]` table is the Pager app's alone, so an edit from any
 //! other front end carries `None` for it and the save keeps what is stored.
 //! [`apply_excluded`] applies and saves only the excluded list, [`Settings::save_excluded`] saves
 //! it with no engine to tell, [`Settings::save_wait_for_fix`] saves only `[gps] wait-for-fix`, and
@@ -85,7 +84,6 @@ pub struct SettingsEdit {
     /// both.
     pub planner: Option<PlanSettings>,
     pub fan: Option<FanDuty>,
-    pub bluetooth: Option<bool>,
     pub wardrive_esp: Option<bool>,
     pub sd_log: Option<bool>,
     pub sd_speed: Option<SdSpeed>,
@@ -532,7 +530,6 @@ pub(crate) fn apply(
         .into_iter()
         .chain(edit.planner.map(Command::SetPlanner))
         .chain(edit.fan.map(|duty| Command::SetFanDuty { duty }))
-        .chain(edit.bluetooth.map(Command::SetBluetooth))
         .chain(edit.wardrive_esp.map(Command::SetWardriveEsp))
         .chain(edit.sd_log.map(Command::SetSdLog))
         .chain(edit.sd_speed.map(Command::SetSdSpeed))

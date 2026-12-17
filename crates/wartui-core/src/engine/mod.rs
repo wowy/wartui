@@ -20,8 +20,9 @@
 //! heartbeating: its bus re-arm runs in an interrupt, so a hung main loop still answers. Both
 //! mirror the P4's own membership rule.
 //!
-//! [`Command::SetBluetooth`] asks the P4 to scan Wi-Fi, with or without Bluetooth, and the P4
-//! picks the node that scans it. [`Command::StopScan`] asks it to idle every node.
+//! A run starts the P4 scanning Wi-Fi, with or without Bluetooth as the run picked at its start
+//! ([`EngineConfig::start_bluetooth`]), and the P4 picks the node that scans it.
+//! [`Command::StopScan`] asks it to idle every node.
 //! [`Command::StartWithoutFix`] ends a run's wait for a GPS fix.
 //! [`Command::SetPool`] asks the bridge to hold a new pool, which its next `Status` brings back.
 //! [`Command::SetPlanner`] does the same for the planner and its sparse node count.
@@ -267,11 +268,7 @@ impl FleetEngine {
             ble_slot: None,
             fleet: None,
             recorded_shares: BTreeMap::new(),
-            startup: if config.auto_start {
-                Startup::AwaitingStatus { bluetooth: config.start_bluetooth }
-            } else {
-                Startup::Done
-            },
+            startup: if config.auto_start { Startup::AwaitingStatus } else { Startup::Done },
             wanted: None,
             status_seen: false,
             fix_wait: config.auto_start && config.wait_for_fix,

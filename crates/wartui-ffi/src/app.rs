@@ -1503,7 +1503,7 @@ pub struct RowCard {
     pub kind: RowKind,
     /// Its value: `US`, `40%`, `on`. Empty while the row holds none.
     pub value: TextLine,
-    /// Why it holds no value: `no device`, `no fan`, `scan stopped`, `even plan`, `no slot`.
+    /// Why it holds no value: `no device`, `no fan`, `even plan`, `no slot`.
     pub lock: Option<TextLine>,
     /// A step down changes it.
     pub can_step_down: bool,
@@ -1520,7 +1520,6 @@ pub enum Row {
     Planner,
     SparseNodes,
     Fan,
-    Bluetooth,
     WardriveEsp,
     SdLog,
     SdSpeed,
