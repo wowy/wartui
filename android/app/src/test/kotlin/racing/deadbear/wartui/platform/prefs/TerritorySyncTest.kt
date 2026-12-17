@@ -68,13 +68,13 @@ class TerritorySyncTest {
 
             saved.value = PhonePrefsState(territoriesShown = true)
             runCurrent()
-            saved.value = PhonePrefsState(territoriesShown = true, territoryRefresh = RefreshAge.NEVER)
+            saved.value = PhonePrefsState(territoriesShown = true, territoryRefresh = RefreshAge.ONE_DAY)
             runCurrent()
 
             inOrder(core) {
                 verify(core).send(territories(false, RefreshAge.THREE_HOURS))
                 verify(core).send(territories(true, RefreshAge.THREE_HOURS))
-                verify(core).send(territories(true, RefreshAge.NEVER))
+                verify(core).send(territories(true, RefreshAge.ONE_DAY))
             }
             verifyNoMoreInteractions(core)
         }

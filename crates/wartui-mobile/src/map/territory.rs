@@ -36,11 +36,13 @@
 //! cancel: no reason and no hold of its own. The request may fail before the job reads its cancel,
 //! and a 401 on the old key says nothing about the new one.
 //!
-//! **REFRESH applies to the view it was pressed for.** A camera over other tiles ends it, so the
-//! next view plans with the setting, not [`MIN_REFETCH`]: a refresh at Never would otherwise fetch
-//! what the setting forbids. During a live job REFRESH starts nothing. During a canceled one it
-//! waits and runs as that job reports: the job ends only when it next reads its cancel, which may
-//! be a connect or a response away, and the press would otherwise be lost.
+//! **REFRESH applies to the view it was pressed for.** A camera over other tiles ends it. A refresh
+//! plans with [`MIN_REFETCH`], not the setting, so one that outlived its view would ask for the new
+//! view's tiles younger than the setting, which the operator did not ask to refresh. Ending it
+//! keeps a pan from asking again for a stored, fresh tile, and the site from load nobody asked for.
+//! During a live job REFRESH starts nothing. During a canceled one it waits and runs as that job
+//! reports: the job ends only when it next reads its cancel, which may be a connect or a response
+//! away, and the press would otherwise be lost.
 //!
 //! **The overlay asks from [`DRAW_ZOOM`], the boundary below which nothing is drawn.** It is
 //! [`MIN_ZOOM`] now, below which the site sends no cells. If it is raised, nothing is fetched for a
@@ -356,14 +358,12 @@ pub enum RefreshAge {
     TwelveHours,
     /// 24 hours.
     OneDay,
-    /// A stored tile is never asked for again by a view. REFRESH still asks.
-    Never,
 }
 
 impl RefreshAge {
-    /// The age, or `None` for [`Self::Never`].
+    /// The age.
     #[must_use]
-    pub const fn age(self) -> Option<Duration> {
+    pub const fn age(self) -> Duration {
         const HOUR: u64 = 3600;
         let secs = match self {
             Self::HalfHour => HOUR / 2,
@@ -373,9 +373,8 @@ impl RefreshAge {
             Self::SixHours => 6 * HOUR,
             Self::TwelveHours => 12 * HOUR,
             Self::OneDay => 24 * HOUR,
-            Self::Never => return None,
         };
-        Some(Duration::from_secs(secs))
+        Duration::from_secs(secs)
     }
 }
 
@@ -516,7 +515,7 @@ pub enum TerritoryState {
 pub(crate) struct Ask {
     view: Bounds,
     zoom: f64,
-    age: Option<Duration>,
+    age: Duration,
     cancel: Arc<AtomicBool>,
     /// Why the plan was made.
     cause: Cause,
@@ -1078,7 +1077,7 @@ impl Overlay {
             cause,
             since,
         });
-        let age = if self.refreshing { Some(MIN_REFETCH) } else { self.prefs.refresh.age() };
+        let age = if self.refreshing { MIN_REFETCH } else { self.prefs.refresh.age() };
         Some(Job::View(Ask { view, zoom, age, cancel, cause, since }))
     }
 

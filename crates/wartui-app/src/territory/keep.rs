@@ -77,7 +77,7 @@ impl KeepPlan {
             .tiles
             .iter()
             .copied()
-            .filter(|tile| due(now, fetched.get(tile).copied(), Some(GRID_REBUILD)))
+            .filter(|tile| due(now, fetched.get(tile).copied(), GRID_REBUILD))
             .collect();
         let mut requests = pack(&due_tiles);
         let distance = |region: &Region| {

@@ -601,20 +601,18 @@ fn tiles(south: i16, west: i16, north: i16, east: i16, at: i64) -> Vec<Tile> {
     (south..north).flat_map(|lat| (west..east).map(move |lng| tile(lat, lng, at))).collect()
 }
 
-const HOUR: Option<Duration> = Some(Duration::from_secs(3600));
+const HOUR: Duration = Duration::from_secs(3600);
 
 #[test]
 fn territory_plan_says_due_when_never_fetched_or_old_enough() {
     let now = 1_000_000;
     for (fetched_at, age, expected) in [
         (None, HOUR, true),
-        (None, None, true),
         (Some(now - 3600), HOUR, true),
         (Some(now - 3599), HOUR, false),
         (Some(now), HOUR, false),
-        (Some(0), None, false),
         (Some(now + 1), HOUR, true),
-        (Some(now - 1), Some(Duration::ZERO), true),
+        (Some(now - 1), Duration::ZERO, true),
     ] {
         assert_eq!(due(now, fetched_at, age), expected, "{fetched_at:?} {age:?}");
     }
@@ -637,9 +635,6 @@ fn territory_plan_asks_nothing_when_zoom_below_minimum_or_not_finite() {
 fn territory_plan_asks_nothing_when_all_fresh() {
     let stored = tiles(0, -31, 3, -28, NOW - 60);
     assert_eq!(next_request(view(), 8.0, &stored, NOW, HOUR), None);
-    // Never refreshing, an old tile stays.
-    let old = tiles(0, -31, 3, -28, 0);
-    assert_eq!(next_request(view(), 8.0, &old, NOW, None), None);
 }
 
 #[test]
