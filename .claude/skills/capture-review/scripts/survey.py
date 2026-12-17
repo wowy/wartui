@@ -2144,6 +2144,13 @@ WEAK_RECALL = 0.70
 WEAK_UNION = 50
 SWING = 0.30
 
+# A channel whose holder read the networks both drives heard there this many dB weaker, at the
+# median, over at least WEAK_UNION of them, is flagged, unless either holder reads deaf. A loss in
+# front of the receiver (the antenna, its cable or its place) lowers every network's RSSI by the
+# same dB and leaves the decode floor where it was, so neither the deaf flag nor recall alone
+# names it. #788 found two slots 3 to 4 dB weak on 5 GHz that lost a fifth of their channels.
+RSSI_SHIFT_DB = 3
+
 ZERO_BSSID = b"\x00" * 6
 
 # The settings that decide how a drive was dealt, as kv keys and as printed.
@@ -2189,7 +2196,8 @@ class Capture:
                 self.stopped += dt
         # Over the networks the yield section counts: bssid -> Counter(channel -> rows), and
         # (slot, channel) -> the networks that slot heard on that channel.
-        # (slot, channel) -> bssid -> that slot's strongest RSSI of it there, for the floor.
+        # (slot, channel) -> bssid -> that slot's strongest RSSI of it there, for the floor and
+        # the RSSI shift.
         self.rows = defaultdict(Counter)
         self.heard = defaultdict(set)
         self.best = defaultdict(dict)
@@ -2264,6 +2272,12 @@ class Capture:
             return None, len(values)
         return low_share(values), len(values)
 
+    def holder_best(self, channel):
+        """bssid -> the strongest RSSI `channel`'s holder had of it there. The holder's own, not
+        the fleet's: on 2.4 GHz a neighbor hears the channel too."""
+        h = self.holder(channel)
+        return {} if h is None else self.best.get((h[0], channel), {})
+
     def per_dwell(self, channel):
         """The holder of `channel`'s frames per dwell there, from the listen rows, or None."""
         h = self.holder(channel)
@@ -2294,6 +2308,27 @@ def network_channels(a, b):
 
 def recall(found, union):
     return f"{found}/{union} {pct(found, union)}" if union else "-"
+
+
+def rssi_shift(mine, theirs, networks):
+    """The median of `mine` minus `theirs`, two bssid -> strongest RSSI maps, over the networks
+    of `networks` both hold, as (median or None, how many). Each drive's strongest against the
+    other's, so a drive that reports a network more often reads it a little stronger."""
+    both = mine.keys() & theirs.keys() & networks
+    if not both:
+        return None, 0
+    return statistics.median(mine[s] - theirs[s] for s in both), len(both)
+
+
+def shift_text(shift, n):
+    return "-" if shift is None or n < FLOOR_MIN_NETWORKS else f"{shift:+g}"
+
+
+def reads_deaf(c, channel):
+    """Whether `channel`'s holder on drive `c` reads deaf by the inferred floor share."""
+    h = c.holder(channel)
+    share = None if h is None else c.low(h[0], [channel])[0]
+    return share is not None and share < DEAF_SHARE
 
 
 def slot_text(a, b, slot):
@@ -2494,19 +2529,36 @@ def compare_channels(a, b, counts):
           f"(* other nodes together held it {MIXED_SHARE:.0%}+ of the time); = the same board, "
           f"alone, on both; <={FLOOR_DBM}: the share of the holder's networks there whose "
           f"strongest sighting is at or below {FLOOR_DBM} dBm, - under {FLOOR_MIN_NETWORKS} "
-          f"networks, near 0% from a deaf receiver")
+          f"networks, near 0% from a deaf receiver; dRSSI: the median of {a.name}'s holder's "
+          f"strongest RSSI minus {b.name}'s holder's over the networks both heard there, - "
+          f"under {FLOOR_MIN_NETWORKS}, below 0 when {a.name} heard them weaker")
     low = f"<={FLOOR_DBM}"
     print(f"  {'ch':>4} {'group':<11} {a.name + ' holder':<18} {b.name + ' holder':<18} "
           f"{'union':>5}  {a.name + ' found':>14}  {b.name + ' found':>14}  "
-          f"{low + ' ' + a.name:>7} {low + ' ' + b.name:>7}")
+          f"{low + ' ' + a.name:>7} {low + ' ' + b.name:>7} {'dRSSI':>5}")
     order = sorted(counts, key=lambda c: (channel_group(c), -counts[c][0], c))
     for c in order:
-        union, fa, fb, _ = counts[c]
+        union, fa, fb, networks = counts[c]
         same = "=" if same_board(a, b, c) else " "
+        shift, n = rssi_shift(a.holder_best(c), b.holder_best(c), networks)
         print(f"  {c:>4} {GROUPS[channel_group(c)]:<11} {a.holder_text(c):<18} "
               f"{b.holder_text(c):<18} {union:>5}  {recall(fa, union):>14}  "
-              f"{recall(fb, union):>14}  {a.low_text(c):>7} {b.low_text(c):>7} {same}")
+              f"{recall(fb, union):>14}  {a.low_text(c):>7} {b.low_text(c):>7} "
+              f"{shift_text(shift, n):>5} {same}")
         ha, hb = a.holder(c), b.holder(c)
+        # A holder that hears every network weaker by the same few dB decodes as far down as
+        # ever, so its floor share looks healthy while its channel loses the weak tail. A deaf
+        # holder is left to the floor flags: the few networks it hears can read stronger.
+        if (shift is not None and n >= WEAK_UNION and abs(shift) >= RSSI_SHIFT_DB and ha and hb
+                and not ha[3] and not hb[3] and not reads_deaf(a, c) and not reads_deaf(b, c)):
+            x, y = (a, b) if shift < 0 else (b, a)
+            flag("WARN", "rssi",
+                 f"channel {c}: {x.name}'s holder ({x.holder_text(c)}) read the {n} networks both "
+                 f"drives heard there {abs(shift):g} dB weaker at the median than {y.name}'s "
+                 f"({y.holder_text(c)}), and neither reads deaf: a loss in front of the receiver "
+                 "(the antenna, its cable or its place in the enclosure), or the mount",
+                 f"SELECT bssid, MAX(rssi) FROM observation WHERE channel={c} AND slot IS NOT "
+                 "NULL GROUP BY 1 -- on each capture, then join on bssid")
         # Measured: a holder that received under half the frames per dwell the other drive's
         # holder did on the same channel heard less of the air, whatever the networks were.
         pa, pb = a.per_dwell(c), b.per_dwell(c)
@@ -2554,7 +2606,8 @@ def compare_same_board(a, b, counts):
 def compare_boards(a, b, counts):
     section("boards")
     print("  a board's own recall over the channels it held, by band, per drive: only what its "
-          "slot heard on each")
+          "slot heard on each; dRSSI: the median of its slot's strongest RSSI minus the other "
+          "drive's holder's, over the networks both heard on those channels")
     # In slot order, A's boards first, then any board only B held.
     boards = []
     for c in (a, b):
@@ -2564,7 +2617,7 @@ def compare_boards(a, b, counts):
                 boards.append(mac)
     for mac in boards:
         parts = []
-        for c in (a, b):
+        for c, other in ((a, b), (b, a)):
             slot = next((s for s, m in c.boards.items() if m == mac), None)
             if slot is None:
                 parts.append(f"{c.name} -")
@@ -2578,7 +2631,12 @@ def compare_boards(a, b, counts):
                 low, heard = c.low(slot, mine)
                 if mine:
                     low_text = "" if low is None else f", {low:.0%} <={FLOOR_DBM}"
-                    bands.append(f"{title} GHz {recall(found, union)}{low_text} "
+                    diffs = [c.best[(slot, ch)][s] - other.holder_best(ch)[s] for ch in mine
+                             for s in (c.best.get((slot, ch), {}).keys()
+                                       & other.holder_best(ch).keys() & counts[ch][3])]
+                    shift_part = ("" if len(diffs) < FLOOR_MIN_NETWORKS else
+                                  f", dRSSI {statistics.median(diffs):+g}")
+                    bands.append(f"{title} GHz {recall(found, union)}{low_text}{shift_part} "
                                  f"({' '.join(map(str, mine))})")
                 if five and union >= WEAK_UNION and found < WEAK_RECALL * union:
                     # Few weak networks among the ones it did hear names the receiver's floor;
