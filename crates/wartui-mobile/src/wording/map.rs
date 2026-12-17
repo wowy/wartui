@@ -1,5 +1,6 @@
-//! The Map tab's wording: the title of the trail shown, the heat legend's steps, and the WDGWars
-//! territory overlay's state, age, failures, tapped cell, KEEP FOR OFFLINE and what is stored.
+//! The Map tab's wording: the title of the trail shown, the heat legend's steps, the WDGWars
+//! territory overlay's state, age, failures, tapped cell, KEEP FOR OFFLINE and what is stored, and
+//! keeping the streets for offline use.
 
 use wartui_app::territory::FetchError;
 use wartui_core::feed::FeedLoss;
@@ -7,7 +8,7 @@ use wartui_core::store::UploadSite;
 
 use super::captures::site_error;
 use super::{feed_loss, thousands};
-use crate::map::KeepRadius;
+use crate::map::{KeepRadius, STREETS_BYTE_CAP, StreetsHeld};
 use crate::settings::Distance;
 
 /// The title while the capture shown runs.
@@ -89,8 +90,8 @@ pub const KEEP_CANCELED: &str = "refreshing the territories for offline use was 
 /// A keep waits for a position to center it on.
 pub const KEEP_LOCATING: &str = "waiting for a position";
 
-/// A keep found no position to center it on within `territory::KEEP_LOCATE_FOR`, which a test
-/// holds to the minutes this names.
+/// A keep found no position to center it on within `locate::KEEP_LOCATE_FOR`, which a test holds
+/// to the minutes this names.
 pub const KEEP_NO_POSITION: &str =
     "no position within 2 minutes to refresh the territories around; try again under open sky";
 
@@ -142,4 +143,86 @@ pub fn territory_stored(cells: u32, oldest_secs: Option<i64>) -> String {
 /// `1 cell`, `12,345 cells`.
 fn cells_worded(cells: u32) -> String {
     if cells == 1 { "1 cell".to_owned() } else { format!("{} cells", thousands(u64::from(cells))) }
+}
+
+/// A streets radius's size, before the phone has a position to plan around.
+pub const STREETS_SIZE_LATER: &str = "the size shows once the phone has a position";
+
+/// Keeping the streets was canceled.
+pub const STREETS_CANCELED: &str = "keeping the streets for offline use was canceled";
+
+/// A streets keep found no position to center it on within `locate::KEEP_LOCATE_FOR`, which a
+/// test holds to the minutes this names.
+pub const STREETS_NO_POSITION: &str =
+    "no position within 2 minutes to keep the streets around; try again under open sky";
+
+/// The phone's download of the streets could not fetch them.
+pub const STREETS_UNFETCHED: &str =
+    "the streets could not be fetched; check the phone's connection and try again";
+
+/// The phone's download of the streets could not save them.
+pub const STREETS_UNSAVED: &str =
+    "the streets could not be saved on the phone; free some space and try again";
+
+/// What keeping the streets within a radius takes: `to zoom 13, 2,475 tiles, up to 50 MB`.
+#[must_use]
+pub fn streets_estimate(top_zoom: u8, tiles: u32) -> String {
+    format!("to zoom {top_zoom}, {}, up to {}", tiles_worded(tiles), byte_cap())
+}
+
+/// A streets keep's progress: `1,200 of 2,475 tiles, 18.3 MB`.
+#[must_use]
+pub fn streets_progress(tiles: u32, of: u32, bytes: u64) -> String {
+    format!("{} of {}, {}", thousands(u64::from(tiles)), tiles_worded(of), megabytes(bytes))
+}
+
+/// A streets keep that kept every tile planned, within `radius`, the radius worded:
+/// `kept 2,475 street tiles to zoom 13 within 50 mi`.
+#[must_use]
+pub fn streets_kept(tiles: u32, top_zoom: u8, radius: &str) -> String {
+    let street = if tiles == 1 { "street tile" } else { "street tiles" };
+    format!("kept {} {street} to zoom {top_zoom} within {radius}", thousands(u64::from(tiles)))
+}
+
+/// A streets keep that stopped at the byte cap. MapLibre keeps each zoom from the box's center
+/// out, so what it kept of the top zoom is nearest the phone:
+/// `stopped at 50 MB: kept the street tiles nearest the phone, to zoom 13`.
+#[must_use]
+pub fn streets_capped(top_zoom: u8) -> String {
+    format!(
+        "stopped at {}: kept the street tiles nearest the phone, to zoom {top_zoom}",
+        byte_cap()
+    )
+}
+
+/// What the phone holds of the streets: `streets kept for offline: 2,475 tiles to zoom 13,
+/// 31.2 MB`, or with fewer than planned, `1,200 of 2,475 tiles`.
+#[must_use]
+pub fn streets_held(held: StreetsHeld) -> String {
+    let tiles = if held.tiles >= held.of {
+        tiles_worded(held.tiles)
+    } else {
+        format!("{} of {}", thousands(u64::from(held.tiles)), tiles_worded(held.of))
+    };
+    format!(
+        "streets kept for offline: {tiles} to zoom {}, {}",
+        held.top_zoom,
+        megabytes(held.bytes)
+    )
+}
+
+/// `1 tile`, `2,475 tiles`.
+fn tiles_worded(tiles: u32) -> String {
+    if tiles == 1 { "1 tile".to_owned() } else { format!("{} tiles", thousands(u64::from(tiles))) }
+}
+
+/// `bytes` in decimal megabytes to one place: `18.3 MB`.
+fn megabytes(bytes: u64) -> String {
+    // Exact to a byte below 2^53, far past any phone's storage.
+    format!("{:.1} MB", bytes as f64 / 1_000_000.0)
+}
+
+/// The byte cap in whole decimal megabytes: `50 MB`.
+fn byte_cap() -> String {
+    format!("{} MB", STREETS_BYTE_CAP / 1_000_000)
 }

@@ -141,7 +141,10 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   slot: one job that fetches the circle around `here` region by region, its progress, how it ended
   and what the cache holds worded in the model; `App::territory_cells` reads a view's
   cells, as GeoJSON text `map::territory::geojson` writes from micro-degrees, and its stored
-  tiles outside the task, refusing past a cell cap with a line to show), `scan`
+  tiles outside the task, refusing past a cell cap with a line to show; `map::streets`, keeping
+  the map's street tiles for offline use: the box and zooms planned within OpenFreeMap's limits,
+  the order the phone's MapLibre download runs from, and its progress, how it ended and what the
+  phone holds, worded; and `map::locate`, the wait for a position both keeps share), `scan`
   (the Scan tab's model, built purely from the stage and the `View`, a line per host source among
   it), `device` (the Device tab's
   model: finding and connecting a device, one problem named by its cause with a remedy, the
@@ -194,7 +197,9 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   UniFFI, for Kotlin and Swift, and what the phone gives it. `App` (`src/app.rs`) is the app core,
   which a phone app drives with intents and draws from its models, the Device tab's UPDATE included
   and KEEP FOR OFFLINE (`MapIntent.keepOffline`, which the Settings tab's keep-for-offline box
-  sends from its REFRESH, and `cancelKeepOffline`), and asks
+  sends from its REFRESH, and `cancelKeepOffline`) and keeping the streets for offline use
+  (`MapIntent.keepStreets` and `cancelKeepStreets`, the model's `streets.order` for the phone's
+  download, and its reports back as `streetsProgress`, `streetsEnded` and `streetsHeld`), and asks
   for the territory cells in its map view with `territoryCells`. It carries nothing else an app
   calls but the phone's side: the radio, the USB port, the settings stores, the location and
   health feeds and the log. `AppConfig.dataDir` holds what the app keeps that is not a capture: the

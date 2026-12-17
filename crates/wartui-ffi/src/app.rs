@@ -65,7 +65,8 @@ use wartui_mobile::{
     MapIntent, MapModel, MapPoint, NearbyBridge, NodeCard, NodeUpdate, Notice, Numbered, Problem,
     ReceiverCard, RefreshAge, Remedy, RowCard, RowKind, ScanIntent, ScanModel, SelectedCell,
     SettingsIntent, SettingsModel, ShareTo, ShareWhat, SiteProgress, SiteSummary, SkyRow, Stage,
-    StoredTile, SummaryModel, Temperature, TerritoryBand, TerritoryCells, TerritoryModel,
+    StoredTile, StreetsChoice, StreetsEnd, StreetsFault, StreetsHeld, StreetsKeepModel,
+    StreetsOrder, SummaryModel, Temperature, TerritoryBand, TerritoryCells, TerritoryModel,
     TerritoryPrefs, TerritoryState, TerritoryView, TextLine, Tone, TrailDelta, TrailState, Units,
     UpdateModel, UpdateOffer, UpdateOutcome, UpdateRunning, UploadWhich, Wants,
 };
@@ -913,6 +914,8 @@ pub struct MapModel {
     pub state: TrailState,
     /// The WDGWars territory overlay.
     pub territory: TerritoryModel,
+    /// Keeping the streets for offline use.
+    pub streets: StreetsKeepModel,
 }
 
 /// Where the phone is.
@@ -984,6 +987,110 @@ pub enum MapIntent {
     KeepOffline(KeepRadius),
     /// End KEEP FOR OFFLINE. What it stored stays.
     CancelKeepOffline,
+    /// The switch for the streets on the map: sent at start and on each change. Off ends a streets
+    /// keep.
+    Streets(bool),
+    /// Keep the streets within this radius of the phone's position, the model's `here`, for
+    /// offline use. The model's `streets.order` then says what to download.
+    KeepStreets(KeepRadius),
+    /// End keeping the streets: the order leaves the model. Stop its download.
+    CancelKeepStreets,
+    /// The streets' keep is on screen, or not. The core wants the phone's location while it is.
+    StreetsKeepShown(bool),
+    /// The download of order `id` has kept `tiles` tiles and `bytes` bytes.
+    StreetsProgress { id: u64, tiles: u32, bytes: u64 },
+    /// The download of order `id` ended. A cancel is the core's own: never report one.
+    StreetsEnded { id: u64, end: StreetsEnd },
+    /// What the phone holds of the streets kept: `None` for nothing.
+    StreetsHeld(Option<StreetsHeld>),
+}
+
+/// Keeping the streets for offline use, as the Map tab shows it.
+#[uniffi::remote(Record)]
+pub struct StreetsKeepModel {
+    /// The three radii, worded in the units set.
+    pub radii: Vec<StreetsChoice>,
+    /// While a keep waits or runs: the tiles kept of those planned, worded `waiting for a
+    /// position`, with why the phone gives none, `starting` or `1,200 of 2,475 tiles, 18.3 MB`.
+    /// Offer CANCEL then.
+    pub progress: Option<KeepProgress>,
+    /// How the last keep ended, until the next starts or the streets are turned off.
+    pub told: Option<TextLine>,
+    /// What the phone reports it holds: `streets kept for offline: 2,475 tiles to zoom 13,
+    /// 31.2 MB`.
+    pub held: Option<TextLine>,
+    /// The download to run, while a keep runs. Its box is never logged.
+    pub order: Option<StreetsOrder>,
+}
+
+/// One radius to keep the streets within, worded.
+#[uniffi::remote(Record)]
+pub struct StreetsChoice {
+    /// The radius to send back in `MapIntent.KeepStreets`.
+    pub radius: KeepRadius,
+    /// It, worded in the units set: `50 mi`, `80 km`.
+    pub label: String,
+    /// What a keep there takes, around the phone now: `to zoom 13, 2,475 tiles, up to 50 MB`.
+    pub estimate: String,
+}
+
+/// The download to run while a streets keep runs: a box, a zoom range and OpenFreeMap's limits.
+/// Never logged.
+#[uniffi::remote(Record)]
+pub struct StreetsOrder {
+    /// Names this keep: report its progress and its end with it.
+    pub id: u64,
+    /// The box's south edge, in degrees.
+    pub south: f64,
+    /// The box's west edge, in degrees, never east of `east`.
+    pub west: f64,
+    /// The box's north edge, in degrees.
+    pub north: f64,
+    /// The box's east edge, in degrees.
+    pub east: f64,
+    /// The lowest zoom to keep.
+    pub min_zoom: u8,
+    /// The highest zoom to keep.
+    pub top_zoom: u8,
+    /// The tiles planned.
+    pub tiles: u32,
+    /// Stop once this many bytes are kept, and report `Capped`.
+    pub max_bytes: u64,
+    /// Make at most this many requests at once.
+    pub parallel: u32,
+}
+
+/// What the phone holds of the streets kept.
+#[uniffi::remote(Record)]
+pub struct StreetsHeld {
+    /// The tiles held.
+    pub tiles: u32,
+    /// The tiles planned. Fewer held means the keep is incomplete.
+    pub of: u32,
+    /// The highest zoom planned.
+    pub top_zoom: u8,
+    /// The bytes held.
+    pub bytes: u64,
+}
+
+/// How a streets download ended. A cancel is the core's own, so the phone never reports one.
+#[uniffi::remote(Enum)]
+pub enum StreetsEnd {
+    /// Every tile planned is kept.
+    Kept,
+    /// It stopped at the order's `max_bytes`.
+    Capped,
+    /// It failed.
+    Failed(StreetsFault),
+}
+
+/// Why a streets download failed.
+#[uniffi::remote(Enum)]
+pub enum StreetsFault {
+    /// The tiles could not be fetched.
+    Network,
+    /// The tiles could not be saved on the phone.
+    Storage,
 }
 
 /// How far around the phone KEEP FOR OFFLINE reaches. The units set decide the distance: miles

@@ -55,6 +55,12 @@
 //! radii, progress, how it ended and what the phone holds. The model wants the phone's location
 //! while the box is on screen ([`MapIntent::KeepShown`]), since with no device `here` is the
 //! phone's fix. `territory`'s `//!` gives each rule's reason.
+//!
+//! **Keeping the streets for offline use** ([`streets`]) rides the model as [`StreetsKeepModel`],
+//! apart from the territories: the core plans the box and the zooms within OpenFreeMap's limits,
+//! and the phone runs MapLibre's download from the order the model carries, reporting its progress
+//! and its end as intents. It shares only the wait for a position with the territories' keep
+//! ([`locate`]). `streets`' `//!` gives each rule's reason.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -73,8 +79,14 @@ use crate::model::{TextLine, Tone};
 use crate::wording::captures::{capture_date, file_name};
 use crate::wording::map as words;
 
+pub(crate) mod locate;
+pub(crate) mod streets;
 pub(crate) mod territory;
 
+pub use streets::{
+    STREETS_BYTE_CAP, STREETS_PARALLEL, STREETS_TILE_CAP, STREETS_TOP_ZOOM, StreetsChoice,
+    StreetsEnd, StreetsFault, StreetsHeld, StreetsKeepModel, StreetsOrder, StreetsPlan,
+};
 pub use territory::{
     CELL_CAP, DRAW_ZOOM, GridStep, KeepChoice, KeepProgress, KeepRadius, MERGE_ZOOM, MapBounds,
     MapCamera, MapPoint, RefreshAge, SelectedCell, StoredTile, TAP_ZOOM, TerritoryBand,
@@ -112,6 +124,8 @@ pub struct MapModel {
     pub state: TrailState,
     /// The WDGWars territory overlay.
     pub territory: TerritoryModel,
+    /// Keeping the streets for offline use.
+    pub streets: StreetsKeepModel,
 }
 
 /// Where the phone is.
@@ -184,6 +198,34 @@ pub enum MapIntent {
     KeepOffline(KeepRadius),
     /// End KEEP FOR OFFLINE. What it stored stays.
     CancelKeepOffline,
+    /// The phone's switch for the streets on the map: sent at start and on each change. Off ends a
+    /// streets keep.
+    Streets(bool),
+    /// Keep the streets within this radius of the phone's position, `here`, for offline use.
+    KeepStreets(KeepRadius),
+    /// End keeping the streets: the order leaves the model.
+    CancelKeepStreets,
+    /// The streets' keep is on screen, or not. The core wants the phone's location while it is,
+    /// so a keep has a position to center on.
+    StreetsKeepShown(bool),
+    /// The phone's download of order `id` has kept `tiles` tiles and `bytes` bytes.
+    StreetsProgress {
+        /// The order's id.
+        id: u64,
+        /// The tiles kept.
+        tiles: u32,
+        /// The bytes kept.
+        bytes: u64,
+    },
+    /// The phone's download of order `id` ended.
+    StreetsEnded {
+        /// The order's id.
+        id: u64,
+        /// How it ended.
+        end: StreetsEnd,
+    },
+    /// What the phone holds of the streets kept: `None` for nothing.
+    StreetsHeld(Option<StreetsHeld>),
 }
 
 /// What changed in the trail since the caller's last delta.
@@ -288,7 +330,8 @@ impl Trail {
 /// `shown` is the capture shown, `pinned` whether a pin holds it and it is not the default, and
 /// `live` whether it is the one running; `default_live` whether
 /// any capture runs; `read` is the follower's last word on this epoch, and `loaded` whether a read
-/// of the captures directory has ended. `territory` is the overlay's model.
+/// of the captures directory has ended. `territory` is the overlay's model, and `streets` the
+/// streets keep's.
 // Each is a separate fact the app core holds; a struct to hold them would only rename them.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn model(
@@ -301,6 +344,7 @@ pub(crate) fn model(
     loaded: bool,
     here: Option<Here>,
     territory: TerritoryModel,
+    streets: StreetsKeepModel,
 ) -> MapModel {
     let state = match (shown, read) {
         // No flash of "no captures" before the directory has been read.
@@ -336,6 +380,7 @@ pub(crate) fn model(
         legend: legend(&TrailRules::default()),
         state,
         territory,
+        streets,
     }
 }
 
@@ -660,13 +705,19 @@ mod tests {
         territory::Overlay::new(false).model(tokio::time::Instant::now(), 0, units)
     }
 
+    /// The streets keep's model, idle.
+    fn idle() -> StreetsKeepModel {
+        streets::StreetsKeep::new().model(None, crate::settings::Units::default())
+    }
+
     #[test]
     fn map_model_shows_newest_capture_when_idle() {
         let rows = [row("2026-12-06-09-14-00", true), row("2026-12-05-18-00-00", true)];
 
         let shown = default_capture(None, &rows, |_| true).expect("a capture");
         let read = Outcome::Read { total_aps: 42, positioned: true };
-        let model = model(2, Some(&shown), false, false, false, Some(read), true, None, off());
+        let model =
+            model(2, Some(&shown), false, false, false, Some(read), true, None, off(), idle());
 
         assert_eq!(model.capture.as_deref(), Some("wartui-2026-12-06-09-14-00.db"));
         assert_eq!(model.title, Some(TextLine::new("2026-12-06 09:14", Tone::Text)));
@@ -696,7 +747,8 @@ mod tests {
         let shown = PathBuf::from("captures/wartui-2026-12-06-09-14-00.db");
         let read = Outcome::Read { total_aps: 0, positioned: false };
 
-        let model = model(3, Some(&shown), true, false, false, Some(read), true, None, off());
+        let model =
+            model(3, Some(&shown), true, false, false, Some(read), true, None, off(), idle());
 
         assert_eq!(model.state, TrailState::Empty(EmptyWhy::NoPositionedRow));
         assert!(model.pinned);
@@ -707,12 +759,14 @@ mod tests {
         let shown = PathBuf::from("captures/wartui-2026-12-06-09-14-00.db");
         let read = Outcome::Read { total_aps: 0, positioned: false };
 
-        let model = model(4, Some(&shown), false, true, true, Some(read), true, None, off());
+        let model =
+            model(4, Some(&shown), false, true, true, Some(read), true, None, off(), idle());
 
         assert_eq!(model.state, TrailState::Live);
         assert_eq!(model.title, Some(TextLine::new("running", Tone::Ok)));
         // Before its first read ends, it loads.
-        let loading = super::model(4, Some(&shown), false, true, true, None, true, None, off());
+        let loading =
+            super::model(4, Some(&shown), false, true, true, None, true, None, off(), idle());
         assert_eq!(loading.state, TrailState::Loading);
     }
 

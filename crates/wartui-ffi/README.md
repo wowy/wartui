@@ -83,6 +83,32 @@ overlay off cancels it.
 | `keepTold` | how the last keep ended: refreshed, with the cells; canceled; failed, and why; no position within 2 minutes |
 | `stored` | what the phone holds: its cells and the oldest tile's age, read at start and after each fetch |
 
+Keeping the streets for offline use rides `MapModel.streets`, apart from the territories. The core
+plans and the phone downloads, since only MapLibre's `OfflineManager` fills the map's tile
+database. The phone sends `MapIntent.streets(on)` with its streets switch at start and on each
+change, `keepStreets(radius)` with a radius from `radii`, `cancelKeepStreets` for its CANCEL, and
+`streetsKeepShown(true)` while the streets' keep is on screen and `streetsKeepShown(false)` as it
+leaves; the core wants location meanwhile. With no position the press waits up to 2 minutes for
+one, as the territories' keep does. A press is refused while the streets are off or a keep waits
+or runs.
+
+While a keep runs, `order` says what to download: the box (`south`, `west`, `north`, `east`, never
+across the antimeridian), `minZoom` to `topZoom`, the `tiles` planned, at most `maxBytes` and at
+most `parallel` requests at once, as OpenFreeMap's terms allow one download. Report its progress
+with `streetsProgress(id, tiles, bytes)` and its end with `streetsEnded(id, end)`: `kept`,
+`capped` at `maxBytes`, or `failed` for the `network` or `storage`. A report with any other `id` is
+ignored. CANCEL and the streets turned off take the order out of the model: stop the download then,
+and report nothing. Send `streetsHeld` with what the phone holds, or `None` for nothing. The order's
+box is never logged.
+
+| Field | Value |
+|---|---|
+| `radii` | the three radii, each a `StreetsChoice`: its `label`, and the `estimate` around the phone now, `to zoom 13, 2,475 tiles, up to 50 MB` |
+| `progress` | while a keep waits or runs: `on` of `of` tiles, worded `waiting for a position`, with why the phone gives none, `starting` or `1,200 of 2,475 tiles, 18.3 MB`; show CANCEL then |
+| `told` | how the last keep ended: kept, stopped at the cap, canceled, failed and why, or no position within 2 minutes |
+| `held` | what the phone reports it holds: `streets kept for offline: 2,475 tiles to zoom 13, 31.2 MB` |
+| `order` | the download to run, while a keep runs |
+
 `WartuiApp.territoryCells(bounds, zoom)` reads what to draw: the held cells in view as `geojson`,
 a FeatureCollection a map source takes as it is, with how many `runs` and `cells` it holds, the
 grid `step`, the zoom's `band`, the stored `tiles` and the `revision` it read at. Each run is one
