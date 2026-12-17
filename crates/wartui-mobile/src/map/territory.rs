@@ -72,8 +72,9 @@
 //! applies. A read tagged with an older revision is read again, and each commit reads the selected
 //! cell again at its center, so a refresh that drops it clears it. Turning the overlay off clears
 //! it, and so does a camera resting below [`DRAW_ZOOM`]: nothing drawn there shows which cell it
-//! describes. A tap below [`TAP_ZOOM`] is ignored, since the operator cannot aim at one cell there.
-//! [`TAP_ZOOM`] is published in [`TerritoryModel`], so Android and iOS agree and no front end
+//! describes. A tap below [`TAP_ZOOM`] selects nothing, since the operator cannot aim at one cell
+//! there, but it clears a selection, which the operator would otherwise have to zoom past
+//! [`DRAW_ZOOM`] or back in to put away. [`TAP_ZOOM`] is published in [`TerritoryModel`], so Android and iOS agree and no front end
 //! repeats the boundary. It is never below [`MERGE_ZOOM`]: a tap selects one cell, so it acts only
 //! where every cell is drawn alone.
 //!
@@ -868,16 +869,20 @@ impl Overlay {
 
     /// The operator tapped the map at `lat`, `lon`. Returns the read to run: none while the overlay
     /// is off or the camera is below [`TAP_ZOOM`], and none when the tap is on the selected cell,
-    /// which it clears. Each tap drops a read in flight.
+    /// which it clears. Each tap drops a read in flight. Between [`DRAW_ZOOM`] and [`TAP_ZOOM`] a
+    /// tap selects nothing but clears a selection made closer in, so the operator can still put it
+    /// away after zooming out.
     pub(crate) fn tap(&mut self, lat: f64, lon: f64) -> Option<Pick> {
         if !self.prefs.shown {
             return None;
         }
         let zoom = self.camera?.zoom;
-        if !taps_at(zoom, TAP_ZOOM) {
+        if !taps_at(zoom, DRAW_ZOOM) {
             return None;
         }
-        if self.selected.as_ref().is_some_and(|held| held.contains(lat, lon)) {
+        if !taps_at(zoom, TAP_ZOOM)
+            || self.selected.as_ref().is_some_and(|held| held.contains(lat, lon))
+        {
             self.deselect();
             return None;
         }
@@ -1946,6 +1951,33 @@ mod tests {
         let mut overlay = asking(now);
         overlay.camera(camera(TAP_ZOOM - 0.01), now);
         assert!(overlay.tap(0.51, 0.51).is_none());
+    }
+
+    #[test]
+    fn territory_clears_selection_when_tapped_between_draw_and_tap_zoom() {
+        // A cell selected closer in stays when the camera zooms out to where taps select
+        // nothing, and a tap anywhere there puts it away.
+        let now = Instant::now();
+        let mut overlay = asking(now);
+        let pick = tapped(&mut overlay);
+        assert!(overlay.picked(pick, Some(held(3))).is_none());
+        overlay.camera(camera(TAP_ZOOM - 0.01), now);
+        assert!(overlay.model(now, 0, METRIC).selected.is_some());
+
+        assert!(overlay.tap(1.5, 1.5).is_none());
+        assert_eq!(overlay.model(now, 0, METRIC).selected, None);
+    }
+
+    #[test]
+    fn territory_drops_pick_when_tapped_between_draw_and_tap_zoom() {
+        // A read in flight when the operator zooms out and taps applies nothing on its answer.
+        let now = Instant::now();
+        let mut overlay = asking(now);
+        let pick = tapped(&mut overlay);
+        overlay.camera(camera(TAP_ZOOM - 0.01), now);
+        assert!(overlay.tap(1.5, 1.5).is_none());
+        assert!(overlay.picked(pick, Some(held(3))).is_none());
+        assert_eq!(overlay.model(now, 0, METRIC).selected, None);
     }
 
     #[test]

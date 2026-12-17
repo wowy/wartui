@@ -454,9 +454,10 @@ What the Map tab draws:
 - **While a fetch runs**, the cells already drawn. The new ones replace them when it lands.
 - **With no network**, every territory the phone holds, whatever its age.
 - **A tap on a held cell**, from zoom 9 in, outlines it in yellow and shows its gang and AP count
-  in a box over the map, under its lines. Further out a tap selects nothing. A second tap on that
-  cell hides them, and so does a tap on an unheld cell or where the phone holds no territories.
-  Zooming out past zoom 6 hides them too. A tap never turns FOLLOW off.
+  in a box over the map, under its lines. A second tap on that cell hides them, and so does a tap
+  on an unheld cell or where the phone holds no territories. Further out a tap selects nothing,
+  but any tap hides a selected cell, and zooming out past zoom 6 hides it too. A tap never turns
+  FOLLOW off.
 
 ## Previews
 

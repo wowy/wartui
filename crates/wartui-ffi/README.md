@@ -103,8 +103,9 @@ answers an empty view.
 [`docs/territory-findings.md`](../../docs/territory-findings.md) § "The overlay on a phone" holds
 the bench behind each boundary, `tapZoom` included. A tap selects the held cell under it, and the
 model's `selected` carries its bounds, its gang's name and color, its AP `count` and the
-`countLine` worded. A tap on the selected cell, an unheld cell or a tile not stored clears it. A tap with the
-overlay off or below `tapZoom` is ignored. Each commit reads the selected cell again, and clears
+`countLine` worded. A tap on the selected cell, an unheld cell or a tile not stored clears it.
+Below `tapZoom` a tap selects nothing but still clears it, and with the overlay off a tap is
+ignored. Each commit reads the selected cell again, and clears
 it when no gang holds it; turning the overlay off, or the camera resting below `drawZoom`, clears
 it.
 
