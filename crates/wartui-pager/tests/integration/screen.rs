@@ -11,7 +11,7 @@ use crate::common::{
 use pagerctl::Color;
 use wartui_app::capture::CaptureRow;
 use wartui_app::settings::form::Form;
-use wartui_app::settings::{Link, PagerScreen, Settings};
+use wartui_app::settings::{Link, PagerScreen, PagerWifiMode, Settings};
 use wartui_app::view::{
     Augmentation, FixShown, HostShown, HostView, LinkView, NodeStatus, Planning, RateShown,
     ReceiverStatus, ReceiverSummary, ScanShown, Severity, View, approx,
@@ -23,9 +23,9 @@ use wartui_pager::capture::Summary;
 use wartui_pager::fonts::Fonts;
 use wartui_pager::screen::{self, Frame, HEIGHT, Item, WIDTH};
 use wartui_pager::ui::{
-    Back, CAPTURES_DELETE_BOTH, CAPTURES_DELETE_DBS, CAPTURES_DELETE_EXPORTS, CAPTURES_FIRST,
-    Deleting, HomeItem, OWN_ROWS, Page, PageStage, PairEnd, PairPage, ROWS, Screen, SettingsRow,
-    Tone, UiState, home_items,
+    Back, Borrow, CAPTURES_DELETE_BOTH, CAPTURES_DELETE_DBS, CAPTURES_DELETE_EXPORTS,
+    CAPTURES_FIRST, Deleting, HomeItem, OWN_ROWS, Page, PageStage, PairEnd, PairPage, ROWS, Screen,
+    SettingsRow, Tone, UiState, home_items,
 };
 use wartui_pager::wording;
 use wartui_proto::bus::{NodeBoard, Slot};
@@ -64,20 +64,20 @@ fn settings(view: &View, cursor: usize) -> Screen {
 /// The settings opened over `view`, the `screen` row at `screen` and the cursor on `cursor`.
 fn settings_with(view: &View, screen: PagerScreen, cursor: usize) -> Screen {
     let form = Some(Box::new(Form::open(view, &Settings::default())));
-    Screen::Settings { screen, wifi_6ghz: false, form, cursor }
+    Screen::Settings { screen, wifi: PagerWifiMode::Off, form, cursor }
 }
 
-/// The Pager's own settings, opened from Home, the `6 GHz Wi-Fi` row at `wifi_6ghz` and the cursor
-/// on `cursor`.
-fn own_settings(wifi_6ghz: bool, cursor: usize) -> Screen {
-    Screen::Settings { screen: PagerScreen::AwakeDimmed, wifi_6ghz, form: None, cursor }
+/// The Pager's own settings, opened from Home, the `Pager Wi-Fi` row at `wifi` and the cursor on
+/// `cursor`.
+fn own_settings(wifi: PagerWifiMode, cursor: usize) -> Screen {
+    Screen::Settings { screen: PagerScreen::AwakeDimmed, wifi, form: None, cursor }
 }
 
 /// `row`'s label.
 fn label(row: SettingsRow) -> &'static str {
     match row {
         SettingsRow::Screen => wording::SCREEN_ROW,
-        SettingsRow::Wifi6 => wording::WIFI_6GHZ_ROW,
+        SettingsRow::Wifi => wording::WIFI_ROW,
         SettingsRow::Shared(row) => wording::row(row),
     }
 }
@@ -129,8 +129,10 @@ fn long_pairing(again: bool) -> PairPage {
 fn screens(view: &View) -> Vec<Screen> {
     let mut screens = vec![
         Screen::Home { cursor: HomeItem::WifiBluetooth },
-        Screen::Readying,
-        Screen::Returning,
+        Screen::Readying(Borrow::Bluetooth),
+        Screen::Readying(Borrow::Settings),
+        Screen::Returning(Borrow::Bluetooth),
+        Screen::Returning(Borrow::Settings),
         Screen::Pairing(PairPage::default()),
         Screen::Pairing(long_pairing(false)),
         Screen::Pairing(long_pairing(true)),
@@ -149,8 +151,9 @@ fn screens(view: &View) -> Vec<Screen> {
         settings_with(view, PagerScreen::AwakeDimmed, 0),
         settings_with(view, PagerScreen::AwakeFull, 0),
         settings(view, ROWS.len() - 1),
-        own_settings(false, 0),
-        own_settings(true, OWN_ROWS - 1),
+        own_settings(PagerWifiMode::Off, 0),
+        own_settings(PagerWifiMode::AllChannels, OWN_ROWS - 1),
+        own_settings(PagerWifiMode::SixGhzOnly, OWN_ROWS - 1),
         Screen::Faults { scroll: 0 },
         Screen::Faults { scroll: usize::MAX },
         Screen::ConfirmStop,
@@ -721,12 +724,26 @@ fn screen_looks_over_the_picked_link_when_connecting() {
 #[test]
 fn screen_says_what_it_waits_for_when_the_adapter_moves() {
     let shown = |screen| joined(&screen::draw(&UiState::at(screen), None, &fonts()));
-    let readying = shown(Screen::Readying);
+    let readying = shown(Screen::Readying(Borrow::Bluetooth));
     assert!(readying.contains(wording::ADAPTER_READYING), "{readying}");
     assert!(readying.contains("B cancel"), "{readying}");
-    let returning = shown(Screen::Returning);
+    let returning = shown(Screen::Returning(Borrow::Bluetooth));
     assert!(returning.contains(wording::ADAPTER_RETURNING), "{returning}");
     assert!(!returning.contains("B "), "no button does anything: {returning}");
+}
+
+#[test]
+fn screen_names_no_bluetooth_when_a_usb_capture_borrows_the_pagers_settings() {
+    let shown = |screen| joined(&screen::draw(&UiState::at(screen), None, &fonts()));
+    let readying = shown(Screen::Readying(Borrow::Settings));
+    assert!(readying.contains(wording::SETTINGS_READYING), "{readying}");
+    assert!(readying.contains("B cancel"), "{readying}");
+    let returning = shown(Screen::Returning(Borrow::Settings));
+    assert!(returning.contains(wording::SETTINGS_RETURNING), "{returning}");
+    assert!(!returning.contains("B "), "no button does anything: {returning}");
+    for said in [readying, returning] {
+        assert!(!said.contains("Bluetooth"), "{said}");
+    }
 }
 
 #[test]
@@ -839,14 +856,15 @@ fn screen_shows_screen_row_whole_when_it_holds_each_value() {
 }
 
 #[test]
-fn screen_shows_wifi_6ghz_row_under_screen_row_when_it_holds_each_value() {
+fn screen_shows_wifi_row_under_screen_row_when_it_holds_each_value() {
     let view = view(&fleet_of(7, wartui_proto::bus::NodeBoard::Carrier14));
-    for (on, value) in [(false, "off"), (true, "on")] {
+    let values = ["off", "all channels", "6 GHz only"];
+    for (wifi, value) in PagerWifiMode::ALL.into_iter().zip(values) {
         let form = Some(Box::new(Form::open(&view, &Settings::default())));
-        let screen =
-            Screen::Settings { screen: PagerScreen::Normal, wifi_6ghz: on, form, cursor: 1 };
+        let screen = Screen::Settings { screen: PagerScreen::Normal, wifi, form, cursor: 1 };
         let shown = texts(&drawn(screen, &view)).join("\n");
-        assert!(shown.contains(&format!("6 GHz Wi-Fi\n< {value} >")), "{shown}");
+        // Whole, so the widest value fits beside its label uncut.
+        assert!(shown.contains(&format!("Pager Wi-Fi\n< {value} >")), "{shown}");
     }
 }
 
@@ -1374,14 +1392,14 @@ fn screen_shows_settings_item_when_home_is_up_over_either_link() {
 
 #[test]
 fn screen_shows_only_own_rows_and_note_when_settings_open_from_home() {
-    let ui = UiState::at(own_settings(false, 0));
+    let ui = UiState::at(own_settings(PagerWifiMode::Off, 0));
     // No view: no capture runs.
     let frame = screen::draw(&ui, None, &fonts());
     let shown = joined(&frame);
     for expected in [
         wording::SCREEN_ROW,
         "< awake, dimmed >",
-        wording::WIFI_6GHZ_ROW,
+        wording::WIFI_ROW,
         "  off",
         "1 of 2",
         wording::DEVICE_SETTINGS_ELSEWHERE,
@@ -1399,9 +1417,12 @@ fn screen_shows_only_own_rows_and_note_when_settings_open_from_home() {
         _ => None,
     });
     assert_eq!(note, Some(screen::palette::HINT));
-    let second =
-        texts(&screen::draw(&UiState::at(own_settings(true, 1)), None, &fonts())).join("\n");
-    assert!(second.contains("6 GHz Wi-Fi\n< on >") && second.contains("2 of 2"), "{second}");
+    let second = UiState::at(own_settings(PagerWifiMode::SixGhzOnly, 1));
+    let second = texts(&screen::draw(&second, None, &fonts())).join("\n");
+    assert!(
+        second.contains("Pager Wi-Fi\n< 6 GHz only >") && second.contains("2 of 2"),
+        "{second}"
+    );
 }
 
 #[test]

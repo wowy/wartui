@@ -27,7 +27,7 @@ use std::time::Duration;
 use tokio::sync::watch;
 use wartui_core::record::{SourceId, SourceKind, SourceRadio};
 use wartui_core::source::{
-    DEFAULT_MAX_AGE, Pushed, Sighting, SightingFeed, SourceInfo, SourceState,
+    DEFAULT_MAX_AGE, Pushed, Sighting, SightingFeed, SourceInfo, SourceState, channel,
 };
 use wartui_proto::bus::Security;
 use wartui_proto::mac;
@@ -235,25 +235,6 @@ fn sighting(result: WifiResult) -> Option<Sighting> {
     Some(Sighting::Wifi { heard_at_ms, bssid, ssid, security, channel, freq_mhz, rssi, rcoi })
 }
 
-/// The channel number within its band of a center frequency in MHz, or `None` off every band's
-/// 5 MHz grid: 2.4 GHz 1 to 14, the 4.9 GHz band, 5 GHz, and 6 GHz from channel 1 with channel 2
-/// at 5935 MHz. Channel 0 is no channel, so 5000 MHz has none.
-#[must_use]
-pub fn channel(freq_mhz: u32) -> Option<u16> {
-    // 2.4 GHz channels sit at 2407 + 5 × channel, every other band's on whole 5 MHz.
-    let on_grid = freq_mhz.is_multiple_of(5);
-    let number = match freq_mhz {
-        2484 => 14,
-        2412..=2472 if (freq_mhz - 2407).is_multiple_of(5) => (freq_mhz - 2407) / 5,
-        4910..=4980 if on_grid => (freq_mhz - 4000) / 5,
-        5005..=5895 if on_grid => (freq_mhz - 5000) / 5,
-        5935 => 2,
-        5955..=7115 if on_grid => (freq_mhz - 5950) / 5,
-        _ => return None,
-    };
-    u16::try_from(number).ok()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -277,32 +258,6 @@ mod tests {
 
     fn wifi() -> PhoneWifi {
         PhoneWifi::new("Pixel 9", "2.4 5 6 GHz")
-    }
-
-    #[test]
-    fn channel_reads_number_when_frequency_is_in_each_band() {
-        let cases = [
-            (2412, 1),
-            (2472, 13),
-            (2484, 14),
-            (4920, 184),
-            (5180, 36),
-            (5825, 165),
-            (5935, 2),
-            (5955, 1),
-            (6135, 37),
-            (7115, 233),
-        ];
-        for (freq_mhz, number) in cases {
-            assert_eq!(channel(freq_mhz), Some(number), "{freq_mhz} MHz");
-        }
-    }
-
-    #[test]
-    fn channel_is_none_when_frequency_is_outside_every_band() {
-        for freq_mhz in [0, 2407, 2413, 2477, 2500, 4900, 5000, 5900, 5930, 5950, 7120, 60_480] {
-            assert_eq!(channel(freq_mhz), None, "{freq_mhz} MHz");
-        }
     }
 
     #[test]

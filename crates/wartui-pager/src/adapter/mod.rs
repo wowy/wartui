@@ -1,18 +1,23 @@
-//! The Pager's Bluetooth adapter, borrowed for a capture or a pairing and always given back, and
-//! with it, for a capture, the GPS of Hak5's `pineapd`.
+//! What a capture or a pairing borrows of the Pager, always given back: its Bluetooth adapter, for
+//! a pairing or a Bluetooth capture, and for every capture the GPS of Hak5's `pineapd`, and in
+//! 6 GHz only the bands of its 6 GHz radio.
 //!
-//! Hak5's `blue5` scans on it, and the kernel's btusb holds it and carries no data to a device
-//! (`docs/pager-findings.md` § "Bluetooth from the Pager"). So wartui moves `blue5` off it,
+//! Hak5's `blue5` scans on the adapter, and the kernel's btusb holds it and carries no data to a
+//! device (`docs/pager-findings.md` § "Bluetooth from the Pager"). So wartui moves `blue5` off it,
 //! unbinds btusb and drives it over USB itself. Left that way, the Pager has no Bluetooth of its
 //! own.
 //!
-//! **A process of its own takes the adapter and gives it back.** The MIPS build aborts on a panic
-//! and the firmware ends a payload with `SIGKILL`, so nothing inside the app can promise to run.
-//! The app starts itself again with `--hold-adapter` ([`helper`]), in a process group of its own,
-//! which the firmware's signals do not reach. That helper changes the system, then blocks reading
-//! its standard input. The app holds the other end, and the kernel closes it however the app ends.
-//! End of file gives everything back, so a finished capture and a killed app run the same code.
-//! Nothing polls, and no pid is kept that could be reused.
+//! **A process of its own takes them and gives them back.** The MIPS build aborts on a panic and
+//! the firmware ends a payload with `SIGKILL`, so nothing inside the app can promise to run. The
+//! app starts itself again with `--hold-adapter` ([`helper`]), in a process group of its own, which
+//! the firmware's signals do not reach. That helper changes the system, then blocks reading its
+//! standard input. The app holds the other end, and the kernel closes it however the app ends. End
+//! of file gives everything back, so a finished capture and a killed app run the same code. Nothing
+//! polls, and no pid is kept that could be reused.
+//!
+//! **Every capture but the simulator's goes through it, over USB too.** A capture over either link
+//! turns `pineapd`'s GPS off, and one that did so itself would leave it off after a `SIGKILL`,
+//! until a reboot. A USB capture takes no adapter: it asks for `pineapd` alone.
 //!
 //! **A journal covers the helper's own death.** [`hold`] locks [`JOURNAL`] for as long as it
 //! lives, and writes down what it is about to change before it changes it. The journal is emptied
@@ -20,6 +25,10 @@
 //! by a helper that died: the app gives back by it at launch, and a new helper does before it
 //! takes. `/tmp` is in RAM, so a reboot empties the journal too. It undoes the change as well,
 //! unless someone else committed it (below).
+//!
+//! **A new helper waits for the journal's lock, and gives back what is left before it takes.** So a
+//! capture never finds `pineapd`'s GPS off or its bands narrowed by another, takes nothing, and has
+//! them given back over its own port later.
 //!
 //! # What is changed
 //!
@@ -32,44 +41,51 @@
 //!   interface 1 by itself hangs the kernel until the Pager reboots. [`Interface`] is the one
 //!   type written to btusb, and it names interface 0 and no other.
 //! - **For a capture, `pineapd`'s GPS is turned off** (`crate::pineapd`), so a GPS receiver on the
-//!   USB-A port is the app's to read. It is the last step of the take. A failure there is logged
-//!   and refuses no capture, since the device may have a receiver of its own. A pairing reads no
-//!   GPS and leaves `pineapd` alone.
+//!   USB-A port is the app's to read. A pairing reads no GPS and leaves `pineapd` alone.
+//! - **In 6 GHz only, the bands of `pineapd`'s 6 GHz radio are narrowed to `6`**
+//!   (`crate::pineapd`), so its 6 GHz channels come round in 12 s rather than 20. The interface on
+//!   the 2.4 GHz radio keeps its bands, and every band of the 6 GHz radio comes back with the rest.
+//!
+//! The adapter goes first, and a failure there is undone and refuses the take. `pineapd` goes last:
+//! the GPS and the bands are set, then `pineapd` restarts once for both. A failure there is logged
+//! and refuses no capture, since the device may have a receiver of its own and the source still
+//! hears 6 GHz. A failed adapter change leaves `pineapd` untouched.
 //!
 //! **The controller is switched off before btusb takes it back.** That step empties the answers
 //! left queued, one of which makes btusb's own setup fail and leaves the adapter down. Every step
-//! of the give-back runs, whatever an earlier one came to. `pineapd` is given back last: it opens
-//! the receiver's port once its GPS is on again, and by then the app has let go of it.
-//!
-//! **A USB capture does not start while a living helper has a record** ([`Keeper::held`]). It would
-//! find `pineapd`'s GPS off already and take nothing, and the helper would then turn it on over the
-//! capture's port. A dead helper's record refuses nothing: no one is left to act on it until the
-//! next helper starts.
+//! of the give-back runs, whatever an earlier one came to. `pineapd` is given back last, the GPS,
+//! then the bands, then one restart: it opens the receiver's port once its GPS is on again, and by
+//! then the app has let go of it.
 //!
 //! # Someone else's commit
 //!
 //! Hak5's web interface or an SSH session can run `uci commit` while the adapter is borrowed. That
 //! writes wartui's `hci=1` to flash, where no revert and no reboot undoes it. So the give-back reads
 //! the setting after undoing it ([`restore`]), and the journal is emptied only once it reads as it
-//! should. When it still reads `1`, the value that was there is set and committed. **That is the one
-//! `uci commit` wartui runs**, for `blue5` alone: it corrects what was committed of wartui's own.
-//! With anything else pending in `blue5`, which is not wartui's to commit, the value stays pending
-//! and is reported as left. Any other value is someone's choice, and stays.
+//! should. When it still reads `1`, the value that was there is set and committed, for `blue5`
+//! alone: it corrects what was committed of wartui's own. With anything else pending in `blue5`,
+//! which is not wartui's to commit, the value stays pending and is reported as left. Any other
+//! value is someone's choice, and stays. `pineapd`'s narrowed bands are read and corrected the same
+//! way (`crate::pineapd::restore`), with `uci commit pineapd`. **Those are the two configs wartui
+//! ever commits**, each only with nothing but its own keys pending.
 //!
-//! A commit followed by a reboot, before the adapter is given back, cannot be told from the
-//! operator's own setting: the journal is gone, and the manual has the fix by hand.
+//! A commit followed by a reboot, before the helper gives back, cannot be told from the operator's
+//! own setting: the journal is gone, and the manual has the fix by hand.
 //!
 //! # What the helper and the app say
 //!
 //! The helper says `free` once it holds the lock and nothing is left to give back. Only then does
-//! the app write `take gps` for a capture, which has `pineapd`'s GPS turned off too, or `take` for
-//! a pairing. So an app that gives up or dies before that never has the adapter taken. Later it
-//! closes the pipe. The helper says one line for each step:
+//! the app write `take` and what it borrows ([`Purpose`]): `adapter` for the Bluetooth adapter,
+//! `gps` for `pineapd`'s GPS, and `6ghz` for its bands. A pairing writes `take adapter`, a Bluetooth
+//! capture `take adapter gps` and a USB capture `take gps`, each capture with `6ghz` in 6 GHz only.
+//! So an app that gives up or dies before that never has anything taken. Later it closes the pipe.
+//! The helper says one line for each step:
 //!
 //! | Line | Meaning |
 //! |---|---|
-//! | `free` | nobody has the adapter: say `take` or `take gps` |
-//! | `taken 1-1.2` | the adapter is free to open, under this name |
+//! | `free` | nothing is borrowed: say `take` and what to borrow |
+//! | `taken 1-1.2` | the adapter is free to open, under this name, and the rest is taken |
+//! | `taken` | what was asked is taken, with no adapter |
 //! | `refused WHY` | it is not, and what had been changed is undone |
 //! | `back` | everything is given back |
 //! | `left WHY` | some of it may not be |
@@ -88,7 +104,9 @@ use std::io::{self, BufRead, Read as _, Seek as _, Write};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use crate::pineapd::{self, Taken};
+use wartui_app::settings::Link;
+
+use crate::pineapd::{self, Bands, Taken};
 use crate::shell::{Limits, Shell, System};
 use crate::wording;
 
@@ -96,7 +114,7 @@ mod keeper;
 #[cfg(target_os = "linux")]
 mod usb;
 
-pub use keeper::{Adapter, Keeper, Opened, Opening, Purpose, Taking};
+pub use keeper::{Adapter, Keeper, Lent, Opened, Opening, Ready, Taking};
 
 /// Where the helper writes down what it changes.
 pub const JOURNAL: &str = "/tmp/wartui-pager.adapter";
@@ -113,11 +131,8 @@ const ABSENT: &str = "1";
 /// The kernel's Bluetooth driver, in sysfs.
 const DRIVER: &str = "/sys/bus/usb/drivers/btusb";
 
-/// What the app says for a pairing, once the helper says `free`.
+/// What the app says once the helper says `free`, followed by what it borrows ([`Purpose`]).
 const TAKE: &str = "take";
-
-/// What it says for a capture, which turns `pineapd`'s GPS off too.
-const TAKE_GPS: &str = "take gps";
 
 /// The pause between two tries at the lock, at a bind or at opening the adapter.
 const RETRY: Duration = Duration::from_millis(100);
@@ -142,12 +157,14 @@ const OPEN_WITHIN: Duration = Duration::from_secs(3);
 /// What switching the controller off is allowed. `usb.rs` holds it to `wartui-usb`'s own limit.
 const POWER_OFF_WITHIN: Duration = Duration::from_secs(18);
 
-/// The most `uci` commands one give-back runs, as when someone committed wartui's change: 8 for
-/// `blue5` and one for `pineapd`.
-const GIVE_BACK_UCI: u32 = 9;
+/// The most `uci` commands one give-back runs, as when someone committed wartui's changes: 8 for
+/// `blue5`, one for `pineapd`'s GPS and [`pineapd::RESTORE_UCI`] for its bands.
+const GIVE_BACK_UCI: u32 = 9 + pineapd::RESTORE_UCI;
 
-/// The `uci` commands one take runs: 3 for `blue5` and 2 for `pineapd`.
-const TAKE_UCI: u32 = 5;
+/// The most `uci` and `iw` commands one take runs, each held to the same limit: 3 for `blue5`, 2
+/// for `pineapd`'s GPS, and for its bands `uci show` and `uci changes`, 2 `iw` commands for each of
+/// [`pineapd::IW_LOOKS`] interfaces, and the set.
+const TAKE_UCI: u32 = 3 + 2 + 3 + 2 * pineapd::IW_LOOKS;
 
 /// The restarts one take runs, and one give-back: `blue5`'s and `pineapd`'s.
 const RESTARTS: u32 = 2;
@@ -254,15 +271,66 @@ impl Interface {
     }
 }
 
+/// What a take borrows, which the app says after `take`: a word each (the module's `//!`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Purpose {
+    /// The Bluetooth adapter, `adapter`.
+    pub adapter: bool,
+    /// `pineapd`'s GPS, `gps`.
+    pub gps: bool,
+    /// The bands of `pineapd`'s 6 GHz radio, narrowed to 6 GHz, `6ghz`.
+    pub six_ghz: bool,
+}
+
+impl Purpose {
+    /// A pairing's: the adapter alone.
+    pub const PAIRING: Self = Self { adapter: true, gps: false, six_ghz: false };
+
+    /// A capture's `over` a link: the adapter over Bluetooth, `pineapd`'s GPS, and its bands when
+    /// `six_ghz`.
+    #[must_use]
+    pub const fn capture(over: Link, six_ghz: bool) -> Self {
+        Self { adapter: matches!(over, Link::Bluetooth), gps: true, six_ghz }
+    }
+
+    /// The line the app says.
+    fn line(self) -> String {
+        let mut line = TAKE.to_owned();
+        for (asked, word) in [(self.adapter, "adapter"), (self.gps, "gps"), (self.six_ghz, "6ghz")]
+        {
+            if asked {
+                line = format!("{line} {word}");
+            }
+        }
+        line
+    }
+
+    /// What `line` asks for. A word it does not know borrows nothing.
+    fn of(line: &str) -> Self {
+        let mut asked = Self::default();
+        for word in line.split_whitespace().skip(1) {
+            match word {
+                "adapter" => asked.adapter = true,
+                "gps" => asked.gps = true,
+                "6ghz" => asked.six_ghz = true,
+                _ => tracing::warn!(word, "the app asked for something unknown"),
+            }
+        }
+        asked
+    }
+}
+
 /// What was there before the take, which the journal holds.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Record {
-    /// The adapter btusb had.
-    interface: Interface,
+    /// The adapter btusb had, or `None` with no adapter taken.
+    interface: Option<Interface>,
     /// `blue5`'s adapter, or `None` with no `blue5` to move.
     blue5: Option<Blue5>,
     /// `pineapd`'s GPS setting, with nothing in it when it is not turned off.
     pineapd: Taken,
+    /// The bands of `pineapd`'s 6 GHz radio, or `None` when they are not narrowed.
+    bands: Option<Bands>,
 }
 
 /// `blue5`'s [`KEY`] before the take.
@@ -275,15 +343,27 @@ struct Blue5 {
 }
 
 impl Record {
-    /// The record as the journal holds it. `end` closes it, so one cut short is told from a whole
-    /// one.
+    /// Whether it changes nothing, so no journal is written for it.
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The record as the journal holds it, a line for each setting it changes. `end` closes it, so
+    /// one cut short is told from a whole one.
     fn text(&self) -> String {
-        let mut text = format!("device {}\n", self.interface.device);
+        let mut text = String::new();
+        if let Some(interface) = &self.interface {
+            text += &format!("device {}\n", interface.device);
+        }
         if let Some(Blue5 { hci, pending }) = &self.blue5 {
             text += &format!("hci {hci}\npending {pending}\n");
         }
         if let Some(value) = self.pineapd.original() {
             text += &format!("gps {value}\n");
+        }
+        if let Some(bands) = &self.bands {
+            let (section, value, pending) = (bands.section(), bands.value(), bands.pending());
+            text += &format!("bands {section} {value} {pending}\n");
         }
         text + "end\n"
     }
@@ -292,7 +372,10 @@ impl Record {
     /// followed by a change.
     fn parse(text: &str) -> Option<Self> {
         let mut lines = text.strip_suffix("end\n")?.lines().peekable();
-        let interface = Interface::of(lines.next()?.strip_prefix("device ")?)?;
+        let interface = match lines.next_if(|line| line.starts_with("device ")) {
+            None => None,
+            Some(device) => Some(Interface::of(device.strip_prefix("device ")?)?),
+        };
         let blue5 = match lines.next_if(|line| line.starts_with("hci ")) {
             None => None,
             Some(hci) => Some(Blue5 {
@@ -300,11 +383,19 @@ impl Record {
                 pending: lines.next()?.strip_prefix("pending ")?.parse().ok()?,
             }),
         };
-        let pineapd = match lines.next() {
+        let pineapd = match lines.next_if(|line| line.starts_with("gps ")) {
             None => Taken::default(),
             Some(gps) => Taken::of(gps.strip_prefix("gps ")?.to_owned()),
         };
-        lines.next().is_none().then_some(Self { interface, blue5, pineapd })
+        let bands = match lines.next() {
+            None => None,
+            Some(line) => {
+                let words: Vec<&str> = line.strip_prefix("bands ")?.split(' ').collect();
+                let [section, value, pending] = words[..] else { return None };
+                Some(Bands::of(section, value, pending.parse().ok()?)?)
+            }
+        };
+        lines.next().is_none().then_some(Self { interface, blue5, pineapd, bands })
     }
 }
 
@@ -388,52 +479,57 @@ pub fn abandoned(path: &Path) -> bool {
     owner(path) == Some(Owner::Died)
 }
 
-/// Whether the journal at `path` holds a record whose owner lives, so `pineapd`'s GPS may still be
-/// that one's to give back.
-#[must_use]
-pub fn held(path: &Path) -> bool {
-    owner(path) == Some(Owner::Lives)
-}
-
 /// Why the adapter was not taken, or is not back, as the operator reads it. The log has the rest.
 type Refused = &'static str;
 
-/// Free the adapter: write down what is there, move `blue5` off it and unbind btusb. A failure is
-/// undone first. Then turn `pineapd`'s GPS off when `gps`, which refuses nothing.
+/// Take what `asked` borrows: write down what is there, then free the adapter, moving `blue5` off
+/// it and unbinding btusb, a failure there undone first. Then turn `pineapd`'s GPS off and narrow
+/// its bands, with one restart, which refuses nothing.
 fn take(
     host: &mut dyn Host,
     journal: &mut Journal,
     waits: Waits,
-    gps: bool,
+    asked: Purpose,
 ) -> Result<Record, Refused> {
-    let record = survey(host, gps)?;
-    if let Err(error) = journal.write(&record) {
+    let record = survey(host, asked)?;
+    let written = if record.is_empty() { Ok(()) } else { journal.write(&record) };
+    if let Err(error) = written {
         tracing::error!(%error, "writing the adapter's journal: nothing changed");
         let _ = journal.clear();
         return Err(wording::ADAPTER_NOT_TAKEN);
     }
-    match change(host, &record) {
-        Ok(()) => {
-            tracing::info!(device = record.interface.device, "Bluetooth adapter taken");
-            if record.pineapd.changed() {
-                // A set that ran out of time may have been made, so the record keeps the value.
-                pineapd::turn_off(host);
-            }
-            Ok(record)
-        }
-        Err(why) => {
+    if let Some(interface) = &record.interface {
+        if let Err(why) = change(host, interface, record.blue5.is_some()) {
             tracing::error!(why, "the Bluetooth adapter was not taken");
             // What may be left is in the journal, and the app has it given back again. `pineapd` is
             // untouched.
-            let changed = Record { pineapd: Taken::default(), ..record };
+            let changed = Record { pineapd: Taken::default(), bands: None, ..record };
             let _ = give_back(host, journal, &changed, waits);
-            Err(wording::ADAPTER_NOT_TAKEN)
+            return Err(wording::ADAPTER_NOT_TAKEN);
         }
+        tracing::info!(device = interface.device, "Bluetooth adapter taken");
     }
+    // A set that ran out of time may have been made, so the record keeps each value.
+    let gps = record.pineapd.changed() && pineapd::gps_off(host);
+    let narrowed = record.bands.as_ref().is_some_and(|bands| pineapd::narrow(host, bands));
+    if (gps || narrowed)
+        && let Err(error) = pineapd::restart(host)
+    {
+        tracing::warn!(error, "restarting pineapd");
+    }
+    Ok(record)
 }
 
-/// What is there now, `pineapd`'s setting included when `gps`. Changes nothing.
-fn survey(host: &mut dyn Host, gps: bool) -> Result<Record, Refused> {
+/// What is there now of what `asked` borrows. Changes nothing.
+fn survey(host: &mut dyn Host, asked: Purpose) -> Result<Record, Refused> {
+    let (interface, blue5) = if asked.adapter { survey_adapter(host)? } else { (None, None) };
+    let pineapd = if asked.gps { pineapd::read(host) } else { Taken::default() };
+    let bands = if asked.six_ghz { pineapd::survey(host) } else { None };
+    Ok(Record { interface, blue5, pineapd, bands })
+}
+
+/// The adapter, and `blue5`'s setting. Changes nothing.
+fn survey_adapter(host: &mut dyn Host) -> Result<(Option<Interface>, Option<Blue5>), Refused> {
     let found = host.adapter().map_err(|error| {
         tracing::error!(error, "looking for the Bluetooth adapter");
         wording::ADAPTER_NOT_TAKEN
@@ -458,8 +554,7 @@ fn survey(host: &mut dyn Host, gps: bool) -> Result<Record, Refused> {
             return Err(wording::ADAPTER_ABSENT);
         }
     };
-    let pineapd = if gps { pineapd::read(host) } else { Taken::default() };
-    Ok(Record { interface, blue5, pineapd })
+    Ok((Some(interface), blue5))
 }
 
 /// Whether `line` of `uci changes` is a change to [`KEY`]: `blue5.main.hci='1'`, or with a `-` in
@@ -487,14 +582,15 @@ fn value(host: &mut dyn Host) -> Result<String, String> {
     }
 }
 
-/// Make the change `record` is the way back from, up to the first step that fails.
-fn change(host: &mut dyn Host, record: &Record) -> Result<(), String> {
-    if record.blue5.is_some() {
+/// Free the adapter `interface`, moving `blue5` off it when `blue5`, up to the first step that
+/// fails.
+fn change(host: &mut dyn Host, interface: &Interface, blue5: bool) -> Result<(), String> {
+    if blue5 {
         uci(host, &["uci", "set", &format!("{KEY}={ABSENT}")])?;
         host.restart(&[INIT, "restart"], true).map_err(|error| format!("{INIT}: {error}"))?;
     }
-    if record.interface.is_bound(host) {
-        host.write(&format!("{DRIVER}/unbind"), &record.interface.name())
+    if interface.is_bound(host) {
+        host.write(&format!("{DRIVER}/unbind"), &interface.name())
             .map_err(|error| format!("unbinding btusb: {error}"))?;
     }
     Ok(())
@@ -564,11 +660,13 @@ fn give_back(
         }
         done.is_ok()
     };
-    let interface = &record.interface;
-    let mut bound = interface.is_bound(host);
-    if !bound {
-        check("switching the controller off", host.power_off(&interface.device));
-        bound = check("binding btusb", bind(host, interface, waits.bind));
+    let mut bound = true;
+    if let Some(interface) = &record.interface {
+        bound = interface.is_bound(host);
+        if !bound {
+            check("switching the controller off", host.power_off(&interface.device));
+            bound = check("binding btusb", bind(host, interface, waits.bind));
+        }
     }
     let mut restored = true;
     if let Some(blue5) = &record.blue5 {
@@ -576,19 +674,36 @@ fn give_back(
         let restarted = host.restart(&[INIT, "restart"], true);
         check("restarting blue5", restarted.map_err(|error| error.to_string()));
     }
-    let pineapd = pineapd::give_back(host, &record.pineapd, true);
-    if bound && restored && pineapd != Err(pineapd::Left::Value) {
+    // The GPS first, so a commit that corrects the bands saves its original too.
+    let gps = pineapd::gps_back(host, &record.pineapd);
+    let bands = record.bands.as_ref().map_or(Ok(()), |bands| pineapd::restore(host, bands));
+    let restarted = if record.pineapd.changed() || record.bands.is_some() {
+        pineapd::restart(host)
+    } else {
+        Ok(())
+    };
+    for (step, done) in
+        [("pineapd's gps", &gps), ("pineapd's bands", &bands), ("pineapd", &restarted)]
+    {
+        if let Err(error) = done {
+            tracing::error!(step, error, "giving pineapd back");
+        }
+    }
+    if bound && restored && gps.is_ok() && bands.is_ok() {
         check("emptying the journal", journal.clear().map_err(|error| error.to_string()));
     }
     if !restored {
         // The setting may be in flash, which a reboot keeps.
         back = Err(wording::ADAPTER_SETTING_LEFT);
     }
-    if pineapd.is_err() {
-        // The adapter's own trouble is the one to say first.
+    // The adapter's own trouble is the one to say first, then what a reboot may keep.
+    if bands.is_err() {
+        back = back.and(Err(wording::PINEAPD_BANDS_LEFT));
+    }
+    if gps.is_err() || restarted.is_err() {
         back = back.and(Err(wording::PINEAPD_LEFT));
     }
-    tracing::info!(clean = back.is_ok(), "Bluetooth adapter given back");
+    tracing::info!(clean = back.is_ok(), "given back");
     back
 }
 
@@ -620,9 +735,9 @@ pub fn recover(host: &mut dyn Host, path: &Path, waits: Waits) -> bool {
     }
 }
 
-/// The helper: give back what a dead owner of `journal` left, and on a `take` from `input` take the
-/// adapter, hold it until `input` ends, and give it back, saying each on `output` (the module's
-/// `//!`). Returns whether nothing is left to give back.
+/// The helper: give back what a dead owner of `journal` left, and on a `take` from `input` take
+/// what it asks, hold it until `input` ends, and give it back, saying each on `output` (the
+/// module's `//!`). Returns whether nothing is left to give back.
 pub fn hold(
     host: &mut dyn Host,
     journal: &Path,
@@ -637,7 +752,7 @@ pub fn hold(
     let mut journal = match Journal::lock(journal, waits.lock) {
         Ok(Some(journal)) => journal,
         Ok(None) => {
-            tracing::warn!("another wartui holds the Bluetooth adapter");
+            tracing::warn!("another wartui holds the journal");
             say(&format!("refused {}", wording::ADAPTER_BUSY));
             return false;
         }
@@ -649,7 +764,7 @@ pub fn hold(
     };
     let mut back = Ok(());
     if let Some(record) = journal.record() {
-        tracing::warn!("an earlier wartui left the Bluetooth adapter taken");
+        tracing::warn!("an earlier wartui left something taken");
         back = give_back(host, &mut journal, &record, waits);
         // Taking now would write down what that one changed as what was there.
         if journal.record().is_some() {
@@ -658,14 +773,17 @@ pub fn hold(
     }
     say("free");
     let Some(asked) = read_line(input) else { return ended(&mut say, back) };
-    let record = match take(host, &mut journal, waits, asked == TAKE_GPS) {
+    let record = match take(host, &mut journal, waits, Purpose::of(&asked)) {
         Ok(record) => record,
         Err(why) => {
             say(&format!("refused {why}"));
             return false;
         }
     };
-    say(&format!("taken {}", record.interface.device));
+    match &record.interface {
+        Some(interface) => say(&format!("taken {}", interface.device)),
+        None => say("taken"),
+    }
     while read_line(input).is_some() {}
     let back = give_back(host, &mut journal, &record, waits);
     ended(&mut say, back)

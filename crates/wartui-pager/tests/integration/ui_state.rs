@@ -13,7 +13,9 @@ use wartui_app::capture::{CaptureRow, Exports, Uploads, started};
 use wartui_app::ops::PairFailure;
 use wartui_app::session::Controls;
 use wartui_app::settings::form::{Form, Row};
-use wartui_app::settings::{Config, Link, PagerScreen, Settings, SettingsEdit, SettingsStore};
+use wartui_app::settings::{
+    Config, Link, PagerScreen, PagerWifiMode, Settings, SettingsEdit, SettingsStore,
+};
 use wartui_app::view::View;
 use wartui_bridge::remember::BridgeMemory;
 use wartui_core::engine::{Command, NO_CARRIER, PowerAnswer, Snapshot};
@@ -24,10 +26,10 @@ use wartui_pager::fonts::Fonts;
 use wartui_pager::screen::{self, Item};
 use wartui_pager::steer::{self, steer};
 use wartui_pager::ui::{
-    ACTION_DELETE, Back, CAPTURES_DELETE_BOTH, CAPTURES_DELETE_DBS, CAPTURES_DELETE_EXPORTS,
-    CAPTURES_FIRST, Deleting, Effect, HomeItem, MENU_SETTINGS, MENU_UPLOAD, NOTICE_MS, OWN_ROWS,
-    Page, PageStage, PairPage, ROWS, Screen, SettingsRow, Target, Tone, UiState, home_items,
-    settings_rows,
+    ACTION_DELETE, Back, Borrow, CAPTURES_DELETE_BOTH, CAPTURES_DELETE_DBS,
+    CAPTURES_DELETE_EXPORTS, CAPTURES_FIRST, Deleting, Effect, HomeItem, MENU_SETTINGS,
+    MENU_UPLOAD, NOTICE_MS, OWN_ROWS, Page, PageStage, PairPage, ROWS, Screen, SettingsRow, Target,
+    Tone, UiState, home_items, settings_rows,
 };
 use wartui_pager::wording;
 use wartui_proto::bus::{NodeBoard, Slot};
@@ -153,7 +155,7 @@ fn ui_state_readies_the_adapter_when_pair_device_is_picked() {
     press(&mut ui, &[Buttons::UP], None);
     assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Pair });
     assert_eq!(ui.on_button(Buttons::A, None), Effect::Pair);
-    assert_eq!(ui.screen, Screen::Readying);
+    assert_eq!(ui.screen, Screen::Readying(Borrow::Bluetooth));
     assert_eq!(ui.on_button(Buttons::A, None), Effect::None);
     assert_eq!(ui.on_button(Buttons::B, None), Effect::CancelConnect);
     assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Wifi });
@@ -223,10 +225,12 @@ fn ui_state_ignores_pairing_news_when_its_screen_is_not_up() {
 fn ui_state_ignores_every_button_when_the_adapter_is_being_returned() {
     let buttons =
         [Buttons::A, Buttons::B, Buttons::UP, Buttons::DOWN, Buttons::LEFT, Buttons::RIGHT];
-    for button in buttons {
-        let mut ui = UiState::at(Screen::Returning);
+    for (button, borrow) in
+        buttons.into_iter().flat_map(|b| [(b, Borrow::Bluetooth), (b, Borrow::Settings)])
+    {
+        let mut ui = UiState::at(Screen::Returning(borrow));
         assert_eq!(ui.on_button(button, None), Effect::None);
-        assert_eq!(ui.screen, Screen::Returning);
+        assert_eq!(ui.screen, Screen::Returning(borrow));
     }
 }
 
@@ -278,9 +282,11 @@ fn ui_state_ignores_power_when_any_screen_is_up() {
         Screen::Stopping,
         Screen::StoppingUpload,
         Screen::Connecting,
-        Screen::Readying,
+        Screen::Readying(Borrow::Bluetooth),
+        Screen::Readying(Borrow::Settings),
         Screen::Pairing(PairPage::default()),
-        Screen::Returning,
+        Screen::Returning(Borrow::Bluetooth),
+        Screen::Returning(Borrow::Settings),
         Screen::ConfirmStop,
         Screen::Summary(Summary::default()),
         Screen::Refused { why: "no".to_owned() },
@@ -916,33 +922,34 @@ fn ui_state_cancels_settings_when_b_is_pressed() {
     assert_eq!(ui.pager_screen, PagerScreen::Normal);
     let reopened = settings_open(&snapshot, &controls);
     assert_eq!(screen_row(&reopened), PagerScreen::Normal, "dropped");
-    assert!(!wifi_6ghz_row(&reopened), "dropped");
+    assert_eq!(wifi_row(&reopened), PagerWifiMode::Off, "dropped");
 }
 
-/// The `6 GHz Wi-Fi` row's value on the settings `ui` has up.
-fn wifi_6ghz_row(ui: &UiState) -> bool {
-    let Screen::Settings { wifi_6ghz, .. } = &ui.screen else { panic!("settings open") };
-    *wifi_6ghz
+/// The `Pager Wi-Fi` row's value on the settings `ui` has up.
+fn wifi_row(ui: &UiState) -> PagerWifiMode {
+    let Screen::Settings { wifi, .. } = &ui.screen else { panic!("settings open") };
+    *wifi
 }
 
 #[test]
-fn ui_state_steps_wifi_6ghz_row_when_left_or_right_is_pressed() {
+fn ui_state_steps_wifi_row_through_each_value_when_left_or_right_is_pressed() {
     let snapshot = unlocked();
     let (controls, _rx) = controls(Settings::default());
     let mut ui = settings_open(&snapshot, &controls);
-    assert!(!wifi_6ghz_row(&ui), "absent is off");
+    assert_eq!(wifi_row(&ui), PagerWifiMode::Off, "absent is off");
     assert_eq!(ui.on_button(Buttons::DOWN, Some(&view(&snapshot))), Effect::Redraw);
     let mut seen = Vec::new();
-    for button in [Buttons::RIGHT, Buttons::RIGHT, Buttons::LEFT] {
+    for button in [Buttons::RIGHT, Buttons::RIGHT, Buttons::RIGHT, Buttons::LEFT] {
         assert_eq!(ui.on_button(button, Some(&view(&snapshot))), Effect::Redraw);
-        seen.push(wifi_6ghz_row(&ui));
+        seen.push(wifi_row(&ui));
     }
-    assert_eq!(seen, [true, false, true]);
+    use PagerWifiMode::{AllChannels, Off, SixGhzOnly};
+    assert_eq!(seen, [AllChannels, SixGhzOnly, Off, SixGhzOnly]);
     assert_eq!(screen_row(&ui), PagerScreen::Normal, "the screen row stays");
 }
 
 #[test]
-fn ui_state_saves_wifi_6ghz_for_the_next_capture_when_settings_are_applied() {
+fn ui_state_saves_wifi_for_the_next_capture_when_settings_are_applied() {
     let dir = tempfile::tempdir().expect("a temp dir");
     let snapshot = unlocked();
     let (controls, mut rx) = controls(kept_in(&dir, "wartui.toml"));
@@ -950,22 +957,22 @@ fn ui_state_saves_wifi_6ghz_for_the_next_capture_when_settings_are_applied() {
     press(&mut ui, &[Buttons::DOWN, Buttons::RIGHT], Some(&view(&snapshot)));
     steer(&mut ui, Effect::Apply, &controls, &snapshot);
 
-    assert_eq!(controls.settings().saved().pager.wifi_6ghz, Some(true));
+    assert_eq!(controls.settings().saved().pager.wifi, Some(PagerWifiMode::AllChannels));
     assert!(sent(&mut rx).is_empty(), "nothing goes to the engine");
     assert_eq!(ui.pager_screen, PagerScreen::Normal, "the screen is unmoved");
     assert_eq!(ui.notice_in(Some(snapshot.now_ms)), SAVED);
 
     // Opened again, the row holds what was saved.
     let mut ui = reopened(ui, &snapshot, &controls);
-    assert!(wifi_6ghz_row(&ui));
+    assert_eq!(wifi_row(&ui), PagerWifiMode::AllChannels);
     steer(&mut ui, Effect::Apply, &controls, &snapshot);
-    assert_eq!(controls.settings().saved().pager.wifi_6ghz, Some(true));
+    assert_eq!(controls.settings().saved().pager.wifi, Some(PagerWifiMode::AllChannels));
 
     // And off again: the key drops out.
     let mut ui = reopened(ui, &snapshot, &controls);
     press(&mut ui, &[Buttons::DOWN, Buttons::LEFT], Some(&view(&snapshot)));
     steer(&mut ui, Effect::Apply, &controls, &snapshot);
-    assert_eq!(controls.settings().saved().pager.wifi_6ghz, None);
+    assert_eq!(controls.settings().saved().pager.wifi, None);
     assert_eq!(ui.notice_in(Some(snapshot.now_ms)), SAVED);
 }
 
@@ -1131,7 +1138,7 @@ fn ui_state_says_not_saved_alone_when_capture_settings_store_fails_in_stack_word
 
 #[test]
 fn settings_rows_lists_only_pager_rows_when_no_device_is_connected() {
-    assert_eq!(settings_rows(false), [SettingsRow::Screen, SettingsRow::Wifi6]);
+    assert_eq!(settings_rows(false), [SettingsRow::Screen, SettingsRow::Wifi]);
     assert_eq!(settings_rows(false), &ROWS[..OWN_ROWS], "the Pager's own come first");
     assert_eq!(settings_rows(true), ROWS);
 }
@@ -1165,10 +1172,10 @@ fn own_open(saved: &Config, in_force: PagerScreen) -> UiState {
 #[test]
 fn steer_opens_own_rows_from_saved_and_in_force_when_home_settings_is_picked() {
     let mut saved = Config::default();
-    saved.pager.wifi_6ghz = Some(true);
+    saved.pager.wifi = Some(PagerWifiMode::SixGhzOnly);
     let ui = own_open(&saved, PagerScreen::AwakeFull);
-    let expected =
-        Screen::Settings { screen: PagerScreen::AwakeFull, wifi_6ghz: true, form: None, cursor: 0 };
+    let wifi = PagerWifiMode::SixGhzOnly;
+    let expected = Screen::Settings { screen: PagerScreen::AwakeFull, wifi, form: None, cursor: 0 };
     assert_eq!(ui.screen, expected);
     assert_eq!(ui.notice(None), None, "Home's notice goes");
 }
@@ -1192,9 +1199,9 @@ fn ui_state_steps_own_rows_when_left_or_right_is_pressed_from_home() {
     assert_eq!(screen_row(&ui), PagerScreen::Normal);
     ui.on_button(Buttons::DOWN, None);
     assert_eq!(ui.on_button(Buttons::RIGHT, None), Effect::Redraw);
-    assert!(wifi_6ghz_row(&ui));
+    assert_eq!(wifi_row(&ui), PagerWifiMode::AllChannels);
     assert_eq!(ui.on_button(Buttons::LEFT, None), Effect::Redraw);
-    assert!(!wifi_6ghz_row(&ui));
+    assert_eq!(wifi_row(&ui), PagerWifiMode::Off);
     assert_eq!(ui.pager_screen, PagerScreen::Normal, "nothing in force until A");
 }
 
@@ -1208,14 +1215,15 @@ fn steer_saves_own_rows_and_goes_home_when_a_is_pressed_from_home() {
     steer::save_own(&mut ui, &settings);
 
     let text = std::fs::read_to_string(dir.path().join("wartui.toml")).expect("the file");
-    assert!(text.contains("[pager]\nscreen = \"awake-dimmed\"\nwifi-6ghz = true"), "{text}");
+    assert!(text.contains("[pager]\nscreen = \"awake-dimmed\"\nwifi = \"all-channels\""), "{text}");
     assert_eq!(ui.pager_screen, PagerScreen::AwakeDimmed);
     assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Settings });
     assert_eq!(ui.notice_in(None), SAVED, "said as done");
 
     // Opened again, both rows hold what was saved, and an unmoved save says the same.
     let mut ui = own_open(&settings.saved(), ui.pager_screen);
-    assert_eq!((screen_row(&ui), wifi_6ghz_row(&ui)), (PagerScreen::AwakeDimmed, true));
+    let rows = (screen_row(&ui), wifi_row(&ui));
+    assert_eq!(rows, (PagerScreen::AwakeDimmed, PagerWifiMode::AllChannels));
     ui.on_button(Buttons::A, None);
     steer::save_own(&mut ui, &settings);
     assert_eq!(ui.notice_in(None), SAVED);

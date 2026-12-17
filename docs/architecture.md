@@ -70,8 +70,9 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   [`sources.md`](sources.md) is the design for the sightings a capture takes from other receivers
   than its nodes. `source` is its feed: a `SightingFeed` a host source pushes typed sightings
   into, bounded and never blocking, which `runtime::drive` drains into the engine as
-  `Event::Source` and `Event::SourceState`, and `source::sim`, the two simulated sources `--sim`
-  runs, 6 GHz Wi-Fi and Bluetooth. The engine places and records a source's sightings
+  `Event::Source` and `Event::SourceState`, with `source::channel`, the channel a Wi-Fi frequency
+  names, which the phone's and the Pager's Wi-Fi sources share, and `source::sim`, the two
+  simulated sources `--sim` runs, 6 GHz Wi-Fi and Bluetooth. The engine places and records a source's sightings
   (`engine/source.rs`), deduplicates them in a table per source (`engine/dedup.rs`), and hands a
   running Bluetooth source the run's Bluetooth (`engine/scan.rs`). `engine/deaf.rs` judges each
   node's channels from its `Listen` records and asks once per run for the power-cycle of a node
@@ -152,7 +153,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   it), `source` (`PhoneWifi`, the phone's Wi-Fi scanner as a capture's source: a handle the phone's
   adapter pushes into for the app's life, which installs a fresh `SightingFeed` as each capture
   started with `SettingsIntent::SetPhoneWifi` on starts and clears it as the capture ends, checks
-  each result's BSSID and band and reads its channel from its frequency), `device` (the Device tab's
+  each result's BSSID and band and reads its channel from its frequency with
+  `wartui_core::source::channel`), `device` (the Device tab's
   model: finding and connecting a device, one problem named by its cause with a remedy, the
   device, node and receiver cards, and UPDATE's offer, progress and outcome, built purely), `captures` (the Captures tab's cards, what each
   locks and why, and an upload's model worded from the batch's stage), `scan_budget` (the phone's
@@ -242,15 +244,16 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   (`--sim N`), and run on the device by `payload/payload.sh`.
   `screen` lays out each screen as plain data and `ui` moves between them, both pure; `steer` does
   what a button asks of the capture through its `Controls`; `capture` starts and stops it, in
-  `/root/loot/wartui`, and reads a GPS receiver on the USB-A port; `pineapd` moves Hak5's `pineapd`
-  off that port for a capture, uncommitted; `adapter` borrows the Pager's Bluetooth adapter from
-  Hak5's `blue5` and the kernel, through a helper process that gives it back, and changes the Pager
-  through the same seam as `pineapd`, `shell`; `pairing` runs the app's pairing flow on it; `lights`
+  `/root/loot/wartui`, and reads a GPS receiver on the USB-A port; `pineapd` holds the steps that
+  move Hak5's `pineapd` off that port and narrow its 6 GHz radio to 6 GHz, uncommitted; `adapter`
+  runs them for every capture, and borrows the Pager's Bluetooth adapter from Hak5's `blue5` and the
+  kernel over Bluetooth, through a helper process that gives everything back on any exit, and
+  changes the Pager through one seam, `shell`; `pairing` runs the app's pairing flow on it; `lights`
   turns the view into the status LED and the vibration motor; `awake` keeps the screen on as
   `[pager] screen` says, from launch, by waking Hak5's daemon over its socket, its rules pure and
-  its backlight behind `Panel`; `source` reads `pineapd`'s 6 GHz recon from the same daemon with
-  `GET` requests into a `SightingFeed` while `[pager] wifi-6ghz` is on, changing nothing on the
-  Pager, its paging and security mapping pure (`source::recon`, `source::security`) and its rules
+  its backlight behind `Panel`; `source` reads `pineapd`'s recon from the same daemon with `GET`
+  requests into a `SightingFeed` while `[pager] wifi` is not off, every band in all channels and
+  6 GHz alone in 6 GHz only, changing nothing on the Pager, its paging and security mapping pure (`source::recon`, `source::security`) and its rules
   stepped on a clock the caller gives (`Poller`);
   `device` gives the `Pager` to a paint thread and reads its buttons on another; `wording` is its
   own, in

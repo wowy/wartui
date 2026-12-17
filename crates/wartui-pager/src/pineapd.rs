@@ -1,36 +1,62 @@
-//! Hak5's `pineapd`, moved off the Pager's USB-A port for the length of a capture.
+//! Hak5's `pineapd`, moved off the Pager's USB-A port for the length of a capture, and its 6 GHz
+//! radio held to 6 GHz when the capture asks.
 //!
 //! **`pineapd` reads a GPS on the USB-A port by default**, and opens whatever is there. With the
 //! device plugged in it holds the device's tty, cycles its baud rate and takes a share of the
 //! stream (`docs/pager-findings.md` § "Hak5's `pineapd` reads the bridge's port"), and a GPS
 //! receiver there is its to read. Stopping it does not hold, since procd respawns it. Turning its
-//! GPS off does: [`turn_off`] sets `pineapgps` to `0` and restarts it, and [`give_back`] sets the
-//! value [`read`] found and restarts it again.
+//! GPS off does: [`gps_off`] sets `pineapgps` to `0`, and [`gps_back`] sets the value [`read`]
+//! found.
 //!
-//! **The app does this for a USB capture, and the adapter's helper for a Bluetooth one**
-//! (`crate::adapter`). The helper writes the value down between [`read`] and [`turn_off`], and
-//! outlives the app, so it gives `pineapd` back after a `SIGKILL` too. [`take`] is both steps at
-//! once, for the app, which writes nothing down, and runs only once no helper has a value to give
-//! back (`crate::adapter`).
+//! **`pineapd` hops every band of its 6 GHz radio**, 95 channels at 200 ms, so a 6 GHz channel
+//! comes round every 20 s (`docs/pager-findings.md` § "6 GHz Wi-Fi from the Pager's radio"). For a
+//! capture in 6 GHz only, [`narrow`] sets that interface's `bands` to `6`, 59 channels, and
+//! [`restore`] gives the value [`survey`] found back. Only the interface whose radio lists 6 GHz is
+//! narrowed: `wlan0mon`'s radio hears 2.4 GHz alone, and keeps its bands. Only an interface whose
+//! `bands` lists `6` is narrowed, since one that does not is the operator's choice, and one whose
+//! `bands` is `6` already is left as it is and nothing is written down.
 //!
-//! **The change is never committed**, so a `SIGKILL` that skips a USB capture's [`give_back`] is
-//! undone by a reboot. [`give_back`] sets the value back rather than running `uci revert pineapd`,
-//! which would drop any other uncommitted change.
+//! **Each step here sets and nothing restarts**, so the adapter's helper, which alone calls them,
+//! makes the GPS and the bands one change and [`restart`]s `pineapd` once (`crate::adapter`). The
+//! helper writes each value down before it changes it, and outlives the app, so it gives `pineapd`
+//! back after a `SIGKILL` too.
+//!
+//! **No change is committed**, so a reboot undoes it. Each is undone with `uci set` or `uci revert`
+//! on its own key, never `uci revert pineapd`, which would drop any other uncommitted change.
+//! Someone else's `uci commit pineapd` meanwhile writes the narrowed `bands` to flash, where a reboot
+//! keeps it, so [`restore`] reads the value afterward and corrects a saved `6` as
+//! `crate::adapter`'s `restore` does `blue5`'s: with `uci commit pineapd`, and only while nothing but
+//! this key and the GPS's is pending. The GPS's value is set back first, so that commit saves its
+//! original too. A commit followed by a reboot, before the helper gives back, loses the record, and
+//! the narrowed `6` then reads as the operator's.
 //!
 //! **The restart runs in a process group of its own.** The firmware stops a payload with
 //! `SIGINT`, then `SIGKILL`, to the payload's whole group, so a restart left in that group would
-//! die with it, half done. The app does this rather than the payload's script, so a run from SSH
-//! gets it too.
+//! die with it, half done.
 
 use crate::shell::Shell;
+use crate::source::lists_6ghz;
 
 /// `pineapd`'s GPS switch.
 pub const KEY: &str = "pineapd.@pineapd[0].pineapgps";
 
+/// The option [`KEY`] names, as `uci changes` lists it under the section's own name.
+const GPS_OPTION: &str = "pineapgps";
+
+/// `pineapd`'s config.
+const CONFIG: &str = "pineapd";
+
 /// `pineapd`'s init script.
 pub const INIT: &str = "/etc/init.d/pineapd";
 
-/// What a capture changes, for [`give_back`].
+/// The `bands` a narrowed interface hops.
+pub const NARROWED: &str = "6";
+
+/// The most interfaces [`survey`] asks `iw` about, two commands each, so the helper's wait has a
+/// sum (`crate::adapter`).
+pub const IW_LOOKS: u32 = 4;
+
+/// What a capture changes of the GPS, for [`gps_back`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Taken {
     /// The value [`KEY`] held, or `None` with nothing to change.
@@ -55,15 +81,6 @@ impl Taken {
     }
 }
 
-/// What [`give_back`] could not do.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Left {
-    /// The value is not back, and `pineapd` was not restarted.
-    Value,
-    /// The value is back, and `pineapd` did not restart to read it.
-    Restart,
-}
-
 /// The value to give back once `pineapd`'s GPS has been turned off: nothing when it is off already,
 /// or when there is no such option or no `uci`, as on a desktop. Changes nothing.
 pub fn read(shell: &mut (impl Shell + ?Sized)) -> Taken {
@@ -79,58 +96,307 @@ pub fn read(shell: &mut (impl Shell + ?Sized)) -> Taken {
     if value == "0" { Taken::default() } else { Taken::of(value) }
 }
 
-/// Turn `pineapd`'s GPS off and restart it, waiting for the restart. Returns whether the setting
-/// changed. A failed command is logged.
-pub fn turn_off(shell: &mut (impl Shell + ?Sized)) -> bool {
-    match shell.output(&["uci", "set", &format!("{KEY}=0")]) {
-        Ok(Some(_)) => {}
-        Ok(None) => {
-            tracing::warn!("uci did not set {KEY}: pineapd left on the port");
-            return false;
+/// Turn `pineapd`'s GPS off, for the next [`restart`]. Returns whether the setting changed. A
+/// failed command is logged.
+pub fn gps_off(shell: &mut (impl Shell + ?Sized)) -> bool {
+    match uci(shell, &["uci", "set", &format!("{KEY}=0")]) {
+        Ok(()) => {
+            tracing::info!("pineapd's gps off for the capture");
+            true
         }
         Err(error) => {
-            tracing::warn!(%error, "uci did not run: pineapd left on the port");
-            return false;
+            tracing::warn!(error, "pineapd left on the port");
+            false
         }
     }
-    if let Err(error) = shell.restart(&[INIT, "restart"], true) {
-        tracing::warn!(%error, "restarting pineapd");
-    }
-    tracing::info!("pineapd's gps off for the capture");
-    true
 }
 
-/// [`read`], then [`turn_off`] when it is on. Returns what was changed.
-pub fn take(shell: &mut dyn Shell) -> Taken {
-    let found = read(shell);
-    if found.changed() && turn_off(shell) { found } else { Taken::default() }
-}
-
-/// Set the value `taken` holds back, and restart `pineapd`, waiting for the restart when `wait`.
-/// A failure is logged.
+/// Set the GPS's value `taken` holds back, for the next [`restart`]. A failure is logged.
 ///
 /// # Errors
-/// What is not back.
-pub fn give_back(shell: &mut (impl Shell + ?Sized), taken: &Taken, wait: bool) -> Result<(), Left> {
+/// When the value is not back.
+pub fn gps_back(shell: &mut (impl Shell + ?Sized), taken: &Taken) -> Result<(), String> {
     let Some(original) = taken.original() else { return Ok(()) };
-    match shell.output(&["uci", "set", &format!("{KEY}={original}")]) {
-        Ok(Some(_)) => {}
-        Ok(None) => {
-            tracing::warn!("uci did not set {KEY} back; a reboot restores it");
-            return Err(Left::Value);
-        }
-        Err(error) => {
-            tracing::warn!(%error, "uci did not run; a reboot restores pineapd");
-            return Err(Left::Value);
-        }
-    }
-    if let Err(error) = shell.restart(&[INIT, "restart"], wait) {
-        tracing::warn!(%error, "restarting pineapd");
-        return Err(Left::Restart);
-    }
+    uci(shell, &["uci", "set", &format!("{KEY}={original}")])?;
     tracing::info!(original, "pineapd's gps given back");
     Ok(())
 }
+
+/// Restart `pineapd`, waiting for the restart, so it reads what was set.
+///
+/// # Errors
+/// When the restart did not run to its end.
+pub fn restart(shell: &mut (impl Shell + ?Sized)) -> Result<(), String> {
+    shell.restart(&[INIT, "restart"], true).map_err(|error| format!("{INIT}: {error}"))
+}
+
+/// The `bands` of the interface a capture narrows, as they were before the take: what the journal
+/// holds, and what [`restore`] gives back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bands {
+    /// The interface's section in `pineapd`'s config, `[A-Za-z0-9_]` alone.
+    section: String,
+    /// Its `bands`, digits and commas alone.
+    value: String,
+    /// Whether the value was itself an uncommitted change.
+    pending: bool,
+}
+
+impl Bands {
+    /// The `bands` of `section` before the take, or `None` when the section's name or the value
+    /// holds anything a `uci` argument or a journal line could misread.
+    #[must_use]
+    pub fn of(section: &str, value: &str, pending: bool) -> Option<Self> {
+        let named =
+            !section.is_empty() && section.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+        let listed = !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit() || b == b',');
+        (named && listed).then(|| Self {
+            section: section.to_owned(),
+            value: value.to_owned(),
+            pending,
+        })
+    }
+
+    /// The section's name.
+    #[must_use]
+    pub fn section(&self) -> &str {
+        &self.section
+    }
+
+    /// The value to give back.
+    #[must_use]
+    pub fn value(&self) -> &str {
+        &self.value
+    }
+
+    /// Whether the value was itself an uncommitted change.
+    #[must_use]
+    pub const fn pending(&self) -> bool {
+        self.pending
+    }
+
+    /// The key, `pineapd.<section>.bands`.
+    fn key(&self) -> String {
+        format!("{CONFIG}.{}.bands", self.section)
+    }
+}
+
+/// An interface section of `pineapd`'s config, as `uci show pineapd` lists it.
+#[derive(Debug, Default)]
+struct Section {
+    name: String,
+    device: Option<String>,
+    disable: Option<String>,
+    hop: Option<String>,
+    bands: Option<String>,
+}
+
+/// Whether a `uci` boolean reads as on.
+fn on(value: Option<&str>) -> bool {
+    matches!(value, Some("1" | "true" | "yes" | "on"))
+}
+
+/// The interface sections of `uci show pineapd`'s `text`, in order.
+fn sections(text: &str) -> Vec<Section> {
+    let mut sections: Vec<Section> = Vec::new();
+    for line in text.lines() {
+        let Some((key, value)) = line.trim().split_once('=') else { continue };
+        let value = value.trim().trim_matches('\'').to_owned();
+        let mut parts = key.split('.');
+        let (Some(CONFIG), Some(name)) = (parts.next(), parts.next()) else { continue };
+        match parts.next() {
+            None if value == "interface" => {
+                sections.push(Section { name: name.to_owned(), ..Section::default() });
+            }
+            Some(option) => {
+                let Some(section) = sections.iter_mut().find(|section| section.name == name) else {
+                    continue;
+                };
+                let slot = match option {
+                    "device" => &mut section.device,
+                    "disable" => &mut section.disable,
+                    "hop" => &mut section.hop,
+                    "bands" => &mut section.bands,
+                    _ => continue,
+                };
+                *slot = Some(value);
+            }
+            None => {}
+        }
+    }
+    sections
+}
+
+/// Whether `name` is an interface name safe to pass to `iw`.
+fn plain_name(name: &str) -> bool {
+    !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+}
+
+/// The radio the interface `device` sits on, as `iw dev <device> info` names it: `phy1` for
+/// `wiphy 1`.
+fn phy_of(shell: &mut (impl Shell + ?Sized), device: &str) -> Option<String> {
+    let text = shell.output(&["iw", "dev", device, "info"]).ok()??;
+    let number = text.lines().find_map(|line| line.trim().strip_prefix("wiphy "))?.trim();
+    number.bytes().all(|b| b.is_ascii_digit()).then(|| format!("phy{number}"))
+}
+
+/// The `bands` to narrow: the first interface section of `pineapd`'s config that is enabled, hops,
+/// lists `6` and sits on a radio that lists a 6 GHz channel, as its value was, or `None` with
+/// nothing to narrow (the module's `//!`). Changes nothing. A failure is logged and narrows
+/// nothing.
+pub fn survey(shell: &mut (impl Shell + ?Sized)) -> Option<Bands> {
+    let text = match shell.output(&["uci", "show", CONFIG]) {
+        Ok(Some(text)) => text,
+        Ok(None) => {
+            tracing::info!("uci did not show pineapd: its bands left as they are");
+            return None;
+        }
+        Err(error) => {
+            tracing::info!(%error, "no uci: pineapd's bands left as they are");
+            return None;
+        }
+    };
+    let mut looks = 0;
+    for section in sections(&text) {
+        let bands = section.bands.as_deref().unwrap_or_default();
+        let six = bands.split(',').any(|band| band.trim() == NARROWED);
+        if on(section.disable.as_deref()) || !on(section.hop.as_deref()) || !six {
+            continue;
+        }
+        let device = section.device.clone().unwrap_or_else(|| section.name.clone());
+        if !plain_name(&device) {
+            continue;
+        }
+        if looks == IW_LOOKS {
+            tracing::warn!("pineapd lists more interfaces than are looked at: its bands left");
+            return None;
+        }
+        looks += 1;
+        let Some(phy) = phy_of(shell, &device) else { continue };
+        let channels = shell.output(&["iw", "phy", &phy, "channels"]).ok().flatten();
+        if !channels.is_some_and(|channels| lists_6ghz(&channels)) {
+            continue;
+        }
+        if bands == NARROWED {
+            tracing::info!(device, "pineapd hops 6 GHz alone already: its bands left");
+            return None;
+        }
+        let pending = changes(shell).map_or(true, |changes| {
+            let key = format!("{CONFIG}.{}.bands", section.name);
+            changes.iter().any(|line| key_of(line) == key)
+        });
+        let found = Bands::of(&section.name, bands, pending);
+        if found.is_none() {
+            tracing::warn!(device, "pineapd's interface has a name or bands not read: left");
+        }
+        return found;
+    }
+    tracing::info!("no interface pineapd runs hops 6 GHz: no bands to narrow");
+    None
+}
+
+/// Narrow the interface `bands` names to 6 GHz, for the next [`restart`]. Returns whether the
+/// setting changed. A failed command is logged.
+pub fn narrow(shell: &mut (impl Shell + ?Sized), bands: &Bands) -> bool {
+    match uci(shell, &["uci", "set", &format!("{}={NARROWED}", bands.key())]) {
+        Ok(()) => {
+            tracing::info!(section = bands.section, "pineapd hops 6 GHz alone for the capture");
+            true
+        }
+        Err(error) => {
+            tracing::warn!(error, "pineapd's bands left as they are");
+            false
+        }
+    }
+}
+
+/// The key a line of `uci changes` changes: `pineapd.wlan1mon.bands` for
+/// `pineapd.wlan1mon.bands='6'`, or with a `-` in front when it is deleted.
+fn key_of(line: &str) -> &str {
+    line.trim().trim_start_matches(['-', '+']).split('=').next().unwrap_or_default()
+}
+
+/// Whether `key` is the GPS's, which `uci changes` lists under the section's own name.
+fn gps_key(key: &str) -> bool {
+    key.strip_prefix(CONFIG).and_then(|rest| rest.strip_suffix(GPS_OPTION)).is_some_and(|section| {
+        section.len() > 2 && section.starts_with('.') && section.ends_with('.')
+    })
+}
+
+/// The uncommitted changes to `pineapd`, a line each.
+fn changes(shell: &mut (impl Shell + ?Sized)) -> Result<Vec<String>, String> {
+    let listed = match shell.output(&["uci", "changes", CONFIG]) {
+        Ok(Some(listed)) => listed,
+        Ok(None) => return Err("uci changes pineapd failed".to_owned()),
+        Err(error) => return Err(format!("uci changes pineapd: {error}")),
+    };
+    Ok(listed.lines().filter(|line| !line.trim().is_empty()).map(str::to_owned).collect())
+}
+
+/// `key`'s value now.
+fn value(shell: &mut (impl Shell + ?Sized), key: &str) -> Result<String, String> {
+    match shell.output(&["uci", "-q", "get", key]) {
+        Ok(Some(value)) => Ok(value.trim().to_owned()),
+        Ok(None) => Err(format!("{key} cannot be read")),
+        Err(error) => Err(format!("reading {key}: {error}")),
+    }
+}
+
+/// Run a `uci` command that prints nothing.
+fn uci(shell: &mut (impl Shell + ?Sized), argv: &[&str]) -> Result<(), String> {
+    match shell.output(argv) {
+        Ok(Some(_)) => Ok(()),
+        Ok(None) => Err(format!("{} failed", argv.join(" "))),
+        Err(error) => Err(format!("{}: {error}", argv.join(" "))),
+    }
+}
+
+/// Put the `bands` `was` there back, for the next [`restart`], and read that they are (the
+/// module's `//!`). Runs at most [`RESTORE_UCI`] `uci` commands.
+///
+/// # Errors
+/// Why they may not be back.
+pub fn restore(shell: &mut (impl Shell + ?Sized), was: &Bands) -> Result<(), String> {
+    let key = was.key();
+    let set = format!("{key}={}", was.value);
+    // A list that cannot be read is an error in the end, and the change is undone all the same.
+    let listed = changes(shell);
+    let ours_pends =
+        listed.as_ref().map_or(true, |changes| changes.iter().any(|l| key_of(l) == key));
+    if ours_pends {
+        if was.pending {
+            uci(shell, &["uci", "set", &set])?;
+        } else {
+            uci(shell, &["uci", "revert", &key])?;
+        }
+    }
+    let now = value(shell, &key)?;
+    if now == NARROWED && was.value != NARROWED {
+        tracing::warn!("someone committed pineapd while its bands were narrowed: correcting it");
+        uci(shell, &["uci", "set", &set])?;
+        let others = changes(shell)?.iter().any(|line| {
+            let changed = key_of(line);
+            changed != key && !gps_key(changed)
+        });
+        if others {
+            return Err("pineapd has changes that are not wartui's to commit".to_owned());
+        }
+        uci(shell, &["uci", "commit", CONFIG])?;
+        let (now, pending) = (value(shell, &key)?, changes(shell)?);
+        // Only whether this key pends: `pineapd`'s other changes can hold SSIDs, which no log takes.
+        let ours = pending.iter().any(|line| key_of(line) == key);
+        if now != was.value || ours {
+            return Err(format!("{key} reads {now} after its commit, pending: {ours}"));
+        }
+    } else if now != was.value {
+        tracing::info!(now, was = was.value, "someone chose other bands for pineapd: left alone");
+    }
+    tracing::info!(section = was.section, "pineapd's bands given back");
+    listed.map(drop)
+}
+
+/// The most `uci` commands [`restore`] runs, as when someone committed the narrowed value.
+pub const RESTORE_UCI: u32 = 8;
 
 #[cfg(test)]
 mod tests {
@@ -143,27 +409,21 @@ mod tests {
     struct Recording {
         /// `uci get`'s answer: `Err` for a missing `uci`, `Ok(None)` for no such option.
         value: Option<io::Result<Option<String>>>,
-        /// Every command, and whether a restart was waited for.
-        ran: Vec<(Vec<String>, Option<bool>)>,
+        /// Every command.
+        ran: Vec<String>,
         /// Whether `uci set` fails.
         stuck: bool,
-        /// Whether a restart fails.
-        no_restart: bool,
     }
 
     impl Recording {
         fn answering(value: io::Result<Option<String>>) -> Self {
             Self { value: Some(value), ..Self::default() }
         }
-
-        fn commands(&self) -> Vec<String> {
-            self.ran.iter().map(|(argv, _)| argv.join(" ")).collect()
-        }
     }
 
     impl Shell for Recording {
         fn output(&mut self, argv: &[&str]) -> io::Result<Option<String>> {
-            self.ran.push((argv.iter().map(|s| (*s).to_owned()).collect(), None));
+            self.ran.push(argv.join(" "));
             if argv.get(1) == Some(&"-q") {
                 return match self.value.take() {
                     Some(Ok(value)) => Ok(value),
@@ -175,8 +435,9 @@ mod tests {
         }
 
         fn restart(&mut self, argv: &[&str], wait: bool) -> io::Result<()> {
-            self.ran.push((argv.iter().map(|s| (*s).to_owned()).collect(), Some(wait)));
-            if self.no_restart { Err(io::ErrorKind::NotFound.into()) } else { Ok(()) }
+            assert!(wait, "each restart is waited for");
+            self.ran.push(argv.join(" "));
+            Ok(())
         }
 
         fn exists(&mut self, path: &str) -> bool {
@@ -189,66 +450,82 @@ mod tests {
     }
 
     #[test]
-    fn pineapd_turns_gps_off_and_restarts_when_gps_is_on() {
-        let mut shell = Recording::answering(Ok(Some("1\n".to_owned())));
-        let taken = take(&mut shell);
-        assert!(taken.changed());
-        assert_eq!(
-            shell.commands(),
-            [format!("uci -q get {KEY}"), format!("uci set {KEY}=0"), format!("{INIT} restart"),]
-        );
-        assert_eq!(shell.ran[2].1, Some(true), "the link waits for the restart");
-    }
-
-    #[test]
-    fn pineapd_changes_nothing_when_gps_is_already_off() {
-        let mut shell = Recording::answering(Ok(Some("0\n".to_owned())));
-        let taken = take(&mut shell);
-        assert!(!taken.changed());
-        assert_eq!(shell.commands(), [format!("uci -q get {KEY}")]);
-        assert_eq!(give_back(&mut shell, &taken, true), Ok(()));
-        assert_eq!(shell.ran.len(), 1, "nothing to give back");
-    }
-
-    #[test]
-    fn pineapd_changes_nothing_when_uci_is_missing() {
-        let mut shell = Recording::answering(Err(io::ErrorKind::NotFound.into()));
-        let taken = take(&mut shell);
-        assert!(!taken.changed());
-        assert_eq!(shell.commands(), [format!("uci -q get {KEY}")]);
-    }
-
-    #[test]
-    fn pineapd_changes_nothing_when_option_is_missing() {
-        let mut shell = Recording::answering(Ok(None));
-        assert!(!take(&mut shell).changed());
-        assert_eq!(shell.ran.len(), 1);
-    }
-
-    #[test]
-    fn pineapd_gives_back_value_it_read_when_capture_ends() {
+    fn pineapd_sets_gps_off_and_back_without_restarting_when_asked() {
         let mut shell = Recording::answering(Ok(Some("2\n".to_owned())));
-        let taken = take(&mut shell);
-        shell.ran.clear();
-        assert_eq!(give_back(&mut shell, &taken, false), Ok(()));
-        assert_eq!(shell.commands(), [format!("uci set {KEY}=2"), format!("{INIT} restart")]);
-        assert_eq!(shell.ran[1].1, Some(false), "a signal stop does not wait");
+        let taken = read(&mut shell);
+        assert_eq!(taken, Taken::of("2".to_owned()));
+        assert!(gps_off(&mut shell));
+        assert_eq!(gps_back(&mut shell, &taken), Ok(()));
+        assert_eq!(
+            shell.ran,
+            [format!("uci -q get {KEY}"), format!("uci set {KEY}=0"), format!("uci set {KEY}=2")]
+        );
+        assert_eq!(restart(&mut shell), Ok(()));
+        assert_eq!(shell.ran.last().map(String::as_str), Some("/etc/init.d/pineapd restart"));
     }
 
     #[test]
-    fn pineapd_changes_nothing_when_its_value_is_only_read() {
-        let mut shell = Recording::answering(Ok(Some("1\n".to_owned())));
-        assert_eq!(read(&mut shell), Taken::of("1".to_owned()));
-        assert_eq!(shell.commands(), [format!("uci -q get {KEY}")]);
+    fn pineapd_changes_nothing_when_gps_is_off_or_missing() {
+        for answer in [Ok(Some("0\n".to_owned())), Ok(None), Err(io::ErrorKind::NotFound.into())] {
+            let mut shell = Recording::answering(answer);
+            let taken = read(&mut shell);
+            assert!(!taken.changed());
+            assert_eq!(gps_back(&mut shell, &taken), Ok(()));
+            assert_eq!(shell.ran.len(), 1, "nothing to give back");
+        }
     }
 
     #[test]
-    fn pineapd_says_what_is_not_back_when_a_command_fails() {
-        let taken = Taken::of("1".to_owned());
+    fn pineapd_says_the_gps_is_not_back_when_its_set_fails() {
         let mut shell = Recording { stuck: true, ..Recording::default() };
-        assert_eq!(give_back(&mut shell, &taken, true), Err(Left::Value));
-        assert_eq!(shell.ran.len(), 1, "restarted for nothing");
-        let mut shell = Recording { no_restart: true, ..Recording::default() };
-        assert_eq!(give_back(&mut shell, &taken, true), Err(Left::Restart));
+        assert!(!gps_off(&mut shell));
+        assert!(gps_back(&mut shell, &Taken::of("1".to_owned())).is_err());
+    }
+
+    #[test]
+    fn pineapd_reads_interface_sections_in_order_when_uci_shows_them() {
+        let text = "pineapd.@pineapd[0]=pineapd\n\
+                    pineapd.@pineapd[0].pineapgps='1'\n\
+                    pineapd.wlan0mon=interface\n\
+                    pineapd.wlan0mon.device='wlan0mon'\n\
+                    pineapd.wlan0mon.hop='1'\n\
+                    pineapd.wlan0mon.bands='2,5,6'\n\
+                    pineapd.wlan1mon=interface\n\
+                    pineapd.wlan1mon.disable='1'\n\
+                    pineapd.wlan1mon.bands='6'\n";
+        let found = sections(text);
+        let names: Vec<_> = found.iter().map(|section| section.name.as_str()).collect();
+        assert_eq!(names, ["wlan0mon", "wlan1mon"]);
+        assert_eq!(found[0].bands.as_deref(), Some("2,5,6"));
+        assert_eq!(found[0].device.as_deref(), Some("wlan0mon"));
+        assert!(on(found[0].hop.as_deref()) && !on(found[0].disable.as_deref()));
+        assert!(on(found[1].disable.as_deref()) && !on(found[1].hop.as_deref()));
+    }
+
+    #[test]
+    fn bands_refuse_section_or_value_when_either_holds_other_characters() {
+        assert!(Bands::of("wlan1mon", "2,5,6", false).is_some());
+        assert!(Bands::of("wlan_1", "6", true).is_some());
+        for (section, value) in [
+            ("", "2,5,6"),
+            ("wlan1mon.bands", "2,5,6"),
+            ("wlan 1", "2,5,6"),
+            ("@pineapd[0]", "2,5,6"),
+            ("wlan1mon", ""),
+            ("wlan1mon", "2, 5"),
+            ("wlan1mon", "2,5\nend"),
+        ] {
+            assert_eq!(Bands::of(section, value, false), None, "{section:?} {value:?}");
+        }
+    }
+
+    #[test]
+    fn pineapd_reads_only_the_gps_key_when_changes_are_listed() {
+        assert!(gps_key(key_of("pineapd.cfg01a2b3.pineapgps='1'")));
+        assert!(gps_key(key_of("pineapd.@pineapd[0].pineapgps='0'")));
+        assert!(!gps_key(key_of("pineapd.wlan1mon.bands='6'")));
+        assert!(!gps_key(key_of("pineapd.pineapgps='1'")));
+        assert!(!gps_key(key_of("blue5.main.pineapgps='1'")));
+        assert_eq!(key_of("-pineapd.wlan1mon.bands"), "pineapd.wlan1mon.bands");
     }
 }

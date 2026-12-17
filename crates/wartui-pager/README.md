@@ -53,7 +53,8 @@ wartui-pager --log-file PATH                # the only way to see transport logs
 ```
 
 `--hold-adapter` is the app's own: it starts itself with it to borrow the Pager's Bluetooth
-([§ "Hak5's Bluetooth"](#hak5s-bluetooth)), and logs that to the log file's name with `.adapter`
+([§ "Hak5's Bluetooth"](#hak5s-bluetooth)) and `pineapd`'s settings
+([§ "Hak5's `pineapd`"](#hak5s-pineapd)), and logs that to the log file's name with `.adapter`
 appended.
 
 Every capture goes in `/root/loot/wartui`, the simulator's included, named as `wartui run` names
@@ -116,18 +117,18 @@ not turned on. Its sightings count in the unique counts too. With only the nodes
 scanning there is no such row.
 
 The settings are the terminal's settings modal, less the API keys and excluded SSIDs, which are kept
-as the file has them, with the Pager's own rows first: `screen` ("The screen" below) and `6 GHz
-Wi-Fi` ("6 GHz Wi-Fi" below). A row with nothing to change says why, in the terminal's words.
+as the file has them, with the Pager's own rows first: `screen` ("The screen" below) and `Pager
+Wi-Fi` ("Pager Wi-Fi" below). A row with nothing to change says why, in the terminal's words.
 Home's Settings opens with no capture running, and holds only the Pager's own rows:
 
 | Rows | Changed on |
 |---|---|
-| `screen`, `6 GHz Wi-Fi` | Home's Settings, or a capture's |
+| `screen`, `Pager Wi-Fi` | Home's Settings, or a capture's |
 | every other row | a capture's Settings only, since it needs the device connected |
 
 Each press that does something says so on the bottom line for 10 s. The Summary gives the capture's
 file name, the rows written and dropped, why the capture stopped itself if it did, any port that has
-not closed, and whether the Pager's own Bluetooth or GPS may be off.
+not closed, and whether the Pager's own Bluetooth or GPS may be off, or its Wi-Fi on 6 GHz alone.
 
 With under 1 GB free, the nodes screen says `disk 812 MB free: the capture stops at 256 MB`. Under
 256 MB the capture stops itself and opens the Summary: `stopped: disk nearly full, 254 MB free`, or
@@ -233,26 +234,37 @@ before that dim leaves the screen at the dim level until the Pager next dims it 
 
 Keeping the screen on uses more of the battery. How much has not been measured.
 
-## 6 GHz Wi-Fi
+## Pager Wi-Fi
 
-The nodes cannot hear 6 GHz. The Pager's own Wi-Fi can, and a capture can take its 6 GHz sightings
-beside the nodes'. The settings' second row, `6 GHz Wi-Fi`, turns that on:
+The Pager's own Wi-Fi can scan beside the nodes, and it hears 6 GHz, which the nodes cannot. The
+settings' second row, `Pager Wi-Fi`, picks what a capture takes from it:
 
-| `6 GHz Wi-Fi` | `[pager] wifi-6ghz` in `wartui.toml` |
-|---|---|
-| `off` | absent, or `false` |
-| `on` | `true` |
+| `Pager Wi-Fi` | `[pager] wifi` in `wartui.toml` | A capture takes |
+|---|---|---|
+| `off` | absent, or `"off"` | nothing |
+| `all channels` | `"all-channels"` | every network `pineapd` hears, on 2.4, 5 and 6 GHz |
+| `6 GHz only` | `"6ghz-only"` | 6 GHz alone, with the Pager's 6 GHz radio held to 6 GHz |
 
 It is off by default. Change it on Home's Settings or a capture's. A saves the row, and it holds
 from the next capture: a running one is left as it started.
 
-wartui reads what Hak5's `pineapd` hears on 6 GHz, once a second, and changes nothing on the Pager.
-`pineapd` hops 6 GHz by default: `uci get pineapd.wlan1mon.bands` lists `6`. When it does not, or
-its daemon does not answer, the capture menu's `Pager Wi-Fi` line says `radio off`. It takes 6 GHz
-alone: the nodes cover 2.4 and 5 GHz, where the Pager would only hear the same networks again.
-
-Its rows are stored under the Pager's own source, and placed as the nodes' are. Reading costs the
+wartui reads what Hak5's `pineapd` hears, once a second. Its rows are stored under the Pager's own
+source and placed as the nodes' are. A network both hear is stored under each. Reading costs the
 Pager's daemon about 5 to 6% more of the processor.
+
+**All channels changes nothing on the Pager.** `pineapd` hops each radio's bands as Hak5 set them:
+by default `wlan1mon` hops 95 channels across 2.4, 5 and 6 GHz, 200 ms each, so a 6 GHz channel
+comes round every 20 s.
+
+**6 GHz only holds the radio that hears 6 GHz to 6 GHz for the capture**, so a 6 GHz channel comes
+round in about 12 s. The capture sets that interface's bands, `pineapd.wlan1mon.bands`, to `6` in
+the restart that turns `pineapd`'s GPS off, and gives the value back when it ends
+([§ "Hak5's `pineapd`"](#hak5s-pineapd)). `wlan0mon` keeps its bands. **Hak5's own recon, alerts
+and handshake capture lose 2.4 and 5 GHz on that radio meanwhile.** An interface that is disabled,
+does not hop or does not list `6` is left as it is.
+
+The capture menu's `Pager Wi-Fi` line says `radio off` when no interface hops what the mode takes,
+or `pineapd`'s daemon does not answer, and `no radio` when the Pager has no radio for it.
 
 ## Stopping
 
@@ -262,8 +274,8 @@ holds the screen, for a press or a long hold.
 A stop signal stops the capture as Stop capture does, and exits. The payload passes the
 firmware's on and waits for the app, so a stop from the firmware still commits the capture. The
 process exits non-zero when a capture does not stop cleanly. Over Bluetooth, a stop signal does not
-wait for the Pager's Bluetooth: a process of its own gives that back, and the Pager's GPS with it,
-in the seconds after the app has gone.
+wait for the Pager's Bluetooth or `pineapd`: a process of its own gives them back in the seconds
+after the app has gone.
 
 ## Uploading and exporting
 
@@ -330,16 +342,32 @@ deleted`), since the upload reads its captures. After a delete the list is read 
 
 `pineapd` reads a GPS on the USB-A port by default, and takes a share of the stream of whatever is
 there, the device or a GPS receiver. A capture over either link turns its GPS off
-(`uci set pineapd.@pineapd[0].pineapgps=0`) and restarts it before the link opens, and sets the
-value it read back and restarts it again when the capture ends. The change is never committed, so a
-reboot restores it.
+(`uci set pineapd.@pineapd[0].pineapgps=0`), and in `6 GHz only` holds its 6 GHz radio to 6 GHz
+([§ "Pager Wi-Fi"](#pager-wi-fi)), with one restart before the link opens. When the capture ends
+it sets the values it read back and restarts `pineapd` again. Neither change is committed, so a
+reboot restores them. A pairing leaves `pineapd` alone.
 
-After a `SIGKILL`, a USB capture's change stays until that reboot. A Bluetooth capture's is given
-back by the process that gives the Bluetooth back (below). Until it has, a USB capture does not
-start, and Home says to try again in a few seconds. A pairing leaves `pineapd` alone. If `pineapd`'s
-GPS is still off after the app (`uci get pineapd.@pineapd[0].pineapgps` reads `0`),
-`uci set pineapd.@pineapd[0].pineapgps=1`, `uci commit pineapd` and `/etc/init.d/pineapd restart`
-turn it back on.
+The process that borrows the Pager's Bluetooth (below) makes these changes for every capture, over
+USB too, so they come back however the app ends, a `SIGKILL` included. Over USB its screens read
+`getting the Pager ready...` and `giving the Pager's settings back...`. A capture started while an
+earlier one's are still being given back waits for them.
+
+**Saving a `pineapd` change during a `6 GHz only` capture saves the narrowed bands too**, from
+Hak5's web interface or with `uci commit` over SSH. Giving back puts the old value in its place and
+runs `uci commit pineapd`, which saves the GPS's value with it. It does not when `pineapd` has other
+unsaved changes, which that would save as well: then the app says that the Pager's own Wi-Fi may
+stay on 6 GHz alone.
+
+To restore them by hand, with no wartui running, when `uci get pineapd.@pineapd[0].pineapgps` reads
+`0` or `uci get pineapd.wlan1mon.bands` reads `6`. The commit saves every other `pineapd` change that
+`uci changes pineapd` lists:
+
+```sh
+uci set pineapd.@pineapd[0].pineapgps=1
+uci set pineapd.wlan1mon.bands=2,5,6       # Hak5's default
+uci commit pineapd
+/etc/init.d/pineapd restart
+```
 
 ## Hak5's Bluetooth
 
@@ -348,13 +376,13 @@ data to a device ([`docs/pager-findings.md`](../../docs/pager-findings.md)). A p
 over Bluetooth borrows the adapter: it points `blue5` at one that is not there
 (`uci set blue5.main.hci=1`, left uncommitted) and restarts it, then unbinds the kernel's driver.
 **Hak5's own Bluetooth scanning stops meanwhile.** A USB capture leaves the adapter alone. A
-Bluetooth capture turns `pineapd`'s GPS off too, last, and gives it back last (above).
+Bluetooth capture changes `pineapd` too, last, and gives it back last (above).
 
 The app starts a second process, `wartui-pager --hold-adapter`, which makes those changes and undoes
 them when the app ends, however it ends: Stop capture, a crash, or the firmware's `SIGKILL`. Giving
 back takes a few seconds, so that process can outlive the app. It writes what it changed to
-`/tmp/wartui-pager.adapter`, and should it die too, the next launch gives the adapter back. A reboot
-restores everything, unless the borrowed setting was saved.
+`/tmp/wartui-pager.adapter`, and should it die too, the app gives it all back at its next give-back
+or its next launch. A reboot restores everything, unless a borrowed setting was saved.
 
 **Saving a `blue5` change during a pairing or a capture saves the borrowed setting too**, whether from
 Hak5's web interface or with `uci commit` over SSH. Giving back puts the old value in its place and
@@ -440,8 +468,15 @@ Elsewhere:
 - **The Pager's own Bluetooth may be off.** Some step of giving it back failed. Reboot the Pager, or
   restore it by hand ([§ "Hak5's Bluetooth"](#hak5s-bluetooth)). The log with `.adapter` appended
   says which step.
-- **The Pager's own GPS may be off.** The Bluetooth is back, and `pineapd`'s GPS setting or its
-  restart failed. Reboot the Pager, or turn it on by hand ([§ "Hak5's `pineapd`"](#hak5s-pineapd)).
+- **The Pager's own GPS may be off.** `pineapd`'s GPS setting or its restart failed. Reboot the
+  Pager, or turn it on by hand ([§ "Hak5's `pineapd`"](#hak5s-pineapd)).
+- **The Pager's own Wi-Fi may stay on 6 GHz alone, even after a reboot.** Its bands were saved while
+  narrowed, or could not be checked. Restore them by hand ([§ "Hak5's `pineapd`"](#hak5s-pineapd)).
+- **The Pager did not get ready, or another wartui is changing its settings.** A USB capture could
+  not borrow `pineapd`, or another wartui's helper holds it. Try again once it has ended, or reboot
+  the Pager.
+- **The Pager's settings are still being given back.** As for its Bluetooth (below): the next
+  capture waits for them. If its GPS stays off, reboot the Pager.
 - **A USB GPS receiver is not read.** Check that it is on the USB-A port or a hub there. With a fix
   on the device, the USB receiver is left closed. The `--log-file` log says what the search found.
 - **The Pager's own Bluetooth may stay off, even after a reboot.** Its setting was saved while wartui

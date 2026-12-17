@@ -1,29 +1,41 @@
-//! The Pager's own 6 GHz Wi-Fi as a capture's source, read from Hak5's `pineapd`
+//! The Pager's own Wi-Fi as a capture's source, read from Hak5's `pineapd`
 //! (`docs/pager-findings.md` § "6 GHz Wi-Fi from the Pager's radio").
 //!
 //! **It reads `pineapd`'s recon through the `pineapple` daemon's API**, a `GET` on its socket each
-//! [`POLL_EVERY`]. `pineapd` hops every 6 GHz channel on the MT7921U by default and keeps what it
-//! hears whether or not it logs it. `pineapd`'s own query client, `_pineap`, costs a fifth of the
-//! core to start each time, and its socket speaks an undocumented protocol. A request to the
+//! [`POLL_EVERY`]. `pineapd` hops every channel of the MT7921U's three bands by default and keeps
+//! what it hears whether or not it logs it. `pineapd`'s own query client, `_pineap`, costs a fifth
+//! of the core to start each time, and its socket speaks an undocumented protocol. A request to the
 //! daemon costs it 5 to 6% of the core at this rate, and `std`'s Unix socket reaches it with no
 //! `libc` and no `unsafe`.
 //!
-//! **It changes nothing on the Pager**, so no exit, a `SIGKILL` included, has anything to give
-//! back, and it needs no helper process. A change to `pineapd`'s bands or hop would need one: the
-//! Bluetooth adapter's helper is how such a change goes back (`crate::adapter`).
+//! **The source only reads.** It sends `GET` requests and runs `iw` to list radios, so no exit, a
+//! `SIGKILL` included, has anything of its own to give back.
 //!
-//! **6 GHz only.** The nodes dwell on 2.4 and 5 GHz, and `pineapd` gives each of those channels
-//! 200 ms in 20 s, so its sightings there would be networks the fleet hears, stored again under
-//! another source.
+//! **Two modes, `[pager] wifi`** ([`Bands`]):
+//!
+//! - **All channels takes every band `pineapd` hears**, as the phone's Wi-Fi source does. The
+//!   engine deduplicates each source on its own, so a network the fleet hears is stored under both,
+//!   once per window each. It changes nothing on the Pager.
+//! - **6 GHz only takes 6 GHz alone.** `pineapd` gives each channel 200 ms in a hop of 95, so a
+//!   6 GHz channel comes round every 20 s, and the capture holds `pineapd`'s 6 GHz radio to 6 GHz
+//!   for its length to come round in 12. That narrowing is the adapter helper's, which gives it back
+//!   on every exit (`crate::adapter`), never the source's. The radio's 2.4 and 5 GHz sightings are
+//!   then gone, and those of `pineapd`'s other radios are networks the fleet hears, so it takes
+//!   none.
 //!
 //! **The feed keeps its 5 s limit.** Read each second, an entry was 0 to 2 s old at the read on the
 //! bench, and its stamp is whole seconds ([`recon`]).
 //!
-//! **What it says about itself** ([`SourceState`]): `Off` while the run does not want it, `Absent`
-//! when no radio on the Pager lists a 6 GHz channel, `RadioOff` when no interface `pineapd` runs
-//! hops 6 GHz, or after [`FAILS_BEFORE_OFF`] polls in a row fail. A USB capture restarts `pineapd`
-//! at its start, which costs a poll or two, so one failure is not enough. Otherwise `Running`. The
-//! interfaces are checked at the run's start and each [`CHECK_EVERY`].
+//! **What it says about itself** ([`SourceState`]): `Off` while the run does not want it. In 6 GHz
+//! only, `Absent` when no radio on the Pager lists a 6 GHz channel, and `RadioOff` when no
+//! interface `pineapd` runs hops 6 GHz. A `bands` of `6` alone, the helper's narrowing, lists 6 GHz
+//! and so hops it; an interface whose `bands` lacks `6` is the operator's choice, which the helper
+//! leaves alone. In all channels, `Absent` when no interface `pineapd` lists sits on a radio, and
+//! `RadioOff` when none of those is enabled. Either mode is `RadioOff` after [`FAILS_BEFORE_OFF`]
+//! polls in a row fail. Otherwise `Running`. The interfaces are checked at the run's start and each
+//! [`CHECK_EVERY`]. `pineapd` restarts for a capture's GPS and bands before the link opens, and the
+//! source polls only once the session scans, so the restart costs no poll. One failure is still not
+//! enough, should a restart run late.
 //!
 //! **No SSID, BSSID or answer reaches a log**, at any level: a poll logs counts and ages, and a
 //! failure its kind. A JSON error's text can quote a value, so only its category and place are
@@ -48,11 +60,13 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use tokio::sync::watch;
+use wartui_app::settings::PagerWifiMode;
 use wartui_core::record::{SourceId, SourceKind, SourceRadio};
 use wartui_core::source::{Pushed, SightingFeed, SourceInfo, SourceState};
 
 use crate::awake::API_SOCKET;
 use crate::shell::{Limits, Shell, System};
+pub use recon::Bands;
 use recon::{PAGE_SIZE, Page, Recon, SIX_GHZ_MHZ};
 
 /// The source's row key. The fleet is 1, and the Pager's Bluetooth takes 3.
@@ -61,7 +75,7 @@ pub const PAGER_WIFI: SourceId = SourceId(2);
 /// How often recon is read while the run wants it.
 pub const POLL_EVERY: Duration = Duration::from_secs(1);
 
-/// How often the interfaces `pineapd` runs are checked for one that hops 6 GHz.
+/// How often the interfaces `pineapd` runs are checked for one the source reads.
 pub const CHECK_EVERY: Duration = Duration::from_secs(10);
 
 /// The longest the source goes without reporting its state: inside
@@ -244,6 +258,7 @@ struct Polled {
 
 /// The source's rules (the module's `//!`), stepped with a clock the caller gives.
 pub struct Poller<D, S> {
+    bands: Bands,
     feed: SightingFeed,
     scanning: watch::Receiver<bool>,
     daemon: D,
@@ -256,11 +271,12 @@ pub struct Poller<D, S> {
     state: SourceState,
     reported_at: Option<Instant>,
     checked_at: Option<Instant>,
-    /// No radio lists a 6 GHz channel.
+    /// No radio the source could read is there: in 6 GHz only, none lists a 6 GHz channel, and in
+    /// all channels, no interface `pineapd` lists sits on one.
     absent: bool,
-    /// An interface `pineapd` runs hops 6 GHz.
+    /// An interface `pineapd` runs hops what the source reads.
     hops: bool,
-    /// The interface found hopping 6 GHz at the last check, for the log: `None` before one.
+    /// The interface found hopping at the last check, for the log: `None` before one.
     hopping: Option<Option<String>>,
     /// Failed polls in a row.
     failures: u32,
@@ -271,6 +287,7 @@ pub struct Poller<D, S> {
 impl<D, S> fmt::Debug for Poller<D, S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Poller")
+            .field("bands", &self.bands)
             .field("state", &self.state)
             .field("absent", &self.absent)
             .field("hops", &self.hops)
@@ -280,19 +297,26 @@ impl<D, S> fmt::Debug for Poller<D, S> {
 }
 
 impl<D: Daemon, S: Shell> Poller<D, S> {
-    /// The rules for `feed`, reading `daemon`, running `iw` through `shell`, and the radios and
-    /// interfaces under `sysfs`.
+    /// The rules for taking `bands` into `feed`, reading `daemon`, running `iw` through `shell`,
+    /// and the radios and interfaces under `sysfs`.
     #[must_use]
-    pub fn new(feed: SightingFeed, daemon: D, shell: S, sysfs: impl Into<PathBuf>) -> Self {
+    pub fn new(
+        bands: Bands,
+        feed: SightingFeed,
+        daemon: D,
+        shell: S,
+        sysfs: impl Into<PathBuf>,
+    ) -> Self {
         let scanning = feed.scanning();
         Self {
+            bands,
             feed,
             scanning,
             daemon,
             shell,
             sysfs: sysfs.into(),
             was_scanning: false,
-            recon: Recon::new(),
+            recon: Recon::new(bands),
             state: SourceState::Off,
             reported_at: None,
             checked_at: None,
@@ -310,7 +334,7 @@ impl<D: Daemon, S: Shell> Poller<D, S> {
         let scanning = *self.scanning.borrow();
         let state = if scanning {
             if !self.was_scanning {
-                self.recon = Recon::new();
+                self.recon = Recon::new(self.bands);
                 self.checked_at = None;
                 self.failures = 0;
                 self.hops = true;
@@ -330,12 +354,8 @@ impl<D: Daemon, S: Shell> Poller<D, S> {
         let mut failed = None;
         if self.checked_at.is_none_or(|at| now.duration_since(at) >= CHECK_EVERY) {
             self.checked_at = Some(now);
-            self.absent = !self.any_radio_has_6ghz();
-            if !self.absent {
-                match self.interface_hops() {
-                    Ok(hops) => self.hops = hops,
-                    Err(failure) => failed = Some(failure),
-                }
+            if let Err(failure) = self.check() {
+                failed = Some(failure);
             }
         }
         if self.absent {
@@ -350,7 +370,7 @@ impl<D: Daemon, S: Shell> Poller<D, S> {
                     full = polled.full,
                     oldest_ms = polled.oldest_ms,
                     remembered = self.recon.remembered(),
-                    "the Pager's 6 GHz poll"
+                    "the Pager's Wi-Fi poll"
                 ),
                 Err(failure) => failed = Some(failure),
             }
@@ -358,13 +378,13 @@ impl<D: Daemon, S: Shell> Poller<D, S> {
         match failed {
             Some(failure) => {
                 if self.failures == 0 {
-                    tracing::warn!(%failure, "reading the Pager's 6 GHz recon");
+                    tracing::warn!(%failure, "reading the Pager's Wi-Fi recon");
                 }
                 self.failures = self.failures.saturating_add(1);
             }
             None => {
                 if self.failures > 0 {
-                    tracing::info!(failed = self.failures, "the Pager's 6 GHz recon answers again");
+                    tracing::info!(failed = self.failures, "the Pager's Wi-Fi recon answers again");
                 }
                 self.failures = 0;
             }
@@ -402,32 +422,77 @@ impl<D: Daemon, S: Shell> Poller<D, S> {
         }
     }
 
-    /// Whether an interface `pineapd` runs is enabled, hops 6 GHz, and sits on a radio that lists
-    /// a 6 GHz channel. Logs which one when that changes.
-    fn interface_hops(&mut self) -> Result<bool, Failure> {
-        let interfaces: Vec<Interface> = self.fetch(INTERFACES)?;
-        let mut hopping = None;
-        for interface in interfaces {
-            let six = interface.bands.split(',').any(|band| band.trim() == "6");
-            if interface.disable || !six || !plain_name(&interface.device) {
-                continue;
+    /// Check the radios and the interfaces `pineapd` runs for one the source reads (the module's
+    /// `//!`), setting [`Self::absent`] and [`Self::hops`]. Logs which one when that changes.
+    fn check(&mut self) -> Result<(), Failure> {
+        let hopping = match self.bands {
+            Bands::SixGhz => {
+                // Nothing to ask the daemon with no radio to hear it.
+                self.absent = !self.any_radio_has_6ghz();
+                if self.absent {
+                    return Ok(());
+                }
+                self.hops_6ghz()?
             }
-            let name = self.sysfs.join("class/net").join(&interface.device).join("phy80211/name");
-            let Ok(phy) = fs::read_to_string(name) else { continue };
-            if self.radio_has_6ghz(phy.trim()) {
-                hopping = Some(interface.device);
-                break;
+            Bands::All => {
+                let (on_a_radio, hopping) = self.hops_any()?;
+                self.absent = !on_a_radio;
+                hopping
             }
-        }
+        };
         if self.hopping.as_ref() != Some(&hopping) {
             match &hopping {
-                Some(device) => tracing::info!(device, "pineapd hops 6 GHz"),
-                None => tracing::info!("no interface pineapd runs hops 6 GHz"),
+                Some(device) => tracing::info!(device, bands = ?self.bands, "pineapd hops"),
+                None => tracing::info!(bands = ?self.bands, "no interface pineapd runs hops"),
             }
         }
-        let hops = hopping.is_some();
+        self.hops = hopping.is_some();
         self.hopping = Some(hopping);
-        Ok(hops)
+        Ok(())
+    }
+
+    /// The first interface `pineapd` runs that is enabled, hops 6 GHz, and sits on a radio that
+    /// lists a 6 GHz channel.
+    fn hops_6ghz(&mut self) -> Result<Option<String>, Failure> {
+        let interfaces: Vec<Interface> = self.fetch(INTERFACES)?;
+        for interface in interfaces {
+            let six = interface.bands.split(',').any(|band| band.trim() == "6");
+            if interface.disable || !six {
+                continue;
+            }
+            let Some(phy) = self.phy_of(&interface.device) else { continue };
+            if self.radio_has_6ghz(&phy) {
+                return Ok(Some(interface.device));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Whether any interface `pineapd` runs sits on a radio, and the first of those that is
+    /// enabled, on any band.
+    fn hops_any(&mut self) -> Result<(bool, Option<String>), Failure> {
+        let interfaces: Vec<Interface> = self.fetch(INTERFACES)?;
+        let mut on_a_radio = false;
+        for interface in interfaces {
+            if self.phy_of(&interface.device).is_none() {
+                continue;
+            }
+            on_a_radio = true;
+            if !interface.disable {
+                return Ok((true, Some(interface.device)));
+            }
+        }
+        Ok((on_a_radio, None))
+    }
+
+    /// The radio the interface `device` sits on, from sysfs, or `None` when it is not there.
+    fn phy_of(&self, device: &str) -> Option<String> {
+        if !plain_name(device) {
+            return None;
+        }
+        let name = self.sysfs.join("class/net").join(device).join("phy80211/name");
+        let phy = fs::read_to_string(name).ok()?;
+        Some(phy.trim().to_owned())
     }
 
     /// Whether any radio on the host lists a 6 GHz channel.
@@ -484,7 +549,7 @@ impl<D: Daemon, S: Shell> Poller<D, S> {
         let changed = state != self.state;
         let due = self.reported_at.is_none_or(|at| now.duration_since(at) >= REPORT_EVERY);
         if changed {
-            tracing::info!(?state, "the Pager's 6 GHz source");
+            tracing::info!(?state, "the Pager's Wi-Fi source");
         }
         if changed || due {
             self.feed.report(state);
@@ -511,30 +576,36 @@ pub struct PagerWifi {
 }
 
 impl PagerWifi {
-    /// Who the source is, for its feed.
+    /// Who the source is, for its feed, taking `bands`.
     #[must_use]
-    pub fn info() -> SourceInfo {
-        SourceInfo::new(PAGER_WIFI, SourceKind::Pager, SourceRadio::Wifi, "pineapd", "6 GHz")
+    pub fn info(bands: Bands) -> SourceInfo {
+        let detail = match bands {
+            Bands::All => "2.4 5 6 GHz",
+            Bands::SixGhz => "6 GHz",
+        };
+        SourceInfo::new(PAGER_WIFI, SourceKind::Pager, SourceRadio::Wifi, "pineapd", detail)
     }
 
-    /// The source on the Pager's own daemon and radios.
+    /// The source on the Pager's own daemon and radios, as `mode` asks, or `None` when it is off.
     #[must_use]
-    pub fn start() -> Self {
+    pub fn start(mode: PagerWifiMode) -> Option<Self> {
+        let bands = Bands::of(mode)?;
         let limits = Limits { output: IW_WITHIN, restart: IW_WITHIN };
-        Self::spawn(SightingFeed::new(Self::info()), Api::default(), System::within(limits))
+        let feed = SightingFeed::new(Self::info(bands));
+        Some(Self::spawn(bands, feed, Api::default(), System::within(limits)))
     }
 
-    /// Run the source into `feed`, reading `daemon` and running `iw` through `shell`, a step each
-    /// [`POLL_EVERY`].
+    /// Run the source of `bands` into `feed`, reading `daemon` and running `iw` through `shell`, a
+    /// step each [`POLL_EVERY`].
     #[must_use]
-    pub fn spawn<D, S>(feed: SightingFeed, daemon: D, shell: S) -> Self
+    pub fn spawn<D, S>(bands: Bands, feed: SightingFeed, daemon: D, shell: S) -> Self
     where
         D: Daemon + Send + 'static,
         S: Shell + Send + 'static,
     {
         let (stop, stopped) = mpsc::channel::<()>();
         let (ended, done) = mpsc::channel();
-        let mut poller = Poller::new(feed.clone(), daemon, shell, SYSFS);
+        let mut poller = Poller::new(bands, feed.clone(), daemon, shell, SYSFS);
         let thread = thread::spawn(move || {
             let _ended: mpsc::Sender<()> = ended;
             loop {
@@ -560,11 +631,11 @@ impl Drop for PagerWifi {
         drop(self.stop.take());
         let Some(thread) = self.thread.take() else { return };
         if self.done.recv_timeout(STOP_WITHIN) == Err(RecvTimeoutError::Timeout) {
-            tracing::info!("the Pager's 6 GHz source is mid-request; its thread left to end");
+            tracing::info!("the Pager's Wi-Fi source is mid-request; its thread left to end");
             return;
         }
         if thread.join().is_err() {
-            tracing::error!("the Pager's 6 GHz source's thread panicked");
+            tracing::error!("the Pager's Wi-Fi source's thread panicked");
         }
     }
 }
