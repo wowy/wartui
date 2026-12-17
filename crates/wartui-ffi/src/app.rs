@@ -71,7 +71,7 @@ use wartui_mobile::{
     UpdateModel, UpdateOffer, UpdateOutcome, UpdateRunning, UploadWhich, Wants,
 };
 
-use crate::feeds::{HealthFeed, LocationFeed};
+use crate::feeds::{HealthFeed, LocationFeed, WifiFeed};
 use crate::radio::Radio;
 use crate::runtime::{runtime, spawn};
 use crate::settings::Settings;
@@ -162,11 +162,13 @@ pub struct App {
 impl App {
     /// Start the app, with nothing open. `radio` is `None` where the phone has no Bluetooth, and
     /// `location` and `health` where it gives neither. `usb` is the phone's USB port, which
-    /// `ConnectUsb` opens, or `None` where the app offers none.
+    /// `ConnectUsb` opens, or `None` where the app offers none. `wifi` is the phone's Wi-Fi
+    /// scanner, a source of each capture started with `SettingsIntent.SetPhoneWifi(true)`, or
+    /// `None` where the phone gives none.
     ///
     /// # Errors
     /// [`AppError::NoTempDir`] on Android when no temporary directory is set.
-    #[uniffi::constructor(default(usb = None))]
+    #[uniffi::constructor(default(usb = None, wifi = None))]
     pub fn start(
         config: AppConfig,
         radio: Option<Arc<Radio>>,
@@ -174,9 +176,11 @@ impl App {
         location: Option<Arc<LocationFeed>>,
         health: Option<Arc<HealthFeed>>,
         usb: Option<Arc<UsbPorts>>,
+        wifi: Option<Arc<WifiFeed>>,
     ) -> Result<Arc<Self>, AppError> {
         let ends = Ends { endpoints: Endpoints::live(), releases: Releases::live() };
-        starting(config, radio, usb, &settings, location, health, ends)
+        let phone = Phone { radio, usb, location, health, wifi };
+        starting(config, phone, &settings, ends)
     }
 
     /// Queue `intent`, and return at once.
@@ -258,7 +262,8 @@ impl App {
             endpoints: Endpoints { wdgwars, wigle },
             releases: Releases { base: releases_base },
         };
-        starting(config, radio, None, &settings, location, health, ends)
+        let phone = Phone { radio, usb: None, location, health, wifi: None };
+        starting(config, phone, &settings, ends)
     }
 
     /// [`Self::start_with_endpoints`] with no radio, where `Simulate` opens a fleet a minor version
@@ -321,7 +326,8 @@ impl App {
         + Sync
         + 'static,
     ) -> Result<Arc<Self>, AppError> {
-        let deps = deps(config, None, None, settings, location, None, ends)?;
+        let phone = Phone { radio: None, usb: None, location, health: None, wifi: None };
+        let deps = deps(config, phone, settings, ends)?;
         // The app core spawns its tasks here.
         let handle =
             tokio::runtime::Handle::try_current().unwrap_or_else(|_| runtime().handle().clone());
@@ -337,17 +343,23 @@ struct Ends {
     releases: Releases,
 }
 
+/// What the phone gives the app core, each `None` where it gives none.
+struct Phone {
+    radio: Option<Arc<Radio>>,
+    usb: Option<Arc<UsbPorts>>,
+    location: Option<Arc<LocationFeed>>,
+    health: Option<Arc<HealthFeed>>,
+    wifi: Option<Arc<WifiFeed>>,
+}
+
 /// Start the app core on the library's runtime, reaching the sites at `ends`.
 fn starting(
     config: AppConfig,
-    radio: Option<Arc<Radio>>,
-    usb: Option<Arc<UsbPorts>>,
+    phone: Phone,
     settings: &Settings,
-    location: Option<Arc<LocationFeed>>,
-    health: Option<Arc<HealthFeed>>,
     ends: Ends,
 ) -> Result<Arc<App>, AppError> {
-    let deps = deps(config, radio, usb, settings, location, health, ends)?;
+    let deps = deps(config, phone, settings, ends)?;
     // The app core spawns its tasks here.
     let _inside = runtime().enter();
     Ok(Arc::new(App { app: Arc::new(wartui_mobile::App::start(deps)) }))
@@ -356,11 +368,8 @@ fn starting(
 /// What the app core is given, reaching the sites at `ends`.
 fn deps(
     config: AppConfig,
-    radio: Option<Arc<Radio>>,
-    usb: Option<Arc<UsbPorts>>,
+    phone: Phone,
     settings: &Settings,
-    location: Option<Arc<LocationFeed>>,
-    health: Option<Arc<HealthFeed>>,
     ends: Ends,
 ) -> Result<Deps, AppError> {
     if cfg!(target_os = "android") && temp::found().is_none() {
@@ -368,6 +377,7 @@ fn deps(
     }
     let AppConfig { captures_dir, temp_dir, data_dir, build } = config;
     let Ends { endpoints, releases } = ends;
+    let Phone { radio, usb, location, health, wifi } = phone;
     let health = health.map(|feed| {
         let read: Arc<dyn Fn() -> Health + Send + Sync> = Arc::new(move || feed.latest());
         read
@@ -377,6 +387,7 @@ fn deps(
         ports: usb.map(|usb| usb as Arc<dyn pipe::Ports>),
         settings: settings.app(),
         location: location.map(|feed| feed.feed()),
+        wifi: wifi.map(|feed| feed.wifi()),
         health,
         space: Arc::new(|capture| Box::new(DiskSpace::holding(capture))),
         dirs: Dirs {
@@ -1729,6 +1740,8 @@ pub enum SettingsIntent {
     RemoveExcluded(String),
     /// Word lengths, speeds and temperatures in these units.
     SetUnits(Units),
+    /// Run the phone's Wi-Fi as a source of the captures started from now on.
+    SetPhoneWifi(bool),
     /// Put what is staged in force, and save it.
     Apply,
     /// Drop what is staged.

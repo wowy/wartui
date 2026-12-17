@@ -415,6 +415,8 @@ private fun SettingsRoute(
     pages: SettingsPages,
 ) {
     val state by settings.uiState.collectAsStateWithLifecycle()
+    // Android's Wi-Fi scan throttle may have changed in Developer options while the app was away.
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { settings.onResume() }
     SettingsScreen(
         state = state,
         actions =
@@ -423,6 +425,9 @@ private fun SettingsRoute(
                 onToggle = settings::toggle,
                 onKeepScreenOn = settings::setKeepScreenOn,
                 onVibrate = settings::setVibrate,
+                onPhoneWifi = settings::setPhoneWifi,
+                onOpenThrottleScreen = settings::openThrottleScreen,
+                onCloseThrottleSheet = settings::closeThrottleSheet,
                 onDistance = { settings.setUnits(it) },
                 onTemperature = { settings.setUnits(it) },
                 onOpenMap = pages.map,

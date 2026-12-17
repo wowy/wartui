@@ -53,6 +53,12 @@ interface SystemScreens {
 
     fun locationSettings()
 
+    /** Developer options, where Android's Wi-Fi scan throttling is switched. */
+    fun developerOptions()
+
+    /** About phone, where tapping Build number shows Developer options. */
+    fun aboutPhone()
+
     /** The system's enable-Bluetooth prompt; whether the operator allowed Bluetooth on. */
     suspend fun enableBluetooth(): Boolean
 }

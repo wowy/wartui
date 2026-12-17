@@ -78,6 +78,9 @@
 //!
 //! **Units are the phone's choice**, sent at start and on change. Nothing stores them here, and
 //! they change only how [`wording`] words a length, a speed or a temperature.
+//!
+//! **So is the phone's Wi-Fi as a source** (`SetPhoneWifi`). Nothing stores it here either, and it
+//! holds from the next capture's start (`app`'s `//!`).
 
 use std::fmt;
 use std::time::Duration;
@@ -255,6 +258,8 @@ pub enum SettingsIntent {
     RemoveExcluded(String),
     /// Word lengths, speeds and temperatures in these units.
     SetUnits(Units),
+    /// Run the phone's Wi-Fi as a source of the captures started from now on.
+    SetPhoneWifi(bool),
     /// Put what is staged in force, and save it.
     Apply,
     /// Drop what is staged.
@@ -281,6 +286,7 @@ impl fmt::Debug for SettingsIntent {
             Self::AddExcluded(_) => f.write_str("AddExcluded(..)"),
             Self::RemoveExcluded(_) => f.write_str("RemoveExcluded(..)"),
             Self::SetUnits(units) => f.debug_tuple("SetUnits").field(units).finish(),
+            Self::SetPhoneWifi(on) => f.debug_tuple("SetPhoneWifi").field(on).finish(),
             Self::Apply => f.write_str("Apply"),
             Self::Discard => f.write_str("Discard"),
             Self::FormatSd => f.write_str("FormatSd"),

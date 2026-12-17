@@ -51,7 +51,7 @@ fn started(
     settings: Arc<Settings>,
     location: Option<Arc<LocationFeed>>,
 ) -> Arc<App> {
-    App::start(config(dir), radio, settings, location, None, None).expect("the app starts")
+    App::start(config(dir), radio, settings, location, None, None, None).expect("the app starts")
 }
 
 /// An upload site and a release no test reaches.
@@ -693,8 +693,9 @@ async fn usb_ports_list_nothing_when_none_is_attached() {
     usb.detach();
 
     let dir = tempfile::tempdir().expect("temp dir");
-    let app = App::start(config(dir.path()), None, Settings::unsaved(), None, None, Some(usb))
-        .expect("the app starts");
+    let app =
+        App::start(config(dir.path()), None, Settings::unsaved(), None, None, Some(usb), None)
+            .expect("the app starts");
     app.send(Intent::Device(DeviceIntent::ConnectUsb)).expect("the app takes it");
     let model = until_model(&app, |model| model.notice.is_some()).await.value;
     let notice = model.notice.expect("a notice").line.text;

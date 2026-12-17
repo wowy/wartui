@@ -44,6 +44,7 @@ pub mod model;
 pub mod scan;
 mod scan_budget;
 pub mod settings;
+pub mod source;
 mod update;
 pub mod wording;
 
@@ -74,3 +75,4 @@ pub use settings::{
     Confirm, Distance, Group, KeyName, KeysShown, RowCard, RowKind, SettingsIntent, SettingsModel,
     Temperature, Units,
 };
+pub use source::{PHONE_WIFI, PHONE_WIFI_MAX_AGE, PhoneWifi, Tally, WifiResult};

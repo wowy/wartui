@@ -64,9 +64,11 @@ import racing.deadbear.wartui.platform.permissions.LocationPrompter
 import racing.deadbear.wartui.platform.permissions.PermissionGate
 import racing.deadbear.wartui.platform.permissions.PermissionState
 import racing.deadbear.wartui.platform.permissions.SkippedMessages
+import racing.deadbear.wartui.platform.permissions.SystemScreens
 import racing.deadbear.wartui.platform.prefs.MapCache
 import racing.deadbear.wartui.platform.prefs.PhonePrefs
 import racing.deadbear.wartui.platform.prefs.PhonePrefsState
+import racing.deadbear.wartui.source.ScanThrottle
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @ExtendWith(MockitoExtension::class)
@@ -82,6 +84,10 @@ class SettingsViewModelTest {
     @Mock private lateinit var gate: PermissionGate
 
     @Mock private lateinit var skipped: SkippedMessages
+
+    @Mock private lateinit var throttle: ScanThrottle
+
+    @Mock private lateinit var screens: SystemScreens
 
     private val dispatcher = StandardTestDispatcher()
 
@@ -110,7 +116,7 @@ class SettingsViewModelTest {
         whenever(prefs.state).thenReturn(saved)
         whenever(skipped.skipped).thenReturn(held)
         location = LocationPrompter(gate, skipped)
-        return SettingsViewModel(core, prefs, tiles, keeper, location, skipped).also { advanceUntilIdle() }
+        return SettingsViewModel(core, prefs, tiles, keeper, location, skipped, throttle, screens).also { advanceUntilIdle() }
     }
 
     /** The location grant reads [grant]; stubbed only where REFRESH runs, since strict stubs fail an unused one. */
@@ -836,5 +842,132 @@ class SettingsViewModelTest {
             advanceUntilIdle()
 
             assertEquals(told, settings.uiState.value.streets)
+        }
+
+    @Test
+    fun `settings view model saves phone wifi when the switch is flipped`() =
+        runTest(dispatcher) {
+            val settings = viewModel()
+
+            settings.setPhoneWifi(true)
+            advanceUntilIdle()
+
+            val change = argumentCaptor<(PhonePrefsState) -> PhonePrefsState>()
+            verifyBlocking(prefs) { update(change.capture()) }
+            assertEquals(PhonePrefsState(phoneWifi = true), change.firstValue(PhonePrefsState()))
+            // The core hears of it from the app's own sync, not from the tab.
+            verify(core, never()).send(any())
+        }
+
+    @Test
+    fun `settings view model offers developer options when phone wifi turns on while throttled`() =
+        runTest(dispatcher) {
+            whenever(throttle.throttled()).thenReturn(true)
+            whenever(throttle.developerOptionsOn()).thenReturn(true)
+            val settings = viewModel()
+
+            settings.setPhoneWifi(true)
+            advanceUntilIdle()
+
+            assertEquals(ThrottleScreen.DeveloperOptions, settings.uiState.value.throttleSheet)
+        }
+
+    @Test
+    fun `settings view model offers about phone when phone wifi turns on while developer options are hidden`() =
+        runTest(dispatcher) {
+            whenever(throttle.throttled()).thenReturn(true)
+            whenever(throttle.developerOptionsOn()).thenReturn(false)
+            val settings = viewModel()
+
+            settings.setPhoneWifi(true)
+            advanceUntilIdle()
+
+            assertEquals(ThrottleScreen.AboutPhone, settings.uiState.value.throttleSheet)
+        }
+
+    @Test
+    fun `settings view model shows no throttle sheet when phone wifi turns on unthrottled`() =
+        runTest(dispatcher) {
+            whenever(throttle.throttled()).thenReturn(false)
+            val settings = viewModel()
+
+            settings.setPhoneWifi(true)
+            advanceUntilIdle()
+
+            assertNull(settings.uiState.value.throttleSheet)
+            verify(throttle, never()).developerOptionsOn()
+        }
+
+    @Test
+    fun `settings view model shows no throttle sheet when phone wifi turns off`() =
+        runTest(dispatcher) {
+            whenever(throttle.throttled()).thenReturn(true)
+            val settings = viewModel()
+
+            settings.setPhoneWifi(false)
+            advanceUntilIdle()
+
+            assertNull(settings.uiState.value.throttleSheet)
+        }
+
+    @ParameterizedTest
+    @EnumSource(ThrottleScreen::class)
+    fun `settings view model opens the sheet's screen and closes it when its button is tapped`(screen: ThrottleScreen) =
+        runTest(dispatcher) {
+            whenever(throttle.throttled()).thenReturn(true)
+            whenever(throttle.developerOptionsOn()).thenReturn(screen == ThrottleScreen.DeveloperOptions)
+            val settings = viewModel()
+            settings.setPhoneWifi(true)
+            advanceUntilIdle()
+
+            settings.openThrottleScreen()
+            advanceUntilIdle()
+
+            when (screen) {
+                ThrottleScreen.DeveloperOptions -> verify(screens).developerOptions()
+                ThrottleScreen.AboutPhone -> verify(screens).aboutPhone()
+            }
+            assertNull(settings.uiState.value.throttleSheet)
+        }
+
+    @Test
+    fun `settings view model closes throttle sheet and opens nothing when not now is tapped`() =
+        runTest(dispatcher) {
+            whenever(throttle.throttled()).thenReturn(true)
+            whenever(throttle.developerOptionsOn()).thenReturn(true)
+            val settings = viewModel()
+            settings.setPhoneWifi(true)
+            advanceUntilIdle()
+
+            settings.closeThrottleSheet()
+            advanceUntilIdle()
+
+            assertNull(settings.uiState.value.throttleSheet)
+            verify(screens, never()).developerOptions()
+            verify(screens, never()).aboutPhone()
+        }
+
+    @Test
+    fun `settings view model clears throttle note when throttling is off on resume`() =
+        runTest(dispatcher) {
+            saved.value = PhonePrefsState(phoneWifi = true)
+            whenever(throttle.throttled()).thenReturn(true, false)
+            val settings = viewModel()
+            assertTrue(settings.uiState.value.throttleNote)
+
+            // Back from Developer options, with throttling turned off there.
+            settings.onResume()
+            advanceUntilIdle()
+
+            assertFalse(settings.uiState.value.throttleNote)
+        }
+
+    @Test
+    fun `settings view model shows no throttle note when phone wifi is off`() =
+        runTest(dispatcher) {
+            whenever(throttle.throttled()).thenReturn(true)
+            val settings = viewModel()
+
+            assertFalse(settings.uiState.value.throttleNote)
         }
 }
