@@ -983,7 +983,50 @@ in its channel's 200 ms, once every 20 s, and its stamp then moves.
   source, for almost nothing new.
 - **The feed's 5 s limit holds**, on ages of 0 to 2 s at the read.
 
-### What this does not settle
+### The bench, 2026-12-17
 
-The bench of the source itself, below, settles wartui's own processor and memory, the store's
-write rate and the age the engine measures.
+Built from this branch, run from `/tmp` beside the installed payload with `[pager] wifi-6ghz =
+true`, over Bluetooth to D0:1C (P4 3.1.2, ten nodes on 0.8.1), the USB GPS on USB-A. Two Wi-Fi
+captures at the desk: one of 34 min ended with Stop capture and Exit, one of 3 min ended by
+`SIGKILL` to the app's process group. The device restarted once 50 s into the first, when its
+cable was moved; the scan started again by itself and the source never stopped polling.
+
+| The first capture, 34 min | |
+| --- | --- |
+| Source state | `Running` 5 s after the capture started, at the scan's GPS fix, and never left it |
+| Polls | 1,863, one page of 64 each. None failed and none paged on |
+| Pushed | 1,471 sightings. The feed refused none as stale and dropped none as full |
+| Age at the push, the oldest of each poll that pushed | 0.4 to 2.9 s, median 1.5 s, 90% under 2.2 s (366 polls) |
+| Stored under the Pager's source | 484 rows, 14 a minute, after deduplication: 19 BSSIDs on channels 37, 69, 101, 149 and 197 |
+| Placed | 484 of 484, by `gps` |
+| Security | 454 `[WPA3_PSK]`, 30 `[UNDEFINED]`: the hidden BSSIDs beside SAE ones |
+| The fleet's rows at 6 GHz | None: 2,070 rows from 2,412 to 5,805 MHz |
+| Entries remembered | 18 at most |
+| `wartui analyze` | 19 networks at 6 GHz of 239; `Pager Wi-Fi  wifi 484` under sources |
+
+The second capture stored 51 rows under the source in 3 min, all placed, the oldest pushed 2.0 s
+old.
+
+| Processor and memory, 10 min of the first, sampled each 30 s | |
+| --- | --- |
+| The Pager, busy | 23% (20 to 27%) |
+| `wartui-pager`, the whole app | 5.3% |
+| `pineapple`, the daemon it reads | 7.3% (7.0 to 8.0%), against 1.7% at rest in the spike |
+| `pineapd` | 1.9% |
+| `wartui-pager` resident | 17 to 18 MB |
+| Memory available | 61 to 66 MB, with the 15 MB binary in `/tmp`'s RAM |
+
+| After each exit | Stop capture, then Exit | `SIGKILL` |
+| --- | --- | --- |
+| Adapter and `pineapgps` back | 3.2 s after the stop | 4 s after the kill |
+| `pineapd`'s command line | As before | As before |
+| `/api/pineap/interfaces/get` | As before: `2,5,6` on each, hopping | As before |
+| `blue5` and btusb | Running, both interfaces bound | Running, both interfaces bound |
+| `uci changes` | `pineapgps` `0` then `1`, the value in flash | The same pair again |
+
+- **The engine's age stays under the limit.** It is the age at the push plus at most one drain,
+  0.25 s, so at most 3.2 s here, against 5 s. The engine's own count of refusals is not stored.
+- **The daemon pays 5 to 6% of the core**, more than the spike's 3 to 4%, which asked for 32 access
+  points a page where the source asks for 64.
+- **The source changed nothing on the Pager.** Every difference after an exit is the Bluetooth
+  capture's own `pineapgps` pair, recorded above for captures without the source.

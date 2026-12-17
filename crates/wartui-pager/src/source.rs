@@ -5,7 +5,7 @@
 //! [`POLL_EVERY`]. `pineapd` hops every 6 GHz channel on the MT7921U by default and keeps what it
 //! hears whether or not it logs it. `pineapd`'s own query client, `_pineap`, costs a fifth of the
 //! core to start each time, and its socket speaks an undocumented protocol. A request to the
-//! daemon costs it 3 to 4% of the core at this rate, and `std`'s Unix socket reaches it with no
+//! daemon costs it 5 to 6% of the core at this rate, and `std`'s Unix socket reaches it with no
 //! `libc` and no `unsafe`.
 //!
 //! **It changes nothing on the Pager**, so no exit, a `SIGKILL` included, has anything to give

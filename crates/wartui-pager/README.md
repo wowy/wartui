@@ -239,7 +239,7 @@ its daemon does not answer, the capture menu's `Pager Wi-Fi` line says `radio of
 alone: the nodes cover 2.4 and 5 GHz, where the Pager would only hear the same networks again.
 
 Its rows are stored under the Pager's own source, and placed as the nodes' are. Reading costs the
-Pager's daemon about 3 to 4% more of the processor.
+Pager's daemon about 5 to 6% more of the processor.
 
 ## Stopping
 
