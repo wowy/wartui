@@ -86,6 +86,9 @@ class SettingsViewModelTest {
 
     private val held = MutableStateFlow<Set<AppPermission>>(emptySet())
 
+    /** The prompter the last [viewModel] took, so a test can answer its message. */
+    private lateinit var location: LocationPrompter
+
     @BeforeEach
     fun setUp() {
         Dispatchers.setMain(dispatcher)
@@ -101,7 +104,8 @@ class SettingsViewModelTest {
         whenever(core.models).thenReturn(models)
         whenever(prefs.state).thenReturn(saved)
         whenever(skipped.skipped).thenReturn(held)
-        return SettingsViewModel(core, prefs, tiles, LocationPrompter(gate), skipped).also { advanceUntilIdle() }
+        location = LocationPrompter(gate, skipped)
+        return SettingsViewModel(core, prefs, tiles, location, skipped).also { advanceUntilIdle() }
     }
 
     /** The location grant reads [grant]; stubbed only where REFRESH runs, since strict stubs fail an unused one. */
@@ -591,9 +595,42 @@ class SettingsViewModelTest {
 
             settings.refreshKept()
             advanceUntilIdle()
+            location.proceed()
+            advanceUntilIdle()
 
             verifyBlocking(gate) { request(AppPermission.Location) }
             verify(core).send(WartuiIntent.Map(MapIntent.KeepOffline(KeepRadius.SMALL)))
+        }
+
+    @Test
+    fun `settings view model sends keep offline and says why location is asked when refresh is tapped`() =
+        runTest(dispatcher) {
+            locationReads(Grant.NotAsked)
+            val settings = viewModel()
+
+            settings.refreshKept()
+            advanceUntilIdle()
+
+            // The keep goes before any answer.
+            verify(core).send(WartuiIntent.Map(MapIntent.KeepOffline(KeepRadius.SMALL)))
+            assertTrue(location.explaining.value)
+            verifyBlocking(gate, never()) { request(any()) }
+        }
+
+    @Test
+    fun `settings view model sends keep offline and asks no location when operator answers no thanks`() =
+        runTest(dispatcher) {
+            locationReads(Grant.NotAsked)
+            val settings = viewModel()
+
+            settings.refreshKept()
+            advanceUntilIdle()
+            location.noThanks()
+            advanceUntilIdle()
+
+            verify(core).send(WartuiIntent.Map(MapIntent.KeepOffline(KeepRadius.SMALL)))
+            verify(skipped).skip(AppPermission.Location)
+            verifyBlocking(gate, never()) { request(any()) }
         }
 
     @Test

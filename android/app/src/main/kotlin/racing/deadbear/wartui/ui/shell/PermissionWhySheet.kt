@@ -10,36 +10,48 @@ import racing.deadbear.wartui.ui.kit.ConfirmSheetContent
 import racing.deadbear.wartui.ui.kit.PreviewFrame
 
 /**
- * Why Wartui asks for notifications, before Android's dialog, which says nothing of why. A swipe,
- * back or a tap outside answers nothing ([onDismiss]), unlike the kit's other sheets: NO THANKS
- * holds until Settings resets it, so only the button may say it.
+ * Why Wartui asks for a permission ([line]), before Android's dialog, which says nothing of why. A
+ * swipe, back or a tap outside answers nothing ([onDismiss]), unlike the kit's other sheets: NO
+ * THANKS holds until Settings resets it, so only the button may say it.
  */
 @Composable
-fun NotificationsWhySheet(
+fun PermissionWhySheet(
+    line: String,
     onContinue: () -> Unit,
     onNoThanks: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     ConfirmSheet(
-        line = stringResource(R.string.notifications_why),
+        line = line,
         onYes = onContinue,
         onNo = onNoThanks,
         modifier = modifier,
-        yes = stringResource(R.string.notifications_continue),
-        no = stringResource(R.string.notifications_no_thanks),
+        yes = stringResource(R.string.permission_continue),
+        no = stringResource(R.string.permission_no_thanks),
         onDismiss = onDismiss,
     )
 }
 
 @Preview(widthDp = 360)
 @Composable
+private fun LocationWhySheetPreview() {
+    WhySheetPreview(stringResource(R.string.location_why))
+}
+
+@Preview(widthDp = 360)
+@Composable
 private fun NotificationsWhySheetPreview() {
+    WhySheetPreview(stringResource(R.string.notifications_why))
+}
+
+@Composable
+private fun WhySheetPreview(line: String) {
     PreviewFrame {
         ConfirmSheetContent(
-            line = stringResource(R.string.notifications_why),
-            yes = stringResource(R.string.notifications_continue),
-            no = stringResource(R.string.notifications_no_thanks),
+            line = line,
+            yes = stringResource(R.string.permission_continue),
+            no = stringResource(R.string.permission_no_thanks),
             destructive = false,
             onYes = {},
             onNo = {},

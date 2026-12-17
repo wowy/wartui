@@ -58,7 +58,7 @@ import racing.deadbear.wartui.platform.prefs.PhonePrefsState
  *
  * REFRESH centers on the phone's position, which with no device is the phone's own fix. The core
  * wants location while keep for offline is on screen ([keepShown]), and REFRESH asks the
- * [prompter], since a phone never asked feeds no fix.
+ * [prompter], since a phone never asked feeds no fix. The keep is sent whatever the answer.
  *
  * The messages saying why before Android's permission dialogs are the phone's too: a NO THANKS on
  * one holds in [skipped] until [showSkippedMessages] clears them all.

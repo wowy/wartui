@@ -100,7 +100,10 @@ class WartuiApplication : Application() {
     lateinit var permissions: PermissionGate
         private set
 
-    /** The location request an operator's action makes, for every ViewModel with such an action. */
+    /**
+     * The location request an operator's action makes, for every ViewModel with such an action,
+     * after the message saying why, which the shell shows.
+     */
     lateinit var prompter: LocationPrompter
         private set
 
@@ -174,8 +177,8 @@ class WartuiApplication : Application() {
         val prompts = SystemPrompts()
         val gate = PlatformPermissionGate(androidPermissions, PreferencesAskedStore(this), prompts)
         permissions = gate
-        prompter = LocationPrompter(gate)
         skippedMessages = PreferencesSkippedMessages(this)
+        prompter = LocationPrompter(gate, skippedMessages)
         notifications = NotificationPrompter(gate, skippedMessages)
         // The store's file is read and written on its scope, so that scope runs on the I/O pool.
         val prefsScope = CoroutineScope(scope.coroutineContext + Dispatchers.IO)

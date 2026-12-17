@@ -275,8 +275,9 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   own screens. Its `SystemPrompts` is the one lock every system prompt of the app takes, Android's
   USB dialog included, since a prompt opened over that dialog leaves it out of reach. Its
   `LocationPrompter` asks for location only on an operator's action that needs it (Start, Start
-  without a fix, opening the Map tab, and the Scan tab's remedy), never at launch and never on a
-  model change: a device connects at launch and wants location with nobody having acted.
+  without a fix, opening the Map tab and keep for offline's REFRESH), never at launch and never on a
+  model change: a device connects at launch and wants location with nobody having acted. It and
+  `NotificationPrompter` share `PermissionPrompter`, which says why before Android's dialog.
   Connect asks for Bluetooth only. Package `platform/usb` is the phone's USB port: `PlatformUsbGate`
   asks for the device, hands its descriptor to the binding's `UsbPorts` through `PortsSink`,
   detaches it as the cable goes, and attaches a replugged one by itself while the app core's link is

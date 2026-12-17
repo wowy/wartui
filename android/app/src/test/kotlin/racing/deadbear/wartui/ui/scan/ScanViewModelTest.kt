@@ -23,6 +23,7 @@ import org.junit.jupiter.api.extension.ExtendWith
 import org.mockito.Mock
 import org.mockito.junit.jupiter.MockitoExtension
 import org.mockito.kotlin.any
+import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.never
@@ -74,7 +75,12 @@ class ScanViewModelTest {
 
     private val serviceRefused = MutableStateFlow(false)
 
-    /** The prompter the last [viewModel] took, so a test can answer its message. */
+    /** What [skipped] holds, as the phone's store holds it. */
+    private val held = MutableStateFlow<Set<AppPermission>>(emptySet())
+
+    /** The prompters the last [viewModel] took, so a test can answer their messages. */
+    private lateinit var location: LocationPrompter
+
     private lateinit var notifications: NotificationPrompter
 
     @BeforeEach
@@ -92,13 +98,14 @@ class ScanViewModelTest {
     private fun viewModel(models: MutableStateFlow<AppModel>): ScanViewModel {
         whenever(core.models).thenReturn(models)
         whenever(gate.state).thenReturn(permissions)
-        whenever(skipped.skipped).thenReturn(MutableStateFlow(emptySet()))
+        whenever(skipped.skipped).thenReturn(held)
+        location = LocationPrompter(gate, skipped)
         notifications = NotificationPrompter(gate, skipped)
         return ScanViewModel(
             core,
             gate,
             screens,
-            LocationPrompter(gate),
+            location,
             notifications,
             serviceRefused,
             utcOffsetS = { OFFSET_S },
@@ -107,6 +114,13 @@ class ScanViewModelTest {
 
     private fun locationReads(grant: Grant) {
         permissions.value = PermissionState(Grant.Granted, grant, Grant.Granted)
+    }
+
+    /** NO THANKS on location is kept, as the phone's store keeps it. */
+    private fun locationSkipHolds() {
+        whenever(skipped.skip(AppPermission.Location)).doAnswer {
+            held.value = held.value + AppPermission.Location
+        }
     }
 
     @Test
@@ -137,8 +151,40 @@ class ScanViewModelTest {
 
             viewModel(idle).startWifi()
             advanceUntilIdle()
+            location.proceed()
+            advanceUntilIdle()
 
             verifyBlocking(gate) { request(AppPermission.Location) }
+        }
+
+    @Test
+    fun `scan view model starts capture and asks no location when operator answers no thanks`() =
+        runTest(dispatcher) {
+            locationReads(Grant.NotAsked)
+
+            viewModel(idle).startWifi()
+            advanceUntilIdle()
+            location.noThanks()
+            advanceUntilIdle()
+
+            verify(core).send(WartuiIntent.Scan(ScanIntent.Start(bluetooth = false, utcOffsetS = OFFSET_S)))
+            verify(skipped).skip(AppPermission.Location)
+            verifyBlocking(gate, never()) { request(AppPermission.Location) }
+        }
+
+    @Test
+    fun `scan view model starts without a fix and asks no location when operator answers no thanks`() =
+        runTest(dispatcher) {
+            locationReads(Grant.NotAsked)
+
+            viewModel(idle).startWithoutFix()
+            advanceUntilIdle()
+            location.noThanks()
+            advanceUntilIdle()
+
+            verify(core).send(WartuiIntent.Scan(ScanIntent.StartWithoutFix))
+            verify(skipped).skip(AppPermission.Location)
+            verifyBlocking(gate, never()) { request(AppPermission.Location) }
         }
 
     @Test
@@ -150,6 +196,8 @@ class ScanViewModelTest {
             val model = viewModel(idle)
 
             model.startWifiBt()
+            advanceUntilIdle()
+            location.proceed()
             advanceUntilIdle()
 
             verify(core).send(WartuiIntent.Scan(ScanIntent.Start(bluetooth = true, utcOffsetS = OFFSET_S)))
@@ -164,6 +212,8 @@ class ScanViewModelTest {
             whenever { gate.request(AppPermission.Notifications) }.thenReturn(Grant.Granted)
 
             viewModel(idle).startWifi()
+            advanceUntilIdle()
+            location.proceed()
             advanceUntilIdle()
             notifications.proceed()
             advanceUntilIdle()
@@ -194,16 +244,36 @@ class ScanViewModelTest {
     fun `scan view model says why notifications are asked only once location is answered`() =
         runTest(dispatcher) {
             permissions.value = PermissionState(Grant.Granted, Grant.NotAsked, Grant.NotAsked)
-            val location = CompletableDeferred<Grant>()
-            whenever { gate.request(AppPermission.Location) }.doSuspendableAnswer { location.await() }
+            val answer = CompletableDeferred<Grant>()
+            whenever { gate.request(AppPermission.Location) }.doSuspendableAnswer { answer.await() }
 
             viewModel(idle).startWifi()
             advanceUntilIdle()
+            location.proceed()
+            advanceUntilIdle()
             assertFalse(notifications.explaining.value)
 
-            location.complete(Grant.Granted)
+            answer.complete(Grant.Granted)
             advanceUntilIdle()
 
+            assertTrue(notifications.explaining.value)
+        }
+
+    @Test
+    fun `scan view model says why notifications are asked only once location message is answered`() =
+        runTest(dispatcher) {
+            permissions.value = PermissionState(Grant.Granted, Grant.NotAsked, Grant.NotAsked)
+
+            viewModel(idle).startWifi()
+            advanceUntilIdle()
+            // One message at a time: location's first, as it places the capture.
+            assertTrue(location.explaining.value)
+            assertFalse(notifications.explaining.value)
+
+            location.noThanks()
+            advanceUntilIdle()
+
+            assertFalse(location.explaining.value)
             assertTrue(notifications.explaining.value)
         }
 
@@ -304,6 +374,36 @@ class ScanViewModelTest {
 
             verifyBlocking(gate) { request(AppPermission.Location) }
             verifyNoInteractions(screens)
+        }
+
+    @Test
+    fun `scan view model asks android directly when grant is tapped after location no thanks`() =
+        runTest(dispatcher) {
+            locationReads(Grant.NotAsked)
+            locationSkipHolds()
+            whenever { gate.request(AppPermission.Location) }.thenReturn(Grant.Granted)
+            val models = MutableStateFlow(idle)
+            val model = viewModel(models)
+            model.startWifi()
+            advanceUntilIdle()
+            location.noThanks()
+            advanceUntilIdle()
+
+            // NO THANKS answers Android nothing: the wait still offers the grant.
+            val line = TextLine("no fix from the phone yet", Tone.WARNING)
+            models.value = appModel(stage = Stage.WAITING_FOR_FIX, scan = scanModel().copy(fixWait = FixWaitModel(line, waitedS = 12UL)))
+            advanceUntilIdle()
+            assertEquals(
+                ScanUiState.FixWait(line, 12UL, LocationRemedy.GRANT, confirmingStop = false, foregroundOnly = null),
+                model.uiState.value,
+            )
+
+            // The button names the permission, so it asks Android with no message.
+            model.remedy()
+            advanceUntilIdle()
+
+            assertFalse(location.explaining.value)
+            verifyBlocking(gate) { request(AppPermission.Location) }
         }
 
     @Test
