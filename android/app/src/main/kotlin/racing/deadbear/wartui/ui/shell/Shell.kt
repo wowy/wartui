@@ -452,6 +452,7 @@ private fun MapPageRoute(
         prefs = state.prefs,
         page = state.map,
         territory = state.territory,
+        streets = state.streets,
         actions =
             MapPageActions(
                 onStreets = settings::setStreets,
@@ -466,6 +467,10 @@ private fun MapPageRoute(
                 onRefreshKept = settings::refreshKept,
                 onCancelKeep = settings::cancelKeep,
                 onKeepShown = { if (it) settings.keepShown() else settings.keepHidden() },
+                onStreetsKeepRadius = settings::setStreetsKeepRadius,
+                onRefreshStreets = settings::refreshKeptStreets,
+                onCancelStreets = settings::cancelKeepStreets,
+                onStreetsKeepShown = { if (it) settings.streetsKeepShown() else settings.streetsKeepHidden() },
             ),
         onBack = onBack,
     )

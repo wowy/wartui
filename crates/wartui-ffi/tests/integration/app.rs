@@ -1,7 +1,7 @@
 //! `App`, the app core behind the binding: driven by intents over the simulator and over a
 //! loopback radio to a `WireSim`, its update run from a release on a local listener, and its map's
-//! territories fetched and kept for offline use from a local listener, its models read as a phone
-//! reads them.
+//! territories fetched and kept for offline use from a local listener, its streets kept for offline
+//! use as the phone's download reports, its models read as a phone reads them.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -25,8 +25,8 @@ use wartui_ffi::{
 };
 use wartui_mobile::{
     AppModel, DeviceIntent, Group, Intent, KeepRadius, LinkOver, MapBounds, MapCamera, MapIntent,
-    MapPoint, RefreshAge, RowCard, ScanIntent, Stage, TerritoryBand, TerritoryCells,
-    TerritoryPrefs, TerritoryState, Tone, TrailDelta, TrailState,
+    MapPoint, RefreshAge, RowCard, ScanIntent, Stage, StreetsEnd, StreetsHeld, TerritoryBand,
+    TerritoryCells, TerritoryPrefs, TerritoryState, Tone, TrailDelta, TrailState,
 };
 use wartui_proto::bus::{Board, NODE_VERSION};
 
@@ -599,6 +599,64 @@ async fn app_keeps_territories_around_position_when_asked() {
     assert_eq!((territory.revision, territory.keep_progress), (1, None));
     let request = String::from_utf8_lossy(&request);
     assert!(request.contains("bbox=-32,-1,-29,2"), "{request}");
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn app_orders_streets_and_takes_reports_when_phone_keeps_them() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let feed = LocationFeed::new();
+    let app = app(dir.path(), None, Some(Arc::clone(&feed)));
+    let map = |intent: MapIntent| app.send(Intent::Map(intent)).expect("the app takes it");
+    map(MapIntent::StreetsKeepShown(true));
+    until_model(&app, |model| model.wants.location).await;
+    map(MapIntent::Streets(true));
+    // Synthetic, taken now.
+    let fix = LocationFix {
+        lat: 37.0,
+        lon: 0.0,
+        alt_msl: None,
+        accuracy_m: Some(5.0),
+        at_ms: wartui_core::runtime::now().unix_ms,
+        mock: false,
+    };
+    assert_eq!(feed.push(fix), Pushed::Taken);
+
+    map(MapIntent::KeepStreets(KeepRadius::Small));
+    let ordered = until_model(&app, |model| model.map.streets.order.is_some()).await.value;
+    let order = ordered.map.streets.order.expect("an order");
+    assert_eq!((order.id, order.top_zoom, order.tiles), (1, 13, 2_475));
+    assert_eq!((order.max_bytes, order.parallel), (50_000_000, 4));
+    map(MapIntent::StreetsProgress { id: order.id, tiles: 1_200, bytes: 18_300_000 });
+    let reported = until_model(&app, |model| {
+        model.map.streets.progress.as_ref().is_some_and(|progress| progress.on == 1_200)
+    })
+    .await
+    .value;
+    let progress = reported.map.streets.progress.expect("running");
+    assert_eq!(progress.line, "1,200 of 2,475 tiles, 18.3 MB");
+    map(MapIntent::StreetsEnded { id: order.id, end: StreetsEnd::Kept });
+    let kept = until_model(&app, |model| model.map.streets.told.is_some()).await.value;
+    let told = kept.map.streets.told.expect("how it ended");
+    assert_eq!(
+        (told.text.as_str(), told.tone),
+        ("kept 2,475 street tiles to zoom 13 within 80 km", Tone::Ok)
+    );
+    let held = StreetsHeld { tiles: 2_475, of: 2_475, top_zoom: 13, bytes: 31_200_000 };
+    map(MapIntent::StreetsHeld(Some(held)));
+    let holding = until_model(&app, |model| model.map.streets.held.is_some()).await.value;
+    let held = holding.map.streets.held.expect("what is held");
+    assert_eq!(held.text, "streets kept for offline: 2,475 tiles to zoom 13, 31.2 MB");
+
+    map(MapIntent::KeepStreets(KeepRadius::Large));
+    let again = until_model(&app, |model| model.map.streets.order.is_some()).await.value;
+    assert_eq!(again.map.streets.order.map(|order| (order.id, order.top_zoom)), Some((2, 10)));
+    map(MapIntent::CancelKeepStreets);
+    let canceled = until_model(&app, |model| model.map.streets.order.is_none()).await.value;
+    let told = canceled.map.streets.told.expect("how it ended");
+    assert_eq!(told.text, "keeping the streets for offline use was canceled");
+    map(MapIntent::Streets(false));
+    until_model(&app, |model| model.map.streets.told.is_none()).await;
     app.shutdown().await;
 }
 

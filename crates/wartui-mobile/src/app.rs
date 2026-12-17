@@ -206,6 +206,7 @@ use crate::device::{
 use crate::flow::{self, At, Effect, Event, Refusal, Stage};
 use crate::intent::Intent;
 use crate::link::{self, Simulator};
+use crate::map::streets::StreetsKeep;
 use crate::map::territory::{self, Overlay, Pick};
 use crate::map::{
     self, Follow, MapBounds, MapIntent, Outcome, TerritoryBand, TerritoryCells, TerritoryState,
@@ -784,6 +785,8 @@ struct Core {
     map: MapShown,
     /// The map's WDGWars territory overlay.
     overlay: Overlay,
+    /// Keeping the map's streets for offline use.
+    streets: StreetsKeep,
     /// The saved WDGWars key, trimmed, for the territory requests. `Core` has no `Debug`.
     wdgwars_key: String,
     /// Where WDGWars is reached: its territory endpoint is on the upload's site.
@@ -828,6 +831,8 @@ struct MapShown {
     visible: bool,
     /// The keep-for-offline box is on screen.
     keep_shown: bool,
+    /// The streets' keep is on screen.
+    streets_keep_shown: bool,
     /// How many times it has come on screen.
     shows: u32,
     /// The trail's epoch: it moves whenever `shown` changes.
@@ -904,6 +909,7 @@ impl Core {
             map: MapShown {
                 visible: false,
                 keep_shown: false,
+                streets_keep_shown: false,
                 shows: 0,
                 epoch: map::FIRST_EPOCH,
                 shown: None,
@@ -924,6 +930,7 @@ impl Core {
             opening: None,
             incompatible: None,
             overlay: Overlay::new(!wdgwars_key.is_empty()),
+            streets: StreetsKeep::new(),
             wdgwars_key,
             wdgwars,
             territories,
@@ -938,13 +945,16 @@ impl Core {
         let units = self.tab.units();
         let offer = self.offer();
         let running = self.update_running();
+        let here = self.here();
         AppModel {
             stage,
             wants: Wants {
                 location: wants.location
                     || self.map.visible
                     || self.map.keep_shown
-                    || self.overlay.locating(),
+                    || self.map.streets_keep_shown
+                    || self.overlay.locating()
+                    || self.streets.locating(),
                 ..wants
             },
             link: LinkModel {
@@ -976,8 +986,9 @@ impl Core {
                 self.running().is_some(),
                 self.map.read,
                 self.loaded,
-                self.here(),
+                here,
                 self.overlay.model(Instant::now(), Timestamp::now().as_second(), units),
+                self.streets.model(here.map(|here| (here.lat, here.lon)), units),
             ),
             captures: self.captures_model(),
             settings: settings::model(&self.tab, stage, self.view.as_ref(), self.controls_live()),
@@ -1103,15 +1114,16 @@ impl Core {
         });
         let here = (self.map.visible && self.view.is_none() && self.location.is_some())
             .then(|| now + Duration::from_secs(1));
-        let locating = self.overlay.locating().then(|| now + Duration::from_secs(1));
+        let locating = (self.overlay.locating() || self.streets.locating())
+            .then(|| now + Duration::from_secs(1));
         [pairing, retry, here, locating].into_iter().flatten().min()
     }
 
-    /// While a keep waits for a position, hand the overlay `here` and why the phone's location
-    /// gives none, and start the keep it returns. The loss is the phone's only while no view is
-    /// held: `here` is the view's position then.
+    /// While a keep waits for a position, hand the overlay and the streets keep `here` and why the
+    /// phone's location gives none, and start the territory keep the overlay returns. The loss is
+    /// the phone's only while no view is held: `here` is the view's position then.
     fn locate_keep(&mut self) {
-        if !self.overlay.locating() {
+        if !self.overlay.locating() && !self.streets.locating() {
             return;
         }
         let here = self.here().map(|here| (here.lat, here.lon));
@@ -1120,7 +1132,9 @@ impl Core {
         } else {
             None
         };
-        let job = self.overlay.located(here, loss, Instant::now());
+        let now = Instant::now();
+        self.streets.located(here, loss, now);
+        let job = self.overlay.located(here, loss, now);
         self.spawn_territory(job);
     }
 
@@ -2358,6 +2372,19 @@ impl Core {
                 self.spawn_territory(job);
             }
             MapIntent::CancelKeepOffline => self.overlay.cancel_keep(),
+            MapIntent::Streets(on) => self.streets.switch(on),
+            MapIntent::KeepStreets(radius) => {
+                let here = self.here().map(|here| (here.lat, here.lon));
+                let distance = self.tab.units().distance;
+                self.streets.keep(radius, here, distance, Instant::now());
+            }
+            MapIntent::CancelKeepStreets => self.streets.cancel(),
+            MapIntent::StreetsKeepShown(shown) => self.map.streets_keep_shown = shown,
+            MapIntent::StreetsProgress { id, tiles, bytes } => {
+                self.streets.progress(id, tiles, bytes);
+            }
+            MapIntent::StreetsEnded { id, end } => self.streets.ended(id, end),
+            MapIntent::StreetsHeld(held) => self.streets.held(held),
         }
     }
 

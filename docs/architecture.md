@@ -141,7 +141,10 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   slot: one job that fetches the circle around `here` region by region, its progress, how it ended
   and what the cache holds worded in the model; `App::territory_cells` reads a view's
   cells, as GeoJSON text `map::territory::geojson` writes from micro-degrees, and its stored
-  tiles outside the task, refusing past a cell cap with a line to show), `scan`
+  tiles outside the task, refusing past a cell cap with a line to show; `map::streets`, keeping
+  the map's street tiles for offline use: the box and zooms planned within OpenFreeMap's limits,
+  the order the phone's MapLibre download runs from, and its progress, how it ended and what the
+  phone holds, worded; and `map::locate`, the wait for a position both keeps share), `scan`
   (the Scan tab's model, built purely from the stage and the `View`, a line per host source among
   it), `device` (the Device tab's
   model: finding and connecting a device, one problem named by its cause with a remedy, the
@@ -194,7 +197,9 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   UniFFI, for Kotlin and Swift, and what the phone gives it. `App` (`src/app.rs`) is the app core,
   which a phone app drives with intents and draws from its models, the Device tab's UPDATE included
   and KEEP FOR OFFLINE (`MapIntent.keepOffline`, which the Settings tab's keep-for-offline box
-  sends from its REFRESH, and `cancelKeepOffline`), and asks
+  sends from its REFRESH, and `cancelKeepOffline`) and keeping the streets for offline use
+  (`MapIntent.keepStreets` and `cancelKeepStreets`, the model's `streets.order` for the phone's
+  download, and its reports back as `streetsProgress`, `streetsEnded` and `streetsHeld`), and asks
   for the territory cells in its map view with `territoryCells`. It carries nothing else an app
   calls but the phone's side: the radio, the USB port, the settings stores, the location and
   health feeds and the log. `AppConfig.dataDir` holds what the app keeps that is not a capture: the
@@ -295,13 +300,31 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   `HealthFeed`). `platform/files` takes a capture's files off the phone: the share sheet over the
   `FileProvider`, and the Storage Access Framework's pickers for Save to, so the app asks for no
   storage permission. `platform/prefs` keeps the phone's own preferences, which Rust never stores,
-  in DataStore, and sends the core the operator's units. `platform/map` keeps MapLibre's tile
-  cache in step with them: the cache holds the streets the map has shown, up to the operator's
-  choice of 50, 100 or 200 MB (100 by default), and `MapPrefsWatch` sets that size and MapLibre's
-  error lines, a switch off by default, and deletes the cache whenever "streets on the map" is
-  off; the Map tab deletes it again each time its grid style loads, after any street tile still
-  in flight. The Settings tab's map page holds those settings and a button that clears the cache.
-  None of them sets MapLibre up: they wait for a map or a clear to.
+  in DataStore, and sends the core the operator's units, the streets switch (`StreetsSync`) and the
+  territory overlay's preferences. `platform/map` owns MapLibre's tile database, every call to it
+  behind `OfflineRegions` (`MapLibreOfflineRegions`), so its rules run in JVM tests. `KeptStreets`
+  is its one owner, so a keep's download and a clear never overlap. It holds the saved streets,
+  the ones the map has shown, up to the operator's choice of 50, 100 or 200 MB (100 by default),
+  and the kept streets, one offline region a streets keep fetched. As `StreetsKeeper` it runs the
+  download each `MapModel.streets.order` asks for, in the app's scope, within OpenFreeMap's terms:
+  the order's parallel limit on OkHttp's dispatcher, its byte cap less the requests in flight. It
+  reports its progress, its end and what the phone holds, and its region's metadata holds only the
+  tiles planned, the top zoom and whether its keep finished. A keep downloads its region beside the
+  kept one and deletes the old only once it ends kept or capped; a failed or canceled keep deletes
+  its own, and the old area stays. A region is marked finished in its metadata when its keep ends
+  kept or capped, and an unfinished one left behind, as by a killed app, is deleted at the next
+  measure. The region names the streets' style by a URL in a reserved domain,
+  where the style is stored first: MapLibre's offline download stalls on an `asset://` style. The
+  ambient cache's cap is the saved streets' size plus the kept streets' bytes, and a running keep's
+  byte cap on top, since MapLibre counts its regions against it. `MapPrefsWatch` sets that size and MapLibre's error lines, a
+  switch off by default, and deletes both whenever "streets on the map" is off; the Map tab
+  deletes them again each time its grid style loads, after any street tile still in flight. The
+  Settings tab's map page holds those settings, a button that clears both, and the streets' keep
+  for offline. What the phone holds of the kept streets is read once MapLibre is set up and when
+  that page opens, never at start, so a start that shows no map loads no MapLibre. A keep
+  fails only after 30 s with no progress, failed requests or not, since MapLibre retries a failed
+  one on its own. Only the keep sets a region's observer: MapLibre keeps one per region, so a
+  region listed to read what the phone holds sets none.
   Package `service` keeps a capture alive with the screen off: a foreground service that follows
   `wants.keepAlive`, its types worked out from the grants held and whether the link is over USB,
   with the capture's notification and a partial wake lock, and the buzz when the link to the device

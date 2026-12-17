@@ -311,7 +311,7 @@
     <!-- CLEAR's confirmation, filled with a key's label: "Are you sure you want to clear the WiGLE token?" -->
     <string name="keys_clear_confirm">Are you sure you want to clear the %1$s?</string>
 
-    <!-- The map page: streets on the map (settings_streets), the saved streets' cap and size, and MapLibre's error lines. -->
+    <!-- The map page: streets on the map (settings_streets), the saved streets' cap and size, the streets' keep for offline, and MapLibre's error lines. -->
     <string name="map_title">map</string>
     <string name="map_cache">saved streets</string>
     <string name="map_cache_50">50 MB</string>
@@ -322,6 +322,8 @@
     <string name="map_saved">%1$.1f MB saved</string>
     <string name="map_saved_none">0 MB saved</string>
     <string name="map_clear">CLEAR</string>
+    <!-- The streets' keep for offline, under CLEAR: its label is map_keep, its button map_keep_refresh. -->
+    <string name="map_streets_keep_summary">REFRESH fetches the streets this far around the phone, to draw with no network: up to 3,000 tiles and 50 MB, with less detail the farther it reaches. Pressed again, it replaces them once the new ones are kept.</string>
     <string name="map_errors">map errors in the log</string>
     <string name="map_errors_summary">Adds MapLibre\'s error lines to the phone\'s log. They can name the street tiles that failed, which show roughly where the map was looking.</string>
     <!-- The map page's WDGWars territories box: its title, which also labels the layers sheet's switch, and the box's switch. -->

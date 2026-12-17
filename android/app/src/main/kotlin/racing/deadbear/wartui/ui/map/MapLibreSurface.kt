@@ -37,6 +37,7 @@ import racing.deadbear.wartui.BuildConfig
 import racing.deadbear.wartui.appcore.AppLog
 import racing.deadbear.wartui.appcore.LogcatLog
 import racing.deadbear.wartui.core.Here
+import racing.deadbear.wartui.platform.map.KEEP_ROOM
 import racing.deadbear.wartui.platform.prefs.MapCache
 import racing.deadbear.wartui.ui.kit.Heat
 import racing.deadbear.wartui.ui.theme.WartuiColors
@@ -607,7 +608,8 @@ private data class TerritoryZooms(
     )
 }
 
-private val Basemap.uri: String
+/** The style each basemap loads; a streets keep downloads the streets' style's tiles. */
+internal val Basemap.uri: String
     get() =
         when (this) {
             Basemap.Streets -> "asset://map/style-dark.json"
@@ -624,17 +626,33 @@ const val MAP_LOG_TAG = "wartui-map"
  *
  * The operator's cache size and error lines arrive through [configure] at each start and each
  * change, map or no map. They wait here until a map or a clear calls [ensure]: setting MapLibre up
- * loads its native library, which a start that never opens the map does not pay for.
+ * loads its native library, which a start that never opens the map does not pay for. The cap
+ * waits at 100 MB of saved streets and 50 MB of kept ones, the most a streets keep holds, so a
+ * setup before the kept streets are measured evicts none of the saved ones.
+ *
+ * [onSetUp] hears once the setup is done, so the kept streets are read only once MapLibre runs.
+ *
+ * [dispatcher] runs every request, so a streets keep narrows its per-host limit to the number
+ * OpenFreeMap's terms allow one download, and [restoreRequests] widens it again.
  */
 internal object MapLibreSetup {
     /** The application, once MapLibre is set up. */
     private var app: Context? = null
 
-    private var cacheBytes = MapCache.Mb100.bytes
+    private var cacheBytes = MapCache.Mb100.bytes + KEEP_ROOM
+
+    /**
+     * Called on the main thread once MapLibre is set up, so what the phone holds of the kept
+     * streets is read then: reading it earlier would set MapLibre up for nothing.
+     */
+    var onSetUp: (() -> Unit)? = null
     private var errorsLogged = false
 
     /** The most requests in flight to one host, as MapLibre's own client allows. */
     private const val PER_HOST = 20
+
+    /** OkHttp's dispatcher for every map request. */
+    private val dispatcher = Dispatcher().apply { maxRequestsPerHost = PER_HOST }
 
     fun ensure(context: Context) {
         if (app != null) return
@@ -645,14 +663,31 @@ internal object MapLibreSetup {
         // Before the HTTP settings, whose user agent reads it.
         MapLibre.getInstance(app)
         applyLog()
-        HttpRequestUtil.setOkHttpClient(
-            OkHttpClient
-                .Builder()
-                .dispatcher(Dispatcher().apply { maxRequestsPerHost = PER_HOST })
-                .addInterceptor(MapRequestLog("wartui/${BuildConfig.VERSION_NAME}", LogcatLog(MAP_LOG_TAG)))
-                .build(),
-        )
+        HttpRequestUtil.setOkHttpClient(client())
         applyCache(app)
+        onSetUp?.invoke()
+    }
+
+    /**
+     * The client every map request goes through, with [first] ahead of the app's own interceptor:
+     * the emulator test's, which sends each request to a local server.
+     */
+    fun client(vararg first: Interceptor): OkHttpClient =
+        OkHttpClient
+            .Builder()
+            .dispatcher(dispatcher)
+            .apply { first.forEach(::addInterceptor) }
+            .addInterceptor(MapRequestLog("wartui/${BuildConfig.VERSION_NAME}", LogcatLog(MAP_LOG_TAG)))
+            .build()
+
+    /** At most [perHost] requests in flight to one host, until [restoreRequests]. Any thread. */
+    fun limitRequests(perHost: Int) {
+        dispatcher.maxRequestsPerHost = perHost
+    }
+
+    /** MapLibre's own limit again. Any thread. */
+    fun restoreRequests() {
+        dispatcher.maxRequestsPerHost = PER_HOST
     }
 
     /** Keep [cacheBytes] and [errorsLogged] for the setup, and apply them at once if it is done. */

@@ -462,6 +462,7 @@ internal val SampleSettings =
         formatConfirm = null,
         map = MapPageState(),
         territory = sampleTerritory(TerritoryState.OFF),
+        streets = sampleStreets(),
         skippedMessages = true,
     )
 

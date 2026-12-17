@@ -1666,6 +1666,38 @@ mod tests {
     }
 
     #[test]
+    fn wording_never_says_jargon_when_wording_streets() {
+        use crate::map::StreetsHeld;
+
+        let mut texts: Vec<String> = [
+            map::STREETS_SIZE_LATER,
+            map::STREETS_CANCELED,
+            map::STREETS_NO_POSITION,
+            map::STREETS_UNFETCHED,
+            map::STREETS_UNSAVED,
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        texts.extend([map::streets_estimate(13, 2_475), map::streets_estimate(0, 1)]);
+        texts.push(map::streets_progress(1_200, 2_475, 18_300_000));
+        texts.extend([map::streets_capped(1_900, 2_475), map::streets_capped(0, 1)]);
+        for distance in [crate::settings::Distance::Feet, crate::settings::Distance::Meters] {
+            for radius in crate::map::KeepRadius::ALL {
+                let label = map::keep_radius(radius, distance);
+                texts.push(map::streets_kept(2_475, 13, &label));
+            }
+        }
+        for tiles in [1_200, 2_475] {
+            let held = StreetsHeld { tiles, of: 2_475, top_zoom: 13, bytes: 31_200_000 };
+            texts.push(map::streets_held(held));
+        }
+        for text in texts {
+            assert!(!text.is_empty());
+            assert_eq!(jargon_in(&text), None, "{text}");
+        }
+    }
+
+    #[test]
     fn wording_shows_no_error_text_when_territories_cannot_be_saved() {
         use wartui_app::territory::FetchError;
         use wartui_core::territory::TerritoryError;

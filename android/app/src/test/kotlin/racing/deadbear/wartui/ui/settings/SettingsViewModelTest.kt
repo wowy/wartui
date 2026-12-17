@@ -27,6 +27,7 @@ import org.mockito.junit.jupiter.MockitoExtension
 import org.mockito.kotlin.any
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.doSuspendableAnswer
+import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
@@ -37,6 +38,7 @@ import racing.deadbear.wartui.appcore.appModel
 import racing.deadbear.wartui.appcore.mapModel
 import racing.deadbear.wartui.appcore.rowCard
 import racing.deadbear.wartui.appcore.settingsModel
+import racing.deadbear.wartui.appcore.streetsKeepModel
 import racing.deadbear.wartui.appcore.territoryModel
 import racing.deadbear.wartui.core.AppModel
 import racing.deadbear.wartui.core.Confirm
@@ -54,6 +56,7 @@ import racing.deadbear.wartui.core.TerritoryState
 import racing.deadbear.wartui.core.TextLine
 import racing.deadbear.wartui.core.Tone
 import racing.deadbear.wartui.core.WartuiIntent
+import racing.deadbear.wartui.platform.map.StreetsKeeper
 import racing.deadbear.wartui.platform.map.TileCache
 import racing.deadbear.wartui.platform.permissions.AppPermission
 import racing.deadbear.wartui.platform.permissions.Grant
@@ -73,6 +76,8 @@ class SettingsViewModelTest {
     @Mock private lateinit var prefs: PhonePrefs
 
     @Mock private lateinit var tiles: TileCache
+
+    @Mock private lateinit var keeper: StreetsKeeper
 
     @Mock private lateinit var gate: PermissionGate
 
@@ -105,7 +110,7 @@ class SettingsViewModelTest {
         whenever(prefs.state).thenReturn(saved)
         whenever(skipped.skipped).thenReturn(held)
         location = LocationPrompter(gate, skipped)
-        return SettingsViewModel(core, prefs, tiles, location, skipped).also { advanceUntilIdle() }
+        return SettingsViewModel(core, prefs, tiles, keeper, location, skipped).also { advanceUntilIdle() }
     }
 
     /** The location grant reads [grant]; stubbed only where REFRESH runs, since strict stubs fail an unused one. */
@@ -465,6 +470,8 @@ class SettingsViewModelTest {
             advanceUntilIdle()
 
             assertEquals(MapPageState(saved = 13_002_342L), settings.uiState.value.map)
+            // What the phone holds of the kept streets is read as the page opens, not at start.
+            verifyBlocking(keeper) { refreshHeld() }
         }
 
     @Test
@@ -483,6 +490,23 @@ class SettingsViewModelTest {
 
             assertEquals(MapPageState(saved = 24_576L, clearing = false), settings.uiState.value.map)
             verifyBlocking(tiles, times(1)) { clear() }
+            verify(core, never()).send(any())
+        }
+
+    @Test
+    fun `settings view model cancels a running streets keep before clearing when clear is tapped`() =
+        runTest(dispatcher) {
+            whenever { tiles.bytes() }.thenReturn(24_576L)
+            val keeping = streetsKeepModel(progress = KeepProgress(on = 1_200u, of = 2_475u, line = "1,200 of 2,475 tiles, 18.3 MB"))
+            val settings = viewModel(appModel(map = mapModel(streets = keeping)))
+
+            settings.clearMap()
+            advanceUntilIdle()
+
+            inOrder(core, tiles) {
+                verify(core).send(WartuiIntent.Map(MapIntent.CancelKeepStreets))
+                verifyBlocking(tiles) { clear() }
+            }
         }
 
     @Test
@@ -707,5 +731,110 @@ class SettingsViewModelTest {
             settings.cancelKeep()
 
             verify(core, never()).send(any())
+        }
+
+    @ParameterizedTest
+    @EnumSource(KeepRadius::class)
+    fun `settings view model sends keep streets with the saved radius when streets refresh is tapped`(radius: KeepRadius) =
+        runTest(dispatcher) {
+            // The territories' radius is another preference, which the streets keep never reads.
+            saved.value = PhonePrefsState(keepRadius = KeepRadius.LARGE, streetsKeepRadius = radius)
+            locationReads(Grant.Granted)
+            val settings = viewModel()
+
+            settings.refreshKeptStreets()
+            advanceUntilIdle()
+
+            verify(core).send(WartuiIntent.Map(MapIntent.KeepStreets(radius)))
+            verifyBlocking(gate, never()) { request(any()) }
+        }
+
+    @Test
+    fun `settings view model sends keep streets and says why location is asked when streets refresh is tapped`() =
+        runTest(dispatcher) {
+            locationReads(Grant.NotAsked)
+            val settings = viewModel()
+
+            settings.refreshKeptStreets()
+            advanceUntilIdle()
+
+            verify(core).send(WartuiIntent.Map(MapIntent.KeepStreets(KeepRadius.SMALL)))
+            assertTrue(location.explaining.value)
+        }
+
+    @Test
+    fun `settings view model sends no keep streets when streets refresh is tapped before preferences are read`() =
+        runTest(dispatcher) {
+            saved.value = null
+            val settings = viewModel()
+
+            settings.refreshKeptStreets()
+
+            verify(core, never()).send(any())
+        }
+
+    @Test
+    fun `settings view model saves the streets keep radius when one is picked`() =
+        runTest(dispatcher) {
+            val settings = viewModel()
+
+            settings.setStreetsKeepRadius(KeepRadius.MEDIUM)
+            advanceUntilIdle()
+
+            val change = argumentCaptor<(PhonePrefsState) -> PhonePrefsState>()
+            verifyBlocking(prefs) { update(change.capture()) }
+            assertEquals(PhonePrefsState(streetsKeepRadius = KeepRadius.MEDIUM), change.firstValue(PhonePrefsState()))
+            verify(core, never()).send(any())
+        }
+
+    @Test
+    fun `settings view model sends cancel keep streets when a streets keep runs`() =
+        runTest(dispatcher) {
+            val keeping = streetsKeepModel(progress = KeepProgress(on = 0u, of = 0u, line = "starting"))
+            val settings = viewModel(appModel(map = mapModel(streets = keeping)))
+
+            settings.cancelKeepStreets()
+
+            verify(core).send(WartuiIntent.Map(MapIntent.CancelKeepStreets))
+        }
+
+    @Test
+    fun `settings view model sends no cancel keep streets when no streets keep runs`() =
+        runTest(dispatcher) {
+            // A territories keep running is not the streets'.
+            val territory = territoryModel(TerritoryState.READY, keepProgress = KeepProgress(on = 2u, of = 5u, line = "2 of 5"))
+            val settings = viewModel(appModel(map = mapModel(territory = territory)))
+
+            settings.cancelKeepStreets()
+
+            verify(core, never()).send(any())
+        }
+
+    @Test
+    fun `settings view model sends streets keep shown when the streets keep shows and leaves`() =
+        runTest(dispatcher) {
+            val settings = viewModel()
+
+            settings.streetsKeepShown()
+            settings.streetsKeepHidden()
+
+            val intents = argumentCaptor<WartuiIntent>()
+            verify(core, times(2)).send(intents.capture())
+            assertEquals(
+                listOf(WartuiIntent.Map(MapIntent.StreetsKeepShown(true)), WartuiIntent.Map(MapIntent.StreetsKeepShown(false))),
+                intents.allValues,
+            )
+        }
+
+    @Test
+    fun `settings view model shows the streets keep as the model gives it`() =
+        runTest(dispatcher) {
+            val told = streetsKeepModel(told = TextLine("keeping the streets for offline use was canceled", Tone.HINT))
+            val settings = viewModel()
+
+            models.value = appModel(map = mapModel(streets = told))
+            advanceUntilIdle()
+
+            assertEquals(told, settings.uiState.value.streets)
         }
 }

@@ -22,6 +22,8 @@ import racing.deadbear.wartui.core.KeepChoice
 import racing.deadbear.wartui.core.KeepProgress
 import racing.deadbear.wartui.core.KeepRadius
 import racing.deadbear.wartui.core.RefreshAge
+import racing.deadbear.wartui.core.StreetsChoice
+import racing.deadbear.wartui.core.StreetsKeepModel
 import racing.deadbear.wartui.core.TerritoryModel
 import racing.deadbear.wartui.core.TerritoryState
 import racing.deadbear.wartui.core.TextLine
@@ -37,6 +39,8 @@ import racing.deadbear.wartui.ui.kit.SegmentedChoice
 import racing.deadbear.wartui.ui.kit.StepperRow
 import racing.deadbear.wartui.ui.kit.SwitchRow
 import racing.deadbear.wartui.ui.kit.TitledBox
+import racing.deadbear.wartui.ui.streetsEstimate
+import racing.deadbear.wartui.ui.streetsKeepLines
 import racing.deadbear.wartui.ui.territoryLines
 import racing.deadbear.wartui.ui.theme.WartuiTheme
 
@@ -54,17 +58,27 @@ data class MapPageActions(
     val onRefreshKept: () -> Unit,
     val onCancelKeep: () -> Unit,
     val onKeepShown: (Boolean) -> Unit,
+    val onStreetsKeepRadius: (KeepRadius) -> Unit,
+    val onRefreshStreets: () -> Unit,
+    val onCancelStreets: () -> Unit,
+    val onStreetsKeepShown: (Boolean) -> Unit,
 )
 
 /**
  * The map page: streets on the map, how much of them the phone keeps, their size now with CLEAR,
- * MapLibre's error lines, and the WDGWars territories box. Every row is a phone preference and
- * takes effect at once.
+ * the streets' keep for offline, MapLibre's error lines, and the WDGWars territories box. Every row
+ * is a phone preference and takes effect at once.
  *
  * CLEAR asks nothing first: with streets on, the cache fills again from OpenFreeMap as the map is
  * used. With streets off the cache is already empty, and CLEAR still runs and reads 0 MB. The
  * page draws no notice of its own when a clear ends: the size changes, and notices are the app
- * core's.
+ * core's. Its size counts the kept streets too, which CLEAR deletes with the saved ones.
+ *
+ * The streets' keep for offline follows CLEAR, while the streets are on: how far around the
+ * phone, what a keep there takes, and REFRESH, which asks the core to keep the streets there, or
+ * CANCEL while one waits or runs. Its distances, its estimates, its progress, how it ended and
+ * what the phone holds are the core's words. It is apart from the territories' keep: another site,
+ * other limits, and a radius of its own.
  *
  * The territories box holds the switch, refresh after, and what [territory] says: the data's
  * age, what is in the way, and CANCEL while a fetch runs. Refresh after shows with the switch off
@@ -73,15 +87,16 @@ data class MapPageActions(
  * Keep for offline follows, while the overlay is on and a key is set: how far around the phone,
  * and REFRESH, which asks the core to keep that circle, or CANCEL while it runs. Its distances,
  * its progress and how it ended are the core's words. It is the overlay's only REFRESH: the map's
- * view asks again on its own as its tiles pass refresh after. While it is on screen the page says
- * so through `onKeepShown`, since REFRESH centers on the phone's fix and the core wants location
- * only while something needs it.
+ * view asks again on its own as its tiles pass refresh after. While either keep for offline is on
+ * screen the page says so, through `onKeepShown` or `onStreetsKeepShown`, since its REFRESH
+ * centers on the phone's fix and the core wants location only while something needs it.
  */
 @Composable
 fun MapPage(
     prefs: PhonePrefsState?,
     page: MapPageState,
     territory: TerritoryModel,
+    streets: StreetsKeepModel,
     actions: MapPageActions,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
@@ -119,6 +134,7 @@ fun MapPage(
             )
         }
         BlockButton(text = stringResource(R.string.map_clear), onClick = actions.onClear, enabled = !page.clearing)
+        StreetsKeep(shown, loaded, streets, actions)
         SwitchRow(
             label = stringResource(R.string.map_errors),
             on = shown.mapErrorsLogged,
@@ -201,11 +217,43 @@ private fun KeepForOffline(
     keep.lines.forEach { StatusLine(it, maxLines = Int.MAX_VALUE) }
 }
 
+@Composable
+private fun StreetsKeep(
+    prefs: PhonePrefsState,
+    loaded: Boolean,
+    streets: StreetsKeepModel,
+    actions: MapPageActions,
+) {
+    val keep = streetsKeepLines(streets, prefs.streetsOnMap)
+    if (!keep.offered) return
+    KeepShownEffect(actions.onStreetsKeepShown)
+    SegmentedChoice(
+        label = stringResource(R.string.map_keep),
+        options = streets.radii.map { Choice(it.radius, it.label) },
+        chosen = prefs.streetsKeepRadius,
+        onChoose = actions.onStreetsKeepRadius,
+        modifier = Modifier.padding(top = 8.dp),
+        enabled = loaded,
+    )
+    streetsEstimate(streets, prefs.streetsKeepRadius)?.let {
+        Text(text = it, color = WartuiTheme.colors.hint, style = WartuiTheme.type.body)
+    }
+    Summary(R.string.map_streets_keep_summary)
+    if (keep.offersRefresh) {
+        BlockButton(text = stringResource(R.string.map_keep_refresh), onClick = actions.onRefreshStreets, enabled = loaded)
+    }
+    if (keep.offersCancel) {
+        BlockButton(text = stringResource(R.string.map_territories_cancel), onClick = actions.onCancelStreets)
+    }
+    keep.lines.forEach { StatusLine(it, maxLines = Int.MAX_VALUE) }
+}
+
 /**
- * Tells [onShown] while keep for offline is on screen: as it enters composition on a started
- * screen, and again as the app returns; false as it leaves, by the overlay going off, the key
- * being cleared or the page closing, and as the app goes to the background. Tying it to the
- * part's composition rather than the page's route ends it however the part leaves.
+ * Tells [onShown] while a keep for offline, the streets' or the territories', is on screen: as it
+ * enters composition on a started screen, and again as the app returns; false as it leaves, by
+ * its switch going off, the key being cleared or the page closing, and as the app goes to the
+ * background. Tying it to the part's composition rather than the page's route ends it however the
+ * part leaves.
  */
 @Composable
 private fun KeepShownEffect(onShown: (Boolean) -> Unit) {
@@ -283,6 +331,10 @@ private val NoMapActions =
         onRefreshKept = {},
         onCancelKeep = {},
         onKeepShown = {},
+        onStreetsKeepRadius = {},
+        onRefreshStreets = {},
+        onCancelStreets = {},
+        onStreetsKeepShown = {},
     )
 
 /** A preview's territory model in [state]. The lines are sample text, not the core's wording. */
@@ -320,6 +372,23 @@ private val SampleRadii =
 
 private val TerritoryOff = sampleTerritory(TerritoryState.OFF)
 
+/** A preview's streets keep. The lines are sample text, not the core's wording. */
+internal fun sampleStreets(
+    radii: List<StreetsChoice> = SampleStreetsRadii,
+    progress: KeepProgress? = null,
+    told: TextLine? = null,
+    held: TextLine? = null,
+) = StreetsKeepModel(radii = radii, progress = progress, told = told, held = held, order = null)
+
+private val SampleStreetsRadii =
+    listOf(
+        StreetsChoice(KeepRadius.SMALL, "50 mi", "to zoom 11, 2,310 tiles, up to 50 MB"),
+        StreetsChoice(KeepRadius.MEDIUM, "100 mi", "to zoom 10, 2,288 tiles, up to 50 MB"),
+        StreetsChoice(KeepRadius.LARGE, "250 mi", "to zoom 9, 2,890 tiles, up to 50 MB"),
+    )
+
+private val StreetsIdle = sampleStreets()
+
 @Preview(widthDp = 411, heightDp = 1200)
 @Composable
 private fun MapPagePreview() {
@@ -328,6 +397,7 @@ private fun MapPagePreview() {
             prefs = PhonePrefsState(),
             page = MapPageState(saved = 13_002_342),
             territory = TerritoryOff,
+            streets = StreetsIdle,
             actions = NoMapActions,
             onBack = {},
         )
@@ -342,6 +412,7 @@ private fun MapPageClearingPreview() {
             prefs = PhonePrefsState(streetsOnMap = false, mapCache = MapCache.Mb200, mapErrorsLogged = true),
             page = MapPageState(saved = 0, clearing = true),
             territory = TerritoryOff,
+            streets = StreetsIdle,
             actions = NoMapActions,
             onBack = {},
         )
@@ -352,7 +423,14 @@ private fun MapPageClearingPreview() {
 @Composable
 private fun MapPageUnreadPreview() {
     PreviewFrame {
-        MapPage(prefs = null, page = MapPageState(), territory = TerritoryOff, actions = NoMapActions, onBack = {})
+        MapPage(
+            prefs = null,
+            page = MapPageState(),
+            territory = TerritoryOff,
+            streets = StreetsIdle,
+            actions = NoMapActions,
+            onBack = {},
+        )
     }
 }
 
@@ -362,17 +440,24 @@ private fun TerritoryPreview(
     prefs: PhonePrefsState = PhonePrefsState(territoriesShown = true),
 ) {
     PreviewFrame {
-        MapPage(prefs = prefs, page = MapPageState(saved = 13_002_342), territory = territory, actions = NoMapActions, onBack = {})
+        MapPage(
+            prefs = prefs,
+            page = MapPageState(saved = 13_002_342),
+            territory = territory,
+            streets = StreetsIdle,
+            actions = NoMapActions,
+            onBack = {},
+        )
     }
 }
 
-@Preview(widthDp = 411, heightDp = 1200)
+@Preview(widthDp = 411, heightDp = 1700)
 @Composable
 private fun MapPageNoKeyPreview() {
     TerritoryPreview(sampleTerritory(TerritoryState.NEEDS_KEY, line = TextLine("a WDGWars key is needed", Tone.WARNING)))
 }
 
-@Preview(widthDp = 411, heightDp = 1200)
+@Preview(widthDp = 411, heightDp = 1700)
 @Composable
 private fun MapPageFetchingPreview() {
     TerritoryPreview(
@@ -384,7 +469,7 @@ private fun MapPageFetchingPreview() {
     )
 }
 
-@Preview(widthDp = 411, heightDp = 1200)
+@Preview(widthDp = 411, heightDp = 1700)
 @Composable
 private fun MapPageReadyPreview() {
     TerritoryPreview(
@@ -393,7 +478,7 @@ private fun MapPageReadyPreview() {
     )
 }
 
-@Preview(widthDp = 411, heightDp = 1200)
+@Preview(widthDp = 411, heightDp = 1700)
 @Composable
 private fun MapPagePartlyMissingPreview() {
     TerritoryPreview(
@@ -427,19 +512,19 @@ private fun KeepPreview(
     )
 }
 
-@Preview(widthDp = 411, heightDp = 1400)
+@Preview(widthDp = 411, heightDp = 2000)
 @Composable
 private fun MapPageKeepIdlePreview() {
     KeepPreview()
 }
 
-@Preview(widthDp = 411, heightDp = 1400)
+@Preview(widthDp = 411, heightDp = 2000)
 @Composable
 private fun MapPageKeepStartingPreview() {
     KeepPreview(keepProgress = KeepProgress(on = 0u, of = 0u, line = "starting"))
 }
 
-@Preview(widthDp = 411, heightDp = 1400)
+@Preview(widthDp = 411, heightDp = 2000)
 @Composable
 private fun MapPageKeepLocatingPreview() {
     KeepPreview(
@@ -447,31 +532,31 @@ private fun MapPageKeepLocatingPreview() {
     )
 }
 
-@Preview(widthDp = 411, heightDp = 1400)
+@Preview(widthDp = 411, heightDp = 2000)
 @Composable
 private fun MapPageKeepRunningPreview() {
     KeepPreview(keepProgress = KeepProgress(on = 2u, of = 5u, line = "2 of 5"))
 }
 
-@Preview(widthDp = 411, heightDp = 1400)
+@Preview(widthDp = 411, heightDp = 2000)
 @Composable
 private fun MapPageKeepRefreshedPreview() {
     KeepPreview(keepTold = TextLine("refreshed 3,120 cells within 100 mi", Tone.OK))
 }
 
-@Preview(widthDp = 411, heightDp = 1400)
+@Preview(widthDp = 411, heightDp = 2000)
 @Composable
 private fun MapPageKeepCanceledPreview() {
     KeepPreview(keepTold = TextLine("refreshing the territories for offline use was canceled", Tone.HINT))
 }
 
-@Preview(widthDp = 411, heightDp = 1400)
+@Preview(widthDp = 411, heightDp = 2000)
 @Composable
 private fun MapPageKeepFailedPreview() {
     KeepPreview(keepTold = TextLine("the WDGWars territory data could not be saved", Tone.FAULT))
 }
 
-@Preview(widthDp = 411, heightDp = 1400)
+@Preview(widthDp = 411, heightDp = 2000)
 @Composable
 private fun MapPageKeepNoPositionPreview() {
     KeepPreview(
@@ -481,4 +566,127 @@ private fun MapPageKeepNoPositionPreview() {
                 Tone.WARNING,
             ),
     )
+}
+
+/** The streets on, with the streets keep as [streets]. */
+@Composable
+private fun StreetsPreview(streets: StreetsKeepModel) {
+    PreviewFrame {
+        MapPage(
+            prefs = PhonePrefsState(streetsKeepRadius = KeepRadius.MEDIUM),
+            page = MapPageState(saved = 13_002_342),
+            territory = TerritoryOff,
+            streets = streets,
+            actions = NoMapActions,
+            onBack = {},
+        )
+    }
+}
+
+private val SampleHeld = TextLine("streets kept for offline: 2,288 tiles to zoom 10, 31.2 MB", Tone.HINT)
+
+@Preview(widthDp = 411, heightDp = 1200)
+@Composable
+private fun MapPageStreetsIdlePreview() {
+    StreetsPreview(sampleStreets())
+}
+
+@Preview(widthDp = 411, heightDp = 1200)
+@Composable
+private fun MapPageStreetsNoPositionPreview() {
+    val later = "the size shows once the phone has a position"
+    StreetsPreview(
+        sampleStreets(
+            radii =
+                listOf(
+                    StreetsChoice(KeepRadius.SMALL, "50 mi", later),
+                    StreetsChoice(KeepRadius.MEDIUM, "100 mi", later),
+                    StreetsChoice(KeepRadius.LARGE, "250 mi", later),
+                ),
+        ),
+    )
+}
+
+@Preview(widthDp = 411, heightDp = 1200)
+@Composable
+private fun MapPageStreetsLocatingPreview() {
+    StreetsPreview(
+        sampleStreets(progress = KeepProgress(on = 0u, of = 0u, line = "waiting for a position: the phone's location is off")),
+    )
+}
+
+@Preview(widthDp = 411, heightDp = 1200)
+@Composable
+private fun MapPageStreetsStartingPreview() {
+    StreetsPreview(sampleStreets(progress = KeepProgress(on = 0u, of = 0u, line = "starting")))
+}
+
+@Preview(widthDp = 411, heightDp = 1200)
+@Composable
+private fun MapPageStreetsRunningPreview() {
+    StreetsPreview(
+        sampleStreets(progress = KeepProgress(on = 1_200u, of = 2_288u, line = "1,200 of 2,288 tiles, 18.3 MB"), held = SampleHeld),
+    )
+}
+
+@Preview(widthDp = 411, heightDp = 1200)
+@Composable
+private fun MapPageStreetsKeptPreview() {
+    StreetsPreview(
+        sampleStreets(told = TextLine("kept 2,288 street tiles to zoom 10 within 100 mi", Tone.OK), held = SampleHeld),
+    )
+}
+
+@Preview(widthDp = 411, heightDp = 1200)
+@Composable
+private fun MapPageStreetsCappedPreview() {
+    StreetsPreview(
+        sampleStreets(
+            told =
+                TextLine(
+                    "stopped at 50 MB with 1,904 of 2,288 street tiles kept; part of the area may show less detail",
+                    Tone.HINT,
+                ),
+            held = TextLine("streets kept for offline: 1,904 of 2,288 tiles to zoom 10, 49.9 MB", Tone.HINT),
+        ),
+    )
+}
+
+@Preview(widthDp = 411, heightDp = 1200)
+@Composable
+private fun MapPageStreetsCanceledPreview() {
+    StreetsPreview(
+        sampleStreets(
+            told = TextLine("keeping the streets for offline use was canceled", Tone.HINT),
+            held = TextLine("streets kept for offline: 640 of 2,288 tiles to zoom 10, 9.4 MB", Tone.HINT),
+        ),
+    )
+}
+
+@Preview(widthDp = 411, heightDp = 1200)
+@Composable
+private fun MapPageStreetsUnfetchedPreview() {
+    StreetsPreview(
+        sampleStreets(told = TextLine("the streets could not be fetched; check the phone's connection and try again", Tone.WARNING)),
+    )
+}
+
+@Preview(widthDp = 411, heightDp = 1200)
+@Composable
+private fun MapPageStreetsUnsavedPreview() {
+    StreetsPreview(
+        sampleStreets(told = TextLine("the streets could not be saved on the phone; free some space and try again", Tone.FAULT)),
+    )
+}
+
+@Preview(widthDp = 411, heightDp = 1200)
+@Composable
+private fun MapPageStreetsHeldPreview() {
+    StreetsPreview(sampleStreets(held = SampleHeld))
+}
+
+@Preview(widthDp = 411, heightDp = 1200)
+@Composable
+private fun MapPageStreetsHeldIncompletePreview() {
+    StreetsPreview(sampleStreets(held = TextLine("streets kept for offline: 640 of 2,288 tiles to zoom 10, 9.4 MB", Tone.HINT)))
 }
