@@ -135,7 +135,7 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   slot: one job that fetches the circle around `here` region by region, its progress, how it ended
   and what the cache holds worded in the model; `App::territory_cells` reads a view's
   cells, as GeoJSON text `map::territory::geojson` writes from micro-degrees, and its stored
-  tiles outside the task, refusing past a cell cap), `scan`
+  tiles outside the task, refusing past a cell cap with a line to show), `scan`
   (the Scan tab's model, built purely from the stage and the `View`), `device` (the Device tab's
   model: finding and connecting a device, one problem named by its cause with a remedy, the
   device, node and receiver cards, and UPDATE's offer, progress and outcome, built purely), `captures` (the Captures tab's cards, what each

@@ -2,7 +2,9 @@
 
 What the territory database (`crates/wartui-core/src/territory.rs`) costs to fill and to read, on
 the machines wartui runs on, and why its primary key is `(band, lng, lat)` with no R-tree. Measured
-on 2026-12-15.
+on 2026-12-15. [The overlay on a phone](#the-overlay-on-a-phone) follows the database into the app:
+what the Map tab's territories cost to draw on four Android devices, and the zoom limits and cell
+cap set from it, measured on 2026-12-16.
 
 The question behind it: the map asks for the held cells in its view, and the answer has to come back
 fast on a low-powered device with nothing in the page cache. A desktop's timing says little about
@@ -328,8 +330,190 @@ lookup 4.2 µs.
 ## Not measured
 
 - **The app itself.** The phones ran a bench binary from `adb`, not the app, so the binding and the
-  app's scheduling are not in these figures.
+  app's scheduling are not in these figures. [The overlay on a phone](#the-overlay-on-a-phone)
+  measures the app.
 - **A cold read on macOS**, and peak memory there.
 - **Other grids.** Every figure is for a 0.02° grid and one day's answer. The band is 1° whatever
   the step, so a much finer grid would put more cells in each band's range.
 - **Page sizes and cache sizes** other than SQLite's defaults.
+
+## The overlay on a phone
+
+What the Map tab's WDGWars territories cost to draw in the app, on four Android devices, and the
+limits set from it (#700). Measured on 2026-12-16 with the bench build (`android/README.md` § "A
+bench build") and `tools/android/territory-bench.sh`.
+
+### Method
+
+| Device | Android | Screen, dp | Refresh |
+| --- | --- | --- | --- |
+| TCL Tab 8 (8189S), MediaTek MT8755, 3.7 GB | 15 | 533 × 893 | 90 Hz |
+| Galaxy S20 FE (SM-G781U) | 13 | 360 × 800 | 120 Hz |
+| Pixel 8 | 17 | 411 × 914 | up to 120 Hz |
+| Galaxy Z Flip8 (SM-F776U1), inner screen | 17 | 360 × 840 | 120 Hz |
+
+The tablet is the slowest and its view the widest in dp, so it holds the most cells at a zoom: it
+ran the full sweep and set the limits, and the phones confirmed them.
+
+- **The data.** The tablet fetched three windows from the site, eight requests in all: Minnesota,
+  the Netherlands and the Ruhr, and the densest window in the data, in the southeastern United
+  States, with its padded corners. Each phone got a copy of that `territories.db` for its sweeps,
+  not requests of its own. Every figure below is over the densest window.
+- **No key while measuring.** The WDGWars key was cleared for every run but the fetch timing, so a
+  rest over an unstored tile asked for nothing.
+- **The plain grid basemap**, which loads no tiles, so a frame's time is the overlay's and the
+  grid's.
+- **The camera** was placed by `adb` intent extras, and each zoom from 6 to 16 had six scripted pans
+  with the overlay off and on. Then eight jumps of a view's width or more, each a rest that needed
+  a read.
+- **Frames** are MapLibre's own CPU time to encode and render a frame, from its rendering stats.
+  `dumpsys gfxinfo` does not see MapLibre's thread.
+- **The time to screen** is the `shown` line: from the camera's rest to the end of the last parse
+  of the territory source's tiles, through MapLibre's tile actions, and on to the next frame. The
+  first fully rendered frame after a set is no measure of it: MapLibre converts a GeoJSON source on
+  its workers after the set, and a 4 MB set reported a fully rendered frame 3 ms later.
+
+The budget, stated before measuring:
+
+| Budget | Pass |
+| --- | --- |
+| Frames while panning and zooming | Overlay on: frames over the refresh period ≤ off + 1 percentage point; p90 ≤ off + 2 ms |
+| Stored cells on screen | Rest to screen, p90 ≤ 100 ms over rests that need a read |
+| Memory | Overlay-on PSS ≤ off + 64 MiB, no growth over 10 pans |
+| A view's fetch | Rest to commit ≤ 1 s settle + 2 s, on Wi-Fi and on mobile data |
+
+### Frames
+
+Frames met the budget on every device at every zoom. On the tablet, at zooms 6 to 16, the worst
+p99 of a pan was 8.0 ms with the overlay on and 8.0 ms with it off, against an 11.1 ms period. No
+frame took more than 21 ms. On the phones the p99 was 4.0 ms or less either way.
+
+The exception is the frame in which a large set lands. On the tablet at zooms 6 to 8 one frame took
+100 to 550 ms after each set, until merging and the GeoJSON built in the core brought it under 120
+ms. On the phones no frame after a set reached 16 ms.
+
+### Where a rest's time goes
+
+The densest window's padded read on the tablet at zoom 6, 23,000 to 40,556 cells, one polygon
+each:
+
+| Step | Kotlin's GeoJSON | The core's GeoJSON (#765) |
+| --- | --- | --- |
+| The core's read | 53 to 101 ms, its records' copy included | 17 to 29 ms |
+| The GeoJSON text, 3.7 to 4.6 MB | 930 to 1,220 ms, in Kotlin | 7 to 17 ms, in the core |
+| The text's copy across the binding | | about 55 to 60 ms, by difference |
+| The grid, in Kotlin | in the build | 46 to 92 ms |
+| `setGeoJson`, on the main thread | 22 to 53 ms | 26 to 50 ms |
+| Rest to drawing set | 990 to 1,290 ms | 129 to 354 ms |
+| MapLibre's conversion and tile parses | not measured | 0.23 to 3.4 s |
+
+Kotlin built the text at about 30 µs a record. Once the core built it, MapLibre's own conversion of
+the source was nearly all that was left, at about 40 µs a polygon on the tablet. It converts every
+polygon the padded window holds, about four times the view's area, though a view draws only 2 to
+6 of its tiles. #767 is the way past that: a source the map asks for tile by tile.
+
+### Merging, and the padding
+
+Below `MERGE_ZOOM` adjacent cells of one gang in a row are one polygon. Over the densest window
+that is 2.1 times fewer polygons: 23,869 cells were 11,625 polygons at zoom 6.
+
+| Tablet, rest to screen | Cells | Merged below 7.5 |
+| --- | --- | --- |
+| Zoom 6 | 0.45 to 3.7 s | 0.51 to 0.95 s |
+| Zoom 7 | 1.07 to 1.69 s | 0.67 to 0.83 s |
+
+The follower reads a window grown by half the view's span on each side (`PAD = 0.5`). At 0.25 a
+rest after a long jump was 30 to 45% faster on the tablet: 0.43 to 0.57 s at zoom 6. But every one
+of 24 scripted pans of a third to half a screen left the smaller window, each needing a read that
+left the new edge blank for 0.4 to 0.6 s, with up to five frames over 33 ms per zoom. At 0.5 all 24
+stayed inside the window, and nothing was read.
+
+### Memory
+
+The tablet's total PSS at zoom 6 over the densest window, through 10 scripted pans each, from
+`dumpsys meminfo`:
+
+| `PAD` | Overlay off | Overlay on | Off again | Pans that read |
+| --- | --- | --- | --- | --- |
+| 0.5 | 232 to 244 MiB | 328 to 354 MiB, flat | 232 to 238 MiB | 0 of 10 |
+| 0.25 | 182 to 193 MiB | 284 to 387 MiB, climbing | 199 to 209 MiB | 10 of 10 |
+
+Each row is its own install, so their baselines differ. At 0.5 the overlay costs a steady 95 MiB
+or so, nearly all of it native heap: MapLibre's index of the padded window's polygons. It does not
+grow across pans, and turning the overlay off frees it. That misses the budget of 64 MiB, and the
+operator accepted it: the whole app stays near 340 MiB on a 3.7 GB device, and sparser views cost
+less.
+
+A smaller window does not save memory. At 0.25 it holds fewer cells, but every pan reads again,
+and each read brings a new text, a new index and old tiles still to be freed, so the overlay's cost
+climbed from about 100 to 200 MiB over the 10 pans. #767's source, which holds only the tiles
+drawn, is what would cut it.
+
+### Rest to screen
+
+Merged below zoom 7.5, `PAD = 0.5`, over rests that each needed a read:
+
+| Zoom | TCL Tab 8 | Galaxy S20 FE | Pixel 8 | Galaxy Z Flip8 |
+| --- | --- | --- | --- | --- |
+| 6 | 0.51 to 0.95 s | 135 to 236 ms | 344 to 579 ms | 96 to 159 ms |
+| 7 | 0.67 to 0.83 s | 140 to 170 ms | 242 to 399 ms | 117 to 131 ms |
+| 8 | 0.47 to 0.78 s | 108 to 156 ms | 258 to 376 ms | 95 to 118 ms |
+| 9 | 0.17 to 0.36 s | 38 to 100 ms | 92 to 216 ms | 34 to 73 ms |
+| 10 | 83 to 168 ms | 31 to 57 ms | 60 to 104 ms | 29 to 38 ms |
+| 12 | 50 to 78 ms | | | |
+
+The tablet's zoom 8 to 12 rows are without merging, which changes nothing from 7.5 in. The Pixel
+8's view holds about 40% more polygons than the S20 FE's, and it parsed each 1.5 to 1.7 times as
+slowly.
+
+The 100 ms budget holds from zoom 9 or 10 in on every device, and not further out. The operator
+scrolled each device at zooms 6 to 10, the phones with the streets basemap too, and judged it a
+good experience on all four, the tablet included: the far zooms keep their slower first appearance
+rather than lose the overlay.
+
+### The grid, and taps
+
+Screenshots of the densest window, kept out of the repository, at each zoom: at zoom 6 a cell is
+about 1.8 dp and the gray grid and per-cell outlines are a stipple over the map; at 7, about 3.6 dp,
+they read as lines, densely; at 8 and in they are clean.
+
+Ten aimed taps at distinct cells, at zoom 9, where a cell is about 15 dp: 9 of 10 landed on the
+tablet and 10 of 10 on the S20 FE.
+
+### A view's fetch
+
+Each one request to the site for the 1 to 4 tiles in a zoom-10 view, made due by setting `refresh
+after` to 30 minutes:
+
+| Device, network | Tiles | Cells | The site's wait | Import | To commit |
+| --- | --- | --- | --- | --- | --- |
+| S20 FE, Wi-Fi | 1 | 1,619 | 3,940 ms | 469 ms | 4,417 ms |
+| S20 FE, Wi-Fi | 1 | 726 | 564 ms | 9 ms | 582 ms |
+| S20 FE, Wi-Fi | 1 | 750 | 480 ms | 9 ms | 491 ms |
+| Pixel 8, mobile LTE | 4 | 1,752 | 1,548 ms | 92 ms | 1,648 ms |
+| Pixel 8, mobile LTE | 2 | 1,487 | 962 ms | 164 ms | 1,135 ms |
+| Pixel 8, mobile LTE | 1 | 843 | 1,778 ms | 57 ms | 1,841 ms |
+| Pixel 8, mobile LTE | 1 | 873 | 915 ms | 80 ms | 1,005 ms |
+
+Six of seven met the budget. The first was the site's slow answer and the first write to a copied
+file. The tablet's loading fetches of up to 36 tiles waited 381 to 962 ms on the site, imported
+7,763 to 19,433 cells in 63 to 630 ms, and committed in 0.5 to 1.2 s.
+
+### The limits
+
+| Limit | Value | Why |
+| --- | --- | --- |
+| `DRAW_ZOOM` | 6 | Frames meet the budget at every zoom on every device, and the operator judged the far zooms' time to screen a good experience. |
+| `MERGE_ZOOM` | 7.5 | The grid and outlines start there, where they read as lines. Below it merging halves the polygons and looks fitting for that far out. |
+| `TAP_ZOOM` | 9 | Aimed taps land 9 or 10 times in 10 there. |
+| `CELL_CAP` | 60,000 cells | At least 1.25 times the densest padded read at zoom 6 on the widest view, 40,556 cells. |
+| `PAD` | 0.5 | At 0.25 an ordinary pan leaves the window, its edge stays blank, and memory climbs. |
+| `MAX_SIDE`, `MAX_STORED_CELLS` | 8°, 160,000 | Unchanged: nothing measured here calls for a change. |
+
+### Not measured
+
+- **The largest fetch**, an 8° × 8° keep for offline use, and its import's frames.
+- **Mobile data on more than one device**, and Wi-Fi on the Pixel 8.
+- **Minnesota, and the Netherlands and the Ruhr**, beyond loading them: every sweep was over the
+  densest window.
+- **iOS.**

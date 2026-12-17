@@ -27,8 +27,9 @@ data class TerritoryLines(
     /** How old the stored territories in the map's view are, as the core words it. */
     val age: TextLine?,
     /**
-     * The core's line over the map itself: zoomed out past the draw boundary, or part of the view
-     * with no data, where the map draws nothing and the operator would otherwise see no reason.
+     * The core's line over the map itself: zoomed out past the draw boundary, part of the view
+     * with no data, or the view past the cell cap, where the map draws nothing and the operator
+     * would otherwise see no reason.
      */
     val mapLine: TextLine? = null,
 )
@@ -36,8 +37,16 @@ data class TerritoryLines(
 /** The overlay off: nothing beside the switch. */
 val NoTerritory = TerritoryLines(lines = emptyList(), sheetLines = emptyList(), offersKeys = false, offersCancel = false, age = null)
 
-/** What [model] shows beside the switch. A new state in the binding fails to compile here. */
-fun territoryLines(model: TerritoryModel): TerritoryLines {
+/**
+ * What [model] shows beside the switch, and over the map. [refused] is the core's line for the
+ * view past the cell cap, from the read that refused it: while it stands it is the map's line in
+ * every state but `OFF`, over the model's own, since nothing in the view is drawn and zooming in is
+ * what helps. A new state in the binding fails to compile here.
+ */
+fun territoryLines(
+    model: TerritoryModel,
+    refused: TextLine? = null,
+): TerritoryLines {
     val lines = listOfNotNull(model.line, model.told)
     return when (model.state) {
         TerritoryState.OFF -> {
@@ -45,19 +54,33 @@ fun territoryLines(model: TerritoryModel): TerritoryLines {
         }
 
         TerritoryState.NEEDS_KEY -> {
-            TerritoryLines(lines, sheetLines = lines, offersKeys = true, offersCancel = false, age = model.age)
+            TerritoryLines(lines, sheetLines = lines, offersKeys = true, offersCancel = false, age = model.age, mapLine = refused)
         }
 
         TerritoryState.FETCHING -> {
-            TerritoryLines(lines, sheetLines = listOfNotNull(model.told), offersKeys = false, offersCancel = true, age = model.age)
+            TerritoryLines(
+                lines,
+                sheetLines = listOfNotNull(model.told),
+                offersKeys = false,
+                offersCancel = true,
+                age = model.age,
+                mapLine = refused,
+            )
         }
 
         TerritoryState.READY -> {
-            TerritoryLines(lines, sheetLines = lines, offersKeys = false, offersCancel = false, age = model.age)
+            TerritoryLines(lines, sheetLines = lines, offersKeys = false, offersCancel = false, age = model.age, mapLine = refused)
         }
 
         TerritoryState.ZOOMED_OUT, TerritoryState.PARTLY_MISSING -> {
-            TerritoryLines(lines, sheetLines = lines, offersKeys = false, offersCancel = false, age = model.age, mapLine = model.line)
+            TerritoryLines(
+                lines,
+                sheetLines = lines,
+                offersKeys = false,
+                offersCancel = false,
+                age = model.age,
+                mapLine = refused ?: model.line,
+            )
         }
     }
 }

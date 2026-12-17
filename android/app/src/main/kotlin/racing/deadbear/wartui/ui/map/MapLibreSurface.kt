@@ -544,11 +544,12 @@ class MapLibreSurface(
                 map.moveCamera(CameraUpdateFactory.newCameraPosition(CameraPosition.Builder(fit).zoom(fitZoom(fit.zoom)).build()))
             }
 
+            is CameraTarget.Jump -> {
+                map.moveCamera(CameraUpdateFactory.newLatLngZoom(LatLng(to.at.lat, to.at.lon), to.zoom))
+            }
+
             is CameraTarget.Sweep -> {
-                to.from?.let { from ->
-                    val zoom = from.zoom ?: map.cameraPosition.zoom
-                    map.moveCamera(CameraUpdateFactory.newLatLngZoom(LatLng(from.at.lat, from.at.lon), zoom))
-                }
+                to.from?.let { from -> map.moveCamera(CameraUpdateFactory.newLatLngZoom(LatLng(from.at.lat, from.at.lon), from.zoom)) }
                 map.animateCamera(CameraUpdateFactory.zoomTo(to.toZoom), to.durationMs)
             }
         }

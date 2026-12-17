@@ -1540,6 +1540,7 @@ mod tests {
             [
                 map::TERRITORY_NEEDS_KEY,
                 map::TERRITORY_ZOOM_IN,
+                map::TERRITORY_TOO_MANY,
                 map::TERRITORY_FETCHING,
                 map::TERRITORY_PART_MISSING,
                 map::TERRITORY_STOPPED,

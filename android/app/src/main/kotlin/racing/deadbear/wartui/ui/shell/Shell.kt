@@ -170,7 +170,9 @@ fun Shell(
             // After the NavHost, which sets the graph a navigation needs.
             LaunchedEffect(requested) {
                 requested?.let { tab ->
-                    navController.open(tab, start)
+                    // Opening the tab already shown would replace its entry, stopping and starting
+                    // its screen: the Map tab's view would stop mid-move and leave the camera there.
+                    if (navController.currentDestination?.route != tab.name) navController.open(tab, start)
                     shell.shown()
                 }
             }

@@ -23,7 +23,8 @@ data class BenchCamera(
 /**
  * What [extras] ask, null when [enabled] is off or they ask nothing. A part is taken only whole
  * and in range: a place needs `lat`, `lon` and `zoom`, and a sweep `to_zoom` and `ms`. A part
- * missing a value is dropped, and the others stand.
+ * missing a value is dropped, and the others stand. A place is a [CameraTarget.Jump], set at once,
+ * so the only rest it brings is at the place asked for.
  */
 fun benchCamera(
     enabled: Boolean,
@@ -42,11 +43,11 @@ fun benchCamera(
     return BenchCamera(move, extras.overlay)
 }
 
-private fun place(extras: BenchExtras): CameraTarget.Point? {
+private fun place(extras: BenchExtras): CameraTarget.Jump? {
     val lat = extras.lat?.toDouble()?.takeIf { it.isFinite() && it in -MAX_LAT..MAX_LAT } ?: return null
     val lon = extras.lon?.toDouble()?.takeIf { it.isFinite() && it in -MAX_LON..MAX_LON } ?: return null
     val zoom = extras.zoom?.let(::zoomOf) ?: return null
-    return CameraTarget.Point(LatLon(lat, lon), zoom)
+    return CameraTarget.Jump(LatLon(lat, lon), zoom)
 }
 
 private fun sweep(extras: BenchExtras): Pair<Double, Int>? {

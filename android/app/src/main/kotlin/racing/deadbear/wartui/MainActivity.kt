@@ -170,7 +170,8 @@ class MainActivity : ComponentActivity() {
             val camera = benchCamera ?: return@LaunchedEffect
             shell.show(Tab.Map)
             map.benchCamera(camera)
-            benchCameras.value = null
+            // Only the camera applied: one an intent brought meanwhile waits for the next run.
+            benchCameras.compareAndSet(camera, null)
         }
         Shell(shell = shell, scan = scan, device = device, map = map, settings = settings, captures = captures)
     }

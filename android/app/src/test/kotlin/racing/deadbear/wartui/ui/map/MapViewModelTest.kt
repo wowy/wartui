@@ -157,7 +157,7 @@ class MapViewModelTest {
             show(mapModel(epoch = 1u, state = TrailState.Live, here = Here(10.0, 20.0, 5.0)))
             val map = viewModel(bench = true)
             val followed = map.uiState.value.camera
-            val sweep = CameraTarget.Sweep(from = CameraTarget.Point(LatLon(1.0, 2.0), 7.0), toZoom = 10.0, durationMs = 3000)
+            val sweep = CameraTarget.Sweep(from = CameraTarget.Jump(LatLon(1.0, 2.0), 7.0), toZoom = 10.0, durationMs = 3000)
 
             map.benchCamera(BenchCamera(sweep, overlay = null))
             // FOLLOW would move the camera back to the next "here".
@@ -560,6 +560,101 @@ class MapViewModelTest {
             val drawing = map.uiState.value.territoryDrawing
             assertTrue(drawing.id != 0L, "a drawing is published")
             assertEquals(view.geojson, drawing.cells)
+        }
+
+    /** The core's refusal of a view past the cell cap, worded as the core words it. */
+    private val tooManyLine = TextLine("too many WDGWars territories in view: zoom in", Tone.HINT)
+    private val tooMany = TerritoryCells.TooMany(0UL, tooManyLine)
+
+    @Test
+    fun `map view model shows the core's line over the map when the view is past the cell cap`() =
+        runTest(dispatcher) {
+            show(mapModel(territory = territoryModel(TerritoryState.READY)))
+            whenever { core.territoryCells(any(), any()) }.thenReturn(tooMany)
+            val map = viewModel()
+
+            map.cameraRested(ocean)
+            advanceUntilIdle()
+
+            assertEquals(tooManyLine, map.uiState.value.territory.mapLine)
+            assertEquals(TerritoryDrawing.None, map.uiState.value.territoryDrawing)
+        }
+
+    @Test
+    fun `map view model shows the refused line over the model's map line when both stand`() =
+        runTest(dispatcher) {
+            val partMissing = TextLine("no WDGWars territory data for part of the view", Tone.WARNING)
+            show(mapModel(territory = territoryModel(TerritoryState.PARTLY_MISSING, line = partMissing)))
+            whenever { core.territoryCells(any(), any()) }.thenReturn(tooMany)
+            val map = viewModel()
+
+            map.cameraRested(ocean)
+            advanceUntilIdle()
+
+            assertEquals(tooManyLine, map.uiState.value.territory.mapLine)
+            // The sheet and the page keep the model's own lines.
+            assertEquals(listOf(partMissing), map.uiState.value.territory.lines)
+        }
+
+    @Test
+    fun `map view model clears the refused line when a later read draws`() =
+        runTest(dispatcher) {
+            show(mapModel(territory = territoryModel(TerritoryState.READY)))
+            whenever { core.territoryCells(any(), any()) }.thenReturn(tooMany, tooMany, TerritoryCells.View(territoryView("#ff0000")))
+            val map = viewModel()
+            map.cameraRested(ocean)
+            advanceUntilIdle()
+
+            map.cameraRested(ocean.copy(zoom = 11.0))
+            advanceUntilIdle()
+
+            assertNull(map.uiState.value.territory.mapLine)
+        }
+
+    @Test
+    fun `map view model clears the refused line when the overlay turns off`() =
+        runTest(dispatcher) {
+            show(mapModel(territory = territoryModel(TerritoryState.READY)))
+            whenever { core.territoryCells(any(), any()) }.thenReturn(tooMany)
+            val map = viewModel()
+            map.cameraRested(ocean)
+            advanceUntilIdle()
+
+            show(mapModel(territory = territoryModel(TerritoryState.OFF)))
+            advanceUntilIdle()
+
+            assertEquals(NoTerritory, map.uiState.value.territory)
+        }
+
+    @Test
+    fun `map view model clears the refused line when the camera rests below the draw zoom`() =
+        runTest(dispatcher) {
+            show(mapModel(territory = territoryModel(TerritoryState.READY)))
+            whenever { core.territoryCells(any(), any()) }.thenReturn(tooMany)
+            val map = viewModel()
+            map.cameraRested(ocean)
+            advanceUntilIdle()
+
+            map.cameraRested(ocean.copy(zoom = 5.0))
+            advanceUntilIdle()
+
+            assertNull(map.uiState.value.territory.mapLine)
+        }
+
+    @Test
+    fun `map view model publishes the jump when a bench camera places the camera`() =
+        runTest(dispatcher) {
+            val map = viewModel(bench = true)
+            val place = CameraTarget.Jump(LatLon(1.0, 2.0), 7.0)
+
+            map.benchCamera(BenchCamera(place, overlay = null))
+            advanceUntilIdle()
+
+            assertEquals(
+                place,
+                map.uiState.value.camera
+                    ?.to,
+            )
         }
 
     /** Boundaries that differ, so each band and the tap fall at a zoom of their own. */

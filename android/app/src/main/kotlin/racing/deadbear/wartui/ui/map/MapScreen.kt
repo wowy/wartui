@@ -94,9 +94,10 @@ class MapActions(
  *
  * The lines and LAYERS share the map's top edge in one row, the lines taking what LAYERS leaves,
  * so they never overlap on a narrow phone: the trail's line, then the WDGWars territories' line
- * under it when the map is zoomed out past them or part of the view has no data, then the box that
- * names the tapped territory cell's gang and AP count. The box sits under the lines, not over the
- * cell: it never covers the outline the operator just tapped.
+ * under it when the map is zoomed out past them, part of the view has no data or the view holds
+ * more than a read returns, then the box that names the tapped territory cell's gang and AP count.
+ * The box sits under the lines, not over the cell: it never covers the outline the operator just
+ * tapped.
  *
  * The street map's attribution sits in the map's bottom-left corner. The bench build's zoom readout
  * sits in its bottom-right, above the attribution's line, so a long attribution on a narrow phone
@@ -409,6 +410,16 @@ private fun MapScreenTerritoryZoomInPreview() {
 private fun MapScreenTerritoryPartlyMissingPreview() {
     TerritoryMapPreview(
         territory = NoTerritory.copy(mapLine = TextLine("no WDGWars territory data for part of the view", Tone.WARNING)),
+        trail = TrailState.Live,
+    )
+}
+
+/** The view holds more cells than a read returns, so the map draws none and the core's line says to zoom in. */
+@Preview(widthDp = 320, heightDp = 640)
+@Composable
+private fun MapScreenTerritoryTooManyNarrowPreview() {
+    TerritoryMapPreview(
+        territory = NoTerritory.copy(mapLine = TextLine("too many WDGWars territories in view: zoom in", Tone.HINT)),
         trail = TrailState.Live,
     )
 }

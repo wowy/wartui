@@ -49,6 +49,8 @@ import racing.deadbear.wartui.core.TerritoryCells
 import racing.deadbear.wartui.core.TerritoryModel
 import racing.deadbear.wartui.core.TerritoryState
 import racing.deadbear.wartui.core.TerritoryView
+import racing.deadbear.wartui.core.TextLine
+import racing.deadbear.wartui.core.Tone
 import racing.deadbear.wartui.core.WartuiIntent
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -72,6 +74,10 @@ class TerritoryFollowerTest {
     /** Two degrees east of [view], outside [window]. */
     private val outside = CameraView(LatLon(0.5, 2.5), zoom = 10.0, bounds = ViewBounds(0.25, 2.25, 0.75, 2.75))
     private val outsideWindow = MapBounds(0.0, 2.0, 1.0, 3.0)
+
+    /** The core's refusal of a view past the cell cap, worded as the core words it. */
+    private val refusedLine = TextLine("too many WDGWars territories in view: zoom in", Tone.HINT)
+    private val tooMany = TerritoryCells.TooMany(0UL, refusedLine)
 
     private fun TestScope.follower(bench: BenchLog = NoBenchLog): TerritoryFollower {
         whenever(core.models).thenReturn(models)
@@ -299,7 +305,7 @@ class TerritoryFollowerTest {
     @Test
     fun `territory follower reads the bare view when the padded window is past the cap`() =
         runTest(dispatcher) {
-            whenever { core.territoryCells(window, 10.0) }.thenReturn(TerritoryCells.TooMany(0UL))
+            whenever { core.territoryCells(window, 10.0) }.thenReturn(tooMany)
             whenever { core.territoryCells(MapBounds(0.25, 0.25, 0.75, 0.75), 10.0) }.thenReturn(cells("#ff0000"))
             val follower = follower()
 
@@ -315,7 +321,7 @@ class TerritoryFollowerTest {
     @Test
     fun `territory follower reads again when the camera rests outside the bare view it fell back to`() =
         runTest(dispatcher) {
-            whenever { core.territoryCells(window, 10.0) }.thenReturn(TerritoryCells.TooMany(0UL))
+            whenever { core.territoryCells(window, 10.0) }.thenReturn(tooMany)
             whenever { core.territoryCells(MapBounds(0.25, 0.25, 0.75, 0.75), 10.0) }.thenReturn(cells("#ff0000"))
             whenever { core.territoryCells(MapBounds(0.0, 0.0, 0.5, 0.5), 10.0) }.thenReturn(cells("#0000ff"))
             val follower = follower()
@@ -369,7 +375,7 @@ class TerritoryFollowerTest {
     fun `territory follower empties the drawing when the bare view is past the cap too`() =
         runTest(dispatcher) {
             // The last stub that matches answers: every window at zoom 10 but the first is refused.
-            whenever { core.territoryCells(any(), eq(10.0)) }.thenReturn(TerritoryCells.TooMany(0UL))
+            whenever { core.territoryCells(any(), eq(10.0)) }.thenReturn(tooMany)
             whenever { core.territoryCells(outsideWindow, 10.0) }.thenReturn(cells("#0000ff"))
             whenever { core.territoryCells(any(), eq(11.0)) }.thenReturn(cells("#ff0000"))
             val follower = follower()
@@ -543,7 +549,7 @@ class TerritoryFollowerTest {
                     ),
                 )
             // Past the cap padded, so both the padded and the bare read log.
-            whenever { core.territoryCells(any(), eq(10.0)) }.thenReturn(TerritoryCells.TooMany(0UL), answer)
+            whenever { core.territoryCells(any(), eq(10.0)) }.thenReturn(tooMany, answer)
             val follower = follower(BenchLog { lines += it() })
 
             follower.rested(placed)
@@ -554,6 +560,102 @@ class TerritoryFollowerTest {
                 assertTrue(lines.none { digits in it }, "$digits in $lines")
             }
         }
+
+    @Test
+    fun `territory follower publishes the core's line when the padded and bare reads are refused`() =
+        runTest(dispatcher) {
+            whenever { core.territoryCells(any(), eq(10.0)) }.thenReturn(tooMany)
+            val follower = follower()
+
+            follower.rested(view)
+            runCurrent()
+
+            assertEquals(refusedLine, follower.refused.value)
+            assertEquals(TerritoryDrawing.None, follower.drawing.value)
+        }
+
+    @Test
+    fun `territory follower publishes no line when only the padded read is refused`() =
+        runTest(dispatcher) {
+            whenever { core.territoryCells(window, 10.0) }.thenReturn(tooMany)
+            whenever { core.territoryCells(MapBounds(0.25, 0.25, 0.75, 0.75), 10.0) }.thenReturn(cells("#ff0000"))
+            val follower = follower()
+
+            follower.rested(view)
+            runCurrent()
+
+            assertNull(follower.refused.value)
+        }
+
+    @Test
+    fun `territory follower keeps the refused line while a later read runs`() =
+        runTest(dispatcher) {
+            whenever { core.territoryCells(any(), eq(10.0)) }.thenReturn(tooMany)
+            whenever { core.territoryCells(outsideWindow, 10.0) } doSuspendableAnswer { awaitCancellation() }
+            val follower = follower()
+            follower.rested(view)
+            runCurrent()
+
+            follower.rested(outside)
+            runCurrent()
+
+            assertEquals(refusedLine, follower.refused.value)
+        }
+
+    @Test
+    fun `territory follower clears the refused line when a later read draws`() =
+        runTest(dispatcher) {
+            whenever { core.territoryCells(any(), eq(10.0)) }.thenReturn(tooMany)
+            whenever { core.territoryCells(outsideWindow, 10.0) }.thenReturn(cells("#0000ff"))
+            val follower = follower()
+            follower.rested(view)
+            runCurrent()
+
+            follower.rested(outside)
+            runCurrent()
+
+            assertNull(follower.refused.value)
+            assertTrue(
+                follower.drawing.value.cells
+                    .contains("#0000ff"),
+            )
+        }
+
+    @Test
+    fun `territory follower clears the refused line when the overlay turns off`() =
+        runTest(dispatcher) {
+            whenever { core.territoryCells(any(), eq(10.0)) }.thenReturn(tooMany)
+            val follower = follower()
+            follower.rested(view)
+            runCurrent()
+
+            overlay(territoryModel(TerritoryState.OFF))
+            runCurrent()
+
+            assertNull(follower.refused.value)
+        }
+
+    @Test
+    fun `territory follower clears the refused line when the camera rests below the draw zoom`() =
+        runTest(dispatcher) {
+            whenever { core.territoryCells(any(), eq(10.0)) }.thenReturn(tooMany)
+            val follower = follower()
+            follower.rested(view)
+            runCurrent()
+
+            follower.rested(view.copy(zoom = 5.0))
+            runCurrent()
+
+            assertNull(follower.refused.value)
+        }
+
+    @Test
+    fun `territory follower pads the window by half the view on each side`() {
+        // `docs/territory-findings.md` § "The overlay on a phone": at 0.25 an ordinary pan leaves
+        // the window and its edge stays blank until a read lands.
+        assertEquals(0.5, PAD)
+        assertEquals(ViewBounds(0.0, 0.0, 1.0, 1.0), padded(view.bounds))
+    }
 
     @Test
     fun `no bench log never builds its text`() {

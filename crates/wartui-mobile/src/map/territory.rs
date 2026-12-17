@@ -45,15 +45,16 @@
 //! away, and the press would otherwise be lost.
 //!
 //! **The overlay asks from [`DRAW_ZOOM`], the boundary below which nothing is drawn.** It is
-//! [`MIN_ZOOM`] now, below which the site sends no cells. If it is raised, nothing is fetched for a
-//! view that would not be drawn. It is never below [`MIN_ZOOM`].
+//! [`MIN_ZOOM`], below which the site sends no cells: the slowest phone or tablet benched draws a
+//! view there within a second of the camera's rest. It is never below [`MIN_ZOOM`], and nothing is
+//! fetched for a view that would not be drawn.
 //!
 //! **A cell is merged into a row run only where it cannot be told apart.** The overlay shows where
 //! to drive to take one cell, so from [`MERGE_ZOOM`] in every record is one cell. Between
-//! [`DRAW_ZOOM`] and [`MERGE_ZOOM`] adjacent cells of one gang are read as one run. Both are
-//! published in [`TerritoryModel`], so Android and iOS draw the same bands. They are equal now,
-//! so nothing is merged; a bench decides whether merging is needed and invisible, and moves the
-//! boundaries (#700).
+//! [`DRAW_ZOOM`] and [`MERGE_ZOOM`] adjacent cells of one gang are read as one run: there a cell's
+//! outline reads as noise, and runs about halve the polygons the map parses. Both are published in
+//! [`TerritoryModel`], so Android and iOS draw the same bands. `docs/territory-findings.md` §
+//! "The overlay on a phone" holds the bench behind each boundary.
 //!
 //! **A front end reads the cells for its view itself** ([`read_view`], outside the task), as
 //! GeoJSON text the core builds ([`geojson`]), so Android and iOS draw from one builder and the
@@ -64,17 +65,18 @@
 //! task publishes the overlay turned on, and with every tile fresh no commit would move the
 //! revision to prompt a second read. So a front end reads again when the revision moves past the
 //! tag, or when the state leaves `Off`. Past [`CELL_CAP`] the answer is a refusal, never a part of
-//! the view.
+//! the view, and carries its line, so Android and iOS word it alike.
 //!
 //! **The tapped cell is found by arithmetic on the point and one key read** ([`pick`], on the job
 //! channel), not from what is drawn. Each tap takes the next pick number, so only the latest read
 //! applies. A read tagged with an older revision is read again, and each commit reads the selected
 //! cell again at its center, so a refresh that drops it clears it. Turning the overlay off clears
 //! it, and so does a camera resting below [`DRAW_ZOOM`]: nothing drawn there shows which cell it
-//! describes. A tap below [`TAP_ZOOM`] is ignored, since the operator cannot aim at one cell there.
-//! [`TAP_ZOOM`] is published in [`TerritoryModel`], so Android and iOS agree and no front end
-//! repeats the boundary. It is never below [`DRAW_ZOOM`], and equal to it now; a bench may raise it
-//! (#700).
+//! describes. A tap below [`TAP_ZOOM`] selects nothing, since the operator cannot aim at one cell
+//! there, but it clears a selection, which the operator would otherwise have to zoom past
+//! [`DRAW_ZOOM`] or back in to put away. [`TAP_ZOOM`] is published in [`TerritoryModel`], so Android and iOS agree and no front end
+//! repeats the boundary. It is never below [`MERGE_ZOOM`]: a tap selects one cell, so it acts only
+//! where every cell is drawn alone.
 //!
 //! **KEEP FOR OFFLINE shares the one slot.** A keep needs no map view and no zoom: it asks with the
 //! overlay on and a key set, around `here`. A keep asked for while a view's job runs waits, and
@@ -131,20 +133,28 @@ pub const REPLAN_EVERY: Duration = Duration::from_secs(60);
 /// How long a failure, or CANCEL, holds automatic requests.
 pub const FAILED_HOLD: Duration = Duration::from_secs(60);
 
-/// The lowest zoom the overlay asks, reads and draws at. Never below [`MIN_ZOOM`].
+/// The lowest zoom the overlay asks, reads and draws at: [`MIN_ZOOM`], below which the site sends
+/// no cells. Frames stay smooth there on every phone and tablet benched, and the slowest draws a
+/// view within a second of the camera's rest. See `docs/territory-findings.md` § "The overlay on
+/// a phone".
 pub const DRAW_ZOOM: f64 = MIN_ZOOM;
 
 /// The zoom from which every cell is read alone. Below it, down to [`DRAW_ZOOM`], adjacent cells
-/// of one gang in one row are read as one run.
-pub const MERGE_ZOOM: f64 = DRAW_ZOOM;
+/// of one gang in one row are read as one run: there the grid and a cell's outline read as noise,
+/// and runs about halve the polygons the map parses. See `docs/territory-findings.md` § "The
+/// overlay on a phone".
+pub const MERGE_ZOOM: f64 = 7.5;
 
 /// The zoom from which a tap selects a cell. Below it a tap does nothing: the operator cannot aim
-/// at one cell there. Never below [`DRAW_ZOOM`]; a phone bench may raise it (#700).
-pub const TAP_ZOOM: f64 = DRAW_ZOOM;
+/// at one cell there. At it a cell is about 15 dp, and aimed taps landed at least 9 of 10 on each
+/// phone and tablet tried. See `docs/territory-findings.md` § "The overlay on a phone".
+pub const TAP_ZOOM: f64 = 9.0;
 
 /// The most cells one view's read returns. Past it the read refuses with
-/// [`TerritoryCells::TooMany`].
-pub const CELL_CAP: usize = 50_000;
+/// [`TerritoryCells::TooMany`]. It is at least 1.25 times the densest padded view benched at
+/// [`DRAW_ZOOM`], rounded up for room as the data grows. See `docs/territory-findings.md` § "The
+/// overlay on a phone".
+pub const CELL_CAP: usize = 60_000;
 
 /// What the overlay draws at a zoom.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -223,10 +233,13 @@ pub enum TerritoryCells {
     /// The overlay was off when the read began: draw none, and read again once the model's
     /// territory state leaves [`TerritoryState::Off`].
     Off,
-    /// More than [`CELL_CAP`] cells meet the view: draw none.
+    /// More than [`CELL_CAP`] cells meet the view: draw none, and show `line` in the map's
+    /// territory line while the view stands.
     TooMany {
         /// The revision the read was made at.
         revision: u64,
+        /// The refusal worded: zoom in.
+        line: TextLine,
     },
 }
 
@@ -856,16 +869,20 @@ impl Overlay {
 
     /// The operator tapped the map at `lat`, `lon`. Returns the read to run: none while the overlay
     /// is off or the camera is below [`TAP_ZOOM`], and none when the tap is on the selected cell,
-    /// which it clears. Each tap drops a read in flight.
+    /// which it clears. Each tap drops a read in flight. Between [`DRAW_ZOOM`] and [`TAP_ZOOM`] a
+    /// tap selects nothing but clears a selection made closer in, so the operator can still put it
+    /// away after zooming out.
     pub(crate) fn tap(&mut self, lat: f64, lon: f64) -> Option<Pick> {
         if !self.prefs.shown {
             return None;
         }
         let zoom = self.camera?.zoom;
-        if !taps_at(zoom, TAP_ZOOM) {
+        if !taps_at(zoom, DRAW_ZOOM) {
             return None;
         }
-        if self.selected.as_ref().is_some_and(|held| held.contains(lat, lon)) {
+        if !taps_at(zoom, TAP_ZOOM)
+            || self.selected.as_ref().is_some_and(|held| held.contains(lat, lon))
+        {
             self.deselect();
             return None;
         }
@@ -1615,7 +1632,7 @@ pub(crate) fn read_view(
                 cap,
                 "read WDGWars territory cells in view: past the cap"
             );
-            return TerritoryCells::TooMany { revision };
+            return too_many(revision);
         }
         CellsIn::View(view) => view,
     };
@@ -1658,6 +1675,11 @@ pub(crate) fn read_view(
     })
 }
 
+/// The refusal of a view past the cap, read at `revision`.
+fn too_many(revision: u64) -> TerritoryCells {
+    TerritoryCells::TooMany { revision, line: TextLine::new(words::TERRITORY_TOO_MANY, Tone::Hint) }
+}
+
 /// What `stored`, read for `view`, comes to.
 fn summary(view: Bounds, stored: &[Tile]) -> ViewSummary {
     let tiles: u32 = Region::covering(view).iter().map(|region| region.tiles()).sum();
@@ -1680,12 +1702,12 @@ mod tests {
         MapCamera { south: 0.2, west: 0.2, north: 0.4, east: 0.4, zoom }
     }
 
-    /// An overlay on, keyed and visible, its camera just rested at zoom 8.
+    /// An overlay on, keyed and visible, its camera just rested at zoom 10, where a tap selects.
     fn asking(now: Instant) -> Overlay {
         let mut overlay = Overlay::new(true);
         overlay.prefs(TerritoryPrefs { shown: true, ..TerritoryPrefs::default() }, now);
         overlay.visible(true, now);
-        overlay.camera(camera(8.0), now);
+        overlay.camera(camera(10.0), now);
         overlay
     }
 
@@ -1854,15 +1876,49 @@ mod tests {
     }
 
     #[test]
-    fn territory_band_reads_cells_from_draw_zoom_when_boundaries_are_published() {
+    fn territory_band_reads_each_band_when_zoom_crosses_published_boundaries() {
         // The site sends no cells below `MIN_ZOOM`, and merging starts no sooner than drawing.
         const { assert!(DRAW_ZOOM >= MIN_ZOOM) };
         const { assert!(MERGE_ZOOM >= DRAW_ZOOM) };
         // A tap selects only a cell that is drawn.
         const { assert!(TAP_ZOOM >= DRAW_ZOOM) };
-        assert_eq!(band(DRAW_ZOOM - 0.01), TerritoryBand::Hidden);
-        assert_eq!(band(DRAW_ZOOM), TerritoryBand::Cells, "nothing is merged");
-        assert_eq!(band(MERGE_ZOOM), TerritoryBand::Cells);
+        // A tap selects one cell, so it acts only where every cell is drawn alone.
+        const { assert!(TAP_ZOOM >= MERGE_ZOOM) };
+        let cases = [
+            (5.99, TerritoryBand::Hidden),
+            (6.0, TerritoryBand::Merged),
+            (7.49, TerritoryBand::Merged),
+            (7.5, TerritoryBand::Cells),
+            (20.0, TerritoryBand::Cells),
+        ];
+        for (zoom, expected) in cases {
+            assert_eq!(band(zoom), expected, "{zoom}");
+        }
+    }
+
+    #[test]
+    fn territory_draw_zoom_holds_benched_value() {
+        // `docs/territory-findings.md` § "The overlay on a phone".
+        assert_eq!(DRAW_ZOOM, 6.0);
+    }
+
+    #[test]
+    fn territory_merge_zoom_holds_benched_value() {
+        // `docs/territory-findings.md` § "The overlay on a phone".
+        assert_eq!(MERGE_ZOOM, 7.5);
+    }
+
+    #[test]
+    fn territory_tap_zoom_holds_benched_value() {
+        // `docs/territory-findings.md` § "The overlay on a phone".
+        assert_eq!(TAP_ZOOM, 9.0);
+    }
+
+    #[test]
+    fn territory_cell_cap_holds_benched_value() {
+        // `docs/territory-findings.md` § "The overlay on a phone": at least 1.25 times the densest
+        // padded view benched at zoom 6, 40,556 cells.
+        assert_eq!(CELL_CAP, 60_000);
     }
 
     #[test]
@@ -1874,6 +1930,12 @@ mod tests {
         for zoom in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             assert!(!taps_at(zoom, 8.0), "{zoom}");
         }
+    }
+
+    #[test]
+    fn territory_taps_at_reads_true_from_published_tap_zoom() {
+        assert!(!taps_at(8.99, TAP_ZOOM));
+        assert!(taps_at(9.0, TAP_ZOOM));
     }
 
     #[test]
@@ -1892,6 +1954,33 @@ mod tests {
     }
 
     #[test]
+    fn territory_clears_selection_when_tapped_between_draw_and_tap_zoom() {
+        // A cell selected closer in stays when the camera zooms out to where taps select
+        // nothing, and a tap anywhere there puts it away.
+        let now = Instant::now();
+        let mut overlay = asking(now);
+        let pick = tapped(&mut overlay);
+        assert!(overlay.picked(pick, Some(held(3))).is_none());
+        overlay.camera(camera(TAP_ZOOM - 0.01), now);
+        assert!(overlay.model(now, 0, METRIC).selected.is_some());
+
+        assert!(overlay.tap(1.5, 1.5).is_none());
+        assert_eq!(overlay.model(now, 0, METRIC).selected, None);
+    }
+
+    #[test]
+    fn territory_drops_pick_when_tapped_between_draw_and_tap_zoom() {
+        // A read in flight when the operator zooms out and taps applies nothing on its answer.
+        let now = Instant::now();
+        let mut overlay = asking(now);
+        let pick = tapped(&mut overlay);
+        overlay.camera(camera(TAP_ZOOM - 0.01), now);
+        assert!(overlay.tap(1.5, 1.5).is_none());
+        assert!(overlay.picked(pick, Some(held(3))).is_none());
+        assert_eq!(overlay.model(now, 0, METRIC).selected, None);
+    }
+
+    #[test]
     fn territory_clears_selection_when_camera_rests_below_draw_zoom() {
         let now = Instant::now();
         let mut overlay = asking(now);
@@ -1903,7 +1992,7 @@ mod tests {
         assert_eq!(overlay.model(now, 0, METRIC).selected, None);
 
         // A read in flight as the camera goes below applies nothing when it answers.
-        overlay.camera(camera(8.0), now);
+        overlay.camera(camera(10.0), now);
         let pick = tapped(&mut overlay);
         overlay.camera(camera(DRAW_ZOOM - 0.01), now);
         assert!(overlay.picked(pick, Some(held(4))).is_none());
@@ -2028,7 +2117,8 @@ mod tests {
         let view = Bounds::from_degrees(0.2, 0.2, 0.8, 0.8).expect("a box");
 
         let refused = read_view(&path, view, 5, false, 3, TerritoryBand::Cells);
-        assert_eq!(refused, TerritoryCells::TooMany { revision: 3 });
+        let line = TextLine::new("too many WDGWars territories in view: zoom in", Tone::Hint);
+        assert_eq!(refused, TerritoryCells::TooMany { revision: 3, line });
         let TerritoryCells::View(read) = read_view(&path, view, 6, false, 3, TerritoryBand::Cells)
         else {
             panic!("a view at the cap");

@@ -211,7 +211,7 @@ impl App {
     /// read began at, which may be older than the data, never newer: read again when the model's
     /// revision moves past it, or when its territory state leaves `Off`. `Off` while the model
     /// shows the overlay off, an empty view below `TerritoryModel.draw_zoom`, and `TooMany` past
-    /// the cell cap: draw nothing then.
+    /// the cell cap, with its line to show: draw nothing then.
     pub async fn territory_cells(&self, bounds: MapBounds, zoom: f64) -> TerritoryCells {
         let app = Arc::clone(&self.app);
         match spawn(async move { app.territory_cells(bounds, zoom).await }).await {
@@ -1122,10 +1122,13 @@ pub enum TerritoryCells {
     /// The overlay was off when the read began: draw none, and read again once the model's
     /// territory state leaves `Off`.
     Off,
-    /// More cells meet the view than the cap allows: draw none.
+    /// More cells meet the view than the cap allows: draw none, and show `line` in the map's
+    /// territory line while the view stands.
     TooMany {
         /// The revision the read was made at.
         revision: u64,
+        /// The refusal worded: zoom in.
+        line: TextLine,
     },
 }
 

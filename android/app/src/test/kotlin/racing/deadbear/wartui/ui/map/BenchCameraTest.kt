@@ -6,11 +6,11 @@ import org.junit.jupiter.api.Test
 
 class BenchCameraTest {
     private val place = BenchExtras(lat = 1.5f, lon = -2.5f, zoom = 7f)
-    private val point = CameraTarget.Point(LatLon(1.5, -2.5), 7.0)
+    private val jump = CameraTarget.Jump(LatLon(1.5, -2.5), 7.0)
 
     @Test
-    fun `bench camera places the camera when lat lon and zoom are given`() {
-        assertEquals(BenchCamera(point, overlay = null), benchCamera(true, place))
+    fun `bench camera jumps the camera at once when lat lon and zoom are given`() {
+        assertEquals(BenchCamera(jump, overlay = null), benchCamera(true, place))
     }
 
     @Test
@@ -28,7 +28,7 @@ class BenchCameraTest {
         val both = place.copy(toZoom = 10f, ms = 3000L)
 
         assertEquals(
-            BenchCamera(CameraTarget.Sweep(from = point, toZoom = 10.0, durationMs = 3000), overlay = null),
+            BenchCamera(CameraTarget.Sweep(from = jump, toZoom = 10.0, durationMs = 3000), overlay = null),
             benchCamera(true, both),
         )
     }
@@ -42,7 +42,7 @@ class BenchCameraTest {
     fun `bench camera keeps the overlay and the place when the sweep has no duration`() {
         val partial = place.copy(toZoom = 10f, overlay = true)
 
-        assertEquals(BenchCamera(point, overlay = true), benchCamera(true, partial))
+        assertEquals(BenchCamera(jump, overlay = true), benchCamera(true, partial))
     }
 
     @Test

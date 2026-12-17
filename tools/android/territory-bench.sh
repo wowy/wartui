@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Measures the Map tab's territory overlay on a phone running the bench build
-# (android/README.md § "A bench build"): it drives the camera, samples memory, and collects the
-# app's `wartui-bench` lines and the library's territory timing lines.
+# (android/README.md § "A bench build"): it drives the camera, samples memory unless -M, and
+# collects the app's `wartui-bench` lines and the library's territory timing lines.
 #
 # Run it over the grid basemap (`streets on the map` off), which loads no tiles, so a rendered
 # frame waits on the territories alone. Run it with no WDGWars key set. The stored cells still draw, and nothing is fetched: a camera
@@ -17,10 +17,10 @@ readonly ACTIVITY="$PKG/.MainActivity"
 
 usage() {
     cat >&2 <<'EOF'
-usage: territory-bench.sh -s SERIAL -o OUTDIR [-m pans|zoom|idle] [-n COUNT] [-d DURATION_MS] [-z OUT:IN]
+usage: territory-bench.sh -s SERIAL -o OUTDIR [-m pans|zoom|idle] [-n COUNT] [-d DURATION_MS] [-z OUT:IN] [-M]
 
   -s SERIAL       the phone, as `adb devices` lists it
-  -o OUTDIR       where gfxinfo.txt, bench.log and meminfo.csv go; made if absent
+  -o OUTDIR       where gfxinfo.txt, bench.log and, unless -M, meminfo.csv go; made if absent
   -m pans         COUNT swipes of 40% of the screen's short side, alternating left, right,
                   up and down, each followed by a pause long enough for the camera to idle
   -m zoom         COUNT sweeps from the camera's zoom in to IN and back out to OUT, each over
@@ -29,6 +29,8 @@ usage: territory-bench.sh -s SERIAL -o OUTDIR [-m pans|zoom|idle] [-n COUNT] [-d
   -n COUNT        swipes or sweeps (default 8)
   -d DURATION_MS  a sweep's length, or the idle run's (default 3000)
   -z OUT:IN       the zooms a sweep goes between (default 6:12)
+  -M              sample no memory: `dumpsys meminfo` four times a second disturbs frame times,
+                  so a frame run goes without it
 EOF
     exit 2
 }
@@ -39,7 +41,8 @@ mode=pans
 count=8
 duration=3000
 zooms=6:12
-while getopts "s:o:m:n:d:z:h" opt; do
+memory=1
+while getopts "s:o:m:n:d:z:Mh" opt; do
     case "$opt" in
         s) serial=$OPTARG ;;
         o) out=$OPTARG ;;
@@ -47,6 +50,7 @@ while getopts "s:o:m:n:d:z:h" opt; do
         n) count=$OPTARG ;;
         d) duration=$OPTARG ;;
         z) zooms=$OPTARG ;;
+        M) memory=0 ;;
         *) usage ;;
     esac
 done
@@ -115,11 +119,16 @@ sweep() {
 }
 
 echo "bench: $mode on ${width}x${height}, count $count, ${duration} ms" >&2
+# The library's territory lines are at debug, which a device that ships `log.tag=I` drops. The
+# property is lost on reboot, so each run sets it.
+dev shell setprop 'log.tag.wartui_mobile::map::territory' D
 dev shell dumpsys gfxinfo "$PKG" reset >/dev/null
 dev logcat -c
-touch "$flag"
-sample_memory &
-sampler=$!
+if ((memory)); then
+    touch "$flag"
+    sample_memory &
+    sampler=$!
+fi
 
 case "$mode" in
     pans)
@@ -212,7 +221,15 @@ grep -c ' I/wartui-bench(.*: shown .* overlapped$' "$out/bench.log" | sed 's/^/s
 awk '$1 == "fetching.rx_bytes" { printf "fetching rx_bytes=%s\n", $2 }' "$pairs"
 
 echo "== memory"
-awk -F, 'NR > 1 && $2 + 0 > peak { peak = $2 + 0 } END { printf "peak total PSS: %d kB over %d samples\n", peak, NR - 1 }' "$out/meminfo.csv"
+if ((memory)); then
+    awk -F, 'NR > 1 && $2 + 0 > peak { peak = $2 + 0 } END { printf "peak total PSS: %d kB over %d samples\n", peak, NR - 1 }' "$out/meminfo.csv"
+else
+    echo "not sampled (-M)"
+fi
 
 rm -f "$pairs"
-echo "bench: wrote $out/gfxinfo.txt, $out/bench.log and $out/meminfo.csv" >&2
+if ((memory)); then
+    echo "bench: wrote $out/gfxinfo.txt, $out/bench.log and $out/meminfo.csv" >&2
+else
+    echo "bench: wrote $out/gfxinfo.txt and $out/bench.log" >&2
+fi

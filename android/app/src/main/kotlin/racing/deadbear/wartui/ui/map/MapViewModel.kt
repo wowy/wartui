@@ -20,6 +20,7 @@ import racing.deadbear.wartui.core.MapIntent
 import racing.deadbear.wartui.core.MapModel
 import racing.deadbear.wartui.core.MapPoint
 import racing.deadbear.wartui.core.TerritoryModel
+import racing.deadbear.wartui.core.TextLine
 import racing.deadbear.wartui.core.TrailState
 import racing.deadbear.wartui.core.WartuiIntent
 import racing.deadbear.wartui.platform.map.TileCache
@@ -44,7 +45,8 @@ import racing.deadbear.wartui.ui.territoryLines
  * The layers sheet's switch saves the phone's preference, which
  * [racing.deadbear.wartui.platform.prefs.TerritorySync] sends on to the core. [TerritoryFollower]
  * reads the territories for each rest and builds their grid on [build]; it runs while the tab
- * is hidden too, so a commit while away is drawn on the return.
+ * is hidden too, so a commit while away is drawn on the return. Its line for a view past the cell
+ * cap goes over the map, in the territories' line.
  *
  * A tap on the map goes to the core as its place alone, whatever the overlay's state: the core
  * finds the cell, applies the toggle and ignores a tap below its tap zoom. The selected cell comes
@@ -78,6 +80,9 @@ class MapViewModel(
         viewModelScope.launch { territories.run() }
         viewModelScope.launch {
             territories.drawing.collect { drawing -> fold.update { it.copy(territoryDrawing = drawing) } }
+        }
+        viewModelScope.launch {
+            territories.refused.collect { line -> fold.update { it.copy(territoryRefused = line) } }
         }
         viewModelScope.launch {
             follower.trail.filterNotNull().collect { trail -> fold.update { it.copy(trail = trail).settled() } }
@@ -187,6 +192,8 @@ private data class Fold(
     val territoriesOn: Boolean? = null,
     val layersOpen: Boolean = false,
     val territoryDrawing: TerritoryDrawing = TerritoryDrawing.None,
+    /** The core's line for the view past the cell cap, while it stands refused. */
+    val territoryRefused: TextLine? = null,
 )
 
 private fun Fold.settled(): Fold {
@@ -274,7 +281,7 @@ private fun Fold.ui(bench: Boolean): MapUiState =
         pinned = shown?.pinned ?: false,
         defaultLive = model.defaultLive,
         territoriesOn = territoriesOn,
-        territory = territoryLines(model.territory),
+        territory = territoryLines(model.territory, refused = territoryRefused),
         layersOpen = layersOpen,
         territoryDrawing = territoryDrawing,
         selected =
