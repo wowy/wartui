@@ -438,6 +438,7 @@ private fun MapPageRoute(
                 onKeepRadius = settings::setKeepRadius,
                 onRefreshKept = settings::refreshKept,
                 onCancelKeep = settings::cancelKeep,
+                onKeepShown = { if (it) settings.keepShown() else settings.keepHidden() },
             ),
         onBack = onBack,
     )

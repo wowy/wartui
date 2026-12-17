@@ -3,9 +3,10 @@ package racing.deadbear.wartui.platform.permissions
 import kotlinx.coroutines.sync.Mutex
 
 /**
- * Asks for location once an operator's action needs it: Start, Start without a fix, or opening the
- * Map tab. One per process. Connecting a device (Connect, Simulate) asks no location, since
- * nothing needs the phone's position until a capture starts or the map opens.
+ * Asks for location once an operator's action needs it: Start, Start without a fix, opening the
+ * Map tab, or keep for offline's REFRESH. One per process. Connecting a device (Connect, Simulate)
+ * asks no location, since nothing needs the phone's position until a capture starts, the map opens
+ * or a keep centers on it.
  *
  * No model state stands in for the operator's say-so. A remembered device connects at launch and
  * reaches a stage that wants location, so asking when the model first wants it would prompt with

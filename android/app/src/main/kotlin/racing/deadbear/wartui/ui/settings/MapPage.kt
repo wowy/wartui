@@ -1,5 +1,6 @@
 package racing.deadbear.wartui.ui.settings
 
+import androidx.activity.compose.LocalActivity
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -7,10 +8,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import racing.deadbear.wartui.R
 import racing.deadbear.wartui.core.KeepChoice
 import racing.deadbear.wartui.core.KeepProgress
@@ -47,6 +53,7 @@ data class MapPageActions(
     val onKeepRadius: (KeepRadius) -> Unit,
     val onRefreshKept: () -> Unit,
     val onCancelKeep: () -> Unit,
+    val onKeepShown: (Boolean) -> Unit,
 )
 
 /**
@@ -66,7 +73,9 @@ data class MapPageActions(
  * Keep for offline follows, while the overlay is on and a key is set: how far around the phone,
  * and REFRESH, which asks the core to keep that circle, or CANCEL while it runs. Its distances,
  * its progress and how it ended are the core's words. It is the overlay's only REFRESH: the map's
- * view asks again on its own as its tiles pass refresh after.
+ * view asks again on its own as its tiles pass refresh after. While it is on screen the page says
+ * so through `onKeepShown`, since REFRESH centers on the phone's fix and the core wants location
+ * only while something needs it.
  */
 @Composable
 fun MapPage(
@@ -173,6 +182,7 @@ private fun KeepForOffline(
 ) {
     val keep = keepLines(territory)
     if (!keep.offered) return
+    KeepShownEffect(actions.onKeepShown)
     SegmentedChoice(
         label = stringResource(R.string.map_keep),
         options = territory.keepRadii.map { Choice(it.radius, it.label) },
@@ -189,6 +199,24 @@ private fun KeepForOffline(
         BlockButton(text = stringResource(R.string.map_territories_cancel), onClick = actions.onCancelKeep)
     }
     keep.lines.forEach { StatusLine(it, maxLines = Int.MAX_VALUE) }
+}
+
+/**
+ * Tells [onShown] while keep for offline is on screen: as it enters composition on a started
+ * screen, and again as the app returns; false as it leaves, by the overlay going off, the key
+ * being cleared or the page closing, and as the app goes to the background. Tying it to the
+ * part's composition rather than the page's route ends it however the part leaves.
+ */
+@Composable
+private fun KeepShownEffect(onShown: (Boolean) -> Unit) {
+    val shown by rememberUpdatedState(onShown)
+    // A rotation stops the activity and disposes this part, but it stays on screen.
+    val activity = LocalActivity.current
+    val leaving = { activity?.isChangingConfigurations != true }
+    // ON_START also comes as the part enters composition on a started screen.
+    LifecycleEventEffect(Lifecycle.Event.ON_START) { shown(true) }
+    DisposableEffect(Unit) { onDispose { if (leaving()) shown(false) } }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { if (leaving()) shown(false) }
 }
 
 /** Refresh after's steps, shortest first. */
@@ -254,6 +282,7 @@ private val NoMapActions =
         onKeepRadius = {},
         onRefreshKept = {},
         onCancelKeep = {},
+        onKeepShown = {},
     )
 
 /** A preview's territory model in [state]. The lines are sample text, not the core's wording. */

@@ -55,6 +55,11 @@ import racing.deadbear.wartui.core.TextLine
 import racing.deadbear.wartui.core.Tone
 import racing.deadbear.wartui.core.WartuiIntent
 import racing.deadbear.wartui.platform.map.TileCache
+import racing.deadbear.wartui.platform.permissions.AppPermission
+import racing.deadbear.wartui.platform.permissions.Grant
+import racing.deadbear.wartui.platform.permissions.LocationPrompter
+import racing.deadbear.wartui.platform.permissions.PermissionGate
+import racing.deadbear.wartui.platform.permissions.PermissionState
 import racing.deadbear.wartui.platform.prefs.MapCache
 import racing.deadbear.wartui.platform.prefs.PhonePrefs
 import racing.deadbear.wartui.platform.prefs.PhonePrefsState
@@ -67,6 +72,8 @@ class SettingsViewModelTest {
     @Mock private lateinit var prefs: PhonePrefs
 
     @Mock private lateinit var tiles: TileCache
+
+    @Mock private lateinit var gate: PermissionGate
 
     private val dispatcher = StandardTestDispatcher()
 
@@ -88,7 +95,12 @@ class SettingsViewModelTest {
         models.value = model
         whenever(core.models).thenReturn(models)
         whenever(prefs.state).thenReturn(saved)
-        return SettingsViewModel(core, prefs, tiles).also { advanceUntilIdle() }
+        return SettingsViewModel(core, prefs, tiles, LocationPrompter(gate)).also { advanceUntilIdle() }
+    }
+
+    /** The location grant reads [grant]; stubbed only where REFRESH runs, since strict stubs fail an unused one. */
+    private fun locationReads(grant: Grant) {
+        whenever(gate.state).thenReturn(MutableStateFlow(PermissionState(Grant.Granted, grant, Grant.Granted)))
     }
 
     private fun sent(intent: SettingsIntent) = verify(core).send(WartuiIntent.Settings(intent))
@@ -526,11 +538,57 @@ class SettingsViewModelTest {
     fun `settings view model sends keep offline with the saved radius when refresh is tapped`(radius: KeepRadius) =
         runTest(dispatcher) {
             saved.value = PhonePrefsState(territoriesShown = true, keepRadius = radius)
+            locationReads(Grant.Granted)
             val settings = viewModel()
 
             settings.refreshKept()
+            advanceUntilIdle()
 
             verify(core).send(WartuiIntent.Map(MapIntent.KeepOffline(radius)))
+            verifyBlocking(gate, never()) { request(any()) }
+        }
+
+    @Test
+    fun `settings view model asks for location when refresh is tapped and location was never asked`() =
+        runTest(dispatcher) {
+            locationReads(Grant.NotAsked)
+            whenever { gate.request(AppPermission.Location) }.thenReturn(Grant.Granted)
+            val settings = viewModel()
+
+            settings.refreshKept()
+            advanceUntilIdle()
+
+            verifyBlocking(gate) { request(AppPermission.Location) }
+            verify(core).send(WartuiIntent.Map(MapIntent.KeepOffline(KeepRadius.SMALL)))
+        }
+
+    @Test
+    fun `settings view model sends keep offline without asking when location is refused`() =
+        runTest(dispatcher) {
+            locationReads(Grant.DeniedForGood)
+            val settings = viewModel()
+
+            settings.refreshKept()
+            advanceUntilIdle()
+
+            verifyBlocking(gate, never()) { request(any()) }
+            verify(core).send(WartuiIntent.Map(MapIntent.KeepOffline(KeepRadius.SMALL)))
+        }
+
+    @Test
+    fun `settings view model sends keep shown when keep for offline shows and leaves`() =
+        runTest(dispatcher) {
+            val settings = viewModel()
+
+            settings.keepShown()
+            settings.keepHidden()
+
+            val intents = argumentCaptor<WartuiIntent>()
+            verify(core, times(2)).send(intents.capture())
+            assertEquals(
+                listOf(WartuiIntent.Map(MapIntent.KeepShown(true)), WartuiIntent.Map(MapIntent.KeepShown(false))),
+                intents.allValues,
+            )
         }
 
     @Test

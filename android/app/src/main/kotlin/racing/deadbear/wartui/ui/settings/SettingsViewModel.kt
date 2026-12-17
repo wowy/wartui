@@ -27,6 +27,7 @@ import racing.deadbear.wartui.core.TerritoryModel
 import racing.deadbear.wartui.core.TerritoryState
 import racing.deadbear.wartui.core.WartuiIntent
 import racing.deadbear.wartui.platform.map.TileCache
+import racing.deadbear.wartui.platform.permissions.LocationPrompter
 import racing.deadbear.wartui.platform.prefs.MapCache
 import racing.deadbear.wartui.platform.prefs.PhonePrefs
 import racing.deadbear.wartui.platform.prefs.PhonePrefsState
@@ -52,11 +53,16 @@ import racing.deadbear.wartui.platform.prefs.PhonePrefsState
  * [racing.deadbear.wartui.platform.prefs.TerritorySync] sends on; the page draws the core's
  * territory model. Keep for offline's radius is one as well, but rides its REFRESH's intent
  * rather than the overlay's preferences, so [refreshKept] reads it here.
+ *
+ * REFRESH centers on the phone's position, which with no device is the phone's own fix. The core
+ * wants location while keep for offline is on screen ([keepShown]), and REFRESH asks the
+ * [prompter], since a phone never asked feeds no fix.
  */
 class SettingsViewModel(
     private val core: AppCore,
     private val prefs: PhonePrefs,
     private val tiles: TileCache,
+    private val prompter: LocationPrompter,
 ) : ViewModel() {
     private val clearConfirm = MutableStateFlow<KeyName?>(null)
 
@@ -188,8 +194,15 @@ class SettingsViewModel(
      */
     fun refreshKept() {
         val radius = prefs.state.value?.keepRadius ?: return
+        viewModelScope.launch { prompter.onAction() }
         core.send(WartuiIntent.Map(MapIntent.KeepOffline(radius)))
     }
+
+    /** Keep for offline came on screen: the core wants the phone's location while it shows. */
+    fun keepShown() = core.send(WartuiIntent.Map(MapIntent.KeepShown(true)))
+
+    /** Keep for offline left the screen. */
+    fun keepHidden() = core.send(WartuiIntent.Map(MapIntent.KeepShown(false)))
 
     /** End the running keep. A tap once it has ended sends nothing. */
     fun cancelKeep() {

@@ -384,7 +384,7 @@ with nobody having acted, so that asks for nothing.
 | Permission | Why | When it is asked |
 |---|---|---|
 | `BLUETOOTH_SCAN`, `BLUETOOTH_CONNECT` | To find the device and link to it. The scan is declared `neverForLocation`. | FIND DEVICES, a tap on a device or TRY AGAIN, while never asked; afterwards ALLOW BLUETOOTH. SIMULATE asks nothing. |
-| `ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION` | The phone's location places a capture's rows where the device has no receiver. Only precise location feeds the capture. Nothing runs location in the background. | Start, Start without a fix, opening the Map tab, and the Scan tab's GRANT LOCATION or ALLOW PRECISE LOCATION. Connecting asks for Bluetooth only. |
+| `ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION` | The phone's location places a capture's rows where the device has no receiver, and centers keep for offline. Only precise location feeds the capture. Nothing runs location in the background. | Start, Start without a fix, opening the Map tab, keep for offline's REFRESH, and the Scan tab's GRANT LOCATION or ALLOW PRECISE LOCATION. Connecting asks for Bluetooth only. |
 | `POST_NOTIFICATIONS` | The notification of a capture or an update. Each runs without it. | Start and Start without a fix, after location, and UPDATE's confirm. |
 | The device on USB | To use the device over a cable. It is Android's grant of that one device, not a permission in the app's settings, and Android may ask again after the device is unplugged. | CONNECT on `device on USB` or TRY AGAIN after a USB problem, and a cable plugged back in while the link is over USB, whenever Android has not granted the device. Accepting Android's offer to open Wartui grants it too. |
 | `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_LOCATION`, `FOREGROUND_SERVICE_CONNECTED_DEVICE` | The service that keeps a capture or an update running with the screen off. Its types follow the grants and the link: location while precise location is granted, connected device while Bluetooth is, or while the link is over USB. With neither, the scan stops with the screen, and the Scan tab says so. During an update it runs as connected device alone, whatever the location grant: an update places nothing. | Never: granted at install. |
@@ -441,10 +441,12 @@ the Settings tab's `map` page or under the map's LAYERS.
 - **Keep for offline**: REFRESH, under `keep for offline` on the `map` page, fetches every tile
   within the chosen distance of the phone's position not fetched in the last 5 minutes, into the
   same cache the map draws from, so the map draws them with no network. It needs the overlay on
-  and a WDGWars key, but not the Map tab on screen. Pressed again elsewhere, it refreshes around
-  the new position. The street tiles are not part of it. There is no REFRESH for the map's view:
-  its tiles are asked for again as they pass `refresh after`.
-- **What it needs**: no permission beyond `INTERNET`.
+  and a WDGWars key, but not the Map tab on screen. It centers on the phone's location, which the
+  app follows while the `map` page shows keep for offline; the first REFRESH asks for the location
+  permission if it has never been asked. Pressed again elsewhere, it refreshes around the new
+  position. The street tiles are not part of it. There is no REFRESH for the map's view: its tiles
+  are asked for again as they pass `refresh after`.
+- **What it needs**: `INTERNET`, and location for keep for offline's REFRESH.
 
 What the Map tab draws:
 
