@@ -41,6 +41,11 @@ data class SettingsUiState(
     val map: MapPageState,
     /** The map's territory overlay, as the core gives it, for the map page's territories box. */
     val territory: TerritoryModel,
+    /**
+     * Some message saying why before Android's dialog was answered NO THANKS, so the button that
+     * shows it again takes a tap.
+     */
+    val skippedMessages: Boolean,
 )
 
 /** What the map page shows of the saved streets, which the phone alone keeps. */

@@ -69,6 +69,7 @@ data class SettingsActions(
     val onCancelFormat: () -> Unit,
     val onApply: () -> Unit,
     val onDiscard: () -> Unit,
+    val onShowSkippedMessages: () -> Unit,
 )
 
 /**
@@ -147,6 +148,27 @@ private fun PhoneBox(
         PageRow(stringResource(R.string.settings_map), actions.onOpenMap)
         PageRow(stringResource(R.string.settings_api_keys), actions.onOpenKeys)
         PageRow(stringResource(R.string.settings_excluded, state.excluded.size), actions.onOpenExcluded)
+        SkippedMessagesButton(state.skippedMessages, actions.onShowSkippedMessages)
+    }
+}
+
+/**
+ * Shows again every message saying why before Android's permission dialog that was answered NO
+ * THANKS, the one way back from that answer. Grayed while none is skipped, so the operator sees it
+ * is there before needing it.
+ */
+@Composable
+private fun SkippedMessagesButton(
+    skipped: Boolean,
+    onClick: () -> Unit,
+) {
+    Column(modifier = Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        BlockButton(text = stringResource(R.string.settings_show_skipped), onClick = onClick, enabled = skipped)
+        Text(
+            text = stringResource(R.string.settings_show_skipped_note),
+            color = WartuiTheme.colors.hint,
+            style = WartuiTheme.type.small,
+        )
     }
 }
 
@@ -440,6 +462,7 @@ internal val SampleSettings =
         formatConfirm = null,
         map = MapPageState(),
         territory = sampleTerritory(TerritoryState.OFF),
+        skippedMessages = true,
     )
 
 internal val NoSettingsActions =
@@ -459,6 +482,7 @@ internal val NoSettingsActions =
         onCancelFormat = {},
         onApply = {},
         onDiscard = {},
+        onShowSkippedMessages = {},
     )
 
 @Composable
@@ -467,13 +491,13 @@ private fun SettingsPreview(state: SettingsUiState) {
 }
 
 // The whole tab, in one image each: taller than a phone, which scrolls.
-@Preview(widthDp = 411, heightDp = 1450)
+@Preview(widthDp = 411, heightDp = 1560)
 @Composable
 private fun SettingsConnectedDirtyPreview() {
     SettingsPreview(SampleSettings)
 }
 
-@Preview(widthDp = 411, heightDp = 1450)
+@Preview(widthDp = 411, heightDp = 1560)
 @Composable
 private fun SettingsNoDevicePreview() {
     SettingsPreview(
@@ -484,6 +508,7 @@ private fun SettingsNoDevicePreview() {
             sd = null,
             canFormatSd = false,
             prefs = PhonePrefsState(keepScreenOn = false, units = Units(Distance.FEET, Temperature.FAHRENHEIT)),
+            skippedMessages = false,
         ),
     )
 }

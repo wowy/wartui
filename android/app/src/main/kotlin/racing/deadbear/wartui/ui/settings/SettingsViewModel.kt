@@ -27,7 +27,9 @@ import racing.deadbear.wartui.core.TerritoryModel
 import racing.deadbear.wartui.core.TerritoryState
 import racing.deadbear.wartui.core.WartuiIntent
 import racing.deadbear.wartui.platform.map.TileCache
+import racing.deadbear.wartui.platform.permissions.AppPermission
 import racing.deadbear.wartui.platform.permissions.LocationPrompter
+import racing.deadbear.wartui.platform.permissions.SkippedMessages
 import racing.deadbear.wartui.platform.prefs.MapCache
 import racing.deadbear.wartui.platform.prefs.PhonePrefs
 import racing.deadbear.wartui.platform.prefs.PhonePrefsState
@@ -57,12 +59,16 @@ import racing.deadbear.wartui.platform.prefs.PhonePrefsState
  * REFRESH centers on the phone's position, which with no device is the phone's own fix. The core
  * wants location while keep for offline is on screen ([keepShown]), and REFRESH asks the
  * [prompter], since a phone never asked feeds no fix.
+ *
+ * The messages saying why before Android's permission dialogs are the phone's too: a NO THANKS on
+ * one holds in [skipped] until [showSkippedMessages] clears them all.
  */
 class SettingsViewModel(
     private val core: AppCore,
     private val prefs: PhonePrefs,
     private val tiles: TileCache,
     private val prompter: LocationPrompter,
+    private val skipped: SkippedMessages,
 ) : ViewModel() {
     private val clearConfirm = MutableStateFlow<KeyName?>(null)
 
@@ -71,7 +77,7 @@ class SettingsViewModel(
     val uiState: StateFlow<SettingsUiState> =
         combine(
             core.models.map { it.settings }.distinctUntilChanged(),
-            prefs.state,
+            combine(prefs.state, skipped.skipped, ::PhoneOwn),
             clearConfirm,
             mapPage,
             core.models.map { it.map.territory }.distinctUntilChanged(),
@@ -81,7 +87,7 @@ class SettingsViewModel(
             SharingStarted.Eagerly,
             settingsUiState(
                 core.models.value.settings,
-                prefs.state.value,
+                PhoneOwn(prefs.state.value, skipped.skipped.value),
                 clearConfirm.value,
                 mapPage.value,
                 core.models.value.map.territory,
@@ -234,6 +240,9 @@ class SettingsViewModel(
         }
     }
 
+    /** Every message answered NO THANKS shows again at its next action. */
+    fun showSkippedMessages() = skipped.showAll()
+
     private fun updatePrefs(change: (PhonePrefsState) -> PhonePrefsState) {
         viewModelScope.launch { prefs.update(change) }
     }
@@ -245,9 +254,15 @@ class SettingsViewModel(
     private fun send(intent: SettingsIntent) = core.send(WartuiIntent.Settings(intent))
 }
 
+/** What the phone keeps of its own: its preferences, and the messages answered NO THANKS. */
+private data class PhoneOwn(
+    val prefs: PhonePrefsState?,
+    val skipped: Set<AppPermission>,
+)
+
 private fun settingsUiState(
     settings: SettingsModel,
-    prefs: PhonePrefsState?,
+    own: PhoneOwn,
     clearConfirm: KeyName?,
     map: MapPageState,
     territory: TerritoryModel,
@@ -263,7 +278,7 @@ private fun settingsUiState(
         phoneRows = phone,
         deviceRows = device,
         deviceTitle = settings.bridgeTitle,
-        prefs = prefs,
+        prefs = own.prefs,
         keys = settings.keys,
         clearConfirm = clearConfirm,
         excluded = settings.excluded,
@@ -274,5 +289,6 @@ private fun settingsUiState(
         formatConfirm = settings.sdFormat?.line,
         map = map,
         territory = territory,
+        skippedMessages = own.skipped.isNotEmpty(),
     )
 }

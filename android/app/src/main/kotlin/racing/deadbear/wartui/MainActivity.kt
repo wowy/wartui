@@ -140,7 +140,7 @@ class MainActivity : ComponentActivity() {
                 val fetchWatch = if (BuildConfig.BENCH) TerritoryFetchWatch(TrafficRxBytes(), benchLog) else null
                 MapViewModel(core, app.phonePrefs, app.tileCache, Dispatchers.Default, benchLog = benchLog, fetchWatch = fetchWatch)
             }
-        val settings = viewModel { SettingsViewModel(core, app.phonePrefs, app.tileCache, app.prompter) }
+        val settings = viewModel { SettingsViewModel(core, app.phonePrefs, app.tileCache, app.prompter, app.skippedMessages) }
         val captures = viewModel { CapturesViewModel(core, app.androidFiles) }
         LaunchedEffect(core) { keepScreenOn(core) }
         val tap by taps.collectAsStateWithLifecycle()

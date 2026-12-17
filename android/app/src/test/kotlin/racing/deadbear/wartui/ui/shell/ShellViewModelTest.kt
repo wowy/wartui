@@ -19,7 +19,9 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
 import org.mockito.Mock
 import org.mockito.junit.jupiter.MockitoExtension
+import org.mockito.kotlin.any
 import org.mockito.kotlin.never
+import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.whenever
@@ -39,6 +41,7 @@ import racing.deadbear.wartui.platform.permissions.LocationPrompter
 import racing.deadbear.wartui.platform.permissions.NotificationPrompter
 import racing.deadbear.wartui.platform.permissions.PermissionGate
 import racing.deadbear.wartui.platform.permissions.PermissionState
+import racing.deadbear.wartui.platform.permissions.SkippedMessages
 import racing.deadbear.wartui.ui.kit.Tab
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -47,6 +50,8 @@ class ShellViewModelTest {
     @Mock private lateinit var core: AppCore
 
     @Mock private lateinit var gate: PermissionGate
+
+    @Mock private lateinit var skipped: SkippedMessages
 
     private val dispatcher = StandardTestDispatcher()
 
@@ -65,7 +70,7 @@ class ShellViewModelTest {
         runTest(dispatcher) {
             val models = MutableStateFlow(appModel())
             whenever(core.models).thenReturn(models)
-            val shell = ShellViewModel(core, LocationPrompter(gate), NotificationPrompter(gate))
+            val shell = ShellViewModel(core, LocationPrompter(gate), NotificationPrompter(gate, skipped))
             val notice = Notice(1UL, TextLine("capture saved", Tone.OK))
 
             models.value = appModel(notice = notice)
@@ -79,7 +84,7 @@ class ShellViewModelTest {
         runTest(dispatcher) {
             val models = MutableStateFlow(appModel(notice = Notice(1UL, TextLine("capture saved", Tone.OK))))
             whenever(core.models).thenReturn(models)
-            val shell = ShellViewModel(core, LocationPrompter(gate), NotificationPrompter(gate))
+            val shell = ShellViewModel(core, LocationPrompter(gate), NotificationPrompter(gate, skipped))
             advanceUntilIdle()
 
             shell.dismissNotice()
@@ -93,7 +98,7 @@ class ShellViewModelTest {
         runTest(dispatcher) {
             val models = MutableStateFlow(appModel(notice = Notice(1UL, TextLine("capture saved", Tone.OK))))
             whenever(core.models).thenReturn(models)
-            val shell = ShellViewModel(core, LocationPrompter(gate), NotificationPrompter(gate))
+            val shell = ShellViewModel(core, LocationPrompter(gate), NotificationPrompter(gate, skipped))
             advanceUntilIdle()
             shell.dismissNotice()
             advanceUntilIdle()
@@ -111,7 +116,7 @@ class ShellViewModelTest {
             val line = TextLine("WDGWars key not saved", Tone.WARNING)
             val models = MutableStateFlow(appModel(notice = Notice(1UL, line)))
             whenever(core.models).thenReturn(models)
-            val shell = ShellViewModel(core, LocationPrompter(gate), NotificationPrompter(gate))
+            val shell = ShellViewModel(core, LocationPrompter(gate), NotificationPrompter(gate, skipped))
             advanceUntilIdle()
             shell.dismissNotice()
             advanceUntilIdle()
@@ -130,7 +135,7 @@ class ShellViewModelTest {
             val line = TextLine("capture saved", Tone.OK)
             val models = MutableStateFlow(appModel(notice = Notice(1UL, line)))
             whenever(core.models).thenReturn(models)
-            val shell = ShellViewModel(core, LocationPrompter(gate), NotificationPrompter(gate))
+            val shell = ShellViewModel(core, LocationPrompter(gate), NotificationPrompter(gate, skipped))
             advanceUntilIdle()
             shell.dismissNotice()
             advanceUntilIdle()
@@ -149,7 +154,7 @@ class ShellViewModelTest {
         runTest(dispatcher) {
             val models = MutableStateFlow(appModel())
             whenever(core.models).thenReturn(models)
-            val shell = ShellViewModel(core, LocationPrompter(gate), NotificationPrompter(gate))
+            val shell = ShellViewModel(core, LocationPrompter(gate), NotificationPrompter(gate, skipped))
             assertFalse(shell.uiState.value.settingsDirty)
 
             models.value = appModel(settings = settingsModel(dirty = true))
@@ -164,7 +169,7 @@ class ShellViewModelTest {
             whenever(core.models).thenReturn(MutableStateFlow(appModel()))
             whenever(gate.state).thenReturn(MutableStateFlow(PermissionState(Grant.Granted, Grant.NotAsked, Grant.Granted)))
             whenever { gate.request(AppPermission.Location) }.thenReturn(Grant.Granted)
-            val shell = ShellViewModel(core, LocationPrompter(gate), NotificationPrompter(gate))
+            val shell = ShellViewModel(core, LocationPrompter(gate), NotificationPrompter(gate, skipped))
 
             shell.opened(Tab.Map)
             advanceUntilIdle()
@@ -179,7 +184,7 @@ class ShellViewModelTest {
             // watch wants location from Idle on.
             val models = MutableStateFlow(appModel())
             whenever(core.models).thenReturn(models)
-            ShellViewModel(core, LocationPrompter(gate), NotificationPrompter(gate))
+            ShellViewModel(core, LocationPrompter(gate), NotificationPrompter(gate, skipped))
             advanceUntilIdle()
 
             models.value =
@@ -197,7 +202,7 @@ class ShellViewModelTest {
         runTest(dispatcher) {
             whenever(core.models).thenReturn(MutableStateFlow(appModel()))
             whenever(gate.state).thenReturn(MutableStateFlow(PermissionState(Grant.Granted, Grant.Granted, Grant.NotAsked)))
-            val shell = ShellViewModel(core, LocationPrompter(gate), NotificationPrompter(gate))
+            val shell = ShellViewModel(core, LocationPrompter(gate), NotificationPrompter(gate, skipped))
 
             shell.opened(Tab.Map)
             advanceUntilIdle()
@@ -210,8 +215,9 @@ class ShellViewModelTest {
     fun `shell view model shows why notifications are asked while prompter explains`() =
         runTest(dispatcher) {
             whenever(core.models).thenReturn(MutableStateFlow(appModel()))
+            whenever(skipped.skipped).thenReturn(MutableStateFlow(emptySet()))
             whenever(gate.state).thenReturn(MutableStateFlow(PermissionState(Grant.Granted, Grant.Granted, Grant.NotAsked)))
-            val notifications = NotificationPrompter(gate)
+            val notifications = NotificationPrompter(gate, skipped)
             val shell = ShellViewModel(core, LocationPrompter(gate), notifications)
             advanceUntilIdle()
             assertFalse(shell.uiState.value.explainingNotifications)
@@ -229,9 +235,10 @@ class ShellViewModelTest {
     fun `shell view model asks for notifications when operator continues`() =
         runTest(dispatcher) {
             whenever(core.models).thenReturn(MutableStateFlow(appModel()))
+            whenever(skipped.skipped).thenReturn(MutableStateFlow(emptySet()))
             whenever(gate.state).thenReturn(MutableStateFlow(PermissionState(Grant.Granted, Grant.Granted, Grant.NotAsked)))
             whenever { gate.request(AppPermission.Notifications) }.thenReturn(Grant.Granted)
-            val notifications = NotificationPrompter(gate)
+            val notifications = NotificationPrompter(gate, skipped)
             val shell = ShellViewModel(core, LocationPrompter(gate), notifications)
             launch { notifications.onAction() }
             advanceUntilIdle()
@@ -244,27 +251,54 @@ class ShellViewModelTest {
         }
 
     @Test
-    fun `shell view model asks no notifications when operator answers not now`() =
+    fun `shell view model skips notifications message when operator answers no thanks`() =
         runTest(dispatcher) {
             whenever(core.models).thenReturn(MutableStateFlow(appModel()))
+            whenever(skipped.skipped).thenReturn(MutableStateFlow(emptySet()))
             whenever(gate.state).thenReturn(MutableStateFlow(PermissionState(Grant.Granted, Grant.Granted, Grant.NotAsked)))
-            val notifications = NotificationPrompter(gate)
+            val notifications = NotificationPrompter(gate, skipped)
             val shell = ShellViewModel(core, LocationPrompter(gate), notifications)
             launch { notifications.onAction() }
             advanceUntilIdle()
 
-            shell.notNowNotifications()
+            shell.noThanksNotifications()
             advanceUntilIdle()
 
             assertFalse(shell.uiState.value.explainingNotifications)
+            verify(skipped).skip(AppPermission.Notifications)
             verifyBlocking(gate, never()) { request(AppPermission.Notifications) }
+        }
+
+    @Test
+    fun `shell view model answers nothing when notifications message is dismissed`() =
+        runTest(dispatcher) {
+            whenever(core.models).thenReturn(MutableStateFlow(appModel()))
+            whenever(skipped.skipped).thenReturn(MutableStateFlow(emptySet()))
+            whenever(gate.state).thenReturn(MutableStateFlow(PermissionState(Grant.Granted, Grant.Granted, Grant.NotAsked)))
+            val notifications = NotificationPrompter(gate, skipped)
+            val shell = ShellViewModel(core, LocationPrompter(gate), notifications)
+            launch { notifications.onAction() }
+            advanceUntilIdle()
+
+            shell.dismissNotifications()
+            advanceUntilIdle()
+            assertFalse(shell.uiState.value.explainingNotifications)
+
+            // The next Start or UPDATE says why again.
+            val again = launch { notifications.onAction() }
+            advanceUntilIdle()
+
+            assertTrue(shell.uiState.value.explainingNotifications)
+            verify(skipped, never()).skip(any())
+            verifyBlocking(gate, never()) { request(AppPermission.Notifications) }
+            again.cancel()
         }
 
     @Test
     fun `shell view model shows scan tab when notification is tapped`() =
         runTest(dispatcher) {
             whenever(core.models).thenReturn(MutableStateFlow(appModel()))
-            val shell = ShellViewModel(core, LocationPrompter(gate), NotificationPrompter(gate))
+            val shell = ShellViewModel(core, LocationPrompter(gate), NotificationPrompter(gate, skipped))
 
             shell.show(Tab.Scan)
             assertEquals(Tab.Scan, shell.requested.value)

@@ -61,6 +61,7 @@ import racing.deadbear.wartui.platform.permissions.Grant
 import racing.deadbear.wartui.platform.permissions.NotificationPrompter
 import racing.deadbear.wartui.platform.permissions.PermissionGate
 import racing.deadbear.wartui.platform.permissions.PermissionState
+import racing.deadbear.wartui.platform.permissions.SkippedMessages
 import racing.deadbear.wartui.platform.permissions.SystemScreens
 import racing.deadbear.wartui.platform.usb.UsbFailure
 import racing.deadbear.wartui.platform.usb.UsbGate
@@ -77,6 +78,10 @@ class DeviceViewModelTest {
     @Mock private lateinit var usb: UsbGate
 
     @Mock private lateinit var screens: SystemScreens
+
+    /** Read wherever a test reaches the prompter's message, which not every test does. */
+    @Mock(strictness = Mock.Strictness.LENIENT)
+    private lateinit var skipped: SkippedMessages
 
     private val dispatcher = StandardTestDispatcher()
 
@@ -107,7 +112,8 @@ class DeviceViewModelTest {
         whenever(core.models).thenReturn(models)
         whenever(gate.state).thenReturn(permissions)
         whenever(usb.state).thenReturn(port)
-        notifications = NotificationPrompter(gate)
+        whenever(skipped.skipped).thenReturn(MutableStateFlow(emptySet()))
+        notifications = NotificationPrompter(gate, skipped)
         return DeviceViewModel(core, gate, notifications, usb, screens, debug).also { advanceUntilIdle() }
     }
 
@@ -1201,17 +1207,18 @@ class DeviceViewModelTest {
         }
 
     @Test
-    fun `device view model sends update and asks no notifications when operator answers not now`() =
+    fun `device view model sends update and asks no notifications when operator answers no thanks`() =
         runTest(dispatcher) {
             val device = viewModel(offering(update(offer = updateOffer())))
 
             device.update()
             device.confirmUpdate()
             advanceUntilIdle()
-            notifications.notNow()
+            notifications.noThanks()
             advanceUntilIdle()
 
             sent(DeviceIntent.Update)
+            verify(skipped).skip(AppPermission.Notifications)
             verifyBlocking(gate, never()) { request(any()) }
         }
 

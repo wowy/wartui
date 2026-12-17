@@ -109,8 +109,11 @@ class ShellViewModel(
     /** CONTINUE on the message saying why: Android's dialog follows. */
     fun continueNotifications() = notifications.proceed()
 
-    /** NOT NOW on the message saying why, or the message swiped away. */
-    fun notNowNotifications() = notifications.notNow()
+    /** NO THANKS on the message saying why: it stays down until Settings shows it again. */
+    fun noThanksNotifications() = notifications.noThanks()
+
+    /** The message saying why swiped away, closed with back or tapped outside: no answer. */
+    fun dismissNotifications() = notifications.dismissed()
 }
 
 private fun shellUiState(

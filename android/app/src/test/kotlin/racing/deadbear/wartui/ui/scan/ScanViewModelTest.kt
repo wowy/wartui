@@ -50,6 +50,7 @@ import racing.deadbear.wartui.platform.permissions.LocationPrompter
 import racing.deadbear.wartui.platform.permissions.NotificationPrompter
 import racing.deadbear.wartui.platform.permissions.PermissionGate
 import racing.deadbear.wartui.platform.permissions.PermissionState
+import racing.deadbear.wartui.platform.permissions.SkippedMessages
 import racing.deadbear.wartui.platform.permissions.SystemScreens
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -60,6 +61,10 @@ class ScanViewModelTest {
     @Mock private lateinit var gate: PermissionGate
 
     @Mock private lateinit var screens: SystemScreens
+
+    /** Read wherever a test reaches the prompter's message, which not every test does. */
+    @Mock(strictness = Mock.Strictness.LENIENT)
+    private lateinit var skipped: SkippedMessages
 
     private val dispatcher = StandardTestDispatcher()
 
@@ -87,7 +92,8 @@ class ScanViewModelTest {
     private fun viewModel(models: MutableStateFlow<AppModel>): ScanViewModel {
         whenever(core.models).thenReturn(models)
         whenever(gate.state).thenReturn(permissions)
-        notifications = NotificationPrompter(gate)
+        whenever(skipped.skipped).thenReturn(MutableStateFlow(emptySet()))
+        notifications = NotificationPrompter(gate, skipped)
         return ScanViewModel(
             core,
             gate,
@@ -170,16 +176,17 @@ class ScanViewModelTest {
         }
 
     @Test
-    fun `scan view model starts capture and asks no notifications when operator answers not now`() =
+    fun `scan view model starts capture and asks no notifications when operator answers no thanks`() =
         runTest(dispatcher) {
             permissions.value = PermissionState(Grant.Granted, Grant.Granted, Grant.NotAsked)
 
             viewModel(idle).startWifi()
             advanceUntilIdle()
-            notifications.notNow()
+            notifications.noThanks()
             advanceUntilIdle()
 
             verify(core).send(WartuiIntent.Scan(ScanIntent.Start(bluetooth = false, utcOffsetS = OFFSET_S)))
+            verify(skipped).skip(AppPermission.Notifications)
             verifyBlocking(gate, never()) { request(AppPermission.Notifications) }
         }
 

@@ -189,7 +189,11 @@ fun Shell(
                     .padding(horizontal = 16.dp, vertical = 8.dp),
         )
         if (header.explainingNotifications) {
-            NotificationsWhySheet(onContinue = shell::continueNotifications, onNotNow = shell::notNowNotifications)
+            NotificationsWhySheet(
+                onContinue = shell::continueNotifications,
+                onNoThanks = shell::noThanksNotifications,
+                onDismiss = shell::dismissNotifications,
+            )
         }
     }
 }
@@ -413,6 +417,7 @@ private fun SettingsRoute(
                 onCancelFormat = settings::cancelFormat,
                 onApply = settings::apply,
                 onDiscard = settings::discard,
+                onShowSkippedMessages = settings::showSkippedMessages,
             ),
     )
 }
