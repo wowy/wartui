@@ -216,9 +216,12 @@
     <string name="map_bench_merged">merged</string>
     <string name="map_bench_hidden">hidden</string>
 
-    <!-- The capture's notification: its channel, its title before the first model, its text and its action. -->
-    <string name="capture_channel">Capture</string>
-    <string name="capture_starting">capture starting</string>
+    <!-- The service's notification: its channel, and its title before it has a notice of a capture or an update. -->
+    <string name="service_channel">Captures and updates</string>
+    <string name="service_starting">Wartui starting</string>
+    <!-- An update's title when the core gives no step; the core words the step and the line under it. -->
+    <string name="update_notice_title">updating</string>
+    <!-- A capture's notification: its text and its action. -->
     <!-- The unique AP count, about as the Scan tab's, and the position line: ~1,204 APs · pos ±4 m. -->
     <string name="capture_text">~%1$,d APs · %2$s</string>
     <!-- The same with the unique Bluetooth count, when the capture scans Bluetooth: ~1,204 APs · ~312 BT · pos ±4 m. -->

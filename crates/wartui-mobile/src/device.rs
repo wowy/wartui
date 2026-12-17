@@ -116,6 +116,13 @@ pub struct UpdateRunning {
     pub stop_lock: Option<TextLine>,
     /// The device's line, labeled `device`, once its step starts.
     pub device: Option<NodeUpdate>,
+    /// The notification's line under the step. In the device step the device's line
+    /// (`0.6.0 -> 0.7.0  41%`); in the nodes step how many of the chosen nodes are done and the
+    /// lowest percent still being sent (`2 of 7 done, 41%`), or the count alone once no node is
+    /// being sent anything (`2 of 7 done`). `None` in a step whose title says it all: downloading,
+    /// reconnecting, listening. A `String`, as `ScanModel.notice_position` is: a notification has
+    /// no tone.
+    pub notice_line: Option<String>,
 }
 
 /// A node's line while an update runs.
@@ -1458,6 +1465,7 @@ mod tests {
                 line: TextLine::new("3.0.0 -> 3.1.2  confirmed", Tone::Text),
                 percent: None,
             }),
+            notice_line: None,
         };
         let device = TextLine::new(update_words::device_confirmed(Version::new(3, 1, 2)), Tone::Ok);
         let outcome = UpdateOutcome::said(TextLine::new("7 nodes updated", Tone::Ok))

@@ -37,6 +37,7 @@ import racing.deadbear.wartui.core.TextLine
 import racing.deadbear.wartui.core.Tone
 import racing.deadbear.wartui.core.WartuiIntent
 import racing.deadbear.wartui.platform.permissions.Grant
+import racing.deadbear.wartui.platform.permissions.NotificationPrompter
 import racing.deadbear.wartui.platform.permissions.PermissionGate
 import racing.deadbear.wartui.platform.permissions.PermissionState
 import racing.deadbear.wartui.platform.permissions.SystemPrompts
@@ -301,7 +302,7 @@ class UsbAutoConnectTest {
     private fun viewModel(gate: UsbGate): DeviceViewModel {
         val permissions = mock<PermissionGate>()
         whenever(permissions.state).thenReturn(MutableStateFlow(PermissionState(Grant.Granted, Grant.NotAsked, Grant.NotAsked)))
-        return DeviceViewModel(core, permissions, gate, mock())
+        return DeviceViewModel(core, permissions, NotificationPrompter(permissions), gate, mock())
     }
 
     /** The operator makes [choice] on the Device tab while a granted device at launch is attached. */

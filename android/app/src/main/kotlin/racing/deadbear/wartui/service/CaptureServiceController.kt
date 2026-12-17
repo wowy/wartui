@@ -24,24 +24,30 @@ interface ServiceStarter {
 
 /**
  * Keeps the capture service running while the app core wants keeping alive and some service type
- * is permitted, and its notification current.
+ * is permitted, and its notification current. The core wants it through a capture and through an
+ * update, and the stage decides the types and the notification's form.
  *
  * It follows the grants as well as the model. Start sends its intent before the location dialog
  * answers, so the model wants keeping alive while the dialog is still up: the service starts, or
  * gains location, once the grant arrives. The gate's state changes only on a request's answer or
- * on the activity's resume, and the link's kind only on the operator's connect, so every start
- * comes while the app is visible, as Android requires. `wants` and the link's kind are read from
- * one model, so the types never mix two.
+ * on the activity's resume, the link's kind only on the operator's connect, and the types follow
+ * the stage only where the operator starts a capture or an update, so every start comes while the
+ * app is visible, as Android requires. `wants`, the link's kind and the stage are read from one
+ * model, so the types never mix two. A stage change that leaves the types as they are restarts
+ * nothing.
+ *
+ * Each start primes the notifier first, so the service's first notification already has the
+ * stage's form rather than a placeholder with the wrong tap and actions.
  *
  * A refused service is stopped with its notifier, and not started again as the same types: the
  * same grants would be refused again. It starts again when the permitted types change, or with
- * the next capture.
+ * the next capture or update.
  */
 class CaptureServiceController(
     models: StateFlow<AppModel>,
     permissions: StateFlow<PermissionState>,
     private val starter: ServiceStarter,
-    private val notifier: CaptureNotifier,
+    private val notifier: ServiceNotifier,
     scope: CoroutineScope,
 ) {
     // Read and written by [job] alone.
@@ -52,12 +58,16 @@ class CaptureServiceController(
     /** The controller's loop. It ends only when its scope is cancelled. */
     val job: Job =
         scope.launch {
-            combine(models.map { it.wants.keepAlive to it.link.kind }, permissions, starter.refused) { (keepAlive, link), state, refused ->
-                Triple(keepAlive, serviceTypes(state, link), refused)
+            combine(models.map { Triple(it.wants.keepAlive, it.link.kind, it.stage) }, permissions, starter.refused) {
+                (keepAlive, link, stage),
+                state,
+                refused,
+                ->
+                Triple(keepAlive, serviceTypes(state, link, stage), refused)
             }.distinctUntilChanged()
                 .collect { (keepAlive, types, refused) ->
                     if (!keepAlive) {
-                        // The next capture tries afresh.
+                        // The next capture or update tries afresh.
                         refusedTypes = null
                         stop()
                         return@collect
@@ -70,6 +80,7 @@ class CaptureServiceController(
                         stop()
                     } else if (types != refusedTypes) {
                         if (types != running) {
+                            notifier.prime()
                             starter.start(types)
                             running = types
                         }

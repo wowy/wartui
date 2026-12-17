@@ -65,7 +65,7 @@ use wartui_bridge::pipe::Radio;
 use wartui_bridge::remember::BridgeMemory;
 use wartui_bridge::spec::BridgeSpec;
 use wartui_bridge::{BridgeCore, BridgeInfo, LinkHandle};
-use wartui_core::ota::Outcome;
+use wartui_core::ota::{Outcome, Phase};
 use wartui_proto::bus::{Board, NodeBoard};
 use wartui_proto::link::BRIDGE_VERSION;
 use wartui_proto::mac::Mac;
@@ -282,7 +282,10 @@ pub(crate) async fn run(
     let said = |text: &str, tone| said(text, tone).with_device(device.clone());
 
     let board = bridge.as_ref().map_or(NodeBoard::NoCarrier, |bridge| bridge.node_board);
-    progress.send_modify(|running| running.step = step(words::LISTENING));
+    progress.send_modify(|running| {
+        running.step = step(words::LISTENING);
+        running.notice_line = None;
+    });
     let heard = tokio::select! {
         heard = nodes::listen(&mut link, LISTEN_FOR) => heard,
         () = stopped(&mut stop) => {
@@ -341,6 +344,7 @@ async fn device_step(
     progress.send_modify(|running| {
         running.step = step(words::UPDATING_DEVICE);
         running.device = Some(line.shown());
+        running.notice_line = Some(line.text());
     });
     tracing::info!(?from, to = %BRIDGE_VERSION, "updating the device");
     let say = |said: bridge::Progress| {
@@ -356,10 +360,12 @@ async fn device_step(
         let Some((state, percent)) = words::device_progress(&said) else { return };
         (line.state, line.percent) = (state, percent);
         let shown = line.shown();
+        let text = line.text();
         let locks = said == bridge::Progress::Installing;
         progress.send_if_modified(|running| {
             let changed = running.device.as_ref() != Some(&shown) || locks;
             running.device = Some(shown);
+            running.notice_line = Some(text);
             if locks {
                 running.stop_lock = Some(TextLine::new(words::STOP_LOCKED, Tone::Hint));
             }
@@ -403,7 +409,10 @@ async fn device_step(
         bridge::Updated::Installed => TextLine::new(words::device_confirmed(version), Tone::Ok),
         bridge::Updated::AlreadyCurrent => {
             line.state = words::action(Action::Same(version), None);
-            progress.send_modify(|running| running.device = Some(line.shown()));
+            progress.send_modify(|running| {
+                running.device = Some(line.shown());
+                running.notice_line = Some(line.text());
+            });
             TextLine::new(words::device_current(version), Tone::Hint)
         }
     };
@@ -426,11 +435,16 @@ struct DeviceLine {
 }
 
 impl DeviceLine {
+    /// The line's text: `0.6.0 -> 0.7.0  41%`. The notification's line too.
+    fn text(&self) -> String {
+        format!("{}  {}", self.versions, self.state)
+    }
+
     /// The line as the model shows it.
     fn shown(&self) -> NodeUpdate {
         NodeUpdate {
             label: words::DEVICE.to_owned(),
-            line: TextLine::new(format!("{}  {}", self.versions, self.state), Tone::Text),
+            line: TextLine::new(self.text(), Tone::Text),
             percent: self.percent,
         }
     }
@@ -507,6 +521,7 @@ pub(crate) fn downloading() -> UpdateRunning {
         nodes: Vec::new(),
         stop_lock: None,
         device: None,
+        notice_line: None,
     }
 }
 
@@ -545,6 +560,10 @@ struct NodeLine {
     state: String,
     tone: Tone,
     percent: Option<u8>,
+    /// The plan updates it.
+    chosen: bool,
+    /// Its update is done.
+    done: bool,
 }
 
 impl Nodes {
@@ -564,6 +583,8 @@ impl Nodes {
                     state: words::action(row.action, row.image),
                     tone: if chosen { Tone::Text } else { Tone::Hint },
                     percent: None,
+                    chosen,
+                    done: false,
                 }
             })
             .collect();
@@ -579,6 +600,7 @@ impl Nodes {
                 let (state, percent) = words::phase(*progress);
                 let changed = line.state != state || line.percent != percent;
                 (line.state, line.percent) = (state, percent);
+                line.done |= progress.phase == Phase::Done;
                 changed
             }
             Progress::FleetEnded { outcomes } => {
@@ -586,6 +608,7 @@ impl Nodes {
                     if let Some(line) = self.line(node) {
                         line.state = words::node_outcome(outcome);
                         line.percent = None;
+                        line.done = matches!(outcome, Outcome::Done(_));
                         line.tone = match outcome {
                             Outcome::Done(_) => Tone::Ok,
                             Outcome::Failed(_) => Tone::Fault,
@@ -631,7 +654,16 @@ impl Nodes {
                 percent: line.percent,
             })
             .collect();
-        UpdateRunning { step, nodes, stop_lock: None, device: self.device.clone() }
+        let chosen = self.lines.iter().filter(|line| line.chosen).count();
+        let done = self.lines.iter().filter(|line| line.chosen && line.done).count();
+        let percent = self.lines.iter().filter_map(|line| line.percent).min();
+        UpdateRunning {
+            step,
+            nodes,
+            stop_lock: None,
+            device: self.device.clone(),
+            notice_line: Some(words::nodes_notice(done, chosen, percent)),
+        }
     }
 }
 
@@ -642,6 +674,7 @@ mod tests {
     use futures_util::stream::BoxStream;
     use wartui_bridge::pipe::{Connected, RadioError, RadioTraits, Recalled, Sighting};
     use wartui_bridge::sim::{SimConfig, SimTransport};
+    use wartui_proto::bus::{Capabilities, Slot, Version};
 
     use super::*;
 
@@ -795,6 +828,62 @@ mod tests {
         let device = updated.outcome.device.map(|line| line.text);
         assert_eq!(device, Some(words::device_current(BRIDGE_VERSION)));
         updated.link.expect("the link given back").close().await;
+    }
+
+    /// A plan's row for the node at `last` in slot `index` of bus A, on 0.1.0, doing `action`.
+    fn row(last: u8, index: u8, action: Action) -> Row {
+        let caps = Capabilities {
+            version: Version::new(0, 1, 0),
+            board: Board::Esp32c5,
+            five_ghz: true,
+            trial: false,
+        };
+        let target =
+            nodes::Target { node: [0x02, 0, 0, 0, 0, last], caps, slot: Slot::new(0, index) };
+        Row { target, image: Some(Version::new(0, 2, 0)), action }
+    }
+
+    /// Where a node's session stands: `phase`, with `acked` of 100 bytes held.
+    fn node(last: u8, phase: Phase, acked: u32) -> Progress {
+        let progress = wartui_core::ota::Progress { phase, acked, total: 100 };
+        Progress::Node { node: [0x02, 0, 0, 0, 0, last], progress }
+    }
+
+    /// The notification's line of `nodes` at the nodes step.
+    fn notice(nodes: &mut Nodes) -> Option<String> {
+        nodes.running(step(&words::sending(2))).notice_line
+    }
+
+    #[test]
+    fn nodes_notice_line_counts_done_of_chosen_nodes_when_rows_are_skipped() {
+        let same = Action::Same(Version::new(0, 2, 0));
+        let rows = [row(1, 0, Action::Update), row(2, 1, Action::Confirm), row(3, 2, same)];
+        let mut nodes = Nodes::of(&rows, NodeBoard::Carrier14, None);
+        assert_eq!(notice(&mut nodes).as_deref(), Some("0 of 2 done"));
+        nodes.take(&node(2, Phase::Done, 100));
+        assert_eq!(notice(&mut nodes).as_deref(), Some("1 of 2 done"));
+        let ended = vec![([0x02, 0, 0, 0, 0, 1], Outcome::Done(Version::new(0, 2, 0)))];
+        nodes.take(&Progress::FleetEnded { outcomes: ended });
+        assert_eq!(notice(&mut nodes).as_deref(), Some("2 of 2 done"));
+    }
+
+    #[test]
+    fn nodes_notice_line_takes_lowest_percent_when_nodes_are_sent_their_image() {
+        let rows = [row(1, 0, Action::Update), row(2, 1, Action::Update)];
+        let mut nodes = Nodes::of(&rows, NodeBoard::Carrier14, None);
+        nodes.take(&node(1, Phase::Streaming, 63));
+        nodes.take(&node(2, Phase::Streaming, 41));
+        assert_eq!(notice(&mut nodes).as_deref(), Some("0 of 2 done, 41%"));
+    }
+
+    #[test]
+    fn nodes_notice_line_drops_percent_when_no_node_is_sent_its_image() {
+        let rows = [row(1, 0, Action::Update), row(2, 1, Action::Update)];
+        let mut nodes = Nodes::of(&rows, NodeBoard::Carrier14, None);
+        nodes.take(&node(1, Phase::Streaming, 63));
+        nodes.take(&node(1, Phase::Committing, 100));
+        nodes.take(&node(2, Phase::AwaitConfirm, 100));
+        assert_eq!(notice(&mut nodes).as_deref(), Some("0 of 2 done"));
     }
 
     #[tokio::test(start_paused = true)]

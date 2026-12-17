@@ -29,6 +29,7 @@ import racing.deadbear.wartui.core.UpdateOffer
 import racing.deadbear.wartui.core.WartuiIntent
 import racing.deadbear.wartui.platform.permissions.AppPermission
 import racing.deadbear.wartui.platform.permissions.Grant
+import racing.deadbear.wartui.platform.permissions.NotificationPrompter
 import racing.deadbear.wartui.platform.permissions.PermissionGate
 import racing.deadbear.wartui.platform.permissions.SystemScreens
 import racing.deadbear.wartui.platform.usb.UsbGate
@@ -47,6 +48,8 @@ import racing.deadbear.wartui.platform.usb.UsbState
  * ask for Bluetooth while it was never asked, then send their intent whatever the answer: a
  * refusal comes back as the model's problem, which offers ALLOW BLUETOOTH. Nothing here asks for
  * location, which waits for Start or the Map tab (`LocationPrompter`), and SIMULATE asks nothing.
+ * UPDATE's YES asks for notifications through [notifications] once it sends the update, as Start
+ * does, so the update's notification shows in the shade.
  * Nothing is sent at construction either: the core connects a remembered device itself, and
  * `UsbAutoConnect` a device on USB that is granted already, for the process rather than this tab.
  *
@@ -71,6 +74,7 @@ import racing.deadbear.wartui.platform.usb.UsbState
 class DeviceViewModel(
     private val core: AppCore,
     private val gate: PermissionGate,
+    private val notifications: NotificationPrompter,
     private val usb: UsbGate,
     private val screens: SystemScreens,
     private val debug: Boolean = BuildConfig.DEBUG,
@@ -240,7 +244,9 @@ class DeviceViewModel(
         local.update { it.copy(asked = null) }
         // The offer may have gone or locked since the ask, or the stage moved on, before the
         // model's update reached it.
-        if (core.models.value.stage == asked.at && offered() != null) send(DeviceIntent.Update)
+        if (core.models.value.stage != asked.at || offered() == null) return
+        send(DeviceIntent.Update)
+        viewModelScope.launch { notifications.onAction() }
     }
 
     /** Ask first: STOP takes a tap only while the model gives it no lock. */

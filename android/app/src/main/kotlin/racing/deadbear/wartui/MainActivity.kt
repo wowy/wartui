@@ -119,7 +119,7 @@ class MainActivity : ComponentActivity() {
     private fun Tabs(core: AppCore) {
         val shell = viewModel { ShellViewModel(core, app.prompter) }
         val scan = viewModel { ScanViewModel(core, permissions, app.screens, app.prompter, app.notifications, app.serviceStarter.refused) }
-        val device = viewModel { DeviceViewModel(core, permissions, app.usb, app.screens) }
+        val device = viewModel { DeviceViewModel(core, permissions, app.notifications, app.usb, app.screens) }
         val map = viewModel { MapViewModel(core, app.phonePrefs, app.tileCache, Dispatchers.Default) }
         val settings = viewModel { SettingsViewModel(core, app.phonePrefs, app.tileCache) }
         val captures = viewModel { CapturesViewModel(core, app.androidFiles) }
@@ -134,6 +134,10 @@ class MainActivity : ComponentActivity() {
                 NotificationTap.Stop -> {
                     shell.show(Tab.Scan)
                     scan.stop()
+                }
+
+                NotificationTap.Device -> {
+                    shell.show(Tab.Device)
                 }
 
                 null -> {

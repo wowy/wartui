@@ -301,10 +301,12 @@ async fn app_update_device_brings_device_then_nodes_to_release_when_both_are_beh
     offered(&app).await;
 
     app.send(update()).expect("the app takes it");
-    // The device's step runs with no node line.
+    // The device's step runs with no node line, and the notification reads the device's line.
     let model = until(&app, |model| device_line(model).is_some()).await.value;
     let running = model.device.update.running.expect("an update running");
     assert!(running.nodes.is_empty(), "{running:?}");
+    let device = running.device.as_ref().map(|device| device.line.text.clone());
+    assert_eq!(running.notice_line, device, "{running:?}");
     // By the time a node's line shows, the device's step is done.
     let model = until(&app, |model| {
         let running = model.device.update.running.as_ref();
@@ -664,6 +666,9 @@ async fn app_update_sends_nothing_when_stopped_during_download() {
     app.send(update()).expect("the app takes it");
     let model = until(&app, |model| model.device.update.running.is_some()).await;
     assert_eq!(model.value.stage, Stage::Updating);
+    // The step's title says it all, so the notification has no line under it.
+    let running = model.value.device.update.running.expect("an update running");
+    assert_eq!(running.notice_line, None, "{running:?}");
 
     app.send(stop_update()).expect("the app takes it");
     let (stage, outcome) = ended(&app).await;
@@ -674,6 +679,41 @@ async fn app_update_sends_nothing_when_stopped_during_download() {
     assert_eq!(outcome.line.text, words::STOPPED_NOTHING_SENT);
     let model = offered(&app).await;
     assert!(model.value.device.update.running.is_none());
+    app.shutdown().await;
+}
+
+/// How many nodes `line` reads done, when it reads `2 of {chosen} done` or `2 of {chosen} done, 41%`.
+fn done_of(line: &str, chosen: usize) -> Option<usize> {
+    let (done, rest) = line.split_once(" of ")?;
+    let rest = rest.strip_prefix(&format!("{chosen} done"))?;
+    let percent = rest.strip_prefix(", ").and_then(|rest| rest.strip_suffix('%'));
+    if !rest.is_empty() && !percent.is_some_and(|percent| percent.parse::<u8>().is_ok()) {
+        return None;
+    }
+    done.parse().ok()
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_update_counts_chosen_nodes_in_notice_line_when_nodes_step_runs() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (base, serving) = release::serve(release::whole(), 2);
+    let app = idle_behind(dir.path(), &base, 3).await;
+    app.send(update()).expect("the app takes it");
+    let model = until(&app, |model| {
+        let running = model.device.update.running.as_ref();
+        running.is_some_and(|running| !running.nodes.is_empty())
+    })
+    .await
+    .value;
+    let running = model.device.update.running.expect("an update running");
+    let line = running.notice_line.clone().expect("a notification line");
+    // Progress coalesces on the paused clock, so any count of the three may be done.
+    assert!(done_of(&line, 3).is_some_and(|done| done <= 3), "{line}");
+
+    let (stage, outcome) = ended(&app).await;
+    assert_eq!(stage, Stage::Idle);
+    assert_eq!(outcome.line.text, "3 nodes updated", "{outcome:?}");
+    serving.join().expect("the release was served");
     app.shutdown().await;
 }
 

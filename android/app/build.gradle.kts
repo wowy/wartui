@@ -223,6 +223,7 @@ dependencies {
     debugImplementation(libs.compose.ui.test.manifest)
 
     testImplementation(libs.jupiter.api)
+    testImplementation(libs.jupiter.params)
     testImplementation(libs.coroutines.test)
     testImplementation(libs.mockito.core)
     testImplementation(libs.mockito.junit.jupiter)

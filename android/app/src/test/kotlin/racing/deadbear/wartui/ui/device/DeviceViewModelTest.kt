@@ -58,6 +58,7 @@ import racing.deadbear.wartui.core.UpdateRunning
 import racing.deadbear.wartui.core.WartuiIntent
 import racing.deadbear.wartui.platform.permissions.AppPermission
 import racing.deadbear.wartui.platform.permissions.Grant
+import racing.deadbear.wartui.platform.permissions.NotificationPrompter
 import racing.deadbear.wartui.platform.permissions.PermissionGate
 import racing.deadbear.wartui.platform.permissions.PermissionState
 import racing.deadbear.wartui.platform.permissions.SystemScreens
@@ -103,7 +104,7 @@ class DeviceViewModelTest {
         whenever(core.models).thenReturn(models)
         whenever(gate.state).thenReturn(permissions)
         whenever(usb.state).thenReturn(port)
-        return DeviceViewModel(core, gate, usb, screens, debug).also { advanceUntilIdle() }
+        return DeviceViewModel(core, gate, NotificationPrompter(gate), usb, screens, debug).also { advanceUntilIdle() }
     }
 
     /** The gate reads Bluetooth as [grant]. Location stays never asked throughout. */
@@ -1177,6 +1178,50 @@ class DeviceViewModelTest {
             advanceUntilIdle()
 
             verify(core, never()).send(any())
+        }
+
+    @Test
+    fun `device view model asks for notifications when update is confirmed and never asked`() =
+        runTest(dispatcher) {
+            whenever { gate.request(AppPermission.Notifications) }.thenReturn(Grant.Granted)
+            val device = viewModel(offering(update(offer = updateOffer())))
+
+            device.update()
+            device.confirmUpdate()
+            advanceUntilIdle()
+
+            sent(DeviceIntent.Update)
+            verifyBlocking(gate) { request(AppPermission.Notifications) }
+        }
+
+    @Test
+    fun `device view model asks no notifications when update is confirmed and grant was answered`() =
+        runTest(dispatcher) {
+            permissions.value = PermissionState(Grant.Granted, Grant.NotAsked, Grant.Denied)
+            val device = viewModel(offering(update(offer = updateOffer())))
+
+            device.update()
+            device.confirmUpdate()
+            advanceUntilIdle()
+
+            sent(DeviceIntent.Update)
+            verifyBlocking(gate, never()) { request(any()) }
+        }
+
+    @Test
+    fun `device view model asks no notifications when confirm is refused because offer has gone`() =
+        runTest(dispatcher) {
+            val device = viewModel(offering(update(offer = updateOffer())))
+            device.update()
+            advanceUntilIdle()
+
+            models.value = offering(update())
+            // YES lands before the ViewModel collects the change, so the tap reads the offer itself.
+            device.confirmUpdate()
+            advanceUntilIdle()
+
+            verify(core, never()).send(any())
+            verifyBlocking(gate, never()) { request(any()) }
         }
 
     @Test

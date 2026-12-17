@@ -195,12 +195,17 @@ fun updateOffer(lock: TextLine? = null): UpdateOffer =
     )
 
 /** An update sending the nodes their firmware, STOP open unless a test gives its [stopLock]. */
-fun updateRunning(stopLock: TextLine? = null): UpdateRunning =
+fun updateRunning(
+    stopLock: TextLine? = null,
+    step: TextLine = TextLine("updating 13 nodes", Tone.HINT),
+    noticeLine: String? = "0 of 13 done, 41%",
+): UpdateRunning =
     UpdateRunning(
-        step = TextLine("updating 13 nodes", Tone.HINT),
+        step = step,
         nodes = listOf(NodeUpdate(label = "N1", line = TextLine("0.1.0 -> 0.2.0  41%", Tone.TEXT), percent = 41u)),
         stopLock = stopLock,
         device = null,
+        noticeLine = noticeLine,
     )
 
 /** An update that ended with one node failed. */

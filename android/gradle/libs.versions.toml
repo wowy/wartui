@@ -49,6 +49,7 @@ annotation = { module = "androidx.annotation:annotation", version.ref = "annotat
 androidx-core = { module = "androidx.core:core", version.ref = "androidx-core" }
 jupiter-api = { module = "org.junit.jupiter:junit-jupiter-api", version.ref = "jupiter" }
 jupiter-engine = { module = "org.junit.jupiter:junit-jupiter-engine", version.ref = "jupiter" }
+jupiter-params = { module = "org.junit.jupiter:junit-jupiter-params", version.ref = "jupiter" }
 androidx-test-runner = { module = "androidx.test:runner", version.ref = "androidx-test-runner" }
 # The `android-junit` plugin's Compose extension, released with the plugin and at its version.
 android-test-compose = { module = "de.mannodermaus.junit5:android-test-compose", version.ref = "android-junit" }

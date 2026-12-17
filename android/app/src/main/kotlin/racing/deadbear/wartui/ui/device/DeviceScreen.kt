@@ -1120,7 +1120,7 @@ private fun DeviceUpdateConfirmPreview() {
 @Composable
 private fun DeviceUpdateDownloadingPreview() {
     val step = line("downloading the release", CoreTone.HINT)
-    DevicePreview(updating(UpdateRunning(step = step, nodes = emptyList(), stopLock = null, device = null)))
+    DevicePreview(updating(UpdateRunning(step = step, nodes = emptyList(), stopLock = null, device = null, noticeLine = null)))
 }
 
 @Preview(widthDp = 411, heightDp = 860)
@@ -1128,7 +1128,9 @@ private fun DeviceUpdateDownloadingPreview() {
 private fun DeviceUpdateDeviceStepPreview() {
     val step = line("updating the device", CoreTone.HINT)
     val device = updateRow("device", "0.6.0 -> 0.7.0  41%", percent = 41u)
-    DevicePreview(updating(UpdateRunning(step = step, nodes = emptyList(), stopLock = null, device = device)))
+    DevicePreview(
+        updating(UpdateRunning(step = step, nodes = emptyList(), stopLock = null, device = device, noticeLine = "0.6.0 -> 0.7.0  41%")),
+    )
 }
 
 @Preview(widthDp = 411, heightDp = 860)
@@ -1146,6 +1148,7 @@ private fun DeviceUpdateNodesStepPreview() {
             nodes = nodes,
             stopLock = null,
             device = updateRow("device", "0.6.0 -> 0.7.0  confirmed", CoreTone.OK),
+            noticeLine = "1 of 13 done, 41%",
         )
     DevicePreview(updating(running))
 }
@@ -1159,6 +1162,7 @@ private fun DeviceUpdateStopLockedPreview() {
             nodes = emptyList(),
             stopLock = line("the device is installing its new firmware: the update runs to its end", CoreTone.HINT),
             device = updateRow("device", "0.6.0 -> 0.7.0  installing"),
+            noticeLine = "0.6.0 -> 0.7.0  installing",
         )
     DevicePreview(updating(running))
 }
