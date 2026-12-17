@@ -29,10 +29,6 @@
 //!
 //! A phone has room, so no line is cut to a width, and any character may be drawn.
 //!
-//! **Names the binding already uses stay free.** UniFFI's names are one flat set per crate, and
-//! `wartui-ffi` exports a `Line`, a `LinkKind` and a `BridgeNearby` of its own, so this crate's are
-//! [`TextLine`] and [`LinkOver`].
-//!
 //! It names no UniFFI and no desktop I/O crate, which CI checks (`.github/workflows/wartui.yml`).
 
 pub mod app;

@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use wartui_core::feed::{FeedLoss, FeedView, FixFeed, LocationFix, MAX_ACCURACY_M, Pushed};
-use wartui_core::health::{Health, HealthReader};
+use wartui_core::health::Health;
 use wartui_core::position::DEFAULT_MAX_AGE;
 use wartui_core::runtime::now;
 
@@ -191,12 +191,6 @@ impl HealthFeed {
 }
 
 impl HealthFeed {
-    /// What a capture reads the host's health through: a copy of the latest reading.
-    pub(crate) fn reader(&self) -> HealthReader {
-        let latest = Arc::clone(&self.latest);
-        Box::new(move || *latest.lock().unwrap_or_else(PoisonError::into_inner))
-    }
-
     /// The latest reading.
     #[must_use]
     pub fn latest(&self) -> Health {
@@ -209,13 +203,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn health_feed_reader_reads_latest_when_set_after_it_was_made() {
+    fn health_feed_reads_latest_when_set_after_it_was_made() {
         let feed = HealthFeed::new();
-        let mut read = feed.reader();
         let reading =
             Health { battery_mv: Some(3_900), battery_pct: Some(76), ..Health::default() };
         feed.set(reading);
-        assert_eq!(read(), reading);
+        assert_eq!(feed.latest(), reading);
     }
 
     /// A receiver's fix, mid-ocean, as one `GGA` sentence.

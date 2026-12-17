@@ -1,6 +1,6 @@
 [package]
 name = "wartui-ffi"
-description = "The UniFFI binding a wartui phone app loads: the app core, and the app layer's captures, settings and Bluetooth link, for Kotlin and Swift."
+description = "The UniFFI binding a wartui phone app loads: the app core, the settings stores it opens, and the phone's Bluetooth radio and USB port, for Kotlin and Swift."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -15,10 +15,10 @@ name = "wartui_ffi"
 crate-type = ["cdylib", "staticlib", "lib"]
 
 [features]
-# `WireSim`, a simulated bridge at the byte level, the uploads and release fetches sent to a local
-# listener, a node image that passes every check, and an app core over a simulated fleet a test
-# configures, for tests and the smoke programs. It turns on `wartui-app`'s fixtures and
-# `wartui-mobile`'s seams too. No shipped build enables it.
+# `WireSim`, a simulated bridge at the byte level, a release served on a local listener, and an
+# app core whose uploads and release fetches go to local listeners and whose simulated fleet is
+# behind or one a test configures, for tests and the smoke programs. It turns on `wartui-app`'s
+# fixtures and `wartui-mobile`'s seams too. No shipped build enables it.
 testing = ["wartui-app/testing", "wartui-mobile/testing"]
 
 [dependencies]
@@ -42,8 +42,6 @@ wartui-proto = { path = "../wartui-proto" }
 wartui-usb = { path = "../wartui-usb" }
 
 [dev-dependencies]
-# Reads an export back.
-flate2 = "1.1.10"
 tempfile = "3.27.0"
 # A test pauses the clock of an app core started on its runtime.
 tokio = { version = "1.53.1", features = ["test-util"] }

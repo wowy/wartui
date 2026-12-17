@@ -86,7 +86,7 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   the notes, a bridge a minor apart among them, each node's state, the planner, the receiver and a
   phone's location feed, the settings in force and the bridge's answers to a power-cycle and a
   format; beside it `receiver_rate`, the receiver's fix rate for the TUI's and the Pager's GPS
-  screens, outside `View` since the binding mirrors that) and `export` (a capture written as a
+  screens) and `export` (a capture written as a
   WiGLE CSV, and what a report calls its nodes) and
   `upload` (a capture sent to WDGWars and WiGLE: each site's body and cutoff, the operator's
   consent, the send and the job followed, and `upload::batch`, one capture or every capture's new
@@ -178,24 +178,28 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   (`BondStore`). Its tests join it to a TrouBLE peripheral over two virtual controllers
   (`tests/support`). It is the only host crate that names `trouble-host`, and no phone crate depends
   on it. `wartui-pager` runs on it over `UsbHci`, as its bench check does, `examples/link.rs`.
-- **`crates/wartui-ffi`** — the library a phone app loads: `wartui-app` and `wartui-mobile` through
-  UniFFI, for Kotlin and Swift. `App` (`src/app.rs`) is the app core, which a phone app drives with
-  intents and draws from its models, the Device tab's UPDATE included and the Map tab's KEEP FOR
-  OFFLINE (`MapIntent.keepOffline` and `cancelKeepOffline`), and asks for the territory cells in
-  its map view with `territoryCells`. `AppConfig.dataDir` holds
-  what the app keeps that is not a capture: the territory cache `territories.db`, and UPDATE's
-  release images. The crate and its generator are the only crates that name UniFFI: the app's types stay free of it and cross as remote declarations here, which repeat each
-  field list, so a field added on one side only fails to compile. It holds no hand-written
-  `unsafe`. Everything it spawns runs on its one tokio runtime, and no exported function blocks on
-  it. A call into the phone's code returns at once and fails as a value, so the phone's Bluetooth
-  stack answers each request later, by its id (`src/radio.rs`, an adapter under `pipe::Radio`'s
-  contract). `UsbPorts` (`src/usb.rs`) is the phone's USB port: the phone hands it a descriptor,
-  `wartui-usb`'s `FdPorts` drives the device behind it on Linux and Android, and the app core opens
-  it as a `pipe::Ports`. `smoke/run.sh` runs a capture through the generated Kotlin and Swift
-  (`crates/wartui-ffi/README.md`). `package/build.sh` makes what an app depends on, an Android AAR
-  (`:wartui-core`, in the Gradle project at the repository's `android/`) and the Swift package in
-  `swift/` over an XCFramework, each with a test that runs on an emulator or a simulator. Nothing
-  generated is committed.
+- **`crates/wartui-ffi`** — the library a phone app loads: `wartui-mobile`, the app core, through
+  UniFFI, for Kotlin and Swift, and what the phone gives it. `App` (`src/app.rs`) is the app core,
+  which a phone app drives with intents and draws from its models, the Device tab's UPDATE included
+  and the Map tab's KEEP FOR OFFLINE (`MapIntent.keepOffline` and `cancelKeepOffline`), and asks
+  for the territory cells in its map view with `territoryCells`. It carries nothing else an app
+  calls but the phone's side: the radio, the USB port, the settings stores, the location and
+  health feeds and the log. `AppConfig.dataDir` holds what the app keeps that is not a capture: the
+  territory cache `territories.db`, and UPDATE's release images. The crate and its generator are
+  the only crates that name UniFFI: the app's types stay free of it and cross as remote
+  declarations here, which repeat each field list, so a field added on one side only fails to
+  compile. It holds no hand-written `unsafe`. Everything it spawns runs on its one tokio runtime,
+  and no exported function blocks on it. A call into the phone's code returns at once and fails as
+  a value, so the phone's Bluetooth stack answers each request later, by its id (`src/radio.rs`,
+  an adapter under `pipe::Radio`'s contract). `UsbPorts` (`src/usb.rs`) is the phone's USB port:
+  the phone hands it a descriptor, `wartui-usb`'s `FdPorts` drives the device behind it on Linux
+  and Android, and the app core opens it as a `pipe::Ports`. `smoke/run.sh` drives the app core
+  through the generated Kotlin and Swift: an update of a fleet behind from a release served on the
+  machine, a capture, its export and its upload refused as test data, and a connect over a
+  loopback radio (`crates/wartui-ffi/README.md`). `package/build.sh` makes what an app depends on,
+  an Android AAR (`:wartui-core`, in the Gradle project at the repository's `android/`) and the
+  Swift package in `swift/` over an XCFramework, each with a test that runs on an emulator or a
+  simulator. Nothing generated is committed.
 - **`crates/wartui-bindgen`** — `uniffi-bindgen`, the generator that makes the binding's Kotlin and
   Swift, on `wartui-ffi`'s `uniffi`. It reads the built library and `uniffi.toml`, so it depends on
   nothing of the binding's, and building it for the host compiles none of that stack.

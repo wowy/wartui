@@ -6,18 +6,17 @@
 //! `wartui_app::settings::Split` keeps apart. [`Settings`] holds the app's settings over them. The
 //! text is the same TOML a desktop keeps in `wartui.toml`, so the rules are one.
 //!
-//! **One edit, two ways in.** A [`SettingsEdit`] is a settings screen's rows. In a capture
-//! `Session::apply` puts the moved rows in force and saves them; with none running
-//! [`Settings::save`] saves the rows the host holds. Both convert the edit the same way first, and
-//! a value the app's types or the excluded list's rules refuse is a [`SteerError`] with nothing
-//! sent or saved. What the save came to is a [`Saved`], typed as far as the app types it.
+//! **A save converts the edit first.** A [`SettingsEdit`] is a settings screen's rows, and
+//! [`Settings::save`] saves the rows the host holds. A value the app's types or the excluded list's
+//! rules refuse is a [`SteerError`] with nothing saved. What the save came to is a [`Saved`], typed
+//! as far as the app types it.
 //!
 //! **The phone's store fails as a value.** A [`StoreFailure`] reaches the app layer as an
 //! `io::Error` carrying its detail, as a file's failure does on a desktop. A store whose `place`
 //! throws is called [`UNNAMED_PLACE`] in what the app reports, since a place is only a name.
 
 use std::fmt;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::Arc;
 
 use wartui_app::settings::{
     self as app, ApiKeys, GPS_RATE_HZ, Invalid, Malformed, SSID_MAX_BYTES, SaveError,
@@ -25,12 +24,9 @@ use wartui_app::settings::{
 };
 use wartui_app::view::PlannerShown;
 use wartui_proto::fan::FanDuty;
-use wartui_proto::mac::{self, Mac};
+use wartui_proto::mac;
 use wartui_proto::plan::{ChannelPool, PlanSettings, SparseNodes};
 use wartui_proto::sd::SdSpeed;
-
-use crate::link::Inner as LinkInner;
-use crate::session::SteerError;
 
 /// What a store whose `place` throws is called.
 pub const UNNAMED_PLACE: &str = "settings";
@@ -151,7 +147,7 @@ fn at(malformed: &Malformed) -> Option<String> {
 }
 
 /// `error` and every source under it, joined.
-pub(crate) fn chain(error: &dyn std::error::Error) -> String {
+fn chain(error: &dyn std::error::Error) -> String {
     let mut text = error.to_string();
     let mut source = error.source();
     while let Some(cause) = source {
@@ -160,6 +156,23 @@ pub(crate) fn chain(error: &dyn std::error::Error) -> String {
         source = cause.source();
     }
     text
+}
+
+/// Why a settings edit was refused. Nothing is saved.
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+pub enum SteerError {
+    /// The fan duty is past [`settings_limits`]' `fan_duty_pct_max`.
+    #[error("fan duty {pct} is out of range")]
+    FanDuty { pct: u8 },
+    /// The sparse node count is outside 1 to [`settings_limits`]' `sparse_nodes_max`.
+    #[error("{count} sparse nodes is out of range")]
+    SparseNodes { count: u8 },
+    /// The receiver rate is outside [`settings_limits`]' range.
+    #[error("{hz} Hz is out of range")]
+    GpsRate { hz: u8 },
+    /// The first entry of the excluded list that cannot join it, and why.
+    #[error("SSID {ssid:?} cannot be excluded: {refusal:?}")]
+    ExcludedSsid { ssid: String, refusal: SsidRefusal },
 }
 
 /// A settings screen's rows, as the app's `SettingsEdit` takes them. Each row the bridge holds,
@@ -203,7 +216,7 @@ pub struct SettingsEdit {
 
 impl SettingsEdit {
     /// The app's edit, or the first value its types refuse.
-    pub(crate) fn into_app(self) -> Result<app::SettingsEdit, SteerError> {
+    fn into_app(self) -> Result<app::SettingsEdit, SteerError> {
         let fan = match self.fan_duty_pct {
             Some(pct) => Some(FanDuty::new(pct).ok_or(SteerError::FanDuty { pct })?),
             None => None,
@@ -243,7 +256,7 @@ impl SettingsEdit {
 }
 
 /// The first entry of `ssids` the excluded list's rules refuse, as a load would refuse it.
-pub(crate) fn check_excluded(ssids: &[String]) -> Result<(), SteerError> {
+fn check_excluded(ssids: &[String]) -> Result<(), SteerError> {
     for (index, ssid) in ssids.iter().enumerate() {
         app::check_excluded_ssid(ssid, &ssids[..index])
             .map_err(|refusal| SteerError::ExcludedSsid { ssid: ssid.clone(), refusal })?;
@@ -340,9 +353,6 @@ pub fn check_excluded_ssid(ssid: String, listed: Vec<String>) -> Option<SsidRefu
 #[derive(Debug, uniffi::Object)]
 pub struct Settings {
     inner: app::Settings,
-    /// The Bluetooth links opened with these settings, oldest first, read for the bridge a save
-    /// remembers. Never held across a call into phone code.
-    links: Mutex<Vec<Weak<LinkInner>>>,
 }
 
 #[uniffi::export]
@@ -396,49 +406,25 @@ impl Settings {
         }
     }
 
-    /// Save the rows the host holds, with no capture running. Rows a bridge holds are ignored,
-    /// once the edit converts. Turning remember on remembers the bridge an idle
-    /// [`Link`](crate::Link) opened with these settings has announced, in the same save; a link
-    /// in use at that moment has its bridge remembered when the next capture starts over it.
+    /// Save the rows the host holds. Rows a bridge holds are ignored, once the edit converts.
     ///
     /// # Errors
     /// A value the app's types refuse, or [`SteerError::ExcludedSsid`] for an excluded list the
     /// settings' rules refuse; then nothing is saved.
     pub fn save(&self, edit: SettingsEdit) -> Result<Saved, SteerError> {
         let edit = edit.into_app()?;
-        // Read before the save, which calls the phone's store with no lock of ours held.
-        let connected = self.connected();
-        Ok(self.inner.save(&edit, connected).into())
+        Ok(self.inner.save(&edit, None).into())
     }
 }
 
 impl Settings {
     fn holding(inner: app::Settings) -> Self {
-        Self { inner, links: Mutex::default() }
+        Self { inner }
     }
 
     /// The app's settings, shared with every capture that saves through them.
     pub(crate) fn app(&self) -> app::Settings {
         self.inner.clone()
-    }
-
-    /// Read `link` for the bridge a save remembers, dropping the links that have gone.
-    pub(crate) fn attach(&self, link: &Arc<LinkInner>) {
-        let mut links = self.links();
-        links.retain(|held| held.strong_count() > 0);
-        links.push(Arc::downgrade(link));
-    }
-
-    /// The bridge the most recently attached idle link has announced, if any has.
-    fn connected(&self) -> Option<Mac> {
-        let live: Vec<Arc<LinkInner>> =
-            self.links().iter().rev().filter_map(Weak::upgrade).collect();
-        live.iter().find_map(|link| link.announced_mac())
-    }
-
-    fn links(&self) -> MutexGuard<'_, Vec<Weak<LinkInner>>> {
-        // Each change is a whole push or retain, so a panic elsewhere leaves nothing torn.
-        self.links.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 

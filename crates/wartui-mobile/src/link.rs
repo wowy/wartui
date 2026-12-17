@@ -1,11 +1,11 @@
 //! Opening a link, and waiting for the bridge on it.
 //!
 //! **Bluetooth goes through the radio the phone handed over**, to the bridge named, else the one
-//! the settings remember, else the only one nearby, as the binding's `Link::bluetooth` opens it.
-//! The settings remember the bridge it connects to. Only a link the operator asked for may let the
-//! phone pair (`crate::flow`, § "Only the operator's Connect may pair"). The radio is the one `crate::app` holds to the
-//! scan budget (`crate::scan_budget`), so the transport's scan starts count against it, and the
-//! transport awaits `Radio::scan_slot` before it times each one.
+//! the settings remember, else the only one nearby. The settings remember the bridge it connects
+//! to. Only a link the operator asked for may let the phone pair (`crate::flow`, § "Only the
+//! operator's Connect may pair"). The radio is the one `crate::app` holds to the scan budget
+//! (`crate::scan_budget`), so the transport's scan starts count against it, and the transport
+//! awaits `Radio::scan_slot` before it times each one.
 //!
 //! **An update needs a link held to one device** (`crate::update`). A Bluetooth link opened to a
 //! device named or remembered is; one opened to the only device advertising is not, and the update

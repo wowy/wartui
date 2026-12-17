@@ -1,13 +1,23 @@
-// The binding end to end from Swift: a simulated capture steered and exported, its nodes updated
-// between captures, then one over a radio written here that loops back to a simulated bridge, the
-// first capture refused for upload as test data, and a capture the app core runs from intents.
-// Also the first example a phone developer reads: the loopback driver is shaped as a
-// `CBPeripheralDelegate` adapter is.
+// The binding end to end from Swift: the app core run from intents over a simulated fleet behind
+// this build, through an update from a release served on this machine, a capture, its export and
+// an upload refused as test data, then the app core over a radio written here that loops back to
+// a simulated bridge. Also the first example a phone developer reads: the loopback driver is
+// shaped as a `CBPeripheralDelegate` adapter is. Nothing here reaches a site off this machine.
 
 import Foundation
 
 /// The longest any wait takes, in seconds.
 let deadline: Double = 30
+
+/// The longest the update takes, in seconds. It listens 12 s for the nodes before it sends, and a
+/// run on a laptop takes 12 s in all, so this leaves a slow runner five times that.
+let updateDeadline: Double = 60
+
+/// The release the app's build names, which `ReleaseServer` serves.
+let tag = "v9.9.9"
+
+/// Where the upload sites are: a port nothing listens on, so nothing is sent anywhere.
+let nowhere = "http://127.0.0.1:9"
 
 /// The key the loopback radio knows its one bridge by.
 let peer = "loopback"
@@ -17,10 +27,12 @@ func fail(_ why: String) -> Never {
     exit(1)
 }
 
-/// Run `work`, failing the program if it takes longer than the deadline.
-func within<T>(_ what: String, _ work: () async throws -> T) async rethrows -> T {
-    let watchdog = DispatchWorkItem { fail("no \(what) within \(deadline) s") }
-    DispatchQueue.global().asyncAfter(deadline: .now() + deadline, execute: watchdog)
+/// Run `work`, failing the program if it takes longer than `seconds`.
+func within<T>(
+    _ what: String, seconds: Double = deadline, _ work: () async throws -> T
+) async rethrows -> T {
+    let watchdog = DispatchWorkItem { fail("no \(what) within \(seconds) s") }
+    DispatchQueue.global().asyncAfter(deadline: .now() + seconds, execute: watchdog)
     defer { watchdog.cancel() }
     return try await work()
 }
@@ -169,205 +181,11 @@ final class LoopbackDriver: RadioDriver, @unchecked Sendable {
     func close(peer: String, unsubscribe: Bool) {}
 }
 
-/// Counts the steps a node update reports.
-final class Counting: NodeUpdateListener, @unchecked Sendable {
-    private let lock = NSLock()
-    private var calls = 0
-
-    func progress(progress: NodeUpdateProgress) {
-        lock.lock()
-        calls += 1
-        lock.unlock()
-    }
-
-    var count: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return calls
-    }
-}
-
-/// Follow `session`'s views until `done` holds for one, within the deadline.
-func until(_ session: Session, _ what: String, _ done: (View) -> Bool) async -> View {
-    await within(what) {
-        var viewed = await session.nextView(after: 0)
-        while let shown = viewed, !done(shown.view) {
-            viewed = await session.nextView(after: shown.seq)
-        }
-        guard let shown = viewed else { fail("the capture ended waiting for \(what)") }
-        return shown.view
-    }
-}
-
-/// What a settings screen holds before the operator moves a row: nothing to send.
-func unmoved(_ settings: Settings, _ view: View?) -> SettingsEdit {
-    let saved = settings.saved()
-    return SettingsEdit(
-        rememberBridge: saved.rememberBridge,
-        waitForFix: saved.waitForFix,
-        apiKeys: saved.apiKeys,
-        excludedSsids: view?.settings.excludedSsids ?? saved.excludedSsids
-    )
-}
-
-func capture(_ db: URL) -> CaptureConfig {
-    CaptureConfig(
-        dbPath: db.path,
-        notes: nil,
-        recordRaw: false,
-        build: HostBuild(hostVersion: "smoke", hostCommit: nil, releaseTag: nil)
-    )
-}
-
-/// A simulated capture, placed by a fix the platform pushes, steered, then exported, and its nodes
-/// updated over the link once it has stopped. Returns the capture's location.
-func simulated(_ dir: URL) async throws -> URL {
-    let db = dir.appendingPathComponent("simulated.db")
-    let location = LocationFeed()
-    let settings = Settings.unsaved()
-    let link = Link.simulated(nodes: 3)
-    let session = try await Session.start(
-        config: capture(db),
-        link: link,
-        settings: settings,
-        position: PositionSources(bridgeReceiver: false, location: location, fixed: nil),
-        health: HealthFeed()
-    )
-    let shown = await until(session, "three nodes, the link up and the pool") {
-        $0.nodes.count == 3 && $0.link.up && $0.settings.pool != nil
-    }
-    // Synthetic and mid-ocean, taken now on this device's clock.
-    let fix = LocationFix(
-        lat: 10.0,
-        lon: -40.0,
-        altMsl: nil,
-        accuracyM: 5.0,
-        atMs: Int64(Date().timeIntervalSince1970 * 1000),
-        mock: false
-    )
-    guard location.push(fix: fix) == .taken else { fail("the fix was refused") }
-    _ = await until(session, "rows placed by the platform") {
-        $0.position.located && $0.position.source == .platform
-    }
-    // The operator moves the pool; the view shows it once the bridge holds it.
-    let pool: ChannelPool = shown.settings.pool == .eu ? .us : .eu
-    var edit = unmoved(settings, shown)
-    edit.pool = pool
-    let applied = try session.apply(edit: edit)
-    guard applied.saved == .nowhere else { fail("unsaved settings were saved: \(applied.saved)") }
-    _ = await until(session, "the pool moved") { $0.settings.pool == pool }
-    _ = await until(session, "every node heartbeating and heard") { view in
-        view.nodes.count == 3 && view.nodes.allSatisfy { $0.firmware != nil && $0.sightings > 0 }
-    }
-    let end = try await within("stop") { try await session.stop() }
-    guard end.written > 0 else { fail("no rows were written") }
-    guard FileManager.default.fileExists(atPath: db.path) else { fail("no capture at \(db.path)") }
-
-    let csv = dir.appendingPathComponent("simulated.csv")
-    let exported = try await within("export") {
-        try await exportWigleCsv(
-            settings: settings, dbPath: db.path, outPath: csv.path, options: ExportOptions(),
-            appVersion: "smoke"
-        )
-    }
-    // Gzipped, under the name with `.gz` added.
-    let gz = dir.appendingPathComponent("simulated.csv.gz")
-    guard exported.files == [gz.path] else { fail("the export wrote \(exported.files)") }
-    guard FileManager.default.fileExists(atPath: gz.path) else { fail("no export at \(gz.path)") }
-    guard exported.nodes.count == 3 else { fail("the export names \(exported.nodes.map(\.name))") }
-
-    try await updateNodes(link)
-    return db
-}
-
-/// Every node `link` hears updated, forced, to an image of the version they run.
-func updateNodes(_ link: Link) async throws {
-    let heard = try await within("a listen") { try await link.hearNodes(periodMs: 3_000) }
-    // No slot named: every node heard.
-    guard let version = try heard.targets(slots: []).first?.capabilities.version else {
-        fail("no node heard")
-    }
-    let image = try NodeImage.parse(bytes: testingNodeImage(board: .esp32c5, version: version))
-    let plan = try heard.plan(slots: [], images: [image], force: true)
-    guard plan.chosen() == 3 else { fail("the plan chooses \(plan.rows())") }
-    let counting = Counting()
-    let updated = try await within("the update") {
-        try await link.updateNodes(plan: plan, stopper: nil, listener: counting)
-    }
-    guard updated.failed == nil, updated.outcomes.count == 3 else { fail("updated: \(updated)") }
-    for ended in updated.outcomes {
-        guard case .done = ended.outcome else { fail("updated: \(updated)") }
-    }
-    guard counting.count > 0 else { fail("the listener heard nothing") }
-}
-
-/// A simulated capture is test data, which is never uploaded. This contacts nothing.
-func refusedAsTestData(_ settings: Settings, _ db: URL) async throws {
-    do {
-        _ = try await prepareUpload(
-            settings: settings, dbPath: db.path, options: UploadOptions(appVersion: "smoke")
-        )
-        fail("a simulated capture was prepared for upload")
-    } catch UploadRefusal.TestData {
-        // As it should be.
-    }
-}
-
-/// A capture over the loopback radio: the bridge picked from those nearby and announced before the
-/// capture, remembered in the settings, and an API key typed in afterwards kept in the secret
-/// store. Returns the settings, which hold the key.
-func loopback(_ dir: URL) async throws -> Settings {
-    let driver = LoopbackDriver(sim: WireSim.start(nodes: 3, mtu: 185))
-    let radio = Radio(driver: driver)
-    driver.attach(radio)
-    let nearby = try await within("bridges nearby") {
-        try await bridgesNearby(radio: radio, forMs: 500)
-    }
-    guard nearby.count == 1, nearby[0].peer == peer, nearby[0].live else {
-        fail("nearby: \(nearby)")
-    }
-    let bridge = nearby[0].tail
-
-    let store = MemoryStore()
-    let secrets = MemorySecrets()
-    let settings = try Settings.open(store: store, secrets: secrets)
-    let link = try Link.bluetooth(radio: radio, settings: settings, bridge: bridge)
-    let announced = try await within("the announcement") {
-        try await link.ready(withinMs: 15_000, listener: nil)
-    }
-    guard announced.bridge.macTail == bridge else { fail("announced \(announced.bridge)") }
-    let session = try await Session.start(
-        config: capture(dir.appendingPathComponent("loopback.db")),
-        link: link,
-        settings: settings,
-        position: PositionSources(bridgeReceiver: false, location: nil, fixed: nil),
-        health: nil
-    )
-    _ = await until(session, "three nodes and a bridge") { $0.nodes.count == 3 && $0.bridge != nil }
-    try await within("stop") {
-        _ = try await session.stop()
-        try await link.close()
-    }
-    driver.detach()
-    guard let saved = store.text, saved.contains("\"\(peer)\"") else {
-        fail("the bridge was not remembered: \(store.text ?? "nothing")")
-    }
-
-    // Obviously fake.
-    let key = "AAAAAAAAAA"
-    var typed = unmoved(settings, nil)
-    typed.apiKeys.wdgwars = key
-    guard case .at = try settings.save(edit: typed) else { fail("the key was not saved") }
-    guard secrets.text?.contains(key) == true else {
-        fail("the secret store holds \(secrets.text ?? "nothing")")
-    }
-    guard store.text?.contains(key) == false else { fail("the key is in the settings") }
-    return settings
-}
-
-/// Follow `app`'s models until `done` holds for one, within the deadline.
-func until(_ app: WartuiApp, _ what: String, _ done: (AppModel) -> Bool) async -> AppModel {
-    await within(what) {
+/// Follow `app`'s models until `done` holds for one, within `seconds`.
+func until(
+    _ app: WartuiApp, _ what: String, seconds: Double = deadline, _ done: (AppModel) -> Bool
+) async -> AppModel {
+    await within(what, seconds: seconds) {
         var numbered: AppModelNumbered? = app.model()
         while let shown = numbered, !done(shown.value) {
             numbered = await app.nextModel(after: shown.seq)
@@ -377,19 +195,35 @@ func until(_ app: WartuiApp, _ what: String, _ done: (AppModel) -> Bool) async -
     }
 }
 
-/// A capture the app core runs from intents: the territory overlay asking for a key, the
-/// simulator, a Wi-Fi and Bluetooth scan placed by a pushed fix, and its summary.
+/// Shut `app` down, and check its models end.
+func shutDown(_ app: WartuiApp) async {
+    await within("shutdown") { await app.shutdown() }
+    guard await app.nextModel(after: app.model().seq) == nil else { fail("models after shutdown") }
+}
+
+/// The app core over a simulated fleet behind this build, run from intents: the territory overlay
+/// asking for a key, an API key kept in the secret store, UPDATE bringing the nodes up to this
+/// build from a release served on this machine, then a Wi-Fi and Bluetooth scan placed by a pushed
+/// fix, its summary, its export and its upload refused as test data.
 func app(_ dir: URL) async throws {
+    let release = ReleaseServer.start(tag: tag)
     let location = LocationFeed()
+    let store = MemoryStore()
+    let secrets = MemorySecrets()
+    let settings = try Settings.open(store: store, secrets: secrets)
     let captures = dir.appendingPathComponent("app-captures")
     let config = AppConfig(
         capturesDir: captures.path,
         tempDir: dir.path,
         dataDir: dir.appendingPathComponent("app-data").path,
-        build: HostBuild(hostVersion: "smoke", hostCommit: nil, releaseTag: nil)
+        build: HostBuild(hostVersion: "smoke", hostCommit: nil, releaseTag: tag)
     )
-    let app = try WartuiApp.start(
-        config: config, radio: nil, settings: Settings.unsaved(), location: location, health: nil
+    let app = try WartuiApp.startWithFleetBehind(
+        config: config,
+        location: location,
+        settings: settings,
+        endpoints: UploadEndpoints(wdgwars: nowhere, wigle: nowhere),
+        releasesBase: release.base()
     )
     // Shut down on a thrown error too, as `defer` cannot await. A `fail` exits at once.
     do {
@@ -399,8 +233,35 @@ func app(_ dir: URL) async throws {
         _ = await until(app, "the overlay asking for a key") {
             $0.map.territory.state == .needsKey
         }
-        try app.send(intent: WartuiIntent.device(.simulate(nodes: 3)))
-        _ = await until(app, "idle on three nodes") { $0.stage == .idle && $0.scan.nodesOk == 3 }
+        try app.send(intent: .device(.simulate(nodes: 3)))
+        _ = await until(app, "idle on three nodes, offering an update") {
+            $0.stage == .idle && $0.device.nodes.count == 3 && $0.device.update.offer != nil
+        }
+
+        // Obviously fake.
+        let key = "AAAAAAAAAA"
+        try app.send(intent: .settings(.setKey(key: .wdgwars, text: key)))
+        try app.send(intent: .settings(.apply))
+        _ = await until(app, "the key shown") { $0.settings.keys.wdgwars != nil }
+        guard secrets.text?.contains(key) == true else {
+            fail("the secret store holds \(secrets.text ?? "nothing")")
+        }
+        guard store.text?.contains(key) != true else { fail("the key is in the settings") }
+
+        // A node behind this build is never assigned, so the fleet is brought up to date before
+        // it can scan.
+        try app.send(intent: .device(.update))
+        let updated = await until(app, "the update", seconds: updateDeadline) {
+            $0.stage == .idle && $0.device.update.outcome != nil
+        }
+        guard let outcome = updated.device.update.outcome, outcome.line.text == "3 nodes updated"
+        else { fail("the update: \(String(describing: updated.device.update.outcome))") }
+        try app.send(intent: .device(.dismissUpdate))
+        _ = await until(app, "idle on three nodes, up to date") {
+            $0.stage == .idle && $0.scan.nodesOk == 3 && $0.device.update.outcome == nil
+                && $0.device.update.offer == nil
+        }
+
         try app.send(intent: .scan(.start(bluetooth: true, utcOffsetS: 0)))
         _ = await until(app, "the wait for a fix") { $0.stage == .waitingForFix }
         // Synthetic and mid-ocean, taken now on this device's clock.
@@ -423,16 +284,78 @@ func app(_ dir: URL) async throws {
         guard let summary = stopped.scan.summary, summary.written > 0 else {
             fail("the summary: \(String(describing: stopped.scan.summary))")
         }
-        let file = captures.appendingPathComponent(summary.file)
-        guard FileManager.default.fileExists(atPath: file.path) else {
-            fail("no capture at \(file.path)")
+        let name = summary.file
+        guard FileManager.default.fileExists(atPath: captures.appendingPathComponent(name).path)
+        else { fail("no capture named \(name)") }
+
+        _ = await until(app, "the capture listed, stopped") { model in
+            model.captures.rows.contains { $0.capture == name && !$0.running && $0.can.export == nil }
         }
+        try app.send(intent: .captures(.export(capture: name)))
+        let exported = await until(app, "the export") {
+            if case .exported? = $0.captures.job { return true }
+            if case .failed? = $0.captures.job { return true }
+            return false
+        }
+        guard case .exported(_, let files, _)? = exported.captures.job,
+            files.count == 1, files[0].hasSuffix(".csv.gz"),
+            FileManager.default.fileExists(atPath: captures.appendingPathComponent(files[0]).path)
+        else { fail("the export: \(String(describing: exported.captures.job))") }
+
+        // A simulated capture is test data, which is never uploaded. This contacts nothing.
+        try app.send(intent: .captures(.prepareUpload(which: .one(name))))
+        let refused = await until(app, "the upload refused") {
+            if case .uploadRefused? = $0.captures.job { return true }
+            if case .uploadConfirm? = $0.captures.job { return true }
+            return false
+        }
+        guard case .uploadRefused(let lines, false)? = refused.captures.job,
+            lines.map(\.text) == ["a simulated capture is never uploaded"]
+        else { fail("the upload: \(String(describing: refused.captures.job))") }
+        try app.send(intent: .scan(.dismissSummary))
+        _ = await until(app, "idle again") { $0.stage == .idle }
     } catch {
-        await within("shutdown") { await app.shutdown() }
+        await shutDown(app)
         throw error
     }
-    await within("shutdown") { await app.shutdown() }
-    guard await app.nextModel(after: app.model().seq) == nil else { fail("models after shutdown") }
+    await shutDown(app)
+}
+
+/// The app core over the loopback radio: the only device nearby connected to, with no device
+/// named, and remembered in the settings.
+func loopback(_ dir: URL) async throws {
+    let driver = LoopbackDriver(sim: WireSim.start(nodes: 3, mtu: 185))
+    let radio = Radio(driver: driver)
+    driver.attach(radio)
+    let store = MemoryStore()
+    let settings = try Settings.open(store: store, secrets: MemorySecrets())
+    let config = AppConfig(
+        capturesDir: dir.appendingPathComponent("loopback-captures").path,
+        tempDir: dir.path,
+        dataDir: dir.appendingPathComponent("loopback-data").path,
+        build: HostBuild(hostVersion: "smoke", hostCommit: nil, releaseTag: nil)
+    )
+    let app = try WartuiApp.start(
+        config: config, radio: radio, settings: settings, location: nil, health: nil
+    )
+    do {
+        try app.send(intent: .device(.connect(bridge: nil)))
+        let idle = await until(app, "idle on three nodes over Bluetooth") {
+            $0.stage == .idle && $0.scan.nodesOk == 3
+        }
+        guard idle.link.kind == .bluetooth else { fail("the link: \(idle.link)") }
+        // Saved behind the announcement.
+        try await within("the device remembered") {
+            while store.text?.contains("\"\(peer)\"") != true {
+                try await Task.sleep(for: .milliseconds(50))
+            }
+        }
+    } catch {
+        await shutDown(app)
+        throw error
+    }
+    await shutDown(app)
+    driver.detach()
 }
 
 let lines = Lines()
@@ -441,10 +364,8 @@ let dir = FileManager.default.temporaryDirectory
     .appendingPathComponent("wartui-smoke-\(ProcessInfo.processInfo.globallyUniqueString)")
 do {
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-    let simulatedDb = try await simulated(dir)
-    let keyed = try await loopback(dir)
-    try await refusedAsTestData(keyed, simulatedDb)
     try await app(dir)
+    try await loopback(dir)
 } catch {
     fail("\(error)")
 }

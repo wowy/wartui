@@ -2,11 +2,11 @@
 [bindings.kotlin]
 package_name = "racing.deadbear.wartui.core"
 
-# Every Kotlin object is `AutoCloseable`, whose `close()` frees the handle, so `Link::close`
-# would clash with it. Kotlin nests an error's or an enum's variants in its class, where a variant
-# hides the type of the same name its field holds: `SettingsError::Invalid` hides `Invalid`,
-# `SiteRefusal::Missing` hides `Missing` and `Waited::Unfollowed` hides `Unfollowed`. So those
-# types are renamed, in Swift too so both languages call them the same.
+# Every Kotlin object is `AutoCloseable`, whose `close()` frees the handle, so an object's method
+# named `close` would clash with it and needs a rename here. Kotlin nests an error's or an enum's
+# variants in its class, where a variant hides the type of the same name its field holds:
+# `SettingsError::Invalid` hides `Invalid`. So that type is renamed, in Swift too so both
+# languages call it the same.
 #
 # The app core's `Intent` would clash with Android's `android.content.Intent`, and `AppIntent` with
 # Apple's `AppIntents.AppIntent` protocol, so it is `WartuiIntent`. The settings form's `Row` would
@@ -17,10 +17,7 @@ package_name = "racing.deadbear.wartui.core"
 # `WartuiApp`. That rename is in `src/app.rs`, on the object and its `#[uniffi::export]` blocks: a
 # rename here leaves its constructors returning `App`, which the generated code then lacks.
 [bindings.kotlin.rename]
-"Link.close" = "disconnect"
 "Invalid" = "BrokenRule"
-"Missing" = "MissingCredentials"
-"Unfollowed" = "JobUnfollowed"
 "Intent" = "WartuiIntent"
 "Row" = "SettingsRow"
 "Group" = "SettingsGroup"
@@ -31,8 +28,6 @@ ffi_module_name = "WartuiCoreFFI"
 
 [bindings.swift.rename]
 "Invalid" = "BrokenRule"
-"Missing" = "MissingCredentials"
-"Unfollowed" = "JobUnfollowed"
 "Intent" = "WartuiIntent"
 "Row" = "SettingsRow"
 "Group" = "SettingsGroup"

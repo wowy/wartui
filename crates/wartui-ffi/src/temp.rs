@@ -1,5 +1,4 @@
-//! The directory SQLite puts an export's temporary files in, which an upload builds its parts in
-//! too.
+//! The directory SQLite puts an export's and an upload's temporary files in.
 //!
 //! **An export sorts through temporary files** (`wartui_core::export` `//!`), and the phone
 //! package builds SQLite to keep them on disk on Android too (`package/build.sh`). SQLite looks in
@@ -8,12 +7,9 @@
 //! `PRAGMA temp_store_directory` is deprecated and not thread-safe beside a running capture.
 //!
 //! **Checked up front.** A small export never spills, so a missing directory would pass every test
-//! and fail an export of a long drive part way through. An export and an upload's prepare refuse
-//! at the start instead, on Android only: iOS gives every app a `TMPDIR`, and a desktop SQLite
+//! and fail an export of a long drive part way through. `WartuiApp.start` refuses at the start
+//! instead, on Android only: iOS gives every app a `TMPDIR`, and a desktop SQLite
 //! falls back to `/var/tmp`.
-//!
-//! **An upload's parts go in the same directory**, so the app names one directory for both and
-//! the binding needs no setting of its own.
 //!
 //! **Usable means a file was created and removed there**, which is what SQLite does there, rather
 //! than that the permissions read right.

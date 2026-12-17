@@ -4029,7 +4029,6 @@ dependencies = [
 name = "wartui-ffi"
 version = "0.3.0"
 dependencies = [
- "flate2",
  "futures-util",
  "tempfile",
  "thiserror 2.0.21",

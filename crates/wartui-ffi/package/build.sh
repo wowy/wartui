@@ -75,10 +75,11 @@ source "$root/tools/android/ndk.sh"
 check_shipped_api() {
   local binding=$1
   [[ -f $binding ]] || fail "the generator wrote no $binding"
-  if grep -q 'WireSim\|testingNodeImage\|testing_node_image\|startWithEndpoints\|start_with_endpoints' \
-    "$binding"; then
-    fail "$binding exports the testing feature's API (WireSim, testingNodeImage or" \
-      "WartuiApp.startWithEndpoints), which no shipped build enables"
+  local testing='WireSim\|ReleaseServer\|UploadEndpoints\|startWithEndpoints\|start_with_endpoints'
+  testing+='\|startWithFleetBehind\|start_with_fleet_behind\|startBehind\|start_behind'
+  if grep -q "$testing" "$binding"; then
+    fail "$binding exports the testing feature's API (WireSim, ReleaseServer," \
+      "WartuiApp.startWithEndpoints or startWithFleetBehind), which no shipped build enables"
   fi
 }
 

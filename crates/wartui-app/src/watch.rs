@@ -18,7 +18,7 @@
 //! caught up, as one started after `ops::park` does: the watch read every event, so no backlog
 //! waits in the link to be read as a host that fell behind.
 //!
-//! A front end that does not watch parks its link with `ops::park`, as the binding's `Link` does.
+//! A front end that does not watch parks its link with `ops::park`.
 
 use std::sync::Arc;
 

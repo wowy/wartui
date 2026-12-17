@@ -1,8 +1,10 @@
-//! What the binding's tests share: a loopback radio over a `WireSim`, one that also hears other
-//! bridges or one that hears none, settings and secret stores held in memory, edits that move
-//! nothing or only the host's rows, and waits with deadlines, on a capture's views or an app's models.
+//! What the binding's tests share: a loopback radio over a `WireSim`, one whose fleet is behind or
+//! one that also hears other bridges, settings and secret stores held in
+//! memory, an edit of only the host's rows, a release served on a local listener, and a wait with
+//! a deadline on an app's models.
 
-use std::path::Path;
+use std::io::{Read as _, Write as _};
+use std::net::TcpListener;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
@@ -10,12 +12,9 @@ use std::time::Duration;
 use tokio::runtime::Handle;
 use tokio::time::timeout;
 use wartui_app::settings::ApiKeys;
-use wartui_app::view::View;
-use wartui_bridge::pipe::{RadioError, RadioErrorKind};
 use wartui_ffi::{
-    App, AppModelNumbered, CaptureConfig, Completion, DriverError, Heard, Link, PositionSources,
-    Radio, RadioDriver, SecretStore, Session, Settings, SettingsEdit, SettingsStore, StoreFailure,
-    Viewed, WireSim,
+    App, AppModelNumbered, Completion, DriverError, Heard, Radio, RadioDriver, SecretStore,
+    SettingsEdit, SettingsStore, StoreFailure, WireSim,
 };
 use wartui_mobile::AppModel;
 use wartui_proto::mac;
@@ -34,10 +33,6 @@ pub struct Loopback {
     radio: Mutex<Weak<Radio>>,
     tasks: Handle,
     pumping: AtomicBool,
-    /// Every connect fails, as to a bridge that has gone.
-    gone: AtomicBool,
-    /// A scan hears nothing, as where no bridge is in range.
-    deaf: bool,
     /// The two octets of each other bridge a scan hears, which never connects.
     others: Vec<[u8; 2]>,
     /// Scans started.
@@ -52,43 +47,33 @@ impl Loopback {
 
     /// [`Self::radio`], and the driver, to steer. Call it inside a tokio runtime.
     pub fn steered() -> (Arc<Radio>, Arc<Self>) {
-        Self::built(false, &[])
+        Self::built(WireSim::start(3, 185), &[])
     }
 
-    /// A radio whose scans hear no bridge. Call it inside a tokio runtime.
-    pub fn deaf() -> Arc<Radio> {
-        Self::built(true, &[]).0
+    /// [`Self::radio`], over a bridge whose three nodes run a minor version behind this build's,
+    /// so UPDATE offers to update them. Call it inside a tokio runtime.
+    pub fn behind() -> Arc<Radio> {
+        Self::built(WireSim::start_behind(3, 185), &[]).0
     }
 
     /// [`Self::steered`], whose scans also hear a bridge advertising each of `others`, none of
     /// which connects. Call it inside a tokio runtime.
     pub fn several(others: &[[u8; 2]]) -> (Arc<Radio>, Arc<Self>) {
-        Self::built(false, others)
+        Self::built(WireSim::start(3, 185), others)
     }
 
-    fn built(deaf: bool, others: &[[u8; 2]]) -> (Arc<Radio>, Arc<Self>) {
+    fn built(sim: Arc<WireSim>, others: &[[u8; 2]]) -> (Arc<Radio>, Arc<Self>) {
         let driver = Arc::new(Self {
-            sim: WireSim::start(3, 185),
+            sim,
             radio: Mutex::new(Weak::new()),
             tasks: Handle::current(),
             pumping: AtomicBool::new(false),
-            gone: AtomicBool::new(false),
-            deaf,
             others: others.to_vec(),
             scans: AtomicUsize::new(0),
         });
         let radio = Radio::new(driver.clone());
         *driver.radio.lock().unwrap_or_else(PoisonError::into_inner) = Arc::downgrade(&radio);
         (radio, driver)
-    }
-
-    /// The bridge goes: its link drops, and every connect from now on fails.
-    pub fn go(&self) {
-        self.gone.store(true, Ordering::Relaxed);
-        if let Some(radio) = self.radio_later().upgrade() {
-            let error = RadioError::new(RadioErrorKind::Disconnected, "the peer went away");
-            radio.dropped(PEER.to_owned(), error);
-        }
     }
 
     /// How many scans have started.
@@ -134,9 +119,6 @@ impl RadioDriver for Loopback {
     fn start_scan(&self, request: u64) -> Result<(), DriverError> {
         self.scans.fetch_add(1, Ordering::Relaxed);
         self.answer(request, Completion::Done);
-        if self.deaf {
-            return Ok(());
-        }
         let (radio, id, others) = (self.radio_later(), self.sim.id(), self.others.clone());
         self.tasks.spawn(async move {
             let Some(radio) = radio.upgrade() else { return };
@@ -154,13 +136,7 @@ impl RadioDriver for Loopback {
     }
 
     fn connect(&self, request: u64, _peer: String, _may_pair: bool) -> Result<(), DriverError> {
-        let outcome = if self.gone.load(Ordering::Relaxed) {
-            let error = RadioError::new(RadioErrorKind::Other, "no such peripheral");
-            Completion::Failed { error }
-        } else {
-            Completion::Connected { made: true }
-        };
-        self.answer(request, outcome);
+        self.answer(request, Completion::Connected { made: true });
         Ok(())
     }
 
@@ -287,69 +263,6 @@ pub fn host_rows(remember_bridge: bool, wait_for_fix: bool) -> SettingsEdit {
     }
 }
 
-/// An edit that moves no row of `settings`, the list in force as `view` shows it.
-pub fn unmoved(view: &View, settings: &Settings) -> SettingsEdit {
-    let saved = settings.saved();
-    SettingsEdit {
-        pool: None,
-        planner: None,
-        fan_duty_pct: None,
-        bluetooth: None,
-        wardrive_esp: None,
-        sd_log: None,
-        sd_speed: None,
-        gps_rate_hz: None,
-        remember_bridge: saved.remember_bridge,
-        wait_for_fix: saved.wait_for_fix,
-        api_keys: saved.api_keys,
-        excluded_ssids: view.settings.excluded_ssids.clone(),
-    }
-}
-
-/// A capture into `db`, with nothing else asked for.
-pub fn capture(db: &Path) -> CaptureConfig {
-    CaptureConfig {
-        db_path: db.to_str().expect("a UTF-8 temporary path").to_owned(),
-        notes: None,
-        record_raw: false,
-        build: None,
-        gps_aid_dir: None,
-        bluetooth: None,
-    }
-}
-
-/// No position source.
-pub fn nowhere() -> PositionSources {
-    PositionSources { bridge_receiver: false, location: None, fixed: None }
-}
-
-/// A capture into `db` over `link`, with defaults saved nowhere and no position.
-pub async fn start(db: &Path, link: &Arc<Link>) -> Arc<Session> {
-    saving(db, link, &Settings::unsaved()).await
-}
-
-/// A capture into `db` over `link`, saving through `settings`, with no position.
-pub async fn saving(db: &Path, link: &Arc<Link>, settings: &Arc<Settings>) -> Arc<Session> {
-    Session::start(capture(db), Arc::clone(link), Arc::clone(settings), nowhere(), None)
-        .await
-        .expect("the capture starts")
-}
-
-/// The first view `done` holds for, within [`WAIT`].
-pub async fn until(session: &Session, mut done: impl FnMut(&View) -> bool) -> Viewed {
-    let following = async {
-        let mut after = 0;
-        loop {
-            let viewed = session.next_view(after).await.expect("the capture is running");
-            if done(&viewed.view) {
-                return viewed;
-            }
-            after = viewed.seq;
-        }
-    };
-    timeout(WAIT, following).await.expect("a view in time")
-}
-
 /// The first model of `app` that `done` holds for, within [`WAIT`].
 pub async fn until_model(app: &App, mut done: impl FnMut(&AppModel) -> bool) -> AppModelNumbered {
     let following = async {
@@ -362,7 +275,39 @@ pub async fn until_model(app: &App, mut done: impl FnMut(&AppModel) -> bool) -> 
     timeout(WAIT, following).await.expect("a model in time")
 }
 
-/// Whether `view` shows the three nodes the simulator runs.
-pub fn three_nodes(view: &View) -> bool {
-    view.nodes.len() == 3
+/// A local listener serving each `(path, body)` it is asked for, for `requests` requests, and
+/// a 404 for any other path. Returns the base URL and the thread, which ends once it has answered
+/// them all.
+pub fn serve(
+    files: Vec<(String, Vec<u8>)>,
+    requests: usize,
+) -> (String, std::thread::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a local port");
+    let base = format!("http://{}", listener.local_addr().expect("its address"));
+    let serving = std::thread::spawn(move || {
+        for _ in 0..requests {
+            let (mut stream, _) = listener.accept().expect("a request");
+            let mut request = Vec::new();
+            let mut buf = [0u8; 4096];
+            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = stream.read(&mut buf).expect("the request");
+                assert!(n > 0, "the client hung up mid-request");
+                request.extend_from_slice(&buf[..n]);
+            }
+            let line = String::from_utf8_lossy(&request).lines().next().unwrap_or("").to_owned();
+            let path = line.split(' ').nth(1).unwrap_or("").to_owned();
+            let found = files.iter().find(|(served, _)| *served == path);
+            let (status, body) = match found {
+                Some((_, body)) => ("200 OK", body.clone()),
+                None => ("404 Not Found", Vec::new()),
+            };
+            let head = format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            stream.write_all(head.as_bytes()).expect("the answer");
+            stream.write_all(&body).expect("the answer's body");
+        }
+    });
+    (base, serving)
 }
