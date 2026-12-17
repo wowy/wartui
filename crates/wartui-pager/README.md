@@ -356,7 +356,8 @@ earlier one's are still being given back waits for them.
 Hak5's web interface or with `uci commit` over SSH. Giving back puts the old value in its place and
 runs `uci commit pineapd`, which saves the GPS's value with it. It does not when `pineapd` has other
 unsaved changes, which that would save as well: then the app says that the Pager's own Wi-Fi may
-stay on 6 GHz alone.
+stay on 6 GHz alone, and leaves the old value unsaved, for the next save of those changes to save
+too. The next capture starts as usual.
 
 To restore them by hand, with no wartui running, when `uci get pineapd.@pineapd[0].pineapgps` reads
 `0` or `uci get pineapd.wlan1mon.bands` reads `6`. The commit saves every other `pineapd` change that
@@ -386,10 +387,11 @@ or its next launch. A reboot restores everything, unless a borrowed setting was 
 
 **Saving a `blue5` change during a pairing or a capture saves the borrowed setting too**, whether from
 Hak5's web interface or with `uci commit` over SSH. Giving back puts the old value in its place and
-runs `uci commit blue5`, the one commit wartui makes. It does not when `blue5` has other unsaved
-changes, which that would save as well: then the app says that the Pager's Bluetooth may stay off. A
-reboot before the adapter is given back leaves the borrowed setting saved. Restore it by hand for
-both.
+runs `uci commit blue5`, wartui's only commit to `blue5`. It does not when `blue5` has other
+unsaved changes, which that would save as well: then the app says that the Pager's Bluetooth may
+stay off, and leaves the old value unsaved, for the next save of those changes to save too. The next
+capture starts as usual. A reboot before the adapter is given back leaves the borrowed setting saved. Restore it by
+hand for both.
 
 To check by hand, `uci get blue5.main.hci` reads `0` and `ls /sys/bus/usb/drivers/btusb` lists
 the adapter, as `1-1.2:1.0` or the like. To restore it by hand, with no wartui running:

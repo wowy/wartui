@@ -42,7 +42,10 @@ tools/pager/package.sh target/mipsel-unknown-linux-musl/release/wartui-pager dis
   `pineapd` are left uncommitted, but someone else's `uci commit` can save them, and a reboot then
   keeps them. So the give-back reads each setting afterward, and corrects a saved one with the only
   `uci commit`s wartui runs: for `blue5` alone, and for `pineapd` with only its own bands and GPS
-  pending, never with anyone else's change. Each wait for the helper is the sum of its steps'
+  pending, never with anyone else's change. The GPS's change is its own only when the capture made
+  it and set it back. A value that someone else's pending change keeps from that commit, `blue5`'s
+  or the bands', is set back, pending, and reported, and drops out of the journal: no later helper
+  could commit it either, and a record kept would refuse every capture. Each wait for the helper is the sum of its steps'
   limits, never a number beside them. Only interface `:1.0` is ever written to btusb: unbinding
   `:1.1` alone hangs the Pager's kernel until it reboots.
   → `crates/wartui-pager/src/adapter/mod.rs` `//!`, `Interface`, `restore` and `give_back`;

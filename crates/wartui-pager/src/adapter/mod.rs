@@ -62,12 +62,15 @@
 //! Hak5's web interface or an SSH session can run `uci commit` while the adapter is borrowed. That
 //! writes wartui's `hci=1` to flash, where no revert and no reboot undoes it. So the give-back reads
 //! the setting after undoing it ([`restore`]), and the journal is emptied only once it reads as it
-//! should. When it still reads `1`, the value that was there is set and committed, for `blue5`
+//! should, or no later helper could do more. When it still reads `1`, the value that was there is set and committed, for `blue5`
 //! alone: it corrects what was committed of wartui's own. With anything else pending in `blue5`,
-//! which is not wartui's to commit, the value stays pending and is reported as left. Any other
+//! which is not wartui's to commit, the value is set back but stays pending, for their commit to
+//! save, and is reported as left. No later helper could commit it either, and every capture goes
+//! through one, so it drops out of the journal and the next capture starts as usual. Any other
 //! value is someone's choice, and stays. `pineapd`'s narrowed bands are read and corrected the same
 //! way (`crate::pineapd::restore`), with `uci commit pineapd`. **Those are the two configs wartui
-//! ever commits**, each only with nothing but its own keys pending.
+//! ever commits**, each only with nothing but its own keys pending, and bands blocked that way drop
+//! out of the journal too.
 //!
 //! A commit followed by a reboot, before the helper gives back, cannot be told from the operator's
 //! own setting: the journal is gone, and the manual has the fix by hand.
@@ -106,7 +109,7 @@ use std::time::{Duration, Instant};
 
 use wartui_app::settings::Link;
 
-use crate::pineapd::{self, Bands, Taken};
+use crate::pineapd::{self, Bands, NotBack, Taken};
 use crate::shell::{Limits, Shell, System};
 use crate::wording;
 
@@ -610,7 +613,7 @@ fn uci(host: &mut dyn Host, argv: &[&str]) -> Result<(), String> {
 ///
 /// # Errors
 /// Why it may not be back.
-fn restore(host: &mut dyn Host, was: &Blue5) -> Result<(), String> {
+fn restore(host: &mut dyn Host, was: &Blue5) -> Result<(), NotBack> {
     let set = format!("{KEY}={}", was.hci);
     // A list that cannot be read is an error in the end, and the change is undone all the same.
     let listed = changes(host);
@@ -628,17 +631,20 @@ fn restore(host: &mut dyn Host, was: &Blue5) -> Result<(), String> {
         tracing::warn!("someone committed blue5 while its adapter was borrowed: correcting it");
         uci(host, &["uci", "set", &set])?;
         if !changes(host)?.iter().all(|line| changes_key(line)) {
-            return Err("blue5 has changes that are not wartui's to commit".to_owned());
+            tracing::warn!("blue5 has changes that are not wartui's: its value left pending");
+            return Err(NotBack::Blocked);
         }
         uci(host, &["uci", "commit", "blue5"])?;
         let (now, pending) = (value(host)?, changes(host)?);
-        if now != was.hci || pending.iter().any(|line| changes_key(line)) {
-            return Err(format!("{KEY} reads {now} after its commit, with {pending:?} pending"));
+        // Only whether this key pends, as for `pineapd`'s.
+        let ours = pending.iter().any(|line| changes_key(line));
+        if now != was.hci || ours {
+            return Err(format!("{KEY} reads {now} after its commit, pending: {ours}").into());
         }
     } else if now != was.hci {
         tracing::info!(now, was = was.hci, "someone chose another adapter for blue5: left alone");
     }
-    listed.map(drop)
+    Ok(listed.map(drop)?)
 }
 
 /// Give back what `record` says was there, every step whatever an earlier one came to, and empty
@@ -668,31 +674,45 @@ fn give_back(
             bound = check("binding btusb", bind(host, interface, waits.bind));
         }
     }
-    let mut restored = true;
+    let mut restored = Ok(());
     if let Some(blue5) = &record.blue5 {
-        restored = check("restoring uci", restore(host, blue5));
+        restored = restore(host, blue5);
         let restarted = host.restart(&[INIT, "restart"], true);
         check("restarting blue5", restarted.map_err(|error| error.to_string()));
     }
     // The GPS first, so a commit that corrects the bands saves its original too.
     let gps = pineapd::gps_back(host, &record.pineapd);
-    let bands = record.bands.as_ref().map_or(Ok(()), |bands| pineapd::restore(host, bands));
+    let ours = match (record.pineapd.changed(), gps.is_ok()) {
+        (false, _) => pineapd::Gps::Untouched,
+        (true, true) => pineapd::Gps::Back,
+        (true, false) => pineapd::Gps::NotBack,
+    };
+    let bands = record.bands.as_ref().map_or(Ok(()), |bands| pineapd::restore(host, bands, ours));
     let restarted = if record.pineapd.changed() || record.bands.is_some() {
         pineapd::restart(host)
     } else {
         Ok(())
     };
-    for (step, done) in
-        [("pineapd's gps", &gps), ("pineapd's bands", &bands), ("pineapd", &restarted)]
-    {
+    for (step, done) in [("pineapd's gps", &gps), ("pineapd", &restarted)] {
         if let Err(error) = done {
             tracing::error!(step, error, "giving pineapd back");
         }
     }
-    if bound && restored && gps.is_ok() && bands.is_ok() {
+    // A blocked setting is set back and waits on someone else's commit, which no later helper can
+    // make for it: the record goes, so the next capture is not refused for it.
+    let kept = |step: &str, done: &Result<(), NotBack>| match done {
+        Err(NotBack::Failed(error)) => {
+            tracing::error!(step, error, "giving a setting back");
+            true
+        }
+        Err(NotBack::Blocked) | Ok(()) => false,
+    };
+    let blue5_kept = kept("restoring blue5", &restored);
+    let bands_kept = kept("restoring pineapd's bands", &bands);
+    if bound && !blue5_kept && gps.is_ok() && !bands_kept {
         check("emptying the journal", journal.clear().map_err(|error| error.to_string()));
     }
-    if !restored {
+    if restored.is_err() {
         // The setting may be in flash, which a reboot keeps.
         back = Err(wording::ADAPTER_SETTING_LEFT);
     }

@@ -20,9 +20,13 @@
 //!
 //! **[`Bands`] says which entries are taken**: every band `pineapd` hears, or 6 GHz alone
 //! (`super`'s `//!`). Each entry's frequency names its band, so its channel
-//! (`wartui_core::source::channel`, the phone's too) and whether it is a 6 GHz network, which a
-//! security with no bits reads differently, come from it. An entry off every band's grid is
-//! skipped, as the phone counts one invalid.
+//! (`wartui_core::source::channel`, the phone's too) and whether it is a 6 GHz network come from it.
+//! An entry off every band's grid is skipped, as the phone counts one invalid.
+//!
+//! **No security bits is open only for a named entry off 6 GHz.** The daemon leaves `encryption`
+//! out when its bitmask is zero. 6 GHz admits no open network, and a hidden network still beacons
+//! its RSN, so on 6 GHz, or with no SSID, no bits means `pineapd` did not read the security, and the
+//! entry is `[UNDEFINED]` (`super::security`).
 //!
 //! The types hold SSIDs and BSSIDs, so none prints them in `Debug`.
 
@@ -248,6 +252,7 @@ impl Recon {
                 let Ok(rssi) = i16::try_from(rssi) else { continue };
                 let Ok(freq_mhz) = u16::try_from(freq) else { continue };
                 let ssid = visible_ssid(&raw).to_vec();
+                let unread = SIX_GHZ_MHZ.contains(&freq) || ssid.is_empty();
                 let last = self.pushed.entry((bssid, ssid.clone())).or_insert(i64::MIN);
                 if *last >= time {
                     continue;
@@ -257,7 +262,7 @@ impl Recon {
                     heard_at_ms: time.saturating_mul(1000),
                     bssid,
                     ssid,
-                    security: security(beacon.encryption.unwrap_or(0), SIX_GHZ_MHZ.contains(&freq)),
+                    security: security(beacon.encryption.unwrap_or(0), unread),
                     channel,
                     freq_mhz,
                     rssi,

@@ -26,9 +26,17 @@
 //! Someone else's `uci commit pineapd` meanwhile writes the narrowed `bands` to flash, where a reboot
 //! keeps it, so [`restore`] reads the value afterward and corrects a saved `6` as
 //! `crate::adapter`'s `restore` does `blue5`'s: with `uci commit pineapd`, and only while nothing but
-//! this key and the GPS's is pending. The GPS's value is set back first, so that commit saves its
-//! original too. A commit followed by a reboot, before the helper gives back, loses the record, and
-//! the narrowed `6` then reads as the operator's.
+//! this key and the GPS's is pending. The GPS's key counts as wartui's only when this capture changed
+//! it and its value is set back, which [`restore`] is told ([`Gps`]): any other pending GPS change is
+//! someone else's, and a set-back that failed may leave wartui's own `0` pending, so it refuses the
+//! commit. The GPS's value is set back first, so that commit saves its original too. A commit
+//! followed by a reboot, before the helper gives back, loses the record, and the narrowed `6` then
+//! reads as the operator's.
+//!
+//! **Someone else's pending change blocks the correction, and no retry can lift it**
+//! ([`NotBack::Blocked`]): the old value is set back, pending, and saved with their commit. The
+//! operator is told, and the helper drops the record, so the next capture is not refused for it. Any
+//! other failure ([`NotBack::Failed`]) keeps the record, and the next helper tries again.
 //!
 //! **The restart runs in a process group of its own.** The firmware stops a payload with
 //! `SIGINT`, then `SIGKILL`, to the payload's whole group, so a restart left in that group would
@@ -351,12 +359,43 @@ fn uci(shell: &mut (impl Shell + ?Sized), argv: &[&str]) -> Result<(), String> {
     }
 }
 
+/// What became of the GPS's change in the give-back that restores the bands, which says whether a
+/// pending GPS change is wartui's to commit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Gps {
+    /// This capture did not change it: a pending change to it is someone else's.
+    Untouched,
+    /// This capture changed it and its value is set back: a pending change to it is wartui's.
+    Back,
+    /// This capture changed it and the set-back failed: a pending change to it may be wartui's own
+    /// `0`, which no commit saves.
+    NotBack,
+}
+
+/// Why a borrowed setting may not be back: the bands here, and `blue5`'s in `crate::adapter` (the
+/// module's `//!`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotBack {
+    /// The old value is set back and pending, and only someone else's pending change stops the
+    /// commit that would save it over wartui's. No retry can help.
+    Blocked,
+    /// Anything else, such as a `uci` command or a read that failed, which a retry may get past.
+    Failed(String),
+}
+
+impl From<String> for NotBack {
+    fn from(error: String) -> Self {
+        Self::Failed(error)
+    }
+}
+
 /// Put the `bands` `was` there back, for the next [`restart`], and read that they are (the
-/// module's `//!`). Runs at most [`RESTORE_UCI`] `uci` commands.
+/// module's `//!`). `gps` says whether a pending GPS change is wartui's. Runs at most
+/// [`RESTORE_UCI`] `uci` commands.
 ///
 /// # Errors
 /// Why they may not be back.
-pub fn restore(shell: &mut (impl Shell + ?Sized), was: &Bands) -> Result<(), String> {
+pub fn restore(shell: &mut (impl Shell + ?Sized), was: &Bands, gps: Gps) -> Result<(), NotBack> {
     let key = was.key();
     let set = format!("{key}={}", was.value);
     // A list that cannot be read is an error in the end, and the change is undone all the same.
@@ -374,25 +413,31 @@ pub fn restore(shell: &mut (impl Shell + ?Sized), was: &Bands) -> Result<(), Str
     if now == NARROWED && was.value != NARROWED {
         tracing::warn!("someone committed pineapd while its bands were narrowed: correcting it");
         uci(shell, &["uci", "set", &set])?;
+        if gps == Gps::NotBack {
+            return Err(NotBack::Failed(
+                "pineapd's gps is not back, so nothing is committed".into(),
+            ));
+        }
         let others = changes(shell)?.iter().any(|line| {
             let changed = key_of(line);
-            changed != key && !gps_key(changed)
+            changed != key && !(gps == Gps::Back && gps_key(changed))
         });
         if others {
-            return Err("pineapd has changes that are not wartui's to commit".to_owned());
+            tracing::warn!("pineapd has changes that are not wartui's: its bands left pending");
+            return Err(NotBack::Blocked);
         }
         uci(shell, &["uci", "commit", CONFIG])?;
         let (now, pending) = (value(shell, &key)?, changes(shell)?);
         // Only whether this key pends: `pineapd`'s other changes can hold SSIDs, which no log takes.
         let ours = pending.iter().any(|line| key_of(line) == key);
         if now != was.value || ours {
-            return Err(format!("{key} reads {now} after its commit, pending: {ours}"));
+            return Err(format!("{key} reads {now} after its commit, pending: {ours}").into());
         }
     } else if now != was.value {
         tracing::info!(now, was = was.value, "someone chose other bands for pineapd: left alone");
     }
     tracing::info!(section = was.section, "pineapd's bands given back");
-    listed.map(drop)
+    Ok(listed.map(drop)?)
 }
 
 /// The most `uci` commands [`restore`] runs, as when someone committed the narrowed value.

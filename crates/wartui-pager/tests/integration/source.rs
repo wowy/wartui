@@ -313,7 +313,7 @@ fn security_maps_each_observed_bitmask_onto_node_token() {
 }
 
 #[test]
-fn security_gives_undefined_when_6_ghz_entry_has_no_bits() {
+fn security_gives_undefined_when_no_bits_are_unread() {
     assert_eq!(security(0, true), Security::Undefined);
     assert_eq!(security(0, false), Security::Open);
 }
@@ -755,22 +755,41 @@ fn recon_takes_every_band_with_its_channel_when_all_channels_are_asked() {
 }
 
 #[test]
-fn recon_reads_security_by_each_entrys_band_when_it_has_no_bits() {
-    // No bits is an open network on 2.4 or 5 GHz, and no known security on 6 GHz, which has none
-    // open.
-    let mut recon = Recon::new(Bands::All);
-    let taken = recon.take(&page(
+fn recon_reads_no_bits_as_open_only_when_a_named_entry_is_off_6_ghz() {
+    // 6 GHz has no open network, and a hidden one still beacons its RSN: no bits there means
+    // `pineapd` did not read the security.
+    let cases = [
+        (2412, "named2", Security::Open),
+        (2412, "", Security::Undefined),
+        (5745, "named5", Security::Open),
+        (5745, "", Security::Undefined),
+        (5955, "named6", Security::Undefined),
+        (5955, "", Security::Undefined),
+    ];
+    for (freq, ssid, token) in cases {
+        // The daemon leaves the field out for a zero bitmask, and a zero reads the same.
+        let mut absent = beacon(ssid, freq, T);
+        absent.as_object_mut().expect("an object").remove("encryption");
+        for entry in [absent, beacon_bits(ssid, freq, T, 0)] {
+            let taken =
+                Recon::new(Bands::All).take(&page(0, 1, T, vec![device(AP1, T, vec![entry])]));
+            let security: Vec<_> =
+                tuned(&taken).into_iter().map(|(.., security)| security).collect();
+            assert_eq!(security, [token], "{freq} MHz {ssid:?}");
+        }
+    }
+}
+
+#[test]
+fn recon_reads_the_bits_of_a_hidden_entry_when_it_has_them() {
+    let taken = Recon::new(Bands::All).take(&page(
         0,
         1,
         T,
-        vec![
-            device(AP1, T, vec![beacon_bits("open2", 2412, T, 0)]),
-            device(AP2, T, vec![beacon_bits("open5", 5745, T, 0)]),
-            device(AP3, T, vec![beacon_bits("bare6", 5955, T, 0)]),
-        ],
+        vec![device(AP1, T, vec![beacon("", 2412, T)])],
     ));
     let security: Vec<_> = tuned(&taken).into_iter().map(|(.., security)| security).collect();
-    assert_eq!(security, [Security::Open, Security::Open, Security::Undefined]);
+    assert_eq!(security, [Security::Wpa3Psk]);
 }
 
 #[test]

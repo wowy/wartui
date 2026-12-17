@@ -527,12 +527,37 @@ fn adapter_leaves_the_old_value_pending_when_others_have_changes_of_their_own() 
     assert_eq!(did.last().map(String::as_str), Some(RESTART));
     assert_eq!(said, format!("left {}", wording::ADAPTER_SETTING_LEFT));
     assert_eq!((pager.flash.as_deref(), pager.pending.as_deref()), (Some("1"), Some("0")));
-    assert!(abandoned(&pager.journal), "the next run tries again");
+    // No later helper could commit it either, so nothing is kept to refuse the next capture.
+    assert_eq!(pager.text(), "");
+    assert!(!abandoned(&pager.journal));
 
-    // Once they have committed theirs, and this with it.
+    pager.did.clear();
+    let (said, clean) = pager.hold(PAIR);
+    assert_eq!(
+        (said, clean),
+        (vec!["free".to_owned(), "taken 1-1.2".to_owned(), "back".to_owned()], true)
+    );
+    // And once they commit theirs, this is saved with it.
     pager.commit();
-    assert_eq!(pager.hold(""), (vec!["free".to_owned(), "back".to_owned()], true));
-    assert_eq!(pager.hci().map(String::as_str), Some("0"));
+    assert_eq!((pager.flash.as_deref(), pager.pending.as_deref()), (Some("0"), None));
+}
+
+#[test]
+fn adapter_keeps_the_record_when_a_step_of_the_blue5_correction_fails() {
+    // Steps the take never runs, so it is the correction that fails.
+    for fails in ["uci set blue5.main.hci=0", COMMIT] {
+        let mut pager = Pager::new();
+        pager.meanwhile = Some(Pager::commit);
+        pager.fails = vec![fails];
+        let (said, clean) = pager.hold(PAIR);
+        assert_eq!(
+            said.last(),
+            Some(&format!("left {}", wording::ADAPTER_SETTING_LEFT)),
+            "{fails}"
+        );
+        assert!(!clean);
+        assert!(abandoned(&pager.journal), "{fails}: a retry may get past it");
+    }
 }
 
 #[test]
@@ -972,13 +997,50 @@ fn adapter_leaves_the_old_bands_pending_when_others_have_changes_of_their_own() 
     assert!(!pager.did.contains(&P_COMMIT.to_owned()), "{:?}", pager.did);
     assert_eq!(pager.did.last().map(String::as_str), Some(GPS_RESTART), "restarted all the same");
     assert_eq!((pager.bands.as_str(), pager.bands_pending.as_deref()), ("6", Some("2,5,6")));
-    assert!(abandoned(&pager.journal), "the next run tries again");
-
-    // Once they have committed theirs, and this with it.
-    pager.commit_pineapd();
-    assert_eq!(pager.hold(""), (vec!["free".to_owned(), "back".to_owned()], true));
-    assert_eq!(pager.bands, "2,5,6");
+    // No later helper could commit them either, so nothing is kept to refuse the next capture.
     assert_eq!(pager.text(), "");
+    assert!(!abandoned(&pager.journal));
+
+    let (said, clean) = pager.hold("take gps 6ghz\n");
+    assert_eq!(
+        (said, clean),
+        (vec!["free".to_owned(), "taken".to_owned(), "back".to_owned()], true)
+    );
+    // And once they commit theirs, this is saved with it.
+    pager.commit_pineapd();
+    assert_eq!(pager.bands, "2,5,6");
+}
+
+#[test]
+fn adapter_commits_no_bands_when_the_gps_is_not_back() {
+    let mut pager = Pager::new();
+    pager.meanwhile = Some(Pager::commit_pineapd);
+    pager.fails = vec![GPS_ON];
+    let (said, clean) = pager.hold("take adapter gps 6ghz\n");
+    assert_eq!(said.last(), Some(&format!("left {}", wording::PINEAPD_BANDS_LEFT)));
+    assert!(!clean);
+    // The commit would save the GPS's `0` with them.
+    assert!(!pager.did.contains(&P_COMMIT.to_owned()), "{:?}", pager.did);
+    assert!(pager.did.contains(&BANDS_BACK.to_owned()), "set back all the same");
+    assert!(abandoned(&pager.journal), "the next helper tries again");
+}
+
+#[test]
+fn adapter_commits_no_bands_when_someone_elses_gps_change_pends() {
+    let mut pager = Pager::new();
+    pager.meanwhile = Some(|pager| {
+        pager.commit_pineapd();
+        (pager.gps, pager.gps_pending) = (Some("0".to_owned()), true);
+    });
+    // This capture leaves the GPS alone, so its pending change is someone else's.
+    let (said, clean) = pager.hold("take adapter 6ghz\n");
+    assert_eq!(said.last(), Some(&format!("left {}", wording::PINEAPD_BANDS_LEFT)));
+    assert!(!clean);
+    assert!(!pager.did.contains(&P_COMMIT.to_owned()), "{:?}", pager.did);
+    assert_eq!((pager.bands.as_str(), pager.bands_pending.as_deref()), ("6", Some("2,5,6")));
+    assert_eq!(pager.text(), "", "blocked: nothing kept");
+    let (said, _) = pager.hold(PAIR);
+    assert_eq!(said.first().map(String::as_str), Some("free"));
 }
 
 #[test]
@@ -1021,4 +1083,20 @@ fn adapter_says_the_bands_are_left_when_they_cannot_be_read_back() {
     assert_eq!(left, Err(wording::PINEAPD_BANDS_LEFT));
     assert!(locked.record().is_some(), "kept for the next helper");
     assert_eq!(pager.did.last().map(String::as_str), Some(GPS_RESTART));
+}
+
+#[test]
+fn adapter_keeps_the_record_when_a_step_of_the_bands_correction_fails() {
+    for fails in [BANDS_BACK, P_COMMIT, P_CHANGES] {
+        let mut pager = Pager::new();
+        let journal = pager.journal.clone();
+        let mut locked = Journal::lock(&journal, Duration::ZERO).unwrap().expect("free");
+        let asked = Purpose::capture(Link::Usb, true);
+        let record = take(&mut pager, &mut locked, NO_WAITS, asked).expect("taken");
+        pager.commit_pineapd();
+        pager.fails = vec![fails];
+        let left = give_back(&mut pager, &mut locked, &record, NO_WAITS);
+        assert_eq!(left, Err(wording::PINEAPD_BANDS_LEFT), "{fails}");
+        assert!(locked.record().is_some(), "{fails}: a retry may get past it");
+    }
 }
