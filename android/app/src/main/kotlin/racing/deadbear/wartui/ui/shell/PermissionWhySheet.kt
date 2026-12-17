@@ -45,6 +45,12 @@ private fun NotificationsWhySheetPreview() {
     WhySheetPreview(stringResource(R.string.notifications_why))
 }
 
+@Preview(widthDp = 360)
+@Composable
+private fun BluetoothWhySheetPreview() {
+    WhySheetPreview(stringResource(R.string.bluetooth_why))
+}
+
 @Composable
 private fun WhySheetPreview(line: String) {
     PreviewFrame {

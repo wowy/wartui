@@ -62,8 +62,9 @@ import racing.deadbear.wartui.ui.theme.WartuiTheme
  * The app's frame on every tab: the wordmark and the link's line on top, the tabs along the
  * bottom, and the selected tab between. The core's notice is a banner drawn over the top of the
  * screen while it holds one, so it never moves the layout. No tab draws a notice of its own.
- * The messages saying why location and notifications are asked are sheets drawn here too, one at
- * a time, since Start, the Map tab, REFRESH and UPDATE ask from different tabs.
+ * The messages saying why location, notifications and Bluetooth are asked are sheets drawn here
+ * too, one at a time, since Start, the Map tab, REFRESH, UPDATE and the Device tab's FIND DEVICES
+ * ask from different tabs.
  */
 @Composable
 fun Shell(
@@ -202,6 +203,13 @@ fun Shell(
                 onContinue = shell::continueNotifications,
                 onNoThanks = shell::noThanksNotifications,
                 onDismiss = shell::dismissNotifications,
+            )
+        } else if (header.explainingBluetooth) {
+            PermissionWhySheet(
+                line = stringResource(R.string.bluetooth_why),
+                onContinue = shell::continueBluetooth,
+                onNoThanks = shell::noThanksBluetooth,
+                onDismiss = shell::dismissBluetooth,
             )
         }
     }

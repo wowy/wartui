@@ -45,6 +45,7 @@ import racing.deadbear.wartui.platform.map.MapPrefsWatch
 import racing.deadbear.wartui.platform.map.TileCache
 import racing.deadbear.wartui.platform.permissions.AndroidPermissionPlatform
 import racing.deadbear.wartui.platform.permissions.AndroidSystemScreens
+import racing.deadbear.wartui.platform.permissions.BluetoothPrompter
 import racing.deadbear.wartui.platform.permissions.LocationPrompter
 import racing.deadbear.wartui.platform.permissions.NotificationPrompter
 import racing.deadbear.wartui.platform.permissions.PermissionGate
@@ -121,6 +122,13 @@ class WartuiApplication : Application() {
     lateinit var notifications: NotificationPrompter
         private set
 
+    /**
+     * The Bluetooth request the Device tab's FIND DEVICES, a tap on a device and TRY AGAIN make,
+     * after the message saying why, which the shell shows.
+     */
+    lateinit var bluetooth: BluetoothPrompter
+        private set
+
     /** The phone's own preferences. */
     lateinit var phonePrefs: PhonePrefs
         private set
@@ -180,6 +188,7 @@ class WartuiApplication : Application() {
         skippedMessages = PreferencesSkippedMessages(this)
         prompter = LocationPrompter(gate, skippedMessages)
         notifications = NotificationPrompter(gate, skippedMessages)
+        bluetooth = BluetoothPrompter(gate, skippedMessages)
         // The store's file is read and written on its scope, so that scope runs on the I/O pool.
         val prefsScope = CoroutineScope(scope.coroutineContext + Dispatchers.IO)
         phonePrefs =
