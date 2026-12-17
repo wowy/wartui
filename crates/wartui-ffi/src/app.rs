@@ -1010,9 +1010,10 @@ pub struct KeepChoice {
 pub struct KeepProgress {
     /// The request it is on, from 1; 0 before it has planned.
     pub on: u32,
-    /// How many requests it makes; 0 while it waits for a view's fetch or plans.
+    /// How many requests it makes; 0 while it waits for a position or a view's fetch, or plans.
     pub of: u32,
-    /// It worded: `starting`, then `2 of 5`.
+    /// It worded: `waiting for a position`, with why the phone gives none, or `starting`, then
+    /// `2 of 5`.
     pub line: String,
 }
 

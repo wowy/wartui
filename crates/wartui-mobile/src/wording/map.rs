@@ -2,10 +2,11 @@
 //! territory overlay's state, age, failures, tapped cell, KEEP FOR OFFLINE and what is stored.
 
 use wartui_app::territory::FetchError;
+use wartui_core::feed::FeedLoss;
 use wartui_core::store::UploadSite;
 
 use super::captures::site_error;
-use super::thousands;
+use super::{feed_loss, thousands};
 use crate::map::KeepRadius;
 use crate::settings::Distance;
 
@@ -85,9 +86,23 @@ pub const KEEP_STARTING: &str = "starting";
 /// A keep was canceled. What landed before stays.
 pub const KEEP_CANCELED: &str = "refreshing the territories for offline use was canceled";
 
-/// A keep was asked for with no position to center it on.
+/// A keep waits for a position to center it on.
+pub const KEEP_LOCATING: &str = "waiting for a position";
+
+/// A keep found no position to center it on within `territory::KEEP_LOCATE_FOR`, which a test
+/// holds to the minutes this names.
 pub const KEEP_NO_POSITION: &str =
-    "no position yet to refresh the territories around; try again in a moment";
+    "no position within 2 minutes to refresh the territories around; try again under open sky";
+
+/// A keep waiting for a position, and why the phone's location gives none, when it says:
+/// `waiting for a position: the phone's location is off`.
+#[must_use]
+pub fn keep_locating(loss: Option<FeedLoss>) -> String {
+    match loss {
+        None => KEEP_LOCATING.to_owned(),
+        Some(loss) => format!("{KEEP_LOCATING}: {}", feed_loss(loss)),
+    }
+}
 
 /// One of KEEP FOR OFFLINE's radii: `50 mi` with feet, `80 km` with meters.
 #[must_use]

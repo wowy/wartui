@@ -1550,6 +1550,11 @@ mod tests {
             ]
             .map(str::to_owned),
         );
+        texts.push(map::keep_locating(None));
+        texts.extend(
+            [FeedLoss::Denied, FeedLoss::Approximate, FeedLoss::Disabled, FeedLoss::Unavailable]
+                .map(|loss| map::keep_locating(Some(loss))),
+        );
         texts.extend([30, 720, 10_800, 172_800].map(map::territory_age));
         texts.extend([0, 1, 12].map(map::territory_aps));
         for distance in [crate::settings::Distance::Feet, crate::settings::Distance::Meters] {

@@ -72,20 +72,25 @@
 //! **KEEP FOR OFFLINE shares the one slot.** A keep needs no map view and no zoom: it asks with the
 //! overlay on and a key set, around `here`. The operator starts it with the keep-for-offline box's
 //! REFRESH, around the phone's position at the press, so pressing again elsewhere refreshes around
-//! the new position. It fetches only tiles older than one grid rebuild, so REFRESH and keeping are
-//! one action. A keep asked for while a view's job runs waits, and starts as that job reports,
-//! before the view's next plan; while a keep runs, no view's plan starts, and when it reports the
-//! view plans again, since its commits may have stored the view's tiles. The keep is one job for
-//! the whole circle ([`keep`]): it plans once and fetches each region in turn, saying how many it
-//! plans and when each commits, so the progress and the revision move with each commit. Each fetch
-//! passes the whole circle to the trim as `keep`, so a later region never evicts an earlier one. A
-//! failure ends it and says why, holds no view's request and is not retried; what landed stays.
-//! CANCEL, the overlay turned off, a key change and shutdown cancel it, and a canceled keep's
-//! failure reads as the cancel, as a view's does. Off forgets how it ended. A canceled keep reads
-//! as ended at once, but holds the slot until its job next reads the cancel, which may be a
-//! response away. A KEEP asked for meanwhile is queued behind it, so the press is not lost, and
-//! starts as it reports, its ending untold. A later KEEP replaces the queued one. CANCEL, off and
-//! shutdown drop it; a key change keeps it, to run with the new key, unless the key was cleared.
+//! the new position. With no position at the press it waits for one, for [`KEEP_LOCATE_FOR`],
+//! wanting the phone's location meanwhile: the press may come before the location permission is
+//! answered or before the first fix, and a line that only says to try again cannot tell the
+//! operator that location is off. Its line says why the phone gives no position, when the phone
+//! says. It holds no slot while it waits. It fetches only tiles older than one grid rebuild, so
+//! REFRESH and keeping are one action. A keep asked for while a view's job runs waits, and starts
+//! as that job reports, before the view's next plan; while a keep runs, no view's plan starts, and
+//! when it reports the view plans again, since its commits may have stored the view's tiles. The
+//! keep is one job for the whole circle ([`keep`]): it plans once and fetches each region in turn,
+//! saying how many it plans and when each commits, so the progress and the revision move with each
+//! commit. Each fetch passes the whole circle to the trim as `keep`, so a later region never evicts
+//! an earlier one. A failure ends it and says why, holds no view's request and is not retried; what
+//! landed stays. CANCEL, the overlay turned off, a key change and shutdown cancel it, and a
+//! canceled keep's failure reads as the cancel, as a view's does. Off forgets how it ended. A
+//! canceled keep reads as ended at once, but holds the slot until its job next reads the cancel,
+//! which may be a response away. A KEEP asked for meanwhile is queued behind it, so the press is
+//! not lost, and starts as it reports, its ending untold. A later KEEP replaces the queued one.
+//! CANCEL, off and shutdown drop it; a key change keeps it, to run with the new key, unless the key
+//! was cleared.
 //!
 //! **What the file holds is read at start and as each job ends**, so the model words it before any
 //! fetch: the cells and the oldest tile's age.
@@ -107,6 +112,7 @@ use tokio::time::Instant;
 use wartui_app::territory::{
     Client, FetchError, Fetched, KeepPlan, MIN_ZOOM, due as tile_due, next_request,
 };
+use wartui_core::feed::FeedLoss;
 use wartui_core::territory::{
     Bounds, CellsIn, Held, Reader, Region, Territories, TerritoryError, Tile, ViewIn,
 };
@@ -125,6 +131,11 @@ pub const REPLAN_EVERY: Duration = Duration::from_secs(60);
 
 /// How long a failure, or CANCEL, holds automatic requests.
 pub const FAILED_HOLD: Duration = Duration::from_secs(60);
+
+/// How long a keep asked for with no position waits for one. It ends at all because the operator
+/// may be where the phone never places itself, and the phone's location should not stay wanted
+/// for nothing. [`words::KEEP_NO_POSITION`] names it.
+pub const KEEP_LOCATE_FOR: Duration = Duration::from_secs(120);
 
 /// The lowest zoom the overlay asks, reads and draws at: [`MIN_ZOOM`], below which the site sends
 /// no cells. Frames stay smooth there on every phone and tablet benched, and the slowest draws a
@@ -180,6 +191,11 @@ fn band_between(zoom: f64, draw: f64, merge: f64) -> TerritoryBand {
 /// Whether a tap at `zoom` selects a cell, given a tap boundary `tap`.
 fn taps_at(zoom: f64, tap: f64) -> bool {
     zoom.is_finite() && zoom >= tap
+}
+
+/// `here`, when a keep of `meters` can be planned around it.
+fn placed(here: Option<(f64, f64)>, meters: f64) -> Option<(f64, f64)> {
+    here.filter(|&(lat, lon)| KeepPlan::new(lat, lon, meters).is_some())
 }
 
 /// A map view's box, in degrees. Its `Debug` prints none of its edges: they say where the operator
@@ -493,9 +509,10 @@ pub struct KeepChoice {
 pub struct KeepProgress {
     /// The request it is on, from 1; 0 before it has planned.
     pub on: u32,
-    /// How many requests it makes; 0 while it waits for a view's fetch or plans.
+    /// How many requests it makes; 0 while it waits for a position or a view's fetch, or plans.
     pub of: u32,
-    /// It worded: `starting`, then `2 of 5`.
+    /// It worded: `waiting for a position`, with why the phone gives none, or `starting`, then
+    /// `2 of 5`.
     pub line: String,
 }
 
@@ -669,6 +686,8 @@ enum Keep {
     /// None asked for.
     #[default]
     Idle,
+    /// Asked for with no position: it waits for one, without the slot.
+    Locating(Locating),
     /// Asked for while a view's job runs: it starts when that job reports.
     Waiting(KeepOrder),
     /// Its job runs.
@@ -684,6 +703,37 @@ struct KeepOrder {
     label: String,
 }
 
+/// A keep waiting for a position. It holds none.
+struct Locating {
+    radius: KeepRadius,
+    distance: Distance,
+    /// When it was asked for.
+    since: Instant,
+    /// Why the phone's location gives no fix, as last read.
+    loss: Option<FeedLoss>,
+}
+
+impl Locating {
+    /// Its keep around `lat`, `lon`.
+    fn order(&self, lat: f64, lon: f64) -> KeepOrder {
+        let meters = self.radius.meters(self.distance);
+        KeepOrder { lat, lon, meters, label: words::keep_radius(self.radius, self.distance) }
+    }
+
+    /// Its progress: none yet, worded with the loss.
+    fn progress(&self) -> KeepProgress {
+        KeepProgress { on: 0, of: 0, line: words::keep_locating(self.loss) }
+    }
+}
+
+/// A keep asked for after a canceled one, while that one's job still holds the slot.
+enum Next {
+    /// With a position: it starts once the canceled job reports.
+    Order(KeepOrder),
+    /// With none: it waits for one.
+    Locating(Locating),
+}
+
 /// A keep's job running.
 struct Keeping {
     cancel: Arc<AtomicBool>,
@@ -696,7 +746,7 @@ struct Keeping {
     /// The radius worded, for how it ends.
     label: String,
     /// A keep asked for after this one was canceled: it starts once this one reports.
-    next: Option<KeepOrder>,
+    next: Option<Next>,
 }
 
 /// The territory overlay's state (the module's `//!`). It holds no key.
@@ -785,7 +835,7 @@ impl Overlay {
         // key, unless the key was cleared.
         match &mut self.keep {
             Keep::Idle => {}
-            Keep::Waiting(_) => {
+            Keep::Locating(_) | Keep::Waiting(_) => {
                 self.keep = Keep::Idle;
                 self.keep_told = Some(TextLine::new(words::KEEP_CANCELED, Tone::Hint));
             }
@@ -898,9 +948,9 @@ impl Overlay {
 
     /// The operator's KEEP FOR OFFLINE at `radius` in `distance`'s units, around `here`. Ignored
     /// with the overlay off, no key, or a keep already waiting or running and not canceled. With no
-    /// position it says so and asks nothing. While a canceled keep's job still runs it is queued
-    /// behind it, a later one replacing it, and starts as that job reports. While a view's job runs
-    /// it waits for the slot; otherwise it starts, whatever the map shows.
+    /// position it waits for one ([`Self::located`]). While a canceled keep's job still runs it is
+    /// queued behind it, a later one replacing it, and starts as that job reports. While a view's
+    /// job runs it waits for the slot; otherwise it starts, whatever the map shows.
     pub(crate) fn keep(
         &mut self,
         radius: KeepRadius,
@@ -914,29 +964,82 @@ impl Overlay {
         match &self.keep {
             Keep::Idle => {}
             Keep::Running(keeping) if keeping.canceled => {}
-            Keep::Waiting(_) | Keep::Running(_) => return None,
+            Keep::Locating(_) | Keep::Waiting(_) | Keep::Running(_) => return None,
         }
         self.keep_told = None;
-        let meters = radius.meters(distance);
-        let Some((lat, lon)) = here.filter(|&(lat, lon)| KeepPlan::new(lat, lon, meters).is_some())
-        else {
-            self.keep_told = Some(TextLine::new(words::KEEP_NO_POSITION, Tone::Warning));
-            return None;
+        let locating = Locating { radius, distance, since: now, loss: None };
+        let next = match placed(here, radius.meters(distance)) {
+            Some((lat, lon)) => Next::Order(locating.order(lat, lon)),
+            None => Next::Locating(locating),
         };
-        let order = KeepOrder { lat, lon, meters, label: words::keep_radius(radius, distance) };
-        if let Keep::Running(keeping) = &mut self.keep {
-            keeping.next = Some(order);
-            return None;
-        }
-        self.keep = Keep::Waiting(order);
-        self.due(now)
+        self.queue_keep(next, now)
     }
 
-    /// The operator's CANCEL of a keep. A waiting one, or one queued behind a canceled keep, ends
-    /// at once; a running one ends when its job next reads the cancel. Either holds nothing.
+    /// While a keep waits for a position: `here`, the position now, and `loss`, why the phone's
+    /// location gives none. A position starts the keep around it, as [`Self::keep`] would; with
+    /// none the keep words `loss`, and ends once [`KEEP_LOCATE_FOR`] has passed since it was asked
+    /// for. Returns the job to start.
+    pub(crate) fn located(
+        &mut self,
+        here: Option<(f64, f64)>,
+        loss: Option<FeedLoss>,
+        now: Instant,
+    ) -> Option<Job> {
+        let locating = match &mut self.keep {
+            Keep::Locating(locating) => locating,
+            Keep::Running(Keeping { next: Some(Next::Locating(locating)), .. }) => locating,
+            _ => return None,
+        };
+        if let Some((lat, lon)) = placed(here, locating.radius.meters(locating.distance)) {
+            let order = locating.order(lat, lon);
+            return self.queue_keep(Next::Order(order), now);
+        }
+        if now.duration_since(locating.since) < KEEP_LOCATE_FOR {
+            locating.loss = loss;
+            return None;
+        }
+        match &mut self.keep {
+            Keep::Running(keeping) => keeping.next = None,
+            _ => self.keep = Keep::Idle,
+        }
+        self.keep_told = Some(TextLine::new(words::KEEP_NO_POSITION, Tone::Warning));
+        None
+    }
+
+    /// Whether a keep waits for a position.
+    pub(crate) fn locating(&self) -> bool {
+        match &self.keep {
+            Keep::Locating(_) => true,
+            Keep::Running(keeping) => matches!(keeping.next, Some(Next::Locating(_))),
+            Keep::Idle | Keep::Waiting(_) => false,
+        }
+    }
+
+    /// Take `next` as the keep asked for: queued behind a canceled keep's job that still runs,
+    /// else waiting for a position, or for the slot. Returns the job to start.
+    fn queue_keep(&mut self, next: Next, now: Instant) -> Option<Job> {
+        if let Keep::Running(keeping) = &mut self.keep {
+            keeping.next = Some(next);
+            return None;
+        }
+        match next {
+            Next::Locating(locating) => {
+                self.keep = Keep::Locating(locating);
+                None
+            }
+            Next::Order(order) => {
+                self.keep = Keep::Waiting(order);
+                self.due(now)
+            }
+        }
+    }
+
+    /// The operator's CANCEL of a keep. One waiting for a position or the slot, or one queued
+    /// behind a canceled keep, ends at once; a running one ends when its job next reads the cancel.
+    /// Either holds nothing.
     pub(crate) fn cancel_keep(&mut self) {
         let queued = match &mut self.keep {
-            Keep::Waiting(_) => true,
+            Keep::Locating(_) | Keep::Waiting(_) => true,
             Keep::Running(keeping) => keeping.next.is_some(),
             Keep::Idle => false,
         };
@@ -969,14 +1072,18 @@ impl Overlay {
     pub(crate) fn keep_reported(&mut self, report: KeepReport, now: Instant) -> Option<Job> {
         let (canceled, label, next) = match std::mem::take(&mut self.keep) {
             Keep::Running(keeping) => (keeping.canceled, keeping.label, keeping.next),
-            Keep::Idle | Keep::Waiting(_) => (true, String::new(), None),
+            Keep::Idle | Keep::Locating(_) | Keep::Waiting(_) => (true, String::new(), None),
         };
         if let Some(stored) = report.stored {
             self.stored = Some(stored);
         }
-        if let Some(order) = next.filter(|_| self.prefs.shown && self.key_set) {
-            // A keep queued behind this canceled one: its ending is not told, and the next starts.
-            self.keep = Keep::Waiting(order);
+        if let Some(next) = next.filter(|_| self.prefs.shown && self.key_set) {
+            // A keep queued behind this canceled one: its ending is not told, and the next starts,
+            // or waits on for a position.
+            self.keep = match next {
+                Next::Order(order) => Keep::Waiting(order),
+                Next::Locating(locating) => Keep::Locating(locating),
+            };
             self.replan(now);
             return self.due(now);
         }
@@ -1011,13 +1118,10 @@ impl Overlay {
     }
 
     /// When [`Self::due`] next starts a job: `None` while one or a keep runs, or nothing is
-    /// planned.
+    /// planned. A keep waiting for a position holds no slot.
     pub(crate) fn wake_at(&self) -> Option<Instant> {
-        if self.job.is_some() || !matches!(self.keep, Keep::Idle) || !self.asks() {
-            None
-        } else {
-            self.plan_at
-        }
+        let slot_held = matches!(self.keep, Keep::Waiting(_) | Keep::Running(_));
+        if self.job.is_some() || slot_held || !self.asks() { None } else { self.plan_at }
     }
 
     /// The job to start now: a keep waiting once the slot is free, else a view's plan that is due.
@@ -1028,6 +1132,7 @@ impl Overlay {
         }
         match std::mem::take(&mut self.keep) {
             Keep::Idle => {}
+            locating @ Keep::Locating(_) => self.keep = locating,
             Keep::Waiting(order) => return Some(self.start_keep(order)),
             running @ Keep::Running(_) => {
                 self.keep = running;
@@ -1183,9 +1288,13 @@ impl Overlay {
     fn keep_progress(&self) -> Option<KeepProgress> {
         let (on, of) = match &self.keep {
             Keep::Idle => return None,
+            Keep::Locating(locating) => return Some(locating.progress()),
             Keep::Waiting(_) => (0, 0),
-            Keep::Running(keeping) if keeping.canceled && keeping.next.is_some() => (0, 0),
-            Keep::Running(keeping) if keeping.canceled => return None,
+            Keep::Running(keeping) if keeping.canceled => match &keeping.next {
+                Some(Next::Locating(locating)) => return Some(locating.progress()),
+                Some(Next::Order(_)) => (0, 0),
+                None => return None,
+            },
             Keep::Running(keeping) => (keeping.on, keeping.of),
         };
         let line =
@@ -1288,7 +1397,7 @@ impl Overlay {
     fn cancel_keep_job(&mut self) {
         match &mut self.keep {
             Keep::Idle => {}
-            Keep::Waiting(_) => self.keep = Keep::Idle,
+            Keep::Locating(_) | Keep::Waiting(_) => self.keep = Keep::Idle,
             Keep::Running(keeping) => {
                 keeping.cancel.store(true, Ordering::Relaxed);
                 keeping.canceled = true;
@@ -2458,23 +2567,165 @@ mod tests {
         assert!(overlay.keep(KeepRadius::Large, Some(HERE), Distance::Meters, now).is_none());
     }
 
-    #[test]
-    fn territory_keep_says_no_position_when_here_is_none_or_off_globe() {
-        let now = Instant::now();
+    /// An overlay on and keyed, hidden, with a keep of 80 km asked for at `now` with no position.
+    fn locating(now: Instant) -> Overlay {
         let mut overlay = Overlay::new(true);
         overlay.prefs(TerritoryPrefs { shown: true, ..TerritoryPrefs::default() }, now);
+        assert!(overlay.keep(KeepRadius::Small, None, Distance::Meters, now).is_none());
+        overlay
+    }
+
+    #[test]
+    fn territory_keep_waits_for_position_when_here_is_none_or_off_globe() {
+        let now = Instant::now();
         for here in [None, Some((f64::NAN, 0.0)), Some((91.0, 0.0))] {
+            let mut overlay = Overlay::new(true);
+            overlay.prefs(TerritoryPrefs { shown: true, ..TerritoryPrefs::default() }, now);
             assert!(overlay.keep(KeepRadius::Small, here, Distance::Meters, now).is_none());
+
             let model = overlay.model(now, 0, METRIC);
+            let progress = model.keep_progress.expect("waiting");
             assert_eq!(
-                model.keep_told,
-                Some(TextLine::new(
-                    "no position yet to refresh the territories around; try again in a moment",
-                    Tone::Warning
-                ))
+                (progress.on, progress.of, progress.line.as_str()),
+                (0, 0, "waiting for a position")
             );
-            assert_eq!(model.keep_progress, None);
+            assert_eq!(model.keep_told, None);
+            assert!(overlay.locating());
         }
+    }
+
+    #[test]
+    fn territory_keep_starts_around_position_when_located_gets_one() {
+        let now = Instant::now();
+        let mut overlay = locating(now);
+        assert!(overlay.located(None, None, now + Duration::from_secs(5)).is_none());
+
+        let job = overlay.located(Some(HERE), None, now + Duration::from_secs(6));
+        let Some(Job::Keep(ask)) = job else { panic!("the keep starts") };
+        assert_eq!((ask.lat, ask.lon, ask.meters), (HERE.0, HERE.1, 80_000.0));
+        assert!(!overlay.locating());
+        let progress = overlay.model(now, 0, METRIC).keep_progress.expect("running");
+        assert_eq!(progress.line, "starting");
+        // It ends as any keep, worded with its radius.
+        overlay.keep_reported(kept(KeepOutcome::Kept { cells: 3 }), now);
+        let told = overlay.model(now, 0, METRIC).keep_told.expect("how it ended");
+        assert_eq!(told, TextLine::new("refreshed 3 cells within 80 km", Tone::Ok));
+    }
+
+    #[test]
+    fn territory_keep_waits_for_view_job_when_located_while_one_runs() {
+        let now = Instant::now();
+        let mut overlay = asking(now);
+        assert!(overlay.keep(KeepRadius::Small, None, Distance::Meters, now).is_none());
+        // Waiting for a position holds no slot: the view still plans.
+        let view = overlay.due(now + SETTLE);
+        assert!(is_view(view.as_ref()));
+
+        assert!(overlay.located(Some(HERE), None, now + SETTLE).is_none(), "the slot is held");
+        let progress = overlay.model(now, 0, METRIC).keep_progress.expect("waiting");
+        assert_eq!(progress.line, "starting");
+        let next = overlay.reported(report(Some(0), false, Outcome::Fetched), now);
+        assert!(is_keep(next.as_ref()));
+    }
+
+    #[test]
+    fn territory_keep_words_loss_when_waiting_for_position() {
+        let now = Instant::now();
+        let mut overlay = locating(now);
+        overlay.located(None, Some(FeedLoss::Disabled), now + Duration::from_secs(1));
+        let progress = overlay.model(now, 0, METRIC).keep_progress.expect("waiting");
+        assert_eq!(progress.line, "waiting for a position: the phone's location is off");
+
+        overlay.located(None, None, now + Duration::from_secs(2));
+        let progress = overlay.model(now, 0, METRIC).keep_progress.expect("waiting");
+        assert_eq!(progress.line, "waiting for a position");
+    }
+
+    #[test]
+    fn territory_keep_ends_with_no_position_when_locate_for_passes() {
+        let now = Instant::now();
+        let mut overlay = locating(now);
+        let before = now + KEEP_LOCATE_FOR - Duration::from_millis(1);
+        assert!(overlay.located(None, None, before).is_none());
+        assert!(overlay.locating(), "it still waits one tick before");
+
+        assert!(overlay.located(None, None, now + KEEP_LOCATE_FOR).is_none());
+        let model = overlay.model(now, 0, METRIC);
+        assert_eq!(model.keep_progress, None);
+        assert_eq!(
+            model.keep_told,
+            Some(TextLine::new(
+                "no position within 2 minutes to refresh the territories around; try again under \
+                 open sky",
+                Tone::Warning
+            ))
+        );
+        assert!(!overlay.locating());
+        // The line names the wait.
+        assert_eq!(KEEP_LOCATE_FOR, Duration::from_secs(2 * 60));
+    }
+
+    #[test]
+    fn territory_keep_reads_canceled_when_canceled_while_waiting_for_position() {
+        let now = Instant::now();
+        let mut overlay = locating(now);
+        overlay.cancel_keep();
+
+        let model = overlay.model(now, 0, METRIC);
+        assert_eq!(model.keep_progress, None);
+        assert_eq!(model.keep_told, Some(TextLine::new(words::KEEP_CANCELED, Tone::Hint)));
+        assert!(!overlay.locating());
+        assert!(overlay.located(Some(HERE), None, now).is_none(), "no keep starts");
+    }
+
+    #[test]
+    fn territory_keep_ignores_second_press_when_waiting_for_position() {
+        let now = Instant::now();
+        let mut overlay = locating(now);
+        let later = now + Duration::from_secs(30);
+        assert!(overlay.keep(KeepRadius::Large, Some(HERE), Distance::Feet, later).is_none());
+        assert!(overlay.locating(), "still waiting");
+
+        // The first press's radius and start stand.
+        let Some(Job::Keep(ask)) = overlay.located(Some(HERE), None, later) else {
+            panic!("the keep starts")
+        };
+        assert_eq!(ask.meters, 80_000.0);
+    }
+
+    #[test]
+    fn territory_keep_ends_waiting_for_position_when_overlay_off_or_key_changes() {
+        let now = Instant::now();
+        let mut overlay = locating(now);
+        overlay.prefs(TerritoryPrefs::default(), now);
+        let model = overlay.model(now, 0, METRIC);
+        assert_eq!((model.keep_progress, model.keep_told), (None, None));
+        assert!(!overlay.locating());
+
+        let mut overlay = locating(now);
+        overlay.key(true, now);
+        let model = overlay.model(now, 0, METRIC);
+        assert_eq!(model.keep_progress, None);
+        assert_eq!(model.keep_told, Some(TextLine::new(words::KEEP_CANCELED, Tone::Hint)));
+        assert!(!overlay.locating());
+    }
+
+    #[test]
+    fn territory_keep_waits_for_position_behind_canceled_keep_when_pressed_with_none() {
+        let now = Instant::now();
+        let mut overlay = keeping(now);
+        overlay.cancel_keep();
+        assert!(overlay.keep(KeepRadius::Small, None, Distance::Meters, now).is_none());
+        assert!(overlay.locating());
+        let progress = overlay.model(now, 0, METRIC).keep_progress.expect("waiting");
+        assert_eq!(progress.line, "waiting for a position");
+
+        // The canceled job reports: it waits on for a position, and a view may plan meanwhile.
+        assert!(overlay.keep_reported(kept(KeepOutcome::Canceled), now).is_none());
+        assert!(overlay.locating());
+        assert_eq!(overlay.model(now, 0, METRIC).keep_told, None, "its ending is not told");
+        let job = overlay.located(Some(HERE), None, now);
+        assert!(is_keep(job.as_ref()));
     }
 
     #[test]

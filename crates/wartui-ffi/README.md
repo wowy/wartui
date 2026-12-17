@@ -68,19 +68,20 @@ KEEP FOR OFFLINE fetches the territories around the phone before a drive out of 
 phone's keep-for-offline box sends `MapIntent.keepOffline(radius)` from its REFRESH, with the
 radius the operator chose from `keepRadii`, and `cancelKeepOffline` for its CANCEL. It sends
 `MapIntent.keepShown(true)` while the box is on screen and `keepShown(false)` as it leaves, and
-the core wants location meanwhile, since with no device `here` is the phone's fix. The core
-centers the circle on the model's `here`; with none it says so in `keepTold` and asks nothing. It
-asks for every tile of the circle fetched more than five minutes ago, or never, one request at a
-time, with the overlay on and a WDGWars key set, whatever the map shows. It shares the view's one
-request at a time: a keep waits for a view's fetch, and the view's plan waits for the keep. What
-landed stays after a cancel or a failure, and a failure is not retried. Turning the overlay off
-cancels it.
+the core wants location meanwhile, since with no device `here` is the phone's fix. The core centers
+the circle on the model's `here`. With none, it waits up to 2 minutes for one, wanting location
+meanwhile, and `keepProgress` says why the phone gives none; if none comes, `keepTold` says so and
+it asks nothing. It asks for every tile of the circle fetched more than five minutes ago, or never,
+one request at a time, with the overlay on and a WDGWars key set, whatever the map shows. It shares
+the view's one request at a time: a keep waits for a view's fetch, and the view's plan waits for
+the keep. What landed stays after a cancel or a failure, and a failure is not retried. Turning the
+overlay off cancels it.
 
 | Field | Value |
 |---|---|
 | `keepRadii` | the three radii, each a `KeepChoice` worded in the units set: `50 mi` or `80 km` |
-| `keepProgress` | while a keep waits or runs: `on` of `of` requests, worded `starting` or `2 of 5`; show CANCEL then |
-| `keepTold` | how the last keep ended: refreshed, with the cells; canceled; failed, and why; no position |
+| `keepProgress` | while a keep waits or runs: `on` of `of` requests, worded `waiting for a position`, with why the phone gives none, `starting` or `2 of 5`; show CANCEL then |
+| `keepTold` | how the last keep ended: refreshed, with the cells; canceled; failed, and why; no position within 2 minutes |
 | `stored` | what the phone holds: its cells and the oldest tile's age, read at start and after each fetch |
 
 `WartuiApp.territoryCells(bounds, zoom)` reads what to draw: the held cells in view as `geojson`,

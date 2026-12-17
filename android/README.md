@@ -443,9 +443,11 @@ the Settings tab's `map` page or under the map's LAYERS.
   same cache the map draws from, so the map draws them with no network. It needs the overlay on
   and a WDGWars key, but not the Map tab on screen. It centers on the phone's location, which the
   app follows while the `map` page shows keep for offline; the first REFRESH asks for the location
-  permission if it has never been asked. Pressed again elsewhere, it refreshes around the new
-  position. The street tiles are not part of it. There is no REFRESH for the map's view: its tiles
-  are asked for again as they pass `refresh after`.
+  permission if it has never been asked. With no position yet, it waits up to 2 minutes for one,
+  saying why the phone gives none, such as location turned off, and CANCEL ends the wait. Pressed
+  again elsewhere, it refreshes around the new position. The street tiles are not part of it.
+  There is no REFRESH for the map's view: its tiles are asked for again as they
+  pass `refresh after`.
 - **What it needs**: `INTERNET`, and location for keep for offline's REFRESH.
 
 What the Map tab draws:

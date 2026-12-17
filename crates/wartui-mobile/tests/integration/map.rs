@@ -13,7 +13,7 @@ use std::time::Duration;
 use tokio::time::timeout;
 use wartui_app::settings::ApiKeys;
 use wartui_app::territory::KeepPlan;
-use wartui_core::feed::{FixFeed, LocationFix, Pushed};
+use wartui_core::feed::{FeedLoss, FixFeed, LocationFix, Pushed};
 use wartui_core::position::DEFAULT_MAX_AGE;
 use wartui_core::territory::Region;
 use wartui_core::trail::TrailPoint;
@@ -1619,24 +1619,81 @@ async fn territory_keep_asks_regions_in_turn_and_counts_progress_when_circle_spa
 }
 
 #[tokio::test(start_paused = true)]
-async fn territory_keep_asks_nothing_and_says_so_when_no_position() {
+async fn territory_keep_waits_for_phone_fix_when_pressed_before_one() {
     let dir = tempfile::tempdir().expect("temp dir");
     let site = Site::answering();
     let feed = FixFeed::new(DEFAULT_MAX_AGE);
     let app = keeping_app(dir.path(), &site, &feed);
+    send(&app, MapIntent::KeepShown(true));
+
+    // The press comes before the phone's first fix, as it does while the permission is asked.
+    send(&app, MapIntent::KeepOffline(KeepRadius::Small));
+    let waiting = territory(&app, |model| model.keep_progress.is_some()).await;
+    let progress = waiting.keep_progress.expect("waiting");
+    assert_eq!((progress.on, progress.of), (0, 0));
+    assert_eq!(progress.line, "waiting for a position");
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert_eq!(site.asked(), 0);
+
+    push(&feed, SEA);
+    let model = territory(&app, |model| model.keep_told.is_some()).await;
+
+    assert_eq!(model.keep_told, Some(TextLine::new("refreshed 0 cells within 80 km", Tone::Ok)));
+    assert_eq!(site.boxes(), planned_boxes(KeepRadius::Small.meters(Distance::Meters)));
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn territory_keep_says_no_position_when_none_comes_within_two_minutes() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let site = Site::answering();
+    let feed = FixFeed::new(DEFAULT_MAX_AGE);
+    let app = keeping_app(dir.path(), &site, &feed);
+    feed.lost(FeedLoss::Disabled);
 
     send(&app, MapIntent::KeepOffline(KeepRadius::Medium));
+    let waiting = territory(&app, |model| model.keep_progress.is_some()).await;
+    assert_eq!(
+        waiting.keep_progress.map(|progress| progress.line),
+        Some("waiting for a position: the phone's location is off".to_owned())
+    );
+    tokio::time::sleep(Duration::from_secs(120)).await;
     let model = territory(&app, |model| model.keep_told.is_some()).await;
-    tokio::time::sleep(Duration::from_secs(10)).await;
 
     assert_eq!(
         model.keep_told,
         Some(TextLine::new(
-            "no position yet to refresh the territories around; try again in a moment",
+            "no position within 2 minutes to refresh the territories around; try again under open \
+             sky",
             Tone::Warning
         ))
     );
     assert_eq!(model.keep_progress, None);
+    assert_eq!(site.asked(), 0);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_wants_location_while_keep_waits_for_position() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let site = Site::answering();
+    let feed = FixFeed::new(DEFAULT_MAX_AGE);
+    let app = keeping_app(dir.path(), &site, &feed);
+    assert!(!app.model().value.wants.location, "the map hidden, and the keep box too");
+
+    send(&app, MapIntent::KeepOffline(KeepRadius::Small));
+    let waiting =
+        until(&app, |model| model.wants.location && model.map.territory.keep_progress.is_some())
+            .await
+            .value;
+    send(&app, MapIntent::CancelKeepOffline);
+    let canceled = until(&app, |model| !model.wants.location).await.value;
+
+    assert_eq!(waiting.stage, Stage::NoBridge);
+    assert_eq!(
+        canceled.map.territory.keep_told,
+        Some(TextLine::new("refreshing the territories for offline use was canceled", Tone::Hint))
+    );
     assert_eq!(site.asked(), 0);
     app.shutdown().await;
 }
