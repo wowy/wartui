@@ -507,6 +507,25 @@ class ScanViewModelTest {
         }
 
     @Test
+    fun `scan view model shows source lines when model carries them`() =
+        runTest(dispatcher) {
+            val sources = listOf(TextLine("phone Wi-Fi 1,204", Tone.OK), TextLine("phone Bluetooth not allowed", Tone.WARNING))
+            val model = viewModel(appModel(stage = Stage.SCANNING, scan = scanModel().copy(sources = sources)))
+            advanceUntilIdle()
+
+            assertEquals(sources, assertInstanceOf(ScanUiState.Scanning::class.java, model.uiState.value).sources)
+        }
+
+    @Test
+    fun `scan view model shows no source lines when model carries none`() =
+        runTest(dispatcher) {
+            val model = viewModel(appModel(stage = Stage.SCANNING))
+            advanceUntilIdle()
+
+            assertEquals(emptyList<TextLine>(), assertInstanceOf(ScanUiState.Scanning::class.java, model.uiState.value).sources)
+        }
+
+    @Test
     fun `scan view model says foreground only when the service is refused`() =
         runTest(dispatcher) {
             // Every grant is held, and Android refused the service all the same.

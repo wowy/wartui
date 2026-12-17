@@ -315,6 +315,7 @@ fun scanModel(): ScanModel =
         nodesLine = TextLine("0 of 0 ok", Tone.TEXT),
         faults = emptyList(),
         notes = emptyList(),
+        sources = emptyList(),
         fixWait = null,
         summary = null,
         canStart = TextLine("no device", Tone.WARNING),
