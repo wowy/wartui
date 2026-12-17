@@ -191,7 +191,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
 - **`crates/wartui-ffi`** — the library a phone app loads: `wartui-mobile`, the app core, through
   UniFFI, for Kotlin and Swift, and what the phone gives it. `App` (`src/app.rs`) is the app core,
   which a phone app drives with intents and draws from its models, the Device tab's UPDATE included
-  and the Map tab's KEEP FOR OFFLINE (`MapIntent.keepOffline` and `cancelKeepOffline`), and asks
+  and KEEP FOR OFFLINE (`MapIntent.keepOffline`, which the Settings tab's keep-for-offline box
+  sends from its REFRESH, and `cancelKeepOffline`), and asks
   for the territory cells in its map view with `territoryCells`. It carries nothing else an app
   calls but the phone's side: the radio, the USB port, the settings stores, the location and
   health feeds and the log. `AppConfig.dataDir` holds what the app keeps that is not a capture: the

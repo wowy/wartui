@@ -962,6 +962,9 @@ pub enum MapIntent {
     /// The map is on screen, or not. The trail is read, and territories asked for, only while it
     /// is.
     Visible(bool),
+    /// The keep-for-offline box is on screen, or not. The core wants the phone's location while it
+    /// is, so REFRESH has a position to center on.
+    KeepShown(bool),
     /// Show the capture with this file name, or with `None` return to the default.
     Show { capture: Option<String> },
     /// The territory overlay's preferences, which the phone keeps: sent at start and on each
@@ -969,8 +972,6 @@ pub enum MapIntent {
     Territories(TerritoryPrefs),
     /// The camera came to rest.
     Camera(MapCamera),
-    /// The operator's REFRESH: ask for the view's territories older than one grid rebuild.
-    RefreshTerritories,
     /// End a running territory fetch.
     CancelTerritories,
     /// The operator tapped the map here: select the held cell there, or clear the selection.
@@ -1008,9 +1009,10 @@ pub struct KeepChoice {
 pub struct KeepProgress {
     /// The request it is on, from 1; 0 before it has planned.
     pub on: u32,
-    /// How many requests it makes; 0 while it waits for a view's fetch or plans.
+    /// How many requests it makes; 0 while it waits for a position or a view's fetch, or plans.
     pub of: u32,
-    /// It worded: `starting`, then `2 of 5`.
+    /// It worded: `waiting for a position`, with why the phone gives none, or `starting`, then
+    /// `2 of 5`.
     pub line: String,
 }
 

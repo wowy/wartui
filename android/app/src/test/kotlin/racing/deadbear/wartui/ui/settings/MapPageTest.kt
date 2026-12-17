@@ -6,11 +6,14 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import racing.deadbear.wartui.appcore.territoryModel
+import racing.deadbear.wartui.core.KeepProgress
 import racing.deadbear.wartui.core.RefreshAge
 import racing.deadbear.wartui.core.TerritoryState
 import racing.deadbear.wartui.core.TextLine
 import racing.deadbear.wartui.core.Tone
+import racing.deadbear.wartui.ui.KeepLines
 import racing.deadbear.wartui.ui.NoTerritory
+import racing.deadbear.wartui.ui.keepLines
 import racing.deadbear.wartui.ui.territoryLines
 
 class MapPageTest {
@@ -23,6 +26,9 @@ class MapPageTest {
     private val partMissing = TextLine("no WDGWars territory data for part of the view", Tone.WARNING)
     private val failed = TextLine("the WDGWars territory data could not be saved", Tone.FAULT)
     private val age = TextLine("5 h old", Tone.WARNING)
+    private val stored = TextLine("3,120 cells stored, the oldest 2 h old", Tone.HINT)
+    private val refreshed = TextLine("refreshed 3,120 cells within 80 km", Tone.OK)
+    private val running = KeepProgress(on = 2u, of = 5u, line = "2 of 5")
 
     @Test
     fun `map page rounds saved size to the nearest tenth of a megabyte`() {
@@ -181,5 +187,52 @@ class MapPageTest {
         assertNull(RefreshAge.ONE_DAY.longer())
         assertEquals(RefreshAge.SIX_HOURS, RefreshAge.THREE_HOURS.longer())
         assertEquals(RefreshAge.TWO_HOURS, RefreshAge.THREE_HOURS.shorter())
+    }
+
+    @Test
+    fun `keep lines offer nothing when the overlay is off`() {
+        // Whatever the core still holds, off shows no choice, button or line.
+        val off = territoryModel(TerritoryState.OFF, keepProgress = running, keepTold = refreshed, stored = stored)
+
+        assertEquals(KeepLines(offered = false, offersRefresh = false, offersCancel = false, lines = emptyList()), keepLines(off))
+    }
+
+    @Test
+    fun `keep lines offer nothing when no key is set`() {
+        val noKey = territoryModel(TerritoryState.NEEDS_KEY, line = needsKey, keepTold = refreshed, stored = stored)
+
+        assertEquals(KeepLines(offered = false, offersRefresh = false, offersCancel = false, lines = emptyList()), keepLines(noKey))
+    }
+
+    @Test
+    fun `keep lines offer refresh and show the stored line when idle`() {
+        val idle = territoryModel(TerritoryState.READY, stored = stored)
+
+        assertEquals(KeepLines(offered = true, offersRefresh = true, offersCancel = false, lines = listOf(stored)), keepLines(idle))
+    }
+
+    @Test
+    fun `keep lines offer cancel and show progress when a keep runs`() {
+        val keeping = territoryModel(TerritoryState.FETCHING, line = fetching, keepProgress = running, stored = stored)
+
+        assertEquals(
+            KeepLines(
+                offered = true,
+                offersRefresh = false,
+                offersCancel = true,
+                lines = listOf(TextLine("2 of 5", Tone.HINT), stored),
+            ),
+            keepLines(keeping),
+        )
+    }
+
+    @Test
+    fun `keep lines offer refresh and show how it ended when a keep has ended`() {
+        val ended = territoryModel(TerritoryState.READY, keepTold = refreshed, stored = stored)
+
+        assertEquals(
+            KeepLines(offered = true, offersRefresh = true, offersCancel = false, lines = listOf(refreshed, stored)),
+            keepLines(ended),
+        )
     }
 }

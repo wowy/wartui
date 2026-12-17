@@ -4,6 +4,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import racing.deadbear.wartui.core.Distance
+import racing.deadbear.wartui.core.KeepRadius
 import racing.deadbear.wartui.core.RefreshAge
 import racing.deadbear.wartui.core.Temperature
 import racing.deadbear.wartui.core.Units
@@ -21,6 +22,8 @@ data class PhonePrefsState(
     val territoriesShown: Boolean = false,
     /** How old a stored territory tile may grow before the map asks for it again. */
     val territoryRefresh: RefreshAge = RefreshAge.THREE_HOURS,
+    /** How far around the phone keep for offline's REFRESH asks for territories. */
+    val keepRadius: KeepRadius = KeepRadius.SMALL,
 )
 
 /**

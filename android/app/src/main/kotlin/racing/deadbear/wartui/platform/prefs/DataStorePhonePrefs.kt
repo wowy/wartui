@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.stateIn
 import racing.deadbear.wartui.appcore.AppLog
 import racing.deadbear.wartui.core.Distance
+import racing.deadbear.wartui.core.KeepRadius
 import racing.deadbear.wartui.core.RefreshAge
 import racing.deadbear.wartui.core.Temperature
 import racing.deadbear.wartui.core.Units
@@ -50,8 +51,8 @@ fun phonePrefsStore(
  * A file that cannot be read gives the defaults: the phone's own preferences are worth no refusal
  * to start, unlike `wartui.toml`. The read is tried again, at a growing interval, because a read
  * error ends DataStore's flow, and [state] would hold the defaults for the process otherwise. A
- * unit, a map cache size or a territory refresh age stored under a name this build has no case for
- * reads as the default too.
+ * unit, a map cache size, a territory refresh age or a keep radius stored under a name this build
+ * has no case for reads as the default too.
  *
  * A change that cannot be saved leaves the preference as it was. The log names no value or path.
  *
@@ -86,6 +87,7 @@ class DataStorePhonePrefs(
                 saved[MAP_ERRORS_LOGGED] = next.mapErrorsLogged
                 saved[TERRITORIES_SHOWN] = next.territoriesShown
                 saved[TERRITORY_REFRESH] = next.territoryRefresh.name
+                saved[KEEP_RADIUS] = next.keepRadius.name
             }
         } catch (error: IOException) {
             log.warn("phone preferences were not saved (${error::class.simpleName})")
@@ -108,6 +110,7 @@ class DataStorePhonePrefs(
         val MAP_ERRORS_LOGGED = booleanPreferencesKey("map_errors_logged")
         val TERRITORIES_SHOWN = booleanPreferencesKey("territories_shown")
         val TERRITORY_REFRESH = stringPreferencesKey("territory_refresh")
+        val KEEP_RADIUS = stringPreferencesKey("keep_radius")
 
         fun toState(saved: Preferences): PhonePrefsState {
             val defaults = PhonePrefsState()
@@ -126,6 +129,7 @@ class DataStorePhonePrefs(
                 territoriesShown = saved[TERRITORIES_SHOWN] ?: defaults.territoriesShown,
                 territoryRefresh =
                     RefreshAge.entries.firstOrNull { it.name == saved[TERRITORY_REFRESH] } ?: defaults.territoryRefresh,
+                keepRadius = KeepRadius.entries.firstOrNull { it.name == saved[KEEP_RADIUS] } ?: defaults.keepRadius,
             )
         }
     }

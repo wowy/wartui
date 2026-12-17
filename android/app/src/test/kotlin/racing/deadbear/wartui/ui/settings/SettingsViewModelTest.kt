@@ -20,6 +20,8 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.EnumSource
 import org.mockito.Mock
 import org.mockito.junit.jupiter.MockitoExtension
 import org.mockito.kotlin.any
@@ -38,6 +40,8 @@ import racing.deadbear.wartui.appcore.settingsModel
 import racing.deadbear.wartui.appcore.territoryModel
 import racing.deadbear.wartui.core.AppModel
 import racing.deadbear.wartui.core.Confirm
+import racing.deadbear.wartui.core.KeepProgress
+import racing.deadbear.wartui.core.KeepRadius
 import racing.deadbear.wartui.core.KeyName
 import racing.deadbear.wartui.core.KeysShown
 import racing.deadbear.wartui.core.MapIntent
@@ -51,6 +55,11 @@ import racing.deadbear.wartui.core.TextLine
 import racing.deadbear.wartui.core.Tone
 import racing.deadbear.wartui.core.WartuiIntent
 import racing.deadbear.wartui.platform.map.TileCache
+import racing.deadbear.wartui.platform.permissions.AppPermission
+import racing.deadbear.wartui.platform.permissions.Grant
+import racing.deadbear.wartui.platform.permissions.LocationPrompter
+import racing.deadbear.wartui.platform.permissions.PermissionGate
+import racing.deadbear.wartui.platform.permissions.PermissionState
 import racing.deadbear.wartui.platform.prefs.MapCache
 import racing.deadbear.wartui.platform.prefs.PhonePrefs
 import racing.deadbear.wartui.platform.prefs.PhonePrefsState
@@ -63,6 +72,8 @@ class SettingsViewModelTest {
     @Mock private lateinit var prefs: PhonePrefs
 
     @Mock private lateinit var tiles: TileCache
+
+    @Mock private lateinit var gate: PermissionGate
 
     private val dispatcher = StandardTestDispatcher()
 
@@ -84,7 +95,12 @@ class SettingsViewModelTest {
         models.value = model
         whenever(core.models).thenReturn(models)
         whenever(prefs.state).thenReturn(saved)
-        return SettingsViewModel(core, prefs, tiles).also { advanceUntilIdle() }
+        return SettingsViewModel(core, prefs, tiles, LocationPrompter(gate)).also { advanceUntilIdle() }
+    }
+
+    /** The location grant reads [grant]; stubbed only where REFRESH runs, since strict stubs fail an unused one. */
+    private fun locationReads(grant: Grant) {
+        whenever(gate.state).thenReturn(MutableStateFlow(PermissionState(Grant.Granted, grant, Grant.Granted)))
     }
 
     private fun sent(intent: SettingsIntent) = verify(core).send(WartuiIntent.Settings(intent))
@@ -515,5 +531,110 @@ class SettingsViewModelTest {
             advanceUntilIdle()
 
             assertEquals(needsKey, settings.uiState.value.territory)
+        }
+
+    @ParameterizedTest
+    @EnumSource(KeepRadius::class)
+    fun `settings view model sends keep offline with the saved radius when refresh is tapped`(radius: KeepRadius) =
+        runTest(dispatcher) {
+            saved.value = PhonePrefsState(territoriesShown = true, keepRadius = radius)
+            locationReads(Grant.Granted)
+            val settings = viewModel()
+
+            settings.refreshKept()
+            advanceUntilIdle()
+
+            verify(core).send(WartuiIntent.Map(MapIntent.KeepOffline(radius)))
+            verifyBlocking(gate, never()) { request(any()) }
+        }
+
+    @Test
+    fun `settings view model asks for location when refresh is tapped and location was never asked`() =
+        runTest(dispatcher) {
+            locationReads(Grant.NotAsked)
+            whenever { gate.request(AppPermission.Location) }.thenReturn(Grant.Granted)
+            val settings = viewModel()
+
+            settings.refreshKept()
+            advanceUntilIdle()
+
+            verifyBlocking(gate) { request(AppPermission.Location) }
+            verify(core).send(WartuiIntent.Map(MapIntent.KeepOffline(KeepRadius.SMALL)))
+        }
+
+    @Test
+    fun `settings view model sends keep offline without asking when location is refused`() =
+        runTest(dispatcher) {
+            locationReads(Grant.DeniedForGood)
+            val settings = viewModel()
+
+            settings.refreshKept()
+            advanceUntilIdle()
+
+            verifyBlocking(gate, never()) { request(any()) }
+            verify(core).send(WartuiIntent.Map(MapIntent.KeepOffline(KeepRadius.SMALL)))
+        }
+
+    @Test
+    fun `settings view model sends keep shown when keep for offline shows and leaves`() =
+        runTest(dispatcher) {
+            val settings = viewModel()
+
+            settings.keepShown()
+            settings.keepHidden()
+
+            val intents = argumentCaptor<WartuiIntent>()
+            verify(core, times(2)).send(intents.capture())
+            assertEquals(
+                listOf(WartuiIntent.Map(MapIntent.KeepShown(true)), WartuiIntent.Map(MapIntent.KeepShown(false))),
+                intents.allValues,
+            )
+        }
+
+    @Test
+    fun `settings view model sends no keep when refresh is tapped before preferences are read`() =
+        runTest(dispatcher) {
+            saved.value = null
+            val settings = viewModel()
+
+            settings.refreshKept()
+
+            verify(core, never()).send(any())
+        }
+
+    @Test
+    fun `settings view model saves the keep radius when one is picked`() =
+        runTest(dispatcher) {
+            val settings = viewModel()
+
+            settings.setKeepRadius(KeepRadius.LARGE)
+            advanceUntilIdle()
+
+            val change = argumentCaptor<(PhonePrefsState) -> PhonePrefsState>()
+            verifyBlocking(prefs) { update(change.capture()) }
+            assertEquals(PhonePrefsState(keepRadius = KeepRadius.LARGE), change.firstValue(PhonePrefsState()))
+            // The radius rides REFRESH's intent: picking one sends nothing.
+            verify(core, never()).send(any())
+        }
+
+    @Test
+    fun `settings view model sends cancel keep when a keep runs`() =
+        runTest(dispatcher) {
+            val keeping = territoryModel(TerritoryState.READY, keepProgress = KeepProgress(on = 2u, of = 5u, line = "2 of 5"))
+            val settings = viewModel(appModel(map = mapModel(territory = keeping)))
+
+            settings.cancelKeep()
+
+            verify(core).send(WartuiIntent.Map(MapIntent.CancelKeepOffline))
+        }
+
+    @Test
+    fun `settings view model sends no cancel keep when no keep runs`() =
+        runTest(dispatcher) {
+            val settings = viewModel(appModel(map = mapModel(territory = territoryModel(TerritoryState.FETCHING))))
+
+            settings.cancelKeep()
+
+            verify(core, never()).send(any())
         }
 }

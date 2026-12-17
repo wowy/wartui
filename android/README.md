@@ -209,7 +209,7 @@ device. A simulated capture is test data: no site takes it.
 | Scan | START WIFI or START WIFI + BT. With `wait for gps` on, the scan waits for a fix, and START WITHOUT A FIX skips the wait. While it runs: the unique AP and BLE counts, the channel bars, the nodes, and the first fault or note. STOP asks first, then the summary: the file, the rows written and dropped. With under 1 GB of storage free, a note says `storage 812 MB free: the capture stops at 256 MB`. Under 256 MB the scan stops itself and shows the summary, which says why, with the device still connected, and START starts nothing and says `not enough space`. The tab says when the scan stops with the screen, and offers GRANT LOCATION, ALLOW PRECISE LOCATION or TURN ON LOCATION when the phone's location is lost. |
 | Map | The capture's trail, each stretch colored by how many Wi-Fi networks it heard, the phone's position, and the unique AP count. FOLLOW keeps the camera on the phone. It shows the running capture, else the latest; a capture opened from the Captures tab shows until LIVE VIEW or LATEST CAPTURE. LAYERS opens a sheet with the WDGWars territories switch and the line that says what is in the way, with API KEYS when no WDGWars key is set. With the switch on, each held cell is filled and outlined in its gang's color under the trail, unheld cells are outlined by a gray grid, and a line over the map says when to zoom in, that part of the view has no data or that the view holds too many territories ([§ "WDGWars territories"](#wdgwars-territories)). |
 | Captures | Every capture, newest first: its size, `+ csv` once exported, each site's last upload, and a `running`, `test data` or `unreadable` mark. A row opens to MAP, UPLOAD, EXPORT, SHARE, SAVE TO, DELETE and DELETE EXPORT. Over the list, UPLOAD ALL NEW and DELETE…. |
-| Settings | The phone's rows (`wait for gps`, `remember device`, `keep screen on`, `vibrate on link drop`, `units`) and pages (`map`, `api keys`, `excluded ssids`); the device's rows and FORMAT SD CARD while one is connected; About, with the version and OPEN-SOURCE LICENSES: the hand-kept list (`res/raw/licenses.txt`: the fonts, the Android and Kotlin libraries and the map data), then the notices of the Rust crates the library links, which the AAR carries as an asset. The `map` page holds the streets' choices and the WDGWars territories box: the switch, `refresh after`, the data's age, a running fetch's line and CANCEL, and the line when something is in the way, which leads to `api keys` when no WDGWars key is set. |
+| Settings | The phone's rows (`wait for gps`, `remember device`, `keep screen on`, `vibrate on link drop`, `units`) and pages (`map`, `api keys`, `excluded ssids`); the device's rows and FORMAT SD CARD while one is connected; About, with the version and OPEN-SOURCE LICENSES: the hand-kept list (`res/raw/licenses.txt`: the fonts, the Android and Kotlin libraries and the map data), then the notices of the Rust crates the library links, which the AAR carries as an asset. The `map` page holds the streets' choices and the WDGWars territories box: the switch, `refresh after`, the data's age, a running fetch's line and CANCEL, and the line when something is in the way, which leads to `api keys` when no WDGWars key is set. With the switch on and a key set, the box holds `keep for offline` too: its distance, REFRESH, its progress with CANCEL while it runs, how the last one ended, and what the phone holds ([§ "WDGWars territories"](#wdgwars-territories)). |
 
 The device's rows, `wait for gps` and `remember device` are staged: APPLY sends and saves them, and
 DISCARD drops them. While any are staged the tab reads `Settings*`. The phone's own rows, the API
@@ -384,7 +384,7 @@ with nobody having acted, so that asks for nothing.
 | Permission | Why | When it is asked |
 |---|---|---|
 | `BLUETOOTH_SCAN`, `BLUETOOTH_CONNECT` | To find the device and link to it. The scan is declared `neverForLocation`. | FIND DEVICES, a tap on a device or TRY AGAIN, while never asked; afterwards ALLOW BLUETOOTH. SIMULATE asks nothing. |
-| `ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION` | The phone's location places a capture's rows where the device has no receiver. Only precise location feeds the capture. Nothing runs location in the background. | Start, Start without a fix, opening the Map tab, and the Scan tab's GRANT LOCATION or ALLOW PRECISE LOCATION. Connecting asks for Bluetooth only. |
+| `ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION` | The phone's location places a capture's rows where the device has no receiver, and centers keep for offline. Only precise location feeds the capture. Nothing runs location in the background. | Start, Start without a fix, opening the Map tab, keep for offline's REFRESH, and the Scan tab's GRANT LOCATION or ALLOW PRECISE LOCATION. Connecting asks for Bluetooth only. |
 | `POST_NOTIFICATIONS` | The notification of a capture or an update. Each runs without it. | Start and Start without a fix, after location, and UPDATE's confirm. |
 | The device on USB | To use the device over a cable. It is Android's grant of that one device, not a permission in the app's settings, and Android may ask again after the device is unplugged. | CONNECT on `device on USB` or TRY AGAIN after a USB problem, and a cable plugged back in while the link is over USB, whenever Android has not granted the device. Accepting Android's offer to open Wartui grants it too. |
 | `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_LOCATION`, `FOREGROUND_SERVICE_CONNECTED_DEVICE` | The service that keeps a capture or an update running with the screen off. Its types follow the grants and the link: location while precise location is granted, connected device while Bluetooth is, or while the link is over USB. With neither, the scan stops with the screen, and the Scan tab says so. During an update it runs as connected device alone, whatever the location grant: an update places nothing. | Never: granted at install. |
@@ -430,15 +430,25 @@ page holds the choices.
 The Map tab can show WDGWars territories. The overlay is off until the operator turns it on, on
 the Settings tab's `map` page or under the map's LAYERS.
 
-- **What the app fetches**: the territories around the map's view, from zoom 6 in. It asks only
-  while the Map tab is on screen, the overlay is on and a WDGWars key is set in `api keys`. It
-  sends the key as an upload does. A view's fetch is a few kB, so it fetches on any network and
-  does not check which one the phone is on.
+- **What the app fetches**: the territories around the map's view, from zoom 6 in. For the view
+  it asks only while the Map tab is on screen, the overlay is on and a WDGWars key is set in
+  `api keys`. It sends the key as an upload does. A view's fetch is a few kB, so it fetches on any
+  network and does not check which one the phone is on.
 - **What it keeps**: the territories fetched stay on the phone in `territories.db`, in the app's
   files. It is a cache, not a capture: no share, save or upload takes it.
 - **When it asks again**: a territory the phone holds is asked for again once it is older than
   `refresh after`, 30 min to 24 h, 3 h by default, while the map shows it.
-- **What it needs**: no permission beyond `INTERNET`.
+- **Keep for offline**: REFRESH, under `keep for offline` on the `map` page, fetches every tile
+  within the chosen distance of the phone's position not fetched in the last 5 minutes, into the
+  same cache the map draws from, so the map draws them with no network. It needs the overlay on
+  and a WDGWars key, but not the Map tab on screen. It centers on the phone's location, which the
+  app follows while the `map` page shows keep for offline; the first REFRESH asks for the location
+  permission if it has never been asked. With no position yet, it waits up to 2 minutes for one,
+  saying why the phone gives none, such as location turned off, and CANCEL ends the wait. Pressed
+  again elsewhere, it refreshes around the new position. The street tiles are not part of it.
+  There is no REFRESH for the map's view: its tiles are asked for again as they
+  pass `refresh after`.
+- **What it needs**: `INTERNET`, and location for keep for offline's REFRESH.
 
 What the Map tab draws:
 

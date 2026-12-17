@@ -593,7 +593,7 @@ async fn app_keeps_territories_around_position_when_asked() {
 
     let territory = model.map.territory;
     let told = territory.keep_told.expect("how it ended");
-    assert_eq!((told.text.as_str(), told.tone), ("kept 1 cell within 80 km", Tone::Ok));
+    assert_eq!((told.text.as_str(), told.tone), ("refreshed 1 cell within 80 km", Tone::Ok));
     let stored = territory.stored.expect("what is stored");
     assert_eq!(stored.text, "1 cell stored, the oldest under a minute old");
     assert_eq!((territory.revision, territory.keep_progress), (1, None));

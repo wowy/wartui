@@ -543,6 +543,7 @@ async fn run(
             () = expiry(core.overlay.wake_at()) => core.territory_due(),
             () = started(core.scans.as_deref()) => {}
         }
+        core.locate_keep();
         core.follow_form();
         publish_changed(&publish, &mut seq, &mut last, core.model());
     }
@@ -825,6 +826,8 @@ enum UpdateTask {
 struct MapShown {
     /// The map is on screen.
     visible: bool,
+    /// The keep-for-offline box is on screen.
+    keep_shown: bool,
     /// How many times it has come on screen.
     shows: u32,
     /// The trail's epoch: it moves whenever `shown` changes.
@@ -900,6 +903,7 @@ impl Core {
             ticket: 0,
             map: MapShown {
                 visible: false,
+                keep_shown: false,
                 shows: 0,
                 epoch: map::FIRST_EPOCH,
                 shown: None,
@@ -936,7 +940,13 @@ impl Core {
         let running = self.update_running();
         AppModel {
             stage,
-            wants: Wants { location: wants.location || self.map.visible, ..wants },
+            wants: Wants {
+                location: wants.location
+                    || self.map.visible
+                    || self.map.keep_shown
+                    || self.overlay.locating(),
+                ..wants
+            },
             link: LinkModel {
                 kind: self.over,
                 up: self.view.as_ref().is_some_and(|view| view.link.up),
@@ -1075,7 +1085,7 @@ impl Core {
 
     /// When a count the model shows next moves: the pairing window's, or the scan budget's. While
     /// the map is visible with no view, the phone's own fix is read each second, as nothing else
-    /// wakes the task when it moves.
+    /// wakes the task when it moves, and so is `here` while a keep waits for a position.
     fn next_tick(&self) -> Option<Instant> {
         let now = Instant::now();
         let pairing = match self.pairing_anchor {
@@ -1093,7 +1103,25 @@ impl Core {
         });
         let here = (self.map.visible && self.view.is_none() && self.location.is_some())
             .then(|| now + Duration::from_secs(1));
-        [pairing, retry, here].into_iter().flatten().min()
+        let locating = self.overlay.locating().then(|| now + Duration::from_secs(1));
+        [pairing, retry, here, locating].into_iter().flatten().min()
+    }
+
+    /// While a keep waits for a position, hand the overlay `here` and why the phone's location
+    /// gives none, and start the keep it returns. The loss is the phone's only while no view is
+    /// held: `here` is the view's position then.
+    fn locate_keep(&mut self) {
+        if !self.overlay.locating() {
+            return;
+        }
+        let here = self.here().map(|here| (here.lat, here.lon));
+        let loss = if self.view.is_none() {
+            self.location.as_ref().and_then(|feed| feed.view().loss)
+        } else {
+            None
+        };
+        let job = self.overlay.located(here, loss, Instant::now());
+        self.spawn_territory(job);
     }
 
     /// At launch, connect to the device remembered when the saved link is Bluetooth, over a link
@@ -2303,6 +2331,7 @@ impl Core {
                 let ask = self.overlay.visible(visible, Instant::now());
                 self.spawn_territory(ask);
             }
+            MapIntent::KeepShown(shown) => self.map.keep_shown = shown,
             MapIntent::Show { capture: None } => {
                 self.map.pinned = false;
                 self.pick_map();
@@ -2317,10 +2346,6 @@ impl Core {
                 self.spawn_territory(ask);
             }
             MapIntent::Camera(camera) => self.overlay.camera(camera, Instant::now()),
-            MapIntent::RefreshTerritories => {
-                let ask = self.overlay.refresh(Instant::now());
-                self.spawn_territory(ask);
-            }
             MapIntent::CancelTerritories => self.overlay.cancel(Instant::now()),
             MapIntent::Tap(point) => {
                 let pick = self.overlay.tap(point.lat, point.lon);

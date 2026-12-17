@@ -69,10 +69,6 @@ pub const MAX_STORED_CELLS: u32 = 160_000;
 /// How often the site rebuilds its grid: the soonest a pre-fetch asks again.
 pub const GRID_REBUILD: Duration = Duration::from_secs(5 * 60);
 
-/// The soonest an operator's refresh asks again for a tile: one grid rebuild. A younger tile has
-/// nothing newer on the site, so asking sooner only adds load on the server.
-pub const MIN_REFETCH: Duration = GRID_REBUILD;
-
 /// The most decoded bytes an answer may run to: twice the most a true answer can be, since
 /// [`MAX_STORED_CELLS`] compact cells are about 16 MB.
 const MAX_DECODED: u64 = 32 * 1024 * 1024;

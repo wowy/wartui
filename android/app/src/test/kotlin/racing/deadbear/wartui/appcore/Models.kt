@@ -15,6 +15,8 @@ import racing.deadbear.wartui.core.Heat
 import racing.deadbear.wartui.core.HeatStep
 import racing.deadbear.wartui.core.Here
 import racing.deadbear.wartui.core.JobModel
+import racing.deadbear.wartui.core.KeepChoice
+import racing.deadbear.wartui.core.KeepProgress
 import racing.deadbear.wartui.core.KeysShown
 import racing.deadbear.wartui.core.LinkModel
 import racing.deadbear.wartui.core.LinkOver
@@ -360,6 +362,10 @@ fun territoryModel(
     mergeZoom: Double = 6.0,
     tapZoom: Double = 6.0,
     selected: SelectedCell? = null,
+    keepRadii: List<KeepChoice> = emptyList(),
+    keepProgress: KeepProgress? = null,
+    keepTold: TextLine? = null,
+    stored: TextLine? = null,
 ): TerritoryModel =
     TerritoryModel(
         state = state,
@@ -371,10 +377,10 @@ fun territoryModel(
         line = line,
         told = told,
         selected = selected,
-        keepRadii = emptyList(),
-        keepProgress = null,
-        keepTold = null,
-        stored = null,
+        keepRadii = keepRadii,
+        keepProgress = keepProgress,
+        keepTold = keepTold,
+        stored = stored,
     )
 
 /**
