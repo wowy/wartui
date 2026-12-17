@@ -119,13 +119,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
     };
     // Home after a save from its Settings, as `steer::save_own` says it.
-    let own_saved = |saved: Result<String, SaveError>| {
+    let own_saved = |saved: bool| {
         let mut ui = UiState::at(Screen::Home { cursor: HomeItem::Settings });
-        let moved =
-            wording::Moved { screen: Some(PagerScreen::AwakeDimmed), wifi_6ghz: Some(true) };
-        let tone = if saved.is_ok() { Tone::Ok } else { Tone::Warning };
-        let applied = Applied { remember: None, wait_for_fix_moved: false, saved };
-        ui.say_in(wording::applied(&SettingsEdit::default(), moved, &applied), None, tone);
+        let (said, tone) = if saved {
+            (wording::SETTINGS_SAVED, Tone::Ok)
+        } else {
+            (wording::SETTINGS_NOT_SAVED, Tone::Warning)
+        };
+        ui.say_in(said.to_owned(), None, tone);
         ui
     };
     let slot = Slot::from_u8(2).ok_or("a slot")?;
@@ -313,12 +314,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             None,
         ),
         ("home-long-notice", home_said(&common::LONG_REASON.repeat(3)), None),
-        ("home-settings-saved", own_saved(Ok("/root/.config/wartui/wartui.toml".to_owned())), None),
-        (
-            "home-settings-unsaved",
-            own_saved(Err(SaveError::Store(std::io::Error::other(POISON)))),
-            None,
-        ),
+        ("home-settings-saved", own_saved(true), None),
+        ("home-settings-unsaved", own_saved(false), None),
         ("own-settings", own_settings(false, 0), None),
         ("own-settings-wifi-6ghz", own_settings(true, 1), None),
         (

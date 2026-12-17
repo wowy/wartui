@@ -16,13 +16,15 @@
 //! the notice says it holds from the next capture only once the save lands.
 //!
 //! **Home's Settings saves the Pager's two rows with no capture** ([`open_own`], [`save_own`]), by
-//! the same rules: `screen` goes in force saved or not, `6 GHz Wi-Fi` holds from the next capture
-//! once saved, and the notice is an apply's, worded by the same function. A save there has no
-//! device to tell, so it never finds the engine busy.
+//! the same rules: `screen` goes in force saved or not, and `6 GHz Wi-Fi` holds from the next
+//! capture once saved. Its notice says only whether the settings were applied and saved: the
+//! operator has just set both rows, so naming them again says nothing new. The save's error is
+//! neither shown nor logged, since a toml error can quote a key. A save there has no device to
+//! tell, so it never finds the engine busy.
 
 use wartui_app::session::Controls;
 use wartui_app::settings::form::Form;
-use wartui_app::settings::{Applied, Busy, Config, Settings, SettingsEdit};
+use wartui_app::settings::{Busy, Config, Settings, SettingsEdit};
 use wartui_app::view::View;
 use wartui_core::engine::{Command, Snapshot};
 
@@ -122,19 +124,19 @@ pub fn open_own(ui: &mut UiState, saved: &Config) {
 }
 
 /// Save the Pager's own settings opened from Home through `settings`, put `screen` in force, saved
-/// or not, and go back to Home on Settings, saying what moved and where it was saved: as done when
-/// the save lands, and as a warning when it does not. Nothing when that screen is not up.
+/// or not, and go back to Home on Settings, saying whether they were saved: as done when the save
+/// lands, and as a warning when it does not. Nothing when that screen is not up.
 pub fn save_own(ui: &mut UiState, settings: &Settings) {
     let Screen::Settings { screen, wifi_6ghz, form: None, .. } = &ui.screen else { return };
     let (screen, wifi_6ghz) = (*screen, *wifi_6ghz);
-    let moved = wording::Moved {
-        screen: (screen != ui.pager_screen).then_some(screen),
-        wifi_6ghz: (wifi_6ghz != settings.saved().pager.wifi_6ghz()).then_some(wifi_6ghz),
-    };
-    let saved = settings.save_pager(screen, wifi_6ghz);
+    // The error is not shown or logged (the module's `//!`).
+    let saved = settings.save_pager(screen, wifi_6ghz).is_ok();
     ui.pager_screen = screen;
     ui.screen = Screen::Home { cursor: HomeItem::Settings };
-    let tone = if saved.is_ok() { Tone::Ok } else { Tone::Warning };
-    let applied = Applied { remember: None, wait_for_fix_moved: false, saved };
-    ui.say_in(wording::applied(&SettingsEdit::default(), moved, &applied), None, tone);
+    let (said, tone) = if saved {
+        (wording::SETTINGS_SAVED, Tone::Ok)
+    } else {
+        (wording::SETTINGS_NOT_SAVED, Tone::Warning)
+    };
+    ui.say_in(said.to_owned(), None, tone);
 }

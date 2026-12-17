@@ -581,6 +581,12 @@ pub const NOT_CONNECTED: &str = "the device is not connected, so it cannot switc
 pub const DEVICE_SETTINGS_ELSEWHERE: &str =
     "The device's settings are in a running capture's menu.";
 
+/// Home's notice once its Settings are applied and saved.
+pub const SETTINGS_SAVED: &str = "settings applied and saved";
+
+/// Home's notice once its Settings are applied and the save failed.
+pub const SETTINGS_NOT_SAVED: &str = "settings applied, not saved";
+
 /// A Home item, the link one showing `link`.
 #[must_use]
 pub const fn home_item(item: HomeItem, link: Link) -> &'static str {

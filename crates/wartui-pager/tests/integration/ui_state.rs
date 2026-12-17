@@ -1145,23 +1145,19 @@ fn steer_saves_own_rows_and_goes_home_when_a_is_pressed_from_home() {
     assert!(text.contains("[pager]\nscreen = \"awake-dimmed\"\nwifi-6ghz = true"), "{text}");
     assert_eq!(ui.pager_screen, PagerScreen::AwakeDimmed);
     assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Settings });
-    let place = settings.place().expect("a place");
-    let said = format!(
-        "settings applied; screen awake, dimmed; 6 GHz Wi-Fi on from the next capture; \
-         saved to {place}"
-    );
-    assert_eq!(ui.notice_in(None), Some((said.as_str(), Tone::Ok)), "said as done");
+    let said = Some(("settings applied and saved", Tone::Ok));
+    assert_eq!(ui.notice_in(None), said, "said as done");
 
-    // Opened again, both rows hold what was saved, and an unmoved save names neither.
+    // Opened again, both rows hold what was saved, and an unmoved save says the same.
     let mut ui = own_open(&settings.saved(), ui.pager_screen);
     assert_eq!((screen_row(&ui), wifi_6ghz_row(&ui)), (PagerScreen::AwakeDimmed, true));
     ui.on_button(Buttons::A, None);
     steer::save_own(&mut ui, &settings);
-    assert_eq!(ui.notice(None), Some(format!("settings applied; saved to {place}").as_str()));
+    assert_eq!(ui.notice_in(None), said);
 }
 
 #[test]
-fn steer_puts_screen_in_force_and_says_nowhere_when_home_settings_have_no_store() {
+fn steer_puts_screen_in_force_and_says_not_saved_when_home_settings_have_no_store() {
     let settings = Settings::default();
     let mut ui = own_open(&settings.saved(), PagerScreen::Normal);
     press(&mut ui, &[Buttons::RIGHT, Buttons::DOWN, Buttons::RIGHT, Buttons::A], None);
@@ -1169,9 +1165,40 @@ fn steer_puts_screen_in_force_and_says_nowhere_when_home_settings_have_no_store(
 
     assert_eq!(ui.pager_screen, PagerScreen::AwakeDimmed, "in force all the same");
     assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Settings });
-    // 6 GHz Wi-Fi lives only in the file, so it is not named.
-    let said = "settings applied; screen awake, dimmed; nowhere to save it - use --config";
-    assert_eq!(ui.notice_in(None), Some((said, Tone::Warning)), "said as a warning");
+    let said = Some(("settings applied, not saved", Tone::Warning));
+    assert_eq!(ui.notice_in(None), said, "said as a warning");
+}
+
+/// A store whose every save fails in a stack's words.
+#[derive(Debug)]
+struct Poisoned;
+
+impl SettingsStore for Poisoned {
+    fn load(&self) -> std::io::Result<Option<String>> {
+        Ok(None)
+    }
+
+    fn save(&self, _text: &str, _secret: bool) -> std::io::Result<()> {
+        Err(std::io::Error::other(common::POISON))
+    }
+
+    fn place(&self) -> String {
+        "/root/.config/wartui/wartui.toml".to_owned()
+    }
+}
+
+#[test]
+fn steer_says_not_saved_alone_when_home_settings_store_fails_in_stack_words() {
+    let store = Some(Arc::new(Poisoned) as Arc<dyn SettingsStore>);
+    let settings = Settings::new(store, Config::default(), BridgeMemory::default());
+    let mut ui = own_open(&settings.saved(), PagerScreen::Normal);
+    press(&mut ui, &[Buttons::RIGHT, Buttons::A], None);
+    steer::save_own(&mut ui, &settings);
+
+    assert_eq!(ui.pager_screen, PagerScreen::AwakeDimmed, "in force all the same");
+    assert_eq!(ui.notice_in(None), Some(("settings applied, not saved", Tone::Warning)));
+    let notice = ui.notice(None).expect("a notice");
+    assert!(!notice.contains(common::POISON), "{notice}");
 }
 
 #[test]
