@@ -12,12 +12,15 @@ use wartui_app::view::{Fault, LinkFault, LinkFaultKind, Note, RejectsFrom, View}
 use wartui_bridge::ble::Advertiser;
 use wartui_bridge::{BridgeCore, BridgeInfo, TransportError, reasons};
 use wartui_core::engine::{
-    BridgeStatus, Counters, NodeState, NodeView, Now, Snapshot, StoreStats, WriteFailure,
+    BridgeStatus, Counters, NodeState, NodeView, Now, Snapshot, SourceView, StoreStats,
+    WriteFailure,
 };
 use wartui_core::gps::{GpsCounters, GpsStatus, GpsView};
 use wartui_core::health::Health;
 use wartui_core::nmea::{Constellation, FixMode, Satellite, Sky};
 use wartui_core::position::{Fix, PositionSource};
+use wartui_core::record::{SourceId, SourceKind, SourceRadio};
+use wartui_core::source::SourceState;
 use wartui_core::space::{RESERVE, WARN};
 use wartui_proto::bus::{
     Board, Capabilities, DieTemp, NODE_VERSION, NodeBoard, Slot, Vdd, Version,
@@ -404,6 +407,32 @@ pub fn with_each_fault() -> Vec<View> {
 /// [`longest`]'s view, with every fault and note.
 pub fn longest_view() -> View {
     View { faults: every_fault(), notes: every_note(), ..view(&longest()) }
+}
+
+/// A fourteen-node fleet with the Pager's own radios beside it at their longest: its Wi-Fi
+/// recording as many sightings as a count holds, and its Bluetooth not allowed. Each calls itself
+/// `wlan9`, which no screen shows.
+pub fn with_sources() -> Snapshot {
+    let source = |id, radio, state, recorded| SourceView {
+        id: SourceId(id),
+        kind: SourceKind::Pager,
+        radio,
+        name: "wlan9".to_owned(),
+        state,
+        recorded,
+        deduplicated: 0,
+        excluded: 0,
+        dropped: 0,
+        refused: 0,
+        has_bluetooth: false,
+    };
+    Snapshot {
+        sources: vec![
+            source(2, SourceRadio::Wifi, SourceState::Running, u64::MAX),
+            source(3, SourceRadio::Bluetooth, SourceState::Refused, 0),
+        ],
+        ..fleet_of(14, NodeBoard::Carrier14)
+    }
 }
 
 /// A seven-node fleet with the device's receiver holding a 3D DGPS fix, `in_view` GPS satellites,

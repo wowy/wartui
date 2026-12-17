@@ -193,9 +193,12 @@ mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use wartui_app::settings::Settings;
+    use wartui_app::view::SourceRow;
     use wartui_core::engine::Snapshot;
     use wartui_core::gps::{GpsCounters, GpsStatus};
     use wartui_core::position::PositionSource;
+    use wartui_core::record::{SourceId, SourceKind, SourceRadio};
+    use wartui_core::source::SourceState;
     use wartui_proto::ble::ATT_MTU;
     use wartui_proto::bus::{NodeBoard, Slot};
     use wartui_proto::fan::{FanDuty, FanStats};
@@ -539,9 +542,39 @@ mod tests {
     #[test]
     fn view_never_says_jargon_when_drawn_with_or_without_a_device() {
         let down = Snapshot { link_up: false, ..busy() };
-        for snapshot in [busy(), empty(), fleet_of(3), awaiting_fix(), with_bridge_sky(4), down] {
+        let sources = with_sources();
+        for snapshot in
+            [busy(), empty(), fleet_of(3), awaiting_fix(), with_bridge_sky(4), down, sources]
+        {
             let screen = rendered(&snapshot);
             assert_eq!(crate::text::jargon_in(&screen), None, "{screen}");
+        }
+        let kinds = [SourceKind::Fleet, SourceKind::Pager, SourceKind::Phone, SourceKind::Sim];
+        let states = [
+            SourceState::Off,
+            SourceState::Running,
+            SourceState::Waiting,
+            SourceState::RadioOff,
+            SourceState::Refused,
+            SourceState::Absent,
+            SourceState::Silent,
+        ];
+        for kind in kinds {
+            for radio in [SourceRadio::Wifi, SourceRadio::Bluetooth] {
+                for state in states {
+                    let row = SourceRow {
+                        id: SourceId(2),
+                        kind,
+                        radio,
+                        state,
+                        recorded: 1_204,
+                        lost: 0,
+                        has_bluetooth: false,
+                    };
+                    let text = crate::tui::footer::source_text(&row);
+                    assert_eq!(crate::text::jargon_in(&text), None, "{text}");
+                }
+            }
         }
         let planning = [
             Planning::Shares { held: 2, of: 3 },

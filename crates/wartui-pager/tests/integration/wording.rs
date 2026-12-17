@@ -6,6 +6,7 @@
 use crate::common::{
     BOARDS, LONG_REASON, POISON, SIZES, every_fault, every_note, every_pair_failure,
     every_pair_step, fleet_of, heard, longest_view, on_usb, paired, searching, view, with_sky,
+    with_sources,
 };
 use wartui_app::capture::Deleted;
 use wartui_app::ops::{NotReady, PairFailure};
@@ -13,12 +14,14 @@ use wartui_app::settings::form::{Lock, Row};
 use wartui_app::settings::{Applied, Link, PagerScreen, SaveError, SettingsEdit};
 use wartui_app::view::{
     Fault, LinkFault, LinkFaultKind, NodeStatus, Note, Planning, RateShown, ReceiverPort,
-    ReceiverStatus, ReceiverSummary, ReceiverView, View,
+    ReceiverStatus, ReceiverSummary, ReceiverView, SourceRow, View,
 };
 use wartui_bridge::pipe::RadioErrorKind;
 use wartui_bridge::reasons::{self, desktop_words_in, stack_words_in};
 use wartui_bridge::{DisconnectCause, TransportError};
 use wartui_core::engine::{NO_CARRIER, StopReason, WriteFailure, power_cycled_text};
+use wartui_core::record::{SourceId, SourceKind, SourceRadio};
+use wartui_core::source::SourceState;
 use wartui_core::space::{RESERVE, WARN};
 use wartui_pager::fonts::Fonts;
 use wartui_pager::screen::{self, Item};
@@ -352,6 +355,41 @@ fn wording_never_says_jargon_when_given_any_node_status_or_planning() {
 }
 
 #[test]
+fn wording_never_says_jargon_when_given_any_source_in_any_state() {
+    let kinds = [SourceKind::Fleet, SourceKind::Pager, SourceKind::Phone, SourceKind::Sim];
+    let states = [
+        SourceState::Off,
+        SourceState::Running,
+        SourceState::Waiting,
+        SourceState::RadioOff,
+        SourceState::Refused,
+        SourceState::Absent,
+        SourceState::Silent,
+    ];
+    let row = |kind, radio, state| SourceRow {
+        id: SourceId(2),
+        kind,
+        radio,
+        state,
+        recorded: 1_204,
+        lost: 0,
+        has_bluetooth: false,
+    };
+    for kind in kinds {
+        for radio in [SourceRadio::Wifi, SourceRadio::Bluetooth] {
+            for state in states {
+                let line = wording::source_line(&row(kind, radio, state));
+                assert_plain(&line);
+                assert_eq!(wording::ascii(&line), line, "the atlas has every character");
+            }
+        }
+    }
+    let line = |radio, state| wording::source_line(&row(SourceKind::Pager, radio, state));
+    assert_eq!(line(SourceRadio::Wifi, SourceState::Running), "Pager Wi-Fi 1,204");
+    assert_eq!(line(SourceRadio::Bluetooth, SourceState::Refused), "Pager Bluetooth not allowed");
+}
+
+#[test]
 fn wording_never_says_jargon_when_a_power_cycle_is_answered() {
     let outcomes = [
         PowerOutcome::Done,
@@ -389,7 +427,7 @@ fn screens_never_say_jargon_when_drawn_with_their_hints() {
         .iter()
         .flat_map(|&board| SIZES.iter().map(move |&n| view(&fleet_of(n, board))))
         .collect();
-    views.push(longest_view());
+    views.extend([longest_view(), view(&with_sources())]);
     for view in &views {
         let index = view.nodes.first().map_or(0, |node| node.slot.index);
         let slot = Slot::from_u8(index).expect("a slot");

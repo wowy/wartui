@@ -5,15 +5,20 @@
 //!
 //! **Plain data.** A `Snapshot` cannot cross a phone binding: it carries instants, byte arrays,
 //! bit sets and protocol newtypes. Every field here is a `bool`, an integer, an `f64`, a `String`,
-//! an `Option` or `Vec` of these, a type of this module, one of fifteen plain enums:
+//! an `Option` or `Vec` of these, a type of this module, one of eighteen plain enums:
 //! [`ChannelPool`], [`ResetCause`], [`Board`], [`PositionSource`], [`Constellation`], [`Planner`],
 //! [`SdState`], [`SdLogState`], [`SdSpeed`], [`PowerOutcome`], [`SdFormatOutcome`], [`Standing`],
-//! [`End`], [`FeedLoss`] and [`PairingShown`], or a firmware [`Version`], three `u8`s.
+//! [`End`], [`FeedLoss`], [`PairingShown`], [`SourceKind`], [`SourceRadio`] and [`SourceState`],
+//! a firmware [`Version`], three `u8`s, or a [`SourceId`], one `u32`.
 //! Milliseconds are `i64`, the engine's `u64` totals stay `u64`, and counts of nodes are `u32`.
 //!
 //! **Data, never sentences.** A `String` here holds a datum: an address, a slot's label, a port, a
 //! version, or the transport's own account of a failure. The words an operator reads are each
 //! front end's.
+//!
+//! **A source carries no name.** A [`SourceRow`] holds its kind and radio, never what the source
+//! calls itself, which can be an interface or a platform's API: a front end names it as the
+//! operator knows it, "phone Wi-Fi" (`docs/sources.md`).
 //!
 //! **Pure.** [`View::of`] reads no clock and does no I/O: everything time-dependent comes from
 //! [`Snapshot::now_ms`].
@@ -24,11 +29,13 @@ mod receiver;
 mod settings;
 
 use wartui_bridge::BridgeInfo;
-use wartui_core::engine::Snapshot;
+use wartui_core::engine::{Snapshot, SourceView};
 use wartui_core::feed::FeedLoss;
 #[cfg(doc)]
 use wartui_core::nmea::Constellation;
 use wartui_core::position::PositionSource;
+use wartui_core::record::{SourceId, SourceKind, SourceRadio};
+use wartui_core::source::SourceState;
 #[cfg(doc)]
 use wartui_proto::bus::Board;
 #[cfg(doc)]
@@ -101,6 +108,9 @@ pub struct View {
     pub answers: Answers,
     /// The host's own battery and temperature, from its latest health reading.
     pub host: HostView,
+    /// The receivers on the host beside the fleet, in the snapshot's order. Empty when only the
+    /// fleet scans.
+    pub sources: Vec<SourceRow>,
 }
 
 impl View {
@@ -143,6 +153,42 @@ impl View {
                 battery_pct: snapshot.host.battery_pct,
                 temp_mc: snapshot.host.soc_temp_mc,
             },
+            sources: snapshot.sources.iter().map(SourceRow::of).collect(),
+        }
+    }
+}
+
+/// A receiver on the host beside the fleet: what it is, what it is doing and what it counted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SourceRow {
+    /// Its row key.
+    pub id: SourceId,
+    /// Who it is.
+    pub kind: SourceKind,
+    /// What it hears with.
+    pub radio: SourceRadio,
+    /// What it is doing.
+    pub state: SourceState,
+    /// Sightings recorded.
+    pub recorded: u64,
+    /// Sightings lost on the way: dropped by a full feed, or refused as too old.
+    pub lost: u64,
+    /// It holds the run's Bluetooth, so the fleet scans Wi-Fi alone.
+    pub has_bluetooth: bool,
+}
+
+impl SourceRow {
+    /// What a front end shows of `source`.
+    #[must_use]
+    pub const fn of(source: &SourceView) -> Self {
+        Self {
+            id: source.id,
+            kind: source.kind,
+            radio: source.radio,
+            state: source.state,
+            recorded: source.recorded,
+            lost: source.dropped.saturating_add(source.refused),
+            has_bluetooth: source.has_bluetooth,
         }
     }
 }

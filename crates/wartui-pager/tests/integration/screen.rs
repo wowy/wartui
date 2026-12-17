@@ -6,6 +6,7 @@ use crate::common;
 use crate::common::{
     BOARDS, SIZES, all_alive, capture_rows, every_pair_failure, every_pair_step, fleet_of,
     longest_view, on_usb, over_bluetooth, paired, searching, view, with_each_fault, with_sky,
+    with_sources,
 };
 use pagerctl::Color;
 use wartui_app::capture::CaptureRow;
@@ -182,7 +183,17 @@ fn every_view() -> Vec<View> {
         .flat_map(|&board| SIZES.iter().map(move |&n| view(&fleet_of(n, board))))
         .collect();
     views.extend(with_each_fault());
-    views.extend([longest_view(), view(&with_sky(0)), view(&with_sky(30))]);
+    views.extend([
+        longest_view(),
+        view(&with_sky(0)),
+        view(&with_sky(30)),
+        view(&with_sources()),
+        View {
+            faults: common::every_fault(),
+            notes: common::every_note(),
+            ..view(&with_sources())
+        },
+    ]);
     // The fix wait's box, over a full fleet and over the longest.
     let waiting = |snapshot| View { awaiting_fix: true, ..view(&snapshot) };
     views.push(waiting(fleet_of(14, wartui_proto::bus::NodeBoard::Carrier14)));
@@ -326,6 +337,49 @@ fn screen_shows_planner_when_no_node_holds_a_share() {
     let words = wording::planning(view.fleet.planning);
     let shown = colored(&frame);
     assert!(shown.contains(&(words.as_str(), screen::palette::FAULT)), "{shown:?}");
+}
+
+#[test]
+fn screen_shows_source_rows_under_sightings_when_menu_is_up_and_capture_has_sources() {
+    let mut view = view(&with_sources());
+    view.sources[0].recorded = 1_204;
+    let frame = drawn(Screen::Menu { cursor: 0 }, &view);
+    let shown = colored(&frame);
+    let wifi = ("Pager Wi-Fi 1,204", screen::palette::OK);
+    let bluetooth = ("Pager Bluetooth not allowed", screen::palette::WARNING);
+    let ble = format!("ble {} sightings", wording::thousands(view.totals.bluetooth_sightings));
+    let at = |text: &str| shown.iter().position(|(shown, _)| *shown == text);
+    let (ble, wifi_at, bluetooth_at) = (at(&ble), at(wifi.0), at(bluetooth.0));
+    assert!(shown.contains(&wifi) && shown.contains(&bluetooth), "{shown:?}");
+    assert!(ble < wifi_at && wifi_at < bluetooth_at, "under the sightings, in order: {shown:?}");
+    // What a source calls itself is never shown.
+    assert!(!joined(&frame).contains("wlan9"), "{shown:?}");
+
+    // A count too long for the column is cut, never the name.
+    let frame = drawn(Screen::Menu { cursor: 0 }, &common::view(&with_sources()));
+    let longest = texts(&frame).into_iter().find(|text| text.starts_with("Pager Wi-Fi"));
+    assert!(longest.is_some_and(|text| text.ends_with("...")), "{:?}", texts(&frame));
+}
+
+#[test]
+fn screen_shows_no_source_rows_when_menu_is_up_and_only_nodes_scan() {
+    let frame = drawn(Screen::Menu { cursor: 0 }, &view(&fleet_of(14, NodeBoard::Carrier14)));
+    let shown = joined(&frame);
+    for name in ["Pager", "phone", "simulated", "Wi-Fi", "Bluetooth"] {
+        assert!(!shown.contains(name), "{name}: {shown}");
+    }
+}
+
+#[test]
+fn screen_draws_fleet_as_without_sources_when_capture_has_sources() {
+    // The fleet screen keeps its glance values: the sources are the menu's.
+    let without = view(&fleet_of(14, NodeBoard::Carrier14));
+    let with = view(&with_sources());
+    assert_eq!(with.totals, without.totals);
+    for selected in [0, 5] {
+        let screen = Screen::Fleet { selected };
+        assert_eq!(drawn(screen.clone(), &with), drawn(screen, &without));
+    }
 }
 
 #[test]

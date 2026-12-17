@@ -32,6 +32,7 @@ air" have the detail. The phone app's UPDATE does the same, in the same order.
 | share               | The channels one node holds                                                               |
 | DATA, POWER, QWIIC  | The device's ports, by their labels on the case                                           |
 | node state          | `alive`, `stale`, `not found`, `starting`, `no heartbeat`, `needs update`, `newer firmware` or `rebooted xN`; "Reading the node blocks" says what each means |
+| source              | A receiver on the host beside the nodes, such as `phone Wi-Fi` or `Pager Bluetooth`; "Reading the node blocks" says what the footer shows of it |
 
 ## Commands
 
@@ -1749,6 +1750,24 @@ there is room, each channel's number is written downward under its bar, hundreds
 narrow screen, one row names each band's first channel, and the last where its label has room
 beside the band's. Channel 14 is not charted, since no setting holds it, and neither is Bluetooth,
 which has no channel.
+
+A capture can take sightings from receivers on the host beside the nodes, such as a phone's or the
+Pager's radios ([docs/sources.md](../../docs/sources.md)). Their sightings count in the big
+figures, and the footer gives them a line under its totals, which the grid gives up a row for:
+`simulated Wi-Fi 1,204 · simulated Bluetooth off` under `--sim`. Each names the receiver and its
+radio, then its sightings in green while it records, or in yellow why it does not:
+
+| State                        | Meaning                                                   |
+|------------------------------|-----------------------------------------------------------|
+| `waiting`                    | The platform is holding its scans back for now            |
+| `not answering`              | It has said nothing for a while                           |
+| `Wi-Fi off`, `Bluetooth off` | Its radio, or a service its scan needs, is off            |
+| `not allowed`                | The platform refused it, as with a permission not granted |
+| `no radio`                   | The host has no such radio                                |
+| `off`                        | Not turned on, or not wanted by this run; plain           |
+
+With only the nodes scanning there is no such line, and the screen is as above. `--sim` runs a
+simulated Wi-Fi source and a Bluetooth one beside its nodes, the Bluetooth one `off` in a Wi-Fi run.
 
 The firmware is its version. A node on an older version than this build's adds an arrow and this
 build's version: `v0.1.2 ↑v0.1.3`. A different patch is still driven; an older major or minor is

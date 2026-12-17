@@ -826,6 +826,9 @@ pub struct ScanModel {
     pub faults: Vec<TextLine>,
     /// What the operator should know that is no fault, in the view's order.
     pub notes: Vec<TextLine>,
+    /// Each receiver on the phone beside the nodes, in the view's order: `phone Wi-Fi 1,204`, or
+    /// why it records nothing. Empty when only the nodes scan.
+    pub sources: Vec<TextLine>,
     /// The wait for a fix, while the capture holds its scan for one.
     pub fix_wait: Option<FixWaitModel>,
     /// The stopped capture, in `Summary`.

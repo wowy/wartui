@@ -50,6 +50,9 @@ pub struct ScanModel {
     pub faults: Vec<TextLine>,
     /// What the operator should know that is no fault, in the view's order.
     pub notes: Vec<TextLine>,
+    /// Each receiver on the phone beside the nodes, in the view's order: `phone Wi-Fi 1,204`, or
+    /// why it records nothing. Empty when only the nodes scan.
+    pub sources: Vec<TextLine>,
     /// The wait for a fix, while the capture holds its scan for one.
     pub fix_wait: Option<FixWaitModel>,
     /// The stopped capture, in `Summary`.
@@ -159,6 +162,8 @@ pub fn model(
         notes: view.map_or_else(Vec::new, |view| {
             view.notes.iter().map(|n| TextLine::new(wording::note(n), Tone::Hint)).collect()
         }),
+        sources: view
+            .map_or_else(Vec::new, |view| view.sources.iter().map(wording::source_line).collect()),
         fix_wait: view.filter(|_| stage == Stage::WaitingForFix).map(|view| FixWaitModel {
             line: TextLine::new(wording::fix_wait(view), Tone::Warning),
             waited_s: elapsed(view),
@@ -453,5 +458,49 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn scan_model_lists_source_lines_when_view_has_host_sources() {
+        use wartui_core::engine::SourceView;
+        use wartui_core::record::{SourceId, SourceKind, SourceRadio};
+        use wartui_core::source::SourceState;
+
+        let source = |id, radio, state| SourceView {
+            id: SourceId(id),
+            kind: SourceKind::Phone,
+            radio,
+            // What the source calls itself, which no line shows.
+            name: "android.net.wifi".to_owned(),
+            state,
+            recorded: 1_204,
+            deduplicated: 0,
+            excluded: 0,
+            dropped: 0,
+            refused: 0,
+            has_bluetooth: false,
+        };
+        let mut snapshot = snapshot();
+        snapshot.sources = vec![
+            source(2, SourceRadio::Wifi, SourceState::Running),
+            source(3, SourceRadio::Bluetooth, SourceState::Refused),
+        ];
+        let view = View::of(&snapshot, Link::Bluetooth);
+        let shown = model(Stage::Scanning, Some(&view), None, Units::default());
+        assert_eq!(
+            shown.sources,
+            [
+                TextLine::new("phone Wi-Fi 1,204", Tone::Ok),
+                TextLine::new("phone Bluetooth not allowed", Tone::Warning),
+            ]
+        );
+    }
+
+    #[test]
+    fn scan_model_lists_no_source_lines_when_only_fleet_scans() {
+        let view = View::of(&snapshot(), Link::Bluetooth);
+        let shown = model(Stage::Scanning, Some(&view), None, Units::default());
+        assert!(shown.sources.is_empty(), "{:?}", shown.sources);
+        assert!(model(Stage::NoBridge, None, None, Units::default()).sources.is_empty());
     }
 }

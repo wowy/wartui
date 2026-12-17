@@ -13,6 +13,8 @@
 //! | `rebooted xN` | the node restarted under the capture |
 //! | `buffer full` | sightings a node's full pending buffer turned away |
 //! | `pending` | a share in the device's plan that the node's heartbeat does not yet carry |
+//! | `not answering` | a source on the Pager beside the nodes has said nothing for a while |
+//! | `not allowed` | the Pager refused a source its radio |
 //!
 //! **ASCII and `°` only.** The atlas holds nothing else (`crate::fonts`), and pagerctl skips any
 //! other character silently, so `…` would vanish and `→` leave a gap. These words write `...`,
@@ -39,12 +41,14 @@ use wartui_app::settings::{Applied, Link, PagerScreen, SaveError, SettingsEdit};
 use wartui_app::view::{
     Augmentation, Fault, FirmwareShown, FixShown, HostShown, NodeStatus, Note, Planning, RateShown,
     ReceiverPort, ReceiverStatus, ReceiverSummary, ReceiverView, RejectsFrom, ScanShown,
-    ShareShown, View,
+    ShareShown, SourceRow, View,
 };
 use wartui_bridge::reasons::{self, ANSWERED, NOT_OPENED, PORT_FORBIDDEN};
 use wartui_bridge::{TransportError, USB_TOOK_DEVICE};
 use wartui_core::engine::{StopReason, WriteFailure};
 use wartui_core::nmea::Constellation;
+use wartui_core::record::{SourceKind, SourceRadio};
+use wartui_core::source::SourceState;
 use wartui_core::space::{RESERVE, whole_mib};
 use wartui_proto::bus::Version;
 use wartui_proto::link::BRIDGE_VERSION;
@@ -262,6 +266,41 @@ pub fn planning(planning: Planning) -> String {
         Planning::Undrivable { nodes } => format!("{nodes} undrivable"),
         Planning::AllSilent => "all nodes silent".to_owned(),
     }
+}
+
+/// What an operator calls a source beside the nodes: the receiver and its radio, never the
+/// interface it names itself by.
+#[must_use]
+pub const fn source_name(kind: SourceKind, radio: SourceRadio) -> &'static str {
+    match (kind, radio) {
+        (SourceKind::Fleet, _) => "nodes",
+        (SourceKind::Pager, SourceRadio::Wifi) => "Pager Wi-Fi",
+        (SourceKind::Pager, SourceRadio::Bluetooth) => "Pager Bluetooth",
+        (SourceKind::Phone, SourceRadio::Wifi) => "phone Wi-Fi",
+        (SourceKind::Phone, SourceRadio::Bluetooth) => "phone Bluetooth",
+        (SourceKind::Sim, SourceRadio::Wifi) => "simulated Wi-Fi",
+        (SourceKind::Sim, SourceRadio::Bluetooth) => "simulated Bluetooth",
+    }
+}
+
+/// A source beside the nodes: its name, then its sightings while it runs, else why it has none:
+/// `Pager Wi-Fi 1,204`, `Pager Bluetooth not allowed`.
+#[must_use]
+pub fn source_line(source: &SourceRow) -> String {
+    let name = source_name(source.kind, source.radio);
+    let state = match source.state {
+        SourceState::Running => thousands(source.recorded),
+        SourceState::Waiting => "waiting".to_owned(),
+        SourceState::Silent => "not answering".to_owned(),
+        SourceState::RadioOff => match source.radio {
+            SourceRadio::Wifi => "Wi-Fi off".to_owned(),
+            SourceRadio::Bluetooth => "Bluetooth off".to_owned(),
+        },
+        SourceState::Refused => "not allowed".to_owned(),
+        SourceState::Absent => "no radio".to_owned(),
+        SourceState::Off => "off".to_owned(),
+    };
+    format!("{name} {state}")
 }
 
 /// Which receiver it is, after what it does: ` on device`, ` on /dev/ttyUSB0`, or nothing before a

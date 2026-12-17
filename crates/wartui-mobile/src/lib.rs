@@ -26,6 +26,8 @@
 //! | `newer firmware` | the node runs a newer major or minor: update the app |
 //! | `rebooted xN` | the node restarted under the capture |
 //! | `buffer full` | sightings a node's full pending buffer turned away |
+//! | `not answering` | a source on the phone beside the nodes has said nothing for a while |
+//! | `not allowed` | the phone refused a source its radio |
 //!
 //! A phone has room, so no line is cut to a width, and any character may be drawn.
 //!
