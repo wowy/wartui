@@ -430,14 +430,16 @@ page holds the choices.
   limits are OpenFreeMap's terms for one download: at most 3,000 tiles and 50 MB, with at most 4
   requests at once. So it keeps every zoom up to the highest that fits in 3,000 tiles, and a
   wider distance keeps less detail; the line under the distance says how far in it reaches. It
-  stops at 50 MB. The phone keeps one area, and REFRESH again replaces it. The kept streets sit on
-  top of `saved streets`, up to 50 MB more, and no tile the map shows evicts them. MapLibre
-  fetches each zoom row by row, lowest zoom first, so a keep stopped at 50 MB holds the lower zooms
-  and only part of the top zoom. MapLibre tries a failed request again on its own, so a keep fails
-  only after 30 s with a failure and no progress. CLEAR deletes the kept streets, and so does
+  stops at 50 MB. The phone keeps one area. REFRESH again replaces it only once the new keep ends
+  kept or stopped at 50 MB; a failed or canceled one leaves the old area as it was. While one runs
+  the phone holds both, briefly up to 50 MB more. The kept streets sit on top of `saved streets`,
+  up to 50 MB more, and no tile the map shows evicts them. MapLibre fetches each zoom row by row,
+  lowest zoom first, so a keep stopped at 50 MB holds the lower zooms and only part of the top
+  zoom. MapLibre tries a failed request again on its own, so a keep fails only after 30 s with no
+  progress, whether a request failed or none answered. CLEAR deletes the kept streets, and so does
   turning streets off; CLEAR during a keep cancels it first. Like the territories' keep, it centers
   on the phone's position, waits up to 2 minutes for one, and asks for the location permission if
-  it has never been asked; CANCEL ends it, and what landed stays. Each keep logs two lines under `wartui-map`:
+  it has never been asked; CANCEL ends it. Each keep logs two lines under `wartui-map`:
   `streets keep started: zoom 0-13, 2475 tiles`, then how it ended, with its tiles and bytes. No
   line names where.
 - **The tile path**: the map asks for OpenFreeMap's latest planet tiles by a stable path,

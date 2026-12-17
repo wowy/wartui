@@ -17,8 +17,11 @@ interface OfflineRegions {
     /** The database file's size in bytes, the kept streets included: 0 with no file. */
     suspend fun bytes(): Long
 
-    /** Every offline region, or none when they cannot be read. */
-    suspend fun regions(): List<KeptRegion>
+    /**
+     * Every offline region, or null when they cannot be read: none listed is not the same as none
+     * there, so a caller about to make one can refuse.
+     */
+    suspend fun regions(): List<KeptRegion>?
 
     /** A new offline region over the streets' style in [area], holding [plan], or null when none can be made. */
     suspend fun create(
@@ -45,21 +48,28 @@ interface OfflineRegions {
     fun restoreRequests()
 }
 
-/** One offline region. */
+/**
+ * One offline region. Listing or reading one never touches its download: MapLibre keeps one
+ * observer for a region, so only [download] sets it.
+ */
 interface KeptRegion {
+    /** MapLibre's id for it, which grows with each region made: the highest is the newest. */
+    val id: Long
+
     /** What it was planned as, from its metadata: null when that cannot be read. */
     val plan: KeptPlan?
 
     /**
-     * What its download reports while active, from the region's creation on: nothing is lost
-     * between the region's creation and a collector's start.
+     * Start its download and report what it does. Collecting sets the region's observer, then
+     * makes the region active, so nothing it reports is missed; closing clears the observer and
+     * leaves the region active, which [setActive] stops.
      */
-    val events: Flow<RegionEvent>
+    fun download(): Flow<RegionEvent>
 
     /** What it holds now, or null when that cannot be read. */
     suspend fun status(): RegionStatus?
 
-    /** Start or stop its download. Stopped, it keeps what landed. */
+    /** Start or stop its download. Stopped, it keeps what landed. [download] starts it. */
     suspend fun setActive(active: Boolean)
 
     /** Delete it and the tiles no other region holds. Whether MapLibre says it did. */

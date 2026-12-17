@@ -142,6 +142,51 @@ class StreetsKeepTest {
         }
 
     @Test
+    fun `streets keep still ends kept when the held streets are read during it`() =
+        runBlocking {
+            host.tileDelayMs = 100
+            orders.value = order(id = 8u, top = WIDE_TOP, north = WIDE_NORTH, east = WIDE_EAST)
+            withTimeout(DEADLINE) { while (host.tiles.size < 4) delay(50) }
+
+            // Each read lists the region downloading, as MapLibre's setup and the map page do.
+            repeat(3) {
+                keeper.refreshHeld()
+                delay(100)
+            }
+
+            assertEquals(StreetsEnd.Kept, ended(8u))
+        }
+
+    @Test
+    fun `streets keep replaces the kept area only once a new keep ends kept`() =
+        runBlocking {
+            orders.value = order(id = 9u, top = 4u)
+            assertEquals(StreetsEnd.Kept, ended(9u))
+            val firstHeld = held()
+            val first = regions.regions()?.map { it.id }
+            assertEquals(1, first?.size)
+
+            // A keep canceled partway leaves the first area as it was.
+            host.tileDelayMs = 300
+            orders.value = order(id = 10u, top = WIDE_TOP, north = WIDE_NORTH, east = WIDE_EAST)
+            withTimeout(DEADLINE) { while (host.tiles.size < 5 + 4) delay(50) }
+            drained()
+            orders.value = null
+            assertEquals(firstHeld, held())
+            assertEquals(first, regions.regions()?.map { it.id })
+
+            // A keep that ends kept replaces it.
+            host.tileDelayMs = 0
+            orders.value = order(id = 11u, top = 4u)
+            assertEquals(StreetsEnd.Kept, ended(11u))
+            // The old area goes after the end is told, before what the phone holds is.
+            held()
+            val last = regions.regions()?.map { it.id }
+            assertEquals(1, last?.size)
+            assertTrue(last != first, "the new keep's region, not the first's")
+        }
+
+    @Test
     fun `streets keep stops at the byte cap`() =
         runBlocking {
             // Random, so MapLibre's database cannot compress it smaller.

@@ -309,16 +309,20 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   download each `MapModel.streets.order` asks for, in the app's scope, within OpenFreeMap's terms:
   the order's parallel limit on OkHttp's dispatcher, its byte cap less the requests in flight. It
   reports its progress, its end and what the phone holds, and its region's metadata holds only the
-  tiles planned and the top zoom. The region names the streets' style by a URL in a reserved domain,
+  tiles planned and the top zoom. A keep downloads its region beside the kept one and deletes the
+  old only once it ends kept or capped; a failed or canceled keep deletes its own, and the old area
+  stays. The region names the streets' style by a URL in a reserved domain,
   where the style is stored first: MapLibre's offline download stalls on an `asset://` style. The
-  ambient cache's cap is the saved streets' size plus the kept streets' bytes, since MapLibre
-  counts its regions against it. `MapPrefsWatch` sets that size and MapLibre's error lines, a
+  ambient cache's cap is the saved streets' size plus the kept streets' bytes, and a running keep's
+  byte cap on top, since MapLibre counts its regions against it. `MapPrefsWatch` sets that size and MapLibre's error lines, a
   switch off by default, and deletes both whenever "streets on the map" is off; the Map tab
   deletes them again each time its grid style loads, after any street tile still in flight. The
   Settings tab's map page holds those settings, a button that clears both, and the streets' keep
   for offline. What the phone holds of the kept streets is read once MapLibre is set up and when
-  that page opens, never at start, so a start that shows no map loads no MapLibre. A failed
-  request fails a keep only after 30 s with no progress, since MapLibre retries it on its own.
+  that page opens, never at start, so a start that shows no map loads no MapLibre. A keep
+  fails only after 30 s with no progress, failed requests or not, since MapLibre retries a failed
+  one on its own. Only the keep sets a region's observer: MapLibre keeps one per region, so a
+  region listed to read what the phone holds sets none.
   Package `service` keeps a capture alive with the screen off: a foreground service that follows
   `wants.keepAlive`, its types worked out from the grants held and whether the link is over USB,
   with the capture's notification and a partial wake lock, and the buzz when the link to the device

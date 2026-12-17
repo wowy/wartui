@@ -20,6 +20,7 @@ import org.mockito.junit.jupiter.MockitoExtension
 import org.mockito.kotlin.any
 import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.never
+import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.verifyNoInteractions
@@ -86,7 +87,15 @@ class KeptStreetsTest {
     private suspend fun newRegion() {
         whenever { regions.regions() }.thenReturn(emptyList(), listOf(region))
         whenever { regions.create(area, plan) }.thenReturn(region)
-        whenever(region.events).thenReturn(events.receiveAsFlow())
+        whenever(region.id).thenReturn(2)
+        whenever(region.download()).thenReturn(events.receiveAsFlow())
+    }
+
+    /** [old] is kept as a keep starts, holding [held]. */
+    private suspend fun oldHolds(held: RegionStatus) {
+        whenever(old.id).thenReturn(1)
+        whenever(old.plan).thenReturn(plan)
+        whenever { old.status() }.thenReturn(held)
     }
 
     /** [region] holds [held] once the keep ends, when the keeper measures it. */
@@ -134,12 +143,11 @@ class KeptStreetsTest {
         }
 
     @Test
-    fun `kept streets delete the old region and make one with the order box zooms and metadata when a new order comes`() =
+    fun `kept streets make the new region beside the old one when a new order comes`() =
         runTest {
             whenever { regions.regions() }.thenReturn(listOf(old))
-            whenever { old.delete() }.thenReturn(true)
             whenever { regions.create(area, plan) }.thenReturn(region)
-            whenever(region.events).thenReturn(events.receiveAsFlow())
+            whenever(region.download()).thenReturn(events.receiveAsFlow())
             // The keep still runs as the test ends, and measures nothing then.
             whenever { regions.exists() }.thenReturn(false)
             keeper()
@@ -147,12 +155,11 @@ class KeptStreetsTest {
             orders.value = order
             runCurrent()
 
-            inOrder(old, regions, region) {
-                verifyBlocking(old) { setActive(false) }
-                verifyBlocking(old) { delete() }
+            inOrder(regions, region) {
                 verifyBlocking(regions) { create(area, plan) }
-                verifyBlocking(region) { setActive(true) }
+                verify(region).download()
             }
+            verifyBlocking(old, never()) { delete() }
         }
 
     @Test
@@ -225,13 +232,13 @@ class KeptStreetsTest {
             val capped = reports.indexOf(MapIntent.StreetsEnded(7u, StreetsEnd.Capped))
             assertEquals(MapIntent.StreetsProgress(7u, 1_850u, stopAt.toULong()), reports[capped - 1])
             inOrder(region) {
-                verifyBlocking(region) { setActive(true) }
+                verify(region).download()
                 verifyBlocking(region) { setActive(false) }
             }
         }
 
     @ParameterizedTest
-    @CsvSource("NotFound, NETWORK", "Server, NETWORK", "Connection, NETWORK", "Other, STORAGE")
+    @CsvSource("NotFound, NETWORK", "Server, NETWORK", "Connection, NETWORK", "Other, NETWORK")
     fun `kept streets fail with the fault of the error when 30 s pass with no progress`(
         reason: RegionErrorReason,
         fault: StreetsFault,
@@ -274,7 +281,43 @@ class KeptStreetsTest {
         }
 
     @Test
-    fun `kept streets fail with the last error reason when a status shows no progress`() =
+    fun `kept streets fail as the network when no status comes for 30 s`() =
+        runTest {
+            newRegion()
+            regionHolds(status(0, 0))
+            keeper()
+            orders.value = order
+            runCurrent()
+
+            advanceTimeBy(29_999)
+            assertEquals(emptyList<MapIntent.StreetsEnded>(), ended())
+            advanceTimeBy(2)
+
+            assertEquals(listOf(MapIntent.StreetsEnded(7u, StreetsEnd.Failed(StreetsFault.NETWORK))), ended())
+        }
+
+    @Test
+    fun `kept streets fail as the network when the download stops for 30 s with no error`() =
+        runTest {
+            newRegion()
+            regionHolds(status(10, 20_000))
+            keeper()
+            orders.value = order
+            runCurrent()
+            advanceTimeBy(20_000)
+            events.send(RegionEvent.Status(status(10, 20_000)))
+            runCurrent()
+
+            // The watch starts again at the last progress.
+            advanceTimeBy(29_999)
+            assertEquals(emptyList<MapIntent.StreetsEnded>(), ended())
+            advanceTimeBy(2)
+
+            assertEquals(listOf(MapIntent.StreetsEnded(7u, StreetsEnd.Failed(StreetsFault.NETWORK))), ended())
+        }
+
+    @Test
+    fun `kept streets fail when statuses come but show no progress`() =
         runTest {
             newRegion()
             regionHolds(status(10, 20_000))
@@ -291,7 +334,32 @@ class KeptStreetsTest {
             events.send(RegionEvent.Error(RegionErrorReason.Other))
             advanceTimeBy(20_001)
 
-            assertEquals(listOf(MapIntent.StreetsEnded(7u, StreetsEnd.Failed(StreetsFault.STORAGE))), ended())
+            assertEquals(listOf(MapIntent.StreetsEnded(7u, StreetsEnd.Failed(StreetsFault.NETWORK))), ended())
+        }
+
+    @Test
+    fun `kept streets show the old region as held and go on when read during a keep`() =
+        runTest {
+            newRegion()
+            oldHolds(status(1_200, 18_300_000))
+            regionHolds(status(2_475, 31_200_000, complete = true))
+            // Kept as the keep starts, both during it, and the new one once the old is deleted.
+            whenever { regions.regions() }.thenReturn(listOf(old), listOf(old, region), listOf(region))
+            val keeper = keeper()
+            orders.value = order
+            runCurrent()
+            events.send(RegionEvent.Status(status(600, 9_400_000)))
+            runCurrent()
+
+            keeper.refreshHeld()
+            assertEquals(MapIntent.StreetsHeld(StreetsHeld(1_200u, 2_475u, 13u, 18_300_000u)), reports.last())
+            events.send(RegionEvent.Status(status(2_475, 31_200_000, complete = true)))
+            runCurrent()
+
+            assertEquals(listOf(MapIntent.StreetsEnded(7u, StreetsEnd.Kept)), ended())
+            // Only the keep follows the region's download, and reading it mid-keep reads only the old one.
+            verify(region).download()
+            verifyBlocking(region) { status() }
         }
 
     @Test
@@ -342,6 +410,21 @@ class KeptStreetsTest {
         }
 
     @Test
+    fun `kept streets make no region and report a storage failure when the regions cannot be listed`() =
+        runTest {
+            whenever { regions.exists() }.thenReturn(true)
+            whenever { regions.regions() }.thenReturn(null)
+            keeper()
+
+            orders.value = order
+            runCurrent()
+
+            assertEquals(listOf(MapIntent.StreetsEnded(7u, StreetsEnd.Failed(StreetsFault.STORAGE))), ended())
+            verifyBlocking(regions, never()) { create(any(), any()) }
+            verify(regions, never()).limitRequests(any())
+        }
+
+    @Test
     fun `kept streets limit requests to the order parallel and restore them when the keep ends`() =
         runTest {
             newRegion()
@@ -378,10 +461,13 @@ class KeptStreetsTest {
         }
 
     @Test
-    fun `kept streets stop the download keep what landed and report no end when the order leaves`() =
+    fun `kept streets delete the new region keep the old one and report no end when the order leaves`() =
         runTest {
             newRegion()
-            regionHolds(status(600, 9_400_000))
+            oldHolds(status(1_200, 18_300_000))
+            whenever { regions.exists() }.thenReturn(true)
+            whenever { regions.regions() }.thenReturn(listOf(old))
+            whenever { region.delete() }.thenReturn(true)
             keeper()
             orders.value = order
             runCurrent()
@@ -392,9 +478,12 @@ class KeptStreetsTest {
             runCurrent()
 
             assertEquals(emptyList<MapIntent.StreetsEnded>(), ended())
-            assertEquals(MapIntent.StreetsHeld(StreetsHeld(600u, 2_475u, 13u, 9_400_000u)), reports.last())
-            verifyBlocking(region) { setActive(false) }
-            verifyBlocking(region, never()) { delete() }
+            assertEquals(MapIntent.StreetsHeld(StreetsHeld(1_200u, 2_475u, 13u, 18_300_000u)), reports.last())
+            inOrder(region) {
+                verifyBlocking(region) { setActive(false) }
+                verifyBlocking(region) { delete() }
+            }
+            verifyBlocking(old, never()) { delete() }
             inOrder(regions) {
                 verify(regions).limitRequests(4)
                 verify(regions).restoreRequests()
@@ -405,7 +494,9 @@ class KeptStreetsTest {
     fun `kept streets stop the download before deleting when cleared during a keep`() =
         runTest {
             newRegion()
-            regionHolds(status(600, 9_400_000))
+            whenever { regions.exists() }.thenReturn(true)
+            // The keep's end deletes the region it made, so nothing is listed after it.
+            whenever { regions.regions() }.thenReturn(emptyList())
             whenever { region.delete() }.thenReturn(true)
             whenever { regions.clearAmbient() }.thenReturn(true)
             val keeper = keeper()
@@ -416,13 +507,30 @@ class KeptStreetsTest {
             runCurrent()
 
             inOrder(regions, region) {
-                verifyBlocking(region) { setActive(true) }
+                verify(region).download()
                 verify(regions).restoreRequests()
                 verifyBlocking(region) { setActive(false) }
                 verifyBlocking(region) { delete() }
                 verifyBlocking(regions) { clearAmbient() }
             }
             assertEquals(MapIntent.StreetsHeld(null), reports.last())
+        }
+
+    @Test
+    fun `kept streets clear the saved streets and measure what is left when the regions cannot be listed`() =
+        runTest {
+            whenever { regions.exists() }.thenReturn(true)
+            whenever { regions.regions() }.thenReturn(null)
+            whenever { regions.clearAmbient() }.thenReturn(true)
+            val keeper = keeper()
+
+            keeper.clear()
+
+            verifyBlocking(regions) { clearAmbient() }
+            // Listed once to drop and once to measure.
+            verifyBlocking(regions, times(2)) { regions() }
+            // Unlisted, nothing is known to be held, and the core keeps what it had.
+            assertEquals(emptyList<MapIntent>(), reports)
         }
 
     @Test
@@ -442,7 +550,8 @@ class KeptStreetsTest {
     fun `kept streets cap the ambient cache at the saved streets and the kept ones together`() =
         runTest {
             whenever { regions.exists() }.thenReturn(true)
-            whenever { regions.regions() }.thenReturn(listOf(old))
+            // Measured, listed to drop, then gone.
+            whenever { regions.regions() }.thenReturn(listOf(old), listOf(old), emptyList())
             whenever(old.plan).thenReturn(plan)
             whenever { old.status() }.thenReturn(status(2_475, 31_200_000, complete = true))
             whenever { old.delete() }.thenReturn(true)
@@ -485,6 +594,129 @@ class KeptStreetsTest {
                 // Nothing kept yet, then a whole keep's room as one starts.
                 verifyBlocking(regions) { configure(saved, false) }
                 verifyBlocking(regions) { configure(saved + 50_000_000, false) }
+                verifyBlocking(regions) { create(area, plan) }
+            }
+        }
+
+    @Test
+    fun `kept streets cap by every region and show the newest when two are held`() =
+        runTest {
+            whenever { regions.exists() }.thenReturn(true)
+            whenever { regions.regions() }.thenReturn(listOf(region, old))
+            whenever(old.id).thenReturn(3)
+            whenever { old.status() }.thenReturn(status(900, 10_000_000))
+            whenever(region.id).thenReturn(5)
+            whenever(region.plan).thenReturn(plan)
+            whenever { region.status() }.thenReturn(status(1_200, 18_300_000))
+            val keeper = KeptStreets(regions, log)
+            keeper.configure(saved, errorsLogged = false)
+            backgroundScope.launch { keeper.follow(orders) { reports += it } }
+            runCurrent()
+
+            keeper.refreshHeld()
+
+            verifyBlocking(regions) { configure(saved + 28_300_000, false) }
+            assertEquals(listOf(MapIntent.StreetsHeld(StreetsHeld(1_200u, 2_475u, 13u, 18_300_000u))), reports)
+        }
+
+    @Test
+    fun `kept streets count a region they cannot read as a whole keep`() =
+        runTest {
+            whenever { regions.exists() }.thenReturn(true)
+            whenever { regions.regions() }.thenReturn(listOf(old))
+            whenever { old.status() }.thenReturn(null)
+            val keeper = KeptStreets(regions, log)
+            keeper.configure(saved, errorsLogged = false)
+
+            keeper.refreshHeld()
+
+            verifyBlocking(regions, times(2)) { configure(saved + 50_000_000, false) }
+        }
+
+    @Test
+    fun `kept streets change nothing when the regions cannot be listed as they measure`() =
+        runTest {
+            whenever { regions.exists() }.thenReturn(true)
+            whenever { regions.regions() }.thenReturn(null)
+            val keeper = KeptStreets(regions, log)
+            keeper.configure(saved, errorsLogged = false)
+            backgroundScope.launch { keeper.follow(orders) { reports += it } }
+            runCurrent()
+
+            keeper.refreshHeld()
+
+            // Only the configure that gave the saved streets' cap.
+            verifyBlocking(regions) { configure(saved + 50_000_000, false) }
+            assertEquals(emptyList<MapIntent>(), reports)
+        }
+
+    @ParameterizedTest
+    @CsvSource("true, 31200000, Kept", "false, 48000000, Capped")
+    fun `kept streets delete the old region once the new one ends kept or capped`(
+        complete: Boolean,
+        bytes: Long,
+        kind: String,
+    ) = runTest {
+        newRegion()
+        whenever { old.status() }.thenReturn(status(1_200, 18_300_000))
+        regionHolds(status(2_475, bytes, complete))
+        whenever { regions.regions() }.thenReturn(listOf(old), listOf(region))
+        whenever { old.delete() }.thenReturn(true)
+        keeper()
+        orders.value = order
+        runCurrent()
+
+        events.send(RegionEvent.Status(status(2_475, bytes, complete)))
+        runCurrent()
+
+        assertEquals(kind, ended().single().end::class.simpleName)
+        assertEquals(MapIntent.StreetsHeld(StreetsHeld(2_475u, 2_475u, 13u, bytes.toULong())), reports.last())
+        inOrder(old) {
+            verifyBlocking(old) { setActive(false) }
+            verifyBlocking(old) { delete() }
+        }
+        verifyBlocking(region, never()) { delete() }
+    }
+
+    @Test
+    fun `kept streets delete the new region and keep the old one when the keep fails`() =
+        runTest {
+            newRegion()
+            oldHolds(status(1_200, 18_300_000))
+            whenever { regions.exists() }.thenReturn(true)
+            whenever { regions.regions() }.thenReturn(listOf(old))
+            whenever { region.delete() }.thenReturn(true)
+            keeper()
+            orders.value = order
+            runCurrent()
+
+            events.send(RegionEvent.TileLimit)
+            runCurrent()
+
+            assertEquals(listOf(MapIntent.StreetsEnded(7u, StreetsEnd.Failed(StreetsFault.NETWORK))), ended())
+            assertEquals(MapIntent.StreetsHeld(StreetsHeld(1_200u, 2_475u, 13u, 18_300_000u)), reports.last())
+            verifyBlocking(region) { delete() }
+            verifyBlocking(old, never()) { delete() }
+        }
+
+    @Test
+    fun `kept streets cap the ambient cache at the saved the old and the order bytes while a keep runs`() =
+        runTest {
+            newRegion()
+            whenever { old.status() }.thenReturn(status(1_200, 18_300_000))
+            whenever { regions.regions() }.thenReturn(listOf(old))
+            // The keep still runs as the test ends, and measures nothing then.
+            whenever { regions.exists() }.thenReturn(false)
+            val keeper = KeptStreets(regions, log)
+            keeper.configure(saved, errorsLogged = false)
+            backgroundScope.launch { keeper.follow(orders) { reports += it } }
+            runCurrent()
+
+            orders.value = order
+            runCurrent()
+
+            inOrder(regions) {
+                verifyBlocking(regions) { configure(saved + 18_300_000 + 50_000_000, false) }
                 verifyBlocking(regions) { create(area, plan) }
             }
         }

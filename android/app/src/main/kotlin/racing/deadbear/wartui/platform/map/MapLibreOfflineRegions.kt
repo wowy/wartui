@@ -3,8 +3,11 @@ package racing.deadbear.wartui.platform.map
 import android.content.Context
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.buffer
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -38,9 +41,9 @@ import kotlin.time.Duration.Companion.seconds
  * `asset://` one. The map loads the same style from its asset, and asks for the same tile URLs, so
  * it draws the kept tiles.
  *
- * A region's observer is set as the region is made, and what it reports waits in an unbounded
- * channel until read: a status that came before its reader started is not lost. A region the phone
- * keeps reports only while active, and then about one status for each resource that lands.
+ * MapLibre keeps one observer for a region, so a region listed or read sets none: only its
+ * download does, as its collection starts and before the region goes active. A region reports only
+ * while active, and then about one status for each resource that lands.
  */
 class MapLibreOfflineRegions(
     context: Context,
@@ -55,8 +58,8 @@ class MapLibreOfflineRegions(
     // A missing file reads as 0 bytes.
     override suspend fun bytes(): Long = withContext(io) { database().length() }
 
-    override suspend fun regions(): List<KeptRegion> =
-        answer("offline regions not read") { manager, done ->
+    override suspend fun regions(): List<KeptRegion>? =
+        answer<List<KeptRegion>?>("offline regions not read") { manager, done ->
             manager.listOfflineRegions(
                 object : OfflineManager.ListOfflineRegionsCallback {
                     override fun onList(offlineRegions: Array<OfflineRegion>?) {
@@ -65,11 +68,11 @@ class MapLibreOfflineRegions(
 
                     override fun onError(error: String) {
                         log.warn("offline regions not read")
-                        done(emptyList())
+                        done(null)
                     }
                 },
             )
-        } ?: emptyList()
+        }
 
     override suspend fun create(
         area: KeepArea,
@@ -165,33 +168,34 @@ class MapLibreOfflineRegions(
         val value: T,
     )
 
-    /** One region, its observer set from the start, on [main] as MapLibre's callbacks are. */
+    /** One region, on [main] as MapLibre's callbacks are. */
     private inner class MapLibreRegion(
         private val region: OfflineRegion,
     ) : KeptRegion {
-        private val reported = Channel<RegionEvent>(Channel.UNLIMITED)
+        override val id: Long = region.id
 
         override val plan: KeptPlan? = KeptPlan.decode(region.metadata)
 
-        override val events: Flow<RegionEvent> = reported.receiveAsFlow()
+        override fun download(): Flow<RegionEvent> =
+            callbackFlow {
+                region.setObserver(
+                    object : OfflineRegion.OfflineRegionObserver {
+                        override fun onStatusChanged(status: OfflineRegionStatus) {
+                            trySend(RegionEvent.Status(status.read()))
+                        }
 
-        init {
-            region.setObserver(
-                object : OfflineRegion.OfflineRegionObserver {
-                    override fun onStatusChanged(status: OfflineRegionStatus) {
-                        reported.trySend(RegionEvent.Status(status.read()))
-                    }
+                        override fun onError(error: OfflineRegionError) {
+                            trySend(RegionEvent.Error(reasonOf(error.reason)))
+                        }
 
-                    override fun onError(error: OfflineRegionError) {
-                        reported.trySend(RegionEvent.Error(reasonOf(error.reason)))
-                    }
-
-                    override fun mapboxTileCountLimitExceeded(limit: Long) {
-                        reported.trySend(RegionEvent.TileLimit)
-                    }
-                },
-            )
-        }
+                        override fun mapboxTileCountLimitExceeded(limit: Long) {
+                            trySend(RegionEvent.TileLimit)
+                        }
+                    },
+                )
+                region.setDownloadState(OfflineRegion.STATE_ACTIVE)
+                awaitClose { region.setObserver(null) }
+            }.buffer(Channel.UNLIMITED).flowOn(main)
 
         override suspend fun status(): RegionStatus? =
             answer("offline region not read") { _, done ->
