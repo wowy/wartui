@@ -1,27 +1,20 @@
 package racing.deadbear.wartui.ui.settings
 
 import androidx.annotation.StringRes
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import racing.deadbear.wartui.R
+import racing.deadbear.wartui.core.KeepChoice
+import racing.deadbear.wartui.core.KeepProgress
+import racing.deadbear.wartui.core.KeepRadius
 import racing.deadbear.wartui.core.RefreshAge
 import racing.deadbear.wartui.core.TerritoryModel
 import racing.deadbear.wartui.core.TerritoryState
@@ -30,8 +23,11 @@ import racing.deadbear.wartui.core.Tone
 import racing.deadbear.wartui.platform.prefs.MapCache
 import racing.deadbear.wartui.platform.prefs.PhonePrefsState
 import racing.deadbear.wartui.ui.StatusLine
+import racing.deadbear.wartui.ui.keepLines
 import racing.deadbear.wartui.ui.kit.BlockButton
+import racing.deadbear.wartui.ui.kit.Choice
 import racing.deadbear.wartui.ui.kit.PreviewFrame
+import racing.deadbear.wartui.ui.kit.SegmentedChoice
 import racing.deadbear.wartui.ui.kit.StepperRow
 import racing.deadbear.wartui.ui.kit.SwitchRow
 import racing.deadbear.wartui.ui.kit.TitledBox
@@ -48,6 +44,9 @@ data class MapPageActions(
     val onRefreshAfter: (RefreshAge) -> Unit,
     val onCancelFetch: () -> Unit,
     val onOpenKeys: () -> Unit,
+    val onKeepRadius: (KeepRadius) -> Unit,
+    val onRefreshKept: () -> Unit,
+    val onCancelKeep: () -> Unit,
 )
 
 /**
@@ -63,6 +62,11 @@ data class MapPageActions(
  * The territories box holds the switch, refresh after, and what [territory] says: the data's
  * age, what is in the way, and CANCEL while a fetch runs. Refresh after shows with the switch off
  * too, so it can be set before the map asks for anything.
+ *
+ * Keep for offline follows, while the overlay is on and a key is set: how far around the phone,
+ * and REFRESH, which asks the core to keep that circle, or CANCEL while it runs. Its distances,
+ * its progress and how it ended are the core's words. It is the overlay's only REFRESH: the map's
+ * view asks again on its own as its tiles pass refresh after.
  */
 @Composable
 fun MapPage(
@@ -84,7 +88,13 @@ fun MapPage(
             enabled = loaded,
         )
         Summary(R.string.settings_streets_summary)
-        CacheChoice(shown.mapCache, loaded, actions.onCache)
+        SegmentedChoice(
+            label = stringResource(R.string.map_cache),
+            options = MapCache.entries.map { Choice(it, stringResource(it.label())) },
+            chosen = shown.mapCache,
+            onChoose = actions.onCache,
+            enabled = loaded,
+        )
         Summary(R.string.map_cache_summary)
         page.saved?.let { bytes ->
             val tenths = savedTenths(bytes)
@@ -149,8 +159,36 @@ private fun TerritoryBox(
             if (lines.offersCancel) {
                 BlockButton(text = stringResource(R.string.map_territories_cancel), onClick = actions.onCancelFetch)
             }
+            KeepForOffline(prefs, loaded, territory, actions)
         }
     }
+}
+
+@Composable
+private fun KeepForOffline(
+    prefs: PhonePrefsState,
+    loaded: Boolean,
+    territory: TerritoryModel,
+    actions: MapPageActions,
+) {
+    val keep = keepLines(territory)
+    if (!keep.offered) return
+    SegmentedChoice(
+        label = stringResource(R.string.map_keep),
+        options = territory.keepRadii.map { Choice(it.radius, it.label) },
+        chosen = prefs.keepRadius,
+        onChoose = actions.onKeepRadius,
+        modifier = Modifier.padding(top = 8.dp),
+        enabled = loaded,
+    )
+    Summary(R.string.map_keep_summary)
+    if (keep.offersRefresh) {
+        BlockButton(text = stringResource(R.string.map_keep_refresh), onClick = actions.onRefreshKept, enabled = loaded)
+    }
+    if (keep.offersCancel) {
+        BlockButton(text = stringResource(R.string.map_territories_cancel), onClick = actions.onCancelKeep)
+    }
+    keep.lines.forEach { StatusLine(it, maxLines = Int.MAX_VALUE) }
 }
 
 /** Refresh after's steps, shortest first. */
@@ -195,49 +233,6 @@ private fun Summary(
     Text(text = stringResource(text), color = WartuiTheme.colors.hint, style = WartuiTheme.type.small)
 }
 
-/** The cache's cap, as one segmented choice: the chosen size is filled. */
-@Composable
-private fun CacheChoice(
-    chosen: MapCache,
-    enabled: Boolean,
-    onChoose: (MapCache) -> Unit,
-) {
-    val colors = WartuiTheme.colors
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
-            text = stringResource(R.string.map_cache),
-            color = if (enabled) colors.text else colors.dim,
-            style = WartuiTheme.type.body,
-        )
-        Row(
-            modifier = Modifier.fillMaxWidth().selectableGroup(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            MapCache.entries.forEach { size ->
-                val selected = size == chosen
-                val rule = if (enabled) colors.text else colors.dim
-                Box(
-                    modifier =
-                        Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .border(WartuiTheme.rule, rule, WartuiTheme.shape)
-                            .background(if (selected) rule else colors.ground, WartuiTheme.shape)
-                            .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = { onChoose(size) }),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = stringResource(size.label()),
-                        color = if (selected) colors.onFill else rule,
-                        style = WartuiTheme.type.body,
-                        textAlign = TextAlign.Center,
-                    )
-                }
-            }
-        }
-    }
-}
-
 @StringRes
 private fun MapCache.label(): Int =
     when (this) {
@@ -256,6 +251,9 @@ private val NoMapActions =
         onRefreshAfter = {},
         onCancelFetch = {},
         onOpenKeys = {},
+        onKeepRadius = {},
+        onRefreshKept = {},
+        onCancelKeep = {},
     )
 
 /** A preview's territory model in [state]. The lines are sample text, not the core's wording. */
@@ -264,6 +262,10 @@ internal fun sampleTerritory(
     line: TextLine? = null,
     told: TextLine? = null,
     age: TextLine? = null,
+    keepRadii: List<KeepChoice> = SampleRadii,
+    keepProgress: KeepProgress? = null,
+    keepTold: TextLine? = null,
+    stored: TextLine? = null,
 ) = TerritoryModel(
     state = state,
     age = age,
@@ -274,11 +276,18 @@ internal fun sampleTerritory(
     line = line,
     told = told,
     selected = null,
-    keepRadii = emptyList(),
-    keepProgress = null,
-    keepTold = null,
-    stored = null,
+    keepRadii = keepRadii,
+    keepProgress = keepProgress,
+    keepTold = keepTold,
+    stored = stored,
 )
+
+private val SampleRadii =
+    listOf(
+        KeepChoice(KeepRadius.SMALL, "50 mi"),
+        KeepChoice(KeepRadius.MEDIUM, "100 mi"),
+        KeepChoice(KeepRadius.LARGE, "250 mi"),
+    )
 
 private val TerritoryOff = sampleTerritory(TerritoryState.OFF)
 
@@ -367,4 +376,66 @@ private fun MapPagePartlyMissingPreview() {
         ),
         prefs = PhonePrefsState(territoriesShown = true, territoryRefresh = RefreshAge.ONE_DAY),
     )
+}
+
+private val SampleStored = TextLine("3,120 cells stored, the oldest 2 h old", Tone.HINT)
+
+/** The overlay on and ready, with keep for offline's [keepProgress] and [keepTold]. */
+@Composable
+private fun KeepPreview(
+    keepProgress: KeepProgress? = null,
+    keepTold: TextLine? = null,
+) {
+    TerritoryPreview(
+        sampleTerritory(
+            TerritoryState.READY,
+            age = TextLine("40 min old", Tone.HINT),
+            keepProgress = keepProgress,
+            keepTold = keepTold,
+            stored = SampleStored,
+        ),
+        prefs = PhonePrefsState(territoriesShown = true, keepRadius = KeepRadius.MEDIUM),
+    )
+}
+
+@Preview(widthDp = 411, heightDp = 1400)
+@Composable
+private fun MapPageKeepIdlePreview() {
+    KeepPreview()
+}
+
+@Preview(widthDp = 411, heightDp = 1400)
+@Composable
+private fun MapPageKeepStartingPreview() {
+    KeepPreview(keepProgress = KeepProgress(on = 0u, of = 0u, line = "starting"))
+}
+
+@Preview(widthDp = 411, heightDp = 1400)
+@Composable
+private fun MapPageKeepRunningPreview() {
+    KeepPreview(keepProgress = KeepProgress(on = 2u, of = 5u, line = "2 of 5"))
+}
+
+@Preview(widthDp = 411, heightDp = 1400)
+@Composable
+private fun MapPageKeepRefreshedPreview() {
+    KeepPreview(keepTold = TextLine("refreshed 3,120 cells within 100 mi", Tone.OK))
+}
+
+@Preview(widthDp = 411, heightDp = 1400)
+@Composable
+private fun MapPageKeepCanceledPreview() {
+    KeepPreview(keepTold = TextLine("refreshing the territories for offline use was canceled", Tone.HINT))
+}
+
+@Preview(widthDp = 411, heightDp = 1400)
+@Composable
+private fun MapPageKeepFailedPreview() {
+    KeepPreview(keepTold = TextLine("the WDGWars territory data could not be saved", Tone.FAULT))
+}
+
+@Preview(widthDp = 411, heightDp = 1400)
+@Composable
+private fun MapPageKeepNoPositionPreview() {
+    KeepPreview(keepTold = TextLine("no position yet to refresh the territories around", Tone.WARNING))
 }

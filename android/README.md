@@ -209,7 +209,7 @@ device. A simulated capture is test data: no site takes it.
 | Scan | START WIFI or START WIFI + BT. With `wait for gps` on, the scan waits for a fix, and START WITHOUT A FIX skips the wait. While it runs: the unique AP and BLE counts, the channel bars, the nodes, and the first fault or note. STOP asks first, then the summary: the file, the rows written and dropped. With under 1 GB of storage free, a note says `storage 812 MB free: the capture stops at 256 MB`. Under 256 MB the scan stops itself and shows the summary, which says why, with the device still connected, and START starts nothing and says `not enough space`. The tab says when the scan stops with the screen, and offers GRANT LOCATION, ALLOW PRECISE LOCATION or TURN ON LOCATION when the phone's location is lost. |
 | Map | The capture's trail, each stretch colored by how many Wi-Fi networks it heard, the phone's position, and the unique AP count. FOLLOW keeps the camera on the phone. It shows the running capture, else the latest; a capture opened from the Captures tab shows until LIVE VIEW or LATEST CAPTURE. LAYERS opens a sheet with the WDGWars territories switch and the line that says what is in the way, with API KEYS when no WDGWars key is set. With the switch on, each held cell is filled and outlined in its gang's color under the trail, unheld cells are outlined by a gray grid, and a line over the map says when to zoom in, that part of the view has no data or that the view holds too many territories ([§ "WDGWars territories"](#wdgwars-territories)). |
 | Captures | Every capture, newest first: its size, `+ csv` once exported, each site's last upload, and a `running`, `test data` or `unreadable` mark. A row opens to MAP, UPLOAD, EXPORT, SHARE, SAVE TO, DELETE and DELETE EXPORT. Over the list, UPLOAD ALL NEW and DELETE…. |
-| Settings | The phone's rows (`wait for gps`, `remember device`, `keep screen on`, `vibrate on link drop`, `units`) and pages (`map`, `api keys`, `excluded ssids`); the device's rows and FORMAT SD CARD while one is connected; About, with the version and OPEN-SOURCE LICENSES: the hand-kept list (`res/raw/licenses.txt`: the fonts, the Android and Kotlin libraries and the map data), then the notices of the Rust crates the library links, which the AAR carries as an asset. The `map` page holds the streets' choices and the WDGWars territories box: the switch, `refresh after`, the data's age, a running fetch's line and CANCEL, and the line when something is in the way, which leads to `api keys` when no WDGWars key is set. |
+| Settings | The phone's rows (`wait for gps`, `remember device`, `keep screen on`, `vibrate on link drop`, `units`) and pages (`map`, `api keys`, `excluded ssids`); the device's rows and FORMAT SD CARD while one is connected; About, with the version and OPEN-SOURCE LICENSES: the hand-kept list (`res/raw/licenses.txt`: the fonts, the Android and Kotlin libraries and the map data), then the notices of the Rust crates the library links, which the AAR carries as an asset. The `map` page holds the streets' choices and the WDGWars territories box: the switch, `refresh after`, the data's age, a running fetch's line and CANCEL, and the line when something is in the way, which leads to `api keys` when no WDGWars key is set. With the switch on and a key set, the box holds `keep for offline` too: its distance, REFRESH, its progress with CANCEL while it runs, how the last one ended, and what the phone holds ([§ "WDGWars territories"](#wdgwars-territories)). |
 
 The device's rows, `wait for gps` and `remember device` are staged: APPLY sends and saves them, and
 DISCARD drops them. While any are staged the tab reads `Settings*`. The phone's own rows, the API
@@ -430,14 +430,20 @@ page holds the choices.
 The Map tab can show WDGWars territories. The overlay is off until the operator turns it on, on
 the Settings tab's `map` page or under the map's LAYERS.
 
-- **What the app fetches**: the territories around the map's view, from zoom 6 in. It asks only
-  while the Map tab is on screen, the overlay is on and a WDGWars key is set in `api keys`. It
-  sends the key as an upload does. A view's fetch is a few kB, so it fetches on any network and
-  does not check which one the phone is on.
+- **What the app fetches**: the territories around the map's view, from zoom 6 in. For the view
+  it asks only while the Map tab is on screen, the overlay is on and a WDGWars key is set in
+  `api keys`. It sends the key as an upload does. A view's fetch is a few kB, so it fetches on any
+  network and does not check which one the phone is on.
 - **What it keeps**: the territories fetched stay on the phone in `territories.db`, in the app's
   files. It is a cache, not a capture: no share, save or upload takes it.
 - **When it asks again**: a territory the phone holds is asked for again once it is older than
   `refresh after`, 30 min to 24 h, 3 h by default, while the map shows it.
+- **Keep for offline**: REFRESH, under `keep for offline` on the `map` page, fetches every tile
+  within the chosen distance of the phone's position not fetched in the last 5 minutes, into the
+  same cache the map draws from, so the map draws them with no network. It needs the overlay on
+  and a WDGWars key, but not the Map tab on screen. Pressed again elsewhere, it refreshes around
+  the new position. The street tiles are not part of it. There is no REFRESH for the map's view:
+  its tiles are asked for again as they pass `refresh after`.
 - **What it needs**: no permission beyond `INTERNET`.
 
 What the Map tab draws:

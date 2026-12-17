@@ -20,6 +20,8 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.EnumSource
 import org.mockito.Mock
 import org.mockito.junit.jupiter.MockitoExtension
 import org.mockito.kotlin.any
@@ -38,6 +40,8 @@ import racing.deadbear.wartui.appcore.settingsModel
 import racing.deadbear.wartui.appcore.territoryModel
 import racing.deadbear.wartui.core.AppModel
 import racing.deadbear.wartui.core.Confirm
+import racing.deadbear.wartui.core.KeepProgress
+import racing.deadbear.wartui.core.KeepRadius
 import racing.deadbear.wartui.core.KeyName
 import racing.deadbear.wartui.core.KeysShown
 import racing.deadbear.wartui.core.MapIntent
@@ -515,5 +519,64 @@ class SettingsViewModelTest {
             advanceUntilIdle()
 
             assertEquals(needsKey, settings.uiState.value.territory)
+        }
+
+    @ParameterizedTest
+    @EnumSource(KeepRadius::class)
+    fun `settings view model sends keep offline with the saved radius when refresh is tapped`(radius: KeepRadius) =
+        runTest(dispatcher) {
+            saved.value = PhonePrefsState(territoriesShown = true, keepRadius = radius)
+            val settings = viewModel()
+
+            settings.refreshKept()
+
+            verify(core).send(WartuiIntent.Map(MapIntent.KeepOffline(radius)))
+        }
+
+    @Test
+    fun `settings view model sends no keep when refresh is tapped before preferences are read`() =
+        runTest(dispatcher) {
+            saved.value = null
+            val settings = viewModel()
+
+            settings.refreshKept()
+
+            verify(core, never()).send(any())
+        }
+
+    @Test
+    fun `settings view model saves the keep radius when one is picked`() =
+        runTest(dispatcher) {
+            val settings = viewModel()
+
+            settings.setKeepRadius(KeepRadius.LARGE)
+            advanceUntilIdle()
+
+            val change = argumentCaptor<(PhonePrefsState) -> PhonePrefsState>()
+            verifyBlocking(prefs) { update(change.capture()) }
+            assertEquals(PhonePrefsState(keepRadius = KeepRadius.LARGE), change.firstValue(PhonePrefsState()))
+            // The radius rides REFRESH's intent: picking one sends nothing.
+            verify(core, never()).send(any())
+        }
+
+    @Test
+    fun `settings view model sends cancel keep when a keep runs`() =
+        runTest(dispatcher) {
+            val keeping = territoryModel(TerritoryState.READY, keepProgress = KeepProgress(on = 2u, of = 5u, line = "2 of 5"))
+            val settings = viewModel(appModel(map = mapModel(territory = keeping)))
+
+            settings.cancelKeep()
+
+            verify(core).send(WartuiIntent.Map(MapIntent.CancelKeepOffline))
+        }
+
+    @Test
+    fun `settings view model sends no cancel keep when no keep runs`() =
+        runTest(dispatcher) {
+            val settings = viewModel(appModel(map = mapModel(territory = territoryModel(TerritoryState.FETCHING))))
+
+            settings.cancelKeep()
+
+            verify(core, never()).send(any())
         }
 }

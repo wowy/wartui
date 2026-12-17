@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import racing.deadbear.wartui.appcore.AppCore
 import racing.deadbear.wartui.core.Distance
+import racing.deadbear.wartui.core.KeepRadius
 import racing.deadbear.wartui.core.KeyName
 import racing.deadbear.wartui.core.MapIntent
 import racing.deadbear.wartui.core.RefreshAge
@@ -49,7 +50,8 @@ import racing.deadbear.wartui.platform.prefs.PhonePrefsState
  * [tiles], which no model carries, and its CLEAR deletes them with no notice of the tab's own.
  * The territory overlay's switch and refresh after are phone preferences too, which
  * [racing.deadbear.wartui.platform.prefs.TerritorySync] sends on; the page draws the core's
- * territory model.
+ * territory model. Keep for offline's radius is one as well, but rides its REFRESH's intent
+ * rather than the overlay's preferences, so [refreshKept] reads it here.
  */
 class SettingsViewModel(
     private val core: AppCore,
@@ -175,6 +177,24 @@ class SettingsViewModel(
     fun cancelTerritoryFetch() {
         if (core.models.value.map.territory.state == TerritoryState.FETCHING) {
             core.send(WartuiIntent.Map(MapIntent.CancelTerritories))
+        }
+    }
+
+    fun setKeepRadius(radius: KeepRadius) = updatePrefs { it.copy(keepRadius = radius) }
+
+    /**
+     * Keep for offline's REFRESH: keep the territories within the saved radius of the phone. Before
+     * the saved preferences are read it sends nothing, since the radius shown is only the default.
+     */
+    fun refreshKept() {
+        val radius = prefs.state.value?.keepRadius ?: return
+        core.send(WartuiIntent.Map(MapIntent.KeepOffline(radius)))
+    }
+
+    /** End the running keep. A tap once it has ended sends nothing. */
+    fun cancelKeep() {
+        if (core.models.value.map.territory.keepProgress != null) {
+            core.send(WartuiIntent.Map(MapIntent.CancelKeepOffline))
         }
     }
 

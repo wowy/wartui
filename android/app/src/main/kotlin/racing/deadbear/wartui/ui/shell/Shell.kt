@@ -435,6 +435,9 @@ private fun MapPageRoute(
                 onRefreshAfter = settings::setTerritoryRefresh,
                 onCancelFetch = settings::cancelTerritoryFetch,
                 onOpenKeys = onOpenKeys,
+                onKeepRadius = settings::setKeepRadius,
+                onRefreshKept = settings::refreshKept,
+                onCancelKeep = settings::cancelKeep,
             ),
         onBack = onBack,
     )

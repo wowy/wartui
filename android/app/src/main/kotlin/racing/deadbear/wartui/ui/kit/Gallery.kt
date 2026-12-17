@@ -29,6 +29,7 @@ import racing.deadbear.wartui.ui.theme.WartuiTheme
 fun Gallery(modifier: Modifier = Modifier) {
     var tab by remember { mutableStateOf(Tab.Scan) }
     var remembered by remember { mutableStateOf(true) }
+    var distance by remember { mutableStateOf(100) }
     Column(
         modifier =
             modifier
@@ -80,6 +81,12 @@ fun Gallery(modifier: Modifier = Modifier) {
                     lockReason = "set while the capture runs",
                 )
                 SwitchRow(label = "remember this device", on = remembered, onToggle = { remembered = it })
+                SegmentedChoice(
+                    label = "keep for offline",
+                    options = listOf(Choice(50, "50 mi"), Choice(100, "100 mi"), Choice(250, "250 mi")),
+                    chosen = distance,
+                    onChoose = { distance = it },
+                )
             }
             BlockButton(text = "Start capture", onClick = {})
             BlockButton(text = "Format SD card", onClick = {}, destructive = true)

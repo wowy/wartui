@@ -4,6 +4,7 @@ import androidx.compose.runtime.Immutable
 import racing.deadbear.wartui.core.TerritoryModel
 import racing.deadbear.wartui.core.TerritoryState
 import racing.deadbear.wartui.core.TextLine
+import racing.deadbear.wartui.core.Tone
 
 /**
  * What the territory overlay's controls show beside the switch, on the Settings tab's `map` page
@@ -83,4 +84,40 @@ fun territoryLines(
             )
         }
     }
+}
+
+/**
+ * What the `map` page's keep for offline shows: the radius choice and REFRESH, or CANCEL while a
+ * keep runs, then the core's lines. A keep asks WDGWars only with the overlay on and a key set,
+ * so it is offered only then.
+ */
+@Immutable
+data class KeepLines(
+    /** The overlay is on and a WDGWars key is set: show the radius choice and its button. */
+    val offered: Boolean,
+    /** No keep runs: offer REFRESH. */
+    val offersRefresh: Boolean,
+    /** A keep waits or runs: offer CANCEL. */
+    val offersCancel: Boolean,
+    /**
+     * The running keep's progress, then how the last one ended, then what the phone holds, as the
+     * core words them; none while not [offered].
+     */
+    val lines: List<TextLine>,
+)
+
+/** What [model] shows under keep for offline. A new state in the binding fails to compile here. */
+fun keepLines(model: TerritoryModel): KeepLines {
+    val offered =
+        when (model.state) {
+            TerritoryState.OFF, TerritoryState.NEEDS_KEY -> false
+            TerritoryState.FETCHING, TerritoryState.READY, TerritoryState.ZOOMED_OUT, TerritoryState.PARTLY_MISSING -> true
+        }
+    val running = model.keepProgress
+    return KeepLines(
+        offered = offered,
+        offersRefresh = offered && running == null,
+        offersCancel = offered && running != null,
+        lines = if (offered) listOfNotNull(running?.let { TextLine(it.line, Tone.HINT) }, model.keepTold, model.stored) else emptyList(),
+    )
 }

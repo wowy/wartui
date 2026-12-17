@@ -31,6 +31,7 @@ import org.mockito.Mock
 import org.mockito.junit.jupiter.MockitoExtension
 import racing.deadbear.wartui.appcore.AppLog
 import racing.deadbear.wartui.core.Distance
+import racing.deadbear.wartui.core.KeepRadius
 import racing.deadbear.wartui.core.RefreshAge
 import racing.deadbear.wartui.core.Temperature
 import racing.deadbear.wartui.core.Units
@@ -57,6 +58,7 @@ class DataStorePhonePrefsTest {
             mapErrorsLogged = true,
             territoriesShown = true,
             territoryRefresh = RefreshAge.TWELVE_HOURS,
+            keepRadius = KeepRadius.LARGE,
         )
 
     /** A scope of the test's own, which closes a store on it when cancelled. */
@@ -151,6 +153,38 @@ class DataStorePhonePrefsTest {
 
             val read = prefs.state.filterNotNull().first()
             assertEquals(RefreshAge.THREE_HOURS, read.territoryRefresh)
+            assertTrue(read.territoriesShown)
+            job.cancelAndJoin()
+        }
+
+    @Test
+    fun `phone prefs read the small keep radius when none was saved`() =
+        runTest {
+            val (scope, job) = storeScope()
+            val store = phonePrefsStore(scope) { file }
+            // A file holding another preference and no keep radius.
+            store.edit { saved -> saved[booleanPreferencesKey("territories_shown")] = true }
+            val prefs = DataStorePhonePrefs(store, scope, log)
+
+            val read = prefs.state.filterNotNull().first()
+            assertEquals(KeepRadius.SMALL, read.keepRadius)
+            assertTrue(read.territoriesShown)
+            job.cancelAndJoin()
+        }
+
+    @Test
+    fun `phone prefs read the small keep radius when its saved name is unknown`() =
+        runTest {
+            val (scope, job) = storeScope()
+            val store = phonePrefsStore(scope) { file }
+            store.edit { saved ->
+                saved[stringPreferencesKey("keep_radius")] = "HUGE"
+                saved[booleanPreferencesKey("territories_shown")] = true
+            }
+            val prefs = DataStorePhonePrefs(store, scope, log)
+
+            val read = prefs.state.filterNotNull().first()
+            assertEquals(KeepRadius.SMALL, read.keepRadius)
             assertTrue(read.territoriesShown)
             job.cancelAndJoin()
         }

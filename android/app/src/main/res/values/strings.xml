@@ -323,6 +323,9 @@
     <string name="map_refresh_summary">Territories this phone holds are asked for again once older than this, while the map shows them.</string>
     <string name="map_territories_cancel">CANCEL</string>
     <string name="map_territories_keys">API KEYS</string>
+    <string name="map_keep">keep for offline</string>
+    <string name="map_keep_summary">REFRESH asks WDGWars for the territories this far around the phone, to draw them with no network. The map\'s street tiles are not part of it.</string>
+    <string name="map_keep_refresh">REFRESH</string>
 
     <!-- The excluded SSIDs page. -->
     <string name="excluded_title">excluded ssids</string>
