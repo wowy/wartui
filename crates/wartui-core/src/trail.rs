@@ -463,7 +463,7 @@ mod tests {
         use wartui_proto::bus::Slot;
 
         use crate::position::{Fix, PositionSource};
-        use crate::record::{Observation, Record};
+        use crate::record::{Observation, Origin, Record};
         use crate::store::{CaptureInfo, Store, StoreConfig, open_readonly};
 
         const EPOCH_MS: i64 = 1_777_642_477_000;
@@ -480,11 +480,12 @@ mod tests {
                 let at_ms = EPOCH_MS + i64::from(i) * 1000;
                 Record::Observation(Observation {
                     rx_at_ms: at_ms,
-                    slot: Slot::new(0, 0).expect("a slot"),
+                    origin: Origin::Node(Slot::new(0, 0).expect("a slot")),
                     bssid: [0x02, 0, 0, 0, 0, i],
                     ssid: b"example".to_vec(),
                     security: "[WPA2_PSK]".to_owned(),
                     channel: 6,
+                    freq_mhz: Some(2437),
                     rssi: -60,
                     kind: RecordKind::Wifi,
                     rcoi: None,
@@ -497,7 +498,7 @@ mod tests {
                         source: PositionSource::Gps,
                         at_ms: Some(at_ms),
                     },
-                    raw_body: b"raw".to_vec(),
+                    raw_body: Some(b"raw".to_vec()),
                 })
             })
             .collect();

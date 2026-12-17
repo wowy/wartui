@@ -29,7 +29,7 @@ use wartui_bridge::sim::{SimConfig, SimTransport};
 use wartui_bridge::{DisconnectCause, LinkEvent, LinkHandle, link_pair};
 use wartui_core::feed::FixFeed;
 use wartui_core::position::{Fix, PositionSource};
-use wartui_core::record::{Observation, Record};
+use wartui_core::record::{Observation, Origin, Record};
 use wartui_core::space::WARN;
 use wartui_core::store::{CaptureInfo, Checkpoint, Store, StoreConfig, open_readonly};
 use wartui_core::trail::{self, TrailBuilder, TrailPoint, TrailRules, TrailSegment};
@@ -414,11 +414,12 @@ pub fn trail_rows(n: u8, from_m: f64) -> Vec<Record> {
             let point = north(from_m + f64::from(i) * 60.0);
             Record::Observation(Observation {
                 rx_at_ms: at_ms,
-                slot: Slot::new(0, 0).expect("A1"),
+                origin: Origin::Node(Slot::new(0, 0).expect("A1")),
                 bssid: [0x02, 0, 0, 0, 0, i],
                 ssid: b"example".to_vec(),
                 security: "[WPA2_PSK]".to_owned(),
                 channel: 6,
+                freq_mhz: Some(2437),
                 rssi: -60,
                 kind: RecordKind::Wifi,
                 rcoi: None,
@@ -431,7 +432,7 @@ pub fn trail_rows(n: u8, from_m: f64) -> Vec<Record> {
                     source: PositionSource::Platform,
                     at_ms: Some(at_ms),
                 },
-                raw_body: Vec::new(),
+                raw_body: Some(Vec::new()),
             })
         })
         .collect()

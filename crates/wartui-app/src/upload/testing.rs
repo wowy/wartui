@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use wartui_core::export::ExportSummary;
 use wartui_core::position::{Fix, PositionSource};
-use wartui_core::record::{Observation, Record};
+use wartui_core::record::{Observation, Origin, Record};
 use wartui_core::store::{CaptureInfo, Store, StoreConfig, UploadRecord, UploadSite};
 use wartui_proto::bus::{RecordKind, Slot};
 
@@ -23,11 +23,12 @@ pub const EPOCH_MS: i64 = 1_777_642_477_000;
 pub fn sighting(bssid: [u8; 6], at_ms: i64, lat: Option<f64>) -> Record {
     Record::Observation(Observation {
         rx_at_ms: at_ms,
-        slot: Slot::new(0, 0).expect("A1"),
+        origin: Origin::Node(Slot::new(0, 0).expect("A1")),
         bssid,
         ssid: b"example".to_vec(),
         security: "[WPA2_PSK]".to_owned(),
         channel: 6,
+        freq_mhz: Some(2437),
         rssi: -60,
         kind: RecordKind::Wifi,
         rcoi: None,
@@ -40,7 +41,7 @@ pub fn sighting(bssid: [u8; 6], at_ms: i64, lat: Option<f64>) -> Record {
             source: PositionSource::Static,
             at_ms: None,
         },
-        raw_body: Vec::new(),
+        raw_body: Some(Vec::new()),
     })
 }
 

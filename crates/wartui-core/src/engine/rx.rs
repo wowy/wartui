@@ -4,13 +4,13 @@ use wartui_proto::bus::{
 };
 use wartui_proto::hci::BleTrailer;
 use wartui_proto::mac::{self, Mac};
-use wartui_proto::plan::index_of;
+use wartui_proto::plan::{channel_info, index_of};
 
 #[cfg(doc)]
 use super::Counters;
 use super::{ActionBatch, FleetEngine, NodeState, Now};
 use crate::record::{
-    BatchGap, Heartbeat, Listen, NodePanic, NodeSeen, Observation, RawFrame, Record,
+    BatchGap, Heartbeat, Listen, NodePanic, NodeSeen, Observation, Origin, RawFrame, Record,
 };
 
 /// Log a node's boot at `warn!` when its [`ResetCause`](wartui_proto::reset::ResetCause) is a
@@ -471,13 +471,20 @@ impl FleetEngine {
             RecordKind::Wifi => ((!sighting.ext.is_empty()).then(|| sighting.ext.to_vec()), None),
             RecordKind::Ble => (None, BleTrailer::decode(sighting.ext).and_then(|t| t.mfgr)),
         };
+        // The scan table's frequency for the channel the node reported. A channel outside the
+        // table, 0 included, names no known band.
+        let freq_mhz = match sighting.kind {
+            RecordKind::Wifi => channel_info(sighting.channel).map(|info| info.center_mhz),
+            RecordKind::Ble => None,
+        };
         let observation = Observation {
             rx_at_ms: now.unix_ms,
-            slot,
+            origin: Origin::Node(slot),
             bssid: sighting.bssid,
             ssid: sighting.ssid.to_vec(),
             security: sighting.security.to_string(),
             channel: u16::from(sighting.channel),
+            freq_mhz,
             rssi: i16::from(sighting.rssi),
             kind: sighting.kind,
             rcoi,
@@ -485,9 +492,9 @@ impl FleetEngine {
             fix: self.config.position.resolve(now.unix_ms),
             // One record's bytes. The batch header carries nothing a re-parse needs, and
             // `--record-raw` keeps the whole batch in `Record::Raw`.
-            raw_body: raw.to_vec(),
+            raw_body: Some(raw.to_vec()),
         };
-        self.push_tail(&observation);
+        self.push_tail(slot, &observation);
         batch.records.push(Record::Observation(observation));
     }
 

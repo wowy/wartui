@@ -11,7 +11,7 @@ use wartui_core::analyze::{
 use wartui_core::position::Fix;
 use wartui_core::record::{
     BatchGap, BridgeSeen, BridgeStatusSeen, Heartbeat, HostLink, HostStatus, NodeSeen, Observation,
-    Record,
+    Origin, Record,
 };
 use wartui_core::store::{CaptureInfo, Store, StoreConfig, open_readonly, open_readwrite};
 use wartui_proto::bus::{NodeBoard, NodeBus, RecordKind, Slot};
@@ -169,17 +169,18 @@ fn steady(slot: Slot, from_s: i64, count: u32) -> Vec<Record> {
 fn sighting(slot: Slot, kind: RecordKind, at_ms: i64) -> Record {
     Record::Observation(Observation {
         rx_at_ms: EPOCH_MS + at_ms,
-        slot,
+        origin: Origin::Node(slot),
         bssid: [0xAA; 6],
         ssid: b"example".to_vec(),
         security: "[WPA2_PSK]".to_owned(),
         channel: if kind == RecordKind::Wifi { 6 } else { 0 },
+        freq_mhz: (kind == RecordKind::Wifi).then_some(2437),
         rssi: -60,
         kind,
         rcoi: None,
         mfgr_id: None,
         fix: Fix::none(),
-        raw_body: b"raw".to_vec(),
+        raw_body: Some(b"raw".to_vec()),
     })
 }
 
@@ -295,10 +296,11 @@ fn analyze_counts_peak_in_total_and_slot_only_when_kind_is_unknown() {
     let path = dir.path().join("wartui.db");
     let rw = Connection::open(&path).expect("opening for writing");
     rw.execute(
-        "INSERT INTO observation (rx_at, slot, bssid, ssid, security, channel, rssi, kind, rcoi,
-                                  mfgr_id, lat, lon, alt, accuracy, pos_source, pos_at, raw_body)
-         SELECT rx_at, slot, bssid, ssid, security, channel, rssi, 'zigbee', rcoi,
-                mfgr_id, lat, lon, alt, accuracy, pos_source, pos_at, raw_body
+        "INSERT INTO observation (rx_at, source, slot, bssid, ssid, security, channel, freq_mhz,
+                                  rssi, kind, rcoi, mfgr_id, lat, lon, alt, accuracy, pos_source,
+                                  pos_at, raw_body)
+         SELECT rx_at, source, slot, bssid, ssid, security, channel, freq_mhz, rssi, 'zigbee',
+                rcoi, mfgr_id, lat, lon, alt, accuracy, pos_source, pos_at, raw_body
          FROM observation",
         [],
     )

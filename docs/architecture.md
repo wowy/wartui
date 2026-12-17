@@ -64,7 +64,9 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   the oldest tiles under a cap, outside the regions its caller keeps, and a reader that takes the
   tiles and cells meeting a map view's box, both in one transaction, the cell under a point, and
   what the file holds: its cells, tiles and oldest tile's fetch. It fetches nothing and parses no
-  JSON.
+  JSON. `store` keeps each sighting with the `source` row that heard it, its `slot` only for a
+  node's, and `freq_mhz`, the frequency a Wi-Fi sighting was heard on
+  ([`sources.md`](sources.md) § "In the store").
   [`sources.md`](sources.md) is the design for the sightings a capture takes from other receivers
   than its nodes.
 - **`crates/wartui-app`** — the headless app layer a phone binds to, and the TUI too: `settings`

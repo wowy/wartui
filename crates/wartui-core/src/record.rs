@@ -220,13 +220,115 @@ pub struct Listen {
     pub channels: Vec<ListenChannel>,
 }
 
-/// One network or advertiser a node reported.
+/// Names a `source` row: who heard a sighting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SourceId(pub u32);
+
+impl SourceId {
+    /// The fleet's row, the one every capture has.
+    pub const FLEET: Self = Self(1);
+}
+
+/// Who a source is, as `source.kind` stores it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceKind {
+    /// The device's nodes.
+    Fleet,
+    /// The WiFi Pineapple Pager's own radios.
+    Pager,
+    /// A phone's radios.
+    Phone,
+    /// A simulated receiver.
+    Sim,
+}
+
+impl SourceKind {
+    /// The `source.kind` token.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Fleet => "fleet",
+            Self::Pager => "pager",
+            Self::Phone => "phone",
+            Self::Sim => "sim",
+        }
+    }
+}
+
+/// What a source hears with, as `source.radio` stores it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceRadio {
+    /// Wi-Fi.
+    Wifi,
+    /// Bluetooth.
+    Bluetooth,
+}
+
+impl SourceRadio {
+    /// The `source.radio` token.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Wifi => "wifi",
+            Self::Bluetooth => "bluetooth",
+        }
+    }
+}
+
+/// A source the capture heard from, written once: a later one for the same id keeps the first
+/// `first_seen`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceSeen {
+    /// The row's key, which each of its sightings names.
+    pub id: SourceId,
+    /// Who it is.
+    pub kind: SourceKind,
+    /// What it hears with. `None` for the fleet, whose nodes do both.
+    pub radio: Option<SourceRadio>,
+    /// What the source calls itself, such as the interface or the phone's model.
+    pub name: String,
+    /// What it reported it can do, as text.
+    pub capabilities: String,
+    /// Unix milliseconds when the capture first heard from it.
+    pub at_ms: i64,
+}
+
+/// Where a sighting came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// A node, by the node-bus slot its batch came from. Its source is [`SourceId::FLEET`].
+    Node(Slot),
+    /// A receiver on the host.
+    Host(SourceId),
+}
+
+impl Origin {
+    /// The `source` row the sighting names.
+    #[must_use]
+    pub const fn source(self) -> SourceId {
+        match self {
+            Self::Node(_) => SourceId::FLEET,
+            Self::Host(id) => id,
+        }
+    }
+
+    /// The node's slot, or `None` for a host source.
+    #[must_use]
+    pub const fn slot(self) -> Option<Slot> {
+        match self {
+            Self::Node(slot) => Some(slot),
+            Self::Host(_) => None,
+        }
+    }
+}
+
+/// One network or advertiser a source reported.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Observation {
-    /// Unix milliseconds of receipt by the bridge.
+    /// Unix milliseconds when the engine took it.
     pub rx_at_ms: i64,
-    /// The node-bus slot the batch came from.
-    pub slot: Slot,
+    /// Who heard it: a node by its slot, or a host source.
+    pub origin: Origin,
     /// The observed BSSID, six raw bytes.
     pub bssid: [u8; 6],
     /// Raw SSID bytes, or a BLE advertiser's name, empty when it sent none. Either is whatever was
@@ -236,7 +338,10 @@ pub struct Observation {
     pub security: String,
     /// Channel number, or 0 for BLE.
     pub channel: u16,
-    /// Signal strength as the node measured it.
+    /// The center frequency a Wi-Fi sighting was heard on, in MHz. `None` for BLE, and for a node
+    /// channel outside the scan table: a channel number alone names no band.
+    pub freq_mhz: Option<u16>,
+    /// Signal strength as the source measured it.
     pub rssi: i16,
     /// Wi-Fi or BLE.
     pub kind: RecordKind,
@@ -250,8 +355,9 @@ pub struct Observation {
     pub fix: Fix,
     /// This record's own bytes, without the batch header, which a re-parse does not need. A couple
     /// of dozen bytes a row, and the reason a decoder fix can reach history, not only what arrives
-    /// later. `--record-raw` keeps whole records as [`RawFrame`]s.
-    pub raw_body: Vec<u8>,
+    /// later. `--record-raw` keeps whole records as [`RawFrame`]s. `None` for a host source,
+    /// whose bytes wartui's decoder cannot read again.
+    pub raw_body: Option<Vec<u8>>,
 }
 
 /// A node record exactly as it arrived, kept only when `--record-raw` is on.
@@ -374,6 +480,8 @@ pub enum Record {
     CaptureSettings { sequence: u64, at_ms: i64, settings: CaptureSettings },
     /// Record which bridge this capture is running through.
     Bridge(BridgeSeen),
+    /// Record a source the capture heard from, once per id.
+    Source(SourceSeen),
     /// Insert or refresh the row of the board in a slot.
     Node(NodeSeen),
     /// Append a heartbeat.
