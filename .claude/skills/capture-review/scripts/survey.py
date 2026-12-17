@@ -1697,7 +1697,7 @@ def channel_yield(db, ctx):
     networks = dict(db.q(f"SELECT {GROUP_SQL}, COUNT(DISTINCT bssid) FROM observation "
                          f"WHERE {GROUPED_SQL} GROUP BY 1"))
     # One stored row, and so one channel. A node reports a network again only after a 5 dB gain
-    # or five minutes, so one row is not proof of one visit.
+    # or a minute, so one row is not proof of one visit.
     single = dict(db.q(f"SELECT {GROUP_SQL}, COUNT(*) FROM (SELECT bssid, MIN(channel) channel "
                        f"FROM observation WHERE {GROUPED_SQL} GROUP BY bssid "
                        "HAVING COUNT(*) = 1) GROUP BY 1"))

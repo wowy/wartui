@@ -59,9 +59,11 @@ pub const DEDUP_INDEX: usize = 2 * DEDUP_RING;
 
 /// How long a node suppresses an address it has reported before reporting it again.
 ///
-/// Five minutes. A stationary node's whole neighborhood then costs a few sightings a
-/// minute, and a fresh host session hears it without a reboot.
-pub const DEDUP_REFRESH_MS: u32 = 5 * 60 * 1000;
+/// A minute. A moving node passes an access point in seconds, and the host deduplicates a
+/// phone's and the Pager's sightings over the same 60 s (`docs/sources.md`), so a capture's
+/// sources stay comparable. A stationary node's neighborhood then costs one sighting a minute
+/// per address, and a fresh host session hears it without a reboot.
+pub const DEDUP_REFRESH_MS: u32 = 60 * 1000;
 
 /// How much stronger a Wi-Fi sighting must be than any reported for its address to be
 /// reported again before the refresh. [`crate::dedup`] says why it differs from

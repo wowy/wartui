@@ -70,7 +70,7 @@ the same thing.
 - **Each source has a table of 1,024 addresses.** An address in it was recorded, and is
   suppressed.
 - **An entry expires 60 s after its address was last recorded.** The next sighting of it is
-  recorded. Issue #758 gives the node the same figure.
+  recorded. A node's ring uses the same figure (`wartui_proto::dedup`).
 - **A sighting markedly stronger than any recorded for its address is recorded at once**: 5 dB
   for Wi-Fi and 10 dB for Bluetooth, the node's margins. The export writes the strongest
   sighting's position, so a host driving toward a network has a better one to offer.

@@ -1776,8 +1776,8 @@ two clocks, so a node that streams observations but loses heartbeats doesn't age
 node's share.
 
 **An `alive` node gone quiet is usually fine.** A node reports each address once and holds it back,
-so a stationary node falls silent after reporting everything in range. That memory lives on the node
-and survives into your next session. A held address is reported again five minutes after it was last
+so a stationary node goes quiet after reporting everything in range. That memory lives on the node
+and survives into your next session. A held address is reported again a minute after it was last
 reported, or sooner if heard at least 5 dB louder (10 dB for a Bluetooth device). A reboot, or a
 change of share or Bluetooth role, empties it.
 `crates/wartui-proto/src/dedup.rs` explains why.
