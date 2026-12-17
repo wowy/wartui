@@ -3,8 +3,11 @@
 //!
 //! **Only what is heard during the run is pushed.** Recon holds every access point since
 //! `pineapd` started, newest first. The first page's server time, less [`WATERMARK_BACK_S`], is the
-//! run's watermark, and nothing stamped before it is pushed. Paging stops at the first page whose
-//! last access point is older than the watermark, or at [`MAX_PAGES`].
+//! run's watermark, and nothing stamped before it is pushed. A poll reads on only while a page's
+//! last access point is new since the poll before: no older than that poll's server time, less
+//! [`WATERMARK_BACK_S`], nor than the watermark. Recon lists every band, so past the first minute
+//! of a drive most of it is newer than the watermark, and paging to it would read [`MAX_PAGES`]
+//! every second. [`MAX_PAGES`] bounds a poll after a gap.
 //!
 //! **An entry is pushed once each time its stamp moves.** The daemon serves the same entry until
 //! `pineapd` hears it again, so the last stamp pushed is kept per BSSID and SSID. An entry is
@@ -146,6 +149,9 @@ pub struct Recon {
     pushed: HashMap<(Mac, Vec<u8>), i64>,
     /// Pages read in this poll.
     read: usize,
+    /// Where this poll's paging stops: the poll before's newest server time, less
+    /// [`WATERMARK_BACK_S`]. `None` until a page has been read.
+    cursor: Option<i64>,
 }
 
 impl fmt::Debug for Recon {
@@ -155,6 +161,7 @@ impl fmt::Debug for Recon {
             .field("newest", &self.newest)
             .field("pushed", &self.pushed.len())
             .field("read", &self.read)
+            .field("cursor", &self.cursor)
             .finish()
     }
 }
@@ -166,9 +173,10 @@ impl Recon {
         Self::default()
     }
 
-    /// Start a poll: no page read yet.
+    /// Start a poll: no page read yet, and paging stops at what the poll before read.
     pub fn begin(&mut self) {
         self.read = 0;
+        self.cursor = self.watermark.map(|_| self.newest - WATERMARK_BACK_S);
     }
 
     /// The watermark, once the first page has set it, in Unix seconds.
@@ -231,11 +239,13 @@ impl Recon {
     }
 
     /// Whether the page after `page` is worth asking for in this poll: its last access point is no
-    /// older than the watermark, there is a next page, and fewer than [`MAX_PAGES`] were read.
+    /// older than the watermark or the poll before's newest, there is a next page, and fewer than
+    /// [`MAX_PAGES`] were read.
     #[must_use]
     pub fn next_page(&self, page: &Page) -> bool {
         let Some(watermark) = self.watermark else { return false };
-        let recent = page.devices.last().is_some_and(|device| device.time >= watermark);
+        let since = self.cursor.map_or(watermark, |cursor| cursor.max(watermark));
+        let recent = page.devices.last().is_some_and(|device| device.time >= since);
         recent && page.page.saturating_add(1) < page.pages && self.read < MAX_PAGES
     }
 }

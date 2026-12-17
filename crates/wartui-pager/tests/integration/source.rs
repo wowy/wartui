@@ -189,6 +189,24 @@ fn recon_stops_paging_when_max_pages_read() {
 }
 
 #[test]
+fn recon_stops_paging_at_poll_before_when_recon_holds_more_than_a_page_since_the_run_began() {
+    // Recon lists every band, so 64 access points heard since the run began fill page 0 long
+    // after the first minute. A poll reads on only past what the poll before read.
+    let mut recon = Recon::new();
+    recon.begin();
+    recon.take(&page(0, 1, T, vec![]));
+    recon.begin();
+    recon.take(&page(0, 1, T + 30, vec![]));
+    recon.begin();
+    let full = page(0, 4, T + 31, vec![device(AP1, T + 31, vec![]), device(AP2, T + 10, vec![])]);
+    recon.take(&full);
+    assert!(!recon.next_page(&full), "T + 10 is older than the poll before's T + 28");
+    let newer = page(0, 4, T + 31, vec![device(AP1, T + 31, vec![]), device(AP2, T + 29, vec![])]);
+    recon.take(&newer);
+    assert!(recon.next_page(&newer));
+}
+
+#[test]
 fn recon_reads_hidden_ssid_as_empty_when_ssid_hex_is_empty_or_nul_filled() {
     let mut recon = Recon::new();
     let taken = recon.take(&page(
@@ -566,6 +584,50 @@ fn pager_wifi_reports_absent_when_no_phy_has_6_ghz() {
     assert_eq!(bench.step(Duration::ZERO), SourceState::Absent);
     assert_eq!(bench.daemon.asked(), 0, "nothing to ask the daemon for");
     assert_eq!(bench.feed.drain().state, SourceState::Absent);
+}
+
+/// `iw` that fails its first `failures` calls, then answers as `Iw` does.
+struct SlowIw {
+    iw: Iw,
+    failures: u32,
+}
+
+impl Shell for SlowIw {
+    fn output(&mut self, argv: &[&str]) -> io::Result<Option<String>> {
+        if self.failures > 0 {
+            self.failures -= 1;
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.iw.output(argv)
+    }
+
+    fn restart(&mut self, _: &[&str], _: bool) -> io::Result<()> {
+        panic!("the source restarts nothing")
+    }
+
+    fn exists(&mut self, _: &str) -> bool {
+        false
+    }
+
+    fn write(&mut self, _: &str, _: &str) -> io::Result<()> {
+        panic!("the source writes nothing")
+    }
+}
+
+#[test]
+fn pager_wifi_asks_iw_again_when_it_failed_at_the_run_start() {
+    let sysfs = sysfs();
+    let daemon = FakeDaemon::default();
+    daemon.answer(INTERFACES, interfaces("2,5,6", false));
+    daemon.answer(&recon_path(0), page_json(0, 1, T, vec![]));
+    let feed = SightingFeed::new(PagerWifi::info());
+    feed.set_scanning(true);
+    // Both phys time out at the first check, as on a busy start.
+    let iw = SlowIw { iw: pager_iw(), failures: 2 };
+    let mut poller = Poller::new(feed, daemon, iw, sysfs.path());
+    let start = Instant::now();
+    assert_eq!(poller.step(start, T * 1000), SourceState::Absent);
+    assert_eq!(poller.step(start + CHECK_EVERY, T * 1000), SourceState::Running);
 }
 
 #[test]

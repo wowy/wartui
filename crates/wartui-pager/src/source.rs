@@ -445,14 +445,22 @@ impl<D: Daemon, S: Shell> Poller<D, S> {
         if let Some(&has) = self.phys.get(phy) {
             return has;
         }
-        let has = plain_name(phy)
-            && match self.shell.output(&["iw", "phy", phy, "channels"]) {
-                Ok(text) => text.is_some_and(|text| lists_6ghz(&text)),
-                Err(error) => {
-                    tracing::info!(phy, %error, "iw did not run");
-                    false
-                }
-            };
+        if !plain_name(phy) {
+            return false;
+        }
+        // Only a read is kept: `iw` that fails or runs out of time is asked again at the next
+        // check, so one slow start never leaves the source `Absent` for the capture.
+        let has = match self.shell.output(&["iw", "phy", phy, "channels"]) {
+            Ok(Some(text)) => lists_6ghz(&text),
+            Ok(None) => {
+                tracing::info!(phy, "iw did not list the radio's channels");
+                return false;
+            }
+            Err(error) => {
+                tracing::info!(phy, %error, "iw did not run");
+                return false;
+            }
+        };
         tracing::info!(phy, six_ghz = has, "the Pager's radio");
         self.phys.insert(phy.to_owned(), has);
         has
