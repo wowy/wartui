@@ -312,7 +312,7 @@ fn security_gives_undefined_when_6_ghz_entry_has_no_bits() {
 
 #[test]
 fn security_gives_undefined_when_akm_is_unknown() {
-    // WPA3 with an AKM bit never seen, as OWE or Suite B would be.
+    // WPA3 with an AKM bit never seen, as OWE, FT, SAE-EXT-KEY or Suite B would be.
     assert_eq!(security((1 << 4) | (1 << 8) | (1 << 45), true), Security::Undefined);
     assert_eq!(security(1 << 8, false), Security::Undefined, "a cipher alone");
     assert_eq!(security((1 << 1) | (1 << 5), false), Security::Wep);

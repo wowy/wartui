@@ -393,12 +393,15 @@ impl Elements {
             if akm[..3] != oui {
                 continue;
             }
+            // The numbers are hostapd's `RSN_AUTH_KEY_MGMT_*` (`wpa_common.h`).
             match (rsn, akm[3]) {
-                // 802.1X, and its SHA-256 variant.
-                (true, 1 | 5) => self.rsn_8021x = true,
-                (true, 2 | 6) => self.rsn_psk = true,
-                // SAE, and its fast-transition variant: WPA3.
-                (true, 8 | 9) => self.rsn_sae = true,
+                // 802.1X: plain, FT, SHA-256, Suite B, Suite B 192, FT-SHA384,
+                // FT-SHA384 unrestricted and SHA-384.
+                (true, 1 | 3 | 5 | 11 | 12 | 13 | 22 | 23) => self.rsn_8021x = true,
+                // PSK: plain, FT, SHA-256, FT-SHA384 and SHA-384.
+                (true, 2 | 4 | 6 | 19 | 20) => self.rsn_psk = true,
+                // SAE: plain, FT, EXT-KEY and FT-EXT-KEY. WPA3.
+                (true, 8 | 9 | 24 | 25) => self.rsn_sae = true,
                 (true, 18) => self.rsn_owe = true,
                 (false, 1) => self.wpa_8021x = true,
                 (false, 2) => self.wpa_psk = true,
@@ -419,9 +422,10 @@ impl Elements {
     /// The classification ladder, mapped straight onto WiGLE's `AuthMode` tokens.
     ///
     /// Order matters, including the rungs that fall through to [`Security::Undefined`].
-    /// The auth-mode table has no token for `WIFI_AUTH_OWE` or WPA3-Enterprise, so both
-    /// reach the WiGLE column as `[UNDEFINED]`. The column is a contract with an exporter,
-    /// not a description of the network.
+    /// The auth-mode table has no token for `WIFI_AUTH_OWE`, so OWE reaches the WiGLE
+    /// column as `[UNDEFINED]`. Nor does it have one for WPA3-Enterprise: every 802.1X key
+    /// management, Suite B and SHA-384 included, reads `[WPA2]`, the enterprise token. The
+    /// column is a contract with an exporter, not a description of the network.
     ///
     /// An RSN or WPA element that names no key management the ladder reads, such as FILS,
     /// DPP or a vendor's suite, is `[UNDEFINED]` too. The host sources give the same for a

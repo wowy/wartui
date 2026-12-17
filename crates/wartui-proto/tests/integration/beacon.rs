@@ -186,6 +186,97 @@ fn beacon_parser_classifies_network_as_undefined_when_given_unmapped_akm_suite()
 }
 
 #[test]
+fn beacon_parser_classifies_network_as_wpa2_enterprise_when_rsn_names_ft_8021x() {
+    // AKM 3, FT over 802.1X.
+    assert_eq!(security_of(&ie(48, &rsn(&[3]))), Security::Wpa2Enterprise);
+}
+
+#[test]
+fn beacon_parser_classifies_network_as_wpa2_psk_when_rsn_names_ft_psk() {
+    // AKM 4, FT over PSK.
+    assert_eq!(security_of(&ie(48, &rsn(&[4]))), Security::Wpa2Psk);
+}
+
+#[test]
+fn beacon_parser_classifies_network_as_wpa2_enterprise_when_rsn_names_suite_b() {
+    // AKM 11, 802.1X Suite B.
+    assert_eq!(security_of(&ie(48, &rsn(&[11]))), Security::Wpa2Enterprise);
+}
+
+#[test]
+fn beacon_parser_classifies_network_as_wpa2_enterprise_when_rsn_names_suite_b_192() {
+    // AKM 12, 802.1X Suite B 192-bit.
+    assert_eq!(security_of(&ie(48, &rsn(&[12]))), Security::Wpa2Enterprise);
+}
+
+#[test]
+fn beacon_parser_classifies_network_as_wpa2_enterprise_when_rsn_names_ft_8021x_sha384() {
+    // AKM 13, FT over 802.1X with SHA-384.
+    assert_eq!(security_of(&ie(48, &rsn(&[13]))), Security::Wpa2Enterprise);
+}
+
+#[test]
+fn beacon_parser_classifies_network_as_wpa2_psk_when_rsn_names_ft_psk_sha384() {
+    // AKM 19, FT over PSK with SHA-384.
+    assert_eq!(security_of(&ie(48, &rsn(&[19]))), Security::Wpa2Psk);
+}
+
+#[test]
+fn beacon_parser_classifies_network_as_wpa2_psk_when_rsn_names_psk_sha384() {
+    // AKM 20, PSK with SHA-384.
+    assert_eq!(security_of(&ie(48, &rsn(&[20]))), Security::Wpa2Psk);
+}
+
+#[test]
+fn beacon_parser_classifies_network_as_wpa2_enterprise_when_rsn_names_ft_8021x_sha384_unrestricted()
+{
+    // AKM 22, FT over 802.1X with SHA-384, unrestricted.
+    assert_eq!(security_of(&ie(48, &rsn(&[22]))), Security::Wpa2Enterprise);
+}
+
+#[test]
+fn beacon_parser_classifies_network_as_wpa2_enterprise_when_rsn_names_8021x_sha384() {
+    // AKM 23, 802.1X with SHA-384.
+    assert_eq!(security_of(&ie(48, &rsn(&[23]))), Security::Wpa2Enterprise);
+}
+
+#[test]
+fn beacon_parser_classifies_network_as_wpa3_psk_when_rsn_names_sae_ext_key() {
+    // AKM 24, SAE with a group-dependent hash.
+    assert_eq!(security_of(&ie(48, &rsn(&[24]))), Security::Wpa3Psk);
+}
+
+#[test]
+fn beacon_parser_classifies_network_as_wpa3_psk_when_rsn_names_ft_sae_ext_key() {
+    // AKM 25, FT over SAE with a group-dependent hash.
+    assert_eq!(security_of(&ie(48, &rsn(&[25]))), Security::Wpa3Psk);
+}
+
+#[test]
+fn beacon_parser_classifies_network_as_wpa2_wpa3_psk_when_rsn_names_sae_ext_key_beside_psk() {
+    // SAE-EXT-KEY beside PSK is a transition network, as SAE beside PSK is.
+    assert_eq!(security_of(&ie(48, &rsn(&[2, 24]))), Security::Wpa2Wpa3Psk);
+}
+
+#[test]
+fn beacon_parser_classifies_network_as_wpa2_wpa3_psk_when_rsn_names_psk_sae_and_sae_ext_key() {
+    // A Wi-Fi 7 transition access point names all three.
+    assert_eq!(security_of(&ie(48, &rsn(&[2, 8, 24]))), Security::Wpa2Wpa3Psk);
+}
+
+#[test]
+fn beacon_parser_classifies_network_as_wpa2_psk_when_rsn_names_ft_psk_beside_psk() {
+    // FT-PSK adds no rung to plain PSK.
+    assert_eq!(security_of(&ie(48, &rsn(&[2, 4]))), Security::Wpa2Psk);
+}
+
+#[test]
+fn beacon_parser_classifies_network_as_wpa2_enterprise_when_rsn_names_ft_8021x_beside_psk() {
+    // 802.1X outranks PSK, FT-802.1X as AKM 1 does.
+    assert_eq!(security_of(&ie(48, &rsn(&[2, 3]))), Security::Wpa2Enterprise);
+}
+
+#[test]
 fn beacon_parser_prioritizes_wapi_security_when_multiple_security_ies_present() {
     // It is tested first, before RSN is consulted.
     let mut ies = ie(48, &rsn(&[2]));

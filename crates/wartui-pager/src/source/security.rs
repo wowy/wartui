@@ -4,8 +4,10 @@
 //! (`WPA2`), and a store keeps the node's tokens, never a platform's own string
 //! (`docs/sources.md` § "Kinds of sighting"). Hak5 documents only the protocol bits, so the AKM
 //! bits are the ones observed against `pineapd`'s query client on eight values
-//! (`docs/pager-findings.md` § "What a result carries"). An AKM not seen there, such as OWE or
-//! Suite B, is `[UNDEFINED]`, as the node gives OWE.
+//! (`docs/pager-findings.md` § "What a result carries"). An AKM whose bit has not been observed
+//! is `[UNDEFINED]`. That covers OWE, which the node gives `[UNDEFINED]` too, and FT,
+//! SAE-EXT-KEY, the SHA-384 AKMs and Suite B, which the node reads onto rungs. So a network that
+//! names only one of those reads `[UNDEFINED]` here until #807 observes their bits.
 //!
 //! The ladder runs in the node's order (`wartui_proto::beacon`'s `classify`): SAE first, then
 //! 802.1X, then PSK, then WEP.
