@@ -332,7 +332,7 @@ fn upload_batch_prepares_a_capture_again_when_it_grew_after_an_upload() {
     // A capture still running: its store stays open throughout.
     let mut config = StoreConfig::new(&db);
     config.batch_interval = Duration::from_millis(10);
-    let info = CaptureInfo { notes: None, simulated: false, link: None };
+    let info = CaptureInfo { notes: None, simulated: false, link: None, recover_deaf: false };
     let store = Store::create(&config, &info, EPOCH_MS).unwrap();
     let written = |rows| {
         let deadline = Instant::now() + Duration::from_secs(10);

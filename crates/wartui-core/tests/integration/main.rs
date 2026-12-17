@@ -6,6 +6,7 @@ mod analyze;
 mod assign;
 mod auto;
 mod capture;
+mod deaf;
 mod engine;
 mod ota;
 mod receiver;

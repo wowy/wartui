@@ -28,7 +28,7 @@ use wartui_app::view::{
     Augmentation, FanShown, Fault, FirmwareShown, FixShown, HostShown, LinkFault, LinkFaultKind,
     NodeStatus, Note, Planning, PowerAnswered, PowerCycle, ReceiverPort, ReceiverStatus,
     ReceiverSummary, RejectsFrom, ScanShown, SdShown, Severity, ShareShown, SkyView, SourceRow,
-    View,
+    View, channel_numbers, listed_channels,
 };
 use wartui_bridge::reasons::{self, ANSWERED, NOT_ATTACHED};
 use wartui_bridge::{DisconnectCause, NOT_OPENED, PORT_FORBIDDEN, TransportError};
@@ -197,6 +197,9 @@ pub fn status(status: NodeStatus) -> String {
         NodeStatus::NoHeartbeat => "no heartbeat".to_owned(),
         NodeStatus::OffBus => "not found".to_owned(),
         NodeStatus::Stale => "stale".to_owned(),
+        NodeStatus::Deaf { channels } => {
+            format!("deaf on {}", listed_channels(&channel_numbers(channels)))
+        }
         NodeStatus::Rebooted { times } => format!("rebooted x{times}"),
         NodeStatus::Alive => "alive".to_owned(),
     }
@@ -433,6 +436,15 @@ pub fn fault(fault: &Fault) -> String {
             let times = if *times > 1 { format!(" (×{times})") } else { String::new() };
             format!("{node} restarted: {cause}{times}")
         }
+        Fault::StillDeaf { node, channels, cycled: true } => format!(
+            "{node} still deaf on {} after a power-cycle: tap {node} on the Device tab and \
+             POWER-CYCLE",
+            listed_channels(channels)
+        ),
+        Fault::StillDeaf { node, channels, cycled: false } => format!(
+            "{node} deaf on {}: tap {node} on the Device tab and POWER-CYCLE",
+            listed_channels(channels)
+        ),
     }
 }
 
@@ -472,6 +484,9 @@ pub fn note(note: &Note) -> String {
         }
         Note::BridgeMinorApart { bridge, host, older: End::Host } => {
             format!("update the app: device firmware {bridge} is newer than wartui {host}")
+        }
+        Note::DeafCycled { node, channels } => {
+            format!("{node} was deaf on {}; power-cycled", listed_channels(channels))
         }
     }
 }
@@ -1037,11 +1052,12 @@ pub fn power_answered(answer: &PowerAnswered) -> TextLine {
     }
 }
 
-/// What the nodes line counts a node of `status` as: `ok` for an alive one, and `rebooted`
-/// whatever the count.
+/// What the nodes line counts a node of `status` as: `ok` for an alive one, and `rebooted` and
+/// `deaf` whatever the count or the channels.
 const fn counted_as(status: NodeStatus) -> &'static str {
     match status {
         NodeStatus::Alive => "ok",
+        NodeStatus::Deaf { .. } => "deaf",
         NodeStatus::Rebooted { .. } => "rebooted",
         NodeStatus::Starting => "starting",
         NodeStatus::Stale => "stale",
@@ -1053,8 +1069,9 @@ const fn counted_as(status: NodeStatus) -> &'static str {
 }
 
 /// The order the nodes line counts in.
-const COUNTED: [&str; 8] = [
+const COUNTED: [&str; 9] = [
     "ok",
+    "deaf",
     "rebooted",
     "starting",
     "stale",
@@ -1138,7 +1155,7 @@ mod tests {
     use std::io::ErrorKind;
 
     use wartui_app::view::SlotShown;
-    use wartui_proto::plan::ChannelPool;
+    use wartui_proto::plan::{ChannelPool, ChannelSet};
 
     use super::*;
 
@@ -1173,6 +1190,8 @@ mod tests {
             Fault::BridgeRestarted { cause: ResetCause::Watchdog },
             Fault::FanStopped { duty_pct: 60 },
             Fault::NodeRestarted { node: "N3".to_owned(), cause: ResetCause::Brownout, times: 2 },
+            Fault::StillDeaf { node: "N10".to_owned(), channels: vec![48, 64], cycled: true },
+            Fault::StillDeaf { node: "N10".to_owned(), channels: vec![48], cycled: false },
         ]
     }
 
@@ -1185,17 +1204,31 @@ mod tests {
             Note::WaitingOnPairing { notice: "pairing".to_owned() },
             Note::WaitingOnReady { notice: "waiting".to_owned() },
             Note::BridgeMinorApart { bridge: APART, host: BRIDGE_VERSION, older: End::Host },
+            Note::DeafCycled { node: "N10".to_owned(), channels: vec![48] },
         ]
     }
 
+    /// Channels 48 and 64, as a node deaf on them reports them.
+    const DEAF_ON: ChannelSet = {
+        let mut set = ChannelSet::empty();
+        if let Some(idx) = index_of(48) {
+            set.insert(idx);
+        }
+        if let Some(idx) = index_of(64) {
+            set.insert(idx);
+        }
+        set
+    };
+
     /// Every node status.
-    const EVERY_STATUS: [NodeStatus; 8] = [
+    const EVERY_STATUS: [NodeStatus; 9] = [
         NodeStatus::NeedsUpdate,
         NodeStatus::HostBehind,
         NodeStatus::Starting,
         NodeStatus::NoHeartbeat,
         NodeStatus::OffBus,
         NodeStatus::Stale,
+        NodeStatus::Deaf { channels: DEAF_ON },
         NodeStatus::Rebooted { times: 2 },
         NodeStatus::Alive,
     ];
@@ -1320,6 +1353,23 @@ mod tests {
             assert_eq!(jargon_in(text), None, "{text}");
         }
         assert_eq!(status_counts(&[NodeStatus::HostBehind; 3]), "3 newer firmware");
+    }
+
+    #[test]
+    fn wording_names_node_channels_and_remedy_when_node_is_deaf() {
+        assert_eq!(super::status(NodeStatus::Deaf { channels: DEAF_ON }), "deaf on 48, 64");
+        let still = Fault::StillDeaf { node: "N10".to_owned(), channels: vec![48], cycled: true };
+        assert_eq!(
+            fault(&still),
+            "N10 still deaf on 48 after a power-cycle: tap N10 on the Device tab and POWER-CYCLE"
+        );
+        let kept =
+            Fault::StillDeaf { node: "N12".to_owned(), channels: vec![48, 64], cycled: false };
+        assert_eq!(fault(&kept), "N12 deaf on 48, 64: tap N12 on the Device tab and POWER-CYCLE");
+        let cycled = Note::DeafCycled { node: "N10".to_owned(), channels: vec![48] };
+        assert_eq!(note(&cycled), "N10 was deaf on 48; power-cycled");
+        let statuses = [NodeStatus::Alive, NodeStatus::Deaf { channels: DEAF_ON }];
+        assert_eq!(status_counts(&statuses), "1 ok, 1 deaf");
     }
 
     #[test]

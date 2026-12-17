@@ -158,6 +158,7 @@ mod tests {
             die_temp_c: None,
             hot: false,
             supply_dropped: false,
+            deaf: Vec::new(),
             power_cycle: PowerCycle::Allowed,
         }
     }

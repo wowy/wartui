@@ -46,7 +46,7 @@ fn capture_over(link: Option<HostLink>, records: Vec<Record>) -> (tempfile::Temp
     let mut config = StoreConfig::new(&path);
     config.batch_rows = 8;
     config.batch_interval = Duration::from_millis(10);
-    let info = CaptureInfo { notes: None, simulated: false, link };
+    let info = CaptureInfo { notes: None, simulated: false, link, recover_deaf: false };
     let store = Store::create(&config, &info, EPOCH_MS).expect("creating the store");
     assert_eq!(store.submit(records), 0, "nothing should have been dropped");
     store.close();
@@ -574,7 +574,12 @@ fn analyze_reads_capture_link_when_capture_names_one() {
 
     let dir = tempfile::tempdir().expect("temp dir");
     let path = dir.path().join("wartui.db");
-    let info = CaptureInfo { notes: None, simulated: false, link: Some(HostLink::Bluetooth) };
+    let info = CaptureInfo {
+        notes: None,
+        simulated: false,
+        link: Some(HostLink::Bluetooth),
+        recover_deaf: false,
+    };
     Store::create(&StoreConfig::new(&path), &info, EPOCH_MS).expect("creating").close();
     let conn = open_readonly(&path).expect("reopening");
     assert_eq!(losses(&conn).unwrap().link, Some(HostLink::Bluetooth));

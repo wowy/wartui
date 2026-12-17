@@ -34,7 +34,9 @@
 //! [`Command::SetPlanner`] does the same for the planner and its sparse node count.
 //! [`Command::SetExcludedSsids`] changes which Wi-Fi networks are never captured.
 //! [`Command::PowerCycle`] asks the bridge's carrier to switch one node off and on, and the answer
-//! reaches the operator as [`Snapshot::power_answer`].
+//! reaches the operator as [`Snapshot::power_answer`]. The engine asks the same itself, once per
+//! node per run, for a node its `Listen` records show deaf on a channel (`deaf.rs`), in the batch
+//! of the record that showed it, so the ask is ordered against heartbeats as a command is.
 //! [`Command::SetFanDuty`] sets the carrier's lid fan, whose duty the bridge keeps.
 //! [`Command::SetWardriveEsp`] sets whether a phone may link to the bridge as a WardriveESP
 //! board, which the bridge keeps too.
@@ -73,6 +75,7 @@
 
 mod aid;
 mod config;
+mod deaf;
 mod dedup;
 mod event;
 mod lag;
@@ -99,6 +102,10 @@ pub use aid::{
     POSITION_ACC_M, TIME_ACC,
 };
 pub use config::{EngineConfig, SEND_TIMEOUT};
+pub use deaf::{
+    DEAF_FLOOR_2GHZ, DEAF_FLOOR_5GHZ, DEAF_MIN_DWELLS, DEAF_MIN_FRAMES, DeafCycle, DeafTally,
+    Judged, PairTally, Verdict, verdict,
+};
 pub use dedup::{HOST_DEDUP_ADDRESSES, HOST_DEDUP_NAMES, HOST_DEDUP_REFRESH};
 pub use event::{
     ActionBatch, Command, Event, HostSample, Now, StopReason, StorePeaks, StoreStats, WriteFailure,
@@ -360,6 +367,7 @@ impl FleetEngine {
                 self.link_cause = None;
                 self.forget_bus();
                 self.aid.on_link_change();
+                self.lose_deaf_answers();
                 // Start caught up. Every record from here on was produced after this connection
                 // began: the bridge queues nothing for an absent host and clears its queue when one
                 // connects, and the transport drops what was already past that queue, which
@@ -381,6 +389,7 @@ impl FleetEngine {
                 self.link_cause = Some(cause);
                 self.forget_bus();
                 self.aid.on_link_change();
+                self.lose_deaf_answers();
                 self.reset_arrivals();
             }
             // Reached, and not usable for a capture: no `BridgeInfo`, and the link stays down for
@@ -403,6 +412,7 @@ impl FleetEngine {
                 self.link_cause = None;
                 self.forget_bus();
                 self.aid.on_link_change();
+                self.lose_deaf_answers();
                 self.reset_arrivals();
             }
             // Counted only while the link is up. Ahead of a connection's first `Ready`, or after
@@ -654,6 +664,7 @@ impl FleetEngine {
                 tracing::info!(slot = %self.slot_label(*slot), ?outcome, "{text}");
                 let id = self.power_answer.map_or(1, |answer| answer.id + 1);
                 self.power_answer = Some(PowerAnswer { id, slot: *slot, board, outcome: *outcome });
+                self.on_power_cycled(*slot, *outcome, now, batch);
             }
             BridgeToHost::SdFormatted { outcome } => {
                 let text = sd_formatted_text(*outcome);

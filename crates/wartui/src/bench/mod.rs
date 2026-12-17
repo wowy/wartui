@@ -292,6 +292,7 @@ pub async fn run(args: Args) -> Result<()> {
         bluetooth,
         wait_for_fix: false,
         record_raw: args.record_raw,
+        recover_deaf: true,
         excluded_ssids: Vec::new(),
         gps_rate_hz: ubx::DEFAULT_RATE_HZ,
         // The simulated bridge has no receiver to aid.

@@ -73,7 +73,10 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   `Event::Source` and `Event::SourceState`, and `source::sim`, the two simulated sources `--sim`
   runs, 6 GHz Wi-Fi and Bluetooth. The engine places and records a source's sightings
   (`engine/source.rs`), deduplicates them in a table per source (`engine/dedup.rs`), and hands a
-  running Bluetooth source the run's Bluetooth (`engine/scan.rs`).
+  running Bluetooth source the run's Bluetooth (`engine/scan.rs`). `engine/deaf.rs` judges each
+  node's channels from its `Listen` records and asks once per run for the power-cycle of a node
+  deaf on one; `store` keeps each verdict as a `deaf_pair` row and each power-cycle the bridge
+  answers as a `power_cycle` row.
 - **`crates/wartui-app`** — the headless app layer a phone binds to, and the TUI too: `settings`
   (the schema of `wartui.toml` and its rules, the `SettingsStore` seam, `Split`, which keeps the API
   keys in a `SecretStore`, `Settings`, the one path that saves them, with a capture running or none,

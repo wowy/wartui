@@ -109,6 +109,12 @@ the operator's. `territory::SCHEMA_VERSION` names its shape and moves with it.
 
 ## Invariants
 
+- **The engine power-cycles a deaf node once per run, from inside `handle`.** The `PowerCycle`
+  goes in the batch of the `Listen` that found the node deaf, so it is ordered against heartbeats
+  as an operator's `p` is. It is asked only in a run with `EngineConfig::recover_deaf`, the scan
+  started, the link up and a carrier, so a watch never cycles a node. The count survives the
+  node's restart, and a cycle the carrier refused, or whose answer a link change lost, uses it up: a node deaf after its cycle stays so
+  and the view says so. → `crates/wartui-core/src/engine/deaf.rs` `//!`
 - **A heartbeat read behind the bridge is history.** A host that falls behind a busy fleet drains
   the bridge's queue late; the bridge's clock stamps run ahead of the host's, and the gap is the
   lag. How much lag counts as behind depends on the link: Bluetooth clumps delivery by its

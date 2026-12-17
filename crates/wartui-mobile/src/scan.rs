@@ -245,7 +245,10 @@ fn headline(stage: Stage, view: Option<&View>, ok: u32, total: u32) -> TextLine 
 
 /// How many nodes are ready, and every other node's name and status.
 fn nodes(view: &View) -> (u32, Vec<(String, NodeStatus)>) {
-    let ready = |status| matches!(status, NodeStatus::Alive | NodeStatus::Rebooted { .. });
+    // A deaf node still scans, and hears its other channels in full.
+    let ready = |status| {
+        matches!(status, NodeStatus::Alive | NodeStatus::Rebooted { .. } | NodeStatus::Deaf { .. })
+    };
     let ok = view.nodes.iter().filter(|node| ready(node.status)).count();
     let others = view
         .nodes

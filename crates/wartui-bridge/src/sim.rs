@@ -34,6 +34,12 @@
 //! slot present from the start, and a slot absent through that hold, when a record for it is
 //! answered `NoNode` as on the P4.
 //!
+//! A node sends a `Listen` after each heartbeat it sends while sweeping, for the channels it dwelt
+//! on since the last, as the firmware does: every dwell hears the channel's networks and a few
+//! frames more, the weakest at [`HEARD_FLOOR`]. [`SimConfig::deaf`] makes one node deaf on one
+//! channel for its first boots: it hears nothing there weaker than [`DEAF_FLOOR`], in its
+//! sightings and its `Listen` alike, and a power-cycle past those boots cures it.
+//!
 //! A node takes updates with the receiver the firmware links, into a slot held in memory,
 //! and follows the firmware's rules around it: it listens continuously in update mode,
 //! reboots into a verified image on trial, and confirms it on the first record from the
@@ -91,8 +97,8 @@ use std::time::Duration;
 
 use tokio::sync::mpsc;
 use wartui_proto::bus::{
-    Assign, Board, Capabilities, DieTemp, DownMsg, DownType, Heartbeat, MAX_SLOTS, NODE_VERSION,
-    NodeBoard, NodeBus, RecordKind, Security, SightingBatchWriter, SightingMsg, Slot,
+    Assign, Board, Capabilities, DieTemp, DownMsg, DownType, Heartbeat, LISTEN_MAX, MAX_SLOTS,
+    NODE_VERSION, NodeBoard, NodeBus, RecordKind, Security, SightingBatchWriter, SightingMsg, Slot,
     UPDATE_CHUNK_MAX, UpType, UpdateState, UpdateStatus, Vdd, Version,
 };
 use wartui_proto::dedup::{DEDUP_RSSI_GAIN_BLE_DB, DEDUP_RSSI_GAIN_WIFI_DB, DedupRing};
@@ -108,7 +114,9 @@ use wartui_proto::link::{
     cache_chunk_body,
 };
 use wartui_proto::mac::Mac;
-use wartui_proto::node::{ASSIGNED_BEAT_MS, CHANNEL_DWELL_MS, IDLE_BEAT_MS};
+use wartui_proto::node::{
+    ASSIGNED_BEAT_MS, CHANNEL_DWELL_MS, DwellTally, IDLE_BEAT_MS, ListenTally,
+};
 use wartui_proto::ota::image::{DIGEST_LEN, appended_digest_of};
 use wartui_proto::ota::{Receiver, SectorSink};
 use wartui_proto::plan::{ChannelPool, ChannelSet, NUM_SCAN_CHANNELS, PlanSettings, SCAN_CHANNELS};
@@ -125,6 +133,15 @@ use crate::{BridgeCore, BridgeInfo, LinkEvent, LinkHandle, TransportError, link_
 
 mod wire;
 pub use wire::{WireDown, WireSim, WireUp};
+
+/// The weakest frame a healthy simulated node hears, in dBm.
+pub const HEARD_FLOOR: i8 = -95;
+
+/// The weakest frame a node hears on a channel it is deaf on, in dBm ([`SimConfig::deaf`]).
+pub const DEAF_FLOOR: i8 = -80;
+
+/// Frames a dwell hears beyond the channel's networks' beacons: data, probes and the like.
+const OTHER_FRAMES_PER_DWELL: u32 = 8;
 
 /// The address the simulated bridge announces, its C6's: locally administered, as a node's is.
 const BRIDGE_MAC: Mac = [0x02, 0x00, 0x00, 0x00, 0xBB, 0x01];
@@ -211,6 +228,21 @@ pub struct SimConfig {
     /// default: it refuses every `Begin`, as a P4 with no second app slot does, and its `Ready`
     /// names no image. A test knob, for a host's device update.
     pub bridge_update: Option<SimBridgeUpdate>,
+    /// One node deaf on one channel for its first boots. `None` by default. A test knob, for the
+    /// host's deaf-node recovery: no CLI flag sets it.
+    pub deaf: Option<SimDeaf>,
+}
+
+/// One node deaf on one channel ([`SimConfig::deaf`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SimDeaf {
+    /// The node's index.
+    pub node: u8,
+    /// The channel it is deaf on.
+    pub channel: u8,
+    /// How many boots it is deaf for, its first included: `1` is cured by one power-cycle, and
+    /// `u32::MAX` never is.
+    pub boots: u32,
 }
 
 /// How the simulated bridge takes an update of its own image ([`SimConfig::bridge_update`]).
@@ -258,6 +290,7 @@ impl Default for SimConfig {
             restart_requests: None,
             mute_restart: false,
             bridge_update: None,
+            deaf: None,
         }
     }
 }
@@ -666,6 +699,11 @@ impl SimTransport {
             node.rejecting = self.config.rejecting_node == Some(index);
             node.mute_verified = self.config.mute_verified_node == Some(index);
             node.present = Arc::clone(&present);
+            node.deaf = self
+                .config
+                .deaf
+                .filter(|deaf| deaf.node == index)
+                .map(|deaf| (deaf.channel, deaf.boots));
             // Plugged in before the host attached, as a real fleet is: present from the start.
             present.fetch_or(Self::node_slot(index).bit(), Ordering::Relaxed);
             fleet.push((node, admin_rx));
@@ -1405,6 +1443,12 @@ struct SimNode {
     rollback: Option<(Version, tokio::time::Instant)>,
     /// The fleet's slots with a booted node, which the bridge's `Status` reports.
     present: Arc<AtomicU32>,
+    /// What it heard on each channel since its last `Listen`.
+    listen: ListenTally,
+    /// [`SimConfig::deaf`] for this node: the channel and the boots it is deaf for.
+    deaf: Option<(u8, u32)>,
+    /// Boots since its first, which [`Self::deaf`] counts against.
+    reboots: u32,
 }
 
 impl SimNode {
@@ -1438,7 +1482,34 @@ impl SimNode {
             mute_verified: false,
             rollback: None,
             present: Arc::default(),
+            listen: ListenTally::new(),
+            deaf: None,
+            reboots: 0,
         }
+    }
+
+    /// Whether this boot is deaf on `channel`.
+    fn deaf_on(&self, channel: u8) -> bool {
+        self.deaf.is_some_and(|(deaf, boots)| deaf == channel && self.reboots < boots)
+    }
+
+    /// Whether this node hears `network` on a dwell: anything on a channel it hears, and only
+    /// what is stronger than [`DEAF_FLOOR`] on one it is deaf on.
+    fn hears(&self, network: &Network) -> bool {
+        !self.deaf_on(network.channel) || network.rssi >= DEAF_FLOOR
+    }
+
+    /// Add one dwell on `channel`, which heard `beacons` networks, to the next `Listen`.
+    fn fold_dwell(&mut self, channel: u8, beacons: u32) {
+        let weakest = if self.deaf_on(channel) { DEAF_FLOOR } else { HEARD_FLOOR };
+        let dwell = DwellTally {
+            frames: beacons + OTHER_FRAMES_PER_DWELL,
+            beacons,
+            weakest: Some(weakest),
+            nf_min: Some(-97),
+            nf_max: Some(-92),
+        };
+        self.listen.fold(channel, &dwell);
     }
 
     /// Mark this node's slot present, as the P4 does on the first good transfer after a boot: an
@@ -1529,6 +1600,8 @@ impl SimNode {
         self.hb_counter = 1;
         self.next_beat = None;
         self.forget_reported();
+        self.listen.clear();
+        self.reboots = self.reboots.saturating_add(1);
         self.boot = tokio::time::Instant::now();
     }
 
@@ -1755,8 +1828,13 @@ async fn run_node(
             }
             let channel = SCAN_CHANNELS[usize::from(idx)];
             let mut writer = SightingBatchWriter::new(node.seq);
+            let mut beacons = 0;
             for slot in world.on_channel(channel) {
                 let net = world.hear(slot);
+                if !node.hears(&net) {
+                    continue;
+                }
+                beacons += 1;
                 if !node.worth_reporting(&net) {
                     continue;
                 }
@@ -1772,10 +1850,13 @@ async fn run_node(
             if flush_batch(&events, &mut node, &writer).await.is_err() {
                 return;
             }
+            node.fold_dwell(channel, beacons);
             if let Some(deadline) = node.next_beat
                 && tokio::time::Instant::now() >= deadline
             {
-                if beat(&events, &mut node).await.is_err() {
+                if beat(&events, &mut node).await.is_err()
+                    || listen(&events, &mut node).await.is_err()
+                {
                     return;
                 }
                 node.next_beat = Some(next_beat_after(deadline, speed));
@@ -1825,6 +1906,15 @@ async fn beat(events: &mpsc::Sender<Uplink>, node: &mut SimNode) -> Result<(), (
         bus: NodeBus::default(),
     };
     send_record(events, node.bus_slot, UpType::Heartbeat, &msg.encode()).await
+}
+
+/// Send what the node heard on each channel since its last `Listen`, if it dwelt on any, and
+/// start its counts afresh, as the firmware does after every try.
+async fn listen(events: &mpsc::Sender<Uplink>, node: &mut SimNode) -> Result<(), ()> {
+    let mut body = [0; LISTEN_MAX];
+    let Some(len) = node.listen.encode_into(node.mac, &mut body) else { return Ok(()) };
+    node.listen.clear();
+    send_record(events, node.bus_slot, UpType::Listen, &body[..len]).await
 }
 
 /// Sleep, adopting any assignment that arrives meanwhile.

@@ -211,6 +211,12 @@ device. A simulated capture is test data: no site takes it.
 | Captures | Every capture, newest first: its size, `+ csv` once exported, each site's last upload, and a `running`, `test data` or `unreadable` mark. A row opens to MAP, UPLOAD, EXPORT, SHARE, SAVE TO, DELETE and DELETE EXPORT. Over the list, UPLOAD ALL NEW and DELETE…. |
 | Settings | The phone's rows (`wait for gps`, `remember device`, `keep screen on`, `vibrate on link drop`, `units`) and pages (`map`, `api keys`, `excluded ssids`), and SHOW SKIPPED MESSAGES AGAIN, which brings back each message answered NO THANKS ([§ "Permissions"](#permissions)); the device's rows and FORMAT SD CARD while one is connected; About, with the version and OPEN-SOURCE LICENSES: the hand-kept list (`res/raw/licenses.txt`: the fonts, the Android and Kotlin libraries and the map data), then the notices of the Rust crates the library links, which the AAR carries as an asset. The `map` page holds the streets' choices, the streets' `keep for offline` while streets are on (its distance and what a keep there takes, REFRESH, its progress with CANCEL while it runs, how the last one ended, and what the phone holds, [§ "The map's basemap"](#the-maps-basemap)), and the WDGWars territories box: the switch, `refresh after`, the data's age, a running fetch's line and CANCEL, and the line when something is in the way, which leads to `api keys` when no WDGWars key is set. With the switch on and a key set, the box holds `keep for offline` too: its distance, REFRESH, its progress with CANCEL while it runs, how the last one ended, and what the phone holds ([§ "WDGWars territories"](#wdgwars-territories)). |
 
+A node deaf on a channel reads `deaf on 48` on its tile. A scan power-cycles it once, and the
+faults and notes say `N10 was deaf on 48; power-cycled`, or `N10 still deaf on 48 after a
+power-cycle: tap N10 on the Device tab and POWER-CYCLE` when the cycle did not cure it. The
+terminal's manual has the rule
+([§ "A node deaf on a channel"](../crates/wartui/README.md#a-node-deaf-on-a-channel)).
+
 The device's rows, `wait for gps` and `remember device` are staged: APPLY sends and saves them, and
 DISCARD drops them. While any are staged the tab reads `Settings*`. The phone's own rows, the API
 keys and the excluded SSIDs take effect at once.

@@ -9,6 +9,11 @@
 //! with the capture yet, and it is about to end itself. The latest figure alone decides it, so
 //! freeing space takes it down.
 //!
+//! **A deaf node the run power-cycled is a note once its new life hears its channels**
+//! ([`Note::DeafCycled`]), held for the run so the operator learns why it restarted. One still deaf
+//! after its cycle, or one the run leaves deaf, is a fault ([`Fault::StillDeaf`]): its channels lose
+//! every weak network until somebody restarts it.
+//!
 //! Counts a healthy capture also produces, such as refused sightings and duplicate batches, are
 //! not faults either, so a clean run has none.
 //!
@@ -20,7 +25,7 @@
 //! has been added since 0.1, so nothing the capture does is gated by the bridge's minor yet.
 
 use wartui_bridge::DisconnectCause;
-use wartui_core::engine::{Snapshot, WriteFailure};
+use wartui_core::engine::{DeafCycle, Snapshot, WriteFailure};
 use wartui_core::gps::{GpsStatus, GpsView};
 use wartui_core::space::{RESERVE, WARN};
 use wartui_proto::bus::Version;
@@ -74,6 +79,14 @@ pub enum Note {
         host: Version,
         /// The end on the lower minor.
         older: End,
+    },
+    /// The run power-cycled a node deaf on `channels`, and it is deaf on none in its new life.
+    /// Held for the run.
+    DeafCycled {
+        /// The node's name ([`NodeRow::name`]).
+        node: String,
+        /// The channels it was deaf on.
+        channels: Vec<u8>,
     },
 }
 
@@ -165,6 +178,16 @@ pub enum Fault {
         cause: ResetCause,
         /// How many fault restarts the host saw.
         times: u32,
+    },
+    /// A node deaf on `channels` that the run will not power-cycle: deaf again after its one
+    /// power-cycle (`cycled`), or one the run leaves deaf, its cycle failed or turned off.
+    StillDeaf {
+        /// The node's name ([`NodeRow::name`]).
+        node: String,
+        /// The channels it is deaf on in this life.
+        channels: Vec<u8>,
+        /// Whether the run power-cycled it already.
+        cycled: bool,
     },
 }
 
@@ -304,7 +327,33 @@ pub(super) fn of(snapshot: &Snapshot, nodes: &[NodeRow]) -> (Vec<Note>, Vec<Faul
             faults.push(Fault::NodeRestarted { node: row.name().to_owned(), cause, times });
         }
     }
+    for (view, row) in snapshot.nodes.iter().zip(nodes) {
+        deaf(view.state.deaf_cycle, &view.state.deaf_cycled_on, row, &mut notes, &mut faults);
+    }
     (notes, faults)
+}
+
+/// A deaf node's part. A cycle asked and not yet answered is neither: the run is acting on it.
+fn deaf(
+    cycle: DeafCycle,
+    cycled_on: &[u8],
+    row: &NodeRow,
+    notes: &mut Vec<Note>,
+    faults: &mut Vec<Fault>,
+) {
+    let node = row.name().to_owned();
+    match (cycle, row.deaf.is_empty()) {
+        (DeafCycle::Asked, _) => {}
+        (DeafCycle::Done, true) => {
+            notes.push(Note::DeafCycled { node, channels: cycled_on.to_vec() });
+        }
+        (_, true) => {}
+        (cycle, false) => faults.push(Fault::StillDeaf {
+            node,
+            channels: row.deaf.clone(),
+            cycled: cycle == DeafCycle::Done,
+        }),
+    }
 }
 
 /// The link's part: a note or a fault, only with the link down, and an incompatible bridge in
