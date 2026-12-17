@@ -22,6 +22,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
@@ -52,6 +53,7 @@ import racing.deadbear.wartui.ui.kit.ConfirmSheetContent
 import racing.deadbear.wartui.ui.kit.EmptyNodeTile
 import racing.deadbear.wartui.ui.kit.NodeTile
 import racing.deadbear.wartui.ui.kit.PreviewFrame
+import racing.deadbear.wartui.ui.kit.SquareButton
 import racing.deadbear.wartui.ui.kit.StatusLine
 import racing.deadbear.wartui.ui.kit.TitledBox
 import racing.deadbear.wartui.ui.theme.WartuiTheme
@@ -71,6 +73,8 @@ data class DeviceActions(
     val onSimulate: () -> Unit,
     val onCancel: () -> Unit,
     val onOpenPairing: () -> Unit,
+    val onOpenSettings: () -> Unit,
+    val onCloseSettings: () -> Unit,
     val onPickTile: (UByte) -> Unit,
     val onPowerCycle: () -> Unit,
     val onConfirmPowerCycle: () -> Unit,
@@ -368,7 +372,7 @@ private fun Connected(
     state.usb?.let { UsbBox(it, actions.onConnectUsb) }
     // While an update runs, its progress box shows the steps, and the offer would only repeat them.
     val offer = state.update.offer.takeIf { state.update.running == null }
-    state.card?.let { DeviceCard(it, offer, actions.onOpenPairing, actions.onUpdate) }
+    state.card?.let { DeviceCard(it, offer, actions.onOpenSettings, actions.onUpdate) }
     // An update from an incompatible device's problem has no card, and still shows its progress.
     state.update.running?.let { UpdateBox(it, actions.onStopUpdate) }
     state.update.outcome?.let { OutcomeBox(it, actions.onDismissUpdate) }
@@ -385,6 +389,20 @@ private fun Connected(
     }
     BlockButton(text = stringResource(R.string.device_disconnect), onClick = actions.onDisconnect)
     state.confirming?.let { Confirmation(it, actions) }
+    state.settings?.let { Settings(it, actions) }
+}
+
+/** The device settings sheet. A preview has no window for a sheet, so it draws the sheet's body in place. */
+@Composable
+private fun Settings(
+    settings: DeviceSettingsShown,
+    actions: DeviceActions,
+) {
+    if (LocalInspectionMode.current) {
+        DeviceSettingsContent(settings = settings, onAllowPairing = actions.onOpenPairing)
+    } else {
+        DeviceSettingsSheet(settings = settings, onAllowPairing = actions.onOpenPairing, onDismiss = actions.onCloseSettings)
+    }
 }
 
 /** The confirmation that is up. Each line of an update's is the model's. */
@@ -427,18 +445,30 @@ private fun Confirmation(
     }
 }
 
-/** The device: its link, firmware and health, its bonds, the pairing window, and UPDATE when [offer] is given. */
+/**
+ * The device at a glance: its link, firmware and health, its bonds, and UPDATE when [offer] is
+ * given. What the operator sets on the device is behind the gear, in the device settings sheet, so
+ * the card stays readings. The gear takes a tap with the link down too: the sheet says why each
+ * action is locked.
+ */
 @Composable
 private fun DeviceCard(
     card: BridgeCard,
     offer: UpdateOffer?,
-    onOpenPairing: () -> Unit,
+    onOpenSettings: () -> Unit,
     onUpdate: () -> Unit,
 ) {
     TitledBox(title = card.name.text, modifier = Modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Column {
-                StatusLine(card.link, maxLines = Int.MAX_VALUE)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    StatusLine(card.link, modifier = Modifier.weight(1f), maxLines = Int.MAX_VALUE)
+                    SquareButton(
+                        icon = painterResource(R.drawable.gear),
+                        label = stringResource(R.string.device_settings),
+                        onClick = onOpenSettings,
+                    )
+                }
                 Lines(card.firmware, card.uptime)
                 Lines(card.temperature, card.fan)
                 card.sd?.let { StatusLine(it) }
@@ -447,21 +477,6 @@ private fun DeviceCard(
                     KitTone.Text,
                 )
             }
-            // Until a phone or computer bonds, the window needs no opening: the lock line says so.
-            val pairing =
-                when (val shown = card.pairing) {
-                    PairingShown.Closed -> stringResource(R.string.device_open_pairing)
-                    is PairingShown.Open -> stringResource(R.string.device_pairing_open, shown.secs.toInt())
-                    PairingShown.UntilBonded -> null
-                }
-            pairing?.let {
-                BlockButton(
-                    text = it,
-                    onClick = onOpenPairing,
-                    enabled = card.pairing == PairingShown.Closed && card.pairingLock == null,
-                )
-            }
-            card.pairingLock?.let { StatusLine(it, maxLines = Int.MAX_VALUE) }
             offer?.let { UpdateOffered(it, onUpdate) }
         }
     }
@@ -630,6 +645,8 @@ private val NoActions =
         onSimulate = {},
         onCancel = {},
         onOpenPairing = {},
+        onOpenSettings = {},
+        onCloseSettings = {},
         onPickTile = {},
         onPowerCycle = {},
         onConfirmPowerCycle = {},
@@ -726,6 +743,7 @@ private val SampleConnected =
         notes = emptyList(),
         usb = null,
         confirming = null,
+        settings = null,
     )
 
 @Composable
@@ -932,7 +950,8 @@ private fun DevicePowerCycleBridgePreview() {
         findingProblem(
             Remedy.POWER_CYCLE_BRIDGE,
             "the device refused this phone",
-            "power-cycle the device and connect within 2 minutes, or open pairing from a paired host",
+            "power-cycle the device and connect within 2 minutes, " +
+                "or open its pairing window from a phone or computer already paired with it",
             "if this phone was paired before, forget the device in Bluetooth settings first",
         ),
     )
@@ -959,7 +978,7 @@ private fun DevicePhoneForgotPairingPreview() {
             Remedy.RETRY,
             "this phone no longer has a pairing with the device",
             "power-cycle the device, then tap TRY AGAIN within 2 minutes and accept the pairing request, " +
-                "or open pairing from a paired host first",
+                "or open its pairing window from a phone or computer already paired with it first",
         ),
     )
 }
@@ -1040,23 +1059,13 @@ private fun DeviceConnectedUsbFailedPreview() {
     )
 }
 
-@Preview(widthDp = 411, heightDp = 860)
+/** The device settings sheet open over the tab, drawn in place below it. */
+@Preview(widthDp = 411, heightDp = 1200)
 @Composable
-private fun DevicePairingOpenPreview() {
-    DevicePreview(SampleConnected.copy(card = SampleCard.copy(pairing = PairingShown.Open(112u))))
-}
-
-@Preview(widthDp = 411, heightDp = 860)
-@Composable
-private fun DeviceUntilBondedPreview() {
+private fun DeviceSettingsOpenPreview() {
     DevicePreview(
         SampleConnected.copy(
-            card =
-                SampleCard.copy(
-                    bonds = 0u,
-                    pairing = PairingShown.UntilBonded,
-                    pairingLock = line("open until a host bonds", CoreTone.HINT),
-                ),
+            settings = DeviceSettingsShown(SampleCard.bonds, SampleCard.bondsMax, SampleCard.pairing, SampleCard.pairingLock),
         ),
     )
 }

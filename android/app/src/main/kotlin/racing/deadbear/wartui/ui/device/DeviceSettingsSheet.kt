@@ -1,0 +1,115 @@
+package racing.deadbear.wartui.ui.device
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
+import racing.deadbear.wartui.R
+import racing.deadbear.wartui.core.PairingShown
+import racing.deadbear.wartui.core.TextLine
+import racing.deadbear.wartui.core.Tone
+import racing.deadbear.wartui.ui.StatusLine
+import racing.deadbear.wartui.ui.kit.BlockButton
+import racing.deadbear.wartui.ui.kit.PreviewFrame
+import racing.deadbear.wartui.ui.kit.StatusLine
+import racing.deadbear.wartui.ui.kit.TitledBox
+import racing.deadbear.wartui.ui.kit.WartuiSheet
+import racing.deadbear.wartui.ui.kit.WartuiSheetContent
+import racing.deadbear.wartui.ui.kit.Tone as KitTone
+
+/**
+ * The device settings sheet, which the gear on the device's card opens: the bonds the device holds
+ * and ALLOW A NEW PAIRING, which opens its pairing window. What the device keeps for itself lives
+ * here, apart from the glance readings on the card.
+ *
+ * It has no close button: a swipe, back or a tap outside calls [onDismiss].
+ */
+@Composable
+fun DeviceSettingsSheet(
+    settings: DeviceSettingsShown,
+    onAllowPairing: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    WartuiSheet(onDismiss = onDismiss) {
+        SettingsBody(settings, onAllowPairing)
+    }
+}
+
+/** The sheet's body, apart from the sheet, which a preview cannot draw outside a window. */
+@Composable
+internal fun DeviceSettingsContent(
+    settings: DeviceSettingsShown,
+    onAllowPairing: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    WartuiSheetContent(modifier = modifier) {
+        SettingsBody(settings, onAllowPairing)
+    }
+}
+
+@Composable
+private fun ColumnScope.SettingsBody(
+    settings: DeviceSettingsShown,
+    onAllowPairing: () -> Unit,
+) {
+    TitledBox(title = stringResource(R.string.device_settings_title), modifier = Modifier.fillMaxWidth()) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            StatusLine(stringResource(R.string.device_bonds, settings.bonds.toInt(), settings.bondsMax.toInt()), KitTone.Text)
+            // Until a phone or computer pairs, the window is open already: the lock line says so.
+            val text =
+                when (val pairing = settings.pairing) {
+                    PairingShown.Closed -> stringResource(R.string.device_allow_pairing)
+                    is PairingShown.Open -> stringResource(R.string.device_pairing_open, pairing.secs.toInt())
+                    PairingShown.UntilBonded -> stringResource(R.string.device_allow_pairing)
+                }
+            BlockButton(text = text, onClick = onAllowPairing, enabled = settings.pairingTakesTap)
+            settings.lock?.let { StatusLine(it, maxLines = Int.MAX_VALUE) }
+            StatusLine(stringResource(R.string.device_pairing_explained), KitTone.Hint, maxLines = Int.MAX_VALUE)
+        }
+    }
+}
+
+// Previews: the lines are sample text, not the core's wording.
+
+private val SampleSettings =
+    DeviceSettingsShown(bonds = 2u, bondsMax = 4u, pairing = PairingShown.Closed, lock = null)
+
+@Composable
+private fun SettingsPreview(settings: DeviceSettingsShown) {
+    PreviewFrame { DeviceSettingsContent(settings = settings, onAllowPairing = {}) }
+}
+
+@Preview(widthDp = 360)
+@Composable
+private fun DeviceSettingsOfferedPreview() {
+    SettingsPreview(SampleSettings)
+}
+
+@Preview(widthDp = 360)
+@Composable
+private fun DeviceSettingsCountingDownPreview() {
+    SettingsPreview(SampleSettings.copy(pairing = PairingShown.Open(102u)))
+}
+
+@Preview(widthDp = 360)
+@Composable
+private fun DeviceSettingsUntilBondedPreview() {
+    SettingsPreview(
+        SampleSettings.copy(
+            bonds = 0u,
+            pairing = PairingShown.UntilBonded,
+            lock = TextLine("open until a phone or computer pairs", Tone.HINT),
+        ),
+    )
+}
+
+@Preview(widthDp = 360)
+@Composable
+private fun DeviceSettingsLinkDownPreview() {
+    SettingsPreview(SampleSettings.copy(lock = TextLine("link down", Tone.HINT)))
+}

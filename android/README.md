@@ -206,7 +206,7 @@ device. A simulated capture is test data: no site takes it.
 
 | Tab | What it shows and does |
 |---|---|
-| Device | With no device, the devices nearby, FIND DEVICES, the device on the phone's USB port with CONNECT ([§ "Over USB"](#over-usb)), and why the last attempt failed, with its remedy ([§ "Pairing a device"](#pairing-a-device)); an incompatible device's offers UPDATE. Once connected, the device's card (link, firmware, uptime, temperature, fan, SD card, bonds, OPEN PAIRING, and UPDATE with what it brings up to date), a tile per node slot (tap one for its card and POWER-CYCLE), the GPS receiver and its satellites, the faults and notes, and DISCONNECT. While an update runs, its progress shows with STOP, and its outcome stays until DISMISS ([§ "Updating the device"](#updating-the-device)). While a USB link is down with the cable in, the device on USB shows here too, with CONNECT. |
+| Device | With no device, the devices nearby, FIND DEVICES, the device on the phone's USB port with CONNECT ([§ "Over USB"](#over-usb)), and why the last attempt failed, with its remedy ([§ "Pairing a device"](#pairing-a-device)); an incompatible device's offers UPDATE. Once connected, the device's card (link, firmware, uptime, temperature, fan, SD card, bonds, UPDATE with what it brings up to date, and a gear that opens the device settings: the bonds the device holds, and ALLOW A NEW PAIRING, which opens the device's pairing window for 2 minutes so a phone or computer not paired yet can pair), a tile per node slot (tap one for its card and POWER-CYCLE), the GPS receiver and its satellites, the faults and notes, and DISCONNECT. While an update runs, its progress shows with STOP, and its outcome stays until DISMISS ([§ "Updating the device"](#updating-the-device)). While a USB link is down with the cable in, the device on USB shows here too, with CONNECT. |
 | Scan | START WIFI or START WIFI + BT. With `wait for gps` on, the scan waits for a fix, and START WITHOUT A FIX skips the wait. While it runs: the unique AP and BLE counts, the channel bars, the nodes, a line per receiver on the phone that records beside them, such as `phone Wi-Fi 1,204` or why it records nothing (`phone Bluetooth not allowed`), and the first fault or note. With only the device's nodes scanning, no receiver line shows. STOP asks first, then the summary: the file, the rows written and dropped. With under 1 GB of storage free, a note says `storage 812 MB free: the capture stops at 256 MB`. Under 256 MB the scan stops itself and shows the summary, which says why, with the device still connected, and START starts nothing and says `not enough space`. The tab says when the scan stops with the screen, and offers GRANT LOCATION, ALLOW PRECISE LOCATION or TURN ON LOCATION when the phone's location is lost. |
 | Map | The capture's trail, each stretch colored by how many Wi-Fi networks it heard, the phone's position, and the unique AP count. FOLLOW keeps the camera on the phone. It shows the running capture, else the latest; a capture opened from the Captures tab shows until LIVE VIEW or LATEST CAPTURE. LAYERS opens a sheet with the WDGWars territories switch and the line that says what is in the way, with API KEYS when no WDGWars key is set. With the switch on, each held cell is filled and outlined in its gang's color under the trail, unheld cells are outlined by a gray grid, and a line over the map says when to zoom in, that part of the view has no data or that the view holds too many territories ([§ "WDGWars territories"](#wdgwars-territories)). |
 | Captures | Every capture, newest first: its size, `+ csv` once exported, each site's last upload, and a `running`, `test data` or `unreadable` mark. A row opens to MAP, UPLOAD, EXPORT, SHARE, SAVE TO, DELETE and DELETE EXPORT. Over the list, UPLOAD ALL NEW and DELETE…. |
@@ -237,8 +237,8 @@ the networks the operator excluded.
    refused.
 2. Tap the device. The `connecting` box lists the steps; CANCEL leaves.
 3. The first time, the device takes this phone only inside its pairing window: power-cycle it and
-   connect within 2 minutes, or open pairing from a phone or host already paired with it (OPEN
-   PAIRING on its Device tab).
+   connect within 2 minutes, or open its pairing window from a phone or computer already paired
+   with it. On a phone, that's the gear on the Device tab's device card, then ALLOW A NEW PAIRING.
    Android then shows a pairing request, sometimes only as a notification. Accept it.
 4. Once the device answers, its card shows. With `remember device` on, Wartui connects to it at
    each launch, when it was last used over Bluetooth. A device on USB connects by itself too, once
@@ -248,7 +248,8 @@ Wartui never pairs on a connect it makes by itself: its connect at launch, or a 
 link drops. Only tapping a device, or TRY AGAIN, may bring up a pairing request. If the device is
 forgotten in Android's Bluetooth settings, the link ends, and the Device tab says this phone no
 longer has a pairing with the device. The device takes a new pairing only inside its pairing
-window: power-cycle it and tap TRY AGAIN within 2 minutes, or open pairing from a paired host first.
+window: power-cycle it and tap TRY AGAIN within 2 minutes, or open its pairing window from a phone
+or computer already paired with it first.
 
 When a connection fails, the `not connected` box says why
 ([§ "Over USB"](#over-usb) has a USB connection's own lines):
@@ -262,10 +263,10 @@ When a connection fails, the `not connected` box says why
 | `accept the pairing request on this phone` | Accept it, from the notification shade if Android put it there. |
 | `the pairing request was not accepted in time` | TRY AGAIN, and accept the request. |
 | `connected, but the device has not answered` | Wait: a USB host may hold the device, which answers 15 s after USB goes quiet. |
-| `the device refused this phone` | Power-cycle the device and connect within 2 minutes, or open pairing from a paired host. If this phone was paired before, forget the device in BLUETOOTH SETTINGS first. |
+| `the device refused this phone` | Power-cycle the device and connect within 2 minutes, or open its pairing window from a phone or computer already paired with it. If this phone was paired before, forget the device in BLUETOOTH SETTINGS first. |
 | `the device may have refused this phone` | Come closer, then do as for `the device refused this phone`. The link dropped as the phone paired: a device outside its pairing window does that, and so does a loss of range. |
 | `forget the device in Bluetooth settings, then pair again` | The device holds no pairing with this phone: forget it in BLUETOOTH SETTINGS, then pair again. |
-| `this phone no longer has a pairing with the device` | Power-cycle the device and tap TRY AGAIN within 2 minutes, then accept the pairing request, or open pairing from a paired host first. |
+| `this phone no longer has a pairing with the device` | Power-cycle the device and tap TRY AGAIN within 2 minutes, then accept the pairing request, or open its pairing window from a phone or computer already paired with it first. |
 | `the link closed` | TRY AGAIN |
 | `the device runs firmware …, and this app …` | When the device is the older end, tap UPDATE ([§ "Updating the device"](#updating-the-device)). Otherwise, update the app. |
 | `could not connect to XX:YY over Bluetooth; check the device is powered and in range`, or `could not connect to XX:YY in 10s; …` | Power the device and come closer. TRY AGAIN. |

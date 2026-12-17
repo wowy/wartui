@@ -15,6 +15,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -90,6 +91,7 @@ fun Gallery(modifier: Modifier = Modifier) {
             }
             BlockButton(text = "Start capture", onClick = {})
             BlockButton(text = "Format SD card", onClick = {}, destructive = true)
+            SquareButton(icon = painterResource(R.drawable.gear), label = "settings", onClick = {})
             ConfirmSheetContent(
                 line = "Format the SD card? Its captures are lost.",
                 yes = stringResource(R.string.confirm_yes),

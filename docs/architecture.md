@@ -268,9 +268,10 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   one boundary to the binding: `AppCore`, the seam its ViewModels hold, over `CoreHandle`, the
   binding's `WartuiApp` as an interface, whose numbered models `ModelRepository` follows into a
   `StateFlow`; `WartuiApplication` builds them once per process. `ui/shell` is the five-tab shell,
-  `ui/scan` the Scan tab, `ui/device` the Device tab (finding and connecting a device, its card,
-  its nodes and its receiver, and a debug build's simulator), `ui/map` the Map tab (the trail the
-  core streams, followed by `TrailFollower`, and the WDGWars territories, read for each camera rest
+  `ui/scan` the Scan tab, `ui/device` the Device tab (finding and connecting a device, its card
+  and the device settings sheet its gear opens, its nodes and its receiver, and a debug build's
+  simulator), `ui/map` the Map tab (the trail the core streams, followed by `TrailFollower`, and
+  the WDGWars territories, read for each camera rest
   by `TerritoryFollower`, held by `MapViewModel` and drawn by `MapBinder` onto a `MapSurface`,
   whose one implementation, `MapLibreSurface`, is the only UI code that names MapLibre; its street
   tiles come from OpenFreeMap through an OkHttp client whose `wartui-map` log line names each
