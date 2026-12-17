@@ -166,6 +166,8 @@ awk '
         if (message ~ /^fetched WDGWars territories/) event = "core_fetch"
         else if (message ~ /WDGWars territory cells in view/) event = "core_read"
         else event = words[1]
+        # A set made while another still waited may count the parses of the earlier data.
+        if (event == "shown" && message ~ / overlapped$/) next
         for (i = 1; i <= n; i++) {
             eq = index(words[i], "=")
             if (eq > 1) print event "." substr(words[i], 1, eq - 1), substr(words[i], eq + 1)
@@ -206,6 +208,7 @@ grep -c ' I/wartui-bench(.*: kept' "$out/bench.log" | sed 's/^/rests kept by the
 grep -c ' I/wartui-bench(.*: refused' "$out/bench.log" | sed 's/^/reads refused past the cap: /' || true
 grep -c ' I/wartui-bench(.*: shown superseded' "$out/bench.log" | sed 's/^/sets replaced before shown: /' || true
 grep -c ' I/wartui-bench(.*: shown unparsed' "$out/bench.log" | sed 's/^/sets whose tiles never parsed: /' || true
+grep -c ' I/wartui-bench(.*: shown .* overlapped$' "$out/bench.log" | sed 's/^/shown lines left out as overlapped: /' || true
 awk '$1 == "fetching.rx_bytes" { printf "fetching rx_bytes=%s\n", $2 }' "$pairs"
 
 echo "== memory"

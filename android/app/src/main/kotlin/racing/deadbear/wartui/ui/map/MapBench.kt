@@ -32,7 +32,10 @@ import kotlin.time.measureTime
  * A set whose tiles never start parsing, as when the zoom hides the cells' layers, has no time to
  * screen and waits with no deadline: no frame tells a parse not yet started from one that never
  * will, since the conversion runs before the first tile starts. The next set ends it and logs
- * `shown unparsed`; a set that started parsing logs `shown superseded`.
+ * `shown unparsed`; a set that started parsing logs `shown superseded`. MapLibre's tile parses
+ * name no data, so a parse the earlier set began can land after the next set and count for it:
+ * a set made while another was still waiting ends its line with `overlapped`, and the bench's
+ * summary leaves such lines out of its times.
  *
  * The frames line says whether the drawing holds a cell, from its text, not its id: a read of an
  * empty view makes a new drawing with no cell, and its frames belong with the overlay's off ones.
@@ -135,7 +138,8 @@ class MapBench(
         log.line {
             "shown set_to_parsed_ms=${parsedAt.benchMs()} set_to_shown_ms=${now.benchMs()}" +
                 (if (fromRest != null) " rest_to_shown_ms=${fromRest.benchMs()}" else "") +
-                " tiles=${shown.parsed.size} max_frame_ms=${benchMs(shown.maxFrameMs)} over_33_3=${shown.over33}"
+                " tiles=${shown.parsed.size} max_frame_ms=${benchMs(shown.maxFrameMs)} over_33_3=${shown.over33}" +
+                (if (shown.overlapped) " overlapped" else "")
         }
     }
 
@@ -157,13 +161,16 @@ class MapBench(
     ) {
         // A string's equals compares lengths first, so a drawing of many cells costs no scan.
         territoryDrawn = drawing.cells != GeoJson.EMPTY
-        shown?.let { pending ->
-            val outcome = if (pending.started) "superseded" else "unparsed"
+        val pending = shown
+        pending?.let {
+            val outcome = if (it.started) "superseded" else "unparsed"
             log.line { "shown $outcome" }
         }
         val set = clock.markNow()
         rendered = Rendered(set = set, rest = rest)
-        shown = Shown(set = set, rest = rest)
+        // MapLibre's tile parses name no data, so a parse the earlier set began can land after
+        // this one and be counted for it: its line says so, and the summary leaves it out.
+        shown = Shown(set = set, rest = rest, overlapped = pending != null)
         log.line {
             "set set_ms=${(cells + grid).benchMs()} cells_ms=${cells.benchMs()} grid_ms=${grid.benchMs()} " +
                 "cells_chars=${drawing.cells.length} grid_chars=${drawing.grid.length}"
@@ -201,6 +208,8 @@ class MapBench(
     private class Shown(
         val set: TimeMark,
         val rest: TimeMark?,
+        /** Whether an earlier set was still waiting for its cells when this one was made. */
+        val overlapped: Boolean,
     ) {
         /** Whether any tile's parse started after the set. */
         var started = false

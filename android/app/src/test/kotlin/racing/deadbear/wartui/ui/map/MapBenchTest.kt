@@ -302,6 +302,36 @@ class MapBenchTest {
     }
 
     @Test
+    fun `map bench marks shown overlapped when its set came while another waited`() {
+        val lines = mutableListOf<String>()
+        val bench = MapBench(BenchLog { lines += it() }, TestTimeSource())
+        bench.territorySet(cells = 1.milliseconds, grid = 1.milliseconds, drawing = drawing(oneCell), rest = null)
+        bench.territorySet(cells = 1.milliseconds, grid = 1.milliseconds, drawing = drawing(oneCell), rest = null)
+        bench.tile(TileParse.Start, tile(1))
+        bench.tile(TileParse.End, tile(1))
+
+        bench.frameOf(2.0)
+
+        val shown = lines.filter { it.startsWith("shown set_to_parsed_ms=") }
+        assertEquals(1, shown.size, lines.toString())
+        assertTrue(shown.single().endsWith(" overlapped"), shown.toString())
+    }
+
+    @Test
+    fun `map bench leaves shown unmarked when no set waited before it`() {
+        val lines = mutableListOf<String>()
+        val bench = MapBench(BenchLog { lines += it() }, TestTimeSource())
+        bench.territorySet(cells = 1.milliseconds, grid = 1.milliseconds, drawing = drawing(oneCell), rest = null)
+        bench.tile(TileParse.Start, tile(1))
+        bench.tile(TileParse.End, tile(1))
+
+        bench.frameOf(2.0)
+
+        val shown = lines.single { it.startsWith("shown set_to_parsed_ms=") }
+        assertFalse(shown.contains("overlapped"), shown)
+    }
+
+    @Test
     fun `map bench ends a tile's parse when it errs or is cancelled`() {
         val lines = mutableListOf<String>()
         val clock = TestTimeSource()
@@ -352,7 +382,7 @@ class MapBenchTest {
         assertEquals(
             listOf(
                 "shown superseded",
-                "shown set_to_parsed_ms=4.0 set_to_shown_ms=4.0 tiles=1 max_frame_ms=3.0 over_33_3=0",
+                "shown set_to_parsed_ms=4.0 set_to_shown_ms=4.0 tiles=1 max_frame_ms=3.0 over_33_3=0 overlapped",
             ),
             lines.filter { it.startsWith("shown") },
         )
