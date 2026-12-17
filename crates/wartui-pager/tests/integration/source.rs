@@ -1,0 +1,631 @@
+//! The Pager's 6 GHz source: recon read into sightings, `pineapd`'s bits read as the node's tokens,
+//! the request against a local socket, and the rules against a fake daemon, a fake `iw` and a
+//! sysfs in a temp directory, stepped on a clock the test invents.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::io::{self, BufRead as _, BufReader, Write as _};
+use std::os::unix::net::UnixListener;
+use std::rc::Rc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use wartui_core::source::{Sighting, SightingFeed, SourceState};
+use wartui_pager::shell::Shell;
+use wartui_pager::source::recon::{FORGET_AFTER_S, MAX_PAGES, Page, Recon};
+use wartui_pager::source::security::security;
+use wartui_pager::source::{
+    ANSWER_CAP, Answer, Api, CHECK_EVERY, Daemon, INTERFACES, PagerWifi, Poller, REPORT_EVERY,
+    lists_6ghz, recon_path,
+};
+use wartui_proto::bus::Security;
+
+/// The daemon's clock at the first page, in Unix seconds.
+const T: i64 = 1_797_524_648;
+
+/// Synthetic BSSIDs.
+const AP1: &str = "02:00:5E:10:44:C0";
+const AP2: &str = "02:00:5E:10:44:C1";
+const AP3: &str = "02:00:5E:10:44:C2";
+const AP1_MAC: [u8; 6] = [0x02, 0x00, 0x5E, 0x10, 0x44, 0xC0];
+
+/// WPA3-SAE with CCMP-128, as `pineapd` gave it.
+const SAE: u64 = 0x200_0040_0110;
+
+/// One SSID an access point beaconed, `ssid_hex` as given, with no channel.
+fn beacon_hex(ssid_hex: &str, freq: u32, time: i64) -> Value {
+    json!({
+        "ssid": "",
+        "ssid_hex": ssid_hex,
+        "freq": freq,
+        "signal": -47,
+        "count": 28,
+        "time": time,
+        "encryption": SAE,
+        "encryption_str": "WPA3",
+    })
+}
+
+/// One SSID an access point beaconed.
+fn beacon(ssid: &str, freq: u32, time: i64) -> Value {
+    let hex: String = ssid.bytes().map(|b| format!("{b:02x}")).collect();
+    beacon_hex(&hex, freq, time)
+}
+
+/// An access point last heard at `time`.
+fn device(mac: &str, time: i64, beacons: Vec<Value>) -> Value {
+    json!({
+        "mac": mac,
+        "type": "ap",
+        "ssid": "",
+        "time": time,
+        "signal": -50,
+        "freq": 6135,
+        "channel": 37,
+        "hash": "ab12",
+        "vendor": "",
+        "packets": 99,
+        "clients": [],
+        "beacons": beacons,
+    })
+}
+
+/// A page of recon as JSON.
+fn page_json(page: u32, pages: u32, time: i64, devices: Vec<Value>) -> Value {
+    json!({ "page": page, "pagesize": 64, "pages": pages, "total": 104, "time": time,
+            "devices": devices })
+}
+
+/// A page of recon.
+fn page(page: u32, pages: u32, time: i64, devices: Vec<Value>) -> Page {
+    serde_json::from_value(page_json(page, pages, time, devices)).expect("a page")
+}
+
+/// The BSSID, SSID and frequency of each sighting.
+fn heard(sightings: &[Sighting]) -> Vec<([u8; 6], Vec<u8>, u16)> {
+    sightings
+        .iter()
+        .map(|sighting| match sighting {
+            Sighting::Wifi { bssid, ssid, freq_mhz, .. } => (*bssid, ssid.clone(), *freq_mhz),
+            Sighting::Bluetooth { .. } => panic!("a Wi-Fi sighting"),
+        })
+        .collect()
+}
+
+#[test]
+fn recon_takes_only_6_ghz_beacons_when_page_mixes_bands() {
+    let mut recon = Recon::new();
+    let taken = recon.take(&page(
+        0,
+        1,
+        T,
+        vec![
+            device(AP1, T, vec![beacon("net6", 6135, T), beacon("net5", 5180, T)]),
+            device(AP2, T, vec![beacon("net2", 2437, T)]),
+        ],
+    ));
+    assert_eq!(heard(&taken), [(AP1_MAC, b"net6".to_vec(), 6135)]);
+    let Sighting::Wifi { heard_at_ms, security, channel, rssi, rcoi, .. } = &taken[0] else {
+        panic!("a Wi-Fi sighting")
+    };
+    assert_eq!(*heard_at_ms, T * 1000, "the stamp's floor");
+    assert_eq!(*security, Security::Wpa3Psk);
+    assert_eq!(*channel, 37);
+    assert_eq!(*rssi, -47, "the beacon's signal");
+    assert_eq!(*rcoi, None);
+}
+
+#[test]
+fn recon_pushes_entry_once_when_its_time_has_not_moved() {
+    let mut recon = Recon::new();
+    let first = page(0, 1, T, vec![device(AP1, T, vec![beacon("net6", 6135, T)])]);
+    assert_eq!(recon.take(&first).len(), 1);
+    let unmoved = page(0, 1, T + 1, vec![device(AP1, T, vec![beacon("net6", 6135, T)])]);
+    assert!(recon.take(&unmoved).is_empty());
+    let moved = page(0, 1, T + 2, vec![device(AP1, T + 2, vec![beacon("net6", 6135, T + 2)])]);
+    assert_eq!(recon.take(&moved).len(), 1);
+}
+
+#[test]
+fn recon_skips_entries_older_than_watermark_when_first_page_arrives() {
+    let mut recon = Recon::new();
+    let taken = recon.take(&page(
+        0,
+        1,
+        T,
+        vec![
+            device(AP1, T - 2, vec![beacon("net6", 6135, T - 2)]),
+            device(AP2, T - 3, vec![beacon("old6", 6135, T - 3)]),
+        ],
+    ));
+    assert_eq!(recon.watermark(), Some(T - 2));
+    assert_eq!(heard(&taken), [(AP1_MAC, b"net6".to_vec(), 6135)]);
+}
+
+#[test]
+fn recon_asks_next_page_when_last_device_is_newer_than_watermark() {
+    let mut recon = Recon::new();
+    recon.begin();
+    let first = page(0, 3, T, vec![device(AP1, T, vec![]), device(AP2, T - 2, vec![])]);
+    recon.take(&first);
+    assert!(recon.next_page(&first));
+}
+
+#[test]
+fn recon_stops_paging_when_last_device_is_older_than_watermark() {
+    let mut recon = Recon::new();
+    recon.begin();
+    let first = page(0, 3, T, vec![device(AP1, T, vec![]), device(AP2, T - 3, vec![])]);
+    recon.take(&first);
+    assert!(!recon.next_page(&first));
+    // Nor past the last page, however new it is.
+    let mut recon = Recon::new();
+    let last = page(2, 3, T, vec![device(AP1, T, vec![])]);
+    recon.take(&last);
+    assert!(!recon.next_page(&last));
+}
+
+#[test]
+fn recon_stops_paging_when_max_pages_read() {
+    let mut recon = Recon::new();
+    recon.begin();
+    let pages = u32::try_from(MAX_PAGES).expect("a few") + 2;
+    let mut asked = 0;
+    for number in 0..pages {
+        let fresh = page(number, pages, T, vec![device(AP1, T, vec![])]);
+        recon.take(&fresh);
+        asked += 1;
+        if !recon.next_page(&fresh) {
+            break;
+        }
+    }
+    assert_eq!(asked, MAX_PAGES);
+    // The next poll starts its count again.
+    recon.begin();
+    let fresh = page(0, pages, T, vec![device(AP1, T, vec![])]);
+    recon.take(&fresh);
+    assert!(recon.next_page(&fresh));
+}
+
+#[test]
+fn recon_reads_hidden_ssid_as_empty_when_ssid_hex_is_empty_or_nul_filled() {
+    let mut recon = Recon::new();
+    let taken = recon.take(&page(
+        0,
+        1,
+        T,
+        vec![
+            device(AP1, T, vec![beacon_hex("", 6135, T)]),
+            device(AP2, T, vec![beacon_hex("00000000", 6155, T)]),
+        ],
+    ));
+    let ssids: Vec<_> = heard(&taken).into_iter().map(|(_, ssid, _)| ssid).collect();
+    assert_eq!(ssids, [Vec::<u8>::new(), Vec::new()]);
+}
+
+#[test]
+fn recon_skips_entry_when_mac_or_ssid_hex_is_malformed() {
+    let mut recon = Recon::new();
+    let taken = recon.take(&page(
+        0,
+        1,
+        T,
+        vec![
+            device("02:00:5E:10:44", T, vec![beacon("short", 6135, T)]),
+            device(AP1, T, vec![beacon_hex("6e6", 6135, T), beacon_hex("zz", 6135, T)]),
+            device(AP2, T, vec![beacon("net6", 6135, T)]),
+        ],
+    ));
+    assert_eq!(heard(&taken).len(), 1);
+}
+
+#[test]
+fn recon_forgets_entries_when_older_than_30_s() {
+    let mut recon = Recon::new();
+    recon.take(&page(0, 1, T, vec![device(AP1, T, vec![beacon("net6", 6135, T)])]));
+    assert_eq!(recon.remembered(), 1);
+    recon.take(&page(0, 1, T + FORGET_AFTER_S, vec![]));
+    assert_eq!(recon.remembered(), 1, "30 s behind is kept");
+    recon.take(&page(0, 1, T + FORGET_AFTER_S + 1, vec![]));
+    assert_eq!(recon.remembered(), 0);
+}
+
+#[test]
+fn recon_pushes_nothing_again_when_unmoved_entry_is_forgotten() {
+    // Recon lists a network long after it was last heard, and an idle page 0 still shows it.
+    let mut recon = Recon::new();
+    let heard = |now| page(0, 1, now, vec![device(AP1, T, vec![beacon("net6", 6135, T)])]);
+    assert_eq!(recon.take(&heard(T)).len(), 1);
+    for later in 1..=2 * FORGET_AFTER_S {
+        assert!(recon.take(&heard(T + later)).is_empty(), "pushed again {later} s later");
+    }
+    assert_eq!(recon.remembered(), 0);
+}
+
+#[test]
+fn recon_derives_channel_from_frequency_when_beacon_has_no_channel() {
+    let mut recon = Recon::new();
+    let mut lone = beacon("net6", 5955, T);
+    lone["channel"] = Value::Null;
+    let taken = recon.take(&page(
+        0,
+        1,
+        T,
+        vec![
+            device(AP1, T, vec![lone]),
+            device(AP2, T, vec![beacon("ch2", 5935, T)]),
+            device(AP3, T, vec![beacon("ch233", 7115, T)]),
+        ],
+    ));
+    let channels: Vec<u16> = taken
+        .iter()
+        .map(|sighting| match sighting {
+            Sighting::Wifi { channel, .. } => *channel,
+            Sighting::Bluetooth { .. } => 0,
+        })
+        .collect();
+    assert_eq!(channels, [1, 2, 233]);
+}
+
+#[test]
+fn security_maps_each_observed_bitmask_onto_node_token() {
+    // What `pineapd`'s detailed string called each value seen on the bench.
+    let observed = [
+        (0x0, "[OPEN]", Security::Open),
+        (0x2_0040_0108, "[WPA2-802.1X-CCMP128]", Security::Wpa2Enterprise),
+        (0x4_0040_0108, "[WPA2-PSK-CCMP128]", Security::Wpa2Psk),
+        (0x4_0050_0048, "[WPA2-PSK-TKIP+CCMP128]", Security::Wpa2Psk),
+        (0x4_0050_004c, "[WPA2-PSK-TKIP+CCMP128 WPA1-PSK-TKIP+CCMP128]", Security::WpaWpa2Psk),
+        (0x20_0040_0108, "[WPA2-802.1X_SHA256-CCMP128]", Security::Wpa2Enterprise),
+        (0x200_0040_0110, "[WPA3-SAE-CCMP128]", Security::Wpa3Psk),
+        (0x204_0040_0118, "[WPA3-PSK+SAE-CCMP128 WPA2-PSK+SAE-CCMP128]", Security::Wpa2Wpa3Psk),
+    ];
+    for (bits, called, token) in observed {
+        assert_eq!(security(bits, false), token, "{called}");
+    }
+}
+
+#[test]
+fn security_gives_undefined_when_6_ghz_entry_has_no_bits() {
+    assert_eq!(security(0, true), Security::Undefined);
+    assert_eq!(security(0, false), Security::Open);
+}
+
+#[test]
+fn security_gives_undefined_when_akm_is_unknown() {
+    // WPA3 with an AKM bit never seen, as OWE or Suite B would be.
+    assert_eq!(security((1 << 4) | (1 << 8) | (1 << 45), true), Security::Undefined);
+    assert_eq!(security(1 << 8, false), Security::Undefined, "a cipher alone");
+    assert_eq!(security((1 << 1) | (1 << 5), false), Security::Wep);
+}
+
+/// A daemon on a socket in a temp directory that answers one request with `answer`, and hands back
+/// the request it read.
+fn listening(answer: Vec<u8>) -> (tempfile::TempDir, Api, thread::JoinHandle<String>) {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let socket = dir.path().join("api.sock");
+    let listener = UnixListener::bind(&socket).expect("listening");
+    let served = thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("a connection");
+        let mut reader = BufReader::new(stream);
+        let mut request = String::new();
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).expect("a line") == 0 || line == "\r\n" {
+                break;
+            }
+            request.push_str(&line);
+        }
+        let mut stream = reader.into_inner();
+        // A cap that cuts the answer short closes before reading it all.
+        let _ = stream.write_all(&answer);
+        request
+    });
+    (dir, Api::at(socket), served)
+}
+
+#[test]
+fn api_reads_body_when_daemon_answers_http_1_0() {
+    let body = br#"{"page":0,"pages":1,"time":1,"devices":[]}"#;
+    let mut answer = format!(
+        "HTTP/1.0 200 OK\r\nContent-Type: text/json\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    )
+    .into_bytes();
+    answer.extend_from_slice(body);
+    let (_dir, mut api, served) = listening(answer);
+    let got = api.get(&recon_path(0)).expect("an answer");
+    assert_eq!(got, Answer { status: 200, body: body.to_vec() });
+    let request = served.join().expect("served");
+    assert!(
+        request.starts_with(
+            "GET /api/recon/wifi/devices?type=ap&pagesize=64&page=0 HTTP/1.0\r\nHost: localhost\r\n"
+        ),
+        "{request}"
+    );
+}
+
+#[test]
+fn api_errs_when_status_is_not_2xx() {
+    let (_dir, mut api, served) = listening(b"HTTP/1.0 404 Not Found\r\n\r\nnot here".to_vec());
+    assert!(api.get(INTERFACES).is_err());
+    served.join().expect("served");
+    let (_dir, mut api, served) = listening(b"garbage".to_vec());
+    assert_eq!(api.get(INTERFACES).expect_err("no status").kind(), io::ErrorKind::InvalidData);
+    served.join().expect("served");
+}
+
+#[test]
+fn api_errs_when_body_exceeds_cap() {
+    let mut answer = b"HTTP/1.0 200 OK\r\n\r\n".to_vec();
+    answer.resize(ANSWER_CAP + 1, b' ');
+    let (_dir, mut api, served) = listening(answer);
+    assert_eq!(api.get(INTERFACES).expect_err("over the cap").kind(), io::ErrorKind::InvalidData);
+    served.join().expect("served");
+}
+
+#[test]
+fn lists_6ghz_finds_channel_when_iw_lists_one_enabled() {
+    let channels = "Band 4:\n\t* 5955 MHz [1] \n\t  Maximum TX power: 12.0 dBm\n\t  No IR\n";
+    assert!(lists_6ghz(channels));
+    let info = "\t\tFrequencies:\n\t\t\t* 5955.0 MHz [1] (12.0 dBm) (no IR)\n";
+    assert!(lists_6ghz(info));
+    assert!(!lists_6ghz("\t* 5955 MHz [1] (disabled)\n\t* 5180 MHz [36] \n"));
+    assert!(!lists_6ghz("\t* 2412 MHz [1] \n"));
+    assert!(!lists_6ghz(""));
+}
+
+/// What the fake daemon answers each path with, and what it was asked.
+#[derive(Default)]
+struct Answers {
+    /// Not answering at all.
+    down: bool,
+    bodies: HashMap<String, Value>,
+    asked: Vec<String>,
+}
+
+/// The fake daemon, shared with the test.
+#[derive(Clone, Default)]
+struct FakeDaemon(Rc<RefCell<Answers>>);
+
+impl FakeDaemon {
+    fn answer(&self, path: &str, body: Value) {
+        self.0.borrow_mut().bodies.insert(path.to_owned(), body);
+    }
+
+    fn down(&self, down: bool) {
+        self.0.borrow_mut().down = down;
+    }
+
+    fn asked(&self) -> usize {
+        self.0.borrow().asked.len()
+    }
+}
+
+impl Daemon for FakeDaemon {
+    fn get(&mut self, path: &str) -> io::Result<Answer> {
+        let mut answers = self.0.borrow_mut();
+        answers.asked.push(path.to_owned());
+        if answers.down {
+            return Err(io::ErrorKind::ConnectionRefused.into());
+        }
+        Ok(match answers.bodies.get(path) {
+            Some(body) => Answer { status: 200, body: body.to_string().into_bytes() },
+            None => Answer { status: 404, body: Vec::new() },
+        })
+    }
+}
+
+/// `iw`, listing each phy's channels.
+#[derive(Clone)]
+struct Iw(HashMap<&'static str, &'static str>);
+
+impl Shell for Iw {
+    fn output(&mut self, argv: &[&str]) -> io::Result<Option<String>> {
+        match argv {
+            ["iw", "phy", phy, "channels"] => Ok(self.0.get(phy).map(|&text| text.to_owned())),
+            _ => Err(io::ErrorKind::NotFound.into()),
+        }
+    }
+
+    fn restart(&mut self, _: &[&str], _: bool) -> io::Result<()> {
+        panic!("the source restarts nothing")
+    }
+
+    fn exists(&mut self, _: &str) -> bool {
+        false
+    }
+
+    fn write(&mut self, _: &str, _: &str) -> io::Result<()> {
+        panic!("the source writes nothing")
+    }
+}
+
+const PHY0: &str = "Band 1:\n\t* 2412 MHz [1] \n\t  Maximum TX power: 20.0 dBm\n";
+const PHY1: &str = "Band 2:\n\t* 5180 MHz [36] \n\
+                    Band 4:\n\t* 5955 MHz [1] \n\t  Maximum TX power: 12.0 dBm\n\t  No IR\n";
+
+/// The Pager's radios as `iw` lists them: the MT7628 with no 6 GHz, the MT7921U with it.
+fn pager_iw() -> Iw {
+    Iw(HashMap::from([("phy0", PHY0), ("phy1", PHY1)]))
+}
+
+/// A sysfs with `phy0` and `phy1`, `wlan0mon` on the first and `wlan1mon` on the second.
+fn sysfs() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    for phy in ["phy0", "phy1"] {
+        std::fs::create_dir_all(dir.path().join("class/ieee80211").join(phy)).expect("a phy");
+    }
+    for (device, phy) in [("wlan0mon", "phy0"), ("wlan1mon", "phy1")] {
+        let at = dir.path().join("class/net").join(device).join("phy80211");
+        std::fs::create_dir_all(&at).expect("an interface");
+        std::fs::write(at.join("name"), format!("{phy}\n")).expect("its phy");
+    }
+    dir
+}
+
+/// The interfaces `pineapd` runs, as the daemon lists them.
+fn interfaces(bands_1: &str, disabled_1: bool) -> Value {
+    json!([
+        {"device": "wlan0mon", "disable": false, "bands": "2,5,6", "primary": false},
+        {"device": "wlan1mon", "disable": disabled_1, "bands": bands_1, "primary": true,
+         "inject": true, "hop": true, "hopspeed": "fast", "chantype": "max"},
+    ])
+}
+
+/// A source over a Pager whose `pineapd` hops 6 GHz on `wlan1mon`, its run wanting it.
+struct Bench {
+    feed: SightingFeed,
+    daemon: FakeDaemon,
+    poller: Poller<FakeDaemon, Iw>,
+    now: Instant,
+    _sysfs: tempfile::TempDir,
+}
+
+impl Bench {
+    fn new(iw: Iw) -> Self {
+        let sysfs = sysfs();
+        let daemon = FakeDaemon::default();
+        daemon.answer(INTERFACES, interfaces("2,5,6", false));
+        daemon.answer(&recon_path(0), page_json(0, 1, T, vec![]));
+        let feed = SightingFeed::new(PagerWifi::info());
+        feed.set_scanning(true);
+        let poller = Poller::new(feed.clone(), daemon.clone(), iw, sysfs.path());
+        Self { feed, daemon, poller, now: Instant::now(), _sysfs: sysfs }
+    }
+
+    /// One step, `after` the last, the wall clock half a second past the daemon's `T`.
+    fn step(&mut self, after: Duration) -> SourceState {
+        self.now += after;
+        self.poller.step(self.now, T * 1000 + 500)
+    }
+}
+
+#[test]
+fn pager_wifi_pushes_sightings_and_runs_when_daemon_answers() {
+    let mut bench = Bench::new(pager_iw());
+    let older = vec![beacon("net6", 6135, T - 1), beacon("net5", 5180, T - 1)];
+    bench.daemon.answer(&recon_path(0), page_json(0, 2, T, vec![device(AP1, T - 1, older)]));
+    bench.daemon.answer(
+        &recon_path(1),
+        page_json(1, 2, T, vec![device(AP2, T - 2, vec![beacon_hex("", 6155, T - 2)])]),
+    );
+    assert_eq!(bench.step(Duration::ZERO), SourceState::Running);
+    let drained = bench.feed.drain();
+    assert_eq!(drained.state, SourceState::Running);
+    assert_eq!(drained.refused, 0, "0.5 s and 2.5 s old are within the limit");
+    let heard = heard(&drained.sightings);
+    assert_eq!(heard.len(), 2, "both pages read, 6 GHz alone taken");
+    assert_eq!(heard[0], (AP1_MAC, b"net6".to_vec(), 6135));
+    assert_eq!(heard[1].1, Vec::<u8>::new(), "hidden");
+}
+
+#[test]
+fn pager_wifi_reports_radio_off_when_three_polls_fail() {
+    let mut bench = Bench::new(pager_iw());
+    bench.daemon.down(true);
+    let states: Vec<_> = (0..4).map(|_| bench.step(Duration::from_secs(1))).collect();
+    assert_eq!(
+        states,
+        [SourceState::Running, SourceState::Running, SourceState::RadioOff, SourceState::RadioOff]
+    );
+    assert_eq!(bench.feed.drain().state, SourceState::RadioOff);
+    // A daemon that answers again is running again.
+    bench.daemon.down(false);
+    assert_eq!(bench.step(Duration::from_secs(1)), SourceState::Running);
+    assert_eq!(bench.feed.drain().state, SourceState::Running);
+
+    // An answer that is not the JSON expected fails as well.
+    let mut bench = Bench::new(pager_iw());
+    bench.daemon.answer(&recon_path(0), json!({"error": "busy"}));
+    let states: Vec<_> = (0..3).map(|_| bench.step(Duration::from_secs(1))).collect();
+    assert_eq!(states[2], SourceState::RadioOff);
+}
+
+#[test]
+fn pager_wifi_reports_radio_off_when_no_interface_hops_6_ghz() {
+    for (bands, disabled) in [("2,5", false), ("2,5,6", true)] {
+        let mut bench = Bench::new(pager_iw());
+        // `wlan0mon` lists 6 GHz too, but its radio has none.
+        bench.daemon.answer(INTERFACES, interfaces(bands, disabled));
+        assert_eq!(bench.step(Duration::ZERO), SourceState::RadioOff, "{bands} {disabled}");
+        let asked = bench.daemon.asked();
+        assert_eq!(bench.step(Duration::from_secs(1)), SourceState::RadioOff);
+        assert_eq!(bench.daemon.asked(), asked, "no poll, and no check before it is due");
+        // Turned on in `pineapd`, it is picked up at the next check.
+        bench.daemon.answer(INTERFACES, interfaces("2,5,6", false));
+        assert_eq!(bench.step(CHECK_EVERY), SourceState::Running);
+    }
+}
+
+#[test]
+fn pager_wifi_reports_absent_when_no_phy_has_6_ghz() {
+    let no_six = "Band 2:\n\t* 5180 MHz [36] \n\t* 5955 MHz [1] (disabled)\n";
+    let mut bench = Bench::new(Iw(HashMap::from([("phy0", PHY0), ("phy1", no_six)])));
+    assert_eq!(bench.step(Duration::ZERO), SourceState::Absent);
+    assert_eq!(bench.daemon.asked(), 0, "nothing to ask the daemon for");
+    assert_eq!(bench.feed.drain().state, SourceState::Absent);
+}
+
+#[test]
+fn pager_wifi_reports_off_when_run_does_not_want_it() {
+    let mut bench = Bench::new(pager_iw());
+    bench.feed.set_scanning(false);
+    assert_eq!(bench.step(Duration::ZERO), SourceState::Off);
+    let drained = bench.feed.drain();
+    assert_eq!((drained.state, drained.reports), (SourceState::Off, 1));
+    assert_eq!(bench.daemon.asked(), 0);
+    // Said again at least every few seconds, and not at every step.
+    bench.step(Duration::from_secs(1));
+    assert_eq!(bench.feed.drain().reports, 1);
+    bench.step(REPORT_EVERY);
+    assert_eq!(bench.feed.drain().reports, 2);
+}
+
+#[test]
+fn pager_wifi_starts_a_new_watermark_when_a_run_starts_again() {
+    let mut bench = Bench::new(pager_iw());
+    bench.step(Duration::ZERO);
+    bench.feed.set_scanning(false);
+    bench.step(Duration::from_secs(1));
+    // Heard between the runs, before the next one's first page.
+    let between = vec![device(AP1, T + 5, vec![beacon("net6", 6135, T + 5)])];
+    bench.daemon.answer(&recon_path(0), page_json(0, 1, T + 10, between));
+    bench.feed.set_scanning(true);
+    bench.step(Duration::from_secs(1));
+    assert!(bench.feed.drain().sightings.is_empty());
+}
+
+#[test]
+fn pager_wifi_stops_its_thread_when_dropped() {
+    let feed = SightingFeed::new(PagerWifi::info());
+    // Never answering, so its thread has only its own wait to leave.
+    struct Silent;
+    impl Daemon for Silent {
+        fn get(&mut self, _: &str) -> io::Result<Answer> {
+            Err(io::ErrorKind::ConnectionRefused.into())
+        }
+    }
+    let source = PagerWifi::spawn(feed.clone(), Silent, Iw(HashMap::new()));
+    let began = Instant::now();
+    while feed.drain().reports == 0 {
+        assert!(began.elapsed() < Duration::from_secs(5), "a first report");
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(source.feed().id(), feed.id());
+    let dropping = Instant::now();
+    drop(source);
+    assert!(dropping.elapsed() < Duration::from_secs(1), "{:?}", dropping.elapsed());
+}
+
+#[test]
+fn pager_wifi_names_itself_the_pagers_6_ghz_source() {
+    let info = PagerWifi::info();
+    assert_eq!(info.id, wartui_pager::source::PAGER_WIFI);
+    assert_eq!(info.kind, wartui_core::record::SourceKind::Pager);
+    assert_eq!(info.radio, wartui_core::record::SourceRadio::Wifi);
+    assert_eq!(info.capabilities, "6 GHz");
+    assert_eq!(info.max_age, wartui_core::source::DEFAULT_MAX_AGE);
+    assert_eq!(info.name, "pineapd");
+}

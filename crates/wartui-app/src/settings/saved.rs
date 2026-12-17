@@ -97,6 +97,9 @@ pub struct SettingsEdit {
     /// What the Pager's screen does, from the Pager app, or `None` to keep what is stored: no other
     /// front end has a row for it.
     pub pager_screen: Option<PagerScreen>,
+    /// Whether a capture takes the Pager's 6 GHz Wi-Fi sightings, from the Pager app, or `None` to
+    /// keep what is stored: no other front end has a row for it.
+    pub pager_wifi_6ghz: Option<bool>,
     /// The keys as typed, which are trimmed before they are saved.
     pub api_keys: ApiKeys,
     /// The list in force, which is saved and not sent.
@@ -433,6 +436,10 @@ impl State {
             Some(screen) if screen != self.saved.pager.screen() => pager_screen_key(screen),
             _ => self.saved.pager.screen,
         };
+        let wifi_6ghz = match edit.pager_wifi_6ghz {
+            Some(on) if on != self.saved.pager.wifi_6ghz() => wifi_6ghz_key(on),
+            _ => self.saved.pager.wifi_6ghz,
+        };
         let written = Config {
             excluded_ssids: edit.excluded_ssids.clone(),
             bridge: Bridge {
@@ -442,7 +449,7 @@ impl State {
                 ..Bridge::default()
             },
             gps: Gps { rate_hz, wait_for_fix },
-            pager: Pager { screen },
+            pager: Pager { screen, wifi_6ghz },
             api_keys: edit.api_keys.trimmed(),
         };
         self.prepare(written)
@@ -498,6 +505,11 @@ const fn pager_screen_key(screen: PagerScreen) -> Option<PagerScreen> {
         PagerScreen::Normal => None,
         PagerScreen::AwakeDimmed | PagerScreen::AwakeFull => Some(screen),
     }
+}
+
+/// `[pager] wifi-6ghz` as written for `on`: absent for off.
+const fn wifi_6ghz_key(on: bool) -> Option<bool> {
+    if on { Some(true) } else { None }
 }
 
 /// What `[device] link` says once `link` is saved over `saved`: absent stays absent for USB,

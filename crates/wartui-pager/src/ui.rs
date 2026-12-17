@@ -57,9 +57,11 @@
 //! WiFi capture, below the link, so one A starts a capture.
 //!
 //! On Settings, up and down move between rows and left and right step the row, as
-//! `wartui_app::settings::form::Form::step` does. The first row, `screen`, is the Pager's alone and
-//! so is no row of the shared form: the screen holds its edited value, and [`UiState::pager_screen`]
-//! the one in force, which `crate::steer` moves once an apply goes through. The GPS screen asks the
+//! `wartui_app::settings::form::Form::step` does. The first two rows, `screen` and `6 GHz Wi-Fi`,
+//! are the Pager's alone and so are no rows of the shared form: the screen holds their edited
+//! values. [`UiState::pager_screen`] holds the screen in force, which `crate::steer` moves once an
+//! apply goes through. `6 GHz Wi-Fi` is in force from the next capture's start, which reads it from
+//! the saved settings. The GPS screen asks the
 //! session for the receiver's sky as it opens and stops asking as it closes ([`Effect::ShowSky`]),
 //! as the terminal's GPS modal does.
 //!
@@ -142,6 +144,8 @@ pub enum Screen {
     Settings {
         /// The `screen` row: what the Pager's screen does once applied.
         screen: PagerScreen,
+        /// The `6 GHz Wi-Fi` row: whether the next capture takes the Pager's 6 GHz sightings.
+        wifi_6ghz: bool,
         /// The rows every front end has.
         form: Box<Form>,
         /// The row under the cursor, an index into [`ROWS`].
@@ -412,14 +416,18 @@ const MENU_STOP: usize = 4;
 pub enum SettingsRow {
     /// What the Pager's screen does while wartui runs, which no other front end has.
     Screen,
+    /// Whether the next capture takes the Pager's own 6 GHz Wi-Fi sightings, which no other front
+    /// end has.
+    Wifi6,
     /// A row of the form every front end shares.
     Shared(Row),
 }
 
 /// The settings screen's rows, in order: the Pager's own first. The API keys and the excluded
 /// SSIDs are not shown: the form carries them through from its seed.
-pub const ROWS: [SettingsRow; 11] = [
+pub const ROWS: [SettingsRow; 12] = [
     SettingsRow::Screen,
+    SettingsRow::Wifi6,
     SettingsRow::Shared(Row::Pool),
     SettingsRow::Shared(Row::Planner),
     SettingsRow::Shared(Row::SparseNodes),
@@ -863,11 +871,19 @@ impl UiState {
                 *cursor = moved;
                 return redraw_if(changed);
             }
-            (Screen::Settings { screen, form, cursor }, Buttons::LEFT | Buttons::RIGHT) => {
+            (
+                Screen::Settings { screen, wifi_6ghz, form, cursor },
+                Buttons::LEFT | Buttons::RIGHT,
+            ) => {
                 let next = button == Buttons::RIGHT;
                 match ROWS.get(*cursor) {
                     Some(SettingsRow::Screen) => {
                         *screen = step_pager_screen(*screen, next);
+                        return Effect::Redraw;
+                    }
+                    // Two values, so either way is the other one.
+                    Some(SettingsRow::Wifi6) => {
+                        *wifi_6ghz = !*wifi_6ghz;
                         return Effect::Redraw;
                     }
                     Some(&SettingsRow::Shared(row)) => {

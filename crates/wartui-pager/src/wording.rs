@@ -679,6 +679,25 @@ pub const fn pager_screen(screen: PagerScreen) -> &'static str {
     }
 }
 
+/// The `6 GHz Wi-Fi` row's label.
+pub const WIFI_6GHZ_ROW: &str = "6 GHz Wi-Fi";
+
+/// A switch's value, as a row and its notice say it.
+#[must_use]
+pub const fn on_off(on: bool) -> &'static str {
+    if on { "on" } else { "off" }
+}
+
+/// The Pager's own rows an apply moved, for its notice.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Moved {
+    /// What the Pager's screen does now, when the `screen` row moved.
+    pub screen: Option<PagerScreen>,
+    /// Whether the next capture takes the Pager's 6 GHz sightings, when the `6 GHz Wi-Fi` row
+    /// moved.
+    pub wifi_6ghz: Option<bool>,
+}
+
 /// A shared settings row's label.
 #[must_use]
 pub const fn row(row: Row) -> &'static str {
@@ -699,7 +718,7 @@ pub const fn row(row: Row) -> &'static str {
 /// A shared settings row's value, or `None` while the row is locked.
 #[must_use]
 pub fn row_value(form: &Form, row: Row) -> Option<String> {
-    let on_off = |on: bool| if on { "on" } else { "off" }.to_owned();
+    let switch = |on: bool| on_off(on).to_owned();
     match row {
         Row::Pool => form.pool().map(|pool| pool.to_string()),
         Row::Planner => form.planner().map(|settings| settings.planner.to_string()),
@@ -708,11 +727,11 @@ pub fn row_value(form: &Form, row: Row) -> Option<String> {
             .filter(|settings| settings.planner == wartui_proto::plan::Planner::Weighted)
             .map(|settings| settings.sparse_nodes.to_string()),
         Row::Fan => form.fan().map(|duty| duty.to_string()),
-        Row::WardriveEsp => form.wardrive_esp().map(on_off),
-        Row::RememberBridge => Some(on_off(form.remember_bridge())),
-        Row::WaitForFix => Some(on_off(form.wait_for_fix())),
+        Row::WardriveEsp => form.wardrive_esp().map(switch),
+        Row::RememberBridge => Some(switch(form.remember_bridge())),
+        Row::WaitForFix => Some(switch(form.wait_for_fix())),
         Row::GpsRate => Some(format!("{} Hz", form.gps_rate())),
-        Row::SdLog => form.sd_log().map(on_off),
+        Row::SdLog => form.sd_log().map(switch),
         Row::SdSpeed => form.sd_speed().map(|speed| speed.to_string()),
     }
 }
@@ -728,10 +747,10 @@ pub const fn lock(lock: Lock) -> &'static str {
     }
 }
 
-/// The notice once `edit` is in force: what went to the device, what the Pager's screen does now
-/// when `screen` says it moved, and where the file was saved or why it was not.
+/// The notice once `edit` is in force: what went to the device, what the Pager's own rows do now
+/// when `moved` says they moved, and where the file was saved or why it was not.
 #[must_use]
-pub fn applied(edit: &SettingsEdit, screen: Option<PagerScreen>, applied: &Applied) -> String {
+pub fn applied(edit: &SettingsEdit, moved: Moved, applied: &Applied) -> String {
     let mut text = match edit.pool {
         Some(pool) => format!("channels {pool} sent to the device"),
         None => "settings applied".to_owned(),
@@ -764,7 +783,7 @@ pub fn applied(edit: &SettingsEdit, screen: Option<PagerScreen>, applied: &Appli
     if let Some(rate) = edit.gps_rate {
         let _ = write!(text, "; gps {rate} Hz");
     }
-    if let Some(screen) = screen {
+    if let Some(screen) = moved.screen {
         let _ = write!(text, "; screen {}", pager_screen(screen));
     }
     match applied.remember {
@@ -777,6 +796,10 @@ pub fn applied(edit: &SettingsEdit, screen: Option<PagerScreen>, applied: &Appli
             // The row lives only in the file, so it changes nothing unless the save lands.
             if applied.wait_for_fix_moved {
                 text.push_str("; gps wait from the next launch");
+            }
+            // The row lives only in the file too, and a capture reads it as it starts.
+            if let Some(on) = moved.wifi_6ghz {
+                let _ = write!(text, "; 6 GHz Wi-Fi {} from the next capture", on_off(on));
             }
             let _ = write!(text, "; saved to {place}");
         }

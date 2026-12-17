@@ -889,7 +889,8 @@ fn ui_state_keeps_settings_open_with_edits_when_engine_is_busy() {
     drop(rx);
     let mut ui = settings_open(&snapshot, &controls);
     // The screen, which is the Pager's own, then the channels, which go to the engine.
-    press(&mut ui, &[Buttons::RIGHT, Buttons::DOWN, Buttons::RIGHT], Some(&view(&snapshot)));
+    let keys = [Buttons::RIGHT, Buttons::DOWN, Buttons::DOWN, Buttons::RIGHT];
+    press(&mut ui, &keys, Some(&view(&snapshot)));
     let edited = ui.screen.clone();
     steer(&mut ui, Effect::Apply, &controls, &snapshot);
     assert_eq!(ui.screen, edited, "the edits stay for another A");
@@ -902,12 +903,71 @@ fn ui_state_cancels_settings_when_b_is_pressed() {
     let snapshot = unlocked();
     let (controls, mut rx) = controls(Settings::default());
     let mut ui = settings_open(&snapshot, &controls);
-    press(&mut ui, &[Buttons::RIGHT, Buttons::DOWN, Buttons::RIGHT], Some(&view(&snapshot)));
+    let keys = [Buttons::RIGHT, Buttons::DOWN, Buttons::RIGHT, Buttons::DOWN, Buttons::RIGHT];
+    press(&mut ui, &keys, Some(&view(&snapshot)));
     assert_eq!(ui.on_button(Buttons::B, Some(&view(&snapshot))), Effect::Redraw);
     assert_eq!(ui.screen, Screen::Menu { cursor: MENU_SETTINGS });
     assert!(sent(&mut rx).is_empty());
     assert_eq!(ui.pager_screen, PagerScreen::Normal);
-    assert_eq!(screen_row(&settings_open(&snapshot, &controls)), PagerScreen::Normal, "dropped");
+    let reopened = settings_open(&snapshot, &controls);
+    assert_eq!(screen_row(&reopened), PagerScreen::Normal, "dropped");
+    assert!(!wifi_6ghz_row(&reopened), "dropped");
+}
+
+/// The `6 GHz Wi-Fi` row's value on the settings `ui` has up.
+fn wifi_6ghz_row(ui: &UiState) -> bool {
+    let Screen::Settings { wifi_6ghz, .. } = &ui.screen else { panic!("settings open") };
+    *wifi_6ghz
+}
+
+#[test]
+fn ui_state_steps_wifi_6ghz_row_when_left_or_right_is_pressed() {
+    let snapshot = unlocked();
+    let (controls, _rx) = controls(Settings::default());
+    let mut ui = settings_open(&snapshot, &controls);
+    assert!(!wifi_6ghz_row(&ui), "absent is off");
+    assert_eq!(ui.on_button(Buttons::DOWN, Some(&view(&snapshot))), Effect::Redraw);
+    let mut seen = Vec::new();
+    for button in [Buttons::RIGHT, Buttons::RIGHT, Buttons::LEFT] {
+        assert_eq!(ui.on_button(button, Some(&view(&snapshot))), Effect::Redraw);
+        seen.push(wifi_6ghz_row(&ui));
+    }
+    assert_eq!(seen, [true, false, true]);
+    assert_eq!(screen_row(&ui), PagerScreen::Normal, "the screen row stays");
+}
+
+#[test]
+fn ui_state_saves_wifi_6ghz_for_the_next_capture_when_settings_are_applied() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let snapshot = unlocked();
+    let (controls, mut rx) = controls(kept_in(&dir, "wartui.toml"));
+    let mut ui = settings_open(&snapshot, &controls);
+    press(&mut ui, &[Buttons::DOWN, Buttons::RIGHT], Some(&view(&snapshot)));
+    steer(&mut ui, Effect::Apply, &controls, &snapshot);
+
+    assert_eq!(controls.settings().saved().pager.wifi_6ghz, Some(true));
+    assert!(sent(&mut rx).is_empty(), "nothing goes to the engine");
+    assert_eq!(ui.pager_screen, PagerScreen::Normal, "the screen is unmoved");
+    let notice = ui.notice(Some(snapshot.now_ms)).expect("a notice");
+    assert!(
+        notice.starts_with("settings applied; 6 GHz Wi-Fi on from the next capture; saved to "),
+        "{notice}"
+    );
+
+    // Opened again, the row holds what was saved, and an unmoved apply leaves it out.
+    let mut ui = reopened(ui, &snapshot, &controls);
+    assert!(wifi_6ghz_row(&ui));
+    steer(&mut ui, Effect::Apply, &controls, &snapshot);
+    let notice = ui.notice(Some(snapshot.now_ms)).expect("a notice");
+    assert!(!notice.contains("6 GHz"), "{notice}");
+
+    // And off again: the key drops out.
+    let mut ui = reopened(ui, &snapshot, &controls);
+    press(&mut ui, &[Buttons::DOWN, Buttons::LEFT], Some(&view(&snapshot)));
+    steer(&mut ui, Effect::Apply, &controls, &snapshot);
+    assert_eq!(controls.settings().saved().pager.wifi_6ghz, None);
+    let notice = ui.notice(Some(snapshot.now_ms)).expect("a notice");
+    assert!(notice.contains("; 6 GHz Wi-Fi off from the next capture"), "{notice}");
 }
 
 /// The `screen` row's value on the settings `ui` has up.

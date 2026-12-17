@@ -1,9 +1,9 @@
 //! The settings an operator wants to stop typing every run, and the rules any stored copy follows.
 //!
 //! [`Config`] is everything the settings hold: the excluded SSIDs, the `[device]` remembered and
-//! the link that reaches it, the `[gps]` rate and wait, the `[pager]` app's screen, and the
-//! `[api-keys]`. Every table denies unknown fields, so a typo is caught rather than silently
-//! ignored.
+//! the link that reaches it, the `[gps]` rate and wait, the `[pager]` app's screen and 6 GHz
+//! source, and the `[api-keys]`. Every table denies unknown fields, so a typo is caught rather than
+//! silently ignored.
 //!
 //! **The operator's own decision**, so a mistake is refused rather than absorbed: [`parse`]
 //! refuses an unknown key or an out-of-range value and says which, and [`load`] names the store
@@ -157,13 +157,17 @@ impl Gps {
 }
 
 /// The `[pager]` table: what `wartui-pager` does on the WiFi Pineapple Pager, and nothing any other
-/// front end reads. `screen` absent means [`PagerScreen::Normal`]. It sits in the one schema so the
-/// terminal reads a file the Pager wrote, and a save from any front end keeps it.
+/// front end reads. `screen` absent means [`PagerScreen::Normal`], and `wifi-6ghz` absent means off.
+/// It sits in the one schema so the terminal reads a file the Pager wrote, and a save from any
+/// front end keeps it.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Pager {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screen: Option<PagerScreen>,
+    /// Whether a capture takes the Pager's own 6 GHz Wi-Fi sightings, from its next start.
+    #[serde(default, rename = "wifi-6ghz", skip_serializing_if = "Option::is_none")]
+    pub wifi_6ghz: Option<bool>,
 }
 
 impl Pager {
@@ -173,9 +177,15 @@ impl Pager {
         self.screen.unwrap_or_default()
     }
 
+    /// Whether a capture takes the Pager's own 6 GHz Wi-Fi sightings: absent means off.
+    #[must_use]
+    pub fn wifi_6ghz(&self) -> bool {
+        self.wifi_6ghz.unwrap_or(false)
+    }
+
     /// Whether no key is set, so [`serialize`] writes no `[pager]` table at all.
     fn is_empty(&self) -> bool {
-        self.screen.is_none()
+        self.screen.is_none() && self.wifi_6ghz.is_none()
     }
 }
 

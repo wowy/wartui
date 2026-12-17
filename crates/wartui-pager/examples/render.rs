@@ -100,13 +100,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         receiver.status = ReceiverStatus::Failed { reason: POISON.to_owned() };
     }
     let waiting = View { awaiting_fix: true, ..fleet.clone() };
-    let settings = |screen, cursor| {
+    let settings_with = |screen, wifi_6ghz, cursor| {
         UiState::at(Screen::Settings {
             screen,
+            wifi_6ghz,
             form: Box::new(Form::open(&fleet, &Settings::default())),
             cursor,
         })
     };
+    let settings = |screen, cursor| settings_with(screen, false, cursor);
     let slot = Slot::from_u8(2).ok_or("a slot")?;
     let confirm = UiState::at(Screen::PowerCycle { index: 2, slot, label: "N3".to_owned() });
     let mut noticed = UiState::at(Screen::Fleet { selected: 2 });
@@ -126,7 +128,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let edit =
         SettingsEdit { fan: Some(wartui_proto::fan::FanDuty::FULL), ..SettingsEdit::default() };
-    unsaved_applied.say(wording::applied(&edit, None, &store_failed), Some(fleet.now_ms));
+    let moved = wording::Moved::default();
+    unsaved_applied.say(wording::applied(&edit, moved, &store_failed), Some(fleet.now_ms));
     let mut busy = settings(PagerScreen::Normal, 0);
     busy.say(wording::ENGINE_BUSY.to_owned(), Some(fleet.now_ms));
     let summary = UiState::at(Screen::Summary(Summary {
@@ -339,6 +342,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("settings-awake-dimmed", settings(PagerScreen::AwakeDimmed, 0), Some(&fleet)),
         ("settings-awake-full", settings(PagerScreen::AwakeFull, 0), Some(&fleet)),
         ("settings-next-row", settings(PagerScreen::AwakeDimmed, 1), Some(&fleet)),
+        ("settings-wifi-6ghz", settings_with(PagerScreen::Normal, true, 1), Some(&fleet)),
         ("settings-scrolled", settings(PagerScreen::Normal, ROWS.len() - 1), Some(&fleet)),
         ("settings-busy", busy, Some(&fleet)),
         ("gps", UiState::at(Screen::Gps), Some(&sky)),
