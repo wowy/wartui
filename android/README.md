@@ -424,6 +424,8 @@ page holds the choices.
 - **The saved streets**: the tiles the map has shown stay on the phone, up to `saved streets`,
   50 MB, 100 MB (the default) or 200 MB, so a drive through them draws with no signal. CLEAR
   deletes them, and so does turning streets off.
+- **The tile path**: the map asks for OpenFreeMap's latest planet tiles by a stable path,
+  `planet/latest`, so the saved streets keep drawing offline across OpenFreeMap's weekly builds.
 - **The log**: each request reaching the network logs one line under the tag `wartui-map`,
   `map request: tile from tiles.openfreemap.org`, naming its kind and host and never its tile.
   `map errors in the log`, off by default, adds MapLibre's own error lines, which can name a tile.
