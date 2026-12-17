@@ -15,18 +15,18 @@ use wartui_core::ActionBatch;
 use wartui_core::aid::{AidFiles, SavedAid, SavedPosition};
 use wartui_core::engine::{
     AidAction, AidEvent, Command, Counters, DEAF_FLOOR_2GHZ, DEAF_FLOOR_5GHZ, DEAF_MIN_DWELLS,
-    DEAF_MIN_FRAMES, DUMP_AFTER_FIX, DUMP_EVERY, DUMP_GIVE_UP, DeafCycle, EngineConfig, Event,
-    FleetEngine, HostSample, NO_CARRIER, NodeState, NodeView, Now, POSITION_ACC_M, StopReason,
-    StorePeaks, StoreStats, TIME_ACC, Verdict, WriteFailure, board_text, power_cycled_text,
-    sd_formatted_text, verdict,
+    DEAF_MIN_FRAMES, DEAF_QUIET_DWELLS, DEAF_QUIET_FRAMES, DUMP_AFTER_FIX, DUMP_EVERY,
+    DUMP_GIVE_UP, DeafCycle, EngineConfig, Event, FleetEngine, HostSample, NO_CARRIER, NodeState,
+    NodeView, Now, POSITION_ACC_M, StopReason, StorePeaks, StoreStats, TIME_ACC, Verdict,
+    WriteFailure, board_text, power_cycled_text, sd_formatted_text, verdict,
 };
 use wartui_core::feed::{FeedLoss, FixFeed, LocationFix, Pushed};
 use wartui_core::gps::{Gps, GpsStatus};
 use wartui_core::health::Health;
 use wartui_core::position::{DEFAULT_MAX_AGE, PositionChain, PositionSource, StandDown, Tier};
 use wartui_core::record::{
-    BatchGap, BridgeStatusSeen, CycleReason, DeafAction, DeafPair, HostLink, HostStatus, Listen,
-    NodePanic, NodeSeen, Origin, PowerCycled, Record, ShareChange, SourceId, SourceKind,
+    BatchGap, BridgeStatusSeen, CycleReason, DeafAction, DeafPair, DeafTier, HostLink, HostStatus,
+    Listen, NodePanic, NodeSeen, Origin, PowerCycled, Record, ShareChange, SourceId, SourceKind,
 };
 use wartui_core::space::{RESERVE, WARN};
 use wartui_core::ubx::{
@@ -6544,13 +6544,124 @@ fn engine_leaves_pair_unjudged_when_dwells_are_one_short() {
 
 #[test]
 fn engine_leaves_pair_unjudged_when_frames_are_one_short() {
+    // One frame short of the first tier, and one dwell short of the quiet tier.
     let clock = Clock::new();
     let mut engine = recovering(&clock);
 
-    let batch = engine.handle(listening(NODE, &[heard(48, 5_000, 49, -60)]), clock.at(2));
+    let batch = engine.handle(listening(NODE, &[heard(48, 1_999, 49, -60)]), clock.at(2));
 
     assert_eq!(node_at(&engine, NODE).deaf.pair(48).expect("in the table").verdict, None);
     assert!(cycles(&batch).is_empty());
+}
+
+#[test]
+fn engine_flags_deaf_pair_when_quiet_pair_reaches_second_tier() {
+    let clock = Clock::new();
+    let mut engine = recovering(&clock);
+
+    let batch = engine.handle(listening(NODE, &[heard(48, 2_000, 5, -85)]), clock.at(2));
+
+    assert_eq!(node_at(&engine, NODE).deaf_channels(), [48]);
+    assert_eq!(cycles(&batch), [slot_of(NODE)]);
+    let want = DeafPair {
+        rx_at_ms: clock.at(2).unix_ms,
+        slot: slot_of(NODE),
+        node_mac: NODE,
+        channel: 48,
+        dwells: DEAF_QUIET_DWELLS,
+        frames: DEAF_QUIET_FRAMES,
+        weakest_rssi: Some(-85),
+        tier: DeafTier::FewFrames,
+        action: DeafAction::PowerCycle,
+    };
+    assert_eq!(deaf_pairs(&batch), [want]);
+}
+
+#[test]
+fn engine_flags_deaf_pair_when_quiet_2ghz_pair_reaches_second_tier_at_the_floor() {
+    let clock = Clock::new();
+    let mut engine = recovering(&clock);
+
+    let batch = engine.handle(listening(NODE, &[heard(6, 2_000, 5, -91)]), clock.at(2));
+
+    assert_eq!(node_at(&engine, NODE).deaf_channels(), [6]);
+    assert_eq!(cycles(&batch), [slot_of(NODE)]);
+    let tiers: Vec<DeafTier> = deaf_pairs(&batch).iter().map(|pair| pair.tier).collect();
+    assert_eq!(tiers, [DeafTier::FewFrames]);
+}
+
+#[test]
+fn engine_leaves_quiet_pair_unjudged_when_frames_are_one_short_of_second_tier() {
+    let clock = Clock::new();
+    let mut engine = recovering(&clock);
+
+    let batch = engine.handle(listening(NODE, &[heard(48, 5_000, 4, -60)]), clock.at(2));
+
+    assert_eq!(node_at(&engine, NODE).deaf.pair(48).expect("in the table").verdict, None);
+    assert!(cycles(&batch).is_empty() && deaf_pairs(&batch).is_empty());
+}
+
+#[test]
+fn engine_judges_quiet_pair_healthy_when_weakest_frame_is_below_the_floor() {
+    let clock = Clock::new();
+    let mut engine = recovering(&clock);
+
+    let batch = engine
+        .handle(listening(NODE, &[heard(6, 2_000, 5, -92), heard(48, 2_000, 5, -86)]), clock.at(2));
+
+    let node = node_at(&engine, NODE);
+    assert!(node.deaf_channels().is_empty());
+    for channel in [6, 48] {
+        let pair = node.deaf.pair(channel).expect("in the table");
+        assert_eq!(pair.verdict, Some(Verdict::Healthy), "{channel}");
+    }
+    assert!(cycles(&batch).is_empty() && deaf_pairs(&batch).is_empty());
+}
+
+#[test]
+fn engine_leaves_silent_pair_unjudged_when_busy_channel_hears_no_frame() {
+    // A healthy busy channel can go thousands of dwells with no frame while the car moves, and no
+    // deaf pair has been seen to hear nothing, so silence is never a verdict.
+    let clock = Clock::new();
+    let mut engine = recovering(&clock);
+    let silent = ListenChannel { frames: 0, weakest_rssi: None, ..heard(36, 10_000, 0, 0) };
+
+    let batch = engine.handle(listening(NODE, &[silent]), clock.at(2));
+
+    assert_eq!(node_at(&engine, NODE).deaf.pair(36).expect("in the table").verdict, None);
+    assert!(cycles(&batch).is_empty() && deaf_pairs(&batch).is_empty());
+}
+
+#[test]
+fn engine_flags_deaf_pair_when_quiet_listens_add_up_to_the_second_tier() {
+    let clock = Clock::new();
+    let mut engine = recovering(&clock);
+
+    let first = engine.handle(listening(NODE, &[heard(48, 800, 2, -70)]), clock.at(2));
+    let second = engine.handle(listening(NODE, &[heard(48, 700, 1, -75)]), clock.at(7));
+    let third = engine.handle(listening(NODE, &[heard(48, 500, 2, -80)]), clock.at(12));
+
+    assert!(cycles(&first).is_empty() && cycles(&second).is_empty());
+    assert_eq!(cycles(&third), [slot_of(NODE)]);
+    let pair = deaf_pairs(&third);
+    assert_eq!(pair.len(), 1);
+    assert_eq!(
+        (pair[0].dwells, pair[0].frames, pair[0].weakest_rssi, pair[0].tier),
+        (2_000, 5, Some(-80), DeafTier::FewFrames)
+    );
+}
+
+#[test]
+fn engine_records_first_tier_when_pair_reaches_50_frames_past_second_tiers_dwells() {
+    // Both tiers hold at once, and the first names the verdict.
+    let clock = Clock::new();
+    let mut engine = recovering(&clock);
+
+    let batch = engine.handle(listening(NODE, &[heard(48, 2_500, 60, -80)]), clock.at(2));
+
+    let tiers: Vec<DeafTier> = deaf_pairs(&batch).iter().map(|pair| pair.tier).collect();
+    assert_eq!(tiers, [DeafTier::Frames]);
+    assert_eq!(cycles(&batch), [slot_of(NODE)]);
 }
 
 #[test]
@@ -6582,7 +6693,10 @@ fn engine_flags_deaf_pair_when_listens_add_up_to_the_guard() {
     assert_eq!(cycles(&second), [slot_of(NODE)]);
     let pair = deaf_pairs(&second);
     assert_eq!(pair.len(), 1);
-    assert_eq!((pair[0].dwells, pair[0].frames, pair[0].weakest_rssi), (1_000, 50, Some(-80)));
+    assert_eq!(
+        (pair[0].dwells, pair[0].frames, pair[0].weakest_rssi, pair[0].tier),
+        (1_000, 50, Some(-80), DeafTier::Frames)
+    );
 }
 
 #[test]
@@ -6888,6 +7002,7 @@ fn engine_records_deaf_pair_with_its_counts_when_judged() {
         dwells: 1_200,
         frames: 75,
         weakest_rssi: Some(-82),
+        tier: DeafTier::Frames,
         action: DeafAction::PowerCycle,
     };
     assert_eq!(deaf_pairs(&batch), [want]);

@@ -16,9 +16,9 @@ use wartui_core::export::{Bands, ExportFilter, KindStats, SourceStats, wigle_csv
 use wartui_core::nmea::accuracy_from_hdop;
 use wartui_core::position::{Fix, PositionSource};
 use wartui_core::record::{
-    BatchGap, BridgeSeen, BridgeStatusSeen, CycleReason, DeafAction, DeafPair, Heartbeat, HostLink,
-    HostStatus, Listen, NodePanic, NodeSeen, Observation, Origin, PowerCycled, RawFrame, Record,
-    ShareChange, SourceId, SourceKind, SourceRadio, SourceSeen,
+    BatchGap, BridgeSeen, BridgeStatusSeen, CycleReason, DeafAction, DeafPair, DeafTier, Heartbeat,
+    HostLink, HostStatus, Listen, NodePanic, NodeSeen, Observation, Origin, PowerCycled, RawFrame,
+    Record, ShareChange, SourceId, SourceKind, SourceRadio, SourceSeen,
 };
 use wartui_core::store::{
     CaptureInfo, CaptureProvenance, Checkpoint, EndedBy, RECOVER_DEAF, SCHEMA_VERSION, Store,
@@ -1387,6 +1387,7 @@ fn store_round_trips_deaf_pair_and_power_cycle_when_written() {
                 dwells: 1_000,
                 frames: 64,
                 weakest_rssi: Some(-81),
+                tier: DeafTier::Frames,
                 action: DeafAction::PowerCycle,
             }),
             Record::DeafPair(DeafPair {
@@ -1394,9 +1395,10 @@ fn store_round_trips_deaf_pair_and_power_cycle_when_written() {
                 slot: OTHER_SLOT,
                 node_mac: OTHER,
                 channel: 6,
-                dwells: 1_200,
-                frames: 90,
+                dwells: 2_400,
+                frames: 7,
                 weakest_rssi: None,
+                tier: DeafTier::FewFrames,
                 action: DeafAction::None,
             }),
             Record::PowerCycle(PowerCycled {
@@ -1426,10 +1428,10 @@ fn store_round_trips_deaf_pair_and_power_cycle_when_written() {
         ],
     );
 
-    type Pair = (i64, String, Vec<u8>, i64, i64, i64, Option<i64>, String);
+    type Pair = (i64, String, Vec<u8>, i64, i64, i64, Option<i64>, String, String);
     let pairs: Vec<Pair> = conn
         .prepare(
-            "SELECT rx_at, slot, node_mac, channel, dwells, frames, weakest_rssi, action
+            "SELECT rx_at, slot, node_mac, channel, dwells, frames, weakest_rssi, tier, action
              FROM deaf_pair ORDER BY id",
         )
         .unwrap()
@@ -1443,6 +1445,7 @@ fn store_round_trips_deaf_pair_and_power_cycle_when_written() {
                 r.get(5)?,
                 r.get(6)?,
                 r.get(7)?,
+                r.get(8)?,
             ))
         })
         .unwrap()
@@ -1459,6 +1462,7 @@ fn store_round_trips_deaf_pair_and_power_cycle_when_written() {
                 1_000,
                 64,
                 Some(-81),
+                "frames".to_owned(),
                 "power_cycle".to_owned()
             ),
             (
@@ -1466,9 +1470,10 @@ fn store_round_trips_deaf_pair_and_power_cycle_when_written() {
                 "A3".to_owned(),
                 OTHER.to_vec(),
                 6,
-                1_200,
-                90,
+                2_400,
+                7,
                 None,
+                "few_frames".to_owned(),
                 "none".to_owned()
             ),
         ]

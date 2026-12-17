@@ -18,6 +18,7 @@ use wartui_proto::mac::Mac;
 use wartui_proto::plan::{ChannelPool, ChannelSet, PlanSettings};
 use wartui_proto::reset::ResetCause;
 
+pub use crate::engine::DeafTier;
 use crate::position::Fix;
 
 /// Raw SSID bytes as text, for showing to a person or writing into a column parsed as text.
@@ -237,6 +238,8 @@ pub struct DeafPair {
     pub frames: u64,
     /// The weakest frame's RSSI in this life, in dBm.
     pub weakest_rssi: Option<i8>,
+    /// The tier its counts reached.
+    pub tier: DeafTier,
     /// What the engine did about it in the same moment.
     pub action: DeafAction,
 }

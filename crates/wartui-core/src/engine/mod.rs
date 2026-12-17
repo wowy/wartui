@@ -103,8 +103,8 @@ pub use aid::{
 };
 pub use config::{EngineConfig, SEND_TIMEOUT};
 pub use deaf::{
-    DEAF_FLOOR_2GHZ, DEAF_FLOOR_5GHZ, DEAF_MIN_DWELLS, DEAF_MIN_FRAMES, DeafCycle, DeafTally,
-    Judged, PairTally, Verdict, verdict,
+    DEAF_FLOOR_2GHZ, DEAF_FLOOR_5GHZ, DEAF_MIN_DWELLS, DEAF_MIN_FRAMES, DEAF_QUIET_DWELLS,
+    DEAF_QUIET_FRAMES, DeafCycle, DeafTally, DeafTier, Judged, PairTally, Verdict, tier, verdict,
 };
 pub use dedup::{HOST_DEDUP_ADDRESSES, HOST_DEDUP_NAMES, HOST_DEDUP_REFRESH};
 pub use event::{
