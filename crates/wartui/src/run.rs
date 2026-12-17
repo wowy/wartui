@@ -37,6 +37,8 @@ use wartui_app::upload::Endpoints;
 use wartui_app::zone;
 use wartui_core::engine::{EngineConfig, StopReason, WriteFailure};
 use wartui_core::gps::Gps;
+use wartui_core::record::SourceId;
+use wartui_core::source::sim::SimSources;
 use wartui_core::store::{StoreConfig, StoreError, StoreReport};
 use wartui_core::ubx;
 use wartui_desktop::config::ConfigFile;
@@ -271,6 +273,9 @@ pub async fn run(args: Args) -> Result<()> {
     let gps_aid_dir = (args.sim.is_none() && choice != GpsChoice::Off && !args.no_gps_aid)
         .then(wartui_desktop::config::gps_aid_dir)
         .flatten();
+    // Under `--sim`, a simulated 6 GHz source and a Bluetooth one beside the fleet, which may
+    // take a Wi-Fi + BT run's Bluetooth. They stop when this is dropped, at the run's end.
+    let sim_sources = args.sim.map(|_| SimSources::spawn(SourceId(2), SourceId(3), 0x5EED));
     let mut session = SessionConfig {
         store: StoreConfig::new(&db),
         space: Box::new(DiskSpace::holding(&db)),
@@ -291,6 +296,8 @@ pub async fn run(args: Args) -> Result<()> {
             host_commit: option_env!("WARTUI_HOST_COMMIT").map(str::to_owned),
             release_tag: option_env!("WARTUI_RELEASE_TAG").map(str::to_owned),
         }),
+        sources: sim_sources.as_ref().map(SimSources::feeds).unwrap_or_default(),
+        bluetooth_source: sim_sources.as_ref().map(|sim| sim.bluetooth.id()),
     };
     let upload = tui::UploadTarget {
         db: db.clone(),

@@ -59,22 +59,22 @@ const THIRD: Mac = [0x02, 0x00, 0x5E, 0x10, 0x57, 0x86];
 const EPOCH_MS: i64 = 1_777_642_477_000;
 
 /// A clock the test drives by hand.
-struct Clock {
+pub(crate) struct Clock {
     base: Instant,
 }
 
 impl Clock {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self { base: Instant::now() }
     }
 
-    fn at(&self, secs: u64) -> Now {
+    pub(crate) fn at(&self, secs: u64) -> Now {
         self.at_ms(secs * 1000)
     }
 
     /// Millisecond resolution, for the tests that care how fast the host is
     /// reading the link rather than how much time has passed.
-    fn at_ms(&self, ms: u64) -> Now {
+    pub(crate) fn at_ms(&self, ms: u64) -> Now {
         Now {
             mono: self.base + Duration::from_millis(ms),
             unix_ms: EPOCH_MS + i64::try_from(ms).expect("test clock fits"),
@@ -139,7 +139,7 @@ thread_local! {
 }
 
 /// A `Status` reporting `mode`, on the default pool with every slot present.
-fn scan_status(mode: ScanMode) -> Event {
+pub(crate) fn scan_status(mode: ScanMode) -> Event {
     BRIDGE_SCAN.set(mode);
     pool_status(ChannelPool::default())
 }
@@ -309,12 +309,12 @@ fn stray(rx_us: u32) -> Event {
     from_slot(slot, UpType::UpdateStatus.as_u8(), &status.encode(), rx_us)
 }
 
-fn connected() -> Event {
+pub(crate) fn connected() -> Event {
     connected_with_mac([0x02, 0x00, 0x5E, 0x10, 0x9D, 0x24])
 }
 
 /// The link going down, for `reason`.
-fn disconnected(reason: &str) -> Event {
+pub(crate) fn disconnected(reason: &str) -> Event {
     Event::Link(LinkEvent::Disconnected {
         reason: reason.to_owned(),
         cause: DisconnectCause::Other,
@@ -3916,7 +3916,7 @@ fn capture_in(start_bluetooth: bool, clock: &Clock) -> FleetEngine {
 }
 
 /// The scan commands in `batch`, in order.
-fn scans(batch: &ActionBatch) -> Vec<HostToBridge> {
+pub(crate) fn scans(batch: &ActionBatch) -> Vec<HostToBridge> {
     batch
         .urgent
         .iter()

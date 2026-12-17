@@ -203,6 +203,8 @@ pub fn session_config(
             host_commit: option_env!("WARTUI_HOST_COMMIT").map(str::to_owned),
             release_tag: option_env!("WARTUI_RELEASE_TAG").map(str::to_owned),
         }),
+        sources: Vec::new(),
+        bluetooth_source: None,
     };
     Ok(Planned { config, path })
 }

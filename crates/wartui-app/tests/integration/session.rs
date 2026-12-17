@@ -52,6 +52,8 @@ fn config(db: &Path) -> SessionConfig {
         gps_aid_dir: None,
         clock_trusted: false,
         build: None,
+        sources: Vec::new(),
+        bluetooth_source: None,
     }
 }
 

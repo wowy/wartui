@@ -238,6 +238,7 @@ pub(super) fn busy() -> Snapshot {
             wifi_refused: 0,
             ble_refused: 0,
         },
+        sources: Vec::new(),
         store: StoreStats { written: 800, dropped: 7, ..StoreStats::default() },
         bridge_status: Some(BridgeStatus {
             rx_count: 900,
@@ -321,6 +322,7 @@ pub(super) fn empty() -> Snapshot {
         unique_ble_aps: 0,
         wifi_by_channel: [0; NUM_SCAN_CHANNELS as usize],
         counters: Counters::default(),
+        sources: Vec::new(),
         store: StoreStats::default(),
         bridge_status: None,
         wardrive_esp: None,

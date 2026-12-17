@@ -15,7 +15,8 @@ use super::{FleetEngine, NodeState, Now, StopReason, StoreStats};
 use crate::feed::{FeedAt, FeedLoss, FixFeed};
 use crate::gps::{Gps, GpsStatus, GpsView};
 use crate::health::Health;
-use crate::record::{Observation, ssid_text};
+use crate::record::{Observation, SourceId, SourceKind, SourceRadio, ssid_text};
+use crate::source::SourceState;
 
 /// Running totals, all of them since the engine started.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -76,6 +77,34 @@ pub struct NodeView {
     /// Whether it has never heartbeated and was first heard under two heartbeat periods
     /// ([`ASSIGNED_BEAT_MS`]) ago: its sightings arrive first at every run start.
     pub starting: bool,
+}
+
+/// A receiver on the host beside the fleet, as of one snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceView {
+    /// Its row key.
+    pub id: SourceId,
+    /// Who it is.
+    pub kind: SourceKind,
+    /// What it hears with.
+    pub radio: SourceRadio,
+    /// What it calls itself.
+    pub name: String,
+    /// What it last said it is doing, or [`SourceState::Silent`] once it has said nothing for a
+    /// while.
+    pub state: SourceState,
+    /// Sightings recorded.
+    pub recorded: u64,
+    /// Sightings its deduplication suppressed.
+    pub deduplicated: u64,
+    /// Wi-Fi sightings of an excluded SSID, never recorded.
+    pub excluded: u64,
+    /// Sightings its feed dropped full.
+    pub dropped: u64,
+    /// Sightings refused as too old, at the feed's push or when the engine took them.
+    pub refused: u64,
+    /// Whether it holds the run's Bluetooth, so the fleet scans Wi-Fi alone.
+    pub has_bluetooth: bool,
 }
 
 /// One row of the UI's observation stream.
@@ -161,8 +190,10 @@ pub struct Snapshot {
     /// Wi-Fi sightings per entry of [`SCAN_CHANNELS`], indexed like the table. Index 13
     /// (channel 14) is never dealt and stays 0.
     pub wifi_by_channel: [u64; NUM_SCAN_CHANNELS as usize],
-    /// Engine totals.
+    /// Engine totals, the host sources' sightings included.
     pub counters: Counters,
+    /// The receivers on the host beside the fleet, by id, with their own counts.
+    pub sources: Vec<SourceView>,
     /// Store totals.
     pub store: StoreStats,
     /// The bridge's own last reported counters.
@@ -461,6 +492,7 @@ impl FleetEngine {
             unique_ble_aps: self.unique_ble.estimate(),
             wifi_by_channel: self.wifi_by_channel,
             counters: self.counters,
+            sources: self.source_views(),
             store,
             bridge_status: self.bridge_status,
             started_at_ms: self.started_at_ms,
@@ -482,6 +514,27 @@ impl FleetEngine {
             free_bytes: self.free_bytes,
             stopping: self.stopping,
         }
+    }
+
+    /// Each host source as the view reads it.
+    fn source_views(&self) -> Vec<SourceView> {
+        let holder = self.hand_over.as_ref().filter(|hand| hand.holds).map(|hand| hand.id);
+        self.sources
+            .values()
+            .map(|source| SourceView {
+                id: source.info.id,
+                kind: source.info.kind,
+                radio: source.info.radio,
+                name: source.info.name.clone(),
+                state: source.state,
+                recorded: source.recorded,
+                deduplicated: source.deduplicated,
+                excluded: source.excluded,
+                dropped: source.feed_dropped,
+                refused: source.feed_refused.saturating_add(source.refused),
+                has_bluetooth: holder == Some(source.info.id),
+            })
+            .collect()
     }
 
     /// Add a node's sighting, heard from `slot`, to the UI's stream.

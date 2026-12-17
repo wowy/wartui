@@ -32,17 +32,26 @@
 //! so two never share the temporary file; on the way out, after a stop, it is waited for, since a
 //! run that ends at the ignition has no later chance.
 //!
+//! **A host source's feed is drained here** ([`SightingFeed`]), on each tick, into an
+//! [`Event::Source`] for its sightings and an [`Event::SourceState`] for a change of state. The
+//! engine places and records them; a feed never reaches the store. A source that has reported
+//! nothing for [`SILENT_AFTER`], on tokio's clock, reaches the engine as
+//! [`SourceState::Silent`], once until it reports again. Each feed's scanning flag follows
+//! [`FleetEngine::source_scanning`], read after every event, so a source starts and stops with
+//! the run.
+//!
 //! **A capture ends by stopping the scan.** When `stop` fires, [`drive`] tells the engine to stop
-//! the P4's scan, and keeps reading until the P4 reports stopped or [`QUIT_WAIT`] passes. Dropping
-//! the link at once could lose the frame, and the fleet would scan on into the next run, which
-//! stops it again at its start.
+//! the P4's scan and turns every source off, and keeps reading until the P4 reports stopped or
+//! [`QUIT_WAIT`] passes. Dropping the link at once could lose the frame, and the fleet would scan
+//! on into the next run, which stops it again at its start.
 //!
 //! **A capture that ends itself takes that same path.** The engine asks for it when the disk is
 //! nearly full ([`crate::engine::ActionBatch::stop`]), and [`quit`] answers that and `stop` alike,
-//! so the P4 stops, the last batch commits and the capture is closed out either way. The reason is
-//! the engine's to keep: a run told to stop first has none, and one already ending itself keeps its
-//! own whatever arrives after.
+//! so the P4 and the sources stop, the last batch commits and the capture is closed out either
+//! way. The reason is the engine's to keep: a run told to stop first has none, and one already
+//! ending itself keeps its own whatever arrives after.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -62,7 +71,8 @@ use crate::engine::{
 };
 use crate::health::{Health, HealthReader};
 use crate::ota::{Failure, OtaEvent, OtaImage, OtaSession, Outcome, Progress};
-use crate::record::{CaptureSettings, Record};
+use crate::record::{CaptureSettings, Record, SourceId};
+use crate::source::{SILENT_AFTER, SightingFeed, SourceState};
 use crate::space::FreeSpace;
 use crate::store::{Store, StoreReport};
 use crate::ubx;
@@ -125,6 +135,9 @@ pub struct Ended {
 /// `health` is called once per host sample ([`HOST_SAMPLE`]) for the host's own health. `None`
 /// records [`Health::default`], every value unread. `space` is read beside it, for the free space
 /// that ends the capture ([`crate::space`]). `None` leaves only a write that finds the disk full.
+///
+/// `sources` are the receivers on the host the capture takes sightings from beside the fleet, each
+/// named in the engine's [`EngineConfig::sources`](crate::engine::EngineConfig::sources).
 // Each is a separate end the capture is wired to; a struct to hold them would only rename them.
 #[allow(clippy::too_many_arguments)]
 pub async fn drive(
@@ -137,9 +150,21 @@ pub async fn drive(
     stop: oneshot::Receiver<()>,
     health: Option<HealthReader>,
     space: Option<Box<dyn FreeSpace>>,
+    sources: Vec<SightingFeed>,
 ) -> Ended {
-    let reason =
-        run(link, announced, Some(&store), engine, snapshot, commands, stop, health, space).await;
+    let reason = run(
+        link,
+        announced,
+        Some(&store),
+        engine,
+        snapshot,
+        commands,
+        stop,
+        health,
+        space,
+        sources,
+    )
+    .await;
     Ended { report: store.close_for(reason), reason }
 }
 
@@ -158,7 +183,81 @@ pub async fn watch(
     stop: oneshot::Receiver<()>,
     health: Option<HealthReader>,
 ) {
-    run(link, announced, None, engine, snapshot, commands, stop, health, None).await;
+    run(link, announced, None, engine, snapshot, commands, stop, health, None, Vec::new()).await;
+}
+
+/// One source's feed, with what the runtime last handed the engine of it.
+struct Feed {
+    feed: SightingFeed,
+    id: SourceId,
+    /// The state last handed on. `None` before the first drain, so the first hands its state on.
+    state: Option<SourceState>,
+    /// The feed's report count at the last drain.
+    reports: u64,
+    /// When the report count last moved, or the run began.
+    heard: tokio::time::Instant,
+    /// The feed's running drop and refusal totals last handed on.
+    dropped: u64,
+    refused: u64,
+}
+
+impl Feed {
+    fn new(feed: SightingFeed) -> Self {
+        Self {
+            id: feed.id(),
+            feed,
+            state: None,
+            reports: 0,
+            heard: tokio::time::Instant::now(),
+            dropped: 0,
+            refused: 0,
+        }
+    }
+
+    /// Drain the feed into `queued`: its sightings, or changed totals, then a change of state. A
+    /// source whose reports have not moved for [`SILENT_AFTER`] is [`SourceState::Silent`].
+    fn drain(&mut self, now: tokio::time::Instant, queued: &mut VecDeque<Event>) {
+        let drained = self.feed.drain();
+        if drained.reports != self.reports {
+            self.reports = drained.reports;
+            self.heard = now;
+        }
+        let state = if now.duration_since(self.heard) >= SILENT_AFTER {
+            SourceState::Silent
+        } else {
+            drained.state
+        };
+        if !drained.sightings.is_empty()
+            || drained.dropped != self.dropped
+            || drained.refused != self.refused
+        {
+            self.dropped = drained.dropped;
+            self.refused = drained.refused;
+            queued.push_back(Event::Source {
+                id: self.id,
+                sightings: drained.sightings,
+                dropped: drained.dropped,
+                refused: drained.refused,
+            });
+        }
+        if self.state != Some(state) {
+            if state == SourceState::Silent {
+                tracing::warn!(
+                    id = self.id.0,
+                    "a source has reported nothing; taking it as stopped"
+                );
+            }
+            self.state = Some(state);
+            queued.push_back(Event::SourceState { id: self.id, state });
+        }
+    }
+}
+
+/// Set each source's scanning flag from the engine, or turn every one off.
+fn steer(feeds: &[Feed], engine: Option<&FleetEngine>) {
+    for feed in feeds {
+        feed.feed.set_scanning(engine.is_some_and(|engine| engine.source_scanning(feed.id)));
+    }
 }
 
 /// The store's running totals, or none without one.
@@ -166,11 +265,17 @@ fn stats(store: Option<&Store>) -> StoreStats {
     store.map_or_else(StoreStats::default, Store::stats)
 }
 
-/// End the run, for `stop` and for the engine's own request alike. Returns the event that stops the
-/// P4's scan, having set `quitting` to when the wait for its answer ends, or `None` to end at once:
-/// a watch leaves the scan alone, and with no bridge connected there is nobody to tell.
-fn quit(engine: &mut FleetEngine, quitting: &mut Option<tokio::time::Instant>) -> Option<Event> {
+/// End the run, for `stop` and for the engine's own request alike. Turns every source off, and
+/// returns the event that stops the P4's scan, having set `quitting` to when the wait for its answer
+/// ends, or `None` to end at once: a watch leaves the scan alone, and with no bridge connected there
+/// is nobody to tell.
+fn quit(
+    engine: &mut FleetEngine,
+    feeds: &[Feed],
+    quitting: &mut Option<tokio::time::Instant>,
+) -> Option<Event> {
     engine.end();
+    steer(feeds, None);
     if !(engine.drives_capture() && engine.bridge_connected()) {
         return None;
     }
@@ -191,7 +296,9 @@ async fn run(
     mut stop: oneshot::Receiver<()>,
     mut health: Option<HealthReader>,
     mut space: Option<Box<dyn FreeSpace>>,
+    sources: Vec<SightingFeed>,
 ) -> Option<StopReason> {
+    let mut feeds: Vec<Feed> = sources.into_iter().map(Feed::new).collect();
     let mut settings = SettingsLog::default();
     if let Some(store) = store {
         settings.record(store, engine.capture_settings(), now());
@@ -223,25 +330,30 @@ async fn run(
     let mut quitting: Option<tokio::time::Instant> = None;
     // The engine asked for the end, answered once its batch is done and `queued` is empty.
     let mut asked = false;
-    // An event to handle before the next read: the announcement the capture starts on, a loaded
-    // database, or the receiver's aiding replies.
-    let mut queued = announced.map(|info| Event::Link(LinkEvent::Connected(info))).or_else(|| {
-        let core = link.reached().filter(|core| !core.compatible() && link.announced().is_none());
-        core.map(|&core| Event::Link(LinkEvent::Incompatible { core, fresh: false }))
-    });
+    // Events to handle before the next read: the announcement the capture starts on, a loaded
+    // database, the receiver's aiding replies, or what a tick drained from the sources.
+    let mut queued: VecDeque<Event> = announced
+        .map(|info| Event::Link(LinkEvent::Connected(info)))
+        .or_else(|| {
+            let core =
+                link.reached().filter(|core| !core.compatible() && link.announced().is_none());
+            core.map(|&core| Event::Link(LinkEvent::Incompatible { core, fresh: false }))
+        })
+        .into_iter()
+        .collect();
 
     loop {
-        let event = if let Some(event) = queued.take() {
+        let event = if let Some(event) = queued.pop_front() {
             event
         } else if std::mem::take(&mut asked) && quitting.is_none() {
-            match quit(&mut engine, &mut quitting) {
+            match quit(&mut engine, &feeds, &mut quitting) {
                 Some(event) => event,
                 None => break,
             }
         } else {
             tokio::select! {
                 biased;
-                _ = &mut stop, if quitting.is_none() => match quit(&mut engine, &mut quitting) {
+                _ = &mut stop, if quitting.is_none() => match quit(&mut engine, &feeds, &mut quitting) {
                     Some(event) => event,
                     None => break,
                 },
@@ -279,7 +391,7 @@ async fn run(
                 if let Some(gps) = &bridge_gps {
                     let replies = gps.feed_bytes(bytes, now_ms);
                     if !replies.is_empty() && aid_files.is_some() {
-                        queued = Some(Event::GpsAid(AidEvent::Heard(replies)));
+                        queued.push_back(Event::GpsAid(AidEvent::Heard(replies)));
                     }
                 }
                 engine.position().stand_down(now_ms, engine.bridge_connected());
@@ -295,9 +407,14 @@ async fn run(
                 }
             }
             // A quiet receiver sends nothing to age its fix by, nor to resume the host's search.
+            // The sources' drains follow the tick.
             Event::Tick => {
                 if let Some(gps) = &bridge_gps {
                     gps.tick(jiff::Timestamp::now().as_millisecond());
+                }
+                let at = tokio::time::Instant::now();
+                for feed in &mut feeds {
+                    feed.drain(at, &mut queued);
                 }
             }
             _ => {}
@@ -339,6 +456,10 @@ async fn run(
         let now = now();
         let batch = engine.handle(event, now);
         asked |= batch.stop.is_some();
+        // After a quit the sources stay off, whatever the engine still wants until the P4 stops.
+        if quitting.is_none() {
+            steer(&feeds, Some(&engine));
+        }
         if let Some(store) = store {
             settings.record(store, engine.capture_settings(), now);
         }
@@ -378,7 +499,7 @@ async fn run(
             // Read inline, unlike the save: once per connect, about 64 KiB at most and
             // 4–15 KB measured, too little to stall the loop.
             if let Some(mac) = connected_to.filter(|_| engine.bridge_connected()) {
-                queued = Some(Event::GpsAid(AidEvent::Loaded(files.load(&mac))));
+                queued.push_back(Event::GpsAid(AidEvent::Loaded(files.load(&mac))));
             }
             if let Some(AidAction::Save { mac, file }) = batch.gps_aid {
                 if let Some(previous) = saving.take() {
@@ -405,6 +526,7 @@ async fn run(
         }
     }
 
+    steer(&feeds, None);
     if let Some(task) = saving {
         let _ = task.await;
     }

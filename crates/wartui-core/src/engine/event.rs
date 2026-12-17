@@ -11,7 +11,8 @@ use super::{AidAction, AidEvent};
 #[cfg(doc)]
 use super::{EngineConfig, FleetEngine};
 use crate::health::Health;
-use crate::record::Record;
+use crate::record::{Record, SourceId};
+use crate::source::{Sighting, SourceState};
 
 /// The time, in both forms this code needs.
 ///
@@ -43,6 +44,24 @@ pub enum Event {
     HostSample(HostSample),
     /// The bridge receiver's saved database, or its aiding replies ([`EngineConfig::gps_aid`]).
     GpsAid(AidEvent),
+    /// What the runtime drained from one source's feed (`docs/sources.md` § "Through the engine").
+    Source {
+        /// Which source, one of [`EngineConfig::sources`].
+        id: SourceId,
+        /// Its sightings, oldest first.
+        sightings: Vec<Sighting>,
+        /// What its feed has dropped full, since it was made.
+        dropped: u64,
+        /// What its feed has refused as stale at the push, since it was made.
+        refused: u64,
+    },
+    /// A source's new state, as it reported it or as the runtime took its silence.
+    SourceState {
+        /// Which source, one of [`EngineConfig::sources`].
+        id: SourceId,
+        /// What it is doing.
+        state: SourceState,
+    },
 }
 
 /// An operator's instruction. An event rather than a method, so [`FleetEngine::handle`] orders

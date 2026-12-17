@@ -48,8 +48,9 @@ use wartui_core::engine::{Command, EngineConfig, FleetEngine, Snapshot, StopReas
 use wartui_core::gps::Gps;
 use wartui_core::health::HealthReader;
 use wartui_core::position::PositionChain;
-use wartui_core::record::HostLink;
+use wartui_core::record::{HostLink, SourceId};
 use wartui_core::runtime::{COMMAND_QUEUE, Ended, drive, now};
+use wartui_core::source::SightingFeed;
 use wartui_core::space::{FreeSpace, RESERVE};
 use wartui_core::store::{
     CaptureInfo, CaptureProvenance, Store, StoreConfig, StoreError, StoreReport,
@@ -105,6 +106,12 @@ pub struct SessionConfig {
     /// The build recorded as the capture's provenance. `None` records none, and no initial
     /// settings either.
     pub build: Option<HostBuild>,
+    /// The receivers on the host the capture takes sightings from beside the fleet, each with an
+    /// id of its own from 2 up (`docs/sources.md`). They scan only while the run wants them.
+    pub sources: Vec<SightingFeed>,
+    /// The one among [`Self::sources`] that may take the run's Bluetooth from the fleet once it is
+    /// running. Read only in a run started with Bluetooth.
+    pub bluetooth_source: Option<SourceId>,
 }
 
 /// A running capture.
@@ -211,6 +218,8 @@ impl Session {
                 link: info.link,
                 gps_aid: config.gps_aid_dir.map(AidFiles::new),
                 clock_trusted: config.clock_trusted,
+                sources: config.sources.iter().map(SightingFeed::info).collect(),
+                bluetooth_source: config.bluetooth_source,
                 ..EngineConfig::default()
             },
             started,
@@ -254,6 +263,7 @@ impl Session {
                 stop_rx,
                 health,
                 Some(config.space),
+                config.sources,
             )
             .await;
             (ended, link)

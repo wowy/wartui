@@ -81,6 +81,9 @@ the same thing.
   is asked.
 - **A stop empties every table**, as it empties a node's ring, so a capture starts with nothing
   recorded.
+- **The host table is the engine's own** (`crates/wartui-core/src/engine/dedup.rs`), not the
+  node's ring: the ring holds none of the per-address state the two rules below read, and a
+  change to it would move what every node image builds from.
 
 The host knows two things a node does not, and each records a sighting the rule above would
 suppress:

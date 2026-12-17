@@ -8,7 +8,8 @@ use wartui_proto::fleet;
 use super::{Command, FleetEngine};
 use crate::aid::AidFiles;
 use crate::position::PositionChain;
-use crate::record::HostLink;
+use crate::record::{HostLink, SourceId};
+use crate::source::SourceInfo;
 use crate::ubx;
 
 /// How long a record the host sends a node, an update's, waits for its `Delivered` before it is
@@ -77,6 +78,13 @@ pub struct EngineConfig {
     /// Whether the host's clock is right, so a replay may give the receiver the time. The front
     /// end says: `wartui_desktop::clock::trusted` for a desktop, and always for a phone.
     pub clock_trusted: bool,
+    /// The receivers on the host the capture takes sightings from beside the fleet, numbered from
+    /// 2 (`docs/sources.md`). An event naming any other source is ignored.
+    pub sources: Vec<SourceInfo>,
+    /// The host source that may take the run's Bluetooth from the fleet, once it is running
+    /// (`docs/sources.md` § "Bluetooth"). Read only with [`Self::start_bluetooth`]: a Wi-Fi run
+    /// runs no Bluetooth source.
+    pub bluetooth_source: Option<SourceId>,
 }
 
 impl Default for EngineConfig {
@@ -97,6 +105,8 @@ impl Default for EngineConfig {
             link: None,
             gps_aid: None,
             clock_trusted: false,
+            sources: Vec::new(),
+            bluetooth_source: None,
         }
     }
 }

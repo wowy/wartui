@@ -6,6 +6,7 @@
 //!
 //! [`engine`] is a pure state machine, [`runtime`] owns the clock and does what it asks, [`store`]
 //! is the system of record, and [`export`], [`analyze`] and [`trail`] are views of it.
+//! [`source`] takes sightings from receivers on the host beside the fleet's nodes.
 //! [`territory`] is a cache of WDGWars' territories in a file of its own, apart from any capture.
 //!
 //! The P4 bridge plans the fleet and sends every node its assignment (`wartui_proto::fleet`); the
@@ -27,6 +28,7 @@ pub mod position;
 pub mod receiver;
 pub mod record;
 pub mod runtime;
+pub mod source;
 pub mod space;
 pub mod store;
 pub mod territory;
@@ -38,6 +40,7 @@ pub use feed::{FixFeed, LocationFix};
 pub use gps::{Gps, GpsStatus, GpsView};
 pub use position::{Fix, PositionChain, PositionSource, Provider, StandDown, Tier};
 pub use record::Record;
+pub use source::{Sighting, SightingFeed, SourceInfo, SourceState};
 pub use store::{
     BatchTiming, CaptureInfo, Checkpoint, CheckpointPass, CheckpointReport, Store, StoreConfig,
     StoreError, StoreReport,

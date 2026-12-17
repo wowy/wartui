@@ -68,7 +68,12 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   node's, and `freq_mhz`, the frequency a Wi-Fi sighting was heard on
   ([`sources.md`](sources.md) § "In the store").
   [`sources.md`](sources.md) is the design for the sightings a capture takes from other receivers
-  than its nodes.
+  than its nodes. `source` is its feed: a `SightingFeed` a host source pushes typed sightings
+  into, bounded and never blocking, which `runtime::drive` drains into the engine as
+  `Event::Source` and `Event::SourceState`, and `source::sim`, the two simulated sources `--sim`
+  runs, 6 GHz Wi-Fi and Bluetooth. The engine places and records a source's sightings
+  (`engine/source.rs`), deduplicates them in a table per source (`engine/dedup.rs`), and hands a
+  running Bluetooth source the run's Bluetooth (`engine/scan.rs`).
 - **`crates/wartui-app`** — the headless app layer a phone binds to, and the TUI too: `settings`
   (the schema of `wartui.toml` and its rules, the `SettingsStore` seam, `Split`, which keeps the API
   keys in a `SecretStore`, `Settings`, the one path that saves them, with a capture running or none,
