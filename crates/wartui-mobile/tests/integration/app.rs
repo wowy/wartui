@@ -480,6 +480,27 @@ async fn app_says_device_may_have_refused_when_pairing_fails_as_phone_connects()
 }
 
 #[tokio::test(start_paused = true)]
+async fn app_leaves_scan_start_for_try_again_when_device_refuses_phone() {
+    // The device's pairing window is closed, so no retry pairs, and each scans. Their pace leaves
+    // the operator's TRY AGAIN a scan start, so the button shows no countdown.
+    let dir = tempfile::tempdir().expect("temp dir");
+    let radio = Forgetting::new(2);
+    radio.fail_subscriptions(RadioError::new(RadioErrorKind::PairingFailed, "GATT status 257"));
+    let app = App::start(Deps { radio: Some(radio.clone()), ..deps(dir.path(), None) });
+    app.send(Intent::Device(DeviceIntent::Connect { bridge: None })).expect("the app takes it");
+    let model = until(&app, |model| model.device.connect.problem.is_some()).await.value;
+    let problem = model.device.connect.problem.expect("a problem");
+    assert_eq!(problem.line.text, wording::MAY_HAVE_REFUSED);
+
+    for second in 1..=60 {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let connect = app.model().value.device.connect;
+        assert_eq!(connect.retry_in_s, None, "{second} s in");
+    }
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn app_does_not_say_device_refused_when_bonded_link_drops_before_subscription() {
     let dir = tempfile::tempdir().expect("temp dir");
     let dropped = RadioError::new(RadioErrorKind::Disconnected, "GATT status 8");

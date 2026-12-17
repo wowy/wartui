@@ -109,8 +109,9 @@
 //!
 //!   `wartui bluetooth pair` acts only on [`DisconnectCause::NotBonded`]. An adapter's
 //!   `PairingFailed` is worded as the timing is, whichever call ended the try, and its words go to
-//!   the log as every stack's do (§ "What reaches the operator"). It is retried, so a try after
-//!   the operator opens the pairing window pairs.
+//!   the log as every stack's do (§ "What reaches the operator"). It is retried, at the slower
+//!   pace of a refusal (§ "Reconnecting"), so a try after the operator opens the pairing window
+//!   pairs.
 //!
 //! **A bond only this host holds is a timeout on macOS.** CoreBluetooth's connect never
 //! completes and reports no failure, so the transport's timeout at [`CONNECT_WITHIN`] is the only
@@ -202,6 +203,17 @@
 //! this host's bond gone ends the run with [`DisconnectCause::NoBond`] (§ "Only the operator's
 //! Connect pairs").
 //!
+//! A failure waits the transport's reconnect delay, doubling to [`MAX_RETRY_DELAY`] while failures
+//! repeat. A try the bridge may have refused for want of a bond, [`DisconnectCause::NotBonded`] or
+//! [`DisconnectCause::MaybeNotBonded`], waits longer: [`REFUSED_RETRY_FIRST`], doubling to
+//! [`REFUSED_RETRY_MAX`] while refusals repeat ([`Backoff`]). No such retry pairs until a
+//! power-cycle opens the bridge's pairing window, and each scans, which a phone's OS holds to a
+//! budget of starts. At the ordinary pace the retries spend that budget, and the operator's TRY
+//! AGAIN waits behind them. At the refusal's pace they make at most two starts in any 30 s. The
+//! ceiling still lands a retry inside the window a power-cycle opens, so the bridge pairs with no
+//! TRY AGAIN. Any other end goes back to the ordinary wait, from its start, and a connection that
+//! announced a bridge starts both over.
+//!
 //! **Closing.** Once the handle is gone the connection unsubscribes from Up and disconnects, and a
 //! scan, a connect, a service discovery, the subscription or a write under way stops, so the
 //! bridge never serves a process that has exited. The transport counts as running until then,
@@ -226,7 +238,7 @@ use tokio::time::{Interval, MissedTickBehavior};
 use wartui_proto::ble::{ATT_MTU, DOWN_VALUE_MAX};
 use wartui_proto::link::{
     BridgeToHost, FrameAccumulator, HostToBridge, LinkError, MAX_FRAME, MAX_HOST_FRAME,
-    USB_TOOK_BRIDGE, decode_frame,
+    PAIR_WINDOW_SECS, USB_TOOK_BRIDGE, decode_frame,
 };
 use wartui_proto::mac::{self, Mac};
 
@@ -309,6 +321,20 @@ const ALIVE_EVERY: Duration = Duration::from_secs(2);
 
 /// The longest wait between reconnects after failures.
 const MAX_RETRY_DELAY: Duration = Duration::from_secs(10);
+
+/// The first wait after a try the bridge may have refused for want of a bond (§ "Reconnecting").
+/// From here, doubling to [`REFUSED_RETRY_MAX`], the retries make at most two scan starts in any
+/// 30 s, which leaves a phone's TRY AGAIN a start its budget allows.
+const REFUSED_RETRY_FIRST: Duration = Duration::from_secs(10);
+
+/// The longest wait between refused tries: half the pairing window a power-cycle opens
+/// ([`PAIR_WINDOW_SECS`]), so a retry lands inside it and pairs with no TRY AGAIN.
+const REFUSED_RETRY_MAX: Duration = Duration::from_secs(60);
+
+const _: () = assert!(
+    REFUSED_RETRY_MAX.as_secs() < PAIR_WINDOW_SECS as u64,
+    "a refused try's retry misses the pairing window"
+);
 
 /// When a disconnect before any `Ready` reads as the C6 dropping an unbonded central: 10 s after
 /// connecting outside its pairing window, 30 s inside it.
@@ -934,10 +960,66 @@ fn transport_error(error: RadioError) -> TransportError {
     }
 }
 
+/// The wait before a run's next try, from how its tries ended (§ "Reconnecting").
+#[derive(Debug, Clone, Copy)]
+struct Backoff {
+    /// The first ordinary wait: the transport's `reconnect_delay`.
+    first: Duration,
+    /// The next ordinary wait.
+    ordinary: Duration,
+    /// The last wait after a refused try, while refusals repeat.
+    refused: Option<Duration>,
+}
+
+impl Backoff {
+    const fn new(first: Duration) -> Self {
+        Self { first, ordinary: first, refused: None }
+    }
+
+    /// Start over, after a try that announced a bridge: its wait is `first`.
+    const fn reset(&mut self) -> Duration {
+        *self = Self::new(self.first);
+        self.first
+    }
+
+    /// The wait after a try that ended unannounced with `cause`. Refusals wait from
+    /// [`REFUSED_RETRY_FIRST`], doubling to [`REFUSED_RETRY_MAX`]. Any other end waits the
+    /// ordinary delay, doubling to [`MAX_RETRY_DELAY`], from `first` again after a refusal.
+    fn after(&mut self, cause: DisconnectCause) -> Duration {
+        match cause {
+            DisconnectCause::NotBonded | DisconnectCause::MaybeNotBonded => {
+                let wait = self
+                    .refused
+                    .map_or(REFUSED_RETRY_FIRST, |last| (last * 2).min(REFUSED_RETRY_MAX));
+                self.refused = Some(wait);
+                wait
+            }
+            DisconnectCause::Other
+            | DisconnectCause::RadioFailed
+            | DisconnectCause::UsbTookBridge
+            | DisconnectCause::AwaitingPairing
+            | DisconnectCause::AwaitingReady
+            | DisconnectCause::RadioOff
+            | DisconnectCause::NotAuthorized
+            | DisconnectCause::StaleBond
+            | DisconnectCause::NoBond
+            | DisconnectCause::NotAdvertising
+            | DisconnectCause::SeveralAdvertising => {
+                if self.refused.take().is_some() {
+                    self.ordinary = self.first;
+                }
+                let wait = self.ordinary;
+                self.ordinary = (wait * 2).min(MAX_RETRY_DELAY);
+                wait
+            }
+        }
+    }
+}
+
 /// Keep a link up: find the bridge, serve the connection, report the failure, try again.
 async fn supervise(transport: BleTransport, mut plumbing: LinkPlumbing) {
     let mut previous = LastDown::default();
-    let mut delay = transport.reconnect_delay;
+    let mut backoff = Backoff::new(transport.reconnect_delay);
     let mut course = Course::default();
     loop {
         let unreported = previous.is_none();
@@ -955,12 +1037,12 @@ async fn supervise(transport: BleTransport, mut plumbing: LinkPlumbing) {
             End::Over { reason, cause, announced: true, said } => {
                 tracing::warn!(reason = %reason, said = said.as_deref(), "Bluetooth link down");
                 previous = LastDown::default();
-                delay = transport.reconnect_delay;
+                let wait = backoff.reset();
                 let down = LinkEvent::Disconnected { reason, cause };
                 if plumbing.events.send(down).await.is_err() {
                     return;
                 }
-                if !wait_unless_closed(&plumbing, delay).await {
+                if !wait_unless_closed(&plumbing, wait).await {
                     return;
                 }
                 continue;
@@ -968,18 +1050,18 @@ async fn supervise(transport: BleTransport, mut plumbing: LinkPlumbing) {
             End::Over { reason, cause, announced: false, said } => (reason, cause, said),
         };
         let said = said.as_deref();
+        let wait = backoff.after(cause);
         if previous.repeats(&reason, said) {
             tracing::debug!(reason = %reason, said, "Bluetooth link still down");
         } else {
-            tracing::warn!(reason = %reason, said, retry_in = ?delay, "Bluetooth link down");
+            tracing::warn!(reason = %reason, said, retry_in = ?wait, "Bluetooth link down");
         }
         if plumbing.events.send(LinkEvent::Disconnected { reason, cause }).await.is_err() {
             return;
         }
-        if !wait_unless_closed(&plumbing, delay).await {
+        if !wait_unless_closed(&plumbing, wait).await {
             return;
         }
-        delay = (delay * 2).min(MAX_RETRY_DELAY);
     }
 }
 
