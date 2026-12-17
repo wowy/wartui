@@ -146,7 +146,10 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   the order the phone's MapLibre download runs from, and its progress, how it ended and what the
   phone holds, worded; and `map::locate`, the wait for a position both keeps share), `scan`
   (the Scan tab's model, built purely from the stage and the `View`, a line per host source among
-  it), `device` (the Device tab's
+  it), `source` (`PhoneWifi`, the phone's Wi-Fi scanner as a capture's source: a handle the phone's
+  adapter pushes into for the app's life, which installs a fresh `SightingFeed` as each capture
+  started with `SettingsIntent::SetPhoneWifi` on starts and clears it as the capture ends, checks
+  each result's BSSID and band and reads its channel from its frequency), `device` (the Device tab's
   model: finding and connecting a device, one problem named by its cause with a remedy, the
   device, node and receiver cards, and UPDATE's offer, progress and outcome, built purely), `captures` (the Captures tab's cards, what each
   locks and why, and an upload's model worded from the batch's stage), `scan_budget` (the phone's
@@ -202,7 +205,9 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   download, and its reports back as `streetsProgress`, `streetsEnded` and `streetsHeld`), and asks
   for the territory cells in its map view with `territoryCells`. It carries nothing else an app
   calls but the phone's side: the radio, the USB port, the settings stores, the location and
-  health feeds and the log. `AppConfig.dataDir` holds what the app keeps that is not a capture: the
+  health feeds, the Wi-Fi scanner (`WifiFeed`, over the app core's `PhoneWifi`: a scan's results
+  with their security on the node's ladder, the scanner's state, and whether a capture wants it
+  scanning) and the log. `AppConfig.dataDir` holds what the app keeps that is not a capture: the
   territory cache `territories.db`, and UPDATE's release images. The crate and its generator are
   the only crates that name UniFFI: the app's types stay free of it and cross as remote
   declarations here, which repeat each field list, so a field added on one side only fails to

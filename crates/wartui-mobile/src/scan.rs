@@ -497,6 +497,33 @@ mod tests {
     }
 
     #[test]
+    fn scan_model_shows_phone_wifi_not_allowed_when_source_reports_refused() {
+        use wartui_core::engine::SourceView;
+        use wartui_core::record::{SourceId, SourceKind, SourceRadio};
+        use wartui_core::source::SourceState;
+
+        // A refused permission is a state, worded here, never an error's text.
+        let mut snapshot = snapshot();
+        snapshot.sources = vec![SourceView {
+            id: SourceId(2),
+            kind: SourceKind::Phone,
+            radio: SourceRadio::Wifi,
+            name: "Pixel 9".to_owned(),
+            state: SourceState::Refused,
+            recorded: 0,
+            deduplicated: 0,
+            excluded: 0,
+            dropped: 0,
+            refused: 0,
+            has_bluetooth: false,
+        }];
+        let view = View::of(&snapshot, Link::Bluetooth);
+        let shown = model(Stage::Scanning, Some(&view), None, Units::default());
+        assert_eq!(shown.sources, [TextLine::new("phone Wi-Fi not allowed", Tone::Warning)]);
+        assert_eq!(wording::jargon_in(&shown.sources[0].text), None);
+    }
+
+    #[test]
     fn scan_model_lists_no_source_lines_when_only_fleet_scans() {
         let view = View::of(&snapshot(), Link::Bluetooth);
         let shown = model(Stage::Scanning, Some(&view), None, Units::default());

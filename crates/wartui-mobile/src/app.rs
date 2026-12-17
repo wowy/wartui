@@ -30,6 +30,13 @@
 //! UTC, the phone's word for which second it is, since `capture::dated_path` takes a local naive
 //! time. The directory is created first, as `Store::create` makes no parents.
 //!
+//! **The phone's Wi-Fi runs with a capture started with its switch on** ([`PhoneWifi`]).
+//! `SetPhoneWifi` is the phone's choice, sent at start and on change, and holds from the next
+//! capture's start: the running one keeps the sources it started with. `start_capture` is the only
+//! place a source is added, so a capture started with the switch off is a fleet's alone, and a
+//! watch runs none. Each start installs a fresh feed, and every end of a capture clears it: the
+//! stop, the close, and a start the session refused.
+//!
 //! **A capture's clock is trusted**: Android and iOS set their clocks from the network, so the
 //! bridge's receiver may be given the time with its database. No database is kept between runs.
 //!
@@ -189,6 +196,7 @@ use wartui_core::feed::FixFeed;
 use wartui_core::gps::Gps;
 use wartui_core::health::{Health, HealthReader};
 use wartui_core::position::DEFAULT_MAX_AGE;
+use wartui_core::source::SightingFeed;
 use wartui_core::space::FreeSpace;
 use wartui_core::store::{self, StoreConfig, UploadSite};
 use wartui_core::territory::{Bounds, Held as TerritoryHeld};
@@ -216,6 +224,7 @@ use crate::model::{AppModel, LinkModel, LinkOver, Notice, Numbered, TextLine, To
 use crate::scan::{self, ScanIntent, SummaryModel};
 use crate::scan_budget::Budgeted;
 use crate::settings::{self, Applying, ListEdit, Put, SettingsIntent, Tab};
+use crate::source::PhoneWifi;
 use crate::update::{self, DownloadError, Images, Pin, Reached, Updated};
 use crate::wording;
 use crate::wording::captures as words;
@@ -264,6 +273,8 @@ pub struct Deps {
     pub settings: Settings,
     /// The phone's location feed, or `None` where it has none.
     pub location: Option<FixFeed>,
+    /// The phone's Wi-Fi scanner, or `None` where it has none.
+    pub wifi: Option<PhoneWifi>,
     /// The phone's own battery and temperature, read once per host sample; `None` records nothing.
     pub health: Option<Arc<dyn Fn() -> Health + Send + Sync>>,
     /// The free space each capture stops itself by: `wartui_app::disk::DiskSpace` in a shipped app.
@@ -714,6 +725,10 @@ struct Core {
     ports: Option<Arc<dyn Ports>>,
     settings: Settings,
     location: Option<FixFeed>,
+    /// The phone's Wi-Fi scanner, a source of the captures started with `phone_wifi` on.
+    wifi: Option<PhoneWifi>,
+    /// The phone's switch for its Wi-Fi as a source, off until the phone says.
+    phone_wifi: bool,
     health: Option<Arc<dyn Fn() -> Health + Send + Sync>>,
     space: SpaceOf,
     captures: PathBuf,
@@ -872,6 +887,8 @@ impl Core {
             ports: deps.ports,
             settings: deps.settings,
             location: deps.location,
+            wifi: deps.wifi,
+            phone_wifi: false,
             health: deps.health,
             space: deps.space,
             captures: deps.dirs.captures,
@@ -1593,6 +1610,7 @@ impl Core {
             Effect::StopCapture => {
                 match std::mem::take(&mut self.held) {
                     Held::Capturing { session, .. } => {
+                        self.end_sources();
                         self.held = Held::Stopping { stop: tokio::spawn(session.stop()) };
                     }
                     other => self.held = other,
@@ -1727,6 +1745,7 @@ impl Core {
 
     /// Let go of what is held: stop a capture or a watch, and close the link.
     async fn close(&mut self) {
+        self.end_sources();
         let link = match std::mem::take(&mut self.held) {
             Held::Nothing => None,
             Held::Surveying { task, .. } => {
@@ -1872,7 +1891,7 @@ impl Core {
             gps_aid_dir: None,
             clock_trusted: true,
             build: Some(self.build.clone()),
-            sources: Vec::new(),
+            sources: self.start_sources(),
             bluetooth_source: None,
         };
         let waits_for_fix = config.wait_for_fix;
@@ -1901,6 +1920,7 @@ impl Core {
                     ),
                 };
                 tracing::warn!(why, "the capture did not start");
+                self.end_sources();
                 self.say(TextLine::new(why, Tone::Fault));
                 self.held = Held::Linked { link: *link, bridge };
                 Event::Refused(refusal)
@@ -1932,6 +1952,22 @@ impl Core {
             bridge: Some(Gps::bridged(DEFAULT_MAX_AGE)),
             platform: self.location.clone(),
             ..Sources::default()
+        }
+    }
+
+    /// The phone's sources for a capture starting: its Wi-Fi, with a fresh feed, when the switch is
+    /// on and the phone has one.
+    fn start_sources(&self) -> Vec<SightingFeed> {
+        if !self.phone_wifi {
+            return Vec::new();
+        }
+        self.wifi.iter().map(PhoneWifi::install).collect()
+    }
+
+    /// A capture ended: the phone's sources drop what they hear until the next starts.
+    fn end_sources(&self) {
+        if let Some(wifi) = &self.wifi {
+            wifi.clear();
         }
     }
 
@@ -2228,6 +2264,7 @@ impl Core {
             SettingsIntent::AddExcluded(ssid) => self.edit_excluded(ListEdit::Add(ssid)),
             SettingsIntent::RemoveExcluded(ssid) => self.edit_excluded(ListEdit::Remove(ssid)),
             SettingsIntent::SetUnits(units) => self.tab.set_units(units),
+            SettingsIntent::SetPhoneWifi(on) => self.phone_wifi = on,
             SettingsIntent::Apply => self.apply_settings(),
             SettingsIntent::Discard => {
                 let seed = self.seed();

@@ -18,6 +18,7 @@ rules as the terminal (`crates/wartui-app/src/view/mod.rs`).
 | `LogSink` | `logTo` |
 | | `LocationFeed`: `push`, `lost`, `wanted`, `nextWanted`, `state` |
 | | `HealthFeed`: `set` |
+| | `WifiFeed`: `push`, `report`, `scanning`, `nextScanning` |
 
 `linkUuids()` gives the link service's UUIDs. Both languages call the rule enum `Invalid`
 `BrokenRule`, since inside `SettingsException.Invalid` Kotlin would read `Invalid` as that variant
@@ -42,7 +43,7 @@ describes. `nextTrail` returns null once the app has shut down.
 
 | An app built on `WartuiApp` uses | It leaves to `WartuiApp` |
 |---|---|
-| `Radio` over its `RadioDriver`; `UsbPorts`, where the phone can be a USB host; `Settings.open` over its two stores; `LocationFeed`; `HealthFeed`; `logTo`; `linkUuids`; `maxFixAccuracyM` | The link, the captures, their exports and uploads, the updates, and saving the settings, through `SettingsIntent` |
+| `Radio` over its `RadioDriver`; `UsbPorts`, where the phone can be a USB host; `Settings.open` over its two stores; `LocationFeed`; `HealthFeed`; `WifiFeed`; `logTo`; `linkUuids`; `maxFixAccuracyM`; `sourceReportEveryMs` | The link, the captures, their exports and uploads, the updates, and saving the settings, through `SettingsIntent` |
 
 The binding carries nothing else beside the `testing` feature's seams (§ "Smoke tests").
 `AppConfig.capturesDir` holds every capture, `tempDir` is where an upload's parts are built, and
@@ -246,6 +247,12 @@ position, is refused for every site.
   milliseconds; where the platform stamps satellite time, give the wall clock less the fix's age.
   Mock fixes, and fixes without an accuracy or worse than `maxFixAccuracyM()`, are refused
   (`crates/wartui-core/src/feed.rs`).
+- **A Wi-Fi result is stamped on this device's clock too.** `WifiResult.heardAtMs` is the wall
+  clock less the result's age on the monotonic clock. Map the platform's security onto
+  `WifiSecurity`, the node's ladder, with a mode it lacks as `Undefined`. A BSSID that is no address
+  or a frequency in no band is counted `invalid`. `WartuiApp.start`'s `wifi` runs it with each
+  capture started after `SettingsIntent.SetPhoneWifi(true)`: scan while `scanning` is true, and
+  report the scanner's `SourceReport` at each change and at least every `sourceReportEveryMs()`.
 - **On Android, `altMsl` is `Location.getMslAltitudeMeters()`, API 34 and later.** Below it,
   leave `altMsl` out: `getAltitude()` is a height above the ellipsoid, not above sea level.
 - **With the phone's location in the chain, the device's receiver is a bonus.**
