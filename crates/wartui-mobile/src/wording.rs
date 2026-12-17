@@ -769,8 +769,9 @@ pub const LINK_DOWN: &str = "link down";
 /// Why a node's power-cycle is locked on a device with no carrier.
 pub const NO_CARRIER: &str = "no node slots";
 
-/// Why `OpenPairing` is locked while the device holds no bond: its window is open already.
-pub const OPEN_UNTIL_BONDED: &str = "open until a host bonds";
+/// Why `OpenPairing` is locked while the device holds no bond: its pairing window is open
+/// already, until a phone or computer pairs.
+pub const OPEN_UNTIL_BONDED: &str = "open until a phone or computer pairs";
 
 /// The notice for a `PowerCycle` of a slot that holds no node.
 pub const NO_NODE_IN_SLOT: &str = "no node in that slot";
@@ -833,8 +834,8 @@ pub fn refused_detail() -> [String; 2] {
     let minutes = PAIR_WINDOW_SECS / 60;
     [
         format!(
-            "power-cycle the device and connect within {minutes} minutes, or open pairing from a \
-             paired host"
+            "power-cycle the device and connect within {minutes} minutes, or open its pairing \
+             window from a phone or computer already paired with it"
         ),
         "if this phone was paired before, forget the device in Bluetooth settings first".to_owned(),
     ]
@@ -859,7 +860,8 @@ pub fn phone_forgot_detail() -> String {
     let minutes = PAIR_WINDOW_SECS / 60;
     format!(
         "power-cycle the device, then tap TRY AGAIN within {minutes} minutes and accept the \
-         pairing request, or open pairing from a paired host first"
+         pairing request, or open its pairing window from a phone or computer already paired \
+         with it first"
     )
 }
 
@@ -1316,7 +1318,7 @@ mod tests {
         }
         texts.push(status_counts(&EVERY_STATUS));
         texts.extend(COUNTED.map(str::to_owned));
-        texts.extend([REFUSED, MAY_HAVE_REFUSED].map(str::to_owned));
+        texts.extend([REFUSED, MAY_HAVE_REFUSED, OPEN_UNTIL_BONDED, LINK_DOWN].map(str::to_owned));
         texts.extend(refused_detail());
         let planning = [
             Planning::Shares { held: 2, of: 3 },
