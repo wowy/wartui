@@ -10,14 +10,19 @@
 //!
 //! A device this build reads only for its frozen core is the first fault, in place of the link's:
 //! it names both versions and the fix (`crate::text::incompatible_text`).
+//!
+//! The receivers on the host beside the fleet share one line ([`source_spans`]), and only when
+//! the capture has one, so a fleet-only screen is unchanged. Each names the source as the operator
+//! knows it and says its count or why it has none, green while it runs and yellow when it does not.
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
-use wartui_app::view::{Fault, Note, RejectsFrom, View};
+use wartui_app::view::{Fault, Note, RejectsFrom, SourceRow, View};
 use wartui_core::engine::WriteFailure;
+use wartui_core::source::SourceState;
 use wartui_proto::link::HOST_SILENCE_SECS;
 use wartui_proto::reset::ResetCause;
 
@@ -61,6 +66,11 @@ pub(super) fn draw_footer(
         lines.push(Line::from(spans));
     }
 
+    // Under the totals, which count its sightings too. The paragraph clips it to the width.
+    if !view.sources.is_empty() {
+        lines.push(Line::from(source_spans(&view.sources)));
+    }
+
     // Each on its own line, plain, so a notice never hides it and nothing reads it as a fault.
     for note in &view.notes {
         lines.push(Line::from(note_line(note)));
@@ -78,6 +88,43 @@ pub(super) fn draw_footer(
     }
 
     frame.render_widget(Paragraph::new(lines).dim(), area);
+}
+
+/// The host sources' line, each in its color, ` · ` between them.
+fn source_spans(sources: &[SourceRow]) -> Vec<Span<'static>> {
+    let mut spans = vec![Span::raw("  ")];
+    for (i, source) in sources.iter().enumerate() {
+        if i > 0 {
+            spans.push(Span::raw(" · "));
+        }
+        let text = source_text(source);
+        spans.push(match source_color(source.state) {
+            Some(color) => Span::styled(text, Style::new().fg(color)),
+            None => Span::raw(text),
+        });
+    }
+    spans
+}
+
+/// One host source: its name, then its count or why it has none.
+pub(super) fn source_text(source: &SourceRow) -> String {
+    let name = crate::text::source_name(Some(source.kind), Some(source.radio));
+    let state = crate::text::source_state_text(source.state, source.recorded);
+    format!("{name} {state}")
+}
+
+/// A source's color: green while it runs, yellow while it should and does not, and the footer's
+/// own for one turned off.
+const fn source_color(state: SourceState) -> Option<Color> {
+    match state {
+        SourceState::Running => Some(Color::Green),
+        SourceState::Waiting
+        | SourceState::Silent
+        | SourceState::RadioOff
+        | SourceState::Refused
+        | SourceState::Absent => Some(Color::Yellow),
+        SourceState::Off => None,
+    }
 }
 
 /// A note's line. None is wrapped, so each stays short of an 80-column terminal: the transport
@@ -1263,6 +1310,54 @@ mod tests {
             let (footer, counts) = footer_at_58(&snapshot);
             assert!(counts, "the big counts keep their row: {footer:?}");
             assert!(footer.iter().any(|l| l.trim_end() == note), "{note}\n{footer:#?}");
+        }
+    }
+
+    /// The row of `screen` that names a phone source, without the quotes and padding
+    /// `TestBackend` adds.
+    fn source_row(screen: &str) -> Option<String> {
+        screen
+            .lines()
+            .find(|line| line.contains("phone "))
+            .map(|line| line.trim_matches('"').trim_end().to_owned())
+    }
+
+    #[test]
+    fn footer_shows_source_states_when_capture_has_host_sources() {
+        let snapshot = with_sources();
+        let mut terminal = Terminal::new(TestBackend::new(200, 40)).expect("test backend");
+        terminal.draw(|frame| draw(frame, &snapshot, &mut idle())).expect("drawing");
+        let screen = terminal.backend().to_string();
+        let row = source_row(&screen).expect("the source line");
+        assert_eq!(row, "  phone Wi-Fi 1,204 · phone Bluetooth not allowed", "{screen}");
+        // What the source calls itself is never shown.
+        assert!(!screen.contains("wlan9"), "{screen}");
+        // Under the totals, which count its sightings too.
+        let lines: Vec<&str> = screen.lines().collect();
+        let at = lines.iter().position(|l| l.contains("phone Wi-Fi")).expect("the line");
+        assert!(lines[at - 1].contains("check-ins"), "{screen}");
+        // Each in its tone: green while it runs, yellow while it should and does not.
+        let y = u16::try_from(at).expect("a row");
+        let buffer = terminal.backend().buffer();
+        let x_of = |word: &str| u16::try_from(row.find(word).expect("the word")).expect("a column");
+        assert_eq!(buffer[(x_of("1,204"), y)].fg, Color::Green);
+        assert_eq!(buffer[(x_of("not allowed"), y)].fg, Color::Yellow);
+    }
+
+    #[test]
+    fn footer_names_radio_once_when_source_radio_is_off() {
+        let mut snapshot = with_sources();
+        snapshot.sources[1].state = SourceState::RadioOff;
+        let row = source_row(&rendered(&snapshot)).expect("the source line");
+        assert_eq!(row, "  phone Wi-Fi 1,204 · phone Bluetooth radio off");
+    }
+
+    #[test]
+    fn footer_shows_no_source_line_when_only_fleet_scans() {
+        let screen = rendered(&busy());
+        assert_eq!(source_row(&screen), None, "{screen}");
+        for name in ["Wi-Fi", "Bluetooth", "simulated", "Pager"] {
+            assert!(!screen.contains(name), "{name}: {screen}");
         }
     }
 }

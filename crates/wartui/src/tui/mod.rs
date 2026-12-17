@@ -322,7 +322,9 @@ fn draw(frame: &mut Frame<'_>, snapshot: &Snapshot, ui: &mut Ui) {
     let faults = fault_lines(&fault_texts(&view), frame.area().width);
     let notes = u16::try_from(view.notes.len()).unwrap_or(u16::MAX);
     let upload = u16::try_from(ui.upload().status_lines().len()).unwrap_or(u16::MAX);
-    let footer_height = 1 + notes + upload + u16::try_from(faults.len()).unwrap_or(u16::MAX);
+    let sources = u16::from(!view.sources.is_empty());
+    let footer_height =
+        1 + sources + notes + upload + u16::try_from(faults.len()).unwrap_or(u16::MAX);
     let area = frame.area();
     let body = Rect { height: area.height.saturating_sub(HEADER_H + footer_height), ..area };
     let wide = body.width >= WIDE_AT;

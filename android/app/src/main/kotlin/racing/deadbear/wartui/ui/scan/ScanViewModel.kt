@@ -216,6 +216,7 @@ private fun scanUiState(
                 uniqueBluetooth = scan.uniqueBluetooth,
                 bars = bars(scan.chart),
                 nodesLine = scan.nodesLine,
+                sources = scan.sources,
                 first = told.firstOrNull(),
                 more = told.drop(1),
                 confirmingStop = confirmingStop,

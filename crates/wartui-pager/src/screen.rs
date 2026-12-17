@@ -27,6 +27,7 @@ use wartui_app::settings::{Link, PagerScreen};
 use wartui_app::view::{
     NodeRow, Planning, RateShown, ReceiverSummary, ScanShown, Severity, ShareShown, View, approx,
 };
+use wartui_core::source::SourceState;
 use wartui_proto::bus::BUSES;
 
 use crate::capture::Summary;
@@ -394,6 +395,21 @@ pub const fn tone_color(tone: Tone) -> Color {
     }
 }
 
+/// A source's color: green while it records, yellow while it should and does not, and a hint's
+/// when turned off.
+#[must_use]
+pub const fn source_color(state: SourceState) -> Color {
+    match state {
+        SourceState::Running => palette::OK,
+        SourceState::Waiting
+        | SourceState::Silent
+        | SourceState::RadioOff
+        | SourceState::Refused
+        | SourceState::Absent => palette::WARNING,
+        SourceState::Off => palette::HINT,
+    }
+}
+
 /// A severity's color.
 #[must_use]
 pub const fn severity_color(severity: Severity) -> Color {
@@ -450,10 +466,11 @@ fn items_at(
 const FIGURES_X: i32 = WIDTH / 2;
 
 /// The capture menu's right-hand column: the link, the scan, the planner and the sightings, which
-/// the fleet screen leaves out to keep its count big.
+/// the fleet screen leaves out to keep its count big, then a row for each source on the Pager
+/// beside the nodes, none when only the nodes scan.
 fn figures(canvas: &mut Canvas<'_>, view: &View) {
     let small = canvas.fonts.line(Fonts::SMALL);
-    let rows = [
+    let mut rows = vec![
         (wording::link(view), link_color(view)),
         (wording::scan(&view.fleet.scan), scan_color(&view.fleet.scan)),
         (wording::planning(view.fleet.planning), planning_color(view.fleet.planning)),
@@ -466,6 +483,11 @@ fn figures(canvas: &mut Canvas<'_>, view: &View) {
             palette::TEXT,
         ),
     ];
+    rows.extend(
+        view.sources
+            .iter()
+            .map(|source| (wording::source_line(source), source_color(source.state))),
+    );
     let x = FIGURES_X;
     let mut y = MARGIN + canvas.fonts.line(Fonts::TITLE) + 8;
     for (text, color) in &rows {

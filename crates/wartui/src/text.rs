@@ -12,6 +12,7 @@
 
 use wartui_core::engine::{StopReason, board_text, nodes_restarted_text, power_cycled_text};
 use wartui_core::record::{SourceKind, SourceRadio};
+use wartui_core::source::SourceState;
 use wartui_core::space::{RESERVE, whole_mib};
 use wartui_proto::bus::{
     Heartbeat, ListenMsg, NodeBoard, NodeBus, Slot, UpMsg, UpdateState, Version,
@@ -472,6 +473,20 @@ pub(crate) const fn source_name(
         (Some(SourceKind::Sim), Some(SourceRadio::Wifi)) => "simulated Wi-Fi",
         (Some(SourceKind::Sim), Some(SourceRadio::Bluetooth)) => "simulated Bluetooth",
         (Some(SourceKind::Sim), None) => "simulated source",
+    }
+}
+
+/// What a host source is doing, after its [`source_name`]: its `recorded` sightings while it
+/// runs, else why it records none.
+pub(crate) fn source_state_text(state: SourceState, recorded: u64) -> String {
+    match state {
+        SourceState::Running => thousands(recorded),
+        SourceState::Waiting => "waiting".to_owned(),
+        SourceState::Silent => "not answering".to_owned(),
+        SourceState::RadioOff => "radio off".to_owned(),
+        SourceState::Refused => "not allowed".to_owned(),
+        SourceState::Absent => "no radio".to_owned(),
+        SourceState::Off => "off".to_owned(),
     }
 }
 

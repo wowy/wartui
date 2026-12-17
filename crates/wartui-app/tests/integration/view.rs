@@ -11,18 +11,20 @@ use wartui_app::view::{
     Note, PairingShown, PlannerShown, Planning, PlatformView, PowerAnswered, PowerCycle,
     RATE_SHORT_FOR_MS, RateShown, ReceiverPort, ReceiverStatus, ReceiverSummary, RejectsFrom,
     SatelliteShown, ScanShown, SdAnswered, SdLogShown, SdShown, SdSpeed, SettingsShown, Severity,
-    ShareShown, SkyDate, SlotShown, View, approx, receiver_rate,
+    ShareShown, SkyDate, SlotShown, SourceRow, View, approx, receiver_rate,
 };
 use wartui_bridge::{BridgeCore, DisconnectCause, LinkEvent};
 use wartui_core::engine::{
-    EngineConfig, Event, FleetEngine, NodeView, Now, PowerAnswer, SdAnswer, Snapshot, StoreStats,
-    WriteFailure,
+    EngineConfig, Event, FleetEngine, NodeView, Now, PowerAnswer, SdAnswer, Snapshot, SourceView,
+    StoreStats, WriteFailure,
 };
 use wartui_core::feed::{FeedLoss, FixFeed};
 use wartui_core::gps::{Gps, GpsCounters, GpsStatus, GpsView};
 use wartui_core::health::Health;
 use wartui_core::nmea::{Constellation, FixMode, Satellite, Sky};
 use wartui_core::position::{DEFAULT_MAX_AGE, Fix, PositionSource};
+use wartui_core::record::{SourceId, SourceKind, SourceRadio};
+use wartui_core::source::SourceState;
 use wartui_core::space::{RESERVE, WARN};
 use wartui_proto::bus::{
     Board, Capabilities, DieTemp, NODE_VERSION, NodeBoard, Slot, Vdd, Version,
@@ -1359,4 +1361,63 @@ fn receiver_rate_holds_device_receiver_to_settings_rate_when_receiver_is_the_dev
     // Clamped as the engine writes it.
     snapshot.gps_rate_hz = 9;
     assert_eq!(receiver_rate(&snapshot).and_then(|shown| shown.asked), Some(5));
+}
+
+/// A host source's view, `name` what it calls itself.
+fn source(id: u32, kind: SourceKind, radio: SourceRadio, state: SourceState) -> SourceView {
+    SourceView {
+        id: SourceId(id),
+        kind,
+        radio,
+        name: "wlan1".to_owned(),
+        state,
+        recorded: 1_204,
+        deduplicated: 300,
+        excluded: 2,
+        dropped: 5,
+        refused: 7,
+        has_bluetooth: false,
+    }
+}
+
+#[test]
+fn view_carries_source_rows_when_snapshot_has_host_sources() {
+    let mut snapshot = running(Vec::new());
+    let mut bluetooth = source(3, SourceKind::Phone, SourceRadio::Bluetooth, SourceState::Refused);
+    bluetooth.recorded = 0;
+    bluetooth.dropped = u64::MAX;
+    bluetooth.has_bluetooth = true;
+    snapshot.sources =
+        vec![source(2, SourceKind::Phone, SourceRadio::Wifi, SourceState::Running), bluetooth];
+    let shown = usb(&snapshot).sources;
+    assert_eq!(
+        shown,
+        [
+            SourceRow {
+                id: SourceId(2),
+                kind: SourceKind::Phone,
+                radio: SourceRadio::Wifi,
+                state: SourceState::Running,
+                recorded: 1_204,
+                lost: 12,
+                has_bluetooth: false,
+            },
+            // The two losses together, held at the most a `u64` holds.
+            SourceRow {
+                id: SourceId(3),
+                kind: SourceKind::Phone,
+                radio: SourceRadio::Bluetooth,
+                state: SourceState::Refused,
+                recorded: 0,
+                lost: u64::MAX,
+                has_bluetooth: true,
+            },
+        ]
+    );
+}
+
+#[test]
+fn view_carries_no_source_rows_when_only_fleet_scans() {
+    let view = usb(&running(vec![node(0x10)]));
+    assert!(view.sources.is_empty(), "{:?}", view.sources);
 }

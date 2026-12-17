@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 use common::{
     POISON, all_alive, capture_rows, fleet_of, longest_view, on_usb, over_bluetooth, searching,
-    view, with_each_fault, with_sky,
+    view, with_each_fault, with_sky, with_sources,
 };
 use pagerctl::{Config, FakeBackend, Pager};
 use wartui_app::capture::Deleted;
@@ -58,6 +58,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let one = view(&fleet_of(1, NodeBoard::Carrier14));
     let empty = view(&fleet_of(0, NodeBoard::Carrier14));
     let longest = longest_view();
+    // The Pager's radios beside the nodes, at an everyday count and at the longest.
+    let sources_longest = view(&with_sources());
+    let mut sources = sources_longest.clone();
+    sources.sources[0].recorded = 12_345;
     let sky = view(&with_sky(30));
     // Over Bluetooth, with the device's receiver and with one on the USB-A port.
     let device_gps = over_bluetooth(&with_sky(30));
@@ -329,6 +333,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("menu", UiState::at(Screen::Menu { cursor: 0 }), Some(&fleet)),
         ("menu-applied", applied, Some(&fleet)),
         ("menu-unsaved", unsaved_applied, Some(&fleet)),
+        ("menu-sources", UiState::at(Screen::Menu { cursor: 0 }), Some(&sources)),
+        ("menu-sources-longest", UiState::at(Screen::Menu { cursor: 0 }), Some(&sources_longest)),
         ("settings", settings(PagerScreen::Normal, 0), Some(&fleet)),
         ("settings-awake-dimmed", settings(PagerScreen::AwakeDimmed, 0), Some(&fleet)),
         ("settings-awake-full", settings(PagerScreen::AwakeFull, 0), Some(&fleet)),

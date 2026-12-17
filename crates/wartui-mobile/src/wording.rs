@@ -3,8 +3,11 @@
 //!
 //! **Every `match` on a type the view carries names each variant, with no wildcard arm**, so a new
 //! `Fault`, `WriteFailure`, `StopReason`, `Note`, `LinkFaultKind`, `NodeStatus`, `Planning`,
-//! `ScanShown`, `FeedLoss`, `ShareShown`, `PowerCycle`, `SdShown`, `Constellation` or
-//! `DisconnectCause` fails to compile here until it is worded.
+//! `ScanShown`, `FeedLoss`, `ShareShown`, `PowerCycle`, `SdShown`, `Constellation`,
+//! `DisconnectCause`, `SourceKind` or `SourceState` fails to compile here until it is worded.
+//!
+//! **A source is named as the operator knows it**, "phone Wi-Fi", from its kind and radio alone:
+//! the view carries no name of its own, which can be an interface or a platform's API.
 //!
 //! The terminal's fixes name its commands. A phone's name the app and the device, and
 //! `wartui update-device` only where a computer is the remedy.
@@ -24,7 +27,8 @@ use wartui_app::ops::NotReady;
 use wartui_app::view::{
     Augmentation, FanShown, Fault, FirmwareShown, FixShown, HostShown, LinkFault, LinkFaultKind,
     NodeStatus, Note, Planning, PowerAnswered, PowerCycle, ReceiverPort, ReceiverStatus,
-    ReceiverSummary, RejectsFrom, ScanShown, SdShown, Severity, ShareShown, SkyView, View,
+    ReceiverSummary, RejectsFrom, ScanShown, SdShown, Severity, ShareShown, SkyView, SourceRow,
+    View,
 };
 use wartui_bridge::reasons::{self, ANSWERED, NOT_ATTACHED};
 use wartui_bridge::{DisconnectCause, NOT_OPENED, PORT_FORBIDDEN, TransportError};
@@ -32,6 +36,8 @@ use wartui_core::engine::{StopReason, WriteFailure};
 use wartui_core::feed::FeedLoss;
 use wartui_core::nmea::Constellation;
 use wartui_core::position::PositionSource;
+use wartui_core::record::{SourceKind, SourceRadio};
+use wartui_core::source::SourceState;
 use wartui_core::space::{RESERVE, whole_mib};
 use wartui_proto::bus::Version;
 use wartui_proto::link::{
@@ -341,6 +347,37 @@ pub const fn feed_loss(loss: FeedLoss) -> &'static str {
         FeedLoss::Disabled => "the phone's location is off",
         FeedLoss::Unavailable => "the phone cannot place itself",
     }
+}
+
+/// What an operator calls a source beside the nodes: the receiver and its radio.
+#[must_use]
+pub const fn source_name(kind: SourceKind, radio: SourceRadio) -> &'static str {
+    match (kind, radio) {
+        (SourceKind::Fleet, _) => "nodes",
+        (SourceKind::Pager, SourceRadio::Wifi) => "Pager Wi-Fi",
+        (SourceKind::Pager, SourceRadio::Bluetooth) => "Pager Bluetooth",
+        (SourceKind::Phone, SourceRadio::Wifi) => "phone Wi-Fi",
+        (SourceKind::Phone, SourceRadio::Bluetooth) => "phone Bluetooth",
+        (SourceKind::Sim, SourceRadio::Wifi) => "simulated Wi-Fi",
+        (SourceKind::Sim, SourceRadio::Bluetooth) => "simulated Bluetooth",
+    }
+}
+
+/// A source beside the nodes: its name, then its sightings while it records, in `Ok`, or why it
+/// does not, in `Warning`, or `off`, in `Hint`, when it is not turned on. `phone Wi-Fi 1,204`,
+/// `phone Bluetooth not allowed`.
+#[must_use]
+pub fn source_line(source: &SourceRow) -> TextLine {
+    let (state, tone) = match source.state {
+        SourceState::Running => (thousands(source.recorded), Tone::Ok),
+        SourceState::Waiting => ("waiting".to_owned(), Tone::Warning),
+        SourceState::Silent => ("not answering".to_owned(), Tone::Warning),
+        SourceState::RadioOff => ("radio off".to_owned(), Tone::Warning),
+        SourceState::Refused => ("not allowed".to_owned(), Tone::Warning),
+        SourceState::Absent => ("no radio".to_owned(), Tone::Warning),
+        SourceState::Off => ("off".to_owned(), Tone::Hint),
+    };
+    TextLine::new(format!("{} {state}", source_name(source.kind, source.radio)), tone)
 }
 
 /// A fault, as the terminal's fault box words it, leading with what to do or what broke.
@@ -1163,6 +1200,52 @@ mod tests {
         NodeStatus::Alive,
     ];
 
+    /// Every state a source reports.
+    const EVERY_SOURCE_STATE: [SourceState; 7] = [
+        SourceState::Off,
+        SourceState::Running,
+        SourceState::Waiting,
+        SourceState::RadioOff,
+        SourceState::Refused,
+        SourceState::Absent,
+        SourceState::Silent,
+    ];
+
+    /// A source of `kind` hearing with `radio`, in `state`, 1,204 sightings recorded.
+    fn source(kind: SourceKind, radio: SourceRadio, state: SourceState) -> SourceRow {
+        SourceRow {
+            id: wartui_core::record::SourceId(2),
+            kind,
+            radio,
+            state,
+            recorded: 1_204,
+            lost: 0,
+            has_bluetooth: false,
+        }
+    }
+
+    #[test]
+    fn wording_names_source_and_tones_its_state_when_any_source_is_worded() {
+        let line = |radio, state| source_line(&source(SourceKind::Phone, radio, state));
+        assert_eq!(
+            line(SourceRadio::Wifi, SourceState::Running),
+            TextLine::new("phone Wi-Fi 1,204", Tone::Ok)
+        );
+        assert_eq!(
+            line(SourceRadio::Bluetooth, SourceState::Refused),
+            TextLine::new("phone Bluetooth not allowed", Tone::Warning)
+        );
+        assert_eq!(
+            line(SourceRadio::Wifi, SourceState::Off),
+            TextLine::new("phone Wi-Fi off", Tone::Hint)
+        );
+        // The radio is named once.
+        assert_eq!(
+            line(SourceRadio::Bluetooth, SourceState::RadioOff),
+            TextLine::new("phone Bluetooth radio off", Tone::Warning)
+        );
+    }
+
     /// A stack's words, which no line the phone shows may hold.
     const POISON: &str = "GATT status 257 CCCD D-Bus os error 16";
 
@@ -1191,7 +1274,7 @@ mod tests {
     }
 
     #[test]
-    fn wording_never_says_jargon_when_wording_any_fault_note_status_or_power_cycle() {
+    fn wording_never_says_jargon_when_wording_any_fault_note_status_power_cycle_or_source() {
         let mut texts: Vec<String> = every_fault().iter().map(fault).collect();
         texts.extend(every_note().iter().map(note));
         for status in EVERY_STATUS {
@@ -1224,6 +1307,14 @@ mod tests {
         for outcome in outcomes {
             let slot = SlotShown { index: 0x86, label: "N14".to_owned() };
             texts.push(power_answered(&PowerAnswered { id: 1, slot, outcome }).text);
+        }
+        let kinds = [SourceKind::Fleet, SourceKind::Pager, SourceKind::Phone, SourceKind::Sim];
+        for kind in kinds {
+            for radio in [SourceRadio::Wifi, SourceRadio::Bluetooth] {
+                for state in EVERY_SOURCE_STATE {
+                    texts.push(source_line(&source(kind, radio, state)).text);
+                }
+            }
         }
         for text in &texts {
             assert_eq!(jargon_in(text), None, "{text}");

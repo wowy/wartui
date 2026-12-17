@@ -108,7 +108,11 @@ and a line naming each node that is not ok, worst first. Its header shows the li
 and which one it is (["GPS"](#gps) below), `pos none` while rows get no position, the Pager's
 temperature as its About menu shows it, and its battery charge, green above 30%, yellow down to 10%,
 red below. The capture menu shows the link, the scan, the planner and the sightings beside its
-items.
+items. Under them, a row for each of the Pager's own radios scanning beside the nodes, such as
+`Pager Wi-Fi 1,204`: its sightings in green while it records, or in yellow why it does not
+(`waiting`, `not answering`, `radio off`, `not allowed`, `no radio`), and `off` in gray when it is
+not turned on. Its sightings count in the unique counts too. With only the nodes
+scanning there is no such row.
 
 The settings are the terminal's settings modal, less the API keys and excluded SSIDs, which are
 kept as the file has them, with the Pager's own `screen` row first ("The screen" below). A row with

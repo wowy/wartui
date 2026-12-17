@@ -93,7 +93,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   an incompatible bridge alike) and `view` (what a fleet view shows of a
   snapshot, decided once as plain data: the faults and their order, an incompatible bridge first,
   the notes, a bridge a minor apart among them, each node's state, the planner, the receiver and a
-  phone's location feed, the settings in force and the bridge's answers to a power-cycle and a
+  phone's location feed, each host source's state and counts by its kind and radio, never its
+  own name, the settings in force and the bridge's answers to a power-cycle and a
   format; beside it `receiver_rate`, the receiver's fix rate for the TUI's and the Pager's GPS
   screens) and `export` (a capture written as a
   WiGLE CSV, and what a report calls its nodes) and
@@ -141,7 +142,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   and what the cache holds worded in the model; `App::territory_cells` reads a view's
   cells, as GeoJSON text `map::territory::geojson` writes from micro-degrees, and its stored
   tiles outside the task, refusing past a cell cap with a line to show), `scan`
-  (the Scan tab's model, built purely from the stage and the `View`), `device` (the Device tab's
+  (the Scan tab's model, built purely from the stage and the `View`, a line per host source among
+  it), `device` (the Device tab's
   model: finding and connecting a device, one problem named by its cause with a remedy, the
   device, node and receiver cards, and UPDATE's offer, progress and outcome, built purely), `captures` (the Captures tab's cards, what each
   locks and why, and an upload's model worded from the batch's stage), `scan_budget` (the phone's

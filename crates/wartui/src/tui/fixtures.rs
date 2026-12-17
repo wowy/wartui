@@ -12,11 +12,14 @@ use wartui_app::view::View;
 use wartui_bridge::BridgeInfo;
 use wartui_bridge::remember::BridgeMemory;
 use wartui_core::engine::{
-    BridgeStatus, Command, Counters, NodeState, NodeView, Now, Snapshot, StoreStats, TailEntry,
+    BridgeStatus, Command, Counters, NodeState, NodeView, Now, Snapshot, SourceView, StoreStats,
+    TailEntry,
 };
 use wartui_core::gps::{GpsCounters, GpsStatus, GpsView};
 use wartui_core::nmea::{Constellation, FixMode, Satellite, Sky};
 use wartui_core::position::{Fix, PositionSource};
+use wartui_core::record::{SourceId, SourceKind, SourceRadio};
+use wartui_core::source::SourceState;
 use wartui_desktop::config::ConfigFile;
 use wartui_proto::bus::{
     Board, Capabilities, MAX_SLOTS, NODE_VERSION, NodeBoard, RecordKind, Slot, Version,
@@ -430,6 +433,39 @@ pub(super) fn awaiting_fix() -> Snapshot {
         gps.heard_ms = Some(now_ms - 500);
     }
     snapshot
+}
+
+/// A host source of `kind` hearing with `radio`, in `state`, `recorded` its sightings. It calls
+/// itself `wlan9`, which no screen shows.
+pub(super) fn source(
+    id: u32,
+    (kind, radio): (SourceKind, SourceRadio),
+    state: SourceState,
+    recorded: u64,
+) -> SourceView {
+    SourceView {
+        id: SourceId(id),
+        kind,
+        radio,
+        name: "wlan9".to_owned(),
+        state,
+        recorded,
+        deduplicated: 40,
+        excluded: 0,
+        dropped: 3,
+        refused: 1,
+        has_bluetooth: false,
+    }
+}
+
+/// [`busy`] with two host sources beside the fleet: the phone's Wi-Fi recording, and its
+/// Bluetooth not allowed.
+pub(super) fn with_sources() -> Snapshot {
+    let sources = vec![
+        source(2, (SourceKind::Phone, SourceRadio::Wifi), SourceState::Running, 1_204),
+        source(3, (SourceKind::Phone, SourceRadio::Bluetooth), SourceState::Refused, 0),
+    ];
+    Snapshot { sources, ..busy() }
 }
 
 /// What the view draws of `snapshot` for a run over USB, the link [`idle`]'s view uses.
