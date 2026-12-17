@@ -109,7 +109,9 @@ use crate::aid::AidFiles;
 use crate::distinct::Distinct;
 use crate::health::Health;
 use crate::position::PositionChain;
-use crate::record::{BridgeStatusSeen, CaptureSettings, HostStatus, Record};
+use crate::record::{
+    BridgeStatusSeen, CaptureSettings, HostStatus, Record, SourceId, SourceKind, SourceSeen,
+};
 use crate::space::RESERVE;
 use crate::ubx;
 use rx::FromNode;
@@ -316,6 +318,16 @@ impl FleetEngine {
                     mac: info.mac,
                     fw_version: info.fw_version.clone(),
                     node_board: info.node_board,
+                }));
+                // Sent at each connect, as the bridge's row is: the store may drop a record or
+                // lose a batch, and `INSERT OR IGNORE` keeps the first `first_seen`.
+                batch.records.push(Record::Source(SourceSeen {
+                    id: SourceId::FLEET,
+                    kind: SourceKind::Fleet,
+                    radio: None,
+                    name: "fleet".to_owned(),
+                    capabilities: info.fw_version.clone(),
+                    at_ms: now.unix_ms,
                 }));
                 self.bridge = Some(info);
                 self.incompatible = None;

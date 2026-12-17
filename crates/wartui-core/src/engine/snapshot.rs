@@ -484,7 +484,8 @@ impl FleetEngine {
         }
     }
 
-    pub(super) fn push_tail(&mut self, observation: &Observation) {
+    /// Add a node's sighting, heard from `slot`, to the UI's stream.
+    pub(super) fn push_tail(&mut self, slot: Slot, observation: &Observation) {
         if self.config.tail_len == 0 {
             return;
         }
@@ -492,7 +493,7 @@ impl FleetEngine {
             self.tail.pop_front();
         }
         self.tail.push_back(TailEntry {
-            slot: observation.slot,
+            slot,
             rx_at_ms: observation.rx_at_ms,
             bssid: observation.bssid,
             ssid: ssid_text(&observation.ssid),

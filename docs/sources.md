@@ -126,6 +126,8 @@ The fleet's sightings pass through no host deduplication.
 
 - **The fleet is one `source` row.** `observation.slot` and the `node` table already name the
   node.
+- **`observation.source` carries no foreign key.** The writer runs with `foreign_keys` on, and a
+  sighting whose `source` row had not been written would fail its whole batch, which is lost.
 - **A band is read from `freq_mhz`, never from a channel number alone.** A 6 GHz channel number
   is also a 2.4 or 5 GHz one. A host source's Wi-Fi row always carries the frequency. A node's
   carries the scan table's for the channel it reported, and NULL for channel 0 or a channel

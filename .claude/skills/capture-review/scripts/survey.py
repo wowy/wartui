@@ -9,8 +9,9 @@ survey. It reads the tables and columns this build writes (`SCHEMA` in
 crates/wartui-core/src/store.rs), and nothing else.
 
 A node is its node-bus slot, and prints as the operator reads it: by the slot's label (`N7`), or
-by its bus name (`A7`) with no carrier. The board in a slot prints by its last two octets. Each
-flag's SQL queries the raw rows, so it stays on bus names (`A1`).
+by its bus name (`A7`) with no carrier. A sighting from any other source has no slot, so per-node
+figures leave it out, and the sources section counts every source's. The board in a slot prints by
+its last two octets. Each flag's SQL queries the raw rows, so it stays on bus names (`A1`).
 
 Usage: python3 -I survey.py CAPTURE.db [--log wartui.log] [--node N7]
        python3 -I survey.py A.db --compare B.db
@@ -37,7 +38,7 @@ NOT_FAULTS = ("power_on", "external")
 
 # Mirrors store::SCHEMA_VERSION in crates/wartui-core/src/store.rs. The survey reads this shape
 # only, as the store does.
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 
 # Mirrors plan::MAX_NODES in crates/wartui-proto/src/plan/mod.rs.
 MAX_NODES = 14
@@ -1434,7 +1435,7 @@ def observations(db, ctx):
 
     print("  by node: rows / distinct bssid / channels")
     per_node = db.q("SELECT slot, COUNT(*), COUNT(DISTINCT bssid), MIN(rx_at), MAX(rx_at) "
-                    "FROM observation GROUP BY 1 ORDER BY 1")
+                    "FROM observation WHERE slot IS NOT NULL GROUP BY 1 ORDER BY 1")
     for slot, n, distinct, lo, hi in per_node:
         if not wanted(ctx, slot):
             continue
@@ -1483,7 +1484,8 @@ def observations(db, ctx):
     # Frames decide, not beacons: a node reports a network again only after a 5 dB gain or five
     # minutes (crates/wartui-proto/src/dedup.rs), so beacons without sightings are normal here.
     gaps_sql = ("SELECT slot, rx_at, gap FROM (SELECT slot, rx_at, rx_at - LAG(rx_at) OVER "
-                "(PARTITION BY slot ORDER BY id) gap FROM observation) WHERE gap > 120000")
+                "(PARTITION BY slot ORDER BY id) gap FROM observation WHERE slot IS NOT NULL) "
+                "WHERE gap > 120000")
     silent = db.q(gaps_sql + " ORDER BY gap DESC LIMIT 20")
     hb = ctx.get("hb", {})
     has_listen = "listen" in db.tables and db.one("SELECT COUNT(*) FROM listen")
@@ -1714,13 +1716,39 @@ def channel_yield(db, ctx):
             print(f"  {title} by channel  " + "  ".join(f"{c}:{n}" for c, n in mine))
 
 
+def sources(db, ctx):
+    section("sources")
+    # One `source` row per receiver: the fleet's, and one per source on the host. A sighting names
+    # its row in `observation.source`, which carries no foreign key, so a row may name none.
+    print("  kind / radio / name: rows, wifi rows with no frequency")
+    rows = db.q("SELECT s.id, s.kind, s.radio, s.name, COUNT(o.id), "
+                "COALESCE(SUM(o.kind = 'wifi' AND o.freq_mhz IS NULL), 0) "
+                "FROM source s LEFT JOIN observation o ON o.source = s.id "
+                "GROUP BY s.id ORDER BY s.id")
+    for sid, kind, radio, name, n, no_freq in rows:
+        print(f"    {kind} / {radio or '-'} / {name}: {n}, {no_freq}")
+        if kind != "fleet" and no_freq:
+            flag("WARN", "sources", f"{kind} {name} stored {no_freq} wifi rows with no frequency: "
+                 "a host source's wifi row always carries one",
+                 "SELECT * FROM observation WHERE kind='wifi' AND freq_mhz IS NULL "
+                 f"AND source={sid} LIMIT 20")
+    orphans = db.q("SELECT source, COUNT(*) FROM observation "
+                   "WHERE source NOT IN (SELECT id FROM source) GROUP BY 1")
+    for source, n in orphans:
+        flag("WARN", "sources", f"{n} observations name source {source}, which has no source row",
+             f"SELECT COUNT(*) FROM observation WHERE source={source}")
+    if not rows and db.one("SELECT COUNT(*) FROM observation"):
+        flag("WARN", "sources", "observations stored but no source row",
+             "SELECT * FROM source")
+
+
 def best_rssi(db):
     """(slot, channel) -> each network's strongest RSSI there, over the rows the yield section
     counts: what that node decoded of each network it heard on that channel."""
     out = defaultdict(list)
     for slot, channel, best in db.q(f"SELECT slot, channel, MAX(rssi) FROM observation "
                                     f"WHERE {GROUPED_SQL} AND bssid != X'000000000000' "
-                                    "GROUP BY slot, channel, bssid"):
+                                    "AND slot IS NOT NULL GROUP BY slot, channel, bssid"):
         out[(slot, channel)].append(best)
     return out
 
@@ -2149,8 +2177,10 @@ class Capture:
                                                   f"{GROUPED_SQL} GROUP BY 1, 2, 3"):
             if bssid != ZERO_BSSID:
                 self.rows[bssid][channel] += n
-                self.heard[(slot, channel)].add(bssid)
-                self.best[(slot, channel)][bssid] = best
+                # A host source's row has no slot, so it is in no node's figures.
+                if slot is not None:
+                    self.heard[(slot, channel)].add(bssid)
+                    self.best[(slot, channel)][bssid] = best
         self.holders = self._holders(db)
         self.tally = listen_tally(db)
 
@@ -2605,6 +2635,7 @@ def main():
     bridge(db, ctx)
     host(db, ctx)
     observations(db, ctx)
+    sources(db, ctx)
     gps(db, ctx)
     channel_yield(db, ctx)
     floor(db, ctx)

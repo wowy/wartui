@@ -1,4 +1,4 @@
-SCHEMA_VERSION 12
+SCHEMA_VERSION 13
 
 CREATE TABLE assignment (
   id INTEGER PRIMARY KEY,
@@ -184,11 +184,13 @@ CREATE TABLE node_panic (
 CREATE TABLE observation (
   id INTEGER PRIMARY KEY,
   rx_at INTEGER NOT NULL,
-  slot TEXT NOT NULL,
+  source INTEGER NOT NULL,
+  slot TEXT,
   bssid BLOB NOT NULL,
   ssid BLOB,
   security TEXT NOT NULL,
   channel INTEGER NOT NULL,
+  freq_mhz INTEGER,
   rssi INTEGER NOT NULL,
   kind TEXT NOT NULL,
   rcoi BLOB,
@@ -208,6 +210,15 @@ CREATE TABLE raw_frame (
   slot TEXT NOT NULL,
   kind INTEGER NOT NULL,
   bytes BLOB NOT NULL
+)
+
+CREATE TABLE source (
+  id INTEGER PRIMARY KEY,
+  kind TEXT NOT NULL,
+  radio TEXT,
+  name TEXT NOT NULL,
+  capabilities TEXT NOT NULL,
+  first_seen INTEGER NOT NULL
 )
 
 CREATE TABLE upload (

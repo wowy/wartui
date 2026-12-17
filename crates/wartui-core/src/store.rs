@@ -3,9 +3,10 @@
 //! SQLite is the system of record and the WiGLE CSV an export from it. A CSV-only capture cannot be
 //! re-exported after a decoder fix, queried mid-run, or asked which node saw a network.
 //!
-//! Sightings and batch gaps are filed by the node-bus slot they came from, since a node's frames
-//! carry their slot and only its heartbeat carries its MAC. The `node` table pairs the two: one
-//! row per slot and the board whose heartbeats came from it.
+//! A sighting is filed by its source, a `source` row, and a node's also by the node-bus slot it
+//! came from, since a node's frames carry their slot and only its heartbeat carries its MAC. Batch
+//! gaps are filed by slot too. The `node` table pairs the two: one row per slot and the board
+//! whose heartbeats came from it.
 //!
 //! One thread owns the connection: SQLite serializes writes anyway, so sharing one buys contention,
 //! not throughput. Writes are batched to [`StoreConfig::batch_rows`] or
@@ -55,7 +56,7 @@ use wartui_proto::reset::ResetCause;
 
 pub use crate::engine::WriteFailure;
 use crate::engine::{StopReason, StorePeaks, StoreStats};
-use crate::record::{CaptureSettings, HostLink, Record};
+use crate::record::{CaptureSettings, HostLink, Record, SourceRadio};
 
 /// The schema version this build writes and reads, and the only thing that names a file's shape.
 /// Bump it for any change to a table, column or index, or to what a stored value wartui reads back
@@ -69,7 +70,7 @@ use crate::record::{CaptureSettings, HostLink, Record};
 /// cannot see a change in meaning or a pragma, so the author bumps for a change in meaning by hand.
 ///
 /// Captures stamped 1 span several shapes, so 1 names no shape and the count starts at 2.
-pub const SCHEMA_VERSION: i32 = 12;
+pub const SCHEMA_VERSION: i32 = 13;
 
 /// The `kv` key holding the count of rows lost to failed writes. Written at the close, and only
 /// when there were any. A capture that was cut off, or whose disk was still full at the close, has
@@ -235,14 +236,37 @@ CREATE TABLE IF NOT EXISTS assignment (
 -- (`capture.ended_by`) is written after them, and only when it did.
 CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 
+-- One row per receiver the capture heard from: the fleet, and each source on the host
+-- (`docs/sources.md` § In the store). `kind` is `fleet`, `pager`, `phone` or `sim`. `radio` is
+-- `wifi` or `bluetooth`, NULL for the fleet, whose nodes do both. `name` is what the source calls
+-- itself, `capabilities` what it reported it can do, and `first_seen` when the capture first heard
+-- from it.
+CREATE TABLE IF NOT EXISTS source (
+  id INTEGER PRIMARY KEY,
+  kind TEXT NOT NULL,
+  radio TEXT,
+  name TEXT NOT NULL,
+  capabilities TEXT NOT NULL,
+  first_seen INTEGER NOT NULL
+);
+
+-- One row per sighting. `source` names its `source` row. It carries no foreign key: the writer
+-- runs with `foreign_keys` on, and a sighting whose source row was not yet written would fail its
+-- whole batch, which is lost. `slot` is the node's bus name for the fleet's rows, NULL for any
+-- other source. `channel` is the number within its band, 0 for BLE, and names no band;
+-- `freq_mhz` is the center frequency a Wi-Fi sighting was heard on, NULL for BLE and for a node's
+-- channel outside the scan table. `raw_body` is a node record's own bytes, NULL for any other
+-- source.
 CREATE TABLE IF NOT EXISTS observation (
   id INTEGER PRIMARY KEY,
   rx_at INTEGER NOT NULL,
-  slot TEXT NOT NULL,
+  source INTEGER NOT NULL,
+  slot TEXT,
   bssid BLOB NOT NULL,
   ssid BLOB,
   security TEXT NOT NULL,
   channel INTEGER NOT NULL,
+  freq_mhz INTEGER,
   rssi INTEGER NOT NULL,
   kind TEXT NOT NULL,
   rcoi BLOB,
@@ -252,7 +276,7 @@ CREATE TABLE IF NOT EXISTS observation (
   pos_at INTEGER,
   raw_body BLOB
 );
--- Deliberately no unique constraint on bssid: every sighting is kept, with the slot
+-- Deliberately no unique constraint on bssid: every sighting is kept, with the source
 -- that made it and the signal it saw. Deduplicating at ingest would throw away the
 -- coverage data. Nor does the table have an index of any kind, though export groups by
 -- bssid: `docs/store-io-findings.md` has the measurements that took both of them out.
@@ -1567,17 +1591,21 @@ fn write_batch(conn: &mut Connection, pending: &[Record]) -> Result<Duration, ru
             Record::Observation(obs) => {
                 tx.prepare_cached(
                     "INSERT INTO observation
-                       (rx_at, slot, bssid, ssid, security, channel, rssi, kind, rcoi,
-                        mfgr_id, lat, lon, alt, accuracy, pos_source, pos_at, raw_body)
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
+                       (rx_at, source, slot, bssid, ssid, security, channel, freq_mhz, rssi,
+                        kind, rcoi, mfgr_id, lat, lon, alt, accuracy, pos_source, pos_at,
+                        raw_body)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,
+                             ?19)",
                 )?
                 .execute(params![
                     obs.rx_at_ms,
-                    obs.slot.to_string(),
+                    obs.origin.source().0,
+                    obs.origin.slot().map(|slot| slot.to_string()),
                     &obs.bssid[..],
                     obs.ssid,
                     obs.security,
                     obs.channel,
+                    obs.freq_mhz,
                     obs.rssi,
                     kind_name(obs.kind),
                     obs.rcoi,
@@ -1589,6 +1617,21 @@ fn write_batch(conn: &mut Connection, pending: &[Record]) -> Result<Duration, ru
                     obs.fix.source.as_str(),
                     obs.fix.at_ms,
                     obs.raw_body,
+                ])?;
+            }
+            Record::Source(source) => {
+                // The fleet's is sent at each connect; the row keeps the first per id.
+                tx.prepare_cached(
+                    "INSERT OR IGNORE INTO source (id, kind, radio, name, capabilities, first_seen)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                )?
+                .execute(params![
+                    source.id.0,
+                    source.kind.as_str(),
+                    source.radio.map(SourceRadio::as_str),
+                    source.name,
+                    source.capabilities,
+                    source.at_ms,
                 ])?;
             }
             Record::Bridge(bridge) => {

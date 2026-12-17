@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use rusqlite::Connection;
 use wartui_core::position::{Fix, PositionSource};
-use wartui_core::record::{Observation, Record};
+use wartui_core::record::{Observation, Origin, Record};
 use wartui_core::store::{CaptureInfo, Store, StoreConfig, open_readonly};
 use wartui_core::trail::{self, Heat, TrailBuilder, TrailPoint, TrailRules, TrailSegment};
 use wartui_proto::bus::{RecordKind, Slot};
@@ -35,17 +35,18 @@ fn north(north_m: f64) -> TrailPoint {
 fn sighting(kind: RecordKind, bssid: Mac, at_ms: i64, fix: Fix) -> Record {
     Record::Observation(Observation {
         rx_at_ms: EPOCH_MS + at_ms,
-        slot: SLOT,
+        origin: Origin::Node(SLOT),
         bssid,
         ssid: b"example".to_vec(),
         security: "[WPA2_PSK]".to_owned(),
         channel: if kind == RecordKind::Wifi { 6 } else { 0 },
+        freq_mhz: (kind == RecordKind::Wifi).then_some(2437),
         rssi: -60,
         kind,
         rcoi: None,
         mfgr_id: None,
         fix,
-        raw_body: b"raw".to_vec(),
+        raw_body: Some(b"raw".to_vec()),
     })
 }
 

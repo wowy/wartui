@@ -47,7 +47,9 @@ central and the C6's counters, kept over either link. The `bridge_status` row al
 bridge's own health, the P4's die temperature and the C6's die temperature, rail and heap, and the
 carrier's node supply as the P4 takes it to be.
 `capture.link` is the link the host used,
-written once at creation (`store.rs` `//!`). `SCHEMA` changes shape as freely as the work needs.
+written once at creation (`store.rs` `//!`). Each sighting names its `source` row, carries a `slot`
+only for a node's, and keeps `freq_mhz`, the frequency a Wi-Fi sighting was heard on
+(`docs/sources.md` § "In the store"). `SCHEMA` changes shape as freely as the work needs.
 Each change bumps `store::SCHEMA_VERSION`, and a capture stamped anything else is refused rather
 than migrated.
 

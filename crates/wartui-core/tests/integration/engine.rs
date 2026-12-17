@@ -24,8 +24,8 @@ use wartui_core::gps::{Gps, GpsStatus};
 use wartui_core::health::Health;
 use wartui_core::position::{DEFAULT_MAX_AGE, PositionChain, PositionSource, StandDown, Tier};
 use wartui_core::record::{
-    BatchGap, BridgeStatusSeen, HostLink, HostStatus, Listen, NodePanic, NodeSeen, Record,
-    ShareChange,
+    BatchGap, BridgeStatusSeen, HostLink, HostStatus, Listen, NodePanic, NodeSeen, Origin, Record,
+    ShareChange, SourceId, SourceKind,
 };
 use wartui_core::space::{RESERVE, WARN};
 use wartui_core::ubx::{
@@ -371,7 +371,7 @@ fn engine_records_observation_when_sighting_arrives() {
     assert_eq!(obs.rssi, -60);
     assert_eq!(obs.security, "[WPA2_PSK]");
     assert_eq!(obs.rx_at_ms, EPOCH_MS + 1000);
-    assert_eq!(obs.slot, slot_of(NODE), "filed under the slot it came from");
+    assert_eq!(obs.origin, Origin::Node(slot_of(NODE)), "filed under the slot it came from");
     assert_eq!(counters(&engine).observations, 1);
 }
 
@@ -424,8 +424,9 @@ fn engine_keeps_record_bytes_in_raw_body_when_sighting_recorded() {
 
     // The record's own bytes, not the batch's shared header, which a re-parse
     // does not need. The whole batch is kept separately under `--record-raw`.
-    let (decoded, consumed) = SightingMsg::decode_record(&obs.raw_body).expect("valid");
-    assert_eq!(consumed, obs.raw_body.len(), "nothing but this one record");
+    let raw = obs.raw_body.as_deref().expect("a node's sighting keeps its bytes");
+    let (decoded, consumed) = SightingMsg::decode_record(raw).expect("valid");
+    assert_eq!(consumed, raw.len(), "nothing but this one record");
     assert_eq!(decoded.ssid, b"example");
 }
 
@@ -596,6 +597,80 @@ fn engine_counts_no_channel_when_sighting_is_ble() {
 }
 
 #[test]
+fn engine_sets_freq_mhz_when_node_reports_scan_table_channel() {
+    let clock = Clock::new();
+    let mut engine = engine(EngineConfig::default(), &clock);
+    introduce(&mut engine, &clock, NODE);
+    let msg = sighting_on(RecordKind::Wifi, 36, 1, b"example");
+
+    let batch = engine.handle(sightings(NODE, &batch(1, &[msg])), clock.at(1));
+
+    assert_eq!(observed(&batch).freq_mhz, Some(5180));
+}
+
+#[test]
+fn engine_leaves_freq_mhz_none_when_node_reports_channel_outside_scan_table() {
+    // A channel number alone names no band, so one the scan table lacks gets no frequency. A BLE
+    // sighting gets none whatever its channel byte says.
+    let clock = Clock::new();
+    let mut engine = engine(EngineConfig::default(), &clock);
+    introduce(&mut engine, &clock, NODE);
+    let records = [
+        sighting_on(RecordKind::Wifi, 200, 1, b"example"),
+        sighting_on(RecordKind::Wifi, 0, 2, b"example"),
+        sighting_on(RecordKind::Ble, 6, 3, b"example"),
+    ];
+
+    let batch = engine.handle(sightings(NODE, &batch(1, &records)), clock.at(1));
+
+    let freqs: Vec<_> = batch
+        .records
+        .iter()
+        .filter_map(|record| match record {
+            Record::Observation(obs) => Some((obs.channel, obs.freq_mhz)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(freqs, [(200, None), (0, None), (6, None)]);
+}
+
+#[test]
+fn engine_records_fleet_source_when_each_bridge_announces() {
+    // The fleet's `source` row is sent at every connect, ahead of any sighting: the store may
+    // drop a record or lose a batch, and its row keeps the first `first_seen`.
+    let clock = Clock::new();
+    let mut engine = engine(EngineConfig::default(), &clock);
+
+    let first = engine.handle(connected(), clock.at(1));
+    engine.handle(disconnected("unplugged"), clock.at(2));
+    let second = engine.handle(connected(), clock.at(3));
+
+    for (batch, at) in [(&first, 1), (&second, 3)] {
+        let sources: Vec<_> = batch
+            .records
+            .iter()
+            .filter_map(|record| match record {
+                Record::Source(seen) => Some(seen),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sources.len(), 1, "{sources:?}");
+        let fleet = sources[0];
+        assert_eq!(fleet.id, SourceId::FLEET);
+        assert_eq!(fleet.kind, SourceKind::Fleet);
+        assert_eq!(fleet.radio, None, "the fleet's nodes do both radios");
+        assert_eq!(fleet.capabilities, "0.1.0", "the device's firmware version");
+        assert_eq!(fleet.at_ms, clock.at(at).unix_ms);
+        assert!(
+            matches!(batch.records.first(), Some(Record::Bridge(_)))
+                && matches!(batch.records.get(1), Some(Record::Source(_))),
+            "the bridge's record, then the fleet's, ahead of any sighting: {:?}",
+            batch.records
+        );
+    }
+}
+
+#[test]
 fn engine_counts_no_channel_when_ssid_is_excluded() {
     let clock = Clock::new();
     let mut engine = excluding_home(&clock);
@@ -683,8 +758,9 @@ fn engine_records_each_observation_when_batch_arrives() {
         assert_eq!(obs.bssid, msg.bssid);
         // Each observation's raw_body is its own record, never the batch
         // around it.
-        let (decoded, consumed) = SightingMsg::decode_record(&obs.raw_body).expect("valid");
-        assert_eq!(consumed, obs.raw_body.len());
+        let raw = obs.raw_body.as_deref().expect("a node's sighting keeps its bytes");
+        let (decoded, consumed) = SightingMsg::decode_record(raw).expect("valid");
+        assert_eq!(consumed, raw.len());
         assert_eq!(decoded.bssid, msg.bssid);
     }
     assert_eq!(counters(&engine).observations, 3);
@@ -1525,7 +1601,7 @@ fn engine_records_sightings_when_slot_has_not_heartbeated() {
 
     let records = observation_records(&batch);
     assert_eq!(records.len(), 1);
-    assert_eq!(records[0].slot, slot_of(NODE));
+    assert_eq!(records[0].origin, Origin::Node(slot_of(NODE)));
     assert_eq!(counters(&engine).observations, 1);
     let node = node_at(&engine, NODE);
     assert_eq!((node.mac, node.heartbeats, node.observations), (None, 0, 1));

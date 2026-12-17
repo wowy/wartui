@@ -17,7 +17,8 @@ use wartui_core::nmea::accuracy_from_hdop;
 use wartui_core::position::{Fix, PositionSource};
 use wartui_core::record::{
     BatchGap, BridgeSeen, BridgeStatusSeen, Heartbeat, HostLink, HostStatus, Listen, NodePanic,
-    NodeSeen, Observation, RawFrame, Record, ShareChange,
+    NodeSeen, Observation, Origin, RawFrame, Record, ShareChange, SourceId, SourceKind,
+    SourceRadio, SourceSeen,
 };
 use wartui_core::store::{
     CaptureInfo, CaptureProvenance, Checkpoint, EndedBy, SCHEMA_VERSION, Store, StoreConfig,
@@ -75,17 +76,18 @@ fn wait_for(what: &str, done: impl Fn() -> bool) {
 fn observation(slot: Slot, bssid: [u8; 6], rssi: i16, at_ms: i64, fix: Fix) -> Record {
     Record::Observation(Observation {
         rx_at_ms: at_ms,
-        slot,
+        origin: Origin::Node(slot),
         bssid,
         ssid: b"example".to_vec(),
         security: "[WPA2_PSK]".to_owned(),
         channel: 6,
+        freq_mhz: Some(2437),
         rssi,
         kind: RecordKind::Wifi,
         rcoi: None,
         mfgr_id: None,
         fix,
-        raw_body: b"raw".to_vec(),
+        raw_body: Some(b"raw".to_vec()),
     })
 }
 
@@ -469,6 +471,152 @@ fn store_round_trips_record_when_each_type_written() {
         .unwrap();
     let a2 = "A2".to_owned();
     assert_eq!(slots, (a2.clone(), a2.clone(), a2), "slots are stored by their text form");
+}
+
+/// A phone's Wi-Fi radio, the first host source a capture names.
+const PHONE: SourceId = SourceId(2);
+
+/// The `source` row for [`PHONE`], first heard `at_ms`.
+fn phone_source(at_ms: i64) -> Record {
+    Record::Source(SourceSeen {
+        id: PHONE,
+        kind: SourceKind::Phone,
+        radio: Some(SourceRadio::Wifi),
+        name: "Pixel 8".to_owned(),
+        capabilities: "2.4;5;6".to_owned(),
+        at_ms,
+    })
+}
+
+/// A Wi-Fi sighting [`PHONE`] heard on 6 GHz channel 37, otherwise as [`observation`].
+fn phone_observation(bssid: [u8; 6], at_ms: i64) -> Record {
+    let mut record = observation(SLOT, bssid, -60, at_ms, fixed(37.0, -122.0));
+    let Record::Observation(obs) = &mut record else { unreachable!() };
+    obs.origin = Origin::Host(PHONE);
+    obs.channel = 37;
+    obs.freq_mhz = Some(6135);
+    obs.raw_body = None;
+    record
+}
+
+#[test]
+fn store_records_source_row_when_sighting_names_new_source() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let conn = write(
+        &dir,
+        vec![
+            phone_source(EPOCH_MS),
+            phone_observation([0xAA; 6], EPOCH_MS),
+            // The same source again, later and renamed: its first row stands.
+            Record::Source(SourceSeen {
+                name: "renamed".to_owned(),
+                ..match phone_source(EPOCH_MS + 5_000) {
+                    Record::Source(seen) => seen,
+                    _ => unreachable!(),
+                }
+            }),
+        ],
+    );
+
+    let rows: Vec<(u32, String, Option<String>, String, String, i64)> = conn
+        .prepare("SELECT id, kind, radio, name, capabilities, first_seen FROM source")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        rows,
+        [(
+            2,
+            "phone".to_owned(),
+            Some("wifi".to_owned()),
+            "Pixel 8".to_owned(),
+            "2.4;5;6".to_owned(),
+            EPOCH_MS
+        )]
+    );
+    let (source, freq): (u32, Option<u16>) = conn
+        .query_row("SELECT source, freq_mhz FROM observation", [], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap();
+    assert_eq!((source, freq), (2, Some(6135)));
+}
+
+#[test]
+fn store_records_fleet_source_with_null_radio_when_fleet_recorded() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let conn = write(
+        &dir,
+        vec![
+            Record::Source(SourceSeen {
+                id: SourceId::FLEET,
+                kind: SourceKind::Fleet,
+                radio: None,
+                name: "fleet".to_owned(),
+                capabilities: "1.0.0".to_owned(),
+                at_ms: EPOCH_MS,
+            }),
+            observation(SLOT, [0xAA; 6], -60, EPOCH_MS, fixed(37.0, -122.0)),
+        ],
+    );
+
+    let (kind, radio): (String, Option<String>) = conn
+        .query_row("SELECT kind, radio FROM source WHERE id = 1", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!((kind.as_str(), radio), ("fleet", None), "the fleet's nodes do both radios");
+    let source: u32 = conn.query_row("SELECT source FROM observation", [], |r| r.get(0)).unwrap();
+    assert_eq!(source, SourceId::FLEET.0);
+}
+
+#[test]
+fn store_keeps_sighting_when_its_source_row_is_not_written() {
+    // `observation.source` carries no foreign key: a sighting whose source row is missing must
+    // not fail its batch, which would lose every row in it.
+    let dir = tempfile::tempdir().expect("temp dir");
+    let conn = write(
+        &dir,
+        vec![
+            phone_observation([0xAA; 6], EPOCH_MS),
+            observation(SLOT, [0xBB; 6], -60, EPOCH_MS, fixed(37.0, -122.0)),
+        ],
+    );
+
+    let rows: i64 = conn.query_row("SELECT COUNT(*) FROM observation", [], |r| r.get(0)).unwrap();
+    assert_eq!(rows, 2);
+}
+
+#[test]
+fn store_keeps_slot_null_when_sighting_comes_from_host_source() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let conn = write(&dir, vec![phone_source(EPOCH_MS), phone_observation([0xAA; 6], EPOCH_MS)]);
+
+    let (slot, raw_body): (Option<String>, Option<Vec<u8>>) = conn
+        .query_row("SELECT slot, raw_body FROM observation", [], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap();
+    assert_eq!((slot, raw_body), (None, None), "a slot names a node, and raw_body a node record");
+}
+
+#[test]
+fn store_keeps_freq_mhz_null_when_node_channel_is_outside_scan_table() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut outside = on_channel([0xAA; 6], 200, EPOCH_MS);
+    let Record::Observation(obs) = &mut outside else { unreachable!() };
+    obs.freq_mhz = None;
+    let mut inside = on_channel([0xBB; 6], 36, EPOCH_MS);
+    let Record::Observation(obs) = &mut inside else { unreachable!() };
+    obs.freq_mhz = Some(5180);
+    let conn = write(&dir, vec![outside, inside]);
+
+    let rows: Vec<(u16, Option<u16>)> = conn
+        .prepare("SELECT channel, freq_mhz FROM observation ORDER BY id")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(rows, [(200, None), (36, Some(5180))]);
 }
 
 /// Asserts that the one row in `table` has no NULL column and that no column declares a default.
@@ -1775,7 +1923,7 @@ fn overfill() -> Vec<Record> {
         .map(|n| {
             let mut record = observation(SLOT, [n as u8; 6], -60, EPOCH_MS, Fix::none());
             let Record::Observation(obs) = &mut record else { unreachable!() };
-            obs.raw_body = vec![0xA5; 1024];
+            obs.raw_body = Some(vec![0xA5; 1024]);
             record
         })
         .collect()
@@ -2523,6 +2671,28 @@ fn store_refuses_database_when_schema_version_differs() {
     }
 }
 
+#[test]
+fn store_refuses_capture_when_schema_version_is_12() {
+    // 12 is the shape before sightings named a source. No migration brings one forward.
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("wartui.db");
+    create(&path);
+    Connection::open(&path)
+        .expect("opening")
+        .pragma_update(None, "user_version", 12)
+        .expect("stamping 12");
+
+    for opened in [open_readonly(&path), open_readwrite(&path)] {
+        assert!(
+            matches!(
+                opened,
+                Err(StoreError::SchemaMismatch { found: 12, ours }) if ours == SCHEMA_VERSION
+            ),
+            "expected a capture stamped 12 to be refused, got {opened:?}"
+        );
+    }
+}
+
 /// Create a store at `path` and close it, leaving a stamped file behind.
 fn create(path: &std::path::Path) {
     open_at(path).close();
@@ -3149,10 +3319,12 @@ fn wigle_csv_skips_sighting_when_kind_is_neither_wifi_nor_ble() {
     // No build writes this kind, so only an edited file holds one.
     let rw = Connection::open(dir.path().join("wartui.db")).expect("opening for writing");
     rw.execute(
-        "INSERT INTO observation (rx_at, slot, bssid, ssid, security, channel, rssi, kind, rcoi,
-                                  mfgr_id, lat, lon, alt, accuracy, pos_source, pos_at, raw_body)
-         SELECT rx_at + 500, slot, X'DDDDDDDDDDDD', ssid, security, channel, rssi,
-                'zigbee', rcoi, mfgr_id, lat, lon, alt, accuracy, pos_source, pos_at, raw_body
+        "INSERT INTO observation (rx_at, source, slot, bssid, ssid, security, channel, freq_mhz,
+                                  rssi, kind, rcoi, mfgr_id, lat, lon, alt, accuracy, pos_source,
+                                  pos_at, raw_body)
+         SELECT rx_at + 500, source, slot, X'DDDDDDDDDDDD', ssid, security, channel, freq_mhz,
+                rssi, 'zigbee', rcoi, mfgr_id, lat, lon, alt, accuracy, pos_source, pos_at,
+                raw_body
          FROM observation WHERE bssid = X'AAAAAAAAAAAA'",
         [],
     )
@@ -3198,11 +3370,12 @@ fn wigle_csv_counts_no_slot_when_slot_is_not_text() {
     for slot in ["X'4132'", "'C9'"] {
         rw.execute(
             &format!(
-                "INSERT INTO observation (rx_at, slot, bssid, ssid, security, channel, rssi, kind,
-                                          rcoi, mfgr_id, lat, lon, alt, accuracy, pos_source,
-                                          pos_at, raw_body)
-                 SELECT rx_at, {slot}, X'BABABABABABA', ssid, security, channel, rssi, kind, rcoi,
-                        mfgr_id, lat, lon, alt, accuracy, pos_source, pos_at, raw_body
+                "INSERT INTO observation (rx_at, source, slot, bssid, ssid, security, channel,
+                                          freq_mhz, rssi, kind, rcoi, mfgr_id, lat, lon, alt,
+                                          accuracy, pos_source, pos_at, raw_body)
+                 SELECT rx_at, source, {slot}, X'BABABABABABA', ssid, security, channel, freq_mhz,
+                        rssi, kind, rcoi, mfgr_id, lat, lon, alt, accuracy, pos_source, pos_at,
+                        raw_body
                  FROM observation WHERE bssid = X'AAAAAAAAAAAA'"
             ),
             [],

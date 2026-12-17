@@ -32,9 +32,10 @@ cargo run --release -q -p wartui -- analyze --db <db>
 
 The survey opens the file read-only and ends with a `FLAGS` list, each with the SQL that
 reproduces it. It reads this build's `store::SCHEMA_VERSION` only and refuses a file stamped
-another, as the store does. A node is its node-bus slot: the capture files sightings, batch gaps
-and shares by `slot`, under its bus name (`A7`), and the `node` table says which board each slot
-held. `--node` takes a slot label, a bus name or a board's last two octets.
+another, as the store does. A node is its node-bus slot: the capture files a node's sightings, batch
+gaps and shares by `slot`, under its bus name (`A7`), and the `node` table says which board each
+slot held. Each sighting also names its `source` row, and a host source's has no `slot`. `--node`
+takes a slot label, a bus name or a board's last two octets.
 
 `wartui analyze` is the project's own loss accounting. Its `peak` lines give the arrival rate: the
 most sightings in any one second and any one minute, in total, per kind and per node.
