@@ -463,7 +463,7 @@ class DeviceViewModelTest {
 
             val settings = settingsOf(device)
 
-            assertEquals(DeviceSettingsShown(1u, 4u, PairingShown.Closed, lock = null), settings)
+            assertEquals(DeviceSettingsShown(1u, 4u, PairingShown.Closed, lock = null, pairingOffered = true), settings)
         }
 
     @Test
@@ -500,6 +500,28 @@ class DeviceViewModelTest {
             advanceUntilIdle()
 
             verify(core, times(1)).send(WartuiIntent.Device(DeviceIntent.OpenPairing))
+        }
+
+    @Test
+    fun `device view model hides pairing when linked over bluetooth`() =
+        runTest(dispatcher) {
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard(pairingOffered = false))))
+
+            val settings = settingsOf(device)
+
+            assertEquals(false, settings?.pairingOffered)
+            assertEquals(false, settings?.pairingTakesTap)
+        }
+
+    @Test
+    fun `device view model offers pairing when linked over usb`() =
+        runTest(dispatcher) {
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard(pairingOffered = true))))
+
+            val settings = settingsOf(device)
+
+            assertEquals(true, settings?.pairingOffered)
+            assertEquals(true, settings?.pairingTakesTap)
         }
 
     @Test
@@ -568,16 +590,6 @@ class DeviceViewModelTest {
             models.value = connected(deviceModel(bridge = bridgeCard()))
             advanceUntilIdle()
             assertNull(device.connectedState().settings)
-        }
-
-    @Test
-    fun `device view model offers pairing when model gives no lock`() =
-        runTest(dispatcher) {
-            val device = viewModel(connected(deviceModel(bridge = bridgeCard())))
-
-            val settings = settingsOf(device)
-
-            assertEquals(true, settings?.pairingTakesTap)
         }
 
     @Test

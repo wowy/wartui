@@ -260,6 +260,7 @@ fun problem(
 fun bridgeCard(
     pairing: PairingShown = PairingShown.Closed,
     pairingLock: TextLine? = null,
+    pairingOffered: Boolean = true,
 ): BridgeCard =
     BridgeCard(
         name = TextLine("device 44:C0", Tone.TEXT),
@@ -273,6 +274,7 @@ fun bridgeCard(
         bondsMax = 4u,
         pairing = pairing,
         pairingLock = pairingLock,
+        pairingOffered = pairingOffered,
     )
 
 /** An alive node in [slot], placed at the same [tile]. */

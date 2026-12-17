@@ -100,6 +100,8 @@
     <string name="device_allow_pairing">ALLOW A NEW PAIRING</string>
     <string name="device_pairing_open">PAIRING OPEN %1$d s</string>
     <string name="device_pairing_explained">for 2 minutes, a phone or computer that is not paired yet may pair with this device</string>
+    <!-- In place of ALLOW A NEW PAIRING over Bluetooth, where this phone holds the device's one connection. -->
+    <string name="device_pairing_power_cycle">to allow a new pairing, disconnect this phone and power-cycle the device</string>
     <string name="device_power_cycle">POWER-CYCLE %1$s</string>
     <string name="device_power_cycle_confirm">Power-cycle %1$s? It goes off for a second, then boots again.</string>
     <string name="device_sightings">sightings %1$,d</string>

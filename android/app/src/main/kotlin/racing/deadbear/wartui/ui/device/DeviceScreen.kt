@@ -694,6 +694,7 @@ private val SampleCard =
         bondsMax = 4u,
         pairing = PairingShown.Closed,
         pairingLock = null,
+        pairingOffered = true,
     )
 
 private fun sampleNode(
@@ -951,7 +952,7 @@ private fun DevicePowerCycleBridgePreview() {
             Remedy.POWER_CYCLE_BRIDGE,
             "the device refused this phone",
             "power-cycle the device and connect within 2 minutes, " +
-                "or open its pairing window from a phone or computer already paired with it",
+                "or open its pairing window from a phone or computer on its DATA port",
             "if this phone was paired before, forget the device in Bluetooth settings first",
         ),
     )
@@ -978,7 +979,7 @@ private fun DevicePhoneForgotPairingPreview() {
             Remedy.RETRY,
             "this phone no longer has a pairing with the device",
             "power-cycle the device, then tap TRY AGAIN within 2 minutes and accept the pairing request, " +
-                "or open its pairing window from a phone or computer already paired with it first",
+                "or open its pairing window first from a phone or computer on its DATA port",
         ),
     )
 }
@@ -1065,7 +1066,14 @@ private fun DeviceConnectedUsbFailedPreview() {
 private fun DeviceSettingsOpenPreview() {
     DevicePreview(
         SampleConnected.copy(
-            settings = DeviceSettingsShown(SampleCard.bonds, SampleCard.bondsMax, SampleCard.pairing, SampleCard.pairingLock),
+            settings =
+                DeviceSettingsShown(
+                    SampleCard.bonds,
+                    SampleCard.bondsMax,
+                    SampleCard.pairing,
+                    SampleCard.pairingLock,
+                    SampleCard.pairingOffered,
+                ),
         ),
     )
 }

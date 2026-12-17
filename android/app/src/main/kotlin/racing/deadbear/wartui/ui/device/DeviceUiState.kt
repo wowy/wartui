@@ -86,7 +86,8 @@ sealed interface DeviceUiState {
 
 /**
  * The device settings sheet: the bonds the device holds, and ALLOW A NEW PAIRING with the model's
- * [lock] on it. The button reads the window's countdown while [pairing] is open.
+ * [lock] on it. The button reads the window's countdown while [pairing] is open. [pairingOffered]
+ * is the model's: whether this phone's link lets it open the window at all.
  */
 @Immutable
 data class DeviceSettingsShown(
@@ -94,9 +95,10 @@ data class DeviceSettingsShown(
     val bondsMax: UByte,
     val pairing: PairingShown,
     val lock: TextLine?,
+    val pairingOffered: Boolean,
 ) {
-    /** Whether ALLOW A NEW PAIRING takes a tap: only with the window closed and no lock. */
-    val pairingTakesTap: Boolean get() = pairing == PairingShown.Closed && lock == null
+    /** Whether ALLOW A NEW PAIRING takes a tap: only where offered, with the window closed and no lock. */
+    val pairingTakesTap: Boolean get() = pairingOffered && pairing == PairingShown.Closed && lock == null
 }
 
 /** The device on the phone's USB port. With none there the tab draws no row. */

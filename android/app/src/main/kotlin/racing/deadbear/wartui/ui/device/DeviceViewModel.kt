@@ -519,7 +519,7 @@ private fun deviceUiState(
                 settings =
                     device.bridge
                         ?.takeIf { local.settingsAt == model.stage }
-                        ?.let { DeviceSettingsShown(it.bonds, it.bondsMax, it.pairing, it.pairingLock) },
+                        ?.let { DeviceSettingsShown(it.bonds, it.bondsMax, it.pairing, it.pairingLock, it.pairingOffered) },
             )
         }
     }

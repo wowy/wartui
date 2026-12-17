@@ -27,6 +27,11 @@ import racing.deadbear.wartui.ui.kit.Tone as KitTone
  * and ALLOW A NEW PAIRING, which opens its pairing window. What the device keeps for itself lives
  * here, apart from the glance readings on the card.
  *
+ * Where the model does not offer pairing, a hint takes the button's place. Over Bluetooth this
+ * phone holds the device's one connection, and the device advertises to nobody while it does, so
+ * a window this phone opened would let nobody in. Once this phone has let go, a power-cycle opens
+ * the window.
+ *
  * It has no close button: a swipe, back or a tap outside calls [onDismiss].
  */
 @Composable
@@ -60,24 +65,36 @@ private fun ColumnScope.SettingsBody(
     TitledBox(title = stringResource(R.string.device_settings_title), modifier = Modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             StatusLine(stringResource(R.string.device_bonds, settings.bonds.toInt(), settings.bondsMax.toInt()), KitTone.Text)
-            // Until a phone or computer pairs, the window is open already: the lock line says so.
-            val text =
-                when (val pairing = settings.pairing) {
-                    PairingShown.Closed -> stringResource(R.string.device_allow_pairing)
-                    is PairingShown.Open -> stringResource(R.string.device_pairing_open, pairing.secs.toInt())
-                    PairingShown.UntilBonded -> stringResource(R.string.device_allow_pairing)
-                }
-            BlockButton(text = text, onClick = onAllowPairing, enabled = settings.pairingTakesTap)
-            settings.lock?.let { StatusLine(it, maxLines = Int.MAX_VALUE) }
-            StatusLine(stringResource(R.string.device_pairing_explained), KitTone.Hint, maxLines = Int.MAX_VALUE)
+            if (settings.pairingOffered) {
+                PairingAction(settings, onAllowPairing)
+            } else {
+                StatusLine(stringResource(R.string.device_pairing_power_cycle), KitTone.Hint, maxLines = Int.MAX_VALUE)
+            }
         }
     }
+}
+
+@Composable
+private fun PairingAction(
+    settings: DeviceSettingsShown,
+    onAllowPairing: () -> Unit,
+) {
+    // Until a phone or computer pairs, the window is open already: the lock line says so.
+    val text =
+        when (val pairing = settings.pairing) {
+            PairingShown.Closed -> stringResource(R.string.device_allow_pairing)
+            is PairingShown.Open -> stringResource(R.string.device_pairing_open, pairing.secs.toInt())
+            PairingShown.UntilBonded -> stringResource(R.string.device_allow_pairing)
+        }
+    BlockButton(text = text, onClick = onAllowPairing, enabled = settings.pairingTakesTap)
+    settings.lock?.let { StatusLine(it, maxLines = Int.MAX_VALUE) }
+    StatusLine(stringResource(R.string.device_pairing_explained), KitTone.Hint, maxLines = Int.MAX_VALUE)
 }
 
 // Previews: the lines are sample text, not the core's wording.
 
 private val SampleSettings =
-    DeviceSettingsShown(bonds = 2u, bondsMax = 4u, pairing = PairingShown.Closed, lock = null)
+    DeviceSettingsShown(bonds = 2u, bondsMax = 4u, pairing = PairingShown.Closed, lock = null, pairingOffered = true)
 
 @Composable
 private fun SettingsPreview(settings: DeviceSettingsShown) {
@@ -88,6 +105,12 @@ private fun SettingsPreview(settings: DeviceSettingsShown) {
 @Composable
 private fun DeviceSettingsOfferedPreview() {
     SettingsPreview(SampleSettings)
+}
+
+@Preview(widthDp = 360)
+@Composable
+private fun DeviceSettingsOverBluetoothPreview() {
+    SettingsPreview(SampleSettings.copy(pairingOffered = false))
 }
 
 @Preview(widthDp = 360)
