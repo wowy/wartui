@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension};
 use wartui_core::engine::{EngineConfig, FleetEngine, Now, StopReason, StorePeaks};
-use wartui_core::export::{ExportFilter, KindStats, wigle_csv};
+use wartui_core::export::{Bands, ExportFilter, KindStats, SourceStats, wigle_csv};
 use wartui_core::nmea::accuracy_from_hdop;
 use wartui_core::position::{Fix, PositionSource};
 use wartui_core::record::{
@@ -35,7 +35,7 @@ use wartui_proto::link::{
     RadioLinkStats, SupplyStats,
 };
 use wartui_proto::mac::Mac;
-use wartui_proto::plan::{ChannelPool, PlanSettings, Planner, SparseNodes};
+use wartui_proto::plan::{ChannelPool, PlanSettings, Planner, SparseNodes, channel_info};
 use wartui_proto::radio_link::{BleCounters, RadioHealth};
 use wartui_proto::reset::ResetCause;
 
@@ -100,11 +100,13 @@ fn ble_observation(slot: Slot, bssid: [u8; 6], at_ms: i64, fix: Fix) -> Record {
     record
 }
 
-/// A Wi-Fi sighting on `channel`, otherwise as [`observation`].
+/// A Wi-Fi sighting on `channel`, at the frequency a node stores for it: the scan table's, or
+/// none outside it. Otherwise as [`observation`].
 fn on_channel(bssid: [u8; 6], channel: u16, at_ms: i64) -> Record {
     let mut record = observation(SLOT, bssid, -60, at_ms, fixed(37.0, -122.0));
     let Record::Observation(obs) = &mut record else { unreachable!() };
     obs.channel = channel;
+    obs.freq_mhz = u8::try_from(channel).ok().and_then(channel_info).map(|info| info.center_mhz);
     record
 }
 
@@ -3256,7 +3258,7 @@ fn wigle_csv_preserves_channels_when_wifi_is_zero_or_off_pool() {
     assert_eq!(summary.invalid_address, 1);
     assert_eq!(summary.wifi_channel_zero, 3);
     assert_eq!(summary.last_id, Some(7));
-    assert_eq!(summary.wifi_bands, wartui_core::export::Bands { ghz2_4: 2, ghz5: 1, other: 1 });
+    assert_eq!(summary.wifi_bands, Bands { ghz2_4: 2, ghz5: 1, ghz6: 0, other: 1 });
 }
 
 #[test]
@@ -3405,7 +3407,199 @@ fn wigle_csv_counts_network_once_per_band_when_heard_on_both() {
 
     let (_, summary) = export(&conn);
     assert_eq!(summary.wifi.networks, 2);
-    assert_eq!(summary.wifi_bands, wartui_core::export::Bands { ghz2_4: 1, ghz5: 2, other: 0 });
+    assert_eq!(summary.wifi_bands, Bands { ghz2_4: 1, ghz5: 2, ghz6: 0, other: 0 });
+}
+
+/// The fleet's `source` row, first heard `at_ms`.
+fn fleet_source(at_ms: i64) -> Record {
+    Record::Source(SourceSeen {
+        id: SourceId::FLEET,
+        kind: SourceKind::Fleet,
+        radio: None,
+        name: "fleet".to_owned(),
+        capabilities: "1.0.0".to_owned(),
+        at_ms,
+    })
+}
+
+/// A sighting [`PHONE`] heard on 6 GHz `channel` at `freq_mhz`, otherwise as
+/// [`phone_observation`].
+fn phone_on(bssid: [u8; 6], channel: u16, freq_mhz: u16, at_ms: i64) -> Record {
+    let mut record = phone_observation(bssid, at_ms);
+    let Record::Observation(obs) = &mut record else { unreachable!() };
+    obs.channel = channel;
+    obs.freq_mhz = Some(freq_mhz);
+    record
+}
+
+/// `record` heard at `rssi` from `lat`, `lon`.
+fn heard_at(mut record: Record, rssi: i16, lat: f64, lon: f64) -> Record {
+    let Record::Observation(obs) = &mut record else { unreachable!() };
+    obs.rssi = rssi;
+    obs.fix = fixed(lat, lon);
+    record
+}
+
+#[test]
+fn export_counts_network_in_ghz6_when_frequency_is_in_6_ghz_band() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let conn = write(
+        &dir,
+        vec![
+            phone_source(EPOCH_MS),
+            on_channel([0x02, 0, 0x5E, 0x10, 0x60, 0x01], 1, EPOCH_MS),
+            // Channel 1 again, at 6 GHz: the number alone would read as 2.4 GHz.
+            phone_on([0x02, 0, 0x5E, 0x10, 0x60, 0x02], 1, 5955, EPOCH_MS),
+            phone_on([0x02, 0, 0x5E, 0x10, 0x60, 0x03], 37, 6135, EPOCH_MS),
+        ],
+    );
+
+    let (_, summary) = export(&conn);
+    assert_eq!(summary.wifi.networks, 3);
+    assert_eq!(summary.wifi_bands, Bands { ghz2_4: 1, ghz5: 0, ghz6: 2, other: 0 });
+}
+
+#[test]
+fn export_writes_6_ghz_channel_and_frequency_when_row_has_freq_mhz() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let conn = write(
+        &dir,
+        vec![
+            phone_source(EPOCH_MS),
+            phone_observation([0x02, 0, 0x5E, 0x10, 0x60, 0x01], EPOCH_MS),
+        ],
+    );
+
+    let (csv, _) = export(&conn);
+    let row = csv.lines().nth(2).expect("a row");
+    // WiGLE's v1.6 `Channel` is the number within its band, and `Frequency` its center.
+    assert!(row.contains(",37,6135,-60,"), "{row}");
+}
+
+#[test]
+fn export_picks_strongest_sighting_when_two_sources_heard_network() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let phone_wins = [0x02, 0, 0x5E, 0x10, 0x60, 0x01];
+    let node_wins = [0x02, 0, 0x5E, 0x10, 0x60, 0x02];
+    let conn = write(
+        &dir,
+        vec![
+            phone_source(EPOCH_MS),
+            heard_at(on_channel(phone_wins, 6, EPOCH_MS), -70, 37.0, -122.0),
+            heard_at(phone_observation(phone_wins, EPOCH_MS + 1000), -50, 37.5, -122.5),
+            heard_at(on_channel(node_wins, 6, EPOCH_MS), -50, 37.0, -122.0),
+            heard_at(phone_observation(node_wins, EPOCH_MS + 1000), -70, 37.5, -122.5),
+        ],
+    );
+
+    let (csv, summary) = export(&conn);
+    assert_eq!(summary.rows, 2, "one window each: {csv}");
+    let row = |mac: &str| csv.lines().find(|line| line.starts_with(mac)).expect("a row");
+    // The stronger sighting wins, with its own channel, frequency and position, whoever heard it.
+    let phone = row("02:00:5E:10:60:01");
+    assert!(phone.contains(",37,6135,-50,37.5,-122.5,"), "{phone}");
+    let node = row("02:00:5E:10:60:02");
+    assert!(node.contains(",6,2437,-50,37,-122,"), "{node}");
+}
+
+#[test]
+fn export_writes_network_when_only_host_source_heard_it() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let conn = write(
+        &dir,
+        vec![
+            phone_source(EPOCH_MS),
+            phone_observation([0x02, 0, 0x5E, 0x10, 0x60, 0x01], EPOCH_MS),
+        ],
+    );
+
+    let (csv, summary) = export(&conn);
+    assert_eq!(macs(&csv), ["02:00:5E:10:60:01"]);
+    assert_eq!((summary.rows, summary.wifi.networks, summary.wifi.rows), (1, 1, 1));
+    assert!(summary.nodes.is_empty(), "no node heard it: {:?}", summary.nodes);
+}
+
+#[test]
+fn export_counts_sightings_per_source_when_host_source_heard_some() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    // A source whose row was lost with its batch: its sightings still count.
+    let unnamed = SourceId(3);
+    let mut lost = phone_observation([0x02, 0, 0x5E, 0x10, 0x60, 0x05], EPOCH_MS);
+    let Record::Observation(obs) = &mut lost else { unreachable!() };
+    obs.origin = Origin::Host(unnamed);
+    let conn = write(
+        &dir,
+        vec![
+            fleet_source(EPOCH_MS),
+            phone_source(EPOCH_MS),
+            observation(
+                SLOT,
+                [0x02, 0, 0x5E, 0x10, 0x60, 0x01],
+                -60,
+                EPOCH_MS,
+                fixed(37.0, -122.0),
+            ),
+            ble_observation(SLOT, [0x02, 0, 0x5E, 0x10, 0x60, 0x02], EPOCH_MS, fixed(37.0, -122.0)),
+            phone_observation([0x02, 0, 0x5E, 0x10, 0x60, 0x01], EPOCH_MS + 1000),
+            phone_observation([0x02, 0, 0x5E, 0x10, 0x60, 0x03], EPOCH_MS),
+            phone_observation([0x02, 0, 0x5E, 0x10, 0x60, 0x04], EPOCH_MS),
+            lost,
+        ],
+    );
+
+    let (_, summary) = export(&conn);
+    assert_eq!(
+        summary.sources,
+        [
+            SourceStats {
+                id: SourceId::FLEET,
+                kind: Some(SourceKind::Fleet),
+                radio: None,
+                wifi: 1,
+                ble: 1
+            },
+            SourceStats {
+                id: PHONE,
+                kind: Some(SourceKind::Phone),
+                radio: Some(SourceRadio::Wifi),
+                wifi: 3,
+                ble: 0
+            },
+            SourceStats { id: unnamed, kind: None, radio: None, wifi: 1, ble: 0 },
+        ]
+    );
+    let nodes: Vec<_> = summary.nodes.iter().map(|n| (n.slot, n.wifi, n.ble)).collect();
+    assert_eq!(nodes, [(SLOT, 1, 1)], "the per-slot totals stay the nodes' alone");
+}
+
+#[test]
+fn export_counts_fleet_sighting_without_slot_in_fleet_total() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let conn = write(
+        &dir,
+        vec![
+            fleet_source(EPOCH_MS),
+            observation(SLOT, [0xAA; 6], -60, EPOCH_MS, fixed(37.0, -122.0)),
+        ],
+    );
+    // No build writes this, so only an edited file holds it: the slot's text as a blob.
+    let rw = Connection::open(dir.path().join("wartui.db")).expect("opening for writing");
+    rw.execute(
+        "INSERT INTO observation (rx_at, source, slot, bssid, ssid, security, channel, freq_mhz,
+                                  rssi, kind, rcoi, mfgr_id, lat, lon, alt, accuracy, pos_source,
+                                  pos_at, raw_body)
+         SELECT rx_at, source, X'4132', X'BABABABABABA', ssid, security, channel, freq_mhz, rssi,
+                kind, rcoi, mfgr_id, lat, lon, alt, accuracy, pos_source, pos_at, raw_body
+         FROM observation WHERE bssid = X'AAAAAAAAAAAA'",
+        [],
+    )
+    .expect("inserting the edited row");
+
+    let (_, summary) = export(&conn);
+    let nodes: Vec<_> = summary.nodes.iter().map(|n| (n.slot, n.wifi, n.ble)).collect();
+    assert_eq!(nodes, [(SLOT, 1, 0)]);
+    let fleet: Vec<_> = summary.sources.iter().map(|s| (s.id, s.wifi, s.ble)).collect();
+    assert_eq!(fleet, [(SourceId::FLEET, 2, 0)]);
 }
 
 #[test]

@@ -253,6 +253,14 @@ impl SourceKind {
             Self::Sim => "sim",
         }
     }
+
+    /// The kind a `source.kind` token names, or `None` for a token this build does not write.
+    #[must_use]
+    pub fn parse(token: &str) -> Option<Self> {
+        [Self::Fleet, Self::Pager, Self::Phone, Self::Sim]
+            .into_iter()
+            .find(|kind| kind.as_str() == token)
+    }
 }
 
 /// What a source hears with, as `source.radio` stores it.
@@ -272,6 +280,12 @@ impl SourceRadio {
             Self::Wifi => "wifi",
             Self::Bluetooth => "bluetooth",
         }
+    }
+
+    /// The radio a `source.radio` token names, or `None` for a token this build does not write.
+    #[must_use]
+    pub fn parse(token: &str) -> Option<Self> {
+        [Self::Wifi, Self::Bluetooth].into_iter().find(|radio| radio.as_str() == token)
     }
 }
 
