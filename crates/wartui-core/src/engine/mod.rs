@@ -21,8 +21,14 @@
 //! mirror the P4's own membership rule.
 //!
 //! A run starts the P4 scanning Wi-Fi, with or without Bluetooth as the run picked at its start
-//! ([`EngineConfig::start_bluetooth`]), and the P4 picks the node that scans it.
-//! [`Command::StopScan`] asks it to idle every node.
+//! ([`EngineConfig::start_bluetooth`]), and the P4 picks the node that scans it, unless a host
+//! source has taken the run's Bluetooth (`scan.rs`).
+//!
+//! A receiver on the host beside the fleet reaches the engine as [`Event::Source`] and
+//! [`Event::SourceState`], drained from its feed by the runtime (`source.rs`). Its sightings are
+//! deduplicated in a table of its own (`dedup.rs`), and the fleet's in no host table.
+//!
+//! [`Command::StopScan`] asks the P4 to idle every node.
 //! [`Command::StartWithoutFix`] ends a run's wait for a GPS fix.
 //! [`Command::SetPool`] asks the bridge to hold a new pool, which its next `Status` brings back.
 //! [`Command::SetPlanner`] does the same for the planner and its sparse node count.
@@ -67,12 +73,14 @@
 
 mod aid;
 mod config;
+mod dedup;
 mod event;
 mod lag;
 mod node;
 mod rx;
 mod scan;
 mod snapshot;
+mod source;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::time::Instant;
@@ -91,15 +99,16 @@ pub use aid::{
     POSITION_ACC_M, TIME_ACC,
 };
 pub use config::{EngineConfig, SEND_TIMEOUT};
+pub use dedup::{HOST_DEDUP_ADDRESSES, HOST_DEDUP_NAMES, HOST_DEDUP_REFRESH};
 pub use event::{
     ActionBatch, Command, Event, HostSample, Now, StopReason, StorePeaks, StoreStats, WriteFailure,
 };
 pub use lag::{BEHIND_BLUETOOTH_US, BEHIND_USB_US, behind_us};
 pub use node::NodeState;
-pub use scan::FIX_WAIT;
+pub use scan::{BLUETOOTH_RETAKE, BLUETOOTH_WAIT_LIMIT, FIX_WAIT};
 pub use snapshot::{
     BridgeStatus, Counters, NO_CARRIER, NodeView, PlatformView, PowerAnswer, SdAnswer, Snapshot,
-    TailEntry, board_text, nodes_restarted_text, power_cycled_text, sd_formatted_text,
+    SourceView, TailEntry, board_text, nodes_restarted_text, power_cycled_text, sd_formatted_text,
 };
 
 pub(crate) use node::supply_dropped_from;
@@ -115,7 +124,8 @@ use crate::record::{
 use crate::space::RESERVE;
 use crate::ubx;
 use rx::FromNode;
-use scan::Startup;
+use scan::{HandOver, Startup};
+use source::HostSource;
 
 /// The fleet's state and the rules that advance it.
 #[derive(Debug)]
@@ -220,6 +230,11 @@ pub struct FleetEngine {
     stopping: Option<StopReason>,
     /// The bridge receiver's aiding: its database dumped and replayed (`aid.rs`).
     aid: aid::Aid,
+    /// The receivers on the host beside the fleet ([`EngineConfig::sources`]), by id.
+    sources: BTreeMap<SourceId, HostSource>,
+    /// Who has the run's Bluetooth, in a run started with it whose configuration names a host
+    /// source that may take it. `None` leaves it with the fleet.
+    hand_over: Option<HandOver>,
 }
 
 impl FleetEngine {
@@ -290,6 +305,8 @@ impl FleetEngine {
             ending: false,
             stopping: None,
             aid: aid::Aid::default(),
+            sources: source::host_sources(&config.sources),
+            hand_over: source::hand_over(&config),
             config,
         }
     }
@@ -307,6 +324,10 @@ impl FleetEngine {
                 }
             }
             Event::HostSample(sample) => self.on_host_sample(sample, now, &mut batch),
+            Event::Source { id, sightings, dropped, refused } => {
+                self.on_source(id, sightings, (dropped, refused), now, &mut batch);
+            }
+            Event::SourceState { id, state } => self.on_source_state(id, state, now, &mut batch),
             Event::GpsAid(AidEvent::Loaded(file)) => self.on_aid_loaded(file),
             Event::GpsAid(AidEvent::Heard(replies)) => {
                 if self.config.gps_aid.is_some() {
@@ -441,6 +462,7 @@ impl FleetEngine {
             battery_pct: health.battery_pct,
         }));
         self.free_bytes = sample.free_bytes;
+        self.resend_source_rows(batch);
         self.check_space(sample, batch);
     }
 
@@ -475,6 +497,7 @@ impl FleetEngine {
     fn on_tick(&mut self, now: Now, batch: &mut ActionBatch) {
         self.note_departures(now);
         self.check_fix_wait(now, batch);
+        self.settle_bluetooth(now, batch);
         let due = self
             .last_status_poll
             .is_none_or(|last| now.mono.duration_since(last) >= self.config.status_interval);

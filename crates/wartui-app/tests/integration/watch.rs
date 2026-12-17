@@ -61,6 +61,8 @@ fn config(db: &Path) -> SessionConfig {
         clock_trusted: false,
         bluetooth: false,
         build: None,
+        sources: Vec::new(),
+        bluetooth_source: None,
     }
 }
 

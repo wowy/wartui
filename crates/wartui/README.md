@@ -80,11 +80,15 @@ board, swapped while the device was off, and starts afresh.
 | `--no-gps`              | off         | Read no receiver, the device's included                |
 | `--gps-baud N`          | detected    | Line rate of that receiver                             |
 | `--gps-max-age S`       | `5`         | How old a fix may be before falling back               |
-| `--sim N`               | —           | Run fake nodes instead of a device                     |
+| `--sim N`               | —           | Run fake nodes instead of a device; see below          |
 | `--record-raw`          | off         | Also keep the undecoded bytes of every frame           |
 | `--notes TEXT`          | —           | A note about this run, stored with the capture         |
 | `--scan wifi\|wifi-bt`  | asked       | The scan type, which holds for the run; see below      |
 | `--config PATH`         | per-OS path | See "Config file"                                      |
+
+`--sim` also runs two simulated host sources beside the fake nodes: 6 GHz Wi-Fi, which no node
+hears, and Bluetooth advertisers. In a `wifi-bt` run the Bluetooth source takes the run's
+Bluetooth from the nodes once it is running.
 
 Without `--scan`, `run` asks for the scan type in a pop-up before it connects to the device or
 creates the capture file; see "Picking the scan". `wifi-bt` gives one node Bluetooth (see

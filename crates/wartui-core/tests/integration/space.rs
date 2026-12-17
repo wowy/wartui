@@ -76,8 +76,19 @@ fn start(
     let (commands, command_rx) = mpsc::channel(4);
     let task = tokio::spawn(async move {
         let mut link = link;
-        drive(&mut link, announced, store, engine, snapshot_tx, command_rx, stop_rx, None, space)
-            .await
+        drive(
+            &mut link,
+            announced,
+            store,
+            engine,
+            snapshot_tx,
+            command_rx,
+            stop_rx,
+            None,
+            space,
+            Vec::new(),
+        )
+        .await
     });
     Capture { task, stop, snapshots, _commands: commands }
 }

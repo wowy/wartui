@@ -221,7 +221,7 @@ pub struct Listen {
 }
 
 /// Names a `source` row: who heard a sighting.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SourceId(pub u32);
 
 impl SourceId {

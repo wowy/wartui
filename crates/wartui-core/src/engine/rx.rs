@@ -4,10 +4,11 @@ use wartui_proto::bus::{
 };
 use wartui_proto::hci::BleTrailer;
 use wartui_proto::mac::{self, Mac};
-use wartui_proto::plan::{channel_info, index_of};
+use wartui_proto::plan::channel_info;
 
 #[cfg(doc)]
 use super::Counters;
+use super::source::scan_index;
 use super::{ActionBatch, FleetEngine, NodeState, Now};
 use crate::record::{
     BatchGap, Heartbeat, Listen, NodePanic, NodeSeen, Observation, Origin, RawFrame, Record,
@@ -445,14 +446,21 @@ impl FleetEngine {
         if sighting.kind == RecordKind::Wifi && self.config.excluded_ssids.contains(sighting.ssid) {
             return;
         }
+        // The scan table's frequency for the channel the node reported. A channel outside the
+        // table, 0 included, names no known band.
+        let freq_mhz = match sighting.kind {
+            RecordKind::Wifi => channel_info(sighting.channel).map(|info| info.center_mhz),
+            RecordKind::Ble => None,
+        };
         self.counters.observations += 1;
         match sighting.kind {
             RecordKind::Wifi => {
                 self.counters.wifi_observations += 1;
                 self.unique_wifi.insert(&sighting.bssid);
-                // A channel not in the table counts nowhere.
-                if let Some(i) = index_of(sighting.channel) {
-                    self.wifi_by_channel[usize::from(i)] += 1;
+                // Counted by frequency, as a host source's is. One not in the table counts
+                // nowhere.
+                if let Some(i) = freq_mhz.and_then(scan_index) {
+                    self.wifi_by_channel[i] += 1;
                 }
             }
             RecordKind::Ble => {
@@ -470,12 +478,6 @@ impl FleetEngine {
         let (rcoi, mfgr_id) = match sighting.kind {
             RecordKind::Wifi => ((!sighting.ext.is_empty()).then(|| sighting.ext.to_vec()), None),
             RecordKind::Ble => (None, BleTrailer::decode(sighting.ext).and_then(|t| t.mfgr)),
-        };
-        // The scan table's frequency for the channel the node reported. A channel outside the
-        // table, 0 included, names no known band.
-        let freq_mhz = match sighting.kind {
-            RecordKind::Wifi => channel_info(sighting.channel).map(|info| info.center_mhz),
-            RecordKind::Ble => None,
         };
         let observation = Observation {
             rx_at_ms: now.unix_ms,

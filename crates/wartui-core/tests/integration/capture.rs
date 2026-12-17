@@ -57,7 +57,19 @@ async fn drive_stores_sightings_that_export_when_fleet_simulated() {
     let (_command_tx, command_rx) = tokio::sync::mpsc::channel(4);
     let capture = tokio::spawn(async move {
         let mut link = link;
-        drive(&mut link, None, store, engine, snapshot_tx, command_rx, stop_rx, None, None).await
+        drive(
+            &mut link,
+            None,
+            store,
+            engine,
+            snapshot_tx,
+            command_rx,
+            stop_rx,
+            None,
+            None,
+            Vec::new(),
+        )
+        .await
     });
     tokio::time::sleep(Duration::from_secs(2)).await;
     stop_tx.send(()).expect("the capture is still running");
@@ -178,7 +190,19 @@ async fn drive_records_settings_history_when_bluetooth_run_changes_pool_and_plan
     let (command_tx, command_rx) = tokio::sync::mpsc::channel(4);
     let capture = tokio::spawn(async move {
         let mut link = link;
-        drive(&mut link, None, store, engine, snapshot_tx, command_rx, stop_rx, None, None).await
+        drive(
+            &mut link,
+            None,
+            store,
+            engine,
+            snapshot_tx,
+            command_rx,
+            stop_rx,
+            None,
+            None,
+            Vec::new(),
+        )
+        .await
     });
     // The bridge's first `Status`, so the change below is told apart from it, and both nodes,
     // so the bridge has two to give Bluetooth to one of.
@@ -300,7 +324,19 @@ async fn drive_attaches_gps_positions_when_receiver_moves() {
 
     let capture = tokio::spawn(async move {
         let mut link = link;
-        drive(&mut link, None, store, engine, snapshot_tx, command_rx, stop_rx, None, None).await
+        drive(
+            &mut link,
+            None,
+            store,
+            engine,
+            snapshot_tx,
+            command_rx,
+            stop_rx,
+            None,
+            None,
+            Vec::new(),
+        )
+        .await
     });
     tokio::time::sleep(Duration::from_millis(700)).await;
     gps.feed(SECOND, now().unix_ms);
@@ -382,7 +418,19 @@ async fn drive_stores_platform_positions_when_chain_has_a_feed() {
     let (_command_tx, command_rx) = tokio::sync::mpsc::channel(4);
     let capture = tokio::spawn(async move {
         let mut link = link;
-        drive(&mut link, None, store, engine, snapshot_tx, command_rx, stop_rx, None, None).await
+        drive(
+            &mut link,
+            None,
+            store,
+            engine,
+            snapshot_tx,
+            command_rx,
+            stop_rx,
+            None,
+            None,
+            Vec::new(),
+        )
+        .await
     });
     tokio::time::sleep(Duration::from_secs(2)).await;
     stop_tx.send(()).expect("the capture is still running");
@@ -425,7 +473,19 @@ async fn drive_keeps_no_bridge_satellites_when_sky_command_turns_them_off() {
     let (command_tx, command_rx) = tokio::sync::mpsc::channel(4);
     let capture = tokio::spawn(async move {
         let mut link = link;
-        drive(&mut link, None, store, engine, snapshot_tx, command_rx, stop_rx, None, None).await
+        drive(
+            &mut link,
+            None,
+            store,
+            engine,
+            snapshot_tx,
+            command_rx,
+            stop_rx,
+            None,
+            None,
+            Vec::new(),
+        )
+        .await
     });
 
     // As the GPS modal leaves it: the sky lists on, and a list in view.
@@ -472,7 +532,19 @@ async fn drive_notes_engine_rate_on_bridge_receiver_when_rate_changes() {
     let (command_tx, command_rx) = tokio::sync::mpsc::channel(4);
     let capture = tokio::spawn(async move {
         let mut link = link;
-        drive(&mut link, None, store, engine, snapshot_tx, command_rx, stop_rx, None, None).await
+        drive(
+            &mut link,
+            None,
+            store,
+            engine,
+            snapshot_tx,
+            command_rx,
+            stop_rx,
+            None,
+            None,
+            Vec::new(),
+        )
+        .await
     });
 
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -510,7 +582,19 @@ async fn drive_builds_bridge_satellites_when_run_waits_for_fix() {
     let (_command_tx, command_rx) = tokio::sync::mpsc::channel(4);
     let capture = tokio::spawn(async move {
         let mut link = link;
-        drive(&mut link, None, store, engine, snapshot_tx, command_rx, stop_rx, None, None).await
+        drive(
+            &mut link,
+            None,
+            store,
+            engine,
+            snapshot_tx,
+            command_rx,
+            stop_rx,
+            None,
+            None,
+            Vec::new(),
+        )
+        .await
     });
 
     // No GPS modal: the wait alone turns the lists on.
@@ -543,7 +627,19 @@ async fn drive_ends_on_host_row_with_final_counts_when_stopped() {
 
     let capture = tokio::spawn(async move {
         let mut link = link;
-        drive(&mut link, None, store, engine, snapshot_tx, command_rx, stop_rx, None, None).await
+        drive(
+            &mut link,
+            None,
+            store,
+            engine,
+            snapshot_tx,
+            command_rx,
+            stop_rx,
+            None,
+            None,
+            Vec::new(),
+        )
+        .await
     });
     // One sample at the start, two more on the timer, then the one at shutdown.
     tokio::time::sleep(Duration::from_secs(12)).await;
@@ -593,7 +689,19 @@ async fn host_health_rows(health: Option<HealthReader>) -> Vec<[Option<i64>; 5]>
 
     let capture = tokio::spawn(async move {
         let mut link = link;
-        drive(&mut link, None, store, engine, snapshot_tx, command_rx, stop_rx, health, None).await
+        drive(
+            &mut link,
+            None,
+            store,
+            engine,
+            snapshot_tx,
+            command_rx,
+            stop_rx,
+            health,
+            None,
+            Vec::new(),
+        )
+        .await
     });
     tokio::time::sleep(Duration::from_secs(7)).await;
     stop_tx.send(()).expect("the capture is still running");
@@ -661,7 +769,19 @@ async fn drive_leaves_link_open_when_it_stops() {
     let (_command_tx, command_rx) = tokio::sync::mpsc::channel(4);
     let capture = tokio::spawn(async move {
         let mut link = link;
-        drive(&mut link, None, store, engine, snapshot_tx, command_rx, stop_rx, None, None).await;
+        drive(
+            &mut link,
+            None,
+            store,
+            engine,
+            snapshot_tx,
+            command_rx,
+            stop_rx,
+            None,
+            None,
+            Vec::new(),
+        )
+        .await;
         link
     });
     tokio::time::sleep(Duration::from_secs(2)).await;
@@ -721,6 +841,7 @@ async fn drive_connects_engine_when_bridge_was_announced_already() {
             stop_rx,
             None,
             None,
+            Vec::new(),
         )
         .await
     });
@@ -789,6 +910,7 @@ async fn drive_loads_bridge_file_and_saves_fresh_position_when_stopped() {
             stop_rx,
             None,
             None,
+            Vec::new(),
         )
         .await
     });

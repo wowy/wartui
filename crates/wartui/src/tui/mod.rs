@@ -549,6 +549,8 @@ mod tests {
             gps_aid_dir: None,
             clock_trusted: false,
             build: None,
+            sources: Vec::new(),
+            bluetooth_source: None,
         };
         Session::start(config, link, None, None, settings).expect("starting")
     }

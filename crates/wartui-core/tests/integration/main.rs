@@ -9,6 +9,7 @@ mod capture;
 mod engine;
 mod ota;
 mod receiver;
+mod source;
 mod space;
 mod store;
 mod territory;

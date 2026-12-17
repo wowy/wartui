@@ -299,6 +299,8 @@ pub async fn run(args: Args) -> Result<()> {
         clock_trusted: false,
         // A benchmark records no provenance.
         build: None,
+        sources: Vec::new(),
+        bluetooth_source: None,
     };
     let health = Box::new(wartui_desktop::health::read);
     // Its settings are saved nowhere: a benchmark remembers no bridge.

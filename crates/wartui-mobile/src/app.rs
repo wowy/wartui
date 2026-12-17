@@ -1830,6 +1830,8 @@ impl Core {
             gps_aid_dir: None,
             clock_trusted: true,
             build: Some(self.build.clone()),
+            sources: Vec::new(),
+            bluetooth_source: None,
         };
         let waits_for_fix = config.wait_for_fix;
         let bridge = end.bridge.clone();
