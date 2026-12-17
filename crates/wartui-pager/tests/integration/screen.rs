@@ -63,13 +63,15 @@ fn settings(view: &View, cursor: usize) -> Screen {
 
 /// The settings opened over `view`, the `screen` row at `screen` and the cursor on `cursor`.
 fn settings_with(view: &View, screen: PagerScreen, cursor: usize) -> Screen {
-    Screen::Settings { screen, form: Box::new(Form::open(view, &Settings::default())), cursor }
+    let form = Box::new(Form::open(view, &Settings::default()));
+    Screen::Settings { screen, wifi_6ghz: false, form, cursor }
 }
 
 /// `row`'s label.
 fn label(row: SettingsRow) -> &'static str {
     match row {
         SettingsRow::Screen => wording::SCREEN_ROW,
+        SettingsRow::Wifi6 => wording::WIFI_6GHZ_ROW,
         SettingsRow::Shared(row) => wording::row(row),
     }
 }
@@ -760,9 +762,16 @@ fn screen_shows_each_row_and_lock_when_settings_are_up() {
     for &row in &ROWS {
         assert!(seen.contains(label(row)), "{} in {seen}", label(row));
     }
-    for expected in
-        ["< normal >", "< All >", "even plan", "no fan", "update rate", "< 5 Hz >", "1 of 11"]
-    {
+    for expected in [
+        "< normal >",
+        "< off >",
+        "< All >",
+        "even plan",
+        "no fan",
+        "update rate",
+        "< 5 Hz >",
+        "1 of 12",
+    ] {
         assert!(seen.contains(expected), "{expected} in {seen}");
     }
 }
@@ -784,12 +793,24 @@ fn screen_shows_screen_row_whole_when_it_holds_each_value() {
 }
 
 #[test]
+fn screen_shows_wifi_6ghz_row_under_screen_row_when_it_holds_each_value() {
+    let view = view(&fleet_of(7, wartui_proto::bus::NodeBoard::Carrier14));
+    for (on, value) in [(false, "off"), (true, "on")] {
+        let form = Box::new(Form::open(&view, &Settings::default()));
+        let screen =
+            Screen::Settings { screen: PagerScreen::Normal, wifi_6ghz: on, form, cursor: 1 };
+        let shown = texts(&drawn(screen, &view)).join("\n");
+        assert!(shown.contains(&format!("6 GHz Wi-Fi\n< {value} >")), "{shown}");
+    }
+}
+
+#[test]
 fn screen_keeps_cursor_row_on_screen_when_settings_scroll() {
     let view = view(&fleet_of(7, wartui_proto::bus::NodeBoard::Carrier14));
     let last = ROWS[ROWS.len() - 1];
     let frame = drawn(settings(&view, ROWS.len() - 1), &view);
     assert!(texts(&frame).contains(&label(last)), "{:?}", texts(&frame));
-    assert!(texts(&frame).contains(&"11 of 11"), "{:?}", texts(&frame));
+    assert!(texts(&frame).contains(&"12 of 12"), "{:?}", texts(&frame));
 }
 
 #[test]

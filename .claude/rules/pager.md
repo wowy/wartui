@@ -7,9 +7,9 @@ paths:
 
 # The Pager
 
-The WiFi Pineapple Pager's commands, and the invariant of its Bluetooth adapter. Each is enforced in
-one place and explained there at length. The claim is here so an edit stops; follow the pointer
-before changing the rule.
+The WiFi Pineapple Pager's commands, and the invariants of its Bluetooth adapter and its 6 GHz
+source. Each is enforced in one place and explained there at length. The claim is here so an edit
+stops; follow the pointer before changing the rule.
 
 ## Commands
 
@@ -45,3 +45,6 @@ tools/pager/package.sh target/mipsel-unknown-linux-musl/release/wartui-pager dis
   hangs the Pager's kernel until it reboots.
   → `crates/wartui-pager/src/adapter/mod.rs` `//!`, `Interface`, `restore` and `give_back`;
   `src/adapter/keeper.rs`, `Held`
+- **The 6 GHz source changes nothing on the Pager.** It reads `pineapd`'s recon through the daemon's
+  socket with GET requests, so no exit has anything to give back. A change to `pineapd`'s bands or
+  hop would need the adapter helper's give-back. → `crates/wartui-pager/src/source.rs` `//!`

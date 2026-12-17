@@ -240,7 +240,10 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   through the same seam as `pineapd`, `shell`; `pairing` runs the app's pairing flow on it; `lights`
   turns the view into the status LED and the vibration motor; `awake` keeps the screen on as
   `[pager] screen` says, from launch, by waking Hak5's daemon over its socket, its rules pure and
-  its backlight behind `Panel`;
+  its backlight behind `Panel`; `source` reads `pineapd`'s 6 GHz recon from the same daemon with
+  `GET` requests into a `SightingFeed` while `[pager] wifi-6ghz` is on, changing nothing on the
+  Pager, its paging and security mapping pure (`source::recon`, `source::security`) and its rules
+  stepped on a clock the caller gives (`Poller`);
   `device` gives the `Pager` to a paint thread and reads its buttons on another; `wording` is its
   own, in
   the TUI's terms and the atlas's characters, and words a failure by what failed, with no stack's

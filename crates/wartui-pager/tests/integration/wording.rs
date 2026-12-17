@@ -295,6 +295,10 @@ fn wording_never_says_jargon_when_given_any_settings_row_or_lock() {
     for screen in PagerScreen::ALL {
         assert_plain(wording::pager_screen(screen));
     }
+    assert_plain(wording::WIFI_6GHZ_ROW);
+    for on in [true, false] {
+        assert_plain(wording::on_off(on));
+    }
     let locks = [Lock::NoBridge, Lock::NoFan, Lock::EvenDeal, Lock::NoSlot];
     for lock in locks {
         assert_plain(wording::lock(lock));
@@ -317,7 +321,10 @@ fn wording_never_says_jargon_when_every_setting_is_applied() {
         let applied =
             Applied { remember: Some(on), wait_for_fix_moved: on, saved: Err(SaveError::Nowhere) };
         for screen in PagerScreen::ALL {
-            assert_plain(&wording::applied(&edit, Some(screen), &applied));
+            let moved = wording::Moved { screen: Some(screen), wifi_6ghz: Some(on) };
+            assert_plain(&wording::applied(&edit, moved, &applied));
+            let saved = Applied { saved: Ok("/root/wartui.toml".to_owned()), ..applied };
+            assert_plain(&wording::applied(&edit, moved, &saved));
         }
     }
 }
@@ -764,8 +771,27 @@ fn wording_says_could_not_save_alone_when_the_settings_store_fails() {
     let failed = || SaveError::Store(std::io::Error::other(POISON));
     assert_eq!(wording::unsaved(&failed()), "; could not save");
     let applied = Applied { remember: None, wait_for_fix_moved: false, saved: Err(failed()) };
-    let text = wording::applied(&SettingsEdit::default(), None, &applied);
+    let moved = wording::Moved { screen: None, wifi_6ghz: Some(true) };
+    let text = wording::applied(&SettingsEdit::default(), moved, &applied);
+    // The 6 GHz row holds only once saved, so a failed save says nothing of it.
     assert_eq!(text, "settings applied; could not save");
+}
+
+#[test]
+fn wording_says_6_ghz_holds_from_next_capture_when_its_row_moved_and_saved() {
+    for (on, said) in [(true, "on"), (false, "off")] {
+        let applied =
+            Applied { remember: None, wait_for_fix_moved: false, saved: Ok("wartui.toml".into()) };
+        let moved = wording::Moved { screen: None, wifi_6ghz: Some(on) };
+        let text = wording::applied(&SettingsEdit::default(), moved, &applied);
+        assert_eq!(
+            text,
+            format!(
+                "settings applied; 6 GHz Wi-Fi {said} from the next capture; saved to wartui.toml"
+            )
+        );
+        assert_plain(&text);
+    }
 }
 
 #[test]

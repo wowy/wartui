@@ -72,7 +72,7 @@ fn full() -> Config {
             link: Some(Link::Bluetooth),
         },
         gps: Gps { rate_hz: Some(2), wait_for_fix: Some(false) },
-        pager: Pager { screen: Some(PagerScreen::AwakeDimmed) },
+        pager: Pager { screen: Some(PagerScreen::AwakeDimmed), wifi_6ghz: Some(true) },
         api_keys: ApiKeys {
             wdgwars: "abc123def456".to_owned(),
             wigle_name: "AIDexamplename".to_owned(),
@@ -232,7 +232,8 @@ fn settings_parse_refuses_pager_table_when_key_or_value_is_unknown() {
 #[test]
 fn settings_serialize_writes_pager_screen_that_reloads_when_set() {
     for screen in PagerScreen::ALL {
-        let config = Config { pager: Pager { screen: Some(screen) }, ..Config::default() };
+        let pager = Pager { screen: Some(screen), ..Pager::default() };
+        let config = Config { pager, ..Config::default() };
         assert_eq!(round_trip(&config), config);
     }
     let text = serialize(&full()).unwrap();
@@ -245,6 +246,53 @@ fn settings_serialize_omits_pager_table_when_screen_is_unset() {
     let text = serialize(&Config::default()).unwrap();
     assert!(!text.contains("[pager]"), "{text}");
     assert!(text.contains("[api-keys]"), "{text}");
+}
+
+#[test]
+fn settings_round_trips_pager_wifi_6ghz_when_set() {
+    for on in [true, false] {
+        let pager = Pager { wifi_6ghz: Some(on), ..Pager::default() };
+        let config = Config { pager, ..Config::default() };
+        let text = serialize(&config).unwrap();
+        assert!(text.contains(&format!("[pager]\nwifi-6ghz = {on}")), "{text}");
+        assert_eq!(parse(&text).unwrap(), config);
+        assert_eq!(parse(&text).unwrap().pager.wifi_6ghz(), on);
+    }
+    assert!(!parse("").unwrap().pager.wifi_6ghz(), "absent is off");
+    assert!(parse("[pager]\nwifi-6ghz = \"on\"\n").is_err());
+}
+
+#[test]
+fn settings_writes_no_pager_table_when_only_wifi_6ghz_absent() {
+    let text = serialize(&Config::default()).unwrap();
+    assert!(!text.contains("[pager]"), "{text}");
+    assert!(!text.contains("wifi-6ghz"), "{text}");
+}
+
+#[test]
+fn settings_save_writes_pager_wifi_6ghz_when_edit_moves_it() {
+    let store = Fake::empty();
+    let settings = kept(&store, Config::default(), &BridgeMemory::default());
+    let edit = |on| SettingsEdit { pager_wifi_6ghz: Some(on), ..unmoved(&Config::default(), true) };
+
+    settings.save(&edit(true), None).unwrap();
+    assert_eq!(store.config().pager.wifi_6ghz, Some(true));
+
+    settings.save(&edit(false), None).unwrap();
+    assert_eq!(store.config().pager.wifi_6ghz, None, "off again, the key drops out");
+}
+
+#[test]
+fn settings_save_keeps_pager_wifi_6ghz_when_edit_carries_none() {
+    let store = Fake::holding("[pager]\nwifi-6ghz = true\n");
+    let saved = load(store.as_ref()).unwrap();
+    let settings = kept(&store, saved.clone(), &BridgeMemory::default());
+
+    // Another row moves, so the whole copy is rewritten.
+    let edit = SettingsEdit { wait_for_fix: false, ..unmoved(&saved, true) };
+    settings.save(&edit, None).unwrap();
+
+    assert_eq!(store.config().pager.wifi_6ghz, Some(true));
 }
 
 #[test]

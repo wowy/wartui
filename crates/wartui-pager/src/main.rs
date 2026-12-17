@@ -46,6 +46,12 @@
 //! stop sends no `LED FINISH`: the payload hands the LED back itself, since the `LED` command takes
 //! about 0.4 s of that second.
 //!
+//! **The Pager's 6 GHz source runs with a capture when `[pager] wifi-6ghz` is on as it starts**
+//! (`wartui_pager::source`), and not in the simulator's. An apply on Settings saves the row and
+//! leaves the running capture as it is. The source changes nothing on the Pager, so a stop drops it
+//! only once `capture::stop` or `capture::commit` has returned, and its end waits a quarter second
+//! at most.
+//!
 //! **The screen is kept as `[pager] screen` says from launch** ([`Awake`]), on Home and Captures
 //! too, and an apply on Settings changes it. A config file that does not load leaves the Pager's
 //! own behavior, and the capture's start says why. As the loop ends it goes back to normal, ahead
@@ -124,6 +130,7 @@ use wartui_pager::fonts::Fonts;
 use wartui_pager::lights::Lights;
 use wartui_pager::pairing::{News, Pairing, Wanted};
 use wartui_pager::screen;
+use wartui_pager::source::PagerWifi;
 use wartui_pager::steer::steer;
 use wartui_pager::ui::{Effect, Page, PageStage, PairPage, Screen, Target, Tone, UiState};
 use wartui_pager::upload::{Reported, Request as UploadRequest, Upload};
@@ -322,6 +329,9 @@ struct Running {
     /// The search for a receiver on the USB-A port, which a stop drops first. The simulator's
     /// capture has none.
     receiver: Option<Receiver>,
+    /// The Pager's 6 GHz source, when `[pager] wifi-6ghz` was on at the start. A stop drops it
+    /// after the capture's stop, so it never delays the commit.
+    wifi: Option<PagerWifi>,
 }
 
 /// A capture waiting for the device to announce itself.
@@ -684,9 +694,10 @@ async fn run(
         Phase::Running(running) => {
             ui.screen = Screen::Stopping;
             draw(&ui, None);
-            let Running { session, path, borrowed, receiver, .. } = *running;
+            let Running { session, path, borrowed, receiver, wifi, .. } = *running;
             drop(receiver);
             let summary = capture::stop(session, &path, borrowed, signal).await;
+            drop(wifi);
             clean &= !summary.failed;
         }
         other => {
@@ -953,12 +964,15 @@ async fn stop(
     draw: &impl Fn(&UiState, Option<&View>),
     waits: Waits<'_>,
 ) -> (Summary, bool) {
-    let Running { session, path, borrowed, receiver, .. } = running;
+    let Running { session, path, borrowed, receiver, wifi, .. } = running;
     drop(receiver);
     if !matches!(borrowed, Some(Borrowed::Adapter(_))) {
-        return (capture::stop(session, &path, borrowed, false).await, false);
+        let summary = capture::stop(session, &path, borrowed, false).await;
+        drop(wifi);
+        return (summary, false);
     }
     let (mut summary, link) = capture::commit(session, &path).await;
+    drop(wifi);
     ui.screen = Screen::Returning;
     draw(ui, None);
     let rest = capture::release(&mut summary, link, borrowed, false);
@@ -1085,6 +1099,7 @@ fn start(
     let over = settings.link().unwrap_or_default();
     // Dropped on the way out when the capture does not start.
     let receiver = (!sim).then(capture::receiver);
+    let wifi = (!sim && saved.pager.wifi_6ghz()).then(PagerWifi::start);
     let planned = match capture::session_config(
         Path::new(LOOT_DIR),
         zone::now(),
@@ -1092,6 +1107,7 @@ fn start(
         sim,
         bluetooth,
         receiver.as_ref().map(Receiver::gps),
+        wifi.iter().map(PagerWifi::feed).collect(),
     ) {
         Ok(planned) => planned,
         Err(why) => {
@@ -1106,7 +1122,7 @@ fn start(
             ui.started();
             let snapshots = session.snapshots();
             let link = over;
-            let running = Running { session, snapshots, path, borrowed, link, receiver };
+            let running = Running { session, snapshots, path, borrowed, link, receiver, wifi };
             Phase::Running(Box::new(running))
         }
         Err(NotStarted { why, link }) => {

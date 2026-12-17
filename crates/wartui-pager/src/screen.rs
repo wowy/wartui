@@ -235,8 +235,8 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
             gps(&mut canvas, view, ui.rate);
             bottom(&mut canvas, notice, 1);
         }
-        (Screen::Settings { screen, form, cursor }, Some(view)) => {
-            settings(&mut canvas, *screen, form, *cursor, view);
+        (Screen::Settings { screen, wifi_6ghz, form, cursor }, Some(view)) => {
+            settings(&mut canvas, (*screen, *wifi_6ghz), form, *cursor, view);
             bottom(&mut canvas, notice, 1);
         }
         (Screen::Faults { scroll }, Some(view)) => {
@@ -826,9 +826,15 @@ fn page_screen(canvas: &mut Canvas<'_>, page: &Page, scroll: usize, working: &st
     });
 }
 
-/// Settings: a row each, the cursor's kept on screen, a locked row saying why. `screen` is the
-/// Pager's own row. `live` is the view now, which the SD rows' locks read.
-fn settings(canvas: &mut Canvas<'_>, screen: PagerScreen, form: &Form, cursor: usize, live: &View) {
+/// Settings: a row each, the cursor's kept on screen, a locked row saying why. `own` is the Pager's
+/// own rows, `screen` and `6 GHz Wi-Fi`. `live` is the view now, which the SD rows' locks read.
+fn settings(
+    canvas: &mut Canvas<'_>,
+    (screen, wifi_6ghz): (PagerScreen, bool),
+    form: &Form,
+    cursor: usize,
+    live: &View,
+) {
     let top = canvas.title("Settings") + 2;
     let place = format!("{} of {}", cursor + 1, ROWS.len());
     let w = canvas.fonts.width(&place, Fonts::SMALL);
@@ -845,6 +851,9 @@ fn settings(canvas: &mut Canvas<'_>, screen: PagerScreen, form: &Form, cursor: u
         let (label, value) = match row {
             SettingsRow::Screen => {
                 (wording::SCREEN_ROW, Ok(wording::pager_screen(screen).to_owned()))
+            }
+            SettingsRow::Wifi6 => {
+                (wording::WIFI_6GHZ_ROW, Ok(wording::on_off(wifi_6ghz).to_owned()))
             }
             SettingsRow::Shared(row) => (
                 wording::row(row),

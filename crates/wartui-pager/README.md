@@ -114,12 +114,12 @@ items. Under them, a row for each of the Pager's own radios scanning beside the 
 not turned on. Its sightings count in the unique counts too. With only the nodes
 scanning there is no such row.
 
-The settings are the terminal's settings modal, less the API keys and excluded SSIDs, which are
-kept as the file has them, with the Pager's own `screen` row first ("The screen" below). A row with
-nothing to change says why, in the terminal's words. Each press that does something says so on the
-bottom line for 10 s. The Summary gives the capture's file name, the rows written and dropped, why
-the capture stopped itself if it did, any port that has not closed, and whether the Pager's own
-Bluetooth or GPS may be off.
+The settings are the terminal's settings modal, less the API keys and excluded SSIDs, which are kept
+as the file has them, with the Pager's own rows first: `screen` ("The screen" below) and `6 GHz
+Wi-Fi` ("6 GHz Wi-Fi" below). A row with nothing to change says why, in the terminal's words. Each
+press that does something says so on the bottom line for 10 s. The Summary gives the capture's file
+name, the rows written and dropped, why the capture stopped itself if it did, any port that has not
+closed, and whether the Pager's own Bluetooth or GPS may be off.
 
 With under 1 GB free, the nodes screen says `disk 812 MB free: the capture stops at 256 MB`. Under
 256 MB the capture stops itself and opens the Summary: `stopped: disk nearly full, 254 MB free`, or
@@ -219,6 +219,27 @@ and turns it off within 60 s, and the next button lights it at full brightness. 
 before that dim leaves the screen at the dim level until the Pager next dims it or turns it off.
 
 Keeping the screen on uses more of the battery. How much has not been measured.
+
+## 6 GHz Wi-Fi
+
+The nodes cannot hear 6 GHz. The Pager's own Wi-Fi can, and a capture can take its 6 GHz sightings
+beside the nodes'. The settings' second row, `6 GHz Wi-Fi`, turns that on:
+
+| `6 GHz Wi-Fi` | `[pager] wifi-6ghz` in `wartui.toml` |
+|---|---|
+| `off` | absent, or `false` |
+| `on` | `true` |
+
+It is off by default. A saves the row, and it holds from the next capture: the running one is left
+as it started. The row is in a capture's Settings, until Home has a Settings item of its own (#787).
+
+wartui reads what Hak5's `pineapd` hears on 6 GHz, once a second, and changes nothing on the Pager.
+`pineapd` hops 6 GHz by default: `uci get pineapd.wlan1mon.bands` lists `6`. When it does not, or
+its daemon does not answer, the capture menu's `Pager Wi-Fi` line says `radio off`. It takes 6 GHz
+alone: the nodes cover 2.4 and 5 GHz, where the Pager would only hear the same networks again.
+
+Its rows are stored under the Pager's own source, and placed as the nodes' are. Reading costs the
+Pager's daemon about 5 to 6% more of the processor.
 
 ## Stopping
 

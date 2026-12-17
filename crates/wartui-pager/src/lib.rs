@@ -7,8 +7,9 @@
 //! what a button asks of the capture ([`steer`]), starts and stops it ([`capture`]), runs a
 //! capture's export on its own thread over `wartui_app::capture` ([`captures`]), uploads the
 //! loot's captures ([`upload`]), moves Hak5's `pineapd` off the device's port for its length
-//! ([`pineapd`]), keeps the screen on when asked to ([`awake`]) and drives the hardware
-//! ([`device`], from [`lights`]). Over Bluetooth it borrows the Pager's adapter from Hak5's `blue5`
+//! ([`pineapd`]), keeps the screen on when asked to ([`awake`]), reads the Pager's own 6 GHz Wi-Fi
+//! as a source beside the nodes ([`source`]) and drives the hardware ([`device`], from
+//! [`lights`]). Over Bluetooth it borrows the Pager's adapter from Hak5's `blue5`
 //! and the kernel ([`adapter`]), and pairs with the device ([`pairing`]). What changes Hak5's
 //! daemons goes through one seam ([`shell`]). The layout, the state machine, the lights and the
 //! screen's rules are pure, so tests read frames, effects and requests rather than pixels.
@@ -28,6 +29,7 @@ pub mod pairing;
 pub mod pineapd;
 pub mod screen;
 pub mod shell;
+pub mod source;
 pub mod steer;
 pub mod ui;
 pub mod upload;
