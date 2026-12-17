@@ -57,8 +57,9 @@
 //! comma or quote and need not be text. [`record::ssid_text`](crate::record::ssid_text) also strips
 //! a cloaked network's NUL padding on the way out and replaces control characters, so no SSID
 //! reaches the file padded or carrying one.
-//! Coordinates are rounded to seven decimals and `AccuracyMeters` to centimeters, because values
-//! derived from NMEA minutes and HDOP would otherwise print float noise.
+//! Coordinates are rounded to seven decimals, and `AltitudeMeters` and `AccuracyMeters` to
+//! centimeters, because values derived from NMEA minutes and HDOP, and a phone's altitude, would
+//! otherwise print float noise.
 //!
 //! [`ExportFilter::after_uploads`] leaves out everything the newest non-failed upload to one site
 //! covered, so a repeat upload to that site sends only what came after. The cutoff is the last
@@ -837,7 +838,7 @@ fn write_row<W: Write>(row: &Window, out: &mut W) -> Result<(), ExportError> {
         quote(&ssid_text(best.ssid.as_deref().unwrap_or_default())),
         quote(&best.security),
         timestamp(row.first_seen),
-        best.alt.unwrap_or(0.0),
+        meters(best.alt.unwrap_or(0.0)),
         meters(best.accuracy.unwrap_or(0.0)),
         match best.kind {
             RecordKind::Wifi => "WIFI",
@@ -888,11 +889,13 @@ fn degrees(value: f64) -> f64 {
     (value * 1e7).round() / 1e7
 }
 
-/// An accuracy to the centimeter, for WiGLE's `AccuracyMeters` column.
+/// A length to the centimeter, for WiGLE's `AccuracyMeters` and `AltitudeMeters` columns.
 ///
 /// An accuracy estimated from HDOP is a float product, and prints with noise such as
 /// `6.6000000000000005`. Hundredths is the receiver's own resolution: HDOP has two decimals, and
-/// the factor of five adds none. Rounded, the value prints in its shortest form.
+/// the factor of five adds none. A phone's location services give altitude as a double with noise
+/// past the centimeter, such as `287.9978943966652`, and hundredths is finer than any receiver's
+/// altitude. Rounded, the value prints in its shortest form.
 fn meters(value: f64) -> f64 {
     (value * 100.0).round() / 100.0
 }
@@ -1006,6 +1009,44 @@ mod tests {
         let mut alone = first.clone();
         alone.absorb(&ExportSummary::default());
         assert_eq!(alone, first);
+    }
+
+    /// A positioned Wi-Fi sighting's window, at `alt` meters.
+    fn window_at(alt: f64) -> Window {
+        Window {
+            first_seen: 0,
+            best: Candidate {
+                bssid: [0x02, 0x00, 0x5E, 0x10, 0x57, 0x84],
+                ssid: None,
+                security: "[ESS]".to_owned(),
+                channel: 6,
+                freq_mhz: Some(2437),
+                rssi: -60,
+                lat: Some(37.0),
+                lon: Some(-122.0),
+                alt: Some(alt),
+                accuracy: Some(5.0),
+                kind: RecordKind::Wifi,
+                rcoi: None,
+                mfgr_id: None,
+                rx_at: 0,
+            },
+        }
+    }
+
+    fn written(row: &Window) -> String {
+        let mut out = Vec::new();
+        write_row(row, &mut out).expect("a row");
+        String::from_utf8(out).expect("UTF-8")
+    }
+
+    #[test]
+    fn write_row_rounds_altitude_to_centimeters_when_stored_with_noise() {
+        // The form a phone's location services give altitude in.
+        let row = written(&window_at(287.4578943966652));
+        assert!(row.contains(",37,-122,287.46,5,"), "{row}");
+        let row = written(&window_at(-12.3456));
+        assert!(row.contains(",37,-122,-12.35,5,"), "{row}");
     }
 
     #[test]
