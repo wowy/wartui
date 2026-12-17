@@ -1,6 +1,7 @@
 package racing.deadbear.wartui
 
 import android.app.Application
+import android.os.Build
 import android.os.SystemClock
 import android.system.Os
 import androidx.datastore.preferences.preferencesDataStoreFile
@@ -12,9 +13,11 @@ import kotlinx.coroutines.launch
 import racing.deadbear.wartui.appcore.AppCore
 import racing.deadbear.wartui.appcore.BindingAppCore
 import racing.deadbear.wartui.appcore.BindingCoreHandle
+import racing.deadbear.wartui.appcore.LogcatBenchLog
 import racing.deadbear.wartui.appcore.LogcatLog
 import racing.deadbear.wartui.appcore.LogcatSink
 import racing.deadbear.wartui.appcore.ModelRepository
+import racing.deadbear.wartui.appcore.NoBenchLog
 import racing.deadbear.wartui.core.AppConfig
 import racing.deadbear.wartui.core.FeedLoss
 import racing.deadbear.wartui.core.Health
@@ -27,11 +30,16 @@ import racing.deadbear.wartui.core.LogLevel
 import racing.deadbear.wartui.core.MapIntent
 import racing.deadbear.wartui.core.Radio
 import racing.deadbear.wartui.core.Settings
+import racing.deadbear.wartui.core.SourceReport
 import racing.deadbear.wartui.core.UsbPorts
 import racing.deadbear.wartui.core.WartuiApp
 import racing.deadbear.wartui.core.WartuiIntent
+import racing.deadbear.wartui.core.WifiFeed
+import racing.deadbear.wartui.core.WifiResult
+import racing.deadbear.wartui.core.WifiTally
 import racing.deadbear.wartui.core.linkUuids
 import racing.deadbear.wartui.core.logTo
+import racing.deadbear.wartui.core.sourceReportEveryMs
 import racing.deadbear.wartui.gatt.AndroidStack
 import racing.deadbear.wartui.gatt.CoroutineSerial
 import racing.deadbear.wartui.gatt.GattDriver
@@ -62,6 +70,7 @@ import racing.deadbear.wartui.platform.permissions.SystemPrompts
 import racing.deadbear.wartui.platform.permissions.SystemScreens
 import racing.deadbear.wartui.platform.prefs.DataStorePhonePrefs
 import racing.deadbear.wartui.platform.prefs.PhonePrefs
+import racing.deadbear.wartui.platform.prefs.PhoneWifiSync
 import racing.deadbear.wartui.platform.prefs.StreetsSync
 import racing.deadbear.wartui.platform.prefs.TerritorySync
 import racing.deadbear.wartui.platform.prefs.UnitsSync
@@ -82,9 +91,15 @@ import racing.deadbear.wartui.service.CaptureServiceController
 import racing.deadbear.wartui.service.LinkBuzzer
 import racing.deadbear.wartui.service.ServiceNotifications
 import racing.deadbear.wartui.service.ServiceNotifier
+import racing.deadbear.wartui.source.AndroidWifiScanner
+import racing.deadbear.wartui.source.ScanThrottle
+import racing.deadbear.wartui.source.WifiPacing
+import racing.deadbear.wartui.source.WifiPump
+import racing.deadbear.wartui.source.WifiSink
 import racing.deadbear.wartui.ui.map.MAP_LOG_TAG
 import racing.deadbear.wartui.ui.map.MapLibreSetup
 import java.io.File
+import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * The app's object graph, built by hand once per process.
@@ -93,9 +108,9 @@ import java.io.File
  * down, so a capture outlives a rotation. It starts only once the settings open ([settings]),
  * over the phone's Bluetooth as its radio, a `Radio` over [GattDriver], whose queue runs in the
  * process's scope, over the phone's USB port, which [usb] offers a device on, and over the phone's
- * location and health, which the pumps feed once it runs.
+ * location, health and Wi-Fi scans, which the pumps feed once it runs.
  * Once it runs, the capture service follows its model, the link-drop buzz watches it, the
- * operator's units, streets switch and territory preferences are sent to it, the streets keep it
+ * operator's units, `phone Wi-Fi`, streets switch and territory preferences are sent to it, the streets keep it
  * orders runs, and a device on USB that Android already lets the app use is connected. The saved
  * and kept street tiles are deleted whenever streets are off.
  */
@@ -157,6 +172,10 @@ class WartuiApplication : Application() {
 
     /** What starts the service, which also hears when the service is refused. */
     lateinit var serviceStarter: AndroidServiceStarter
+        private set
+
+    /** Android's Wi-Fi scan throttle, for the Settings tab's `phone Wi-Fi`. */
+    lateinit var scanThrottle: ScanThrottle
         private set
 
     /** The system's own screens, for every ViewModel that opens one. */
@@ -232,6 +251,9 @@ class WartuiApplication : Application() {
         val location = LocationFeed()
         val health = HealthFeed()
         val usbPorts = UsbPorts()
+        val scanner = AndroidWifiScanner(this)
+        scanThrottle = scanner
+        val wifi = WifiFeed(Build.MODEL, scanner.bands())
         val secrets = KeystoreSecretStore(File(filesDir, "api-keys"), KEY_ALIAS, LogcatLog())
         val store = FileSettingsStore(File(filesDir, SETTINGS_FILE), LogcatLog())
         settings =
@@ -242,7 +264,8 @@ class WartuiApplication : Application() {
                     object : Boot<Settings> {
                         override fun settings(): Settings = Settings.open(store, secrets)
 
-                        override fun core(settings: Settings): AppCore = startCore(scope, captures, settings, location, health, usbPorts)
+                        override fun core(settings: Settings): AppCore =
+                            startCore(scope, captures, settings, location, health, usbPorts, wifi)
                     },
                 io = Dispatchers.IO,
             )
@@ -264,6 +287,17 @@ class WartuiApplication : Application() {
                 elapsedNow = SystemClock::elapsedRealtimeNanos,
                 scope = scope,
             )
+            WifiPump(
+                scanner = scanner,
+                sink = wifi.asSink(),
+                permissions = gate.state,
+                wallNow = System::currentTimeMillis,
+                elapsedNowMicros = { SystemClock.elapsedRealtimeNanos() / NANOS_PER_MICRO },
+                // A release ships a debug build, so only the bench flag keeps the bench's lines out of it.
+                bench = if (BuildConfig.BENCH) LogcatBenchLog() else NoBenchLog,
+                pacing = WifiPacing(reportEvery = (sourceReportEveryMs() / 2u).toLong().milliseconds),
+                scope = scope,
+            )
             HealthPump(HealthReader(AndroidBatterySource(this@WartuiApplication)), health.asSink(), core.models, scope)
             CaptureServiceController(
                 models = core.models,
@@ -274,6 +308,7 @@ class WartuiApplication : Application() {
             )
             LinkBuzzer(core.models, phonePrefs, AndroidBuzz(this@WartuiApplication, LogcatLog()), scope)
             UnitsSync(phonePrefs, core, scope)
+            PhoneWifiSync(phonePrefs, core, scope)
             TerritorySync(phonePrefs, core, scope)
             StreetsSync(phonePrefs, core, scope)
             // In the app's scope, so leaving Settings does not end a keep.
@@ -295,6 +330,7 @@ class WartuiApplication : Application() {
         location: LocationFeed,
         health: HealthFeed,
         usb: UsbPorts,
+        wifi: WifiFeed,
     ): AppCore {
         val uuids = linkUuids()
         val driver =
@@ -319,6 +355,7 @@ class WartuiApplication : Application() {
                 location = location,
                 health = health,
                 usb = usb,
+                wifi = wifi,
             )
         val handle = BindingCoreHandle(app)
         val repository = ModelRepository(handle, scope, Dispatchers.Default)
@@ -329,6 +366,7 @@ class WartuiApplication : Application() {
         const val SETTINGS_FILE = "wartui.toml"
         const val PHONE_PREFS = "phone_prefs"
         const val KEY_ALIAS = "wartui-api-keys"
+        const val NANOS_PER_MICRO = 1_000L
     }
 }
 
@@ -345,4 +383,16 @@ private fun LocationFeed.asSink() =
 private fun HealthFeed.asSink() =
     object : HealthSink {
         override fun set(health: Health) = this@asSink.set(health)
+    }
+
+private fun WifiFeed.asSink() =
+    object : WifiSink {
+        // What the feed made of each push shows in its tally and its counts, which the view words.
+        override fun push(results: List<WifiResult>): WifiTally = this@asSink.push(results)
+
+        override fun report(state: SourceReport) = this@asSink.report(state)
+
+        override fun scanning(): Boolean = this@asSink.scanning()
+
+        override suspend fun nextScanning(was: Boolean): Boolean = this@asSink.nextScanning(was)
     }

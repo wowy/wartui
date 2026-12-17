@@ -308,8 +308,12 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   `HealthFeed`). `platform/files` takes a capture's files off the phone: the share sheet over the
   `FileProvider`, and the Storage Access Framework's pickers for Save to, so the app asks for no
   storage permission. `platform/prefs` keeps the phone's own preferences, which Rust never stores,
-  in DataStore, and sends the core the operator's units, the streets switch (`StreetsSync`) and the
-  territory overlay's preferences. `platform/map` owns MapLibre's tile database, every call to it
+  in DataStore, and sends the core the operator's units, `phone Wi-Fi` (`PhoneWifiSync`), the
+  streets switch (`StreetsSync`) and the territory overlay's preferences. Package `source` is the
+  phone's Wi-Fi as a capture's source: `WifiPump` scans through `WifiScanner`
+  (`AndroidWifiScanner`) while the core's `WifiFeed` reads scanning, at Android's throttled pace
+  when it holds, pushes each result once, and reports its state; `securityOf` maps Android's
+  security description onto the node's ladder. `platform/map` owns MapLibre's tile database, every call to it
   behind `OfflineRegions` (`MapLibreOfflineRegions`), so its rules run in JVM tests. `KeptStreets`
   is its one owner, so a keep's download and a clear never overlap. It holds the saved streets,
   the ones the map has shown, up to the operator's choice of 50, 100 or 200 MB (100 by default),

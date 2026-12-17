@@ -32,9 +32,11 @@ import racing.deadbear.wartui.platform.map.TileCache
 import racing.deadbear.wartui.platform.permissions.AppPermission
 import racing.deadbear.wartui.platform.permissions.LocationPrompter
 import racing.deadbear.wartui.platform.permissions.SkippedMessages
+import racing.deadbear.wartui.platform.permissions.SystemScreens
 import racing.deadbear.wartui.platform.prefs.MapCache
 import racing.deadbear.wartui.platform.prefs.PhonePrefs
 import racing.deadbear.wartui.platform.prefs.PhonePrefsState
+import racing.deadbear.wartui.source.ScanThrottle
 
 /**
  * The Settings tab's state, from the app core's model and the phone's own preferences, and its
@@ -68,6 +70,13 @@ import racing.deadbear.wartui.platform.prefs.PhonePrefsState
  *
  * The messages saying why before Android's permission dialogs are the phone's too: a NO THANKS on
  * one holds in [skipped] until [showSkippedMessages] clears them all.
+ *
+ * `phone Wi-Fi` is a phone preference too. Android's Wi-Fi scan throttle, which [throttle] reads,
+ * holds its scans to about one every 30 s, and only the operator can turn it off, in Developer
+ * options. So turning the switch on while it holds raises a sheet that leads there through
+ * [screens], and a note stays under the switch while both are on. Android says nothing when the
+ * throttle changes, so it is read again as the tab resumes ([onResume]): the note clears on the
+ * way back from Developer options.
  */
 class SettingsViewModel(
     private val core: AppCore,
@@ -76,15 +85,19 @@ class SettingsViewModel(
     private val keeper: StreetsKeeper,
     private val prompter: LocationPrompter,
     private val skipped: SkippedMessages,
+    private val throttle: ScanThrottle,
+    private val screens: SystemScreens,
 ) : ViewModel() {
     private val clearConfirm = MutableStateFlow<KeyName?>(null)
+
+    private val wifi = MutableStateFlow(WifiThrottle(throttled = throttle.throttled()))
 
     private val mapPage = MutableStateFlow(MapPageState())
 
     val uiState: StateFlow<SettingsUiState> =
         combine(
             core.models.map { it.settings }.distinctUntilChanged(),
-            combine(prefs.state, skipped.skipped, ::PhoneOwn),
+            combine(prefs.state, skipped.skipped, wifi, ::PhoneOwn),
             clearConfirm,
             mapPage,
             core.models.map { it.map.territory to it.map.streets }.distinctUntilChanged(),
@@ -94,7 +107,7 @@ class SettingsViewModel(
             SharingStarted.Eagerly,
             settingsUiState(
                 core.models.value.settings,
-                PhoneOwn(prefs.state.value, skipped.skipped.value),
+                PhoneOwn(prefs.state.value, skipped.skipped.value, wifi.value),
                 clearConfirm.value,
                 mapPage.value,
                 core.models.value.map.territory to core.models.value.map.streets,
@@ -179,6 +192,45 @@ class SettingsViewModel(
     fun setVibrate(on: Boolean) = updatePrefs { it.copy(vibrateOnLinkDrop = on) }
 
     fun setStreets(on: Boolean) = updatePrefs { it.copy(streetsOnMap = on) }
+
+    /**
+     * Save `phone Wi-Fi`. Turning it on while Android throttles the scans raises the sheet, which
+     * leads to Developer options, or to About phone while they are hidden.
+     */
+    fun setPhoneWifi(on: Boolean) {
+        updatePrefs { it.copy(phoneWifi = on) }
+        if (!on) {
+            wifi.update { it.copy(sheet = null) }
+            return
+        }
+        val throttled = throttle.throttled()
+        val sheet =
+            when {
+                !throttled -> null
+                throttle.developerOptionsOn() -> ThrottleScreen.DeveloperOptions
+                else -> ThrottleScreen.AboutPhone
+            }
+        wifi.value = WifiThrottle(throttled = throttled, sheet = sheet)
+    }
+
+    /** The sheet's button: the screen it names. The sheet closes. */
+    fun openThrottleScreen() {
+        val sheet = wifi.value.sheet ?: return
+        wifi.update { it.copy(sheet = null) }
+        when (sheet) {
+            ThrottleScreen.DeveloperOptions -> screens.developerOptions()
+            ThrottleScreen.AboutPhone -> screens.aboutPhone()
+        }
+    }
+
+    /** NOT NOW, or the sheet swiped away: it closes, and the switch stays on. */
+    fun closeThrottleSheet() = wifi.update { it.copy(sheet = null) }
+
+    /** The tab resumed: the throttle may have changed in Developer options meanwhile. */
+    fun onResume() {
+        val throttled = throttle.throttled()
+        wifi.update { it.copy(throttled = throttled) }
+    }
 
     fun setUnits(distance: Distance) = updatePrefs { it.copy(units = it.units.copy(distance = distance)) }
 
@@ -295,10 +347,20 @@ class SettingsViewModel(
     private fun send(intent: SettingsIntent) = core.send(WartuiIntent.Settings(intent))
 }
 
-/** What the phone keeps of its own: its preferences, and the messages answered NO THANKS. */
+/**
+ * What the phone keeps of its own: its preferences, the messages answered NO THANKS, and Android's
+ * Wi-Fi scan throttle.
+ */
 private data class PhoneOwn(
     val prefs: PhonePrefsState?,
     val skipped: Set<AppPermission>,
+    val wifi: WifiThrottle,
+)
+
+/** Android's Wi-Fi scan throttle as last read, and the sheet about it while it is up. */
+private data class WifiThrottle(
+    val throttled: Boolean,
+    val sheet: ThrottleScreen? = null,
 )
 
 private fun settingsUiState(
@@ -332,5 +394,7 @@ private fun settingsUiState(
         territory = keeps.first,
         streets = keeps.second,
         skippedMessages = own.skipped.isNotEmpty(),
+        throttleSheet = own.wifi.sheet,
+        throttleNote = own.prefs?.phoneWifi == true && own.wifi.throttled,
     )
 }

@@ -141,7 +141,18 @@ class MainActivity : ComponentActivity() {
                 MapViewModel(core, app.phonePrefs, app.tileCache, Dispatchers.Default, benchLog = benchLog, fetchWatch = fetchWatch)
             }
         val settings =
-            viewModel { SettingsViewModel(core, app.phonePrefs, app.tileCache, app.streetsKeeper, app.prompter, app.skippedMessages) }
+            viewModel {
+                SettingsViewModel(
+                    core,
+                    app.phonePrefs,
+                    app.tileCache,
+                    app.streetsKeeper,
+                    app.prompter,
+                    app.skippedMessages,
+                    app.scanThrottle,
+                    app.screens,
+                )
+            }
         val captures = viewModel { CapturesViewModel(core, app.androidFiles) }
         LaunchedEffect(core) { keepScreenOn(core) }
         val tap by taps.collectAsStateWithLifecycle()

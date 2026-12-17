@@ -49,7 +49,20 @@ data class SettingsUiState(
      * shows it again takes a tap.
      */
     val skippedMessages: Boolean,
+    /** The sheet about Android's Wi-Fi scan throttling, while it is up. */
+    val throttleSheet: ThrottleScreen? = null,
+    /** `phone Wi-Fi` and Android's Wi-Fi scan throttling are both on, so the note shows. */
+    val throttleNote: Boolean = false,
 )
+
+/** Where the throttle sheet sends the operator: the switch's screen, or the way to show it. */
+enum class ThrottleScreen {
+    /** Developer options show, and hold the switch. */
+    DeveloperOptions,
+
+    /** Developer options are hidden: About phone's Build number shows them. */
+    AboutPhone,
+}
 
 /** What the map page shows of the saved streets, which the phone alone keeps. */
 @Immutable

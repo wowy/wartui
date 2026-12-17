@@ -21,10 +21,19 @@
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
 
     <!--
+        The phone's own Wi-Fi scans, while "phone Wi-Fi" is on. What they hear is placed with the
+        phone's precise location above, which is also what lets Android hand the app scan results.
+        Neither is a runtime permission.
+    -->
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+
+    <!--
         The capture's foreground service, which keeps a capture alive with the screen off. Its
         types follow the grants above and the link: location while precise location is held,
         connectedDevice while Bluetooth is, or while the link is over USB, where the operator's
-        grant of the device stands in for a permission.
+        grant of the device stands in for a permission. Its location type, held whenever precise
+        location is, is also what keeps the phone's Wi-Fi scans going with the screen off.
     -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />

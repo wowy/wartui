@@ -60,6 +60,7 @@ class DataStorePhonePrefsTest {
             territoryRefresh = RefreshAge.TWELVE_HOURS,
             keepRadius = KeepRadius.LARGE,
             streetsKeepRadius = KeepRadius.MEDIUM,
+            phoneWifi = true,
         )
 
     /** A scope of the test's own, which closes a store on it when cancelled. */
