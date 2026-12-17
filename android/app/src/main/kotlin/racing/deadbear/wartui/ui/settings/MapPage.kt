@@ -441,6 +441,14 @@ private fun MapPageKeepStartingPreview() {
 
 @Preview(widthDp = 411, heightDp = 1400)
 @Composable
+private fun MapPageKeepLocatingPreview() {
+    KeepPreview(
+        keepProgress = KeepProgress(on = 0u, of = 0u, line = "waiting for a position: the phone's location is off"),
+    )
+}
+
+@Preview(widthDp = 411, heightDp = 1400)
+@Composable
 private fun MapPageKeepRunningPreview() {
     KeepPreview(keepProgress = KeepProgress(on = 2u, of = 5u, line = "2 of 5"))
 }
@@ -469,7 +477,7 @@ private fun MapPageKeepNoPositionPreview() {
     KeepPreview(
         keepTold =
             TextLine(
-                "no position yet to refresh the territories around; try again in a moment",
+                "no position within 2 minutes to refresh the territories around; try again under open sky",
                 Tone.WARNING,
             ),
     )
