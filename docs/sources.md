@@ -108,7 +108,8 @@ The fleet's sightings pass through no host deduplication.
 - **A Wi-Fi sighting's security is the node's `AuthMode` token**, the vocabulary
   `wartui_proto::beacon` writes, since the export quotes the stored text into the row. Each
   adapter maps its platform's description onto it, and a mode the vocabulary lacks takes
-  `[UNDEFINED]`, as the node gives OWE. A platform's own string is never stored.
+  `[UNDEFINED]`, as the node gives OWE or a key management it does not read. A platform's own
+  string is never stored.
 - **A new kind adds a feed variant and a table of its own.** A Meshtastic or Meshcore node, or an
   aircraft heard over ADS-B, is not a network: it has no BSSID, security or channel. It never adds
   columns to `observation`, and never a `RecordKind` value. Its source is still a `source` row.

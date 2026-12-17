@@ -12,9 +12,8 @@ import racing.deadbear.wartui.core.WifiSecurity
  * same whichever receiver heard it. OWE reads [WifiSecurity.UNDEFINED], as the node gives it.
  *
  * A WPA or RSN element whose key management has no rung, such as FILS or DPP alone, reads
- * [WifiSecurity.UNDEFINED] too, the design's rule for a mode the vocabulary lacks. The node's
- * ladder reads such an element by its privacy bit instead, as WEP or open; #803 brings the two
- * together.
+ * [WifiSecurity.UNDEFINED] too, as the node gives it: the design's rule for a mode the vocabulary
+ * lacks.
  */
 fun securityOf(capabilities: String): WifiSecurity {
     val seen = Seen()
