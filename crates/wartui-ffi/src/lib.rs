@@ -11,8 +11,8 @@
 //! | [`RadioDriver`] | [`Radio`]: `heard`, `completed`, `notified`, `dropped` |
 //! | (nothing) | [`App`] (`WartuiApp`): `start`, `send`, `model`, `next_model`, `shutdown` |
 //! | | [`UsbPorts`]: `new`, `attach`, `detach`, the phone's USB port, which [`App`] opens |
-//! | [`SettingsStore`] | [`Settings`]: `open`, `unsaved`, `place`, `saved`, `save` |
-//! | [`SecretStore`] | [`settings_limits`], [`check_excluded_ssid`] |
+//! | [`SettingsStore`] | [`Settings`]: `open`, `unsaved`, `place` |
+//! | [`SecretStore`] | |
 //! | [`LogSink`] | [`log_to`] |
 //! | | [`LocationFeed`]: `push`, `lost`, `wanted`, `next_wanted`, `state` |
 //! | | [`max_fix_accuracy_m`], the coarsest fix a `LocationFeed` takes |
@@ -59,8 +59,7 @@ pub use feeds::{HealthFeed, LocationFeed, max_fix_accuracy_m};
 pub use log::{LogLevel, LogSink, SinkError, log_to};
 pub use radio::{Completion, DriverError, Heard, LinkUuids, Radio, RadioDriver, link_uuids};
 pub use settings::{
-    Saved, SavedSettings, SecretStore, Settings, SettingsEdit, SettingsError, SettingsLimits,
-    SettingsStore, SteerError, StoreFailure, UNNAMED_PLACE, check_excluded_ssid, settings_limits,
+    SecretStore, Settings, SettingsError, SettingsStore, StoreFailure, UNNAMED_PLACE,
 };
 #[cfg(feature = "testing")]
 pub use testing::{ReleaseServer, WireSim};

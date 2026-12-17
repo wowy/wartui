@@ -1,20 +1,21 @@
 //! What the binding's tests share: a loopback radio over a `WireSim`, one whose fleet is behind or
-//! one that also hears other bridges, settings and secret stores held in
-//! memory, an edit of only the host's rows, a release served on a local listener, and a wait with
-//! a deadline on an app's models.
+//! one that also hears other bridges, settings and secret stores held in memory, an app's files in
+//! a directory, a release served on a local listener, and a wait with a deadline on an app's
+//! models.
 
 use std::io::{Read as _, Write as _};
 use std::net::TcpListener;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
 use tokio::runtime::Handle;
 use tokio::time::timeout;
-use wartui_app::settings::ApiKeys;
+use wartui_app::session::HostBuild;
 use wartui_ffi::{
-    App, AppModelNumbered, Completion, DriverError, Heard, Radio, RadioDriver, SecretStore,
-    SettingsEdit, SettingsStore, StoreFailure, WireSim,
+    App, AppConfig, AppModelNumbered, Completion, DriverError, Heard, Radio, RadioDriver,
+    SecretStore, SettingsStore, StoreFailure, WireSim,
 };
 use wartui_mobile::AppModel;
 use wartui_proto::mac;
@@ -245,20 +246,13 @@ impl SecretStore for Secrets {
     }
 }
 
-/// An edit of the rows the host holds, the bridge's left unmoved and the list empty.
-pub fn host_rows(remember_bridge: bool, wait_for_fix: bool) -> SettingsEdit {
-    SettingsEdit {
-        pool: None,
-        planner: None,
-        fan_duty_pct: None,
-        wardrive_esp: None,
-        sd_log: None,
-        sd_speed: None,
-        gps_rate_hz: None,
-        remember_bridge,
-        wait_for_fix,
-        api_keys: ApiKeys::default(),
-        excluded_ssids: Vec::new(),
+/// An app's files in `dir`.
+pub fn config(dir: &Path) -> AppConfig {
+    AppConfig {
+        captures_dir: dir.join("captures").to_str().expect("a UTF-8 path").to_owned(),
+        temp_dir: dir.join("temp").to_str().expect("a UTF-8 path").to_owned(),
+        data_dir: dir.join("data").to_str().expect("a UTF-8 path").to_owned(),
+        build: HostBuild::default(),
     }
 }
 

@@ -30,7 +30,7 @@ use wartui_mobile::{
 };
 use wartui_proto::bus::{Board, NODE_VERSION};
 
-use crate::common::{Loopback, Memory, PEER, WAIT, serve, until_model};
+use crate::common::{Loopback, Memory, PEER, WAIT, config, serve, until_model};
 
 /// The longest an update over the simulator takes before the test fails rather than hangs.
 const UPDATE_WAIT: Duration = Duration::from_secs(120);
@@ -52,16 +52,6 @@ fn started(
     location: Option<Arc<LocationFeed>>,
 ) -> Arc<App> {
     App::start(config(dir), radio, settings, location, None, None).expect("the app starts")
-}
-
-/// An app's files in `dir`.
-fn config(dir: &Path) -> AppConfig {
-    AppConfig {
-        captures_dir: dir.join("captures").to_str().expect("a UTF-8 path").to_owned(),
-        temp_dir: dir.join("temp").to_str().expect("a UTF-8 path").to_owned(),
-        data_dir: dir.join("data").to_str().expect("a UTF-8 path").to_owned(),
-        build: HostBuild::default(),
-    }
 }
 
 /// An upload site and a release no test reaches.
