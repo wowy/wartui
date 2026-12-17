@@ -47,17 +47,17 @@
 //! about 0.4 s of that second.
 //!
 //! **The Pager's 6 GHz source runs with a capture when `[pager] wifi-6ghz` is on as it starts**
-//! (`wartui_pager::source`), and not in the simulator's. An apply on Settings saves the row and
-//! leaves the running capture as it is. The source changes nothing on the Pager, so a stop drops it
-//! only once `capture::stop` or `capture::commit` has returned, and its end waits a quarter second
-//! at most.
+//! (`wartui_pager::source`), and not in the simulator's. A save on Home's Settings, or an apply on
+//! a capture's, saves the row and leaves any running capture as it is. The source changes nothing
+//! on the Pager, so a stop drops it only once `capture::stop` or `capture::commit` has returned,
+//! and its end waits a quarter second at most.
 //!
 //! **The screen is kept as `[pager] screen` says from launch** ([`Awake`]), on Home and Captures
-//! too, and an apply on Settings changes it. A config file that does not load leaves the Pager's
-//! own behavior, and the capture's start says why. As the loop ends it goes back to normal, ahead
-//! of the capture's stop and without waiting, so on a stop signal the level is back before the
-//! commit, which the `SIGKILL` can cut off. The thread is joined once the loop has returned, and
-//! the handle's drop does the same on any other way out.
+//! too, and a save on Home's Settings or an apply on a capture's changes it. A config file that
+//! does not load leaves the Pager's own behavior, and the capture's start says why. As the loop
+//! ends it goes back to normal, ahead of the capture's stop and without waiting, so on a stop
+//! signal the level is back before the commit, which the `SIGKILL` can cut off. The thread is
+//! joined once the loop has returned, and the handle's drop does the same on any other way out.
 //!
 //! **SQLite's temp files go in the loot directory.** An export or an upload's prepare sorts through
 //! temp files of about 95 bytes per sighting: 54 MiB for 571k sightings. SQLite puts them in
@@ -131,8 +131,10 @@ use wartui_pager::lights::Lights;
 use wartui_pager::pairing::{News, Pairing, Wanted};
 use wartui_pager::screen;
 use wartui_pager::source::PagerWifi;
-use wartui_pager::steer::steer;
-use wartui_pager::ui::{Effect, Page, PageStage, PairPage, Screen, Target, Tone, UiState};
+use wartui_pager::steer::{self, steer};
+use wartui_pager::ui::{
+    Effect, HomeItem, Page, PageStage, PairPage, Screen, Target, Tone, UiState,
+};
 use wartui_pager::upload::{Reported, Request as UploadRequest, Upload};
 use wartui_pager::wording;
 use wartui_proto::plan::MAX_NODES;
@@ -465,6 +467,7 @@ async fn run(
                     reading = false;
                     continue;
                 };
+                let before = ui.pager_screen;
                 match ui.on_button(button, view.as_ref()) {
                     Effect::None => continue,
                     Effect::Redraw => {}
@@ -574,16 +577,27 @@ async fn run(
                         }
                         Err(error) => ui.exported(captures::not_exported(error)),
                     },
+                    Effect::OpenOwnSettings => match load_saved(args) {
+                        Ok((saved, _)) => steer::open_own(&mut ui, &saved),
+                        Err(error) => {
+                            ui.home(Some(error));
+                            ui.screen = Screen::Home { cursor: HomeItem::Settings };
+                        }
+                    },
+                    Effect::SaveOwnSettings => match load_settings(args) {
+                        Ok((_, settings)) => steer::save_own(&mut ui, &settings),
+                        // The screen stays open with its edits, for another A.
+                        Err(error) => ui.say(error, None),
+                    },
                     effect => {
                         if let Phase::Running(running) = &phase {
                             let snapshot = running.snapshots.borrow().clone();
-                            let before = ui.pager_screen;
                             steer(&mut ui, effect, &running.session.controls(), &snapshot);
-                            if ui.pager_screen != before {
-                                awake.set(ui.pager_screen);
-                            }
                         }
                     }
+                }
+                if ui.pager_screen != before {
+                    awake.set(ui.pager_screen);
                 }
             }
             heard = heard(&mut phase) => match heard {

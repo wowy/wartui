@@ -37,7 +37,7 @@ use std::path::Path;
 use wartui_app::capture::{CaptureRow, Deleted};
 use wartui_app::ops::NotReady;
 use wartui_app::settings::form::{Form, Lock, Row};
-use wartui_app::settings::{Applied, Link, PagerScreen, SaveError, SettingsEdit};
+use wartui_app::settings::{Link, PagerScreen};
 use wartui_app::view::{
     Augmentation, Fault, FirmwareShown, FixShown, HostShown, NodeStatus, Note, Planning, RateShown,
     ReceiverPort, ReceiverStatus, ReceiverSummary, ReceiverView, RejectsFrom, ScanShown,
@@ -53,7 +53,6 @@ use wartui_core::space::{RESERVE, whole_mib};
 use wartui_proto::bus::Version;
 use wartui_proto::link::BRIDGE_VERSION;
 use wartui_proto::link::{End, HOST_SILENCE_SECS, Standing};
-use wartui_proto::plan::PlanSettings;
 use wartui_proto::plan::{SCAN_CHANNELS, index_of};
 use wartui_proto::reset::ResetCause;
 
@@ -577,6 +576,30 @@ pub const ENGINE_BUSY: &str = "the engine is not accepting commands";
 /// while it reconnects, so one sent now would cut the node whenever the device comes back.
 pub const NOT_CONNECTED: &str = "the device is not connected, so it cannot switch node power";
 
+/// The note under the rows of Settings opened from Home, which shows only the Pager's own.
+pub const DEVICE_SETTINGS_ELSEWHERE: &str =
+    "The device's settings are in a running capture's menu.";
+
+/// Either Settings' notice once its rows are applied and saved.
+pub const SETTINGS_SAVED: &str = "settings applied and saved";
+
+/// Either Settings' notice once its rows are applied and the save failed.
+pub const SETTINGS_NOT_SAVED: &str = "settings applied, not saved";
+
+/// What an apply that turns wardrive esp on adds to its notice: what the service costs.
+pub const WARDRIVE_ESP_OPEN: &str = "; open to any phone in range";
+
+/// Either Settings' notice once its rows are applied: whether the save landed, and with
+/// `esp_opened`, an apply that turned wardrive esp on, what that costs.
+#[must_use]
+pub fn settings_notice(saved: bool, esp_opened: bool) -> String {
+    let mut line = (if saved { SETTINGS_SAVED } else { SETTINGS_NOT_SAVED }).to_owned();
+    if esp_opened {
+        line.push_str(WARDRIVE_ESP_OPEN);
+    }
+    line
+}
+
 /// A Home item, the link one showing `link`.
 #[must_use]
 pub const fn home_item(item: HomeItem, link: Link) -> &'static str {
@@ -587,6 +610,7 @@ pub const fn home_item(item: HomeItem, link: Link) -> &'static str {
         (HomeItem::Wifi, _) => "Start WiFi capture",
         (HomeItem::WifiBluetooth, _) => "Start WiFi + BT capture",
         (HomeItem::Captures, _) => "Captures",
+        (HomeItem::Settings, _) => "Settings",
         (HomeItem::Exit, _) => "Exit",
     }
 }
@@ -696,20 +720,10 @@ pub const fn pager_screen(screen: PagerScreen) -> &'static str {
 /// The `6 GHz Wi-Fi` row's label.
 pub const WIFI_6GHZ_ROW: &str = "6 GHz Wi-Fi";
 
-/// A switch's value, as a row and its notice say it.
+/// A switch's value, as a row says it.
 #[must_use]
 pub const fn on_off(on: bool) -> &'static str {
     if on { "on" } else { "off" }
-}
-
-/// The Pager's own rows an apply moved, for its notice.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Moved {
-    /// What the Pager's screen does now, when the `screen` row moved.
-    pub screen: Option<PagerScreen>,
-    /// Whether the next capture takes the Pager's 6 GHz sightings, when the `6 GHz Wi-Fi` row
-    /// moved.
-    pub wifi_6ghz: Option<bool>,
 }
 
 /// A shared settings row's label.
@@ -758,77 +772,6 @@ pub const fn lock(lock: Lock) -> &'static str {
         Lock::NoFan => "no fan",
         Lock::EvenDeal => "even plan",
         Lock::NoSlot => "no slot",
-    }
-}
-
-/// The notice once `edit` is in force: what went to the device, what the Pager's own rows do now
-/// when `moved` says they moved, and where the file was saved or why it was not.
-#[must_use]
-pub fn applied(edit: &SettingsEdit, moved: Moved, applied: &Applied) -> String {
-    let mut text = match edit.pool {
-        Some(pool) => format!("channels {pool} sent to the device"),
-        None => "settings applied".to_owned(),
-    };
-    // Writing into a `String` cannot fail.
-    if let Some(PlanSettings { planner, sparse_nodes }) = edit.planner {
-        let _ =
-            write!(text, "; scan plan {planner}, sparse nodes {sparse_nodes} sent to the device");
-    }
-    if let Some(duty) = edit.fan {
-        let _ = write!(text, "; fan {duty} sent to the device");
-    }
-    if let Some(on) = edit.wardrive_esp {
-        text.push_str(if on {
-            "; wardrive esp on sent to the device, open to any phone in range"
-        } else {
-            "; wardrive esp off sent to the device"
-        });
-    }
-    if let Some(on) = edit.sd_log {
-        text.push_str(if on {
-            "; sd debug log on sent to the device"
-        } else {
-            "; sd debug log off sent to the device"
-        });
-    }
-    if let Some(speed) = edit.sd_speed {
-        let _ = write!(text, "; sd speed {speed} sent to the device");
-    }
-    if let Some(rate) = edit.gps_rate {
-        let _ = write!(text, "; gps {rate} Hz");
-    }
-    if let Some(screen) = moved.screen {
-        let _ = write!(text, "; screen {}", pager_screen(screen));
-    }
-    match applied.remember {
-        Some(true) => text.push_str("; device remembered"),
-        Some(false) => text.push_str("; device forgotten - each start scans for it"),
-        None => {}
-    }
-    match &applied.saved {
-        Ok(place) => {
-            // The row lives only in the file, so it changes nothing unless the save lands.
-            if applied.wait_for_fix_moved {
-                text.push_str("; gps wait from the next launch");
-            }
-            // The row lives only in the file too, and a capture reads it as it starts.
-            if let Some(on) = moved.wifi_6ghz {
-                let _ = write!(text, "; 6 GHz Wi-Fi {} from the next capture", on_off(on));
-            }
-            let _ = write!(text, "; saved to {place}");
-        }
-        Err(error) => text.push_str(&unsaved(error)),
-    }
-    ascii(&text)
-}
-
-/// The notice suffix saying why nothing was saved. A failed save's error is the store's or the
-/// serializer's, and names no remedy.
-#[must_use]
-pub fn unsaved(error: &SaveError) -> String {
-    match error {
-        SaveError::Nowhere => "; nowhere to save it - use --config".to_owned(),
-        SaveError::Invalid(_) | SaveError::Store(_) => "; could not save".to_owned(),
     }
 }
 

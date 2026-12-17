@@ -22,7 +22,7 @@ use wartui_app::capture::Deleted;
 use wartui_app::export::ExportError;
 use wartui_app::ops::{self, NotReady, PairFailure, PairStep, Paired};
 use wartui_app::settings::form::Form;
-use wartui_app::settings::{Applied, Link, PagerScreen, SaveError, Settings, SettingsEdit};
+use wartui_app::settings::{Link, PagerScreen, Settings};
 use wartui_app::upload::{SendError, SiteError};
 use wartui_app::view::{RateShown, ReceiverStatus, ReceiverSummary, View};
 use wartui_bridge::{DisconnectCause, TransportError, reasons};
@@ -104,32 +104,42 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         UiState::at(Screen::Settings {
             screen,
             wifi_6ghz,
-            form: Box::new(Form::open(&fleet, &Settings::default())),
+            form: Some(Box::new(Form::open(&fleet, &Settings::default()))),
             cursor,
         })
     };
     let settings = |screen, cursor| settings_with(screen, false, cursor);
+    // The Pager's own settings, opened from Home with no capture.
+    let own_settings = |wifi_6ghz, cursor| {
+        UiState::at(Screen::Settings {
+            screen: PagerScreen::AwakeDimmed,
+            wifi_6ghz,
+            form: None,
+            cursor,
+        })
+    };
+    // Home after a save from its Settings, as `steer::save_own` says it.
+    let own_saved = |saved: bool| {
+        let mut ui = UiState::at(Screen::Home { cursor: HomeItem::Settings });
+        let (said, tone) = if saved {
+            (wording::SETTINGS_SAVED, Tone::Ok)
+        } else {
+            (wording::SETTINGS_NOT_SAVED, Tone::Warning)
+        };
+        ui.say_in(said.to_owned(), None, tone);
+        ui
+    };
     let slot = Slot::from_u8(2).ok_or("a slot")?;
     let confirm = UiState::at(Screen::PowerCycle { index: 2, slot, label: "N3".to_owned() });
     let mut noticed = UiState::at(Screen::Fleet { selected: 2 });
     noticed.say("power-cycling N3".to_owned(), Some(fleet.now_ms));
     let mut applied = UiState::at(Screen::Menu { cursor: 1 });
-    applied.say(
-        "channels EU sent to the device; wardrive esp on sent to the device, open to any phone in \
-         range; screen awake, dimmed; saved to /root/.config/wartui/wartui.toml"
-            .to_owned(),
-        Some(fleet.now_ms),
-    );
+    applied.say_in(wording::SETTINGS_SAVED.to_owned(), Some(fleet.now_ms), Tone::Ok);
+    let mut esp_applied = UiState::at(Screen::Menu { cursor: 1 });
+    esp_applied.say_in(wording::settings_notice(true, true), Some(fleet.now_ms), Tone::Ok);
     let mut unsaved_applied = UiState::at(Screen::Menu { cursor: 1 });
-    let store_failed = Applied {
-        remember: None,
-        wait_for_fix_moved: false,
-        saved: Err(SaveError::Store(std::io::Error::other(POISON))),
-    };
-    let edit =
-        SettingsEdit { fan: Some(wartui_proto::fan::FanDuty::FULL), ..SettingsEdit::default() };
-    let moved = wording::Moved::default();
-    unsaved_applied.say(wording::applied(&edit, moved, &store_failed), Some(fleet.now_ms));
+    let unsaved_said = wording::SETTINGS_NOT_SAVED.to_owned();
+    unsaved_applied.say_in(unsaved_said, Some(fleet.now_ms), Tone::Warning);
     let mut busy = settings(PagerScreen::Normal, 0);
     busy.say(wording::ENGINE_BUSY.to_owned(), Some(fleet.now_ms));
     let summary = UiState::at(Screen::Summary(Summary {
@@ -286,6 +296,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("home-bluetooth", bluetooth(home(HomeItem::Wifi), None), None),
         ("home-bluetooth-link", bluetooth(home(HomeItem::Link), None), None),
         ("home-bluetooth-notice", bluetooth(home(HomeItem::Wifi), Some(unsaved)), None),
+        ("home-settings", UiState::at(home(HomeItem::Settings)), None),
+        ("home-bluetooth-settings", bluetooth(home(HomeItem::Settings), None), None),
+        (
+            "home-bluetooth-long-notice",
+            bluetooth(home(HomeItem::Wifi), Some(&common::LONG_REASON.repeat(3))),
+            None,
+        ),
+        ("home-long-notice", home_said(&common::LONG_REASON.repeat(3)), None),
+        ("home-settings-saved", own_saved(true), None),
+        ("home-settings-unsaved", own_saved(false), None),
+        ("own-settings", own_settings(false, 0), None),
+        ("own-settings-wifi-6ghz", own_settings(true, 1), None),
         (
             "home-adapter-setting-left",
             bluetooth(home(HomeItem::Wifi), Some(wording::ADAPTER_SETTING_LEFT)),
@@ -335,6 +357,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("power-cycle-confirm", confirm, Some(&fleet)),
         ("menu", UiState::at(Screen::Menu { cursor: 0 }), Some(&fleet)),
         ("menu-applied", applied, Some(&fleet)),
+        ("menu-applied-wardrive-esp", esp_applied, Some(&fleet)),
         ("menu-unsaved", unsaved_applied, Some(&fleet)),
         ("menu-sources", UiState::at(Screen::Menu { cursor: 0 }), Some(&sources)),
         ("menu-sources-longest", UiState::at(Screen::Menu { cursor: 0 }), Some(&sources_longest)),

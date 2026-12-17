@@ -24,8 +24,8 @@ use wartui_pager::fonts::Fonts;
 use wartui_pager::screen::{self, Frame, HEIGHT, Item, WIDTH};
 use wartui_pager::ui::{
     Back, CAPTURES_DELETE_BOTH, CAPTURES_DELETE_DBS, CAPTURES_DELETE_EXPORTS, CAPTURES_FIRST,
-    Deleting, HomeItem, Page, PageStage, PairEnd, PairPage, ROWS, Screen, SettingsRow, Tone,
-    UiState, home_items,
+    Deleting, HomeItem, OWN_ROWS, Page, PageStage, PairEnd, PairPage, ROWS, Screen, SettingsRow,
+    Tone, UiState, home_items,
 };
 use wartui_pager::wording;
 use wartui_proto::bus::{NodeBoard, Slot};
@@ -63,8 +63,14 @@ fn settings(view: &View, cursor: usize) -> Screen {
 
 /// The settings opened over `view`, the `screen` row at `screen` and the cursor on `cursor`.
 fn settings_with(view: &View, screen: PagerScreen, cursor: usize) -> Screen {
-    let form = Box::new(Form::open(view, &Settings::default()));
+    let form = Some(Box::new(Form::open(view, &Settings::default())));
     Screen::Settings { screen, wifi_6ghz: false, form, cursor }
+}
+
+/// The Pager's own settings, opened from Home, the `6 GHz Wi-Fi` row at `wifi_6ghz` and the cursor
+/// on `cursor`.
+fn own_settings(wifi_6ghz: bool, cursor: usize) -> Screen {
+    Screen::Settings { screen: PagerScreen::AwakeDimmed, wifi_6ghz, form: None, cursor }
 }
 
 /// `row`'s label.
@@ -143,6 +149,8 @@ fn screens(view: &View) -> Vec<Screen> {
         settings_with(view, PagerScreen::AwakeDimmed, 0),
         settings_with(view, PagerScreen::AwakeFull, 0),
         settings(view, ROWS.len() - 1),
+        own_settings(false, 0),
+        own_settings(true, OWN_ROWS - 1),
         Screen::Faults { scroll: 0 },
         Screen::Faults { scroll: usize::MAX },
         Screen::ConfirmStop,
@@ -603,7 +611,7 @@ fn screen_shows_items_and_cursor_when_menu_is_up() {
 fn screen_shows_every_home_item_when_home_is_up() {
     let ui = UiState::new();
     let shown = joined(&screen::draw(&ui, None, &fonts()));
-    for item in ["Start WiFi capture", "Start WiFi + BT capture", "Captures", "Exit"] {
+    for item in ["Start WiFi capture", "Start WiFi + BT capture", "Captures", "Settings", "Exit"] {
         assert!(shown.contains(item), "{item} in {shown}");
     }
 }
@@ -638,7 +646,8 @@ fn screen_keeps_home_items_apart_and_on_screen_when_a_long_notice_is_said() {
             lines.sort_unstable();
             let mut bottom = 0;
             for (y, x, text, size) in lines {
-                // Six items over three lines of notice share their leading, never their letters.
+                // The items, and as many lines of notice as leave them room, share their
+                // leading, never their letters.
                 assert!(y + 4 >= bottom, "{text} starts at {y}, above {bottom}");
                 assert!(x + fonts.width(text, size) <= WIDTH, "{text}");
                 bottom = y + fonts.line(size);
@@ -650,6 +659,43 @@ fn screen_keeps_home_items_apart_and_on_screen_when_a_long_notice_is_said() {
             }
         }
     }
+}
+
+/// Every text item of `frame` drawn in `color`.
+fn in_color(frame: &Frame, color: Color) -> Vec<&str> {
+    frame
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Text { text, color: drawn, .. } if *drawn == color => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn screen_cuts_home_notice_to_two_lines_when_seven_items_leave_no_room_for_three() {
+    let long = common::LONG_REASON.repeat(3);
+    let frame = home(Link::Bluetooth, HomeItem::Wifi, Some(&long));
+    let notice = in_color(&frame, screen::palette::FAULT);
+    assert_eq!(notice.len(), 2, "{notice:?}");
+    assert!(notice[1].ends_with("..."), "{notice:?}");
+    // Six items leave room for three.
+    let frame = home(Link::Usb, HomeItem::Wifi, Some(&long));
+    assert_eq!(in_color(&frame, screen::palette::FAULT).len(), 3);
+}
+
+#[test]
+fn screen_draws_home_notice_in_its_tone_when_one_is_said() {
+    let mut ui = UiState::at(Screen::Home { cursor: HomeItem::Settings });
+    ui.say_in("settings applied; saved to wartui.toml".to_owned(), None, Tone::Ok);
+    let frame = screen::draw(&ui, None, &fonts());
+    let saved = in_color(&frame, screen::palette::OK);
+    assert!(saved.contains(&"settings applied; saved to wartui.toml"), "{saved:?}");
+    let mut ui = UiState::new();
+    ui.home(Some("the link closed".to_owned()));
+    let frame = screen::draw(&ui, None, &fonts());
+    assert_eq!(in_color(&frame, screen::palette::FAULT), ["the link closed"]);
 }
 
 #[test]
@@ -796,7 +842,7 @@ fn screen_shows_screen_row_whole_when_it_holds_each_value() {
 fn screen_shows_wifi_6ghz_row_under_screen_row_when_it_holds_each_value() {
     let view = view(&fleet_of(7, wartui_proto::bus::NodeBoard::Carrier14));
     for (on, value) in [(false, "off"), (true, "on")] {
-        let form = Box::new(Form::open(&view, &Settings::default()));
+        let form = Some(Box::new(Form::open(&view, &Settings::default())));
         let screen =
             Screen::Settings { screen: PagerScreen::Normal, wifi_6ghz: on, form, cursor: 1 };
         let shown = texts(&drawn(screen, &view)).join("\n");
@@ -1312,6 +1358,50 @@ fn screen_shows_export_result_when_exported_is_up() {
     let ui = UiState::at(Screen::Exported { page, scroll: 0, list: capture_rows(1), at: 0 });
     let shown = joined(&screen::draw(&ui, None, &fonts()));
     assert!(shown.contains("Exported") && shown.contains("40 sightings  12 deduped"), "{shown}");
+}
+
+#[test]
+fn screen_shows_settings_item_when_home_is_up_over_either_link() {
+    for link in [Link::Usb, Link::Bluetooth] {
+        let frame = home(link, HomeItem::Settings, None);
+        let lines = texts(&frame);
+        let at = lines.iter().position(|&text| text == "Settings").expect("Settings on Home");
+        // The cursor's mark, then the item, then Exit below it.
+        assert_eq!(lines.get(at - 1), Some(&">"), "{link:?}: {lines:?}");
+        assert_eq!(lines.get(at + 1), Some(&"Exit"), "{link:?}: {lines:?}");
+    }
+}
+
+#[test]
+fn screen_shows_only_own_rows_and_note_when_settings_open_from_home() {
+    let ui = UiState::at(own_settings(false, 0));
+    // No view: no capture runs.
+    let frame = screen::draw(&ui, None, &fonts());
+    let shown = joined(&frame);
+    for expected in [
+        wording::SCREEN_ROW,
+        "< awake, dimmed >",
+        wording::WIFI_6GHZ_ROW,
+        "  off",
+        "1 of 2",
+        wording::DEVICE_SETTINGS_ELSEWHERE,
+        "up/down row  left/right change  A apply  B cancel",
+    ] {
+        assert!(shown.contains(expected), "{expected} in {shown}");
+    }
+    for &row in &ROWS[OWN_ROWS..] {
+        assert!(!shown.contains(label(row)), "{} in {shown}", label(row));
+    }
+    let note = frame.items.iter().find_map(|item| match item {
+        Item::Text { text, color, .. } if text == wording::DEVICE_SETTINGS_ELSEWHERE => {
+            Some(*color)
+        }
+        _ => None,
+    });
+    assert_eq!(note, Some(screen::palette::HINT));
+    let second =
+        texts(&screen::draw(&UiState::at(own_settings(true, 1)), None, &fonts())).join("\n");
+    assert!(second.contains("6 GHz Wi-Fi\n< on >") && second.contains("2 of 2"), "{second}");
 }
 
 #[test]

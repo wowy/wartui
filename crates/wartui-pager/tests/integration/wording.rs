@@ -11,7 +11,7 @@ use crate::common::{
 use wartui_app::capture::Deleted;
 use wartui_app::ops::{NotReady, PairFailure};
 use wartui_app::settings::form::{Lock, Row};
-use wartui_app::settings::{Applied, Link, PagerScreen, SaveError, SettingsEdit};
+use wartui_app::settings::{Link, PagerScreen};
 use wartui_app::view::{
     Fault, LinkFault, LinkFaultKind, NodeStatus, Note, Planning, RateShown, ReceiverPort,
     ReceiverStatus, ReceiverSummary, ReceiverView, SourceRow, View,
@@ -28,11 +28,9 @@ use wartui_pager::screen::{self, Item};
 use wartui_pager::ui::{HomeItem, PairPage, Screen, UiState, home_items};
 use wartui_pager::wording;
 use wartui_proto::bus::{NodeBoard, Slot};
-use wartui_proto::fan::FanDuty;
 use wartui_proto::link::{BRIDGE_VERSION, End, PowerOutcome, Standing};
-use wartui_proto::plan::{ChannelPool, ChannelSet, PlanSettings, index_of};
+use wartui_proto::plan::{ChannelSet, index_of};
 use wartui_proto::reset::ResetCause;
-use wartui_proto::sd::SdSpeed;
 
 /// Words for the Bluetooth link's parts, and a desktop's answers, that only a developer reads.
 const PARTS: [&str; 14] = [
@@ -324,30 +322,6 @@ fn wording_never_says_jargon_when_given_any_settings_row_or_lock() {
     let locks = [Lock::NoBridge, Lock::NoFan, Lock::EvenDeal, Lock::NoSlot];
     for lock in locks {
         assert_plain(wording::lock(lock));
-    }
-}
-
-#[test]
-fn wording_never_says_jargon_when_every_setting_is_applied() {
-    for on in [true, false] {
-        let edit = SettingsEdit {
-            pool: Some(ChannelPool::All),
-            planner: Some(PlanSettings::default()),
-            fan: Some(FanDuty::FULL),
-            wardrive_esp: Some(on),
-            sd_log: Some(on),
-            sd_speed: Some(SdSpeed::Mhz20),
-            gps_rate: Some(5),
-            ..SettingsEdit::default()
-        };
-        let applied =
-            Applied { remember: Some(on), wait_for_fix_moved: on, saved: Err(SaveError::Nowhere) };
-        for screen in PagerScreen::ALL {
-            let moved = wording::Moved { screen: Some(screen), wifi_6ghz: Some(on) };
-            assert_plain(&wording::applied(&edit, moved, &applied));
-            let saved = Applied { saved: Ok("/root/wartui.toml".to_owned()), ..applied };
-            assert_plain(&wording::applied(&edit, moved, &saved));
-        }
     }
 }
 
@@ -794,30 +768,29 @@ fn pairing_wording_leaves_out_stack_words_when_the_pagers_bluetooth_fails() {
 }
 
 #[test]
-fn wording_says_could_not_save_alone_when_the_settings_store_fails() {
-    let failed = || SaveError::Store(std::io::Error::other(POISON));
-    assert_eq!(wording::unsaved(&failed()), "; could not save");
-    let applied = Applied { remember: None, wait_for_fix_moved: false, saved: Err(failed()) };
-    let moved = wording::Moved { screen: None, wifi_6ghz: Some(true) };
-    let text = wording::applied(&SettingsEdit::default(), moved, &applied);
-    // The 6 GHz row holds only once saved, so a failed save says nothing of it.
-    assert_eq!(text, "settings applied; could not save");
-}
-
-#[test]
-fn wording_says_6_ghz_holds_from_next_capture_when_its_row_moved_and_saved() {
-    for (on, said) in [(true, "on"), (false, "off")] {
-        let applied =
-            Applied { remember: None, wait_for_fix_moved: false, saved: Ok("wartui.toml".into()) };
-        let moved = wording::Moved { screen: None, wifi_6ghz: Some(on) };
-        let text = wording::applied(&SettingsEdit::default(), moved, &applied);
-        assert_eq!(
-            text,
-            format!(
-                "settings applied; 6 GHz Wi-Fi {said} from the next capture; saved to wartui.toml"
-            )
-        );
-        assert_plain(&text);
+fn wording_is_plain_when_settings_are_opened_from_home_or_applied() {
+    assert_plain(wording::DEVICE_SETTINGS_ELSEWHERE);
+    for link in [Link::Usb, Link::Bluetooth] {
+        for &item in home_items(link) {
+            assert_plain(wording::home_item(item, link));
+        }
+    }
+    // Either Settings' notice. The save's error never reaches it: `steer` drops it, and the
+    // Pager's `ui_state` tests feed both Settings a poisoned store.
+    assert_eq!(wording::SETTINGS_SAVED, "settings applied and saved");
+    assert_eq!(wording::SETTINGS_NOT_SAVED, "settings applied, not saved");
+    for text in [wording::SETTINGS_SAVED, wording::SETTINGS_NOT_SAVED] {
+        assert_plain(text);
+    }
+    // An apply that turns wardrive esp on says what it costs, saved or not.
+    for (saved, said) in [
+        (true, "settings applied and saved; open to any phone in range"),
+        (false, "settings applied, not saved; open to any phone in range"),
+    ] {
+        assert_eq!(wording::settings_notice(saved, true), said);
+        assert_plain(&wording::settings_notice(saved, true));
+        let short = if saved { wording::SETTINGS_SAVED } else { wording::SETTINGS_NOT_SAVED };
+        assert_eq!(wording::settings_notice(saved, false), short);
     }
 }
 

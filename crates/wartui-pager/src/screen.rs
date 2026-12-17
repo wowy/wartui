@@ -34,8 +34,8 @@ use crate::capture::Summary;
 use crate::fonts::Fonts;
 use crate::ui::{
     ACTIONS, CAPTURES_DELETE_BOTH, CAPTURES_DELETE_DBS, CAPTURES_DELETE_EXPORTS, CAPTURES_FIRST,
-    Deleting, GRID_COLUMNS, HomeItem, MENU, Page, PageStage, PairPage, ROWS, Screen, SettingsRow,
-    Tone, UiState, home_items, present,
+    Deleting, GRID_COLUMNS, HomeItem, MENU, Page, PageStage, PairPage, Screen, SettingsRow, Tone,
+    UiState, home_items, present, settings_rows,
 };
 use crate::wording;
 
@@ -134,9 +134,10 @@ pub enum Item {
 #[must_use]
 pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
     let mut canvas = Canvas { fonts, items: Vec::new() };
-    let notice = ui.notice(view.map(|view| view.now_ms));
+    let said = ui.notice_in(view.map(|view| view.now_ms));
+    let notice = said.map(|(text, _)| text);
     match (&ui.screen, view) {
-        (Screen::Home { cursor }, _) => home(&mut canvas, (*cursor, ui.link), notice),
+        (Screen::Home { cursor }, _) => home(&mut canvas, (*cursor, ui.link), said),
         (Screen::Connecting, _) => connecting(&mut canvas, ui.link, notice),
         (Screen::Readying, _) => {
             let (title, body) = (wording::ADAPTER_TITLE, wording::ADAPTER_READYING);
@@ -209,6 +210,11 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
         (Screen::Exported { page, scroll, .. }, _) => {
             page_screen(&mut canvas, page, *scroll, "exporting, please wait");
         }
+        // Opened from Home: the Pager's own rows, which need no device.
+        (Screen::Settings { screen, wifi_6ghz, form: None, cursor }, _) => {
+            settings(&mut canvas, (*screen, *wifi_6ghz), None, *cursor);
+            bottom(&mut canvas, notice, 1);
+        }
         (_, None) => {
             canvas.text(
                 MARGIN,
@@ -235,8 +241,8 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
             gps(&mut canvas, view, ui.rate);
             bottom(&mut canvas, notice, 1);
         }
-        (Screen::Settings { screen, wifi_6ghz, form, cursor }, Some(view)) => {
-            settings(&mut canvas, (*screen, *wifi_6ghz), form, *cursor, view);
+        (Screen::Settings { screen, wifi_6ghz, form: Some(form), cursor }, Some(view)) => {
+            settings(&mut canvas, (*screen, *wifi_6ghz), Some((form, view)), *cursor);
             bottom(&mut canvas, notice, 1);
         }
         (Screen::Faults { scroll }, Some(view)) => {
@@ -496,23 +502,29 @@ fn figures(canvas: &mut Canvas<'_>, view: &View) {
     }
 }
 
-/// Home: the menu, and why the last capture ended or did not start. The notice takes lines above
-/// the hint, at most three, and the items close up to leave them.
-fn home(canvas: &mut Canvas<'_>, (cursor, link): (HomeItem, Link), notice: Option<&str>) {
+/// Home: the menu, and the notice in its tone: why the last capture ended or did not start, or
+/// what a save did. The notice takes lines above the hint, at most three and only as many as leave
+/// the items a pitch of their body line less 4, so lines share their leading and never their
+/// letters. A longer notice ends in `...`. The items close up to leave it.
+fn home(canvas: &mut Canvas<'_>, (cursor, link): (HomeItem, Link), notice: Option<(&str, Tone)>) {
     let items = home_items(link);
     let labels: Vec<&str> = items.iter().map(|&item| wording::home_item(item, link)).collect();
     let at = items.iter().position(|&item| item == cursor).unwrap_or(0);
     let top = canvas.title("wartui") + 4;
     let small = canvas.fonts.line(Fonts::SMALL);
+    let body = canvas.fonts.line(Fonts::BODY);
     let hint = HEIGHT - small - 1;
-    let mut bottom = hint;
-    if let Some(notice) = notice {
-        let lines = wrap(canvas.fonts, &wording::ascii(notice), LINE_W, Fonts::SMALL).len().min(3);
-        bottom -= 4 + small * i32::try_from(lines).unwrap_or(3);
-        lines_up(canvas, notice, hint - 4, 3, palette::FAULT);
-    }
     let rows = i32::try_from(labels.len()).unwrap_or(1).max(1);
-    let pitch = (canvas.fonts.line(Fonts::BODY) + 6).min((bottom - top) / rows);
+    let mut bottom = hint;
+    if let Some((notice, tone)) = notice {
+        // The most lines that leave every item its pitch, one at the least.
+        let room = (hint - 4 - top - rows * (body - 4)) / small;
+        let most = usize::try_from(room.clamp(1, 3)).unwrap_or(1);
+        let lines = wrap(canvas.fonts, &wording::ascii(notice), LINE_W, Fonts::SMALL).len();
+        bottom -= 4 + small * i32::try_from(lines.min(most)).unwrap_or(3);
+        lines_up(canvas, notice, hint - 4, most, tone_color(tone));
+    }
+    let pitch = (body + 6).min((bottom - top) / rows);
     items_at(canvas, &labels, (at, WIDTH), top, pitch);
     let on_link = cursor == HomeItem::Link;
     canvas.hint(if on_link { wording::HOME_LINK_HINT } else { wording::HOME_HINT });
@@ -827,16 +839,18 @@ fn page_screen(canvas: &mut Canvas<'_>, page: &Page, scroll: usize, working: &st
 }
 
 /// Settings: a row each, the cursor's kept on screen, a locked row saying why. `own` is the Pager's
-/// own rows, `screen` and `6 GHz Wi-Fi`. `live` is the view now, which the SD rows' locks read.
+/// own rows, `screen` and `6 GHz Wi-Fi`. `device` is the form and the view now, which the SD rows'
+/// locks read, or `None` when opened from Home: then only the Pager's own rows show, and a note
+/// says where the device's are.
 fn settings(
     canvas: &mut Canvas<'_>,
     (screen, wifi_6ghz): (PagerScreen, bool),
-    form: &Form,
+    device: Option<(&Form, &View)>,
     cursor: usize,
-    live: &View,
 ) {
+    let rows = settings_rows(device.is_some());
     let top = canvas.title("Settings") + 2;
-    let place = format!("{} of {}", cursor + 1, ROWS.len());
+    let place = format!("{} of {}", cursor + 1, rows.len());
     let w = canvas.fonts.width(&place, Fonts::SMALL);
     canvas.text(WIDTH - MARGIN - w, MARGIN, w, &place, palette::HINT, Fonts::SMALL);
     let body = canvas.fonts.line(Fonts::BODY);
@@ -847,7 +861,7 @@ fn settings(
     let x = MARGIN + 4;
     let value_x = x + indent + canvas.fonts.width("remember device  ", Fonts::BODY);
     let mut y = top;
-    for (i, &row) in ROWS.iter().enumerate().skip(first).take(room) {
+    for (i, &row) in rows.iter().enumerate().skip(first).take(room) {
         let (label, value) = match row {
             SettingsRow::Screen => {
                 (wording::SCREEN_ROW, Ok(wording::pager_screen(screen).to_owned()))
@@ -855,11 +869,15 @@ fn settings(
             SettingsRow::Wifi6 => {
                 (wording::WIFI_6GHZ_ROW, Ok(wording::on_off(wifi_6ghz).to_owned()))
             }
-            SettingsRow::Shared(row) => (
-                wording::row(row),
-                wording::row_value(form, row)
-                    .ok_or_else(|| form.lock(row, live).map_or("", wording::lock)),
-            ),
+            SettingsRow::Shared(row) => {
+                // Only a screen with a device lists a shared row.
+                let Some((form, live)) = device else { continue };
+                (
+                    wording::row(row),
+                    wording::row_value(form, row)
+                        .ok_or_else(|| form.lock(row, live).map_or("", wording::lock)),
+                )
+            }
         };
         if i == cursor {
             canvas.text(x, y, WIDTH, ">", palette::OK, Fonts::BODY);
@@ -872,6 +890,11 @@ fn settings(
         };
         canvas.text(value_x, y, WIDTH - MARGIN - value_x, &value, color, Fonts::BODY);
         y += body;
+    }
+    if device.is_none() {
+        // The device's rows need a connected device, so they are a capture's.
+        let note = wording::DEVICE_SETTINGS_ELSEWHERE;
+        canvas.text(x, y + body / 2, LINE_W, note, palette::HINT, Fonts::SMALL);
     }
     canvas.hint("up/down row  left/right change  A apply  B cancel");
 }
