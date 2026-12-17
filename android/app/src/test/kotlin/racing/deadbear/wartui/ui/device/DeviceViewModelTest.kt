@@ -3,6 +3,8 @@ package racing.deadbear.wartui.ui.device
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -10,6 +12,7 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withContext
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -1223,6 +1226,34 @@ class DeviceViewModelTest {
             assertFalse(bluetooth.explaining.value)
             sentAlone(DeviceIntent.ConnectUsb)
             verifyBlocking(gate, never()) { request(any()) }
+        }
+
+    @Test
+    fun `device view model asks again when find is tapped while the last ask is still closing`() =
+        runTest(dispatcher) {
+            // A USB dialog lost out of sight holds the request back, so the operator taps again.
+            // The given-up request takes a while to close, holding the prompter past the new tap.
+            bluetoothReads(Grant.NotAsked)
+            val answer = CompletableDeferred<Grant>()
+            whenever { gate.request(AppPermission.Bluetooth) }.doSuspendableAnswer {
+                try {
+                    answer.await()
+                } finally {
+                    withContext(NonCancellable) { delay(1) }
+                }
+            }
+            val device = viewModel()
+            device.find()
+            advanceUntilIdle()
+            bluetooth.proceed()
+            advanceUntilIdle()
+
+            device.find()
+            advanceUntilIdle()
+
+            // The survey needs the grant, so the new tap says why again rather than going unasked.
+            assertTrue(bluetooth.explaining.value)
+            verify(core, never()).send(any())
         }
 
     /** The model's UPDATE: [offer], [running] and [outcome], each absent unless a test gives it. */

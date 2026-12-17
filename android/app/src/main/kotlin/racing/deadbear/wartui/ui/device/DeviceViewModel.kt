@@ -302,16 +302,23 @@ class DeviceViewModel(
 
     /**
      * Run [act], the operator's latest choice of link, in place of any that still waits. Only the
-     * wait is cancelled: a USB attach under way is the gate's, and runs to its end there.
+     * wait is cancelled: a USB attach under way is the gate's, and runs to its end there. [act]
+     * waits for the replaced wait to finish, since its cleanup, such as a prompter's lock, must be
+     * released before the new choice asks.
      */
     private fun choose(
         choosing: Choosing,
         act: suspend () -> Unit,
     ) {
-        choice?.wait?.cancel()
+        val previous = choice?.wait
+        previous?.cancel()
         if (choosing != Choosing.Usb) usb.otherLinkChosen()
         // Started once noted: on the main thread it runs at once, and the grant watch reads the note.
-        val wait = viewModelScope.launch(start = CoroutineStart.LAZY) { act() }
+        val wait =
+            viewModelScope.launch(start = CoroutineStart.LAZY) {
+                previous?.join()
+                act()
+            }
         choice = Choice(choosing, wait)
         wait.start()
     }
