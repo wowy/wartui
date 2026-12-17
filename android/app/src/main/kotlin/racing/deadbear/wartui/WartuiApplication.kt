@@ -7,6 +7,7 @@ import androidx.datastore.preferences.preferencesDataStoreFile
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import racing.deadbear.wartui.appcore.AppCore
 import racing.deadbear.wartui.appcore.BindingAppCore
@@ -23,10 +24,12 @@ import racing.deadbear.wartui.core.LinkOver
 import racing.deadbear.wartui.core.LocationFeed
 import racing.deadbear.wartui.core.LocationFix
 import racing.deadbear.wartui.core.LogLevel
+import racing.deadbear.wartui.core.MapIntent
 import racing.deadbear.wartui.core.Radio
 import racing.deadbear.wartui.core.Settings
 import racing.deadbear.wartui.core.UsbPorts
 import racing.deadbear.wartui.core.WartuiApp
+import racing.deadbear.wartui.core.WartuiIntent
 import racing.deadbear.wartui.core.linkUuids
 import racing.deadbear.wartui.core.logTo
 import racing.deadbear.wartui.gatt.AndroidStack
@@ -40,8 +43,10 @@ import racing.deadbear.wartui.platform.health.HealthSink
 import racing.deadbear.wartui.platform.location.AndroidLocationSource
 import racing.deadbear.wartui.platform.location.LocationPump
 import racing.deadbear.wartui.platform.location.LocationSink
-import racing.deadbear.wartui.platform.map.MapLibreTileCache
+import racing.deadbear.wartui.platform.map.KeptStreets
+import racing.deadbear.wartui.platform.map.MapLibreOfflineRegions
 import racing.deadbear.wartui.platform.map.MapPrefsWatch
+import racing.deadbear.wartui.platform.map.StreetsKeeper
 import racing.deadbear.wartui.platform.map.TileCache
 import racing.deadbear.wartui.platform.permissions.AndroidPermissionPlatform
 import racing.deadbear.wartui.platform.permissions.AndroidSystemScreens
@@ -57,6 +62,7 @@ import racing.deadbear.wartui.platform.permissions.SystemPrompts
 import racing.deadbear.wartui.platform.permissions.SystemScreens
 import racing.deadbear.wartui.platform.prefs.DataStorePhonePrefs
 import racing.deadbear.wartui.platform.prefs.PhonePrefs
+import racing.deadbear.wartui.platform.prefs.StreetsSync
 import racing.deadbear.wartui.platform.prefs.TerritorySync
 import racing.deadbear.wartui.platform.prefs.UnitsSync
 import racing.deadbear.wartui.platform.prefs.phonePrefsStore
@@ -77,6 +83,7 @@ import racing.deadbear.wartui.service.LinkBuzzer
 import racing.deadbear.wartui.service.ServiceNotifications
 import racing.deadbear.wartui.service.ServiceNotifier
 import racing.deadbear.wartui.ui.map.MAP_LOG_TAG
+import racing.deadbear.wartui.ui.map.MapLibreSetup
 import java.io.File
 
 /**
@@ -88,9 +95,9 @@ import java.io.File
  * process's scope, over the phone's USB port, which [usb] offers a device on, and over the phone's
  * location and health, which the pumps feed once it runs.
  * Once it runs, the capture service follows its model, the link-drop buzz watches it, the
- * operator's units and territory preferences are sent to it, and a device on USB that Android
- * already lets the app use is connected. The kept street tiles are deleted whenever streets are
- * off.
+ * operator's units, streets switch and territory preferences are sent to it, the streets keep it
+ * orders runs, and a device on USB that Android already lets the app use is connected. The saved
+ * and kept street tiles are deleted whenever streets are off.
  */
 class WartuiApplication : Application() {
     /** The settings, and the app core once they open, for the activity. */
@@ -136,6 +143,13 @@ class WartuiApplication : Application() {
     /** The street tiles the map keeps, for the Map tab, which clears them once its grid loads. */
     lateinit var tileCache: TileCache
         private set
+
+    /** The streets keep, for the Settings tab, whose `map` page reads what the phone holds. */
+    lateinit var streetsKeeper: StreetsKeeper
+        private set
+
+    /** The saved and kept streets' one owner: [tileCache] and [streetsKeeper]. */
+    private lateinit var streets: KeptStreets
 
     /** The service's notification, a capture's or an update's, for the service that shows it. */
     lateinit var notices: ServiceNotifications
@@ -198,8 +212,13 @@ class WartuiApplication : Application() {
                 LogcatLog(),
             )
         // The tile cache follows the map preferences, and its tiles go whenever streets are off,
-        // whether or not a core runs.
-        tileCache = MapLibreTileCache(this, Dispatchers.Main, Dispatchers.IO, LogcatLog(MAP_LOG_TAG))
+        // whether or not a core runs. It keeps the streets the core orders once one runs.
+        streets =
+            KeptStreets(MapLibreOfflineRegions(this, Dispatchers.Main, Dispatchers.IO, LogcatLog(MAP_LOG_TAG)), LogcatLog(MAP_LOG_TAG))
+        tileCache = streets
+        streetsKeeper = streets
+        // What the phone holds is read once MapLibre is set up for a map or a clear, not at start.
+        MapLibreSetup.onSetUp = { scope.launch { streets.refreshHeld() } }
         MapPrefsWatch(phonePrefs, tileCache, scope)
         notices = ServiceNotifications(this, Dispatchers.Main)
         serviceStarter = AndroidServiceStarter(this, LogcatLog())
@@ -256,6 +275,9 @@ class WartuiApplication : Application() {
             LinkBuzzer(core.models, phonePrefs, AndroidBuzz(this@WartuiApplication, LogcatLog()), scope)
             UnitsSync(phonePrefs, core, scope)
             TerritorySync(phonePrefs, core, scope)
+            StreetsSync(phonePrefs, core, scope)
+            // In the app's scope, so leaving Settings does not end a keep.
+            scope.launch { streets.follow(core.models.map { it.map.streets.order }) { core.send(WartuiIntent.Map(it)) } }
             UsbAutoConnect(usbHost, usb, core, scope)
         }
     }

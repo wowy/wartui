@@ -4,6 +4,7 @@ import androidx.compose.runtime.Immutable
 import racing.deadbear.wartui.core.KeyName
 import racing.deadbear.wartui.core.KeysShown
 import racing.deadbear.wartui.core.RowCard
+import racing.deadbear.wartui.core.StreetsKeepModel
 import racing.deadbear.wartui.core.TerritoryModel
 import racing.deadbear.wartui.core.TextLine
 import racing.deadbear.wartui.platform.prefs.PhonePrefsState
@@ -41,6 +42,8 @@ data class SettingsUiState(
     val map: MapPageState,
     /** The map's territory overlay, as the core gives it, for the map page's territories box. */
     val territory: TerritoryModel,
+    /** The streets' keep for offline, as the core gives it, for the map page. */
+    val streets: StreetsKeepModel,
     /**
      * Some message saying why before Android's dialog was answered NO THANKS, so the button that
      * shows it again takes a tap.

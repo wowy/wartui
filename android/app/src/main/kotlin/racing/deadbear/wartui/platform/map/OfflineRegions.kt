@@ -1,0 +1,149 @@
+package racing.deadbear.wartui.platform.map
+
+import kotlinx.coroutines.flow.Flow
+
+/**
+ * MapLibre's tile database, `mbgl-offline.db`: its offline regions, which hold the kept streets,
+ * and its ambient cache, which holds the saved ones. Every MapLibre call the kept and saved streets
+ * make is behind it, so [KeptStreets] runs in a JVM test.
+ *
+ * A call MapLibre answers with an error, or does not answer in time, is logged here and returns
+ * its empty value. None throws.
+ */
+interface OfflineRegions {
+    /** Whether the database file exists. With none no map has run, and there is nothing to read. */
+    suspend fun exists(): Boolean
+
+    /** The database file's size in bytes, the kept streets included: 0 with no file. */
+    suspend fun bytes(): Long
+
+    /** Every offline region, or none when they cannot be read. */
+    suspend fun regions(): List<KeptRegion>
+
+    /** A new offline region over the streets' style in [area], holding [plan], or null when none can be made. */
+    suspend fun create(
+        area: KeepArea,
+        plan: KeptPlan,
+    ): KeptRegion?
+
+    /** Delete the ambient cache's tiles. Whether MapLibre says it did. */
+    suspend fun clearAmbient(): Boolean
+
+    /**
+     * Cap the ambient cache at [ambientBytes], which MapLibre counts the offline regions against,
+     * and add MapLibre's error lines to the log while [errorsLogged]. It never sets MapLibre up.
+     */
+    suspend fun configure(
+        ambientBytes: Long,
+        errorsLogged: Boolean,
+    )
+
+    /** At most [perHost] map requests in flight to one host, until [restoreRequests]. */
+    fun limitRequests(perHost: Int)
+
+    /** MapLibre's own per-host limit again. */
+    fun restoreRequests()
+}
+
+/** One offline region. */
+interface KeptRegion {
+    /** What it was planned as, from its metadata: null when that cannot be read. */
+    val plan: KeptPlan?
+
+    /**
+     * What its download reports while active, from the region's creation on: nothing is lost
+     * between the region's creation and a collector's start.
+     */
+    val events: Flow<RegionEvent>
+
+    /** What it holds now, or null when that cannot be read. */
+    suspend fun status(): RegionStatus?
+
+    /** Start or stop its download. Stopped, it keeps what landed. */
+    suspend fun setActive(active: Boolean)
+
+    /** Delete it and the tiles no other region holds. Whether MapLibre says it did. */
+    suspend fun delete(): Boolean
+}
+
+/** A box in degrees and the zooms to keep within it. */
+data class KeepArea(
+    val south: Double,
+    val west: Double,
+    val north: Double,
+    val east: Double,
+    val minZoom: Int,
+    val maxZoom: Int,
+)
+
+/**
+ * What a region was planned as, the only thing the phone stores beside MapLibre's own definition:
+ * the held line reads it after a restart. It holds neither the center nor the box.
+ */
+data class KeptPlan(
+    val tiles: UInt,
+    val top: UByte,
+) {
+    /** The region's metadata: `{"tiles":2475,"top":13}`. */
+    fun encode(): ByteArray = """{"tiles":$tiles,"top":$top}""".toByteArray(Charsets.UTF_8)
+
+    companion object {
+        private val TILES = Regex(""""tiles"\s*:\s*(\d+)""")
+        private val TOP = Regex(""""top"\s*:\s*(\d+)""")
+
+        /** The plan [metadata] holds, or null when it holds none. */
+        fun decode(metadata: ByteArray): KeptPlan? {
+            val text = metadata.toString(Charsets.UTF_8)
+            val tiles =
+                TILES
+                    .find(text)
+                    ?.groupValues
+                    ?.get(1)
+                    ?.toUIntOrNull() ?: return null
+            val top =
+                TOP
+                    .find(text)
+                    ?.groupValues
+                    ?.get(1)
+                    ?.toUByteOrNull() ?: return null
+            return KeptPlan(tiles, top)
+        }
+    }
+}
+
+/** What a region holds. */
+data class RegionStatus(
+    /** The tiles it holds. */
+    val tiles: Long,
+    /** The bytes it holds, every resource counted. */
+    val bytes: Long,
+    /** Every resource it was planned with has landed. */
+    val complete: Boolean,
+)
+
+/** What a region's download reports. */
+sealed interface RegionEvent {
+    /** It holds [status] now. */
+    data class Status(
+        val status: RegionStatus,
+    ) : RegionEvent
+
+    /**
+     * A request failed for [reason], which MapLibre tries again on its own. MapLibre's message is
+     * not kept: it can name the resource's URL, whose `z/x/y` says where the map looked.
+     */
+    data class Error(
+        val reason: RegionErrorReason,
+    ) : RegionEvent
+
+    /** MapLibre's own tile count limit stopped it. */
+    data object TileLimit : RegionEvent
+}
+
+/** Why a region's request failed, as MapLibre names it. */
+enum class RegionErrorReason {
+    NotFound,
+    Server,
+    Connection,
+    Other,
+}

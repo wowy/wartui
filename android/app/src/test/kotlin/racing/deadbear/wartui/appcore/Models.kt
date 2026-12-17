@@ -38,6 +38,9 @@ import racing.deadbear.wartui.core.SettingsModel
 import racing.deadbear.wartui.core.SettingsRow
 import racing.deadbear.wartui.core.Stage
 import racing.deadbear.wartui.core.StoredTile
+import racing.deadbear.wartui.core.StreetsChoice
+import racing.deadbear.wartui.core.StreetsKeepModel
+import racing.deadbear.wartui.core.StreetsOrder
 import racing.deadbear.wartui.core.Temperature
 import racing.deadbear.wartui.core.TerritoryBand
 import racing.deadbear.wartui.core.TerritoryModel
@@ -338,6 +341,7 @@ fun mapModel(
     pinned: Boolean = false,
     defaultLive: Boolean = false,
     territory: TerritoryModel = territoryModel(),
+    streets: StreetsKeepModel = streetsKeepModel(),
 ): MapModel =
     MapModel(
         epoch = epoch,
@@ -350,7 +354,17 @@ fun mapModel(
         legend = Heat.entries.map { HeatStep(it, it.name) },
         state = state,
         territory = territory,
+        streets = streets,
     )
+
+/** The streets' keep for offline with no keep running, told or held, which a test changes where its case needs. */
+fun streetsKeepModel(
+    radii: List<StreetsChoice> = emptyList(),
+    progress: KeepProgress? = null,
+    told: TextLine? = null,
+    held: TextLine? = null,
+    order: StreetsOrder? = null,
+): StreetsKeepModel = StreetsKeepModel(radii = radii, progress = progress, told = told, held = held, order = order)
 
 /** The map's territory overlay in [state], with no line, age or keep, which a test changes where its case needs. */
 fun territoryModel(

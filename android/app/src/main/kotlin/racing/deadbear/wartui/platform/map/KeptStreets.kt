@@ -1,0 +1,337 @@
+package racing.deadbear.wartui.platform.map
+
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChangedBy
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.produceIn
+import kotlinx.coroutines.flow.sample
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import racing.deadbear.wartui.appcore.AppLog
+import racing.deadbear.wartui.core.MapIntent
+import racing.deadbear.wartui.core.StreetsEnd
+import racing.deadbear.wartui.core.StreetsFault
+import racing.deadbear.wartui.core.StreetsHeld
+import racing.deadbear.wartui.core.StreetsOrder
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
+
+/**
+ * The most bytes one streets keep holds, by OpenFreeMap's terms. Until the kept streets are
+ * measured, the ambient cache's cap leaves this much room for them.
+ */
+internal const val KEEP_ROOM = 50_000_000L
+
+/**
+ * The saved streets and the kept streets, which share MapLibre's tile database: one owner, so a
+ * keep's download and a clear never overlap.
+ *
+ * **One kept area.** A new order stops and deletes every region and makes one, so a new REFRESH
+ * replaces what the last one kept. An order that leaves the model, by CANCEL or the streets turned
+ * off, stops its download and keeps what landed, and nothing is reported of it: the core ended it.
+ *
+ * **OpenFreeMap's terms.** The core plans at most 3,000 tiles. Here the download makes at most the
+ * order's `parallel` requests to one host, and stops before the order's `maxBytes`: the requests
+ * in flight as the cap is met still land, so it stops [IN_FLIGHT_BYTES] short for each.
+ *
+ * **The ambient cap.** MapLibre counts the offline regions against its ambient cache's cap and
+ * never evicts them, so the cap is the saved streets' size and the kept streets' bytes together,
+ * which leaves the saved streets their own room. Until the kept streets are measured it leaves
+ * [KEEP_ROOM] for them, so nothing saved is evicted on a guess, and while a keep runs it leaves
+ * the order's `maxBytes`.
+ *
+ * **A failure waits for a stall.** MapLibre retries a failed request on its own and reports each
+ * failure, so one transient failure, or one tile the host lacks, ends nothing. A keep fails only
+ * once a request has failed and no status has shown progress for [STALL], with the fault of the
+ * last failure. Progress after a failure clears it. MapLibre's own tile count limit ends it at once.
+ *
+ * **What the core hears.** Progress at most twice a second and once at the end, so the last count
+ * comes before how the keep ended, then [MapIntent.StreetsHeld]: after each keep, after each clear,
+ * and at [refreshHeld], which MapLibre's setup for a map and the Settings tab's `map` page call.
+ * Nothing is measured at start: reading a region sets MapLibre up, which loads its native library,
+ * and a start that never shows the map or its settings does not pay for that. A region's metadata
+ * holds the tiles planned and the top zoom ([KeptPlan]), so the held line survives a restart.
+ *
+ * **The log** says a keep started, with its zooms and tiles, that a request failed, by MapLibre's
+ * reason alone, and how it ended, with its tiles and bytes. MapLibre's message for a failure can
+ * name the resource's URL, whose `z/x/y` says where the map looked, so it is never logged, and no
+ * line names a center, a box or a tile.
+ */
+class KeptStreets(
+    private val regions: OfflineRegions,
+    private val log: AppLog,
+) : TileCache,
+    StreetsKeeper {
+    /** Held while the running keep is stopped or replaced. A keep never takes it. */
+    private val control = Mutex()
+
+    /** Held while the regions, the ambient cache or its cap change. */
+    private val database = Mutex()
+
+    /** The keep running, under [control]. */
+    private var running: Job? = null
+
+    /** The core, while [follow] runs. */
+    @Volatile
+    private var report: ((MapIntent) -> Unit)? = null
+
+    /** The saved streets' cap, under [database]: null until the preferences are read. */
+    private var saved: Long? = null
+    private var errorsLogged = false
+
+    /** The kept streets' bytes, under [database]: null until measured. */
+    private var kept: Long? = null
+
+    /** The running keep's byte cap, under [database], which the ambient cap leaves room for: null with none. */
+    private var keeping: Long? = null
+
+    override suspend fun follow(
+        orders: Flow<StreetsOrder?>,
+        report: (MapIntent) -> Unit,
+    ) {
+        this.report = report
+        try {
+            coroutineScope {
+                orders.distinctUntilChangedBy { it?.id }.collect { order ->
+                    control.withLock {
+                        running?.cancelAndJoin()
+                        running = order?.let { launch { keep(it, report) } }
+                    }
+                }
+            }
+        } finally {
+            this.report = null
+        }
+    }
+
+    /**
+     * Stop any running keep, then delete every kept region and the saved streets, and tell the core
+     * the phone holds none.
+     */
+    override suspend fun clear() {
+        control.withLock {
+            running?.cancelAndJoin()
+            running = null
+            database.withLock {
+                // With no file no map has run, so there is nothing to clear and MapLibre is not set up for it.
+                if (regions.exists()) {
+                    regions.regions().forEach { it.drop() }
+                    regions.clearAmbient()
+                }
+                kept = 0
+                applyCap()
+            }
+        }
+        report?.invoke(MapIntent.StreetsHeld(null))
+    }
+
+    override suspend fun refreshHeld() = database.withLock { measure() }
+
+    override suspend fun bytes(): Long = regions.bytes()
+
+    override suspend fun configure(
+        cacheBytes: Long,
+        errorsLogged: Boolean,
+    ) = database.withLock {
+        saved = cacheBytes
+        this.errorsLogged = errorsLogged
+        applyCap()
+    }
+
+    private suspend fun keep(
+        order: StreetsOrder,
+        report: (MapIntent) -> Unit,
+    ) {
+        val region =
+            database.withLock {
+                regions.regions().forEach { it.drop() }
+                kept = 0
+                keeping = order.maxBytes.toLong()
+                applyCap()
+                regions.create(area(order), KeptPlan(order.tiles, order.topZoom))
+            }
+        log.info("streets keep started: zoom ${order.minZoom}-${order.topZoom}, ${order.tiles} tiles")
+        if (region == null) {
+            report(MapIntent.StreetsEnded(order.id, StreetsEnd.Failed(StreetsFault.STORAGE)))
+            log.info("streets keep ended: failed storage, 0 tiles, 0 bytes")
+            database.withLock {
+                keeping = null
+                measure()
+            }
+            return
+        }
+        val latest = MutableStateFlow<RegionStatus?>(null)
+        var end: StreetsEnd? = null
+        regions.limitRequests(order.parallel.toInt())
+        try {
+            end = download(region, order, latest, report)
+        } finally {
+            regions.restoreRequests()
+            withContext(NonCancellable) {
+                // Stopped, the region keeps what landed.
+                region.setActive(false)
+                val last = latest.value
+                end?.let { end ->
+                    last?.let { report(progressOf(order, it)) }
+                    report(MapIntent.StreetsEnded(order.id, end))
+                }
+                val outcome = end?.let(::outcomeOf) ?: "stopped"
+                log.info("streets keep ended: $outcome, ${last?.tiles ?: 0} tiles, ${last?.bytes ?: 0} bytes")
+                database.withLock {
+                    keeping = null
+                    measure()
+                }
+            }
+        }
+    }
+
+    /**
+     * Run [region]'s download until it ends, reporting its progress, and say how it ended. A
+     * cancel ends it with no answer. It leaves the region active.
+     */
+    @OptIn(FlowPreview::class)
+    private suspend fun download(
+        region: KeptRegion,
+        order: StreetsOrder,
+        latest: MutableStateFlow<RegionStatus?>,
+        report: (MapIntent) -> Unit,
+    ): StreetsEnd =
+        coroutineScope {
+            val progress = launch { latest.filterNotNull().sample(PROGRESS_EVERY).collect { report(progressOf(order, it)) } }
+            val stopAt = order.maxBytes.toLong() - order.parallel.toLong() * IN_FLIGHT_BYTES
+            region.setActive(true)
+            val events = region.events.produceIn(this)
+            // The last failure's reason, while no progress has followed it, and the wait for progress.
+            var failed: RegionErrorReason? = null
+            var stall: Job? = null
+            var warned = false
+            var end: StreetsEnd? = null
+            while (end == null) {
+                end =
+                    select {
+                        events.onReceive { event ->
+                            when (event) {
+                                is RegionEvent.Status -> {
+                                    val before = latest.value
+                                    latest.value = event.status
+                                    if (before == null || event.status.tiles > before.tiles || event.status.bytes > before.bytes) {
+                                        failed = null
+                                        stall?.cancel()
+                                        stall = null
+                                    }
+                                    when {
+                                        event.status.complete -> StreetsEnd.Kept
+                                        event.status.bytes >= stopAt -> StreetsEnd.Capped
+                                        else -> null
+                                    }
+                                }
+
+                                is RegionEvent.Error -> {
+                                    if (!warned) {
+                                        log.warn("streets keep: a request failed (${event.reason}); MapLibre tries it again")
+                                        warned = true
+                                    }
+                                    failed = event.reason
+                                    if (stall == null) stall = launch { delay(STALL) }
+                                    null
+                                }
+
+                                RegionEvent.TileLimit -> {
+                                    StreetsEnd.Failed(StreetsFault.NETWORK)
+                                }
+                            }
+                        }
+                        stall?.onJoin?.invoke { failed?.let { StreetsEnd.Failed(faultOf(it)) } }
+                    }
+            }
+            stall?.cancel()
+            events.cancel()
+            progress.cancel()
+            end
+        }
+
+    /** Read what the phone holds, under [database]: tell the core, and set the cap by it. */
+    private suspend fun measure() {
+        val region = if (regions.exists()) regions.regions().firstOrNull() else null
+        val status = region?.status()
+        kept = if (region == null) 0 else status?.bytes
+        applyCap()
+        report?.invoke(MapIntent.StreetsHeld(heldOf(region?.plan, status)))
+    }
+
+    /**
+     * Under [database]. Nothing until the preferences give the saved streets' cap. While a keep
+     * runs, its whole cap is room, whatever has landed.
+     */
+    private suspend fun applyCap() {
+        val saved = saved ?: return
+        regions.configure(saved + (keeping ?: kept ?: KEEP_ROOM), errorsLogged)
+    }
+
+    private suspend fun KeptRegion.drop() {
+        setActive(false)
+        delete()
+    }
+
+    private companion object {
+        /** The bytes one request in flight may still land once the cap is met. */
+        const val IN_FLIGHT_BYTES = 512L * 1024
+
+        val PROGRESS_EVERY = 500.milliseconds
+
+        /** How long a keep waits for progress after a failure before it fails. */
+        val STALL = 30.seconds
+
+        fun area(order: StreetsOrder) =
+            KeepArea(order.south, order.west, order.north, order.east, order.minZoom.toInt(), order.topZoom.toInt())
+
+        fun progressOf(
+            order: StreetsOrder,
+            status: RegionStatus,
+        ) = MapIntent.StreetsProgress(order.id, status.tiles.toUIntClamped(), status.bytes.coerceAtLeast(0).toULong())
+
+        fun heldOf(
+            plan: KeptPlan?,
+            status: RegionStatus?,
+        ): StreetsHeld? {
+            if (plan == null || status == null) return null
+            return StreetsHeld(status.tiles.toUIntClamped(), plan.tiles, plan.top, status.bytes.coerceAtLeast(0).toULong())
+        }
+
+        fun faultOf(reason: RegionErrorReason): StreetsFault =
+            when (reason) {
+                RegionErrorReason.NotFound, RegionErrorReason.Server, RegionErrorReason.Connection -> StreetsFault.NETWORK
+                RegionErrorReason.Other -> StreetsFault.STORAGE
+            }
+
+        fun outcomeOf(end: StreetsEnd): String =
+            when (end) {
+                StreetsEnd.Kept -> {
+                    "kept"
+                }
+
+                StreetsEnd.Capped -> {
+                    "capped"
+                }
+
+                is StreetsEnd.Failed -> {
+                    when (end.v1) {
+                        StreetsFault.NETWORK -> "failed network"
+                        StreetsFault.STORAGE -> "failed storage"
+                    }
+                }
+            }
+
+        fun Long.toUIntClamped(): UInt = coerceIn(0L, UInt.MAX_VALUE.toLong()).toUInt()
+    }
+}

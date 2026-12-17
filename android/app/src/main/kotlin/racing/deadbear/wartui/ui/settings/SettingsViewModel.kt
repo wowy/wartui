@@ -22,10 +22,12 @@ import racing.deadbear.wartui.core.SettingsGroup
 import racing.deadbear.wartui.core.SettingsIntent
 import racing.deadbear.wartui.core.SettingsModel
 import racing.deadbear.wartui.core.SettingsRow
+import racing.deadbear.wartui.core.StreetsKeepModel
 import racing.deadbear.wartui.core.Temperature
 import racing.deadbear.wartui.core.TerritoryModel
 import racing.deadbear.wartui.core.TerritoryState
 import racing.deadbear.wartui.core.WartuiIntent
+import racing.deadbear.wartui.platform.map.StreetsKeeper
 import racing.deadbear.wartui.platform.map.TileCache
 import racing.deadbear.wartui.platform.permissions.AppPermission
 import racing.deadbear.wartui.platform.permissions.LocationPrompter
@@ -51,14 +53,18 @@ import racing.deadbear.wartui.platform.prefs.PhonePrefsState
  * The phone's own preferences take effect at once: APPLY and DISCARD settle the core's staged
  * edits, not these. The saved streets are the phone's too: the map page reads their size from
  * [tiles], which no model carries, and its CLEAR deletes them with no notice of the tab's own.
+ * The page also asks [keeper] to read what the phone holds of the kept streets, which the core
+ * words in the streets model.
  * The territory overlay's switch and refresh after are phone preferences too, which
  * [racing.deadbear.wartui.platform.prefs.TerritorySync] sends on; the page draws the core's
  * territory model. Keep for offline's radius is one as well, but rides its REFRESH's intent
- * rather than the overlay's preferences, so [refreshKept] reads it here.
+ * rather than the overlay's preferences, so [refreshKept] reads it here. The streets' keep for
+ * offline has a radius of its own, which [refreshKeptStreets] reads the same way.
  *
- * REFRESH centers on the phone's position, which with no device is the phone's own fix. The core
- * wants location while keep for offline is on screen ([keepShown]), and REFRESH asks the
- * [prompter], since a phone never asked feeds no fix. The keep is sent whatever the answer.
+ * Each REFRESH centers on the phone's position, which with no device is the phone's own fix. The
+ * core wants location while either keep for offline is on screen ([keepShown],
+ * [streetsKeepShown]), and REFRESH asks the [prompter], since a phone never asked feeds no fix.
+ * The keep is sent whatever the answer.
  *
  * The messages saying why before Android's permission dialogs are the phone's too: a NO THANKS on
  * one holds in [skipped] until [showSkippedMessages] clears them all.
@@ -67,6 +73,7 @@ class SettingsViewModel(
     private val core: AppCore,
     private val prefs: PhonePrefs,
     private val tiles: TileCache,
+    private val keeper: StreetsKeeper,
     private val prompter: LocationPrompter,
     private val skipped: SkippedMessages,
 ) : ViewModel() {
@@ -80,7 +87,7 @@ class SettingsViewModel(
             combine(prefs.state, skipped.skipped, ::PhoneOwn),
             clearConfirm,
             mapPage,
-            core.models.map { it.map.territory }.distinctUntilChanged(),
+            core.models.map { it.map.territory to it.map.streets }.distinctUntilChanged(),
             ::settingsUiState,
         ).stateIn(
             viewModelScope,
@@ -90,7 +97,7 @@ class SettingsViewModel(
                 PhoneOwn(prefs.state.value, skipped.skipped.value),
                 clearConfirm.value,
                 mapPage.value,
-                core.models.value.map.territory,
+                core.models.value.map.territory to core.models.value.map.streets,
             ),
         )
 
@@ -217,17 +224,51 @@ class SettingsViewModel(
         }
     }
 
-    /** The map page opened: read the saved streets' size. */
+    fun setStreetsKeepRadius(radius: KeepRadius) = updatePrefs { it.copy(streetsKeepRadius = radius) }
+
+    /**
+     * The streets' keep for offline REFRESH: keep the streets within the saved radius of the phone.
+     * Before the saved preferences are read it sends nothing, since the radius shown is only the
+     * default.
+     */
+    fun refreshKeptStreets() {
+        val radius = prefs.state.value?.streetsKeepRadius ?: return
+        viewModelScope.launch { prompter.onAction() }
+        core.send(WartuiIntent.Map(MapIntent.KeepStreets(radius)))
+    }
+
+    /** End the running streets keep. A tap once it has ended sends nothing. */
+    fun cancelKeepStreets() {
+        if (core.models.value.map.streets.progress != null) {
+            core.send(WartuiIntent.Map(MapIntent.CancelKeepStreets))
+        }
+    }
+
+    /** The streets' keep for offline came on screen: the core wants the phone's location while it shows. */
+    fun streetsKeepShown() = core.send(WartuiIntent.Map(MapIntent.StreetsKeepShown(true)))
+
+    /** The streets' keep for offline left the screen. */
+    fun streetsKeepHidden() = core.send(WartuiIntent.Map(MapIntent.StreetsKeepShown(false)))
+
+    /** The map page opened: read the saved streets' size, and what the phone holds of the kept ones. */
     fun openedMap() {
         viewModelScope.launch {
             val saved = tiles.bytes()
             mapPage.update { it.copy(saved = saved) }
+            keeper.refreshHeld()
         }
     }
 
-    /** Delete the saved streets, then read their size again. A tap while a clear runs does nothing. */
+    /**
+     * Delete the saved and kept streets, then read their size again. A tap while a clear runs does
+     * nothing. A streets keep that runs is canceled first, so the core ends it as canceled: the
+     * clear stops its download, which reports no end.
+     */
     fun clearMap() {
         if (mapPage.value.clearing) return
+        if (core.models.value.map.streets.progress != null) {
+            core.send(WartuiIntent.Map(MapIntent.CancelKeepStreets))
+        }
         mapPage.update { it.copy(clearing = true) }
         viewModelScope.launch {
             try {
@@ -265,7 +306,7 @@ private fun settingsUiState(
     own: PhoneOwn,
     clearConfirm: KeyName?,
     map: MapPageState,
-    territory: TerritoryModel,
+    keeps: Pair<TerritoryModel, StreetsKeepModel>,
 ): SettingsUiState {
     val (phone, device) =
         settings.rows.partition { card ->
@@ -288,7 +329,8 @@ private fun settingsUiState(
         canFormatSd = settings.canFormatSd,
         formatConfirm = settings.sdFormat?.line,
         map = map,
-        territory = territory,
+        territory = keeps.first,
+        streets = keeps.second,
         skippedMessages = own.skipped.isNotEmpty(),
     )
 }
