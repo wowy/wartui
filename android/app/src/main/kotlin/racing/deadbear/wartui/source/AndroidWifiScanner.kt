@@ -67,9 +67,14 @@ class AndroidWifiScanner(
             intent.getBooleanExtra(WifiManager.EXTRA_RESULTS_UPDATED, false)
         }
 
+    /**
+     * Sticky, so the flow starts with the current value. With none at registration, as while the
+     * Wi-Fi service starts or on a phone whose build sends none, it starts available: with no word
+     * from Android the pump scans, and a refused scan reads as waiting. Starting with nothing would
+     * hold the pump from scanning and from reporting at all.
+     */
     override fun scanAvailable(): Flow<Boolean> =
-        // Sticky, so the flow starts with the current value.
-        broadcasts(IntentFilter(WifiManager.ACTION_WIFI_SCAN_AVAILABILITY_CHANGED)) { intent ->
+        broadcasts(IntentFilter(WifiManager.ACTION_WIFI_SCAN_AVAILABILITY_CHANGED), noSticky = { true }) { intent ->
             intent.getBooleanExtra(WifiManager.EXTRA_SCAN_AVAILABLE, true)
         }.distinctUntilChanged()
 
@@ -96,11 +101,13 @@ class AndroidWifiScanner(
 
     /**
      * [read] of each broadcast matching [filter] while collected, after [first] when given, and
-     * after the last sticky one, which registering returns.
+     * after the last sticky one, which registering returns, or [noSticky] when given and there is
+     * none.
      */
     private fun <T> broadcasts(
         filter: IntentFilter,
         first: (() -> T)? = null,
+        noSticky: (() -> T)? = null,
         read: (Intent) -> T,
     ): Flow<T> =
         callbackFlow {
@@ -115,7 +122,10 @@ class AndroidWifiScanner(
                 }
             first?.let { trySend(it()) }
             val sticky = ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
-            sticky?.let { trySend(read(it)) }
+            when {
+                sticky != null -> trySend(read(sticky))
+                noSticky != null -> trySend(noSticky())
+            }
             awaitClose { context.unregisterReceiver(receiver) }
         }
 

@@ -160,6 +160,27 @@ class WifiPumpTest {
         }
 
     @Test
+    fun `wifi pump does not push result again when a read between came back empty`() =
+        runTest {
+            scanningHolds()
+            scans(throttles = true, started = true)
+            takes()
+            pump()
+            val heard = listOf(result(BSSID_A, at(0)), result(BSSID_B, at(0)))
+            whenever(scanner.results()).thenReturn(heard, emptyList(), heard)
+            broadcasts.emit(true)
+            runCurrent()
+
+            // A read refused, or Android briefly holding nothing, then its cache again.
+            broadcasts.emit(true)
+            runCurrent()
+            broadcasts.emit(true)
+            runCurrent()
+
+            assertEquals(listOf(BSSID_A, BSSID_B), pushed().single().map { it.bssid })
+        }
+
+    @Test
     fun `wifi pump does not push result again when location services come back on`() =
         runTest {
             scanningHolds()

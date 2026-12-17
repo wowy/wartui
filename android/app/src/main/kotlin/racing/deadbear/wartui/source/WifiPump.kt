@@ -56,8 +56,8 @@ data class WifiPacing(
  *
  * **What is pushed.** Android hands back its whole cache at each broadcast, earlier scans
  * included, so a result is pushed once per stamp, and never one stamped before scanning started:
- * that one was heard before the capture wanted it. The stamps remembered are the last list's
- * alone, so the memory is bounded by the list and does not grow with the capture. A result
+ * that one was heard before the capture wanted it. The stamps remembered are the last non-empty
+ * list's alone, so the memory is bounded by the list and does not grow with the capture. A result
  * already older than the feed's limit is pushed all the same: the feed refuses and counts it,
  * which is what the Scan tab and the bench read.
  *
@@ -185,7 +185,9 @@ class WifiPump(
             val wall = wallNow()
             val results = scanner.results()
             val fresh = results.filter { it.timestampMicros >= since && (it.bssid to it.timestampMicros) !in pushed.stamps }
-            pushed.stamps = results.mapTo(HashSet(results.size)) { it.bssid to it.timestampMicros }
+            // An empty read, a refusal or Android briefly holding nothing, keeps the stamps: the
+            // next read would push Android's whole cache again, too old for the feed by then.
+            if (results.isNotEmpty()) pushed.stamps = results.mapTo(HashSet(results.size)) { it.bssid to it.timestampMicros }
             val tally = if (fresh.isEmpty()) NO_TALLY else sink.push(fresh.map { it.toResult(wall, now) })
             val wasOwn = own
             own = false

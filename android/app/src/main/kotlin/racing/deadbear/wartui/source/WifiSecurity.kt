@@ -9,8 +9,12 @@ import racing.deadbear.wartui.core.WifiSecurity
  * Android's string never crosses into a sighting: the export quotes the stored token, so every
  * source stores the node's vocabulary (`docs/sources.md` § "Kinds of sighting"). The rungs follow
  * the node's `classify` (`crates/wartui-proto/src/beacon.rs`) in its order, so a network reads the
- * same whichever receiver heard it. OWE, and a key management the ladder has no rung for, read
- * [WifiSecurity.UNDEFINED], as the node gives them.
+ * same whichever receiver heard it. OWE reads [WifiSecurity.UNDEFINED], as the node gives it.
+ *
+ * A WPA or RSN element whose key management has no rung, such as FILS or DPP alone, reads
+ * [WifiSecurity.UNDEFINED] too, the design's rule for a mode the vocabulary lacks. The node's
+ * ladder reads such an element by its privacy bit instead, as WEP or open; #803 brings the two
+ * together.
  */
 fun securityOf(capabilities: String): WifiSecurity {
     val seen = Seen()
