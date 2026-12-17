@@ -77,7 +77,7 @@ The choice is not kept, since the device keeps no scan mode, so Home opens on St
 
 | Screen | D-pad | A | B |
 |---|---|---|---|
-| Home | up and down: move; left and right on Link: change it | pick: Link (change it), Pair device (over Bluetooth), Start WiFi capture, Start WiFi + BT capture, Captures or Exit | nothing |
+| Home | up and down: move; left and right on Link: change it | pick: Link (change it), Pair device (over Bluetooth), Start WiFi capture, Start WiFi + BT capture, Captures, Settings or Exit | nothing |
 | Bluetooth, getting ready | nothing | nothing | Home, once the Pager's Bluetooth is given back |
 | Pair device, running | nothing | nothing | cancel, Home |
 | Pair device, ended | nothing | Home; or forget the pairing and pair again, when the screen offers it | Home |
@@ -90,6 +90,7 @@ The choice is not kept, since the device keeps no scan mode, so Home opens on St
 | Capture menu | move | pick: GPS, Settings, Upload this capture, Faults and notes, Stop capture | nodes |
 | GPS | nothing | nothing | capture menu |
 | Settings | up and down: row; left and right: change | apply and save | capture menu, nothing applied |
+| Settings, from Home | up and down: row; left and right: change | apply and save, Home | Home, nothing applied |
 | Faults and notes | up and down: scroll | nothing | capture menu |
 | Stop confirm | nothing | stop | capture menu |
 | Summary | nothing | Captures | Home |
@@ -116,10 +117,17 @@ scanning there is no such row.
 
 The settings are the terminal's settings modal, less the API keys and excluded SSIDs, which are kept
 as the file has them, with the Pager's own rows first: `screen` ("The screen" below) and `6 GHz
-Wi-Fi` ("6 GHz Wi-Fi" below). A row with nothing to change says why, in the terminal's words. Each
-press that does something says so on the bottom line for 10 s. The Summary gives the capture's file
-name, the rows written and dropped, why the capture stopped itself if it did, any port that has not
-closed, and whether the Pager's own Bluetooth or GPS may be off.
+Wi-Fi` ("6 GHz Wi-Fi" below). A row with nothing to change says why, in the terminal's words.
+Home's Settings opens with no capture running, and holds only the Pager's own rows:
+
+| Rows | Changed on |
+|---|---|
+| `screen`, `6 GHz Wi-Fi` | Home's Settings, or a capture's |
+| every other row | a capture's Settings only, since it needs the device connected |
+
+Each press that does something says so on the bottom line for 10 s. The Summary gives the capture's
+file name, the rows written and dropped, why the capture stopped itself if it did, any port that has
+not closed, and whether the Pager's own Bluetooth or GPS may be off.
 
 With under 1 GB free, the nodes screen says `disk 812 MB free: the capture stops at 256 MB`. Under
 256 MB the capture stops itself and opens the Summary: `stopped: disk nearly full, 254 MB free`, or
@@ -211,8 +219,8 @@ Both levels are the ones in the Pager's own settings. `awake, full` is the brigh
 the most the screen can do, and wartui never raises the screen above what the Pager gives it.
 `awake, dimmed` stays dimmed when a button is pressed.
 
-A applies the row at once and saves it. A saved value holds from wartui's launch, on Home and
-Captures too. wartui changes none of the Pager's own settings.
+A applies the row at once and saves it, on Home's Settings or a capture's. A saved value holds from
+wartui's launch, on Home and Captures too. wartui changes none of the Pager's own settings.
 
 **POWER still turns the screen off**, and wartui leaves it off. The next button brings it back, and
 `awake, dimmed` returns to its level within half a second, or within 4 s when the button follows
@@ -235,8 +243,8 @@ beside the nodes'. The settings' second row, `6 GHz Wi-Fi`, turns that on:
 | `off` | absent, or `false` |
 | `on` | `true` |
 
-It is off by default. A saves the row, and it holds from the next capture: the running one is left
-as it started. The row is in a capture's Settings, until Home has a Settings item of its own (#787).
+It is off by default. Change it on Home's Settings or a capture's. A saves the row, and it holds
+from the next capture: a running one is left as it started.
 
 wartui reads what Hak5's `pineapd` hears on 6 GHz, once a second, and changes nothing on the Pager.
 `pineapd` hops 6 GHz by default: `uci get pineapd.wlan1mon.bands` lists `6`. When it does not, or

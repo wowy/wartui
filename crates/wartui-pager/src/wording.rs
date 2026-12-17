@@ -577,6 +577,10 @@ pub const ENGINE_BUSY: &str = "the engine is not accepting commands";
 /// while it reconnects, so one sent now would cut the node whenever the device comes back.
 pub const NOT_CONNECTED: &str = "the device is not connected, so it cannot switch node power";
 
+/// The note under the rows of Settings opened from Home, which shows only the Pager's own.
+pub const DEVICE_SETTINGS_ELSEWHERE: &str =
+    "The device's settings are in a running capture's menu.";
+
 /// A Home item, the link one showing `link`.
 #[must_use]
 pub const fn home_item(item: HomeItem, link: Link) -> &'static str {
@@ -587,6 +591,7 @@ pub const fn home_item(item: HomeItem, link: Link) -> &'static str {
         (HomeItem::Wifi, _) => "Start WiFi capture",
         (HomeItem::WifiBluetooth, _) => "Start WiFi + BT capture",
         (HomeItem::Captures, _) => "Captures",
+        (HomeItem::Settings, _) => "Settings",
         (HomeItem::Exit, _) => "Exit",
     }
 }

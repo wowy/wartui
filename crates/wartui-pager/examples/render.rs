@@ -104,11 +104,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         UiState::at(Screen::Settings {
             screen,
             wifi_6ghz,
-            form: Box::new(Form::open(&fleet, &Settings::default())),
+            form: Some(Box::new(Form::open(&fleet, &Settings::default()))),
             cursor,
         })
     };
     let settings = |screen, cursor| settings_with(screen, false, cursor);
+    // The Pager's own settings, opened from Home with no capture.
+    let own_settings = |wifi_6ghz, cursor| {
+        UiState::at(Screen::Settings {
+            screen: PagerScreen::AwakeDimmed,
+            wifi_6ghz,
+            form: None,
+            cursor,
+        })
+    };
+    // Home after a save from its Settings, as `steer::save_own` says it.
+    let own_saved = |saved: Result<String, SaveError>| {
+        let mut ui = UiState::at(Screen::Home { cursor: HomeItem::Settings });
+        let moved =
+            wording::Moved { screen: Some(PagerScreen::AwakeDimmed), wifi_6ghz: Some(true) };
+        let tone = if saved.is_ok() { Tone::Ok } else { Tone::Warning };
+        let applied = Applied { remember: None, wait_for_fix_moved: false, saved };
+        ui.say_in(wording::applied(&SettingsEdit::default(), moved, &applied), None, tone);
+        ui
+    };
     let slot = Slot::from_u8(2).ok_or("a slot")?;
     let confirm = UiState::at(Screen::PowerCycle { index: 2, slot, label: "N3".to_owned() });
     let mut noticed = UiState::at(Screen::Fleet { selected: 2 });
@@ -286,6 +305,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("home-bluetooth", bluetooth(home(HomeItem::Wifi), None), None),
         ("home-bluetooth-link", bluetooth(home(HomeItem::Link), None), None),
         ("home-bluetooth-notice", bluetooth(home(HomeItem::Wifi), Some(unsaved)), None),
+        ("home-settings", UiState::at(home(HomeItem::Settings)), None),
+        ("home-bluetooth-settings", bluetooth(home(HomeItem::Settings), None), None),
+        (
+            "home-bluetooth-long-notice",
+            bluetooth(home(HomeItem::Wifi), Some(&common::LONG_REASON.repeat(3))),
+            None,
+        ),
+        ("home-long-notice", home_said(&common::LONG_REASON.repeat(3)), None),
+        ("home-settings-saved", own_saved(Ok("/root/.config/wartui/wartui.toml".to_owned())), None),
+        (
+            "home-settings-unsaved",
+            own_saved(Err(SaveError::Store(std::io::Error::other(POISON)))),
+            None,
+        ),
+        ("own-settings", own_settings(false, 0), None),
+        ("own-settings-wifi-6ghz", own_settings(true, 1), None),
         (
             "home-adapter-setting-left",
             bluetooth(home(HomeItem::Wifi), Some(wording::ADAPTER_SETTING_LEFT)),

@@ -13,6 +13,7 @@
 //! | Home "Pair device" | get the adapter ready, then pair | nothing |
 //! | Home "Start WiFi capture" or "Start WiFi + BT capture" | start, in that scan mode | nothing |
 //! | Home "Captures" | open the captures, the cursor on the first row | nothing |
+//! | Home "Settings" | open the Pager's own settings, with no capture | nothing |
 //! | Readying the Bluetooth adapter | nothing | Home, with the adapter given back |
 //! | Pairing | nothing | Home, the pairing given up and the adapter given back |
 //! | Pairing, ended | Home, the adapter given back | Home, the adapter given back |
@@ -27,6 +28,7 @@
 //! | Capture menu | the item under the cursor | the fleet |
 //! | GPS | nothing | the capture menu |
 //! | Settings | apply, then the menu | the menu, nothing applied |
+//! | Settings, from Home | save, then Home | Home, nothing applied |
 //! | Faults and notes | nothing | the capture menu |
 //! | Stop confirm | stop | the capture menu |
 //! | Stopping | nothing | nothing |
@@ -61,9 +63,15 @@
 //! are the Pager's alone and so are no rows of the shared form: the screen holds their edited
 //! values. [`UiState::pager_screen`] holds the screen in force, which `crate::steer` moves once an
 //! apply goes through. `6 GHz Wi-Fi` is in force from the next capture's start, which reads it from
-//! the saved settings. The GPS screen asks the
-//! session for the receiver's sky as it opens and stops asking as it closes ([`Effect::ShowSky`]),
-//! as the terminal's GPS modal does.
+//! the saved settings.
+//!
+//! **Home's Settings opens only the Pager's own rows** ([`settings_rows`]), since every other row
+//! needs a connected device. Both screens step a row with the same code. A from Home asks the
+//! loop to save the two rows ([`Effect::SaveOwnSettings`]): with no device to tell,
+//! `crate::steer::save_own` saves them and puts `screen` in force, by the rules an apply follows.
+//!
+//! The GPS screen asks the session for the receiver's sky as it opens and stops asking as it closes
+//! ([`Effect::ShowSky`]), as the terminal's GPS modal does.
 //!
 //! **A notice is said once and fades.** It takes a capture screen's bottom line for
 //! [`NOTICE_MS`] by the view's clock, or until another replaces it. One said with no view, on Home
@@ -96,7 +104,7 @@ use crate::wording;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Screen {
     /// At launch: pick the link, pair, start a capture, Wi-Fi only or with Bluetooth, open the
-    /// captures, or exit.
+    /// captures, open the Pager's own settings, or exit.
     Home {
         /// The item under the cursor, one of [`home_items`].
         cursor: HomeItem,
@@ -146,9 +154,10 @@ pub enum Screen {
         screen: PagerScreen,
         /// The `6 GHz Wi-Fi` row: whether the next capture takes the Pager's 6 GHz sightings.
         wifi_6ghz: bool,
-        /// The rows every front end has.
-        form: Box<Form>,
-        /// The row under the cursor, an index into [`ROWS`].
+        /// The rows every front end has, or `None` when opened from Home: then only the Pager's own
+        /// rows show, since the rest need a connected device.
+        form: Option<Box<Form>>,
+        /// The row under the cursor, an index into [`settings_rows`].
         cursor: usize,
     },
     /// Every fault, then every note.
@@ -313,6 +322,10 @@ pub enum Effect {
     OpenSettings,
     /// Put the settings screen's rows in force and save them.
     Apply,
+    /// Open the Pager's own settings from Home, seeded from what is saved and in force.
+    OpenOwnSettings,
+    /// Save the Pager's own settings, opened from Home, and put `screen` in force.
+    SaveOwnSettings,
     /// Power-cycle the node in `slot`, labeled `label`.
     PowerCycle {
         /// The node's slot.
@@ -364,6 +377,8 @@ pub enum HomeItem {
     WifiBluetooth,
     /// Open the captures.
     Captures,
+    /// Open the Pager's own settings.
+    Settings,
     /// Exit.
     Exit,
 }
@@ -371,10 +386,10 @@ pub enum HomeItem {
 /// Home's items over `link`, in order. Only a Bluetooth link is paired.
 #[must_use]
 pub const fn home_items(link: Link) -> &'static [HomeItem] {
-    use HomeItem::{Captures, Exit, Link as LinkRow, Pair, Wifi, WifiBluetooth};
+    use HomeItem::{Captures, Exit, Link as LinkRow, Pair, Settings, Wifi, WifiBluetooth};
     match link {
-        Link::Usb => &[LinkRow, Wifi, WifiBluetooth, Captures, Exit],
-        Link::Bluetooth => &[LinkRow, Pair, Wifi, WifiBluetooth, Captures, Exit],
+        Link::Usb => &[LinkRow, Wifi, WifiBluetooth, Captures, Settings, Exit],
+        Link::Bluetooth => &[LinkRow, Pair, Wifi, WifiBluetooth, Captures, Settings, Exit],
     }
 }
 
@@ -440,6 +455,16 @@ pub const ROWS: [SettingsRow; 12] = [
     SettingsRow::Shared(Row::SdSpeed),
 ];
 
+/// How many of [`ROWS`] are the Pager's own, the first ones: all Home's Settings shows.
+pub const OWN_ROWS: usize = 2;
+
+/// The settings screen's rows: every one of [`ROWS`] with a `device` connected, else the Pager's
+/// own.
+#[must_use]
+pub fn settings_rows(device: bool) -> &'static [SettingsRow] {
+    if device { &ROWS } else { &ROWS[..OWN_ROWS] }
+}
+
 /// How long a notice said on a capture screen stays up, by the view's clock.
 pub const NOTICE_MS: i64 = 10_000;
 
@@ -454,6 +479,8 @@ pub struct Notice {
     pub text: String,
     /// The view's clock when it was said, or `None` with no view.
     pub at_ms: Option<i64>,
+    /// How Home draws it. A capture screen draws every notice alike.
+    pub tone: Tone,
 }
 
 /// A page of lines under a title: what an upload or an export shows.
@@ -555,20 +582,32 @@ impl UiState {
         }
     }
 
-    /// Say `text`, at `now_ms` by the view's clock, or with no view.
+    /// Say `text`, at `now_ms` by the view's clock, or with no view, as [`Tone::Fault`]: on Home a
+    /// notice is why the last capture ended or did not start.
     pub fn say(&mut self, text: String, now_ms: Option<i64>) {
-        self.notice = Some(Notice { text, at_ms: now_ms });
+        self.say_in(text, now_ms, Tone::Fault);
+    }
+
+    /// Say `text`, at `now_ms` by the view's clock, or with no view, in `tone`.
+    pub fn say_in(&mut self, text: String, now_ms: Option<i64>, tone: Tone) {
+        self.notice = Some(Notice { text, at_ms: now_ms, tone });
     }
 
     /// The notice while it is up at `now_ms`, the view's clock, or `None` with no view.
     #[must_use]
     pub fn notice(&self, now_ms: Option<i64>) -> Option<&str> {
+        self.notice_in(now_ms).map(|(text, _)| text)
+    }
+
+    /// The notice while it is up at `now_ms`, as [`Self::notice`], with its tone.
+    #[must_use]
+    pub fn notice_in(&self, now_ms: Option<i64>) -> Option<(&str, Tone)> {
         let notice = self.notice.as_ref()?;
         let up = match (notice.at_ms, now_ms) {
             (Some(at), Some(now)) => now - at < NOTICE_MS,
             _ => true,
         };
-        up.then_some(notice.text.as_str())
+        up.then_some((notice.text.as_str(), notice.tone))
     }
 
     /// The capture started: the fleet, with nothing said and no answer shown yet.
@@ -587,7 +626,7 @@ impl UiState {
     /// Back to Home, saying `why`.
     pub fn home(&mut self, why: Option<String>) {
         self.screen = HOME_START;
-        self.notice = why.map(|text| Notice { text, at_ms: None });
+        self.notice = why.map(|text| Notice { text, at_ms: None, tone: Tone::Fault });
     }
 
     /// The pairing began this step. Nothing when no pairing is up.
@@ -859,13 +898,21 @@ impl UiState {
                 self.screen = Screen::Menu { cursor: MENU_GPS };
                 return Effect::ShowSky(false);
             }
-            (Screen::Settings { .. }, Buttons::A) => return Effect::Apply,
-            (Screen::Settings { .. }, Buttons::B) => Screen::Menu { cursor: MENU_SETTINGS },
-            (Screen::Settings { cursor, .. }, Buttons::UP | Buttons::DOWN) => {
+            (Screen::Settings { form, .. }, Buttons::A) => {
+                return if form.is_some() { Effect::Apply } else { Effect::SaveOwnSettings };
+            }
+            (Screen::Settings { form: Some(_), .. }, Buttons::B) => {
+                Screen::Menu { cursor: MENU_SETTINGS }
+            }
+            (Screen::Settings { form: None, .. }, Buttons::B) => {
+                Screen::Home { cursor: HomeItem::Settings }
+            }
+            (Screen::Settings { form, cursor, .. }, Buttons::UP | Buttons::DOWN) => {
+                let last = settings_rows(form.is_some()).len() - 1;
                 let moved = if button == Buttons::UP {
                     cursor.saturating_sub(1)
                 } else {
-                    (*cursor + 1).min(ROWS.len() - 1)
+                    (*cursor + 1).min(last)
                 };
                 let changed = moved != *cursor;
                 *cursor = moved;
@@ -876,7 +923,7 @@ impl UiState {
                 Buttons::LEFT | Buttons::RIGHT,
             ) => {
                 let next = button == Buttons::RIGHT;
-                match ROWS.get(*cursor) {
+                match settings_rows(form.is_some()).get(*cursor) {
                     Some(SettingsRow::Screen) => {
                         *screen = step_pager_screen(*screen, next);
                         return Effect::Redraw;
@@ -887,6 +934,8 @@ impl UiState {
                         return Effect::Redraw;
                     }
                     Some(&SettingsRow::Shared(row)) => {
+                        // Only a screen with a form lists a shared row.
+                        let Some(form) = form else { return Effect::None };
                         // A locked row steps nothing, so it draws nothing new.
                         let before = form.clone();
                         form.step(row, if next { 1 } else { -1 });
@@ -943,6 +992,7 @@ impl UiState {
                 (Screen::Connecting, Effect::StartCapture { bluetooth })
             }
             HomeItem::Captures => return Effect::OpenCaptures { cursor: 0 },
+            HomeItem::Settings => return Effect::OpenOwnSettings,
             HomeItem::Exit => return Effect::Quit,
         };
         self.notice = None;

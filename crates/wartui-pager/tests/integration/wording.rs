@@ -805,6 +805,47 @@ fn wording_says_could_not_save_alone_when_the_settings_store_fails() {
 }
 
 #[test]
+fn wording_says_what_home_settings_saved_when_the_save_lands_or_fails_in_stack_words() {
+    assert_plain(wording::DEVICE_SETTINGS_ELSEWHERE);
+    for link in [Link::Usb, Link::Bluetooth] {
+        for &item in home_items(link) {
+            assert_plain(wording::home_item(item, link));
+        }
+    }
+    // An out-of-range rate is the one invalid setting a test can build.
+    let invalid = || {
+        let config = wartui_app::settings::Config {
+            gps: wartui_app::settings::Gps { rate_hz: Some(0), wait_for_fix: None },
+            ..wartui_app::settings::Config::default()
+        };
+        let Err(error) = wartui_app::settings::serialize(&config) else { panic!("refused") };
+        SaveError::Invalid(error)
+    };
+    let moved = wording::Moved { screen: Some(PagerScreen::AwakeDimmed), wifi_6ghz: Some(true) };
+    let said = "settings applied; screen awake, dimmed";
+    let cases: [(Result<String, SaveError>, String); 4] = [
+        (
+            Ok("/root/.config/wartui/wartui.toml".to_owned()),
+            format!(
+                "{said}; 6 GHz Wi-Fi on from the next capture; saved to \
+                 /root/.config/wartui/wartui.toml"
+            ),
+        ),
+        (Err(SaveError::Nowhere), format!("{said}; nowhere to save it - use --config")),
+        (Err(SaveError::Store(std::io::Error::other(POISON))), format!("{said}; could not save")),
+        (Err(invalid()), format!("{said}; could not save")),
+    ];
+    for (saved, expected) in cases {
+        // As Home's Settings says it: no device row moved.
+        let applied = Applied { remember: None, wait_for_fix_moved: false, saved };
+        let text = wording::applied(&SettingsEdit::default(), moved, &applied);
+        assert_eq!(text, expected);
+        assert!(!text.contains(POISON), "{text}");
+        assert_plain(&text);
+    }
+}
+
+#[test]
 fn wording_says_6_ghz_holds_from_next_capture_when_its_row_moved_and_saved() {
     for (on, said) in [(true, "on"), (false, "off")] {
         let applied =

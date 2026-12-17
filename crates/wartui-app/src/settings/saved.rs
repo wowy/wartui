@@ -27,7 +27,9 @@
 //! [`apply_excluded`] applies and saves only the excluded list, [`Settings::save_excluded`] saves
 //! it with no engine to tell, [`Settings::save_wait_for_fix`] saves only `[gps] wait-for-fix`, and
 //! [`Settings::save_link`] only `[device] link`: a front end that picks the link before a run saves
-//! it there, and the run then has none to save.
+//! it there, and the run then has none to save. [`Settings::save_pager`] saves only `[pager]`, for
+//! the Pager's Settings on Home, with no capture running. It keeps an unmoved key's spelling by
+//! the same rule as an apply.
 //! [`Settings::save_api_keys`] saves only the `[api-keys]`. Nothing running holds the keys: an
 //! upload reads them from the saved copy, so they save alone, a capture running or none.
 //!
@@ -248,6 +250,22 @@ impl Settings {
         self.write(pending?)
     }
 
+    /// Save the Pager's `screen` and `wifi_6ghz` rows as `[pager]`, over the settings as last
+    /// saved. Nothing else changes. An unmoved key keeps its stored spelling, as an apply's does.
+    ///
+    /// # Errors
+    /// Why nothing was saved.
+    pub fn save_pager(&self, screen: PagerScreen, wifi_6ghz: bool) -> Result<String, SaveError> {
+        let _saving = self.saving();
+        let pending = {
+            let state = self.lock();
+            let mut written = state.saved.clone();
+            written.pager = pager_written(&state.saved.pager, Some(screen), Some(wifi_6ghz));
+            state.prepare(written)
+        };
+        self.write(pending?)
+    }
+
     /// Save `keys`, each trimmed, over the settings as last saved. Nothing else changes.
     ///
     /// # Errors
@@ -432,14 +450,6 @@ impl State {
         } else {
             Some(rate)
         };
-        let screen = match edit.pager_screen {
-            Some(screen) if screen != self.saved.pager.screen() => pager_screen_key(screen),
-            _ => self.saved.pager.screen,
-        };
-        let wifi_6ghz = match edit.pager_wifi_6ghz {
-            Some(on) if on != self.saved.pager.wifi_6ghz() => wifi_6ghz_key(on),
-            _ => self.saved.pager.wifi_6ghz,
-        };
         let written = Config {
             excluded_ssids: edit.excluded_ssids.clone(),
             bridge: Bridge {
@@ -449,7 +459,7 @@ impl State {
                 ..Bridge::default()
             },
             gps: Gps { rate_hz, wait_for_fix },
-            pager: Pager { screen, wifi_6ghz },
+            pager: pager_written(&self.saved.pager, edit.pager_screen, edit.pager_wifi_6ghz),
             api_keys: edit.api_keys.trimmed(),
         };
         self.prepare(written)
@@ -497,6 +507,20 @@ impl State {
 /// `[gps] wait-for-fix` as written for `wait`: absent to wait, `false` to skip.
 const fn wait_for_fix_key(wait: bool) -> Option<bool> {
     if wait { None } else { Some(false) }
+}
+
+/// `[pager]` as written for `screen` and `wifi` over `saved`: `None`, or a value equal to the
+/// saved one, keeps the saved key's spelling, and only a moved key is rewritten.
+fn pager_written(saved: &Pager, screen: Option<PagerScreen>, wifi: Option<bool>) -> Pager {
+    let screen = match screen {
+        Some(screen) if screen != saved.screen() => pager_screen_key(screen),
+        _ => saved.screen,
+    };
+    let wifi_6ghz = match wifi {
+        Some(on) if on != saved.wifi_6ghz() => wifi_6ghz_key(on),
+        _ => saved.wifi_6ghz,
+    };
+    Pager { screen, wifi_6ghz }
 }
 
 /// `[pager] screen` as written for `screen`: absent for the Pager's own behavior.

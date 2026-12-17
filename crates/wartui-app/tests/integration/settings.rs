@@ -774,6 +774,56 @@ fn settings_save_link_leaves_the_key_out_when_usb_is_picked_over_an_absent_one()
 }
 
 #[test]
+fn settings_saves_only_pager_table_when_save_pager_is_called() {
+    let held = Config {
+        excluded_ssids: vec!["HomeNet".to_owned()],
+        bridge: Bridge { remember: Some(false), ..Bridge::default() },
+        gps: Gps { rate_hz: Some(2), wait_for_fix: Some(false) },
+        api_keys: ApiKeys { wdgwars: "abc123def456".to_owned(), ..ApiKeys::default() },
+        ..Config::default()
+    };
+    let store = Fake::holding(&serialize(&held).unwrap());
+    let saved = load(store.as_ref()).unwrap();
+    let settings = kept(&store, saved.clone(), &saved.bridge.memory());
+
+    settings.save_pager(PagerScreen::AwakeDimmed, true).unwrap();
+
+    let mut expected = saved;
+    expected.pager = Pager { screen: Some(PagerScreen::AwakeDimmed), wifi_6ghz: Some(true) };
+    assert_eq!(store.config(), expected, "every other key, the API key included, as written");
+    assert_eq!(settings.saved(), expected, "the saved copy follows");
+}
+
+#[test]
+fn settings_keeps_hand_written_pager_spelling_when_save_pager_moves_nothing() {
+    let store = Fake::holding("[pager]\nscreen = \"normal\"\nwifi-6ghz = false\n");
+    let saved = load(store.as_ref()).unwrap();
+    let settings = kept(&store, saved, &BridgeMemory::default());
+
+    settings.save_pager(PagerScreen::Normal, false).unwrap();
+    let hand = Pager { screen: Some(PagerScreen::Normal), wifi_6ghz: Some(false) };
+    assert_eq!(store.config().pager, hand, "as written by hand");
+
+    // A moved key is rewritten; the unmoved one keeps its spelling.
+    settings.save_pager(PagerScreen::Normal, true).unwrap();
+    let moved = Pager { screen: Some(PagerScreen::Normal), wifi_6ghz: Some(true) };
+    assert_eq!(store.config().pager, moved);
+
+    let store = Fake::empty();
+    let settings = kept(&store, Config::default(), &BridgeMemory::default());
+    settings.save_pager(PagerScreen::Normal, false).unwrap();
+    assert_eq!(store.config().pager, Pager::default(), "absent stays absent");
+}
+
+#[test]
+fn settings_saves_nothing_when_save_pager_has_no_store() {
+    let settings = Settings::new(None, Config::default(), BridgeMemory::default());
+    let saved = settings.save_pager(PagerScreen::AwakeFull, true);
+    assert!(matches!(saved, Err(SaveError::Nowhere)), "{saved:?}");
+    assert_eq!(settings.saved(), Config::default(), "nothing saved, nothing changed");
+}
+
+#[test]
 fn settings_follow_writes_no_link_when_the_run_is_over_the_one_saved() {
     let store = Fake::empty();
     kept(&store, Config::default(), &BridgeMemory::default()).save_link(Link::Bluetooth).unwrap();
