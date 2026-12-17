@@ -14,8 +14,9 @@ use super::fake::{
 };
 use super::{
     ALIVE_EVERY, Advertiser, BleTransport, CONNECT_WITHIN, IDENTIFY_EVERY, LIST_WITHIN, LISTEN_FOR,
-    MAX_RETRY_DELAY, PAIRING_NOTICE_AFTER, RECALL_WITHIN, SCAN_FOR, SCAN_START_WITHIN,
-    WRITE_WITHIN, WriteKind, connect_timeout_text, find_advertiser, survey,
+    MAX_RETRY_DELAY, PAIRING_NOTICE_AFTER, RECALL_WITHIN, REFUSED_RETRY_FIRST, REFUSED_RETRY_MAX,
+    SCAN_FOR, SCAN_START_WITHIN, WRITE_WITHIN, WriteKind, connect_timeout_text, find_advertiser,
+    survey,
 };
 use crate::pipe::{RadioError, RadioErrorKind, Sighting};
 use crate::reasons::{
@@ -1051,6 +1052,47 @@ async fn ble_link_doubles_retry_delay_when_failure_repeats() {
     let secs = Duration::from_secs;
     let want = [secs(1), secs(2), secs(4), secs(8), MAX_RETRY_DELAY, MAX_RETRY_DELAY];
     assert_eq!(gaps, want);
+}
+
+/// The waits between the tries `fake` saw start.
+fn gaps(fake: &FakeRadio) -> Vec<Duration> {
+    fake.connects_at().windows(2).map(|pair| pair[1] - pair[0]).collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn ble_link_lengthens_wait_when_refusals_repeat() {
+    // None of these can pair until a power-cycle opens the window, and on a phone each spends a
+    // scan start the operator's TRY AGAIN needs.
+    let refused = Connects::FailsAs(RadioErrorKind::PairingFailed, GATT_257.to_owned());
+    let fake = radio_on(PHONE, [FakeBridge { connects: refused, ..bridge_a() }]);
+    let mut handle = start(named(&fake));
+
+    for _ in 0..6 {
+        assert_eq!(disconnected(&mut handle).await, maybe_refused());
+    }
+    let secs = Duration::from_secs;
+    let want = [REFUSED_RETRY_FIRST, secs(20), secs(40), REFUSED_RETRY_MAX, REFUSED_RETRY_MAX];
+    assert_eq!(gaps(&fake), want);
+}
+
+#[tokio::test(start_paused = true)]
+async fn ble_link_returns_to_ordinary_wait_when_refusal_gives_way_to_other_failure() {
+    let fails = || Connects::Fails("refused".to_owned());
+    let fake = radio_on(PHONE, [FakeBridge { connects: fails(), ..bridge_a() }]);
+    let mut handle = start(named(&fake));
+
+    assert_eq!(disconnected(&mut handle).await.1, DisconnectCause::Other);
+    assert_eq!(disconnected(&mut handle).await.1, DisconnectCause::Other);
+    let refused = Connects::FailsAs(RadioErrorKind::PairingFailed, GATT_257.to_owned());
+    fake.set_connects(PEER_A, refused);
+    assert_eq!(disconnected(&mut handle).await, maybe_refused());
+    fake.set_connects(PEER_A, fails());
+    assert_eq!(disconnected(&mut handle).await.1, DisconnectCause::Other);
+    assert_eq!(disconnected(&mut handle).await.1, DisconnectCause::Other);
+
+    // The ordinary wait starts over after the refusal, rather than going on at 4 s.
+    let secs = Duration::from_secs;
+    assert_eq!(gaps(&fake), [secs(1), secs(2), REFUSED_RETRY_FIRST, secs(1)]);
 }
 
 // Closing.
