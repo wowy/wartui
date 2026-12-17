@@ -835,7 +835,7 @@ pub fn refused_detail() -> [String; 2] {
     [
         format!(
             "power-cycle the device and connect within {minutes} minutes, or open its pairing \
-             window from a phone or computer already paired with it"
+             window from a phone or computer on its DATA port"
         ),
         "if this phone was paired before, forget the device in Bluetooth settings first".to_owned(),
     ]
@@ -860,8 +860,8 @@ pub fn phone_forgot_detail() -> String {
     let minutes = PAIR_WINDOW_SECS / 60;
     format!(
         "power-cycle the device, then tap TRY AGAIN within {minutes} minutes and accept the \
-         pairing request, or open its pairing window from a phone or computer already paired \
-         with it first"
+         pairing request, or open its pairing window first from a phone or computer on its DATA \
+         port"
     )
 }
 

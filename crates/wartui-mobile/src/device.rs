@@ -34,6 +34,12 @@
 //!
 //! **An update locks pairing and each node's power-cycle**, saying it runs, as the flow refuses
 //! both while `Updating`.
+//!
+//! **The pairing window is offered only over USB or the simulator**
+//! ([`BridgeCard::pairing_offered`]). The device serves one Bluetooth central at a time and
+//! advertises to nobody while one is connected, so a phone linked over Bluetooth would open a
+//! window nobody else can find. Over Bluetooth the action is hidden, not locked: no wait unlocks
+//! it.
 
 use std::time::Duration;
 
@@ -279,6 +285,10 @@ pub struct BridgeCard {
     /// Why `OpenPairing` is locked, when it is: `link down`, `an update is running`, `open until a
     /// phone or computer pairs`.
     pub pairing_lock: Option<TextLine>,
+    /// Whether the phone may open the pairing window: only over USB or the simulator. Over
+    /// Bluetooth the phone holds the device's one connection, and the device advertises to nobody
+    /// else while it does, so the window would let nobody in.
+    pub pairing_offered: bool,
 }
 
 /// A node.
@@ -599,6 +609,10 @@ fn card(
     } else {
         None
     };
+    let pairing_offered = match over {
+        LinkOver::Usb | LinkOver::Simulated => true,
+        LinkOver::Bluetooth => false,
+    };
     Some(BridgeCard {
         name: TextLine::new(wording::device_name(&bridge.mac_tail), Tone::Text),
         link,
@@ -616,6 +630,7 @@ fn card(
         bonds_max: u8::try_from(MAX_BONDS).unwrap_or(u8::MAX),
         pairing,
         pairing_lock,
+        pairing_offered,
     })
 }
 
@@ -1056,6 +1071,41 @@ mod tests {
         assert_eq!(card.pairing, PairingShown::UntilBonded);
         let lock = card.pairing_lock.map(|line| line.text);
         assert_eq!(lock.as_deref(), Some(wording::OPEN_UNTIL_BONDED));
+    }
+
+    /// The device card at `Idle` over `over`, the window closed.
+    fn card_over(over: LinkOver) -> BridgeCard {
+        let view = view(&snapshot(NodeBoard::Carrier14, &[]));
+        model(
+            Stage::Idle,
+            Some(over),
+            Some(&view),
+            &ConnectModel::default(),
+            None,
+            false,
+            Units::default(),
+            UpdateShown::default(),
+        )
+        .bridge
+        .expect("a device card")
+    }
+
+    #[test]
+    fn device_model_offers_pairing_when_linked_over_usb() {
+        assert!(card_over(LinkOver::Usb).pairing_offered);
+    }
+
+    #[test]
+    fn device_model_hides_pairing_when_linked_over_bluetooth() {
+        // The device advertises to nobody while this phone holds its one Bluetooth connection.
+        let card = card_over(LinkOver::Bluetooth);
+        assert!(!card.pairing_offered);
+        assert_eq!(card.pairing_lock, None);
+    }
+
+    #[test]
+    fn device_model_offers_pairing_when_simulated() {
+        assert!(card_over(LinkOver::Simulated).pairing_offered);
     }
 
     #[test]
