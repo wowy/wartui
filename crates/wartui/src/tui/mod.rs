@@ -106,7 +106,13 @@ pub async fn run(
                 Err(error) => Err(error),
             };
             match started {
-                Ok(Some(session)) => (session, Some(screen)),
+                Ok(Some(session)) => {
+                    // Keys pressed after the pick, a repeated `Enter` or one typed while the
+                    // link opened, were meant for the pop-up. Left queued, an `Enter` would answer
+                    // the waiting-for-GPS pop-up and start the scan without a fix.
+                    screen.discard_keys();
+                    (session, Some(screen))
+                }
                 Ok(None) => {
                     screen.close();
                     return Ok(Ran::NotStarted);
@@ -162,11 +168,21 @@ impl Screen {
         }
     }
 
+    /// Drop every key and paste the keyboard thread has queued so far.
+    fn discard_keys(&mut self) {
+        discard(&mut self.inputs);
+    }
+
     /// Stop the keyboard thread and restore the terminal.
     fn close(self) {
         self.running.store(false, Ordering::Relaxed);
         restore();
     }
+}
+
+/// Drop everything queued in `inputs`, leaving it open for what comes next.
+fn discard(inputs: &mut mpsc::Receiver<Input>) {
+    while inputs.try_recv().is_ok() {}
 }
 
 /// Give the terminal back as the view found it.
@@ -434,6 +450,19 @@ mod tests {
 
     use super::*;
     use crate::tui::fixtures::*;
+
+    #[test]
+    fn tui_discards_keys_queued_at_pick_when_capture_starts() {
+        // A second `Enter` at the scan pop-up would otherwise answer the waiting-for-GPS pop-up.
+        let (tx, mut rx) = mpsc::channel(4);
+        let enter = || Input::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        tx.try_send(enter()).expect("room");
+        tx.try_send(Input::Paste("x".to_owned())).expect("room");
+        discard(&mut rx);
+        assert!(rx.try_recv().is_err(), "nothing left queued");
+        tx.try_send(enter()).expect("still open");
+        assert!(matches!(rx.try_recv(), Ok(Input::Key(_))), "a later key still arrives");
+    }
 
     const LOW: StopReason = StopReason::LowSpace { free: 254 << 20 };
 
