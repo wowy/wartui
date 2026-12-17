@@ -65,6 +65,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   tiles and cells meeting a map view's box, both in one transaction, the cell under a point, and
   what the file holds: its cells, tiles and oldest tile's fetch. It fetches nothing and parses no
   JSON.
+  [`sources.md`](sources.md) is the design for the sightings a capture takes from other receivers
+  than its nodes.
 - **`crates/wartui-app`** — the headless app layer a phone binds to, and the TUI too: `settings`
   (the schema of `wartui.toml` and its rules, the `SettingsStore` seam, `Split`, which keeps the API
   keys in a `SecretStore`, `Settings`, the one path that saves them, with a capture running or none,

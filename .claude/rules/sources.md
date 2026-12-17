@@ -1,0 +1,59 @@
+---
+paths:
+  - "docs/sources.md"
+  - "crates/wartui-core/src/source.rs"
+  - "crates/wartui-core/src/source/**"
+  - "crates/wartui-core/tests/integration/source.rs"
+  - "crates/wartui-core/src/engine/**"
+  - "crates/wartui-core/src/runtime.rs"
+  - "crates/wartui-core/src/store.rs"
+  - "crates/wartui-core/src/record.rs"
+  - "crates/wartui-core/src/export.rs"
+  - "crates/wartui-bridge/src/sim/**"
+  - "crates/wartui-ffi/src/feeds.rs"
+  - "crates/wartui-mobile/src/source.rs"
+  - "crates/wartui-pager/src/source.rs"
+  - "crates/wartui-pager/src/source/**"
+  - "android/app/src/main/kotlin/racing/deadbear/wartui/source/**"
+---
+
+# Sighting sources
+
+The invariants of the receivers a capture takes sightings from beside its nodes. Each is explained
+at length in `docs/sources.md`. The claim is here so an edit stops; follow the pointer before
+changing the rule.
+
+- **A source is a host-side feed, never a wire change.** No message on the node bus or the host
+  link exists for one, and no firmware version moves. → `docs/sources.md` § "What a source is"
+- **A source never blocks on the feed.** A full feed drops the sighting and counts it: a blocked
+  push stalls the platform's scanner. A sighting older than the feed's limit when the engine takes
+  it, 5 s unless a bench widened it, is refused and counted, since it is placed where the host is
+  then. The wait in the feed counts. `rx_at` is that moment, never the time it was heard. → `docs/sources.md` § "The feed"
+- **A sighting reaches the store only through the engine**, as `Event::Source`. That is what
+  orders it against a stop, drops an excluded SSID before it is recorded, places it and
+  deduplicates it. A feed that wrote to the store would skip all four.
+  → `docs/sources.md` § "Through the engine"
+- **No excluded SSID is recorded from any source.** → `docs/sources.md` § "Through the engine";
+  AGENTS.md § "Invariants that are easy to break" for the log's half of the rule
+- **Host deduplication is the node's rule, per source**: 1,024 addresses, an entry that expires
+  60 s after its address was last recorded, a markedly stronger sighting recorded at once, and
+  the oldest-inserted entry evicted. It also records a placed sighting when none in the window
+  was, and one carrying a name or identifier none had, which the export relies on. Two sources
+  never deduplicate each other. → `docs/sources.md` § "Deduplication",
+  `crates/wartui-proto/src/dedup.rs` `//!`
+- **A host source writes no `slot` and no `raw_body`.** `slot` names a node, and `raw_body` is a
+  node record that wartui's decoder can read again. → `docs/sources.md` § "In the store"
+- **A band is read from `freq_mhz`, never from a channel number alone.** A 6 GHz channel number
+  is also a 2.4 or 5 GHz one. A NULL frequency is no known band. That binds the export's columns and bands and the engine's
+  per-channel count. → `docs/sources.md` § "In the store"
+- **A new kind of sighting gets a table and a feed variant of its own**, never columns on
+  `observation` and never a `RecordKind` value, which is the node bus's.
+  → `docs/sources.md` § "Kinds of sighting"
+- **A host source stores the node's `AuthMode` tokens**, never a platform's own security string:
+  the export quotes the stored text. → `docs/sources.md` § "Kinds of sighting"
+- **A capture takes Bluetooth from one place, in a run started with Bluetooth.** The scan type
+  holds for the run. The engine's configuration holds the choice, so a
+  reconnect cannot turn the fleet's back on. The fleet gives Bluetooth up only to a source whose
+  `Running` state has reached the engine, and takes it back when the source stops, waits too long
+  or goes silent.
+  → `docs/sources.md` § "Bluetooth"

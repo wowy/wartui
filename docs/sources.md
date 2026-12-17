@@ -1,0 +1,192 @@
+# Sighting sources
+
+A capture takes sightings from the fleet's nodes, and from other receivers on the host: the
+WiFi Pineapple Pager's radios and a phone's. Each is a source. This is the design every source is
+built against, and issue #744 lists the work that builds it.
+
+A source adds what the nodes cannot hear, such as 6 GHz Wi-Fi, or takes a job from them, such as
+Bluetooth, which otherwise costs the fleet a whole node.
+
+## What a source is
+
+- **A source is a host-side feed.** It runs on the host, beside the link to the device. Nothing
+  on the node bus or the host link changes for one, and no firmware version moves.
+- **A capture still needs a device.** A source adds to a capture and never starts one.
+- **A front end owns its sources.** The Pager app owns the Pager's, and the phone app the phone's.
+  `wartui-core` knows only the feed. A source starts when the run's scan starts and stops when
+  it stops.
+- **The fleet is a source too**, the one every capture has. Its sightings arrive over the link,
+  not through a feed.
+
+## The feed
+
+`wartui_core::source::SightingFeed` takes typed sightings from a source. It follows
+`wartui_core::feed::FixFeed`, which takes a phone's fixes the same way.
+
+- **It is bounded and never blocks.** A push that finds it full drops the sighting and counts it.
+  A platform delivers results on a thread of its own choosing, and a stalled one would stall the
+  platform's scanner.
+- **A sighting carries the time it was heard**, on the host's clock. A platform redelivers cached
+  results, so arrival says nothing about when a network was heard. An adapter whose platform
+  stamps another clock derives the time from the result's age.
+- **A sighting older than the feed's limit when the engine takes it is refused, and counted.** A
+  sighting is placed where the host is at that moment, so its age is its position error. The limit
+  is 5 s, about 150 m at highway speed. One stamped ahead of the clock is taken as heard then.
+- **The age is measured where the sighting is placed**, against the time the event carries, so
+  the wait in the feed counts toward it. The feed refuses an old sighting at the push too, which
+  only saves the queue: the engine's check is the rule.
+- **A source may widen its feed's limit only on a bench's figures**, as `FixFeed` takes its gap
+  per feed. A platform that delivers a whole scan at its end stamps the first channel seconds
+  before the last, and a limit under the scan's length refuses part of every scan. Each source's
+  issue measures its results' ages before it keeps 5 s.
+- **The heard time only gates the limit.** It is not stored: a row's `rx_at` is when the engine
+  took it, as a node's is, so a row's time and position are of one moment.
+- **The feed names no platform type**, no `rusqlite` and no `async`, so it compiles for a phone
+  and tests against an invented clock.
+
+## Through the engine
+
+The runtime drains each feed and hands the engine an `Event::Source`, carrying one source's
+sightings. A sighting never goes from a feed to the store directly.
+
+- **The engine stays pure.** It reads no feed and no clock. `runtime::drive` does both.
+- **A sighting is ordered against the run.** The engine records a source's sighting only while
+  the run wants a scan, so nothing is recorded after a stop.
+- **An excluded SSID is never captured, from any source.** The engine drops it before it counts
+  or is recorded, as it does a node's.
+- **The engine places it**, through the capture's `PositionChain`, as it places a node's.
+- **A count by channel takes the frequency.** A 6 GHz sighting never counts toward the 2.4 or
+  5 GHz channel that shares its number.
+- **Counts are kept per source**: sightings, and what the feed dropped or refused. They reach
+  every front end through the snapshot.
+
+## Deduplication
+
+A node deduplicates what it hears before it reports. A platform's scanner does not: it reports
+an access point at each scan and an advertiser at each advertisement. The engine deduplicates a
+host source's sightings by the node's rule (`wartui_proto::dedup`), so every source's rows mean
+the same thing.
+
+- **Each source has a table of 1,024 addresses.** An address in it was recorded, and is
+  suppressed.
+- **An entry expires 60 s after its address was last recorded.** The next sighting of it is
+  recorded. Issue #758 gives the node the same figure.
+- **A sighting markedly stronger than any recorded for its address is recorded at once**: 5 dB
+  for Wi-Fi and 10 dB for Bluetooth, the node's margins. The export writes the strongest
+  sighting's position, so a host driving toward a network has a better one to offer.
+- **A full table evicts its oldest-inserted entry**, as the node's ring does. An evicted address
+  is recorded at its next sighting, so a busy neighborhood turns the table over faster than the
+  timer.
+- **Two sources never deduplicate each other.** Which source heard a network is what the capture
+  is asked.
+- **A stop empties every table**, as it empties a node's ring, so a capture starts with nothing
+  recorded.
+
+The host knows two things a node does not, and each records a sighting the rule above would
+suppress:
+
+- **A placed sighting, when none recorded for its address in the window was placed.** The export
+  writes a network only from a placed sighting, and ranks placed above stronger. Signal alone
+  would drop the only placed sighting of a network first heard before a fix.
+- **A sighting carrying an SSID, a roaming consortium or a manufacturer identifier that none
+  recorded for its address has.** A hidden network names itself only in some frames, and an
+  advertiser only in some advertisements, and the export fills a winner's blank column from the
+  window's other rows. A node's pending buffer merges these before it reports.
+
+The fleet's sightings pass through no host deduplication.
+
+## Kinds of sighting
+
+- **`RecordKind` is the node bus's, and stays Wi-Fi and BLE.** The feed has a sighting type of its
+  own on the host, and its Wi-Fi and Bluetooth sightings are stored as the same `wifi` and `ble`
+  the nodes' are.
+- **A Wi-Fi sighting's security is the node's `AuthMode` token**, the vocabulary
+  `wartui_proto::beacon` writes, since the export quotes the stored text into the row. Each
+  adapter maps its platform's description onto it, and a mode the vocabulary lacks takes
+  `[UNDEFINED]`, as the node gives OWE. A platform's own string is never stored.
+- **A new kind adds a feed variant and a table of its own.** A Meshtastic or Meshcore node, or an
+  aircraft heard over ADS-B, is not a network: it has no BSSID, security or channel. It never adds
+  columns to `observation`, and never a `RecordKind` value. Its source is still a `source` row.
+
+## In the store
+
+| Table | Column | Holds |
+|---|---|---|
+| `source` | `id` | The key `observation.source` names |
+| | `kind` | Who heard it: `fleet`, `pager`, `phone` or `sim` |
+| | `radio` | With what: `wifi` or `bluetooth`. NULL for the fleet, whose nodes do both |
+| | `name` | What the source calls itself, such as the interface or the phone's model |
+| | `capabilities` | What it reported it can do, as text, such as its bands |
+| | `first_seen` | When the capture first heard from it |
+| `observation` | `source` | The row's source. Never NULL |
+| | `slot` | The node's slot, for the fleet's rows. NULL for any other source |
+| | `channel` | The channel number within its band, 0 for Bluetooth. It names no band |
+| | `freq_mhz` | The center frequency a Wi-Fi sighting was heard on. NULL for Bluetooth, and for a node's row whose channel is not in the scan table |
+| | `raw_body` | A node record's own bytes. NULL for any other source |
+
+- **The fleet is one `source` row.** `observation.slot` and the `node` table already name the
+  node.
+- **A band is read from `freq_mhz`, never from a channel number alone.** A 6 GHz channel number
+  is also a 2.4 or 5 GHz one. A host source's Wi-Fi row always carries the frequency. A node's
+  carries the scan table's for the channel it reported, and NULL for channel 0 or a channel
+  outside the table, which a reader takes as no known band. Every reader that asks the scan table about a row's channel asks by
+  frequency instead: the export's `Channel` and `Frequency` columns and its bands, and the
+  engine's per-channel count.
+- **`raw_body` is for a re-parse by wartui's own decoder**, so only a node's record goes there.
+  Bytes in another format would be misread as one.
+- **`rx_at` is when the engine took the sighting**, for every source.
+- The change moves `store::SCHEMA_VERSION` once.
+
+## What a source says about itself
+
+A source reports its state as plain data, and each front end words it
+(`.claude/rules/operator-text.md`):
+
+| State | Meaning |
+|---|---|
+| Off | The operator has not turned it on |
+| Running | It is delivering sightings |
+| Waiting | The platform is holding it back, as Android does a Wi-Fi scan asked for too often |
+| Radio off | The radio, or a service its scan needs, is switched off, or its scan fails to start |
+| Refused | The platform denied it, as with a permission not granted |
+| Absent | The host has no such radio |
+
+**A source's state reaches the engine as an event.** The adapter reports each change to its
+feed, and its state again at least every 10 s. The runtime hands the engine an
+`Event::SourceState` for a change, and for a source that has reported nothing for 30 s, which
+the engine takes as stopped: an adapter whose thread died says nothing. The snapshot carries the
+state to every front end.
+
+A screen names a source as the operator knows it, "phone Wi-Fi" or "Pager Bluetooth", never by an
+API or a chip.
+
+## Bluetooth
+
+A capture takes Bluetooth from one place: the fleet, or a host source. Two at once would cost
+the fleet a node and add little.
+
+- **A run's scan type is picked at its start and holds for the run**: Wi-Fi, or Wi-Fi and
+  Bluetooth. An operator who wants the other stops the capture and starts it again. A host source
+  takes Bluetooth only in a run started with it, and a run started on Wi-Fi alone runs no
+  Bluetooth source.
+- **Who has Bluetooth is the engine's configuration, not one request to the fleet.** The engine
+  holds that a host source may take the run's Bluetooth, as it holds `start_bluetooth`. One
+  request would not hold: the engine adopts what a device reports at a reconnect.
+- **The fleet gives Bluetooth up only to a source that is running.** A Wi-Fi and Bluetooth run
+  starts with the fleet scanning Bluetooth. When the source's state reaches the
+  engine as `Running`, the engine asks the fleet for Wi-Fi alone, and does so at every restart
+  and reconnect while the source has the job. A source that is off, refused, absent, has its
+  radio off or has only ever waited takes nothing, so a denied permission never leaves a capture
+  with no Bluetooth.
+- **A source that stops running gives Bluetooth back**, and the fleet scans it again. So does one that has been `Waiting` for 60 s: a throttled scanner keeps the
+  job through a short hold, not a long one.
+- **A change of hands replans the fleet, so it is held down.** After giving Bluetooth back, the
+  engine lets the source take it again only once it has been `Running` for 60 s.
+
+The three figures, 10 s, 30 s and 60 s, are the design's defaults. The issue that builds the first
+Bluetooth source benches them.
+
+## In the export
+
+Every source competes for a network's best signal and position. A network only a host source
+heard is exported. Totals are kept per source beside the per-slot ones.

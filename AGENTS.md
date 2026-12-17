@@ -26,6 +26,8 @@ Where the prose lives:
 - `docs/wardrive-esp.md` — the WardriveESP service the bridge offers a phone app: what it
   implements and how the fleet maps onto it. `docs/vendor/wardrive-esp/` holds the protocol
   document it is written from, unmodified, with its license and provenance. Never edit that copy.
+- `docs/sources.md` — the receivers a capture takes sightings from beside its nodes, such as a
+  phone's or the Pager's radios: the feed, deduplication and what the store keeps per source.
 - `docs/*-findings.md` — what each bench actually measured, and why several invariants
   below exist. `phase-N` are the fleet's, and the rest are named for what was measured.
 - `docs/architecture.md` — every crate and firmware, module by module. Read a crate's entry
@@ -249,6 +251,7 @@ its `paths` name the files.
 | Firmware | the P4's cores, SD log and I2C, a node's radio, resets | `.claude/rules/firmware.md` |
 | Held dependencies | `trouble-host`, the `esp-radio` set, `colorgrad` | `.claude/rules/dependencies.md` |
 | The Pager | its Bluetooth adapter | `.claude/rules/pager.md` |
+| Sighting sources | a phone's or the Pager's radios as sources: the feed, deduplication, the store's shape | `.claude/rules/sources.md` |
 | Operator text | how a failure is worded on each front end, and where an error's own text goes | `.claude/rules/operator-text.md` |
 
 ## Conventions
