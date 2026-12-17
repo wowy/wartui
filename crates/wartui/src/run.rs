@@ -123,6 +123,11 @@ pub struct Args {
     #[arg(long)]
     record_raw: bool,
 
+    /// Leave a node that goes deaf on a channel as it is, rather than power-cycle it once. For a
+    /// bench that measures deaf nodes.
+    #[arg(long)]
+    pub(crate) keep_deaf: bool,
+
     /// A note about this run, stored with the capture.
     #[arg(long)]
     notes: Option<String>,
@@ -287,6 +292,7 @@ pub async fn run(args: Args) -> Result<()> {
         bluetooth: false,
         wait_for_fix,
         record_raw: args.record_raw,
+        recover_deaf: !args.keep_deaf,
         excluded_ssids: config.excluded_ssids.clone(),
         gps_rate_hz,
         gps_aid_dir,

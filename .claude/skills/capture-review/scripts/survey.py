@@ -38,7 +38,7 @@ NOT_FAULTS = ("power_on", "external")
 
 # Mirrors store::SCHEMA_VERSION in crates/wartui-core/src/store.rs. The survey reads this shape
 # only, as the store does.
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 
 # Mirrors plan::MAX_NODES in crates/wartui-proto/src/plan/mod.rs.
 MAX_NODES = 14
@@ -141,6 +141,10 @@ FEW_FRAMES = 50
 # above the fleet's median for that band is flagged. A C5 reads about -95 to -97 dBm, steady to a
 # dB for one node and channel.
 NF_RAISED_DB = 6
+
+# A restart this soon after a `power_cycle` row's `done` answer for its slot, in ms, is that cycle's.
+# The answer comes once the node is powered again, and its first heartbeat follows within a beat.
+CYCLE_RESTART_MS = 30_000
 
 # Mirrors node::ASSIGNED_BEAT_MS in crates/wartui-proto/src/node.rs. A listen row covers the
 # dwells since the node's previous heartbeat, so it spans the beat before its rx_at.
@@ -680,6 +684,15 @@ def heartbeats(db, ctx):
                 f"AS gap FROM heartbeat WHERE {node_sql} ORDER BY gap DESC LIMIT 10",
             )
     restarts = sorted(ctx.get("restarts", []))
+    # A restart a power-cycle answered for is that cycle's, named by who asked, not a fault.
+    cycled = []
+    for r in restarts:
+        reason = cycle_reason(ctx, r[1], r[0])
+        if reason is not None:
+            cycled.append(r)
+            why = "the run's, for a deaf channel" if reason == "deaf" else "the operator's"
+            print(f"  restart near {rel(r[0])}: {label(r[1])} power-cycled ({why})")
+    restarts = [r for r in restarts if r not in cycled]
     groups = []
     for r in restarts:
         if groups and r[0] - groups[-1][-1][0] <= 30_000:
@@ -1812,6 +1825,70 @@ def listen_tally(db):
     return out
 
 
+def power_cycles(db):
+    """Each `done` answer to a power-cycle, as (rx_at, slot, reason), oldest first."""
+    if "power_cycle" not in db.tables:
+        return []
+    return db.q("SELECT rx_at, slot, reason FROM power_cycle WHERE outcome = 'done' ORDER BY rx_at")
+
+
+def cycle_reason(ctx, slot, at):
+    """Who asked for the power-cycle `slot`'s restart at `at` came from, or None for a restart no
+    cycle explains."""
+    for rx, s, reason in ctx.get("power_cycles", []):
+        if s == slot and 0 <= at - rx <= CYCLE_RESTART_MS:
+            return reason
+    return None
+
+
+def deaf(db, ctx):
+    """What the run judged deaf as it ran, and each power-cycle it or the operator asked for."""
+    section("deaf pairs and power-cycles")
+    recover = db.one("SELECT v FROM kv WHERE k = 'capture.recover_deaf'")
+    print(f"  recover deaf nodes: {recover if recover is not None else 'not recorded'}")
+    pairs = db.q("SELECT rx_at, slot, channel, dwells, frames, weakest_rssi, action FROM deaf_pair "
+                 "ORDER BY rx_at")
+    cycles = db.q("SELECT rx_at, slot, outcome, reason FROM power_cycle ORDER BY rx_at")
+    if not pairs and not cycles:
+        print("  none judged deaf and none power-cycled")
+        return
+    for rx, slot, channel, dwells, frames, weakest, action in pairs:
+        if not wanted(ctx, slot):
+            continue
+        weakest = "-" if weakest is None else f"{weakest} dBm"
+        print(f"  {rel(rx)}  {named(slot)} deaf on {channel}: weakest {weakest} over {dwells:,} "
+              f"dwells, {frames:,} frames; asked {action}")
+    for rx, slot, outcome, reason in cycles:
+        if wanted(ctx, slot):
+            print(f"  {rel(rx)}  {named(slot)} power-cycle {outcome} ({reason})")
+    asked = {(r[1], r[0]) for r in cycles if r[3] == "deaf" and r[2] == "done"}
+    for slot in sorted({s for s, _ in asked}):
+        cycled_at = min(rx for s, rx in asked if s == slot)
+        again = [p for p in pairs if p[1] == slot and p[0] > cycled_at]
+        if again:
+            channels = ", ".join(str(p[2]) for p in again)
+            flag("WARN", "floor",
+                 f"{named(slot)} deaf on {channels} again after the run's power-cycle at "
+                 f"{rel(cycled_at)}",
+                 f"SELECT * FROM deaf_pair WHERE slot='{slot}'; "
+                 f"SELECT * FROM power_cycle WHERE slot='{slot}'")
+        else:
+            flag("INFO", "floor",
+                 f"{named(slot)} was power-cycled at {rel(cycled_at)} for a deaf channel and was "
+                 "not judged deaf after it",
+                 f"SELECT * FROM deaf_pair WHERE slot='{slot}'")
+    failed = [c for c in cycles if c[3] == "deaf" and c[2] != "done"]
+    for rx, slot, outcome, _ in failed:
+        flag("WARN", "floor",
+             f"{named(slot)} was not power-cycled for a deaf channel at {rel(rx)}: {outcome}",
+             f"SELECT * FROM power_cycle WHERE slot='{slot}'")
+    kept = [p for p in pairs if p[6] == "none" and not any(s == p[1] for s, _ in asked)]
+    for rx, slot, channel, *_ in kept:
+        flag("WARN", "floor",
+             f"{named(slot)} judged deaf on {channel} at {rel(rx)} and left deaf",
+             f"SELECT * FROM deaf_pair WHERE slot='{slot}' AND channel={channel}")
+
+
 def listen_lives(db, ctx):
     """(slot, channel) -> that node's listen rows split at its restarts, oldest first: one
     (start, end, dwells, frames, weakest) per life, `start` the restart that began it and `end`
@@ -2712,6 +2789,8 @@ def main():
     ctx["supply_losses"] = supply_losses(db)
     ctx["supply_reported"] = bool(
         db.one("SELECT COUNT(*) FROM bridge_status WHERE supply_lost IS NOT NULL"))
+    # The power-cycles answered, read early so heartbeats() can name one as a restart's cause.
+    ctx["power_cycles"] = power_cycles(db)
     nodes(db, ctx)
     heartbeats(db, ctx)
     assignments(db, ctx)
@@ -2723,6 +2802,7 @@ def main():
     gps(db, ctx)
     channel_yield(db, ctx)
     floor(db, ctx)
+    deaf(db, ctx)
     raw_frames(db, ctx)
     uploads(db, ctx)
     if args.log:

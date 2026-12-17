@@ -20,7 +20,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
-use wartui_app::view::{Fault, Note, RejectsFrom, SourceRow, View};
+use wartui_app::view::{Fault, Note, RejectsFrom, SourceRow, View, listed_channels};
 use wartui_core::engine::WriteFailure;
 use wartui_core::source::SourceState;
 use wartui_proto::link::HOST_SILENCE_SECS;
@@ -153,6 +153,9 @@ pub(super) fn note_line(note: &Note) -> String {
         Note::BridgeMinorApart { bridge, host, older } => {
             format!("  {}", minor_apart_text(*bridge, *host, *older))
         }
+        Note::DeafCycled { node, channels } => {
+            format!("  {node} was deaf on {}; power-cycled", listed_channels(channels))
+        }
     }
 }
 
@@ -215,6 +218,14 @@ fn fault_line(fault: &Fault) -> String {
             let times = if *times > 1 { format!(" (×{times})") } else { String::new() };
             format!("{node} restarted: {cause}{times}")
         }
+        Fault::StillDeaf { node, channels, cycled: true } => format!(
+            "{node} still deaf on {} after a power-cycle; select it and press p",
+            listed_channels(channels)
+        ),
+        Fault::StillDeaf { node, channels, cycled: false } => format!(
+            "{node} deaf on {}; select it and press p to power-cycle it",
+            listed_channels(channels)
+        ),
     }
 }
 
@@ -463,6 +474,8 @@ mod tests {
             Fault::BridgeDropped { frames: 1 },
             Fault::FanStopped { duty_pct: 40 },
             Fault::NodeRestarted { node: "N4".to_owned(), cause: ResetCause::Brownout, times: 2 },
+            Fault::StillDeaf { node: "N10".to_owned(), channels: vec![48, 64], cycled: true },
+            Fault::StillDeaf { node: "N10".to_owned(), channels: vec![48], cycled: false },
         ];
         let standings = [
             Standing::Same,
@@ -516,6 +529,7 @@ mod tests {
             Note::UsbHoldsBridge,
             Note::BridgeMinorApart { bridge: host, host, older: End::Bridge },
             Note::BridgeMinorApart { bridge: host, host, older: End::Host },
+            Note::DeafCycled { node: "N10".to_owned(), channels: vec![48] },
         ];
         lines.extend(notes.iter().map(note_line));
         for line in lines {
@@ -523,6 +537,27 @@ mod tests {
             assert_eq!(crate::text::jargon_in(&line), None, "{line}");
         }
         assert!(wartui_bridge::NO_FIRMWARE_P4.ends_with(wartui_bridge::RECOVERY_ADDRESS));
+    }
+
+    #[test]
+    fn fault_line_names_node_channels_and_key_when_node_is_still_deaf() {
+        let still = Fault::StillDeaf { node: "N10".to_owned(), channels: vec![48], cycled: true };
+        assert_eq!(
+            fault_line(&still),
+            "N10 still deaf on 48 after a power-cycle; select it and press p"
+        );
+        let kept =
+            Fault::StillDeaf { node: "N12".to_owned(), channels: vec![48, 64], cycled: false };
+        assert_eq!(
+            fault_line(&kept),
+            "N12 deaf on 48, 64; select it and press p to power-cycle it"
+        );
+    }
+
+    #[test]
+    fn note_line_says_why_node_restarted_when_run_cycled_it_for_deafness() {
+        let note = Note::DeafCycled { node: "N10".to_owned(), channels: vec![48] };
+        assert_eq!(note_line(&note), "  N10 was deaf on 48; power-cycled");
     }
 
     #[test]

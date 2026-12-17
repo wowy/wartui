@@ -14,18 +14,19 @@ use wartui_bridge::{BridgeCore, BridgeInfo, DisconnectCause, LinkEvent, USB_TOOK
 use wartui_core::ActionBatch;
 use wartui_core::aid::{AidFiles, SavedAid, SavedPosition};
 use wartui_core::engine::{
-    AidAction, AidEvent, Command, Counters, DUMP_AFTER_FIX, DUMP_EVERY, DUMP_GIVE_UP, EngineConfig,
-    Event, FleetEngine, HostSample, NO_CARRIER, NodeState, NodeView, Now, POSITION_ACC_M,
-    StopReason, StorePeaks, StoreStats, TIME_ACC, WriteFailure, board_text, power_cycled_text,
-    sd_formatted_text,
+    AidAction, AidEvent, Command, Counters, DEAF_FLOOR_2GHZ, DEAF_FLOOR_5GHZ, DEAF_MIN_DWELLS,
+    DEAF_MIN_FRAMES, DUMP_AFTER_FIX, DUMP_EVERY, DUMP_GIVE_UP, DeafCycle, EngineConfig, Event,
+    FleetEngine, HostSample, NO_CARRIER, NodeState, NodeView, Now, POSITION_ACC_M, StopReason,
+    StorePeaks, StoreStats, TIME_ACC, Verdict, WriteFailure, board_text, power_cycled_text,
+    sd_formatted_text, verdict,
 };
 use wartui_core::feed::{FeedLoss, FixFeed, LocationFix, Pushed};
 use wartui_core::gps::{Gps, GpsStatus};
 use wartui_core::health::Health;
 use wartui_core::position::{DEFAULT_MAX_AGE, PositionChain, PositionSource, StandDown, Tier};
 use wartui_core::record::{
-    BatchGap, BridgeStatusSeen, HostLink, HostStatus, Listen, NodePanic, NodeSeen, Origin, Record,
-    ShareChange, SourceId, SourceKind,
+    BatchGap, BridgeStatusSeen, CycleReason, DeafAction, DeafPair, HostLink, HostStatus, Listen,
+    NodePanic, NodeSeen, Origin, PowerCycled, Record, ShareChange, SourceId, SourceKind,
 };
 use wartui_core::space::{RESERVE, WARN};
 use wartui_core::ubx::{
@@ -6404,4 +6405,472 @@ fn engine_drops_setting_command_when_bridge_is_incompatible() {
         "{sent:?}"
     );
     assert!(sent.contains(&&HostToBridge::StartScan { bluetooth: true }), "{sent:?}");
+}
+
+// ---------------------------------------------------------------------------
+// A node deaf on a channel: judged from its `Listen` records, and power-cycled once.
+// ---------------------------------------------------------------------------
+
+/// One channel's counts in a `Listen`.
+fn heard(channel: u8, dwells: u16, frames: u32, weakest: i8) -> ListenChannel {
+    ListenChannel {
+        channel,
+        dwells,
+        frames,
+        beacons: 0,
+        weakest_rssi: Some(weakest),
+        noise_floor_min: Some(-97),
+        noise_floor_max: Some(-92),
+    }
+}
+
+/// `src`'s `Listen` carrying `channels`.
+fn listening(src: Mac, channels: &[ListenChannel]) -> Event {
+    let mut body = [0; LISTEN_MAX];
+    let len = ListenMsg::encode_into(src, channels.iter().copied(), &mut body).expect("fits");
+    rx(src, UpType::Listen, &body[..len])
+}
+
+/// A capture's engine under `config`, its scan running on a 14-node carrier, with [`NODE`]
+/// heartbeating.
+fn scanning_with(config: EngineConfig, clock: &Clock) -> FleetEngine {
+    let mut engine = FleetEngine::new(config, clock.at(0));
+    engine.handle(connected_board(OTHER, NodeBoard::Carrier14), clock.at(0));
+    engine.handle(scan_status(ScanMode::Stopped), clock.at(0));
+    engine.handle(heartbeat(NODE, 1), clock.at(1));
+    engine
+}
+
+/// A capture that power-cycles deaf nodes, its scan running.
+fn recovering(clock: &Clock) -> FleetEngine {
+    let config = EngineConfig { auto_start: true, recover_deaf: true, ..EngineConfig::default() };
+    scanning_with(config, clock)
+}
+
+/// The power-cycles a batch asks for.
+fn cycles(batch: &ActionBatch) -> Vec<Slot> {
+    batch
+        .bulk
+        .iter()
+        .chain(&batch.urgent)
+        .filter_map(|cmd| match cmd {
+            HostToBridge::PowerCycle { slot } => Some(*slot),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The deaf pairs a batch records.
+fn deaf_pairs(batch: &ActionBatch) -> Vec<DeafPair> {
+    batch
+        .records
+        .iter()
+        .filter_map(|record| match record {
+            Record::DeafPair(pair) => Some(*pair),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The power-cycle answers a batch records.
+fn cycle_answers(batch: &ActionBatch) -> Vec<PowerCycled> {
+    batch
+        .records
+        .iter()
+        .filter_map(|record| match record {
+            Record::PowerCycle(cycled) => Some(*cycled),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The bridge's answer to a power-cycle of `slot`.
+fn power_cycled(slot: Slot, outcome: PowerOutcome) -> Event {
+    Event::Link(LinkEvent::Message(BridgeToHost::PowerCycled { slot, outcome }))
+}
+
+#[test]
+fn engine_flags_deaf_pair_when_5ghz_weakest_frame_is_at_the_floor() {
+    let clock = Clock::new();
+    let mut engine = recovering(&clock);
+
+    let batch = engine.handle(listening(NODE, &[heard(48, 1_000, 50, -85)]), clock.at(2));
+
+    assert_eq!(node_at(&engine, NODE).deaf_channels(), [48]);
+    assert_eq!(cycles(&batch), [slot_of(NODE)]);
+}
+
+#[test]
+fn engine_flags_deaf_pair_when_2ghz_weakest_frame_is_at_the_floor() {
+    let clock = Clock::new();
+    let mut engine = recovering(&clock);
+
+    let batch = engine.handle(listening(NODE, &[heard(6, 1_000, 50, -91)]), clock.at(2));
+
+    assert_eq!(node_at(&engine, NODE).deaf_channels(), [6]);
+    assert_eq!(cycles(&batch), [slot_of(NODE)]);
+}
+
+#[test]
+fn engine_judges_pair_healthy_when_weakest_frame_is_below_the_floor() {
+    let clock = Clock::new();
+    let mut engine = recovering(&clock);
+
+    let batch = engine.handle(
+        listening(NODE, &[heard(6, 1_000, 50, -92), heard(48, 1_000, 50, -86)]),
+        clock.at(2),
+    );
+
+    let node = node_at(&engine, NODE);
+    assert!(node.deaf_channels().is_empty());
+    for channel in [6, 48] {
+        let pair = node.deaf.pair(channel).expect("in the table");
+        assert_eq!(pair.verdict, Some(Verdict::Healthy), "{channel}");
+    }
+    assert!(cycles(&batch).is_empty() && deaf_pairs(&batch).is_empty());
+}
+
+#[test]
+fn engine_leaves_pair_unjudged_when_dwells_are_one_short() {
+    let clock = Clock::new();
+    let mut engine = recovering(&clock);
+
+    let batch = engine.handle(listening(NODE, &[heard(48, 999, 500, -60)]), clock.at(2));
+
+    let node = node_at(&engine, NODE);
+    assert_eq!(node.deaf.pair(48).expect("in the table").verdict, None);
+    assert!(cycles(&batch).is_empty());
+}
+
+#[test]
+fn engine_leaves_pair_unjudged_when_frames_are_one_short() {
+    let clock = Clock::new();
+    let mut engine = recovering(&clock);
+
+    let batch = engine.handle(listening(NODE, &[heard(48, 5_000, 49, -60)]), clock.at(2));
+
+    assert_eq!(node_at(&engine, NODE).deaf.pair(48).expect("in the table").verdict, None);
+    assert!(cycles(&batch).is_empty());
+}
+
+#[test]
+fn engine_leaves_quiet_channel_unjudged_when_it_hears_few_frames() {
+    // Channel 120 can go thousands of dwells on a handful of strong frames, and one with no frame
+    // has no weakest at all. Neither is a deaf node.
+    let clock = Clock::new();
+    let mut engine = recovering(&clock);
+    let silent = ListenChannel { frames: 0, weakest_rssi: None, ..heard(144, 3_000, 0, 0) };
+
+    let batch = engine.handle(listening(NODE, &[heard(120, 3_000, 4, -60), silent]), clock.at(2));
+
+    let node = node_at(&engine, NODE);
+    for channel in [120, 144] {
+        assert_eq!(node.deaf.pair(channel).expect("in the table").verdict, None, "{channel}");
+    }
+    assert!(cycles(&batch).is_empty() && deaf_pairs(&batch).is_empty());
+}
+
+#[test]
+fn engine_flags_deaf_pair_when_listens_add_up_to_the_guard() {
+    let clock = Clock::new();
+    let mut engine = recovering(&clock);
+
+    let first = engine.handle(listening(NODE, &[heard(48, 600, 30, -70)]), clock.at(2));
+    let second = engine.handle(listening(NODE, &[heard(48, 400, 20, -80)]), clock.at(7));
+
+    assert!(cycles(&first).is_empty());
+    assert_eq!(cycles(&second), [slot_of(NODE)]);
+    let pair = deaf_pairs(&second);
+    assert_eq!(pair.len(), 1);
+    assert_eq!((pair[0].dwells, pair[0].frames, pair[0].weakest_rssi), (1_000, 50, Some(-80)));
+}
+
+#[test]
+fn engine_keeps_first_verdict_when_a_weaker_frame_arrives_later() {
+    // The weakest frame only falls, so a healthy pair stays healthy; a deaf one is not cleared
+    // by a weak frame either, since its life's verdict is settled.
+    let clock = Clock::new();
+    let mut engine = recovering(&clock);
+    engine.handle(listening(NODE, &[heard(48, 1_000, 50, -80)]), clock.at(2));
+
+    engine.handle(listening(NODE, &[heard(48, 10, 5, -95)]), clock.at(7));
+
+    assert_eq!(node_at(&engine, NODE).deaf_channels(), [48]);
+}
+
+#[test]
+fn engine_sends_one_power_cycle_when_two_channels_turn_deaf() {
+    let clock = Clock::new();
+    let mut engine = recovering(&clock);
+
+    let batch = engine.handle(
+        listening(NODE, &[heard(36, 1_000, 60, -84), heard(48, 1_000, 60, -70)]),
+        clock.at(2),
+    );
+
+    assert_eq!(cycles(&batch), [slot_of(NODE)]);
+    let pairs = deaf_pairs(&batch);
+    assert_eq!(pairs.iter().map(|pair| pair.channel).collect::<Vec<_>>(), [36, 48]);
+    assert!(pairs.iter().all(|pair| pair.action == DeafAction::PowerCycle), "{pairs:?}");
+    let node = node_at(&engine, NODE);
+    assert_eq!(
+        (node.deaf_cycle, node.deaf_cycled_on.as_slice()),
+        (DeafCycle::Asked, &[36, 48][..])
+    );
+}
+
+#[test]
+fn engine_sends_power_cycle_in_the_listen_batch_when_heartbeat_comes_first() {
+    // The node's heartbeat and its `Listen` arrive together. The ask rides the `Listen`'s batch,
+    // ordered behind the heartbeat as an operator's command would be.
+    let clock = Clock::new();
+    let mut engine = recovering(&clock);
+
+    let beat = engine.handle(heartbeat(NODE, 2), clock.at(6));
+    let listen = engine.handle(listening(NODE, &[heard(48, 1_000, 50, -80)]), clock.at(6));
+
+    assert!(cycles(&beat).is_empty());
+    assert_eq!(listen.bulk, [HostToBridge::PowerCycle { slot: slot_of(NODE) }]);
+    assert_eq!(listens(&listen).len(), 1, "the record is stored as ever");
+}
+
+#[test]
+fn engine_sends_no_power_cycle_when_recovery_is_off() {
+    let clock = Clock::new();
+    let config = EngineConfig { auto_start: true, ..EngineConfig::default() };
+    let mut engine = scanning_with(config, &clock);
+
+    let batch = engine.handle(listening(NODE, &[heard(48, 1_000, 50, -80)]), clock.at(2));
+
+    assert!(cycles(&batch).is_empty());
+    assert_eq!(node_at(&engine, NODE).deaf_channels(), [48], "still judged, for the view");
+    let pairs = deaf_pairs(&batch);
+    assert_eq!(pairs.iter().map(|pair| pair.action).collect::<Vec<_>>(), [DeafAction::None]);
+}
+
+#[test]
+fn engine_sends_no_power_cycle_when_it_drives_no_capture() {
+    // A watch starts no scan, so it never cycles a node, whatever its configuration says.
+    let clock = Clock::new();
+    let config = EngineConfig { recover_deaf: true, ..EngineConfig::default() };
+    let mut engine = scanning_with(config, &clock);
+
+    let batch = engine.handle(listening(NODE, &[heard(48, 1_000, 50, -80)]), clock.at(2));
+
+    assert!(cycles(&batch).is_empty());
+    assert!(!EngineConfig::default().recover_deaf, "off unless a capture turns it on");
+}
+
+#[test]
+fn engine_sends_no_power_cycle_when_scan_has_not_started() {
+    let clock = Clock::new();
+    let config = EngineConfig {
+        auto_start: true,
+        recover_deaf: true,
+        wait_for_fix: true,
+        ..EngineConfig::default()
+    };
+    let mut engine = scanning_with(config, &clock);
+
+    let batch = engine.handle(listening(NODE, &[heard(48, 1_000, 50, -80)]), clock.at(2));
+
+    assert!(cycles(&batch).is_empty());
+}
+
+#[test]
+fn engine_sends_no_power_cycle_when_link_is_down() {
+    let clock = Clock::new();
+    let mut engine = recovering(&clock);
+    engine.handle(disconnected("unplugged"), clock.at(2));
+
+    let batch = engine.handle(listening(NODE, &[heard(48, 1_000, 50, -80)]), clock.at(2));
+
+    assert!(cycles(&batch).is_empty());
+}
+
+#[test]
+fn engine_sends_no_power_cycle_when_device_has_no_carrier() {
+    let clock = Clock::new();
+    let config = EngineConfig { auto_start: true, recover_deaf: true, ..EngineConfig::default() };
+    let mut engine = FleetEngine::new(config, clock.at(0));
+    engine.handle(connected(), clock.at(0));
+    engine.handle(scan_status(ScanMode::Stopped), clock.at(0));
+    engine.handle(heartbeat(NODE, 1), clock.at(1));
+
+    let batch = engine.handle(listening(NODE, &[heard(48, 1_000, 50, -80)]), clock.at(2));
+
+    assert!(cycles(&batch).is_empty());
+}
+
+#[test]
+fn engine_sends_power_cycle_on_a_later_listen_when_the_scan_starts_after_the_verdict() {
+    // A verdict reached before the run's scan starts still asks, once the scan runs.
+    let clock = Clock::new();
+    let config = EngineConfig {
+        auto_start: true,
+        recover_deaf: true,
+        wait_for_fix: true,
+        ..EngineConfig::default()
+    };
+    let mut engine = scanning_with(config, &clock);
+    engine.handle(listening(NODE, &[heard(48, 1_000, 50, -80)]), clock.at(2));
+    engine.handle(Event::Command(Command::StartWithoutFix), clock.at(3));
+
+    let batch = engine.handle(listening(NODE, &[heard(48, 10, 5, -80)]), clock.at(7));
+
+    assert_eq!(cycles(&batch), [slot_of(NODE)]);
+    assert!(deaf_pairs(&batch).is_empty(), "the pair was recorded when it was judged");
+}
+
+#[test]
+fn engine_clears_tally_when_node_restarts() {
+    let clock = Clock::new();
+    let mut engine = recovering(&clock);
+    engine.handle(heartbeat(NODE, 40), clock.at(2));
+    engine.handle(listening(NODE, &[heard(48, 600, 30, -80)]), clock.at(2));
+
+    // The counter falls: a restart, and a new life with nothing heard yet.
+    engine.handle(heartbeat(NODE, 1), clock.at(7));
+    let batch = engine.handle(listening(NODE, &[heard(48, 600, 30, -80)]), clock.at(7));
+
+    let pair = *node_at(&engine, NODE).deaf.pair(48).expect("in the table");
+    assert_eq!((pair.dwells, pair.verdict), (600, None));
+    assert!(cycles(&batch).is_empty());
+}
+
+#[test]
+fn engine_clears_tally_when_another_board_takes_the_slot() {
+    let clock = Clock::new();
+    let mut engine = recovering(&clock);
+    engine.handle(listening(NODE, &[heard(48, 600, 30, -80)]), clock.at(2));
+
+    // Another board in the same slot, after a carrier power cycle.
+    let slot = slot_of(NODE);
+    let other = beat_msg(THIRD, 1);
+    engine.handle(from_slot(slot, UpType::Heartbeat.as_u8(), &other.encode(), 0), clock.at(7));
+    let mut body = [0; LISTEN_MAX];
+    let len = ListenMsg::encode_into(THIRD, [heard(48, 600, 30, -80)], &mut body).expect("fits");
+    engine.handle(from_slot(slot, UpType::Listen.as_u8(), &body[..len], 0), clock.at(7));
+
+    let node = engine.nodes().find(|node| node.slot == slot).expect("the slot");
+    assert_eq!(node.mac, Some(THIRD));
+    assert_eq!(node.deaf.pair(48).expect("in the table").dwells, 600);
+}
+
+#[test]
+fn engine_ignores_listen_when_it_names_another_board_than_the_slots() {
+    let clock = Clock::new();
+    let mut engine = recovering(&clock);
+    let mut body = [0; LISTEN_MAX];
+    let len = ListenMsg::encode_into(THIRD, [heard(48, 1_000, 50, -80)], &mut body).expect("fits");
+
+    let batch = engine
+        .handle(from_slot(slot_of(NODE), UpType::Listen.as_u8(), &body[..len], 0), clock.at(2));
+
+    assert!(node_at(&engine, NODE).deaf_channels().is_empty());
+    assert!(cycles(&batch).is_empty());
+    assert_eq!(listens(&batch).len(), 1, "stored all the same");
+}
+
+#[test]
+fn engine_sends_no_second_power_cycle_when_node_is_deaf_again_after_its_cycle() {
+    let clock = Clock::new();
+    let mut engine = recovering(&clock);
+    engine.handle(heartbeat(NODE, 40), clock.at(2));
+    engine.handle(listening(NODE, &[heard(48, 1_000, 50, -80)]), clock.at(2));
+
+    engine.handle(power_cycled(slot_of(NODE), PowerOutcome::Done), clock.at(3));
+    assert_eq!(node_at(&engine, NODE).deaf_cycle, DeafCycle::Done);
+    assert!(node_at(&engine, NODE).deaf_channels().is_empty(), "a new life");
+    engine.handle(heartbeat(NODE, 1), clock.at(5));
+    let again = engine.handle(listening(NODE, &[heard(48, 1_000, 50, -80)]), clock.at(10));
+
+    assert!(cycles(&again).is_empty());
+    let pairs = deaf_pairs(&again);
+    assert_eq!(pairs.iter().map(|pair| pair.action).collect::<Vec<_>>(), [DeafAction::None]);
+    let node = node_at(&engine, NODE);
+    assert_eq!((node.deaf_channels(), node.deaf_cycle), (vec![48], DeafCycle::Done));
+}
+
+#[test]
+fn engine_counts_failed_answer_as_the_nodes_one_cycle() {
+    let clock = Clock::new();
+    let mut engine = recovering(&clock);
+    engine.handle(listening(NODE, &[heard(48, 1_000, 50, -80)]), clock.at(2));
+
+    engine.handle(power_cycled(slot_of(NODE), PowerOutcome::Failed), clock.at(3));
+    let later = engine.handle(listening(NODE, &[heard(36, 1_000, 50, -80)]), clock.at(7));
+
+    let node = node_at(&engine, NODE);
+    assert_eq!(node.deaf_cycle, DeafCycle::Failed);
+    assert_eq!(node.deaf_channels(), [36, 48], "not switched, so the same life");
+    assert!(cycles(&later).is_empty());
+}
+
+#[test]
+fn engine_records_power_cycle_reason_when_bridge_answers() {
+    let clock = Clock::new();
+    let mut engine = recovering(&clock);
+    engine.handle(heartbeat(OTHER, 1), clock.at(1));
+    engine.handle(listening(NODE, &[heard(48, 1_000, 50, -80)]), clock.at(2));
+
+    let deaf = engine.handle(power_cycled(slot_of(NODE), PowerOutcome::Done), clock.at(3));
+    engine.handle(Event::Command(Command::PowerCycle { slot: slot_of(OTHER) }), clock.at(4));
+    let operator =
+        engine.handle(power_cycled(slot_of(OTHER), PowerOutcome::NotDriven), clock.at(5));
+    // The deaf node's cycle is spent, so a later answer for its slot is the operator's.
+    let again = engine.handle(power_cycled(slot_of(NODE), PowerOutcome::Done), clock.at(6));
+
+    let want = |slot, outcome, reason, at: u64| PowerCycled {
+        rx_at_ms: clock.at(at).unix_ms,
+        slot,
+        outcome,
+        reason,
+    };
+    assert_eq!(
+        cycle_answers(&deaf),
+        [want(slot_of(NODE), PowerOutcome::Done, CycleReason::Deaf, 3)]
+    );
+    assert_eq!(
+        cycle_answers(&operator),
+        [want(slot_of(OTHER), PowerOutcome::NotDriven, CycleReason::Operator, 5)]
+    );
+    assert_eq!(
+        cycle_answers(&again),
+        [want(slot_of(NODE), PowerOutcome::Done, CycleReason::Operator, 6)]
+    );
+}
+
+#[test]
+fn engine_records_deaf_pair_with_its_counts_when_judged() {
+    let clock = Clock::new();
+    let mut engine = recovering(&clock);
+
+    let batch = engine.handle(listening(NODE, &[heard(48, 1_200, 75, -82)]), clock.at(2));
+
+    let want = DeafPair {
+        rx_at_ms: clock.at(2).unix_ms,
+        slot: slot_of(NODE),
+        node_mac: NODE,
+        channel: 48,
+        dwells: 1_200,
+        frames: 75,
+        weakest_rssi: Some(-82),
+        action: DeafAction::PowerCycle,
+    };
+    assert_eq!(deaf_pairs(&batch), [want]);
+}
+
+#[test]
+fn verdict_judges_nothing_when_channel_is_outside_the_scan_table() {
+    assert_eq!(verdict(14, DEAF_MIN_DWELLS, DEAF_MIN_FRAMES, Some(-60)), None);
+    assert_eq!(verdict(200, DEAF_MIN_DWELLS, DEAF_MIN_FRAMES, Some(-60)), None);
+    assert_eq!(
+        verdict(48, DEAF_MIN_DWELLS, DEAF_MIN_FRAMES, Some(DEAF_FLOOR_5GHZ)),
+        Some(Verdict::Deaf)
+    );
+    assert_eq!(
+        verdict(1, DEAF_MIN_DWELLS, DEAF_MIN_FRAMES, Some(DEAF_FLOOR_2GHZ)),
+        Some(Verdict::Deaf)
+    );
 }

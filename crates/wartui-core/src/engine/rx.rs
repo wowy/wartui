@@ -138,13 +138,17 @@ impl FleetEngine {
                     return;
                 }
                 match ListenMsg::decode(body) {
-                    // Stored and nothing else: it is a diagnostic, read after the run.
-                    Ok(listen) => batch.records.push(Record::Listen(Listen {
-                        node_mac: listen.mac,
-                        rx_at_ms: now.unix_ms,
-                        slot,
-                        channels: listen.iter().collect(),
-                    })),
+                    // Stored, and judged for a channel the node is deaf on (`deaf.rs`).
+                    Ok(listen) => {
+                        let channels: Vec<_> = listen.iter().collect();
+                        batch.records.push(Record::Listen(Listen {
+                            node_mac: listen.mac,
+                            rx_at_ms: now.unix_ms,
+                            slot,
+                            channels: channels.clone(),
+                        }));
+                        self.judge_hearing(slot, listen.mac, &channels, now, batch);
+                    }
                     Err(DecodeError::BadLength { .. }) => self.counters.incompatible += 1,
                     Err(_) => self.counters.undecodable += 1,
                 }
@@ -262,6 +266,8 @@ impl FleetEngine {
             node.last_batch_rx_us = None;
             // The epoch reset too, so what it holds is unknown.
             node.held_epoch = None;
+            // A deaf channel lasts one power-on, so the new life is judged afresh.
+            node.deaf.clear();
         }
         node.capabilities = Some(heartbeat.capabilities);
         node.reset_cause = Some(heartbeat.reset_cause);

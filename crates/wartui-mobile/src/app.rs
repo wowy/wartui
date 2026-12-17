@@ -1867,6 +1867,8 @@ impl Core {
             bluetooth,
             wait_for_fix: sources.waits_for_fix(self.settings.waits_for_fix(), simulated),
             record_raw: false,
+            // A deaf node is power-cycled once; only `wartui run` has a flag that keeps it.
+            recover_deaf: true,
             excluded_ssids: saved.excluded_ssids,
             gps_rate_hz: saved.gps.rate_hz.unwrap_or(ubx::DEFAULT_RATE_HZ),
             gps_aid_dir: None,

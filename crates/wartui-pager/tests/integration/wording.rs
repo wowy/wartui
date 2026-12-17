@@ -30,7 +30,7 @@ use wartui_pager::wording;
 use wartui_proto::bus::{NodeBoard, Slot};
 use wartui_proto::fan::FanDuty;
 use wartui_proto::link::{BRIDGE_VERSION, End, PowerOutcome, Standing};
-use wartui_proto::plan::{ChannelPool, PlanSettings};
+use wartui_proto::plan::{ChannelPool, ChannelSet, PlanSettings, index_of};
 use wartui_proto::reset::ResetCause;
 use wartui_proto::sd::SdSpeed;
 
@@ -202,6 +202,28 @@ fn wording_never_says_jargon_when_given_any_fault() {
     }
 }
 
+/// `channels` as a set.
+fn deaf_on(channels: &[u8]) -> ChannelSet {
+    let mut set = ChannelSet::empty();
+    for &channel in channels {
+        set.insert(index_of(channel).expect("in the table"));
+    }
+    set
+}
+
+#[test]
+fn wording_names_node_channels_and_remedy_when_node_is_deaf() {
+    let still = Fault::StillDeaf { node: "N10".to_owned(), channels: vec![48], cycled: true };
+    assert_eq!(
+        wording::fault(&still),
+        "N10 still deaf on 48 after a power-cycle: power-cycle it from its node screen"
+    );
+    let kept = Fault::StillDeaf { node: "N12".to_owned(), channels: vec![48, 64], cycled: false };
+    assert_eq!(wording::fault(&kept), "N12 deaf on 48, 64: power-cycle it from its node screen");
+    let cycled = Note::DeafCycled { node: "N10".to_owned(), channels: vec![48] };
+    assert_eq!(wording::note(&cycled), "N10 was deaf on 48; power-cycled");
+}
+
 #[test]
 fn wording_names_cause_and_rows_when_writes_fail() {
     let said = |rows, failure| wording::fault(&Fault::WriteFailed { rows, failure });
@@ -338,12 +360,17 @@ fn wording_never_says_jargon_when_given_any_node_status_or_planning() {
         NodeStatus::NoHeartbeat,
         NodeStatus::OffBus,
         NodeStatus::Stale,
+        NodeStatus::Deaf { channels: deaf_on(&[48, 64]) },
         NodeStatus::Rebooted { times: 2 },
         NodeStatus::Alive,
     ];
     for status in statuses {
         assert_plain(&wording::status(status));
     }
+    assert_eq!(
+        wording::status(NodeStatus::Deaf { channels: deaf_on(&[48, 64]) }),
+        "deaf on 48, 64"
+    );
     let plannings = [
         Planning::Shares { held: 2, of: 3 },
         Planning::NoneUsable { alive: 2 },

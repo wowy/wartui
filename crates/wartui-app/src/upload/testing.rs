@@ -100,7 +100,7 @@ pub fn dated_capture(dir: &Path, stamp: &str, records: Vec<Record>, simulated: b
 fn capture_at(path: PathBuf, records: Vec<Record>, simulated: bool) -> PathBuf {
     let mut config = StoreConfig::new(&path);
     config.batch_interval = Duration::from_millis(10);
-    let info = CaptureInfo { notes: None, simulated, link: None };
+    let info = CaptureInfo { notes: None, simulated, link: None, recover_deaf: false };
     let store = Store::create(&config, &info, EPOCH_MS).expect("creating the store");
     assert_eq!(store.submit(records), 0, "nothing should have been dropped");
     store.close();

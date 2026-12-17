@@ -55,6 +55,7 @@ fn config(db: &Path) -> SessionConfig {
         position: position(),
         wait_for_fix: false,
         record_raw: false,
+        recover_deaf: false,
         excluded_ssids: Vec::new(),
         gps_rate_hz: ubx::DEFAULT_RATE_HZ,
         gps_aid_dir: None,

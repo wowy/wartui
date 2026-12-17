@@ -41,7 +41,7 @@ use wartui_app::settings::{Applied, Link, PagerScreen, SaveError, SettingsEdit};
 use wartui_app::view::{
     Augmentation, Fault, FirmwareShown, FixShown, HostShown, NodeStatus, Note, Planning, RateShown,
     ReceiverPort, ReceiverStatus, ReceiverSummary, ReceiverView, RejectsFrom, ScanShown,
-    ShareShown, SourceRow, View,
+    ShareShown, SourceRow, View, channel_numbers, listed_channels,
 };
 use wartui_bridge::reasons::{self, ANSWERED, NOT_OPENED, PORT_FORBIDDEN};
 use wartui_bridge::{TransportError, USB_TOOK_DEVICE};
@@ -122,6 +122,9 @@ pub fn status(status: NodeStatus) -> String {
         NodeStatus::NoHeartbeat => "no heartbeat".to_owned(),
         NodeStatus::OffBus => "not found".to_owned(),
         NodeStatus::Stale => "stale".to_owned(),
+        NodeStatus::Deaf { channels } => {
+            format!("deaf on {}", listed_channels(&channel_numbers(channels)))
+        }
         NodeStatus::Rebooted { times } => format!("rebooted x{times}"),
         NodeStatus::Alive => "alive".to_owned(),
     }
@@ -466,6 +469,14 @@ pub fn fault(fault: &Fault) -> String {
             let times = if *times > 1 { format!(" (x{times})") } else { String::new() };
             format!("{node} restarted: {cause}{times}")
         }
+        Fault::StillDeaf { node, channels, cycled: true } => format!(
+            "{node} still deaf on {} after a power-cycle: power-cycle it from its node screen",
+            listed_channels(channels)
+        ),
+        Fault::StillDeaf { node, channels, cycled: false } => format!(
+            "{node} deaf on {}: power-cycle it from its node screen",
+            listed_channels(channels)
+        ),
     };
     ascii(&text)
 }
@@ -528,6 +539,9 @@ pub fn note(note: &Note) -> String {
         }
         Note::BridgeMinorApart { bridge, host, older: End::Host } => {
             format!("update wartui-pager: device {bridge} is newer than wartui {host}")
+        }
+        Note::DeafCycled { node, channels } => {
+            format!("{node} was deaf on {}; power-cycled", listed_channels(channels))
         }
     };
     ascii(&text)

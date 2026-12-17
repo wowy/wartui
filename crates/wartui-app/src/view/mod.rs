@@ -52,7 +52,10 @@ use wartui_proto::plan::{ChannelPool, SCAN_CHANNELS};
 use wartui_proto::reset::ResetCause;
 
 pub use faults::{Fault, LinkFault, LinkFaultKind, Note, RejectsFrom};
-pub use nodes::{FirmwareShown, NodeRow, NodeStatus, PowerCycle, Severity, ShareShown, SlotShown};
+pub use nodes::{
+    FirmwareShown, NodeRow, NodeStatus, PowerCycle, Severity, ShareShown, SlotShown,
+    channel_numbers, listed_channels,
+};
 pub use receiver::{
     Augmentation, FixShown, RATE_SHORT_FOR_MS, RateShown, ReceiverPort, ReceiverStatus,
     ReceiverSummary, ReceiverView, SatelliteShown, SkyDate, SkyView, receiver_rate,
