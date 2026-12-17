@@ -150,21 +150,26 @@ It also logs what a bench of the WDGWars territories measures. The app's lines a
 
 | Event | What it measures |
 |---|---|
-| `read`, `build`, `drawn` | each read of the cells in view: the core's time, the padded window or the bare view, the band, runs, cells and tiles; the GeoJSON's build time and length; the time from the camera's rest to the drawing |
+| `read`, `build`, `drawn` | each read of the cells in view: the call's time (`read_ms`), which holds the core's read, its GeoJSON text and that text's copy into the app; the padded window or the bare view, the band, runs, cells and tiles; the grid's build time (`build_ms`), and the cells' and the grid's text lengths; the time from the camera's rest to the drawing |
 | `kept`, `refused`, `off`, `dropped` | a rest the padded window already covers; a view past the cell cap; the overlay off; an answer a newer read overtook |
-| `set`, `set_selected`, `rendered` | the main thread's time handing the GeoJSON to the map; the time from that, and from the rest the drawing answers when it answers one, to the first frame after it (`set_to_frame_ms`, `rest_to_frame_ms`) and to the first fully rendered frame (`set_to_rendered_ms`, `rest_to_rendered_ms`) |
+| `set`, `set_selected` | the main thread's time handing the GeoJSON to the map |
+| `rendered` | a lower bound on the time to screen: from the set, and from the rest the drawing answers when it answers one, to the first frame after it (`set_to_frame_ms`, `rest_to_frame_ms`) and to the first fully rendered frame (`set_to_rendered_ms`, `rest_to_rendered_ms`) |
+| `shown` | the time to screen: from the set to the end of the last parse of the cells' tiles (`set_to_parsed_ms`), and from the set, and from the rest when the drawing answers one, to the first frame after it (`set_to_shown_ms`, `rest_to_shown_ms`); the tiles parsed, and the longest frame from the set to that one and the frames of 33.3 ms or more among them. `shown superseded` is a set the next one replaced mid-parse, and `shown unparsed` one whose tiles never parsed, as when the zoom hides the cells. A line ending `overlapped` is a set made while the one before still waited: a parse of the earlier data may be counted in it, so the summary leaves it out |
 | `frames` | at each camera idle, the frames since the last: count, p50, p90 and p99, frames of 16.7 and 33.3 ms or more, the longest, the most draw calls, buffer memory. A frame's time is MapLibre's CPU time to encode and render it. |
 | `display` | the display's refresh rate, at the map's start |
 | `fetching` | how long the overlay's state stayed fetching, from entering it to leaving it, and the bytes the app received over that span. The span holds the settle wait, the plan and every region the view's fetch covers, and the bytes include any map tile fetched meanwhile: a view's time and bytes, not one region's. The library's `fetched WDGWars territories` line times each region. |
 
-The first frame is a lower bound: MapLibre parses the GeoJSON on a worker, so the cells may not be
-in it yet. The fully rendered frame also waits for the basemap's tiles, so measure on-screen times
-over the grid basemap: turn `streets on the map` off in Settings' `map` page, and the map draws a
-plain grid that loads no tiles. A `frames` line's `territory=drawn` means the drawing holds a cell;
-an empty view's frames count as `territory=none`, with the overlay's off ones.
+`rendered` is a lower bound: MapLibre converts the GeoJSON and parses its tiles on workers, and
+until the new data reaches the map it counts the old as fully rendered, so both of its frames often
+come before any new cell does. `shown` waits for the cells' tiles to parse. The fully rendered frame
+also waits for the basemap's tiles, so measure over the grid basemap: turn `streets on the map` off
+in Settings' `map` page, and the map draws a plain grid that loads no tiles. A `frames` line's
+`territory=drawn` means the drawing holds a cell; an empty view's frames count as `territory=none`,
+with the overlay's off ones.
 
 The library logs at debug: `fetched WDGWars territories` and `read WDGWars territory cells in view`
-carry the fetch's and the read's times. No line carries a coordinate: the library logs a camera
+carry the fetch's and the read's times. The read's line also gives the time and size of the cells'
+GeoJSON text (`geojson_ms`, `geojson_bytes`). No line carries a coordinate: the library logs a camera
 by its zoom alone, and a tap and a keep without their place (`crates/wartui-mobile/src/map/territory.rs`).
 
 adb places the camera and sets the switch. Each extra is optional, but a place needs all three of

@@ -130,7 +130,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   and words its state, age, failures and selected cell, and runs KEEP FOR OFFLINE in the same
   slot: one job that fetches the circle around `here` region by region, its progress, how it ended
   and what the cache holds worded in the model; `App::territory_cells` reads a view's
-  cells and stored tiles outside the task, refusing past a cell cap), `scan`
+  cells, as GeoJSON text `map::territory::geojson` writes from micro-degrees, and its stored
+  tiles outside the task, refusing past a cell cap), `scan`
   (the Scan tab's model, built purely from the stage and the `View`), `device` (the Device tab's
   model: finding and connecting a device, one problem named by its cause with a remedy, the
   device, node and receiver cards, and UPDATE's offer, progress and outcome, built purely), `captures` (the Captures tab's cards, what each

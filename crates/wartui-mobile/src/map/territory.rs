@@ -53,14 +53,16 @@
 //! so nothing is merged; a bench decides whether merging is needed and invisible, and moves the
 //! boundaries (#700).
 //!
-//! **A front end reads the cells for its view itself** ([`read_view`], outside the task), and the
-//! answer carries the revision read before it: a commit between the two can only make the tag
-//! older than the data, which costs one more read when the newer revision arrives, never a stale
-//! draw left standing. A read begun while the model shows the overlay off answers
-//! [`TerritoryCells::Off`], not an empty view: the phone may read before the task publishes the
-//! overlay turned on, and with every tile fresh no commit would move the revision to prompt a
-//! second read. So a front end reads again when the revision moves past the tag, or when the
-//! state leaves `Off`. Past [`CELL_CAP`] the answer is a refusal, never a part of the view.
+//! **A front end reads the cells for its view itself** ([`read_view`], outside the task), as
+//! GeoJSON text the core builds ([`geojson`]), so Android and iOS draw from one builder and the
+//! binding carries one string. The answer carries the revision read before it: a commit between
+//! the two can only make the tag older than the data, which costs one more read when the newer
+//! revision arrives, never a stale draw left standing. A read begun while the model shows the
+//! overlay off answers [`TerritoryCells::Off`], not an empty view: the phone may read before the
+//! task publishes the overlay turned on, and with every tile fresh no commit would move the
+//! revision to prompt a second read. So a front end reads again when the revision moves past the
+//! tag, or when the state leaves `Off`. Past [`CELL_CAP`] the answer is a refusal, never a part of
+//! the view.
 //!
 //! **The tapped cell is found by arithmetic on the point and one key read** ([`pick`], on the job
 //! channel), not from what is drawn. Each tap takes the next pick number, so only the latest read
@@ -115,6 +117,8 @@ use wartui_core::territory::{
 use crate::model::{TextLine, Tone};
 use crate::settings::{Distance, Units};
 use crate::wording::map as words;
+
+mod geojson;
 
 /// How long the camera rests before a plan.
 pub const SETTLE: Duration = Duration::from_secs(1);
@@ -233,8 +237,14 @@ pub struct TerritoryView {
     pub band: TerritoryBand,
     /// A cell's size, or `None` when nothing is stored.
     pub step: Option<GridStep>,
-    /// The held cells, as runs, south to north, then west to east.
-    pub cells: Vec<CellRun>,
+    /// The held cells as a GeoJSON FeatureCollection: one Polygon per run, south to north, then
+    /// west to east, its gang's color in `color` as `#rrggbb`. Exactly
+    /// `{"type":"FeatureCollection","features":[]}` when no cell is held.
+    pub geojson: String,
+    /// How many runs `geojson` holds.
+    pub runs: u32,
+    /// How many cells the runs hold.
+    pub cells: u64,
     /// The stored tiles that meet the view. A part of the view with none has no data, which is not
     /// the same as unheld.
     pub tiles: Vec<StoredTile>,
@@ -242,8 +252,17 @@ pub struct TerritoryView {
 
 impl TerritoryView {
     /// A view with nothing in it, at `revision` and in `band`.
-    pub(crate) fn empty(revision: u64, band: TerritoryBand) -> Self {
-        Self { revision, band, step: None, cells: Vec::new(), tiles: Vec::new() }
+    #[must_use]
+    pub fn empty(revision: u64, band: TerritoryBand) -> Self {
+        Self {
+            revision,
+            band,
+            step: None,
+            geojson: geojson::EMPTY.to_owned(),
+            runs: 0,
+            cells: 0,
+            tiles: Vec::new(),
+        }
     }
 }
 
@@ -254,19 +273,6 @@ pub struct GridStep {
     pub lat: f64,
     /// Its width.
     pub lng: f64,
-}
-
-/// Held cells of one gang in one row, drawn as one.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct CellRun {
-    /// The first cell's south edge, in degrees.
-    pub south: f64,
-    /// The first cell's west edge, in degrees.
-    pub west: f64,
-    /// How many cells run east from the first.
-    pub cells: u32,
-    /// The gang's color, `0xRRGGBB`.
-    pub color: u32,
 }
 
 /// A stored 1° tile.
@@ -1614,16 +1620,13 @@ pub(crate) fn read_view(
         }
         CellsIn::View(view) => view,
     };
-    let cells: Vec<CellRun> = view
-        .runs
-        .iter()
-        .map(|run| CellRun {
-            south: degrees(i64::from(run.lat)),
-            west: degrees(i64::from(run.lng)),
-            cells: run.cells,
-            color: run.color.rgb(),
-        })
-        .collect();
+    let read_ms = read_ms();
+    let built = std::time::Instant::now();
+    let geojson = geojson::collection(&view);
+    let geojson_ms = millis(built.elapsed());
+    // At most `cap` runs, far inside a `u32`.
+    let runs = u32::try_from(view.runs.len()).unwrap_or(u32::MAX);
+    let cells = view.runs.iter().map(|run| u64::from(run.cells)).sum::<u64>();
     let tiles: Vec<StoredTile> = tiles
         .iter()
         .map(|tile| StoredTile {
@@ -1635,15 +1638,25 @@ pub(crate) fn read_view(
     let step =
         GridStep { lat: degrees(i64::from(view.lat_step)), lng: degrees(i64::from(view.lng_step)) };
     tracing::debug!(
-        read_ms = read_ms(),
+        read_ms,
+        geojson_ms,
+        geojson_bytes = geojson.len(),
         ?band,
         merge,
-        runs = cells.len(),
-        cells = cells.iter().map(|run| u64::from(run.cells)).sum::<u64>(),
+        runs,
+        cells,
         tiles = tiles.len(),
         "read WDGWars territory cells in view"
     );
-    TerritoryCells::View(TerritoryView { revision, band, step: Some(step), cells, tiles })
+    TerritoryCells::View(TerritoryView {
+        revision,
+        band,
+        step: Some(step),
+        geojson,
+        runs,
+        cells,
+        tiles,
+    })
 }
 
 /// What `stored`, read for `view`, comes to.
@@ -2021,7 +2034,7 @@ mod tests {
         else {
             panic!("a view at the cap");
         };
-        assert_eq!(read.cells.len(), 6);
+        assert_eq!((read.runs, read.cells), (6, 6));
         assert_eq!(read.step, Some(GridStep { lat: 0.02, lng: 0.02 }));
         assert_eq!(read.tiles, [StoredTile { south: 0, west: 0, fetched_at: 1_767_225_600 }]);
         let TerritoryCells::View(merged) =
@@ -2029,9 +2042,18 @@ mod tests {
         else {
             panic!("a view at the cap");
         };
-        let runs: Vec<(f64, f64, u32)> =
-            merged.cells.iter().map(|run| (run.south, run.west, run.cells)).collect();
-        assert_eq!(runs, [(0.5, 0.5, 3), (0.52, 0.5, 3)]);
+        assert_eq!((merged.runs, merged.cells), (2, 6));
+        assert_eq!(
+            polygons(&merged.geojson),
+            [
+                (vec![(0.5, 0.5), (0.56, 0.5), (0.56, 0.52), (0.5, 0.52), (0.5, 0.5)], "#123456"),
+                (
+                    vec![(0.5, 0.52), (0.56, 0.52), (0.56, 0.54), (0.5, 0.54), (0.5, 0.52)],
+                    "#123456"
+                ),
+            ]
+            .map(|(ring, color)| (ring, color.to_owned()))
+        );
     }
 
     #[test]
@@ -2040,6 +2062,186 @@ mod tests {
         let view = Bounds::from_degrees(0.2, 0.2, 0.8, 0.8).expect("a box");
         let read = read_view(&dir.path().join("none.db"), view, 5, false, 2, TerritoryBand::Cells);
         assert_eq!(read, TerritoryCells::View(TerritoryView::empty(2, TerritoryBand::Cells)));
+    }
+
+    #[test]
+    fn territory_view_holds_empty_collection_when_empty() {
+        // The text a front end compares against to draw nothing.
+        let view = TerritoryView::empty(0, TerritoryBand::Cells);
+        assert_eq!(view.geojson, r#"{"type":"FeatureCollection","features":[]}"#);
+        assert_eq!((view.runs, view.cells), (0, 0));
+    }
+
+    /// The step every synthetic file holds: 0.02°.
+    const STEP: i32 = 20_000;
+
+    /// A file at `path` whose `region` holds `cells`, each `(lat, lng, gang)` in micro-degrees, of
+    /// gangs `(id, 0xRRGGBB)`, on a 0.02° grid.
+    fn holding(path: &Path, region: Region, gangs: &[(u32, u32)], cells: &[(i32, i32, u32)]) {
+        use wartui_core::territory::{Cell, Color, Gang, Grid};
+
+        let mut territories = Territories::open(path).expect("the cache opens");
+        let mut import = territories.import(region).expect("an import");
+        for &(id, rgb) in gangs {
+            let color = Color::from_hex(&format!("#{rgb:06x}")).expect("a color");
+            let gang = Gang { id, name: format!("Synthetic Gang {id}"), color, logo: None };
+            import.gang(&gang).expect("a gang");
+        }
+        for &(lat, lng, gang) in cells {
+            let cell = Cell { lat, lng, gang, count: 1, users: 1, user_id: 2, relay: 0, towers: 0 };
+            assert!(import.cell(&cell).expect("a cell"));
+        }
+        let grid = Grid {
+            through: "2026-01-01 00:00:00".to_owned(),
+            fetched_at: 1_767_225_600,
+            lat_step: STEP,
+            lng_step: STEP,
+        };
+        import.finish(&grid).expect("the import commits");
+    }
+
+    /// The GeoJSON `read_view` gives for `cells` of `gangs` held in `region`, read over the whole
+    /// region with merging on.
+    fn text_of(region: Region, gangs: &[(u32, u32)], cells: &[(i32, i32, u32)]) -> String {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("territories.db");
+        holding(&path, region, gangs, cells);
+        let view = Bounds::from_degrees(-2.0, -2.0, 2.0, 2.0).expect("a box");
+        match read_view(&path, view, CELL_CAP, true, 0, TerritoryBand::Merged) {
+            TerritoryCells::View(view) => view.geojson,
+            other => panic!("a view, not {other:?}"),
+        }
+    }
+
+    /// `text`'s polygons, each its ring as `(lon, lat)` and its color, parsed as JSON.
+    fn polygons(text: &str) -> Vec<(Vec<(f64, f64)>, String)> {
+        let json: serde_json::Value = serde_json::from_str(text).expect("valid JSON");
+        assert_eq!(json["type"], "FeatureCollection");
+        let features = json["features"].as_array().expect("features");
+        features
+            .iter()
+            .map(|feature| {
+                assert_eq!(feature["type"], "Feature");
+                assert_eq!(feature["geometry"]["type"], "Polygon");
+                let rings = feature["geometry"]["coordinates"].as_array().expect("rings");
+                assert_eq!(rings.len(), 1, "one ring");
+                let ring = rings[0]
+                    .as_array()
+                    .expect("a ring")
+                    .iter()
+                    .map(|at| {
+                        let lon = at[0].as_f64().expect("a longitude");
+                        let lat = at[1].as_f64().expect("a latitude");
+                        (lon, lat)
+                    })
+                    .collect();
+                let color = feature["properties"]["color"].as_str().expect("a color").to_owned();
+                (ring, color)
+            })
+            .collect()
+    }
+
+    /// One feature's text: a ring from `[w,s]` round to it, in `color`.
+    fn feature(w: &str, s: &str, e: &str, n: &str, color: &str) -> String {
+        format!(
+            r#"{{"type":"Feature","geometry":{{"type":"Polygon","coordinates":[[[{w},{s}],[{e},{s}],[{e},{n}],[{w},{n}],[{w},{s}]]]}},"properties":{{"color":"{color}"}}}}"#
+        )
+    }
+
+    /// `features` as a collection's text.
+    fn collection_of(features: &[String]) -> String {
+        format!(r#"{{"type":"FeatureCollection","features":[{}]}}"#, features.join(","))
+    }
+
+    #[test]
+    fn territory_read_view_writes_one_polygon_when_one_cell_is_held() {
+        let text = text_of(home(), &[(7, 0x12_3456)], &[(500_000, 500_000, 7)]);
+        let expected = feature("0.5", "0.5", "0.52", "0.52", "#123456");
+        assert_eq!(text, collection_of(&[expected]));
+    }
+
+    #[test]
+    fn territory_read_view_writes_one_polygon_three_steps_wide_when_three_cells_run() {
+        let cells = [(500_000, 500_000, 7), (500_000, 520_000, 7), (500_000, 540_000, 7)];
+        let text = text_of(home(), &[(7, 0x12_3456)], &cells);
+        let expected = feature("0.5", "0.5", "0.56", "0.52", "#123456");
+        assert_eq!(text, collection_of(&[expected]));
+    }
+
+    #[test]
+    fn territory_read_view_writes_a_polygon_per_gang_when_two_gangs_adjoin() {
+        let gangs = [(7, 0x12_3456), (8, 0xab_cdef)];
+        let text = text_of(home(), &gangs, &[(500_000, 500_000, 7), (500_000, 520_000, 8)]);
+        let expected = [
+            feature("0.5", "0.5", "0.52", "0.52", "#123456"),
+            feature("0.52", "0.5", "0.54", "0.52", "#abcdef"),
+        ];
+        assert_eq!(text, collection_of(&expected));
+    }
+
+    #[test]
+    fn territory_read_view_writes_signs_when_cell_is_south_and_west() {
+        let region = Region::new(-1, -2, 0, -1).expect("a region");
+        let text = text_of(region, &[(7, 0x12_3456)], &[(-500_000, -1_520_000, 7)]);
+        let expected = feature("-1.52", "-0.5", "-1.5", "-0.48", "#123456");
+        assert_eq!(text, collection_of(&[expected]));
+    }
+
+    #[test]
+    fn territory_read_view_writes_whole_degrees_without_fraction_when_edges_land_on_them() {
+        let region = Region::new(0, 1, 1, 2).expect("a region");
+        let text = text_of(region, &[(7, 0x12_3456)], &[(980_000, 1_980_000, 7)]);
+        let expected = feature("1.98", "0.98", "2", "1", "#123456");
+        assert_eq!(text, collection_of(&[expected]));
+    }
+
+    #[test]
+    fn territory_read_view_pads_color_when_it_has_leading_zeros() {
+        let text = text_of(home(), &[(7, 0x00_000a)], &[(500_000, 500_000, 7)]);
+        let expected = feature("0.5", "0.5", "0.52", "0.52", "#00000a");
+        assert_eq!(text, collection_of(&[expected]));
+    }
+
+    #[test]
+    fn territory_read_view_writes_edges_matching_cell_layout_when_parsed() {
+        // A run, a lone cell and a cell south-west of 0°: each ring is where `degrees` puts the
+        // cell's corners, as the tapped cell reads them.
+        let cells = [
+            (-20_000, -20_000, 7),
+            (0, 980_000, 8),
+            (400_000, 120_000, 7),
+            (400_000, 140_000, 7),
+            (400_000, 160_000, 7),
+        ];
+        let region = Region::new(-1, -1, 1, 1).expect("a region");
+        let text = text_of(region, &[(7, 0x12_3456), (8, 0x00_00ff)], &cells);
+
+        let corner = |lat: i32, lng: i32, wide: i32| {
+            let (s, w) = (i64::from(lat), i64::from(lng));
+            let (n, e) = (s + i64::from(STEP), w + i64::from(wide * STEP));
+            let at = |lng: i64, lat: i64| (degrees(lng), degrees(lat));
+            vec![at(w, s), at(e, s), at(e, n), at(w, n), at(w, s)]
+        };
+        let expected = [
+            (corner(-20_000, -20_000, 1), "#123456"),
+            (corner(0, 980_000, 1), "#0000ff"),
+            (corner(400_000, 120_000, 3), "#123456"),
+        ];
+        let read = polygons(&text);
+        assert_eq!(read.len(), expected.len());
+        for ((ring, color), (want, want_color)) in read.iter().zip(&expected) {
+            assert_eq!(color, want_color);
+            assert_eq!(ring.len(), want.len());
+            for (&(lon, lat), &(want_lon, want_lat)) in ring.iter().zip(want) {
+                assert!((lon - want_lon).abs() < 1e-9, "{lon} against {want_lon}");
+                assert!((lat - want_lat).abs() < 1e-9, "{lat} against {want_lat}");
+            }
+        }
+    }
+
+    /// The tile at 0° N 0° E.
+    fn home() -> Region {
+        Region::new(0, 0, 1, 1).expect("a region")
     }
 
     /// A synthetic point in open ocean, near 0° N 30° W.

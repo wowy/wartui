@@ -43,7 +43,7 @@ import racing.deadbear.wartui.ui.territoryLines
  *
  * The layers sheet's switch saves the phone's preference, which
  * [racing.deadbear.wartui.platform.prefs.TerritorySync] sends on to the core. [TerritoryFollower]
- * reads the territories for each rest and builds their GeoJSON on [build]; it runs while the tab
+ * reads the territories for each rest and builds their grid on [build]; it runs while the tab
  * is hidden too, so a commit while away is drawn on the return.
  *
  * A tap on the map goes to the core as its place alone, whatever the overlay's state: the core

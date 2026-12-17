@@ -11,22 +11,31 @@ import kotlin.time.measureTime
 /**
  * What the bench build measures on the map, for [MapLibreSurface], which makes one only in a
  * bench build. It names no MapLibre type, so it runs in a JVM test. The surface calls it on the
- * main thread, where MapLibre calls its listeners.
+ * main thread: MapLibre posts its renderer's frame and tile events to the map's loop there, in the
+ * order the renderer made them, so the state needs no lock.
  *
  * MapLibre renders on its own GL thread, which `dumpsys gfxinfo` does not see, so each frame's
  * time is MapLibre's own: its encoding and rendering time on the CPU, without the GPU's work or
  * the wait for vsync. Each frame goes into [FrameStats], and each camera idle logs the frames
  * since the last one. Nothing else runs per frame.
  *
- * A territory set is timed on the main thread. The first fully rendered frame after it logs the
- * time from the set and, when the drawing answers a rest, from that rest, to two frames: the first
- * frame of any kind after the set, and that fully rendered one. The first frame is a lower bound:
- * MapLibre parses the GeoJSON on a worker, so the cells may not be in it yet. The fully rendered
- * frame also waits for the basemap's tiles, so the bench measures on-screen times over the grid
- * basemap, which loads none. The rest comes with the drawing, whose follower knows which rest a
- * read served: a rest the padded window already covers is followed by no read, and the next set
- * answers a later change, not it. A rest's read lands once the map is idle, so no frame from
- * before the set is still on its way.
+ * A territory set is timed twice, each from the set and, when the drawing answers a rest, from
+ * that rest. The `rendered` line is a lower bound: the first frame after the set, and the first
+ * fully rendered one. MapLibre converts the GeoJSON and parses its tiles on workers, and until a
+ * tile's new data reaches the source the map counts as fully rendered with the old data, so that
+ * frame often comes before any new cell does. The `shown` line is the time to screen: the first
+ * frame after the cells' tiles have parsed, which [tile] follows. The rest comes with the drawing,
+ * whose follower knows which rest a read served: a rest the padded window already covers is
+ * followed by no read, and the next set answers a later change, not it. A rest's read lands once
+ * the map is idle, so no frame from before the set is still on its way.
+ *
+ * A set whose tiles never start parsing, as when the zoom hides the cells' layers, has no time to
+ * screen and waits with no deadline: no frame tells a parse not yet started from one that never
+ * will, since the conversion runs before the first tile starts. The next set ends it and logs
+ * `shown unparsed`; a set that started parsing logs `shown superseded`. MapLibre's tile parses
+ * name no data, so a parse the earlier set began can land after the next set and count for it:
+ * a set made while another was still waiting ends its line with `overlapped`, and the bench's
+ * summary leaves such lines out of its times.
  *
  * The frames line says whether the drawing holds a cell, from its text, not its id: a read of an
  * empty view makes a new drawing with no cell, and its frames belong with the overlay's off ones.
@@ -37,7 +46,14 @@ class MapBench(
 ) {
     private val frames = FrameStats()
 
-    /** The territory set the next fully rendered frame shows, the rest it answers, and its first frame's times. */
+    /**
+     * The territory set the next fully rendered frame follows, the rest it answers, and its first
+     * frame's times: a lower bound on the time to screen, which [shown] times. A fully rendered
+     * frame also waits for the basemap's tiles.
+     */
+    private var rendered: Rendered? = null
+
+    /** The territory set whose cells are not yet on screen, null once they are or none is set. */
     private var shown: Shown? = null
 
     /** Whether the territories drawn hold any cell, for the frames line. */
@@ -60,12 +76,14 @@ class MapBench(
         drawCalls: Int,
         memBuffers: Int,
     ) {
-        frames.add((encodingS + renderingS) * MS_PER_S, drawCalls, memBuffers)
-        val shown = shown ?: return
-        val first = shown.firstFrame ?: shown.elapsed().also { shown.firstFrame = it }
+        val ms = (encodingS + renderingS) * MS_PER_S
+        frames.add(ms, drawCalls, memBuffers)
+        shownFrame(ms)
+        val rendered = rendered ?: return
+        val first = rendered.firstFrame ?: rendered.elapsed().also { rendered.firstFrame = it }
         if (!fully) return
-        this.shown = null
-        val now = shown.elapsed()
+        this.rendered = null
+        val now = rendered.elapsed()
         log.line {
             "rendered set_to_frame_ms=${first.fromSet.benchMs()} set_to_rendered_ms=${now.fromSet.benchMs()}" +
                 if (first.fromRest != null && now.fromRest != null) {
@@ -73,6 +91,55 @@ class MapBench(
                 } else {
                     ""
                 }
+        }
+    }
+
+    /**
+     * One of the territory cells' tiles started or ended its parse. A tile counts once its start
+     * came after the set, so an end left over from the drawing before does not end this one's. A
+     * start after the others ended reopens the parse: MapLibre's workers may parse a view's tiles
+     * one after another, and the cells are not all on screen until the last one is.
+     */
+    internal fun tile(
+        parse: TileParse,
+        tile: BenchTile,
+    ) {
+        val shown = shown ?: return
+        when (parse) {
+            TileParse.Start -> {
+                shown.started = true
+                shown.outstanding += tile
+            }
+
+            TileParse.End -> {
+                if (shown.outstanding.remove(tile)) shown.parsed += tile
+            }
+
+            TileParse.Dropped -> {
+                shown.outstanding.remove(tile)
+            }
+        }
+        shown.parsedAt =
+            when {
+                shown.outstanding.isNotEmpty() || shown.parsed.isEmpty() -> null
+                else -> shown.parsedAt ?: shown.set.elapsedNow()
+            }
+    }
+
+    /** A frame of [ms] after a set: the longest yet, and the first after the parse is on screen. */
+    private fun shownFrame(ms: Double) {
+        val shown = shown ?: return
+        if (ms > shown.maxFrameMs) shown.maxFrameMs = ms
+        if (ms >= FRAMES_60_TWO_MS) shown.over33++
+        val parsedAt = shown.parsedAt ?: return
+        this.shown = null
+        val now = shown.set.elapsedNow()
+        val fromRest = shown.rest?.elapsedNow()
+        log.line {
+            "shown set_to_parsed_ms=${parsedAt.benchMs()} set_to_shown_ms=${now.benchMs()}" +
+                (if (fromRest != null) " rest_to_shown_ms=${fromRest.benchMs()}" else "") +
+                " tiles=${shown.parsed.size} max_frame_ms=${benchMs(shown.maxFrameMs)} over_33_3=${shown.over33}" +
+                (if (shown.overlapped) " overlapped" else "")
         }
     }
 
@@ -94,7 +161,16 @@ class MapBench(
     ) {
         // A string's equals compares lengths first, so a drawing of many cells costs no scan.
         territoryDrawn = drawing.cells != GeoJson.EMPTY
-        shown = Shown(set = clock.markNow(), rest = rest)
+        val pending = shown
+        pending?.let {
+            val outcome = if (it.started) "superseded" else "unparsed"
+            log.line { "shown $outcome" }
+        }
+        val set = clock.markNow()
+        rendered = Rendered(set = set, rest = rest)
+        // MapLibre's tile parses name no data, so a parse the earlier set began can land after
+        // this one and be counted for it: its line says so, and the summary leaves it out.
+        shown = Shown(set = set, rest = rest, overlapped = pending != null)
         log.line {
             "set set_ms=${(cells + grid).benchMs()} cells_ms=${cells.benchMs()} grid_ms=${grid.benchMs()} " +
                 "cells_chars=${drawing.cells.length} grid_chars=${drawing.grid.length}"
@@ -119,7 +195,7 @@ class MapBench(
         }
     }
 
-    private class Shown(
+    private class Rendered(
         val set: TimeMark,
         val rest: TimeMark?,
     ) {
@@ -127,6 +203,27 @@ class MapBench(
         var firstFrame: Elapsed? = null
 
         fun elapsed() = Elapsed(fromSet = set.elapsedNow(), fromRest = rest?.elapsedNow())
+    }
+
+    private class Shown(
+        val set: TimeMark,
+        val rest: TimeMark?,
+        /** Whether an earlier set was still waiting for its cells when this one was made. */
+        val overlapped: Boolean,
+    ) {
+        /** Whether any tile's parse started after the set. */
+        var started = false
+
+        /** The tiles whose parse started after the set and has not ended. */
+        val outstanding = mutableSetOf<BenchTile>()
+
+        /** The tiles whose parse started after the set and ended. */
+        val parsed = mutableSetOf<BenchTile>()
+
+        /** The time from the set to the last parse's end, null while one is outstanding or none ended. */
+        var parsedAt: Duration? = null
+        var maxFrameMs = 0.0
+        var over33 = 0
     }
 
     private class Elapsed(
@@ -138,6 +235,21 @@ class MapBench(
         const val MS_PER_S = 1000.0
     }
 }
+
+/** A step in a tile's parse, as [MapBench.tile] takes it: an error or a cancel ends the parse. */
+internal enum class TileParse { Start, End, Dropped }
+
+/**
+ * A tile of the territory cells' source, by its place in MapLibre's pyramid. It names a place on
+ * the map, so it keys the parse alone and never reaches a line.
+ */
+internal data class BenchTile(
+    val x: Int,
+    val y: Int,
+    val z: Int,
+    val wrap: Int,
+    val overscaledZ: Int,
+)
 
 /**
  * The upper edges of the frame-time buckets, in milliseconds; the last bucket is open. 16.7 and

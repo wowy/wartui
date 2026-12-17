@@ -32,6 +32,7 @@ import org.maplibre.android.style.layers.LineLayer
 import org.maplibre.android.style.layers.Property
 import org.maplibre.android.style.layers.PropertyFactory
 import org.maplibre.android.style.sources.GeoJsonSource
+import org.maplibre.android.tile.TileOperation
 import racing.deadbear.wartui.BuildConfig
 import racing.deadbear.wartui.appcore.AppLog
 import racing.deadbear.wartui.appcore.LogcatLog
@@ -73,7 +74,8 @@ import kotlin.time.TimeMark
  * unless the move names a zoom. A fit stops at [FIT_ZOOM_MAX], so a short trail does not fill the
  * screen down to the curb.
  *
- * A bench build passes [bench], which times each territory set and each frame MapLibre finishes.
+ * A bench build passes [bench], which times each territory set, each frame MapLibre finishes and
+ * each parse of the territory cells' tiles.
  * Any other build passes null, and the surface registers nothing for it.
  */
 class MapLibreSurface(
@@ -123,6 +125,30 @@ class MapLibreSurface(
             }
         }
 
+    /** The territory cells' tile parses to [bench], in a bench build alone; any other source's are dropped. */
+    private val tiles: MapView.OnTileActionListener? =
+        bench?.let { bench ->
+            MapView.OnTileActionListener { op, x, y, z, wrap, overscaledZ, sourceId ->
+                if (sourceId != TERRITORY) return@OnTileActionListener
+                val parse =
+                    when (op) {
+                        TileOperation.StartParse -> TileParse.Start
+
+                        TileOperation.EndParse -> TileParse.End
+
+                        TileOperation.Error, TileOperation.Cancelled -> TileParse.Dropped
+
+                        TileOperation.RequestedFromCache,
+                        TileOperation.RequestedFromNetwork,
+                        TileOperation.LoadFromNetwork,
+                        TileOperation.LoadFromCache,
+                        TileOperation.NullOp,
+                        -> null
+                    } ?: return@OnTileActionListener
+                bench.tile(parse, BenchTile(x, y, z, wrap, overscaledZ))
+            }
+        }
+
     init {
         MapLibreSetup.ensure(context)
         val options =
@@ -140,6 +166,7 @@ class MapLibreSurface(
         mapView = MapView(context, options)
         mapView.onCreate(null)
         frames?.let(mapView::addOnDidFinishRenderingFrameListener)
+        tiles?.let(mapView::addOnTileActionListener)
         bench?.let { bench ->
             val display = context.getSystemService(DisplayManager::class.java)?.getDisplay(Display.DEFAULT_DISPLAY)
             if (display != null) bench.display(display.refreshRate, display.supportedModes.map { it.refreshRate })
@@ -165,6 +192,7 @@ class MapLibreSurface(
         waitingRestore = null
         waitingMove = null
         frames?.let(mapView::removeOnDidFinishRenderingFrameListener)
+        tiles?.let(mapView::removeOnTileActionListener)
         bench?.released()
         pause()
         stop()

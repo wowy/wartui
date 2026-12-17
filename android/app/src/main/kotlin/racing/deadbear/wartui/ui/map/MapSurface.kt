@@ -124,8 +124,8 @@ data class SelectedOutline(
 )
 
 /**
- * The WDGWars territories as GeoJSON text, built off the main thread: [cells], a polygon per held
- * record, and [grid], the gray grid's lines over the stored tiles. [drawZoom] and [mergeZoom] are
+ * The WDGWars territories as GeoJSON text, made off the main thread: [cells], the core's polygon
+ * per held record, and [grid], the gray grid's lines over the stored tiles. [drawZoom] and [mergeZoom] are
  * the core's boundaries, the zooms the fill and the outlines and grid start at. [closest] says the
  * cells were read in the closest band, one cell per record: only those are outlined. [rest] is when
  * the camera's rest this drawing answers came, null when a change to the overlay alone read it: a

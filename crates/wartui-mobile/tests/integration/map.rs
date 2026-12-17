@@ -18,9 +18,9 @@ use wartui_core::position::DEFAULT_MAX_AGE;
 use wartui_core::territory::Region;
 use wartui_core::trail::TrailPoint;
 use wartui_mobile::{
-    App, AppModel, CELL_CAP, CapturesIntent, CellRun, DeleteWhat, Deps, DeviceIntent, Distance,
-    EmptyWhy, GridStep, Here, Intent, JobModel, KeepRadius, KeyName, MapBounds, MapCamera,
-    MapIntent, MapPoint, RefreshAge, ScanIntent, SelectedCell, SettingsIntent, Stage, StoredTile,
+    App, AppModel, CELL_CAP, CapturesIntent, DeleteWhat, Deps, DeviceIntent, Distance, EmptyWhy,
+    GridStep, Here, Intent, JobModel, KeepRadius, KeyName, MapBounds, MapCamera, MapIntent,
+    MapPoint, RefreshAge, ScanIntent, SelectedCell, SettingsIntent, Stage, StoredTile,
     TerritoryBand, TerritoryCells, TerritoryModel, TerritoryPrefs, TerritoryState, TerritoryView,
     TextLine, Tone, TrailState, Units,
 };
@@ -1182,9 +1182,22 @@ fn view_of(cells: TerritoryCells) -> TerritoryView {
     }
 }
 
-/// One cell's run, of [`SEED_GANG`], at `corner`.
-fn run_at((lat, lng): (i32, i32)) -> CellRun {
-    CellRun { south: deg(lat), west: deg(lng), cells: 1, color: SEED_COLOR }
+/// The text of a view holding nothing.
+const EMPTY: &str = r#"{"type":"FeatureCollection","features":[]}"#;
+
+/// The GeoJSON of one cell each, of [`SEED_GANG`], at `corners`, as [`App::territory_cells`]
+/// writes it.
+fn cells_at(corners: &[(i32, i32)]) -> String {
+    let features: Vec<String> = corners
+        .iter()
+        .map(|&(lat, lng)| {
+            let (w, s, e, n) = (deg(lng), deg(lat), deg(lng + STEP), deg(lat + STEP));
+            format!(
+                r##"{{"type":"Feature","geometry":{{"type":"Polygon","coordinates":[[[{w},{s}],[{e},{s}],[{e},{n}],[{w},{n}],[{w},{s}]]]}},"properties":{{"color":"#{SEED_COLOR:06x}"}}}}"##
+            )
+        })
+        .collect();
+    format!(r#"{{"type":"FeatureCollection","features":[{}]}}"#, features.join(","))
 }
 
 fn tap(app: &App, point: MapPoint) {
@@ -1231,7 +1244,7 @@ async fn territory_cells_returns_cells_and_step_when_overlay_is_on() {
     assert_eq!(view.revision, 0);
     assert_eq!(view.band, TerritoryBand::Cells);
     assert_eq!(view.step, Some(GridStep { lat: 0.02, lng: 0.02 }));
-    assert_eq!(view.cells, [run_at(A), run_at(B)]);
+    assert_eq!((view.geojson, view.runs, view.cells), (cells_at(&[A, B]), 2, 2));
     assert_eq!(view.tiles, [StoredTile { south: 0, west: 0, fetched_at }]);
     assert_eq!(site.asked(), 0);
     app.shutdown().await;
@@ -1269,7 +1282,7 @@ async fn territory_cells_reads_off_until_model_leaves_off_when_overlay_is_turned
     let view = view_of(app.territory_cells(home_view(), 10.0).await);
 
     assert_eq!(early, TerritoryCells::Off);
-    assert_eq!((view.revision, view.cells), (0, vec![run_at(A), run_at(B)]));
+    assert_eq!((view.revision, view.geojson), (0, cells_at(&[A, B])));
     assert_eq!(app.model().value.map.territory.revision, 0);
     assert_eq!(site.asked(), 0);
     app.shutdown().await;
@@ -1285,7 +1298,10 @@ async fn territory_cells_returns_no_step_when_nothing_is_stored() {
     let view = view_of(app.territory_cells(home_view(), 10.0).await);
 
     assert_eq!(view.band, TerritoryBand::Cells);
-    assert_eq!((view.step, view.cells, view.tiles), (None, Vec::new(), Vec::new()));
+    assert_eq!(
+        (view.step, view.geojson.as_str(), view.runs, view.tiles),
+        (None, EMPTY, 0, Vec::new())
+    );
     app.shutdown().await;
 }
 
@@ -1304,13 +1320,13 @@ async fn territory_cells_reads_old_set_during_a_fetch_and_new_set_with_new_revis
     // The answer's head and gangs are in, and the import's transaction open.
     real_pause(Duration::from_millis(200)).await;
     let during = view_of(app.territory_cells(home_view(), 10.0).await);
-    assert_eq!((during.revision, during.cells), (0, vec![run_at(A)]));
+    assert_eq!((during.revision, during.geojson), (0, cells_at(&[A])));
 
     site.release();
     territory(&app, |model| model.revision == 1).await;
     let after = view_of(app.territory_cells(home_view(), 10.0).await);
 
-    assert_eq!((after.revision, after.cells), (1, vec![run_at(B)]));
+    assert_eq!((after.revision, after.geojson), (1, cells_at(&[B])));
     app.shutdown().await;
 }
 
@@ -1351,7 +1367,7 @@ async fn territory_cells_lists_only_stored_tiles_when_view_spans_an_unstored_til
     let view = view_of(app.territory_cells(wide, 10.0).await);
 
     assert_eq!(view.tiles, [StoredTile { south: 0, west: 0, fetched_at }]);
-    assert_eq!(view.cells, [run_at(A), run_at(B)]);
+    assert_eq!((view.geojson, view.runs, view.cells), (cells_at(&[A, B]), 2, 2));
     app.shutdown().await;
 }
 
@@ -1367,10 +1383,10 @@ async fn territory_cells_reads_each_band_when_zoom_is_at_the_draw_boundary_or_be
     let at = view_of(app.territory_cells(home_view(), 6.0).await);
 
     assert_eq!(below.band, TerritoryBand::Hidden);
-    assert_eq!((below.step, below.cells, below.tiles), (None, Vec::new(), Vec::new()));
+    assert_eq!((below.step, below.geojson.as_str(), below.tiles), (None, EMPTY, Vec::new()));
     assert_eq!(at.band, TerritoryBand::Cells);
     // One gang's neighbors stay two runs: nothing is merged.
-    assert_eq!(at.cells, [run_at(A), run_at(B)]);
+    assert_eq!((at.geojson, at.runs), (cells_at(&[A, B]), 2));
     app.shutdown().await;
 }
 

@@ -4051,6 +4051,7 @@ version = "0.3.0"
 dependencies = [
  "futures-util",
  "jiff",
+ "serde_json",
  "tempfile",
  "tokio",
  "tracing",

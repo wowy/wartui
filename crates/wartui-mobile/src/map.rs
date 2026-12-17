@@ -75,8 +75,8 @@ use crate::wording::map as words;
 pub(crate) mod territory;
 
 pub use territory::{
-    CELL_CAP, CellRun, DRAW_ZOOM, GridStep, KeepChoice, KeepProgress, KeepRadius, MERGE_ZOOM,
-    MapBounds, MapCamera, MapPoint, RefreshAge, SelectedCell, StoredTile, TAP_ZOOM, TerritoryBand,
+    CELL_CAP, DRAW_ZOOM, GridStep, KeepChoice, KeepProgress, KeepRadius, MERGE_ZOOM, MapBounds,
+    MapCamera, MapPoint, RefreshAge, SelectedCell, StoredTile, TAP_ZOOM, TerritoryBand,
     TerritoryCells, TerritoryModel, TerritoryPrefs, TerritoryState, TerritoryView, band,
 };
 

@@ -53,8 +53,8 @@ private const val TURN = 360.0
  * Rendering is the critical metric, so nothing here runs per frame of a gesture: it acts only on a
  * rest and on a change to the overlay's state, revision or boundaries. Each read asks for a window
  * padded past the view, and a rest inside the window at the same band and revision reads nothing.
- * The core reads on its blocking pool and the GeoJSON is built on [build], so the main thread only
- * hands the text to the map.
+ * The core reads on its blocking pool and writes the cells' GeoJSON itself, and the grid's is built
+ * on [build], so the main thread only hands the text to the map.
  *
  * A new read cancels the one in flight, and each carries a number: an answer a newer read has
  * overtaken is dropped even when it races its cancellation. While a read runs the drawing already
@@ -218,7 +218,7 @@ class TerritoryFollower(
 
     /**
      * Reads [target]'s window, then the bare view once if the window is past the core's cell cap,
-     * and builds the answer's GeoJSON on [build]. An answer's revision is its tag, or the model's
+     * and builds the answer's grid on [build]. An answer's revision is its tag, or the model's
      * when the read began if that is later: the model's moving past it is what reads again, and a
      * tag behind a model already seen would read again at once, without end.
      */
@@ -242,18 +242,19 @@ class TerritoryFollower(
             }
         return when (answer) {
             is TerritoryCells.View -> {
+                val read = answer.v1
                 val built = clock.markNow()
-                val (cells, grid) = shapes(answer.v1)
+                val grid = grid(read)
                 val took = built.elapsedNow()
                 bench.line {
-                    "build seq=$seq build_ms=${took.benchMs()} cells_chars=${cells.length} grid_chars=${grid.length}"
+                    "build seq=$seq build_ms=${took.benchMs()} cells_chars=${read.geojson.length} grid_chars=${grid.length}"
                 }
                 val closest =
-                    when (answer.v1.band) {
+                    when (read.band) {
                         TerritoryBand.CELLS -> true
                         TerritoryBand.MERGED, TerritoryBand.HIDDEN -> false
                     }
-                Answer.Drawn(seq, maxOf(answer.v1.revision, target.revision), window, cells, grid, closest, inputs)
+                Answer.Drawn(seq, maxOf(read.revision, target.revision), window, read.geojson, grid, closest, inputs)
             }
 
             is TerritoryCells.TooMany -> {
@@ -266,7 +267,12 @@ class TerritoryFollower(
         }
     }
 
-    /** One read of [window] from the core, timed for a bench: whether it is [padded], its time and what it holds. */
+    /**
+     * One read of [window] from the core, timed for a bench: whether it is [padded], its time and
+     * what it holds. `read_ms` spans the whole call, so it takes in the core's read, its GeoJSON
+     * text and the binding's copy of that text into a String, which for a wide view runs to
+     * megabytes.
+     */
     private suspend fun timedRead(
         seq: Long,
         padded: Boolean,
@@ -281,8 +287,7 @@ class TerritoryFollower(
             when (answer) {
                 is TerritoryCells.View -> {
                     val view = answer.v1
-                    "$head answer=view band=${view.band.name} runs=${view.cells.size} " +
-                        "cells=${view.cells.sumOf { it.cells.toLong() }} tiles=${view.tiles.size}"
+                    "$head answer=view band=${view.band.name} runs=${view.runs} cells=${view.cells} tiles=${view.tiles.size}"
                 }
 
                 is TerritoryCells.TooMany -> {
@@ -297,16 +302,14 @@ class TerritoryFollower(
         return answer
     }
 
-    /** The cells' polygons and, in the closest band, the grid over the stored tiles. */
-    private suspend fun shapes(view: TerritoryView): Pair<String, String> =
+    /** In the closest band, the grid over the stored tiles; none in the others, or with nothing stored. */
+    private suspend fun grid(view: TerritoryView): String =
         withContext(build) {
-            val step = view.step ?: return@withContext GeoJson.EMPTY to GeoJson.EMPTY
-            val grid =
-                when (view.band) {
-                    TerritoryBand.CELLS -> GeoJson.lines(territoryGridLines(view.tiles, step))
-                    TerritoryBand.MERGED, TerritoryBand.HIDDEN -> GeoJson.EMPTY
-                }
-            GeoJson.territory(view.cells, step) to grid
+            val step = view.step ?: return@withContext GeoJson.EMPTY
+            when (view.band) {
+                TerritoryBand.CELLS -> GeoJson.lines(territoryGridLines(view.tiles, step))
+                TerritoryBand.MERGED, TerritoryBand.HIDDEN -> GeoJson.EMPTY
+            }
         }
 }
 

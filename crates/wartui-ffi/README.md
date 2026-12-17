@@ -80,9 +80,13 @@ Turning the overlay off cancels it.
 | `keepTold` | how the last keep ended: kept, with the cells; canceled; failed, and why; no position |
 | `stored` | what the phone holds: its cells and the oldest tile's age, read at start and after each fetch |
 
-`WartuiApp.territoryCells(bounds, zoom)` reads what to draw: the held cells in view as row runs,
-the grid `step`, the zoom's `band`, the stored `tiles` and the `revision` it read at. Draw the
-gray grid only over the stored tiles: a part of the view with none has no data, which is not the
+`WartuiApp.territoryCells(bounds, zoom)` reads what to draw: the held cells in view as `geojson`,
+a FeatureCollection a map source takes as it is, with how many `runs` and `cells` it holds, the
+grid `step`, the zoom's `band`, the stored `tiles` and the `revision` it read at. Each run is one
+Polygon, its ring `[lon,lat]` from the south-west corner, its gang's color in the `color` property
+as `#rrggbb`; with no cell held the text is `{"type":"FeatureCollection","features":[]}`. The core
+writes it, so Android and iOS draw the same shapes, and it crosses the binding as one string.
+Draw the gray grid only over the stored tiles: a part of the view with none has no data, which is not the
 same as unheld. The revision may be older than the data, never newer, so read again when the
 model's revision moves past it, or when its territory state leaves `Off`. While the model shows
 the overlay off it answers `Off`: a read sent just after the overlay is turned on can arrive

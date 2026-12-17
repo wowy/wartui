@@ -59,7 +59,7 @@ use wartui_bridge::sim::SimTransport;
 use wartui_core::health::Health;
 use wartui_core::trail::{Heat, TrailPoint, TrailSegment};
 use wartui_mobile::{
-    Allowed, AppModel, BridgeCard, CaptureCard, CapturesIntent, CapturesModel, CellRun, Confirm,
+    Allowed, AppModel, BridgeCard, CaptureCard, CapturesIntent, CapturesModel, Confirm,
     ConnectModel, DeleteWhat, Deps, DeviceIntent, DeviceModel, Dirs, Distance, EmptyWhy,
     FixWaitModel, GridStep, Group, HeatStep, Here, Intent, JobModel, KeepChoice, KeepProgress,
     KeepRadius, KeyName, KeysShown, LinkModel, LinkOver, LocationRemedy, MapBounds, MapCamera,
@@ -219,13 +219,7 @@ impl App {
             Err(error) => {
                 tracing::error!(%error, "reading the territory cells panicked");
                 let revision = self.app.model().value.map.territory.revision;
-                TerritoryCells::View(TerritoryView {
-                    revision,
-                    band: wartui_mobile::map::band(zoom),
-                    step: None,
-                    cells: Vec::new(),
-                    tiles: Vec::new(),
-                })
+                TerritoryCells::View(TerritoryView::empty(revision, wartui_mobile::map::band(zoom)))
             }
         }
     }
@@ -1146,8 +1140,14 @@ pub struct TerritoryView {
     pub band: TerritoryBand,
     /// A cell's size, or `None` when nothing is stored.
     pub step: Option<GridStep>,
-    /// The held cells, as runs, south to north, then west to east.
-    pub cells: Vec<CellRun>,
+    /// The held cells as a GeoJSON FeatureCollection, for a map source: one Polygon per run, south
+    /// to north, then west to east, its gang's color in `color` as `#rrggbb`. Exactly
+    /// `{"type":"FeatureCollection","features":[]}` when no cell is held.
+    pub geojson: String,
+    /// How many runs `geojson` holds.
+    pub runs: u32,
+    /// How many cells the runs hold.
+    pub cells: u64,
     /// The stored tiles that meet the view. Draw the grid only over them: a part of the view with
     /// none has no data, which is not the same as unheld.
     pub tiles: Vec<StoredTile>,
@@ -1171,19 +1171,6 @@ pub struct GridStep {
     pub lat: f64,
     /// Its width.
     pub lng: f64,
-}
-
-/// Held cells of one gang in one row, drawn as one.
-#[uniffi::remote(Record)]
-pub struct CellRun {
-    /// The first cell's south edge, in degrees.
-    pub south: f64,
-    /// The first cell's west edge, in degrees.
-    pub west: f64,
-    /// How many cells run east from the first.
-    pub cells: u32,
-    /// The gang's color, `0xRRGGBB`.
-    pub color: u32,
 }
 
 /// A stored 1° tile.
