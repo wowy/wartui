@@ -651,7 +651,6 @@ pub const fn row(row: Row) -> &'static str {
         Row::Planner => "scan plan",
         Row::SparseNodes => "sparse nodes",
         Row::Fan => "fan",
-        Row::Bluetooth => "scan bt",
         Row::WardriveEsp => "wardrive esp",
         Row::RememberBridge => "remember device",
         Row::WaitForFix => "wait for gps",
@@ -673,7 +672,6 @@ pub fn row_value(form: &Form, row: Row) -> Option<String> {
             .filter(|settings| settings.planner == wartui_proto::plan::Planner::Weighted)
             .map(|settings| settings.sparse_nodes.to_string()),
         Row::Fan => form.fan().map(|duty| duty.to_string()),
-        Row::Bluetooth => form.bluetooth().map(on_off),
         Row::WardriveEsp => form.wardrive_esp().map(on_off),
         Row::RememberBridge => Some(on_off(form.remember_bridge())),
         Row::WaitForFix => Some(on_off(form.wait_for_fix())),
@@ -689,7 +687,6 @@ pub const fn lock(lock: Lock) -> &'static str {
     match lock {
         Lock::NoBridge => "no device",
         Lock::NoFan => "no fan",
-        Lock::ScanStopped => "scan stopped",
         Lock::EvenDeal => "even plan",
         Lock::NoSlot => "no slot",
     }
@@ -710,9 +707,6 @@ pub fn applied(edit: &SettingsEdit, screen: Option<PagerScreen>, applied: &Appli
     }
     if let Some(duty) = edit.fan {
         let _ = write!(text, "; fan {duty} sent to the device");
-    }
-    if let Some(on) = edit.bluetooth {
-        text.push_str(if on { "; scan bt on" } else { "; scan bt off" });
     }
     if let Some(on) = edit.wardrive_esp {
         text.push_str(if on {

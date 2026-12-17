@@ -17,9 +17,14 @@ and everything it draws is fed to a `pyte.Screen`. What comes back is the grid:
     tools/render.py --sim 3 --cols 120 --rows 30
 
 `--keys` presses keys before the capture, so the states behind `j`, `k` and the
-settings are reachable too: `--keys $'cjjl\r'` turns Bluetooth on, and the scan
-shows as `pending` until the node's next heartbeat, which is the protocol rather
-than lag.
+settings are reachable too: `--keys $'cl\r'` opens settings, steps the channels row
+from `All` to `EU` and applies it, and each new share shows as `pending` until its
+node's next heartbeat, which is the protocol rather than lag.
+
+The run is started with `--scan wifi`, so what is drawn is the capture rather than the
+scan pop-up in front of it. `--pick` leaves it off to draw the pop-up, and `--keys` then
+answers it: `--pick --keys $'j\r'` starts Wi-Fi and Bluetooth. A `--scan` passed through
+`-- ARGS` is used instead.
 
 The binary is built before it is spawned rather than run through `cargo run`,
 because a first `draw` writes only the cells it considers non-empty: cargo's
@@ -34,7 +39,7 @@ their own: the device's own receiver is read if it has one, and no host port is 
 
 Real nodes answer on their own schedule rather than an accelerated clock, which is what
 `--after` and `--settle` default differently for: the device sends a share at once, but
-the node's next heartbeat, up to 5 s away, is what shows it held, so a Bluetooth toggle read
+the node's next heartbeat, up to 5 s away, is what shows it held, so a settings change read
 a second later reads as pending when it is merely early.
 
 The capture goes to a temporary database that is deleted on the way out, since `run`
@@ -48,8 +53,8 @@ about the machine. `--config` passed through `-- ARGS` is used instead. A bare `
 has no remembered device and finds the board by sweeping the attached wartui devices, so naming the
 device is the way to avoid opening another one. A `--device` render also drives the real fleet:
 `run` starts the device's scan on the pool it holds, on otherwise default host settings, so
-the screen is not the operator's own setup, and the settings' `scan bt` row toggles the
-device's Bluetooth scan. Its closing `q` stops the scan.
+the screen is not the operator's own setup, and `--scan wifi-bt` gives one of its nodes
+Bluetooth. Its closing `q` stops the scan.
 """
 
 import argparse
@@ -342,6 +347,10 @@ def command_for(args, binary, db, config, lat, lon):
         )
         if not chosen:
             command += ["--gps", "device"]
+    # The pop-up asks for the scan type unless one is given; `--pick` is how to see it.
+    scan = any(arg == "--scan" or arg.startswith("--scan=") for arg in args.rest)
+    if not args.pick and not scan:
+        command += ["--scan", "wifi"]
     command += ["--lat", repr(lat), "--lon", repr(lon)]
     return command + args.rest
 
@@ -401,6 +410,8 @@ if __name__ == "__main__":
                         help=f"how long to let the fleet fill in first; {SIM_AFTER:g}s, "
                              f"or {DEVICE_AFTER:g}s with --device")
     parser.add_argument("--keys", default="", help="keys to press first, e.g. jjc")
+    parser.add_argument("--pick", action="store_true",
+                        help="leave --scan off, so the run asks for the scan type in its pop-up")
     parser.add_argument("--settle", type=float, metavar="SECONDS",
                         help=f"how long to let a key land; {SIM_SETTLE:g}s, or "
                              f"{DEVICE_SETTLE:g}s with --device")

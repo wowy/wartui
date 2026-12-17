@@ -16,6 +16,10 @@
 //! `--no-gps`, not with `--lat`/`--lon`, whose capture is test data, and not under `--sim`
 //! unless `--gps PATH` names a host port, since the simulated bridge has no receiver and
 //! `--sim` searches no ports.
+//!
+//! The scan type holds for the run, so it is picked before anything starts: with `--scan`, or
+//! else in the view's scan pop-up, ahead of the link and the capture file (`tui/pick.rs`). Quitting
+//! there leaves no capture and sends the device nothing.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -23,7 +27,7 @@ use std::time::Duration;
 
 use crate::{config, tui};
 use anyhow::{Result, bail};
-use clap::Args as ClapArgs;
+use clap::{Args as ClapArgs, ValueEnum};
 use wartui_app::capture;
 use wartui_app::disk::DiskSpace;
 use wartui_app::position::{Fixed, Sources};
@@ -31,7 +35,7 @@ use wartui_app::session::{HostBuild, Refusal, Session, SessionConfig};
 use wartui_app::settings::{Settings, SettingsStore};
 use wartui_app::upload::Endpoints;
 use wartui_app::zone;
-use wartui_core::engine::{StopReason, WriteFailure};
+use wartui_core::engine::{EngineConfig, StopReason, WriteFailure};
 use wartui_core::gps::Gps;
 use wartui_core::store::{StoreConfig, StoreError, StoreReport};
 use wartui_core::ubx;
@@ -120,6 +124,28 @@ pub struct Args {
     /// A note about this run, stored with the capture.
     #[arg(long)]
     notes: Option<String>,
+
+    /// The scan type for this capture, which holds until it ends: `wifi`, or `wifi-bt`, where one
+    /// node scans Bluetooth. Asked for in a pop-up when omitted.
+    #[arg(long, value_enum, value_name = "TYPE")]
+    pub(crate) scan: Option<ScanType>,
+}
+
+/// A capture's scan type, as `--scan` names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum ScanType {
+    /// Wi-Fi alone.
+    Wifi,
+    /// Wi-Fi, and one node scans Bluetooth.
+    #[value(name = "wifi-bt")]
+    WifiBt,
+}
+
+impl ScanType {
+    /// Whether the scan takes Bluetooth too.
+    fn bluetooth(self) -> bool {
+        self == Self::WifiBt
+    }
 }
 
 /// Which receivers a run reads, from `--no-gps`, `--gps` and `--gps-baud`.
@@ -237,7 +263,6 @@ pub async fn run(args: Args) -> Result<()> {
     // Seeded from the file, and saved back by the view when the transport changes it. The
     // simulator never changes it, so a simulated run leaves `[device]` as it found it.
     let memory = config.bridge.memory();
-    let link = crate::open(args.bridge.as_deref(), args.sim, over, memory.clone())?;
 
     let gps_rate_hz = config.gps.rate_hz.unwrap_or(ubx::DEFAULT_RATE_HZ);
     let wait_for_fix = sources.waits_for_fix(config.gps.waits_for_fix(), args.sim.is_some());
@@ -246,14 +271,15 @@ pub async fn run(args: Args) -> Result<()> {
     let gps_aid_dir = (args.sim.is_none() && choice != GpsChoice::Off && !args.no_gps_aid)
         .then(wartui_desktop::config::gps_aid_dir)
         .flatten();
-    let session = SessionConfig {
+    let mut session = SessionConfig {
         store: StoreConfig::new(&db),
         space: Box::new(DiskSpace::holding(&db)),
         notes: args.notes.clone(),
         test_data: holds_test_data,
         link: args.sim.is_none().then_some(over.into()),
         position,
-        bluetooth: None,
+        // The pick's, once it is made.
+        bluetooth: false,
         wait_for_fix,
         record_raw: args.record_raw,
         excluded_ssids: config.excluded_ssids.clone(),
@@ -272,15 +298,25 @@ pub async fn run(args: Args) -> Result<()> {
         parts_dir: std::env::temp_dir(),
     };
     let store = file.map(|file| Arc::new(file) as Arc<dyn SettingsStore>);
-    let settings = Settings::new(store, config, memory);
+    let settings = Settings::new(store, config, memory.clone());
     let settings = match args.sim {
         // The simulator's link is no link to save.
         Some(_) => settings.simulated(),
         None => settings.over(over),
     };
 
-    let health = Box::new(wartui_desktop::health::read);
-    let session =
+    // The view behind the scan pop-up reads the run's position as the capture will.
+    let behind = EngineConfig {
+        position: session.position.clone(),
+        link: session.link,
+        ..EngineConfig::default()
+    };
+    // Opens the link and starts the capture in the scan type picked, once it is picked.
+    let shown = settings.clone();
+    let start = |bluetooth: bool| -> Result<Session> {
+        let link = crate::open(args.bridge.as_deref(), args.sim, over, memory)?;
+        session.bluetooth = bluetooth;
+        let health = Box::new(wartui_desktop::health::read);
         Session::start(session, link, None, Some(health), settings).map_err(|refused| {
             match refused.reason {
                 // Already names the path and says what to do.
@@ -301,14 +337,30 @@ pub async fn run(args: Args) -> Result<()> {
                     )
                 ),
             }
-        })?;
-    let (outcome, end) = tui::run(session, upload).await;
+        })
+    };
+    let ran = tui::run(args.scan.map(ScanType::bluetooth), behind, &shown, upload, start).await;
+    // Worth having even though the reader's timeout is short: a thread left reading a port the
+    // next run wants to open is a confusing failure.
+    let stop_gps = || {
+        if let Some(gps) = &gps {
+            gps.stop();
+        }
+    };
+    let (outcome, end) = match ran {
+        Ok(tui::Ran::Captured(outcome, end)) => (outcome, end),
+        Ok(tui::Ran::NotStarted) => {
+            stop_gps();
+            println!("No capture was started.");
+            return Ok(());
+        }
+        Err(error) => {
+            stop_gps();
+            return Err(error);
+        }
+    };
     let tui::End { report, reason } = end?;
-    if let Some(gps) = &gps {
-        // Worth having even though the reader's timeout is short: a thread left
-        // reading a port the next run wants to open is a confusing failure.
-        gps.stop();
-    }
+    stop_gps();
 
     outcome?;
     if let Some(reason) = reason {

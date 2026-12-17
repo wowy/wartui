@@ -1822,7 +1822,7 @@ impl Core {
             test_data: simulated,
             link: link::host_link(over),
             position: sources.chain(DEFAULT_MAX_AGE),
-            bluetooth: Some(bluetooth),
+            bluetooth,
             wait_for_fix: sources.waits_for_fix(self.settings.waits_for_fix(), simulated),
             record_raw: false,
             excluded_ssids: saved.excluded_ssids,

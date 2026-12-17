@@ -289,7 +289,7 @@ pub async fn run(args: Args) -> Result<()> {
         // Somewhere, so every row is exportable and the export timing below is of a
         // real export. Null Island, so nobody mistakes it for a place.
         position: PositionChain::new(vec![Tier::fixed(0.0, 0.0, None)], DEFAULT_MAX_AGE),
-        bluetooth: Some(bluetooth),
+        bluetooth,
         wait_for_fix: false,
         record_raw: args.record_raw,
         excluded_ssids: Vec::new(),

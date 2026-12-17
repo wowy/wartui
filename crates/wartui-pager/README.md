@@ -71,9 +71,9 @@ capture file that cannot be created shows Capture not started (`could not create
 file`), and so does a disk with under 256 MB free: `not enough space: 96 MB free, a capture needs
 256 MB to start`.
 
-Start WiFi + BT capture adds Bluetooth to the scan, on the node the device picks. The settings'
-`scan bt` row shows the mode and still toggles it during the capture. The choice is not kept,
-since the device keeps no scan mode, so Home opens on Start WiFi capture.
+Start WiFi + BT capture adds Bluetooth to the scan, on the node the device picks. The scan type
+holds until the capture stops: settings has no row for it, so to change it, stop and start again.
+The choice is not kept, since the device keeps no scan mode, so Home opens on Start WiFi capture.
 
 | Screen | D-pad | A | B |
 |---|---|---|---|

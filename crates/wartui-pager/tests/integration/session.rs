@@ -218,7 +218,7 @@ fn session_config_carries_picked_mode_when_home_picks_bluetooth() {
         let planned =
             capture::session_config(dir.path(), now, &Config::default(), false, bluetooth, None)
                 .expect("planned");
-        assert_eq!(planned.config.bluetooth, Some(bluetooth));
+        assert_eq!(planned.config.bluetooth, bluetooth);
     }
 }
 

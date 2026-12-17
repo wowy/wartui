@@ -5,12 +5,13 @@
 //! end's.
 //!
 //! **A row shows what is in force, and is sent only when it moved.** The pool, planner, sparse
-//! nodes, fan, bluetooth, wardrive esp, and SD log and speed rows are the bridge's, seeded from the
-//! view. The bridge stores every pool, planner, duty, wardrive esp, log and speed setting it is
-//! sent, and an unmoved bluetooth row would restate the scan, so [`Form::edit`] carries each only
-//! when it differs from its seed. The GPS rate is the host's, sent and saved likewise, and is every
-//! receiver's: the device's and each one on a host port (`Controls::apply`). The planner
-//! and sparse nodes rows travel together, as one `SetPlanner`, so either moving sends both.
+//! nodes, fan, wardrive esp, and SD log and speed rows are the bridge's, seeded from the view. The
+//! bridge stores every pool, planner, duty, wardrive esp, log and speed setting it is sent, so
+//! [`Form::edit`] carries each only when it differs from its seed. The GPS rate is the host's,
+//! sent and saved likewise, and is every receiver's: the device's and each one on a host port
+//! (`Controls::apply`). The planner and sparse nodes rows travel together, as one `SetPlanner`, so
+//! either moving sends both. The scan type is no row: a capture picks it at its start and holds it
+//! for the run (`SessionConfig::bluetooth`).
 //!
 //! **[`Form::edit`] always carries the API keys, the excluded SSIDs, remember and wait for fix.**
 //! `Controls::apply` saves all four, whatever the store held. An edit that left them out would wipe
@@ -31,7 +32,6 @@
 //! |---|---|---|
 //! | [`Lock::NoBridge`] | the bridge's | no bridge reported the row: the link was down as the form opened, or no `Status` had come |
 //! | [`Lock::NoFan`] | fan | the link was up as the form opened, but no fan had reported |
-//! | [`Lock::ScanStopped`] | bluetooth | the bridge reported the scan stopped: nothing to toggle |
 //! | [`Lock::EvenDeal`] | sparse nodes | the planner is not weighted, the one deal that reads the count |
 //! | [`Lock::NoSlot`] | SD log and speed | the link was up as the form opened, and the bridge reports no card slot |
 //!
@@ -40,8 +40,8 @@
 //! Whether the link was up stays as seeded, as the rows' values do: a form opened with the link
 //! down holds nothing to step, whatever the bridge reports later.
 //!
-//! An offline form locks every bridge row `NoBridge` but two: bluetooth reads `ScanStopped`, and
-//! the rate is never locked. A front end with no device locks those itself.
+//! An offline form locks every bridge row `NoBridge`. Only the rate is never locked: a front end
+//! with no device locks it itself.
 
 use wartui_core::ubx;
 use wartui_proto::fan::FanDuty;
@@ -58,7 +58,6 @@ pub enum Row {
     Planner,
     SparseNodes,
     Fan,
-    Bluetooth,
     WardriveEsp,
     SdLog,
     SdSpeed,
@@ -72,7 +71,6 @@ pub enum Row {
 pub enum Lock {
     NoBridge,
     NoFan,
-    ScanStopped,
     EvenDeal,
     NoSlot,
 }
@@ -94,11 +92,6 @@ pub struct Form {
     fan: Option<FanDuty>,
     /// The duty the bridge reported when the form opened, so the edit sends only a change.
     fan_seed: Option<FanDuty>,
-    /// Whether the bluetooth row asks for the Bluetooth scan, or `None` while the bridge reports
-    /// the scan stopped.
-    bluetooth: Option<bool>,
-    /// The bluetooth row as the form opened, so the edit sends only a change.
-    bluetooth_seed: Option<bool>,
     /// Whether the bridge lets a phone link as a WardriveESP board, or `None` while no bridge has
     /// reported it.
     wardrive_esp: Option<bool>,
@@ -221,7 +214,6 @@ impl Form {
         let sd_log = shown.sd_log;
         let sd_speed = shown.sd_speed;
         let fan = shown.fan_duty_pct.and_then(FanDuty::new);
-        let bluetooth = shown.bluetooth;
         let saved = settings.saved();
         Self {
             pool,
@@ -230,8 +222,6 @@ impl Form {
             planner_seed: planner,
             fan,
             fan_seed: fan,
-            bluetooth,
-            bluetooth_seed: bluetooth,
             wardrive_esp,
             wardrive_esp_seed: wardrive_esp,
             sd_log,
@@ -265,8 +255,6 @@ impl Form {
             planner_seed: None,
             fan: None,
             fan_seed: None,
-            bluetooth: None,
-            bluetooth_seed: None,
             wardrive_esp: None,
             wardrive_esp_seed: None,
             sd_log: None,
@@ -293,7 +281,6 @@ impl Form {
     /// | planner | one place in [`Planner::ALL`] |
     /// | sparse nodes | one place in [`SparseNodes::ALL`], stopping at `auto` and 4 |
     /// | fan | `FAN_STEP`, 5, stopping at 0 and 100 |
-    /// | bluetooth | flips |
     /// | wardrive esp | flips |
     /// | log | flips |
     /// | speed | one place in [`SdSpeed::ALL`] |
@@ -317,11 +304,6 @@ impl Form {
                 }
             }
             Row::Fan => self.fan = self.fan.map(|duty| step_fan(duty, delta)),
-            Row::Bluetooth => {
-                if delta != 0 {
-                    self.bluetooth = self.bluetooth.map(|on| !on);
-                }
-            }
             Row::WardriveEsp => {
                 if delta != 0 {
                     self.wardrive_esp = self.wardrive_esp.map(|on| !on);
@@ -366,7 +348,6 @@ impl Form {
                 None if self.bridge_up => Some(Lock::NoFan),
                 None => Some(Lock::NoBridge),
             },
-            Row::Bluetooth => self.bluetooth.is_none().then_some(Lock::ScanStopped),
             Row::WardriveEsp => no_bridge(self.wardrive_esp.is_some()),
             Row::SdLog => self.sd_log.is_none().then(|| self.sd_lock(live)),
             Row::SdSpeed => self.sd_speed.is_none().then(|| self.sd_lock(live)),
@@ -393,7 +374,6 @@ impl Form {
             // Either row moving sends both, since one command carries the pair.
             planner: self.planner.filter(|_| self.planner != self.planner_seed),
             fan: self.fan.filter(|_| self.fan != self.fan_seed),
-            bluetooth: self.bluetooth.filter(|_| self.bluetooth != self.bluetooth_seed),
             wardrive_esp: self.wardrive_esp.filter(|_| self.wardrive_esp != self.wardrive_esp_seed),
             sd_log: self.sd_log.filter(|_| self.sd_log != self.sd_log_seed),
             sd_speed: self.sd_speed.filter(|_| self.sd_speed != self.sd_speed_seed),
@@ -423,12 +403,6 @@ impl Form {
     #[must_use]
     pub fn fan(&self) -> Option<FanDuty> {
         self.fan
-    }
-
-    /// The bluetooth row, or `None` while locked.
-    #[must_use]
-    pub fn bluetooth(&self) -> Option<bool> {
-        self.bluetooth
     }
 
     /// The wardrive esp row, or `None` while locked.

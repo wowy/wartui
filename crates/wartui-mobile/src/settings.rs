@@ -42,8 +42,8 @@
 //! stage, so the rows seed from what it reports.
 //!
 //! **With no device, the model locks every device row `no device` itself.** `Form::offline` leaves
-//! bluetooth reading `scan stopped` and the rate unlocked, and the form would step both. A step on
-//! a row the model locks or hides is ignored. The update rate row shows only while the device's
+//! the rate unlocked, and the form would step it. A step on a row the model locks or hides is
+//! ignored. The update rate row shows only while the device's
 //! receiver talks, the rule the Device tab's receiver card follows. A rate staged as the row hides
 //! steps back to the seeded rate, so an Apply never sends a row the operator cannot see.
 //!
@@ -132,7 +132,7 @@ pub struct RowCard {
     pub kind: RowKind,
     /// Its value: `US`, `40%`, `on`. Empty while the row holds none.
     pub value: TextLine,
-    /// Why it holds no value: `no device`, `no fan`, `scan stopped`, `even plan`, `no slot`.
+    /// Why it holds no value: `no device`, `no fan`, `even plan`, `no slot`.
     pub lock: Option<TextLine>,
     /// A step down changes it.
     pub can_step_down: bool,
@@ -293,14 +293,13 @@ impl fmt::Debug for SettingsIntent {
 }
 
 /// Every row, in the order the tab shows them: the phone's, then the device's.
-const ROWS: [Row; 11] = [
+const ROWS: [Row; 10] = [
     Row::WaitForFix,
     Row::RememberBridge,
     Row::Pool,
     Row::Planner,
     Row::SparseNodes,
     Row::Fan,
-    Row::Bluetooth,
     Row::WardriveEsp,
     Row::SdLog,
     Row::SdSpeed,
@@ -315,7 +314,6 @@ const fn group(row: Row) -> Group {
         | Row::Planner
         | Row::SparseNodes
         | Row::Fan
-        | Row::Bluetooth
         | Row::WardriveEsp
         | Row::SdLog
         | Row::SdSpeed
@@ -379,16 +377,8 @@ fn steps(form: &Form, row: Row, device: Option<&View>, updating: bool) -> bool {
 }
 
 /// The device's rows, as the form reads them: sparse nodes travel with the planner.
-const DEVICE_ROWS: [Row; 8] = [
-    Row::Pool,
-    Row::Planner,
-    Row::Fan,
-    Row::Bluetooth,
-    Row::WardriveEsp,
-    Row::SdLog,
-    Row::SdSpeed,
-    Row::GpsRate,
-];
+const DEVICE_ROWS: [Row; 7] =
+    [Row::Pool, Row::Planner, Row::Fan, Row::WardriveEsp, Row::SdLog, Row::SdSpeed, Row::GpsRate];
 
 /// Whether `a` and `b` hold the same value for `row`.
 fn same(a: &Form, b: &Form, row: Row) -> bool {
@@ -396,7 +386,6 @@ fn same(a: &Form, b: &Form, row: Row) -> bool {
         Row::Pool => a.pool() == b.pool(),
         Row::Planner | Row::SparseNodes => a.planner() == b.planner(),
         Row::Fan => a.fan() == b.fan(),
-        Row::Bluetooth => a.bluetooth() == b.bluetooth(),
         Row::WardriveEsp => a.wardrive_esp() == b.wardrive_esp(),
         Row::SdLog => a.sd_log() == b.sd_log(),
         Row::SdSpeed => a.sd_speed() == b.sd_speed(),
@@ -412,7 +401,6 @@ fn rows_sent(edit: &SettingsEdit) -> Vec<Row> {
         (Row::Pool, edit.pool.is_some()),
         (Row::Planner, edit.planner.is_some()),
         (Row::Fan, edit.fan.is_some()),
-        (Row::Bluetooth, edit.bluetooth.is_some()),
         (Row::WardriveEsp, edit.wardrive_esp.is_some()),
         (Row::SdLog, edit.sd_log.is_some()),
         (Row::SdSpeed, edit.sd_speed.is_some()),
@@ -757,9 +745,6 @@ impl Tab {
         if moved(Row::Fan) {
             edit.fan = form.fan();
         }
-        if moved(Row::Bluetooth) {
-            edit.bluetooth = form.bluetooth();
-        }
         if moved(Row::WardriveEsp) {
             edit.wardrive_esp = form.wardrive_esp();
         }
@@ -873,7 +858,6 @@ fn card(form: &Form, row: Row, device: Option<&View>, updating: bool) -> Option<
     };
     let on = |value: Option<bool>| RowKind::Switch { on: locked.is_none() && value == Some(true) };
     let kind = match row {
-        Row::Bluetooth => on(form.bluetooth()),
         Row::WardriveEsp => on(form.wardrive_esp()),
         Row::SdLog => on(form.sd_log()),
         Row::RememberBridge => on(Some(form.remember_bridge())),
@@ -1404,20 +1388,6 @@ mod tests {
     }
 
     #[test]
-    fn settings_model_locks_scan_bt_with_no_bridge_when_none_is_connected() {
-        let tab = offline(&kept(""));
-        // A view from before the device answered is not the device's.
-        let early = view(&reporting());
-        for (stage, view) in [(Stage::NoBridge, None), (Stage::Connecting, Some(&early))] {
-            let model = model(&tab, stage, view, false);
-            let bluetooth = shown(&model, Row::Bluetooth);
-            let lock = bluetooth.lock.as_ref().map(|lock| lock.text.as_str());
-            assert_eq!(lock, Some("no device"), "{stage:?}");
-            assert_eq!(bluetooth.kind, RowKind::Switch { on: false });
-        }
-    }
-
-    #[test]
     fn settings_model_marks_a_flip_row_as_a_switch_when_built() {
         let view = view(&reporting());
         let mut tab = idle(&view);
@@ -1482,9 +1452,9 @@ mod tests {
 
     #[test]
     fn settings_model_ignores_step_when_row_is_locked() {
-        // The form itself steps both with no device.
+        // The form itself steps the rate with no device.
         let mut tab = offline(&kept(""));
-        for row in [Row::Bluetooth, Row::GpsRate, Row::Pool] {
+        for row in [Row::GpsRate, Row::Pool] {
             tab.step(row, 1, None, false);
         }
         assert!(!tab.dirty());

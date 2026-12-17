@@ -707,7 +707,7 @@ fn screen_shows_each_row_and_lock_when_settings_are_up() {
         assert!(seen.contains(label(row)), "{} in {seen}", label(row));
     }
     for expected in
-        ["< normal >", "< All >", "even plan", "no fan", "update rate", "< 5 Hz >", "1 of 12"]
+        ["< normal >", "< All >", "even plan", "no fan", "update rate", "< 5 Hz >", "1 of 11"]
     {
         assert!(seen.contains(expected), "{expected} in {seen}");
     }
@@ -735,7 +735,7 @@ fn screen_keeps_cursor_row_on_screen_when_settings_scroll() {
     let last = ROWS[ROWS.len() - 1];
     let frame = drawn(settings(&view, ROWS.len() - 1), &view);
     assert!(texts(&frame).contains(&label(last)), "{:?}", texts(&frame));
-    assert!(texts(&frame).contains(&"12 of 12"), "{:?}", texts(&frame));
+    assert!(texts(&frame).contains(&"11 of 11"), "{:?}", texts(&frame));
 }
 
 #[test]

@@ -49,10 +49,11 @@ For a 32-bit MIPS device, cross-build it instead
 2. **Connect its DATA port to the computer.** To go without the cable, run `wartui bluetooth pair`
    within two minutes of powering the device on, then `wartui run --link bluetooth`; wartui
    remembers the link ([§ "The Bluetooth link"](crates/wartui/README.md#the-bluetooth-link)).
-3. **Run `wartui run` and read the screen.** The scan starts once a GPS receiver holds a fix;
-   `Enter` starts it without one. The big numbers are the unique access points and Bluetooth
-   devices. Each block is a node, titled by its slot label (`N4`): green is fine, and the
-   footer names any fault
+3. **Run `wartui run` and read the screen.** A pop-up asks for the scan type first: `wifi`, or
+   `wifi + bt`, where one node scans Bluetooth (`--scan wifi` or `--scan wifi-bt` skips it). The
+   scan starts once a GPS receiver holds a fix; `Enter` starts it without one. The big numbers are
+   the unique access points and Bluetooth devices. Each block is a node, titled by its slot label
+   (`N4`): green is fine, and the footer names any fault
    ([§ "Reading the node blocks"](crates/wartui/README.md#reading-the-node-blocks)). `q` stops
    the capture.
 4. **Run `wartui export` or `wartui upload`.**
@@ -138,6 +139,18 @@ builds the firmware from its checkout. Quit `run` first: both need the device to
 | `u`                    | Upload this capture to WDGWars and WiGLE, after asking                       |
 | `q` / `Esc` / `ctrl-c` | Quit: stop the device's scan and commit the last batch                       |
 
+### Picking the scan
+
+| Key                    | What it does                                                     |
+|------------------------|------------------------------------------------------------------|
+| `↑` `↓` / `k` `j`      | Move between `wifi` and `wifi + bt`                              |
+| `Enter`                | Start the capture in the scan type under the cursor              |
+| `q` / `Esc` / `ctrl-c` | Quit before anything starts: no capture is made                  |
+
+The pop-up asks before the device is connected and before the capture file exists, and the
+type holds until the capture ends. `--scan wifi` or `--scan wifi-bt` skips it. Every other key
+does nothing while it is up.
+
 ### While waiting for GPS
 
 | Key                    | What it does                                                     |
@@ -159,7 +172,7 @@ the pop-up again if the run still waits.
 | Type / paste        | On `wdgwars`, `wigle name` or `wigle token`: enter it (`Backspace`, `ctrl-u` clears)                                                           |
 | `Enter` / `→` / `l` | On the `excluded ssids` row: open its page                                                                                                     |
 | `Enter`             | On the `format` row: ask to format the SD card, then `y` erases and formats it                                                                 |
-| `Enter`             | Apply every row; channels, scan plan, sparse nodes, fan, scan bt, wardrive esp, sd debug log and sd speed to the device, rest to `wartui.toml` |
+| `Enter`             | Apply every row; channels, scan plan, sparse nodes, fan, wardrive esp, sd debug log and sd speed to the device, rest to `wartui.toml`          |
 | `Esc` / `q`         | Close without changing anything                                                                                                                |
 | `ctrl-c`            | Quit                                                                                                                                           |
 
@@ -178,8 +191,8 @@ On the `excluded ssids` page:
 The device splits the channels across its nodes, and splits them again whenever a node joins or
 leaves. `run` starts the device's scan once a GPS receiver holds a fix, and a clean quit stops it;
 a run that is killed leaves the device scanning, and the next `run` restarts it clean. No key or
-flag assigns channels to a node. The settings' `scan bt` row only adds Bluetooth to the scan or
-takes it off; the device picks the node and shares that node's channels among the rest.
+flag assigns channels to a node. The scan type picked at the start only adds Bluetooth to the
+scan or leaves it off; the device picks the node and shares that node's channels among the rest.
 
 `u` asks before it uploads to WDGWars and WiGLE, sends each site only what is new since its last
 upload, and leaves the capture running.
@@ -192,8 +205,9 @@ reboots. The default, `all`, is every channel a node can tune; `us` and `eu` are
 ETSI permit ([§ "Choosing channels"](crates/wartui/README.md#choosing-channels)).
 
 At most one node scans Bluetooth, and none does by default. That node scans back to back, does no
-Wi-Fi, and its block's `channels` line reads `bluetooth`. The settings' `scan bt` row asks the
-device for the scan, which it gives to one node once two can scan.
+Wi-Fi, and its block's `channels` line reads `bluetooth`. Picking `wifi + bt` as the capture
+starts, or `--scan wifi-bt`, asks the device for the scan, which it gives to one node once two can
+scan. To change the type, quit and start again.
 
 **Node states, GPS, channels, and troubleshooting are in
 [`crates/wartui/README.md`](crates/wartui/README.md).**

@@ -23,14 +23,22 @@ pub struct EngineConfig {
     /// key or flag sets it. The P4's own ([`fleet::HEARTBEAT_TIMEOUT_MS`]), so the view drops a
     /// node when the P4's plan does. 20 s rides out three missed 5 s heartbeats in a row.
     pub topology_timeout: Duration,
-    /// Start the P4's scan on this run's first connection, in [`Self::start_bluetooth`]'s mode
-    /// ([`Command::SetBluetooth`] has the rule). Only a capture turns it on: a command that looks
-    /// at the fleet leaves it as it is.
+    /// Start the P4's scan on this run's first connection, in [`Self::start_bluetooth`]'s scan
+    /// type (`engine/scan.rs` `//!` has the rule). A P4 found scanning is stopped first, so a
+    /// capture starts with every node's dedup ring empty. Later in the run, a P4 found scanning
+    /// is left alone and one found stopped is started again. Only a capture turns it on: a
+    /// command that looks at the fleet leaves it as it is.
     pub auto_start: bool,
-    /// The scan mode the run's start uses: `Some(true)` scans Wi-Fi and Bluetooth, `Some(false)`
-    /// Wi-Fi only, even over a P4 left scanning Bluetooth, and `None` keeps the mode a P4 found
-    /// scanning held, or Wi-Fi from stopped. Read only with [`Self::auto_start`].
-    pub start_bluetooth: Option<bool>,
+    /// The run's scan type, picked at its start and held for the run: `true` scans Wi-Fi and
+    /// Bluetooth, `false` Wi-Fi only, whatever a P4 found scanning held. Read only with
+    /// [`Self::auto_start`].
+    ///
+    /// The P4 gives Bluetooth to one node as its whole job, once two nodes can take a share. The
+    /// two radios share one 2.4 GHz antenna, and a scan holds it through the window a node listens
+    /// in. That cost a stock node every assignment sent to it (`docs/phase-0-findings.md`). A
+    /// node sniffing no Wi-Fi has nothing to hold the antenna against, so Bluetooth costs the
+    /// fleet a whole sniffer and buys back-to-back scans.
+    pub start_bluetooth: bool,
     /// Hold that start until a receiver in [`Self::position`] has held a fix for
     /// `engine::FIX_WAIT`, or until [`Command::StartWithoutFix`]. Read only with
     /// [`Self::auto_start`].
@@ -76,7 +84,7 @@ impl Default for EngineConfig {
         Self {
             topology_timeout: Duration::from_millis(fleet::HEARTBEAT_TIMEOUT_MS),
             auto_start: false,
-            start_bluetooth: None,
+            start_bluetooth: false,
             wait_for_fix: false,
             stop_found_scan: false,
             status_interval: Duration::from_secs(5),

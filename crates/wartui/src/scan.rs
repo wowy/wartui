@@ -15,8 +15,8 @@
 //! request.
 //!
 //! The bridge is resolved to one board as `wartui channels` resolves it. A `wartui run` holds the
-//! port, so this runs only while none is attached; in `run`, settings' `scan bt` row toggles
-//! it and quitting stops the scan.
+//! port, so this runs only while none is attached; in `run`, the scan type comes from its pop-up
+//! or `--scan`, holds until it quits, and quitting stops the scan.
 
 use anyhow::{Context, Result, bail};
 use clap::{Args as ClapArgs, Subcommand};

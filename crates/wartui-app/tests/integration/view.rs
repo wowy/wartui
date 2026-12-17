@@ -1161,7 +1161,6 @@ fn view_shows_bridge_settings_when_link_is_up() {
         wardrive_esp: Some(true),
         sd_log: Some(true),
         sd_speed: Some(SdSpeed::Mhz20),
-        bluetooth: Some(true),
         gps_rate_hz: 2,
         excluded_ssids: vec!["HomeNet".to_owned()],
         sd,
@@ -1180,18 +1179,9 @@ fn view_shows_no_bridge_settings_when_link_is_down() {
     );
     assert_eq!(shown.sd_speed, None);
     assert_eq!(shown.sd, SdShown::NoBridge);
-    // The run holds the scan, and these the host, so they stay.
-    assert_eq!(shown.bluetooth, Some(true));
+    // The host holds these, so they stay.
     assert_eq!(shown.gps_rate_hz, 2);
     assert_eq!(shown.excluded_ssids, ["HomeNet"]);
-}
-
-#[test]
-fn view_shows_nothing_to_toggle_when_scan_is_stopped() {
-    let stopped = Snapshot { scan: Some(ScanMode::Stopped), ..with_settings(None) };
-    assert_eq!(usb(&stopped).settings.bluetooth, None);
-    let unreported = Snapshot { scan: None, ..with_settings(None) };
-    assert_eq!(usb(&unreported).settings.bluetooth, Some(false), "off before the first report");
 }
 
 #[test]

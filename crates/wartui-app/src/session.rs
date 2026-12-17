@@ -85,9 +85,9 @@ pub struct SessionConfig {
     pub link: Option<HostLink>,
     /// Where each record is, tier by tier, in the order the front end built them.
     pub position: PositionChain,
-    /// The scan mode the capture starts in: `Some(true)` scans Wi-Fi and Bluetooth, `Some(false)`
-    /// Wi-Fi only. `None` keeps what the bridge does, or Wi-Fi from stopped.
-    pub bluetooth: Option<bool>,
+    /// The capture's scan type, picked at its start and held for the run: `true` scans Wi-Fi and
+    /// Bluetooth, `false` Wi-Fi only.
+    pub bluetooth: bool,
     /// Whether the scan waits for a GPS fix before it starts.
     pub wait_for_fix: bool,
     /// Whether each bridge frame is stored raw beside what it decoded to.

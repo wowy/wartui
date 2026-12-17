@@ -957,6 +957,40 @@ mod tests {
     }
 
     #[test]
+    fn cli_parser_accepts_scan_type_when_given_to_run_bare_or_simulated() {
+        use crate::run::ScanType;
+
+        let cli = parse(["wartui", "--scan", "wifi-bt"]).unwrap();
+        assert!(cli.command.is_none());
+        assert_eq!(cli.run.scan, Some(ScanType::WifiBt));
+
+        let cli = parse(["wartui", "run", "--scan", "wifi"]).unwrap();
+        let Some(Command::Run(args)) = cli.command else { panic!("not run") };
+        assert_eq!(args.scan, Some(ScanType::Wifi));
+
+        let cli = parse(["wartui", "--sim", "3", "--scan", "wifi"]).unwrap();
+        assert_eq!(cli.run.scan, Some(ScanType::Wifi));
+
+        // Omitted, the run asks in its pop-up.
+        assert_eq!(parse(["wartui"]).unwrap().run.scan, None);
+    }
+
+    #[test]
+    fn cli_parser_refuses_scan_type_when_unknown_missing_or_given_to_another_command() {
+        for args in [
+            ["wartui", "--scan", "bluetooth"].as_slice(),
+            &["wartui", "run", "--scan", "bt"],
+            &["wartui", "--scan"],
+            &["wartui", "run", "--scan"],
+            &["wartui", "scan", "start", "--scan", "wifi"],
+            &["wartui", "status", "--scan", "wifi"],
+            &["wartui", "--scan", "wifi", "status"],
+        ] {
+            assert!(parse(args).is_err(), "{args:?} should be refused");
+        }
+    }
+
+    #[test]
     fn cli_parser_accepts_config_flag_when_passed_after_bridge_reading_subcommand() {
         for command in ["status", "sniff", "reset", "update-nodes"] {
             assert!(parse(["wartui", command, "--config", "w.toml"]).is_ok(), "{command}");

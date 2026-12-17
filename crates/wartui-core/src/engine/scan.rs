@@ -7,16 +7,16 @@
 //! the P4 saying so. Each share a report changes becomes an `assignment` row
 //! ([`FleetEngine::record_share_changes`]).
 //!
-//! **A run starts the scan once, on its first connection** ([`Startup`]), in the mode the run
-//! picked ([`EngineConfig::start_bluetooth`](super::EngineConfig::start_bluetooth)). A P4 found
-//! stopped is started in that mode, else on Wi-Fi. A P4 found scanning, left so by an earlier run
-//! that did not quit cleanly, is stopped and then started again in that mode, else in the mode it
-//! held, so each capture starts with every node's dedup ring empty. The start waits for the P4 to
-//! report stopped, since a start that reached it first would replace the stop and the rings would
-//! carry over. Each `Status` that still reports a scan meanwhile sends the stop again, since a stop
-//! lost on the link would otherwise leave the run waiting forever. Only an engine told to drive a
-//! capture ([`EngineConfig::auto_start`](super::EngineConfig::auto_start)) does any of this:
-//! `status`, `sniff`, `pool` and `update-nodes` look at a fleet without starting it.
+//! **A run starts the scan once, on its first connection** ([`Startup`]), in the scan type the run
+//! picked at its start ([`EngineConfig::start_bluetooth`](super::EngineConfig::start_bluetooth)),
+//! which holds for the run. A P4 found stopped is started in that type. A P4 found scanning, left
+//! so by an earlier run that did not quit cleanly, is stopped and then started again in that type,
+//! whatever it held, so each capture starts with every node's dedup ring empty. The start waits for
+//! the P4 to report stopped, since a start that reached it first would replace the stop and the
+//! rings would carry over. Each `Status` that still reports a scan meanwhile sends the stop again,
+//! since a stop lost on the link would otherwise leave the run waiting forever. Only an engine told
+//! to drive a capture ([`EngineConfig::auto_start`](super::EngineConfig::auto_start)) does any of
+//! this: `status`, `sniff`, `pool` and `update-nodes` look at a fleet without starting it.
 //!
 //! **A run can hold that start for a GPS fix**
 //! ([`EngineConfig::wait_for_fix`](super::EngineConfig::wait_for_fix)), so a capture's first
@@ -50,13 +50,13 @@
 //! reports stopped, and the run starts it again in the mode it wants. The first `Status` of a
 //! reconnect that finds the P4 scanning leaves it alone, and its mode becomes the one the run
 //! wants, since another host may have changed it meanwhile. Any later `Status` naming another
-//! scanning mode than the one wanted draws the start again: it may have been sent before the
-//! operator's Bluetooth toggle reached the P4, or that start may have been lost. A start in the
-//! mode the P4 holds is a no-op on its core, so a stale `Status` costs one duplicate. Only a
-//! `Status` drives a resend, of a start or a stop, one per `Status`: a `Fleet` report is pushed on
-//! every plan change, and resending on each would multiply the traffic it answers. An operator's
-//! [`Command::StopScan`], which a clean quit sends too, clears what the run wants first, so
-//! nothing restarts a fleet the operator stopped.
+//! scanning mode than the one wanted draws the start again, since that start may have been lost on
+//! the link, or a `Status` sent ahead of it may still be arriving. A start in the mode the P4 holds
+//! is a no-op on its core, so a stale `Status` costs one duplicate. Only a `Status` drives a
+//! resend, of a start or a stop, one per `Status`: a `Fleet` report is pushed on every plan change,
+//! and resending on each would multiply the traffic it answers. An operator's
+//! [`Command::StopScan`], which a clean quit sends too, clears what the run wants first, so nothing
+//! restarts a fleet the operator stopped.
 //!
 //! **A watch stops a scan it finds running, once per connection**
 //! ([`EngineConfig::stop_found_scan`](super::EngineConfig::stop_found_scan)). A scan no capture
@@ -99,25 +99,15 @@ pub(super) enum Source {
 pub(super) enum Startup {
     /// Nothing to start: this engine does not drive a capture, or it has started the scan.
     Done,
-    /// The run's first `Status` decides. `bluetooth` is the mode the run was started with, or the
-    /// operator's [`Command::SetBluetooth`] since, which a start uses in place of Wi-Fi alone or
-    /// the mode the P4 held.
-    AwaitingStatus {
-        /// The mode to start in, if the run or the operator picked one.
-        bluetooth: Option<bool>,
-    },
+    /// The run's first `Status` decides. Every start below is in the run's scan type,
+    /// [`EngineConfig::start_bluetooth`](super::EngineConfig::start_bluetooth).
+    AwaitingStatus,
     /// The P4 was found scanning and asked to stop. Once it reports stopped, the scan starts
-    /// again with Bluetooth when `bluetooth`.
-    Stopping {
-        /// The mode to start in.
-        bluetooth: bool,
-    },
-    /// The P4 reported stopped, and the run waits for a GPS fix to start it with Bluetooth when
-    /// `bluetooth` ([`FleetEngine::open_fix_gate`]).
-    AwaitingFix {
-        /// The mode to start in.
-        bluetooth: bool,
-    },
+    /// again.
+    Stopping,
+    /// The P4 reported stopped, and the run waits for a GPS fix to start it
+    /// ([`FleetEngine::open_fix_gate`]).
+    AwaitingFix,
 }
 
 impl FleetEngine {
@@ -125,17 +115,6 @@ impl FleetEngine {
     /// at once, most with a `GetStatus` behind it to show the change.
     pub(super) fn on_command(&mut self, command: Command, now: Now, batch: &mut ActionBatch) {
         match command {
-            Command::SetBluetooth(bluetooth) => match self.startup {
-                // Started by the rule once the P4 answers, in the mode the operator chose.
-                Startup::AwaitingStatus { .. } => {
-                    self.startup = Startup::AwaitingStatus { bluetooth: Some(bluetooth) };
-                }
-                Startup::Stopping { .. } => self.startup = Startup::Stopping { bluetooth },
-                Startup::AwaitingFix { .. } => self.startup = Startup::AwaitingFix { bluetooth },
-                // A fleet the operator stopped stays stopped.
-                Startup::Done if self.wanted.is_some() => self.start(bluetooth, batch),
-                Startup::Done => {}
-            },
             Command::StopScan => {
                 // First, so the stopped mode the P4 reports next restarts nothing.
                 self.wanted = None;
@@ -290,11 +269,9 @@ impl FleetEngine {
     /// is up. With the link down, the next `Status` reporting stopped starts it.
     pub(super) fn open_fix_gate(&mut self, now: Now, batch: &mut ActionBatch) {
         self.end_fix_wait(now, batch);
-        if let Startup::AwaitingFix { bluetooth } = self.startup
-            && self.link_up
-        {
+        if self.startup == Startup::AwaitingFix && self.link_up {
             self.startup = Startup::Done;
-            self.start(bluetooth, batch);
+            self.start(self.config.start_bluetooth, batch);
         }
     }
 
@@ -310,14 +287,15 @@ impl FleetEngine {
         }
     }
 
-    /// Start the run's first scan, or hold it for a GPS fix ([`Startup::AwaitingFix`]).
-    fn start_or_await_fix(&mut self, bluetooth: bool, batch: &mut ActionBatch) {
+    /// Start the run's first scan in the run's scan type, or hold it for a GPS fix
+    /// ([`Startup::AwaitingFix`]).
+    fn start_or_await_fix(&mut self, batch: &mut ActionBatch) {
         if self.fix_wait {
             tracing::info!("device stopped; waiting for a GPS fix to start the scan");
-            self.startup = Startup::AwaitingFix { bluetooth };
+            self.startup = Startup::AwaitingFix;
         } else {
             self.startup = Startup::Done;
-            self.start(bluetooth, batch);
+            self.start(self.config.start_bluetooth, batch);
         }
     }
 
@@ -359,37 +337,32 @@ impl FleetEngine {
                     _ => {}
                 }
             }
-            (Startup::AwaitingStatus { bluetooth }, ScanMode::Stopped) => {
-                self.start_or_await_fix(bluetooth.unwrap_or(false), batch);
-            }
-            (Startup::AwaitingStatus { bluetooth }, ScanMode::Wifi | ScanMode::WifiBluetooth) => {
-                let bluetooth = bluetooth.unwrap_or(mode == ScanMode::WifiBluetooth);
+            (Startup::AwaitingStatus, ScanMode::Stopped) => self.start_or_await_fix(batch),
+            (Startup::AwaitingStatus, ScanMode::Wifi | ScanMode::WifiBluetooth) => {
                 tracing::info!(?mode, "device found scanning; stopping it to start this capture");
-                self.startup = Startup::Stopping { bluetooth };
+                self.startup = Startup::Stopping;
                 stop(batch);
             }
-            (Startup::Stopping { bluetooth }, ScanMode::Stopped) => {
-                self.start_or_await_fix(bluetooth, batch);
-            }
+            (Startup::Stopping, ScanMode::Stopped) => self.start_or_await_fix(batch),
             // The stop may have been lost on the link. The next poll's `Status` says whether it
             // landed, so no `GetStatus` goes with it.
-            (Startup::Stopping { .. }, ScanMode::Wifi | ScanMode::WifiBluetooth) if from_status => {
+            (Startup::Stopping, ScanMode::Wifi | ScanMode::WifiBluetooth) if from_status => {
                 batch.urgent.push(HostToBridge::StopScan);
             }
-            (Startup::Stopping { .. }, ScanMode::Wifi | ScanMode::WifiBluetooth) => {}
+            (Startup::Stopping, ScanMode::Wifi | ScanMode::WifiBluetooth) => {}
             // The gate opened while the link was down. Like the first start, this one waits for a
             // `Status`.
-            (Startup::AwaitingFix { bluetooth }, ScanMode::Stopped) if from_status => {
+            (Startup::AwaitingFix, ScanMode::Stopped) if from_status => {
                 if !self.fix_wait {
                     self.startup = Startup::Done;
-                    self.start(bluetooth, batch);
+                    self.start(self.config.start_bluetooth, batch);
                 }
             }
-            (Startup::AwaitingFix { .. }, ScanMode::Stopped) => {}
+            (Startup::AwaitingFix, ScanMode::Stopped) => {}
             // Something started the P4 during the wait: the same rule as a P4 found scanning.
-            (Startup::AwaitingFix { bluetooth }, ScanMode::Wifi | ScanMode::WifiBluetooth) => {
+            (Startup::AwaitingFix, ScanMode::Wifi | ScanMode::WifiBluetooth) => {
                 tracing::info!(?mode, "device scanning while waiting for a GPS fix; stopping it");
-                self.startup = Startup::Stopping { bluetooth };
+                self.startup = Startup::Stopping;
                 stop(batch);
             }
         }
@@ -400,7 +373,7 @@ impl FleetEngine {
     pub(super) fn on_connected_scan(&mut self, batch: &mut ActionBatch) {
         self.fleet = None;
         self.status_seen = false;
-        if let Startup::Stopping { .. } = self.startup {
+        if self.startup == Startup::Stopping {
             stop(batch);
         }
     }
@@ -410,7 +383,7 @@ impl FleetEngine {
     pub(super) fn on_fleet(&mut self, report: &Report, now: Now, batch: &mut ActionBatch) {
         self.record_share_changes(report, now, batch);
         self.fleet = Some(report.clone());
-        if let Startup::AwaitingStatus { .. } = self.startup {
+        if self.startup == Startup::AwaitingStatus {
             self.scan = Some(report.mode);
         } else {
             self.on_scan_mode(report.mode, Source::Fleet, batch);

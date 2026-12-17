@@ -49,23 +49,6 @@ pub enum Event {
 /// keypresses against heartbeats, testably.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
-    /// Ask the bridge to scan Wi-Fi, and Bluetooth too when `true`.
-    ///
-    /// The P4 gives Bluetooth to one node as its whole job, once two nodes can take a share. The
-    /// two radios share one 2.4 GHz antenna, and a scan holds it through the window a node listens
-    /// in. That cost a stock node every assignment sent to it (`docs/phase-0-findings.md`). A
-    /// node sniffing no Wi-Fi has nothing to hold the antenna against, so Bluetooth costs the
-    /// fleet a whole sniffer and buys back-to-back scans.
-    ///
-    /// Sent at once, with a `GetStatus` behind it, while the run wants a scan, and it becomes the
-    /// mode the run restarts a reset bridge in. While a run is still starting the scan, it sets
-    /// the mode the start uses. A fleet the operator stopped ignores it.
-    /// [`EngineConfig::auto_start`] is how a run starts: in [`EngineConfig::start_bluetooth`]'s
-    /// mode, which a `SetBluetooth` sent before the start replaces. A P4 found scanning is stopped
-    /// first, so a capture starts with every node's dedup ring empty. Later in the run, a P4 found
-    /// scanning is left alone and one found stopped is started again.
-    SetBluetooth(bool),
-
     /// Ask the bridge to idle every node, as a clean quit and an update do. Sent at once, with a
     /// `GetStatus` behind it. The run does not start the scan again.
     StopScan,

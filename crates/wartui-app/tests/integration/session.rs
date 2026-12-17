@@ -44,7 +44,7 @@ fn config(db: &Path) -> SessionConfig {
         test_data: true,
         link: None,
         position: PositionChain::new(vec![Tier::fixed(0.0, 0.0, None)], DEFAULT_MAX_AGE),
-        bluetooth: None,
+        bluetooth: false,
         wait_for_fix: false,
         record_raw: false,
         excluded_ssids: Vec::new(),

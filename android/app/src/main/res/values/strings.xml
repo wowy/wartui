@@ -259,7 +259,6 @@
     <string name="settings_row_planner">scan plan</string>
     <string name="settings_row_sparse_nodes">sparse nodes</string>
     <string name="settings_row_fan">fan</string>
-    <string name="settings_row_bluetooth">scan bt</string>
     <string name="settings_row_wardrive_esp">wardrive esp</string>
     <string name="settings_row_sd_log">sd debug log</string>
     <string name="settings_row_sd_speed">sd speed</string>

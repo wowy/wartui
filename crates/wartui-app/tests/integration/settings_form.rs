@@ -22,12 +22,11 @@ use wartui_proto::sd::SdSpeed;
 use crate::common::{BRIDGE, Fake, running, snapshot};
 
 /// Every row, top to bottom.
-const ROWS: [Row; 11] = [
+const ROWS: [Row; 10] = [
     Row::Pool,
     Row::Planner,
     Row::SparseNodes,
     Row::Fan,
-    Row::Bluetooth,
     Row::WardriveEsp,
     Row::SdLog,
     Row::SdSpeed,
@@ -186,16 +185,15 @@ fn form_flips_toggle_rows_when_stepped() {
     let mut form = open(&reporting());
     let toggles = |form: &Form| {
         [
-            form.bluetooth(),
             form.wardrive_esp(),
             form.sd_log(),
             Some(form.remember_bridge()),
             Some(form.wait_for_fix()),
         ]
     };
-    let rows = [Row::Bluetooth, Row::WardriveEsp, Row::SdLog, Row::RememberBridge, Row::WaitForFix];
+    let rows = [Row::WardriveEsp, Row::SdLog, Row::RememberBridge, Row::WaitForFix];
     // Remember is on by default, and an absent wait-for-fix means wait.
-    let seeded = [Some(false), Some(false), Some(false), Some(true), Some(true)];
+    let seeded = [Some(false), Some(false), Some(true), Some(true)];
     assert_eq!(toggles(&form), seeded);
 
     for row in rows {
@@ -206,7 +204,7 @@ fn form_flips_toggle_rows_when_stepped() {
     for row in rows {
         form.step(row, 1);
     }
-    assert_eq!(toggles(&form), [Some(true), Some(true), Some(true), Some(false), Some(false)]);
+    assert_eq!(toggles(&form), [Some(true), Some(true), Some(false), Some(false)]);
 
     for row in rows {
         form.step(row, -1);
@@ -233,21 +231,19 @@ fn form_omits_row_from_edit_when_row_unmoved_or_moved_back() {
             edit.pool,
             edit.planner,
             edit.fan,
-            edit.bluetooth,
             edit.wardrive_esp,
             edit.sd_log,
             edit.sd_speed,
             edit.gps_rate,
         )
     };
-    assert_eq!(bridge_rows(&unmoved), (None, None, None, None, None, None, None, None));
+    assert_eq!(bridge_rows(&unmoved), (None, None, None, None, None, None, None));
 
     let moved = [
         Row::Pool,
         Row::SparseNodes,
         Row::Planner,
         Row::Fan,
-        Row::Bluetooth,
         Row::WardriveEsp,
         Row::SdLog,
         Row::SdSpeed,
@@ -263,7 +259,6 @@ fn form_omits_row_from_edit_when_row_unmoved_or_moved_back() {
         Some(PlanSettings { planner: Planner::Even, sparse_nodes: sparse(3) })
     );
     assert_eq!(edit.fan, Some(duty(45)));
-    assert_eq!(edit.bluetooth, Some(true));
     assert_eq!(edit.wardrive_esp, Some(true));
     assert_eq!(edit.sd_log, Some(true));
     assert_eq!(edit.sd_speed, Some(SdSpeed::Mhz20));
@@ -366,8 +361,8 @@ fn form_locks_no_bridge_when_link_down() {
     ] {
         assert_eq!(form.lock(row, &view), Some(Lock::NoBridge), "{row:?}");
     }
-    // The run holds the scan mode, and the host the rest.
-    for row in [Row::Bluetooth, Row::RememberBridge, Row::WaitForFix, Row::GpsRate] {
+    // The host holds the rest.
+    for row in [Row::RememberBridge, Row::WaitForFix, Row::GpsRate] {
         assert_eq!(form.lock(row, &view), None, "{row:?}");
     }
 }
@@ -382,15 +377,6 @@ fn form_locks_no_fan_when_link_up_without_fan() {
 
     assert_eq!(form.lock(Row::Fan, &view), Some(Lock::NoFan));
     assert_eq!(form.lock(Row::Fan, &usb(&reporting())), Some(Lock::NoFan), "as it opened");
-}
-
-#[test]
-fn form_locks_scan_stopped_on_bluetooth_when_scan_stopped() {
-    let view = usb(&Snapshot { scan: Some(ScanMode::Stopped), ..reporting() });
-
-    let form = Form::open(&view, &kept(""));
-
-    assert_eq!(form.lock(Row::Bluetooth, &view), Some(Lock::ScanStopped));
 }
 
 #[test]
@@ -447,14 +433,14 @@ fn form_follows_live_view_for_no_slot_when_slot_state_changes_after_open() {
 
 #[test]
 fn form_steps_nothing_when_row_locked() {
-    // Link down with the scan stopped locks every bridge row.
-    let snapshot = Snapshot { scan: Some(ScanMode::Stopped), ..snapshot(Some(BRIDGE)) };
+    // Link down locks every bridge row.
+    let snapshot = snapshot(Some(BRIDGE));
     let view = usb(&snapshot);
     let mut form = Form::open(&view, &kept(""));
     let before = form.clone();
     let locked: Vec<Row> =
         ROWS.into_iter().filter(|&row| form.lock(row, &view).is_some()).collect();
-    assert_eq!(locked.len(), 8, "{locked:?}");
+    assert_eq!(locked.len(), 7, "{locked:?}");
 
     for row in locked {
         form.step(row, 1);
@@ -499,12 +485,11 @@ fn settings_form_holds_no_bridge_value_when_offline() {
     assert_eq!(form.pool(), None);
     assert_eq!(form.planner(), None);
     assert_eq!(form.fan(), None);
-    assert_eq!(form.bluetooth(), None);
     assert_eq!(form.wardrive_esp(), None);
     assert_eq!(form.sd_log(), None);
     assert_eq!(form.sd_speed(), None);
     let edit = form.edit();
-    assert_eq!((edit.pool, edit.planner, edit.fan, edit.bluetooth), (None, None, None, None));
+    assert_eq!((edit.pool, edit.planner, edit.fan), (None, None, None));
     assert_eq!((edit.wardrive_esp, edit.sd_log, edit.sd_speed), (None, None, None));
     assert_eq!(edit.gps_rate, None, "no rate");
 }

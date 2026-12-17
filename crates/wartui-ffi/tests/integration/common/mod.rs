@@ -251,7 +251,6 @@ pub fn host_rows(remember_bridge: bool, wait_for_fix: bool) -> SettingsEdit {
         pool: None,
         planner: None,
         fan_duty_pct: None,
-        bluetooth: None,
         wardrive_esp: None,
         sd_log: None,
         sd_speed: None,

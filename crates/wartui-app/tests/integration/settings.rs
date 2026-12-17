@@ -110,7 +110,9 @@ fn settings_load_points_at_scan_command_when_text_has_bluetooth_table() {
     // The device picks the node that scans Bluetooth, so the table is as unknown as any other.
     let chain = load_error("[bluetooth]\nremember = true\n");
     assert!(chain.contains("wartui.toml"), "{chain}");
+    assert!(chain.contains("`wartui run --scan wifi-bt`"), "{chain}");
     assert!(chain.contains("`wartui scan start --bluetooth`"), "{chain}");
+    assert!(!chain.contains("row"), "the settings have no row for it: {chain}");
 }
 
 #[test]
@@ -1037,7 +1039,6 @@ fn settings_save_changes_nothing_when_only_bridge_rows_move() {
         pool: Some(ChannelPool::Eu),
         planner: Some(PlanSettings::DEFAULT),
         fan: FanDuty::new(40),
-        bluetooth: Some(true),
         wardrive_esp: Some(true),
         sd_log: Some(false),
         sd_speed: Some(SdSpeed::Mhz20),
