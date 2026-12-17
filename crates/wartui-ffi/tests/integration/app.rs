@@ -1,6 +1,7 @@
 //! `App`, the app core behind the binding: driven by intents over the simulator and over a
-//! loopback radio to a `WireSim`, and its map's territories fetched and kept for offline use from a
-//! local listener, its models read as a phone reads them.
+//! loopback radio to a `WireSim`, its update run from a release on a local listener, and its map's
+//! territories fetched and kept for offline use from a local listener, its models read as a phone
+//! reads them.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -14,22 +15,22 @@ use wartui_app::update::release::{NODE_APP_ASSET, SUMS};
 use wartui_app::update::testing::fixture;
 use wartui_app::upload::testing::serve_once;
 use wartui_bridge::pipe::Ports as _;
-use wartui_bridge::sim::{SimConfig, SimTransport, minor_behind};
+use wartui_bridge::sim::{SimConfig, SimTransport};
 use wartui_core::feed::{LocationFix, Pushed};
 use wartui_core::store::open_readonly;
 use wartui_core::trail::{TrailPoint, TrailSegment};
 use wartui_ffi::{
-    App, AppConfig, LocationFeed, Radio, Rejected, Settings, UploadEndpoints, UsbError, UsbPorts,
+    App, AppConfig, LocationFeed, Radio, Rejected, ReleaseServer, Settings, UploadEndpoints,
+    UsbError, UsbPorts,
 };
 use wartui_mobile::{
-    CellRun, DeviceIntent, Group, Intent, KeepRadius, LinkOver, MapBounds, MapCamera, MapIntent,
-    MapPoint, RefreshAge, RowCard, ScanIntent, Stage, TerritoryBand, TerritoryCells,
+    AppModel, CellRun, DeviceIntent, Group, Intent, KeepRadius, LinkOver, MapBounds, MapCamera,
+    MapIntent, MapPoint, RefreshAge, RowCard, ScanIntent, Stage, TerritoryBand, TerritoryCells,
     TerritoryPrefs, TerritoryState, Tone, TrailDelta, TrailState,
 };
 use wartui_proto::bus::{Board, NODE_VERSION};
 
-use crate::common::{Loopback, Memory, WAIT, until_model};
-use crate::update::serve;
+use crate::common::{Loopback, Memory, PEER, WAIT, serve, until_model};
 
 /// The longest an update over the simulator takes before the test fails rather than hangs.
 const UPDATE_WAIT: Duration = Duration::from_secs(120);
@@ -689,42 +690,25 @@ async fn usb_ports_report_unsupported_when_platform_has_no_usb_link() {
     assert_eq!(usb.list().expect("listing the ports").len(), 0);
 }
 
-#[tokio::test(start_paused = true)]
-async fn app_updates_behind_nodes_when_release_is_served_locally() {
-    // Paused, so the seconds the update listens for the nodes pass at once.
-    let dir = tempfile::tempdir().expect("temp dir");
-    let tag = "v9.9.9";
-    let image = fixture(Board::Esp32c5, &NODE_VERSION.to_string(), 0x1000);
-    let digest = NodeImage::parse(image.clone()).expect("a node image").sha256();
-    let digest: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
-    let sums = format!("{digest}  {NODE_APP_ASSET}\n").into_bytes();
-    let files = vec![(format!("/{tag}/{SUMS}"), sums), (format!("/{tag}/{NODE_APP_ASSET}"), image)];
-    let (base, serving) = serve(files, 2);
-    let config = AppConfig {
-        build: HostBuild { release_tag: Some(tag.to_owned()), ..HostBuild::default() },
-        ..config(dir.path())
-    };
-    let app = App::start_with_simulator(config, None, base, |nodes| {
-        let sim = SimConfig {
-            node_count: nodes,
-            speed: 60.0,
-            fleet_version: minor_behind(NODE_VERSION),
-            ..SimConfig::default()
-        };
-        SimTransport::new(sim).start()
-    })
-    .expect("the app starts");
-    app.send(simulate(3)).expect("the app takes it");
-    let offered = until_model(&app, |model| {
-        model.stage == Stage::Idle && model.device.update.offer.is_some()
-    })
-    .await;
-    let offer = offered.value.device.update.offer.expect("an offer");
-    assert_eq!(offer.lock, None);
-    assert_eq!(offer.lines.len(), 1, "{offer:?}");
+/// The release the tests' builds name.
+const TAG: &str = "v9.9.9";
 
-    app.send(Intent::Device(DeviceIntent::Update)).expect("the app takes it");
-    let ended = timeout(UPDATE_WAIT, async {
+/// An app's files in `dir`, its build naming [`TAG`].
+fn tagged(dir: &Path) -> AppConfig {
+    AppConfig {
+        build: HostBuild { release_tag: Some(TAG.to_owned()), ..HostBuild::default() },
+        ..config(dir)
+    }
+}
+
+/// Upload sites no test reaches.
+fn nowhere() -> UploadEndpoints {
+    UploadEndpoints { wdgwars: NOWHERE.to_owned(), wigle: NOWHERE.to_owned() }
+}
+
+/// The model once UPDATE has run and ended, within [`UPDATE_WAIT`].
+async fn updated(app: &App) -> AppModel {
+    timeout(UPDATE_WAIT, async {
         let mut model = app.model();
         let mut ran = false;
         loop {
@@ -739,13 +723,142 @@ async fn app_updates_behind_nodes_when_release_is_served_locally() {
         }
     })
     .await
-    .expect("the update ends in time");
+    .expect("the update ends in time")
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_updates_behind_nodes_when_release_is_served_locally() {
+    // Paused, so the seconds the update listens for the nodes pass at once.
+    let dir = tempfile::tempdir().expect("temp dir");
+    let release = ReleaseServer::start(TAG.to_owned());
+    let app = App::start_with_fleet_behind(
+        tagged(dir.path()),
+        None,
+        Settings::unsaved(),
+        nowhere(),
+        release.base(),
+    )
+    .expect("the app starts");
+    app.send(simulate(3)).expect("the app takes it");
+    let offered = until_model(&app, |model| {
+        model.stage == Stage::Idle && model.device.update.offer.is_some()
+    })
+    .await;
+    let offer = offered.value.device.update.offer.expect("an offer");
+    assert_eq!(offer.lock, None);
+    assert_eq!(offer.lines.len(), 1, "{offer:?}");
+
+    app.send(Intent::Device(DeviceIntent::Update)).expect("the app takes it");
+    let ended = updated(&app).await;
 
     let outcome = ended.device.update.outcome.expect("an outcome");
     assert_eq!(outcome.line.text, "3 nodes updated", "{outcome:?}");
     assert_eq!(outcome.line.tone, Tone::Ok);
-    serving.join().expect("the release was served");
     app.send(Intent::Device(DeviceIntent::DismissUpdate)).expect("the app takes it");
     until_model(&app, |model| model.device.update.outcome.is_none()).await;
+    app.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn app_updates_behind_nodes_when_link_is_bluetooth_to_the_only_device_heard() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let image = fixture(Board::Esp32c5, &NODE_VERSION.to_string(), 0x1000);
+    let digest = NodeImage::parse(image.clone()).expect("a node image").sha256();
+    let digest: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    let sums = format!("{digest}  {NODE_APP_ASSET}\n").into_bytes();
+    let files = vec![(format!("/{TAG}/{SUMS}"), sums), (format!("/{TAG}/{NODE_APP_ASSET}"), image)];
+    let (base, serving) = serve(files, 2);
+    let app = App::start_with_endpoints(
+        tagged(dir.path()),
+        Some(Loopback::behind()),
+        Settings::unsaved(),
+        None,
+        None,
+        nowhere(),
+        base,
+    )
+    .expect("the app starts");
+
+    // No device named and none remembered: the link goes to the only one advertising, so the
+    // update opens it again named by the address the device announced before it sends anything.
+    app.send(Intent::Device(DeviceIntent::Connect { bridge: None })).expect("the app takes it");
+    let offered = until_model(&app, |model| {
+        model.stage == Stage::Idle && model.device.update.offer.is_some()
+    })
+    .await;
+    assert_eq!(offered.value.link.kind, Some(LinkOver::Bluetooth));
+    app.send(Intent::Device(DeviceIntent::Update)).expect("the app takes it");
+    let ended = updated(&app).await;
+
+    let outcome = ended.device.update.outcome.expect("an outcome");
+    assert_eq!(outcome.line.text, "3 nodes updated", "{outcome:?}");
+    assert_eq!(outcome.line.tone, Tone::Ok);
+    assert_eq!(ended.link.kind, Some(LinkOver::Bluetooth));
+    serving.join().expect("the release was served");
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn app_answers_power_cycle_when_slot_is_named() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let app = idle(dir.path(), None).await;
+    let model = until_model(&app, |model| !model.device.nodes.is_empty()).await.value;
+    let node = &model.device.nodes[0];
+
+    app.send(Intent::Device(DeviceIntent::PowerCycle { slot: node.slot }))
+        .expect("the app takes it");
+    let answered = until_model(&app, |model| {
+        model.notice.as_ref().is_some_and(|notice| notice.line.text.contains("power-cycled"))
+    })
+    .await
+    .value;
+
+    let line = answered.notice.expect("a notice").line;
+    assert_eq!(line.text, format!("{} power-cycled", node.label));
+    assert_eq!(line.tone, Tone::Ok);
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn app_scans_without_a_fix_when_asked() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    // Never pushed: indoors, or location denied. The default settings wait for a fix.
+    let feed = LocationFeed::new();
+    let app = idle(dir.path(), Some(feed)).await;
+    app.send(start(false)).expect("the app takes it");
+    until_model(&app, |model| model.stage == Stage::WaitingForFix).await;
+
+    app.send(Intent::Scan(ScanIntent::StartWithoutFix)).expect("the app takes it");
+    let model = until_model(&app, |model| model.stage == Stage::Scanning).await.value;
+
+    assert_eq!(model.scan.fix_wait, None);
+    app.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn app_remembers_bridge_in_store_when_connected_over_bluetooth() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let store = Arc::new(Memory::default());
+    // An empty store holds the defaults, which remember the device connected to.
+    let settings = Settings::open(store.clone(), None).expect("an empty store opens");
+    let (radio, driver) = Loopback::steered();
+    let app = app_with(dir.path(), Some(radio), settings);
+
+    app.send(Intent::Device(DeviceIntent::Connect { bridge: None })).expect("the app takes it");
+    until_model(&app, |model| model.stage == Stage::Idle && model.scan.nodes_ok == 3).await;
+    // Saved behind the announcement.
+    let peer = format!("bluetooth-address = \"{PEER}\"");
+    let saved = timeout(WAIT, async {
+        loop {
+            if let Some(text) = store.text().filter(|text| text.contains(&peer)) {
+                return text;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("saved in time");
+
+    assert!(saved.contains(&format!("{}\"", driver.tail())), "{saved}");
     app.shutdown().await;
 }

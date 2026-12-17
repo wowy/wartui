@@ -45,7 +45,7 @@
 //!
 //! **Nothing is sent without the operator's yes.** An upload cannot be taken back, so [`upload`]
 //! takes a [`Consent`], built once a front end has shown what will go and been told yes: by the
-//! front end itself (the CLI's `upload`, the TUI, the binding), or by [`batch::Batch::confirm`] on
+//! front end itself (the CLI's `upload`, the TUI), or by [`batch::Batch::confirm`] on
 //! its yes. It names every part.
 //!
 //! **The capture records each upload per site**, so a repeat sends a site only what came after
@@ -662,7 +662,7 @@ fn stem(db: &Path) -> String {
 
 /// The operator's yes to sending one prepared upload, every part of it. It is built once a front
 /// end has shown what will go and been told yes, by the front end itself (the CLI's `upload`, the
-/// TUI, the binding) or by [`batch::Batch::confirm`]: an upload cannot be taken back. It names the
+/// TUI) or by [`batch::Batch::confirm`]: an upload cannot be taken back. It names the
 /// upload it was given for, part by part, so it sends no other, and [`upload`] consumes it, so it
 /// sends that one once.
 #[derive(Debug)]

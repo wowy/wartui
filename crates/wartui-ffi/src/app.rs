@@ -1,14 +1,13 @@
 //! The app core, `wartui_mobile::App`, as the phone calls it: one object that holds the link, runs
 //! the flow from no bridge to a capture's summary, and publishes a numbered [`AppModel`].
 //!
-//! **An app built on [`App`] calls little else.** It makes a [`Radio`] over its `RadioDriver`,
+//! **An app built on [`App`] calls only these.** It makes a [`Radio`] over its `RadioDriver`,
 //! offers the device on its USB port through [`UsbPorts`], opens [`Settings`] over its stores,
 //! feeds [`LocationFeed`] and [`HealthFeed`], sets [`log_to`](crate::log_to), and reads
-//! [`link_uuids`](crate::link_uuids) and [`max_fix_accuracy_m`](crate::max_fix_accuracy_m). It
-//! leaves to [`App`] the `Link`, [`bridges_nearby`](crate::bridges_nearby), the `Session`,
-//! [`export_wigle_csv`](crate::export_wigle_csv), [`prepare_upload`](crate::prepare_upload), and
-//! the settings' `save` and `saved`. The binding keeps them: the updates take a `Link`, and the
-//! tests use the rest.
+//! [`link_uuids`](crate::link_uuids) and [`max_fix_accuracy_m`](crate::max_fix_accuracy_m). [`App`]
+//! runs the rest: the link, the captures, their exports and uploads, and the updates. The binding
+//! carries nothing else but the settings' `save` and `saved`, which its tests use, and the
+//! `testing` feature's seams below.
 //!
 //! **Threads.** The app core spawns its tasks when it starts, so [`App::start`] enters the
 //! library's runtime first, as `WireSim::start` does; a Rust test's seam, `start_with_simulator`,
@@ -27,12 +26,17 @@
 //!
 //! **Android needs a temporary directory before [`App::start`].** An export and an upload sort
 //! through SQLite's temporary files, which go where `SQLITE_TMPDIR` says, and only the app can set
-//! it (`temp.rs`). So `start` refuses without one, as [`export_wigle_csv`](crate::export_wigle_csv)
-//! does. [`AppConfig::temp_dir`] is where an upload's parts are built, not SQLite's directory.
+//! it (`temp.rs`). So `start` refuses without one. [`AppConfig::temp_dir`] is where an upload's
+//! parts are built, not SQLite's directory.
 //!
 //! **[`AppConfig::data_dir`] holds the files the app keeps that are not captures**: the WDGWars
 //! territory cache, `territories.db`. On Android it is the files directory: the cache directory
 //! may be emptied under an open connection, and the territories are not a capture.
+//!
+//! **A test reaches no real site.** Under the `testing` feature, `start_with_endpoints` sends the
+//! uploads, the territories and the release fetches to a test's local listeners, and
+//! `start_with_fleet_behind` adds a simulated fleet a minor version behind this build's nodes, so
+//! UPDATE has something to bring up to date from a `ReleaseServer` (`testing.rs`).
 //!
 //! **Every model and intent crosses as a remote declaration**, grouped below by tab, so a field
 //! added in `wartui-mobile` alone fails to compile here. Both languages call [`Intent`]
@@ -50,6 +54,8 @@ use wartui_app::upload::Endpoints;
 use wartui_app::view::ChannelBar;
 use wartui_app::view::PairingShown;
 use wartui_bridge::pipe;
+#[cfg(feature = "testing")]
+use wartui_bridge::sim::SimTransport;
 use wartui_core::health::Health;
 use wartui_core::trail::{Heat, TrailPoint, TrailSegment};
 use wartui_mobile::{
@@ -70,8 +76,6 @@ use crate::radio::Radio;
 use crate::runtime::{runtime, spawn};
 use crate::settings::Settings;
 use crate::temp;
-#[cfg(feature = "testing")]
-use crate::upload::UploadEndpoints;
 use crate::usb::UsbPorts;
 
 /// What the app is started with.
@@ -87,6 +91,25 @@ pub struct AppConfig {
     pub data_dir: String,
     /// The app's build, recorded as each capture's provenance.
     pub build: HostBuild,
+}
+
+/// The build a capture records as its provenance.
+#[uniffi::remote(Record)]
+pub struct HostBuild {
+    /// The app's version.
+    pub host_version: Option<String>,
+    /// The short git hash it was built from.
+    pub host_commit: Option<String>,
+    /// Its release tag, when it is a tagged build.
+    pub release_tag: Option<String>,
+}
+
+/// Where a test's uploads go: the base URL of each site's local listener.
+#[cfg(feature = "testing")]
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct UploadEndpoints {
+    pub wdgwars: String,
+    pub wigle: String,
 }
 
 /// Why the app did not start.
@@ -243,6 +266,29 @@ impl App {
         };
         starting(config, radio, None, &settings, location, health, ends)
     }
+
+    /// [`Self::start_with_endpoints`] with no radio, where `Simulate` opens a fleet a minor version
+    /// behind this build's nodes, so UPDATE offers to update them from `releases_base`.
+    ///
+    /// # Errors
+    /// As [`Self::start`].
+    #[uniffi::constructor]
+    pub fn start_with_fleet_behind(
+        config: AppConfig,
+        location: Option<Arc<LocationFeed>>,
+        settings: Arc<Settings>,
+        endpoints: UploadEndpoints,
+        releases_base: String,
+    ) -> Result<Arc<Self>, AppError> {
+        let UploadEndpoints { wdgwars, wigle } = endpoints;
+        let ends = Ends {
+            endpoints: Endpoints { wdgwars, wigle },
+            releases: Releases { base: releases_base },
+        };
+        Self::simulating(config, location, &settings, ends, |nodes| {
+            SimTransport::new(crate::testing::behind(nodes)).start()
+        })
+    }
 }
 
 #[cfg(feature = "testing")]
@@ -265,10 +311,23 @@ impl App {
         + Sync
         + 'static,
     ) -> Result<Arc<Self>, AppError> {
-        let settings = Settings::unsaved();
         let ends =
             Ends { endpoints: Endpoints::live(), releases: Releases { base: releases_base } };
-        let deps = deps(config, None, None, &settings, location, None, ends)?;
+        Self::simulating(config, location, &Settings::unsaved(), ends, simulator)
+    }
+
+    /// The app core over `simulator`, on the caller's tokio runtime when there is one.
+    fn simulating(
+        config: AppConfig,
+        location: Option<Arc<LocationFeed>>,
+        settings: &Settings,
+        ends: Ends,
+        simulator: impl Fn(u8) -> Result<wartui_bridge::LinkHandle, wartui_bridge::TransportError>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Result<Arc<Self>, AppError> {
+        let deps = deps(config, None, None, settings, location, None, ends)?;
         // The app core spawns its tasks here.
         let handle =
             tokio::runtime::Handle::try_current().unwrap_or_else(|_| runtime().handle().clone());

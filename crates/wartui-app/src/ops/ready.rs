@@ -86,8 +86,8 @@ pub struct ReadyWaited {
 
 /// The bridge's announcement over `over` within `within`, handing each [`ReadyNotice`] to `notice`
 /// as it comes. `usual` is the wait the caller gives a `Ready` once a link is up, which the
-/// deadline keeps behind the transport's pairing window. `notice` is `Send`, so a phone's binding
-/// runs the wait as a task of its own runtime.
+/// deadline keeps behind the transport's pairing window. `notice` is `Send`, so a phone's app core
+/// runs the wait as a task of its own.
 pub async fn ready(
     link: &mut LinkHandle,
     over: Link,

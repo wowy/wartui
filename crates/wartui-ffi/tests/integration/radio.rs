@@ -9,11 +9,7 @@ use tokio::sync::mpsc;
 use tokio::time::timeout;
 use wartui_bridge::pipe::{self, Incoming, RadioError, RadioErrorKind, Sighting, WriteKind};
 use wartui_bridge::reasons::FELL_BEHIND;
-use wartui_ffi::{
-    BridgeNearby, Completion, DriverError, Heard, Radio, RadioDriver, bridges_nearby,
-};
-
-use crate::common::{Loopback, PEER};
+use wartui_ffi::{Completion, DriverError, Heard, Radio, RadioDriver};
 
 /// The longest any wait takes before the test fails rather than hangs.
 const WAIT: Duration = Duration::from_secs(5);
@@ -303,12 +299,4 @@ async fn radio_ends_stream_with_fell_behind_when_queue_fills() {
         (0..pipe::QUEUE).map(|n| Incoming::Notified(n.to_le_bytes().to_vec())).collect();
     want.push(Incoming::Dropped(RadioError::new(RadioErrorKind::Other, FELL_BEHIND)));
     assert!(read == want, "{} items, ending {:?}", read.len(), read.last());
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn radio_lists_the_bridge_nearby_when_driver_hears_one() {
-    let (radio, driver) = Loopback::steered();
-    let nearby = timeout(WAIT, bridges_nearby(radio, 500)).await.expect("in time");
-    let want = BridgeNearby { peer: PEER.to_owned(), tail: driver.tail(), name: None, live: true };
-    assert_eq!(nearby.expect("listed"), [want]);
 }

@@ -237,7 +237,7 @@ pub enum Failed {
 /// [`LinkHandle::reached`] for a bridge that announced nothing, which this host cannot read.
 /// Opening the link and waiting for that `Ready` are the caller's. `stop` resolves when the caller
 /// wants the update stopped, which is taken only while the image is sent (the module's `//!`).
-/// `say` is `Send`, so a phone's binding runs the update as a task of its own runtime.
+/// `say` is `Send`, so a phone's app core runs the update as a task of its own.
 ///
 /// # Errors
 /// How the update failed.

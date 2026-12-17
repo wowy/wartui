@@ -5,9 +5,10 @@ import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Assertions.assertEquals
-import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.assertInstanceOf
 import org.junit.jupiter.api.assertNotNull
 import java.io.File
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -15,7 +16,11 @@ import java.util.concurrent.ConcurrentLinkedQueue
 /** The longest any wait takes. */
 const val DEADLINE_MS = 30_000L
 
-/** The shipped binding on ART, through JNA, with no `testing` feature. */
+/**
+ * The shipped binding on ART, through JNA, with no `testing` feature: the library loads, a store
+ * written in Kotlin is called back, and the app core runs a capture from intents, exports it,
+ * offers no update to a current fleet, and a log sink hears it.
+ */
 class WartuiCoreTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
@@ -48,14 +53,6 @@ class WartuiCoreTest {
         }
     }
 
-    private fun capture(db: File) =
-        CaptureConfig(
-            dbPath = db.absolutePath,
-            notes = null,
-            recordRaw = false,
-            build = HostBuild(hostVersion = "android-test", hostCommit = null, releaseTag = null),
-        )
-
     private fun appConfig(captures: File) =
         AppConfig(
             capturesDir = captures.absolutePath,
@@ -63,6 +60,19 @@ class WartuiCoreTest {
             dataDir = captures.resolveSibling("${captures.name}-data").absolutePath,
             build = HostBuild(hostVersion = "android-test", hostCommit = null, releaseTag = null),
         )
+
+    /** A directory for captures under the app's files, none there before. */
+    private fun freshCaptures(name: String): File = File(context.filesDir, name).also { it.deleteRecursively() }
+
+    /** An app over the simulator, its captures in [captures], with no radio and no health feed. */
+    private fun simulating(
+        captures: File,
+        location: LocationFeed? = null,
+    ): WartuiApp {
+        // An app sets it before it starts the app core; the test process starts with none.
+        Os.setenv("SQLITE_TMPDIR", context.cacheDir.absolutePath, true)
+        return WartuiApp.start(appConfig(captures), null, Settings.unsaved(), location, null)
+    }
 
     /** A fix that is synthetic and mid-ocean, taken now on this device's clock. */
     private fun midOcean() =
@@ -74,12 +84,6 @@ class WartuiCoreTest {
             atMs = System.currentTimeMillis(),
             mock = false,
         )
-
-    /** A capture's file under the app's files, none there before. */
-    private fun freshDb(name: String): File =
-        File(context.filesDir, name).also { db ->
-            listOf("", "-wal", "-shm").forEach { File(db.path + it).delete() }
-        }
 
     /**
      * Run [block] with no temporary directory named, then restore what the process had. The
@@ -98,21 +102,6 @@ class WartuiCoreTest {
         }
     }
 
-    /** Follow [session]'s views until [done] holds for one, within the deadline. */
-    private suspend fun until(
-        session: Session,
-        what: String,
-        done: (View) -> Boolean,
-    ): View =
-        withTimeout(DEADLINE_MS) {
-            val ended = "the capture ended waiting for $what"
-            var viewed = session.nextView(0UL) ?: error(ended)
-            while (!done(viewed.view)) {
-                viewed = session.nextView(viewed.seq) ?: error(ended)
-            }
-            viewed.view
-        }
-
     /** Follow [app]'s models until [done] holds for one, within the deadline. */
     private suspend fun until(
         app: WartuiApp,
@@ -126,6 +115,35 @@ class WartuiCoreTest {
             }
             numbered.value
         }
+
+    /** Run [work] on [app], then shut it down, a thrown error included. */
+    private suspend fun running(
+        app: WartuiApp,
+        work: suspend () -> Unit,
+    ) {
+        try {
+            work()
+        } finally {
+            withTimeout(DEADLINE_MS) { app.shutdown() }
+        }
+    }
+
+    /**
+     * Scan Wi-Fi with no position source, which holds the scan for no fix, then stop: the
+     * capture's file name.
+     */
+    private suspend fun scannedAndStopped(app: WartuiApp): String {
+        app.send(WartuiIntent.Device(DeviceIntent.Simulate(3u)))
+        until(app, "idle on three nodes") { it.stage == Stage.IDLE && it.scan.nodesOk == 3u }
+        app.send(WartuiIntent.Scan(ScanIntent.Start(bluetooth = false, utcOffsetS = 0)))
+        until(app, "scanning") { it.stage == Stage.SCANNING && it.scan.wifiSightings > 0UL }
+        app.send(WartuiIntent.Scan(ScanIntent.Stop))
+        val stopped = until(app, "the summary") { it.stage == Stage.SUMMARY }
+        val summary = stopped.scan.summary
+        assertNotNull(summary, "the summary stage has no summary")
+        assertTrue(summary.written > 0UL, "no rows were written")
+        return summary.file
+    }
 
     @Test
     fun `library loads when run on art`() {
@@ -152,59 +170,27 @@ class WartuiCoreTest {
     }
 
     @Test
-    fun `capture exports when app names a temporary directory`() =
+    fun `app exports a capture when temporary directory is named`() =
         runBlocking {
-            // An export sorts through temporary files, so it refuses until the app names their
-            // directory.
-            withoutTempDirs {
-                val db = freshDb("simulated.db")
-                val location = LocationFeed()
-                val session =
-                    Session.start(
-                        capture(db),
-                        Link.simulated(3u),
-                        Settings.unsaved(),
-                        PositionSources(bridgeReceiver = false, location = location, fixed = null),
-                        null,
-                    )
-                until(session, "three nodes") { it.nodes.size == 3 }
-                assertEquals(Pushed.TAKEN, location.push(midOcean()))
-                until(session, "three nodes heard, placed") { view ->
-                    view.position.located && view.nodes.size == 3 && view.nodes.all { it.sightings > 0UL }
+            // An export sorts through SQLite's temporary files, in the directory the app names.
+            val captures = freshCaptures("captures-exported")
+            val app = simulating(captures)
+            running(app) {
+                val name = scannedAndStopped(app)
+                until(app, "the capture listed, stopped") { model ->
+                    model.captures.rows.any { it.capture == name && !it.running && it.can.export == null }
                 }
-                val end = withTimeout(DEADLINE_MS) { session.stop() }
-                assertTrue(end.written > 0UL, "no rows were written")
-
-                val csv = File(context.cacheDir, "simulated.csv")
-                // Gzipped, under the name with `.gz` added.
-                val gz = File(context.cacheDir, "simulated.csv.gz").also { it.delete() }
-
-                suspend fun export() =
-                    withTimeout(DEADLINE_MS) {
-                        exportWigleCsv(
-                            Settings.unsaved(),
-                            db.absolutePath,
-                            csv.absolutePath,
-                            ExportOptions(),
-                            "android-test",
-                        )
+                app.send(WartuiIntent.Captures(CapturesIntent.Export(name)))
+                val exported =
+                    until(app, "the export") {
+                        it.captures.job is JobModel.Exported || it.captures.job is JobModel.Failed
                     }
-                val refused =
-                    try {
-                        export()
-                        null
-                    } catch (error: ExportException.NoTemporaryDirectory) {
-                        error
-                    }
-                assertNotNull(refused, "the export ran with no temporary directory")
-                assertFalse(gz.exists(), "the refused export wrote $gz")
-
-                Os.setenv("SQLITE_TMPDIR", context.cacheDir.absolutePath, true)
-                val exported = export()
-                assertEquals(listOf(gz.absolutePath), exported.files)
+                val job = assertInstanceOf<JobModel.Exported>(exported.captures.job)
+                // Gzipped, beside the capture.
+                assertEquals(1, job.files.size, "the export wrote ${job.files}")
+                assertTrue(job.files[0].endsWith(".csv.gz"), "the export wrote ${job.files}")
+                val gz = File(captures, job.files[0])
                 assertTrue(gz.isFile, "no export at $gz")
-                assertTrue(exported.rows > 0UL, "the export wrote no rows")
-                assertEquals(3, exported.nodes.size)
             }
         }
 
@@ -213,36 +199,41 @@ class WartuiCoreTest {
         runBlocking {
             val sink = Lines()
             assertTrue(logTo(sink, LogLevel.DEBUG), "a log sink was already set")
-            val session =
-                Session.start(
-                    capture(freshDb("logged.db")),
-                    Link.simulated(1u),
-                    Settings.unsaved(),
-                    PositionSources(bridgeReceiver = false, location = null, fixed = null),
-                    null,
-                )
-            try {
-                withTimeout(DEADLINE_MS) {
-                    var seq = 0UL
-                    while (sink.lines.isEmpty()) {
-                        seq = session.nextView(seq)?.seq ?: error("the capture ended unheard")
-                    }
-                }
-            } finally {
-                withTimeout(DEADLINE_MS) { session.stop() }
+            val app = simulating(freshCaptures("captures-logged"))
+            running(app) {
+                app.send(WartuiIntent.Device(DeviceIntent.Simulate(1u)))
+                until(app, "a log line") { sink.lines.isNotEmpty() }
             }
-            Unit
+            assertTrue(sink.lines.isNotEmpty(), "the log sink heard nothing")
+        }
+
+    @Test
+    fun `app offers no update when simulated fleet is current`() =
+        runBlocking {
+            val app = simulating(freshCaptures("captures-current"))
+            running(app) {
+                app.send(WartuiIntent.Device(DeviceIntent.Simulate(3u)))
+                val idle = until(app, "idle on three nodes") { it.stage == Stage.IDLE && it.scan.nodesOk == 3u }
+                assertNull(idle.device.update.offer, "the offer: ${idle.device.update.offer}")
+                app.send(WartuiIntent.Device(DeviceIntent.Update))
+                // UPDATE with nothing behind says so, and starts nothing.
+                val told =
+                    until(app, "the notice") {
+                        it.notice?.line?.text == "the device and its nodes are up to date"
+                    }
+                assertEquals(Stage.IDLE, told.stage)
+                assertNull(told.device.update.running, "the update ran: ${told.device.update.running}")
+                assertNull(told.device.update.outcome, "the outcome: ${told.device.update.outcome}")
+            }
         }
 
     @Test
     fun `app scans on the simulator when driven by intents`() =
         runBlocking {
-            // An app sets it before it starts the app core; the test process starts with none.
-            Os.setenv("SQLITE_TMPDIR", context.cacheDir.absolutePath, true)
-            val captures = File(context.filesDir, "captures-test").also { it.deleteRecursively() }
+            val captures = freshCaptures("captures-test")
             val location = LocationFeed()
-            val app = WartuiApp.start(appConfig(captures), null, Settings.unsaved(), location, null)
-            try {
+            val app = simulating(captures, location)
+            running(app) {
                 app.send(WartuiIntent.Device(DeviceIntent.Simulate(3u)))
                 until(app, "idle on three nodes") { it.stage == Stage.IDLE && it.scan.nodesOk == 3u }
                 app.send(WartuiIntent.Scan(ScanIntent.Start(bluetooth = true, utcOffsetS = 0)))
@@ -261,8 +252,6 @@ class WartuiCoreTest {
                 assertTrue(summary.written > 0UL, "no rows were written")
                 val file = File(captures, summary.file)
                 assertTrue(file.isFile, "no capture at $file")
-            } finally {
-                withTimeout(DEADLINE_MS) { app.shutdown() }
             }
         }
 
@@ -272,7 +261,7 @@ class WartuiCoreTest {
             // An export and an upload go through temporary files, so the app core refuses to
             // start until the app names their directory.
             withoutTempDirs {
-                val captures = File(context.filesDir, "captures-refused").also { it.deleteRecursively() }
+                val captures = freshCaptures("captures-refused")
 
                 fun start() = WartuiApp.start(appConfig(captures), null, Settings.unsaved(), null, null)
                 val refused =

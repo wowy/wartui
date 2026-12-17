@@ -5,8 +5,7 @@
 //! one while the position chain still uses the last fix.
 //!
 //! The fix rate is read beside the view, not in it ([`receiver_rate`]): the GPS modal and the
-//! Pager's GPS screen show it, and a phone's binding mirrors [`ReceiverView`] field for field. A
-//! rate written is named only once the measured one has stayed below it for [`RATE_SHORT_FOR_MS`],
+//! Pager's GPS screen show it. A rate written is named only once the measured one has stayed below it for [`RATE_SHORT_FOR_MS`],
 //! so a receiver taking a new rate, or a slow line, reads as the rate it runs at. The stamp that
 //! times it is the receiver's own (`wartui_core::gps`), so no front end keeps a timer.
 //!

@@ -1,40 +1,27 @@
 # wartui-ffi
 
-The library an Android or iOS app loads: the app core (`wartui-mobile`), and `wartui-app`'s
-captures, settings, Bluetooth and USB links, uploads and firmware updates, through
-[UniFFI](https://mozilla.github.io/uniffi-rs/)-generated Kotlin and Swift. The app's own types
-cross unchanged, so a phone shows a capture by the same rules as the terminal
-(`crates/wartui-app/src/view/mod.rs`).
+The library an Android or iOS app loads: the app core (`wartui-mobile`), which runs the captures,
+uploads and firmware updates, and what the phone gives it, its Bluetooth radio, USB port, settings
+stores, location, health and log, through [UniFFI](https://mozilla.github.io/uniffi-rs/)-generated
+Kotlin and Swift. The core's own types cross unchanged, so a phone shows a capture by the same
+rules as the terminal (`crates/wartui-app/src/view/mod.rs`).
 
 ## The object model
 
 | The phone implements | The phone calls |
 |---|---|
 | `RadioDriver` | `Radio`: `heard`, `completed`, `notified`, `dropped` |
-| | `bridgesNearby`: every device the radio hears or the OS lists, for a picker |
-| (nothing) | `WartuiApp`: `start`, `send`, `model`, `nextModel`, `nextTrail`, `shutdown` |
+| (nothing) | `WartuiApp`: `start`, `send`, `model`, `nextModel`, `nextTrail`, `territoryCells`, `shutdown` |
 | | `UsbPorts`: `attach`, `detach`, the phone's USB port, which `WartuiApp` opens |
 | `SettingsStore` | `Settings`: `open`, `unsaved`, `place`, `saved`, `save` |
 | `SecretStore` | `settingsLimits`, `checkExcludedSsid` |
 | `LogSink` | `logTo` |
-| `ReadyListener` | `Link`: `simulated`, `bluetooth`, `isSimulated`, `ready`, `close` |
 | | `LocationFeed`: `push`, `lost`, `wanted`, `nextWanted`, `state` |
 | | `HealthFeed`: `set` |
-| | `Session`: `start`, `view`, `nextView`, `showSky`, `stop` |
-| | `Session`'s steering: `apply`, `applyExcluded`, `startWithoutFix`, `powerCycle`, `formatSd` |
-| | `exportWigleCsv` |
-| `UploadListener` | `prepareUpload`, then `PreparedUpload`: `shown`, `send` |
-| | `NodeImage`, `BridgeImage`: `parse`; `fetchNodeImage`, `fetchBridgeImage` |
-| `NodeUpdateListener` | `Link`'s node update: `hearNodes`, then `updateNodes` |
-| | `NodesHeard`: `targets`, `boards`, `plan`; `NodePlan`: `rows`, `chosen` |
-| `BridgeUpdateListener` | `Link`'s device update: `updateBridge` |
-| | `Stopper`: `stop`, for either update |
 
-`linkUuids()` gives the link service's UUIDs. Kotlin calls `Link.close` `disconnect`, since every
-Kotlin object's `close()` frees its handle. Both languages call the rule enum `Invalid`
-`BrokenRule`, since inside `SettingsException.Invalid` Kotlin would read `Invalid` as that variant,
-and for the same reason the upload's `Missing` `MissingCredentials` and its `Unfollowed`
-`JobUnfollowed` (`uniffi.toml`). Both also rename the app core's names that clash with a
+`linkUuids()` gives the link service's UUIDs. Both languages call the rule enum `Invalid`
+`BrokenRule`, since inside `SettingsException.Invalid` Kotlin would read `Invalid` as that variant
+(`uniffi.toml`). Both also rename the app core's names that clash with a
 platform's: its object `App` is `WartuiApp` (SwiftUI's `App`), and its `Intent` `WartuiIntent`
 (Android's `Intent`, Apple's `AppIntent`).
 
@@ -55,10 +42,11 @@ describes. `nextTrail` returns null once the app has shut down.
 
 | An app built on `WartuiApp` uses | It leaves to `WartuiApp` |
 |---|---|
-| `Radio` over its `RadioDriver`; `UsbPorts`, where the phone can be a USB host; `Settings.open` over its two stores; `LocationFeed`; `HealthFeed`; `logTo`; `linkUuids`; `maxFixAccuracyM` | `Link`, `bridgesNearby`, `Session`, `exportWigleCsv`, `prepareUpload`, `Settings.save`, and `Settings.saved`, which returns the keys' text |
+| `Radio` over its `RadioDriver`; `UsbPorts`, where the phone can be a USB host; `Settings.open` over its two stores; `LocationFeed`; `HealthFeed`; `logTo`; `linkUuids`; `maxFixAccuracyM` | `Settings.save` and its `SettingsEdit`, `settingsLimits` and `checkExcludedSsid`, and `Settings.saved`, which returns the keys' text |
 
-The binding keeps them all: the firmware updates take a `Link`, and the smoke and integration
-tests use the rest. `AppConfig.capturesDir` holds every capture, `tempDir` is where an
+The binding carries nothing else beside the `testing` feature's seams (§ "Smoke tests"). The
+settings' save is the binding's tests' alone: an app saves through `SettingsIntent`.
+`AppConfig.capturesDir` holds every capture, `tempDir` is where an
 upload's parts are built, and `dataDir` holds what the app keeps that is not a capture:
 `territories.db`, the WDGWars territory cache, and under `firmware/` the release images UPDATE
 downloads. On Android `dataDir` is the files directory, since the cache directory may be emptied
@@ -144,114 +132,58 @@ who closes the descriptor:**
 The object exists on every platform. Only Android can hand over a descriptor, so on iOS `attach`
 always throws `Unsupported`.
 
-### A capture without `WartuiApp`
-
-A capture: open `Settings` over the app's stores, make a `Radio` over the app's driver, pick a
-device from `bridgesNearby`, open `Link.bluetooth` to it, wait for `link.ready` to show it,
-`Session.start` over it (a `suspend` function in Kotlin, `async` in Swift) in the scan mode
-`CaptureConfig.bluetooth` gives (absent keeps what the device does, or Wi-Fi from stopped), follow
-`nextView`, and `stop`. The link stays open for the next capture, read meanwhile so the device's
-stream never backs up into it, with the device it announced. `exportWigleCsv` writes the capture out
-afterwards as gzipped WiGLE CSV files, leaving out the networks the settings exclude, as
-`wartui export` does: `.gz` is added to the path, a split past 20 MB of CSV numbers the files
-(`-1.csv.gz`, `-2.csv.gz`), and `Exported.files` names them. A file at the single name or the first
-split name is refused with `Exists`, even when the export would not split, and a name that is the
-capture itself with `IsCapture`.
-The library reads the free space where the capture goes, so the app supplies nothing. With under
-256 MB free `Session.start` is refused with `StartError.NoSpace` and creates no file; a capture that
-falls under it ends itself, its views end, and `stop` gives the link back with `CaptureEnd.reason`.
-`smoke/kotlin/Smoke.kt` and `smoke/swift/main.swift` do exactly that. Under `Link.simulated` the
-view's `link.host` shows the simulator as a device on USB, as the terminal does: it describes no
-real link.
-
-`powerCycle` and `formatSd` are answered by the device in the view's `answers`, each answer
-numbered so a new one is told from the last.
-
 ## Settings
 
 The settings text is the TOML a desktop keeps in `wartui.toml`, in the app's `SettingsStore`.
 Given a `SecretStore` too, `Settings.open` keeps the `[api-keys]` table there, in the Keychain or
 the Keystore, and the rest in the settings store. A save writes both, the keys first.
 
-A settings screen builds a `SettingsEdit`: the rows the device holds only when moved, and the
-host's rows as shown. In a capture it seeds its rows from the view's `settings`, `Session.apply`
-sends the moved rows and saves the host's, and `Session.applyExcluded` sends and saves the
-excluded list alone.
-With none running, `Settings.save` saves the host's rows and ignores the device's. Turning
-remember on there remembers the device an idle `Link.bluetooth` opened with those settings has
-announced, in the same save. `settingsLimits` gives the ranges an edit must keep to, and a value
-outside them, or an excluded list `checkExcludedSsid` refuses, is a `SteerError` with nothing sent
-or saved. What a save came to is a `Saved`, its rule typed when the settings break one.
+The app core saves through `SettingsIntent`: `Apply` puts the staged rows in force and saves them,
+and `SetKey`, `AddExcluded` and `RemoveExcluded` save at once.
+
+`Settings.save` saves a `SettingsEdit`'s host rows and ignores the device's. `settingsLimits` gives
+the ranges an edit must keep to, and a value outside them, or an excluded list `checkExcludedSsid`
+refuses, is a `SteerError` with nothing saved. What a save came to is a `Saved`, its rule typed
+when the settings break one.
 
 ## Uploads
 
-`prepareUpload` reads a capture and builds each site's upload, with the API keys the settings
-hold and without the networks they exclude, and contacts nothing. A site ready to send is a
-`PreparedUpload`, whose `shown` is what a confirm screen shows: the sightings and the rows they
-make, and the `parts` it goes in. WDGWars' sightings fold into a row per network per hour. WiGLE is
-sent a row for each sighting with a position, so its `summary.rows` is the count to show. A capture
-of test data, simulated or placed by a typed-in position, is refused for every site.
+`CapturesIntent.PrepareUpload` reads a capture, or every capture's new rows, and builds each site's
+upload with the API keys the settings hold and without the networks they exclude, and contacts
+nothing. The Captures tab's job then shows `UploadConfirm`, each site's rows and the `ticket` the
+yes takes, or `UploadRefused` and why. A capture of test data, simulated or placed by a typed-in
+position, is refused for every site.
 
-- **The upload is files in the temporary directory.** Each site's gzipped CSV is built in a
-  directory of its own, made private, in the directory SQLite's temporary files go in (below), and
-  each file is deleted once sent, then the directory. Dropping a `PreparedUpload` unsent deletes
-  them. An app killed mid-upload leaves that `.upload` directory behind; no upload reads it. Past
-  20 MB of CSV a site's upload is split into `parts` files, sent in turn: `UploadProgress.Part`
-  comes before each. The first that fails ends that site's upload. `UploadOutcome.attempted` gives
-  how each part attempted ended, in order, so a screen can name every job and transaction, and
-  `sent` says how many of `parts` went.
-
-- **`send` is the operator's yes.** An upload publishes to the operator's profile and cannot be
-  taken back, so call it only from the operator's confirmation of what `shown` showed. It sends
-  once; a second call is refused.
-- **Run it in a background task.** It can take minutes: the uplink, then WDGWars' job followed to
-  its end.
+- **`ConfirmUpload` with its ticket is the operator's yes.** An upload publishes to the operator's
+  profile and cannot be taken back, so send it only from the operator's confirmation of what
+  `UploadConfirm` showed. A ticket the confirm on show does not carry sends nothing.
 - **A lost answer reads as a failed send.** The site may have taken the file all the same, so a
-  retry may send the rows again. `UploadOutcome.failed` says when a retry is called for.
+  retry may send the rows again.
 
 ## Firmware updates
 
-`hearNodes` listens for the fleet's heartbeats, and its `plan`, made from checked `NodeImage`s,
-is what a confirm screen shows and what `updateNodes` runs. `updateBridge` sends a checked
-`BridgeImage` and reads the outcome across the device's reboot from the device's announcements,
-which name the image it runs and whether it is still on trial. `fetchNodeImage` and
-`fetchBridgeImage` take a release's images, checked against its `SHA256SUMS`, for the release tag
-the app is built against.
+`DeviceIntent.Update` runs UPDATE over the link the app holds, USB or Bluetooth, and
+`DeviceModel.update` shows it (§ "The app core").
 
-`updateNodes` ends with the device restarting every node in turn, once two or more have rebooted into
-the image, and tells the listener how that went. A `RestartFailed` or a `RestartSkipped` is a warning
-and changes no node's outcome: the nodes may miss networks until the device is switched off and on.
-
-- **Name the device, or remember it.** `Link.bluetooth` pins the link to the device named, else
-  to the one the settings remember when it opens, and its transport refuses every other, so the
-  app moves to another device by naming it. With neither it takes the only device heard, whose
-  fleet would take the image, and an update over it is refused with `NotPinned`.
-- **`App`'s UPDATE runs the device's step, then the nodes'**, over the link it holds, USB or
-  Bluetooth: the device first, since a node update needs a device that reads its messages, and a
-  failed device step runs no nodes step. An incompatible device's problem offers it too, and the
-  update opens its own link to that device. Its confirm warns that a device whose update fails is
-  recovered from a computer. STOP aborts the device's image while it is sent; from `Installing`
-  until the nodes step starts, `UpdateRunning.stopLock` says why STOP is refused.
-  `UpdateRunning.noticeLine` is the line a notification shows under the step: the device's line,
-  or how many of the chosen nodes are done.
-- **Run either in a background task the OS does not suspend.** A device update can run several
-  minutes and reads its outcome across reconnects. A `Stopper`, or an await the app cancels,
-  cancels a node update, telling each node under way. It stops a device update only while the
-  image is sent, ending the update's session on the device, which keeps the image it runs, with
-  `Stopped`; from `Installing` on, the update runs to its outcome.
-- **A device update needs the device's `Ready`**, from `link.ready`. The link keeps the latest
-  one it reads, so after an install it names the new image.
+- **The device goes first, then the nodes.** A node update needs a device that reads its
+  messages, so a failed device step runs no nodes step. The confirm warns that a device whose
+  update fails is recovered from a computer. STOP aborts the device's image while it is sent; from
+  `Installing` until the nodes step starts, `UpdateRunning.stopLock` says why STOP is refused.
+  `UpdateRunning.noticeLine` is the line a notification shows under the step. The nodes step ends
+  with the device restarting every node in turn; a restart that fails is one of
+  `UpdateOutcome.warnings`, and the nodes may miss networks until the device is switched off and on.
+- **The link is held to one device.** A Bluetooth link opened with no device named or remembered
+  goes to the only one advertising, and after the device's reboot or a node restart it could reach
+  another. So UPDATE closes it and opens it again, named by the address the device announced,
+  before it sends anything, and the phone may not pair on it.
+- **Keep the app alive while it runs.** `wants.keepAlive` holds through `Stage.Updating`: a device
+  update can run several minutes and reads its outcome across reconnects. Run the foreground
+  service it asks for, so the OS does not suspend the app.
 - **A device on another major, or another build of this one, takes an update and nothing else.**
-  The two share only the frozen core of the link, which names, updates and restarts the device.
-  `link.ready` refuses it with `ReadyError.Incompatible`, carrying both versions and how they
-  stand (`Standing`: `Apart` names the older end, `OtherBuild` the same major read as another
-  build); `Session.start` refuses it with `StartError.Incompatible` and creates no capture, and
-  `hearNodes` and `updateNodes` with `UpdateError.Incompatible`. `updateBridge` updates it, after a
-  drop of the link too, which is the fix when the device is older; when the library is older, the
-  app is. A device a minor
-  apart is captured over, and the view says so as a `Note.BridgeMinorApart`. A capture whose
-  device turns incompatible under it shows `Fault.BridgeIncompatible` first, in place of a link
-  fault.
+  The two share only the frozen core of the link, which names, updates and restarts the device. The
+  connect's `Problem` offers `Remedy.UpdateBridge`, and UPDATE opens its own link to that device;
+  when the app is the older end, it offers `Remedy.UpdateApp`. A device a minor apart is captured
+  over.
 
 ## What a phone's adapter keeps to
 
@@ -284,11 +216,10 @@ and changes no node's outcome: the nodes may miss networks until the device is s
   (`crates/wartui-core/src/feed.rs`).
 - **On Android, `altMsl` is `Location.getMslAltitudeMeters()`, API 34 and later.** Below it,
   leave `altMsl` out: `getAltitude()` is a height above the ellipsoid, not above sea level.
-- **With the phone's location in the chain, the device's receiver is a bonus.** `View.receiver`
-  carries it only while it talks or once it has rejected a line, so a device without one is never
-  a "no receiver", and a receiver whose lines fail still raises `Fault.GpsRejects`.
-  `View.platform` carries the phone's location state; its `loss` (off, denied, unavailable) is the
-  one line worth wording. `View.position` carries the coordinates for a "you are here".
+- **With the phone's location in the chain, the device's receiver is a bonus.**
+  `DeviceModel.receiver` carries it only while it talks, so a device without one is never a "no
+  receiver". `ScanModel.locationRemedy` says what the phone can offer when its location is lost,
+  and `MapModel.here` carries the coordinates for a "you are here".
 - **Errors are typed.** Every error and state is an enum for the app to word; a `detail` string
   is the failure's own account from below, for a log.
 
@@ -383,17 +314,14 @@ builds the package and runs that test when the binding changes, on a PR or on `m
 (`.github/workflows/bindings.yml` lists the paths); any other branch asks for it with
 `gh workflow run bindings.yml --ref <branch>`.
 
-**SQLite's temporary storage.** An export and an upload sort through temporary files, and an
-upload builds its files in a directory of its own there too. An Android app names their directory
-once, before its first export or upload:
+**SQLite's temporary storage.** An export and an upload sort through temporary files. An Android
+app names their directory once, before `WartuiApp.start`:
 
 ```kotlin
 Os.setenv("SQLITE_TMPDIR", context.cacheDir.absolutePath, true)
 ```
 
-Without it, `exportWigleCsv` throws `ExportException.NoTemporaryDirectory`, `prepareUpload`
-throws `UploadRefusal.NoTemporaryDirectory`, and `WartuiApp.start` throws `AppException.NoTempDir`,
-before any work. The script fails a library whose SQLite is not built to keep temporary storage in
+Without it, `WartuiApp.start` throws `AppException.NoTempDir`, before any work. The script fails a library whose SQLite is not built to keep temporary storage in
 files. On iOS SQLite uses the app's `TMPDIR` (`src/temp.rs`, `crates/wartui-core/src/export.rs`).
 
 **License notices.** An app shows the licenses of the crates the library links.
@@ -438,18 +366,24 @@ crates/wartui-ffi/smoke/run.sh [kotlin|swift|all]    # default all; prints OK <l
 ```
 
 It builds the library with the `testing` feature, which adds `WireSim`, a simulated device at the
-byte level, `testingNodeImage`, and uploads and release fetches sent to a local listener. It
-generates both bindings under `target/ffi-smoke/`, and runs a program in each language: a
-simulated capture placed by a pushed fix, its pool moved and its rows exported, and its nodes
-updated over the link once it stops, to an image the `testing` feature builds; then a capture over
-a loopback `RadioDriver` to a `WireSim` found by `bridgesNearby` and announced by `link.ready`,
-which remembers its device through an in-memory `SettingsStore` and keeps a typed-in API key in an
-in-memory `SecretStore`; then, with that key, the simulated capture refused for upload as test
-data, which contacts nothing; then the `app` stage, a `WartuiApp` whose territory overlay, with
-no WDGWars key, asks for one, and that simulates three nodes, scans Wi-Fi and Bluetooth placed by
-a pushed fix, stops, and reads the summary. It needs `kotlinc` and `java`, or `swiftc`, on `PATH`,
-and fetches JNA and kotlinx-coroutines from Maven Central against pinned digests. CI runs it on
-macOS when the binding changes (`.github/workflows/bindings.yml`).
+byte level; `ReleaseServer`, a release of this build's node image served from `127.0.0.1`; and
+`WartuiApp.startWithEndpoints` and `startWithFleetBehind`, whose uploads and release fetches go to
+local listeners. It generates both bindings under `target/ffi-smoke/`, and runs a program in each
+language:
+
+1. **`app`.** A `WartuiApp` from `startWithFleetBehind`, whose simulated nodes run a minor version
+   behind this build. Its territory overlay, with no WDGWars key, asks for one. A typed-in API key
+   is kept in an in-memory `SecretStore`, not the `SettingsStore`. UPDATE brings the three nodes up
+   to date from a `ReleaseServer`, since a node behind is never assigned. Then it scans Wi-Fi and
+   Bluetooth placed by a pushed fix, stops, exports the capture, and has its upload refused as test
+   data, which contacts nothing.
+2. **`loopback`.** A `WartuiApp` over a loopback `RadioDriver` to a `WireSim`, connected with no
+   device named, which remembers the device through an in-memory `SettingsStore`.
+3. The log sink heard the library.
+
+It needs `kotlinc` and `java`, or `swiftc`, on `PATH`, and fetches JNA and kotlinx-coroutines from
+Maven Central against pinned digests. CI runs it on macOS when the binding changes
+(`.github/workflows/bindings.yml`).
 
 Swift written against the binding needs Swift 6.4 or later, and the smoke program compiles in the
 Swift 6 language mode. The generated file itself keeps UniFFI's checks for older compilers.
