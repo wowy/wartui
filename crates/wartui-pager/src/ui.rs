@@ -15,6 +15,7 @@
 //! | Home "Map" | get the Pager ready, then the map of the position, from a GPS receiver on the USB-A port | nothing |
 //! | Home "Captures" | open the captures, the cursor on the first row | nothing |
 //! | Home "Settings" | open the Pager's own settings, with no capture | nothing |
+//! | Home's notice, on a page of its own | Home, on the same item, the notice read | as A |
 //! | Readying the Bluetooth adapter, or the Pager for a USB capture or the Map | nothing | Home, with what was taken given back |
 //! | Pairing | nothing | Home, the pairing given up and the adapter given back |
 //! | Pairing, ended | Home, the adapter given back | Home, the adapter given back |
@@ -69,6 +70,14 @@
 //! in force, which `crate::steer` moves once an apply goes through; a Map reads `territories` as
 //! it opens. `Pager Wi-Fi` is in force from the next capture's start, which reads it from the saved
 //! settings.
+//!
+//! **A notice too long for Home's lines opens as a page of its own** ([`Screen::HomeNotice`]), so
+//! its remedy is read rather than cut with `...`. Home holds 8 items over Bluetooth, which leave a
+//! notice one line. Whether it fits depends on the font's widths, which this module has none of,
+//! so the loop asks before every frame it draws: [`UiState::page_notice`] takes the page
+//! `crate::screen::home_notice_page` lays out, or none when Home's lines hold the notice. The page
+//! takes the notice, so A or B returns to a Home with none, on the item it was on. Up and down
+//! scroll it a line at a time, as an upload's page does.
 //!
 //! **Home's Settings opens only the Pager's own rows** ([`settings_rows`]), since every other row
 //! needs a connected device. Both screens step a row with the same code. A from Home asks the
@@ -147,6 +156,15 @@ pub enum Screen {
     /// captures, open the Pager's own settings, or exit.
     Home {
         /// The item under the cursor, one of [`home_items`].
+        cursor: HomeItem,
+    },
+    /// Home's notice, too long for Home's lines, on a page of its own.
+    HomeNotice {
+        /// The notice, its text wrapped to the page's lines.
+        page: Page,
+        /// The first line shown, an index into the page's lines.
+        scroll: usize,
+        /// Home's cursor, which A or B returns to.
         cursor: HomeItem,
     },
     /// What a capture or a pairing borrows is being taken.
@@ -836,6 +854,21 @@ impl UiState {
         self.notice = why.map(|text| Notice { text, at_ms: None, tone: Tone::Fault });
     }
 
+    /// Home is up saying a notice at `now_ms`, the view's clock, or with no view: when `page` lays
+    /// it out as a page of its own, given the link and the notice's text and tone, the page takes
+    /// it. `page` gives `None` when Home's lines hold the notice. Nothing on any other screen.
+    pub fn page_notice(
+        &mut self,
+        now_ms: Option<i64>,
+        page: impl FnOnce(Link, &str, Tone) -> Option<Page>,
+    ) {
+        let Screen::Home { cursor } = self.screen else { return };
+        let Some((text, tone)) = self.notice_in(now_ms) else { return };
+        let Some(page) = page(self.link, text, tone) else { return };
+        self.notice = None;
+        self.screen = Screen::HomeNotice { page, scroll: 0, cursor };
+    }
+
     /// The pairing began this step. Nothing when no pairing is up.
     pub fn pair_step(&mut self, step: &PairStep) {
         if let Screen::Pairing(page) = &mut self.screen {
@@ -915,6 +948,12 @@ impl UiState {
             (Screen::Home { cursor }, _) => {
                 let cursor = *cursor;
                 return self.on_home(cursor, button);
+            }
+            (Screen::HomeNotice { cursor, .. }, Buttons::A | Buttons::B) => {
+                Screen::Home { cursor: *cursor }
+            }
+            (Screen::HomeNotice { page, scroll, .. }, Buttons::UP | Buttons::DOWN) => {
+                return scroll_page(page, scroll, button == Buttons::UP);
             }
             (Screen::Connecting | Screen::Readying(_), Buttons::B)
             | (Screen::Pairing(PairPage { end: None, .. }), Buttons::B) => {

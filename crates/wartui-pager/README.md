@@ -73,6 +73,10 @@ capture file that cannot be created shows Capture not started (`could not create
 file`), and so does a disk with under 256 MB free: `not enough space: 96 MB free, a capture needs
 256 MB to start`.
 
+Home's notice, above the hint, says why the last capture ended or did not start, or what a save
+did. Over Bluetooth Home's items leave it one line. A notice too long for its lines opens as a page
+of its own, titled `wartui`, so its remedy is read whole, and A or B there goes back to Home.
+
 Start WiFi + BT capture adds Bluetooth to the scan, on the node the device picks. The scan type
 holds until the capture stops: settings has no row for it, so to change it, stop and start again.
 The choice is not kept, since the device keeps no scan mode, so Home opens on Start WiFi capture.
@@ -80,6 +84,7 @@ The choice is not kept, since the device keeps no scan mode, so Home opens on St
 | Screen | D-pad | A | B |
 |---|---|---|---|
 | Home | up and down: move; left and right on Link: change it | pick: Link (change it), Pair device (over Bluetooth), Start WiFi capture, Start WiFi + BT capture, Map, Captures, Settings or Exit | nothing |
+| Home's notice, too long for Home's lines | up and down: scroll | Home, on the same item, the notice gone | as A |
 | Bluetooth, getting ready | nothing | nothing | Home, once the Pager's Bluetooth is given back |
 | Pager, getting ready, for a USB capture or Map | nothing | nothing | Home, once the Pager's settings are given back |
 | Pair device, running | nothing | nothing | cancel, Home |

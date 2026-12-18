@@ -486,7 +486,10 @@ async fn run(
     // capture.
     let mut reading = true;
     let mut signal = false;
-    let draw = |ui: &UiState, view: Option<&View>| {
+    // Each frame first puts a notice too long for Home's lines on a page of its own (`ui`'s `//!`).
+    let draw = |ui: &mut UiState, view: Option<&View>| {
+        let now = view.map(|view| view.now_ms);
+        ui.page_notice(now, |link, text, tone| screen::home_notice_page(fonts, link, text, tone));
         device.send(Request::Frame(screen::draw(ui, view, fonts)));
     };
     let keeper = Keeper::new(args.log_file.as_deref());
@@ -513,17 +516,17 @@ async fn run(
     let mut unsaved = None;
     ui.link = shown_link(args, unsaved, ui.link);
     let mut at_home = true;
-    draw(&ui, None);
+    draw(&mut ui, None);
     remove_leftover_uploads().await;
     if keeper.abandoned() {
         tracing::warn!("an earlier run left something taken");
         ui.screen = Screen::Returning(Borrow::Settings);
-        draw(&ui, None);
+        draw(&mut ui, None);
         match returned(keeper.recover(), (&mut terminate, &mut buttons)).await {
             Some(recovered) => ui.home(recovered.err()),
             None => signal = true,
         }
-        draw(&ui, None);
+        draw(&mut ui, None);
     }
     while !signal {
         let hold_due =
@@ -559,7 +562,7 @@ async fn run(
                         }
                     }
                     Effect::StartCapture { bluetooth } => {
-                        draw(&ui, None);
+                        draw(&mut ui, None);
                         phase = begin(args, &keeper, &mut ui, bluetooth);
                         if let Phase::Running(running) = &phase {
                             let snapshot = running.snapshots.borrow();
@@ -578,7 +581,7 @@ async fn run(
                     Effect::StopCapture => {
                         if let Phase::Running(running) = std::mem::replace(&mut phase, Phase::Idle)
                         {
-                            draw(&ui, None);
+                            draw(&mut ui, None);
                             upload.cancel();
                             let waits = (&mut terminate, &mut buttons);
                             let (summary, signalled) = stop(*running, &mut ui, &draw, waits).await;
@@ -703,7 +706,7 @@ async fn run(
                     };
                     upload.cancel();
                     ui.screen = Screen::Stopping;
-                    draw(&ui, None);
+                    draw(&mut ui, None);
                     let waits = (&mut terminate, &mut buttons);
                     let (summary, signalled) = stop(*running, &mut ui, &draw, waits).await;
                     signal = signalled;
@@ -838,7 +841,7 @@ async fn run(
         }
         territory.steer(args, &ui, &mut overlay);
         // A run may have saved its link, and the file is the operator's to edit meanwhile.
-        let home = matches!(ui.screen, Screen::Home { .. });
+        let home = matches!(ui.screen, Screen::Home { .. } | Screen::HomeNotice { .. });
         if home && !at_home {
             ui.link = shown_link(args, unsaved, ui.link);
         }
@@ -847,7 +850,7 @@ async fn run(
             Screen::Map(map) => {
                 device.send(Request::Frame(screen::draw_map(map, &projected, &overlay, fonts)));
             }
-            _ => draw(&ui, view.as_ref()),
+            _ => draw(&mut ui, view.as_ref()),
         }
     }
     // Dropped, its request channel ends the follower, which drops any read under way.
@@ -859,7 +862,7 @@ async fn run(
     match phase {
         Phase::Running(running) => {
             ui.screen = Screen::Stopping;
-            draw(&ui, None);
+            draw(&mut ui, None);
             let Running { session, path, borrowed, receiver, wifi, .. } = *running;
             drop(receiver);
             let summary = capture::stop(session, &path, borrowed, signal).await;
@@ -873,7 +876,7 @@ async fn run(
     // Exit lets a prepare delete what it built; a signal has no time to (the module's `//!`).
     if !signal && upload.cancel_prepare() {
         ui.screen = Screen::StoppingUpload;
-        draw(&ui, None);
+        draw(&mut ui, None);
         let ended = async {
             while upload.prepare_lives() {
                 let Some(report) = reports.recv().await else { break };
@@ -1236,7 +1239,7 @@ async fn go_home(
     phase: Phase,
     why: Option<String>,
     ui: &mut UiState,
-    draw: &impl Fn(&UiState, Option<&View>),
+    draw: &impl Fn(&mut UiState, Option<&View>),
     waits: Waits<'_>,
 ) -> bool {
     let left = if let Some(borrow) = phase.borrows() {
@@ -1259,7 +1262,7 @@ async fn go_home(
 async fn stop(
     running: Running,
     ui: &mut UiState,
-    draw: &impl Fn(&UiState, Option<&View>),
+    draw: &impl Fn(&mut UiState, Option<&View>),
     waits: Waits<'_>,
 ) -> (Summary, bool) {
     let Running { session, path, borrowed, receiver, wifi, .. } = running;

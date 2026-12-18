@@ -155,6 +155,7 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
     let notice = said.map(|(text, _)| text);
     match (&ui.screen, view) {
         (Screen::Home { cursor }, _) => home(&mut canvas, (*cursor, ui.link), said),
+        (Screen::HomeNotice { page, scroll, .. }, _) => page_screen(&mut canvas, page, *scroll, ""),
         (Screen::Connecting, _) => connecting(&mut canvas, ui.link, notice),
         (Screen::Readying(Borrow::Bluetooth), _) => {
             let (title, body) = (wording::ADAPTER_TITLE, wording::ADAPTER_READYING);
@@ -532,24 +533,53 @@ fn figures(canvas: &mut Canvas<'_>, view: &View) {
     }
 }
 
+/// Home's notice over `link` as a page of its own, when Home's lines do not hold it: titled as
+/// Home, its text wrapped to the page's lines in `tone`, for [`UiState::page_notice`]. `None` when
+/// the notice fits Home's lines whole.
+#[must_use]
+pub fn home_notice_page(fonts: &Fonts, link: Link, text: &str, tone: Tone) -> Option<Page> {
+    let text = wording::ascii(text);
+    // As `lines_up` wraps it on Home.
+    if wrap(fonts, &text, WIDTH - 2 * MARGIN, Fonts::SMALL).len() <= home_notice_most(fonts, link) {
+        return None;
+    }
+    let lines = wrap(fonts, &text, LINE_W, Fonts::SMALL).into_iter().map(|line| (line, tone));
+    let title = wording::HOME_TITLE.to_owned();
+    Some(Page { title, lines: lines.collect(), stage: PageStage::Ended })
+}
+
+/// Where Home's items start: below its title.
+fn home_top(fonts: &Fonts) -> i32 {
+    MARGIN + fonts.line(Fonts::TITLE) + 4 + 4
+}
+
+/// The most lines Home's notice takes over `link`: as many as leave every item a pitch of its body
+/// line less 4, one at the least and three at the most.
+fn home_notice_most(fonts: &Fonts, link: Link) -> usize {
+    let (small, body) = (fonts.line(Fonts::SMALL), fonts.line(Fonts::BODY));
+    let hint = HEIGHT - small - 1;
+    let rows = i32::try_from(home_items(link).len()).unwrap_or(1).max(1);
+    let room = (hint - 4 - home_top(fonts) - rows * (body - 4)) / small;
+    usize::try_from(room.clamp(1, 3)).unwrap_or(1)
+}
+
 /// Home: the menu, and the notice in its tone: why the last capture ended or did not start, or
-/// what a save did. The notice takes lines above the hint, at most three and only as many as leave
-/// the items a pitch of their body line less 4, so lines share their leading and never their
-/// letters. A longer notice ends in `...`. The items close up to leave it.
+/// what a save did. The notice takes lines above the hint, as many as [`home_notice_most`] gives,
+/// so lines share their leading and never their letters. A longer notice ends in `...`, though the
+/// loop puts one up as a page of its own ([`home_notice_page`]). The items close up to leave it.
 fn home(canvas: &mut Canvas<'_>, (cursor, link): (HomeItem, Link), notice: Option<(&str, Tone)>) {
     let items = home_items(link);
     let labels: Vec<&str> = items.iter().map(|&item| wording::home_item(item, link)).collect();
     let at = items.iter().position(|&item| item == cursor).unwrap_or(0);
-    let top = canvas.title("wartui") + 4;
+    canvas.title(wording::HOME_TITLE);
+    let top = home_top(canvas.fonts);
     let small = canvas.fonts.line(Fonts::SMALL);
     let body = canvas.fonts.line(Fonts::BODY);
     let hint = HEIGHT - small - 1;
     let rows = i32::try_from(labels.len()).unwrap_or(1).max(1);
     let mut bottom = hint;
     if let Some((notice, tone)) = notice {
-        // The most lines that leave every item its pitch, one at the least.
-        let room = (hint - 4 - top - rows * (body - 4)) / small;
-        let most = usize::try_from(room.clamp(1, 3)).unwrap_or(1);
+        let most = home_notice_most(canvas.fonts, link);
         let lines = wrap(canvas.fonts, &wording::ascii(notice), LINE_W, Fonts::SMALL).len();
         bottom -= 4 + small * i32::try_from(lines.min(most)).unwrap_or(3);
         lines_up(canvas, notice, hint - 4, most, tone_color(tone));
