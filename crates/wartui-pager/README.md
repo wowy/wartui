@@ -132,13 +132,13 @@ scanning there is no such row.
 The settings are the terminal's settings modal, less the API keys and excluded SSIDs, which are kept
 as the file has them, with the Pager's own rows first: `screen` ("The screen" below), `territories`
 ("WDGWars territories" below), `streets` ("Streets" below), `keep radius` ("Keep for offline"
-below) and `Pager Wi-Fi` ("Pager Wi-Fi" below).
+below), `saved streets` ("Streets" below) and `Pager Wi-Fi` ("Pager Wi-Fi" below).
 A row with nothing to change says why, in the terminal's words. Home's Settings opens with no
 capture running, and holds only the Pager's own rows:
 
 | Rows | Changed on |
 |---|---|
-| `screen`, `territories`, `streets`, `keep radius`, `Pager Wi-Fi` | Home's Settings, or a capture's |
+| `screen`, `territories`, `streets`, `keep radius`, `saved streets`, `Pager Wi-Fi` | Home's Settings, or a capture's |
 | every other row | a capture's Settings only, since it needs the device connected |
 
 Each press that does something says so on the bottom line for 10 s. The Summary gives the capture's
@@ -250,12 +250,12 @@ street tiles, from OpenStreetMap's data.
   nearest its middle first, one at a time. Every request names wartui and its version, as
   OpenFreeMap asks.
 - **The saved streets**: the tiles the map has shown stay on the Pager in
-  `/root/.local/state/wartui/streets/`, gzipped, up to 100 MB, the phone's default. Past it, the
-  tiles shown longest ago go first. A saved tile draws whatever its age; one older than 30 days is
-  asked for again while the network allows, and the saved one draws until then. A request that
-  reaches no host holds every request for a minute; a tile the host refuses or sends broken waits
-  a minute alone, and the rest still come. With no network, the map draws the saved tiles, and
-  nothing where none is saved.
+  `/root/.local/state/wartui/streets/`, gzipped, up to the size the `saved streets` row sets,
+  100 MB by default. Past it, the tiles shown longest ago go first. A saved tile draws whatever its
+  age; one older than 30 days is asked for again while the network allows, and the saved one draws
+  until then. A request that reaches no host holds every request for a minute; a tile the host
+  refuses or sends broken waits a minute alone, and the rest still come. With no network, the map
+  draws the saved tiles, and nothing where none is saved.
 - **The log**: each request reaching the network logs one line, `map request: tile from
   tiles.openfreemap.org` (or `metadata` for the tiles' index, once a day, and a minute after it
   fails), naming its kind and host and never its tile. A failure logs one line in the same terms,
@@ -298,6 +298,16 @@ frame logs a `frame painted` line with its item count and milliseconds, and noth
 The row is on Home's Settings and on a capture's. A on either Settings puts the row in force at
 once, and saves it. Turned off, the saved streets are deleted, and the streets kept for offline use
 with them.
+
+| `saved streets` | `[pager] saved-streets` in `wartui.toml` |
+|---|---|
+| `50 MB` | `"50MB"` |
+| `100 MB` | absent, or `"100MB"` |
+| `200 MB` | `"200MB"` |
+
+The row is on Home's Settings and on a capture's. A on either Settings puts it in force at once, and
+saves it: a smaller size trims the saved streets to it at once, the tiles shown longest ago first.
+The streets kept for offline use are outside it.
 
 ## Keep for offline
 
@@ -354,11 +364,11 @@ page afresh.
   the host has said stop. A tile not found, a 5xx, a body cut short, or an answer that is no tile,
   such as a captive portal's page, is skipped and counted, and not asked for again; three in a row
   end the keep, as `keep stopped by the map host`.
-- **The kept streets** sit in `streets/kept/`, apart from the saved streets, so their 100 MB trim
-  never takes them. A map draws a saved tile first, else a kept one. A new keep replaces them only
-  once it ends kept or at 50 MB with at least one tile kept; a keep that fails, is refused or is
-  canceled leaves them, and so does one whose swap fails or is cut short: the last area goes back
-  in place, at once or at the next launch. Turning `streets` off deletes them.
+- **The kept streets** sit in `streets/kept/`, apart from the saved streets, so the `saved
+  streets` trim never takes them. A map draws a saved tile first, else a kept one. A new keep
+  replaces them only once it ends kept or at 50 MB with at least one tile kept; a keep that fails,
+  is refused or is canceled leaves them, and so does one whose swap fails or is cut short: the last
+  area goes back in place, at once or at the next launch. Turning `streets` off deletes them.
 - **Fresh tiles are not fetched again**: a tile the Pager holds, kept or saved, no older than 30
   days, the map's own refresh age, goes into the keep from that copy, its age with it. So a second
   keep of an area asks only for the tiles it lacks or that passed 30 days, and a keep around a

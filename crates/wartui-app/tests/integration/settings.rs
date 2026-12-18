@@ -8,9 +8,9 @@ use tokio::sync::mpsc;
 use wartui_app::session::Controls;
 use wartui_app::settings::form::Form;
 use wartui_app::settings::{
-    ApiKeys, Bridge, Config, Gps, Link, Pager, PagerKeepRadius, PagerRows, PagerScreen,
-    PagerWifiMode, SaveError, SecretStore, Settings, SettingsEdit, SettingsError, SettingsStore,
-    Split, excluded_ssid_bytes, load, parse, serialize,
+    ApiKeys, Bridge, Config, Gps, Link, Pager, PagerKeepRadius, PagerRows, PagerSavedStreets,
+    PagerScreen, PagerWifiMode, SaveError, SecretStore, Settings, SettingsEdit, SettingsError,
+    SettingsStore, Split, excluded_ssid_bytes, load, parse, serialize,
 };
 use wartui_app::view::View;
 use wartui_bridge::remember::BridgeMemory;
@@ -78,6 +78,7 @@ fn full() -> Config {
             territories: Some(false),
             streets: Some(false),
             keep_radius: Some(PagerKeepRadius::Large),
+            saved_streets: Some(PagerSavedStreets::Mb200),
             wifi: Some(PagerWifiMode::SixGhzOnly),
         },
         api_keys: ApiKeys {
@@ -487,6 +488,7 @@ const fn defaults() -> PagerRows {
         territories: true,
         streets: true,
         keep_radius: PagerKeepRadius::Small,
+        saved_streets: PagerSavedStreets::Mb100,
         wifi: PagerWifiMode::Off,
     }
 }
@@ -554,6 +556,80 @@ fn settings_keep_radius_steps_through_every_radius_when_wrapping() {
     assert_eq!(PagerKeepRadius::Small.step(false), PagerKeepRadius::Large);
     let km: Vec<u32> = PagerKeepRadius::ALL.iter().map(|radius| radius.km()).collect();
     assert_eq!(km, [80, 160, 400]);
+}
+
+#[test]
+fn settings_serialize_writes_pager_saved_streets_that_reloads_when_set() {
+    for (size, written) in [
+        (PagerSavedStreets::Mb50, "50MB"),
+        (PagerSavedStreets::Mb100, "100MB"),
+        (PagerSavedStreets::Mb200, "200MB"),
+    ] {
+        let pager = Pager { saved_streets: Some(size), ..Pager::default() };
+        let config = Config { pager, ..Config::default() };
+        assert_eq!(round_trip(&config), config);
+        assert_eq!(round_trip(&config).pager.saved_streets(), size);
+        let text = serialize(&config).unwrap();
+        assert!(text.contains(&format!("[pager]\nsaved-streets = \"{written}\"")), "{text}");
+    }
+}
+
+#[test]
+fn settings_parse_reads_pager_saved_streets_100_mb_when_absent() {
+    assert_eq!(parse("").unwrap().pager.saved_streets(), PagerSavedStreets::Mb100);
+    let small = parse("[pager]\nsaved-streets = \"50MB\"\n").unwrap();
+    assert_eq!(small.pager.saved_streets(), PagerSavedStreets::Mb50);
+    assert!(parse("[pager]\nsaved-streets = \"500MB\"\n").is_err(), "not a size it offers");
+    assert!(parse("[pager]\nsaved-streets = \"50 MB\"\n").is_err(), "not its spelling");
+}
+
+#[test]
+fn settings_save_writes_pager_saved_streets_when_edit_moves_it() {
+    let store = Fake::empty();
+    let settings = kept(&store, Config::default(), &BridgeMemory::default());
+    let edit = |size| SettingsEdit {
+        pager_saved_streets: Some(size),
+        ..unmoved(&Config::default(), true)
+    };
+
+    settings.save(&edit(PagerSavedStreets::Mb100), None).unwrap();
+    assert_eq!(store.config().pager.saved_streets, None, "the default, unmoved: absent");
+
+    settings.save(&edit(PagerSavedStreets::Mb50), None).unwrap();
+    assert_eq!(store.config().pager.saved_streets, Some(PagerSavedStreets::Mb50));
+
+    settings.save(&edit(PagerSavedStreets::Mb100), None).unwrap();
+    assert_eq!(store.config().pager.saved_streets, None, "back to 100 MB, the key drops out");
+}
+
+#[test]
+fn settings_save_pager_writes_saved_streets_that_loads_when_moved() {
+    let store = Fake::empty();
+    let settings = kept(&store, Config::default(), &BridgeMemory::default());
+    settings.save_pager(defaults()).unwrap();
+    assert_eq!(store.config().pager.saved_streets, None, "unmoved: absent");
+
+    let rows = PagerRows { saved_streets: PagerSavedStreets::Mb200, ..defaults() };
+    settings.save_pager(rows).unwrap();
+
+    let loaded = load(store.as_ref()).unwrap();
+    assert_eq!(loaded.pager.saved_streets(), PagerSavedStreets::Mb200);
+    assert_eq!(settings.saved().pager.saved_streets(), PagerSavedStreets::Mb200);
+}
+
+#[test]
+fn settings_saved_streets_steps_through_every_size_when_wrapping() {
+    let mut size = PagerSavedStreets::Mb50;
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        seen.push(size);
+        size = size.step(true);
+    }
+    assert_eq!(seen, PagerSavedStreets::ALL);
+    assert_eq!(size, PagerSavedStreets::Mb50, "past the last, the first");
+    assert_eq!(PagerSavedStreets::Mb50.step(false), PagerSavedStreets::Mb200);
+    let bytes: Vec<u64> = PagerSavedStreets::ALL.iter().map(|size| size.bytes()).collect();
+    assert_eq!(bytes, [50_000_000, 100_000_000, 200_000_000], "decimal megabytes");
 }
 
 #[test]
@@ -991,6 +1067,7 @@ fn settings_saves_only_pager_table_when_save_pager_is_called() {
             territories: false,
             streets: true,
             keep_radius: PagerKeepRadius::Medium,
+            saved_streets: PagerSavedStreets::Mb50,
             wifi: PagerWifiMode::SixGhzOnly,
         })
         .unwrap();
@@ -1001,6 +1078,7 @@ fn settings_saves_only_pager_table_when_save_pager_is_called() {
         territories: Some(false),
         streets: None,
         keep_radius: Some(PagerKeepRadius::Medium),
+        saved_streets: Some(PagerSavedStreets::Mb50),
         wifi: Some(PagerWifiMode::SixGhzOnly),
     };
     assert_eq!(store.config(), expected, "every other key, the API key included, as written");
@@ -1010,7 +1088,7 @@ fn settings_saves_only_pager_table_when_save_pager_is_called() {
 #[test]
 fn settings_keeps_hand_written_pager_spelling_when_save_pager_moves_nothing() {
     let hand = "[pager]\nscreen = \"normal\"\nterritories = true\nstreets = true\n\
-                keep-radius = \"80km\"\nwifi = \"off\"\n";
+                keep-radius = \"80km\"\nsaved-streets = \"100MB\"\nwifi = \"off\"\n";
     let store = Fake::holding(hand);
     let saved = load(store.as_ref()).unwrap();
     let settings = kept(&store, saved, &BridgeMemory::default());
@@ -1021,6 +1099,7 @@ fn settings_keeps_hand_written_pager_spelling_when_save_pager_moves_nothing() {
         territories: Some(true),
         streets: Some(true),
         keep_radius: Some(PagerKeepRadius::Small),
+        saved_streets: Some(PagerSavedStreets::Mb100),
         wifi: Some(PagerWifiMode::Off),
     };
     assert_eq!(store.config().pager, hand, "as written by hand");
@@ -1045,6 +1124,7 @@ fn settings_saves_nothing_when_save_pager_has_no_store() {
         territories: false,
         streets: false,
         keep_radius: PagerKeepRadius::Large,
+        saved_streets: PagerSavedStreets::Mb200,
         wifi: PagerWifiMode::SixGhzOnly,
     });
     assert!(matches!(saved, Err(SaveError::Nowhere)), "{saved:?}");

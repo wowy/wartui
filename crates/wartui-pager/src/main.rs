@@ -146,7 +146,8 @@ use wartui_app::follow::{FIRST_EPOCH, Follow, Trail, follow};
 use wartui_app::ops::{self, NotReady};
 use wartui_app::session::Session;
 use wartui_app::settings::{
-    self, Config, Link, PagerKeepRadius, PagerScreen, PagerWifiMode, Settings, SettingsStore,
+    self, Config, Link, PagerKeepRadius, PagerSavedStreets, PagerScreen, PagerWifiMode, Settings,
+    SettingsStore,
 };
 use wartui_app::territory::Client;
 use wartui_app::territory::step::{KeepAsk, KeepOutcome, KeepReport};
@@ -347,19 +348,27 @@ fn with_pager(args: &Args) -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
-    let (screen, territories, streets, keep_radius) = match load_saved(args) {
+    let (screen, territories, streets, saved_streets, keep_radius) = match load_saved(args) {
         Ok((saved, _)) => {
             let pager = &saved.pager;
-            (pager.screen(), pager.territories(), pager.streets(), pager.keep_radius())
+            (
+                pager.screen(),
+                pager.territories(),
+                pager.streets(),
+                pager.saved_streets(),
+                pager.keep_radius(),
+            )
         }
         Err(error) => {
             tracing::warn!(error, "the screen stays the Pager's own");
-            (PagerScreen::Normal, true, true, PagerKeepRadius::default())
+            let (saved_streets, keep_radius) =
+                (PagerSavedStreets::default(), PagerKeepRadius::default());
+            (PagerScreen::Normal, true, true, saved_streets, keep_radius)
         }
     };
     // Held after the runtime, so a panic's unwind gives the level back before it waits on anything.
     let awake = Awake::start(screen);
-    let pager = (screen, territories, streets, keep_radius);
+    let pager = (screen, territories, streets, saved_streets, keep_radius);
     let clean = runtime.block_on(run(args, &fonts, &device, &awake, pager, buttons));
     awake.stop();
     device.stop();
@@ -369,6 +378,10 @@ fn with_pager(args: &Args) -> ExitCode {
     tracing::info!("runtime shut down");
     if clean { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
+
+/// The Pager's own rows in force at launch: `screen`, `territories`, `streets`, `saved streets` and
+/// `keep radius`.
+type Own = (PagerScreen, bool, bool, PagerSavedStreets, PagerKeepRadius);
 
 /// A running capture, its snapshots, and what it borrowed to run.
 struct Running {
@@ -474,14 +487,15 @@ impl Phase {
 
 /// The loop: draw, then wait for a press, a new snapshot, the device or a stop signal. `screen` is
 /// what `awake` keeps the Pager's screen at as it starts, `territories` whether a Map shows
-/// WDGWars territories, and `streets` whether it draws streets. Returns whether every capture
+/// WDGWars territories, `streets` whether it draws streets, `saved_streets` how much of them stays
+/// saved, and `keep_radius` how far a keep for offline reaches. Returns whether every capture
 /// stopped cleanly.
 async fn run(
     args: &Args,
     fonts: &Fonts,
     device: &Device,
     awake: &Awake,
-    (screen, territories, streets, keep_radius): (PagerScreen, bool, bool, PagerKeepRadius),
+    (screen, territories, streets, saved_streets, keep_radius): Own,
     mut buttons: mpsc::Receiver<Event>,
 ) -> bool {
     // Built once, before the loop, so no signal falls between two streams (`Terminate`'s `//!`).
@@ -493,6 +507,7 @@ async fn run(
     ui.pager_screen = screen;
     ui.pager_territories = territories;
     ui.pager_streets = streets;
+    ui.pager_saved_streets = saved_streets;
     ui.pager_keep_radius = keep_radius;
     let mut phase = Phase::Idle;
     let mut view: Option<View> = None;
@@ -1074,13 +1089,19 @@ struct Street {
 }
 
 impl Street {
-    /// Follow `[pager] streets`, deleting the saved tiles as it turns off; open the overlay as a
-    /// Map comes up and close it as the Map goes; and run the read and the fetch it asks for.
+    /// Follow `[pager] streets`, deleting the saved tiles as it turns off, and `[pager]
+    /// saved-streets`, trimming them as it shrinks; open the overlay as a Map comes up and close it
+    /// as the Map goes; and run the read and the fetch it asks for.
     fn steer(&mut self, ui: &UiState, overlay: &mut Streets) {
         if let Some(clear) = overlay.turn(ui.pager_streets)
             && let Some(dir) = self.dir.clone()
         {
             tokio::task::spawn_blocking(move || streets::clear(&dir, &clear));
+        }
+        if let Some(trim) = overlay.size(ui.pager_saved_streets)
+            && let Some(dir) = self.dir.clone()
+        {
+            tokio::task::spawn_blocking(move || streets::trim(&dir, &trim));
         }
         let Screen::Map(map) = &ui.screen else {
             if overlay.is_up() {

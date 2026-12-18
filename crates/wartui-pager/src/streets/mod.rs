@@ -24,6 +24,11 @@
 //! through the same lock ([`Guard`]), so the clear takes the kept area too, and a keep still
 //! running leaves nothing behind it.
 //!
+//! **The saved tiles' cap, `[pager] saved-streets`, sits beside that lock** ([`Writes`]), so every
+//! save trims to the size in force as it writes. A smaller size trims at once ([`Streets::size`],
+//! [`trim`]), under the same lock on a blocking thread, and a larger one only raises the limit.
+//! Neither touches the streets kept for offline use, which the trim never reads.
+//!
 //! **Only the screen's tiles, nearest its center first** ([`tile::cover`]). One read of the cache
 //! runs at a time, and one fetch beside it: a tile the cache lacks, or one past
 //! [`cache::REFRESH_AGE`], whose saved copy stays drawn until the fetch replaces it. A failure
@@ -52,10 +57,11 @@ pub mod mvt;
 pub mod tile;
 
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime};
 
+use wartui_app::settings::PagerSavedStreets;
 use wartui_app::territory::FAILED_HOLD;
 
 pub use fetch::{Client, Failure};
@@ -73,19 +79,28 @@ pub const MEMORY_TILES: usize = 32;
 pub const FAILED_TILES: usize = 64;
 
 /// The saved tiles' generation, which moves as the streets turn off, and the last one cleared
-/// for, under the lock every save and clear takes (the module's `//!`).
-#[derive(Default)]
-pub struct Writes(Mutex<(u64, u64)>);
+/// for, under the lock every save and clear takes, and the cap every save trims to (the module's
+/// `//!`).
+pub struct Writes {
+    held: Mutex<(u64, u64)>,
+    cap: AtomicU64,
+}
+
+impl Default for Writes {
+    fn default() -> Self {
+        Self { held: Mutex::default(), cap: AtomicU64::new(PagerSavedStreets::default().bytes()) }
+    }
+}
 
 impl Writes {
     /// The generation a save asked for now belongs to.
     fn generation(&self) -> u64 {
-        self.0.lock().map_or(0, |held| held.0)
+        self.held.lock().map_or(0, |held| held.0)
     }
 
     /// The streets turned off: saves asked for before drop their tiles.
     fn forget(&self) {
-        if let Ok(mut held) = self.0.lock() {
+        if let Ok(mut held) = self.held.lock() {
             held.0 += 1;
         }
     }
@@ -93,7 +108,7 @@ impl Writes {
     /// Run `write` in `dir` for a save of `generation`, after any clear still owed. Returns whether
     /// it ran: not when the streets have turned off since.
     fn write(&self, dir: &Path, generation: u64, write: impl FnOnce()) -> bool {
-        let Ok(mut held) = self.0.lock() else { return false };
+        let Ok(mut held) = self.held.lock() else { return false };
         if held.0 != generation {
             return false;
         }
@@ -104,9 +119,14 @@ impl Writes {
 
     /// Clear `dir` if this generation has not been yet.
     fn clear(&self, dir: &Path) {
-        if let Ok(mut held) = self.0.lock() {
+        if let Ok(mut held) = self.held.lock() {
             Self::settle(&mut held, dir);
         }
+    }
+
+    /// The bytes the saved tiles may hold.
+    fn cap(&self) -> u64 {
+        self.cap.load(Ordering::Relaxed)
     }
 
     /// Run the clear `held` still owes, if any.
@@ -120,6 +140,13 @@ impl Writes {
 
 /// A clear of the saved tiles, owed since the streets turned off. No `Debug`, as nothing here.
 pub struct Clear(Arc<Writes>);
+
+/// A trim of the saved tiles to a smaller cap, owed since `[pager] saved-streets` shrank, as of the
+/// generation it was asked in. No `Debug`, as nothing here.
+pub struct Trim {
+    writes: Arc<Writes>,
+    generation: u64,
+}
 
 /// The saved tiles' guard, as of the generation it was taken in: a keep for offline writes through
 /// it, so the streets turned off since drop its writes (the module's `//!`).
@@ -271,6 +298,17 @@ impl Streets {
     #[must_use]
     pub fn guard(&self) -> Guard {
         Guard { writes: Arc::clone(&self.writes), generation: self.writes.generation() }
+    }
+
+    /// `[pager] saved-streets` is `size` now, which every later save trims to. Returns the trim
+    /// owed when the cap just shrank, to run with [`trim`].
+    pub fn size(&mut self, size: PagerSavedStreets) -> Option<Trim> {
+        let cap = size.bytes();
+        let was = self.writes.cap.swap(cap, Ordering::Relaxed);
+        (cap < was).then(|| Trim {
+            writes: Arc::clone(&self.writes),
+            generation: self.writes.generation(),
+        })
     }
 
     /// A keep for offline ended with tiles kept: the tiles known missing are read again, since the
@@ -517,7 +555,7 @@ pub fn read(dir: &Path, tile: TileId, now: SystemTime) -> Read {
 }
 
 /// Fetch `ask`'s tile through `client`, decode it, save it gzipped in `dir` as of `now`, and trim
-/// the saved tiles to [`cache::CAP_BYTES`]. Blocking. A tile that does not decode is not saved;
+/// the saved tiles to the cap in force. Blocking. A tile that does not decode is not saved;
 /// one that decodes and cannot be saved is still drawn, and the failure logged by its kind.
 #[must_use]
 pub fn fetch(dir: &Path, client: &Client, ask: &FetchAsk, now: SystemTime) -> Fetch {
@@ -553,7 +591,7 @@ pub fn fetch(dir: &Path, client: &Client, ask: &FetchAsk, now: SystemTime) -> Fe
 }
 
 /// Save `bytes`, `ask`'s tile as fetched, gzipped in `dir` as of `now`, and trim the saved tiles
-/// to [`cache::CAP_BYTES`], unless the streets have turned off since it was asked for: then it
+/// to the cap in force, unless the streets have turned off since it was asked for: then it
 /// drops the tile and returns `false`. Blocking. A failure is logged by its kind.
 pub fn save(dir: &Path, ask: &FetchAsk, bytes: &[u8], now: SystemTime) -> bool {
     // An empty tile, a 204, is kept as a gzip stream of nothing, never as an empty file.
@@ -569,18 +607,29 @@ pub fn save(dir: &Path, ask: &FetchAsk, bytes: &[u8], now: SystemTime) -> bool {
         if let Err(error) = cache::save(dir, ask.tile, &gzipped, now) {
             tracing::warn!(kind = %error.kind(), "saving a street tile");
         }
-        match cache::trim(dir, cache::CAP_BYTES) {
-            Ok(trimmed) if trimmed.removed > 0 => {
-                tracing::debug!(
-                    removed = trimmed.removed,
-                    kept = trimmed.kept,
-                    "trimmed the saved streets"
-                );
-            }
-            Ok(_) => {}
-            Err(error) => tracing::warn!(kind = %error.kind(), "trimming the saved streets"),
-        }
+        trim_now(dir, ask.writes.cap());
     })
+}
+
+/// Run `trim`: trim the saved tiles in `dir` to the cap in force, unless the streets have turned
+/// off since it was asked for. Blocking. A failure is logged by its kind.
+pub fn trim(dir: &Path, trim: &Trim) {
+    trim.writes.write(dir, trim.generation, || trim_now(dir, trim.writes.cap()));
+}
+
+/// Trim the saved tiles in `dir` to `cap` bytes now. A failure is logged by its kind.
+fn trim_now(dir: &Path, cap: u64) {
+    match cache::trim(dir, cap) {
+        Ok(trimmed) if trimmed.removed > 0 => {
+            tracing::debug!(
+                removed = trimmed.removed,
+                kept = trimmed.kept,
+                "trimmed the saved streets"
+            );
+        }
+        Ok(_) => {}
+        Err(error) => tracing::warn!(kind = %error.kind(), "trimming the saved streets"),
+    }
 }
 
 /// Run `clear`: delete the saved tiles in `dir`, unless a save of the new generation already has.

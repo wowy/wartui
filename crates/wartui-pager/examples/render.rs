@@ -26,7 +26,9 @@ use wartui_app::export::ExportError;
 use wartui_app::follow::Outcome;
 use wartui_app::ops::{self, NotReady, PairFailure, PairStep, Paired};
 use wartui_app::settings::form::Form;
-use wartui_app::settings::{Link, PagerKeepRadius, PagerScreen, PagerWifiMode, Settings};
+use wartui_app::settings::{
+    Link, PagerKeepRadius, PagerSavedStreets, PagerScreen, PagerWifiMode, Settings,
+};
 use wartui_app::territory::FetchError;
 use wartui_app::upload::{SendError, SiteError};
 use wartui_app::view::{RateShown, ReceiverStatus, ReceiverSummary, View};
@@ -116,6 +118,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             territories: true,
             streets: true,
             keep_radius: PagerKeepRadius::Small,
+            saved_streets: PagerSavedStreets::Mb100,
             wifi,
             form: Some(Box::new(Form::open(&fleet, &Settings::default()))),
             cursor,
@@ -129,6 +132,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             territories: true,
             streets: true,
             keep_radius: PagerKeepRadius::Small,
+            saved_streets: PagerSavedStreets::Mb100,
             wifi,
             form: None,
             cursor,
@@ -327,8 +331,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("home-settings-unsaved", own_saved(false), None),
         ("own-settings", own_settings(PagerWifiMode::Off, 0), None),
         ("own-settings-keep-radius", own_settings(PagerWifiMode::Off, 3), None),
-        ("own-settings-wifi-all-channels", own_settings(PagerWifiMode::AllChannels, 4), None),
-        ("own-settings-wifi-6ghz-only", own_settings(PagerWifiMode::SixGhzOnly, 4), None),
+        ("own-settings-saved-streets", own_settings(PagerWifiMode::Off, 4), None),
+        ("own-settings-wifi-all-channels", own_settings(PagerWifiMode::AllChannels, 5), None),
+        ("own-settings-wifi-6ghz-only", own_settings(PagerWifiMode::SixGhzOnly, 5), None),
         (
             "home-adapter-setting-left",
             bluetooth(home(HomeItem::Wifi), Some(wording::ADAPTER_SETTING_LEFT)),

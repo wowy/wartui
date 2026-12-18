@@ -14,7 +14,7 @@ use wartui_app::capture::Deleted;
 use wartui_app::follow::Outcome;
 use wartui_app::ops::{NotReady, PairFailure};
 use wartui_app::settings::form::{Lock, Row};
-use wartui_app::settings::{Link, PagerKeepRadius, PagerScreen, PagerWifiMode};
+use wartui_app::settings::{Link, PagerKeepRadius, PagerSavedStreets, PagerScreen, PagerWifiMode};
 use wartui_app::territory::step::KeepOutcome;
 use wartui_app::territory::{AnswerError, FetchError};
 use wartui_app::upload::SiteError;
@@ -852,6 +852,16 @@ fn wording_is_plain_when_keep_radius_row_is_shown() {
     for radius in PagerKeepRadius::ALL {
         assert_plain(wording::keep_radius(radius));
         assert_plain(&wording::keep_area(radius));
+    }
+}
+
+#[test]
+fn wording_is_plain_when_saved_streets_row_is_shown() {
+    assert_plain(wording::SAVED_STREETS_ROW);
+    let said: Vec<&str> = PagerSavedStreets::ALL.into_iter().map(wording::saved_streets).collect();
+    assert_eq!(said, ["50 MB", "100 MB", "200 MB"]);
+    for size in PagerSavedStreets::ALL {
+        assert_plain(wording::saved_streets(size));
     }
 }
 
