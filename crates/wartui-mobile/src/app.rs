@@ -2687,10 +2687,7 @@ impl Core {
             CapturesIntent::StopUpload => self.batch.stop(),
             CapturesIntent::PrepareShare { capture, what, to } => self.share(&capture, what, to),
             CapturesIntent::DismissJob => {
-                // Once every site has its data, the sheet closes and the follow runs on; its end
-                // is a notice (`captures`' `//!`).
-                let sent = matches!(self.job, Some(Job::Upload)) && self.batch.sent();
-                if sent || self.busy().is_none() {
+                if self.busy().is_none() {
                     self.job = None;
                 }
             }
@@ -2803,7 +2800,7 @@ impl Core {
                 }
                 if let Reported::Finished { failed, unsent } = reported {
                     tracing::info!(failed = failed.len(), unsent = unsent.len(), "upload ended");
-                    // Its sheet was closed once sent, so the end is a notice.
+                    // With its sheet down, the end is a notice (`captures`' `//!`).
                     if !matches!(self.job, Some(Job::Upload)) {
                         self.say(words::upload_ended(&failed, &unsent));
                     }

@@ -943,7 +943,6 @@ fn page_screen(canvas: &mut Canvas<'_>, page: &Page, scroll: usize, working: &st
         PageStage::Working => working,
         PageStage::Confirm => "A upload  B cancel",
         PageStage::Sending => "B back, stop after this capture",
-        PageStage::Sent => "B back, already sent",
         PageStage::Ended => "A or B back",
     });
 }

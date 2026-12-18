@@ -114,7 +114,6 @@ The choice is not kept, since the device keeps no scan mode, so Home opens on St
 | Upload, preparing | up and down: scroll | nothing | cancel, back |
 | Upload, confirm | up and down: scroll | send | cancel, back, saying `not uploaded` |
 | Upload, sending | up and down: scroll | nothing | back; the upload stops after the capture it is on |
-| Upload, sent | up and down: scroll | nothing | back; the upload carries on and ends on a notice |
 | Upload, ended | up and down: scroll | back | back |
 | Exporting | nothing | nothing | nothing |
 | Exported | up and down: scroll | Captures, on the same row | Captures, on the same row |
@@ -543,12 +542,13 @@ that is the sightings and the rows they fold into (`WDGWars  812,345 sightings  
 WiGLE is sent every sighting with a position (`WiGLE  143,789 sightings  no dedup`). "Upload all
 new" asks once for every capture. Nothing is sent before A. B on the confirm drops the upload. B
 while it sends leaves the page and stops the upload after the capture it is on; the rest are not
-sent. Once every site has its data the hint reads `B back, already sent`, and B leaves without
-stopping anything: WDGWars' import is followed to its end in the background. One that ends with
-its page closed says so on a notice: `upload finished`, `upload: WiGLE failed`, or
-`upload stopped: 2 captures not sent`. On Captures, a notice stays until A or B. Stopping a
-capture drops an upload still preparing or asking. A `--sim` capture holds test data and is never
-uploaded.
+sent. One that ends with its page closed says so on a notice: `upload finished`,
+`upload: WiGLE failed`, or `upload stopped: 2 captures not sent`. On Captures, a notice stays until
+A or B. Stopping a capture drops an upload still preparing or asking. A `--sim` capture holds test
+data and is never uploaded.
+
+An upload ends once each site has queued its file. WDGWars imports it later, so its line reads
+`WDGWars job 42 queued: import shows on wdgwars.pl`, and the import shows on the site.
 
 An upload builds each site's files in a directory of their own in `/root/loot/wartui`, beside the
 captures, as `wartui-2026-12-05-14-30-07.wigle.csv.gz`, and deletes each once it is sent or the
@@ -558,7 +558,7 @@ upload sends, leaves that directory, named `wartui-2026-12-05-14-30-07.<number>.
 payload's next launch deletes it, and names one it cannot delete in the log (`--log-file`).
 Past 20 MB of CSV a site's upload is split into several files, sent in turn: the confirm's `last:`
 line ends `, in 3 uploads`, and the sending line reads `WDGWars 2/3 sending 18 MB`. Once sent,
-each part gets a line naming its job or transaction (`1/3 WDGWars job 41: imported 1,200`), then
+each part gets a line naming its job or transaction (`1/3 WDGWars job 41 queued: …`), then
 `WDGWars 3/3 sent`.
 SQLite's temporary files for an export or an upload go there too, on the eMMC, not in the Pager's
 RAM-backed `/tmp`. A `SQLITE_TMPDIR` set in the payload's environment overrides that for SQLite.

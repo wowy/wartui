@@ -15,7 +15,6 @@ use std::path::{Path, PathBuf};
 use jiff::civil::DateTime;
 use wartui_app::capture::{CaptureRow, ExportDone, Uploads, started};
 use wartui_app::export::ExportError;
-use wartui_app::upload::wdgwars::{CountValue, JobState, Last, Unfollowed, Waited};
 use wartui_app::upload::{
     Missing, Outcome, PartOutcome, Prepare, Prepared, Progress, Refusal, SendError, SiteError,
     SiteRefusal,
@@ -346,22 +345,11 @@ pub fn waiting(site: UploadSite, bytes: u64) -> String {
     format!("{} waits to send {}", site_name(site), size(bytes))
 }
 
-/// `site`'s line while its upload goes: the part being sent, then a WDGWars job while it is
-/// followed.
+/// `site`'s line while its upload goes: the part being sent.
 #[must_use]
 pub fn progress(site: UploadSite, progress: &Progress) -> String {
     match progress {
         Progress::Part { n, of, bytes } => sending(site, *n, *of, *bytes),
-        Progress::Queued { job, .. } => format!("WDGWars job {job} queued"),
-        Progress::State { job, state } => format!("WDGWars job {job} {}", state_name(*state)),
-        Progress::PollFailed { job, .. } => format!("WDGWars job {job}: poll failed, retrying"),
-    }
-}
-
-const fn state_name(state: JobState) -> &'static str {
-    match state {
-        JobState::Queued => "queued",
-        JobState::Processing => "processing",
     }
 }
 
@@ -412,9 +400,6 @@ pub fn site_error(site: UploadSite, error: &SiteError) -> String {
             };
             format!("{label} named no {what}: {quoted}")
         }
-        SiteError::UnknownState { quoted } => {
-            format!("{label} sent an unknown job status: {quoted}")
-        }
     }
 }
 
@@ -436,25 +421,10 @@ pub fn send_error(site: UploadSite, error: &SendError) -> String {
     }
 }
 
-/// Why a WDGWars job was not followed to its end.
-fn unfollowed(unfollowed: &Unfollowed) -> String {
-    match unfollowed {
-        Unfollowed::Unreadable(error) => site_error(UploadSite::Wdgwars, error),
-        Unfollowed::TimedOut { secs, last: Some(Last::State(state)) } => {
-            format!("still {} after {secs} s", state_name(*state))
-        }
-        // The polls' failure reads apart from a slow import.
-        Unfollowed::TimedOut { secs, last: Some(Last::PollFailed(error)) } => {
-            format!("no answer in {secs} s: {}", site_error(UploadSite::Wdgwars, error))
-        }
-        Unfollowed::TimedOut { secs, last: None } => format!("no answer in {secs} s"),
-    }
-}
-
 /// A site's lines once its upload has ended, each with its tone: a retry is called for when it is
-/// a fault, and a warning stands for an upload that went with something left unknown. An unsplit
-/// upload has one line. A split one has a line per part attempted, `2/3 WDGWars job 42: ...`, so
-/// every job and transaction shows, then `WDGWars 2/3 sent`.
+/// a fault, and a warning stands for an upload that went with its result not recorded. An unsplit
+/// upload has one line. A split one has a line per part attempted,
+/// `2/3 WDGWars job 42 queued: ...`, so every job and transaction shows, then `WDGWars 2/3 sent`.
 #[must_use]
 pub fn outcome(site: UploadSite, outcome: &Outcome) -> Vec<(String, Tone)> {
     let tone = |failed| if failed { Tone::Fault } else { Tone::Ok };
@@ -495,36 +465,15 @@ fn part_outcome(site: UploadSite, outcome: &PartOutcome, tone: Tone) -> (String,
             }
             (line, tone)
         }
-        PartOutcome::Wdgwars { job, waited, unrecorded, .. } => {
-            let (mut line, tone) = match waited {
-                Waited::Done(counts) if counts.is_empty() => {
-                    (format!("WDGWars job {job}: done, no counts"), tone)
-                }
-                Waited::Done(counts) => {
-                    let counts: Vec<String> = counts
-                        .iter()
-                        .map(|count| format!("{} {}", count.name, count_value(&count.value)))
-                        .collect();
-                    (format!("WDGWars job {job}: {}", counts.join(" ")), tone)
-                }
-                Waited::Unfollowed(why) => (
-                    format!("WDGWars job {job} queued; see wdgwars.pl ({})", unfollowed(why)),
-                    if tone == Tone::Fault { tone } else { Tone::Warning },
-                ),
-                Waited::Failed(message) => (format!("WDGWars job {job} failed: {message}"), tone),
-            };
+        // wartui does not follow the import, so the line says where it shows.
+        PartOutcome::Wdgwars { job, unrecorded } => {
+            let mut line = format!("WDGWars job {job} queued: import shows on wdgwars.pl");
             if unrecorded.is_some() {
-                line.push_str("; its end not recorded");
+                line.push_str("; result not recorded");
+                return (line, Tone::Warning);
             }
             (line, tone)
         }
-    }
-}
-
-fn count_value(value: &CountValue) -> String {
-    match value {
-        CountValue::Number(n) => thousands(*n),
-        CountValue::Text(text) => text.clone(),
     }
 }
 
@@ -584,7 +533,6 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use wartui_app::upload::testing::{EPOCH_MS, part, prepared};
-    use wartui_app::upload::wdgwars::{Count, CountValue, JobState, Last, Unfollowed, Waited};
     use wartui_app::upload::{
         Missing, Outcome, PartOutcome, Prepare, Progress, Refusal, SendError, SiteError,
         SiteRefusal, wdgwars, wigle,
@@ -628,22 +576,8 @@ mod tests {
         line.clone()
     }
 
-    fn wdgwars_done(counts: Vec<Count>) -> Outcome {
-        one(PartOutcome::Wdgwars {
-            job: 42,
-            url: "http://127.0.0.1:9/job/42".to_owned(),
-            waited: Waited::Done(counts),
-            unrecorded: None,
-        })
-    }
-
-    fn wdgwars_waited(waited: Waited) -> Outcome {
-        one(PartOutcome::Wdgwars {
-            job: 42,
-            url: "http://127.0.0.1:9/job/42".to_owned(),
-            waited,
-            unrecorded: None,
-        })
+    fn wdgwars_queued(unrecorded: Option<StoreError>) -> Outcome {
+        one(PartOutcome::Wdgwars { job: 42, unrecorded })
     }
 
     fn wigle_queued(warning: Option<&str>, unrecorded: Option<StoreError>) -> Outcome {
@@ -652,10 +586,6 @@ mod tests {
             warning: warning.map(str::to_owned),
         };
         one(PartOutcome::Wigle { queued, unrecorded })
-    }
-
-    fn count(name: &str, value: CountValue) -> Count {
-        Count { name: name.to_owned(), value }
     }
 
     #[test]
@@ -855,12 +785,8 @@ mod tests {
 
     #[test]
     fn upload_words_name_each_part_job_when_split() {
-        let job = |job: u64, unrecorded: Option<StoreError>| PartOutcome::Wdgwars {
-            job,
-            url: String::new(),
-            waited: Waited::Done(vec![count("imported", CountValue::Number(1_200))]),
-            unrecorded,
-        };
+        let job =
+            |job: u64, unrecorded: Option<StoreError>| PartOutcome::Wdgwars { job, unrecorded };
         let ended = Outcome {
             parts: 2,
             attempted: vec![job(41, Some(StoreError::NotACapture)), job(42, None)],
@@ -870,29 +796,22 @@ mod tests {
             lines,
             [
                 (
-                    "1/2 WDGWars job 41: imported 1,200; its end not recorded".to_owned(),
-                    Tone::Fault
+                    "1/2 WDGWars job 41 queued: import shows on wdgwars.pl; result not recorded"
+                        .to_owned(),
+                    Tone::Warning
                 ),
-                ("2/2 WDGWars job 42: imported 1,200".to_owned(), Tone::Ok),
-                ("WDGWars 2/2 sent".to_owned(), Tone::Fault),
+                ("2/2 WDGWars job 42 queued: import shows on wdgwars.pl".to_owned(), Tone::Ok),
+                ("WDGWars 2/2 sent".to_owned(), Tone::Ok),
             ]
         );
-        // Each fits the 480 px line's ~50 characters, or nearly.
-        assert!(lines.iter().all(|(line, _)| line.len() <= 56), "{lines:?}");
     }
 
     #[test]
-    fn upload_words_follow_job_when_wdgwars_reports_progress() {
+    fn upload_words_name_part_when_site_is_sent_to() {
         assert_eq!(sending(W, 1, 1, 55_001), "WDGWars sending 56 kB");
         assert_eq!(waiting(G, 55_001), "WiGLE waits to send 56 kB");
-        assert_eq!(
-            progress(W, &Progress::Queued { job: 42, n: 1, of: 1 }),
-            "WDGWars job 42 queued"
-        );
-        let state = Progress::State { job: 42, state: JobState::Processing };
-        assert_eq!(progress(W, &state), "WDGWars job 42 processing");
-        let failed = Progress::PollFailed { job: 42, error: SiteError::NotText };
-        assert_eq!(progress(W, &failed), "WDGWars job 42: poll failed, retrying");
+        let part = Progress::Part { n: 1, of: 1, bytes: 55_001 };
+        assert_eq!(progress(W, &part), "WDGWars sending 56 kB");
     }
 
     #[test]
@@ -946,11 +865,6 @@ mod tests {
             ),
             (G, SiteError::Refused { reason: "too small".into() }, "WiGLE refused: too small"),
             (G, SiteError::Unnamed { quoted: "{}".into() }, "WiGLE named no transaction: {}"),
-            (
-                W,
-                SiteError::UnknownState { quoted: "{}".into() },
-                "WDGWars sent an unknown job status: {}",
-            ),
         ];
         for (site, error, line) in cases {
             assert_eq!(site_error(site, &error), line);
@@ -984,60 +898,18 @@ mod tests {
     }
 
     #[test]
-    fn upload_words_list_counts_when_wdgwars_job_done() {
-        let counts = vec![
-            count("imported", CountValue::Number(1_200)),
-            count("captured", CountValue::Number(17)),
-        ];
+    fn upload_words_point_to_site_when_wdgwars_queued() {
         assert_eq!(
-            single(W, &wdgwars_done(counts)),
-            ("WDGWars job 42: imported 1,200 captured 17".to_owned(), Tone::Ok)
+            single(W, &wdgwars_queued(None)),
+            ("WDGWars job 42 queued: import shows on wdgwars.pl".to_owned(), Tone::Ok)
         );
+        // The row is written, so it is still a cutoff.
         assert_eq!(
-            single(W, &wdgwars_done(Vec::new())),
-            ("WDGWars job 42: done, no counts".to_owned(), Tone::Ok)
-        );
-    }
-
-    #[test]
-    fn upload_words_point_to_site_when_wdgwars_job_unfollowed() {
-        let still = Unfollowed::TimedOut { secs: 30, last: Some(Last::State(JobState::Queued)) };
-        assert_eq!(
-            single(W, &wdgwars_waited(Waited::Unfollowed(still))),
+            single(W, &wdgwars_queued(Some(StoreError::NotACapture))),
             (
-                "WDGWars job 42 queued; see wdgwars.pl (still queued after 30 s)".to_owned(),
+                "WDGWars job 42 queued: import shows on wdgwars.pl; result not recorded".to_owned(),
                 Tone::Warning
             )
-        );
-        let lost = Unfollowed::TimedOut {
-            secs: 49,
-            last: Some(Last::PollFailed(SiteError::Status { code: 502, said: None })),
-        };
-        let (line, _) = single(W, &wdgwars_waited(Waited::Unfollowed(lost)));
-        assert!(line.ends_with("(no answer in 49 s: WDGWars answered 502)"), "{line}");
-        let silent = Unfollowed::TimedOut { secs: 49, last: None };
-        let (line, _) = single(W, &wdgwars_waited(Waited::Unfollowed(silent)));
-        assert!(line.ends_with("(no answer in 49 s)"), "{line}");
-        let login = Unfollowed::Unreadable(SiteError::LoginRequired { location: "/".into() });
-        let (line, _) = single(W, &wdgwars_waited(Waited::Unfollowed(login)));
-        assert!(line.ends_with("(WDGWars wants a login, not the key)"), "{line}");
-    }
-
-    #[test]
-    fn upload_words_fault_when_wdgwars_import_failed_or_unrecorded() {
-        assert_eq!(
-            single(W, &wdgwars_waited(Waited::Failed("bad csv".to_owned()))),
-            ("WDGWars job 42 failed: bad csv".to_owned(), Tone::Fault)
-        );
-        let unrecorded = one(PartOutcome::Wdgwars {
-            job: 42,
-            url: String::new(),
-            waited: Waited::Done(Vec::new()),
-            unrecorded: Some(StoreError::NotACapture),
-        });
-        assert_eq!(
-            single(W, &unrecorded),
-            ("WDGWars job 42: done, no counts; its end not recorded".to_owned(), Tone::Fault)
         );
     }
 

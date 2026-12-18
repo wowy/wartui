@@ -250,10 +250,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "Upload finished",
         PageStage::Ended,
         &[
-            (
-                "WDGWars  job 42 queued, still processing; follow it with wartui upload",
-                Tone::Warning,
-            ),
+            ("WDGWars job 42 queued: import shows on wdgwars.pl", Tone::Ok),
             ("WiGLE  uploaded: transaction 20261205-00001", Tone::Ok),
             (
                 "WiGLE  the site refused the file and said something long enough to wrap",
@@ -469,18 +466,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             None,
         ),
         ("upload-confirm", upload(confirm_page), None),
-        (
-            "upload-sent",
-            upload(page(
-                "Uploading",
-                PageStage::Sent,
-                &[
-                    ("WDGWars job 42 processing", Tone::Text),
-                    ("WiGLE  uploaded: transaction 20261205-00001", Tone::Ok),
-                ],
-            )),
-            None,
-        ),
         ("upload-ended", upload(ended_page), None),
         ("upload-failed", upload(failed_page), None),
         (

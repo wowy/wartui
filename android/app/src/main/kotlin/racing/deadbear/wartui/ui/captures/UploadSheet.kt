@@ -214,7 +214,11 @@ private fun UploadingPreview() {
         uploadPreview(
             UploadStage.Uploading(
                 listOf(
-                    SiteProgress(Dec06, previewLine("WDGWars"), previewLine("sent, job 4821 processing", CoreTone.OK)),
+                    SiteProgress(
+                        Dec06,
+                        previewLine("WDGWars"),
+                        previewLine("WDGWars job 4821 queued: its import shows on wdgwars.pl", CoreTone.OK),
+                    ),
                     SiteProgress(Dec06, previewLine("WiGLE"), previewLine("sending part 1 of 2")),
                     SiteProgress(Dec07, previewLine("WDGWars"), previewLine("waiting", CoreTone.HINT)),
                 ),

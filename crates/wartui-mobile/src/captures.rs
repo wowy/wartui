@@ -17,10 +17,10 @@
 //! page is (`crates/wartui-pager/src/upload.rs`): the stage machine is
 //! `wartui_app::upload::batch`'s, and this crate only says where it stands.
 //!
-//! **Once every site has its data, the upload's sheet may close** ([`JobModel::Uploading`]'s
-//! `sent`). What is left is WDGWars' job follow, which runs to its end and records its result, and
-//! the upload then ends on a notice. Until the batch ends, other jobs and deletes stay refused, since
-//! that follow still writes the capture's upload record.
+//! **An upload's sheet stays up until the upload ends.** A send ends once each site has queued its
+//! last part, since neither site's import is followed, so the wait is the uplink's. Until the batch
+//! ends, other jobs and deletes stay refused, since the send writes each capture's upload record.
+//! An upload that ends with its sheet down says how it ended on a notice.
 
 use std::path::Path;
 
@@ -110,9 +110,8 @@ pub enum JobModel {
     /// An upload ended with nothing to confirm, and why. `needs_keys` when the fix is the
     /// Settings tab's keys.
     UploadRefused { lines: Vec<TextLine>, needs_keys: bool },
-    /// An upload is being sent: one line per site of each capture. `sent` once every site has its
-    /// data: closing the sheet then stops nothing, and the upload ends on a notice.
-    Uploading { progress: Vec<SiteProgress>, sent: bool },
+    /// An upload is being sent: one line per site of each capture.
+    Uploading { progress: Vec<SiteProgress> },
     /// An upload ended: each site's outcome.
     Uploaded { outcome: Vec<TextLine> },
     /// A share is being prepared.
@@ -304,7 +303,6 @@ pub(crate) fn upload_job(stage: &Stage, captures: u32) -> Option<JobModel> {
         }
         Stage::Sending { all_new, sends, .. } => JobModel::Uploading {
             progress: sends.iter().map(|send| site_progress(*all_new, send)).collect(),
-            sent: stage.sent(),
         },
         Stage::Ended(Ended::NoKeys) => JobModel::UploadRefused {
             lines: vec![line(words::NO_KEYS, Tone::Warning)],

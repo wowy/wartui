@@ -800,17 +800,6 @@ fn ui_state_stops_upload_after_its_capture_when_b_is_pressed_while_sending() {
 }
 
 #[test]
-fn ui_state_goes_back_without_stop_when_b_is_pressed_once_sent() {
-    let mut ui = upload_at(PageStage::Sent, from_captures());
-    assert_eq!(ui.on_button(Buttons::A, None), Effect::None);
-    assert_eq!(ui.on_button(Buttons::B, None), Effect::Redraw);
-    assert_eq!(ui.screen, Screen::Captures { list: rows(), cursor: row_of(1) });
-    // The follow ends after the page is left, so its end is a notice.
-    ui.upload_ended(&[UploadSite::Wigle], &[], Some(0));
-    assert_eq!(ui.notice(Some(0)), Some("upload: WiGLE failed"));
-}
-
-#[test]
 fn ui_state_rereads_captures_when_upload_has_ended() {
     for button in [Buttons::A, Buttons::B] {
         let mut ui = upload_at(PageStage::Ended, from_captures());

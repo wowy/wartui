@@ -1499,9 +1499,8 @@ pub enum JobModel {
     /// An upload ended with nothing to confirm, and why. `needs_keys` when the fix is the
     /// Settings tab's keys.
     UploadRefused { lines: Vec<TextLine>, needs_keys: bool },
-    /// An upload is being sent: one line per site of each capture. `sent` once every site has its
-    /// data: closing the sheet then stops nothing, and the upload ends on a notice.
-    Uploading { progress: Vec<SiteProgress>, sent: bool },
+    /// An upload is being sent: one line per site of each capture.
+    Uploading { progress: Vec<SiteProgress> },
     /// An upload ended: each site's outcome.
     Uploaded { outcome: Vec<TextLine> },
     /// A share is being prepared.

@@ -18,9 +18,7 @@
 //!
 //! **A on the confirm sends; B there drops what was prepared.** B while sending ([`Upload::stop`])
 //! stops the upload before its next capture, and the captures it left are named on the ended page
-//! and its notice. Once every site has its data ([`PageStage::Sent`]), B leaves and stops nothing:
-//! what is left is WDGWars' job follow, which runs to its end and records its result, and the
-//! upload ends on a notice. A send abandoned at exit leaves nothing queued, as the terminal's does.
+//! and its notice. A send abandoned at exit leaves nothing queued, as the terminal's does.
 //!
 //! **"Upload all new" asks once for every capture.** Captures of test data, which a `--sim` run
 //! leaves in the loot, fold into one line rather than refuse the batch, a capture that cannot be
@@ -173,8 +171,7 @@ impl Upload {
         self.batch.cancel();
     }
 
-    /// What the upload shows now. With none started or after a cancel, an empty ended page. The
-    /// sending page is [`PageStage::Sent`] once every site has its data ([`Batch::sent`]).
+    /// What the upload shows now. With none started or after a cancel, an empty ended page.
     #[must_use]
     pub fn page(&self) -> Page {
         page(self.batch.stage(), self.config.as_deref())
@@ -196,7 +193,7 @@ fn page(stage: &Stage, config: Option<&Path>) -> Page {
         Stage::Sending { all_new, sends, .. } => Page {
             title: wording::SENDING_TITLE.to_owned(),
             lines: sending_lines(*all_new, sends),
-            stage: if stage.sent() { PageStage::Sent } else { PageStage::Sending },
+            stage: PageStage::Sending,
         },
         Stage::Ended(Ended::NoKeys) => ended(wording::NO_KEYS_TITLE, wording::no_keys(config)),
         Stage::Ended(Ended::PrepareDied) => ended(
@@ -349,8 +346,6 @@ fn all_new_lines(found: &[Found]) -> Vec<(String, Tone)> {
 
 #[cfg(test)]
 mod tests {
-    use wartui_app::upload::Progress;
-
     use super::*;
 
     #[test]
@@ -367,26 +362,7 @@ mod tests {
     }
 
     fn site(site: UploadSite, state: SendState) -> SiteSending {
-        SiteSending { capture: PathBuf::from("absent.db"), site, state, sent: false }
-    }
-
-    #[test]
-    fn upload_page_is_sent_when_every_site_has_its_data() {
-        let queued = SendState::Going(Progress::Queued { job: 42, n: 1, of: 1 });
-        let sends = vec![SiteSending { sent: true, ..site(UploadSite::Wdgwars, queued) }];
-        let stage = Stage::Sending { all_new: false, sends, failed: Vec::new() };
-        assert_eq!(page(&stage, None).stage, PageStage::Sent);
-    }
-
-    #[test]
-    fn upload_page_is_sending_when_some_site_lacks_its_data() {
-        let queued = SendState::Going(Progress::Queued { job: 42, n: 1, of: 2 });
-        let sends = vec![
-            site(UploadSite::Wdgwars, queued),
-            SiteSending { sent: true, ..site(UploadSite::Wigle, SendState::Stopped) },
-        ];
-        let stage = Stage::Sending { all_new: false, sends, failed: Vec::new() };
-        assert_eq!(page(&stage, None).stage, PageStage::Sending);
+        SiteSending { capture: PathBuf::from("absent.db"), site, state }
     }
 
     #[test]

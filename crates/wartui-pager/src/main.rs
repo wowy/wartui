@@ -839,7 +839,7 @@ async fn run(
                         ui.upload_page(upload.page());
                         let now_ms = view.as_ref().map(|view| view.now_ms);
                         ui.upload_ended(&failed, &unsent, now_ms);
-                        // Left once sent, its Captures may be up: each site's last upload is new.
+                        // Left while sending, Captures may be up: each site's last upload is new.
                         if let Screen::Captures { cursor, .. } = ui.screen
                             && let Err(why) = reread(&mut ui, cursor).await
                         {

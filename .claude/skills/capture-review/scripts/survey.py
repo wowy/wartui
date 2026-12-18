@@ -2053,10 +2053,13 @@ def uploads(db, ctx):
                  "SELECT * FROM upload")
             continue
         cutoffs[site] = max(cutoffs.get(site, 0), through)
-        if result in (None, "unfollowed"):
+        # `queued` is the normal result: the site took the file, and wartui does not follow its
+        # import. Any other value is printed above and read as a cutoff.
+        if result is None:
             flag("INFO", "upload",
-                 f"{site} upload job {job} result is {result!r}: whether the site imported it is "
-                 "not recorded (check the job on the site; never re-upload without asking)",
+                 f"{site} upload job {job} has no result: the site queued it and the capture "
+                 "could not record that (check the job on the site; never re-upload without "
+                 "asking)",
                  "SELECT * FROM upload")
     if not cutoffs:
         return

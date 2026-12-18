@@ -23,15 +23,15 @@ pub(crate) fn file_part<'a>(path: &Path, filename: &str) -> std::io::Result<Part
     Ok(part.mime_str(GZIP).expect("a valid MIME type"))
 }
 
-/// What a site's API did other than queue the upload or answer the poll. Site-neutral: the front
-/// end knows which site it asked.
+/// What a site's API did other than queue the upload or answer the request. Site-neutral: the
+/// front end knows which site it asked.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SiteError {
     /// The upload's request failed in transport, with the transport's reason. When it was the
     /// answer that was lost, the site may still have taken the file.
     #[error("sending to {url}: {error}")]
     Unsent { url: String, error: String },
-    /// A poll's request failed in transport, with the transport's reason.
+    /// A request that sends no file failed in transport, with the transport's reason.
     #[error("reaching {url}: {error}")]
     Unreached { url: String, error: String },
     /// WDGWars redirected to its login page: the endpoint wants a logged-in session.
@@ -67,9 +67,6 @@ pub enum SiteError {
     /// The upload was accepted, naming no job or transaction. The answer, quoted.
     #[error("accepted, naming nothing: {quoted}")]
     Unnamed { quoted: String },
-    /// A job status this build does not know. The answer, quoted.
-    #[error("unknown job status: {quoted}")]
-    UnknownState { quoted: String },
 }
 
 /// An agent for a site's API. Every request names wartui and its version. Statuses are mapped by

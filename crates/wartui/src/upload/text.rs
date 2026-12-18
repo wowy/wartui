@@ -12,7 +12,6 @@ use std::path::Path;
 
 use jiff::Timestamp;
 use wartui_app::export::NodeNames;
-use wartui_app::upload::wdgwars::{Count, CountValue, JobState, Last, Unfollowed, Waited};
 use wartui_app::upload::{
     Missing, Outcome, PartOutcome, Prepare, Prepared, Refusal, SendError, SiteError, SiteRefusal,
 };
@@ -114,7 +113,7 @@ pub(crate) fn sent_text(outcome: &Outcome) -> String {
 }
 
 /// How part `n` of a split upload's `of` to `site` ended, on one line that names its job or
-/// transaction: `WDGWars upload 2 of 3: job 42 done: imported 1,200, captured 17`.
+/// transaction: `WDGWars upload 2 of 3: job 42 queued: its import shows on wdgwars.pl`.
 pub(crate) fn part_text(
     site: UploadSite,
     n: usize,
@@ -133,32 +132,16 @@ pub(crate) fn part_text(
                 line.push_str(&format!("; WiGLE warns: {warning}"));
             }
             if let Some(error) = unrecorded {
-                let unrecorded = queued_unrecorded_text(&queued.trans_id, error, db);
+                let unrecorded = queued_unrecorded_text(site, &queued.trans_id, error, db);
                 line.push_str(&format!("; {unrecorded}"));
             }
             line
         }
-        PartOutcome::Wdgwars { job, url, waited, unrecorded } => {
-            let mut line = match waited {
-                Waited::Done(counts) if counts.is_empty() => {
-                    format!("{head}: job {job} done; WDGWars sent no counts")
-                }
-                Waited::Done(counts) => {
-                    let counts: Vec<String> = counts
-                        .iter()
-                        .map(|count| format!("{} {}", count.name, count_value(&count.value)))
-                        .collect();
-                    format!("{head}: job {job} done: {}", counts.join(", "))
-                }
-                Waited::Unfollowed(reason) => format!(
-                    "{head}: job {job} queued; check {url} for the result. wartui stopped \
-                     following it: {}",
-                    unfollowed_text(reason)
-                ),
-                Waited::Failed(message) => format!("{head}: job {job} could not import: {message}"),
-            };
+        PartOutcome::Wdgwars { job, unrecorded } => {
+            let mut line = format!("{head}: job {job} queued: {WDGWARS_IMPORT}");
             if let Some(error) = unrecorded {
-                line.push_str(&format!("; {}", end_unrecorded_text(*job, error, db)));
+                let unrecorded = queued_unrecorded_text(site, &job.to_string(), error, db);
+                line.push_str(&format!("; {unrecorded}"));
             }
             line
         }
@@ -267,7 +250,7 @@ fn with_reason(head: String, reason: Option<&String>) -> String {
 pub(crate) fn site_error_text(site: UploadSite, error: &SiteError) -> String {
     let label = site.label();
     match error {
-        // The answer may be what was lost, so a send's failure and a poll's read alike.
+        // The answer may be what was lost, so a send's failure and a fetch's read alike.
         SiteError::Unsent { .. } | SiteError::Unreached { .. } => {
             format!("{label} could not be reached: check this PC's connection")
         }
@@ -301,9 +284,6 @@ pub(crate) fn site_error_text(site: UploadSite, error: &SiteError) -> String {
         SiteError::Unnamed { quoted } => {
             format!("{label} accepted the upload but named no {}: {quoted}", site.job())
         }
-        SiteError::UnknownState { quoted } => {
-            format!("{label} sent a job status this build does not know: {quoted}")
-        }
     }
 }
 
@@ -332,68 +312,18 @@ fn unrecorded(db: &Path, error: &StoreError) {
     tracing::warn!(db = %db.display(), %error, "upload not recorded in the capture");
 }
 
-/// What a WDGWars job in `state` is, as the operator reads it.
-pub(crate) fn state_name(state: JobState) -> &'static str {
-    match state {
-        JobState::Queued => "queued",
-        JobState::Processing => "processing",
-    }
-}
+/// Where a WDGWars job's import shows, since wartui does not follow it.
+pub(crate) const WDGWARS_IMPORT: &str = "its import shows on wdgwars.pl";
 
-/// Why wartui stopped following a WDGWars job.
-pub(crate) fn unfollowed_text(unfollowed: &Unfollowed) -> String {
-    match unfollowed {
-        Unfollowed::Unreadable(error) => site_error_text(UploadSite::Wdgwars, error),
-        Unfollowed::TimedOut { secs, last } => {
-            let why = match last {
-                Some(Last::State(state)) => format!("; it is still {}", state_name(*state)),
-                Some(Last::PollFailed(error)) => format!(
-                    "; the last poll failed: {}",
-                    site_error_text(UploadSite::Wdgwars, error)
-                ),
-                None => String::new(),
-            };
-            format!("no answer within {secs} seconds{why}")
-        }
-    }
-}
-
-/// WDGWars reports `job`'s import failed with `message`.
-pub(crate) fn import_failed_text(job: u64, message: &str) -> String {
-    format!("WDGWars could not import job {job}: {message}")
-}
-
-/// WiGLE queued `trans_id`, and its `queued` result could not be written to the capture at `db`.
-pub(crate) fn queued_unrecorded_text(trans_id: &str, error: &StoreError, db: &Path) -> String {
+/// `site` queued `id`, and its `queued` result could not be written to the capture at `db`.
+pub(crate) fn queued_unrecorded_text(
+    site: UploadSite,
+    id: &str,
+    error: &StoreError,
+    db: &Path,
+) -> String {
     unrecorded(db, error);
-    format!("transaction {trans_id} could not be recorded as queued")
-}
-
-/// How WDGWars' `job` ended could not be written to the capture at `db`.
-pub(crate) fn end_unrecorded_text(job: u64, error: &StoreError, db: &Path) -> String {
-    unrecorded(db, error);
-    format!("how job {job} ended could not be recorded")
-}
-
-/// A count's value as the operator reads it: a number with thousands separators, or the site's
-/// text.
-pub(crate) fn count_value(value: &CountValue) -> String {
-    match value {
-        CountValue::Number(n) => thousands(*n),
-        CountValue::Text(text) => text.clone(),
-    }
-}
-
-/// A finished job's counts, a line each.
-pub(crate) fn outcome(counts: &[Count]) -> String {
-    let mut text = String::new();
-    for count in counts {
-        text.push_str(&format!("{:<10} {}\n", count.name, count_value(&count.value)));
-    }
-    if text.is_empty() {
-        text.push_str("done; WDGWars sent no counts\n");
-    }
-    text
+    format!("{} {id} could not be recorded as queued", site.job())
 }
 
 #[cfg(test)]
@@ -402,7 +332,6 @@ mod tests {
 
     use wartui_app::settings::ApiKeys;
     use wartui_app::upload::testing::{EPOCH_MS, capture, part, prepared, sighting};
-    use wartui_app::upload::wdgwars::{Count, CountValue, JobState, Last, Unfollowed, Waited};
     use wartui_app::upload::{
         Missing, Options, Outcome, PartOutcome, Refusal, SendError, SiteError, SiteRefusal,
         prepare, wigle,
@@ -411,9 +340,8 @@ mod tests {
     use wartui_core::store::{StoreError, UploadRecord, UploadSite};
 
     use super::{
-        brief, describe, end_unrecorded_text, import_failed_text, outcome, part_text,
-        queued_unrecorded_text, refusal_text, send_error_text, sent_text, site_error_text,
-        site_refusal_text, size, unfollowed_text,
+        brief, describe, part_text, queued_unrecorded_text, refusal_text, send_error_text,
+        sent_text, site_error_text, site_refusal_text, size,
     };
     use wartui_app::export::NodeNames;
 
@@ -502,10 +430,9 @@ mod tests {
         }
     }
 
-    /// WDGWars' part that ended as `waited`, as job `job`.
-    fn job(job: u64, waited: Waited) -> PartOutcome {
-        let url = format!("http://127.0.0.1:9/api/v2/upload-job/{job}");
-        PartOutcome::Wdgwars { job, url, waited, unrecorded: None }
+    /// WDGWars' part that WDGWars queued as `job`.
+    fn job(job: u64) -> PartOutcome {
+        PartOutcome::Wdgwars { job, unrecorded: None }
     }
 
     /// WiGLE's part that WiGLE queued as `trans_id`.
@@ -516,7 +443,7 @@ mod tests {
 
     #[test]
     fn upload_sent_text_counts_parts_when_split() {
-        let done = job(41, Waited::Done(Vec::new()));
+        let done = job(41);
         let failed = PartOutcome::SendFailed(SendError::Site(SiteError::TooLarge));
         let outcome = Outcome { parts: 3, attempted: vec![done, failed] };
         assert_eq!(sent_text(&outcome), "1 of 3 uploads sent");
@@ -525,27 +452,26 @@ mod tests {
     #[test]
     fn upload_part_text_names_each_part_job_when_split() {
         let db = Path::new("/tmp/a.db");
-        let imported = Count { name: "imported".to_owned(), value: CountValue::Number(1200) };
-        let captured = Count { name: "captured".to_owned(), value: CountValue::Number(17) };
         let attempted = [
-            job(41, Waited::Done(vec![imported, captured])),
-            PartOutcome::Wdgwars {
-                job: 42,
-                url: String::new(),
-                waited: Waited::Done(Vec::new()),
-                unrecorded: Some(StoreError::NotACapture),
-            },
-            job(43, Waited::Failed("bad rows".to_owned())),
+            job(41),
+            PartOutcome::Wdgwars { job: 42, unrecorded: Some(StoreError::NotACapture) },
+            PartOutcome::SendFailed(SendError::Site(SiteError::TooLarge)),
         ];
         let lines: Vec<String> =
             (1..).zip(&attempted).map(|(n, part)| part_text(W, n, 4, part, db)).collect();
-        assert_eq!(lines[0], "WDGWars upload 1 of 4: job 41 done: imported 1,200, captured 17");
+        assert_eq!(
+            lines[0],
+            "WDGWars upload 1 of 4: job 41 queued: its import shows on wdgwars.pl"
+        );
         assert_eq!(
             lines[1],
-            "WDGWars upload 2 of 4: job 42 done; WDGWars sent no counts; how job 42 ended could \
-             not be recorded"
+            "WDGWars upload 2 of 4: job 42 queued: its import shows on wdgwars.pl; job 42 could \
+             not be recorded as queued"
         );
-        assert_eq!(lines[2], "WDGWars upload 3 of 4: job 43 could not import: bad rows");
+        assert_eq!(
+            lines[2],
+            "WDGWars upload 3 of 4 failed: WDGWars refused the upload as too large"
+        );
     }
 
     #[test]
@@ -743,11 +669,6 @@ mod tests {
             site_error_text(W, &unnamed),
             "WDGWars accepted the upload but named no job: {}"
         );
-        let unknown = SiteError::UnknownState { quoted: "{}".to_owned() };
-        assert_eq!(
-            site_error_text(W, &unknown),
-            "WDGWars sent a job status this build does not know: {}"
-        );
     }
 
     #[test]
@@ -768,60 +689,17 @@ mod tests {
     }
 
     #[test]
-    fn upload_unfollowed_text_names_last_state_when_wait_timed_out() {
-        let still = |state| Unfollowed::TimedOut { secs: 30, last: Some(Last::State(state)) };
-        assert_eq!(
-            unfollowed_text(&still(JobState::Processing)),
-            "no answer within 30 seconds; it is still processing"
-        );
-        assert_eq!(
-            unfollowed_text(&still(JobState::Queued)),
-            "no answer within 30 seconds; it is still queued"
-        );
-        let error =
-            SiteError::Unreached { url: "http://x".to_owned(), error: "timed out".to_owned() };
-        let failed = Unfollowed::TimedOut { secs: 60, last: Some(Last::PollFailed(error)) };
-        assert_eq!(
-            unfollowed_text(&failed),
-            "no answer within 60 seconds; the last poll failed: WDGWars could not be reached: \
-             check this PC's connection"
-        );
-        let silent = Unfollowed::TimedOut { secs: 49, last: None };
-        assert_eq!(unfollowed_text(&silent), "no answer within 49 seconds");
-    }
-
-    #[test]
-    fn upload_unfollowed_text_words_site_error_when_poll_unreadable() {
-        let unreadable = Unfollowed::Unreadable(rejected("no scope"));
-        assert_eq!(unfollowed_text(&unreadable), "WDGWars rejected the API key: no scope");
-    }
-
-    #[test]
-    fn upload_outcome_lists_counts_when_job_finished() {
-        let count = |name: &str, value| Count { name: name.to_owned(), value };
-        let counts = [
-            count("imported", CountValue::Number(1200)),
-            count("captured", CountValue::Number(17)),
-            count("updated", CountValue::Number(3)),
-            count("note", CountValue::Text("ok".to_owned())),
-        ];
-        assert_eq!(
-            outcome(&counts),
-            "imported   1,200\ncaptured   17\nupdated    3\nnote       ok\n"
-        );
-        assert_eq!(outcome(&[]), "done; WDGWars sent no counts\n");
-    }
-
-    #[test]
-    fn upload_text_names_job_when_import_failed_or_unrecorded() {
-        assert_eq!(import_failed_text(42, "bad"), "WDGWars could not import job 42: bad");
+    fn upload_text_names_job_when_queued_result_unrecorded() {
         // The store's words go to the log, never to the line.
         let error = StoreError::NotACapture;
         let db = Path::new("capture.db");
         assert_eq!(
-            queued_unrecorded_text("20261122-00017", &error, db),
+            queued_unrecorded_text(G, "20261122-00017", &error, db),
             "transaction 20261122-00017 could not be recorded as queued"
         );
-        assert_eq!(end_unrecorded_text(8, &error, db), "how job 8 ended could not be recorded");
+        assert_eq!(
+            queued_unrecorded_text(W, "8", &error, db),
+            "job 8 could not be recorded as queued"
+        );
     }
 }
