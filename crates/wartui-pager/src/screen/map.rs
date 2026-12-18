@@ -15,6 +15,9 @@
 //! **The position is drawn after the trail**, a small disk with no ring, so the trail's end stays
 //! in sight under it. A finished capture's map marks where the drive ended the same way, in a color
 //! of its own ([`palette::END`]); its start needs no mark.
+//!
+//! **Map on Home draws no trail**, whatever `trail` holds: it runs with no capture, and the trail
+//! the loop keeps is the last map's.
 
 use pagerctl::Color;
 use wartui_core::trail::Heat;
@@ -45,15 +48,16 @@ pub fn draw_map(map: &MapScreen, trail: &Projected, fonts: &Fonts) -> Frame {
 
 /// The Map's items, onto `canvas`.
 pub(super) fn items(canvas: &mut Canvas<'_>, map: &MapScreen, trail: &Projected) {
+    let home = matches!(map.of, MapOf::Home(_));
     let mut run = None;
-    for line in trail.lines() {
+    for line in trail.lines().filter(|_| !home) {
         run = segment(canvas, map, line, run);
     }
     if let Some(run) = run {
         run.end(canvas);
     }
     let mark = match map.of {
-        MapOf::Live => map.here.map(|here| (here, palette::HERE)),
+        MapOf::Live | MapOf::Home(_) => map.here.map(|here| (here, palette::HERE)),
         MapOf::Saved { .. } => trail.last().map(|end| (end, palette::END)),
     };
     if let Some((at, color)) = mark {

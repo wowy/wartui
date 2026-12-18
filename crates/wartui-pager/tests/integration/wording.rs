@@ -21,8 +21,9 @@ use wartui_bridge::{DisconnectCause, TransportError};
 use wartui_core::engine::{NO_CARRIER, StopReason, WriteFailure, power_cycled_text};
 use wartui_core::space::{RESERVE, WARN};
 use wartui_pager::fonts::Fonts;
+use wartui_pager::map::World;
 use wartui_pager::screen::{self, Item};
-use wartui_pager::ui::{HomeItem, MapScreen, PairPage, Screen, UiState, home_items};
+use wartui_pager::ui::{HomeItem, MapOf, MapScreen, PairPage, Screen, Seen, UiState, home_items};
 use wartui_pager::wording;
 use wartui_proto::bus::{NodeBoard, Slot};
 use wartui_proto::fan::FanDuty;
@@ -793,4 +794,21 @@ fn map_wording_never_says_jargon_when_it_says_what_a_does_or_the_scale() {
     for meters in [10, 500, 1_000, 2_000, 200_000] {
         assert_plain(&wording::scale(meters));
     }
+}
+
+#[test]
+fn map_wording_says_what_the_receiver_needs_when_home_map_has_no_position() {
+    let line = |seen| wording::map_line(&MapScreen { of: MapOf::Home(seen), ..MapScreen::home() });
+    assert_eq!(line(Seen::Absent), "plug a gps receiver into the USB-A port");
+    assert_eq!(line(Seen::Unreadable), wording::GPS_UNREADABLE);
+    assert_eq!(line(Seen::Found), wording::MAP_NO_POSITION);
+    for seen in [Seen::Absent, Seen::Unreadable, Seen::Found] {
+        assert_plain(line(seen));
+    }
+    // With a position, it says what A does, as on the live map.
+    let here = Some(World::of(crate::common::DRIVE_END));
+    let mut map = MapScreen { of: MapOf::Home(Seen::Absent), here, ..MapScreen::home() };
+    assert_eq!(wording::map_line(&map), wording::MAP_FOLLOWING);
+    map.camera.following = false;
+    assert_eq!(wording::map_line(&map), wording::MAP_RECENTER);
 }

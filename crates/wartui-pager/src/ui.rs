@@ -12,6 +12,7 @@
 //! | Home "Link" | the other link, as left and right do, saved at once | nothing |
 //! | Home "Pair device" | get the adapter ready, then pair | nothing |
 //! | Home "Start WiFi capture" or "Start WiFi + BT capture" | start, in that scan mode | nothing |
+//! | Home "Map" | the map of the position, from a GPS receiver on the USB-A port | nothing |
 //! | Home "Captures" | open the captures, the cursor on the first row | nothing |
 //! | Readying the Bluetooth adapter | nothing | Home, with the adapter given back |
 //! | Pairing | nothing | Home, the pairing given up and the adapter given back |
@@ -28,6 +29,7 @@
 //! | GPS | nothing | the capture menu |
 //! | Map, live | follow the position again | the capture menu, on Map |
 //! | Map, a finished capture | fit its whole trail | the capture's actions, on Map |
+//! | Map, from Home | follow the position again | Home, on Map, the receiver let go |
 //! | Settings | apply, then the menu | the menu, nothing applied |
 //! | Faults and notes | nothing | the capture menu |
 //! | Stop confirm | stop | the capture menu |
@@ -77,7 +79,8 @@
 //!
 //! The Map's camera follows what A asks for (`crate::map`). The loop hands the Map the position and
 //! the trail's extent as they change ([`UiState::locate`], [`UiState::bound`]), so the camera stays
-//! pure.
+//! pure. Map on Home has no capture and no trail: the loop hands it what the receiver on the USB-A
+//! port reports instead ([`UiState::heard`]).
 //!
 //! **A notice is said once and fades.** It takes a capture screen's bottom line for
 //! [`NOTICE_MS`] by the view's clock, or until another replaces it. One said with no view, on Home
@@ -100,6 +103,7 @@ use wartui_app::settings::{Link, PagerScreen};
 use wartui_app::view::{PowerCycle, RateShown, View, receiver_rate};
 use wartui_bridge::ble::Advertiser;
 use wartui_core::engine::{NO_CARRIER, Snapshot, power_cycled_text};
+use wartui_core::gps::{Gps, GpsStatus};
 use wartui_core::store::UploadSite;
 use wartui_core::trail::TrailPoint;
 use wartui_proto::bus::Slot;
@@ -258,19 +262,39 @@ impl MapScreen {
         Self { camera, of: MapOf::Saved { list, at }, here: None, extent: None }
     }
 
-    /// The finished capture's file, or `None` on the live map.
+    /// Home's map, with no capture, following the position at [`LIVE_ZOOM`] once the receiver
+    /// has one.
+    #[must_use]
+    pub fn home() -> Self {
+        let camera = Camera { center: World::default(), zoom: LIVE_ZOOM, following: true };
+        Self { camera, of: MapOf::Home(Seen::Absent), here: None, extent: None }
+    }
+
+    /// The finished capture's file, or `None` on the live map and Home's.
     #[must_use]
     pub fn saved_path(&self) -> Option<&std::path::Path> {
         match &self.of {
-            MapOf::Live => None,
+            MapOf::Live | MapOf::Home(_) => None,
             MapOf::Saved { list, at } => list.get(*at).map(|row| row.path.as_path()),
         }
     }
 
-    /// Put the camera where following asks: on `here` live, around the whole trail saved.
+    /// The position is `here`: kept, and a following camera moves onto it.
+    fn place(&mut self, here: Option<World>) {
+        if self.here == here {
+            return;
+        }
+        self.here = here;
+        if self.camera.following {
+            self.follow();
+        }
+    }
+
+    /// Put the camera where following asks: on `here` live and on Home, around the whole trail
+    /// saved.
     fn follow(&mut self) {
         match self.of {
-            MapOf::Live => {
+            MapOf::Live | MapOf::Home(_) => {
                 if let Some(here) = self.here {
                     self.camera.center = here;
                 }
@@ -296,6 +320,33 @@ pub enum MapOf {
         /// The capture, an index into `list`.
         at: usize,
     },
+    /// None: Home's map of the position alone, and what the receiver on the USB-A port reports.
+    Home(Seen),
+}
+
+/// What Map on Home's receiver reports, for its top line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Seen {
+    /// No receiver is found on the USB-A port yet.
+    Absent,
+    /// A port was found and cannot be read.
+    Unreadable,
+    /// A receiver is read.
+    Found,
+}
+
+impl Seen {
+    /// What a receiver in `status` counts as.
+    #[must_use]
+    pub const fn of(status: &GpsStatus) -> Self {
+        match status {
+            GpsStatus::Connecting | GpsStatus::Scanning { .. } | GpsStatus::NoReceiver => {
+                Self::Absent
+            }
+            GpsStatus::Failed(_) => Self::Unreadable,
+            GpsStatus::Searching | GpsStatus::Fixed { .. } => Self::Found,
+        }
+    }
 }
 
 /// Up or down held on the Map.
@@ -448,6 +499,10 @@ pub enum Effect {
     },
     /// Stop the capture and show its summary.
     StopCapture,
+    /// Map on Home is up: take `pineapd`'s GPS off the USB-A port and search it for a receiver.
+    OpenHomeMap,
+    /// Map on Home is down: let go of its receiver, and give `pineapd` back.
+    CloseHomeMap,
     /// Exit.
     Quit,
 }
@@ -463,6 +518,8 @@ pub enum HomeItem {
     Wifi,
     /// Start a capture scanning Bluetooth beside Wi-Fi.
     WifiBluetooth,
+    /// The map of the position, with no capture.
+    Map,
     /// Open the captures.
     Captures,
     /// Exit.
@@ -472,10 +529,10 @@ pub enum HomeItem {
 /// Home's items over `link`, in order. Only a Bluetooth link is paired.
 #[must_use]
 pub const fn home_items(link: Link) -> &'static [HomeItem] {
-    use HomeItem::{Captures, Exit, Link as LinkRow, Pair, Wifi, WifiBluetooth};
+    use HomeItem::{Captures, Exit, Link as LinkRow, Map, Pair, Wifi, WifiBluetooth};
     match link {
-        Link::Usb => &[LinkRow, Wifi, WifiBluetooth, Captures, Exit],
-        Link::Bluetooth => &[LinkRow, Pair, Wifi, WifiBluetooth, Captures, Exit],
+        Link::Usb => &[LinkRow, Wifi, WifiBluetooth, Map, Captures, Exit],
+        Link::Bluetooth => &[LinkRow, Pair, Wifi, WifiBluetooth, Map, Captures, Exit],
     }
 }
 
@@ -694,6 +751,12 @@ impl UiState {
     pub fn home(&mut self, why: Option<String>) {
         self.screen = HOME_START;
         self.notice = why.map(|text| Notice { text, at_ms: None });
+    }
+
+    /// Map on Home did not open, and why: Home, on Map.
+    pub fn home_map_refused(&mut self, why: String) {
+        self.screen = Screen::Home { cursor: HomeItem::Map };
+        self.notice = Some(Notice { text: why, at_ms: None });
     }
 
     /// The pairing began this step. Nothing when no pairing is up.
@@ -1072,14 +1135,17 @@ impl UiState {
                 Effect::Redraw
             }
             Buttons::B => {
-                let back = match std::mem::replace(&mut map.of, MapOf::Live) {
-                    MapOf::Live => Screen::Menu { cursor: MENU_MAP },
+                let (back, effect) = match std::mem::replace(&mut map.of, MapOf::Live) {
+                    MapOf::Live => (Screen::Menu { cursor: MENU_MAP }, Effect::Redraw),
                     MapOf::Saved { list, at } => {
-                        Screen::CaptureActions { list, at, cursor: ACTION_MAP }
+                        (Screen::CaptureActions { list, at, cursor: ACTION_MAP }, Effect::Redraw)
+                    }
+                    MapOf::Home(_) => {
+                        (Screen::Home { cursor: HomeItem::Map }, Effect::CloseHomeMap)
                     }
                 };
                 self.screen = back;
-                Effect::Redraw
+                effect
             }
             _ => Effect::None,
         }
@@ -1111,13 +1177,26 @@ impl UiState {
     /// onto it. Nothing on any other screen.
     pub fn locate(&mut self, here: Option<World>) {
         let Screen::Map(map) = &mut self.screen else { return };
-        if map.of != MapOf::Live || map.here == here {
-            return;
+        if map.of == MapOf::Live {
+            map.place(here);
         }
-        map.here = here;
-        if map.camera.following {
-            map.follow();
+    }
+
+    /// Map on Home's receiver is `gps`, as of `now_ms` by the wall clock: the Map keeps what it
+    /// reports and the position of its current fix, and a following camera moves onto it. Returns
+    /// whether the Map changed; nothing on any other screen.
+    pub fn heard(&mut self, gps: &Gps, now_ms: i64) -> bool {
+        let Screen::Map(map) = &mut self.screen else { return false };
+        if !matches!(map.of, MapOf::Home(_)) {
+            return false;
         }
+        let seen = MapOf::Home(Seen::of(&gps.view().status));
+        // The current fix only: one the receiver has lost is no position.
+        let fix = gps.fix_run(now_ms).and(gps.latest()).map(|(fix, _)| fix);
+        let here = fix.and_then(|fix| Some(World::of(TrailPoint { lat: fix.lat?, lon: fix.lon? })));
+        let before = (std::mem::replace(&mut map.of, seen), map.here, map.camera.center);
+        map.place(here);
+        (map.of.clone(), map.here, map.camera.center) != before
     }
 
     /// The trail fills `extent` as of now: the Map keeps it, and a finished capture's following
@@ -1128,7 +1207,7 @@ impl UiState {
             return;
         }
         map.extent = extent;
-        if map.camera.following && map.of != MapOf::Live {
+        if map.camera.following && matches!(map.of, MapOf::Saved { .. }) {
             map.follow();
         }
     }
@@ -1158,6 +1237,7 @@ impl UiState {
                 let bluetooth = item == HomeItem::WifiBluetooth;
                 (Screen::Connecting, Effect::StartCapture { bluetooth })
             }
+            HomeItem::Map => (Screen::Map(Box::new(MapScreen::home())), Effect::OpenHomeMap),
             HomeItem::Captures => return Effect::OpenCaptures { cursor: 0 },
             HomeItem::Exit => return Effect::Quit,
         };

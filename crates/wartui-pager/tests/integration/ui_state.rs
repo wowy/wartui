@@ -17,6 +17,7 @@ use wartui_app::settings::{Config, Link, PagerScreen, Settings, SettingsEdit, Se
 use wartui_app::view::View;
 use wartui_bridge::remember::BridgeMemory;
 use wartui_core::engine::{Command, NO_CARRIER, PowerAnswer, Snapshot};
+use wartui_core::gps::{Gps, GpsStatus};
 use wartui_core::store::UploadSite;
 use wartui_desktop::config::ConfigFile;
 use wartui_pager::capture::Summary;
@@ -28,7 +29,7 @@ use wartui_pager::ui::{
     ACTION_DELETE, ACTION_MAP, Back, CAPTURES_DELETE_BOTH, CAPTURES_DELETE_DBS,
     CAPTURES_DELETE_EXPORTS, CAPTURES_FIRST, Deleting, Effect, HOLD_MS, HomeItem, MENU_FAULTS,
     MENU_MAP, MENU_SETTINGS, MENU_STOP, MENU_UPLOAD, MapOf, MapScreen, NOTICE_MS, Page, PageStage,
-    PairPage, ROWS, Screen, SettingsRow, Target, Tone, UiState, ZOOM_REPEAT_MS, home_items,
+    PairPage, ROWS, Screen, Seen, SettingsRow, Target, Tone, UiState, ZOOM_REPEAT_MS, home_items,
 };
 use wartui_pager::wording;
 use wartui_proto::bus::{NodeBoard, Slot};
@@ -79,7 +80,7 @@ fn ui_state_goes_home_and_cancels_when_b_is_pressed_on_connecting() {
 #[test]
 fn ui_state_quits_when_a_is_pressed_on_exit() {
     let mut ui = UiState::new();
-    press(&mut ui, &[Buttons::DOWN; 3], None);
+    press(&mut ui, &[Buttons::DOWN; 4], None);
     assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Exit });
     assert_eq!(ui.on_button(Buttons::A, None), Effect::Quit);
 }
@@ -109,9 +110,9 @@ fn pair_page(ui: &UiState) -> &PairPage {
 
 #[test]
 fn home_offers_pairing_only_when_the_link_is_bluetooth() {
-    use HomeItem::{Captures, Exit, Link as LinkRow, Pair, Wifi, WifiBluetooth};
-    assert_eq!(home_items(Link::Usb), [LinkRow, Wifi, WifiBluetooth, Captures, Exit]);
-    let bluetooth = [LinkRow, Pair, Wifi, WifiBluetooth, Captures, Exit];
+    use HomeItem::{Captures, Exit, Link as LinkRow, Map, Pair, Wifi, WifiBluetooth};
+    assert_eq!(home_items(Link::Usb), [LinkRow, Wifi, WifiBluetooth, Map, Captures, Exit]);
+    let bluetooth = [LinkRow, Pair, Wifi, WifiBluetooth, Map, Captures, Exit];
     assert_eq!(home_items(Link::Bluetooth), bluetooth);
 }
 
@@ -481,7 +482,7 @@ fn ui_state_opens_captures_when_a_is_pressed_on_summary() {
 #[test]
 fn ui_state_opens_captures_when_picked_on_home() {
     let mut ui = UiState::new();
-    press(&mut ui, &[Buttons::DOWN; 2], None);
+    press(&mut ui, &[Buttons::DOWN; 3], None);
     assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Captures });
     assert_eq!(ui.on_button(Buttons::A, None), Effect::OpenCaptures { cursor: 0 });
     assert_eq!(ui.on_button(Buttons::B, None), Effect::None);
@@ -1497,6 +1498,117 @@ fn ui_state_fits_whole_trail_when_capture_map_reads_it_and_when_a_is_pressed() {
 #[test]
 fn ui_state_keeps_no_position_when_capture_map_is_located() {
     let mut ui = UiState::at(Screen::Map(Box::new(MapScreen::saved(rows(), 0))));
+    ui.locate(Some(somewhere()));
+    assert_eq!(map_of(&ui).here, None);
+}
+
+/// A receiver whose last fix, at `common::DRIVE_END`'s neighborhood, arrived at `at_ms`.
+fn fixed_at(at_ms: i64) -> Gps {
+    const GGA: &[u8] = b"$GPGGA,123519.00,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*69";
+    let gps = Gps::detached();
+    gps.set_status(GpsStatus::Fixed { satellites: Some(8) });
+    gps.feed(GGA, at_ms);
+    gps
+}
+
+/// Where [`fixed_at`]'s fix is.
+fn fixed_here() -> World {
+    World::of(wartui_core::trail::TrailPoint { lat: 48.1173, lon: 11.516_666_666_666_667 })
+}
+
+#[test]
+fn ui_state_opens_home_map_when_map_is_picked_and_b_returns_home_on_map() {
+    for link in [Link::Usb, Link::Bluetooth] {
+        let mut ui = UiState::new();
+        ui.link = link;
+        // From the first Start item, past the second.
+        press(&mut ui, &[Buttons::DOWN; 2], None);
+        assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Map }, "{link:?}");
+        assert_eq!(press_at(&mut ui, Buttons::A, 0), Effect::OpenHomeMap);
+        let map = map_of(&ui);
+        assert_eq!((map.of.clone(), map.here), (MapOf::Home(Seen::Absent), None));
+        assert_eq!((map.camera.zoom, map.camera.following), (LIVE_ZOOM, true));
+        assert_eq!(map.saved_path(), None);
+        assert_eq!(press_at(&mut ui, Buttons::B, 10), Effect::CloseHomeMap);
+        assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Map });
+    }
+}
+
+#[test]
+fn ui_state_says_why_on_home_map_item_when_home_map_is_refused() {
+    let mut ui = UiState::new();
+    press(&mut ui, &[Buttons::DOWN; 2], None);
+    press_at(&mut ui, Buttons::A, 0);
+    ui.home_map_refused(wording::ADAPTER_STILL_HELD.to_owned());
+    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Map });
+    assert_eq!(
+        ui.notice.as_ref().map(|notice| notice.text.as_str()),
+        Some(wording::ADAPTER_STILL_HELD)
+    );
+}
+
+#[test]
+fn ui_state_follows_receiver_fix_when_home_map_hears_one() {
+    let mut ui = UiState::at(Screen::Map(Box::new(MapScreen::home())));
+    let gps = fixed_at(10_000);
+    assert!(ui.heard(&gps, 10_500));
+    let map = map_of(&ui);
+    assert_eq!(map.of, MapOf::Home(Seen::Found));
+    assert_eq!((map.here, map.camera.center), (Some(fixed_here()), fixed_here()));
+    assert!(!ui.heard(&gps, 10_600), "nothing changed");
+    // A pan leaves the position, and A follows it again.
+    assert_eq!(press_at(&mut ui, Buttons::LEFT, 0), Effect::Redraw);
+    assert_ne!(map_of(&ui).camera.center, fixed_here());
+    assert_eq!(press_at(&mut ui, Buttons::A, 10), Effect::Redraw);
+    assert_eq!(map_of(&ui).camera.center, fixed_here());
+    assert!(map_of(&ui).camera.following);
+    // Up released quickly pans, as on the live map.
+    press_at(&mut ui, Buttons::UP, 20);
+    assert_eq!(release_at(&mut ui, Buttons::UP, 30), Effect::Redraw);
+    assert!(map_of(&ui).camera.center.y < fixed_here().y);
+}
+
+#[test]
+fn ui_state_drops_position_when_home_map_receiver_loses_its_fix() {
+    let mut ui = UiState::at(Screen::Map(Box::new(MapScreen::home())));
+    let gps = fixed_at(10_000);
+    ui.heard(&gps, 10_500);
+    assert!(ui.heard(&gps, 60_000));
+    let map = map_of(&ui);
+    assert_eq!(map.here, None);
+    assert_eq!(map.camera.center, fixed_here(), "the camera stays where it was");
+}
+
+#[test]
+fn ui_state_tells_found_from_absent_when_home_map_hears_receiver_status() {
+    let statuses = [
+        (GpsStatus::Connecting, Seen::Absent),
+        (GpsStatus::Scanning { port: "/dev/ttyACM0".to_owned(), baud: 9_600 }, Seen::Absent),
+        (GpsStatus::NoReceiver, Seen::Absent),
+        (GpsStatus::Failed("/dev/ttyACM0 is no longer attached".to_owned()), Seen::Unreadable),
+        (GpsStatus::Searching, Seen::Found),
+        (GpsStatus::Fixed { satellites: None }, Seen::Found),
+    ];
+    for (status, seen) in statuses {
+        let mut ui = UiState::at(Screen::Map(Box::new(MapScreen::home())));
+        let gps = Gps::detached();
+        gps.set_status(status.clone());
+        ui.heard(&gps, 0);
+        assert_eq!(map_of(&ui).of, MapOf::Home(seen), "{status:?}");
+        assert_eq!(map_of(&ui).here, None);
+    }
+}
+
+#[test]
+fn ui_state_ignores_receiver_when_map_is_not_home() {
+    let gps = fixed_at(10_000);
+    let mut ui = live_map(None);
+    assert!(!ui.heard(&gps, 10_500));
+    assert_eq!(map_of(&ui).here, None);
+    let mut ui = UiState::new();
+    assert!(!ui.heard(&gps, 10_500));
+    // And Home's map takes no position from the capture's.
+    let mut ui = UiState::at(Screen::Map(Box::new(MapScreen::home())));
     ui.locate(Some(somewhere()));
     assert_eq!(map_of(&ui).here, None);
 }

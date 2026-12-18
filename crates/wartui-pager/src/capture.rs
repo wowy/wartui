@@ -25,6 +25,15 @@
 //! helper, and takes over a second to come up, which is also what keeps a signal stop's earlier
 //! restart clear.
 //!
+//! **Map on Home reads the same receiver with no capture** ([`HomeGps`]). It takes `pineapd`'s GPS
+//! off the USB-A port, then starts the search, as a USB capture does, and lets go in a stop's
+//! order: the search first, then `pineapd` back, waiting for its restart unless on a signal. Both
+//! steps are in one value, so `pineapd` goes back once, as the Map closes or the loop ends. A
+//! killed app leaves `pineapd`'s GPS off until a reboot, as a killed USB capture does. Home has no
+//! capture, but a living adapter's helper may still have `pineapd` to give back, from another
+//! instance or a give-back under way, so the Map refuses to open then, as a USB start does
+//! (`crate::adapter`).
+//!
 //! **A capture that ends itself is stopped as a button stops one**, so the port or the adapter goes
 //! back whatever ended it. The Summary says why ([`Summary::reason`]).
 //!
@@ -67,7 +76,7 @@ use wartui_desktop::gps::GpsConfig;
 
 use crate::adapter::Adapter;
 use crate::pineapd::{self, Taken};
-use crate::shell::System;
+use crate::shell::{Shell, System};
 use crate::wording;
 
 /// Where every capture goes.
@@ -122,6 +131,58 @@ impl Drop for Receiver {
 pub fn receiver() -> Receiver {
     let config = GpsConfig { max_age: GPS_MAX_AGE, ..GpsConfig::search().behind(USB_A) };
     Receiver(wartui_desktop::gps::spawn(config))
+}
+
+/// Map on Home's receiver: the search on the USB-A port, and what was taken from `pineapd` for it
+/// (the module's `//!`). Dropped, it stops the search and gives nothing back, as a `SIGKILL` would.
+#[derive(Debug)]
+pub struct HomeGps {
+    receiver: Receiver,
+    taken: Taken,
+}
+
+impl HomeGps {
+    /// Take `pineapd`'s GPS off the USB-A port, then search the port, off the runtime's workers.
+    pub async fn start() -> Self {
+        match tokio::task::spawn_blocking(|| Self::open(&mut System::default(), receiver)).await {
+            Ok(opened) => opened,
+            Err(error) => {
+                tracing::error!(%error, "taking pineapd for the map panicked");
+                Self { receiver: receiver(), taken: Taken::default() }
+            }
+        }
+    }
+
+    /// What the search finds.
+    #[must_use]
+    pub const fn gps(&self) -> &Gps {
+        &self.receiver.0
+    }
+
+    /// Stop the search, then give `pineapd` back, off the runtime's workers, waiting for its
+    /// restart unless on a `signal`.
+    pub async fn stop(self, signal: bool) {
+        let close = move || {
+            // A failure is in the log, and a reboot undoes it.
+            let _ = self.close(&mut System::default(), !signal);
+        };
+        if tokio::task::spawn_blocking(close).await.is_err() {
+            tracing::error!("giving pineapd back after the map panicked");
+        }
+    }
+
+    /// [`pineapd::take`] through `shell`, then `search`.
+    fn open(shell: &mut dyn Shell, search: impl FnOnce() -> Receiver) -> Self {
+        let taken = pineapd::take(shell);
+        Self { receiver: search(), taken }
+    }
+
+    /// Drop the search, then [`pineapd::give_back`] through `shell`, waiting when `wait`.
+    fn close(self, shell: &mut dyn Shell, wait: bool) -> Result<(), pineapd::Left> {
+        let Self { receiver, taken } = self;
+        drop(receiver);
+        pineapd::give_back(shell, &taken, wait)
+    }
 }
 
 /// A capture ready to start, and where it goes.
@@ -385,7 +446,77 @@ pub async fn take() -> Option<Borrowed> {
 
 #[cfg(test)]
 mod tests {
+    use std::io;
+
     use super::*;
+
+    /// A shell that answers `uci get` with `1`, and records each command with whether the search
+    /// `gps` had stopped as it ran.
+    struct Recording {
+        gps: Gps,
+        ran: Vec<(String, bool)>,
+    }
+
+    impl Shell for Recording {
+        fn output(&mut self, argv: &[&str]) -> io::Result<Option<String>> {
+            self.ran.push((argv.join(" "), self.gps.is_stopped()));
+            Ok(Some(if argv.get(1) == Some(&"-q") { "1\n".to_owned() } else { String::new() }))
+        }
+
+        fn restart(&mut self, argv: &[&str], wait: bool) -> io::Result<()> {
+            self.ran.push((format!("{} wait={wait}", argv.join(" ")), self.gps.is_stopped()));
+            Ok(())
+        }
+
+        fn exists(&mut self, path: &str) -> bool {
+            unreachable!("the map has no kernel file: {path}")
+        }
+
+        fn write(&mut self, path: &str, _text: &str) -> io::Result<()> {
+            unreachable!("the map has no kernel file: {path}")
+        }
+    }
+
+    fn opened() -> (HomeGps, Recording) {
+        let gps = Gps::detached();
+        let mut shell = Recording { gps: gps.clone(), ran: Vec::new() };
+        let mut searched = false;
+        let map = HomeGps::open(&mut shell, || {
+            searched = true;
+            Receiver(gps)
+        });
+        assert!(searched);
+        (map, shell)
+    }
+
+    #[test]
+    fn home_gps_takes_pineapd_before_it_searches_when_the_map_opens() {
+        let (map, shell) = opened();
+        let taken = [
+            format!("uci -q get {}", pineapd::KEY),
+            format!("uci set {}=0", pineapd::KEY),
+            format!("{} restart wait=true", pineapd::INIT),
+        ];
+        let ran: Vec<&str> = shell.ran.iter().map(|(command, _)| command.as_str()).collect();
+        assert_eq!(ran, taken);
+        assert!(map.taken.changed());
+        assert!(!map.gps().is_stopped());
+    }
+
+    #[test]
+    fn home_gps_stops_search_then_gives_pineapd_back_once_when_the_map_closes() {
+        for wait in [true, false] {
+            let (map, mut shell) = opened();
+            shell.ran.clear();
+            assert_eq!(map.close(&mut shell, wait), Ok(()));
+            let back = [
+                (format!("uci set {}=1", pineapd::KEY), true),
+                (format!("{} restart wait={wait}", pineapd::INIT), true),
+            ];
+            // Each command ran with the search stopped already, and nothing else ran.
+            assert_eq!(shell.ran, back);
+        }
+    }
 
     #[test]
     fn receiver_stops_its_search_when_it_is_dropped() {

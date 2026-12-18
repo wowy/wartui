@@ -83,6 +83,12 @@
 //! zooms on a timer the loop runs beside the buttons, due when `UiState::hold_due` says on the
 //! input's clock (`Device::instant_at`).
 //!
+//! **Map on Home runs with no capture**, on a GPS receiver on the USB-A port alone, and draws no
+//! trail. Opening it takes `pineapd` off the port and starts the search (`capture::HomeGps`), with
+//! the Map already up, and B lets go in a stop's order, as does the loop's end. While it is up the
+//! loop reads the receiver every [`HOME_GPS_EVERY`] and hands the Map what it reports. It is refused,
+//! back on Home, while an adapter's helper lives, as a USB start is.
+//!
 //! **At launch the loop removes any `.upload` directory a killed upload left in the loot**
 //! (`upload::remove_leftovers`), after the first frame and before the first button is read, when
 //! no upload of this process has started. A directory whose pid is a live process other than this
@@ -125,7 +131,7 @@ use wartui_desktop::Terminate;
 use wartui_desktop::config::ConfigFile;
 use wartui_pager::adapter::{self, Adapter, Keeper, Purpose, Taking};
 use wartui_pager::awake::Awake;
-use wartui_pager::capture::{self, Borrowed, LOOT_DIR, NotStarted, Receiver, Summary};
+use wartui_pager::capture::{self, Borrowed, HomeGps, LOOT_DIR, NotStarted, Receiver, Summary};
 use wartui_pager::captures;
 use wartui_pager::device::{Device, Request};
 use wartui_pager::fonts::Fonts;
@@ -148,6 +154,9 @@ const BLUETOOTH_READY_WITHIN: Duration = Duration::from_secs(60);
 
 /// The longest the app goes on giving the Bluetooth adapter back once a stop signal interrupts it.
 const SIGNAL_REST_WITHIN: Duration = Duration::from_millis(500);
+
+/// How often Map on Home reads its receiver.
+const HOME_GPS_EVERY: Duration = Duration::from_secs(1);
 
 /// Presses and releases queued for the loop.
 const BUTTON_QUEUE: usize = 16;
@@ -372,13 +381,15 @@ enum Phase {
     Running(Box<Running>),
     /// The capture did not start: what it held, let go when Home comes back.
     Refused { link: Option<Box<LinkHandle>>, borrowed: Option<Borrowed> },
+    /// Map on Home is up, with no capture, on its receiver.
+    Mapping(Box<HomeGps>),
 }
 
 impl Phase {
     /// Whether it holds the Bluetooth adapter, which takes seconds to give back.
     fn holds_adapter(&self) -> bool {
         let borrowed = match self {
-            Self::Idle => return false,
+            Self::Idle | Self::Mapping(_) => return false,
             Self::Taking(_) | Self::Pairing(_) => return true,
             Self::Connecting(connecting) => &connecting.borrowed,
             Self::Running(running) => &running.borrowed,
@@ -405,6 +416,10 @@ impl Phase {
             }
             Self::Refused { link, borrowed } => {
                 capture::let_go(link.map(|link| *link), borrowed, signal).await
+            }
+            Self::Mapping(gps) => {
+                gps.stop(signal).await;
+                None
             }
         }
     }
@@ -445,6 +460,8 @@ async fn run(
     let (trail_tx, mut trails) = watch::channel(Trail::empty(FIRST_EPOCH, 0));
     let follower = tokio::spawn(follow(asked, trail_tx, |_| {}));
     let mut projected = Projected::default();
+    let mut home_gps = tokio::time::interval(HOME_GPS_EVERY);
+    home_gps.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     // A link picked on Home that could not be saved.
     let mut unsaved = None;
     ui.link = shown_link(args, unsaved, ui.link);
@@ -465,6 +482,7 @@ async fn run(
         let hold_due =
             ui.hold_due().map(|ms| tokio::time::Instant::from_std(device.instant_at(ms)));
         let map_up = matches!(ui.screen, Screen::Map(_));
+        let mapping = map_up && matches!(phase, Phase::Mapping(_));
         tokio::select! {
             event = buttons.recv(), if reading => {
                 let Some(event) = event else {
@@ -524,6 +542,21 @@ async fn run(
                             }
                         }
                         view = None;
+                    }
+                    Effect::OpenHomeMap => {
+                        if keeper.held() {
+                            ui.home_map_refused(wording::ADAPTER_STILL_HELD.to_owned());
+                        } else if matches!(phase, Phase::Idle) {
+                            // The Map is up while `pineapd` restarts, which takes a second or so.
+                            draw(&ui, None);
+                            phase = Phase::Mapping(Box::new(HomeGps::start().await));
+                        }
+                    }
+                    Effect::CloseHomeMap => {
+                        if matches!(phase, Phase::Mapping(_)) {
+                            let held = std::mem::replace(&mut phase, Phase::Idle);
+                            held.let_go(false).await;
+                        }
                     }
                     Effect::OpenCaptures { cursor } => {
                         if let Err(why) = reread(&mut ui, cursor).await {
@@ -686,6 +719,12 @@ async fn run(
                     continue;
                 }
             }
+            _ = home_gps.tick(), if mapping => {
+                let Phase::Mapping(gps) = &phase else { continue };
+                if !ui.heard(gps.gps(), jiff::Timestamp::now().as_millisecond()) {
+                    continue;
+                }
+            }
             changed = trails.changed(), if map_up => {
                 if changed.is_err() {
                     continue;
@@ -706,6 +745,9 @@ async fn run(
         if matches!(ui.screen, Screen::Map(_)) {
             ui.locate(here(view.as_ref(), &projected));
             ui.bound(projected.extent());
+            if let Phase::Mapping(gps) = &phase {
+                ui.heard(gps.gps(), jiff::Timestamp::now().as_millisecond());
+            }
         }
         // A run may have saved its link, and the file is the operator's to edit meanwhile.
         let home = matches!(ui.screen, Screen::Home { .. });
@@ -969,7 +1011,7 @@ async fn heard(phase: &mut Phase) -> Heard {
         }
         Phase::Taking(taking) => Heard::Adapter(taking.0.ready().await.map(Box::new)),
         Phase::Pairing(paired) => Heard::Pairing(paired.pairing.news().await),
-        Phase::Idle | Phase::Refused { .. } => std::future::pending().await,
+        Phase::Idle | Phase::Refused { .. } | Phase::Mapping(_) => std::future::pending().await,
     }
 }
 

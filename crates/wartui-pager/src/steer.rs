@@ -81,6 +81,8 @@ pub fn steer(ui: &mut UiState, effect: Effect, controls: &Controls, snapshot: &S
         | Effect::Export(_)
         | Effect::Delete { .. }
         | Effect::StopCapture
+        | Effect::OpenHomeMap
+        | Effect::CloseHomeMap
         | Effect::Quit => {}
     }
 }

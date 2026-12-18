@@ -536,6 +536,7 @@ pub const fn home_item(item: HomeItem, link: Link) -> &'static str {
         (HomeItem::Pair, _) => "Pair device",
         (HomeItem::Wifi, _) => "Start WiFi capture",
         (HomeItem::WifiBluetooth, _) => "Start WiFi + BT capture",
+        (HomeItem::Map, _) => "Map",
         (HomeItem::Captures, _) => "Captures",
         (HomeItem::Exit, _) => "Exit",
     }
@@ -864,15 +865,21 @@ pub const MAP_RECENTER: &str = "A: re-center";
 pub const MAP_NO_POSITION: &str = "no position yet";
 /// The Map's top line on a finished capture's map.
 pub const MAP_WHOLE_TRAIL: &str = "A: whole trail";
+/// Map on Home's top line while no receiver is found on the USB-A port.
+pub const MAP_PLUG_RECEIVER: &str = "plug a gps receiver into the USB-A port";
 
 /// The Map's top line: what it follows, or what A does.
 #[must_use]
 pub fn map_line(map: &crate::ui::MapScreen) -> &'static str {
+    use crate::ui::{MapOf, Seen};
     match (&map.of, map.here, map.camera.following) {
-        (crate::ui::MapOf::Saved { .. }, _, _) => MAP_WHOLE_TRAIL,
-        (crate::ui::MapOf::Live, None, _) => MAP_NO_POSITION,
-        (crate::ui::MapOf::Live, Some(_), true) => MAP_FOLLOWING,
-        (crate::ui::MapOf::Live, Some(_), false) => MAP_RECENTER,
+        (MapOf::Saved { .. }, _, _) => MAP_WHOLE_TRAIL,
+        (MapOf::Home(Seen::Absent), None, _) => MAP_PLUG_RECEIVER,
+        // `wartui_core::gps` logs the reason as it fails.
+        (MapOf::Home(Seen::Unreadable), None, _) => GPS_UNREADABLE,
+        (MapOf::Live | MapOf::Home(Seen::Found), None, _) => MAP_NO_POSITION,
+        (MapOf::Live | MapOf::Home(_), Some(_), true) => MAP_FOLLOWING,
+        (MapOf::Live | MapOf::Home(_), Some(_), false) => MAP_RECENTER,
     }
 }
 

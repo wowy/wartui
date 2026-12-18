@@ -36,7 +36,8 @@ use wartui_pager::map::{Camera, Pan, Projected, World};
 use wartui_pager::screen::{self, HEIGHT, WIDTH};
 use wartui_pager::ui::{
     ACTION_DELETE, ACTION_MAP, Back, CAPTURES_DELETE_BOTH, CAPTURES_FIRST, Deleting, HomeItem,
-    MENU_MAP, MENU_SETTINGS, MapScreen, Page, PageStage, PairPage, ROWS, Screen, Tone, UiState,
+    MENU_MAP, MENU_SETTINGS, MapOf, MapScreen, Page, PageStage, PairPage, ROWS, Screen, Seen, Tone,
+    UiState,
 };
 use wartui_pager::wording;
 use wartui_proto::bus::{NodeBoard, Slot};
@@ -277,6 +278,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("home", UiState::new(), None),
         ("home-notice", home_notice, None),
         ("home-link", UiState::at(home(HomeItem::Link)), None),
+        ("home-map", UiState::at(home(HomeItem::Map)), None),
         ("home-bluetooth", bluetooth(home(HomeItem::Wifi), None), None),
         ("home-bluetooth-link", bluetooth(home(HomeItem::Link), None), None),
         ("home-bluetooth-notice", bluetooth(home(HomeItem::Wifi), Some(unsaved)), None),
@@ -458,6 +460,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut saved_parked = MapScreen::saved(capture_rows(3), 1);
     saved_parked.camera = Camera::fit(at_rest.extent().ok_or("a parked trail")?);
     let none = Projected::default();
+    let mut home_map = MapScreen::home();
+    home_map.of = MapOf::Home(Seen::Found);
+    home_map.here = Some(World::of(DRIVE_END));
+    home_map.camera.center = World::of(DRIVE_END);
     let maps = [
         ("map-live", live(12, &[]), &trail),
         ("map-live-z9", live(9, &[]), &trail),
@@ -466,6 +472,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("map-no-position", MapScreen::live(None), &none),
         ("map-capture", saved, &shorter),
         ("map-capture-parked", saved_parked, &at_rest),
+        // Home's map draws no trail, whatever the last map left.
+        ("map-home-no-receiver", MapScreen::home(), &trail),
+        ("map-home", home_map, &trail),
     ];
     for (name, map, trail) in maps {
         let frame = screen::draw_map(&map, trail, &fonts);

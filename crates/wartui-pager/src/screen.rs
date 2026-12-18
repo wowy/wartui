@@ -495,7 +495,8 @@ fn figures(canvas: &mut Canvas<'_>, view: &View) {
 }
 
 /// Home: the menu, and why the last capture ended or did not start. The notice takes lines above
-/// the hint, at most three, and the items close up to leave them.
+/// the hint, at most three, and the items close up to leave them, never closer than their letters
+/// allow: with seven items it takes two, the last cut.
 fn home(canvas: &mut Canvas<'_>, (cursor, link): (HomeItem, Link), notice: Option<&str>) {
     let items = home_items(link);
     let labels: Vec<&str> = items.iter().map(|&item| wording::home_item(item, link)).collect();
@@ -504,12 +505,16 @@ fn home(canvas: &mut Canvas<'_>, (cursor, link): (HomeItem, Link), notice: Optio
     let small = canvas.fonts.line(Fonts::SMALL);
     let hint = HEIGHT - small - 1;
     let mut bottom = hint;
-    if let Some(notice) = notice {
-        let lines = wrap(canvas.fonts, &wording::ascii(notice), LINE_W, Fonts::SMALL).len().min(3);
-        bottom -= 4 + small * i32::try_from(lines).unwrap_or(3);
-        lines_up(canvas, notice, hint - 4, 3, palette::FAULT);
-    }
     let rows = i32::try_from(labels.len()).unwrap_or(1).max(1);
+    if let Some(notice) = notice {
+        // Items share their leading, never their letters.
+        let closest = canvas.fonts.line(Fonts::BODY) - 4;
+        let room = (hint - 4 - top - rows * closest) / small;
+        let most = usize::try_from(room.clamp(1, 3)).unwrap_or(1);
+        let lines = wrap(canvas.fonts, &wording::ascii(notice), LINE_W, Fonts::SMALL).len();
+        bottom -= 4 + small * i32::try_from(lines.min(most)).unwrap_or(3);
+        lines_up(canvas, notice, hint - 4, most, palette::FAULT);
+    }
     let pitch = (canvas.fonts.line(Fonts::BODY) + 6).min((bottom - top) / rows);
     items_at(canvas, &labels, (at, WIDTH), top, pitch);
     let on_link = cursor == HomeItem::Link;

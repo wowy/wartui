@@ -77,7 +77,7 @@ The choice is not kept, since the device keeps no scan mode, so Home opens on St
 
 | Screen | D-pad | A | B |
 |---|---|---|---|
-| Home | up and down: move; left and right on Link: change it | pick: Link (change it), Pair device (over Bluetooth), Start WiFi capture, Start WiFi + BT capture, Captures or Exit | nothing |
+| Home | up and down: move; left and right on Link: change it | pick: Link (change it), Pair device (over Bluetooth), Start WiFi capture, Start WiFi + BT capture, Map, Captures or Exit | nothing |
 | Bluetooth, getting ready | nothing | nothing | Home, once the Pager's Bluetooth is given back |
 | Pair device, running | nothing | nothing | cancel, Home |
 | Pair device, ended | nothing | Home; or forget the pairing and pair again, when the screen offers it | Home |
@@ -91,6 +91,7 @@ The choice is not kept, since the device keeps no scan mode, so Home opens on St
 | GPS | nothing | nothing | capture menu |
 | Map, live | left and right: pan; up and down: tap to pan, hold to zoom ([below](#the-map)) | follow the position again | capture menu |
 | Map, a finished capture | as on the live map | fit the whole trail | the capture's actions |
+| Map, from Home | as on the live map | follow the position again | Home, on Map |
 | Settings | up and down: row; left and right: change | apply and save | capture menu, nothing applied |
 | Faults and notes | up and down: scroll | nothing | capture menu |
 | Stop confirm | nothing | stop | capture menu |
@@ -129,7 +130,8 @@ POWER is the firmware's.
 ## The map
 
 Map on the capture menu shows the running capture's trail; Map on a capture's actions shows a
-finished one's. The trail is colored by the networks heard along it, as the phone colors it, over
+finished one's. Map on Home shows the position alone, with no capture, from a GPS receiver on the
+Pager's USB-A port ([§ "GPS"](#gps)). The trail is colored by the networks heard along it, as the phone colors it, over
 black. The live map shows the position as a yellow dot: the GPS
 fix, or the trail's last point while the capture has none. A finished capture's map marks where the
 drive ended with a cyan dot. A trail that never moved more than a few meters, such as a capture
@@ -140,14 +142,17 @@ taken at a desk, shows as a small block where it stood.
 | left, right | pan a third of the screen |
 | up, down, tapped | pan a third of the screen |
 | up, down, held | after half a second, zoom one step in (up) or out (down), then another every 0.7 s while held |
-| A | live: follow the position again; finished: fit the whole trail |
+| A | live and from Home: follow the position again; finished: fit the whole trail |
 | B | back where the map was opened from |
 
 The map zooms in whole steps from 9, about 94 km across the screen, to 14, about 3 km; the ticks
 at the bottom right show which step is lit. The live map opens on the position at step 12, about
 12 km across, and follows it until a pan. A finished capture's map fits its whole trail at the
-closest step that holds it. The top line says `following`, `A: re-center` after a pan, or `no
-position yet`, and `A: whole trail` on a finished capture. The scale bar is at the bottom left.
+closest step that holds it. Map on Home opens at step 12 and follows the receiver's fix as the live
+map does. The top line says `following`, `A: re-center` after a pan, or `no position yet`, and `A:
+whole trail` on a finished capture. From Home it says `plug a gps receiver into the USB-A port`
+until a receiver is found, `the Pager's gps unreadable` when one is found and cannot be read, and
+`no position yet` until the receiver has a fix. The scale bar is at the bottom left.
 
 The trail is read only while the map is up, every two seconds on a running capture.
 
@@ -170,6 +175,9 @@ The simulator's captures read no receiver.
 
 It can be plugged in during a capture. Pulled out, its last fix places rows until it is 5 s old, and
 plugged back in, it is found again. Rows with no position are still written.
+
+Map on Home reads the same receiver with no capture, and needs no device. The search starts as the
+map opens and stops as B leaves it.
 
 The screens say which receiver they show:
 
@@ -320,12 +328,12 @@ deleted`), since the upload reads its captures. After a delete the list is read 
 `pineapd` reads a GPS on the USB-A port by default, and takes a share of the stream of whatever is
 there, the device or a GPS receiver. A capture over either link turns its GPS off
 (`uci set pineapd.@pineapd[0].pineapgps=0`) and restarts it before the link opens, and sets the
-value it read back and restarts it again when the capture ends. The change is never committed, so a
-reboot restores it.
+value it read back and restarts it again when the capture ends. Map on Home does the same as it
+opens and closes. The change is never committed, so a reboot restores it.
 
-After a `SIGKILL`, a USB capture's change stays until that reboot. A Bluetooth capture's is given
-back by the process that gives the Bluetooth back (below). Until it has, a USB capture does not
-start, and Home says to try again in a few seconds. A pairing leaves `pineapd` alone. If `pineapd`'s
+After a `SIGKILL`, a USB capture's change, or Map on Home's, stays until that reboot. A Bluetooth
+capture's is given back by the process that gives the Bluetooth back (below). Until it has, neither
+a USB capture nor Map on Home starts, and Home says to try again in a few seconds. A pairing leaves `pineapd` alone. If `pineapd`'s
 GPS is still off after the app (`uci get pineapd.@pineapd[0].pineapgps` reads `0`),
 `uci set pineapd.@pineapd[0].pineapgps=1`, `uci commit pineapd` and `/etc/init.d/pineapd restart`
 turn it back on.

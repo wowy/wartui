@@ -233,8 +233,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   Mercator, whole zoom steps in one range, and the trail projected once per publish of
   `wartui_app::follow`, which the loop runs only while the Map is up; `steer` does
   what a button asks of the capture through its `Controls`; `capture` starts and stops it, in
-  `/root/loot/wartui`, and reads a GPS receiver on the USB-A port; `pineapd` moves Hak5's `pineapd`
-  off that port for a capture, uncommitted; `adapter` borrows the Pager's Bluetooth adapter from
+  `/root/loot/wartui`, and reads a GPS receiver on the USB-A port, for a capture or for Map on Home,
+  which has none; `pineapd` moves Hak5's `pineapd` off that port for either, uncommitted; `adapter` borrows the Pager's Bluetooth adapter from
   Hak5's `blue5` and the kernel, through a helper process that gives it back, and changes the Pager
   through the same seam as `pineapd`, `shell`; `pairing` runs the app's pairing flow on it; `lights`
   turns the view into the status LED and the vibration motor; `awake` keeps the screen on as

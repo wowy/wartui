@@ -1,4 +1,5 @@
-//! Hak5's `pineapd`, moved off the Pager's USB-A port for the length of a capture.
+//! Hak5's `pineapd`, moved off the Pager's USB-A port for the length of a capture, or of Map on
+//! Home.
 //!
 //! **`pineapd` reads a GPS on the USB-A port by default**, and opens whatever is there. With the
 //! device plugged in it holds the device's tty, cycles its baud rate and takes a share of the
@@ -7,14 +8,15 @@
 //! GPS off does: [`turn_off`] sets `pineapgps` to `0` and restarts it, and [`give_back`] sets the
 //! value [`read`] found and restarts it again.
 //!
-//! **The app does this for a USB capture, and the adapter's helper for a Bluetooth one**
+//! **The app does this for a USB capture and for Map on Home, and the adapter's helper for a
+//! Bluetooth capture**
 //! (`crate::adapter`). The helper writes the value down between [`read`] and [`turn_off`], and
 //! outlives the app, so it gives `pineapd` back after a `SIGKILL` too. [`take`] is both steps at
 //! once, for the app, which writes nothing down, and runs only once no helper has a value to give
 //! back (`crate::adapter`).
 //!
-//! **The change is never committed**, so a `SIGKILL` that skips a USB capture's [`give_back`] is
-//! undone by a reboot. [`give_back`] sets the value back rather than running `uci revert pineapd`,
+//! **The change is never committed**, so a `SIGKILL` that skips the app's [`give_back`], a USB
+//! capture's or Map on Home's, is undone by a reboot. [`give_back`] sets the value back rather than running `uci revert pineapd`,
 //! which would drop any other uncommitted change.
 //!
 //! **The restart runs in a process group of its own.** The firmware stops a payload with

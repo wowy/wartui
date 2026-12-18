@@ -587,7 +587,7 @@ fn screen_keeps_home_items_apart_and_on_screen_when_a_long_notice_is_said() {
             lines.sort_unstable();
             let mut bottom = 0;
             for (y, x, text, size) in lines {
-                // Six items over three lines of notice share their leading, never their letters.
+                // Items over a notice share their leading, never their letters.
                 assert!(y + 4 >= bottom, "{text} starts at {y}, above {bottom}");
                 assert!(x + fonts.width(text, size) <= WIDTH, "{text}");
                 bottom = y + fonts.line(size);
@@ -1524,6 +1524,47 @@ fn screen_says_what_a_does_when_map_is_drawn_in_each_state() {
         let frame = screen::draw_map(&map, &trail, &fonts());
         assert_eq!(texts(&frame)[1], line, "{:?}", texts(&frame));
     }
+}
+
+#[test]
+fn screen_draws_position_alone_when_home_map_is_up() {
+    // The trail the loop keeps is the last map's: Home's draws none of it.
+    let trail = Projected::of(&common::drive(40), None);
+    let mut map = MapScreen::home();
+    let frame = screen::draw_map(&map, &trail, &fonts());
+    let line = texts(&frame)[1];
+    assert_eq!(line, "plug a gps receiver into the USB-A port");
+    assert!(fonts().width(line, Fonts::SMALL) + 6 <= WIDTH, "one line");
+    let heat = |frame: &screen::Frame| {
+        frame.items.iter().any(|item| match item {
+            Item::Line { color, .. } | Item::Fill { color, .. } => palette::HEAT.contains(color),
+            Item::Text { .. } => false,
+        })
+    };
+    assert!(!heat(&frame));
+    let here = World::of(common::DRIVE_END);
+    map.here = Some(here);
+    map.camera.center = here;
+    let frame = screen::draw_map(&map, &trail, &fonts());
+    assert!(!heat(&frame));
+    let marks: Vec<&Item> = frame
+        .items
+        .iter()
+        .filter(|item| matches!(item, Item::Fill { color, .. } if *color == palette::HERE))
+        .collect();
+    assert!(!marks.is_empty());
+    assert!(
+        marks
+            .iter()
+            .all(|item| matches!(item, Item::Fill { y, .. } if (y - HEIGHT / 2).abs() <= 4))
+    );
+    assert!(
+        !frame
+            .items
+            .iter()
+            .any(|item| matches!(item, Item::Fill { color, .. } if *color == palette::END))
+    );
+    assert_eq!(texts(&frame)[1], wording::MAP_FOLLOWING);
 }
 
 #[test]
