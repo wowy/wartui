@@ -2,8 +2,8 @@
 //! key's and the excluded list's failed save, and the SD card's format.
 //!
 //! The values, locks and apply notice keep the Pager's words (`crates/wartui-pager/src/wording.rs`)
-//! and the format keeps the terminal's, so an operator who knows one reads the other. The rows'
-//! labels are the phone's own, from its string resources.
+//! and the format's confirm and outcome keep the terminal's, so an operator who knows one reads the
+//! other. The rows' labels are the phone's own, from its string resources.
 
 use std::fmt::Write as _;
 
@@ -31,6 +31,9 @@ pub const FORMATTING: &str = "formatting the SD card…";
 
 /// The notice when the format's confirm is canceled.
 pub const NOT_FORMATTED: &str = "SD card not formatted";
+
+/// When a saved change of wait for gps holds.
+const WAIT_FOR_FIX_FROM: &str = "gps wait from the next scan";
 
 /// A row's value, or `None` while the row holds none.
 #[must_use]
@@ -120,7 +123,7 @@ pub fn applied(edit: &SettingsEdit, applied: &Applied) -> TextLine {
     let tone = if applied.saved.is_ok() {
         // The row lives only in the store, so it changes nothing unless the save lands.
         if applied.wait_for_fix_moved {
-            text.push_str("; gps wait from the next scan");
+            let _ = write!(text, "; {WAIT_FOR_FIX_FROM}");
         }
         text.push_str("; saved");
         Tone::Ok
@@ -131,7 +134,8 @@ pub fn applied(edit: &SettingsEdit, applied: &Applied) -> TextLine {
     TextLine::new(text, tone)
 }
 
-/// The notice once the phone's rows are saved with no device, or were `saved: false`.
+/// The notice once the phone's rows are saved with no device, or were `saved: false`: an Apply's,
+/// and a phone row's failed save.
 #[must_use]
 pub fn saved(saved: bool) -> TextLine {
     if saved {
@@ -139,6 +143,13 @@ pub fn saved(saved: bool) -> TextLine {
     } else {
         TextLine::new("settings not saved", Tone::Warning)
     }
+}
+
+/// The notice once a flip of wait for gps is saved, which the row cannot show: it holds from the
+/// next scan.
+#[must_use]
+pub fn wait_for_fix_saved() -> TextLine {
+    TextLine::new(WAIT_FOR_FIX_FROM, Tone::Hint)
 }
 
 /// The notice when an edit of the excluded list was not saved: `live` when a running engine took
@@ -184,10 +195,10 @@ pub(crate) fn dropped(device: Device, rows: bool, format: bool) -> Option<String
     Some(format!("{what}: {why}"))
 }
 
-/// What the format's yes does: `everything on the 29.7 GB card is erased`.
+/// The format confirm's question: `erase everything on the 29.7 GB card?`.
 #[must_use]
 pub fn format_confirm(card_mb: u32) -> String {
-    format!("everything on the {} card is erased", size(card_mb))
+    format!("erase everything on the {} card?", size(card_mb))
 }
 
 /// The device's answer to a format.
@@ -243,6 +254,18 @@ mod tests {
         let warning = |text| TextLine::new(text, Tone::Warning);
         assert_eq!(excluded_not_saved(true), warning("excluded ssids in use for now; not saved"));
         assert_eq!(excluded_not_saved(false), warning("excluded ssids not saved"));
+    }
+
+    #[test]
+    fn format_confirm_asks_to_erase_card_when_card_has_a_size() {
+        for (card_mb, said) in [
+            (30_413, "erase everything on the 29.7 GB card?"),
+            (512, "erase everything on the 512 MB card?"),
+        ] {
+            let line = format_confirm(card_mb);
+            assert_eq!(line, said);
+            assert_eq!(crate::wording::jargon_in(&line), None, "{line}");
+        }
     }
 
     #[test]

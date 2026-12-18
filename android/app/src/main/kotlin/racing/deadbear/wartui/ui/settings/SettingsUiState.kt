@@ -11,19 +11,20 @@ import racing.deadbear.wartui.platform.prefs.PhonePrefsState
 
 /**
  * What the Settings tab and its pages draw. Every value, lock, note and line is the model's; the
- * phone's own preferences are [prefs].
+ * phone's own preferences are [prefs]. The device's rows are not here: the device settings page
+ * draws them, from the Device tab's state.
  *
- * It carries no key whole and no format ticket. A saved key reads masked, as the model gives it,
- * and the ticket the operator's yes takes is the model's at the moment of the yes. The generated
+ * It carries no key whole. A saved key reads masked, as the model gives it. The generated
  * `toString()` prints the masked keys, so this value is never logged or put in a string.
  */
 @Immutable
 data class SettingsUiState(
-    /** The model's rows in the phone's group, as the model orders them. */
+    /** The model's rows in the phone's group, as the model orders them. Each saves at once. */
     val phoneRows: List<RowCard>,
-    /** The model's rows in the device's group, each locked `no device` with none connected. */
-    val deviceRows: List<RowCard>,
-    /** The device section's title, `device 96:C4`, or null for the tab's own with no device. */
+    /**
+     * The device section's title, `device 96:C4`, or null for the tab's own with no device. It is
+     * given while the model has a device to set, so the way to the device settings page follows it.
+     */
     val deviceTitle: TextLine?,
     /** The phone's own preferences, null until read: their rows take no tap until then. */
     val prefs: PhonePrefsState?,
@@ -33,12 +34,6 @@ data class SettingsUiState(
     val clearConfirm: KeyName?,
     val excluded: List<String>,
     val excludedRefusal: TextLine?,
-    /** Something is staged, which APPLY or DISCARD settles. */
-    val dirty: Boolean,
-    val sd: TextLine?,
-    val canFormatSd: Boolean,
-    /** The format confirmation's line while it is up. */
-    val formatConfirm: TextLine?,
     val map: MapPageState,
     /** The map's territory overlay, as the core gives it, for the map page's territories box. */
     val territory: TerritoryModel,
@@ -53,7 +48,10 @@ data class SettingsUiState(
     val throttleSheet: ThrottleScreen? = null,
     /** `phone Wi-Fi` and Android's Wi-Fi scan throttling are both on, so the note shows. */
     val throttleNote: Boolean = false,
-)
+) {
+    /** Whether the way to the device settings page takes a tap: only while a device is there to set. */
+    val deviceSettingsOpen: Boolean get() = deviceTitle != null
+}
 
 /** Where the throttle sheet sends the operator: the switch's screen, or the way to show it. */
 enum class ThrottleScreen {

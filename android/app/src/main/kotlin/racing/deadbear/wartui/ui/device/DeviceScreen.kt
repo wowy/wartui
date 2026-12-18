@@ -1,5 +1,6 @@
 package racing.deadbear.wartui.ui.device
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -56,6 +57,7 @@ import racing.deadbear.wartui.ui.kit.PreviewFrame
 import racing.deadbear.wartui.ui.kit.SquareButton
 import racing.deadbear.wartui.ui.kit.StatusLine
 import racing.deadbear.wartui.ui.kit.TitledBox
+import racing.deadbear.wartui.ui.settings.DestructiveConfirm
 import racing.deadbear.wartui.ui.theme.WartuiTheme
 import racing.deadbear.wartui.ui.toKit
 import racing.deadbear.wartui.core.Tone as CoreTone
@@ -72,10 +74,8 @@ data class DeviceActions(
     val onConnectUsb: () -> Unit,
     val onSimulate: () -> Unit,
     val onCancel: () -> Unit,
-    val onOpenPairing: () -> Unit,
     val onOpenSettings: () -> Unit,
-    val onCloseSettings: () -> Unit,
-    val onForgetPairings: () -> Unit,
+    val settings: DeviceSettingsActions,
     val onConfirmForgetPairings: () -> Unit,
     val onPickTile: (UByte) -> Unit,
     val onPowerCycle: () -> Unit,
@@ -93,7 +93,7 @@ data class DeviceActions(
 
 /**
  * The Device tab, drawn from [state]. It holds no state: a confirmation is up while [state] says
- * so.
+ * so, and the device settings page takes the tab's place while [state] carries it.
  */
 @Composable
 fun DeviceScreen(
@@ -101,18 +101,57 @@ fun DeviceScreen(
     actions: DeviceActions,
     modifier: Modifier = Modifier,
 ) {
-    Column(
-        modifier =
-            modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        when (state) {
-            is DeviceUiState.Finding -> Finding(state, actions)
-            is DeviceUiState.Connecting -> Connecting(state, actions)
-            is DeviceUiState.Connected -> Connected(state, actions)
+    val settings = (state as? DeviceUiState.Connected)?.settings
+    if (state is DeviceUiState.Connected && settings != null) {
+        SettingsOpen(state, settings, actions, modifier)
+    } else {
+        Column(
+            modifier =
+                modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            when (state) {
+                is DeviceUiState.Finding -> Finding(state, actions)
+                is DeviceUiState.Connecting -> Connecting(state, actions)
+                is DeviceUiState.Connected -> Connected(state, actions)
+            }
+        }
+    }
+}
+
+/**
+ * The device settings page in the tab's place. It is the tab's own state, not a route: the core's
+ * card decides whether it can be open, and a page that outlived the card would set nothing. The
+ * system back gesture closes it as BACK does. FORGET ALL PAIRINGS' and the format's confirmations
+ * are sheets over it, and the page stays under them. A preview has no window for a sheet, so it
+ * draws a confirmation's body along the bottom, over the page. The page hides the Connected body,
+ * so it carries that body's boxes that need the operator: the device on USB, and the update's.
+ */
+@Composable
+private fun SettingsOpen(
+    state: DeviceUiState.Connected,
+    settings: DeviceSettingsShown,
+    actions: DeviceActions,
+    modifier: Modifier,
+) {
+    if (!LocalInspectionMode.current) BackHandler(onBack = actions.settings.onBack)
+    Box(modifier = modifier.fillMaxSize()) {
+        DeviceSettingsPage(settings = settings, actions = actions.settings) {
+            state.usb?.let { UsbBox(it, actions.onConnectUsb) }
+            state.update.running?.let { UpdateBox(it, actions.onStopUpdate) }
+            state.update.outcome?.let { OutcomeBox(it, actions.onDismissUpdate) }
+        }
+        state.confirming?.let { Confirmation(it, actions, Modifier.align(Alignment.BottomCenter)) }
+        settings.formatConfirm?.let { line ->
+            DestructiveConfirm(
+                line = line.text,
+                onYes = actions.settings.onConfirmFormat,
+                onNo = actions.settings.onCancelFormat,
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
         }
     }
 }
@@ -391,32 +430,17 @@ private fun Connected(
     }
     BlockButton(text = stringResource(R.string.device_disconnect), onClick = actions.onDisconnect)
     state.confirming?.let { Confirmation(it, actions) }
-    state.settings?.let { Settings(it, actions) }
 }
 
-/** The device settings sheet. A preview has no window for a sheet, so it draws the sheet's body in place. */
-@Composable
-private fun Settings(
-    settings: DeviceSettingsShown,
-    actions: DeviceActions,
-) {
-    if (LocalInspectionMode.current) {
-        DeviceSettingsContent(settings = settings, onAllowPairing = actions.onOpenPairing, onForgetPairings = actions.onForgetPairings)
-    } else {
-        DeviceSettingsSheet(
-            settings = settings,
-            onAllowPairing = actions.onOpenPairing,
-            onForgetPairings = actions.onForgetPairings,
-            onDismiss = actions.onCloseSettings,
-        )
-    }
-}
-
-/** The confirmation that is up. Each line of an update's, and of FORGET ALL PAIRINGS', is the model's. */
+/**
+ * The confirmation that is up. Each line of an update's, and of FORGET ALL PAIRINGS', is the
+ * model's. A preview draws it where [modifier] places it.
+ */
 @Composable
 private fun Confirmation(
     confirming: Confirming,
     actions: DeviceActions,
+    modifier: Modifier = Modifier,
 ) {
     when (confirming) {
         is Confirming.PowerCycle -> {
@@ -424,11 +448,12 @@ private fun Confirmation(
                 line = stringResource(R.string.device_power_cycle_confirm, confirming.label),
                 onYes = actions.onConfirmPowerCycle,
                 onNo = actions.onCancelConfirm,
+                modifier = modifier,
             )
         }
 
         is Confirming.Disconnect -> {
-            Confirm(line = confirming.line.text, onYes = actions.onConfirmDisconnect, onNo = actions.onCancelConfirm)
+            Confirm(line = confirming.line.text, onYes = actions.onConfirmDisconnect, onNo = actions.onCancelConfirm, modifier = modifier)
         }
 
         is Confirming.Update -> {
@@ -436,6 +461,7 @@ private fun Confirmation(
                 line = stringResource(R.string.device_update_confirm),
                 onYes = actions.onConfirmUpdate,
                 onNo = actions.onCancelConfirm,
+                modifier = modifier,
             ) {
                 Column { confirming.lines.forEach { StatusLine(it, maxLines = Int.MAX_VALUE) } }
                 StatusLine(confirming.warning, maxLines = Int.MAX_VALUE)
@@ -447,6 +473,7 @@ private fun Confirmation(
                 line = stringResource(R.string.device_update_stop_confirm),
                 onYes = actions.onConfirmStopUpdate,
                 onNo = actions.onCancelConfirm,
+                modifier = modifier,
             )
         }
 
@@ -460,6 +487,7 @@ private fun Confirmation(
                         .orEmpty(),
                 onYes = actions.onConfirmForgetPairings,
                 onNo = actions.onCancelConfirm,
+                modifier = modifier,
                 yes = stringResource(R.string.device_forget_pairings_yes),
                 destructive = true,
             ) {
@@ -471,9 +499,9 @@ private fun Confirmation(
 
 /**
  * The device at a glance: its link, firmware and health, its bonds, and UPDATE when [offer] is
- * given. What the operator sets on the device is behind the gear, in the device settings sheet, so
- * the card stays readings. The gear takes a tap with the link down too: the sheet says why each
- * action is locked.
+ * given. What the operator sets on the device is behind the gear, on the device settings page, so
+ * the card stays readings. The gear takes a tap with the link down too: the page says why each
+ * row and action is locked.
  */
 @Composable
 private fun DeviceCard(
@@ -621,7 +649,10 @@ private fun Satellite(row: SkyRow) {
     StatusLine(stringResource(R.string.device_sky_row, row.system, row.prn.toInt(), signal, used), tone)
 }
 
-/** A confirmation. A preview has no window for a sheet, so it draws the sheet's body in place. */
+/**
+ * A confirmation. A preview has no window for a sheet, so it draws the sheet's body in place, where
+ * [modifier] puts it.
+ */
 @Composable
 private fun Confirm(
     line: String,
@@ -629,6 +660,7 @@ private fun Confirm(
     onNo: () -> Unit,
     yes: String = stringResource(R.string.confirm_yes),
     destructive: Boolean = false,
+    modifier: Modifier = Modifier,
     detail: @Composable ColumnScope.() -> Unit = {},
 ) {
     if (LocalInspectionMode.current) {
@@ -639,6 +671,7 @@ private fun Confirm(
             destructive = destructive,
             onYes = onYes,
             onNo = onNo,
+            modifier = modifier,
             detail = detail,
         )
     } else {
@@ -662,7 +695,7 @@ private fun line(
     tone: CoreTone = CoreTone.TEXT,
 ) = TextLine(text, tone)
 
-private val NoActions =
+internal val NoDeviceActions =
     DeviceActions(
         onFind = {},
         onPick = {},
@@ -670,10 +703,8 @@ private val NoActions =
         onConnectUsb = {},
         onSimulate = {},
         onCancel = {},
-        onOpenPairing = {},
         onOpenSettings = {},
-        onCloseSettings = {},
-        onForgetPairings = {},
+        settings = NoPageActions,
         onConfirmForgetPairings = {},
         onPickTile = {},
         onPowerCycle = {},
@@ -761,7 +792,7 @@ private val SampleReceiver =
             ),
     )
 
-private val SampleConnected =
+internal val SampleConnected =
     DeviceUiState.Connected(
         card = SampleCard,
         update = UpdateModel(offer = null, running = null, outcome = null),
@@ -779,7 +810,7 @@ private val SampleConnected =
 
 @Composable
 private fun DevicePreview(state: DeviceUiState) {
-    PreviewFrame { DeviceScreen(state = state, actions = NoActions) }
+    PreviewFrame { DeviceScreen(state = state, actions = NoDeviceActions) }
 }
 
 /** A problem as the Connecting screen shows it: every button its remedy gives. */
@@ -1090,23 +1121,49 @@ private fun DeviceConnectedUsbFailedPreview() {
     )
 }
 
-/** The device settings sheet open over the tab, drawn in place below it. */
-@Preview(widthDp = 411, heightDp = 1200)
+/** The device settings page in the tab's place, opened from the card's gear. */
+@Preview(widthDp = 411, heightDp = 1500)
 @Composable
 private fun DeviceSettingsOpenPreview() {
+    DevicePreview(SampleConnected.copy(settings = SamplePage))
+}
+
+/** The page open while an update runs: its progress and STOP above the locked rows. */
+@Preview(widthDp = 411, heightDp = 1500)
+@Composable
+private fun DeviceSettingsUpdatingPreview() {
+    DevicePreview(updating(SampleDeviceStep).copy(settings = SampleUpdatingPage))
+}
+
+/** The page open with the device on the phone's USB port: CONNECT above the rows. */
+@Preview(widthDp = 411, heightDp = 1500)
+@Composable
+private fun DeviceSettingsUsbPreview() {
     DevicePreview(
         SampleConnected.copy(
-            settings =
-                DeviceSettingsShown(
-                    SampleCard.bonds,
-                    SampleCard.bondsMax,
-                    SampleCard.pairing,
-                    SampleCard.pairingLock,
-                    SampleCard.pairingOffered,
-                    SampleCard.forgetLock,
-                ),
+            usb = UsbRow.Plugged(refused = false, locked = false),
+            settings = SamplePage.copy(dirty = false),
         ),
     )
+}
+
+/** FORMAT SD CARD's confirmation over the page. */
+@Preview(widthDp = 411, heightDp = 1500)
+@Composable
+private fun DeviceSettingsFormatConfirmPreview() {
+    DevicePreview(
+        SampleConnected.copy(
+            settings = SamplePage.copy(formatConfirm = line("erase everything on the 29.7 GB card?", CoreTone.WARNING)),
+        ),
+    )
+}
+
+/** FORGET ALL PAIRINGS' confirmation over the page, which stays open under it. */
+@Preview(widthDp = 411, heightDp = 1500)
+@Composable
+private fun DeviceSettingsForgetConfirmPreview() {
+    val lines = listOf(line("forget every pairing?"), line(SAMPLE_FORGET_BLUETOOTH, CoreTone.WARNING))
+    DevicePreview(SampleConnected.copy(settings = SamplePage, confirming = Confirming.ForgetPairings(lines)))
 }
 
 private const val SAMPLE_FORGET_BLUETOOTH =
@@ -1202,14 +1259,20 @@ private fun DeviceUpdateDownloadingPreview() {
     DevicePreview(updating(UpdateRunning(step = step, nodes = emptyList(), stopLock = null, device = null, noticeLine = null)))
 }
 
+/** The device's own step of an update, with STOP open. */
+internal val SampleDeviceStep =
+    UpdateRunning(
+        step = line("updating the device", CoreTone.HINT),
+        nodes = emptyList(),
+        stopLock = null,
+        device = updateRow("device", "0.6.0 -> 0.7.0  41%", percent = 41u),
+        noticeLine = "0.6.0 -> 0.7.0  41%",
+    )
+
 @Preview(widthDp = 411, heightDp = 860)
 @Composable
 private fun DeviceUpdateDeviceStepPreview() {
-    val step = line("updating the device", CoreTone.HINT)
-    val device = updateRow("device", "0.6.0 -> 0.7.0  41%", percent = 41u)
-    DevicePreview(
-        updating(UpdateRunning(step = step, nodes = emptyList(), stopLock = null, device = device, noticeLine = "0.6.0 -> 0.7.0  41%")),
-    )
+    DevicePreview(updating(SampleDeviceStep))
 }
 
 @Preview(widthDp = 411, heightDp = 860)

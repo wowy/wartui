@@ -94,9 +94,10 @@
     <string name="device_bluetooth_settings">BLUETOOTH SETTINGS</string>
     <!-- The connected device and its nodes. -->
     <string name="device_bonds">bonds %1$d of %2$d</string>
-    <!-- The gear on the device's card, as a screen reader names it, and the sheet it opens. -->
+    <!-- The gear on the device's card, as a screen reader names it, and the page it opens: its settings box and its pairing box. -->
     <string name="device_settings">device settings</string>
     <string name="device_settings_title">device settings</string>
+    <string name="device_pairing_title">pairing</string>
     <string name="device_allow_pairing">ALLOW A NEW PAIRING</string>
     <string name="device_pairing_open">PAIRING OPEN %1$d s</string>
     <string name="device_pairing_explained">for 2 minutes, a phone or computer that is not paired yet may pair with this device</string>
@@ -275,6 +276,9 @@
     <!-- The Settings tab: the phone's section, and the device's while none names its own title. -->
     <string name="settings_phone_title">phone</string>
     <string name="settings_device_title">device</string>
+    <!-- The row that leads to the device settings page on the Device tab, and why it is dim with no device. -->
+    <string name="settings_device_settings">device settings</string>
+    <string name="settings_device_none">connect a device to change its settings</string>
     <!-- The rows of the shared settings form, in the words the Pager labels them with. -->
     <string name="settings_row_wait_for_fix">wait for gps</string>
     <string name="settings_row_remember">remember device</string>
@@ -315,7 +319,7 @@
     <string name="settings_show_skipped_note">Messages you answered no thanks show again the next time Wartui asks.</string>
     <!-- The mark on a row that opens a page. -->
     <string name="settings_open_page">&gt;</string>
-    <!-- The tab's buttons. -->
+    <!-- The device settings page's buttons, and BACK on every page. -->
     <string name="settings_apply">APPLY</string>
     <string name="settings_discard">DISCARD</string>
     <string name="settings_format_sd">FORMAT SD CARD</string>

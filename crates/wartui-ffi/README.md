@@ -176,8 +176,8 @@ The settings text is the TOML a desktop keeps in `wartui.toml`, in the app's `Se
 Given a `SecretStore` too, `Settings.open` keeps the `[api-keys]` table there, in the Keychain or
 the Keystore, and the rest in the settings store. A save writes both, the keys first.
 
-The app core saves through `SettingsIntent`: `Apply` puts the staged rows in force and saves them,
-and `SetKey`, `AddExcluded` and `RemoveExcluded` save at once.
+The app core saves through `SettingsIntent`: `Apply` puts the staged device rows in force and saves
+them, and `Step` on a phone row, `SetKey`, `AddExcluded` and `RemoveExcluded` save at once.
 
 ## Uploads
 

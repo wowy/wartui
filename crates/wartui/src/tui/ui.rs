@@ -361,8 +361,8 @@ impl Ui {
     pub(super) fn sd_confirm_lines(&self) -> Option<Vec<String>> {
         let card_mb = self.sd_confirm?;
         Some(vec![
-            "format the SD card as FAT32?".to_owned(),
-            format!("everything on the {} GB card is erased.", gb(card_mb)),
+            format!("erase everything on the {} GB card?", gb(card_mb)),
+            "it is formatted as FAT32.".to_owned(),
             String::new(),
             "y format · any other key cancels".to_owned(),
         ])
