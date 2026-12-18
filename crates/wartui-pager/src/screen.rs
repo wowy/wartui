@@ -1024,9 +1024,10 @@ fn keep(canvas: &mut Canvas<'_>, ui: &UiState, page: &KeepPage) {
     let body = canvas.fonts.line(Fonts::BODY);
     let radius = ui.pager_keep_radius;
     let size = crate::keep::streets_size(page.center, radius.meters());
+    let due = page.survey.and_then(|survey| survey.fetch.zip(survey.unkept));
     let lines = [
         wording::keep_area(radius),
-        wording::keep_streets(ui.pager_streets, size, page.survey.and_then(|survey| survey.fetch)),
+        wording::keep_streets(ui.pager_streets, size, due),
         wording::keep_territories(ui.pager_territories, page.survey),
         page.survey.map_or_else(String::new, |survey| wording::keep_held(survey.kept)),
         page.survey
@@ -1037,7 +1038,7 @@ fn keep(canvas: &mut Canvas<'_>, ui: &UiState, page: &KeepPage) {
         canvas.text(MARGIN + 4, y, LINE_W, line, palette::TEXT, Fonts::BODY);
         y += body;
     }
-    let (said, color) = match (ui.keeping, ui.keep_end) {
+    let (said, color) = match (ui.keeping, ui.page_end(page)) {
         (Some(progress), _) => (Some(wording::keep_progress(progress)), palette::OK),
         (None, Some(end @ (End::Kept { .. } | End::Capped { .. }))) => {
             (Some(wording::keep_ended(end)), palette::OK)
@@ -1050,6 +1051,8 @@ fn keep(canvas: &mut Canvas<'_>, ui: &UiState, page: &KeepPage) {
     }
     canvas.hint(match ui.keeping {
         Some(_) => wording::KEEP_CANCEL_HINT,
+        // Until the page knows what a keep takes, A starts nothing.
+        None if page.survey.is_none() => wording::KEEP_NOTHING_HINT,
         None if ui.keep_done(page) => wording::KEEP_OK_HINT,
         None if ui.keeps_any(page) => wording::KEEP_HINT,
         None => wording::KEEP_NOTHING_HINT,

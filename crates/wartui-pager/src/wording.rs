@@ -957,15 +957,16 @@ pub fn keep_area(radius: PagerKeepRadius) -> String {
 }
 
 /// The Keep page's line on the streets, given `size`, the view zooms and the tiles
-/// (`crate::keep::streets_size`), and `fetch`, the tiles with no fresh copy once read:
-/// `streets: zoom 9-14, 2,480 tiles to fetch`, `zoom 9-14, 12 of 2,480 to fetch`, `zoom 9-14, 2,480
-/// tiles, up to date`, or `zoom 9-14, 2,480 tiles` before the read. Or why none are kept. Each fits
-/// one page line at 3,000 tiles.
+/// (`crate::keep::streets_size`), and `due` once read: the tiles to fetch, those with no fresh copy,
+/// and the tiles the kept area lacks fresh. `streets: zoom 9-14, 2,480 tiles to fetch`, `zoom 9-14,
+/// 12 of 2,480 to fetch`, `0 of 2,480 to fetch` with the rest saved but not kept, `zoom 9-14, 2,480
+/// tiles, up to date` with the kept area whole, or `zoom 9-14, 2,480 tiles` before the read. Or why
+/// none are kept. Each fits one page line at 3,000 tiles.
 #[must_use]
 pub fn keep_streets(
     on: bool,
     size: Option<(std::ops::RangeInclusive<u8>, u32)>,
-    fetch: Option<u32>,
+    due: Option<(u32, u32)>,
 ) -> String {
     let Some((zooms, tiles)) = size.filter(|_| on) else {
         let why = if on { "none to keep here" } else { "off in Settings" };
@@ -973,13 +974,13 @@ pub fn keep_streets(
     };
     let (low, top) = (zooms.start(), zooms.end());
     let tiles_said = tiles_worded(tiles);
-    match fetch {
+    match due {
         None => format!("streets: zoom {low}-{top}, {tiles_said}"),
-        Some(0) => format!("streets: zoom {low}-{top}, {tiles_said}, up to date"),
-        Some(fetch) if fetch >= tiles => {
+        Some((_, 0)) => format!("streets: zoom {low}-{top}, {tiles_said}, up to date"),
+        Some((fetch, _)) if fetch >= tiles => {
             format!("streets: zoom {low}-{top}, {tiles_said} to fetch")
         }
-        Some(fetch) => {
+        Some((fetch, _)) => {
             let (fetch, tiles) = (thousands(u64::from(fetch)), thousands(u64::from(tiles)));
             format!("streets: zoom {low}-{top}, {fetch} of {tiles} to fetch")
         }

@@ -561,16 +561,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let age = Duration::from_secs(3 * 86_400);
     let kept = keep::KeptNow { tiles: 2_480, bytes: 31_200_000, age };
-    let survey =
-        keep::Survey { keyed: true, requests: Some(12), kept: Some(kept), fetch: Some(412) };
+    let survey = keep::Survey {
+        keyed: true,
+        requests: Some(12),
+        kept: Some(kept),
+        fetch: Some(412),
+        unkept: Some(412),
+    };
     let surveyed = Some(survey);
     let running = keep::Progress { part: keep::Part::Streets, on: 340, of: 2_480 };
     let mut keep_running = keep_page(surveyed);
     keep_running.keep_progress(running);
     let mut keep_ended = keep_page(surveyed);
+    keep_ended.keep_started(keep_ended_center(&keep_ended), running);
     keep_ended.keep_ended(keep::End::Kept { tiles: Some(816), territories: true }, 0);
-    let mut keep_nothing =
-        keep_page(Some(keep::Survey { keyed: false, requests: None, kept: None, fetch: None }));
+    let mut keep_nothing = keep_page(Some(keep::Survey {
+        keyed: false,
+        requests: None,
+        kept: None,
+        fetch: None,
+        unkept: None,
+    }));
     keep_nothing.pager_streets = false;
     // Every line at its widest: 3,000 tiles, 50.0 MB, 99 days, the widest radius and a refusal.
     let worst_kept = keep::KeptNow {
@@ -578,12 +589,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         bytes: keep::BYTE_CAP,
         age: Duration::from_secs(99 * 86_400),
     };
-    let worst_survey =
-        keep::Survey { keyed: false, requests: None, kept: Some(worst_kept), fetch: Some(1_458) };
+    let worst_survey = keep::Survey {
+        keyed: false,
+        requests: None,
+        kept: Some(worst_kept),
+        fetch: Some(1_458),
+        unkept: Some(1_458),
+    };
     let mut keep_worst = keep_page(Some(worst_survey));
     keep_worst.pager_keep_radius = PagerKeepRadius::Large;
+    keep_worst.keep_started(keep_ended_center(&keep_worst), running);
     keep_worst.keep_ended(keep::End::Refused(keep::Site::Streets), 0);
-    let up_to_date = keep::Survey { requests: Some(0), fetch: Some(0), ..survey };
+    let up_to_date = keep::Survey { requests: Some(0), fetch: Some(0), unkept: Some(0), ..survey };
     let keeps = [
         ("keep-worst", keep_worst),
         ("keep-up-to-date", keep_page(Some(up_to_date))),
@@ -759,4 +776,10 @@ fn rated(rate: RateShown) -> UiState {
     let mut ui = UiState::at(Screen::Gps);
     ui.rate = Some(rate);
     ui
+}
+
+/// The center of the Keep page `ui` shows.
+fn keep_ended_center(ui: &UiState) -> wartui_pager::map::World {
+    let Screen::Keep(page) = &ui.screen else { panic!("a Keep page") };
+    page.center
 }

@@ -102,7 +102,7 @@ The choice is not kept, since the device keeps no scan mode, so Home opens on St
 | Map, live | left and right: pan; up and down: tap to pan, hold to zoom ([below](#the-map)) | tap: follow the position again; hold 1 s: Keep for offline ([below](#keep-for-offline)) | capture menu |
 | Map, a finished capture | as on the live map | tap: fit the whole trail; hold 1 s: Keep for offline | the capture's actions |
 | Map, from Home | as on the live map | tap: follow the position again; hold 1 s: Keep for offline | Home, on Map, once the Pager's settings are given back |
-| Keep for offline | nothing | keep; while a keep runs, cancel it; once it ended kept or at 50 MB, or with nothing due, `ok`: the Map, as it was | the Map, as it was |
+| Keep for offline | nothing | keep, once the page has read what it takes; while a keep runs, cancel it; once it ended kept or at 50 MB, or with nothing due, `ok`: the Map, as it was | the Map, as it was |
 | Settings | up and down: row; left and right: change | apply and save | capture menu, nothing applied |
 | Settings, from Home | up and down: row; left and right: change | apply and save, Home | Home, nothing applied |
 | Faults and notes | up and down: scroll | nothing | capture menu |
@@ -311,16 +311,18 @@ The page says what a keep takes, then what is kept now:
 | Line | Says |
 |---|---|
 | `within 80 km (50 mi) of the map's center` | the circle, from the `keep radius` row |
-| `streets: zoom 9-13, 12 of 996 to fetch` | the zooms, and the tiles the Pager lacks fresh: `996 tiles to fetch`, `996 tiles, up to date`, or `off in Settings` |
+| `streets: zoom 9-13, 12 of 996 to fetch` | the zooms, and the tiles the Pager lacks fresh: `996 tiles to fetch`; `0 of 996 to fetch` when the saved streets hold the rest, which a keep links in; `996 tiles, up to date` when the kept streets hold them all; or `off in Settings` |
 | `territories: 12 requests` | the WDGWars requests, `up to date`, `no WDGWars key in wartui.toml`, or `off in Settings` |
 | `kept now: 2,480 tiles, 31.2 MB` | the streets kept by the last keep, or `nothing` |
 | `kept 3 days ago` | when its oldest tile was fetched, `under an hour ago` the first hour |
 
-A starts the keep. It runs whatever the screen, until it ends or the app exits, and the map's bottom
+A starts the keep, once the page has read what it takes: until then the hint reads `B back`. It
+runs whatever the screen, until it ends or the app exits, and the map's bottom
 line shows it: `keeping territories: 3 of 12`, then `keeping for offline: 340 of 2,480`, the
 tiles fetched of those to fetch. Holding A
-on a map opens the page with its progress, and A there cancels it. Once it ends, the page and the
-map's bottom line say how, the line for 10 s or until the next pan or zoom:
+on a map opens the page with its progress, and A there cancels it. Once it ends, the page for its
+area and the map's bottom line say how, the line for 10 s or until the next pan or zoom. A page
+around another center, or at another radius, offers its own keep:
 
 | Line | The keep |
 |---|---|
@@ -333,16 +335,18 @@ map's bottom line say how, the line for 10 s or until the next pan or zoom:
 | `keep not saved; check the Pager's free space` | could not save the tiles |
 | `keep canceled; kept streets unchanged` | was canceled, or the streets turned off |
 
-Once the page shows a keep that ended kept or at 50 MB, or streets and territories both up to date,
-its hint reads `A ok  B back`, and A goes back to the map as B does: a keep would fetch nothing new.
-After any other end, A starts a new keep. Holding A on a map again opens the page afresh.
+Once the page shows a keep that ended kept or at 50 MB, or the kept streets and the territories
+both up to date, its hint reads `A ok  B back`, and A goes back to the map as B does: a keep would
+fetch nothing new. After any other end, A starts a new keep. Holding A on a map again opens the
+page afresh.
 
 - **The limits, and why**: OpenFreeMap's terms allow one download the operator starts, of at most
   3,000 tiles and 50 MB. So a keep plans the zooms the map draws, 9 to 14, over the circle's box,
   and the top zoom falls until the plan fits 3,000 tiles: a wider circle keeps less detail. It asks
-  for one tile at a time, lower zooms first and nearest the center first, so a keep cut short
-  holds the whole area from afar and the center's detail. It stops before a tile that could pass 50
-  MB. The map's own fetch may run beside it: two requests at most.
+  for one tile at a time, lower zooms first and nearest the center first, so a keep cut short holds
+  the whole area from afar and the center's detail. It stops before a tile that could pass 50 MB,
+  and drops one that would, so the kept streets never hold more. The map's own fetch may run beside
+  it: two requests at most.
 - **The territories** come first, for the whole circle, and only with a WDGWars key and the
   `territories` row on. Meanwhile the map's own territories wait, so WDGWars sees one request at a
   time.
@@ -353,14 +357,17 @@ After any other end, A starts a new keep. Holding A on a map again opens the pag
 - **The kept streets** sit in `streets/kept/`, apart from the saved streets, so their 100 MB trim
   never takes them. A map draws a saved tile first, else a kept one. A new keep replaces them only
   once it ends kept or at 50 MB with at least one tile kept; a keep that fails, is refused or is
-  canceled leaves them. Turning `streets` off deletes them.
+  canceled leaves them, and so does one whose swap fails or is cut short: the last area goes back
+  in place, at once or at the next launch. Turning `streets` off deletes them.
 - **Fresh tiles are not fetched again**: a tile the Pager holds, kept or saved, no older than 30
   days, the map's own refresh age, goes into the keep from that copy, its age with it. So a second
   keep of an area asks only for the tiles it lacks or that passed 30 days, and a keep around a
-  drive's saved streets fetches only the rest. The 50 MB counts every tile the kept area holds, the reused ones too.
-- **The log**: one line as a keep starts and one as it ends, `keep for offline started: streets
-  zoom 9-14, 2480 tiles, 12 to fetch, territories 12 requests`, with how it ended and the tiles
-  kept, reused, fetched and skipped, the requests and the bytes. Each request logs its own `map request:` line. Neither names a place or a tile.
+  drive's saved streets fetches only the rest. The 50 MB counts every tile the kept area holds, the
+  reused ones too.
+- **The log**: one line as a keep starts and one as it ends, `keep for offline started: streets zoom
+  9-14, 2480 tiles, 12 to fetch, territories 12 requests`, with how it ended and the tiles kept,
+  reused, fetched and skipped, the requests and the bytes. Each request logs its own `map request:`
+  line. Neither names a place or a tile.
 
 | `keep radius` | `[pager] keep-radius` in `wartui.toml` |
 |---|---|

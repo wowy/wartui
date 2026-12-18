@@ -9,8 +9,9 @@
 //! one keep is one download the operator started, of at most [`TILE_CAP`] tiles and [`BYTE_CAP`]
 //! bytes, sent with wartui's User-Agent. So the keep runs one request at a time, beside the map's
 //! own fetch: two at most, under the terms' four. It stops before a tile that could pass the byte
-//! cap, by the largest tile so far, so the kept area stays under it. Nothing retries it, and a host
-//! that refuses is not asked on:
+//! cap, by the largest tile so far, and a tile that would pass it all the same is dropped, not
+//! kept: the kept area never holds more. Nothing retries it, and a host that refuses is not asked
+//! on:
 //!
 //! - A request that reaches no host ends the keep.
 //! - A tile answered [`REFUSING`] (429, 403, 401) ends it refused at once.
@@ -28,8 +29,10 @@
 //! both stores hold only tiles that decoded as they were saved. It goes through the same guard as
 //! a save, so streets turned off mid-keep still leave nothing. Its bytes count against the cap
 //! with the fetched ones, as the kept area holds both: a capped keep repeated stops at the same
-//! tile with no request. The Keep page counts the tiles to fetch ([`streets_to_fetch`]), and with
-//! none and no territory request due, A has nothing to start (`crate::ui`).
+//! tile with no request. The Keep page counts the tiles to fetch ([`streets_to_fetch`]). Only a kept
+//! area that holds the whole plan fresh is up to date ([`streets_unkept`]): a saved tile is not
+//! kept until a keep links it in, since the cache's trim may take it. Up to date, with no
+//! territory request due, A has nothing to start (`crate::ui`).
 //!
 //! **The plan holds the zooms the map draws** ([`ZOOMS`]: tile zooms 8 to 13, view zooms 9 to 14),
 //! over the circle's bounding box, clamped to Web Mercator's latitudes and never across the
@@ -178,6 +181,9 @@ pub struct Survey {
     /// The street tiles a keep fetches, those with no fresh copy, when known: the streets'
     /// directory and an area to plan.
     pub fetch: Option<u32>,
+    /// The street tiles the kept area itself lacks fresh ([`streets_unkept`]), when known: the
+    /// streets are up to date only with none.
+    pub unkept: Option<u32>,
 }
 
 /// What the kept area holds, as the Keep page words it.
@@ -220,10 +226,10 @@ pub fn survey(
             None
         }
     });
-    let fetch = streets.and_then(|root| {
-        StreetsPlan::new(center, meters).map(|plan| streets_to_fetch(root, &plan, now))
-    });
-    Survey { keyed, requests, kept, fetch }
+    let plan = streets.and_then(|root| StreetsPlan::new(center, meters).map(|plan| (root, plan)));
+    let fetch = plan.as_ref().map(|(root, plan)| streets_to_fetch(root, plan, now));
+    let unkept = plan.as_ref().map(|(root, plan)| streets_unkept(root, plan, now));
+    Survey { keyed, requests, kept, fetch, unkept }
 }
 
 /// Which part of a keep runs.
@@ -340,8 +346,7 @@ pub struct StreetsReport {
     pub reused: u32,
     /// The tiles the host refused or sent broken, skipped.
     pub skipped: u32,
-    /// The bytes counted against the cap: the kept tiles as saved, reused or fetched, and any
-    /// answer skipped.
+    /// The bytes of the kept tiles as saved, reused or fetched: never more than the cap.
     pub bytes: u64,
 }
 
@@ -350,13 +355,16 @@ pub struct StreetsReport {
 /// no older than [`cache::REFRESH_AGE`], as the map reads it, non-empty and readable. Its path and
 /// size. Not decoded: both hold only tiles that decoded as they were saved.
 fn fresh_copy(root: &Path, tile: TileId, now: SystemTime) -> Option<(PathBuf, u64)> {
-    [kept::dir(root), root.to_path_buf()].into_iter().find_map(|dir| {
-        let path = cache::path(&dir, tile);
-        let meta = File::open(&path).and_then(|file| file.metadata()).ok()?;
-        let modified = meta.modified().ok()?;
-        let fresh = now.duration_since(modified).map_or(true, |age| age <= cache::REFRESH_AGE);
-        (meta.is_file() && meta.len() > 0 && fresh).then_some((path, meta.len()))
-    })
+    fresh_in(&kept::dir(root), tile, now).or_else(|| fresh_in(root, tile, now))
+}
+
+/// A fresh copy of `tile` in the tiles under `dir` as of `now`, as [`fresh_copy`] reads one.
+fn fresh_in(dir: &Path, tile: TileId, now: SystemTime) -> Option<(PathBuf, u64)> {
+    let path = cache::path(dir, tile);
+    let meta = File::open(&path).and_then(|file| file.metadata()).ok()?;
+    let modified = meta.modified().ok()?;
+    let fresh = now.duration_since(modified).map_or(true, |age| age <= cache::REFRESH_AGE);
+    (meta.is_file() && meta.len() > 0 && fresh).then_some((path, meta.len()))
 }
 
 /// The tiles of `plan` a keep fetches as of `now`: those with no fresh copy under the streets'
@@ -365,6 +373,16 @@ fn fresh_copy(root: &Path, tile: TileId, now: SystemTime) -> Option<(PathBuf, u6
 pub fn streets_to_fetch(root: &Path, plan: &StreetsPlan, now: SystemTime) -> u32 {
     let due = plan.tiles.iter().filter(|&&tile| fresh_copy(root, tile, now).is_none()).count();
     u32::try_from(due).unwrap_or(u32::MAX)
+}
+
+/// The tiles of `plan` the kept area under `root` lacks fresh as of `now`, a saved copy or not:
+/// with none, the kept area is up to date. The saved tiles do not count, since their trim may take
+/// them on a drive. Blocking.
+#[must_use]
+pub fn streets_unkept(root: &Path, plan: &StreetsPlan, now: SystemTime) -> u32 {
+    let area = kept::dir(root);
+    let unkept = plan.tiles.iter().filter(|&&tile| fresh_in(&area, tile, now).is_none()).count();
+    u32::try_from(unkept).unwrap_or(u32::MAX)
 }
 
 /// Put the copy at `from` at `to`: a hard link, else a copy whose modified time is the original's,
@@ -426,7 +444,12 @@ pub fn keep_streets(
             end = End::Capped { tiles: report.kept, of };
             break;
         }
+        let room = byte_cap - report.bytes;
         if let Some((from, size)) = fresh_copy(root, tile, now) {
+            if size > room {
+                end = End::Capped { tiles: report.kept, of };
+                break;
+            }
             let mut placed = Ok(());
             if !ask.guard.write(root, || placed = place(&from, &cache::path(&next, tile))) {
                 end = End::Canceled;
@@ -451,17 +474,20 @@ pub fn keep_streets(
         let failure = match client.tile(tile) {
             Ok((body, host)) => {
                 let size = body.len() as u64;
-                report.bytes += size;
                 largest = largest.max(size);
                 // As the map's fetch: an answer that is no tile, such as a captive portal's page,
                 // is never saved.
                 if decode(&body, tile).is_ok() {
-                    report.bytes -= size;
-                    match save(root, &next, &ask.guard, tile, &body, now) {
+                    match save(root, (&next, room), &ask.guard, tile, &body, now) {
                         Save::Written(saved) => {
                             report.kept += 1;
                             report.bytes += saved;
                             largest = largest.max(saved);
+                        }
+                        // Dropped, not saved: the kept area stays within the cap.
+                        Save::Full => {
+                            end = End::Capped { tiles: report.kept, of };
+                            break;
                         }
                         Save::Dropped => {
                             end = End::Canceled;
@@ -544,16 +570,19 @@ pub fn keep_streets(
 enum Save {
     /// Written, this many bytes.
     Written(u64),
+    /// Larger than the room left under the cap: nothing written.
+    Full,
     /// The streets turned off: nothing written.
     Dropped,
     Failed,
 }
 
 /// Save `bytes`, `tile` as fetched, gzipped in the keep's directory `next` as of `now`, through
-/// `guard` on the streets' directory `root`. A failure is logged by its kind.
+/// `guard` on the streets' directory `root`, when it fits in `room` bytes. A failure is logged by
+/// its kind.
 fn save(
     root: &Path,
-    next: &Path,
+    (next, room): (&Path, u64),
     guard: &Guard,
     tile: TileId,
     bytes: &[u8],
@@ -568,6 +597,9 @@ fn save(
             return Save::Failed;
         }
     };
+    if gzipped.len() as u64 > room {
+        return Save::Full;
+    }
     let mut saved = Ok(());
     if !guard.write(root, || saved = cache::save(next, tile, &gzipped, now)) {
         return Save::Dropped;

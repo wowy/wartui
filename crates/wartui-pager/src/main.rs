@@ -537,7 +537,12 @@ async fn run(
         client: Arc::new(streets::Client::new(streets::fetch::OPENFREEMAP)),
         news: street_news_tx,
     };
-    // A keep for offline (`keep`'s `//!`).
+    // A keep for offline (`keep`'s `//!`). An area a promote cut short set aside goes back first.
+    if let Some(root) = &street.dir
+        && let Err(error) = streets::kept::recover(root)
+    {
+        tracing::warn!(kind = %error.kind(), "putting back the streets kept for offline use");
+    }
     let (keep_news_tx, mut keep_news) = mpsc::unbounded_channel();
     let mut keeping = Keeping {
         run: None,
@@ -1122,8 +1127,8 @@ impl Street {
 
 /// What a keep's jobs tell the loop.
 enum KeepNews {
-    /// What the Keep page shows, read.
-    Surveyed(keep::Survey),
+    /// What the Keep page of this generation shows, read.
+    Surveyed(u32, keep::Survey),
     /// The territories planned this many requests.
     Planned(u32),
     /// The territories committed a request.
@@ -1161,6 +1166,7 @@ impl Keeping {
             .and_then(|(saved, _)| territory::key(&saved.api_keys, true))
             .is_some();
         let circle = (page.center, ui.pager_keep_radius.meters());
+        let generation = ui.keep_generation();
         let (streets, territories) = (self.streets.clone(), self.territories.clone());
         let news = self.news.clone();
         let read = tokio::task::spawn_blocking(move || {
@@ -1170,7 +1176,7 @@ impl Keeping {
         tokio::spawn(async move {
             match read.await {
                 // Closed only as the loop ends, when no page is left to tell.
-                Ok(survey) => drop(news.send(KeepNews::Surveyed(survey))),
+                Ok(survey) => drop(news.send(KeepNews::Surveyed(generation, survey))),
                 Err(error) => tracing::error!(%error, "the keep survey's thread ended"),
             }
         });
@@ -1184,6 +1190,7 @@ impl Keeping {
         if self.run.is_some() {
             return;
         }
+        let center = page.center;
         let meters = ui.pager_keep_radius.meters();
         let key = (ui.keeps_territories(page) && self.territories.is_some())
             .then(|| load_saved(args).ok())
@@ -1202,7 +1209,7 @@ impl Keeping {
         if run.has_territories() {
             overlay.pause();
         }
-        ui.keep_progress(run.progress());
+        ui.keep_started(center, run.progress());
         self.run = Some(run);
     }
 
@@ -1286,13 +1293,13 @@ impl Keeping {
         overlay: &mut Overlay,
         streets: &mut Streets,
     ) -> Option<keep::End> {
-        if let KeepNews::Surveyed(survey) = said {
-            ui.surveyed(survey);
+        if let KeepNews::Surveyed(generation, survey) = said {
+            ui.surveyed(generation, survey);
             return None;
         }
         let run = self.run.as_mut()?;
         let end = match said {
-            KeepNews::Surveyed(_) => None,
+            KeepNews::Surveyed(..) => None,
             KeepNews::Planned(of) => {
                 run.planned(of);
                 None

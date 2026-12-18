@@ -898,20 +898,27 @@ fn wording_is_plain_when_keep_page_and_map_line_are_shown() {
     let size = Some((9..=14, 2_480));
     assert_eq!(wording::keep_streets(true, size.clone(), None), "streets: zoom 9-14, 2,480 tiles");
     assert_eq!(
-        wording::keep_streets(true, size.clone(), Some(1_204)),
+        wording::keep_streets(true, size.clone(), Some((1_204, 1_300))),
         "streets: zoom 9-14, 1,204 of 2,480 to fetch"
     );
     assert_eq!(
-        wording::keep_streets(true, size.clone(), Some(2_480)),
+        wording::keep_streets(true, size.clone(), Some((2_480, 2_480))),
         "streets: zoom 9-14, 2,480 tiles to fetch"
     );
     assert_eq!(
-        wording::keep_streets(true, size.clone(), Some(0)),
+        wording::keep_streets(true, size.clone(), Some((0, 0))),
         "streets: zoom 9-14, 2,480 tiles, up to date"
     );
-    assert_eq!(wording::keep_streets(false, size, Some(0)), "streets: off in Settings");
+    // Saved but not kept: a keep links them in.
+    assert_eq!(
+        wording::keep_streets(true, size.clone(), Some((0, 2_480))),
+        "streets: zoom 9-14, 0 of 2,480 to fetch"
+    );
+    assert_eq!(wording::keep_streets(false, size, Some((0, 0))), "streets: off in Settings");
     assert_eq!(wording::keep_streets(true, None, None), "streets: none to keep here");
-    let survey = |keyed, requests| Some(keep::Survey { keyed, requests, kept: None, fetch: None });
+    let survey = |keyed, requests| {
+        Some(keep::Survey { keyed, requests, kept: None, fetch: None, unkept: None })
+    };
     for (on, surveyed, said) in [
         (true, survey(true, Some(12)), "territories: 12 requests"),
         (true, survey(true, Some(1)), "territories: 1 request"),

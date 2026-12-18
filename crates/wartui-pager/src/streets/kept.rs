@@ -9,8 +9,14 @@
 //!
 //! **A keep writes to a directory of its own, and replaces the kept area only once it ends
 //! kept or stopped at the byte cap, with a tile kept** ([`promote`]). A keep that failed, was
-//! refused or was canceled leaves the area it found, so a keep cut short by a lost network costs nothing already kept. A keep killed
-//! midway leaves its directory, which the next keep removes as it begins ([`begin`]).
+//! refused or was canceled leaves the area it found, so a keep cut short by a lost network costs
+//! nothing already kept. A keep killed midway leaves its directory, which the next keep removes as
+//! it begins ([`begin`]).
+//!
+//! **The last area survives a promote that fails or is killed.** It moves aside to [`OLD`] before
+//! the keep's directory takes its place. A second rename that fails moves it back. One the app's
+//! end cuts short leaves [`OLD`] with no area, so [`recover`], at launch and as a keep begins, moves
+//! it back before anything removes a leftover.
 //!
 //! **Every write goes through the streets' generation lock** (`super::Guard`), as a save of the
 //! map's does, so turning the streets off, which deletes the whole directory, leaves no kept tile
@@ -42,13 +48,25 @@ pub fn next(root: &Path) -> PathBuf {
     root.join(NEXT)
 }
 
-/// Make ready for a keep under `root`: remove what a keep killed midway left.
+/// Make ready for a keep under `root`: put back an area a promote cut short set aside
+/// ([`recover`]), then remove what a keep killed midway left.
 ///
 /// # Errors
-/// When a leftover exists and cannot be removed.
+/// When the area cannot be put back, or a leftover exists and cannot be removed.
 pub fn begin(root: &Path) -> io::Result<()> {
+    recover(root)?;
     remove(&root.join(NEXT))?;
     remove(&root.join(OLD))
+}
+
+/// Put the kept area under `root` back where a promote cut short left it aside: [`OLD`] with no
+/// [`DIR`]. Nothing otherwise.
+///
+/// # Errors
+/// When the area set aside cannot be renamed back.
+pub fn recover(root: &Path) -> io::Result<()> {
+    let (kept, old) = (root.join(DIR), root.join(OLD));
+    if old.is_dir() && !kept.exists() { fs::rename(&old, &kept) } else { Ok(()) }
 }
 
 /// The keep under `root` ended kept or at the byte cap: its tiles become the kept area, in place
@@ -57,15 +75,27 @@ pub fn begin(root: &Path) -> io::Result<()> {
 /// # Errors
 /// When a directory cannot be renamed or removed.
 pub fn promote(root: &Path) -> io::Result<()> {
+    promote_by(root, |from, to| fs::rename(from, to))
+}
+
+/// [`promote`], renaming through `rename`, which a test fails.
+fn promote_by(root: &Path, rename: impl Fn(&Path, &Path) -> io::Result<()>) -> io::Result<()> {
     let (next, kept, old) = (root.join(NEXT), root.join(DIR), root.join(OLD));
     if !next.exists() {
         return Ok(());
     }
     remove(&old)?;
-    if kept.exists() {
-        fs::rename(&kept, &old)?;
+    let set_aside = kept.exists();
+    if set_aside {
+        rename(&kept, &old)?;
     }
-    fs::rename(&next, &kept)?;
+    if let Err(error) = rename(&next, &kept) {
+        // The last area goes back: a keep that cannot take its place costs nothing kept.
+        if set_aside {
+            fs::rename(&old, &kept)?;
+        }
+        return Err(error);
+    }
     remove(&old)
 }
 
@@ -130,5 +160,59 @@ fn remove(dir: &Path) -> io::Result<()> {
     match fs::remove_dir_all(dir) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         done => done,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+
+    /// A tile under `dir`'s area, as a keep leaves one.
+    fn tile_in(dir: &Path) -> PathBuf {
+        let tile = dir.join("8").join("1").join("2.pbf");
+        fs::create_dir_all(tile.parent().unwrap()).unwrap();
+        fs::write(&tile, b"tile").unwrap();
+        tile
+    }
+
+    #[test]
+    fn kept_promote_leaves_last_area_when_second_rename_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        tile_in(&root.join(DIR));
+        tile_in(&root.join(NEXT));
+        let renames = Cell::new(0);
+        let failing = |from: &Path, to: &Path| {
+            renames.set(renames.get() + 1);
+            if renames.get() == 2 { Err(io::ErrorKind::Other.into()) } else { fs::rename(from, to) }
+        };
+        assert!(promote_by(root, failing).is_err());
+        assert_eq!(renames.get(), 2);
+        assert_eq!(held(root).unwrap().map(|held| held.tiles), Some(1), "the last area, readable");
+        assert!(!root.join(OLD).exists());
+    }
+
+    #[test]
+    fn kept_begin_restores_last_area_when_promote_was_cut_short() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        tile_in(&root.join(OLD));
+        tile_in(&root.join(NEXT));
+        begin(root).unwrap();
+        assert_eq!(held(root).unwrap().map(|held| held.tiles), Some(1), "the area set aside");
+        assert!(!root.join(OLD).exists() && !root.join(NEXT).exists(), "leftovers removed");
+    }
+
+    #[test]
+    fn kept_recover_does_nothing_when_area_is_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        tile_in(&root.join(DIR));
+        tile_in(&root.join(OLD));
+        recover(root).unwrap();
+        assert!(root.join(OLD).exists(), "a promote's leftover, for begin to remove");
+        recover(&root.join("absent")).unwrap();
     }
 }

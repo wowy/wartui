@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use pagerctl::input::{Buttons, EventKind};
+use wartui_app::follow::{Outcome, Report};
 use wartui_app::settings::PagerKeepRadius;
 use wartui_app::territory::FetchError;
 use wartui_app::territory::step::{KeepOutcome, KeepReport};
@@ -18,7 +19,7 @@ use wartui_pager::keep::{
     StreetsPlan, StreetsReport, Survey, TILE_CAP, TerritoryOrder, ZOOMS, ended_line, keep_streets,
     started_line, streets_size, survey, territory_end,
 };
-use wartui_pager::map::{Camera, WORLD_WIDTH, World, street_zoom};
+use wartui_pager::map::{Camera, Projected, WORLD_WIDTH, World, street_zoom};
 use wartui_pager::screen::{self, Item};
 use wartui_pager::streets::{Client, Read, Streets, TileId, cache, cover, kept, mvt, read};
 use wartui_pager::territory::Overlay;
@@ -765,6 +766,12 @@ fn ui_state_says_no_position_when_a_is_held_on_home_map_with_no_fix() {
     assert_eq!(ui.hold_due(), None);
 }
 
+/// A keep from the Keep page that is up starts, as `progress`.
+fn start_keep(ui: &mut UiState, progress: Progress) {
+    let center = page_of(ui).center;
+    ui.keep_started(center, progress);
+}
+
 /// The Keep page around [`center`], as the loop surveys it: a key, 12 requests, and a keep.
 fn keep_page(keyed: bool) -> UiState {
     let mut ui = panned();
@@ -772,7 +779,10 @@ fn keep_page(keyed: bool) -> UiState {
     assert_eq!(ui.on_tick(KEEP_HOLD_MS), Effect::OpenKeep);
     let kept = KeptNow { tiles: 2_480, bytes: 31_200_000, age: Duration::from_secs(3 * 86_400) };
     let requests = keyed.then_some(12);
-    ui.surveyed(Survey { keyed, requests, kept: Some(kept), fetch: None });
+    ui.surveyed(
+        ui.keep_generation(),
+        Survey { keyed, requests, kept: Some(kept), fetch: None, unkept: None },
+    );
     ui
 }
 
@@ -878,6 +888,7 @@ fn screen_shows_keep_progress_and_cancel_when_keep_runs() {
 #[test]
 fn screen_shows_how_keep_ended_when_it_ended() {
     let mut ui = keep_page(true);
+    start_keep(&mut ui, Progress { part: Part::Streets, on: 3, of: 10 });
     ui.keep_ended(End::Unreached, 0);
     let shown = page_texts(&ui).join(" ");
     assert!(shown.contains("keep stopped: no network"), "{shown}");
@@ -964,9 +975,10 @@ fn keep_page_draws_every_line_whole_when_values_are_widest() {
     let mut lines = vec![
         wording::KEEP_TITLE.to_owned(),
         wording::keep_area(PagerKeepRadius::Large),
-        wording::keep_streets(true, Some((9..=14, TILE_CAP)), Some(TILE_CAP)),
-        wording::keep_streets(true, Some((9..=14, TILE_CAP)), Some(TILE_CAP - 1)),
-        wording::keep_streets(true, Some((9..=14, TILE_CAP)), Some(0)),
+        wording::keep_streets(true, Some((9..=14, TILE_CAP)), Some((TILE_CAP, TILE_CAP))),
+        wording::keep_streets(true, Some((9..=14, TILE_CAP)), Some((TILE_CAP - 1, TILE_CAP))),
+        wording::keep_streets(true, Some((9..=14, TILE_CAP)), Some((0, TILE_CAP))),
+        wording::keep_streets(true, Some((9..=14, TILE_CAP)), Some((0, 0))),
         wording::keep_streets(false, None, None),
         wording::keep_held(Some(worst_kept())),
         wording::keep_age(worst_kept().age),
@@ -975,9 +987,21 @@ fn keep_page_draws_every_line_whole_when_values_are_widest() {
     for (on, survey) in [
         (true, None),
         (false, None),
-        (true, Some(Survey { keyed: false, requests: None, kept: None, fetch: None })),
-        (true, Some(Survey { keyed: true, requests: Some(999), kept: None, fetch: None })),
-        (true, Some(Survey { keyed: true, requests: None, kept: None, fetch: None })),
+        (
+            true,
+            Some(Survey { keyed: false, requests: None, kept: None, fetch: None, unkept: None }),
+        ),
+        (
+            true,
+            Some(Survey {
+                keyed: true,
+                requests: Some(999),
+                kept: None,
+                fetch: None,
+                unkept: None,
+            }),
+        ),
+        (true, Some(Survey { keyed: true, requests: None, kept: None, fetch: None, unkept: None })),
     ] {
         lines.push(wording::keep_territories(on, survey));
     }
@@ -986,21 +1010,32 @@ fn keep_page_draws_every_line_whole_when_values_are_widest() {
         assert!(w <= room, "{w} px over {room}: {line}");
     }
     // Drawn, nothing is cut or dropped, whatever the keep says below the lines.
-    let survey = Survey { keyed: false, requests: None, kept: Some(worst_kept()), fetch: None };
+    let survey = Survey {
+        keyed: false,
+        requests: None,
+        kept: Some(worst_kept()),
+        fetch: None,
+        unkept: None,
+    };
     let mut states: Vec<UiState> = Vec::new();
-    for progress in every_progress_at_worst() {
+    let widest = || {
         let mut ui = keep_page(true);
-        ui.keep_progress(progress);
+        ui.pager_keep_radius = PagerKeepRadius::Large;
+        ui
+    };
+    for progress in every_progress_at_worst() {
+        let mut ui = widest();
+        start_keep(&mut ui, progress);
         states.push(ui);
     }
     for end in every_end_at_worst() {
-        let mut ui = keep_page(true);
+        let mut ui = widest();
+        start_keep(&mut ui, Progress { part: Part::Streets, on: 3, of: 10 });
         ui.keep_ended(end, 0);
         states.push(ui);
     }
     for mut ui in states {
-        ui.pager_keep_radius = PagerKeepRadius::Large;
-        ui.surveyed(survey);
+        ui.surveyed(ui.keep_generation(), survey);
         let said = ui.keeping.map_or_else(
             || wording::keep_ended(ui.keep_end.expect("an end")),
             wording::keep_progress,
@@ -1021,7 +1056,7 @@ fn ui_state_goes_back_to_map_when_a_is_pressed_on_keep_that_ended_kept() {
     ] {
         let mut ui = keep_page(true);
         let camera = page_of(&ui).map.camera;
-        ui.keep_progress(Progress { part: Part::Streets, on: 3, of: 10 });
+        start_keep(&mut ui, Progress { part: Part::Streets, on: 3, of: 10 });
         ui.keep_ended(end, 0);
         assert!(page_texts(&ui).iter().any(|text| text == wording::KEEP_OK_HINT), "{end:?}");
         assert_eq!(ui.on_button(Buttons::A, None), Effect::Redraw, "{end:?}: no keep again");
@@ -1033,7 +1068,7 @@ fn ui_state_goes_back_to_map_when_a_is_pressed_on_keep_that_ended_kept() {
 fn ui_state_starts_new_keep_when_a_is_pressed_after_keep_did_not_end_kept() {
     for end in [End::Unreached, End::Refused(Site::Streets), End::Unsaved, End::Canceled] {
         let mut ui = keep_page(true);
-        ui.keep_progress(Progress { part: Part::Streets, on: 3, of: 10 });
+        start_keep(&mut ui, Progress { part: Part::Streets, on: 3, of: 10 });
         ui.keep_ended(end, 0);
         assert!(page_texts(&ui).iter().any(|text| text == wording::KEEP_HINT), "{end:?}");
         assert_eq!(ui.on_button(Buttons::A, None), Effect::StartKeep, "{end:?}");
@@ -1043,12 +1078,15 @@ fn ui_state_starts_new_keep_when_a_is_pressed_after_keep_did_not_end_kept() {
 #[test]
 fn ui_state_offers_keep_again_when_page_opens_afresh_after_keep_ended_kept() {
     let mut ui = keep_page(true);
-    ui.keep_progress(Progress { part: Part::Streets, on: 3, of: 10 });
+    start_keep(&mut ui, Progress { part: Part::Streets, on: 3, of: 10 });
     ui.keep_ended(End::Kept { tiles: Some(816), territories: false }, 0);
     assert_eq!(ui.on_button(Buttons::B, None), Effect::Redraw);
     ui.on_input(Buttons::A, EventKind::Press, 20_000, None);
     assert_eq!(ui.on_tick(20_000 + KEEP_HOLD_MS), Effect::OpenKeep);
-    ui.surveyed(Survey { keyed: true, requests: Some(0), kept: None, fetch: None });
+    ui.surveyed(
+        ui.keep_generation(),
+        Survey { keyed: true, requests: Some(0), kept: None, fetch: None, unkept: None },
+    );
     assert!(page_texts(&ui).iter().any(|text| text == wording::KEEP_HINT));
     assert_eq!(ui.on_button(Buttons::A, None), Effect::StartKeep);
 }
@@ -1232,7 +1270,16 @@ fn ui_state_goes_back_to_map_when_a_is_pressed_on_keep_that_is_up_to_date() {
     let mut ui = keep_page(true);
     let camera = page_of(&ui).map.camera;
     let kept = KeptNow { tiles: 816, bytes: 19_400_000, age: Duration::from_secs(3_600) };
-    ui.surveyed(Survey { keyed: true, requests: Some(0), kept: Some(kept), fetch: Some(0) });
+    ui.surveyed(
+        ui.keep_generation(),
+        Survey {
+            keyed: true,
+            requests: Some(0),
+            kept: Some(kept),
+            fetch: Some(0),
+            unkept: Some(0),
+        },
+    );
     let shown = page_texts(&ui);
     assert!(shown.iter().any(|text| text.ends_with("tiles, up to date")), "{shown:?}");
     assert!(shown.iter().any(|text| text == wording::KEEP_OK_HINT), "{shown:?}");
@@ -1241,8 +1288,168 @@ fn ui_state_goes_back_to_map_when_a_is_pressed_on_keep_that_is_up_to_date() {
     // A street tile or a territory request due offers a keep.
     for (requests, fetch) in [(Some(0), Some(3)), (Some(2), Some(0)), (Some(0), None)] {
         let mut ui = keep_page(true);
-        ui.surveyed(Survey { keyed: true, requests, kept: Some(kept), fetch });
+        ui.surveyed(
+            ui.keep_generation(),
+            Survey { keyed: true, requests, kept: Some(kept), fetch, unkept: fetch },
+        );
         assert!(page_texts(&ui).iter().any(|text| text == wording::KEEP_HINT), "{fetch:?}");
         assert_eq!(ui.on_button(Buttons::A, None), Effect::StartKeep, "{requests:?} {fetch:?}");
+    }
+}
+
+#[test]
+fn keep_streets_never_passes_byte_cap_when_last_tile_is_larger() {
+    let (small, large) = (gzipped(&street_tile(5, false)), gzipped(&street_tile(6, true)));
+    let (s, l) = (small.len() as u64, large.len() as u64);
+    assert!(l > s, "the dense tile is the larger");
+    // Room for two small tiles and more than a third, but not the large one: the check before
+    // the third passes by the largest so far, and only its size says it does not fit.
+    let cap = 3 * s + (l - s) / 2;
+    let plan = small_plan();
+    let of = u32::try_from(plan.tiles().len()).unwrap();
+    let third = plan.tiles()[2];
+    let gz = |body: &Vec<u8>| -> Response {
+        ("200 OK", "Content-Type: application/x-protobuf\r\n".to_owned(), body.clone())
+    };
+    // Fetched: the large tile arrives third.
+    let (base, server) = serve(|base| {
+        let json = ("200 OK", "Content-Type: application/json\r\n".to_owned(), tilejson(base));
+        vec![json, gz(&small), gz(&small), gz(&large)]
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let root = root_in(&dir);
+    let streets = Streets::new(true);
+    let (fetched, _) = ask(small_plan(), &streets);
+    let report =
+        keep_streets(&root, &Client::new(&base), &fetched, (cap, SystemTime::now()), |_, _| {});
+    server.join().unwrap();
+    assert_eq!(report.end, End::Capped { tiles: 2, of }, "fetched");
+    assert_eq!(report.bytes, 2 * s, "fetched");
+    assert!(!cache::path(&kept::dir(&root), third).exists(), "fetched: dropped, not saved");
+    assert!(kept::held(&root).unwrap().expect("held").bytes <= cap, "fetched");
+
+    // Reused: the large tile is the third held.
+    let dir = tempfile::tempdir().unwrap();
+    let root = root_in(&dir);
+    let now = SystemTime::now();
+    for (at, &tile) in plan.tiles().iter().enumerate() {
+        let body = if at == 2 { &large } else { &small };
+        cache::save(&root, tile, body, now).unwrap();
+    }
+    let (base, server) = silent();
+    let (reused, _) = ask(small_plan(), &streets);
+    let report = keep_streets(&root, &Client::new(&base), &reused, (cap, now), |_, _| {});
+    assert!(server.join().unwrap().is_empty());
+    assert_eq!(report.end, End::Capped { tiles: 2, of }, "reused");
+    assert_eq!(report.bytes, 2 * s, "reused");
+    assert!(!cache::path(&kept::dir(&root), third).exists(), "reused: not linked");
+}
+
+/// Back from the Keep page, pan the map at `at_ms`, and open Keep around the new center.
+fn reopen_elsewhere(ui: &mut UiState, at_ms: u64) {
+    let before = page_of(ui).center;
+    assert_eq!(ui.on_button(Buttons::B, None), Effect::Redraw);
+    assert_eq!(ui.on_input(Buttons::LEFT, EventKind::Press, at_ms, None), Effect::Redraw);
+    ui.on_input(Buttons::LEFT, EventKind::Release, at_ms + 50, None);
+    ui.on_input(Buttons::A, EventKind::Press, at_ms + 100, None);
+    assert_eq!(ui.on_tick(at_ms + 100 + KEEP_HOLD_MS), Effect::OpenKeep);
+    assert_ne!(page_of(ui).center, before, "another center");
+}
+
+/// A survey with street tiles and no territory request due.
+const fn due_survey() -> Survey {
+    Survey { keyed: true, requests: Some(0), kept: None, fetch: Some(5), unkept: Some(5) }
+}
+
+#[test]
+fn ui_state_offers_own_keep_when_keep_ended_for_another_center() {
+    // Ended before the page opened, or while it was up after opening mid-keep.
+    for running in [false, true] {
+        let mut ui = keep_page(true);
+        start_keep(&mut ui, Progress { part: Part::Streets, on: 3, of: 10 });
+        let kept = End::Kept { tiles: Some(816), territories: true };
+        if !running {
+            ui.keep_ended(kept, 0);
+        }
+        reopen_elsewhere(&mut ui, 20_000);
+        ui.surveyed(ui.keep_generation(), due_survey());
+        if running {
+            let shown = page_texts(&ui);
+            assert!(shown.iter().any(|text| text == "keeping for offline: 3 of 10"), "{shown:?}");
+            assert!(shown.iter().any(|text| text == wording::KEEP_CANCEL_HINT), "{shown:?}");
+            ui.keep_ended(kept, 30_000);
+        }
+        let shown = page_texts(&ui);
+        assert!(shown.iter().any(|text| text == wording::KEEP_HINT), "{running}: {shown:?}");
+        assert!(!shown.join(" ").contains("kept for offline"), "{running}: {shown:?}");
+        assert_eq!(ui.on_button(Buttons::A, None), Effect::StartKeep, "{running}");
+    }
+}
+
+#[test]
+fn ui_state_drops_survey_when_it_was_read_for_an_earlier_page() {
+    let mut ui = keep_page(true);
+    let earlier = ui.keep_generation();
+    reopen_elsewhere(&mut ui, 20_000);
+    ui.surveyed(earlier, due_survey());
+    assert_eq!(page_of(&ui).survey, None, "read for the page before");
+    ui.surveyed(ui.keep_generation(), due_survey());
+    assert_eq!(page_of(&ui).survey, Some(due_survey()));
+}
+
+#[test]
+fn ui_state_starts_nothing_when_a_is_pressed_before_survey_is_read() {
+    let mut ui = panned();
+    ui.on_input(Buttons::A, EventKind::Press, 0, None);
+    assert_eq!(ui.on_tick(KEEP_HOLD_MS), Effect::OpenKeep);
+    ui.on_input(Buttons::A, EventKind::Release, KEEP_HOLD_MS + 10, None);
+    assert!(page_texts(&ui).iter().any(|text| text == wording::KEEP_NOTHING_HINT));
+    assert_eq!(ui.on_button(Buttons::A, None), Effect::None, "the page does not know the key yet");
+    assert!(matches!(ui.screen, Screen::Keep(_)));
+    ui.surveyed(ui.keep_generation(), due_survey());
+    assert_eq!(ui.on_button(Buttons::A, None), Effect::StartKeep);
+}
+
+#[test]
+fn ui_state_offers_keep_when_plan_is_saved_but_not_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = root_in(&dir);
+    let now = SystemTime::now();
+    let count = u32::try_from(hold_plan(&root, now).len()).unwrap();
+    let surveyed = survey(Some(&root), None, (center(), SMALL_RADIUS), false, now);
+    assert_eq!((surveyed.fetch, surveyed.unkept), (Some(0), Some(count)), "saved, not kept");
+    let mut ui = keep_page(false);
+    ui.surveyed(ui.keep_generation(), Survey { fetch: Some(0), unkept: Some(983), ..surveyed });
+    let shown = page_texts(&ui);
+    assert!(shown.iter().any(|text| text.ends_with(" 0 of 983 to fetch")), "{shown:?}");
+    assert!(shown.iter().any(|text| text == wording::KEEP_HINT), "{shown:?}");
+    assert_eq!(ui.on_button(Buttons::A, None), Effect::StartKeep, "links them in");
+    // Kept: the kept area holds the plan.
+    hold_plan(&kept::dir(&root), now);
+    let surveyed = survey(Some(&root), None, (center(), SMALL_RADIUS), false, now);
+    assert_eq!((surveyed.fetch, surveyed.unkept), (Some(0), Some(0)));
+}
+
+#[test]
+fn ui_state_shows_follower_report_when_back_from_keep_on_finished_capture() {
+    let read = Report { epoch: 3, outcome: Outcome::Read { total_aps: 9, positioned: true } };
+    for ok in [false, true] {
+        let mut ui =
+            UiState::at(Screen::Map(Box::new(MapScreen::saved(crate::common::capture_rows(2), 0))));
+        ui.bound(Projected::of(&crate::common::drive(40), None).extent());
+        ui.reading(3);
+        ui.on_input(Buttons::A, EventKind::Press, 0, None);
+        assert_eq!(ui.on_tick(KEEP_HOLD_MS), Effect::OpenKeep);
+        assert!(!ui.followed(read), "not on the map");
+        if ok {
+            let done =
+                Survey { fetch: Some(0), unkept: Some(0), requests: Some(0), ..due_survey() };
+            ui.surveyed(ui.keep_generation(), done);
+            assert_eq!(ui.on_button(Buttons::A, None), Effect::Redraw, "ok");
+        } else {
+            assert_eq!(ui.on_button(Buttons::B, None), Effect::Redraw);
+        }
+        let Screen::Map(map) = &ui.screen else { panic!("the map") };
+        assert_eq!(map.read, Some(read.outcome), "{ok}: the report that came");
     }
 }
