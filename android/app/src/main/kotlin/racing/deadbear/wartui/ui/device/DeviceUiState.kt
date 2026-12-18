@@ -85,9 +85,10 @@ sealed interface DeviceUiState {
 }
 
 /**
- * The device settings sheet: the bonds the device holds, and ALLOW A NEW PAIRING with the model's
- * [lock] on it. The button reads the window's countdown while [pairing] is open. [pairingOffered]
- * is the model's: whether this phone's link lets it open the window at all.
+ * The device settings sheet: the bonds the device holds, ALLOW A NEW PAIRING with the model's
+ * [lock] on it, and FORGET ALL PAIRINGS with the model's [forgetLock]. The button reads the
+ * window's countdown while [pairing] is open. [pairingOffered] is the model's: whether this phone's
+ * link lets it open the window at all. FORGET ALL PAIRINGS shows on every link.
  */
 @Immutable
 data class DeviceSettingsShown(
@@ -96,6 +97,7 @@ data class DeviceSettingsShown(
     val pairing: PairingShown,
     val lock: TextLine?,
     val pairingOffered: Boolean,
+    val forgetLock: TextLine?,
 ) {
     /** Whether ALLOW A NEW PAIRING takes a tap: only where offered, with the window closed and no lock. */
     val pairingTakesTap: Boolean get() = pairingOffered && pairing == PairingShown.Closed && lock == null
@@ -171,4 +173,9 @@ sealed interface Confirming {
 
     /** Stop the update running. */
     data object StopUpdate : Confirming
+
+    /** Forget every pairing the device keeps: the model's question first, then what follows over the link held. */
+    data class ForgetPairings(
+        val lines: List<TextLine>,
+    ) : Confirming
 }

@@ -23,14 +23,17 @@ import racing.deadbear.wartui.ui.kit.WartuiSheetContent
 import racing.deadbear.wartui.ui.kit.Tone as KitTone
 
 /**
- * The device settings sheet, which the gear on the device's card opens: the bonds the device holds
- * and ALLOW A NEW PAIRING, which opens its pairing window. What the device keeps for itself lives
- * here, apart from the glance readings on the card.
+ * The device settings sheet, which the gear on the device's card opens: the bonds the device holds,
+ * ALLOW A NEW PAIRING, which opens its pairing window, and FORGET ALL PAIRINGS, which asks first.
+ * What the device keeps for itself lives here, apart from the glance readings on the card.
  *
  * Where the model does not offer pairing, a hint takes the button's place. Over Bluetooth this
  * phone holds the device's one connection, and the device advertises to nobody while it does, so
  * a window this phone opened would let nobody in. Once this phone has let go, a power-cycle opens
  * the window.
+ *
+ * FORGET ALL PAIRINGS shows on every link, drawn as a wipe is: every phone and computer paired with
+ * the device must pair again. Its confirmation says what follows over the link held.
  *
  * It has no close button: a swipe, back or a tap outside calls [onDismiss].
  */
@@ -38,10 +41,11 @@ import racing.deadbear.wartui.ui.kit.Tone as KitTone
 fun DeviceSettingsSheet(
     settings: DeviceSettingsShown,
     onAllowPairing: () -> Unit,
+    onForgetPairings: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     WartuiSheet(onDismiss = onDismiss) {
-        SettingsBody(settings, onAllowPairing)
+        SettingsBody(settings, onAllowPairing, onForgetPairings)
     }
 }
 
@@ -50,10 +54,11 @@ fun DeviceSettingsSheet(
 internal fun DeviceSettingsContent(
     settings: DeviceSettingsShown,
     onAllowPairing: () -> Unit,
+    onForgetPairings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     WartuiSheetContent(modifier = modifier) {
-        SettingsBody(settings, onAllowPairing)
+        SettingsBody(settings, onAllowPairing, onForgetPairings)
     }
 }
 
@@ -61,6 +66,7 @@ internal fun DeviceSettingsContent(
 private fun ColumnScope.SettingsBody(
     settings: DeviceSettingsShown,
     onAllowPairing: () -> Unit,
+    onForgetPairings: () -> Unit,
 ) {
     TitledBox(title = stringResource(R.string.device_settings_title), modifier = Modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -70,6 +76,7 @@ private fun ColumnScope.SettingsBody(
             } else {
                 StatusLine(stringResource(R.string.device_pairing_power_cycle), KitTone.Hint, maxLines = Int.MAX_VALUE)
             }
+            ForgetAction(settings.forgetLock, onForgetPairings)
         }
     }
 }
@@ -91,14 +98,36 @@ private fun PairingAction(
     StatusLine(stringResource(R.string.device_pairing_explained), KitTone.Hint, maxLines = Int.MAX_VALUE)
 }
 
+@Composable
+private fun ForgetAction(
+    lock: TextLine?,
+    onForgetPairings: () -> Unit,
+) {
+    BlockButton(
+        text = stringResource(R.string.device_forget_pairings),
+        onClick = onForgetPairings,
+        destructive = true,
+        enabled = lock == null,
+    )
+    lock?.let { StatusLine(it, maxLines = Int.MAX_VALUE) }
+    StatusLine(stringResource(R.string.device_forget_pairings_explained), KitTone.Hint, maxLines = Int.MAX_VALUE)
+}
+
 // Previews: the lines are sample text, not the core's wording.
 
 private val SampleSettings =
-    DeviceSettingsShown(bonds = 2u, bondsMax = 4u, pairing = PairingShown.Closed, lock = null, pairingOffered = true)
+    DeviceSettingsShown(
+        bonds = 2u,
+        bondsMax = 4u,
+        pairing = PairingShown.Closed,
+        lock = null,
+        pairingOffered = true,
+        forgetLock = null,
+    )
 
 @Composable
 private fun SettingsPreview(settings: DeviceSettingsShown) {
-    PreviewFrame { DeviceSettingsContent(settings = settings, onAllowPairing = {}) }
+    PreviewFrame { DeviceSettingsContent(settings = settings, onAllowPairing = {}, onForgetPairings = {}) }
 }
 
 @Preview(widthDp = 360)
@@ -134,5 +163,6 @@ private fun DeviceSettingsUntilBondedPreview() {
 @Preview(widthDp = 360)
 @Composable
 private fun DeviceSettingsLinkDownPreview() {
-    SettingsPreview(SampleSettings.copy(lock = TextLine("link down", Tone.HINT)))
+    val down = TextLine("link down", Tone.HINT)
+    SettingsPreview(SampleSettings.copy(lock = down, forgetLock = down))
 }

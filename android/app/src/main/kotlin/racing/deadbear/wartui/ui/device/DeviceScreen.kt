@@ -75,6 +75,8 @@ data class DeviceActions(
     val onOpenPairing: () -> Unit,
     val onOpenSettings: () -> Unit,
     val onCloseSettings: () -> Unit,
+    val onForgetPairings: () -> Unit,
+    val onConfirmForgetPairings: () -> Unit,
     val onPickTile: (UByte) -> Unit,
     val onPowerCycle: () -> Unit,
     val onConfirmPowerCycle: () -> Unit,
@@ -399,13 +401,18 @@ private fun Settings(
     actions: DeviceActions,
 ) {
     if (LocalInspectionMode.current) {
-        DeviceSettingsContent(settings = settings, onAllowPairing = actions.onOpenPairing)
+        DeviceSettingsContent(settings = settings, onAllowPairing = actions.onOpenPairing, onForgetPairings = actions.onForgetPairings)
     } else {
-        DeviceSettingsSheet(settings = settings, onAllowPairing = actions.onOpenPairing, onDismiss = actions.onCloseSettings)
+        DeviceSettingsSheet(
+            settings = settings,
+            onAllowPairing = actions.onOpenPairing,
+            onForgetPairings = actions.onForgetPairings,
+            onDismiss = actions.onCloseSettings,
+        )
     }
 }
 
-/** The confirmation that is up. Each line of an update's is the model's. */
+/** The confirmation that is up. Each line of an update's, and of FORGET ALL PAIRINGS', is the model's. */
 @Composable
 private fun Confirmation(
     confirming: Confirming,
@@ -441,6 +448,23 @@ private fun Confirmation(
                 onYes = actions.onConfirmStopUpdate,
                 onNo = actions.onCancelConfirm,
             )
+        }
+
+        is Confirming.ForgetPairings -> {
+            // The model always gives the question first.
+            Confirm(
+                line =
+                    confirming.lines
+                        .firstOrNull()
+                        ?.text
+                        .orEmpty(),
+                onYes = actions.onConfirmForgetPairings,
+                onNo = actions.onCancelConfirm,
+                yes = stringResource(R.string.device_forget_pairings_yes),
+                destructive = true,
+            ) {
+                confirming.lines.drop(1).forEach { StatusLine(it, maxLines = Int.MAX_VALUE) }
+            }
         }
     }
 }
@@ -603,20 +627,22 @@ private fun Confirm(
     line: String,
     onYes: () -> Unit,
     onNo: () -> Unit,
+    yes: String = stringResource(R.string.confirm_yes),
+    destructive: Boolean = false,
     detail: @Composable ColumnScope.() -> Unit = {},
 ) {
     if (LocalInspectionMode.current) {
         ConfirmSheetContent(
             line = line,
-            yes = stringResource(R.string.confirm_yes),
+            yes = yes,
             no = stringResource(R.string.confirm_no),
-            destructive = false,
+            destructive = destructive,
             onYes = onYes,
             onNo = onNo,
             detail = detail,
         )
     } else {
-        ConfirmSheet(line = line, onYes = onYes, onNo = onNo, detail = detail)
+        ConfirmSheet(line = line, onYes = onYes, onNo = onNo, yes = yes, destructive = destructive, detail = detail)
     }
 }
 
@@ -647,6 +673,8 @@ private val NoActions =
         onOpenPairing = {},
         onOpenSettings = {},
         onCloseSettings = {},
+        onForgetPairings = {},
+        onConfirmForgetPairings = {},
         onPickTile = {},
         onPowerCycle = {},
         onConfirmPowerCycle = {},
@@ -695,6 +723,8 @@ private val SampleCard =
         pairing = PairingShown.Closed,
         pairingLock = null,
         pairingOffered = true,
+        forgetLock = null,
+        forgetConfirm = emptyList(),
     )
 
 private fun sampleNode(
@@ -1073,9 +1103,41 @@ private fun DeviceSettingsOpenPreview() {
                     SampleCard.pairing,
                     SampleCard.pairingLock,
                     SampleCard.pairingOffered,
+                    SampleCard.forgetLock,
                 ),
         ),
     )
+}
+
+private const val SAMPLE_FORGET_BLUETOOTH =
+    "this phone's link will end. to reconnect, forget the device in Bluetooth settings, " +
+        "then connect and accept the pairing request."
+
+private const val SAMPLE_FORGET_USB =
+    "every phone and computer paired with this device, this one included, must forget it " +
+        "in its Bluetooth settings and pair again."
+
+/** FORGET ALL PAIRINGS' confirmation over [card]'s link, with [follows] under its question. */
+@Composable
+private fun ForgetConfirmPreview(
+    card: BridgeCard,
+    vararg follows: String,
+) {
+    val lines = listOf(line("forget every pairing?")) + follows.map { line(it, CoreTone.WARNING) }
+    DevicePreview(SampleConnected.copy(card = card, confirming = Confirming.ForgetPairings(lines)))
+}
+
+// Tall enough for the whole sheet, which a preview draws under the screen.
+@Preview(widthDp = 411, heightDp = 1300)
+@Composable
+private fun DeviceForgetConfirmOverBluetoothPreview() {
+    ForgetConfirmPreview(SampleCard, SAMPLE_FORGET_BLUETOOTH, "every other phone and computer must do the same.")
+}
+
+@Preview(widthDp = 411, heightDp = 1300)
+@Composable
+private fun DeviceForgetConfirmOverUsbPreview() {
+    ForgetConfirmPreview(SampleCard.copy(link = line("usb", CoreTone.OK)), SAMPLE_FORGET_USB)
 }
 
 private const val SAMPLE_WARNING =
