@@ -9,11 +9,13 @@
 //! **It reads and asks only while a Map is up and `[pager] streets` is not `false`.** Turned off,
 //! it drops what it holds, and the loop deletes the saved tiles ([`clear`]).
 //!
-//! **A read tries the saved tiles, then the streets kept for offline use** ([`kept`]), so a tile
-//! the map fetched since a keep draws first, and a kept tile draws with no network. A saved copy
-//! that does not read or decode passes to the kept copy, so a broken file never hides a good one. A kept tile is
-//! no tile missing, so the map asks for it only once it is past [`cache::REFRESH_AGE`], and then
-//! saves the answer in the cache, leaving the kept area as the keep left it.
+//! **A read tries the saved tiles, then each area kept for offline use, newest first** ([`kept`]),
+//! so a tile the map fetched since a keep draws first, a newer keep's copy before an older one's,
+//! and a kept tile draws with no network. Finding the areas lists `kept/` and reads each record, at
+//! most `wartui_app::openfreemap::KEPT_AREAS` small files. A copy that does not read or decode
+//! passes to the next, so a broken file never hides a good one. A kept tile is no tile missing, so
+//! the map asks for it only once it is past [`cache::REFRESH_AGE`], and then saves the answer in
+//! the cache, leaving the kept areas as the keeps left them.
 //!
 //! **A save never outlives the clear that follows it.** A fetch runs on its own thread, and may be
 //! past its cancel check as the streets turn off. So the saved tiles have a generation
@@ -21,7 +23,7 @@
 //! lock: a save from an earlier generation drops its tile, and the first save of a new generation
 //! finishes a clear not yet run before it writes. So no tile from before the switch stays, and none
 //! fetched after a quick off and on is lost to the clear. A keep for offline writes its tiles
-//! through the same lock ([`Guard`]), so the clear takes the kept area too, and a keep still
+//! through the same lock ([`Guard`]), so the clear takes the kept areas too, and a keep still
 //! running leaves nothing behind it.
 //!
 //! **The saved tiles' cap, `[pager] saved-streets`, sits beside that lock** ([`Writes`]), so every
@@ -314,8 +316,8 @@ impl Streets {
         })
     }
 
-    /// A keep for offline ended with tiles kept: the tiles known missing are read again, since the
-    /// kept area may hold them now.
+    /// A keep for offline ended with tiles kept, or an area was removed: the tiles known missing are
+    /// read again, as the kept areas hold them now.
     pub fn forget_missing(&mut self) {
         self.missing.clear();
     }
@@ -523,14 +525,19 @@ impl Streets {
     }
 }
 
-/// Read `tile` from the saved tiles in `dir` as of `now`, else from the streets kept for offline
-/// use under it, and decode it. Blocking. A copy that cannot be read or decoded counts as missing,
-/// so the kept copy draws in its place, or with none a fetch replaces it; the failure is logged by
-/// its kind, without the tile.
+/// Read `tile` from the saved tiles in `dir` as of `now`, else from the areas kept for offline use
+/// under it, newest first, and decode it. Blocking. A copy that cannot be read or decoded counts as
+/// missing, so the next copy draws in its place, or with none a fetch replaces it; the failure is
+/// logged by its kind, without the tile.
 #[must_use]
 pub fn read(dir: &Path, tile: TileId, now: SystemTime) -> Read {
     let began = Instant::now();
-    for from in [dir.to_path_buf(), kept::dir(dir)] {
+    let areas = kept::listed(dir).unwrap_or_else(|error| {
+        tracing::warn!(kind = %error.kind(), "listing the streets kept for offline use");
+        Vec::new()
+    });
+    let froms = areas.into_iter().map(|(id, _)| kept::area_dir(dir, id));
+    for from in std::iter::once(dir.to_path_buf()).chain(froms) {
         let (bytes, stale) = match cache::load(&from, tile, now) {
             Ok(cache::Cached::Found { bytes, stale }) => (bytes, stale),
             Ok(cache::Cached::Missing) => continue,

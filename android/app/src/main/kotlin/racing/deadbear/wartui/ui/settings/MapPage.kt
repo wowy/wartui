@@ -2,17 +2,30 @@ package racing.deadbear.wartui.ui.settings
 
 import androidx.activity.compose.LocalActivity
 import androidx.annotation.StringRes
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -22,6 +35,7 @@ import racing.deadbear.wartui.core.KeepChoice
 import racing.deadbear.wartui.core.KeepProgress
 import racing.deadbear.wartui.core.KeepRadius
 import racing.deadbear.wartui.core.RefreshAge
+import racing.deadbear.wartui.core.StreetsArea
 import racing.deadbear.wartui.core.StreetsChoice
 import racing.deadbear.wartui.core.StreetsKeepModel
 import racing.deadbear.wartui.core.TerritoryModel
@@ -62,6 +76,9 @@ data class MapPageActions(
     val onRefreshStreets: () -> Unit,
     val onCancelStreets: () -> Unit,
     val onStreetsKeepShown: (Boolean) -> Unit,
+    val onRemoveArea: (StreetsArea) -> Unit,
+    val onConfirmRemove: () -> Unit,
+    val onCancelRemove: () -> Unit,
 )
 
 /**
@@ -75,10 +92,13 @@ data class MapPageActions(
  * core's. Its size counts the kept streets too, which CLEAR deletes with the saved ones.
  *
  * The streets' keep for offline follows CLEAR, while the streets are on: how far around the
- * phone, what a keep there takes, and REFRESH, which asks the core to keep the streets there, or
- * CANCEL while one waits or runs. Its distances, its estimates, its progress, how it ended and
- * what the phone holds are the core's words. It is apart from the territories' keep: another site,
- * other limits, and a radius of its own.
+ * phone, what a keep there takes and does to the areas kept, and REFRESH, which asks the core to
+ * keep the streets there, or CANCEL while one waits or runs. Under them come the areas' total and
+ * a row for each area with REMOVE, which asks first, as [MapPageState.removeConfirm] says, and
+ * takes no tap while a keep waits or runs. While a removal runs ([MapPageState.removing]) REFRESH
+ * and every REMOVE take none. Its distances, its estimates, its progress, how it
+ * ended and each area's line are the core's words. It is apart from the territories' keep: another
+ * site, other limits, and a radius of its own.
  *
  * The territories box holds the switch, refresh after, and what [territory] says: the data's
  * age, what is in the way, and CANCEL while a fetch runs. Refresh after shows with the switch off
@@ -104,7 +124,30 @@ fun MapPage(
     // Until the saved values are read, the rows show the defaults, dim, and take no tap.
     val shown = prefs ?: PhonePrefsState()
     val loaded = prefs != null
-    SettingsPage(title = stringResource(R.string.map_title), onBack = onBack, modifier = modifier) {
+    Box(modifier = modifier.fillMaxSize()) {
+        MapPageBody(shown, loaded, page, territory, streets, actions, onBack)
+        page.removeConfirm?.let { area ->
+            DestructiveConfirm(
+                line = stringResource(R.string.map_streets_remove_confirm),
+                onYes = actions.onConfirmRemove,
+                onNo = actions.onCancelRemove,
+                modifier = Modifier.align(Alignment.BottomCenter),
+            ) { StatusLine(area.line, maxLines = Int.MAX_VALUE) }
+        }
+    }
+}
+
+@Composable
+private fun MapPageBody(
+    shown: PhonePrefsState,
+    loaded: Boolean,
+    page: MapPageState,
+    territory: TerritoryModel,
+    streets: StreetsKeepModel,
+    actions: MapPageActions,
+    onBack: () -> Unit,
+) {
+    SettingsPage(title = stringResource(R.string.map_title), onBack = onBack) {
         SwitchRow(
             label = stringResource(R.string.settings_streets),
             on = shown.streetsOnMap,
@@ -134,7 +177,7 @@ fun MapPage(
             )
         }
         BlockButton(text = stringResource(R.string.map_clear), onClick = actions.onClear, enabled = !page.clearing)
-        StreetsKeep(shown, loaded, streets, actions)
+        StreetsKeep(shown, loaded, page.removing, streets, actions)
         SwitchRow(
             label = stringResource(R.string.map_errors),
             on = shown.mapErrorsLogged,
@@ -221,6 +264,7 @@ private fun KeepForOffline(
 private fun StreetsKeep(
     prefs: PhonePrefsState,
     loaded: Boolean,
+    removing: Boolean,
     streets: StreetsKeepModel,
     actions: MapPageActions,
 ) {
@@ -238,14 +282,57 @@ private fun StreetsKeep(
     streetsEstimate(streets, prefs.streetsKeepRadius)?.let {
         Text(text = it, color = WartuiTheme.colors.hint, style = WartuiTheme.type.body)
     }
+    keep.next?.let { StatusLine(it, maxLines = Int.MAX_VALUE) }
     Summary(R.string.map_streets_keep_summary)
     if (keep.offersRefresh) {
-        BlockButton(text = stringResource(R.string.map_keep_refresh), onClick = actions.onRefreshStreets, enabled = loaded)
+        BlockButton(
+            text = stringResource(R.string.map_keep_refresh),
+            onClick = actions.onRefreshStreets,
+            enabled = loaded && !removing,
+        )
     }
     if (keep.offersCancel) {
         BlockButton(text = stringResource(R.string.map_territories_cancel), onClick = actions.onCancelStreets)
     }
     keep.lines.forEach { StatusLine(it, maxLines = Int.MAX_VALUE) }
+    keep.total?.let { StatusLine(it, maxLines = Int.MAX_VALUE) }
+    keep.areas.forEach { area ->
+        key(area.id) { AreaRow(area, enabled = keep.offersRemove && !removing, onRemove = { actions.onRemoveArea(area) }) }
+    }
+}
+
+/** One kept area: the core's line, which wraps, beside its REMOVE, dim and deaf while [enabled] is false. */
+@Composable
+private fun AreaRow(
+    area: StreetsArea,
+    enabled: Boolean,
+    onRemove: () -> Unit,
+) {
+    val colors = WartuiTheme.colors
+    val ink = if (enabled) colors.text else colors.dim
+    Row(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        StatusLine(area.line, modifier = Modifier.weight(1f), maxLines = Int.MAX_VALUE)
+        val description = stringResource(R.string.map_streets_remove_description, area.line.text)
+        Box(
+            modifier =
+                Modifier
+                    .heightIn(min = 48.dp)
+                    .border(WartuiTheme.rule, ink, WartuiTheme.shape)
+                    .clickable(enabled = enabled, onClick = onRemove)
+                    .clearAndSetSemantics {
+                        contentDescription = description
+                        role = Role.Button
+                        if (!enabled) disabled()
+                    }.padding(horizontal = 12.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(text = stringResource(R.string.map_streets_remove), color = ink, style = WartuiTheme.type.body)
+        }
+    }
 }
 
 /**
@@ -335,6 +422,9 @@ private val NoMapActions =
         onRefreshStreets = {},
         onCancelStreets = {},
         onStreetsKeepShown = {},
+        onRemoveArea = {},
+        onConfirmRemove = {},
+        onCancelRemove = {},
     )
 
 /** A preview's territory model in [state]. The lines are sample text, not the core's wording. */
@@ -372,13 +462,15 @@ private val SampleRadii =
 
 private val TerritoryOff = sampleTerritory(TerritoryState.OFF)
 
-/** A preview's streets keep. The lines are sample text, not the core's wording. */
+/** A preview's streets keep. The lines are sample text, not the core's wording, and name no place. */
 internal fun sampleStreets(
     radii: List<StreetsChoice> = SampleStreetsRadii,
     progress: KeepProgress? = null,
     told: TextLine? = null,
-    held: TextLine? = null,
-) = StreetsKeepModel(radii = radii, progress = progress, told = told, held = held, order = null)
+    total: TextLine? = null,
+    areas: List<StreetsArea> = emptyList(),
+    next: TextLine? = null,
+) = StreetsKeepModel(radii = radii, progress = progress, told = told, total = total, areas = areas, next = next, order = null)
 
 private val SampleStreetsRadii =
     listOf(
@@ -570,11 +662,14 @@ private fun MapPageKeepNoPositionPreview() {
 
 /** The streets on, with the streets keep as [streets]. */
 @Composable
-private fun StreetsPreview(streets: StreetsKeepModel) {
+private fun StreetsPreview(
+    streets: StreetsKeepModel,
+    page: MapPageState = MapPageState(saved = 13_002_342),
+) {
     PreviewFrame {
         MapPage(
             prefs = PhonePrefsState(streetsKeepRadius = KeepRadius.MEDIUM),
-            page = MapPageState(saved = 13_002_342),
+            page = page,
             territory = TerritoryOff,
             streets = streets,
             actions = NoMapActions,
@@ -583,12 +678,38 @@ private fun StreetsPreview(streets: StreetsKeepModel) {
     }
 }
 
-private val SampleHeld = TextLine("streets kept for offline: 2,288 tiles to zoom 10, 31.2 MB", Tone.HINT)
+private val SampleAreas =
+    listOf(
+        "kept 3 hours ago, 100 mi, 2,288 tiles to zoom 10, 31.2 MB, here",
+        "kept 3 days ago, 50 mi, 2,475 tiles to zoom 13, 31.2 MB, 120 mi away",
+        "kept 9 days ago, 250 mi, 1,904 of 2,890 tiles to zoom 9, 49.9 MB, 310 mi away",
+        "kept 12 days ago, 50 mi, 2,310 tiles to zoom 11, 38.6 MB, 85 mi away",
+        "kept 41 days ago, 100 mi, 2,288 tiles to zoom 10, 27.5 MB, 640 mi away",
+    ).mapIndexed { index, line -> StreetsArea(id = (index + 1).toULong(), line = TextLine(line, Tone.HINT)) }
+
+/** The first [count] of the sample areas, newest first, with their total. */
+private fun sampleKept(
+    count: Int,
+    total: String,
+    next: String? = "a keep here replaces the area kept 3 hours ago",
+    progress: KeepProgress? = null,
+    told: TextLine? = null,
+) = sampleStreets(
+    progress = progress,
+    told = told,
+    total = TextLine(total, Tone.HINT),
+    areas = SampleAreas.take(count),
+    next = next?.let { TextLine(it, Tone.HINT) },
+)
+
+private val ThreeKept = "3 of 5 areas kept for offline, 112.3 MB"
+
+private val OneKept = "1 of 5 areas kept for offline, 31.2 MB"
 
 @Preview(widthDp = 411, heightDp = 1200)
 @Composable
 private fun MapPageStreetsIdlePreview() {
-    StreetsPreview(sampleStreets())
+    StreetsPreview(sampleStreets(next = TextLine("a keep here adds an area", Tone.HINT)))
 }
 
 @Preview(widthDp = 411, heightDp = 1200)
@@ -621,11 +742,12 @@ private fun MapPageStreetsStartingPreview() {
     StreetsPreview(sampleStreets(progress = KeepProgress(on = 0u, of = 0u, line = "starting")))
 }
 
-@Preview(widthDp = 411, heightDp = 1200)
+// A keep runs beside three areas, whose REMOVE takes no tap.
+@Preview(widthDp = 411, heightDp = 1500)
 @Composable
 private fun MapPageStreetsRunningPreview() {
     StreetsPreview(
-        sampleStreets(progress = KeepProgress(on = 1_200u, of = 2_288u, line = "1,200 of 2,288 tiles, 18.3 MB"), held = SampleHeld),
+        sampleKept(3, ThreeKept, progress = KeepProgress(on = 1_200u, of = 2_288u, line = "1,200 of 2,288 tiles, 18.3 MB")),
     )
 }
 
@@ -633,7 +755,7 @@ private fun MapPageStreetsRunningPreview() {
 @Composable
 private fun MapPageStreetsKeptPreview() {
     StreetsPreview(
-        sampleStreets(told = TextLine("kept 2,288 street tiles to zoom 10 within 100 mi", Tone.OK), held = SampleHeld),
+        sampleKept(1, OneKept, told = TextLine("kept 2,288 street tiles to zoom 10 within 100 mi", Tone.OK)),
     )
 }
 
@@ -647,7 +769,14 @@ private fun MapPageStreetsCappedPreview() {
                     "stopped at 50 MB with 1,904 of 2,288 street tiles kept; part of the area may show less detail",
                     Tone.HINT,
                 ),
-            held = TextLine("streets kept for offline: 1,904 of 2,288 tiles to zoom 10, 49.9 MB", Tone.HINT),
+            total = TextLine("1 of 5 areas kept for offline, 49.9 MB", Tone.HINT),
+            areas =
+                listOf(
+                    StreetsArea(
+                        id = 4u,
+                        line = TextLine("kept under an hour ago, 100 mi, 1,904 of 2,288 tiles to zoom 10, 49.9 MB, here", Tone.HINT),
+                    ),
+                ),
         ),
     )
 }
@@ -655,12 +784,7 @@ private fun MapPageStreetsCappedPreview() {
 @Preview(widthDp = 411, heightDp = 1200)
 @Composable
 private fun MapPageStreetsCanceledPreview() {
-    StreetsPreview(
-        sampleStreets(
-            told = TextLine("keeping the streets for offline use was canceled", Tone.HINT),
-            held = TextLine("streets kept for offline: 640 of 2,288 tiles to zoom 10, 9.4 MB", Tone.HINT),
-        ),
-    )
+    StreetsPreview(sampleStreets(told = TextLine("keeping the streets for offline use was canceled", Tone.HINT)))
 }
 
 @Preview(widthDp = 411, heightDp = 1200)
@@ -679,14 +803,34 @@ private fun MapPageStreetsUnsavedPreview() {
     )
 }
 
-@Preview(widthDp = 411, heightDp = 1200)
+@Preview(widthDp = 411, heightDp = 1500)
 @Composable
-private fun MapPageStreetsHeldPreview() {
-    StreetsPreview(sampleStreets(held = SampleHeld))
+private fun MapPageStreetsThreeAreasPreview() {
+    StreetsPreview(sampleKept(3, ThreeKept))
 }
 
-@Preview(widthDp = 411, heightDp = 1200)
+@Preview(widthDp = 411, heightDp = 1700)
 @Composable
-private fun MapPageStreetsHeldIncompletePreview() {
-    StreetsPreview(sampleStreets(held = TextLine("streets kept for offline: 640 of 2,288 tiles to zoom 10, 9.4 MB", Tone.HINT)))
+private fun MapPageStreetsFiveAreasPreview() {
+    StreetsPreview(
+        sampleKept(
+            5,
+            "5 of 5 areas kept for offline, 178.4 MB",
+            next = "5 areas kept; a keep here replaces the oldest, kept 41 days ago",
+        ),
+    )
+}
+
+// REMOVE's confirmation, up over the page.
+@Preview(widthDp = 411, heightDp = 1500)
+@Composable
+private fun MapPageStreetsRemoveConfirmPreview() {
+    StreetsPreview(sampleKept(3, ThreeKept), page = MapPageState(saved = 13_002_342, removeConfirm = SampleAreas[1]))
+}
+
+// A removal runs: REFRESH and every REMOVE take no tap until it ends.
+@Preview(widthDp = 411, heightDp = 1500)
+@Composable
+private fun MapPageStreetsRemovingPreview() {
+    StreetsPreview(sampleKept(3, ThreeKept), page = MapPageState(saved = 13_002_342, removing = true))
 }

@@ -10,6 +10,7 @@ import racing.deadbear.wartui.appcore.territoryModel
 import racing.deadbear.wartui.core.KeepProgress
 import racing.deadbear.wartui.core.KeepRadius
 import racing.deadbear.wartui.core.RefreshAge
+import racing.deadbear.wartui.core.StreetsArea
 import racing.deadbear.wartui.core.StreetsChoice
 import racing.deadbear.wartui.core.TerritoryState
 import racing.deadbear.wartui.core.TextLine
@@ -251,11 +252,27 @@ class MapPageTest {
         )
     private val streetsRunning = KeepProgress(on = 1_200u, of = 2_288u, line = "1,200 of 2,288 tiles, 18.3 MB")
     private val streetsKept = TextLine("kept 2,288 street tiles to zoom 10 within 160 km", Tone.OK)
-    private val streetsHeld = TextLine("streets kept for offline: 2,288 tiles to zoom 10, 31.2 MB", Tone.HINT)
+    private val streetsTotal = TextLine("2 of 5 areas kept for offline, 62.4 MB", Tone.HINT)
+    private val streetsNext = TextLine("a keep here adds an area", Tone.HINT)
+
+    /** Two areas, newest first, in the core's style; no line names a place. */
+    private val streetsAreas =
+        listOf(
+            StreetsArea(9u, TextLine("kept 3 hours ago, 160 km, 2,288 tiles to zoom 10, 31.2 MB, here", Tone.HINT)),
+            StreetsArea(4u, TextLine("kept 3 days ago, 80 km, 2,310 tiles to zoom 11, 31.2 MB, 190 km away", Tone.HINT)),
+        )
 
     @Test
     fun `streets keep lines offer nothing when the streets are off`() {
-        val model = streetsKeepModel(radii = streetsRadii, progress = streetsRunning, told = streetsKept, held = streetsHeld)
+        val model =
+            streetsKeepModel(
+                radii = streetsRadii,
+                progress = streetsRunning,
+                told = streetsKept,
+                total = streetsTotal,
+                areas = streetsAreas,
+                next = streetsNext,
+            )
 
         assertEquals(NoStreetsKeep, streetsKeepLines(model, streetsOn = false))
     }
@@ -263,51 +280,67 @@ class MapPageTest {
     @Test
     fun `streets keep lines offer refresh and show nothing more when idle with nothing held`() {
         assertEquals(
-            StreetsKeepLines(offered = true, offersRefresh = true, offersCancel = false, lines = emptyList()),
+            StreetsKeepLines(offered = true, offersRefresh = true, offersCancel = false, lines = emptyList(), offersRemove = true),
             streetsKeepLines(streetsKeepModel(radii = streetsRadii), streetsOn = true),
         )
     }
 
     @Test
-    fun `streets keep lines offer refresh and show the held line when idle`() {
-        val lines = streetsKeepLines(streetsKeepModel(radii = streetsRadii, held = streetsHeld), streetsOn = true)
+    fun `streets keep lines carry what a keep here does the total and each area as the core gives them when idle`() {
+        val model = streetsKeepModel(radii = streetsRadii, total = streetsTotal, areas = streetsAreas, next = streetsNext)
 
-        assertTrue(lines.offersRefresh)
-        assertFalse(lines.offersCancel)
-        assertEquals(listOf(streetsHeld), lines.lines)
+        assertEquals(
+            StreetsKeepLines(
+                offered = true,
+                offersRefresh = true,
+                offersCancel = false,
+                next = streetsNext,
+                lines = emptyList(),
+                total = streetsTotal,
+                areas = streetsAreas,
+                offersRemove = true,
+            ),
+            streetsKeepLines(model, streetsOn = true),
+        )
     }
 
     @Test
-    fun `streets keep lines offer cancel and show progress first when a keep runs`() {
-        val lines = streetsKeepLines(streetsKeepModel(progress = streetsRunning, held = streetsHeld), streetsOn = true)
+    fun `streets keep lines offer cancel and show progress first and offer no removal when a keep runs`() {
+        val model = streetsKeepModel(progress = streetsRunning, total = streetsTotal, areas = streetsAreas, next = streetsNext)
 
         assertEquals(
             StreetsKeepLines(
                 offered = true,
                 offersRefresh = false,
                 offersCancel = true,
-                lines = listOf(TextLine(streetsRunning.line, Tone.HINT), streetsHeld),
+                next = streetsNext,
+                lines = listOf(TextLine(streetsRunning.line, Tone.HINT)),
+                total = streetsTotal,
+                areas = streetsAreas,
+                offersRemove = false,
             ),
-            lines,
+            streetsKeepLines(model, streetsOn = true),
         )
     }
 
     @Test
-    fun `streets keep lines offer cancel when a keep waits for a position`() {
+    fun `streets keep lines offer cancel and no removal when a keep waits for a position`() {
         val waiting = KeepProgress(on = 0u, of = 0u, line = "waiting for a position: the phone's location is off")
 
-        val lines = streetsKeepLines(streetsKeepModel(progress = waiting), streetsOn = true)
+        val lines = streetsKeepLines(streetsKeepModel(progress = waiting, areas = streetsAreas), streetsOn = true)
 
         assertTrue(lines.offersCancel)
+        assertFalse(lines.offersRemove)
         assertEquals(listOf(TextLine(waiting.line, Tone.HINT)), lines.lines)
     }
 
     @Test
-    fun `streets keep lines show how the last keep ended before the held line`() {
-        val lines = streetsKeepLines(streetsKeepModel(told = streetsKept, held = streetsHeld), streetsOn = true)
+    fun `streets keep lines show how the last keep ended apart from the total`() {
+        val lines = streetsKeepLines(streetsKeepModel(told = streetsKept, total = streetsTotal), streetsOn = true)
 
         assertTrue(lines.offersRefresh)
-        assertEquals(listOf(streetsKept, streetsHeld), lines.lines)
+        assertEquals(listOf(streetsKept), lines.lines)
+        assertEquals(streetsTotal, lines.total)
     }
 
     @Test

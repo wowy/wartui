@@ -23,4 +23,10 @@ interface StreetsKeeper {
      * cap by it. With no tile database it sets MapLibre up for nothing.
      */
     suspend fun refreshHeld()
+
+    /**
+     * Delete the kept area whose region is [id], on the operator's confirm, then read what the
+     * phone holds as [refreshHeld] does. While a keep runs it deletes nothing.
+     */
+    suspend fun remove(id: Long)
 }

@@ -100,7 +100,11 @@ data class KeepArea(
 
 /**
  * What a region was planned as, the only thing the phone stores beside MapLibre's own definition:
- * the held line reads it after a restart. It holds neither the center nor the box.
+ * the core reads it after a restart, through
+ * [racing.deadbear.wartui.core.MapIntent.StreetsHeld], to word each area and to place the next
+ * keep. It holds the order's center, [lat] and [lon], its radius in [meters] and when it was
+ * [kept], in Unix seconds, but not its box. The center says where the operator was, so [toString]
+ * leaves it out, and no log line prints a plan.
  *
  * [done] marks a region whose keep ended kept or capped. MapLibre's own status cannot say so: a
  * capped region is incomplete there, and a region whose keep never ended, as when Android killed
@@ -109,32 +113,52 @@ data class KeepArea(
 data class KeptPlan(
     val tiles: UInt,
     val top: UByte,
+    val lat: Double,
+    val lon: Double,
+    val meters: Double,
+    val kept: Long,
     val done: Boolean = false,
 ) {
-    /** The region's metadata: `{"tiles":2475,"top":13,"done":false}`. */
-    fun encode(): ByteArray = """{"tiles":$tiles,"top":$top,"done":$done}""".toByteArray(Charsets.UTF_8)
+    /**
+     * The region's metadata:
+     * `{"tiles":2475,"top":13,"lat":10.0,"lon":20.0,"meters":80467.2,"kept":1700000000,"done":false}`.
+     */
+    fun encode(): ByteArray =
+        """{"tiles":$tiles,"top":$top,"lat":$lat,"lon":$lon,"meters":$meters,"kept":$kept,"done":$done}"""
+            .toByteArray(Charsets.UTF_8)
+
+    override fun toString(): String = "KeptPlan(tiles=$tiles, top=$top, meters=$meters, kept=$kept, done=$done)"
 
     companion object {
         private val TILES = Regex(""""tiles"\s*:\s*(\d+)""")
         private val TOP = Regex(""""top"\s*:\s*(\d+)""")
+        private val LAT = number("lat")
+        private val LON = number("lon")
+        private val METERS = number("meters")
+        private val KEPT = Regex(""""kept"\s*:\s*(-?\d+)""")
         private val DONE = Regex(""""done"\s*:\s*true""")
 
-        /** The plan [metadata] holds, or null when it holds none. */
+        /** A JSON number under [key], as Kotlin's `Double.toString` writes one. */
+        private fun number(key: String) = Regex(""""$key"\s*:\s*(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)""")
+
+        private fun Regex.value(text: String): String? = find(text)?.groupValues?.get(1)
+
+        /**
+         * The plan [metadata] holds, or null when it holds none, or lacks the center, the radius
+         * or the time a keep writes. Such a region reads as unfinished, and the next measure drops
+         * it.
+         */
         fun decode(metadata: ByteArray): KeptPlan? {
             val text = metadata.toString(Charsets.UTF_8)
-            val tiles =
-                TILES
-                    .find(text)
-                    ?.groupValues
-                    ?.get(1)
-                    ?.toUIntOrNull() ?: return null
-            val top =
-                TOP
-                    .find(text)
-                    ?.groupValues
-                    ?.get(1)
-                    ?.toUByteOrNull() ?: return null
-            return KeptPlan(tiles, top, done = DONE.containsMatchIn(text))
+            return KeptPlan(
+                tiles = TILES.value(text)?.toUIntOrNull() ?: return null,
+                top = TOP.value(text)?.toUByteOrNull() ?: return null,
+                lat = LAT.value(text)?.toDoubleOrNull() ?: return null,
+                lon = LON.value(text)?.toDoubleOrNull() ?: return null,
+                meters = METERS.value(text)?.toDoubleOrNull() ?: return null,
+                kept = KEPT.value(text)?.toLongOrNull() ?: return null,
+                done = DONE.containsMatchIn(text),
+            )
         }
     }
 }

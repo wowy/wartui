@@ -950,18 +950,42 @@ pub const MAP_ATTRIBUTION: &str = "© OpenStreetMap";
 
 /// The Keep for offline page's title.
 pub const KEEP_TITLE: &str = "Keep for offline";
-/// The Keep page's hint with something to keep.
-pub const KEEP_HINT: &str = "A keep  B back";
+/// The Keep page's hint with something to keep. Right opens Kept areas.
+pub const KEEP_HINT: &str = "A keep  > areas  B back";
 /// The Keep page's hint once a keep ended kept or at the byte cap: A goes back, as B does.
-pub const KEEP_OK_HINT: &str = "A ok  B back";
+pub const KEEP_OK_HINT: &str = "A ok  > areas  B back";
 /// The Keep page's hint while a keep runs.
-pub const KEEP_CANCEL_HINT: &str = "A cancel  B back";
-/// The Keep page's hint with nothing to keep: the streets and territories off, or no key.
-pub const KEEP_NOTHING_HINT: &str = "B back";
+pub const KEEP_CANCEL_HINT: &str = "A cancel  > areas  B back";
+/// The Keep page's hint with nothing to keep: the streets and territories off, no key, or no room.
+pub const KEEP_NOTHING_HINT: &str = "> areas  B back";
 /// The Map's bottom line once a held A found no center to keep around.
 pub const KEEP_NO_POSITION: &str = "no position to keep around";
 /// The Keep page's line on what is kept, with nothing kept.
 pub const KEEP_NOTHING_KEPT: &str = "kept now: nothing";
+/// The Keep page's line on what a keep here does, when it adds an area.
+pub const KEEP_ADDS: &str = "a keep here adds an area";
+
+/// The Kept areas page's title.
+pub const AREAS_TITLE: &str = "Kept areas";
+/// The Kept areas page with none kept.
+pub const AREAS_NONE: &str = "no areas kept";
+/// The Kept areas page until the loop has read the areas.
+pub const AREAS_READING: &str = "reading the areas...";
+/// The Kept areas page's hint with areas to remove.
+pub const AREAS_HINT: &str = "up/down move  A remove  B back";
+/// The Kept areas page's hint while a keep runs, with none kept, or before the areas are read:
+/// nothing to remove.
+pub const AREAS_BACK_HINT: &str = "B back";
+/// The Kept areas page's line while a keep runs: removal waits for its end.
+pub const AREAS_KEEP_RUNS: &str = "an area can be removed once the keep ends";
+/// The Kept areas page's confirm's title.
+pub const AREA_REMOVE_TITLE: &str = "Remove this area?";
+/// The Kept areas page's confirm's hint.
+pub const AREA_REMOVE_HINT: &str = "A remove  B back";
+/// The Kept areas page's line when a removal failed. The loop logs the error's kind.
+pub const AREA_NOT_REMOVED: &str = "area not removed; try again";
+/// The Kept areas page's line when a removal's thread ended before it reported.
+pub const AREA_REMOVE_STOPPED: &str = "removing the area stopped unexpectedly; try again";
 
 /// The Keep page's line on the area: `within 80 km (50 mi) of the map's center`.
 #[must_use]
@@ -971,10 +995,10 @@ pub fn keep_area(radius: PagerKeepRadius) -> String {
 
 /// The Keep page's line on the streets, given `size`, the view zooms and the tiles
 /// (`crate::keep::streets_size`), and `due` once read: the tiles to fetch, those with no fresh copy,
-/// and the tiles the kept area lacks fresh. `streets: zoom 9-14, 2,480 tiles to fetch`, `zoom 9-14,
-/// 12 of 2,480 to fetch`, `0 of 2,480 to fetch` with the rest saved but not kept, `zoom 9-14, 2,480
-/// tiles, up to date` with the kept area whole, or `zoom 9-14, 2,480 tiles` before the read. Or why
-/// none are kept. Each fits one page line at 3,000 tiles.
+/// and the tiles the area a keep here replaces lacks fresh. `streets: zoom 9-14, 2,480 tiles to
+/// fetch`, `zoom 9-14, 12 of 2,480 to fetch`, `0 of 2,480 to fetch` with the rest held elsewhere,
+/// `zoom 9-14, 2,480 tiles, up to date` with the area near here whole, or `zoom 9-14, 2,480 tiles`
+/// before the read. Or why none are kept. Each fits one page line at 3,000 tiles.
 #[must_use]
 pub fn keep_streets(
     on: bool,
@@ -1003,7 +1027,7 @@ pub fn keep_streets(
 /// The Keep page's line on the territories: `territories: 12 requests`, or why none are kept.
 /// `survey` is `None` until the loop has read it.
 #[must_use]
-pub fn keep_territories(on: bool, survey: Option<crate::keep::Survey>) -> String {
+pub fn keep_territories(on: bool, survey: Option<&crate::keep::Survey>) -> String {
     let state = match (on, survey) {
         (false, _) => "off in Settings".to_owned(),
         (true, None) => "checking...".to_owned(),
@@ -1018,16 +1042,70 @@ pub fn keep_territories(on: bool, survey: Option<crate::keep::Survey>) -> String
     format!("territories: {state}")
 }
 
-/// The Keep page's line on what the kept streets hold: `kept now: 2,480 tiles, 31.2 MB`. Their age
-/// goes on a line of its own ([`keep_age`]), so each fits the screen whole.
+/// The Keep page's line on the areas kept: `kept now: 3 of 5 areas, 112.4 MB`. Each area's age
+/// and size are on Kept areas ([`area_row`]).
 #[must_use]
-pub fn keep_held(kept: Option<crate::keep::KeptNow>) -> String {
-    let Some(kept) = kept else { return KEEP_NOTHING_KEPT.to_owned() };
-    format!("kept now: {}, {}", tiles_worded(kept.tiles), megabytes(kept.bytes))
+pub fn keep_held(areas: &[crate::keep::AreaNow]) -> String {
+    if areas.is_empty() {
+        return KEEP_NOTHING_KEPT.to_owned();
+    }
+    let bytes = areas.iter().map(|area| area.bytes).sum();
+    let of = crate::keep::KEPT_AREAS;
+    let noun = if of == 1 { "area" } else { "areas" };
+    format!("kept now: {} of {of} {noun}, {}", areas.len(), megabytes(bytes))
 }
 
-/// How long ago the kept streets were kept: `kept under an hour ago`, `kept 5 hours ago`, `kept 3
-/// days ago`.
+/// The Keep page's line on what a keep of the streets around `center` does, given the `survey`:
+/// `a keep here adds an area`, `a keep here replaces the area kept 3 days ago`, `5 areas kept; a
+/// keep here replaces the oldest, kept 12 days ago`, or with too little free space, `not enough
+/// space: 280 MB free, a keep needs 319 MB`. Counts and ages alone.
+#[must_use]
+pub fn keep_next(survey: &crate::keep::Survey, center: crate::map::World) -> String {
+    use wartui_app::openfreemap::{Placement, Why};
+    if let Some(free) = survey.free.filter(|_| !survey.room()) {
+        // Free rounded down and the need up, so the two never read as equal.
+        let need = crate::keep::ROOM_NEEDED.div_ceil(1_000_000);
+        let free = thousands(free / 1_000_000);
+        return format!("not enough space: {free} MB free, a keep needs {} MB", thousands(need));
+    }
+    let placed = crate::keep::placement(&survey.areas, center);
+    let age_of = |id: u64| {
+        let area = survey.areas.iter().find(|area| area.id == id);
+        area.map_or_else(String::new, |area| keep_age(area.age))
+    };
+    match placed {
+        Placement::Add => KEEP_ADDS.to_owned(),
+        Placement::Replace { id, why: Why::Near } => {
+            format!("a keep here replaces the area {}", age_of(id))
+        }
+        Placement::Replace { id, why: Why::Oldest } => format!(
+            "{} areas kept; a keep here replaces the oldest, {}",
+            survey.areas.len(),
+            age_of(id)
+        ),
+    }
+}
+
+/// One row of Kept areas, measured from `from`, the Keep page's center: `kept 3 days ago, 80 km,
+/// 31.2 MB, here` when a keep at `from` would replace it, else `..., 120 km away`. The Pager's
+/// scale is metric, so the radius and the distance are in whole km.
+#[must_use]
+pub fn area_row(area: &crate::keep::AreaNow, from: crate::map::World) -> String {
+    let km = |meters: f64| thousands((meters / 1_000.0).round() as u64);
+    let place = if area.near(from) {
+        "here".to_owned()
+    } else {
+        format!("{} km away", km(area.distance_m(from)))
+    };
+    format!(
+        "{}, {} km, {}, {place}",
+        keep_age(area.age),
+        km(f64::from(area.meters)),
+        megabytes(area.bytes)
+    )
+}
+
+/// How long ago an area was kept: `kept under an hour ago`, `kept 5 hours ago`, `kept 3 days ago`.
 #[must_use]
 pub fn keep_age(age: std::time::Duration) -> String {
     let hours = age.as_secs() / 3_600;
@@ -1075,6 +1153,7 @@ pub fn keep_ended(end: crate::keep::End) -> String {
             thousands(u64::from(of)),
             crate::keep::BYTE_CAP / 1_000_000
         ),
+        End::NoRoom => "keep stopped: not enough space on the Pager".to_owned(),
         End::Unreached => "keep stopped: no network".to_owned(),
         End::KeyRefused => "keep stopped: key refused; check wartui.toml".to_owned(),
         End::Refused(Site::Territories) => "keep stopped by WDGWars; try later".to_owned(),

@@ -326,9 +326,10 @@ private fun AboutBox(onOpenLicenses: () -> Unit) {
 }
 
 /**
- * A destructive yes and no, the format's and a key's clear. A preview has no window for a sheet, so
- * it draws the sheet's body where [modifier] places it, along the bottom, and above the keyboard
- * the preview renderer draws over a page with a text field.
+ * A destructive yes and no, the format's, a key's clear and a kept area's removal, with [detail]
+ * under the line for what the yes takes. A preview has no window for a sheet, so it draws the
+ * sheet's body where [modifier] places it, along the bottom, and above the keyboard the preview
+ * renderer draws over a page with a text field.
  */
 @Composable
 internal fun DestructiveConfirm(
@@ -336,6 +337,7 @@ internal fun DestructiveConfirm(
     onYes: () -> Unit,
     onNo: () -> Unit,
     modifier: Modifier = Modifier,
+    detail: @Composable ColumnScope.() -> Unit = {},
 ) {
     if (LocalInspectionMode.current) {
         ConfirmSheetContent(
@@ -346,9 +348,10 @@ internal fun DestructiveConfirm(
             onYes = onYes,
             onNo = onNo,
             modifier = modifier.imePadding(),
+            detail = detail,
         )
     } else {
-        ConfirmSheet(line = line, onYes = onYes, onNo = onNo, destructive = true)
+        ConfirmSheet(line = line, onYes = onYes, onNo = onNo, destructive = true, detail = detail)
     }
 }
 

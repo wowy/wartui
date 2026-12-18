@@ -37,14 +37,22 @@
 //! ([`locate`](super::locate)), with its reasons. Turning the streets off ends a keep and forgets
 //! how the last one ended.
 //!
+//! **The phone keeps up to five areas**, a MapLibre region each, by the rule the Pager keeps
+//! (`wartui_app::openfreemap::place`): a keep near an area's center replaces it, any other adds
+//! one, and with five kept it replaces the oldest. The core places a keep as it starts, against the
+//! areas the phone last reported, and the order names the region it replaces in `replaces`. The
+//! phone drops that region only once the keep ends kept or capped, so a keep that fails leaves
+//! every area. The phone removes a region itself, on the operator's confirm, and reports the rest.
+//!
 //! **No coordinate reaches a log.** A plan's center and box say where the operator is, so
-//! [`StreetsPlan`]'s and [`StreetsOrder`]'s `Debug` print the id, the zooms and the tile count
-//! alone, and the keep's state has no `Debug`.
+//! [`StreetsPlan`]'s, [`StreetsOrder`]'s and [`StreetsHeld`]'s `Debug` print ids, zooms and counts
+//! alone, and the keep's state has no `Debug`. An area's row says how far it lies from the phone,
+//! in whole miles or kilometers, on screen only.
 
 use std::fmt;
 
 use tokio::time::Instant;
-use wartui_app::openfreemap::{TileBox, top_zoom};
+use wartui_app::openfreemap::{KeptCenter, Placement, TileBox, place, top_zoom};
 use wartui_core::feed::FeedLoss;
 
 use super::locate::Locating;
@@ -64,6 +72,9 @@ pub use wartui_app::openfreemap::PARALLEL as STREETS_PARALLEL;
 
 /// The highest zoom OpenFreeMap serves: its TileJSON's `maxzoom`.
 pub use wartui_app::openfreemap::TOP_ZOOM as STREETS_TOP_ZOOM;
+
+/// The most areas the phone keeps.
+pub use wartui_app::openfreemap::KEPT_AREAS as STREETS_AREAS;
 
 /// The tiles one press keeps: a box in degrees and a zoom range. Its `Debug` prints the zooms and
 /// the tile count alone.
@@ -108,9 +119,12 @@ impl StreetsPlan {
     }
 }
 
-/// What the phone reports it holds of the streets kept.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// One area the phone reports it holds of the streets kept. Its `Debug` prints the id and the
+/// counts alone.
+#[derive(Clone, Copy, PartialEq)]
 pub struct StreetsHeld {
+    /// The phone's region id: [`StreetsOrder::replaces`] and a removal name it.
+    pub id: u64,
     /// The tiles held.
     pub tiles: u32,
     /// The tiles planned. Fewer held means the keep is incomplete.
@@ -119,6 +133,40 @@ pub struct StreetsHeld {
     pub top_zoom: u8,
     /// The bytes held.
     pub bytes: u64,
+    /// The keep's center, in degrees.
+    pub lat: f64,
+    /// The keep's center, in degrees.
+    pub lon: f64,
+    /// The keep's radius, in meters.
+    pub meters: f64,
+    /// When the keep started, in Unix seconds.
+    pub kept_unix: i64,
+}
+
+impl fmt::Debug for StreetsHeld {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StreetsHeld")
+            .field("id", &self.id)
+            .field("tiles", &self.tiles)
+            .field("of", &self.of)
+            .field("top_zoom", &self.top_zoom)
+            .field("bytes", &self.bytes)
+            .field("kept_unix", &self.kept_unix)
+            .finish_non_exhaustive()
+    }
+}
+
+impl StreetsHeld {
+    /// The area's center as the placement rule takes it.
+    const fn center(&self) -> KeptCenter {
+        KeptCenter {
+            id: self.id,
+            lat: self.lat,
+            lon: self.lon,
+            meters: self.meters,
+            kept_unix: self.kept_unix,
+        }
+    }
 }
 
 /// How the phone's download ended. A cancel is the core's own, so the phone never reports one.
@@ -141,12 +189,22 @@ pub enum StreetsFault {
     Storage,
 }
 
-/// The download the phone runs while a keep runs. Its `Debug` prints the id, the zooms and the
+/// The download the phone runs while a keep runs. Its `Debug` prints the ids, the zooms and the
 /// tile count alone.
 #[derive(Clone, PartialEq)]
 pub struct StreetsOrder {
     /// Names this keep: its progress and its end carry it.
     pub id: u64,
+    /// The keep's center, in degrees, for the region's record.
+    pub lat: f64,
+    /// The keep's center, in degrees, for the region's record.
+    pub lon: f64,
+    /// The keep's radius, in meters, for the region's record.
+    pub meters: f64,
+    /// When the keep started, in Unix seconds, for the region's record.
+    pub kept_unix: i64,
+    /// The region this keep replaces once it ends kept or capped, by its id; `None` adds one.
+    pub replaces: Option<u64>,
     /// The box's south edge, in degrees.
     pub south: f64,
     /// The box's west edge, in degrees, never east of `east`.
@@ -171,6 +229,8 @@ impl fmt::Debug for StreetsOrder {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("StreetsOrder")
             .field("id", &self.id)
+            .field("replaces", &self.replaces)
+            .field("kept_unix", &self.kept_unix)
             .field("min_zoom", &self.min_zoom)
             .field("top_zoom", &self.top_zoom)
             .field("tiles", &self.tiles)
@@ -198,10 +258,25 @@ pub struct StreetsKeepModel {
     pub progress: Option<KeepProgress>,
     /// How the last keep ended, until the next starts or the streets are turned off.
     pub told: Option<TextLine>,
-    /// What the phone reports it holds.
-    pub held: Option<TextLine>,
+    /// The areas the phone reports it holds, together: `3 of 5 areas kept for offline, 112.4 MB`.
+    /// `None` for none.
+    pub total: Option<TextLine>,
+    /// Each area the phone holds, newest first.
+    pub areas: Vec<StreetsArea>,
+    /// What a keep around the phone does to the areas: `a keep here adds an area`. `None` with no
+    /// position, or with the streets off.
+    pub next: Option<TextLine>,
     /// The download to run, while a keep runs.
     pub order: Option<StreetsOrder>,
+}
+
+/// One area the phone holds, worded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreetsArea {
+    /// The phone's region id, which a removal names.
+    pub id: u64,
+    /// `kept 3 days ago, 50 mi, 2,475 tiles to zoom 13, 31.2 MB, here`.
+    pub line: TextLine,
 }
 
 /// The keep, as the app core holds it. No `Debug`: a running keep holds its box.
@@ -210,7 +285,7 @@ pub(crate) struct StreetsKeep {
     /// How the last keep ended.
     told: Option<TextLine>,
     /// What the phone reports it holds.
-    held: Option<StreetsHeld>,
+    held: Vec<StreetsHeld>,
     /// The streets are drawn on the map.
     streets_on: bool,
     /// The last order's id.
@@ -231,16 +306,28 @@ enum Keep {
 struct Running {
     id: u64,
     plan: StreetsPlan,
+    /// Its center, its radius in meters, when it started, and the area it replaces.
+    record: Record,
     /// The radius worded, for how it ends.
     label: String,
     /// The tiles and bytes kept, as last reported.
     reported: Option<(u32, u64)>,
 }
 
+/// What a running keep's order carries for the region's record.
+#[derive(Clone, Copy)]
+struct Record {
+    lat: f64,
+    lon: f64,
+    meters: f64,
+    kept_unix: i64,
+    replaces: Option<u64>,
+}
+
 impl StreetsKeep {
     /// No keep, the streets on.
     pub(crate) const fn new() -> Self {
-        Self { keep: Keep::Idle, told: None, held: None, streets_on: true, ids: 0 }
+        Self { keep: Keep::Idle, told: None, held: Vec::new(), streets_on: true, ids: 0 }
     }
 
     /// The phone's switch for the streets on the map. Off ends a keep and forgets how the last one
@@ -253,40 +340,42 @@ impl StreetsKeep {
         }
     }
 
-    /// The operator's press at `radius` in `distance`'s units, around `here`. Refused while the
-    /// streets are off or a keep waits or runs. With no position it waits for one
-    /// ([`Self::located`]).
+    /// The operator's press at `radius` in `distance`'s units, around `here`, at `unix_now` in
+    /// Unix seconds. Refused while the streets are off or a keep waits or runs. With no position it
+    /// waits for one ([`Self::located`]).
     pub(crate) fn keep(
         &mut self,
         radius: KeepRadius,
         here: Option<(f64, f64)>,
         distance: Distance,
-        now: Instant,
+        (now, unix_now): (Instant, i64),
     ) {
         if !self.streets_on || !matches!(self.keep, Keep::Idle) {
             return;
         }
         self.told = None;
         let locating = Locating::new(radius, distance, now);
-        self.keep = match placed(here, locating.meters()) {
-            Some(plan) => self.start(plan, locating.label()),
+        let meters = locating.meters();
+        self.keep = match placed(here, meters).zip(here) {
+            Some((plan, at)) => self.start(plan, locating.label(), (at, meters, unix_now)),
             None => Keep::Locating(locating),
         };
     }
 
     /// While a keep waits for a position: `here`, the position now, and `loss`, why the phone's
-    /// location gives none. A position starts the keep around it; with none the keep words
-    /// `loss`, and ends once the wait has passed.
+    /// location gives none, at `now` and `unix_now` in Unix seconds. A position starts the keep
+    /// around it; with none the keep words `loss`, and ends once the wait has passed.
     pub(crate) fn located(
         &mut self,
         here: Option<(f64, f64)>,
         loss: Option<FeedLoss>,
-        now: Instant,
+        (now, unix_now): (Instant, i64),
     ) {
         let Keep::Locating(locating) = &mut self.keep else { return };
-        if let Some(plan) = placed(here, locating.meters()) {
+        let meters = locating.meters();
+        if let Some((plan, at)) = placed(here, meters).zip(here) {
             let label = locating.label();
-            self.keep = self.start(plan, label);
+            self.keep = self.start(plan, label, (at, meters, unix_now));
         } else if !locating.waits(loss, now) {
             self.keep = Keep::Idle;
             self.told = Some(TextLine::new(words::STREETS_NO_POSITION, Tone::Warning));
@@ -342,13 +431,18 @@ impl StreetsKeep {
         self.told = Some(told);
     }
 
-    /// The phone reports what it holds: `None` for nothing.
-    pub(crate) fn held(&mut self, held: Option<StreetsHeld>) {
+    /// The phone reports every area it holds.
+    pub(crate) fn held(&mut self, held: Vec<StreetsHeld>) {
         self.held = held;
     }
 
-    /// The keep's model, around `here`, worded in `units`.
-    pub(crate) fn model(&self, here: Option<(f64, f64)>, units: Units) -> StreetsKeepModel {
+    /// The keep's model, around `here`, worded in `units`, at `unix_now` in Unix seconds.
+    pub(crate) fn model(
+        &self,
+        here: Option<(f64, f64)>,
+        units: Units,
+        unix_now: i64,
+    ) -> StreetsKeepModel {
         let distance = units.distance;
         let radii = KeepRadius::ALL
             .iter()
@@ -365,19 +459,46 @@ impl StreetsKeep {
             Keep::Locating(locating) => (Some(locating.progress()), None),
             Keep::Running(running) => (Some(running.progress()), Some(running.order())),
         };
-        StreetsKeepModel {
-            radii,
-            progress,
-            told: self.told.clone(),
-            held: self.held.map(|held| TextLine::new(words::streets_held(held), Tone::Hint)),
-            order,
-        }
+        let mut newest: Vec<&StreetsHeld> = self.held.iter().collect();
+        newest.sort_by_key(|held| std::cmp::Reverse((held.kept_unix, held.id)));
+        let areas = newest
+            .into_iter()
+            .map(|held| {
+                let line = words::streets_area(held, here, distance, unix_now);
+                StreetsArea { id: held.id, line: TextLine::new(line, Tone::Hint) }
+            })
+            .collect();
+        let total = (!self.held.is_empty()).then(|| {
+            let bytes = self.held.iter().map(|held| held.bytes).sum();
+            TextLine::new(words::streets_total(self.held.len(), bytes), Tone::Hint)
+        });
+        let next = here.filter(|_| self.streets_on).map(|(lat, lon)| {
+            let placed = place(&self.centers(), lat, lon);
+            TextLine::new(words::streets_next(placed, &self.held, unix_now), Tone::Hint)
+        });
+        StreetsKeepModel { radii, progress, told: self.told.clone(), total, areas, next, order }
     }
 
-    /// `plan`'s keep, under the next id.
-    fn start(&mut self, plan: StreetsPlan, label: String) -> Keep {
+    /// The areas' centers, as the placement rule takes them.
+    fn centers(&self) -> Vec<KeptCenter> {
+        self.held.iter().map(StreetsHeld::center).collect()
+    }
+
+    /// `plan`'s keep around `at`, of `meters`, from `unix_now`, under the next id, placed among
+    /// the areas held.
+    fn start(
+        &mut self,
+        plan: StreetsPlan,
+        label: String,
+        ((lat, lon), meters, unix_now): ((f64, f64), f64, i64),
+    ) -> Keep {
         self.ids += 1;
-        Keep::Running(Running { id: self.ids, plan, label, reported: None })
+        let replaces = match place(&self.centers(), lat, lon) {
+            Placement::Add => None,
+            Placement::Replace { id, .. } => Some(id),
+        };
+        let record = Record { lat, lon, meters, kept_unix: unix_now, replaces };
+        Keep::Running(Running { id: self.ids, plan, record, label, reported: None })
     }
 }
 
@@ -395,9 +516,14 @@ impl Running {
 
     /// The download the phone runs.
     fn order(&self) -> StreetsOrder {
-        let plan = &self.plan;
+        let (plan, record) = (&self.plan, self.record);
         StreetsOrder {
             id: self.id,
+            lat: record.lat,
+            lon: record.lon,
+            meters: record.meters,
+            kept_unix: record.kept_unix,
+            replaces: record.replaces,
             south: plan.south,
             west: plan.west,
             north: plan.north,

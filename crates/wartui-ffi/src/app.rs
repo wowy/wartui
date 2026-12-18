@@ -65,10 +65,10 @@ use wartui_mobile::{
     MapIntent, MapModel, MapPoint, NearbyBridge, NodeCard, NodeUpdate, Notice, Numbered, Problem,
     ReceiverCard, RefreshAge, Remedy, RowCard, RowKind, ScanIntent, ScanModel, SelectedCell,
     SettingsIntent, SettingsModel, ShareTo, ShareWhat, SiteProgress, SiteSummary, SkyRow, Stage,
-    StoredTile, StreetsChoice, StreetsEnd, StreetsFault, StreetsHeld, StreetsKeepModel,
-    StreetsOrder, SummaryModel, Temperature, TerritoryBand, TerritoryCells, TerritoryModel,
-    TerritoryPrefs, TerritoryState, TerritoryView, TextLine, Tone, TrailDelta, TrailState, Units,
-    UpdateModel, UpdateOffer, UpdateOutcome, UpdateRunning, UploadWhich, Wants,
+    StoredTile, StreetsArea, StreetsChoice, StreetsEnd, StreetsFault, StreetsHeld,
+    StreetsKeepModel, StreetsOrder, SummaryModel, Temperature, TerritoryBand, TerritoryCells,
+    TerritoryModel, TerritoryPrefs, TerritoryState, TerritoryView, TextLine, Tone, TrailDelta,
+    TrailState, Units, UpdateModel, UpdateOffer, UpdateOutcome, UpdateRunning, UploadWhich, Wants,
 };
 
 use crate::feeds::{HealthFeed, LocationFeed, WifiFeed};
@@ -1028,8 +1028,9 @@ pub enum MapIntent {
     StreetsProgress { id: u64, tiles: u32, bytes: u64 },
     /// The download of order `id` ended. A cancel is the core's own: never report one.
     StreetsEnded { id: u64, end: StreetsEnd },
-    /// What the phone holds of the streets kept: `None` for nothing.
-    StreetsHeld(Option<StreetsHeld>),
+    /// Every area the phone holds of the streets kept, a region each, in any order: empty for
+    /// none. Sent at start, after each keep's end and after each removal.
+    StreetsHeld(Vec<StreetsHeld>),
 }
 
 /// Keeping the streets for offline use, as the Map tab shows it.
@@ -1043,11 +1044,27 @@ pub struct StreetsKeepModel {
     pub progress: Option<KeepProgress>,
     /// How the last keep ended, until the next starts or the streets are turned off.
     pub told: Option<TextLine>,
-    /// What the phone reports it holds: `streets kept for offline: 2,475 tiles to zoom 13,
-    /// 31.2 MB`.
-    pub held: Option<TextLine>,
+    /// The areas the phone holds, together: `3 of 5 areas kept for offline, 112.4 MB`. `None`
+    /// for none.
+    pub total: Option<TextLine>,
+    /// Each area the phone holds, newest first, with the id a removal names.
+    pub areas: Vec<StreetsArea>,
+    /// What a keep around the phone does to the areas: `a keep here adds an area`, `a keep here
+    /// replaces the area kept 3 days ago`, or `5 areas kept; a keep here replaces the oldest, kept
+    /// 12 days ago`. `None` with no position, or with the streets off.
+    pub next: Option<TextLine>,
     /// The download to run, while a keep runs. Its box is never logged.
     pub order: Option<StreetsOrder>,
+}
+
+/// One area the phone holds, worded.
+#[uniffi::remote(Record)]
+pub struct StreetsArea {
+    /// The phone's region id: remove that region on the operator's confirm.
+    pub id: u64,
+    /// `kept 3 days ago, 50 mi, 2,475 tiles to zoom 13, 31.2 MB, here`, or `..., 120 mi away`.
+    /// On screen only: it says where the area lies.
+    pub line: TextLine,
 }
 
 /// One radius to keep the streets within, worded.
@@ -1067,6 +1084,17 @@ pub struct StreetsChoice {
 pub struct StreetsOrder {
     /// Names this keep: report its progress and its end with it.
     pub id: u64,
+    /// The keep's center, in degrees: store it with the region, for `StreetsHeld`.
+    pub lat: f64,
+    /// The keep's center, in degrees: store it with the region, for `StreetsHeld`.
+    pub lon: f64,
+    /// The keep's radius, in meters: store it with the region, for `StreetsHeld`.
+    pub meters: f64,
+    /// When the keep started, in Unix seconds: store it with the region, for `StreetsHeld`.
+    pub kept_unix: i64,
+    /// The region to drop once this keep ends `Kept` or `Capped`, by its id; `None` drops none.
+    /// A keep that fails or is canceled drops nothing.
+    pub replaces: Option<u64>,
     /// The box's south edge, in degrees.
     pub south: f64,
     /// The box's west edge, in degrees, never east of `east`.
@@ -1087,9 +1115,12 @@ pub struct StreetsOrder {
     pub parallel: u32,
 }
 
-/// What the phone holds of the streets kept.
+/// One area the phone holds of the streets kept: a region, with what its order said of it. Never
+/// logged.
 #[uniffi::remote(Record)]
 pub struct StreetsHeld {
+    /// The region's id.
+    pub id: u64,
     /// The tiles held.
     pub tiles: u32,
     /// The tiles planned. Fewer held means the keep is incomplete.
@@ -1098,6 +1129,14 @@ pub struct StreetsHeld {
     pub top_zoom: u8,
     /// The bytes held.
     pub bytes: u64,
+    /// The order's `lat`.
+    pub lat: f64,
+    /// The order's `lon`.
+    pub lon: f64,
+    /// The order's `meters`.
+    pub meters: f64,
+    /// The order's `kept_unix`.
+    pub kept_unix: i64,
 }
 
 /// How a streets download ended. A cancel is the core's own, so the phone never reports one.

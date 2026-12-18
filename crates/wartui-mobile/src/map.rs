@@ -57,8 +57,9 @@ pub(crate) mod streets;
 pub(crate) mod territory;
 
 pub use streets::{
-    STREETS_BYTE_CAP, STREETS_PARALLEL, STREETS_TILE_CAP, STREETS_TOP_ZOOM, StreetsChoice,
-    StreetsEnd, StreetsFault, StreetsHeld, StreetsKeepModel, StreetsOrder, StreetsPlan,
+    STREETS_AREAS, STREETS_BYTE_CAP, STREETS_PARALLEL, STREETS_TILE_CAP, STREETS_TOP_ZOOM,
+    StreetsArea, StreetsChoice, StreetsEnd, StreetsFault, StreetsHeld, StreetsKeepModel,
+    StreetsOrder, StreetsPlan,
 };
 pub use territory::{
     CELL_CAP, DRAW_ZOOM, GridStep, KeepChoice, KeepProgress, KeepRadius, MERGE_ZOOM, MapBounds,
@@ -191,8 +192,8 @@ pub enum MapIntent {
         /// How it ended.
         end: StreetsEnd,
     },
-    /// What the phone holds of the streets kept: `None` for nothing.
-    StreetsHeld(Option<StreetsHeld>),
+    /// Every area the phone holds of the streets kept, in any order: none for nothing.
+    StreetsHeld(Vec<StreetsHeld>),
 }
 
 /// The Map tab's model.
@@ -354,7 +355,7 @@ mod tests {
 
     /// The streets keep's model, idle.
     fn idle() -> StreetsKeepModel {
-        streets::StreetsKeep::new().model(None, crate::settings::Units::default())
+        streets::StreetsKeep::new().model(None, crate::settings::Units::default(), 0)
     }
 
     #[test]

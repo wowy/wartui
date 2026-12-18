@@ -30,6 +30,7 @@ use wartui_core::record::{SourceId, SourceKind, SourceRadio};
 use wartui_core::source::SourceState;
 use wartui_core::space::{RESERVE, WARN};
 use wartui_core::territory::TerritoryError;
+use wartui_core::trail::TrailPoint;
 use wartui_pager::fonts::Fonts;
 use wartui_pager::keep;
 use wartui_pager::map::World;
@@ -866,11 +867,12 @@ fn wording_is_plain_when_saved_streets_row_is_shown() {
 }
 
 /// Every way a keep for offline ends.
-const EVERY_KEEP_END: [keep::End; 11] = [
+const EVERY_KEEP_END: [keep::End; 12] = [
     keep::End::Kept { tiles: Some(2_480), territories: true },
     keep::End::Kept { tiles: Some(1), territories: false },
     keep::End::Kept { tiles: None, territories: true },
     keep::End::Capped { tiles: 1_200, of: 2_480 },
+    keep::End::NoRoom,
     keep::End::Unreached,
     keep::End::KeyRefused,
     keep::End::Refused(keep::Site::Territories),
@@ -890,6 +892,17 @@ fn wording_is_plain_when_keep_page_and_map_line_are_shown() {
         wording::KEEP_NOTHING_HINT,
         wording::KEEP_NO_POSITION,
         wording::KEEP_NOTHING_KEPT,
+        wording::KEEP_ADDS,
+        wording::AREAS_TITLE,
+        wording::AREAS_NONE,
+        wording::AREAS_READING,
+        wording::AREAS_HINT,
+        wording::AREAS_BACK_HINT,
+        wording::AREAS_KEEP_RUNS,
+        wording::AREA_REMOVE_TITLE,
+        wording::AREA_REMOVE_HINT,
+        wording::AREA_NOT_REMOVED,
+        wording::AREA_REMOVE_STOPPED,
     ] {
         assert_plain(line);
     }
@@ -927,7 +940,8 @@ fn wording_is_plain_when_keep_page_and_map_line_are_shown() {
     assert_eq!(wording::keep_streets(false, size, Some((0, 0))), "streets: off in Settings");
     assert_eq!(wording::keep_streets(true, None, None), "streets: none to keep here");
     let survey = |keyed, requests| {
-        Some(keep::Survey { keyed, requests, kept: None, fetch: None, unkept: None })
+        let (areas, free, fetch, unkept) = (Vec::new(), None, None, None);
+        Some(keep::Survey { keyed, requests, areas, free, fetch, unkept })
     };
     for (on, surveyed, said) in [
         (true, survey(true, Some(12)), "territories: 12 requests"),
@@ -938,11 +952,12 @@ fn wording_is_plain_when_keep_page_and_map_line_are_shown() {
         (true, None, "territories: checking..."),
         (false, survey(true, Some(12)), "territories: off in Settings"),
     ] {
-        assert_eq!(wording::keep_territories(on, surveyed), said);
+        assert_eq!(wording::keep_territories(on, surveyed.as_ref()), said);
         assert_plain(said);
     }
-    let kept = Some(keep::KeptNow { tiles: 2_480, bytes: 31_249_999, age: Duration::ZERO });
-    assert_eq!(wording::keep_held(kept), "kept now: 2,480 tiles, 31.2 MB");
+    let kept = [kept_area(1, (10.0, 20.0), 0, 31_249_999), kept_area(2, (0.0, 0.0), 0, 81_200_000)];
+    assert_eq!(wording::keep_held(&kept[..1]), "kept now: 1 of 5 areas, 31.2 MB");
+    assert_eq!(wording::keep_held(&kept), "kept now: 2 of 5 areas, 112.4 MB");
     for (age, said) in [
         (Duration::from_secs(59 * 60), "kept under an hour ago"),
         (Duration::from_secs(3_600), "kept 1 hour ago"),
@@ -952,7 +967,77 @@ fn wording_is_plain_when_keep_page_and_map_line_are_shown() {
         assert_eq!(wording::keep_age(age), said);
         assert_plain(said);
     }
-    assert_eq!(wording::keep_held(None), wording::KEEP_NOTHING_KEPT);
+    assert_eq!(wording::keep_held(&[]), wording::KEEP_NOTHING_KEPT);
+}
+
+/// The area `id` of 80 km around `(lat, lon)`, a synthetic place, kept `days` ago, of `bytes`.
+fn kept_area(id: u64, (lat, lon): (f64, f64), days: u64, bytes: u64) -> keep::AreaNow {
+    let age = Duration::from_secs(days * 86_400);
+    keep::AreaNow {
+        id,
+        tiles: 2_480,
+        bytes,
+        age,
+        kept_unix: 1_800_000_000 - i64::try_from(age.as_secs()).unwrap(),
+        meters: 80_000,
+        center: World::of(TrailPoint { lat, lon }),
+    }
+}
+
+#[test]
+fn wording_says_what_keep_does_to_areas_when_page_is_surveyed() {
+    let at = World::of(TrailPoint { lat: 10.0, lon: 20.0 });
+    let survey = |areas: Vec<keep::AreaNow>, free| keep::Survey {
+        keyed: false,
+        requests: None,
+        areas,
+        free,
+        fetch: None,
+        unkept: None,
+    };
+    // A degree of latitude is 111 km: a tenth of one is within a quarter of 80 km.
+    let near = kept_area(3, (10.1, 20.0), 3, 31_200_000);
+    let far = |id, days| kept_area(id, (f64::from(u8::try_from(id).unwrap()) * -5.0, 0.0), days, 1);
+    let full: Vec<keep::AreaNow> = (1..=5).map(|id| far(id, 20 - id)).collect();
+    let cases = [
+        (survey(Vec::new(), None), "a keep here adds an area".to_owned()),
+        (survey(vec![far(1, 2)], Some(keep::ROOM_NEEDED)), "a keep here adds an area".to_owned()),
+        (
+            survey(vec![far(1, 2), near], None),
+            "a keep here replaces the area kept 3 days ago".to_owned(),
+        ),
+        (
+            survey(full.clone(), None),
+            "5 areas kept; a keep here replaces the oldest, kept 19 days ago".to_owned(),
+        ),
+        (
+            survey(full, Some(280_400_000)),
+            "not enough space: 280 MB free, a keep needs 319 MB".to_owned(),
+        ),
+        (
+            survey(Vec::new(), Some(keep::ROOM_NEEDED - 1)),
+            "not enough space: 318 MB free, a keep needs 319 MB".to_owned(),
+        ),
+    ];
+    for (surveyed, said) in cases {
+        assert_eq!(wording::keep_next(&surveyed, at), said);
+        assert_plain(&said);
+    }
+}
+
+#[test]
+fn wording_words_kept_area_row_when_here_or_away() {
+    let at = World::of(TrailPoint { lat: 10.0, lon: 20.0 });
+    let here = kept_area(1, (10.1, 20.0), 3, 31_200_000);
+    let away = keep::AreaNow { meters: 400_000, ..kept_area(2, (0.0, 20.0), 0, 50_000_000) };
+    let rows = [
+        (wording::area_row(&here, at), "kept 3 days ago, 80 km, 31.2 MB, here"),
+        (wording::area_row(&away, at), "kept under an hour ago, 400 km, 50.0 MB, 1,112 km away"),
+    ];
+    for (row, said) in rows {
+        assert_eq!(row, said);
+        assert_plain(&row);
+    }
 }
 
 #[test]

@@ -38,6 +38,7 @@ import racing.deadbear.wartui.core.SettingsModel
 import racing.deadbear.wartui.core.SettingsRow
 import racing.deadbear.wartui.core.Stage
 import racing.deadbear.wartui.core.StoredTile
+import racing.deadbear.wartui.core.StreetsArea
 import racing.deadbear.wartui.core.StreetsChoice
 import racing.deadbear.wartui.core.StreetsKeepModel
 import racing.deadbear.wartui.core.StreetsOrder
@@ -376,9 +377,12 @@ fun streetsKeepModel(
     radii: List<StreetsChoice> = emptyList(),
     progress: KeepProgress? = null,
     told: TextLine? = null,
-    held: TextLine? = null,
+    total: TextLine? = null,
+    areas: List<StreetsArea> = emptyList(),
+    next: TextLine? = null,
     order: StreetsOrder? = null,
-): StreetsKeepModel = StreetsKeepModel(radii = radii, progress = progress, told = told, held = held, order = order)
+): StreetsKeepModel =
+    StreetsKeepModel(radii = radii, progress = progress, told = told, total = total, areas = areas, next = next, order = order)
 
 /** The map's territory overlay in [state], with no line, age or keep, which a test changes where its case needs. */
 fun territoryModel(

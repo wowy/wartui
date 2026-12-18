@@ -627,6 +627,7 @@ async fn app_orders_streets_and_takes_reports_when_phone_keeps_them() {
     let order = ordered.map.streets.order.expect("an order");
     assert_eq!((order.id, order.top_zoom, order.tiles), (1, 13, 2_475));
     assert_eq!((order.max_bytes, order.parallel), (50_000_000, 4));
+    assert_eq!((order.lat, order.lon, order.meters, order.replaces), (37.0, 0.0, 80_000.0, None));
     map(MapIntent::StreetsProgress { id: order.id, tiles: 1_200, bytes: 18_300_000 });
     let reported = until_model(&app, |model| {
         model.map.streets.progress.as_ref().is_some_and(|progress| progress.on == 1_200)
@@ -642,15 +643,37 @@ async fn app_orders_streets_and_takes_reports_when_phone_keeps_them() {
         (told.text.as_str(), told.tone),
         ("kept 2,475 street tiles to zoom 13 within 80 km", Tone::Ok)
     );
-    let held = StreetsHeld { tiles: 2_475, of: 2_475, top_zoom: 13, bytes: 31_200_000 };
-    map(MapIntent::StreetsHeld(Some(held)));
-    let holding = until_model(&app, |model| model.map.streets.held.is_some()).await.value;
-    let held = holding.map.streets.held.expect("what is held");
-    assert_eq!(held.text, "streets kept for offline: 2,475 tiles to zoom 13, 31.2 MB");
+    // The phone reports the region the order made, by its own id.
+    let held = StreetsHeld {
+        id: 41,
+        tiles: 2_475,
+        of: 2_475,
+        top_zoom: 13,
+        bytes: 31_200_000,
+        lat: order.lat,
+        lon: order.lon,
+        meters: order.meters,
+        kept_unix: order.kept_unix,
+    };
+    map(MapIntent::StreetsHeld(vec![held]));
+    let holding = until_model(&app, |model| model.map.streets.total.is_some()).await.value;
+    let streets = holding.map.streets;
+    let total = streets.total.expect("what is held");
+    assert_eq!(total.text, "1 of 5 areas kept for offline, 31.2 MB");
+    let [area] = &streets.areas[..] else { panic!("one area: {:?}", streets.areas) };
+    assert_eq!(area.id, 41);
+    assert_eq!(
+        area.line.text,
+        "kept under an hour ago, 80 km, 2,475 tiles to zoom 13, 31.2 MB, here"
+    );
+    let next = streets.next.expect("a position");
+    assert_eq!(next.text, "a keep here replaces the area kept under an hour ago");
 
+    // A keep here replaces that region.
     map(MapIntent::KeepStreets(KeepRadius::Large));
     let again = until_model(&app, |model| model.map.streets.order.is_some()).await.value;
-    assert_eq!(again.map.streets.order.map(|order| (order.id, order.top_zoom)), Some((2, 10)));
+    let order = again.map.streets.order.expect("an order");
+    assert_eq!((order.id, order.top_zoom, order.replaces), (2, 10, Some(41)));
     map(MapIntent::CancelKeepStreets);
     let canceled = until_model(&app, |model| model.map.streets.order.is_none()).await.value;
     let told = canceled.map.streets.told.expect("how it ended");

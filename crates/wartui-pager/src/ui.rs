@@ -32,7 +32,9 @@
 //! | Map, live | tapped: follow the position again; held: keep for offline | the capture menu, on Map |
 //! | Map, a finished capture | tapped: fit its whole trail; held: keep for offline | the capture's actions, on Map |
 //! | Map, from Home | tapped: follow the position again; held: keep for offline | Home, on Map, once the receiver is let go and the Pager's settings given back |
-//! | Keep for offline | once its read is in, keep around the map's center; while a keep runs, cancel it; once one for its area ended kept, or all is up to date, ok: the Map | the Map, its camera as it was, with any trail report since |
+//! | Keep for offline | once its read is in, keep around the map's center; while a keep runs, cancel it; once one for its area ended kept, or all is up to date, ok: the Map; right: Kept areas | the Map, its camera as it was, with any trail report since |
+//! | Kept areas | ask to remove the area picked; up and down pick; nothing while a keep runs | Keep for offline, read again |
+//! | Kept areas, remove confirm | remove it, then the list read again | the list, nothing removed |
 //! | Settings | apply, then the menu | the menu, nothing applied |
 //! | Settings, from Home | save, then Home | Home, nothing applied |
 //! | Faults and notes | nothing | the capture menu |
@@ -115,7 +117,16 @@
 //! running keep's progress, then offers its own keep. The page returns to its Map, the camera as it
 //! was and with any trail report that came meanwhile, on B, and on A once it shows a keep that
 //! ended kept or at the byte cap, or a kept area already up to date ([`UiState::keep_done`]): a
-//! keep would fetch nothing new. A page opened afresh offers a keep again.
+//! keep would fetch nothing new. A page opened afresh offers a keep again. With the free space
+//! known and short of a keep's (`crate::keep::ROOM_NEEDED`), A starts no keep of the streets.
+//!
+//! **Kept areas lists the areas, newest first**, from right on the d-pad ([`Screen::KeptAreas`]).
+//! It reads them as it opens, whatever the Keep page read, since that page's read may not be in
+//! yet: until the loop hands them over ([`UiState::kept_areas`]) it says it is reading, and A does
+//! nothing. The loop awaits that read before the next button, so no generation tags it. A removal
+//! asks first, as a capture's delete does, and is refused while a keep runs: the keep may be
+//! filling or replacing the area. The loop removes it and reads the areas again, and B returns to a
+//! Keep page that reads afresh, so what it says a keep does counts the areas left.
 //!
 //! A keep runs whatever the screen (`crate::keep`): the loop hands its start, its progress and its
 //! end to the state ([`UiState::keep_started`], [`UiState::keep_progress`],
@@ -162,7 +173,7 @@ use wartui_core::trail::TrailPoint;
 use wartui_proto::bus::Slot;
 
 use crate::capture::Summary;
-use crate::keep::{End, Progress, Survey};
+use crate::keep::{AreaNow, End, Progress, Survey};
 use crate::map::{Camera, Extent, LIVE_ZOOM, Pan, World};
 use crate::wording;
 
@@ -237,6 +248,8 @@ pub enum Screen {
     Map(Box<MapScreen>),
     /// Keep for offline, around the center of the map it was opened from.
     Keep(Box<KeepPage>),
+    /// The areas kept for offline use, opened from Keep for offline.
+    KeptAreas(Box<KeptAreasPage>),
     /// The settings, as edited since they opened. Boxed, since a form is large.
     Settings {
         /// The `screen` row: what the Pager's screen does once applied.
@@ -417,6 +430,20 @@ impl std::fmt::Debug for KeepPage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("KeepPage").field("survey", &self.survey).finish_non_exhaustive()
     }
+}
+
+/// The Kept areas page: the Keep page it returns to, the areas, the one picked, and whether it asks
+/// to remove that one. Its `Debug` prints no center.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeptAreasPage {
+    /// The Keep page B returns to.
+    pub keep: KeepPage,
+    /// The areas, newest first, once the loop has read them.
+    pub list: Option<Vec<AreaNow>>,
+    /// The area picked, an index into `list`.
+    pub cursor: usize,
+    /// A asked to remove it: the next A removes it.
+    pub confirming: bool,
 }
 
 /// What the Map's bottom line says for a while, until [`NOTICE_MS`] pass or the next pan or zoom.
@@ -638,6 +665,10 @@ pub enum Effect {
     StartKeep,
     /// Cancel the keep for offline that runs.
     CancelKeep,
+    /// Kept areas is up: read the areas it lists.
+    OpenKeptAreas,
+    /// Remove the area kept for offline with this id, then read the areas again.
+    RemoveArea(u64),
     /// Exit.
     Quit,
 }
@@ -1331,22 +1362,79 @@ impl UiState {
                 }
             }
             (Screen::Keep(page), Buttons::B) => back_from_keep(self.followed, page),
+            (Screen::Keep(page), Buttons::RIGHT) => {
+                // Read afresh: the Keep page's own read may not be in yet.
+                let keep = (**page).clone();
+                self.screen = Screen::KeptAreas(Box::new(KeptAreasPage {
+                    keep,
+                    list: None,
+                    cursor: 0,
+                    confirming: false,
+                }));
+                return Effect::OpenKeptAreas;
+            }
             (Screen::Keep(_), Buttons::A) => {
                 if self.keeping.is_some() {
                     return Effect::CancelKeep;
                 }
                 let Screen::Keep(page) = &self.screen else { return Effect::None };
-                if page.survey.is_none() {
+                let Some(survey) = &page.survey else {
                     // Until the page knows what a keep takes, A starts nothing: a keep started now
                     // would leave the territories out for want of the key's answer.
                     return Effect::None;
-                }
+                };
                 if self.keep_done(page) {
                     // Kept, or nothing due: A is `ok`, as B. A keep would fetch nothing new.
                     back_from_keep(self.followed, page)
+                } else if self.keeps_streets(page) && !survey.room() {
+                    // A keep would leave a capture no room to start: the page says so.
+                    return Effect::None;
                 } else {
                     return if self.keeps_any(page) { Effect::StartKeep } else { Effect::None };
                 }
+            }
+            (Screen::KeptAreas(page), Buttons::UP | Buttons::DOWN) => {
+                if page.confirming {
+                    return Effect::None;
+                }
+                let len = page.list.as_ref().map_or(0, Vec::len);
+                let moved = if button == Buttons::UP {
+                    page.cursor.saturating_sub(1)
+                } else {
+                    (page.cursor + 1).min(len.saturating_sub(1))
+                };
+                let changed = moved != page.cursor;
+                page.cursor = moved;
+                return redraw_if(changed);
+            }
+            (Screen::KeptAreas(page), Buttons::A) => {
+                self.notice = None;
+                // A keep may be filling or replacing an area: nothing goes while it runs. Nothing
+                // goes before the areas are read either.
+                let picked = page.list.as_ref().and_then(|list| list.get(page.cursor));
+                let Some(area) = picked.filter(|_| self.keeping.is_none()) else {
+                    return Effect::None;
+                };
+                if !page.confirming {
+                    page.confirming = true;
+                    return Effect::Redraw;
+                }
+                let id = area.id;
+                page.confirming = false;
+                return Effect::RemoveArea(id);
+            }
+            (Screen::KeptAreas(page), Buttons::B) => {
+                self.notice = None;
+                if page.confirming {
+                    page.confirming = false;
+                    return Effect::Redraw;
+                }
+                // Read afresh: the page says what a keep does among the areas left.
+                let mut keep = page.keep.clone();
+                keep.survey = None;
+                self.keep_opened = self.keep_opened.wrapping_add(1);
+                self.screen = Screen::Keep(Box::new(keep));
+                return Effect::OpenKeep;
             }
             (Screen::Faults { .. }, Buttons::B) => Screen::Menu { cursor: MENU_FAULTS },
             (Screen::Faults { scroll }, Buttons::UP) => {
@@ -1515,11 +1603,11 @@ impl UiState {
         self.keeping.is_none() && (ended || self.keep_up_to_date(page))
     }
 
-    /// Whether everything a keep from `page` takes is up to date, as the loop read it: the kept area
-    /// holds every street tile fresh, and no territory request is due.
+    /// Whether everything a keep from `page` takes is up to date, as the loop read it: the area near
+    /// its center holds every street tile fresh, and no territory request is due.
     #[must_use]
     pub fn keep_up_to_date(&self, page: &KeepPage) -> bool {
-        let Some(survey) = page.survey else { return false };
+        let Some(survey) = &page.survey else { return false };
         // The kept area itself: a saved tile is not kept until a keep links it in.
         let streets = !self.keeps_streets(page) || survey.unkept == Some(0);
         let territories = !self.keeps_territories(page) || survey.requests == Some(0);
@@ -1568,7 +1656,17 @@ impl UiState {
     /// Whether a keep from `page` keeps the territories: the row on and a WDGWars key.
     #[must_use]
     pub fn keeps_territories(&self, page: &KeepPage) -> bool {
-        self.pager_territories && page.survey.is_some_and(|survey| survey.keyed)
+        self.pager_territories && page.survey.as_ref().is_some_and(|survey| survey.keyed)
+    }
+
+    /// The loop read the areas kept, as Kept areas opened, after a removal or at a keep's end: Kept
+    /// areas lists `list`, the pick kept in it, and asks nothing. Nothing on any other screen.
+    pub fn kept_areas(&mut self, list: Vec<AreaNow>) {
+        if let Screen::KeptAreas(page) = &mut self.screen {
+            page.cursor = page.cursor.min(list.len().saturating_sub(1));
+            page.list = Some(list);
+            page.confirming = false;
+        }
     }
 
     /// A keep for offline started around `center`, at the radius set, as `progress`: its end is

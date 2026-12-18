@@ -4,6 +4,7 @@ import androidx.compose.runtime.Immutable
 import racing.deadbear.wartui.core.KeyName
 import racing.deadbear.wartui.core.KeysShown
 import racing.deadbear.wartui.core.RowCard
+import racing.deadbear.wartui.core.StreetsArea
 import racing.deadbear.wartui.core.StreetsKeepModel
 import racing.deadbear.wartui.core.TerritoryModel
 import racing.deadbear.wartui.core.TextLine
@@ -62,13 +63,24 @@ enum class ThrottleScreen {
     AboutPhone,
 }
 
-/** What the map page shows of the saved streets, which the phone alone keeps. */
+/**
+ * What the map page shows of its own: the saved streets, which the phone alone keeps, and the kept
+ * area a removal's confirmation asks about and whether its removal runs, since the core holds no
+ * removal of its own.
+ */
 @Immutable
 data class MapPageState(
     /** The saved streets' size in bytes, read when the page opens and after a clear; null until then. */
     val saved: Long? = null,
     /** A clear runs, so CLEAR takes no tap. */
     val clearing: Boolean = false,
+    /** The kept area REMOVE's confirmation asks about while it is up: its region's id and the core's line. */
+    val removeConfirm: StreetsArea? = null,
+    /**
+     * A removal runs, so REFRESH and every REMOVE take no tap: the core places a keep against the
+     * areas the phone last reported, which the removal reports only as it ends.
+     */
+    val removing: Boolean = false,
 )
 
 /** [name]'s saved key, masked, or null when none is saved. */

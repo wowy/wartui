@@ -19,7 +19,22 @@
 //! box that reaches it keeps only the center's side, and the Pager plans the same box. The count
 //! is the slippy-map count at each zoom, which holds for OpenFreeMap's 512-pixel tiles too.
 //!
-//! **A box's edges say where the operator is**, so [`TileBox`]'s `Debug` prints none of them.
+//! **A device keeps up to [`KEPT_AREAS`] areas, each from one download.** The terms cap each
+//! download and set no limit on what a device keeps, and they name several separate downloads as
+//! the way to save a larger area or a long route. So each kept area is one keep the operator
+//! started, within the limits, and no front end chains keeps or starts one by itself. Five areas
+//! hold at most 250 MB: beside the Pager's 200 MB of saved streets, well clear of the 256 MiB a
+//! capture keeps free (`wartui_core::space::RESERVE`).
+//!
+//! **A keep replaces an area when its center lies within a quarter of that area's radius**
+//! ([`place`]), whatever the new radius, and adds one otherwise. A keep repeated at the same spot,
+//! to refresh it or at another radius, then replaces it, and a route of keeps that overlap, each a
+//! radius or so apart, adds an area for each. With [`KEPT_AREAS`] kept and none near, the keep
+//! replaces the oldest. Both front ends replace only once the keep ends kept or stopped at the
+//! byte cap, so a keep that fails costs nothing kept.
+//!
+//! **A box's edges say where the operator is**, so [`TileBox`]'s `Debug` prints none of them, and
+//! neither does [`KeptCenter`]'s.
 
 use std::f64::consts::PI;
 use std::fmt;
@@ -36,6 +51,12 @@ pub const PARALLEL: u32 = 4;
 
 /// The highest zoom OpenFreeMap serves: its TileJSON's `maxzoom`.
 pub const TOP_ZOOM: u8 = 14;
+
+/// The most areas a device keeps for offline use, each from one download.
+pub const KEPT_AREAS: usize = 5;
+
+/// The Earth's mean radius, in meters.
+pub const EARTH_RADIUS_M: f64 = 6_371_008.8;
 
 /// The northmost and southmost latitude Web Mercator draws, in degrees.
 pub const MERCATOR_LAT: f64 = 85.051_128_78;
@@ -121,6 +142,87 @@ pub fn top_zoom(area: &TileBox, zooms: RangeInclusive<u8>, cap: u32) -> Option<(
         kept = Some((zoom, u32::try_from(total).unwrap_or(cap)));
     }
     kept
+}
+
+/// One kept area, as [`place`] reads it: its id, its center and radius, and when it was kept. Its
+/// `Debug` prints no coordinate.
+#[derive(Clone, Copy, PartialEq)]
+pub struct KeptCenter {
+    /// The front end's own name for the area.
+    pub id: u64,
+    /// The center's latitude, in degrees.
+    pub lat: f64,
+    /// The center's longitude, in degrees.
+    pub lon: f64,
+    /// The radius kept, in meters.
+    pub meters: f64,
+    /// When it was kept, in Unix seconds.
+    pub kept_unix: i64,
+}
+
+impl fmt::Debug for KeptCenter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("KeptCenter")
+            .field("id", &self.id)
+            .field("meters", &self.meters)
+            .field("kept_unix", &self.kept_unix)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What a keep does to the areas kept, once it ends kept or stopped at the byte cap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Placement {
+    /// It adds an area.
+    Add,
+    /// It replaces the area `id`.
+    Replace {
+        /// The area replaced.
+        id: u64,
+        /// Why that one.
+        why: Why,
+    },
+}
+
+/// Why a keep replaces an area.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Why {
+    /// Its center lies within a quarter of the area's radius.
+    Near,
+    /// [`KEPT_AREAS`] are kept and none is near: the oldest goes.
+    Oldest,
+}
+
+/// What a keep around `lat`, `lon` does to `areas` (the module's `//!`): it replaces the nearest
+/// area whose center lies within a quarter of that area's radius, else adds one while fewer than
+/// [`KEPT_AREAS`] are kept, else replaces the oldest by its keep time, the lowest id on a tie.
+#[must_use]
+pub fn place(areas: &[KeptCenter], lat: f64, lon: f64) -> Placement {
+    let near = areas
+        .iter()
+        .map(|area| (area, distance_m(lat, lon, area.lat, area.lon)))
+        .filter(|(area, far)| *far <= area.meters / 4.0)
+        .min_by(|(a, far_a), (b, far_b)| far_a.total_cmp(far_b).then(a.id.cmp(&b.id)));
+    if let Some((area, _)) = near {
+        return Placement::Replace { id: area.id, why: Why::Near };
+    }
+    if areas.len() < KEPT_AREAS {
+        return Placement::Add;
+    }
+    match areas.iter().min_by_key(|area| (area.kept_unix, area.id)) {
+        Some(oldest) => Placement::Replace { id: oldest.id, why: Why::Oldest },
+        None => Placement::Add,
+    }
+}
+
+/// The great-circle distance, in meters, between two points in degrees.
+#[must_use]
+pub fn distance_m(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
+    let (phi1, phi2) = (lat1.to_radians(), lat2.to_radians());
+    let half_dphi = (phi2 - phi1) / 2.0;
+    let half_dlambda = (lon2 - lon1).to_radians() / 2.0;
+    let a = half_dphi.sin().powi(2) + phi1.cos() * phi2.cos() * half_dlambda.sin().powi(2);
+    2.0 * EARTH_RADIUS_M * a.sqrt().min(1.0).asin()
 }
 
 /// The column holding `lon`, of `n`.

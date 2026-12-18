@@ -1979,16 +1979,33 @@ async fn keep_streets(app: &App, feed: &FixFeed, radius: KeepRadius) -> StreetsO
     streets(app, |model| model.order.is_some()).await.order.expect("an order")
 }
 
-/// What the phone holds, sent last so the model that shows it has taken every intent before.
+/// The area `id` the phone holds, of 80 km around `(lat, lon)`, a synthetic place, kept `hours`
+/// ago with an hour's slack, holding `tiles` of 2,475 to zoom 13 and 31.2 MB.
+fn area(id: u64, (lat, lon): (f64, f64), hours: i64, tiles: u32) -> StreetsHeld {
+    StreetsHeld {
+        id,
+        tiles,
+        of: 2_475,
+        top_zoom: 13,
+        bytes: 31_200_000,
+        lat,
+        lon,
+        meters: 80_000.0,
+        kept_unix: unix_now() - hours * 3_600 - 1_800,
+    }
+}
+
+/// One area the phone holds, far from [`STREETS_AT`], sent last so the model that shows it has
+/// taken every intent before.
 fn holding(tiles: u32) -> StreetsHeld {
-    StreetsHeld { tiles, of: 2_475, top_zoom: 13, bytes: 31_200_000 }
+    area(1, (10.0, 20.0), 0, tiles)
 }
 
 /// Send `held`, the first the phone reports, and wait for the model that words it: every intent
 /// sent before has been taken.
 async fn settled(app: &App, held: StreetsHeld) -> StreetsKeepModel {
-    send(app, MapIntent::StreetsHeld(Some(held)));
-    streets(app, |model| model.held.is_some()).await
+    send(app, MapIntent::StreetsHeld(vec![held]));
+    streets(app, |model| model.total.is_some()).await
 }
 
 #[tokio::test(start_paused = true)]
@@ -2215,29 +2232,190 @@ async fn streets_keep_words_tiles_last_reported_when_capped() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn streets_model_words_held_when_complete_and_incomplete() {
+async fn streets_model_words_total_and_rows_newest_first_when_areas_are_held() {
     let dir = tempfile::tempdir().expect("temp dir");
     let feed = FixFeed::new(DEFAULT_MAX_AGE);
     let app = streets_app(dir.path(), &feed);
-    assert_eq!(app.model().value.map.streets.held, None);
+    let before = app.model().value.map.streets;
+    assert_eq!((before.total, before.areas, before.next), (None, Vec::new(), None));
 
-    let complete = StreetsHeld { tiles: 2_475, of: 2_475, top_zoom: 13, bytes: 31_200_000 };
-    send(&app, MapIntent::StreetsHeld(Some(complete)));
-    let whole = streets(&app, |model| model.held.is_some()).await;
-    let part = StreetsHeld { tiles: 1_200, of: 2_475, top_zoom: 13, bytes: 18_300_000 };
-    send(&app, MapIntent::StreetsHeld(Some(part)));
-    let partial = streets(&app, |model| model.held != whole.held).await;
-    send(&app, MapIntent::StreetsHeld(None));
-    let none = streets(&app, |model| model.held.is_none()).await;
+    // Sent oldest first: the rows come newest first. Area 3 lies at the phone, the others far.
+    let here = (STREETS_AT.lat, STREETS_AT.lon);
+    let held = vec![
+        area(1, (10.0, 20.0), 12 * 24, 1_200),
+        area(2, (0.0, 0.0), 5, 2_475),
+        area(3, here, 3 * 24, 2_475),
+    ];
+    send(&app, MapIntent::StreetsHeld(held.clone()));
+    let unplaced = streets(&app, |model| model.total.is_some()).await;
+    // The model is rebuilt as an intent is taken: the report again reads the fix.
+    push(&feed, STREETS_AT);
+    send(&app, MapIntent::StreetsHeld(held));
+    let metric = streets(&app, |model| model.next.is_some()).await;
+    let units = Units { distance: Distance::Feet, ..Units::default() };
+    app.send(Intent::Settings(SettingsIntent::SetUnits(units))).expect("the app takes it");
+    let imperial = streets(&app, |model| model.radii[0].label == "50 mi").await;
+    send(&app, MapIntent::StreetsHeld(Vec::new()));
+    let none = streets(&app, |model| model.total.is_none()).await;
 
-    let line = |text: &str| Some(TextLine::new(text, Tone::Hint));
-    assert_eq!(whole.held, line("streets kept for offline: 2,475 tiles to zoom 13, 31.2 MB"));
+    let line = |text: &str| TextLine::new(text, Tone::Hint);
+    assert_eq!(unplaced.total, Some(line("3 of 5 areas kept for offline, 93.6 MB")));
+    let ids: Vec<u64> = metric.areas.iter().map(|area| area.id).collect();
+    assert_eq!(ids, [2, 3, 1], "newest first");
+    let rows = |model: &StreetsKeepModel| -> Vec<String> {
+        model.areas.iter().map(|area| area.line.text.clone()).collect()
+    };
+    // With no position, a row says no place.
     assert_eq!(
-        partial.held,
-        line("streets kept for offline: 1,200 of 2,475 tiles to zoom 13, 18.3 MB")
+        rows(&unplaced),
+        [
+            "kept 5 hours ago, 80 km, 2,475 tiles to zoom 13, 31.2 MB",
+            "kept 3 days ago, 80 km, 2,475 tiles to zoom 13, 31.2 MB",
+            "kept 12 days ago, 80 km, 1,200 of 2,475 tiles to zoom 13, 31.2 MB",
+        ]
     );
-    assert_eq!(none.held, None);
+    let away = |(lat, lon): (f64, f64), per: f64| {
+        let meters = wartui_app::openfreemap::distance_m(here.0, here.1, lat, lon);
+        wartui_mobile::wording::thousands((meters / per).round() as u64)
+    };
+    assert_eq!(
+        rows(&metric),
+        [
+            format!(
+                "kept 5 hours ago, 80 km, 2,475 tiles to zoom 13, 31.2 MB, {} km away",
+                away((0.0, 0.0), 1_000.0)
+            ),
+            "kept 3 days ago, 80 km, 2,475 tiles to zoom 13, 31.2 MB, here".to_owned(),
+            format!(
+                "kept 12 days ago, 80 km, 1,200 of 2,475 tiles to zoom 13, 31.2 MB, {} km away",
+                away((10.0, 20.0), 1_000.0)
+            ),
+        ]
+    );
+    let miles = rows(&imperial);
+    assert_eq!(miles[1], "kept 3 days ago, 50 mi, 2,475 tiles to zoom 13, 31.2 MB, here");
+    let far = format!(", {} mi away", away((10.0, 20.0), 1_609.344));
+    assert!(miles[2].ends_with(&far), "{miles:?}");
+    assert_eq!((none.total, none.areas), (None, Vec::new()));
     app.shutdown().await;
+}
+
+/// Five areas far from [`STREETS_AT`] and from each other, area 4 kept longest ago.
+fn five_far() -> Vec<StreetsHeld> {
+    (1..=5_u32)
+        .map(|id| {
+            let hours = if id == 4 { 20 * 24 } else { i64::from(id) * 24 };
+            area(u64::from(id), (-10.0 * f64::from(id), 20.0), hours, 2_475)
+        })
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn streets_model_says_what_keep_does_when_it_adds_replaces_or_has_no_position() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let feed = FixFeed::new(DEFAULT_MAX_AGE);
+    let app = streets_app(dir.path(), &feed);
+    send(&app, MapIntent::StreetsHeld(vec![holding(2_475)]));
+    let unplaced = streets(&app, |model| model.total.is_some()).await;
+    // The model is rebuilt as an intent is taken: the report again reads the fix.
+    push(&feed, STREETS_AT);
+    send(&app, MapIntent::StreetsHeld(vec![holding(2_475)]));
+    let adds = streets(&app, |model| model.next.is_some()).await;
+    let near = area(7, (STREETS_AT.lat + 0.1, STREETS_AT.lon), 3 * 24, 2_475);
+    send(&app, MapIntent::StreetsHeld(vec![holding(2_475), near]));
+    let replaces = streets(&app, |model| model.areas.len() == 2).await;
+    send(&app, MapIntent::StreetsHeld(five_far()));
+    let oldest = streets(&app, |model| model.areas.len() == 5).await;
+    send(&app, MapIntent::Streets(false));
+    let off = streets(&app, |model| model.next.is_none()).await;
+
+    let next = |model: StreetsKeepModel| model.next.map(|line| line.text);
+    assert_eq!(next(unplaced), None, "no position");
+    assert_eq!(next(adds).as_deref(), Some("a keep here adds an area"));
+    assert_eq!(next(replaces).as_deref(), Some("a keep here replaces the area kept 3 days ago"));
+    assert_eq!(
+        next(oldest).as_deref(),
+        Some("5 areas kept; a keep here replaces the oldest, kept 20 days ago")
+    );
+    assert_eq!(next(off), None, "the streets off");
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn streets_keep_orders_area_to_replace_when_it_adds_or_replaces() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let feed = FixFeed::new(DEFAULT_MAX_AGE);
+    let app = streets_app(dir.path(), &feed);
+    let near = area(7, (STREETS_AT.lat + 0.1, STREETS_AT.lon), 3 * 24, 2_475);
+    let cases = [
+        (Vec::new(), None),
+        (vec![holding(2_475)], None),
+        (vec![holding(2_475), near], Some(7)),
+        (five_far(), Some(4)),
+    ];
+
+    for (held, replaces) in cases {
+        send(&app, MapIntent::StreetsHeld(held));
+        let before = unix_now();
+        let order = keep_streets(&app, &feed, KeepRadius::Small).await;
+        send(&app, MapIntent::CancelKeepStreets);
+        streets(&app, |model| model.order.is_none()).await;
+
+        assert_eq!(order.replaces, replaces);
+        assert_eq!((order.lat, order.lon, order.meters), (37.0, 0.0, 80_000.0));
+        assert!((before..=unix_now()).contains(&order.kept_unix), "{}", order.kept_unix);
+    }
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn streets_keep_takes_no_report_from_replaced_area_when_order_id_is_stale() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let feed = FixFeed::new(DEFAULT_MAX_AGE);
+    let app = streets_app(dir.path(), &feed);
+    send(&app, MapIntent::StreetsHeld(five_far()));
+    let first = keep_streets(&app, &feed, KeepRadius::Small).await;
+    send(&app, MapIntent::CancelKeepStreets);
+    streets(&app, |model| model.order.is_none()).await;
+    let second = keep_streets(&app, &feed, KeepRadius::Small).await;
+
+    // The first keep's end, late, changes nothing of the second's.
+    send(&app, MapIntent::StreetsEnded { id: first.id, end: StreetsEnd::Kept });
+    let model = settled(&app, holding(2_475)).await;
+    assert_eq!(model.order, Some(second));
+    app.shutdown().await;
+}
+
+#[test]
+fn streets_debug_prints_no_coordinate_when_area_or_order_is_formatted() {
+    let held = StreetsHeld { lat: 10.123_45, lon: 20.678_91, meters: 80_467.0, ..holding(2_475) };
+    let shown = format!("{held:?}");
+    let order = StreetsOrder {
+        id: 3,
+        lat: 10.123_45,
+        lon: 20.678_91,
+        meters: 80_467.0,
+        kept_unix: 1_000_000,
+        replaces: Some(4),
+        south: 9.4,
+        west: 19.9,
+        north: 10.8,
+        east: 21.4,
+        min_zoom: 0,
+        top_zoom: 13,
+        tiles: 2_475,
+        max_bytes: 50_000_000,
+        parallel: 4,
+    };
+    let ordered = format!("{order:?}");
+
+    for text in [&shown, &ordered] {
+        for part in ["10.1", "20.6", "80467", "9.4", "19.9", "10.8", "21.4", "lat", "lon"] {
+            assert!(!text.contains(part), "{part}: {text}");
+        }
+    }
+    assert!(shown.contains("id: 1") && shown.contains("tiles: 2475"), "{shown}");
+    assert!(ordered.contains("replaces: Some(4)"), "{ordered}");
 }
 
 #[tokio::test(start_paused = true)]

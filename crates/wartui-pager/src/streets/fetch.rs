@@ -4,7 +4,9 @@
 //! **The tiles' address comes from the TileJSON**, `{base}/planet`, whose `tiles` template names a
 //! versioned set. It is kept for [`TILEJSON_AGE`], so a new set is taken up within a day, and an
 //! old template stays in use while a newer one cannot be fetched: a failed refresh is not tried
-//! again for `FAILED_HOLD`, so the tiles meanwhile cost one request each, not two.
+//! again for `FAILED_HOLD`, so the tiles meanwhile cost one request each, not two. A keep's
+//! requests run at once (`crate::keep`), so a fetch of the TileJSON holds the template's lock, and
+//! the tiles that wait on it take its answer rather than each asking.
 //!
 //! **Each request that reaches the network logs one line**, `map request: tile from
 //! tiles.openfreemap.org`, its kind and its host, as the phone's `MapRequestLog` does. A tile's
@@ -143,14 +145,16 @@ impl Client {
         Ok((bytes, host(&url).to_owned()))
     }
 
-    /// The tile template as of `now`, as kept or fetched now.
+    /// The tile template as of `now`, as kept or fetched now. The lock is held across a fetch, so
+    /// tiles asked for at once wait for one TileJSON rather than each asking for it.
     fn template(&self, now: Instant) -> Result<String, Failure> {
-        let kept = self.template.lock().map(|kept| kept.clone()).unwrap_or(None);
-        if let Some((template, again)) = &kept
+        let mut held = self.template.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((template, again)) = held.as_ref()
             && now < *again
         {
             return Ok(template.clone());
         }
+        let kept = held.take();
         let url = format!("{}{TILEJSON}", self.base);
         let fetched = self.get(Request::Metadata, &url).and_then(|body| {
             template_of(&body).ok_or_else(|| Failure {
@@ -167,9 +171,7 @@ impl Client {
             }
             (Err(failure), None) => (None, Err(failure)),
         };
-        if let Ok(mut held) = self.template.lock() {
-            *held = kept;
-        }
+        *held = kept;
         answer
     }
 
