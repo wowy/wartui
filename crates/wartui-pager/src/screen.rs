@@ -23,7 +23,7 @@
 use pagerctl::Color;
 use wartui_app::capture::CaptureRow;
 use wartui_app::settings::form::Form;
-use wartui_app::settings::{Link, PagerScreen};
+use wartui_app::settings::{Link, PagerScreen, PagerWifiMode};
 use wartui_app::view::{
     NodeRow, Planning, RateShown, ReceiverSummary, ScanShown, Severity, ShareShown, View, approx,
 };
@@ -33,9 +33,9 @@ use wartui_proto::bus::BUSES;
 use crate::capture::Summary;
 use crate::fonts::Fonts;
 use crate::ui::{
-    ACTIONS, CAPTURES_DELETE_BOTH, CAPTURES_DELETE_DBS, CAPTURES_DELETE_EXPORTS, CAPTURES_FIRST,
-    Deleting, GRID_COLUMNS, HomeItem, MENU, Page, PageStage, PairPage, Screen, SettingsRow, Tone,
-    UiState, home_items, present, settings_rows,
+    ACTIONS, Borrow, CAPTURES_DELETE_BOTH, CAPTURES_DELETE_DBS, CAPTURES_DELETE_EXPORTS,
+    CAPTURES_FIRST, Deleting, GRID_COLUMNS, HomeItem, MENU, Page, PageStage, PairPage, Screen,
+    SettingsRow, Tone, UiState, home_items, present, settings_rows,
 };
 use crate::wording;
 
@@ -139,12 +139,20 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
     match (&ui.screen, view) {
         (Screen::Home { cursor }, _) => home(&mut canvas, (*cursor, ui.link), said),
         (Screen::Connecting, _) => connecting(&mut canvas, ui.link, notice),
-        (Screen::Readying, _) => {
+        (Screen::Readying(Borrow::Bluetooth), _) => {
             let (title, body) = (wording::ADAPTER_TITLE, wording::ADAPTER_READYING);
             message(&mut canvas, title, body, palette::TEXT, wording::PAIR_HINT);
         }
-        (Screen::Returning, _) => {
+        (Screen::Readying(Borrow::Settings), _) => {
+            let (title, body) = (wording::SETTINGS_TITLE, wording::SETTINGS_READYING);
+            message(&mut canvas, title, body, palette::TEXT, wording::PAIR_HINT);
+        }
+        (Screen::Returning(Borrow::Bluetooth), _) => {
             let (title, body) = (wording::ADAPTER_TITLE, wording::ADAPTER_RETURNING);
+            message(&mut canvas, title, body, palette::TEXT, "");
+        }
+        (Screen::Returning(Borrow::Settings), _) => {
+            let (title, body) = (wording::SETTINGS_TITLE, wording::SETTINGS_RETURNING);
             message(&mut canvas, title, body, palette::TEXT, "");
         }
         (Screen::Pairing(page), _) => pairing(&mut canvas, page),
@@ -211,8 +219,8 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
             page_screen(&mut canvas, page, *scroll, "exporting, please wait");
         }
         // Opened from Home: the Pager's own rows, which need no device.
-        (Screen::Settings { screen, wifi_6ghz, form: None, cursor }, _) => {
-            settings(&mut canvas, (*screen, *wifi_6ghz), None, *cursor);
+        (Screen::Settings { screen, wifi, form: None, cursor }, _) => {
+            settings(&mut canvas, (*screen, *wifi), None, *cursor);
             bottom(&mut canvas, notice, 1);
         }
         (_, None) => {
@@ -241,8 +249,8 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
             gps(&mut canvas, view, ui.rate);
             bottom(&mut canvas, notice, 1);
         }
-        (Screen::Settings { screen, wifi_6ghz, form: Some(form), cursor }, Some(view)) => {
-            settings(&mut canvas, (*screen, *wifi_6ghz), Some((form, view)), *cursor);
+        (Screen::Settings { screen, wifi, form: Some(form), cursor }, Some(view)) => {
+            settings(&mut canvas, (*screen, *wifi), Some((form, view)), *cursor);
             bottom(&mut canvas, notice, 1);
         }
         (Screen::Faults { scroll }, Some(view)) => {
@@ -839,12 +847,12 @@ fn page_screen(canvas: &mut Canvas<'_>, page: &Page, scroll: usize, working: &st
 }
 
 /// Settings: a row each, the cursor's kept on screen, a locked row saying why. `own` is the Pager's
-/// own rows, `screen` and `6 GHz Wi-Fi`. `device` is the form and the view now, which the SD rows'
+/// own rows, `screen` and `Pager Wi-Fi`. `device` is the form and the view now, which the SD rows'
 /// locks read, or `None` when opened from Home: then only the Pager's own rows show, and a note
 /// says where the device's are.
 fn settings(
     canvas: &mut Canvas<'_>,
-    (screen, wifi_6ghz): (PagerScreen, bool),
+    (screen, wifi): (PagerScreen, PagerWifiMode),
     device: Option<(&Form, &View)>,
     cursor: usize,
 ) {
@@ -866,9 +874,7 @@ fn settings(
             SettingsRow::Screen => {
                 (wording::SCREEN_ROW, Ok(wording::pager_screen(screen).to_owned()))
             }
-            SettingsRow::Wifi6 => {
-                (wording::WIFI_6GHZ_ROW, Ok(wording::on_off(wifi_6ghz).to_owned()))
-            }
+            SettingsRow::Wifi => (wording::WIFI_ROW, Ok(wording::wifi_mode(wifi).to_owned())),
             SettingsRow::Shared(row) => {
                 // Only a screen with a device lists a shared row.
                 let Some((form, live)) = device else { continue };

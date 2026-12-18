@@ -157,7 +157,8 @@ impl Gps {
 }
 
 /// The `[pager]` table: what `wartui-pager` does on the WiFi Pineapple Pager, and nothing any other
-/// front end reads. `screen` absent means [`PagerScreen::Normal`], and `wifi-6ghz` absent means off.
+/// front end reads. `screen` absent means [`PagerScreen::Normal`], and `wifi` absent means
+/// [`PagerWifiMode::Off`].
 /// It sits in the one schema so the terminal reads a file the Pager wrote, and a save from any
 /// front end keeps it.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -165,9 +166,9 @@ impl Gps {
 pub struct Pager {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screen: Option<PagerScreen>,
-    /// Whether a capture takes the Pager's own 6 GHz Wi-Fi sightings, from its next start.
-    #[serde(default, rename = "wifi-6ghz", skip_serializing_if = "Option::is_none")]
-    pub wifi_6ghz: Option<bool>,
+    /// What a capture takes from the Pager's own Wi-Fi radio, from its next start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wifi: Option<PagerWifiMode>,
 }
 
 impl Pager {
@@ -177,15 +178,15 @@ impl Pager {
         self.screen.unwrap_or_default()
     }
 
-    /// Whether a capture takes the Pager's own 6 GHz Wi-Fi sightings: absent means off.
+    /// What a capture takes from the Pager's own Wi-Fi radio: absent means nothing.
     #[must_use]
-    pub fn wifi_6ghz(&self) -> bool {
-        self.wifi_6ghz.unwrap_or(false)
+    pub fn wifi(&self) -> PagerWifiMode {
+        self.wifi.unwrap_or_default()
     }
 
     /// Whether no key is set, so [`serialize`] writes no `[pager]` table at all.
     fn is_empty(&self) -> bool {
-        self.screen.is_none() && self.wifi_6ghz.is_none()
+        self.screen.is_none() && self.wifi.is_none()
     }
 }
 
@@ -205,6 +206,35 @@ pub enum PagerScreen {
 impl PagerScreen {
     /// Every value, in the order a settings row steps through.
     pub const ALL: [Self; 3] = [Self::Normal, Self::AwakeDimmed, Self::AwakeFull];
+}
+
+/// What a capture takes from the Pager's own Wi-Fi radio, through Hak5's `pineapd`:
+/// `[pager] wifi`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub enum PagerWifiMode {
+    /// Nothing.
+    #[default]
+    #[serde(rename = "off")]
+    Off,
+    /// Every access point `pineapd` hears, on every band it hops, changing nothing on the Pager.
+    #[serde(rename = "all-channels")]
+    AllChannels,
+    /// Only 6 GHz access points, with `pineapd`'s 6 GHz radio held to 6 GHz for the capture.
+    #[serde(rename = "6ghz-only")]
+    SixGhzOnly,
+}
+
+impl PagerWifiMode {
+    /// Every value, in the order a settings row steps through.
+    pub const ALL: [Self; 3] = [Self::Off, Self::AllChannels, Self::SixGhzOnly];
+
+    /// The value before or, with `next`, after this one in [`Self::ALL`], wrapping past either end.
+    #[must_use]
+    pub fn step(self, next: bool) -> Self {
+        let len = Self::ALL.len();
+        let index = Self::ALL.iter().position(|&mode| mode == self).unwrap_or(0);
+        Self::ALL[if next { index + 1 } else { index + len - 1 } % len]
+    }
 }
 
 /// The `[api-keys]` table. An empty string means not set, and is written anyway.

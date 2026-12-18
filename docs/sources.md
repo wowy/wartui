@@ -38,9 +38,10 @@ Bluetooth, which otherwise costs the fleet a whole node.
 - **A source may widen its feed's limit only on a bench's figures**, as `FixFeed` takes its gap
   per feed. A platform that delivers a whole scan at its end stamps the first channel seconds
   before the last, and a limit under the scan's length refuses part of every scan. Each source's
-  issue measures its results' ages before it keeps 5 s. The Pager's 6 GHz source keeps 5 s: its
-  ages measured 0 to 2 s (`docs/pager-findings.md`). The phone's Wi-Fi keeps 5 s: its results arrived at most 0.8 s old, since Android
-  stamps a whole scan's results at its end (`docs/android-app-findings.md`).
+  issue measures its results' ages before it keeps 5 s. The Pager's Wi-Fi keeps 5 s: its ages
+  measured 0 to 2 s (`docs/pager-findings.md`). The phone's Wi-Fi keeps 5 s: its results arrived at
+  most 0.8 s old, since Android stamps a whole scan's results at its end
+  (`docs/android-app-findings.md`).
 - **The heard time only gates the limit.** It is not stored: a row's `rx_at` is when the engine
   took it, as a node's is, so a row's time and position are of one moment.
 - **The feed names no platform type**, no `rusqlite` and no `async`, so it compiles for a phone

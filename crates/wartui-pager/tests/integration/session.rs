@@ -19,7 +19,7 @@ use wartui_core::source::SightingFeed;
 use wartui_core::space::RESERVE;
 use wartui_core::store::open_readonly;
 use wartui_pager::capture;
-use wartui_pager::source::{PAGER_WIFI, PagerWifi};
+use wartui_pager::source::{Bands, PAGER_WIFI, PagerWifi};
 use wartui_pager::steer::steer;
 use wartui_pager::ui::{Effect, MENU_SETTINGS, Screen, UiState};
 use wartui_proto::fleet::ScanMode;
@@ -255,7 +255,7 @@ fn session_config_carries_picked_mode_when_home_picks_bluetooth() {
 fn session_config_carries_sources_when_given() {
     let dir = tempfile::tempdir().expect("a temp dir");
     let now = date(2026, 12, 5).at(9, 20, 0, 0);
-    let feed = SightingFeed::new(PagerWifi::info());
+    let feed = SightingFeed::new(PagerWifi::info(Bands::SixGhz));
     let planned = capture::session_config(
         dir.path(),
         now,

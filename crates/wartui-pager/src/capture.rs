@@ -21,33 +21,29 @@
 //!
 //! **The reader lets go of its port before `pineapd` can want it back, and nothing waits for
 //! that.** [`Receiver`]'s drop is the first step of every stop and only sets a flag, which the
-//! reader polls every 200 ms. `pineapd` is restarted last by a button stop and by the adapter's
-//! helper, and takes over a second to come up, which is also what keeps a signal stop's earlier
-//! restart clear.
+//! reader polls every 200 ms. `pineapd` is restarted last, by the adapter's helper, and takes over
+//! a second to come up.
 //!
-//! **A capture that ends itself is stopped as a button stops one**, so the port or the adapter goes
-//! back whatever ended it. The Summary says why ([`Summary::reason`]).
+//! **A capture that ends itself is stopped as a button stops one**, so what it borrowed goes back
+//! whatever ended it. The Summary says why ([`Summary::reason`]).
+//!
+//! **Every capture but the simulator's borrows through the adapter's helper** ([`Borrowed`],
+//! `crate::adapter`): `pineapd`'s GPS, its bands in 6 GHz only, and over Bluetooth the Pager's
+//! adapter too. The helper outlives the app, so a killed capture over either link is given back.
 //!
 //! **[`stop`] runs the stop's steps in one of two orders.** A button stop stops the session, so
 //! the last batch commits; closes the link and every transport `wartui_bridge::close_all` waits
-//! for; names the ports still held; and gives `pineapd`'s GPS back last. A restarted `pineapd`
-//! with its GPS on opens the device's port, so it restarts only after the wait for the app's
-//! handles to close.
+//! for; names the ports still held; and gives back last, waiting for the helper, which takes some
+//! seconds. A restarted `pineapd` with its GPS on opens the device's port, so it restarts only after
+//! the wait for the app's handles to close. Over Bluetooth the link's close goes before the
+//! adapter, since it runs on it, and the adapter's give-back waits for the transports itself.
 //!
 //! The firmware's stop gives a payload about a second between `SIGINT` and `SIGKILL`
-//! (`docs/pager-findings.md` § "Payloads"). A signal stop commits the last batch first, with the
-//! core to itself: `pineapd`'s restart competes with the commit for the Pager's one core. It then
-//! gives `pineapd` back, ahead of the link's close and `close_all`, the steps that could outlast
-//! the `SIGKILL`. The `uci set` is quick and the restart is not waited for; `pineapd` takes over
-//! a second to come up, by which time the binary has exited. A signal stop names no held port.
-//!
-//! **Over Bluetooth a capture borrows the Pager's adapter instead** ([`Borrowed`]), and the
-//! adapter's helper takes `pineapd`'s GPS off USB-A with it and gives it back after it
-//! (`crate::adapter`). So only a killed USB capture leaves `pineapd` for a reboot to restore. The
-//! link's close goes before the adapter in both orders, since it runs on it. A button stop waits
-//! for the adapter to be given back, which takes some seconds. A signal stop gives the link
-//! [`SIGNAL_CLOSE_WITHIN`] and the radio a little more, then leaves the adapter to the helper,
-//! which outlives the app (`crate::adapter`).
+//! (`docs/pager-findings.md` § "Payloads"). A signal stop commits the last batch first, then closes
+//! the link, and leaves the give-back to the helper. Over USB the helper's input stays open until
+//! the process exits, so the kernel closes it with the device's port. Over Bluetooth the link gets
+//! [`SIGNAL_CLOSE_WITHIN`] and the radio a little more, then the helper's input closes. A signal
+//! stop names no held port.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -66,9 +62,7 @@ use wartui_core::ubx;
 use wartui_desktop::config::gps_aid_dir;
 use wartui_desktop::gps::GpsConfig;
 
-use crate::adapter::Adapter;
-use crate::pineapd::{self, Taken};
-use crate::shell::System;
+use crate::adapter::{Adapter, Lent};
 use crate::wording;
 
 /// Where every capture goes.
@@ -90,12 +84,12 @@ const PORTS_CLOSE_WITHIN: Duration = Duration::from_secs(2);
 /// The longest a signal stop waits for a Bluetooth link to close.
 const SIGNAL_CLOSE_WITHIN: Duration = Duration::from_millis(400);
 
-/// What a run changed on the Pager, to give back however it ends. The simulator borrows nothing.
+/// What a run borrowed of the Pager, to give back however it ends. The simulator borrows nothing.
 #[derive(Debug)]
 pub enum Borrowed {
-    /// The device's USB port, from `pineapd`.
-    Port(Taken),
-    /// The Pager's Bluetooth adapter.
+    /// `pineapd`'s settings alone, for a USB capture.
+    Pineapd(Box<Lent>),
+    /// The Pager's Bluetooth adapter, with `pineapd`'s settings for a capture.
     Adapter(Box<Adapter>),
 }
 
@@ -335,17 +329,13 @@ pub async fn let_go(
     give_back(borrowed, signal).await
 }
 
-/// Close `link`, and return what is still to give back of what was `borrowed`. On a `signal` the
-/// port goes back ahead of the close, and a Bluetooth link's close is cut short (the module's
-/// `//!`).
+/// Close `link`, and return what was `borrowed`, to give back. On a `signal` a Bluetooth link's
+/// close is cut short (the module's `//!`).
 async fn close(
     link: Option<LinkHandle>,
-    mut borrowed: Option<Borrowed>,
+    borrowed: Option<Borrowed>,
     signal: bool,
 ) -> Option<Borrowed> {
-    if signal && matches!(borrowed, Some(Borrowed::Port(_))) {
-        give_back(borrowed.take(), true).await;
-    }
     let Some(link) = link else { return borrowed };
     if signal && matches!(borrowed, Some(Borrowed::Adapter(_))) {
         let closed = tokio::time::timeout(SIGNAL_CLOSE_WITHIN, link.close()).await;
@@ -357,35 +347,22 @@ async fn close(
     borrowed
 }
 
-/// Give back what was `borrowed`, the one way everything goes back: `pineapd` off the runtime's
-/// workers, waiting for its restart unless on a `signal`, and the adapter with its radio stopped,
-/// which a `signal` leaves to the helper. Returns what may not be back, as the operator reads it.
+/// Give back what was `borrowed`, the one way everything goes back: through the helper, waiting
+/// for it, or on a `signal` leaving it to the helper, the adapter's radio stopped first. Returns
+/// what may not be back, as the operator reads it.
 pub async fn give_back(borrowed: Option<Borrowed>, signal: bool) -> Option<String> {
     match borrowed? {
-        Borrowed::Port(taken) => {
-            if taken.changed() {
-                let give_back = move || {
-                    // A failure is in the log, and a reboot undoes it.
-                    let _ = pineapd::give_back(&mut System::default(), &taken, !signal);
-                };
-                if tokio::task::spawn_blocking(give_back).await.is_err() {
-                    tracing::error!("giving pineapd back panicked");
-                }
-            }
+        Borrowed::Pineapd(lent) if signal => {
+            lent.abandon();
             None
         }
+        Borrowed::Pineapd(lent) => lent.give_back().await.err(),
         Borrowed::Adapter(adapter) if signal => {
             adapter.abandon().await;
             None
         }
         Borrowed::Adapter(adapter) => adapter.give_back().await.err(),
     }
-}
-
-/// Take `pineapd`'s GPS off the device's port, off the runtime's workers.
-pub async fn take() -> Option<Borrowed> {
-    let taken = tokio::task::spawn_blocking(|| pineapd::take(&mut System::default())).await;
-    taken.ok().map(Borrowed::Port)
 }
 
 #[cfg(test)]

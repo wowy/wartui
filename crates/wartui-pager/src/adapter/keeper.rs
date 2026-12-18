@@ -1,5 +1,9 @@
-//! The app's side of a borrowed adapter: it starts the helper, opens what the helper freed, and
-//! gives both back.
+//! The app's side of what a capture or a pairing borrows: it starts the helper, opens the adapter
+//! the helper freed, if one was asked for, and gives everything back.
+//!
+//! **A capture with no adapter is lent `pineapd` alone** ([`Lent`]). A signal stop leaves its
+//! give-back to the helper, and keeps the helper's input open until the process exits, so the
+//! kernel closes it with the device's port: `pineapd` with its GPS on again opens that port.
 
 use std::any::Any;
 use std::fmt;
@@ -17,8 +21,7 @@ use tokio::time::{Instant, timeout, timeout_at};
 use wartui_central::{BondStore, CentralRadio, STOP_WITHIN, Transport};
 
 use super::{
-    GIVE_BACK_LONGEST, JOURNAL, LOCK_WITHIN, SHELL, SLACK, TAKE, TAKE_GPS, TAKE_LONGEST, Waits,
-    abandoned, held,
+    GIVE_BACK_LONGEST, JOURNAL, LOCK_WITHIN, Purpose, SHELL, SLACK, TAKE_LONGEST, Waits, abandoned,
 };
 use crate::wording;
 
@@ -46,23 +49,17 @@ type Helper = dyn Fn() -> io::Result<Command> + Send + Sync;
 /// The adapter freed under this name, opened.
 pub type Opening = Pin<Box<dyn Future<Output = Result<Opened, String>> + Send>>;
 
-/// What the adapter is taken for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Purpose {
-    /// A capture, for which `pineapd`'s GPS is turned off too.
-    Capture,
-    /// A pairing, which leaves `pineapd` alone.
-    Pairing,
-}
-
-impl Purpose {
-    /// What the helper is asked.
-    const fn asks(self) -> &'static str {
-        match self {
-            Self::Capture => TAKE_GPS,
-            Self::Pairing => TAKE,
-        }
-    }
+/// `why`, as a take that asks for an `adapter` says it: one with none names no Bluetooth for the
+/// helper's own failures.
+fn worded(why: &str, adapter: bool) -> String {
+    let said = match why {
+        _ if adapter => why,
+        wording::ADAPTER_BUSY => wording::SETTINGS_BUSY,
+        wording::ADAPTER_NOT_TAKEN => wording::SETTINGS_NOT_READY,
+        wording::ADAPTER_SLOW => wording::SETTINGS_SLOW,
+        _ => why,
+    };
+    said.to_owned()
 }
 
 /// Starts helpers for this process, and opens what they free. Cheap to clone.
@@ -114,7 +111,7 @@ impl Keeper {
         Self { helper, journal, open, unfinished: Arc::default() }
     }
 
-    /// Start taking the adapter for `purpose`, once what this process still gives back is back.
+    /// Start taking what `purpose` borrows, once what this process still gives back is back.
     #[must_use]
     pub fn take(&self, purpose: Purpose) -> Taking {
         Taking {
@@ -132,20 +129,13 @@ impl Keeper {
         abandoned(&self.journal)
     }
 
-    /// Whether a living helper, of this process or another, has the adapter or is still giving it
-    /// back.
-    #[must_use]
-    pub fn held(&self) -> bool {
-        held(&self.journal)
-    }
-
     /// Give back what a dead helper left, by a helper of its own, so it is finished whatever
     /// becomes of this process. Where none can be started, this process does it.
     ///
     /// # Errors
     /// What the operator should know: it may not all be back.
     pub async fn recover(&self) -> Result<(), String> {
-        match Held::spawn(self) {
+        match Held::spawn(self, false) {
             Ok(held) => self.ended(Returning::new(None, held)).await?,
             Err(error) => {
                 tracing::error!(%error, "starting the adapter's helper");
@@ -171,8 +161,9 @@ impl Keeper {
         if let Some(ended) = returning.finish().await {
             return ended;
         }
+        let adapter = returning.held.adapter;
         *self.unfinished() = Some(returning);
-        Err(wording::ADAPTER_SLOW.to_owned())
+        Err(worded(wording::ADAPTER_SLOW, adapter))
     }
 
     fn unfinished(&self) -> std::sync::MutexGuard<'_, Option<Returning<Opened>>> {
@@ -203,14 +194,17 @@ struct Held {
     said: mpsc::UnboundedReceiver<String>,
     /// The last of them.
     last: Option<String>,
+    /// Whether it was asked for the adapter, which its failures are worded by.
+    adapter: bool,
     stage: Stage,
     /// When it is given up on at this stage.
     until: Instant,
 }
 
 impl Held {
-    /// Start a helper, which takes nothing until it is asked to.
-    fn spawn(keeper: &Keeper) -> io::Result<Self> {
+    /// Start a helper, which takes nothing until it is asked to, and asks it for the adapter when
+    /// `adapter`.
+    fn spawn(keeper: &Keeper, adapter: bool) -> io::Result<Self> {
         let mut command = (keeper.helper)()?;
         // Its own process group, for the firmware's `SIGKILL` goes to this one. No standard error:
         // it outlives this process, and whoever reads the payload's output waits for its end.
@@ -228,18 +222,18 @@ impl Held {
             })?;
         }
         let (stage, until) = (Stage::Free, Instant::now() + FREE_WITHIN);
-        Ok(Self { child: Some(child), input, said, last: None, stage, until })
+        Ok(Self { child: Some(child), input, said, last: None, adapter, stage, until })
     }
 
-    /// Ask for the adapter for `purpose` once it is free, and return its name. Safe to drop
-    /// mid-wait.
-    async fn taken(&mut self, purpose: Purpose) -> Result<String, String> {
+    /// Ask for what `purpose` borrows once it is free, and return the adapter's name, or `None`
+    /// when none was asked for. Safe to drop mid-wait.
+    async fn taken(&mut self, purpose: Purpose) -> Result<Option<String>, String> {
         if self.stage == Stage::Free {
             let free = self.answer().await?;
             if free != "free" {
                 return Err(self.unexpected(&free));
             }
-            let line = format!("{}\n", purpose.asks());
+            let line = format!("{}\n", purpose.line());
             let asked = self.input.as_mut().map(|input| input.write_all(line.as_bytes()));
             if !matches!(asked, Some(Ok(()))) {
                 return Err(self.unexpected("a closed pipe"));
@@ -247,13 +241,13 @@ impl Held {
             (self.stage, self.until) = (Stage::Taking, Instant::now() + TAKEN_WITHIN);
         }
         let answer = self.answer().await?;
-        match answer.strip_prefix("taken ") {
-            Some(device) => {
-                self.stage = Stage::Answered;
-                Ok(device.to_owned())
-            }
-            None => Err(self.unexpected(&answer)),
-        }
+        let device = match (answer.as_str(), answer.strip_prefix("taken ")) {
+            ("taken", None) if !purpose.adapter => None,
+            (_, Some(device)) if purpose.adapter => Some(device.to_owned()),
+            _ => return Err(self.unexpected(&answer)),
+        };
+        self.stage = Stage::Answered;
+        Ok(device)
     }
 
     /// Its next line by [`Self::until`], or why there is no adapter to have.
@@ -264,14 +258,14 @@ impl Held {
         };
         self.last = Some(line.clone());
         match line.split_once(' ') {
-            Some(("refused" | "left", why)) => Err(why.to_owned()),
+            Some(("refused" | "left", why)) => Err(worded(why, self.adapter)),
             _ => Ok(line),
         }
     }
 
     fn unexpected(&self, said: &str) -> String {
-        tracing::error!(said, stage = ?self.stage, "the adapter's helper did not free it");
-        wording::ADAPTER_NOT_TAKEN.to_owned()
+        tracing::error!(said, stage = ?self.stage, "the adapter's helper did not take what it was asked");
+        worded(wording::ADAPTER_NOT_TAKEN, self.adapter)
     }
 
     /// The longest it takes to end once its input is closed.
@@ -403,15 +397,16 @@ pub struct Taking {
 }
 
 impl Taking {
-    /// Wait until the adapter is ready, and give it. Safe to drop mid-wait and call again, until it
-    /// has given it.
+    /// Wait until what was asked for is taken, and the adapter opened if it was one, and give it.
+    /// Safe to drop mid-wait and call again, until it has given it.
     ///
     /// # Errors
     /// Why it is not, as the operator reads it. [`Self::cancel`] gives back what was taken.
-    pub async fn ready(&mut self) -> Result<Adapter, String> {
+    pub async fn ready(&mut self) -> Result<Ready, String> {
+        let adapter = self.purpose.adapter;
         if let Some(earlier) = &mut self.earlier {
             if earlier.finish().await.is_none() {
-                return Err(wording::ADAPTER_SLOW.to_owned());
+                return Err(worded(wording::ADAPTER_SLOW, adapter));
             }
             // What it left, if anything, is in the journal, for the helper that comes now.
             self.earlier = None;
@@ -419,24 +414,32 @@ impl Taking {
         let held = match &mut self.held {
             Some(held) => held,
             None => {
-                let held = Held::spawn(&self.keeper).map_err(|error| {
+                let held = Held::spawn(&self.keeper, adapter).map_err(|error| {
                     tracing::error!(%error, "starting the adapter's helper");
-                    wording::ADAPTER_NOT_TAKEN.to_owned()
+                    worded(wording::ADAPTER_NOT_TAKEN, adapter)
                 })?;
                 self.held.insert(held)
             }
         };
         let opening = match &mut self.opening {
             Some(opening) => opening,
-            None => {
-                let device = held.taken(self.purpose).await?;
-                self.opening.insert((self.keeper.open)(device))
-            }
+            None => match held.taken(self.purpose).await? {
+                Some(device) => self.opening.insert((self.keeper.open)(device)),
+                None => {
+                    let held = self
+                        .held
+                        .take()
+                        .ok_or_else(|| worded(wording::ADAPTER_NOT_TAKEN, adapter))?;
+                    return Ok(Ready::Lent(Lent { held, keeper: self.keeper.clone() }));
+                }
+            },
         };
         let opened = opening.await;
         self.opening = None;
         match (opened, self.held.take()) {
-            (Ok(opened), Some(held)) => Ok(Adapter { opened, held, keeper: self.keeper.clone() }),
+            (Ok(opened), Some(held)) => {
+                Ok(Ready::Adapter(Adapter { opened, held, keeper: self.keeper.clone() }))
+            }
             (opened, held) => {
                 self.held = held;
                 tracing::error!(error = ?opened.err(), "opening the Bluetooth adapter");
@@ -451,10 +454,10 @@ impl Taking {
     /// # Errors
     /// What the operator should know: it may not all be back.
     pub async fn cancel(self) -> Result<(), String> {
-        let Self { keeper, purpose: _, earlier, held, opening } = self;
+        let Self { keeper, purpose, earlier, held, opening } = self;
         if let Some(earlier) = earlier {
             *keeper.unfinished() = Some(earlier);
-            return Err(wording::ADAPTER_SLOW.to_owned());
+            return Err(worded(wording::ADAPTER_SLOW, purpose.adapter));
         }
         // Its claim on the adapter goes first.
         drop(opening);
@@ -464,6 +467,46 @@ impl Taking {
             }
             _ => Ok(()),
         }
+    }
+}
+
+/// What a take gave.
+#[derive(Debug)]
+pub enum Ready {
+    /// The Bluetooth adapter, with the rest of what was asked for.
+    Adapter(Adapter),
+    /// What was asked for, with no adapter.
+    Lent(Lent),
+}
+
+/// What a capture with no adapter borrows, `pineapd`'s settings, held by the helper.
+pub struct Lent {
+    held: Held,
+    keeper: Keeper,
+}
+
+impl fmt::Debug for Lent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Lent").field("stage", &self.held.stage).finish_non_exhaustive()
+    }
+}
+
+impl Lent {
+    /// Wait for the helper to give it back.
+    ///
+    /// # Errors
+    /// What the operator should know: it may not all be back.
+    pub async fn give_back(self) -> Result<(), String> {
+        let Self { held, keeper } = self;
+        keeper.give_back(Returning::new(None, held)).await
+    }
+
+    /// Leave the give-back to the helper, for once this process has exited: the kernel closes its
+    /// input then, with every port this process has open (the module's `//!`).
+    pub fn abandon(self) {
+        tracing::info!("pineapd left to the helper, for the exit");
+        // Its input's descriptor stays open until the process exits.
+        std::mem::forget(self);
     }
 }
 
@@ -578,6 +621,7 @@ mod tests {
             input: Some(Box::new(input)),
             said,
             last: None,
+            adapter: true,
             stage: Stage::Answered,
             until: Instant::now(),
         };

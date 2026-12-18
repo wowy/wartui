@@ -22,7 +22,7 @@ use wartui_app::capture::Deleted;
 use wartui_app::export::ExportError;
 use wartui_app::ops::{self, NotReady, PairFailure, PairStep, Paired};
 use wartui_app::settings::form::Form;
-use wartui_app::settings::{Link, PagerScreen, Settings};
+use wartui_app::settings::{Link, PagerScreen, PagerWifiMode, Settings};
 use wartui_app::upload::{SendError, SiteError};
 use wartui_app::view::{RateShown, ReceiverStatus, ReceiverSummary, View};
 use wartui_bridge::{DisconnectCause, TransportError, reasons};
@@ -34,8 +34,8 @@ use wartui_pager::device::paint;
 use wartui_pager::fonts::Fonts;
 use wartui_pager::screen::{self, HEIGHT, WIDTH};
 use wartui_pager::ui::{
-    ACTION_DELETE, Back, CAPTURES_DELETE_BOTH, CAPTURES_FIRST, Deleting, HomeItem, Page, PageStage,
-    PairPage, ROWS, Screen, Tone, UiState,
+    ACTION_DELETE, Back, Borrow, CAPTURES_DELETE_BOTH, CAPTURES_FIRST, Deleting, HomeItem, Page,
+    PageStage, PairPage, ROWS, Screen, Tone, UiState,
 };
 use wartui_pager::wording;
 use wartui_proto::bus::{NodeBoard, Slot};
@@ -100,23 +100,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         receiver.status = ReceiverStatus::Failed { reason: POISON.to_owned() };
     }
     let waiting = View { awaiting_fix: true, ..fleet.clone() };
-    let settings_with = |screen, wifi_6ghz, cursor| {
+    let settings_with = |screen, wifi, cursor| {
         UiState::at(Screen::Settings {
             screen,
-            wifi_6ghz,
+            wifi,
             form: Some(Box::new(Form::open(&fleet, &Settings::default()))),
             cursor,
         })
     };
-    let settings = |screen, cursor| settings_with(screen, false, cursor);
+    let settings = |screen, cursor| settings_with(screen, PagerWifiMode::Off, cursor);
     // The Pager's own settings, opened from Home with no capture.
-    let own_settings = |wifi_6ghz, cursor| {
-        UiState::at(Screen::Settings {
-            screen: PagerScreen::AwakeDimmed,
-            wifi_6ghz,
-            form: None,
-            cursor,
-        })
+    let own_settings = |wifi, cursor| {
+        UiState::at(Screen::Settings { screen: PagerScreen::AwakeDimmed, wifi, form: None, cursor })
     };
     // Home after a save from its Settings, as `steer::save_own` says it.
     let own_saved = |saved: bool| {
@@ -175,8 +170,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ui
     };
     let home = |cursor| Screen::Home { cursor };
-    let mut still_held = UiState::at(home(HomeItem::Wifi));
-    still_held.say(wording::ADAPTER_STILL_HELD.to_owned(), None);
+    let mut bands_left = UiState::at(home(HomeItem::Wifi));
+    bands_left.say(wording::PINEAPD_BANDS_LEFT.to_owned(), None);
+    let mut settings_slow = UiState::at(home(HomeItem::Wifi));
+    settings_slow.say(wording::SETTINGS_SLOW.to_owned(), None);
     let unsaved = wording::LINK_UNSAVED;
     let none_near = TransportError::NotFound { bridge: None, secs: 12 };
     let none_near = wording::not_ready(&NotReady::Retried {
@@ -306,21 +303,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("home-long-notice", home_said(&common::LONG_REASON.repeat(3)), None),
         ("home-settings-saved", own_saved(true), None),
         ("home-settings-unsaved", own_saved(false), None),
-        ("own-settings", own_settings(false, 0), None),
-        ("own-settings-wifi-6ghz", own_settings(true, 1), None),
+        ("own-settings", own_settings(PagerWifiMode::Off, 0), None),
+        ("own-settings-wifi-all-channels", own_settings(PagerWifiMode::AllChannels, 1), None),
+        ("own-settings-wifi-6ghz-only", own_settings(PagerWifiMode::SixGhzOnly, 1), None),
         (
             "home-adapter-setting-left",
             bluetooth(home(HomeItem::Wifi), Some(wording::ADAPTER_SETTING_LEFT)),
             None,
         ),
         ("home-adapter-slow", bluetooth(home(HomeItem::Wifi), Some(wording::ADAPTER_SLOW)), None),
-        ("home-adapter-held", still_held, None),
+        ("home-pineapd-bands-left", bands_left, None),
+        ("home-settings-slow", settings_slow, None),
         ("home-cannot-connect", home_said(wording::CANNOT_CONNECT), None),
         ("home-not-simulated", home_said(wording::NOT_SIMULATED), None),
         ("home-captures-unread", home_said(wording::CAPTURES_UNREAD), None),
         ("home-delete-stopped", home_said(wording::DELETE_STOPPED), None),
-        ("readying", bluetooth(Screen::Readying, None), None),
-        ("returning", bluetooth(Screen::Returning, None), None),
+        ("readying", bluetooth(Screen::Readying(Borrow::Bluetooth), None), None),
+        ("returning", bluetooth(Screen::Returning(Borrow::Bluetooth), None), None),
+        ("readying-usb", UiState::at(Screen::Readying(Borrow::Settings)), None),
+        ("returning-usb", UiState::at(Screen::Returning(Borrow::Settings)), None),
         ("pairing", pairing(&first, None), None),
         ("pairing-every-step", pairing(&common::every_pair_step(), None), None),
         ("pairing-paired", pairing(&first, Some(Ok(common::paired(false)))), None),
@@ -365,7 +366,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("settings-awake-dimmed", settings(PagerScreen::AwakeDimmed, 0), Some(&fleet)),
         ("settings-awake-full", settings(PagerScreen::AwakeFull, 0), Some(&fleet)),
         ("settings-next-row", settings(PagerScreen::AwakeDimmed, 1), Some(&fleet)),
-        ("settings-wifi-6ghz", settings_with(PagerScreen::Normal, true, 1), Some(&fleet)),
+        (
+            "settings-wifi-all-channels",
+            settings_with(PagerScreen::Normal, PagerWifiMode::AllChannels, 1),
+            Some(&fleet),
+        ),
+        (
+            "settings-wifi-6ghz-only",
+            settings_with(PagerScreen::Normal, PagerWifiMode::SixGhzOnly, 1),
+            Some(&fleet),
+        ),
         ("settings-scrolled", settings(PagerScreen::Normal, ROWS.len() - 1), Some(&fleet)),
         ("settings-busy", busy, Some(&fleet)),
         ("gps", UiState::at(Screen::Gps), Some(&sky)),

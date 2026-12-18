@@ -1030,3 +1030,93 @@ old.
   points a page where the source asks for 64.
 - **The source changed nothing on the Pager.** Every difference after an exit is the Bluetooth
   capture's own `pineapgps` pair, recorded above for captures without the source.
+
+## The Pager's Wi-Fi in all channels and 6 GHz only — bench, 2026-12-17
+
+The bench for #795: `[pager] wifi` set to `all-channels` or `6ghz-only`, where 6 GHz only has the
+adapter helper set `pineapd.wlan1mon.bands` to `6`, uncommitted, in the same `pineapd` restart as
+the GPS. Same Pager and firmware as the spike above, built from this branch and run from `/tmp`
+beside the installed payload, over Bluetooth to D0:1C (P4 3.1.2, ten nodes on 0.8.1) with the USB GPS
+on USB-A, at the same desk. Each run was checked against a snapshot taken before the first:
+`pineapd`'s command line, `/api/pineap/interfaces/get`, `uci show pineapd`, `uci changes`, `uci show
+blue5`, btusb's bound interfaces and `/tmp`.
+
+| Run | Mode | Length | Ended by |
+| --- | --- | --- | --- |
+| 1 | 6 GHz only | 47.6 min | Stop capture, then Exit |
+| 2 | All channels | 15.1 min | Stop capture, then Exit |
+| 3 | 6 GHz only | 3.4 min | `SIGKILL` to the app's process group |
+| 4 | 6 GHz only | 4.7 min | `SIGKILL` to the helper alone, then to the app's group, then a launch |
+| 5 | 6 GHz only, over USB | 3.1 min | `SIGKILL` to the app's process group |
+
+### 6 GHz only
+
+| The first run, 47.6 min | 6 GHz only | The spike's bench, `2,5,6` |
+| --- | --- | --- |
+| `pineapd` | `--band wlan1mon:6`, `wlan0mon` still `2,5,6` | `--band wlan1mon:2,5,6` |
+| The hop, sampled 44 s from `iw dev wlan1mon info` | 59 channels, all 6 GHz, each revisited every 12.1 to 12.3 s | 95 channels, each every 19.6 to 19.9 s |
+| Source state | `Running` 4 s after the capture started, at the scan's GPS fix, and never left it. No poll failed | The same |
+| Rows under the Pager's source | 877, 18.5 a minute | 484 in 34 min, 14.2 a minute |
+| BSSIDs | 19, on channels 37, 69, 101, 149 and 197 | The same 19 |
+| Rows a BSSID a minute | 0.97 | 0.75 |
+| Gaps between one BSSID's rows | Mean 62 s; 6 of 858 over 90 s | |
+| Placed | 877 of 877, by `gps` | 484 of 484 |
+| Security | 786 `[WPA3_PSK]`, 91 `[UNDEFINED]` | 454 and 30 |
+
+- **6 GHz only reaches the deduplication's ceiling.** The engine records a BSSID once a minute
+  unless it is markedly stronger, so 19 BSSIDs give at most about 19 rows a minute. A 12 s round
+  hears each one several times in that minute; a 20 s round missed some.
+- **The restart costs no polls.** The helper restarts `pineapd` before the link opens, and the source
+  polls only once the scan has its fix.
+
+| Processor and memory, 5 min from `/proc`'s ticks | 6 GHz only | All channels |
+| --- | --- | --- |
+| The Pager, busy | 19.2% | 22.7% |
+| `wartui-pager`, the app | 5.0% | 5.4% |
+| `pineapple`, the daemon it reads | 4.9% | 7.2% |
+| `pineapd` | 1.6% | 1.9% |
+| The app, resident | 19 MB | 18 MB |
+| The helper, resident | 6 MB | 6 MB |
+
+### All channels
+
+| The second run, 15.1 min | |
+| --- | --- |
+| `pineapd` | Unchanged but for the GPS: `2,5,6` on each interface |
+| Rows under the Pager's source | 1,281, 85 a minute, all placed by `gps` |
+| By band | 290 at 2.4 GHz (31 BSSIDs), 725 at 5 GHz (71), 266 at 6 GHz (19) |
+| BSSIDs | 121. The fleet stored 178: 70 were in both, 51 the Pager's alone |
+| Security, on the 70 in both | 63 the same token. The other 7 were hidden 2.4 and 5 GHz BSSIDs with no bits, which the source read `[UNDEFINED]` and the nodes `[OPEN]` |
+
+**No bits off 6 GHz is open, hidden or not.** The 7 were all of the hidden 2.4 and 5 GHz entries
+with no bits that the nodes also heard, and the nodes read each from its beacon. The source reads
+them `[OPEN]` since this bench; on 6 GHz, which admits no open network, no bits stays
+`[UNDEFINED]`.
+
+### Every exit
+
+| | Stop, then Exit | `SIGKILL` of the app | The helper killed, then the app | `SIGKILL` over USB |
+| --- | --- | --- | --- | --- |
+| Given back | 3.4 s after the stop | About 3 s after the kill | 3.3 s after the next launch's helper started | About 2.5 s after the kill |
+| The helper's journal | Emptied | Emptied | Kept the record while both were dead: the adapter, `blue5`'s `hci`, `gps 1`, `bands wlan1mon 2,5,6` | Emptied. It held no adapter |
+| `pineapd`'s command line, the interfaces API, `uci show pineapd` | As before | As before | As before, once the launch gave back | As before |
+| `blue5` and btusb | As before | As before | As before, once the launch gave back | Never touched |
+
+- **Every run left only `pineapgps` `0` then `1` in `uci changes`**, the value in flash, as captures
+  without the source do. One `uci revert pineapd.<section>.pineapgps` at the end emptied the list.
+  `bands` never appeared there: its revert leaves no line.
+- **A killed USB capture gives `pineapd`'s GPS back**, which the helper now does for USB captures.
+- **A `SIGKILL` from SSH leaves the screen taken.** An app started outside the payload takes the
+  screen itself, and only its exit gives it back. Run 3 left the Pager's own screen frozen, with
+  `Framebuffer is locked from writes` in its log, until `UI_RELEASE` ran over SSH. Under the payload
+  the exit trap releases it.
+- **The USB run had no receiver**, since the Pager's one USB-A port held the device, so its 46
+  rows, all 6 GHz, have no position. The search said `NoReceiver`, as it should.
+
+### What this does not settle
+
+- **The feed's drops.** The source logs no count of sightings refused as stale or dropped as full.
+  At 85 rows a minute in all channels, the store took every row the engine passed.
+- **A drive.** At the desk all channels adds 51 BSSIDs to the fleet's 178. Moving, the fleet's hop and
+  the Pager's differ more.
+- **Someone else's `uci commit` during a capture**, which tests cover and the bench did not.

@@ -14,11 +14,11 @@
 //! | Home "Start WiFi capture" or "Start WiFi + BT capture" | start, in that scan mode | nothing |
 //! | Home "Captures" | open the captures, the cursor on the first row | nothing |
 //! | Home "Settings" | open the Pager's own settings, with no capture | nothing |
-//! | Readying the Bluetooth adapter | nothing | Home, with the adapter given back |
+//! | Readying the Bluetooth adapter, or the Pager for a USB capture | nothing | Home, with what was taken given back |
 //! | Pairing | nothing | Home, the pairing given up and the adapter given back |
 //! | Pairing, ended | Home, the adapter given back | Home, the adapter given back |
 //! | Pairing, ended with the pairing perhaps forgotten by the device | forget it here too and pair again | Home, the adapter given back |
-//! | Returning the Bluetooth adapter | nothing | nothing |
+//! | Returning the Bluetooth adapter, or the Pager's settings | nothing | nothing |
 //! | Connecting | nothing | Home, with the link closed |
 //! | Refused | nothing | Home |
 //! | Fleet | the selected node | the capture menu |
@@ -59,10 +59,10 @@
 //! WiFi capture, below the link, so one A starts a capture.
 //!
 //! On Settings, up and down move between rows and left and right step the row, as
-//! `wartui_app::settings::form::Form::step` does. The first two rows, `screen` and `6 GHz Wi-Fi`,
+//! `wartui_app::settings::form::Form::step` does. The first two rows, `screen` and `Pager Wi-Fi`,
 //! are the Pager's alone and so are no rows of the shared form: the screen holds their edited
 //! values. [`UiState::pager_screen`] holds the screen in force, which `crate::steer` moves once an
-//! apply goes through. `6 GHz Wi-Fi` is in force from the next capture's start, which reads it from
+//! apply goes through. `Pager Wi-Fi` is in force from the next capture's start, which reads it from
 //! the saved settings.
 //!
 //! **Home's Settings opens only the Pager's own rows** ([`settings_rows`]), since every other row
@@ -90,7 +90,7 @@ use pagerctl::Buttons;
 use wartui_app::capture::{CaptureRow, Exports};
 use wartui_app::ops::{PairFailure, PairStep, Paired};
 use wartui_app::settings::form::{Form, Row};
-use wartui_app::settings::{Link, PagerScreen};
+use wartui_app::settings::{Link, PagerScreen, PagerWifiMode};
 use wartui_app::view::{PowerCycle, RateShown, View, receiver_rate};
 use wartui_bridge::ble::Advertiser;
 use wartui_core::engine::{NO_CARRIER, Snapshot, power_cycled_text};
@@ -99,6 +99,15 @@ use wartui_proto::bus::Slot;
 
 use crate::capture::Summary;
 use crate::wording;
+
+/// What the screens that take and give back name: what the Pager lends wartui.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Borrow {
+    /// Its Bluetooth adapter, for a pairing or a Bluetooth capture.
+    Bluetooth,
+    /// Its settings alone, `pineapd`'s, for a USB capture, or whatever an earlier run left.
+    Settings,
+}
 
 /// The screen that is up.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,12 +118,13 @@ pub enum Screen {
         /// The item under the cursor, one of [`home_items`].
         cursor: HomeItem,
     },
-    /// The Pager's Bluetooth adapter is being taken, for a capture or a pairing.
-    Readying,
+    /// What a capture or a pairing borrows is being taken.
+    Readying(Borrow),
     /// Pairing with the device over Bluetooth.
     Pairing(PairPage),
-    /// The Pager's Bluetooth adapter is being given back. The loop reads no buttons meanwhile.
-    Returning,
+    /// What a capture or a pairing borrowed is being given back. The loop reads no buttons
+    /// meanwhile.
+    Returning(Borrow),
     /// Waiting for the device to announce itself.
     Connecting,
     /// The capture did not start.
@@ -152,8 +162,8 @@ pub enum Screen {
     Settings {
         /// The `screen` row: what the Pager's screen does once applied.
         screen: PagerScreen,
-        /// The `6 GHz Wi-Fi` row: whether the next capture takes the Pager's 6 GHz sightings.
-        wifi_6ghz: bool,
+        /// The `Pager Wi-Fi` row: what the next capture takes from the Pager's own Wi-Fi radio.
+        wifi: PagerWifiMode,
         /// The rows every front end has, or `None` when opened from Home: then only the Pager's own
         /// rows show, since the rest need a connected device.
         form: Option<Box<Form>>,
@@ -431,9 +441,8 @@ const MENU_STOP: usize = 4;
 pub enum SettingsRow {
     /// What the Pager's screen does while wartui runs, which no other front end has.
     Screen,
-    /// Whether the next capture takes the Pager's own 6 GHz Wi-Fi sightings, which no other front
-    /// end has.
-    Wifi6,
+    /// What the next capture takes from the Pager's own Wi-Fi radio, which no other front end has.
+    Wifi,
     /// A row of the form every front end shares.
     Shared(Row),
 }
@@ -442,7 +451,7 @@ pub enum SettingsRow {
 /// SSIDs are not shown: the form carries them through from its seed.
 pub const ROWS: [SettingsRow; 12] = [
     SettingsRow::Screen,
-    SettingsRow::Wifi6,
+    SettingsRow::Wifi,
     SettingsRow::Shared(Row::Pool),
     SettingsRow::Shared(Row::Planner),
     SettingsRow::Shared(Row::SparseNodes),
@@ -709,7 +718,7 @@ impl UiState {
                 let cursor = *cursor;
                 return self.on_home(cursor, button);
             }
-            (Screen::Connecting | Screen::Readying, Buttons::B)
+            (Screen::Connecting | Screen::Readying(_), Buttons::B)
             | (Screen::Pairing(PairPage { end: None, .. }), Buttons::B) => {
                 self.home(None);
                 return Effect::CancelConnect;
@@ -918,19 +927,15 @@ impl UiState {
                 *cursor = moved;
                 return redraw_if(changed);
             }
-            (
-                Screen::Settings { screen, wifi_6ghz, form, cursor },
-                Buttons::LEFT | Buttons::RIGHT,
-            ) => {
+            (Screen::Settings { screen, wifi, form, cursor }, Buttons::LEFT | Buttons::RIGHT) => {
                 let next = button == Buttons::RIGHT;
                 match settings_rows(form.is_some()).get(*cursor) {
                     Some(SettingsRow::Screen) => {
                         *screen = step_pager_screen(*screen, next);
                         return Effect::Redraw;
                     }
-                    // Two values, so either way is the other one.
-                    Some(SettingsRow::Wifi6) => {
-                        *wifi_6ghz = !*wifi_6ghz;
+                    Some(SettingsRow::Wifi) => {
+                        *wifi = wifi.step(next);
                         return Effect::Redraw;
                     }
                     Some(&SettingsRow::Shared(row)) => {
@@ -986,7 +991,7 @@ impl UiState {
     fn pick_home(&mut self, item: HomeItem) -> Effect {
         let (screen, effect) = match item {
             HomeItem::Link => return self.change_link(),
-            HomeItem::Pair => (Screen::Readying, Effect::Pair),
+            HomeItem::Pair => (Screen::Readying(Borrow::Bluetooth), Effect::Pair),
             HomeItem::Wifi | HomeItem::WifiBluetooth => {
                 let bluetooth = item == HomeItem::WifiBluetooth;
                 (Screen::Connecting, Effect::StartCapture { bluetooth })

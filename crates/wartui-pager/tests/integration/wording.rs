@@ -11,7 +11,7 @@ use crate::common::{
 use wartui_app::capture::Deleted;
 use wartui_app::ops::{NotReady, PairFailure};
 use wartui_app::settings::form::{Lock, Row};
-use wartui_app::settings::{Link, PagerScreen};
+use wartui_app::settings::{Link, PagerScreen, PagerWifiMode};
 use wartui_app::view::{
     Fault, LinkFault, LinkFaultKind, NodeStatus, Note, Planning, RateShown, ReceiverPort,
     ReceiverStatus, ReceiverSummary, ReceiverView, SourceRow, View,
@@ -25,7 +25,7 @@ use wartui_core::source::SourceState;
 use wartui_core::space::{RESERVE, WARN};
 use wartui_pager::fonts::Fonts;
 use wartui_pager::screen::{self, Item};
-use wartui_pager::ui::{HomeItem, PairPage, Screen, UiState, home_items};
+use wartui_pager::ui::{Borrow, HomeItem, PairPage, Screen, UiState, home_items};
 use wartui_pager::wording;
 use wartui_proto::bus::{NodeBoard, Slot};
 use wartui_proto::link::{BRIDGE_VERSION, End, PowerOutcome, Standing};
@@ -315,7 +315,10 @@ fn wording_never_says_jargon_when_given_any_settings_row_or_lock() {
     for screen in PagerScreen::ALL {
         assert_plain(wording::pager_screen(screen));
     }
-    assert_plain(wording::WIFI_6GHZ_ROW);
+    assert_plain(wording::WIFI_ROW);
+    for mode in PagerWifiMode::ALL {
+        assert_plain(wording::wifi_mode(mode));
+    }
     for on in [true, false] {
         assert_plain(wording::on_off(on));
     }
@@ -444,8 +447,10 @@ fn screens_never_say_jargon_when_drawn_with_their_hints() {
         let screens = [
             Screen::Home { cursor: HomeItem::Wifi },
             Screen::Connecting,
-            Screen::Readying,
-            Screen::Returning,
+            Screen::Readying(Borrow::Bluetooth),
+            Screen::Readying(Borrow::Settings),
+            Screen::Returning(Borrow::Bluetooth),
+            Screen::Returning(Borrow::Settings),
             Screen::Pairing(PairPage::default()),
             Screen::Fleet { selected: index },
             Screen::Node { index },
@@ -570,7 +575,13 @@ fn bluetooth_wording_never_says_jargon_when_it_is_any_fixed_text() {
         wording::PINEAPD_LEFT,
         wording::ADAPTER_SETTING_LEFT,
         wording::ADAPTER_SLOW,
-        wording::ADAPTER_STILL_HELD,
+        wording::PINEAPD_BANDS_LEFT,
+        wording::SETTINGS_TITLE,
+        wording::SETTINGS_READYING,
+        wording::SETTINGS_RETURNING,
+        wording::SETTINGS_BUSY,
+        wording::SETTINGS_NOT_READY,
+        wording::SETTINGS_SLOW,
         wording::CONNECTING_BLUETOOTH,
         wording::PAIR_TITLE,
         wording::PAIR_AGAIN,

@@ -37,7 +37,7 @@ use std::path::Path;
 use wartui_app::capture::{CaptureRow, Deleted};
 use wartui_app::ops::NotReady;
 use wartui_app::settings::form::{Form, Lock, Row};
-use wartui_app::settings::{Link, PagerScreen};
+use wartui_app::settings::{Link, PagerScreen, PagerWifiMode};
 use wartui_app::view::{
     Augmentation, Fault, FirmwareShown, FixShown, HostShown, NodeStatus, Note, Planning, RateShown,
     ReceiverPort, ReceiverStatus, ReceiverSummary, ReceiverView, RejectsFrom, ScanShown,
@@ -62,9 +62,10 @@ pub mod bluetooth;
 pub mod upload;
 pub use bluetooth::{
     ADAPTER_ABSENT, ADAPTER_BUSY, ADAPTER_LEFT, ADAPTER_NOT_TAKEN, ADAPTER_READYING,
-    ADAPTER_RETURNING, ADAPTER_SETTING_LEFT, ADAPTER_SLOW, ADAPTER_STILL_HELD, ADAPTER_TITLE,
-    CONNECTING_BLUETOOTH, LINK_UNSAVED, PAIR_AGAIN, PAIR_AGAIN_HINT, PAIR_ENDED_HINT, PAIR_HINT,
-    PAIR_TITLE, PINEAPD_LEFT, pair_failure, pair_step, paired,
+    ADAPTER_RETURNING, ADAPTER_SETTING_LEFT, ADAPTER_SLOW, ADAPTER_TITLE, CONNECTING_BLUETOOTH,
+    LINK_UNSAVED, PAIR_AGAIN, PAIR_AGAIN_HINT, PAIR_ENDED_HINT, PAIR_HINT, PAIR_TITLE,
+    PINEAPD_BANDS_LEFT, PINEAPD_LEFT, SETTINGS_BUSY, SETTINGS_NOT_READY, SETTINGS_READYING,
+    SETTINGS_RETURNING, SETTINGS_SLOW, SETTINGS_TITLE, pair_failure, pair_step, paired,
 };
 pub use upload::*;
 
@@ -717,8 +718,18 @@ pub const fn pager_screen(screen: PagerScreen) -> &'static str {
     }
 }
 
-/// The `6 GHz Wi-Fi` row's label.
-pub const WIFI_6GHZ_ROW: &str = "6 GHz Wi-Fi";
+/// The `Pager Wi-Fi` row's label: what a capture takes from the Pager's own Wi-Fi radio.
+pub const WIFI_ROW: &str = "Pager Wi-Fi";
+
+/// What a capture takes from the Pager's own Wi-Fi radio, as the `Pager Wi-Fi` row says it.
+#[must_use]
+pub const fn wifi_mode(mode: PagerWifiMode) -> &'static str {
+    match mode {
+        PagerWifiMode::Off => "off",
+        PagerWifiMode::AllChannels => "all channels",
+        PagerWifiMode::SixGhzOnly => "6 GHz only",
+    }
+}
 
 /// A switch's value, as a row says it.
 #[must_use]

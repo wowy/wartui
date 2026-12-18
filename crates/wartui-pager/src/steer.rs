@@ -11,7 +11,7 @@
 //! apply carries it, so one that failed to save is saved by the next. What is in force is
 //! `UiState::pager_screen`, which the loop hands to `crate::awake`.
 //!
-//! **The `6 GHz Wi-Fi` row is saved by an apply, and changes nothing in the running capture.** The
+//! **The `Pager Wi-Fi` row is saved by an apply, and changes nothing in the running capture.** The
 //! next capture's start reads it from the saved settings, so the row opens on the saved value.
 //!
 //! **Home's Settings saves the Pager's two rows with no capture** ([`open_own`], [`save_own`]), by
@@ -50,21 +50,18 @@ pub fn steer(ui: &mut UiState, effect: Effect, controls: &Controls, snapshot: &S
             let form = Form::open(&view, controls.settings());
             ui.screen = Screen::Settings {
                 screen: ui.pager_screen,
-                wifi_6ghz: controls.settings().saved().pager.wifi_6ghz(),
+                wifi: controls.settings().saved().pager.wifi(),
                 form: Some(Box::new(form)),
                 cursor: 0,
             };
         }
         Effect::Apply => {
-            let Screen::Settings { screen, wifi_6ghz, form: Some(form), .. } = &ui.screen else {
+            let Screen::Settings { screen, wifi, form: Some(form), .. } = &ui.screen else {
                 return;
             };
-            let (screen, wifi_6ghz) = (*screen, *wifi_6ghz);
-            let edit = SettingsEdit {
-                pager_screen: Some(screen),
-                pager_wifi_6ghz: Some(wifi_6ghz),
-                ..form.edit()
-            };
+            let (screen, wifi) = (*screen, *wifi);
+            let edit =
+                SettingsEdit { pager_screen: Some(screen), pager_wifi: Some(wifi), ..form.edit() };
             match controls.apply(&edit, snapshot) {
                 Ok(applied) => {
                     ui.pager_screen = screen;
@@ -111,13 +108,13 @@ pub fn steer(ui: &mut UiState, effect: Effect, controls: &Controls, snapshot: &S
     }
 }
 
-/// Open the Pager's own settings from Home, with no capture: `screen` as in force, `6 GHz Wi-Fi`
+/// Open the Pager's own settings from Home, with no capture: `screen` as in force, `Pager Wi-Fi`
 /// as `saved` has it.
 pub fn open_own(ui: &mut UiState, saved: &Config) {
     ui.notice = None;
     ui.screen = Screen::Settings {
         screen: ui.pager_screen,
-        wifi_6ghz: saved.pager.wifi_6ghz(),
+        wifi: saved.pager.wifi(),
         form: None,
         cursor: 0,
     };
@@ -127,10 +124,10 @@ pub fn open_own(ui: &mut UiState, saved: &Config) {
 /// or not, and go back to Home on Settings, saying whether they were saved: as done when the save
 /// lands, and as a warning when it does not. Nothing when that screen is not up.
 pub fn save_own(ui: &mut UiState, settings: &Settings) {
-    let Screen::Settings { screen, wifi_6ghz, form: None, .. } = &ui.screen else { return };
-    let (screen, wifi_6ghz) = (*screen, *wifi_6ghz);
+    let Screen::Settings { screen, wifi, form: None, .. } = &ui.screen else { return };
+    let (screen, wifi) = (*screen, *wifi);
     // The error is not shown or logged (the module's `//!`).
-    let saved = settings.save_pager(screen, wifi_6ghz).is_ok();
+    let saved = settings.save_pager(screen, wifi).is_ok();
     ui.pager_screen = screen;
     ui.screen = Screen::Home { cursor: HomeItem::Settings };
     say_saved(ui, saved, false, None);
