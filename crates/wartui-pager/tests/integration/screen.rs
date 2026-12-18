@@ -131,12 +131,22 @@ fn long_pairing(again: bool) -> PairPage {
     }
 }
 
-/// Every screen `view` can put up: Home, the Bluetooth adapter's two, Pairing, Connecting, Refused,
-/// the fleet, each node, its confirm, the menu, GPS, settings, faults, the stop confirm, Stopping,
-/// Stopping the upload and Summary.
+/// Home's longest notice on its own page, from line `scroll`.
+fn home_notice(scroll: usize) -> Screen {
+    let text = common::LONG_REASON.repeat(8);
+    let page = screen::home_notice_page(&fonts(), Link::Bluetooth, &text, Tone::Fault)
+        .expect("too long for Home");
+    Screen::HomeNotice { page, scroll, cursor: HomeItem::Wifi }
+}
+
+/// Every screen `view` can put up: Home, its notice's page, the Bluetooth adapter's two, Pairing,
+/// Connecting, Refused, the fleet, each node, its confirm, the menu, GPS, settings, faults, the
+/// stop confirm, Stopping, Stopping the upload and Summary.
 fn screens(view: &View) -> Vec<Screen> {
     let mut screens = vec![
         Screen::Home { cursor: HomeItem::WifiBluetooth },
+        home_notice(0),
+        home_notice(usize::MAX),
         Screen::Readying(Borrow::Bluetooth),
         Screen::Readying(Borrow::Settings),
         Screen::Returning(Borrow::Bluetooth),
@@ -711,6 +721,73 @@ fn screen_draws_home_notice_in_its_tone_when_one_is_said() {
     ui.home(Some("the link closed".to_owned()));
     let frame = screen::draw(&ui, None, &fonts());
     assert_eq!(in_color(&frame, screen::palette::FAULT), ["the link closed"]);
+}
+
+/// Home's notice page over Bluetooth for `text`, from line `scroll`.
+fn notice_page(text: &str, scroll: usize) -> (Page, Frame) {
+    let fonts = fonts();
+    let page = screen::home_notice_page(&fonts, Link::Bluetooth, text, Tone::Warning)
+        .expect("too long for Home");
+    let ui = UiState::at(Screen::HomeNotice { page: page.clone(), scroll, cursor: HomeItem::Wifi });
+    (page, screen::draw(&ui, None, &fonts))
+}
+
+#[test]
+fn screen_keeps_home_notice_on_home_only_when_its_lines_hold_it_whole() {
+    let fonts = fonts();
+    let long = common::LONG_REASON.repeat(3);
+    let notices = ["the link closed", wording::ADAPTER_SLOW, wording::CANNOT_CONNECT, &long];
+    for link in [Link::Usb, Link::Bluetooth] {
+        for notice in notices {
+            let page = screen::home_notice_page(&fonts, link, notice, Tone::Fault);
+            let frame = home(link, HomeItem::Wifi, Some(notice));
+            let said = in_color(&frame, palette::FAULT).join(" ");
+            // Home cuts exactly the notices that get a page.
+            assert_eq!(page.is_some(), said.ends_with("..."), "{link:?}: {said}");
+            if page.is_none() {
+                assert_eq!(said, wording::ascii(notice), "{link:?}");
+            }
+        }
+    }
+    assert!(
+        screen::home_notice_page(&fonts, Link::Bluetooth, wording::ADAPTER_SLOW, Tone::Fault)
+            .is_some()
+    );
+}
+
+#[test]
+fn screen_draws_notice_page_whole_and_wrapped_when_home_notice_is_too_long() {
+    let fonts = fonts();
+    for text in [wording::ADAPTER_SLOW, &common::LONG_REASON.repeat(3)] {
+        let (_, frame) = notice_page(text, 0);
+        for item in &frame.items {
+            assert!(inside(item), "{item:?}");
+        }
+        let shown = texts(&frame);
+        assert_eq!(shown.first(), Some(&wording::HOME_TITLE), "{shown:?}");
+        assert_eq!(shown.last(), Some(&"A or B back"), "{shown:?}");
+        // Every word, in the notice's tone, and no line cut.
+        let said = in_color(&frame, palette::WARNING);
+        assert_eq!(said.join(" "), wording::ascii(text));
+        assert!(said.len() > 1, "{said:?}");
+        for line in said {
+            assert!(!line.ends_with("..."), "{line}");
+            assert!(fonts.width(line, Fonts::SMALL) <= WIDTH - 2 * 4, "{line}");
+        }
+    }
+}
+
+#[test]
+fn screen_shows_notice_page_from_its_scroll_when_text_is_longer_than_page() {
+    let long = common::LONG_REASON.repeat(8);
+    let (page, top) = notice_page(&long, 0);
+    let first = in_color(&top, palette::WARNING);
+    // Longer than the page: it says where it stands, and the rest is a scroll away.
+    assert!(first.len() < page.lines.len(), "{first:?}");
+    assert!(texts(&top).contains(&format!("1 of {}", page.lines.len()).as_str()));
+    let last = page.lines.len() - 1;
+    let (_, end) = notice_page(&long, last);
+    assert_eq!(in_color(&end, palette::WARNING), [page.lines[last].0.as_str()]);
 }
 
 #[test]

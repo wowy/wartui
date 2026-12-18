@@ -266,6 +266,95 @@ fn ui_state_clears_home_notice_when_capture_starts_again() {
     assert_eq!(ui.notice(None), None);
 }
 
+/// Home over `link`, the cursor on `cursor`, saying `notice`, as the loop puts it up before a
+/// frame: on a page of its own when Home's lines do not hold it.
+fn home_saying(link: Link, cursor: HomeItem, notice: &str) -> UiState {
+    let fonts = Fonts::load().expect("the atlas");
+    let mut ui = UiState::at(Screen::Home { cursor });
+    ui.link = link;
+    ui.say(notice.to_owned(), None);
+    ui.page_notice(None, |link, text, tone| screen::home_notice_page(&fonts, link, text, tone));
+    ui
+}
+
+#[test]
+fn ui_state_keeps_notice_on_home_when_home_holds_it() {
+    for link in [Link::Usb, Link::Bluetooth] {
+        let ui = home_saying(link, HomeItem::Map, "the link closed");
+        assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Map }, "{link:?}");
+        assert_eq!(ui.notice(None), Some("the link closed"), "{link:?}");
+    }
+}
+
+#[test]
+fn ui_state_opens_notice_page_when_notice_is_too_long_for_home_over_bluetooth() {
+    let ui = home_saying(Link::Bluetooth, HomeItem::Map, wording::ADAPTER_SLOW);
+    let Screen::HomeNotice { page, scroll, cursor } = &ui.screen else {
+        panic!("{:?}", ui.screen);
+    };
+    assert_eq!((*scroll, *cursor), (0, HomeItem::Map));
+    assert_eq!(page.title, wording::HOME_TITLE);
+    assert_eq!(page.stage, PageStage::Ended);
+    // Every word, in the notice's tone: wrapped, never cut.
+    let lines: Vec<&str> = page.lines.iter().map(|(line, _)| line.as_str()).collect();
+    assert!(lines.len() > 1, "{lines:?}");
+    assert_eq!(lines.join(" "), wording::ascii(wording::ADAPTER_SLOW));
+    assert!(page.lines.iter().all(|(_, tone)| *tone == Tone::Fault), "{:?}", page.lines);
+    // The page took the notice.
+    assert_eq!(ui.notice(None), None);
+}
+
+#[test]
+fn ui_state_returns_home_with_notice_cleared_when_a_or_b_is_pressed_on_notice_page() {
+    for button in [Buttons::A, Buttons::B] {
+        let mut ui = home_saying(Link::Bluetooth, HomeItem::Captures, wording::ADAPTER_SLOW);
+        assert!(matches!(ui.screen, Screen::HomeNotice { .. }), "{:?}", ui.screen);
+        assert_eq!(ui.on_button(button, None), Effect::Redraw);
+        assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Captures });
+        assert_eq!(ui.notice(None), None);
+        // Nothing is said, so the next frame keeps Home.
+        let fonts = Fonts::load().expect("the atlas");
+        ui.page_notice(None, |link, text, tone| screen::home_notice_page(&fonts, link, text, tone));
+        assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Captures });
+    }
+}
+
+#[test]
+fn ui_state_scrolls_notice_page_by_a_line_when_up_or_down_is_pressed() {
+    let mut ui = home_saying(Link::Bluetooth, HomeItem::Wifi, &common::LONG_REASON.repeat(6));
+    let last = match &ui.screen {
+        Screen::HomeNotice { page, .. } => page.lines.len() - 1,
+        other => panic!("{other:?}"),
+    };
+    let scroll = |ui: &UiState| match ui.screen {
+        Screen::HomeNotice { scroll, .. } => scroll,
+        ref other => panic!("{other:?}"),
+    };
+    assert_eq!(ui.on_button(Buttons::UP, None), Effect::None);
+    assert_eq!(ui.on_button(Buttons::DOWN, None), Effect::Redraw);
+    assert_eq!(scroll(&ui), 1);
+    press(&mut ui, &vec![Buttons::DOWN; last + 3], None);
+    assert_eq!(scroll(&ui), last);
+    assert_eq!(ui.on_button(Buttons::UP, None), Effect::Redraw);
+    assert_eq!(scroll(&ui), last - 1);
+    // Left and right do nothing on the page.
+    assert_eq!(press(&mut ui, &[Buttons::LEFT, Buttons::RIGHT], None), Effect::None);
+}
+
+#[test]
+fn ui_state_keeps_notice_where_it_is_when_a_screen_other_than_home_is_up() {
+    let fonts = Fonts::load().expect("the atlas");
+    let long = common::LONG_REASON.repeat(3);
+    for up in [Screen::Connecting, Screen::Captures { list: Vec::new(), cursor: 0 }] {
+        let mut ui = UiState::at(up.clone());
+        ui.link = Link::Bluetooth;
+        ui.say(long.clone(), None);
+        ui.page_notice(None, |link, text, tone| screen::home_notice_page(&fonts, link, text, tone));
+        assert_eq!(ui.screen, up);
+        assert_eq!(ui.notice(None), Some(long.as_str()));
+    }
+}
+
 #[test]
 fn ui_state_drops_notice_when_ten_seconds_pass_on_capture() {
     let mut ui = UiState::at(Screen::Fleet { selected: 0 });

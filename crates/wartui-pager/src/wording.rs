@@ -618,6 +618,8 @@ pub const fn home_item(item: HomeItem, link: Link) -> &'static str {
     }
 }
 
+/// Home's title, and that of its notice's own page.
+pub const HOME_TITLE: &str = "wartui";
 /// Home's hint.
 pub const HOME_HINT: &str = "up/down move  A pick";
 /// Home's hint on the link's row.
