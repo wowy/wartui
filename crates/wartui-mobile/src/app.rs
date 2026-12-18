@@ -2344,9 +2344,20 @@ impl Core {
     fn settings_intent(&mut self, intent: SettingsIntent) {
         let device = settings::device(self.at.stage(), self.view.as_ref());
         match intent {
-            SettingsIntent::Step { row, delta } => {
-                self.tab.step(row, delta, device, self.at == At::Updating);
-            }
+            SettingsIntent::Step { row, delta } => match settings::group(row) {
+                settings::Group::Bridge => {
+                    self.tab.step(row, delta, device, self.at == At::Updating);
+                }
+                settings::Group::Phone => {
+                    // The device a link announced, remembered when remember turns on.
+                    let connected = self.device.as_ref().map(|core| core.mac);
+                    if let Some(line) =
+                        self.tab.save_phone_row(row, delta, &self.settings, connected)
+                    {
+                        self.say(line);
+                    }
+                }
+            },
             SettingsIntent::SetKey { key, text } => {
                 let failed = self.tab.save_key(&self.settings, key, &text);
                 // The Captures cards follow the keys.

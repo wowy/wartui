@@ -1618,8 +1618,8 @@ pub struct SettingsModel {
     pub excluded: Vec<String>,
     /// Why the last SSID added was refused, until the next add, remove, apply or discard.
     pub excluded_refusal: Option<TextLine>,
-    /// Something is staged: a moved row. A key and the excluded list are saved at once, never
-    /// staged.
+    /// A device row is staged. The phone's rows, a key and the excluded list are saved at once,
+    /// never staged.
     pub dirty: bool,
     /// The card's line: `SD 29.7 GB, 29.6 GB free`. `None` with no slot or no device.
     pub sd: Option<TextLine>,
@@ -1745,7 +1745,8 @@ pub enum Temperature {
 /// log names an intent's type only.
 #[uniffi::remote(Enum)]
 pub enum SettingsIntent {
-    /// Step `row` by `delta`. A switch flips on any non-zero `delta`.
+    /// Step `row` by `delta`. A switch flips on any non-zero `delta`. A device row is staged; a
+    /// phone row is saved at once.
     Step { row: Row, delta: i8 },
     /// Save `key` as `text`, trimmed, at once; an empty text clears it. Nothing staged moves.
     SetKey { key: KeyName, text: String },

@@ -154,10 +154,11 @@ func freshDirectory() throws -> URL {
         _ = try await until(app, "the list in force") {
             $0.settings.excluded == ["example-network"]
         }
-        // With no device, Apply saves the staged phone row through the store.
+        // A phone row's step saves it through the store by itself.
         try app.send(intent: .settings(.step(row: .waitForFix, delta: 1)))
-        try app.send(intent: .settings(.apply))
-        _ = try await until(app, "the save") { $0.notice?.line.text == "settings saved" }
+        _ = try await until(app, "the save") {
+            $0.notice?.line.text == "gps wait from the next scan"
+        }
     }
     let text = store.text ?? ""
     #expect(text.contains("example-network"), "the store holds \(text)")

@@ -1,6 +1,6 @@
 //! The Settings tab driven through the app's intents: a row applied idle and capturing, the phone's
-//! rows saved with no device, a key and the excluded list saved at once and quietly, the SD card's
-//! format, and the form across the device arriving and going.
+//! rows saved at once with a device or none, a key and the excluded list saved at once and quietly,
+//! the SD card's format, and the form across the device arriving and going.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -127,8 +127,14 @@ async fn app_applies_fan_when_capturing() {
     app.shutdown().await;
 }
 
+/// Whether `file` holds wait for gps off.
+fn waits_off_in(file: &Kept) -> bool {
+    let text = file.text().unwrap_or_default();
+    parse(&text).expect("valid settings").gps.wait_for_fix == Some(false)
+}
+
 #[tokio::test(start_paused = true)]
-async fn app_saves_phone_rows_when_no_bridge_is_connected() {
+async fn app_saves_wait_for_fix_at_once_when_flipped_with_no_device() {
     let dir = tempfile::tempdir().expect("temp dir");
     let (file, keychain) = (Kept::holding(""), Kept::holding(""));
     let app = app_kept(dir.path(), &file, &keychain);
@@ -136,14 +142,36 @@ async fn app_saves_phone_rows_when_no_bridge_is_connected() {
     assert_eq!(value(&first, Row::WaitForFix), "on", "absent means wait");
 
     app.send(step(Row::WaitForFix, 1)).expect("the app takes it");
-    app.send(settings(SettingsIntent::Apply)).expect("the app takes it");
 
     let saved = until(&app, |model| model.notice.is_some()).await.value;
-    assert_eq!(notice(&saved), "settings saved");
-    assert!(!saved.settings.dirty);
+    assert_eq!(notice(&saved), "gps wait from the next scan");
+    assert!(!saved.settings.dirty, "a phone row is never staged");
     assert_eq!(value(&saved, Row::WaitForFix), "off");
-    let text = file.text().unwrap_or_default();
-    assert_eq!(parse(&text).expect("valid settings").gps.wait_for_fix, Some(false), "{text}");
+    assert!(waits_off_in(&file), "{:?}", file.text());
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_saves_wait_for_fix_at_once_and_keeps_pool_staged_when_flipped_while_idle() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (file, keychain) = (Kept::holding(""), Kept::holding(""));
+    let app = app_kept(dir.path(), &file, &keychain);
+    idle(&app).await;
+    let before = value(&app.model().value, Row::Pool);
+    app.send(step(Row::Pool, 1)).expect("the app takes it");
+
+    app.send(step(Row::WaitForFix, 1)).expect("the app takes it");
+
+    let saved = until(&app, |model| model.notice.is_some()).await.value;
+    assert_eq!(notice(&saved), "gps wait from the next scan", "nothing went to the device");
+    assert_eq!(value(&saved, Row::WaitForFix), "off");
+    assert!(waits_off_in(&file), "{:?}", file.text());
+    assert!(saved.settings.dirty, "the pool stays staged");
+    assert_ne!(value(&saved, Row::Pool), before);
+    // Only the pool makes the tab dirty.
+    app.send(step(Row::Pool, -1)).expect("the app takes it");
+    let back = until(&app, |model| !model.settings.dirty).await.value;
+    assert_eq!(value(&back, Row::WaitForFix), "off");
     app.shutdown().await;
 }
 
@@ -203,11 +231,11 @@ async fn app_says_nothing_when_key_is_set_to_its_saved_text() {
     let app = app_kept(dir.path(), &file, &keychain);
 
     app.send(set_key(KeyName::Wdgwars, KEY)).expect("the app takes it");
-    // Taken after the key, so the key's turn has passed once the row moves.
+    // Taken after the key, so the key's turn has passed once the row's notice shows.
     app.send(step(Row::WaitForFix, 1)).expect("the app takes it");
 
-    let model = until(&app, |model| model.settings.dirty).await.value;
-    assert_eq!(model.notice, None);
+    let model = until(&app, |model| model.notice.is_some()).await.value;
+    assert_eq!(notice(&model), "gps wait from the next scan", "the key said nothing");
     assert_eq!(model.settings.keys.wdgwars.as_deref(), Some(MASKED));
     app.shutdown().await;
 }
@@ -432,7 +460,6 @@ async fn app_keeps_excluded_ssids_when_applied_with_no_bridge() {
     let app = app_kept(dir.path(), &file, &keychain);
     assert_eq!(app.model().value.settings.excluded, ["HomeNet"]);
 
-    app.send(step(Row::WaitForFix, 1)).expect("the app takes it");
     app.send(settings(SettingsIntent::Apply)).expect("the app takes it");
 
     let saved = until(&app, |model| model.notice.is_some()).await.value;

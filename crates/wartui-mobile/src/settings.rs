@@ -6,12 +6,20 @@
 //! its form for the app's life, applies with no device connected, and saves a key and the
 //! excluded list at once.
 //!
-//! **Edits stay staged in the app core until Apply or Discard.** [`Tab`] holds the form and the
-//! form as last seeded; the tab is dirty while they differ. Comparing with the last seed, not with
-//! a fresh one, is what lets an unstaged form follow a value the device reports. Every new view
-//! seeds the form again, so the rows follow the device. What is staged on the phone's side, wait
-//! for gps and remember, carries over to the new seed. A staged device row holds the whole form
-//! as it is: it stepped from the value it shows.
+//! **The device's rows stay staged in the app core until Apply or Discard.** [`Tab`] holds the
+//! form and the form as last seeded; the tab is dirty while they differ. Comparing with the last
+//! seed, not with a fresh one, is what lets an unstaged form follow a value the device reports.
+//! Every new view seeds the form again, so the rows follow the device. A staged device row holds
+//! the whole form as it is: it stepped from the value it shows.
+//!
+//! **The phone's rows, wait for gps and remember, save at once when flipped**, as a key and the
+//! excluded list do. They sit on another screen than the device's rows, which settle on their own
+//! Apply, so an Apply on one must not settle what the other staged; and neither needs a device.
+//! The save goes through `Settings::save` with every device row left out and the keys and the list
+//! as saved, so it writes nothing else and needs no engine. Remember switches whether or not the
+//! write lands. The form and its seed then both take each row as in force, so a phone row never
+//! makes the tab dirty, and a failed save shows what holds. A landed flip of wait for gps says it
+//! holds from the next scan, since the row shows no such thing; a failed save says so.
 //!
 //! **An API key is never staged: SET and CLEAR save it at once**, through
 //! `Settings::save_api_keys`, a step an operator cannot miss. Nothing running holds the keys, since
@@ -35,11 +43,11 @@
 //! **A save that lands says nothing**, for a key and for the excluded list alike: the page shows
 //! the masked key or the list, which is the confirmation. A failed save and a refusal say so.
 //!
-//! **The device arriving or going seeds the form again whatever is staged.** The phone's side
-//! carries over as ever. A staged device row does not, since it stepped from a value the new form
-//! no longer holds, and the format confirm closes, since its yes would format whatever card is in
-//! then. The notice says what was dropped. The device arrives with its first view, not with the
-//! stage, so the rows seed from what it reports.
+//! **The device arriving or going seeds the form again whatever is staged.** A staged device row
+//! is dropped, since it stepped from a value the new form no longer holds, and the format confirm
+//! closes, since its yes would format whatever card is in then. The notice says what was dropped.
+//! The device arrives with its first view, not with the stage, so the rows seed from what it
+//! reports.
 //!
 //! **With no device, the model locks every device row `no device` itself.** `Form::offline` leaves
 //! the rate unlocked, and the form would step it. A step on a row the model locks or hides is
@@ -91,6 +99,7 @@ use wartui_app::settings::form::{Form, Lock, Row};
 use wartui_app::settings::{ApiKeys, Settings, SettingsEdit, mask_key};
 use wartui_app::view::{SdShown, View};
 use wartui_core::engine::Snapshot;
+use wartui_proto::mac::Mac;
 
 use crate::flow::Stage;
 use crate::model::{TextLine, Tone};
@@ -111,8 +120,8 @@ pub struct SettingsModel {
     pub excluded: Vec<String>,
     /// Why the last SSID added was refused, until the next add, remove, apply or discard.
     pub excluded_refusal: Option<TextLine>,
-    /// Something is staged: a moved row. A key and the excluded list are saved at once, never
-    /// staged.
+    /// A device row is staged. The phone's rows, a key and the excluded list are saved at once,
+    /// never staged.
     pub dirty: bool,
     /// The card's line: `SD 29.7 GB, 29.6 GB free`. `None` with no slot or no device.
     pub sd: Option<TextLine>,
@@ -247,7 +256,8 @@ pub enum Temperature {
 /// What the Settings tab asks for. `Debug` never prints a key's text or an SSID.
 #[derive(Clone, PartialEq, Eq)]
 pub enum SettingsIntent {
-    /// Step `row` by `delta`. A switch flips on any non-zero `delta`.
+    /// Step `row` by `delta`. A switch flips on any non-zero `delta`. A device row is staged; a
+    /// phone row is saved at once.
     Step { row: Row, delta: i8 },
     /// Save `key` as `text`, trimmed, at once; an empty text clears it. Nothing staged moves.
     SetKey { key: KeyName, text: String },
@@ -313,7 +323,7 @@ const ROWS: [Row; 10] = [
 ];
 
 /// Whose `row` is.
-const fn group(row: Row) -> Group {
+pub(crate) const fn group(row: Row) -> Group {
     match row {
         Row::WaitForFix | Row::RememberBridge => Group::Phone,
         Row::Pool
@@ -515,7 +525,7 @@ impl Tab {
         }
     }
 
-    /// Whether something is staged.
+    /// Whether a device row is staged: the phone's rows, the keys and the list are never staged.
     pub(crate) fn dirty(&self) -> bool {
         self.form != self.seeded
     }
@@ -531,10 +541,9 @@ impl Tab {
     }
 
     /// Follow `seed`, a fresh seed of the form, at `now` (the module's `//!`). A staged device
-    /// row holds the form as it is; otherwise the form takes `seed`, or the form held, carrying
-    /// the phone's side over. When `device` arrived or went it takes `seed` whatever is staged,
-    /// closes the format confirm, and the notice says what was dropped. While `rate_shown` is
-    /// false a staged rate steps back.
+    /// row holds the form as it is; otherwise the form takes `seed`, or the form held. When
+    /// `device` arrived or went it takes `seed` whatever is staged, closes the format confirm, and
+    /// the notice says what was dropped. While `rate_shown` is false a staged rate steps back.
     pub(crate) fn follow(
         &mut self,
         seed: Form,
@@ -547,18 +556,16 @@ impl Tab {
         }
         let Some(device) = device else {
             self.hold.end(&seed, &self.seeded, now);
-            let seed = self.held(seed);
-            if !self.dirty() {
+            if !self.device_staged() {
+                let seed = self.held(seed);
                 self.reseed(seed);
-            } else if !self.device_staged() {
-                self.carry(seed);
             }
             return None;
         };
         self.hold = Hold::default();
         let rows = self.device_staged();
         let format = self.sd_format.take().is_some();
-        self.carry(seed);
+        self.reseed(seed);
         words::dropped(device, rows, format).map(|text| TextLine::new(text, Tone::Warning))
     }
 
@@ -592,43 +599,77 @@ impl Tab {
         }
     }
 
-    /// Take `seed`, with what is staged on the phone's side carried over: wait for gps and
-    /// remember. The keys and the excluded list are the seed's, as `held` has them.
-    fn carry(&mut self, seed: Form) {
-        let mut next = seed.clone();
-        for (row, staged, was, now) in [
-            (
-                Row::WaitForFix,
-                self.form.wait_for_fix(),
-                self.seeded.wait_for_fix(),
-                next.wait_for_fix(),
-            ),
-            (
-                Row::RememberBridge,
-                self.form.remember_bridge(),
-                self.seeded.remember_bridge(),
-                next.remember_bridge(),
-            ),
-        ] {
-            if staged != was && staged != now {
-                next.step(row, 1);
-            }
-        }
-        self.form = next;
-        self.seeded = seed;
-    }
-
     /// Take `seed` as both the form and its seed, dropping what is staged.
     fn reseed(&mut self, seed: Form) {
         self.form = seed.clone();
         self.seeded = seed;
     }
 
-    /// Step `row` by `delta`, unless the model locks or hides it, read against `device` and
-    /// whether an update runs.
+    /// Stage a step of device row `row` by `delta`, unless the model locks or hides it, read
+    /// against `device` and whether an update runs. A phone row is not staged: it goes to
+    /// [`Self::save_phone_row`].
     pub(crate) fn step(&mut self, row: Row, delta: i8, device: Option<&View>, updating: bool) {
-        if steps(&self.form, row, device, updating) {
+        if group(row) == Group::Bridge && steps(&self.form, row, device, updating) {
             self.form.step(row, delta);
+        }
+    }
+
+    /// Flip phone row `row` on any non-zero `delta` and save it through `settings` at once, with
+    /// `connected` the device a link has announced, remembered when remember turns on (the
+    /// module's `//!`). The form and its seed then take the phone's rows as in force. Returns the
+    /// notice: wait for gps saved says when it holds, a failed save says so, and anything else
+    /// says nothing.
+    pub(crate) fn save_phone_row(
+        &mut self,
+        row: Row,
+        delta: i8,
+        settings: &Settings,
+        connected: Option<Mac>,
+    ) -> Option<TextLine> {
+        if delta == 0 || group(row) != Group::Phone {
+            return None;
+        }
+        let mut flipped = self.form.clone();
+        flipped.step(row, delta);
+        let saved = settings.saved();
+        let edit = SettingsEdit {
+            // Nothing of the device's goes in, staged or not, and the rate stays as saved.
+            pool: None,
+            planner: None,
+            fan: None,
+            wardrive_esp: None,
+            sd_log: None,
+            sd_speed: None,
+            gps_rate: None,
+            // As saved, so the write changes nothing but the row.
+            api_keys: saved.api_keys,
+            excluded_ssids: saved.excluded_ssids,
+            ..flipped.edit()
+        };
+        let moved = edit.wait_for_fix != saved.gps.waits_for_fix();
+        let result = settings.save(&edit, connected);
+        self.follow_phone_rows(settings);
+        match result {
+            Ok(_) => (row == Row::WaitForFix && moved).then(words::wait_for_fix_saved),
+            Err(error) => {
+                tracing::warn!(%error, ?row, "setting not saved");
+                Some(words::saved(false))
+            }
+        }
+    }
+
+    /// Make the phone's rows in the form and its seed what is in force: remember as the device
+    /// memory holds it, wait for gps as saved.
+    fn follow_phone_rows(&mut self, settings: &Settings) {
+        let remember = settings.memory().is_enabled();
+        let wait = settings.saved().gps.waits_for_fix();
+        for form in [&mut self.form, &mut self.seeded] {
+            if form.remember_bridge() != remember {
+                form.step(Row::RememberBridge, 1);
+            }
+            if form.wait_for_fix() != wait {
+                form.step(Row::WaitForFix, 1);
+            }
         }
     }
 
@@ -1117,8 +1158,10 @@ mod tests {
 
         tab.step(Row::Pool, 1, device, true);
         assert!(!tab.dirty(), "the locked row did not step");
-        tab.step(Row::WaitForFix, 1, device, true);
-        assert!(tab.dirty(), "a phone row still steps");
+        let (settings, _store) = stored("");
+        assert_eq!(tab.save_phone_row(Row::RememberBridge, 1, &settings, None), None);
+        assert!(!tab.form.remember_bridge(), "a phone row still flips, saved at once");
+        assert!(!settings.memory().is_enabled());
     }
 
     #[test]
@@ -1786,7 +1829,7 @@ mod tests {
         for (refusing, key) in [(false, "newkey000111"), (true, "newkey000222")] {
             store.refusing.store(refusing, Ordering::Relaxed);
             let mut tab = offline(&settings);
-            tab.step(Row::WaitForFix, 1, None, false);
+            said.extend(tab.save_phone_row(Row::WaitForFix, 1, &settings, None));
             said.push(done(tab.apply_offline(&settings)));
             said.extend(tab.save_key(&settings, KeyName::Wdgwars, key));
             let mut tab = Tab::new(Form::open(&view, &settings));
@@ -1799,8 +1842,144 @@ mod tests {
             assert!(!line.text.contains(&place), "{line:?}");
         }
         let tones: Vec<Tone> = said.iter().map(|line| line.tone).collect();
-        let (ok, warning) = (Tone::Ok, Tone::Warning);
-        assert_eq!(tones, [ok, ok, warning, warning, warning], "a key saved says nothing");
+        let (hint, ok, warning) = (Tone::Hint, Tone::Ok, Tone::Warning);
+        let wanted = [hint, ok, ok, warning, warning, warning, warning];
+        assert_eq!(tones, wanted, "a key saved says nothing");
+    }
+
+    /// The device address a link announced, for a phone row's save.
+    const CONNECTED: Mac = [0x02, 0x00, 0x5E, 0x10, 0x9D, 0x24];
+
+    #[test]
+    fn settings_tab_saves_wait_for_fix_at_once_when_flipped_with_no_device() {
+        let (settings, store) = stored("");
+        let mut tab = offline(&settings);
+        assert!(tab.form.wait_for_fix(), "absent means wait");
+
+        let said = tab.save_phone_row(Row::WaitForFix, 1, &settings, None);
+
+        assert_eq!(said, Some(TextLine::new("gps wait from the next scan", Tone::Hint)));
+        assert!(!settings.saved().gps.waits_for_fix());
+        assert!(store.text().contains("wait-for-fix = false"), "{}", store.text());
+        let model = model(&tab, Stage::NoBridge, None, false);
+        assert_eq!(shown(&model, Row::WaitForFix).value.text, "off");
+        assert!(!model.dirty, "a phone row is never staged");
+    }
+
+    #[test]
+    fn settings_tab_saves_wait_for_fix_at_once_when_flipped_while_watching() {
+        let (settings, store) = stored("");
+        let view = view(&reporting());
+        let mut tab = Tab::new(Form::open(&view, &settings));
+
+        let said = tab.save_phone_row(Row::WaitForFix, -1, &settings, Some(CONNECTED));
+
+        assert_eq!(said, Some(TextLine::new("gps wait from the next scan", Tone::Hint)));
+        assert!(!settings.saved().gps.waits_for_fix());
+        assert_eq!(store.saves.load(Ordering::Relaxed), 1);
+        // Nothing of the device's went into the file, and nothing went live to hold.
+        assert!(!store.text().contains("rate-hz"), "{}", store.text());
+        assert!(tab.hold.form.is_none());
+        assert!(!tab.dirty());
+        let model = model(&tab, Stage::Idle, Some(&view), true);
+        assert_eq!(shown(&model, Row::WaitForFix).value.text, "off");
+    }
+
+    #[test]
+    fn settings_tab_switches_memory_when_remember_is_flipped() {
+        let (settings, store) = stored("");
+        let view = view(&reporting());
+        let mut tab = Tab::new(Form::open(&view, &settings));
+        assert!(settings.memory().is_enabled(), "absent means on");
+
+        let said = tab.save_phone_row(Row::RememberBridge, 1, &settings, Some(CONNECTED));
+
+        assert_eq!(said, None, "the switch is the confirmation");
+        assert!(!settings.memory().is_enabled());
+        assert!(store.text().contains("remember = false"), "{}", store.text());
+        assert!(!tab.form.remember_bridge() && !tab.dirty());
+
+        let said = tab.save_phone_row(Row::RememberBridge, -1, &settings, Some(CONNECTED));
+        assert_eq!(said, None);
+        assert!(settings.memory().is_enabled(), "flipped back");
+        assert_eq!(settings.memory().recall(), Some(CONNECTED), "the device linked");
+        assert!(store.text().contains("remember = true"), "{}", store.text());
+        assert!(tab.form.remember_bridge() && !tab.dirty());
+    }
+
+    #[test]
+    fn settings_tab_keeps_device_row_staged_when_phone_row_is_saved() {
+        let (settings, _store) = stored("");
+        let view = view(&reporting());
+        let mut tab = Tab::new(Form::open(&view, &settings));
+        tab.step(Row::Pool, 1, Some(&view), false);
+
+        tab.save_phone_row(Row::WaitForFix, 1, &settings, Some(CONNECTED)).expect("a notice");
+
+        assert!(tab.dirty(), "the pool stays staged");
+        assert_eq!(tab.form.edit().pool, Some(ChannelPool::Eu));
+        assert!(!settings.saved().gps.waits_for_fix(), "the phone row saved");
+        // Only the row makes the tab dirty.
+        tab.step(Row::Pool, -1, Some(&view), false);
+        assert!(!tab.dirty());
+    }
+
+    #[test]
+    fn settings_apply_sends_only_device_rows_when_phone_row_was_flipped_before() {
+        let (settings, store) = stored("");
+        let snapshot = reporting();
+        let view = view(&snapshot);
+        let mut tab = Tab::new(Form::open(&view, &settings));
+        tab.save_phone_row(Row::WaitForFix, 1, &settings, Some(CONNECTED)).expect("a notice");
+        tab.step(Row::Fan, 1, Some(&view), false);
+        let (commands, mut received) = mpsc::channel(8);
+        let controls = Controls::new(commands, settings.clone(), Vec::new());
+
+        let applying = tab.apply_live(&controls, &snapshot, clock());
+
+        let Applying::Done(line) = applying else { panic!("staged: {applying:?}") };
+        // The phone row went with its flip, so the Apply's notice says nothing of it.
+        assert_eq!(line.text, "settings applied; fan 45% sent to the device; saved");
+        let sent: Vec<Command> = std::iter::from_fn(|| received.try_recv().ok()).collect();
+        assert!(matches!(sent[..], [Command::SetFanDuty { .. }]), "{sent:?}");
+        assert!(!settings.saved().gps.waits_for_fix(), "the flip stands");
+        assert_eq!(store.saves.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn settings_tab_says_not_saved_and_shows_in_force_when_phone_row_save_fails() {
+        let (settings, store) = stored("");
+        // The store's own words, which the notice must not carry.
+        let poison = "the store is full";
+        store.refusing.store(true, Ordering::Relaxed);
+        let mut tab = offline(&settings);
+
+        let wait = tab.save_phone_row(Row::WaitForFix, 1, &settings, None);
+        let remember = tab.save_phone_row(Row::RememberBridge, 1, &settings, None);
+
+        let not_saved = Some(TextLine::new("settings not saved", Tone::Warning));
+        assert_eq!((&wait, &remember), (&not_saved, &not_saved));
+        for line in [wait, remember].into_iter().flatten() {
+            assert!(!line.text.contains(poison), "{line:?}");
+            assert_eq!(wording::jargon_in(&line.text), None, "{line:?}");
+        }
+        // Wait for gps lives only in the store, so it stays; remember switched all the same.
+        let model = model(&tab, Stage::NoBridge, None, false);
+        assert_eq!(shown(&model, Row::WaitForFix).value.text, "on");
+        assert_eq!(shown(&model, Row::RememberBridge).value.text, "off");
+        assert!(!settings.memory().is_enabled());
+        assert!(!model.dirty);
+    }
+
+    #[test]
+    fn settings_tab_ignores_phone_row_when_staged_as_a_step() {
+        let view = view(&reporting());
+        let mut tab = idle(&view);
+
+        tab.step(Row::WaitForFix, 1, Some(&view), false);
+
+        assert!(!tab.dirty(), "a phone row goes through its save");
+        assert!(tab.form.wait_for_fix());
     }
 
     #[test]

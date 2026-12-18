@@ -161,10 +161,9 @@ class WartuiCoreTest {
                 // A list edit saves at once, with no device.
                 app.send(WartuiIntent.Settings(SettingsIntent.AddExcluded("example-network")))
                 until(app, "the list in force") { it.settings.excluded == listOf("example-network") }
-                // With no device, Apply saves the staged phone row through the store.
+                // A phone row's step saves it through the store by itself.
                 app.send(WartuiIntent.Settings(SettingsIntent.Step(SettingsRow.WAIT_FOR_FIX, 1)))
-                app.send(WartuiIntent.Settings(SettingsIntent.Apply))
-                until(app, "the save") { it.notice?.line?.text == "settings saved" }
+                until(app, "the save") { it.notice?.line?.text == "gps wait from the next scan" }
             }
             val text = store.text
             assertTrue(text?.contains("example-network") == true, "the store holds $text")
