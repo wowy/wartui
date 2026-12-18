@@ -1,0 +1,788 @@
+//! Keep for offline: the streets' plan, the streets' keep against a local listener, the kept area
+//! beside the saved tiles, a keep's run, its log lines, and its page and map line.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant, SystemTime};
+
+use pagerctl::input::{Buttons, EventKind};
+use wartui_app::settings::PagerKeepRadius;
+use wartui_app::territory::FetchError;
+use wartui_app::territory::step::{KeepOutcome, KeepReport};
+use wartui_app::upload::SiteError;
+use wartui_core::trail::TrailPoint;
+use wartui_pager::fonts::Fonts;
+use wartui_pager::keep::{
+    BYTE_CAP, Counts, End, KeptNow, Next, Part, Progress, Run, Site, StreetsAsk, StreetsPlan,
+    StreetsReport, Survey, TILE_CAP, TerritoryOrder, ZOOMS, ended_line, keep_streets, started_line,
+    streets_size, survey, territory_end,
+};
+use wartui_pager::map::{Camera, WORLD_WIDTH, World, street_zoom};
+use wartui_pager::screen::{self, Item};
+use wartui_pager::streets::{Client, Read, Streets, TileId, cache, cover, kept, mvt, read};
+use wartui_pager::territory::Overlay;
+use wartui_pager::ui::{Effect, KEEP_HOLD_MS, KeepPage, MapScreen, NOTICE_MS, Screen, UiState};
+use wartui_pager::wording;
+
+use crate::common::streets::{Response, gzipped, logged, serve, street_tile, tilejson, walk};
+use crate::common::{DRIVE_END, POISON};
+
+/// A radius whose box holds a tile or two at each zoom, so a keep's requests stay few.
+const SMALL_RADIUS: f64 = 100.0;
+
+/// The center every keep here reaches around.
+fn center() -> World {
+    World::of(DRIVE_END)
+}
+
+/// The plan of [`SMALL_RADIUS`] around [`center`].
+fn small_plan() -> StreetsPlan {
+    StreetsPlan::new(center(), SMALL_RADIUS).expect("a plan")
+}
+
+fn fonts() -> Fonts {
+    Fonts::load().expect("the atlas")
+}
+
+/// `(z, x, y)` of `tile`, which has no `Debug`.
+const fn zxy(tile: TileId) -> (u8, u32, u32) {
+    (tile.z, tile.x, tile.y)
+}
+
+/// `tile`'s path, as a request names it.
+fn tile_path(tile: TileId) -> String {
+    format!("/{}/{}/{}.pbf", tile.z, tile.x, tile.y)
+}
+
+/// One tile's answer: the same synthetic tile for each, so each is the same size.
+fn tile_answer() -> Response {
+    ("200 OK", "Content-Type: application/x-protobuf\r\n".to_owned(), street_tile(5, false))
+}
+
+/// The TileJSON, then `tiles` tiles.
+fn answers(base: &str, tiles: usize) -> Vec<Response> {
+    let mut answers =
+        vec![("200 OK", "Content-Type: application/json\r\n".to_owned(), tilejson(base))];
+    answers.extend(std::iter::repeat_with(tile_answer).take(tiles));
+    answers
+}
+
+/// A tile no keep here plans, in the kept area under `root`, as an earlier keep left it.
+fn old_keep(root: &Path) -> TileId {
+    let old = TileId { z: 3, x: 1, y: 2 };
+    cache::save(&kept::dir(root), old, &gzipped(&street_tile(9, false)), SystemTime::now())
+        .expect("an old kept tile");
+    old
+}
+
+/// The streets' directory under `dir`.
+fn root_in(dir: &tempfile::TempDir) -> PathBuf {
+    dir.path().join("streets")
+}
+
+/// A keep of `plan` through `streets`' guard, with its cancel.
+fn ask(plan: StreetsPlan, streets: &Streets) -> (StreetsAsk, Arc<AtomicBool>) {
+    let cancel = Arc::new(AtomicBool::new(false));
+    (StreetsAsk::new(plan, streets.guard(), Arc::clone(&cancel)), cancel)
+}
+
+#[test]
+fn keep_plan_holds_the_zooms_the_map_draws_when_planned() {
+    assert_eq!(ZOOMS, street_zoom(*wartui_pager::map::ZOOMS.start())..=13);
+    assert_eq!(*ZOOMS.start(), 8);
+    let plan = small_plan();
+    assert_eq!(plan.top_zoom(), 13, "a small circle keeps every zoom");
+    let (zooms, tiles) = streets_size(center(), SMALL_RADIUS).expect("a size");
+    assert_eq!(zooms, 9..=14, "view zooms");
+    assert_eq!(tiles as usize, plan.tiles().len());
+}
+
+#[test]
+fn keep_plan_lowers_top_zoom_when_radius_grows() {
+    let tops: Vec<u8> = PagerKeepRadius::ALL
+        .into_iter()
+        .map(|radius| StreetsPlan::new(center(), radius.meters()).expect("a plan").top_zoom())
+        .collect();
+    assert!(tops.windows(2).all(|pair| pair[0] >= pair[1]), "{tops:?}");
+    assert!(tops[0] > tops[2], "the widest keeps less detail: {tops:?}");
+}
+
+#[test]
+fn keep_plan_stays_within_tile_cap_when_each_radius_is_planned() {
+    for radius in PagerKeepRadius::ALL {
+        let plan = StreetsPlan::new(center(), radius.meters()).expect("a plan");
+        let count = plan.tiles().len();
+        assert!(count <= TILE_CAP as usize, "{radius:?}: {count}");
+        let (zooms, tiles) = streets_size(center(), radius.meters()).expect("a size");
+        assert_eq!(tiles as usize, count, "{radius:?}");
+        assert_eq!(*zooms.end(), plan.top_zoom() + 1, "{radius:?}");
+    }
+}
+
+/// The squared distance from [`center`] to `tile`'s middle, in world pixels.
+fn far(tile: TileId) -> i128 {
+    let side = WORLD_WIDTH >> tile.z;
+    let dx = i128::from(i64::from(tile.x) * side + side / 2 - center().x);
+    let dy = i128::from(i64::from(tile.y) * side + side / 2 - center().y);
+    dx * dx + dy * dy
+}
+
+#[test]
+fn keep_plan_orders_tiles_by_zoom_then_distance_when_planned() {
+    let plan = StreetsPlan::new(center(), PagerKeepRadius::Medium.meters()).expect("a plan");
+    let tiles = plan.tiles();
+    assert!(tiles.windows(2).all(|pair| pair[0].z <= pair[1].z), "lower zooms first");
+    for pair in tiles.windows(2).filter(|pair| pair[0].z == pair[1].z) {
+        assert!(far(pair[0]) <= far(pair[1]), "{:?} before {:?}", zxy(pair[0]), zxy(pair[1]));
+    }
+    // The first tile holds the center.
+    let first = tiles[0];
+    let side = WORLD_WIDTH >> first.z;
+    assert_eq!((center().x / side, center().y / side), (i64::from(first.x), i64::from(first.y)));
+}
+
+#[test]
+fn keep_plan_clamps_latitudes_and_never_wraps_when_circle_passes_an_edge() {
+    let north = World::of(TrailPoint { lat: 84.9, lon: -30.0 });
+    let plan = StreetsPlan::new(north, PagerKeepRadius::Large.meters()).expect("a plan");
+    assert!(plan.tiles().iter().all(|tile| tile.y < 1 << tile.z), "inside the world");
+    assert!(plan.tiles().iter().any(|tile| tile.y == 0), "reaches the top row");
+    let east = World::of(TrailPoint { lat: 0.5, lon: 179.95 });
+    let plan = StreetsPlan::new(east, PagerKeepRadius::Large.meters()).expect("a plan");
+    assert!(plan.tiles().iter().all(|tile| tile.x < 1 << tile.z), "inside the world");
+    assert!(plan.tiles().iter().all(|tile| tile.x > 0), "no column across the antimeridian");
+    assert!(plan.tiles().len() <= TILE_CAP as usize);
+}
+
+#[test]
+fn keep_plan_prints_counts_alone_when_debugged() {
+    let plan = small_plan();
+    let printed = format!("{plan:?}");
+    assert_eq!(printed, format!("StreetsPlan {{ zooms: 8..=13, tiles: {} }}", plan.tiles().len()));
+}
+
+#[test]
+fn keep_streets_puts_tiles_in_kept_area_when_every_tile_is_fetched() {
+    let plan = small_plan();
+    let tiles = plan.tiles().to_vec();
+    let (base, server) = serve(|base| answers(base, tiles.len()));
+    let dir = tempfile::tempdir().unwrap();
+    let root = root_in(&dir);
+    let streets = Streets::new(true);
+    let (ask, _) = ask(plan, &streets);
+    let mut told = Vec::new();
+    let report =
+        keep_streets(&root, &Client::new(&base), &ask, (BYTE_CAP, SystemTime::now()), |on| {
+            told.push(on);
+        });
+    let requests = server.join().unwrap();
+
+    let count = u32::try_from(tiles.len()).unwrap();
+    assert_eq!(report.end, End::Kept { tiles: Some(count), territories: false });
+    assert_eq!((report.kept, report.skipped), (count, 0));
+    assert_eq!(told, (1..=count).collect::<Vec<_>>());
+    assert_eq!(requests.len(), tiles.len() + 1, "one request a tile, after the TileJSON");
+    for (request, &tile) in requests[1..].iter().zip(&tiles) {
+        assert!(request.contains(&tile_path(tile)), "in order: {request}");
+    }
+    for &tile in &tiles {
+        let saved = std::fs::read(cache::path(&kept::dir(&root), tile)).expect("kept");
+        assert!(mvt::is_gzip(&saved), "kept gzipped");
+        assert!(!cache::path(&root, tile).exists(), "apart from the saved tiles");
+    }
+    assert!(!kept::next(&root).exists(), "the keep's own directory became the kept area");
+    let held = kept::held(&root).unwrap().expect("held");
+    assert_eq!(held.tiles, count);
+}
+
+#[test]
+fn keep_streets_stops_at_byte_cap_and_replaces_old_area_when_bytes_reach_it() {
+    let plan = small_plan();
+    let of = u32::try_from(plan.tiles().len()).unwrap();
+    let first = plan.tiles()[..2].to_vec();
+    let (base, server) = serve(|base| answers(base, 2));
+    let dir = tempfile::tempdir().unwrap();
+    let root = root_in(&dir);
+    let old = old_keep(&root);
+    let streets = Streets::new(true);
+    let (ask, _) = ask(plan, &streets);
+    // Two tiles, and room for half another: the keep stops before the third.
+    let cap = street_tile(5, false).len() as u64 * 5 / 2;
+    let report = keep_streets(&root, &Client::new(&base), &ask, (cap, SystemTime::now()), |_| {});
+    server.join().unwrap();
+
+    assert_eq!(report.end, End::Capped { tiles: 2, of });
+    assert!(report.bytes <= cap);
+    assert!(!cache::path(&kept::dir(&root), old).exists(), "the old area is replaced");
+    for tile in first {
+        assert!(cache::path(&kept::dir(&root), tile).exists());
+    }
+    assert_eq!(walk(&root), 2);
+}
+
+#[test]
+fn keep_streets_leaves_old_area_when_network_is_lost() {
+    let plan = small_plan();
+    let (base, server) = serve(|base| answers(base, 1));
+    let mut server = Some(server);
+    let dir = tempfile::tempdir().unwrap();
+    let root = root_in(&dir);
+    let old = old_keep(&root);
+    let streets = Streets::new(true);
+    let (ask, _) = ask(plan, &streets);
+    let client = Client::new(&base);
+    let report = keep_streets(&root, &client, &ask, (BYTE_CAP, SystemTime::now()), |_| {
+        // The listener goes after the first tile: the next request reaches nothing.
+        if let Some(server) = server.take() {
+            server.join().unwrap();
+        }
+    });
+
+    assert_eq!(report.end, End::Unreached);
+    assert_eq!(report.kept, 1);
+    assert!(cache::path(&kept::dir(&root), old).exists(), "the old area stays");
+    assert!(!kept::next(&root).exists(), "the keep's own tiles go");
+    assert_eq!(walk(&root), 1);
+}
+
+#[test]
+fn keep_streets_leaves_old_area_when_canceled() {
+    let plan = small_plan();
+    let (base, server) = serve(|base| answers(base, 1));
+    let dir = tempfile::tempdir().unwrap();
+    let root = root_in(&dir);
+    let old = old_keep(&root);
+    let streets = Streets::new(true);
+    let (ask, cancel) = ask(plan, &streets);
+    let report =
+        keep_streets(&root, &Client::new(&base), &ask, (BYTE_CAP, SystemTime::now()), |_| {
+            cancel.store(true, Ordering::Relaxed);
+        });
+    server.join().unwrap();
+
+    assert_eq!(report.end, End::Canceled);
+    assert!(cache::path(&kept::dir(&root), old).exists(), "the old area stays");
+    assert_eq!(walk(&root), 1);
+}
+
+#[test]
+fn keep_streets_skips_tile_when_host_answers_404() {
+    let plan = small_plan();
+    let tiles = plan.tiles().to_vec();
+    let (base, server) = serve(|base| {
+        let mut answers = answers(base, tiles.len() - 1);
+        answers.insert(1, ("404 Not Found", String::new(), Vec::new()));
+        answers
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let root = root_in(&dir);
+    let streets = Streets::new(true);
+    let (ask, _) = ask(plan, &streets);
+    let report =
+        keep_streets(&root, &Client::new(&base), &ask, (BYTE_CAP, SystemTime::now()), |_| {});
+    let requests = server.join().unwrap();
+
+    let count = u32::try_from(tiles.len()).unwrap();
+    assert_eq!(report.end, End::Kept { tiles: Some(count - 1), territories: false });
+    assert_eq!(report.skipped, 1);
+    assert_eq!(requests.len(), tiles.len() + 1, "not asked again");
+    assert!(!cache::path(&kept::dir(&root), tiles[0]).exists());
+    assert!(cache::path(&kept::dir(&root), tiles[1]).exists());
+}
+
+#[test]
+fn keep_streets_leaves_no_file_when_streets_turn_off_mid_keep() {
+    let plan = small_plan();
+    let (base, server) = serve(|base| answers(base, 2));
+    let dir = tempfile::tempdir().unwrap();
+    let root = root_in(&dir);
+    old_keep(&root);
+    let mut streets = Streets::new(true);
+    let (ask, _) = ask(plan, &streets);
+    let report =
+        keep_streets(&root, &Client::new(&base), &ask, (BYTE_CAP, SystemTime::now()), |on| {
+            if on == 1 {
+                let clear = streets.turn(false).expect("turned off");
+                wartui_pager::streets::clear(&root, &clear);
+            }
+        });
+    server.join().unwrap();
+
+    assert_eq!(report.end, End::Canceled);
+    assert_eq!(walk(&root), 0, "neither the kept area nor the keep's tiles");
+}
+
+#[test]
+fn keep_trim_keeps_kept_tiles_when_cache_passes_its_cap() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = root_in(&dir);
+    let now = SystemTime::now();
+    let plan = small_plan();
+    for &tile in plan.tiles() {
+        cache::save(&root, tile, &gzipped(&street_tile(1, false)), now).unwrap();
+        cache::save(&kept::dir(&root), tile, &gzipped(&street_tile(2, false)), now).unwrap();
+    }
+    cache::trim(&root, 0).unwrap();
+    for &tile in plan.tiles() {
+        assert!(!cache::path(&root, tile).exists(), "the saved tiles go");
+        assert!(cache::path(&kept::dir(&root), tile).exists(), "the kept ones stay");
+    }
+}
+
+#[test]
+fn keep_map_draws_kept_tiles_when_no_network_is_reached() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = root_in(&dir);
+    let now = SystemTime::now();
+    let camera = Camera { center: center(), zoom: 13, following: true };
+    for placed in cover(&camera) {
+        let body = gzipped(&street_tile(u64::from(placed.tile.x), false));
+        cache::save(&kept::dir(&root), placed.tile, &body, now).unwrap();
+    }
+    let mut streets = Streets::new(true);
+    streets.open();
+    while let Some(tile) = streets.camera(&camera) {
+        let read = read(&root, tile, now);
+        assert!(matches!(read, Read::Loaded { stale: false, .. }), "read from the kept area");
+        streets.read(read);
+    }
+    assert_eq!(streets.due(Instant::now()).map(|ask| zxy(ask.tile)), None, "nothing to fetch");
+    let mut map = MapScreen::live(Some(center()));
+    map.camera = camera;
+    let frame = screen::draw_map(
+        &map,
+        &wartui_pager::map::Projected::default(),
+        &Overlay::new(),
+        &streets,
+        &fonts(),
+    );
+    let attributed = frame.items.iter().any(|item| {
+        matches!(item, Item::Text { text, .. } if text == &wording::ascii(wording::MAP_ATTRIBUTION))
+    });
+    assert!(attributed, "streets drawn");
+}
+
+#[test]
+fn keep_survey_reads_kept_area_when_a_keep_ran() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = root_in(&dir);
+    let now = SystemTime::now();
+    let body = gzipped(&street_tile(1, false));
+    for &tile in small_plan().tiles() {
+        cache::save(&kept::dir(&root), tile, &body, now).unwrap();
+    }
+    let later = now + Duration::from_secs(3 * 86_400);
+    let surveyed = survey(Some(&root), None, (center(), SMALL_RADIUS), false, later);
+    let tiles = u32::try_from(small_plan().tiles().len()).unwrap();
+    let bytes = body.len() as u64 * u64::from(tiles);
+    let kept = surveyed.kept.expect("kept");
+    assert_eq!((kept.tiles, kept.bytes), (tiles, bytes));
+    assert!(kept.age >= Duration::from_secs(3 * 86_400));
+    assert_eq!((surveyed.keyed, surveyed.requests), (false, None));
+    let nothing = survey(Some(dir.path()), None, (center(), SMALL_RADIUS), false, now);
+    assert_eq!(nothing.kept, None);
+}
+
+#[test]
+fn keep_streets_logs_counts_and_hosts_alone_when_run_at_trace() {
+    let plan = small_plan();
+    let tiles = plan.tiles().to_vec();
+    let (base, server) = serve(|base| {
+        let mut answers = answers(base, tiles.len() - 1);
+        answers.insert(1, ("404 Not Found", String::new(), Vec::new()));
+        answers
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let root = root_in(&dir);
+    let streets = Streets::new(true);
+    let started = started_line(Some(&plan), Some(Some(12)));
+    let (ask, _) = ask(plan, &streets);
+    let mut report = None;
+    let log = logged(|| {
+        report = Some(keep_streets(
+            &root,
+            &Client::new(&base),
+            &ask,
+            (BYTE_CAP, SystemTime::now()),
+            |_| {},
+        ));
+    });
+    server.join().unwrap();
+
+    let lines: Vec<&str> = log.lines().filter(|line| line.contains("map request:")).collect();
+    assert_eq!(lines.len(), tiles.len() + 1, "{log}");
+    for &tile in &tiles {
+        assert!(!log.contains(&tile_path(tile)), "{log}");
+        assert!(!log.contains(&format!("{}/{}", tile.x, tile.y)), "{log}");
+    }
+    for place in ["50.06", "-29.94", "29.94", "20261201"] {
+        assert!(!log.contains(place), "{place}: {log}");
+    }
+    assert_eq!(
+        started,
+        format!(
+            "keep for offline started: streets zoom 9-14, {} tiles, territories 12 requests",
+            tiles.len()
+        )
+    );
+    let report = report.expect("a report");
+    let counts = Counts {
+        tiles_of: u32::try_from(tiles.len()).unwrap(),
+        kept: report.kept,
+        skipped: report.skipped,
+        bytes: report.bytes,
+        requests: 12,
+    };
+    let ended = ended_line(report.end, counts);
+    assert_eq!(
+        ended,
+        format!(
+            "keep for offline ended: kept; streets {} of {} tiles kept, 1 skipped, {} bytes; \
+             territories 12 requests",
+            tiles.len() - 1,
+            tiles.len(),
+            report.bytes
+        )
+    );
+    for place in ["50.06", "29.94"] {
+        assert!(!started.contains(place) && !ended.contains(place));
+    }
+}
+
+#[test]
+fn keep_started_line_says_what_is_off_when_streets_or_territories_are() {
+    assert_eq!(
+        started_line(None, Some(None)),
+        "keep for offline started: streets off, territories, requests unknown"
+    );
+    let plan = small_plan();
+    let line = started_line(Some(&plan), None);
+    assert!(line.ends_with("territories off"), "{line}");
+}
+
+/// A run of territories and streets around [`center`].
+fn both() -> Run {
+    let order = TerritoryOrder { center: center(), meters: SMALL_RADIUS };
+    Run::start(Some(order), Some(small_plan())).expect("a run")
+}
+
+/// The territories' report: kept.
+const fn territories_kept() -> KeepReport {
+    KeepReport { outcome: KeepOutcome::Kept { cells: 4 }, stored: None }
+}
+
+#[test]
+fn keep_run_waits_for_map_fetch_then_keeps_territories_then_streets_when_both_kept() {
+    let mut run = both();
+    assert!(run.has_territories() && run.has_streets());
+    assert_eq!(run.progress(), Progress { part: Part::Starting, on: 0, of: 0 });
+    assert!(matches!(run.next(true), Next::Wait), "the map's own fetch runs");
+    let Next::Territories(ask) = run.next(false) else { panic!("the territories") };
+    let (lat, lon) = ask.center();
+    assert!((lat - DRIVE_END.lat).abs() < 1e-4 && (lon - DRIVE_END.lon).abs() < 1e-4);
+    assert!((ask.meters() - SMALL_RADIUS).abs() < f64::EPSILON);
+    assert!(matches!(run.next(false), Next::Wait), "one job at a time");
+    run.planned(3);
+    run.committed();
+    assert_eq!(run.progress(), Progress { part: Part::Territories, on: 1, of: 3 });
+    assert_eq!(run.territories_done(&territories_kept()), None);
+    let Next::Streets(plan, _) = run.next(false) else { panic!("the streets") };
+    let of = u32::try_from(plan.tiles().len()).unwrap();
+    assert!(matches!(run.next(false), Next::Wait), "started once");
+    run.tiles(2);
+    assert_eq!(run.progress(), Progress { part: Part::Streets, on: 2, of });
+    let report = StreetsReport {
+        end: End::Kept { tiles: Some(of), territories: false },
+        kept: of,
+        ..done()
+    };
+    assert_eq!(run.streets_done(report), End::Kept { tiles: Some(of), territories: true });
+    assert_eq!(run.counts().requests, 1);
+}
+
+/// A streets report with nothing in it.
+const fn done() -> StreetsReport {
+    StreetsReport { end: End::Canceled, kept: 0, skipped: 0, bytes: 0 }
+}
+
+#[test]
+fn keep_run_ends_canceled_when_canceled_before_a_job_starts() {
+    let mut run = both();
+    run.cancel();
+    assert!(matches!(run.next(false), Next::Ended(End::Canceled)));
+    let mut run = both();
+    let Next::Territories(_) = run.next(false) else { panic!("the territories") };
+    run.cancel();
+    assert_eq!(run.territories_done(&territories_kept()), None);
+    assert!(matches!(run.next(false), Next::Ended(End::Canceled)), "the streets never start");
+}
+
+#[test]
+fn keep_run_starts_streets_at_once_when_it_keeps_no_territories() {
+    let mut run = Run::start(None, Some(small_plan())).expect("a run");
+    assert!(!run.has_territories());
+    assert!(matches!(run.next(true), Next::Streets(..)), "the map's fetch is no matter");
+    let order = TerritoryOrder { center: center(), meters: SMALL_RADIUS };
+    let mut run = Run::start(Some(order), None).expect("a run");
+    let Next::Territories(_) = run.next(false) else { panic!("the territories") };
+    assert_eq!(run.territories_done(&territories_kept()), None);
+    assert!(matches!(run.next(false), Next::Ended(End::Kept { tiles: None, territories: true })));
+    assert!(Run::start(None, None).is_none(), "nothing to keep");
+}
+
+#[test]
+fn keep_run_ends_by_kind_when_territories_fail_in_stack_words() {
+    let failed =
+        |error: FetchError| KeepReport { outcome: KeepOutcome::Failed(error), stored: None };
+    let cases = [
+        (
+            FetchError::Site(SiteError::Unreached {
+                url: POISON.to_owned(),
+                error: POISON.to_owned(),
+            }),
+            End::Unreached,
+        ),
+        (
+            FetchError::Site(SiteError::CredentialsRejected { reason: Some(POISON.to_owned()) }),
+            End::KeyRefused,
+        ),
+        (
+            FetchError::Site(SiteError::Status { code: 500, said: Some(POISON.to_owned()) }),
+            End::Refused(Site::Territories),
+        ),
+        (FetchError::Canceled, End::Canceled),
+    ];
+    for (error, end) in cases {
+        let mut run = both();
+        let Next::Territories(_) = run.next(false) else { panic!("the territories") };
+        assert_eq!(run.territories_done(&failed(error)), Some(end));
+        let said = wording::keep_ended(end);
+        assert!(!said.contains(POISON), "{said}");
+    }
+    assert_eq!(territory_end(&KeepOutcome::Stopped), Some(End::Stopped));
+    assert_eq!(territory_end(&KeepOutcome::Canceled), Some(End::Canceled));
+}
+
+#[test]
+fn territory_overlay_starts_no_fetch_when_a_keep_holds_the_request() {
+    let now = Instant::now();
+    let mut overlay = Overlay::new();
+    overlay.open(true);
+    let camera = Camera { center: center(), zoom: 12, following: true };
+    overlay.camera(&camera, now).expect("a read");
+    overlay.pause();
+    assert!(overlay.due(now).is_none(), "the keep holds the request");
+    assert_eq!(overlay.wake_at(), None);
+    assert!(!overlay.busy());
+    overlay.resume(now);
+    assert!(overlay.due(now).is_some(), "planned again once the keep's part ends");
+    assert!(overlay.busy());
+}
+
+// The Map's A and the Keep page.
+
+/// The live map on [`center`], panned left once.
+fn panned() -> UiState {
+    let mut ui = UiState::at(Screen::Map(Box::new(MapScreen::live(Some(center())))));
+    assert_eq!(ui.on_input(Buttons::LEFT, EventKind::Press, 0, None), Effect::Redraw);
+    ui
+}
+
+/// The camera of the map `ui` shows.
+fn camera_of(ui: &UiState) -> Camera {
+    let Screen::Map(map) = &ui.screen else { panic!("the map, not {:?}", ui.screen) };
+    map.camera
+}
+
+/// The Keep page `ui` shows.
+fn page_of(ui: &UiState) -> &KeepPage {
+    let Screen::Keep(page) = &ui.screen else { panic!("the keep page, not {:?}", ui.screen) };
+    page
+}
+
+#[test]
+fn ui_state_opens_keep_around_map_center_when_a_is_held_and_not_when_tapped() {
+    let mut ui = panned();
+    let camera = camera_of(&ui);
+    assert_eq!(ui.on_input(Buttons::A, EventKind::Press, 100, None), Effect::None);
+    assert_eq!(ui.hold_due(), Some(100 + KEEP_HOLD_MS));
+    assert_eq!(ui.on_tick(100 + KEEP_HOLD_MS - 1), Effect::None);
+    assert_eq!(ui.on_tick(100 + KEEP_HOLD_MS), Effect::OpenKeep);
+    assert_eq!(page_of(&ui).center, camera.center, "the panned center, not the position");
+    assert_eq!(page_of(&ui).survey, None);
+    assert_eq!(ui.on_input(Buttons::A, EventKind::Release, 1_500, None), Effect::None);
+    assert!(matches!(ui.screen, Screen::Keep(_)));
+
+    // A late release with no tick opens it too; a quick one re-centers.
+    let mut ui = panned();
+    ui.on_input(Buttons::A, EventKind::Press, 0, None);
+    assert_eq!(ui.on_input(Buttons::A, EventKind::Release, KEEP_HOLD_MS, None), Effect::OpenKeep);
+    let mut ui = panned();
+    ui.on_input(Buttons::A, EventKind::Press, 0, None);
+    assert_eq!(ui.on_input(Buttons::A, EventKind::Release, 200, None), Effect::Redraw);
+    assert_eq!(camera_of(&ui).center, center(), "re-centered");
+}
+
+#[test]
+fn ui_state_returns_to_same_camera_when_b_is_pressed_on_keep() {
+    let mut ui = panned();
+    let camera = camera_of(&ui);
+    ui.on_input(Buttons::A, EventKind::Press, 0, None);
+    assert_eq!(ui.on_tick(KEEP_HOLD_MS), Effect::OpenKeep);
+    assert_eq!(ui.on_button(Buttons::B, None), Effect::Redraw);
+    assert_eq!(camera_of(&ui), camera);
+}
+
+#[test]
+fn ui_state_says_no_position_when_a_is_held_on_home_map_with_no_fix() {
+    let mut ui = UiState::at(Screen::Map(Box::new(MapScreen::home())));
+    ui.on_input(Buttons::A, EventKind::Press, 0, None);
+    assert_eq!(ui.on_tick(KEEP_HOLD_MS), Effect::Redraw);
+    assert!(matches!(ui.screen, Screen::Map(_)), "no page");
+    assert_eq!(ui.keep_line().as_deref(), Some(wording::KEEP_NO_POSITION));
+    let until = KEEP_HOLD_MS + NOTICE_MS.unsigned_abs();
+    assert_eq!(ui.hold_due(), Some(until), "the line's end is due");
+    assert_eq!(ui.on_input(Buttons::A, EventKind::Release, KEEP_HOLD_MS + 10, None), Effect::None);
+    assert_eq!(ui.on_tick(until), Effect::Redraw);
+    assert_eq!(ui.keep_line(), None);
+    assert_eq!(ui.hold_due(), None);
+}
+
+/// The Keep page around [`center`], as the loop surveys it: a key, 12 requests, and a keep.
+fn keep_page(keyed: bool) -> UiState {
+    let mut ui = panned();
+    ui.on_input(Buttons::A, EventKind::Press, 0, None);
+    assert_eq!(ui.on_tick(KEEP_HOLD_MS), Effect::OpenKeep);
+    let kept = KeptNow { tiles: 2_480, bytes: 31_200_000, age: Duration::from_secs(3 * 86_400) };
+    let requests = keyed.then_some(12);
+    ui.surveyed(Survey { keyed, requests, kept: Some(kept) });
+    ui
+}
+
+#[test]
+fn ui_state_starts_or_cancels_keep_when_a_is_pressed_on_keep_page() {
+    let mut ui = keep_page(true);
+    assert_eq!(ui.on_button(Buttons::A, None), Effect::StartKeep);
+    ui.keep_progress(Progress { part: Part::Streets, on: 3, of: 10 });
+    assert_eq!(ui.on_button(Buttons::A, None), Effect::CancelKeep);
+    // Nothing to keep: the streets off, and no key.
+    let mut ui = keep_page(false);
+    ui.pager_streets = false;
+    assert_eq!(ui.on_button(Buttons::A, None), Effect::None);
+    ui.pager_streets = true;
+    assert_eq!(ui.on_button(Buttons::A, None), Effect::StartKeep);
+}
+
+#[test]
+fn ui_state_shows_keep_progress_then_end_on_map_line_until_a_pan() {
+    let mut ui = panned();
+    ui.keep_progress(Progress { part: Part::Streets, on: 340, of: 2_480 });
+    assert_eq!(ui.keep_line().as_deref(), Some("keeping for offline: 340 of 2,480"));
+    let shown = texts(&screen::draw(&ui, None, &fonts()));
+    assert!(shown.contains(&"keeping for offline: 340 of 2,480".to_owned()), "{shown:?}");
+    ui.keep_ended(End::Kept { tiles: Some(2_480), territories: true }, 5_000);
+    assert_eq!(ui.keep_line().as_deref(), Some("kept for offline: 2,480 tiles and territories"));
+    assert_eq!(ui.hold_due(), Some(5_000 + NOTICE_MS.unsigned_abs()));
+    assert_eq!(ui.on_input(Buttons::RIGHT, EventKind::Press, 6_000, None), Effect::Redraw);
+    assert_eq!(ui.keep_line(), None, "a pan ends it");
+    assert_eq!(ui.keeping, None);
+    assert_eq!(ui.keep_end, Some(End::Kept { tiles: Some(2_480), territories: true }));
+}
+
+/// The texts of `frame`.
+fn texts(frame: &screen::Frame) -> Vec<String> {
+    frame
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Text { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The texts the Keep page `ui` shows.
+fn page_texts(ui: &UiState) -> Vec<String> {
+    texts(&screen::draw(ui, None, &fonts()))
+}
+
+#[test]
+fn screen_shows_keep_page_lines_when_keep_is_idle() {
+    let ui = keep_page(true);
+    let shown = page_texts(&ui);
+    // Around the page's center: the map's, as panned.
+    let at = page_of(&ui).center;
+    let (zooms, tiles) = streets_size(at, PagerKeepRadius::Small.meters()).unwrap();
+    let streets = format!(
+        "streets: zoom {}-{}, {} tiles",
+        zooms.start(),
+        zooms.end(),
+        wording::thousands(u64::from(tiles))
+    );
+    for line in [
+        wording::KEEP_TITLE,
+        "within 80 km (50 mi) of the map's center",
+        &streets,
+        "territories: 12 requests",
+        "kept now: 2,480 tiles, 31.2 MB, 3 days old",
+        wording::KEEP_HINT,
+    ] {
+        assert!(shown.iter().any(|text| text == line), "{line} in {shown:?}");
+    }
+}
+
+#[test]
+fn screen_shows_why_nothing_is_kept_when_streets_are_off_and_no_key_is_set() {
+    let mut ui = keep_page(false);
+    ui.pager_streets = false;
+    let shown = page_texts(&ui);
+    for line in [
+        "streets: off in Settings",
+        "territories: no WDGWars key in wartui.toml",
+        wording::KEEP_NOTHING_HINT,
+    ] {
+        assert!(shown.iter().any(|text| text == line), "{line} in {shown:?}");
+    }
+    ui.pager_territories = false;
+    assert!(page_texts(&ui).iter().any(|text| text == "territories: off in Settings"));
+}
+
+#[test]
+fn screen_shows_keep_progress_and_cancel_when_keep_runs() {
+    let mut ui = keep_page(true);
+    ui.keep_progress(Progress { part: Part::Territories, on: 3, of: 12 });
+    let shown = page_texts(&ui);
+    for line in ["keeping for offline: territories 3 of 12", wording::KEEP_CANCEL_HINT] {
+        assert!(shown.iter().any(|text| text == line), "{line} in {shown:?}");
+    }
+}
+
+#[test]
+fn screen_shows_how_keep_ended_when_it_ended() {
+    let mut ui = keep_page(true);
+    ui.keep_ended(End::Unreached, 0);
+    let shown = page_texts(&ui).join(" ");
+    assert!(shown.contains("keep stopped: no network; kept streets unchanged"), "{shown}");
+    assert!(shown.contains(wording::KEEP_HINT), "another keep may start");
+}
+
+#[test]
+fn screen_prints_keep_page_without_its_center_when_debugged() {
+    let ui = keep_page(true);
+    let printed = format!("{:?}", ui.screen);
+    let center = center();
+    assert!(!printed.contains(&center.x.to_string()), "{printed}");
+    assert!(!printed.contains(&center.y.to_string()), "{printed}");
+    assert!(!printed.contains("camera"), "{printed}");
+}
+
+#[test]
+fn ui_state_drops_held_a_when_another_button_is_pressed() {
+    // A press while a hold runs means its release was lost, as for a held zoom.
+    let mut ui = panned();
+    ui.on_input(Buttons::A, EventKind::Press, 0, None);
+    assert_eq!(ui.on_input(Buttons::LEFT, EventKind::Press, 10, None), Effect::Redraw);
+    assert_eq!(ui.on_tick(KEEP_HOLD_MS), Effect::None);
+    assert!(matches!(ui.screen, Screen::Map(_)));
+}

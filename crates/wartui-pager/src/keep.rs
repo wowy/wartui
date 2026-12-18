@@ -1,0 +1,681 @@
+//! Keep for offline: the streets and the WDGWars territories around the map's center, fetched
+//! before a drive, since the Pager rarely has a network on one.
+//!
+//! [`Run`] is pure: the loop holds it, runs the jobs it returns on blocking threads
+//! ([`keep_streets`], `wartui_app::territory::step::keep`), and hands back what they report. The
+//! plan ([`StreetsPlan`]) is pure too, so a test reads its zooms and order without a network.
+//!
+//! **OpenFreeMap's terms set the streets' limits** (`wartui_app::openfreemap`, which quotes them):
+//! one keep is one download the operator started, of at most [`TILE_CAP`] tiles and [`BYTE_CAP`]
+//! bytes, sent with wartui's User-Agent. So the keep runs one request at a time, beside the map's
+//! own fetch: two at most, under the terms' four. It stops before a request that could pass the
+//! byte cap, by the largest tile it has fetched, so the bytes it takes stay under it. Nothing
+//! retries it: a tile the host refuses or sends broken is skipped and counted, and a request that
+//! reaches no host ends it.
+//!
+//! **The plan holds the zooms the map draws** ([`ZOOMS`]: tile zooms 8 to 13, view zooms 9 to 14),
+//! over the circle's bounding box, clamped to Web Mercator's latitudes and never across the
+//! antimeridian, as the phone's is (`wartui_app::openfreemap::TileBox`). The top zoom falls until
+//! the plan fits [`TILE_CAP`], so a wider radius keeps less detail. Its tiles go lower zooms first,
+//! and within a zoom nearest the center first, so a keep stopped early holds the whole area at
+//! the zooms that draw it from afar, and the center's detail.
+//!
+//! **The territories go first, then the streets.** The territories are a few requests and the
+//! streets thousands, so the territories are kept even when the streets stop at the byte cap. They
+//! go through `wartui_app::territory::step::keep`, the phone's job, for the whole circle
+//! (`wartui_app::territory::KeepPlan`), and only with a WDGWars key and the `territories` row on.
+//! While they wait or run, the map's own territory fetch waits (`crate::territory`), so WDGWars
+//! sees one request at a time. Any failure of theirs ends the keep: with no network, the streets
+//! would fail too.
+//!
+//! **A keep runs whatever the screen**, until it ends or the app exits. A keep the app's exit cuts
+//! short leaves its tiles apart from the kept area, which the next keep removes
+//! (`crate::streets::kept`).
+//!
+//! **A keep logs one line as it starts and one as it ends**, with its counts and how it ended
+//! ([`started_line`], [`ended_line`]): never its center, a box or a tile. Each request logs the
+//! streets' and the territories' own lines, by kind and host. [`StreetsPlan`]'s and [`Survey`]'s
+//! `Debug` print counts alone, and [`Run`] and the jobs' asks have none.
+
+use std::fmt;
+use std::ops::RangeInclusive;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant, SystemTime};
+
+use wartui_app::openfreemap::{TileBox, top_zoom};
+use wartui_app::territory::FetchError;
+use wartui_app::territory::step::{KeepAsk, KeepOutcome, KeepReport};
+
+pub use wartui_app::openfreemap::{BYTE_CAP, TILE_CAP};
+
+use crate::map::{World, street_zoom};
+use crate::streets::fetch::{Request, Why};
+use crate::streets::{Client, Guard, TileId, cache, kept, mvt};
+use crate::territory::Failure;
+
+/// The tile zooms a keep holds: those the map draws, one below each view zoom.
+pub const ZOOMS: RangeInclusive<u8> =
+    street_zoom(*crate::map::ZOOMS.start())..=street_zoom(*crate::map::ZOOMS.end());
+
+/// How often a running keep's progress reaches the loop at most, so the map is not painted again
+/// for every tile.
+pub const PROGRESS_EVERY: Duration = Duration::from_secs(1);
+
+/// The street tiles one keep fetches, in the order it fetches them. Its `Debug` prints the zooms and
+/// the tile count alone.
+#[derive(Clone)]
+pub struct StreetsPlan {
+    tiles: Vec<TileId>,
+    top: u8,
+}
+
+impl fmt::Debug for StreetsPlan {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StreetsPlan")
+            .field("zooms", &(*ZOOMS.start()..=self.top))
+            .field("tiles", &self.tiles.len())
+            .finish()
+    }
+}
+
+impl StreetsPlan {
+    /// The plan for the circle of `meters` around `center`, or `None` for one that cannot be
+    /// planned, or whose lowest zoom alone passes [`TILE_CAP`].
+    #[must_use]
+    pub fn new(center: World, meters: f64) -> Option<Self> {
+        let (area, top, _) = sized(center, meters)?;
+        let mut tiles = Vec::new();
+        for z in *ZOOMS.start()..=top {
+            let side = crate::map::WORLD_WIDTH >> z;
+            let mut zoom: Vec<(i128, TileId)> = Vec::new();
+            for y in area.rows(z) {
+                for x in area.columns(z) {
+                    let tile = TileId { z, x, y };
+                    let dx = i64::from(x) * side + side / 2 - center.x;
+                    let dy = i64::from(y) * side + side / 2 - center.y;
+                    let far = i128::from(dx) * i128::from(dx) + i128::from(dy) * i128::from(dy);
+                    zoom.push((far, tile));
+                }
+            }
+            // Ties by place, north to south then west to east, so the order is total.
+            zoom.sort_by_key(|&(far, tile)| (far, tile.y, tile.x));
+            tiles.extend(zoom.into_iter().map(|(_, tile)| tile));
+        }
+        Some(Self { tiles, top })
+    }
+
+    /// The tiles, in the order a keep fetches them: by zoom, then nearest the center first.
+    #[must_use]
+    pub fn tiles(&self) -> &[TileId] {
+        &self.tiles
+    }
+
+    /// The highest tile zoom it holds.
+    #[must_use]
+    pub const fn top_zoom(&self) -> u8 {
+        self.top
+    }
+}
+
+/// What a keep of the circle of `meters` around `center` takes of the streets: the view zooms it
+/// draws, and its tiles. `None` as [`StreetsPlan::new`]. Counts alone, so a frame can word it.
+#[must_use]
+pub fn streets_size(center: World, meters: f64) -> Option<(RangeInclusive<u8>, u32)> {
+    let (_, top, tiles) = sized(center, meters)?;
+    Some((*ZOOMS.start() + 1..=top + 1, tiles))
+}
+
+/// The box around the circle, the top zoom within the cap, and the tiles to it.
+fn sized(center: World, meters: f64) -> Option<(TileBox, u8, u32)> {
+    let at = center.point();
+    let area = TileBox::around(at.lat, at.lon, meters)?;
+    let (top, tiles) = top_zoom(&area, ZOOMS, TILE_CAP)?;
+    Some((area, top, tiles))
+}
+
+/// What the Keep page reads before a keep: the WDGWars key, the territories' requests, and what the
+/// kept area holds. Its `Debug` prints counts alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Survey {
+    /// `wartui.toml` holds a WDGWars key.
+    pub keyed: bool,
+    /// The requests the territories take, when known: with a key, the row on and the file read.
+    pub requests: Option<u32>,
+    /// What the kept area holds, or `None` with nothing kept.
+    pub kept: Option<KeptNow>,
+}
+
+/// What the kept area holds, as the Keep page words it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeptNow {
+    /// Its tiles.
+    pub tiles: u32,
+    /// Their bytes.
+    pub bytes: u64,
+    /// How long ago the keep ran, as of the survey.
+    pub age: Duration,
+}
+
+/// Read what the Keep page shows for the circle of `meters` around `center`, as of `now`:
+/// the territories' requests in the file at `territories` when `keyed`, and the kept area under the
+/// streets' directory `streets`. Blocking. A failure to read either is logged by its kind and reads
+/// as unknown.
+#[must_use]
+pub fn survey(
+    streets: Option<&Path>,
+    territories: Option<&Path>,
+    (center, meters): (World, f64),
+    keyed: bool,
+    now: SystemTime,
+) -> Survey {
+    let requests = territories.filter(|_| keyed).and_then(|path| {
+        let at = center.point();
+        let unix = now.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |since| since.as_secs());
+        let unix = i64::try_from(unix).unwrap_or(i64::MAX);
+        wartui_app::territory::keep_requests(path, at.lat, at.lon, meters, unix)
+    });
+    let kept = streets.and_then(|root| match kept::held(root) {
+        Ok(held) => held.map(|held| KeptNow {
+            tiles: held.tiles,
+            bytes: held.bytes,
+            age: now.duration_since(held.fetched).unwrap_or_default(),
+        }),
+        Err(error) => {
+            tracing::warn!(kind = %error.kind(), "reading the streets kept for offline use");
+            None
+        }
+    });
+    Survey { keyed, requests, kept }
+}
+
+/// Which part of a keep runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    /// It waits for the map's own territory fetch to end.
+    Starting,
+    /// The territories.
+    Territories,
+    /// The streets.
+    Streets,
+}
+
+/// How far a running keep has come.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Progress {
+    /// The part that runs.
+    pub part: Part,
+    /// The requests or tiles done.
+    pub on: u32,
+    /// The requests or tiles it makes; 0 while the territories plan.
+    pub of: u32,
+}
+
+/// The site a failure is of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Site {
+    /// WDGWars, for the territories.
+    Territories,
+    /// The street tiles' host.
+    Streets,
+}
+
+/// How a keep ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum End {
+    /// Everything planned was asked for: `tiles` street tiles kept, when the streets were kept,
+    /// and the territories, when they were.
+    Kept {
+        /// The street tiles kept, or `None` with the streets off.
+        tiles: Option<u32>,
+        /// The territories were kept.
+        territories: bool,
+    },
+    /// The streets stopped at [`BYTE_CAP`], `tiles` of the `of` planned kept.
+    Capped {
+        /// The tiles kept.
+        tiles: u32,
+        /// The tiles planned.
+        of: u32,
+    },
+    /// A request reached no host: no network, or the host is down.
+    Unreached,
+    /// WDGWars refused the key.
+    KeyRefused,
+    /// A site answered otherwise than a keep expects.
+    Refused(Site),
+    /// What was fetched could not be saved on the Pager.
+    Unsaved,
+    /// A job's thread ended before it reported.
+    Stopped,
+    /// The operator canceled it, or turned the streets off.
+    Canceled,
+}
+
+impl End {
+    /// Whether it replaced the kept streets.
+    #[must_use]
+    pub const fn kept_streets(self) -> bool {
+        matches!(self, Self::Kept { tiles: Some(_), .. } | Self::Capped { .. })
+    }
+}
+
+/// How the territories' part ended, as a keep's end, or `None` when they were kept.
+#[must_use]
+pub fn territory_end(outcome: &KeepOutcome) -> Option<End> {
+    match outcome {
+        KeepOutcome::Kept { .. } => None,
+        KeepOutcome::Canceled | KeepOutcome::Failed(FetchError::Canceled) => Some(End::Canceled),
+        KeepOutcome::Failed(FetchError::Store(_)) => Some(End::Unsaved),
+        KeepOutcome::Failed(error) => Some(match Failure::of(error) {
+            Some(Failure::Unreached) => End::Unreached,
+            Some(Failure::KeyRefused) => End::KeyRefused,
+            Some(Failure::Failed) => End::Refused(Site::Territories),
+            None => End::Canceled,
+        }),
+        KeepOutcome::Stopped => Some(End::Stopped),
+    }
+}
+
+/// What the streets' part asks for. No `Debug`: it holds the plan's tiles.
+pub struct StreetsAsk {
+    plan: StreetsPlan,
+    guard: Guard,
+    cancel: Arc<AtomicBool>,
+}
+
+impl StreetsAsk {
+    /// A keep of `plan`, writing through `guard`, which reads `cancel` before each request.
+    #[must_use]
+    pub const fn new(plan: StreetsPlan, guard: Guard, cancel: Arc<AtomicBool>) -> Self {
+        Self { plan, guard, cancel }
+    }
+}
+
+/// How the streets' part ended, and what it took.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StreetsReport {
+    /// How it ended: [`End::Kept`] or [`End::Capped`] when the kept area was replaced.
+    pub end: End,
+    /// The tiles kept.
+    pub kept: u32,
+    /// The tiles the host refused or sent broken, skipped.
+    pub skipped: u32,
+    /// The bytes the tiles came to, as received.
+    pub bytes: u64,
+}
+
+/// The streets' part: fetch `ask`'s tiles through `client` in order, one at a time, into a keep's
+/// own directory under the streets' directory `root`, saved as of `now`, and make them the kept
+/// area once all were asked for or the bytes reached `byte_cap` ([`BYTE_CAP`] but in a test).
+/// Blocking. `progress` runs after each tile with the tiles done, kept or skipped. Logs counts and
+/// a failure's kind and host alone.
+pub fn keep_streets(
+    root: &Path,
+    client: &Client,
+    ask: &StreetsAsk,
+    (byte_cap, now): (u64, SystemTime),
+    mut progress: impl FnMut(u32),
+) -> StreetsReport {
+    let mut report = StreetsReport { end: End::Canceled, kept: 0, skipped: 0, bytes: 0 };
+    let next = kept::next(root);
+    let mut began = Ok(());
+    if ask.cancel.load(Ordering::Relaxed) || !ask.guard.write(root, || began = kept::begin(root)) {
+        return report;
+    }
+    if let Err(error) = began {
+        tracing::warn!(kind = %error.kind(), "making room to keep the streets for offline use");
+        report.end = End::Unsaved;
+        return report;
+    }
+    let of = u32::try_from(ask.plan.tiles.len()).unwrap_or(u32::MAX);
+    let mut largest = 0;
+    let mut end = End::Kept { tiles: None, territories: false };
+    for &tile in &ask.plan.tiles {
+        if ask.cancel.load(Ordering::Relaxed) {
+            end = End::Canceled;
+            break;
+        }
+        // Stop before a request that could pass the cap, by the largest tile so far.
+        if report.bytes + largest > byte_cap {
+            end = End::Capped { tiles: report.kept, of };
+            break;
+        }
+        let began = Instant::now();
+        match client.tile(tile) {
+            Ok((body, _)) => {
+                let size = body.len() as u64;
+                report.bytes += size;
+                largest = largest.max(size);
+                match save(root, &next, &ask.guard, tile, &body, now) {
+                    Save::Written => report.kept += 1,
+                    Save::Dropped => {
+                        end = End::Canceled;
+                        break;
+                    }
+                    Save::Failed => {
+                        end = End::Unsaved;
+                        break;
+                    }
+                }
+                tracing::debug!(
+                    bytes = size,
+                    fetched_ms = began.elapsed().as_millis(),
+                    "kept a street tile for offline use"
+                );
+            }
+            Err(failure) => match (failure.request, failure.why) {
+                (_, Why::Unreached | Why::TimedOut) => {
+                    tracing::warn!(%failure, "keeping the streets for offline use");
+                    end = End::Unreached;
+                    break;
+                }
+                (Request::Metadata, _) => {
+                    tracing::warn!(%failure, "keeping the streets for offline use");
+                    end = End::Refused(Site::Streets);
+                    break;
+                }
+                (Request::Tile, _) => {
+                    tracing::debug!(%failure, "a street tile kept for offline use was skipped");
+                    report.skipped += 1;
+                }
+            },
+        }
+        progress(report.kept + report.skipped);
+    }
+    report.end = match end {
+        End::Kept { .. } => End::Kept { tiles: Some(report.kept), territories: false },
+        other => other,
+    };
+    let mut done = Ok(());
+    let written = if report.end.kept_streets() {
+        ask.guard.write(root, || done = kept::promote(root))
+    } else {
+        ask.guard.write(root, || done = kept::discard(root))
+    };
+    if !written {
+        // The streets turned off: their clear took the keep's tiles.
+        report.end = End::Canceled;
+    } else if let Err(error) = done {
+        tracing::warn!(kind = %error.kind(), "putting the streets kept for offline use in place");
+        if report.end.kept_streets() {
+            report.end = End::Unsaved;
+        }
+    }
+    report
+}
+
+/// How a kept tile's save went.
+enum Save {
+    Written,
+    /// The streets turned off: nothing written.
+    Dropped,
+    Failed,
+}
+
+/// Save `bytes`, `tile` as fetched, gzipped in the keep's directory `next` as of `now`, through
+/// `guard` on the streets' directory `root`. A failure is logged by its kind.
+fn save(
+    root: &Path,
+    next: &Path,
+    guard: &Guard,
+    tile: TileId,
+    bytes: &[u8],
+    now: SystemTime,
+) -> Save {
+    // An empty tile, a 204, is kept as a gzip stream of nothing, never as an empty file.
+    let gzipped = if mvt::is_gzip(bytes) { Ok(bytes.to_vec()) } else { cache::gzip(bytes) };
+    let gzipped = match gzipped {
+        Ok(gzipped) => gzipped,
+        Err(error) => {
+            tracing::warn!(kind = %error.kind(), "keeping a street tile for offline use");
+            return Save::Failed;
+        }
+    };
+    let mut saved = Ok(());
+    if !guard.write(root, || saved = cache::save(next, tile, &gzipped, now)) {
+        return Save::Dropped;
+    }
+    match saved {
+        Ok(()) => Save::Written,
+        Err(error) => {
+            tracing::warn!(kind = %error.kind(), "keeping a street tile for offline use");
+            Save::Failed
+        }
+    }
+}
+
+/// What a keep's territories ask: the circle, and the client with the key, made by the loop. No
+/// `Debug`: it holds the center.
+pub struct TerritoryOrder {
+    /// The circle's center.
+    pub center: World,
+    /// The circle's radius, in meters.
+    pub meters: f64,
+}
+
+/// A keep under way, as the loop holds it. No `Debug`: it holds the center.
+pub struct Run {
+    cancel: Arc<AtomicBool>,
+    part: Part,
+    territories: Option<TerritoryOrder>,
+    streets: Option<StreetsPlan>,
+    /// The territories' part ran.
+    kept_territories: bool,
+    /// The territories' requests planned and committed.
+    requests: Option<u32>,
+    committed: u32,
+    /// The street tiles planned and done.
+    tiles_of: u32,
+    tiles_on: u32,
+    /// The streets' job was started.
+    streets_started: bool,
+    /// The streets' part's report, once it is in.
+    streets_report: Option<StreetsReport>,
+}
+
+/// What the loop starts next for a keep.
+pub enum Next {
+    /// Nothing yet.
+    Wait,
+    /// The territories' job, with this ask.
+    Territories(KeepAsk),
+    /// The streets' job, with this plan, through a guard the loop takes from the streets.
+    Streets(StreetsPlan, Arc<AtomicBool>),
+    /// The keep is over.
+    Ended(End),
+}
+
+impl Run {
+    /// A keep of `territories`, when they are kept, then `streets`, when they are. `None` with
+    /// neither.
+    #[must_use]
+    pub fn start(
+        territories: Option<TerritoryOrder>,
+        streets: Option<StreetsPlan>,
+    ) -> Option<Self> {
+        if territories.is_none() && streets.is_none() {
+            return None;
+        }
+        let tiles_of =
+            streets.as_ref().map_or(0, |plan| u32::try_from(plan.tiles.len()).unwrap_or(u32::MAX));
+        let part = if territories.is_some() { Part::Starting } else { Part::Streets };
+        Some(Self {
+            cancel: Arc::new(AtomicBool::new(false)),
+            part,
+            territories,
+            streets,
+            kept_territories: false,
+            requests: None,
+            committed: 0,
+            tiles_of,
+            tiles_on: 0,
+            streets_started: false,
+            streets_report: None,
+        })
+    }
+
+    /// Whether it keeps territories: the map's own territory fetch waits while it does.
+    #[must_use]
+    pub const fn has_territories(&self) -> bool {
+        self.territories.is_some()
+    }
+
+    /// Whether it keeps streets: turning the streets off cancels it.
+    #[must_use]
+    pub const fn has_streets(&self) -> bool {
+        self.streets.is_some()
+    }
+
+    /// What to start now, with the map's own territory fetch `busy` or not. A keep's territories
+    /// start once it is not, and its streets once the territories are kept, or at once without
+    /// them. A keep canceled before its next job starts ends here.
+    pub fn next(&mut self, busy: bool) -> Next {
+        let canceled = self.cancel.load(Ordering::Relaxed);
+        match self.part {
+            Part::Starting if canceled => Next::Ended(End::Canceled),
+            Part::Starting if busy => Next::Wait,
+            Part::Starting => {
+                let Some(order) = &self.territories else { return Next::Wait };
+                self.part = Part::Territories;
+                let at = order.center.point();
+                let cancel = Arc::clone(&self.cancel);
+                Next::Territories(KeepAsk::new(at.lat, at.lon, order.meters, cancel))
+            }
+            Part::Streets if !self.streets_started => {
+                self.streets_started = true;
+                match self.streets.clone() {
+                    _ if canceled => Next::Ended(End::Canceled),
+                    Some(plan) => Next::Streets(plan, Arc::clone(&self.cancel)),
+                    None => Next::Ended(End::Kept { tiles: None, territories: true }),
+                }
+            }
+            Part::Territories | Part::Streets => Next::Wait,
+        }
+    }
+
+    /// The territories' job planned `of` requests.
+    pub const fn planned(&mut self, of: u32) {
+        self.requests = Some(of);
+    }
+
+    /// The territories' job committed a request.
+    pub const fn committed(&mut self) {
+        self.committed += 1;
+    }
+
+    /// The streets' job has done `on` tiles.
+    pub const fn tiles(&mut self, on: u32) {
+        self.tiles_on = on;
+    }
+
+    /// The territories' job reported `report`: how the keep ended when they were not kept. When
+    /// they were, the streets come next ([`Self::next`]), or the keep ends there without them.
+    pub fn territories_done(&mut self, report: &KeepReport) -> Option<End> {
+        if let Some(end) = territory_end(&report.outcome) {
+            return Some(end);
+        }
+        self.kept_territories = true;
+        self.part = Part::Streets;
+        None
+    }
+
+    /// The streets' job reported `report`: the keep is over.
+    pub fn streets_done(&mut self, report: StreetsReport) -> End {
+        self.streets_report = Some(report);
+        match report.end {
+            End::Kept { tiles, .. } => End::Kept { tiles, territories: self.kept_territories },
+            other => other,
+        }
+    }
+
+    /// The operator canceled it: each job stops at its next check, and one waiting to start ends
+    /// at the loop's next [`Self::next`].
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+
+    /// How far it has come.
+    #[must_use]
+    pub fn progress(&self) -> Progress {
+        match self.part {
+            Part::Starting => Progress { part: Part::Starting, on: 0, of: 0 },
+            Part::Territories => Progress {
+                part: Part::Territories,
+                on: self.committed,
+                of: self.requests.unwrap_or(0),
+            },
+            Part::Streets => Progress { part: Part::Streets, on: self.tiles_on, of: self.tiles_of },
+        }
+    }
+
+    /// The streets' tiles planned, the territories' requests made, and what the streets took, for
+    /// the ended line.
+    #[must_use]
+    pub fn counts(&self) -> Counts {
+        let report = self.streets_report;
+        Counts {
+            tiles_of: self.tiles_of,
+            kept: report.map_or(0, |report| report.kept),
+            skipped: report.map_or(0, |report| report.skipped),
+            bytes: report.map_or(0, |report| report.bytes),
+            requests: self.committed,
+        }
+    }
+}
+
+/// What a keep took, for its ended line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Counts {
+    /// The street tiles planned.
+    pub tiles_of: u32,
+    /// The street tiles kept.
+    pub kept: u32,
+    /// The street tiles skipped.
+    pub skipped: u32,
+    /// The bytes the street tiles came to.
+    pub bytes: u64,
+    /// The territories' requests committed.
+    pub requests: u32,
+}
+
+/// A keep's started line, for the log: `keep for offline started: streets zoom 9-14, 2480 tiles,
+/// territories 12 requests`. Counts alone.
+#[must_use]
+pub fn started_line(streets: Option<&StreetsPlan>, requests: Option<Option<u32>>) -> String {
+    let streets = streets.map_or_else(
+        || "streets off".to_owned(),
+        |plan| {
+            let (low, top) = (*ZOOMS.start() + 1, plan.top + 1);
+            format!("streets zoom {low}-{top}, {} tiles", plan.tiles.len())
+        },
+    );
+    let territories = match requests {
+        None => "territories off".to_owned(),
+        Some(None) => "territories, requests unknown".to_owned(),
+        Some(Some(of)) => format!("territories {of} requests"),
+    };
+    format!("keep for offline started: {streets}, {territories}")
+}
+
+/// A keep's ended line, for the log: how it ended and what it took. Counts alone.
+#[must_use]
+pub fn ended_line(end: End, counts: Counts) -> String {
+    let how = match end {
+        End::Kept { .. } => "kept",
+        End::Capped { .. } => "stopped at the byte cap",
+        End::Unreached => "no host reached",
+        End::KeyRefused => "WDGWars refused the key",
+        End::Refused(Site::Territories) => "WDGWars answered otherwise",
+        End::Refused(Site::Streets) => "the tile host answered otherwise",
+        End::Unsaved => "not saved",
+        End::Stopped => "a job's thread ended",
+        End::Canceled => "canceled",
+    };
+    let Counts { tiles_of, kept, skipped, bytes, requests } = counts;
+    format!(
+        "keep for offline ended: {how}; streets {kept} of {tiles_of} tiles kept, {skipped} \
+         skipped, {bytes} bytes; territories {requests} requests"
+    )
+}

@@ -5,6 +5,7 @@
 use std::io::{Read as _, Write as _};
 use std::net::TcpListener;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use wartui_pager::map::Camera;
@@ -385,4 +386,62 @@ pub fn real_read(source: &Path, cache_dir: &Path, camera: &Camera) -> Streets {
         streets.read(read(cache_dir, tile, now));
     }
     streets
+}
+
+/// What a log file holds as `run` runs: everything at `trace`, through the log file's own layer
+/// and the `log` bridge `ureq` logs through.
+pub fn logged(run: impl FnOnce()) -> String {
+    use tracing_subscriber::layer::SubscriberExt as _;
+
+    #[derive(Clone, Default)]
+    struct Captured(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Captured {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl tracing_subscriber::fmt::MakeWriter<'_> for Captured {
+        type Writer = Self;
+
+        fn make_writer(&self) -> Self {
+            self.clone()
+        }
+    }
+
+    static BRIDGE: std::sync::Once = std::sync::Once::new();
+    BRIDGE.call_once(|| {
+        let _ = tracing_log::LogTracer::init();
+    });
+    let file = Captured::default();
+    let layer = wartui_desktop::log::layer(Some("trace"), file.clone());
+    let subscriber = tracing_subscriber::registry().with(layer);
+    tracing::subscriber::with_default(subscriber, run);
+    String::from_utf8(file.0.lock().unwrap().clone()).unwrap()
+}
+
+/// A TileJSON naming `base`'s tiles under a versioned path.
+pub fn tilejson(base: &str) -> Vec<u8> {
+    format!(
+        r#"{{"tilejson":"3.0.0","tiles":["{base}/planet/20261201_001001_pt/{{z}}/{{x}}/{{y}}.pbf"],"minzoom":0,"maxzoom":14}}"#
+    )
+    .into_bytes()
+}
+
+/// How many files lie under `dir`.
+pub fn walk(dir: &Path) -> usize {
+    std::fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .flatten()
+                .map(|entry| if entry.path().is_dir() { walk(&entry.path()) } else { 1 })
+                .sum()
+        })
+        .unwrap_or(0)
 }

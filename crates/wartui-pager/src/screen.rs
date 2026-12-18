@@ -23,7 +23,7 @@
 use pagerctl::Color;
 use wartui_app::capture::CaptureRow;
 use wartui_app::settings::form::Form;
-use wartui_app::settings::{Link, PagerScreen, PagerWifiMode};
+use wartui_app::settings::{Link, PagerKeepRadius, PagerScreen, PagerWifiMode};
 use wartui_app::view::{
     NodeRow, Planning, RateShown, ReceiverSummary, ScanShown, Severity, ShareShown, View, approx,
 };
@@ -32,12 +32,13 @@ use wartui_proto::bus::BUSES;
 
 use crate::capture::Summary;
 use crate::fonts::Fonts;
+use crate::keep::End;
 use crate::streets::Streets;
 use crate::territory::Overlay;
 use crate::ui::{
     ACTIONS, Borrow, CAPTURES_DELETE_BOTH, CAPTURES_DELETE_DBS, CAPTURES_DELETE_EXPORTS,
-    CAPTURES_FIRST, Deleting, GRID_COLUMNS, HomeItem, MENU, Page, PageStage, PairPage, Screen,
-    SettingsRow, Tone, UiState, home_items, present, settings_rows,
+    CAPTURES_FIRST, Deleting, GRID_COLUMNS, HomeItem, KeepPage, MENU, Page, PageStage, PairPage,
+    Screen, SettingsRow, Tone, UiState, home_items, present, settings_rows,
 };
 use crate::wording;
 
@@ -201,7 +202,8 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
         (Screen::Map(shown), _) => {
             let (trail, territories) = (crate::map::Projected::default(), Overlay::new());
             let none = &Streets::new(false);
-            map::items(&mut canvas, shown, &trail, &territories, none, &mut StreetTrim::default());
+            let (trim, line) = (&mut StreetTrim::default(), ui.keep_line());
+            map::items(&mut canvas, shown, &trail, (&territories, none), trim, line.as_deref());
         }
         (Screen::Refused { why }, _) => {
             message(&mut canvas, "Capture not started", why, palette::FAULT, "B home");
@@ -266,10 +268,23 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
             page_screen(&mut canvas, page, *scroll, "exporting, please wait");
         }
         // Opened from Home: the Pager's own rows, which need no device.
-        (Screen::Settings { screen, territories, streets, wifi, form: None, cursor }, _) => {
-            settings(&mut canvas, (*screen, *territories, *streets, *wifi), None, *cursor);
+        (
+            Screen::Settings {
+                screen,
+                territories,
+                streets,
+                keep_radius,
+                wifi,
+                form: None,
+                cursor,
+            },
+            _,
+        ) => {
+            let own = (*screen, *territories, *streets, *keep_radius, *wifi);
+            settings(&mut canvas, own, None, *cursor);
             bottom(&mut canvas, notice, 1);
         }
+        (Screen::Keep(page), _) => keep(&mut canvas, ui, page),
         (_, None) => {
             canvas.text(
                 MARGIN,
@@ -297,10 +312,18 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
             bottom(&mut canvas, notice, 1);
         }
         (
-            Screen::Settings { screen, territories, streets, wifi, form: Some(form), cursor },
+            Screen::Settings {
+                screen,
+                territories,
+                streets,
+                keep_radius,
+                wifi,
+                form: Some(form),
+                cursor,
+            },
             Some(view),
         ) => {
-            let own = (*screen, *territories, *streets, *wifi);
+            let own = (*screen, *territories, *streets, *keep_radius, *wifi);
             settings(&mut canvas, own, Some((form, view)), *cursor);
             bottom(&mut canvas, notice, 1);
         }
@@ -923,12 +946,12 @@ fn page_screen(canvas: &mut Canvas<'_>, page: &Page, scroll: usize, working: &st
 }
 
 /// Settings: a row each, the cursor's kept on screen, a locked row saying why. `own` is the Pager's
-/// own rows, `screen`, `territories`, `streets` and `Pager Wi-Fi`. `device` is the form and the
+/// own rows, `screen`, `territories`, `streets`, `keep radius` and `Pager Wi-Fi`. `device` is the form and the
 /// view now, which the SD rows' locks read, or `None` when opened from Home: then only the Pager's
 /// own rows show, and a note says where the device's are.
 fn settings(
     canvas: &mut Canvas<'_>,
-    (screen, territories, streets, wifi): (PagerScreen, bool, bool, PagerWifiMode),
+    (screen, territories, streets, keep_radius, wifi): Own,
     device: Option<(&Form, &View)>,
     cursor: usize,
 ) {
@@ -955,6 +978,9 @@ fn settings(
             }
             SettingsRow::Streets => {
                 (wording::STREETS_ROW, Ok(wording::streets(streets).to_owned()))
+            }
+            SettingsRow::KeepRadius => {
+                (wording::KEEP_RADIUS_ROW, Ok(wording::keep_radius(keep_radius).to_owned()))
             }
             SettingsRow::Wifi => (wording::WIFI_ROW, Ok(wording::wifi_mode(wifi).to_owned())),
             SettingsRow::Shared(row) => {
@@ -985,6 +1011,45 @@ fn settings(
         canvas.text(x, y + body / 2, LINE_W, note, palette::HINT, Fonts::SMALL);
     }
     canvas.hint("up/down row  left/right change  A apply  B cancel");
+}
+
+/// The Pager's own Settings rows: `screen`, `territories`, `streets`, `keep radius` and
+/// `Pager Wi-Fi`.
+type Own = (PagerScreen, bool, bool, PagerKeepRadius, PagerWifiMode);
+
+/// Keep for offline: the area, what a keep takes of the streets and the territories, what is kept
+/// now, and a running keep's progress or how the last ended.
+fn keep(canvas: &mut Canvas<'_>, ui: &UiState, page: &KeepPage) {
+    let mut y = canvas.title(wording::KEEP_TITLE) + 4;
+    let body = canvas.fonts.line(Fonts::BODY);
+    let radius = ui.pager_keep_radius;
+    let size = crate::keep::streets_size(page.center, radius.meters());
+    let lines = [
+        wording::keep_area(radius),
+        wording::keep_streets(ui.pager_streets, size),
+        wording::keep_territories(ui.pager_territories, page.survey),
+        page.survey.map_or_else(String::new, |survey| wording::keep_held(survey.kept)),
+    ];
+    for line in lines.iter().filter(|line| !line.is_empty()) {
+        canvas.text(MARGIN + 4, y, LINE_W, line, palette::TEXT, Fonts::BODY);
+        y += body;
+    }
+    let (said, color) = match (ui.keeping, ui.keep_end) {
+        (Some(progress), _) => (Some(wording::keep_progress(progress)), palette::OK),
+        (None, Some(end @ (End::Kept { .. } | End::Capped { .. }))) => {
+            (Some(wording::keep_ended(end)), palette::OK)
+        }
+        (None, Some(end)) => (Some(wording::keep_ended(end)), palette::NOTICE),
+        (None, None) => (None, palette::TEXT),
+    };
+    if let Some(said) = said {
+        paragraph(canvas, &said, y + body / 2, color);
+    }
+    canvas.hint(match ui.keeping {
+        Some(_) => wording::KEEP_CANCEL_HINT,
+        None if ui.keeps_any(page) => wording::KEEP_HINT,
+        None => wording::KEEP_NOTHING_HINT,
+    });
 }
 
 /// The link's color: green while it is up, red while it is down.

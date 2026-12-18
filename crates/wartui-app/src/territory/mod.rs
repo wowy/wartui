@@ -58,7 +58,10 @@ use wartui_core::territory::{Region, Territories, TerritoryError};
 
 pub use keep::{EARTH_RADIUS_M, KeepPlan};
 pub use plan::{due, next_request};
-pub use step::{Step, fetch_next, open_writer, stored_in};
+pub use step::{
+    KeepAsk, KeepOutcome, KeepReport, Step, Stored, fetch_next, keep, keep_requests, open_writer,
+    read_stored, stored_in,
+};
 
 use crate::http::{SiteError, agent, wdgwars_status};
 

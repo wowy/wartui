@@ -1,12 +1,8 @@
 //! Keeping the map's street tiles for offline use: the press, the wait for a position, the plan
 //! and every line the operator reads. The phone runs the download.
 //!
-//! **OpenFreeMap's terms set the limits.** openfreemap.org/tos, "Last Updated: November 24, 2026",
-//! forbids collecting "data from the service in automated ways, except for offline downloads as
-//! described below": "Your app may let users download areas for offline use if each download is:
-//! at most 3,000 tiles and at most 50 MB, made with at most 4 parallel requests, sent with a unique
-//! User-Agent identifying your app." And: "Larger areas or long routes can be saved as several
-//! separate downloads, each started by the user and each within these limits." So:
+//! **OpenFreeMap's terms set the limits**, quoted in `wartui_app::openfreemap`, which holds them
+//! for the Pager too:
 //!
 //! - One press is one download. Nothing here starts one by itself or retries one.
 //! - A plan holds at most [`STREETS_TILE_CAP`] tiles. The order carries [`STREETS_BYTE_CAP`], which
@@ -17,11 +13,13 @@
 //! ([`STREETS_TOP_ZOOM`]), and 3,000 tiles at zoom 14 cover only about 20 to 25 mi around the
 //! phone. So a plan takes every zoom from 0 up to the highest whose running total stays within the
 //! cap, and a wider radius keeps less detail. The tiles are 512-pixel vector tiles, so the map at
-//! zoom z draws tile zoom z, and the count is the slippy-map count at each zoom.
+//! zoom z draws tile zoom z, and the count is the slippy-map count at each zoom
+//! (`wartui_app::openfreemap::top_zoom`).
 //!
 //! **The plan is the circle's bounding box**, since MapLibre's offline region is a box and a zoom
-//! range. The box is clamped to Web Mercator's latitudes. It never wraps the antimeridian: a
-//! MapLibre box cannot cross it, so a box that reaches it keeps only the phone's side.
+//! range (`wartui_app::openfreemap::TileBox`). The box is clamped to Web Mercator's latitudes. It
+//! never wraps the antimeridian: a MapLibre box cannot cross it, so a box that reaches it keeps only
+//! the phone's side.
 //!
 //! **The core plans and the phone fetches.** Only MapLibre's `OfflineManager` fills the map's tile
 //! database, so the model carries a [`StreetsOrder`] while a keep runs, and the phone reports its
@@ -43,10 +41,10 @@
 //! [`StreetsPlan`]'s and [`StreetsOrder`]'s `Debug` print the id, the zooms and the tile count
 //! alone, and the keep's state has no `Debug`.
 
-use std::f64::consts::PI;
 use std::fmt;
 
 use tokio::time::Instant;
+use wartui_app::openfreemap::{TileBox, top_zoom};
 use wartui_core::feed::FeedLoss;
 
 use super::locate::Locating;
@@ -56,22 +54,16 @@ use crate::settings::{Distance, Units};
 use crate::wording::map as words;
 
 /// The most tiles one download takes, by OpenFreeMap's terms.
-pub const STREETS_TILE_CAP: u32 = 3_000;
+pub use wartui_app::openfreemap::TILE_CAP as STREETS_TILE_CAP;
 
 /// The most bytes one download takes, by OpenFreeMap's terms: 50 MB, in decimal megabytes.
-pub const STREETS_BYTE_CAP: u64 = 50_000_000;
+pub use wartui_app::openfreemap::BYTE_CAP as STREETS_BYTE_CAP;
 
 /// The most requests one download makes at once, by OpenFreeMap's terms.
-pub const STREETS_PARALLEL: u32 = 4;
+pub use wartui_app::openfreemap::PARALLEL as STREETS_PARALLEL;
 
 /// The highest zoom OpenFreeMap serves: its TileJSON's `maxzoom`.
-pub const STREETS_TOP_ZOOM: u8 = 14;
-
-/// The northmost and southmost latitude Web Mercator draws, in degrees.
-const MERCATOR_LAT: f64 = 85.051_128_78;
-
-/// Meters in a degree of latitude, and of longitude at the equator.
-const M_PER_DEGREE: f64 = 111_320.0;
+pub use wartui_app::openfreemap::TOP_ZOOM as STREETS_TOP_ZOOM;
 
 /// The tiles one press keeps: a box in degrees and a zoom range. Its `Debug` prints the zooms and
 /// the tile count alone.
@@ -108,59 +100,12 @@ impl StreetsPlan {
     /// that is not finite or lies off the globe, or a radius that is not finite and positive.
     #[must_use]
     pub fn new(lat: f64, lon: f64, meters: f64) -> Option<Self> {
-        if !lat.is_finite() || !lon.is_finite() || lat.abs() > 90.0 || lon.abs() > 180.0 {
-            return None;
-        }
-        if !meters.is_finite() || meters <= 0.0 {
-            return None;
-        }
-        let dlat = meters / M_PER_DEGREE;
-        let dlon = meters / (M_PER_DEGREE * lat.to_radians().cos());
-        let south = (lat - dlat).clamp(-MERCATOR_LAT, MERCATOR_LAT);
-        let north = (lat + dlat).clamp(-MERCATOR_LAT, MERCATOR_LAT);
-        // Clamped, never wrapped: a MapLibre box cannot cross the antimeridian, so a box that
-        // reaches it keeps only the phone's side.
-        let west = (lon - dlon).max(-180.0);
-        let east = (lon + dlon).min(180.0);
-        let mut total = 0;
-        let mut top_zoom = 0;
-        let mut tiles = 0;
-        for zoom in 0..=STREETS_TOP_ZOOM {
-            total += tiles_at(south, west, north, east, zoom);
-            if total > u64::from(STREETS_TILE_CAP) {
-                break;
-            }
-            top_zoom = zoom;
-            tiles = total;
-        }
-        let tiles = u32::try_from(tiles).unwrap_or(STREETS_TILE_CAP);
+        let area = TileBox::around(lat, lon, meters)?;
+        let (top_zoom, tiles) =
+            top_zoom(&area, 0..=STREETS_TOP_ZOOM, STREETS_TILE_CAP).unwrap_or((0, 0));
+        let TileBox { south, west, north, east } = area;
         Some(Self { south, west, north, east, min_zoom: 0, top_zoom, tiles })
     }
-}
-
-/// The tiles at `zoom` that meet the box, by the slippy-map scheme.
-fn tiles_at(south: f64, west: f64, north: f64, east: f64, zoom: u8) -> u64 {
-    let n = 1_u32 << zoom;
-    let (x0, x1) = (column(west, n), column(east, n));
-    let (y0, y1) = (row(north, n), row(south, n));
-    u64::from(x1 - x0 + 1) * u64::from(y1 - y0 + 1)
-}
-
-/// The column holding `lon`, of `n`.
-fn column(lon: f64, n: u32) -> u32 {
-    index((lon + 180.0) / 360.0, n)
-}
-
-/// The row holding `lat`, of `n`, counted from the north.
-fn row(lat: f64, n: u32) -> u32 {
-    let lat = lat.to_radians();
-    index((1.0 - (lat.tan() + 1.0 / lat.cos()).ln() / PI) / 2.0, n)
-}
-
-/// The tile of `n` holding `fraction` of the way across, clamped to the first and the last.
-fn index(fraction: f64, n: u32) -> u32 {
-    // Clamped into 0..n, which a u32 holds exactly.
-    (fraction * f64::from(n)).floor().clamp(0.0, f64::from(n - 1)) as u32
 }
 
 /// What the phone reports it holds of the streets kept.
@@ -473,6 +418,8 @@ fn placed(here: Option<(f64, f64)>, meters: f64) -> Option<StreetsPlan> {
 
 #[cfg(test)]
 mod tests {
+    use wartui_app::openfreemap::MERCATOR_LAT;
+
     use super::*;
 
     /// Meters in a mile.
@@ -509,7 +456,9 @@ mod tests {
 
     /// The plan's box at each zoom up to `top`, summed.
     fn sum_to(plan: &StreetsPlan, top: u8) -> u64 {
-        (0..=top).map(|zoom| tiles_at(plan.south, plan.west, plan.north, plan.east, zoom)).sum()
+        let area =
+            TileBox { south: plan.south, west: plan.west, north: plan.north, east: plan.east };
+        (0..=top).map(|zoom| area.tiles_at(zoom)).sum()
     }
 
     #[test]

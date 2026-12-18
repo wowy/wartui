@@ -56,8 +56,8 @@ use wartui_proto::plan::{ChannelPool, PlanSettings};
 use wartui_proto::sd::SdSpeed;
 
 use super::{
-    ApiKeys, Bridge, Config, Gps, Link, Pager, PagerScreen, PagerWifiMode, SerializeError,
-    SettingsStore, excluded_ssid_bytes, serialize,
+    ApiKeys, Bridge, Config, Gps, Link, Pager, PagerKeepRadius, PagerScreen, PagerWifiMode,
+    SerializeError, SettingsStore, excluded_ssid_bytes, serialize,
 };
 
 /// Why a save wrote nothing.
@@ -105,6 +105,9 @@ pub struct SettingsEdit {
     /// Whether the Pager's map draws streets, from the Pager app, or `None` to keep what is
     /// stored, as [`Self::pager_screen`].
     pub pager_streets: Option<bool>,
+    /// How far the Pager's keep for offline reaches, from the Pager app, or `None` to keep what is
+    /// stored, as [`Self::pager_screen`].
+    pub pager_keep_radius: Option<PagerKeepRadius>,
     /// What a capture takes from the Pager's own Wi-Fi radio, from the Pager app, or `None` to keep
     /// what is stored: no other front end has a row for it.
     pub pager_wifi: Option<PagerWifiMode>,
@@ -112,6 +115,21 @@ pub struct SettingsEdit {
     pub api_keys: ApiKeys,
     /// The list in force, which is saved and not sent.
     pub excluded_ssids: Vec<String>,
+}
+
+/// The Pager's own rows, as [`Settings::save_pager`] saves them from Home's Settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PagerRows {
+    /// What the Pager's screen does.
+    pub screen: PagerScreen,
+    /// Whether the Pager's map shows WDGWars territories.
+    pub territories: bool,
+    /// Whether the Pager's map draws streets.
+    pub streets: bool,
+    /// How far the Pager's keep for offline reaches.
+    pub keep_radius: PagerKeepRadius,
+    /// What a capture takes from the Pager's own Wi-Fi radio.
+    pub wifi: PagerWifiMode,
 }
 
 /// What [`Controls::apply`](crate::session::Controls::apply) did beyond sending the edit's moved
@@ -256,26 +274,26 @@ impl Settings {
         self.write(pending?)
     }
 
-    /// Save the Pager's `screen`, `territories`, `streets` and `wifi` rows as `[pager]`, over the
-    /// settings as last saved. Nothing else changes. An unmoved key keeps its stored spelling, as
-    /// an apply's does.
+    /// Save the Pager's `screen`, `territories`, `streets`, `keep-radius` and `wifi` rows as
+    /// `[pager]`, over the settings as last saved. Nothing else changes. An unmoved key keeps its
+    /// stored spelling, as an apply's does.
     ///
     /// # Errors
     /// Why nothing was saved.
-    pub fn save_pager(
-        &self,
-        screen: PagerScreen,
-        territories: bool,
-        streets: bool,
-        wifi: PagerWifiMode,
-    ) -> Result<String, SaveError> {
+    pub fn save_pager(&self, pager: PagerRows) -> Result<String, SaveError> {
         let _saving = self.saving();
         let pending = {
             let state = self.lock();
             let mut written = state.saved.clone();
-            let saved = &state.saved.pager;
-            let (screen, wifi) = (Some(screen), Some(wifi));
-            written.pager = pager_written(saved, screen, Some(territories), Some(streets), wifi);
+            let PagerRows { screen, territories, streets, keep_radius, wifi } = pager;
+            written.pager = pager_written(
+                &state.saved.pager,
+                Some(screen),
+                Some(territories),
+                Some(streets),
+                Some(keep_radius),
+                Some(wifi),
+            );
             state.prepare(written)
         };
         self.write(pending?)
@@ -479,6 +497,7 @@ impl State {
                 edit.pager_screen,
                 edit.pager_territories,
                 edit.pager_streets,
+                edit.pager_keep_radius,
                 edit.pager_wifi,
             ),
             api_keys: edit.api_keys.trimmed(),
@@ -530,14 +549,15 @@ const fn wait_for_fix_key(wait: bool) -> Option<bool> {
     if wait { None } else { Some(false) }
 }
 
-/// `[pager]` as written for `screen`, `territories`, `streets` and `wifi` over `saved`: `None`, or
-/// a value equal to the saved one, keeps the saved key's spelling, and only a moved key is
-/// rewritten.
+/// `[pager]` as written for `screen`, `territories`, `streets`, `keep_radius` and `wifi` over
+/// `saved`: `None`, or a value equal to the saved one, keeps the saved key's spelling, and only a
+/// moved key is rewritten.
 fn pager_written(
     saved: &Pager,
     screen: Option<PagerScreen>,
     territories: Option<bool>,
     streets: Option<bool>,
+    keep_radius: Option<PagerKeepRadius>,
     wifi: Option<PagerWifiMode>,
 ) -> Pager {
     let screen = match screen {
@@ -552,11 +572,23 @@ fn pager_written(
         Some(on) if on != saved.streets() => pager_on_key(on),
         _ => saved.streets,
     };
+    let keep_radius = match keep_radius {
+        Some(radius) if radius != saved.keep_radius() => pager_keep_radius_key(radius),
+        _ => saved.keep_radius,
+    };
     let wifi = match wifi {
         Some(mode) if mode != saved.wifi() => pager_wifi_key(mode),
         _ => saved.wifi,
     };
-    Pager { screen, territories, streets, wifi }
+    Pager { screen, territories, streets, keep_radius, wifi }
+}
+
+/// `[pager] keep-radius` as written for `radius`: absent for the smallest, the default.
+const fn pager_keep_radius_key(radius: PagerKeepRadius) -> Option<PagerKeepRadius> {
+    match radius {
+        PagerKeepRadius::Small => None,
+        PagerKeepRadius::Medium | PagerKeepRadius::Large => Some(radius),
+    }
 }
 
 /// `[pager] screen` as written for `screen`: absent for the Pager's own behavior.

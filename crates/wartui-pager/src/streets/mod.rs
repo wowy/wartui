@@ -9,12 +9,19 @@
 //! **It reads and asks only while a Map is up and `[pager] streets` is not `false`.** Turned off,
 //! it drops what it holds, and the loop deletes the saved tiles ([`clear`]).
 //!
+//! **A read tries the saved tiles, then the streets kept for offline use** ([`kept`]), so a tile
+//! the map fetched since a keep draws first, and a kept tile draws with no network. A kept tile is
+//! no tile missing, so the map asks for it only once it is past [`cache::REFRESH_AGE`], and then
+//! saves the answer in the cache, leaving the kept area as the keep left it.
+//!
 //! **A save never outlives the clear that follows it.** A fetch runs on its own thread, and may be
 //! past its cancel check as the streets turn off. So the saved tiles have a generation
 //! ([`Writes`]), moved on the loop's thread as they turn off, and a save and a clear each take one
 //! lock: a save from an earlier generation drops its tile, and the first save of a new generation
 //! finishes a clear not yet run before it writes. So no tile from before the switch stays, and none
-//! fetched after a quick off and on is lost to the clear.
+//! fetched after a quick off and on is lost to the clear. A keep for offline writes its tiles
+//! through the same lock ([`Guard`]), so the clear takes the kept area too, and a keep still
+//! running leaves nothing behind it.
 //!
 //! **Only the screen's tiles, nearest its center first** ([`tile::cover`]). One read of the cache
 //! runs at a time, and one fetch beside it: a tile the cache lacks, or one past
@@ -39,6 +46,7 @@
 
 pub mod cache;
 pub mod fetch;
+pub mod kept;
 pub mod mvt;
 pub mod tile;
 
@@ -111,6 +119,21 @@ impl Writes {
 
 /// A clear of the saved tiles, owed since the streets turned off. No `Debug`, as nothing here.
 pub struct Clear(Arc<Writes>);
+
+/// The saved tiles' guard, as of the generation it was taken in: a keep for offline writes through
+/// it, so the streets turned off since drop its writes (the module's `//!`).
+pub struct Guard {
+    writes: Arc<Writes>,
+    generation: u64,
+}
+
+impl Guard {
+    /// Run `write` in the streets' directory `root`, after any clear still owed. Returns whether it
+    /// ran: not when the streets have turned off since the guard was taken.
+    pub fn write(&self, root: &Path, write: impl FnOnce()) -> bool {
+        self.writes.write(root, self.generation, write)
+    }
+}
 
 /// A fetch to run for a tile. No `Debug`: it holds the tile.
 pub struct FetchAsk {
@@ -241,6 +264,18 @@ impl Streets {
     #[must_use]
     pub const fn is_on(&self) -> bool {
         self.on
+    }
+
+    /// The saved tiles' guard as of now, for a keep for offline to write through.
+    #[must_use]
+    pub fn guard(&self) -> Guard {
+        Guard { writes: Arc::clone(&self.writes), generation: self.writes.generation() }
+    }
+
+    /// A keep for offline ended with tiles kept: the tiles known missing are read again, since the
+    /// kept area may hold them now.
+    pub fn forget_missing(&mut self) {
+        self.missing.clear();
     }
 
     /// A Map came up.
@@ -446,19 +481,22 @@ impl Streets {
     }
 }
 
-/// Read `tile` from the saved tiles in `dir` as of `now`, and decode it. Blocking. A copy that
-/// cannot be read or decoded counts as missing, so a fetch replaces it; the failure is logged by
-/// its kind, without the tile.
+/// Read `tile` from the saved tiles in `dir` as of `now`, else from the streets kept for offline
+/// use under it, and decode it. Blocking. A copy that cannot be read or decoded counts as missing,
+/// so a fetch replaces it; the failure is logged by its kind, without the tile.
 #[must_use]
 pub fn read(dir: &Path, tile: TileId, now: SystemTime) -> Read {
     let began = Instant::now();
-    let (bytes, stale) = match cache::load(dir, tile, now) {
-        Ok(cache::Cached::Found { bytes, stale }) => (bytes, stale),
-        Ok(cache::Cached::Missing) => return Read::Missing(tile),
+    let load = |from: &Path| match cache::load(from, tile, now) {
+        Ok(cache::Cached::Found { bytes, stale }) => Some((bytes, stale)),
+        Ok(cache::Cached::Missing) => None,
         Err(error) => {
             tracing::warn!(kind = %error.kind(), "reading a saved street tile");
-            return Read::Missing(tile);
+            None
         }
+    };
+    let Some((bytes, stale)) = load(dir).or_else(|| load(&kept::dir(dir))) else {
+        return Read::Missing(tile);
     };
     match decode(&bytes, tile) {
         Ok(decoded) => {

@@ -15,7 +15,8 @@ use wartui_app::ops::PairFailure;
 use wartui_app::session::Controls;
 use wartui_app::settings::form::{Form, Row};
 use wartui_app::settings::{
-    Config, Link, PagerScreen, PagerWifiMode, Settings, SettingsEdit, SettingsStore,
+    Config, Link, PagerKeepRadius, PagerScreen, PagerWifiMode, Settings, SettingsEdit,
+    SettingsStore,
 };
 use wartui_app::view::View;
 use wartui_bridge::remember::BridgeMemory;
@@ -1042,6 +1043,34 @@ fn ui_state_cancels_settings_when_b_is_pressed() {
     assert_eq!(wifi_row(&reopened), PagerWifiMode::Off, "dropped");
 }
 
+/// The `keep radius` row's value on the settings `ui` has up.
+fn keep_radius_row(ui: &UiState) -> PagerKeepRadius {
+    let Screen::Settings { keep_radius, .. } = &ui.screen else { panic!("settings open") };
+    *keep_radius
+}
+
+#[test]
+fn ui_state_steps_keep_radius_row_and_puts_it_in_force_when_settings_are_applied() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let snapshot = unlocked();
+    let (controls, _rx) = controls(kept_in(&dir, "wartui.toml"));
+    let mut ui = settings_open(&snapshot, &controls);
+    assert_eq!(keep_radius_row(&ui), PagerKeepRadius::Small, "absent is the smallest");
+    press(&mut ui, &[Buttons::DOWN; 3], Some(&view(&snapshot)));
+    let mut seen = Vec::new();
+    for button in [Buttons::RIGHT, Buttons::RIGHT, Buttons::RIGHT, Buttons::LEFT] {
+        assert_eq!(ui.on_button(button, Some(&view(&snapshot))), Effect::Redraw);
+        seen.push(keep_radius_row(&ui));
+    }
+    use PagerKeepRadius::{Large, Medium, Small};
+    assert_eq!(seen, [Medium, Large, Small, Large]);
+    assert_eq!(ui.pager_keep_radius, Small, "nothing in force until A");
+    steer(&mut ui, Effect::Apply, &controls, &snapshot);
+
+    assert_eq!(ui.pager_keep_radius, Large);
+    assert_eq!(controls.settings().saved().pager.keep_radius, Some(Large));
+}
+
 /// The `Pager Wi-Fi` row's value on the settings `ui` has up.
 fn wifi_row(ui: &UiState) -> PagerWifiMode {
     let Screen::Settings { wifi, .. } = &ui.screen else { panic!("settings open") };
@@ -1054,7 +1083,7 @@ fn ui_state_steps_wifi_row_through_each_value_when_left_or_right_is_pressed() {
     let (controls, _rx) = controls(Settings::default());
     let mut ui = settings_open(&snapshot, &controls);
     assert_eq!(wifi_row(&ui), PagerWifiMode::Off, "absent is off");
-    press(&mut ui, &[Buttons::DOWN; 3], Some(&view(&snapshot)));
+    press(&mut ui, &[Buttons::DOWN; 4], Some(&view(&snapshot)));
     let mut seen = Vec::new();
     for button in [Buttons::RIGHT, Buttons::RIGHT, Buttons::RIGHT, Buttons::LEFT] {
         assert_eq!(ui.on_button(button, Some(&view(&snapshot))), Effect::Redraw);
@@ -1073,11 +1102,8 @@ fn ui_state_saves_wifi_for_the_next_capture_when_settings_are_applied() {
     let snapshot = unlocked();
     let (controls, mut rx) = controls(kept_in(&dir, "wartui.toml"));
     let mut ui = settings_open(&snapshot, &controls);
-    press(
-        &mut ui,
-        &[Buttons::DOWN, Buttons::DOWN, Buttons::DOWN, Buttons::RIGHT],
-        Some(&view(&snapshot)),
-    );
+    let keys = [Buttons::DOWN, Buttons::DOWN, Buttons::DOWN, Buttons::DOWN, Buttons::RIGHT];
+    press(&mut ui, &keys, Some(&view(&snapshot)));
     steer(&mut ui, Effect::Apply, &controls, &snapshot);
 
     assert_eq!(controls.settings().saved().pager.wifi, Some(PagerWifiMode::AllChannels));
@@ -1093,11 +1119,8 @@ fn ui_state_saves_wifi_for_the_next_capture_when_settings_are_applied() {
 
     // And off again: the key drops out.
     let mut ui = reopened(ui, &snapshot, &controls);
-    press(
-        &mut ui,
-        &[Buttons::DOWN, Buttons::DOWN, Buttons::DOWN, Buttons::LEFT],
-        Some(&view(&snapshot)),
-    );
+    let keys = [Buttons::DOWN, Buttons::DOWN, Buttons::DOWN, Buttons::DOWN, Buttons::LEFT];
+    press(&mut ui, &keys, Some(&view(&snapshot)));
     steer(&mut ui, Effect::Apply, &controls, &snapshot);
     assert_eq!(controls.settings().saved().pager.wifi, None);
     assert_eq!(ui.notice_in(Some(snapshot.now_ms)), SAVED);
@@ -1354,6 +1377,7 @@ fn ui_state_says_not_saved_alone_when_capture_settings_store_fails_in_stack_word
         Buttons::DOWN,
         Buttons::DOWN,
         Buttons::DOWN,
+        Buttons::DOWN,
         Buttons::RIGHT,
     ];
     press(&mut ui, &keys, Some(&view(&snapshot)));
@@ -1369,8 +1393,13 @@ fn ui_state_says_not_saved_alone_when_capture_settings_store_fails_in_stack_word
 
 #[test]
 fn settings_rows_lists_only_pager_rows_when_no_device_is_connected() {
-    let own =
-        [SettingsRow::Screen, SettingsRow::Territories, SettingsRow::Streets, SettingsRow::Wifi];
+    let own = [
+        SettingsRow::Screen,
+        SettingsRow::Territories,
+        SettingsRow::Streets,
+        SettingsRow::KeepRadius,
+        SettingsRow::Wifi,
+    ];
     assert_eq!(settings_rows(false), own);
     assert_eq!(settings_rows(false), &ROWS[..OWN_ROWS], "the Pager's own come first");
     assert_eq!(settings_rows(true), ROWS);
@@ -1409,8 +1438,9 @@ fn steer_opens_own_rows_from_saved_and_in_force_when_home_settings_is_picked() {
     let ui = own_open(&saved, PagerScreen::AwakeFull);
     let wifi = PagerWifiMode::SixGhzOnly;
     let screen = PagerScreen::AwakeFull;
-    let (territories, streets) = (true, true);
-    let expected = Screen::Settings { screen, territories, streets, wifi, form: None, cursor: 0 };
+    let (territories, streets, keep_radius) = (true, true, PagerKeepRadius::Small);
+    let expected =
+        Screen::Settings { screen, territories, streets, keep_radius, wifi, form: None, cursor: 0 };
     assert_eq!(ui.screen, expected);
     assert_eq!(ui.notice(None), None, "Home's notice goes");
 }
@@ -1422,9 +1452,9 @@ fn ui_state_stops_cursor_at_last_own_row_when_settings_are_open_from_home() {
         assert_eq!(ui.on_button(Buttons::DOWN, None), Effect::Redraw);
     }
     assert_eq!(ui.on_button(Buttons::DOWN, None), Effect::None);
-    assert!(matches!(ui.screen, Screen::Settings { cursor: 3, .. }), "{:?}", ui.screen);
+    assert!(matches!(ui.screen, Screen::Settings { cursor: 4, .. }), "{:?}", ui.screen);
     assert_eq!(ui.on_button(Buttons::UP, None), Effect::Redraw);
-    assert!(matches!(ui.screen, Screen::Settings { cursor: 2, .. }), "{:?}", ui.screen);
+    assert!(matches!(ui.screen, Screen::Settings { cursor: 3, .. }), "{:?}", ui.screen);
 }
 
 #[test]
@@ -1442,12 +1472,16 @@ fn ui_state_steps_own_rows_when_left_or_right_is_pressed_from_home() {
     assert!(!streets_row(&ui));
     ui.on_button(Buttons::DOWN, None);
     assert_eq!(ui.on_button(Buttons::RIGHT, None), Effect::Redraw);
+    assert_eq!(keep_radius_row(&ui), PagerKeepRadius::Medium);
+    ui.on_button(Buttons::DOWN, None);
+    assert_eq!(ui.on_button(Buttons::RIGHT, None), Effect::Redraw);
     assert_eq!(wifi_row(&ui), PagerWifiMode::AllChannels);
     assert_eq!(ui.on_button(Buttons::LEFT, None), Effect::Redraw);
     assert_eq!(wifi_row(&ui), PagerWifiMode::Off);
     assert_eq!(ui.pager_screen, PagerScreen::Normal, "nothing in force until A");
     assert!(ui.pager_territories, "nothing in force until A");
     assert!(ui.pager_streets, "nothing in force until A");
+    assert_eq!(ui.pager_keep_radius, PagerKeepRadius::Small, "nothing in force until A");
 }
 
 #[test]
@@ -1463,6 +1497,8 @@ fn steer_saves_own_rows_and_goes_home_when_a_is_pressed_from_home() {
         Buttons::RIGHT,
         Buttons::DOWN,
         Buttons::RIGHT,
+        Buttons::DOWN,
+        Buttons::RIGHT,
     ];
     press(&mut ui, &keys, None);
     assert_eq!(ui.on_button(Buttons::A, None), Effect::SaveOwnSettings);
@@ -1470,11 +1506,12 @@ fn steer_saves_own_rows_and_goes_home_when_a_is_pressed_from_home() {
 
     let text = std::fs::read_to_string(dir.path().join("wartui.toml")).expect("the file");
     let pager = "[pager]\nscreen = \"awake-dimmed\"\nterritories = false\nstreets = false\n\
-                 wifi = \"all-channels\"";
+                 keep-radius = \"160km\"\nwifi = \"all-channels\"";
     assert!(text.contains(pager), "{text}");
     assert_eq!(ui.pager_screen, PagerScreen::AwakeDimmed);
     assert!(!ui.pager_territories);
     assert!(!ui.pager_streets);
+    assert_eq!(ui.pager_keep_radius, PagerKeepRadius::Medium);
     assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Settings });
     assert_eq!(ui.notice_in(None), SAVED, "said as done");
 
@@ -1832,6 +1869,12 @@ fn release_at(ui: &mut UiState, button: Buttons, at_ms: u64) -> Effect {
     ui.on_input(button, EventKind::Release, at_ms, None)
 }
 
+/// `button` pressed at `at_ms` on `ui` and released a moment later: what the release does.
+fn tap_at(ui: &mut UiState, button: Buttons, at_ms: u64) -> Effect {
+    assert_eq!(press_at(ui, button, at_ms), Effect::None, "a press alone does nothing");
+    release_at(ui, button, at_ms + 50)
+}
+
 #[test]
 fn ui_state_opens_live_map_on_position_when_map_is_picked_and_b_returns_to_menu_on_map() {
     let view = seven();
@@ -2000,7 +2043,7 @@ fn ui_state_follows_position_again_when_a_is_pressed_on_live_map() {
     // Not following, the camera stays where the pan left it.
     ui.locate(Some(moved));
     assert_ne!(map_of(&ui).camera.center, moved);
-    assert_eq!(press_at(&mut ui, Buttons::A, 10), Effect::Redraw);
+    assert_eq!(tap_at(&mut ui, Buttons::A, 10), Effect::Redraw);
     assert_eq!(map_of(&ui).camera.center, moved);
     assert!(map_of(&ui).camera.following);
     // Following, it moves with the position.
@@ -2012,7 +2055,7 @@ fn ui_state_follows_position_again_when_a_is_pressed_on_live_map() {
 #[test]
 fn ui_state_follows_with_no_position_until_one_arrives_when_live_map_opens_without_one() {
     let mut ui = live_map(None);
-    assert_eq!(press_at(&mut ui, Buttons::A, 0), Effect::Redraw);
+    assert_eq!(tap_at(&mut ui, Buttons::A, 0), Effect::Redraw);
     assert!(map_of(&ui).camera.following);
     ui.locate(Some(somewhere()));
     assert_eq!(map_of(&ui).camera.center, somewhere());
@@ -2031,7 +2074,7 @@ fn ui_state_fits_whole_trail_when_capture_map_reads_it_and_when_a_is_pressed() {
     release_at(&mut ui, Buttons::UP, HOLD_MS + 1);
     press_at(&mut ui, Buttons::LEFT, 2_000);
     assert!(!map_of(&ui).camera.following);
-    assert_eq!(press_at(&mut ui, Buttons::A, 3_000), Effect::Redraw);
+    assert_eq!(tap_at(&mut ui, Buttons::A, 3_000), Effect::Redraw);
     assert_eq!(map_of(&ui).camera, fitted);
 }
 
@@ -2094,7 +2137,7 @@ fn ui_state_follows_receiver_fix_when_home_map_hears_one() {
     // A pan leaves the position, and A follows it again.
     assert_eq!(press_at(&mut ui, Buttons::LEFT, 0), Effect::Redraw);
     assert_ne!(map_of(&ui).camera.center, fixed_here());
-    assert_eq!(press_at(&mut ui, Buttons::A, 10), Effect::Redraw);
+    assert_eq!(tap_at(&mut ui, Buttons::A, 10), Effect::Redraw);
     assert_eq!(map_of(&ui).camera.center, fixed_here());
     assert!(map_of(&ui).camera.following);
     // Up released quickly pans, as on the live map.

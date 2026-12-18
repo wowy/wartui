@@ -44,6 +44,7 @@ against the last release, so it needs the tags (`git fetch --tags`).
 | The Bluetooth pairings | `/root/.local/state/wartui/bluetooth-bonds.json`, readable by root alone, since it holds their keys |
 | The WDGWars territories | `/root/.local/state/wartui/territories.db`, a cache ([§ "WDGWars territories"](#wdgwars-territories)) |
 | The saved streets | `/root/.local/state/wartui/streets/`, a cache ([§ "Streets"](#streets)) |
+| The streets kept for offline use | `/root/.local/state/wartui/streets/kept/` ([§ "Keep for offline"](#keep-for-offline)) |
 
 ## Running it
 
@@ -98,9 +99,10 @@ The choice is not kept, since the device keeps no scan mode, so Home opens on St
 | Node | up and down: the previous or next node | power-cycle it, after a confirm | nodes |
 | Capture menu | move | pick: GPS, Map, Settings, Upload this capture, Faults and notes, Stop capture | nodes |
 | GPS | nothing | nothing | capture menu |
-| Map, live | left and right: pan; up and down: tap to pan, hold to zoom ([below](#the-map)) | follow the position again | capture menu |
-| Map, a finished capture | as on the live map | fit the whole trail | the capture's actions |
-| Map, from Home | as on the live map | follow the position again | Home, on Map, once the Pager's settings are given back |
+| Map, live | left and right: pan; up and down: tap to pan, hold to zoom ([below](#the-map)) | tap: follow the position again; hold 1 s: Keep for offline ([below](#keep-for-offline)) | capture menu |
+| Map, a finished capture | as on the live map | tap: fit the whole trail; hold 1 s: Keep for offline | the capture's actions |
+| Map, from Home | as on the live map | tap: follow the position again; hold 1 s: Keep for offline | Home, on Map, once the Pager's settings are given back |
+| Keep for offline | nothing | keep; while a keep runs, cancel it | the Map, as it was |
 | Settings | up and down: row; left and right: change | apply and save | capture menu, nothing applied |
 | Settings, from Home | up and down: row; left and right: change | apply and save, Home | Home, nothing applied |
 | Faults and notes | up and down: scroll | nothing | capture menu |
@@ -129,13 +131,14 @@ scanning there is no such row.
 
 The settings are the terminal's settings modal, less the API keys and excluded SSIDs, which are kept
 as the file has them, with the Pager's own rows first: `screen` ("The screen" below), `territories`
-("WDGWars territories" below), `streets` ("Streets" below) and `Pager Wi-Fi` ("Pager Wi-Fi" below).
+("WDGWars territories" below), `streets` ("Streets" below), `keep radius` ("Keep for offline"
+below) and `Pager Wi-Fi` ("Pager Wi-Fi" below).
 A row with nothing to change says why, in the terminal's words. Home's Settings opens with no
 capture running, and holds only the Pager's own rows:
 
 | Rows | Changed on |
 |---|---|
-| `screen`, `territories`, `streets`, `Pager Wi-Fi` | Home's Settings, or a capture's |
+| `screen`, `territories`, `streets`, `keep radius`, `Pager Wi-Fi` | Home's Settings, or a capture's |
 | every other row | a capture's Settings only, since it needs the device connected |
 
 Each press that does something says so on the bottom line for 10 s. The Summary gives the capture's
@@ -293,7 +296,59 @@ frame logs a `frame painted` line with its item count and milliseconds, and noth
 | `off` | `false` |
 
 The row is on Home's Settings and on a capture's. A on either Settings puts the row in force at
-once, and saves it. Turned off, the saved streets are deleted.
+once, and saves it. Turned off, the saved streets are deleted, and the streets kept for offline use
+with them.
+
+## Keep for offline
+
+The Pager rarely has a network on a drive, so the streets and territories of a drive's area can be
+fetched before it, on any network. Hold A for a second on any map, live, finished or from Home, to
+open Keep for offline around the map's center, wherever it is panned. A map with no center yet, such
+as Home's before a fix, says `no position to keep around`. B goes back to the map as it was.
+
+The page says what a keep takes, then what is kept now:
+
+| Line | Says |
+|---|---|
+| `within 80 km (50 mi) of the map's center` | the circle, from the `keep radius` row |
+| `streets: zoom 9-13, 996 tiles` | the zooms and tiles kept, or `off in Settings` |
+| `territories: 12 requests` | the WDGWars requests, `up to date`, `no WDGWars key in wartui.toml`, or `off in Settings` |
+| `kept now: 2,480 tiles, 31.2 MB, 3 days old` | the streets kept by the last keep, or `nothing` |
+
+A starts the keep. It runs whatever the screen, until it ends or the app exits, and the map's bottom
+line shows it: `keeping for offline: 340 of 2,480`. Holding A on a map opens the page with its
+progress, and A there cancels it. Once it ends, the bottom line says how for 10 s, or until the next
+pan or zoom: `kept for offline: 2,480 tiles and territories`, `kept 1,200 of 2,480 tiles; stopped at
+50 MB`, `keep stopped: no network; kept streets unchanged`, or `keep canceled; kept streets
+unchanged`.
+
+- **The limits, and why**: OpenFreeMap's terms allow one download the operator starts, of at most
+  3,000 tiles and 50 MB. So a keep plans the zooms the map draws, 9 to 14, over the circle's box,
+  and the top zoom falls until the plan fits 3,000 tiles: a wider circle keeps less detail. It asks
+  for one tile at a time, lower zooms first and nearest the center first, so a keep cut short
+  holds the whole area from afar and the center's detail. It stops before a tile that could pass 50
+  MB. The map's own fetch may run beside it: two requests at most.
+- **The territories** come first, for the whole circle, and only with a WDGWars key and the
+  `territories` row on. Meanwhile the map's own territories wait, so WDGWars sees one request at a
+  time.
+- **What ends it**: no network ends it. A tile the host refuses or sends broken is skipped and
+  counted, and not asked for again.
+- **The kept streets** sit in `streets/kept/`, apart from the saved streets, so their 100 MB trim
+  never takes them. A map draws a saved tile first, else a kept one. A new keep replaces them only
+  once it ends kept or at 50 MB; a keep that fails or is canceled leaves them. Turning `streets` off
+  deletes them.
+- **The log**: one line as a keep starts and one as it ends, `keep for offline started: streets
+  zoom 9-14, 2480 tiles, territories 12 requests`, with how it ended and the tiles, requests and
+  bytes it took. Each request logs its own `map request:` line. Neither names a place or a tile.
+
+| `keep radius` | `[pager] keep-radius` in `wartui.toml` |
+|---|---|
+| `80 km (50 mi)` | absent, or `"80km"` |
+| `160 km (100 mi)` | `"160km"` |
+| `400 km (250 mi)` | `"400km"` |
+
+The row is on Home's Settings and on a capture's. A on either Settings puts it in force for the next
+keep, and saves it.
 
 ## GPS
 

@@ -3,7 +3,6 @@
 //! log line, and how a frame draws them.
 
 use std::path::Path;
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use pagerctl::Color;
@@ -26,8 +25,8 @@ use wartui_pager::ui::MapScreen;
 use wartui_pager::wording;
 
 use crate::common::streets::{
-    Feature, Geometry, Value, commands, gzipped, layer, real_tiles, serve, street_tile,
-    streets_read, tile,
+    Feature, Geometry, Value, commands, gzipped, layer, logged, real_tiles, serve, street_tile,
+    streets_read, tile, tilejson, walk,
 };
 use crate::common::{
     DRIVE_END, TERRITORIES_FETCHED, overlay_read, territory_cells, write_territories,
@@ -729,52 +728,6 @@ fn streets_keeps_last_sixteen_tiles_when_more_are_read() {
     assert!(streets.camera(&self::camera(14)).is_some(), "the first screen's went");
 }
 
-/// What a log file holds as `run` runs: everything at `trace`, through the log file's own layer
-/// and the `log` bridge `ureq` logs through.
-fn logged(run: impl FnOnce()) -> String {
-    use tracing_subscriber::layer::SubscriberExt as _;
-
-    #[derive(Clone, Default)]
-    struct Captured(Arc<Mutex<Vec<u8>>>);
-
-    impl std::io::Write for Captured {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    impl tracing_subscriber::fmt::MakeWriter<'_> for Captured {
-        type Writer = Self;
-
-        fn make_writer(&self) -> Self {
-            self.clone()
-        }
-    }
-
-    static BRIDGE: std::sync::Once = std::sync::Once::new();
-    BRIDGE.call_once(|| {
-        let _ = tracing_log::LogTracer::init();
-    });
-    let file = Captured::default();
-    let layer = wartui_desktop::log::layer(Some("trace"), file.clone());
-    let subscriber = tracing_subscriber::registry().with(layer);
-    tracing::subscriber::with_default(subscriber, run);
-    String::from_utf8(file.0.lock().unwrap().clone()).unwrap()
-}
-
-/// A TileJSON naming `base`'s tiles under a versioned path.
-fn tilejson(base: &str) -> Vec<u8> {
-    format!(
-        r#"{{"tilejson":"3.0.0","tiles":["{base}/planet/20261201_001001_pt/{{z}}/{{x}}/{{y}}.pbf"],"minzoom":0,"maxzoom":14}}"#
-    )
-    .into_bytes()
-}
-
 /// The fetch `streets` starts for the nearest tile of `camera`, known missing.
 fn asked(camera: &Camera) -> (Streets, wartui_pager::streets::FetchAsk) {
     let mut streets = missing_one(camera);
@@ -961,18 +914,6 @@ fn fetch_keeps_tile_when_streets_turn_off_and_on_before_clear_runs() {
     wartui_pager::streets::clear(&saved, &clear);
     assert!(cache::path(&saved, after.tile).exists(), "kept after the late clear");
     assert_eq!(walk(&saved), 1, "the new tile alone");
-}
-
-/// How many files lie under `dir`.
-fn walk(dir: &Path) -> usize {
-    std::fs::read_dir(dir)
-        .map(|entries| {
-            entries
-                .flatten()
-                .map(|entry| if entry.path().is_dir() { walk(&entry.path()) } else { 1 })
-                .sum()
-        })
-        .unwrap_or(0)
 }
 
 #[test]
@@ -1423,7 +1364,8 @@ fn stubbed(dir: &Path, map: &MapScreen, body: &[u8]) -> Streets {
 
 /// `map` over `streets`, with no trail, keeping the trim in `trim`.
 fn trimmed(map: &MapScreen, streets: &Streets, trim: &mut StreetTrim) -> Frame {
-    screen::draw_map_with(map, &Projected::default(), &Overlay::new(), streets, trim, &fonts())
+    let layers = (&Overlay::new(), streets);
+    screen::draw_map_with(map, &Projected::default(), layers, (trim, None), &fonts())
 }
 
 #[test]

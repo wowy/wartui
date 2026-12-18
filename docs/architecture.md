@@ -112,9 +112,14 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   tiles, at most 8 a side, fetched gzipped and imported into `wartui-core`'s territory database as
   the body arrives, never held whole, then the file trimmed to its cap beside the map view's
   tiles; the pure plan of which tiles are due and which region a map view asks for next;
-  `territory::step`, one blocking step of a map view's fetch, plan then fetch, and the backoff and
-  refresh timings the phone and the Pager share; and `KeepPlan`, KEEP FOR OFFLINE's pure plan: the tiles meeting a circle, those due packed into
-  regions nearest first, and the whole circle as every fetch's trim `keep`)
+  `territory::step`, one blocking step of a map view's fetch, plan then fetch, the backoff and
+  refresh timings the phone and the Pager share, and `step::keep`, the keep for offline job both
+  run: the circle fetched region by region, its progress and how it ended; and `KeepPlan`, KEEP FOR
+  OFFLINE's pure plan: the tiles meeting a circle, those due packed into regions nearest first, and
+  the whole circle as every fetch's trim `keep`) and `openfreemap` (OpenFreeMap's terms for a keep
+  for offline, quoted, as the tile and byte caps the phone and the Pager share, and the counting of
+  a circle's tiles: its box, clamped to Web Mercator and never across the antimeridian, and the top
+  zoom that fits the tile cap)
   and `http` (what the site clients share, the uploads' and the territories': the agent, which
   the Pager's street tiles use too as `wartui_app::agent`, the reading of an answer, WDGWars'
   statuses and `SiteError`) and `update` (the nodes and the bridge updated over the link: the app-only
@@ -146,11 +151,12 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   when the camera's view asks `wartui_app::territory` for a region, one fetch at a time on `app`'s
   job channel, publishes the draw, merge and tap zoom boundaries, reads a tapped cell on the same channel
   and words its state, age, failures and selected cell, and runs KEEP FOR OFFLINE in the same
-  slot: one job that fetches the circle around `here` region by region, its progress, how it ended
-  and what the cache holds worded in the model; `App::territory_cells` reads a view's
+  slot: `wartui_app::territory::step::keep`, which fetches the circle around `here` region by
+  region, its progress, how it ended and what the cache holds worded in the model; `App::territory_cells` reads a view's
   cells, as GeoJSON text `map::territory::geojson` writes from micro-degrees, and its stored
   tiles outside the task, refusing past a cell cap with a line to show; `map::streets`, keeping
   the map's street tiles for offline use: the box and zooms planned within OpenFreeMap's limits,
+  counted by `wartui_app::openfreemap`, whose caps it re-exports under its own names,
   the order the phone's MapLibre download runs from, and its progress, how it ended and what the
   phone holds, worded; and `map::locate`, the wait for a position both keeps share), `scan`
   (the Scan tab's model, built purely from the stage and the `View`, a line per host source among
@@ -258,13 +264,20 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   which of the screen's tiles to read from the saved tiles and which to fetch, one of each at a time
   on blocking threads that report to the loop, holds one failed tile or, with no host reached,
   every fetch, and keeps the last 32 decoded, with a save guard that drops a fetch's tile once the
-  streets turn off; `mvt` reads a tile's
+  streets turn off, and reads a tile from the saved tiles, then from the kept ones; `kept` holds the
+  streets kept for offline use apart from the saved ones, which a keep writes to a directory of its
+  own and puts in place only once it ends kept or at the byte cap; `mvt` reads a tile's
   protobuf by hand, `tile` keeps the layers and road classes the zoom draws and projects them once
   in `map`'s pixels, each line simplified to within a pixel, `cache` keeps the tiles gzipped in the state directory under a cap, evicting the
-  least recently used, and `fetch` asks the host through `wartui_app::agent`, logging each request's
+  least recently used and never a kept tile, and `fetch` asks the host through `wartui_app::agent`, logging each request's
   kind and host alone; `screen` draws them in integers, water as merged spans under the
   territories' fills and the roads over them, within an item budget that a view past it keeps by
-  trimming whole tiles, the farthest first, held while the view holds; `steer` does what a button
+  trimming whole tiles, the farthest first, held while the view holds; `keep` keeps the streets and
+  territories around the map's center for offline use, whatever the screen: the streets' plan
+  within OpenFreeMap's caps, by zoom then distance, the blocking job that fetches it one tile at a
+  time into `streets::kept`, and the pure `Run` that orders the territories' job, which holds the
+  territory overlay's one request, before the streets', its jobs run by the loop on blocking
+  threads; `steer` does what a button
   asks of the capture through its `Controls`; `capture` starts and stops it, in
   `/root/loot/wartui`, and reads a GPS receiver on the USB-A port, for a capture or for Map on Home,
   which has none; `pineapd` holds the steps that move Hak5's `pineapd` off that port and narrow its

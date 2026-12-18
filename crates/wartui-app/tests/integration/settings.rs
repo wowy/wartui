@@ -8,9 +8,9 @@ use tokio::sync::mpsc;
 use wartui_app::session::Controls;
 use wartui_app::settings::form::Form;
 use wartui_app::settings::{
-    ApiKeys, Bridge, Config, Gps, Link, Pager, PagerScreen, PagerWifiMode, SaveError, SecretStore,
-    Settings, SettingsEdit, SettingsError, SettingsStore, Split, excluded_ssid_bytes, load, parse,
-    serialize,
+    ApiKeys, Bridge, Config, Gps, Link, Pager, PagerKeepRadius, PagerRows, PagerScreen,
+    PagerWifiMode, SaveError, SecretStore, Settings, SettingsEdit, SettingsError, SettingsStore,
+    Split, excluded_ssid_bytes, load, parse, serialize,
 };
 use wartui_app::view::View;
 use wartui_bridge::remember::BridgeMemory;
@@ -77,6 +77,7 @@ fn full() -> Config {
             screen: Some(PagerScreen::AwakeDimmed),
             territories: Some(false),
             streets: Some(false),
+            keep_radius: Some(PagerKeepRadius::Large),
             wifi: Some(PagerWifiMode::SixGhzOnly),
         },
         api_keys: ApiKeys {
@@ -477,6 +478,82 @@ fn settings_save_keeps_pager_streets_when_edit_carries_none() {
     settings.save(&edit, None).unwrap();
 
     assert_eq!(store.config().pager.streets, Some(false));
+}
+
+/// The Pager's own rows at their defaults.
+const fn defaults() -> PagerRows {
+    PagerRows {
+        screen: PagerScreen::Normal,
+        territories: true,
+        streets: true,
+        keep_radius: PagerKeepRadius::Small,
+        wifi: PagerWifiMode::Off,
+    }
+}
+
+#[test]
+fn settings_serialize_writes_pager_keep_radius_that_reloads_when_moved() {
+    for radius in [PagerKeepRadius::Medium, PagerKeepRadius::Large] {
+        let pager = Pager { keep_radius: Some(radius), ..Pager::default() };
+        let config = Config { pager, ..Config::default() };
+        assert_eq!(round_trip(&config), config);
+        assert_eq!(round_trip(&config).pager.keep_radius(), radius);
+    }
+    let pager = Pager { keep_radius: Some(PagerKeepRadius::Large), ..Pager::default() };
+    let text = serialize(&Config { pager, ..Config::default() }).unwrap();
+    assert!(text.contains("[pager]\nkeep-radius = \"400km\""), "{text}");
+}
+
+#[test]
+fn settings_parse_reads_pager_keep_radius_smallest_when_absent() {
+    assert_eq!(parse("").unwrap().pager.keep_radius(), PagerKeepRadius::Small);
+    let medium = parse("[pager]\nkeep-radius = \"160km\"\n").unwrap();
+    assert_eq!(medium.pager.keep_radius(), PagerKeepRadius::Medium);
+    assert!(parse("[pager]\nkeep-radius = \"50mi\"\n").is_err(), "not a radius it offers");
+}
+
+#[test]
+fn settings_save_writes_pager_keep_radius_when_edit_moves_it() {
+    let store = Fake::empty();
+    let settings = kept(&store, Config::default(), &BridgeMemory::default());
+    let edit = |radius| SettingsEdit {
+        pager_keep_radius: Some(radius),
+        ..unmoved(&Config::default(), true)
+    };
+
+    settings.save(&edit(PagerKeepRadius::Large), None).unwrap();
+    assert_eq!(store.config().pager.keep_radius, Some(PagerKeepRadius::Large));
+
+    settings.save(&edit(PagerKeepRadius::Small), None).unwrap();
+    assert_eq!(store.config().pager.keep_radius, None, "back to the smallest, the key drops out");
+}
+
+#[test]
+fn settings_save_pager_writes_keep_radius_that_loads_when_moved() {
+    let store = Fake::empty();
+    let settings = kept(&store, Config::default(), &BridgeMemory::default());
+    let rows = PagerRows { keep_radius: PagerKeepRadius::Medium, ..defaults() };
+
+    settings.save_pager(rows).unwrap();
+
+    let loaded = load(store.as_ref()).unwrap();
+    assert_eq!(loaded.pager.keep_radius(), PagerKeepRadius::Medium);
+    assert_eq!(settings.saved().pager.keep_radius(), PagerKeepRadius::Medium);
+}
+
+#[test]
+fn settings_keep_radius_steps_through_every_radius_when_wrapping() {
+    let mut radius = PagerKeepRadius::Small;
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        seen.push(radius);
+        radius = radius.step(true);
+    }
+    assert_eq!(seen, PagerKeepRadius::ALL);
+    assert_eq!(radius, PagerKeepRadius::Small, "past the last, the first");
+    assert_eq!(PagerKeepRadius::Small.step(false), PagerKeepRadius::Large);
+    let km: Vec<u32> = PagerKeepRadius::ALL.iter().map(|radius| radius.km()).collect();
+    assert_eq!(km, [80, 160, 400]);
 }
 
 #[test]
@@ -908,13 +985,22 @@ fn settings_saves_only_pager_table_when_save_pager_is_called() {
     let settings = kept(&store, saved.clone(), &saved.bridge.memory());
 
     // Territories off, streets on: each lands in its own key.
-    settings.save_pager(PagerScreen::AwakeDimmed, false, true, PagerWifiMode::SixGhzOnly).unwrap();
+    settings
+        .save_pager(PagerRows {
+            screen: PagerScreen::AwakeDimmed,
+            territories: false,
+            streets: true,
+            keep_radius: PagerKeepRadius::Medium,
+            wifi: PagerWifiMode::SixGhzOnly,
+        })
+        .unwrap();
 
     let mut expected = saved;
     expected.pager = Pager {
         screen: Some(PagerScreen::AwakeDimmed),
         territories: Some(false),
         streets: None,
+        keep_radius: Some(PagerKeepRadius::Medium),
         wifi: Some(PagerWifiMode::SixGhzOnly),
     };
     assert_eq!(store.config(), expected, "every other key, the API key included, as written");
@@ -923,36 +1009,44 @@ fn settings_saves_only_pager_table_when_save_pager_is_called() {
 
 #[test]
 fn settings_keeps_hand_written_pager_spelling_when_save_pager_moves_nothing() {
-    let hand = "[pager]\nscreen = \"normal\"\nterritories = true\nstreets = true\nwifi = \"off\"\n";
+    let hand = "[pager]\nscreen = \"normal\"\nterritories = true\nstreets = true\n\
+                keep-radius = \"80km\"\nwifi = \"off\"\n";
     let store = Fake::holding(hand);
     let saved = load(store.as_ref()).unwrap();
     let settings = kept(&store, saved, &BridgeMemory::default());
 
-    settings.save_pager(PagerScreen::Normal, true, true, PagerWifiMode::Off).unwrap();
+    settings.save_pager(defaults()).unwrap();
     let hand = Pager {
         screen: Some(PagerScreen::Normal),
         territories: Some(true),
         streets: Some(true),
+        keep_radius: Some(PagerKeepRadius::Small),
         wifi: Some(PagerWifiMode::Off),
     };
     assert_eq!(store.config().pager, hand, "as written by hand");
 
     // A moved key is rewritten; the unmoved ones keep their spelling.
-    settings.save_pager(PagerScreen::Normal, true, false, PagerWifiMode::AllChannels).unwrap();
+    let rows = PagerRows { streets: false, wifi: PagerWifiMode::AllChannels, ..defaults() };
+    settings.save_pager(rows).unwrap();
     let moved = Pager { streets: Some(false), wifi: Some(PagerWifiMode::AllChannels), ..hand };
     assert_eq!(store.config().pager, moved);
 
     let store = Fake::empty();
     let settings = kept(&store, Config::default(), &BridgeMemory::default());
-    settings.save_pager(PagerScreen::Normal, true, true, PagerWifiMode::Off).unwrap();
+    settings.save_pager(defaults()).unwrap();
     assert_eq!(store.config().pager, Pager::default(), "absent stays absent");
 }
 
 #[test]
 fn settings_saves_nothing_when_save_pager_has_no_store() {
     let settings = Settings::new(None, Config::default(), BridgeMemory::default());
-    let saved =
-        settings.save_pager(PagerScreen::AwakeFull, false, false, PagerWifiMode::SixGhzOnly);
+    let saved = settings.save_pager(PagerRows {
+        screen: PagerScreen::AwakeFull,
+        territories: false,
+        streets: false,
+        keep_radius: PagerKeepRadius::Large,
+        wifi: PagerWifiMode::SixGhzOnly,
+    });
     assert!(matches!(saved, Err(SaveError::Nowhere)), "{saved:?}");
     assert_eq!(settings.saved(), Config::default(), "nothing saved, nothing changed");
 }

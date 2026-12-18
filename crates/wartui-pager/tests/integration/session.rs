@@ -65,7 +65,9 @@ async fn session_records_and_stops_capture_when_steered_from_buttons() {
     let shown = View::of(&snapshot, Link::Usb);
     let effect = ui.on_button(Buttons::A, Some(&shown));
     steer(&mut ui, effect, &controls, &snapshot);
-    // Past the screen, territories and streets rows, which are the Pager's own.
+    // Past the screen, territories, streets, keep radius and Pager Wi-Fi rows, which are the
+    // Pager's own.
+    assert_eq!(ui.on_button(Buttons::DOWN, Some(&shown)), Effect::Redraw);
     assert_eq!(ui.on_button(Buttons::DOWN, Some(&shown)), Effect::Redraw);
     assert_eq!(ui.on_button(Buttons::DOWN, Some(&shown)), Effect::Redraw);
     assert_eq!(ui.on_button(Buttons::DOWN, Some(&shown)), Effect::Redraw);

@@ -35,7 +35,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use wartui_bridge::remember::BridgeMemory;
 use wartui_proto::mac::{self, Mac};
 
-pub use saved::{Applied, Busy, SaveError, Settings, SettingsEdit};
+pub use saved::{Applied, Busy, PagerRows, SaveError, Settings, SettingsEdit};
 pub(crate) use saved::{apply, apply_excluded};
 pub use secret::{SecretStore, Split};
 
@@ -158,7 +158,8 @@ impl Gps {
 
 /// The `[pager]` table: what `wartui-pager` does on the WiFi Pineapple Pager, and nothing any other
 /// front end reads. `screen` absent means [`PagerScreen::Normal`], `territories` and `streets`
-/// absent mean on, and `wifi` absent means [`PagerWifiMode::Off`]. It sits in the one schema so the
+/// absent mean on, `keep-radius` absent means [`PagerKeepRadius::Small`], and `wifi` absent means
+/// [`PagerWifiMode::Off`]. It sits in the one schema so the
 /// terminal reads a file the Pager wrote, and a save from any
 /// front end keeps it.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -172,6 +173,9 @@ pub struct Pager {
     /// Whether the Pager's map draws streets.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub streets: Option<bool>,
+    /// How far around the map's center the Pager's keep for offline reaches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_radius: Option<PagerKeepRadius>,
     /// What a capture takes from the Pager's own Wi-Fi radio, from its next start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wifi: Option<PagerWifiMode>,
@@ -196,6 +200,12 @@ impl Pager {
         self.streets.unwrap_or(true)
     }
 
+    /// How far the Pager's keep for offline reaches: absent means the smallest radius.
+    #[must_use]
+    pub fn keep_radius(&self) -> PagerKeepRadius {
+        self.keep_radius.unwrap_or_default()
+    }
+
     /// What a capture takes from the Pager's own Wi-Fi radio: absent means nothing.
     #[must_use]
     pub fn wifi(&self) -> PagerWifiMode {
@@ -207,6 +217,7 @@ impl Pager {
         self.screen.is_none()
             && self.territories.is_none()
             && self.streets.is_none()
+            && self.keep_radius.is_none()
             && self.wifi.is_none()
     }
 }
@@ -227,6 +238,51 @@ pub enum PagerScreen {
 impl PagerScreen {
     /// Every value, in the order a settings row steps through.
     pub const ALL: [Self; 3] = [Self::Normal, Self::AwakeDimmed, Self::AwakeFull];
+}
+
+/// How far around the map's center the Pager's keep for offline reaches: `[pager] keep-radius`.
+/// The phone's three radii, in kilometers, since the Pager has no units setting.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub enum PagerKeepRadius {
+    /// 80 km.
+    #[default]
+    #[serde(rename = "80km")]
+    Small,
+    /// 160 km.
+    #[serde(rename = "160km")]
+    Medium,
+    /// 400 km.
+    #[serde(rename = "400km")]
+    Large,
+}
+
+impl PagerKeepRadius {
+    /// Every value, in the order a settings row steps through.
+    pub const ALL: [Self; 3] = [Self::Small, Self::Medium, Self::Large];
+
+    /// The radius in whole kilometers.
+    #[must_use]
+    pub const fn km(self) -> u32 {
+        match self {
+            Self::Small => 80,
+            Self::Medium => 160,
+            Self::Large => 400,
+        }
+    }
+
+    /// The radius in meters.
+    #[must_use]
+    pub fn meters(self) -> f64 {
+        f64::from(self.km()) * 1_000.0
+    }
+
+    /// The value before or, with `next`, after this one in [`Self::ALL`], wrapping past either end.
+    #[must_use]
+    pub fn step(self, next: bool) -> Self {
+        let len = Self::ALL.len();
+        let index = Self::ALL.iter().position(|&radius| radius == self).unwrap_or(0);
+        Self::ALL[if next { index + 1 } else { index + len - 1 } % len]
+    }
 }
 
 /// What a capture takes from the Pager's own Wi-Fi radio, through Hak5's `pineapd`:

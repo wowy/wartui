@@ -11,7 +11,7 @@ use crate::common::{
 use pagerctl::Color;
 use wartui_app::capture::CaptureRow;
 use wartui_app::settings::form::Form;
-use wartui_app::settings::{Link, PagerScreen, PagerWifiMode, Settings};
+use wartui_app::settings::{Link, PagerKeepRadius, PagerScreen, PagerWifiMode, Settings};
 use wartui_app::view::{
     Augmentation, FixShown, HostShown, HostView, LinkView, NodeStatus, Planning, RateShown,
     ReceiverStatus, ReceiverSummary, ScanShown, Severity, View, approx,
@@ -69,14 +69,16 @@ fn settings(view: &View, cursor: usize) -> Screen {
 fn settings_with(view: &View, screen: PagerScreen, cursor: usize) -> Screen {
     let form = Some(Box::new(Form::open(view, &Settings::default())));
     let wifi = PagerWifiMode::Off;
-    Screen::Settings { screen, territories: true, streets: true, wifi, form, cursor }
+    let keep_radius = PagerKeepRadius::Small;
+    Screen::Settings { screen, territories: true, streets: true, keep_radius, wifi, form, cursor }
 }
 
 /// The Pager's own settings, opened from Home, the `Pager Wi-Fi` row at `wifi` and the cursor on
 /// `cursor`.
 fn own_settings(wifi: PagerWifiMode, cursor: usize) -> Screen {
-    let screen = PagerScreen::AwakeDimmed;
-    Screen::Settings { screen, territories: true, streets: true, wifi, form: None, cursor }
+    let (screen, keep_radius) = (PagerScreen::AwakeDimmed, PagerKeepRadius::Small);
+    let (territories, streets) = (true, true);
+    Screen::Settings { screen, territories, streets, keep_radius, wifi, form: None, cursor }
 }
 
 /// `row`'s label.
@@ -85,6 +87,7 @@ fn label(row: SettingsRow) -> &'static str {
         SettingsRow::Screen => wording::SCREEN_ROW,
         SettingsRow::Territories => wording::TERRITORIES_ROW,
         SettingsRow::Streets => wording::STREETS_ROW,
+        SettingsRow::KeepRadius => wording::KEEP_RADIUS_ROW,
         SettingsRow::Wifi => wording::WIFI_ROW,
         SettingsRow::Shared(row) => wording::row(row),
     }
@@ -924,7 +927,9 @@ fn screen_shows_each_row_and_lock_when_settings_are_up() {
         "no fan",
         "update rate",
         "< 5 Hz >",
-        "1 of 14",
+        "  80 km (50 mi)",
+        "< 80 km (50 mi) >",
+        "1 of 15",
     ] {
         assert!(seen.contains(expected), "{expected} in {seen}");
     }
@@ -947,14 +952,15 @@ fn screen_shows_screen_row_whole_when_it_holds_each_value() {
 }
 
 #[test]
-fn screen_shows_wifi_row_under_streets_row_when_it_holds_each_value() {
+fn screen_shows_wifi_row_under_keep_radius_row_when_it_holds_each_value() {
     let view = view(&fleet_of(7, wartui_proto::bus::NodeBoard::Carrier14));
     let values = ["off", "all channels", "6 GHz only"];
     for (wifi, value) in PagerWifiMode::ALL.into_iter().zip(values) {
         let form = Some(Box::new(Form::open(&view, &Settings::default())));
         let screen = PagerScreen::Normal;
-        let (territories, streets) = (true, true);
-        let screen = Screen::Settings { screen, territories, streets, wifi, form, cursor: 3 };
+        let (territories, streets, keep_radius) = (true, true, PagerKeepRadius::Small);
+        let screen =
+            Screen::Settings { screen, territories, streets, keep_radius, wifi, form, cursor: 4 };
         let shown = texts(&drawn(screen, &view)).join("\n");
         // Whole, so the widest value fits beside its label uncut.
         assert!(shown.contains(&format!("Pager Wi-Fi\n< {value} >")), "{shown}");
@@ -967,7 +973,7 @@ fn screen_keeps_cursor_row_on_screen_when_settings_scroll() {
     let last = ROWS[ROWS.len() - 1];
     let frame = drawn(settings(&view, ROWS.len() - 1), &view);
     assert!(texts(&frame).contains(&label(last)), "{:?}", texts(&frame));
-    assert!(texts(&frame).contains(&"14 of 14"), "{:?}", texts(&frame));
+    assert!(texts(&frame).contains(&"15 of 15"), "{:?}", texts(&frame));
 }
 
 #[test]
@@ -1495,9 +1501,11 @@ fn screen_shows_only_own_rows_and_note_when_settings_open_from_home() {
         wording::TERRITORIES_ROW,
         "  on",
         wording::STREETS_ROW,
+        wording::KEEP_RADIUS_ROW,
+        "  80 km (50 mi)",
         wording::WIFI_ROW,
         "  off",
-        "1 of 4",
+        "1 of 5",
         wording::DEVICE_SETTINGS_ELSEWHERE,
         "up/down row  left/right change  A apply  B cancel",
     ] {
@@ -1515,7 +1523,7 @@ fn screen_shows_only_own_rows_and_note_when_settings_open_from_home() {
     assert_eq!(note, Some(screen::palette::HINT));
     let last = UiState::at(own_settings(PagerWifiMode::SixGhzOnly, OWN_ROWS - 1));
     let last = texts(&screen::draw(&last, None, &fonts())).join("\n");
-    assert!(last.contains("Pager Wi-Fi\n< 6 GHz only >") && last.contains("4 of 4"), "{last}");
+    assert!(last.contains("Pager Wi-Fi\n< 6 GHz only >") && last.contains("5 of 5"), "{last}");
 }
 
 #[test]
