@@ -28,6 +28,7 @@ import racing.deadbear.wartui.core.Stage
 import racing.deadbear.wartui.core.UpdateOffer
 import racing.deadbear.wartui.core.WartuiIntent
 import racing.deadbear.wartui.platform.permissions.AppPermission
+import racing.deadbear.wartui.platform.permissions.BluetoothPrompter
 import racing.deadbear.wartui.platform.permissions.Grant
 import racing.deadbear.wartui.platform.permissions.NotificationPrompter
 import racing.deadbear.wartui.platform.permissions.PermissionGate
@@ -39,17 +40,22 @@ import racing.deadbear.wartui.platform.usb.UsbState
  * The Device tab's state, from the app core's model, and its taps, as intents.
  *
  * What is shown, locked or worded is the model's, but for the USB row, which is the USB gate's.
- * The ViewModel's own state is which tile is picked, whether the receiver's sky is open, and which
- * confirmation is up, the update's and its stop's among them: the core has no part in them until
- * the operator acts. Each confirmation closes when the model takes away what it would send, and
- * its YES reads the model again before sending.
+ * The ViewModel's own state is which tile is picked, whether the receiver's sky is open, whether
+ * the device settings sheet is open, and which confirmation is up, the update's, its stop's and
+ * FORGET ALL PAIRINGS' among them: the core has no part in them until the operator acts. Each
+ * confirmation closes when the model takes away what it would send, and its YES reads the model
+ * again before sending. The settings sheet opens with the link down too, its actions locked by the
+ * model, and closes when the stage changes or the card goes. FORGET ALL PAIRINGS closes the sheet
+ * as its confirmation opens, since one sheet is up at a time.
  *
  * Only an operator's action asks for a permission. FIND DEVICES, a tap on a device and a retry
- * ask for Bluetooth while it was never asked, then send their intent whatever the answer: a
- * refusal comes back as the model's problem, which offers ALLOW BLUETOOTH. Nothing here asks for
- * location, which waits for Start or the Map tab (`LocationPrompter`), and SIMULATE asks nothing.
- * UPDATE's YES asks for notifications through [notifications] once it sends the update, as Start
- * does, so the update's notification shows in the shade.
+ * ask for Bluetooth through [bluetooth] while it was never asked, after a message saying why, then
+ * send their intent whatever the answer. NO THANKS, a swipe or a refusal still sends it, and the
+ * radio's refusal comes back as the model's problem, which offers ALLOW BLUETOOTH. Nothing here
+ * asks for location, which waits for Start or the Map tab (`LocationPrompter`), and SIMULATE asks
+ * nothing. UPDATE's YES asks for notifications through [notifications] once it sends the update,
+ * as Start does, so the update's notification shows in the shade. Each prompter says why before
+ * Android's dialog, and the update runs whatever the operator answers to either.
  * Nothing is sent at construction either: the core connects a remembered device itself, and
  * `UsbAutoConnect` a device on USB that is granted already, for the process rather than this tab.
  *
@@ -74,6 +80,7 @@ import racing.deadbear.wartui.platform.usb.UsbState
 class DeviceViewModel(
     private val core: AppCore,
     private val gate: PermissionGate,
+    private val bluetooth: BluetoothPrompter,
     private val notifications: NotificationPrompter,
     private val usb: UsbGate,
     private val screens: SystemScreens,
@@ -116,7 +123,7 @@ class DeviceViewModel(
 
     fun find() {
         choose(Choosing.Bluetooth) {
-            askBluetoothIfNeverAsked()
+            bluetooth.onAction()
             send(DeviceIntent.FindBridges)
         }
     }
@@ -124,7 +131,7 @@ class DeviceViewModel(
     /** Connect to the nearby device keyed [key]. */
     fun pick(key: String) {
         choose(Choosing.Bluetooth) {
-            askBluetoothIfNeverAsked()
+            bluetooth.onAction()
             send(DeviceIntent.Connect(key))
         }
     }
@@ -210,6 +217,34 @@ class DeviceViewModel(
     }
 
     fun openPairing() = send(DeviceIntent.OpenPairing)
+
+    /** Open the device settings sheet, while a device is linked and the model gives its card. */
+    fun openSettings() {
+        val model = core.models.value
+        if (model.stage.linked() && model.device.bridge != null) local.update { it.copy(settingsAt = model.stage) }
+    }
+
+    fun closeSettings() {
+        local.update { it.copy(settingsAt = null) }
+    }
+
+    /**
+     * Ask first: FORGET ALL PAIRINGS takes a tap only while the model gives the card with no lock.
+     * The confirmation takes the settings sheet's place.
+     */
+    fun forgetPairings() {
+        val model = core.models.value
+        if (model.device.forgettable()) local.update { it.copy(asked = Asked.ForgetPairings(model.stage), settingsAt = null) }
+    }
+
+    fun confirmForgetPairings() {
+        val asked = local.value.asked as? Asked.ForgetPairings ?: return
+        local.update { it.copy(asked = null) }
+        // The card may have gone or locked since the ask, or the stage moved on, before the
+        // model's update reached it.
+        val model = core.models.value
+        if (model.stage == asked.at && model.device.forgettable()) send(DeviceIntent.ForgetPairings)
+    }
 
     /** Pick the node in [slot], whose card shows under the grid. */
     fun pickTile(slot: UByte) {
@@ -298,16 +333,23 @@ class DeviceViewModel(
 
     /**
      * Run [act], the operator's latest choice of link, in place of any that still waits. Only the
-     * wait is cancelled: a USB attach under way is the gate's, and runs to its end there.
+     * wait is cancelled: a USB attach under way is the gate's, and runs to its end there. [act]
+     * waits for the replaced wait to finish, since its cleanup, such as a prompter's lock, must be
+     * released before the new choice asks.
      */
     private fun choose(
         choosing: Choosing,
         act: suspend () -> Unit,
     ) {
-        choice?.wait?.cancel()
+        val previous = choice?.wait
+        previous?.cancel()
         if (choosing != Choosing.Usb) usb.otherLinkChosen()
         // Started once noted: on the main thread it runs at once, and the grant watch reads the note.
-        val wait = viewModelScope.launch(start = CoroutineStart.LAZY) { act() }
+        val wait =
+            viewModelScope.launch(start = CoroutineStart.LAZY) {
+                previous?.join()
+                act()
+            }
         choice = Choice(choosing, wait)
         wait.start()
     }
@@ -322,12 +364,8 @@ class DeviceViewModel(
     private fun waiting(choosing: Choosing): Boolean = choice?.let { it.choosing == choosing && it.wait.isActive } ?: false
 
     private suspend fun retry(bridge: String?) {
-        askBluetoothIfNeverAsked()
+        bluetooth.onAction()
         send(bridge?.let { DeviceIntent.Connect(it) } ?: DeviceIntent.FindBridges)
-    }
-
-    private suspend fun askBluetoothIfNeverAsked() {
-        if (gate.state.value.bluetooth == Grant.NotAsked) gate.request(AppPermission.Bluetooth)
     }
 
     private fun send(intent: DeviceIntent) = core.send(WartuiIntent.Device(intent))
@@ -394,6 +432,8 @@ private data class Local(
     val picked: UByte? = null,
     val skyOpen: Boolean = false,
     val asked: Asked? = null,
+    /** The stage the device settings sheet opened at, while it is open. */
+    val settingsAt: Stage? = null,
 )
 
 /** The confirmation asked for, by what it acts on. */
@@ -414,7 +454,15 @@ private sealed interface Asked {
     ) : Asked
 
     data object StopUpdate : Asked
+
+    /** FORGET ALL PAIRINGS, asked at stage [at], keyed on it as [Update] is. */
+    data class ForgetPairings(
+        val at: Stage,
+    ) : Asked
 }
+
+/** Whether the model offers FORGET ALL PAIRINGS: its card is given, with no lock. */
+private fun DeviceModel.forgettable(): Boolean = bridge.let { it != null && it.forgetLock == null }
 
 private fun Local.forgetGone(
     device: DeviceModel,
@@ -428,10 +476,20 @@ private fun Local.forgetGone(
             Asked.Disconnect -> asked.takeIf { device.disconnectConfirm != null }
             is Asked.Update -> asked.takeIf { it.at == stage && device.update.offer.let { offer -> offer != null && offer.lock == null } }
             Asked.StopUpdate -> asked.takeIf { device.update.running.let { it != null && it.stopLock == null } }
+            is Asked.ForgetPairings -> asked.takeIf { it.at == stage && device.forgettable() }
             null -> null
         }
-    return copy(picked = picked?.takeIf(present), asked = asked)
+    // Keyed on its stage, as an update's confirmation is: a stage passed unseen still closes it.
+    val settingsAt = settingsAt?.takeIf { it == stage && device.bridge != null }
+    return copy(picked = picked?.takeIf(present), asked = asked, settingsAt = settingsAt)
 }
+
+/** Whether a device is linked at this stage, so the Device tab draws its card. */
+private fun Stage.linked(): Boolean =
+    when (this) {
+        Stage.NO_BRIDGE, Stage.CONNECTING -> false
+        Stage.IDLE, Stage.WAITING_FOR_FIX, Stage.SCANNING, Stage.STOPPING, Stage.SUMMARY, Stage.UPDATING -> true
+    }
 
 private fun deviceUiState(
     model: AppModel,
@@ -486,6 +544,10 @@ private fun deviceUiState(
                 notes = device.notes,
                 usb = usbRow(usb).takeIf { model.link.kind == LinkOver.USB && usb != UsbState.Attached },
                 confirming = confirming(local.asked, device),
+                settings =
+                    device.bridge
+                        ?.takeIf { local.settingsAt == model.stage }
+                        ?.let { DeviceSettingsShown(it.bonds, it.bondsMax, it.pairing, it.pairingLock, it.pairingOffered, it.forgetLock) },
             )
         }
     }
@@ -501,6 +563,7 @@ private fun confirming(
         Asked.Disconnect -> device.disconnectConfirm?.let { Confirming.Disconnect(it) }
         is Asked.Update -> device.update.offer?.let { Confirming.Update(it.lines, it.warning) }
         Asked.StopUpdate -> Confirming.StopUpdate
+        is Asked.ForgetPairings -> device.bridge?.let { Confirming.ForgetPairings(it.forgetConfirm) }
         null -> null
     }
 

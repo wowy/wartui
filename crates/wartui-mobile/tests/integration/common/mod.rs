@@ -63,6 +63,7 @@ pub fn deps(dir: &Path, location: Option<FixFeed>) -> Deps {
         ports: None,
         settings: Settings::default(),
         location,
+        wifi: None,
         health: None,
         space: on(&FakeDisk::with(WARN)),
         dirs: Dirs {
@@ -216,7 +217,7 @@ pub fn left_open(dir: &Path, stamp: &str) -> PathBuf {
     // Nothing copies the WAL back while the store runs.
     config.checkpoint = Checkpoint::Inline;
     config.wal_autocheckpoint_pages = Some(1_000_000);
-    let info = CaptureInfo { notes: None, simulated: false, link: None };
+    let info = CaptureInfo { notes: None, simulated: false, link: None, recover_deaf: false };
     let store = Store::create(&config, &info, EPOCH_MS).expect("creating the store");
     assert_eq!(store.submit(two_rows()), 0);
     let deadline = std::time::Instant::now() + Duration::from_secs(10);

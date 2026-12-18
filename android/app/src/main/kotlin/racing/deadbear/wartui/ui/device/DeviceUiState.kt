@@ -4,6 +4,7 @@ import androidx.compose.runtime.Immutable
 import racing.deadbear.wartui.core.BridgeCard
 import racing.deadbear.wartui.core.NearbyBridge
 import racing.deadbear.wartui.core.NodeCard
+import racing.deadbear.wartui.core.PairingShown
 import racing.deadbear.wartui.core.ReceiverCard
 import racing.deadbear.wartui.core.TextLine
 import racing.deadbear.wartui.core.UpdateModel
@@ -65,6 +66,7 @@ sealed interface DeviceUiState {
      * [confirming] are the ViewModel's own state. [usb] is the device on the port while the link is
      * over USB and has lost it. CONNECT attaches it, and the link finds it by itself. [update] is
      * the model's UPDATE as it stands: its offer, the update running and the last one's outcome.
+     * [settings] is the device settings sheet while it is open, read from the model's card.
      */
     data class Connected(
         val card: BridgeCard?,
@@ -78,7 +80,27 @@ sealed interface DeviceUiState {
         val notes: List<TextLine>,
         val usb: UsbRow?,
         val confirming: Confirming?,
+        val settings: DeviceSettingsShown?,
     ) : DeviceUiState
+}
+
+/**
+ * The device settings sheet: the bonds the device holds, ALLOW A NEW PAIRING with the model's
+ * [lock] on it, and FORGET ALL PAIRINGS with the model's [forgetLock]. The button reads the
+ * window's countdown while [pairing] is open. [pairingOffered] is the model's: whether this phone's
+ * link lets it open the window at all. FORGET ALL PAIRINGS shows on every link.
+ */
+@Immutable
+data class DeviceSettingsShown(
+    val bonds: UByte,
+    val bondsMax: UByte,
+    val pairing: PairingShown,
+    val lock: TextLine?,
+    val pairingOffered: Boolean,
+    val forgetLock: TextLine?,
+) {
+    /** Whether ALLOW A NEW PAIRING takes a tap: only where offered, with the window closed and no lock. */
+    val pairingTakesTap: Boolean get() = pairingOffered && pairing == PairingShown.Closed && lock == null
 }
 
 /** The device on the phone's USB port. With none there the tab draws no row. */
@@ -151,4 +173,9 @@ sealed interface Confirming {
 
     /** Stop the update running. */
     data object StopUpdate : Confirming
+
+    /** Forget every pairing the device keeps: the model's question first, then what follows over the link held. */
+    data class ForgetPairings(
+        val lines: List<TextLine>,
+    ) : Confirming
 }

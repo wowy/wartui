@@ -5,15 +5,22 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import racing.deadbear.wartui.appcore.streetsKeepModel
 import racing.deadbear.wartui.appcore.territoryModel
 import racing.deadbear.wartui.core.KeepProgress
+import racing.deadbear.wartui.core.KeepRadius
 import racing.deadbear.wartui.core.RefreshAge
+import racing.deadbear.wartui.core.StreetsChoice
 import racing.deadbear.wartui.core.TerritoryState
 import racing.deadbear.wartui.core.TextLine
 import racing.deadbear.wartui.core.Tone
 import racing.deadbear.wartui.ui.KeepLines
+import racing.deadbear.wartui.ui.NoStreetsKeep
 import racing.deadbear.wartui.ui.NoTerritory
+import racing.deadbear.wartui.ui.StreetsKeepLines
 import racing.deadbear.wartui.ui.keepLines
+import racing.deadbear.wartui.ui.streetsEstimate
+import racing.deadbear.wartui.ui.streetsKeepLines
 import racing.deadbear.wartui.ui.territoryLines
 
 class MapPageTest {
@@ -234,5 +241,80 @@ class MapPageTest {
             KeepLines(offered = true, offersRefresh = true, offersCancel = false, lines = listOf(refreshed, stored)),
             keepLines(ended),
         )
+    }
+
+    private val streetsRadii =
+        listOf(
+            StreetsChoice(KeepRadius.SMALL, "80 km", "to zoom 11, 2,310 tiles, up to 50 MB"),
+            StreetsChoice(KeepRadius.MEDIUM, "160 km", "to zoom 10, 2,288 tiles, up to 50 MB"),
+            StreetsChoice(KeepRadius.LARGE, "400 km", "to zoom 9, 2,890 tiles, up to 50 MB"),
+        )
+    private val streetsRunning = KeepProgress(on = 1_200u, of = 2_288u, line = "1,200 of 2,288 tiles, 18.3 MB")
+    private val streetsKept = TextLine("kept 2,288 street tiles to zoom 10 within 160 km", Tone.OK)
+    private val streetsHeld = TextLine("streets kept for offline: 2,288 tiles to zoom 10, 31.2 MB", Tone.HINT)
+
+    @Test
+    fun `streets keep lines offer nothing when the streets are off`() {
+        val model = streetsKeepModel(radii = streetsRadii, progress = streetsRunning, told = streetsKept, held = streetsHeld)
+
+        assertEquals(NoStreetsKeep, streetsKeepLines(model, streetsOn = false))
+    }
+
+    @Test
+    fun `streets keep lines offer refresh and show nothing more when idle with nothing held`() {
+        assertEquals(
+            StreetsKeepLines(offered = true, offersRefresh = true, offersCancel = false, lines = emptyList()),
+            streetsKeepLines(streetsKeepModel(radii = streetsRadii), streetsOn = true),
+        )
+    }
+
+    @Test
+    fun `streets keep lines offer refresh and show the held line when idle`() {
+        val lines = streetsKeepLines(streetsKeepModel(radii = streetsRadii, held = streetsHeld), streetsOn = true)
+
+        assertTrue(lines.offersRefresh)
+        assertFalse(lines.offersCancel)
+        assertEquals(listOf(streetsHeld), lines.lines)
+    }
+
+    @Test
+    fun `streets keep lines offer cancel and show progress first when a keep runs`() {
+        val lines = streetsKeepLines(streetsKeepModel(progress = streetsRunning, held = streetsHeld), streetsOn = true)
+
+        assertEquals(
+            StreetsKeepLines(
+                offered = true,
+                offersRefresh = false,
+                offersCancel = true,
+                lines = listOf(TextLine(streetsRunning.line, Tone.HINT), streetsHeld),
+            ),
+            lines,
+        )
+    }
+
+    @Test
+    fun `streets keep lines offer cancel when a keep waits for a position`() {
+        val waiting = KeepProgress(on = 0u, of = 0u, line = "waiting for a position: the phone's location is off")
+
+        val lines = streetsKeepLines(streetsKeepModel(progress = waiting), streetsOn = true)
+
+        assertTrue(lines.offersCancel)
+        assertEquals(listOf(TextLine(waiting.line, Tone.HINT)), lines.lines)
+    }
+
+    @Test
+    fun `streets keep lines show how the last keep ended before the held line`() {
+        val lines = streetsKeepLines(streetsKeepModel(told = streetsKept, held = streetsHeld), streetsOn = true)
+
+        assertTrue(lines.offersRefresh)
+        assertEquals(listOf(streetsKept, streetsHeld), lines.lines)
+    }
+
+    @Test
+    fun `streets estimate reads the chosen radius estimate as the core words it`() {
+        val model = streetsKeepModel(radii = streetsRadii)
+
+        assertEquals("to zoom 10, 2,288 tiles, up to 50 MB", streetsEstimate(model, KeepRadius.MEDIUM))
+        assertNull(streetsEstimate(streetsKeepModel(), KeepRadius.MEDIUM))
     }
 }

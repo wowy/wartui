@@ -8,8 +8,9 @@ use tokio::sync::mpsc;
 use wartui_app::session::Controls;
 use wartui_app::settings::form::Form;
 use wartui_app::settings::{
-    ApiKeys, Bridge, Config, Gps, Link, Pager, PagerScreen, SaveError, SecretStore, Settings,
-    SettingsEdit, SettingsError, SettingsStore, Split, excluded_ssid_bytes, load, parse, serialize,
+    ApiKeys, Bridge, Config, Gps, Link, Pager, PagerScreen, PagerWifiMode, SaveError, SecretStore,
+    Settings, SettingsEdit, SettingsError, SettingsStore, Split, excluded_ssid_bytes, load, parse,
+    serialize,
 };
 use wartui_app::view::View;
 use wartui_bridge::remember::BridgeMemory;
@@ -72,7 +73,10 @@ fn full() -> Config {
             link: Some(Link::Bluetooth),
         },
         gps: Gps { rate_hz: Some(2), wait_for_fix: Some(false) },
-        pager: Pager { screen: Some(PagerScreen::AwakeDimmed) },
+        pager: Pager {
+            screen: Some(PagerScreen::AwakeDimmed),
+            wifi: Some(PagerWifiMode::SixGhzOnly),
+        },
         api_keys: ApiKeys {
             wdgwars: "abc123def456".to_owned(),
             wigle_name: "AIDexamplename".to_owned(),
@@ -232,7 +236,8 @@ fn settings_parse_refuses_pager_table_when_key_or_value_is_unknown() {
 #[test]
 fn settings_serialize_writes_pager_screen_that_reloads_when_set() {
     for screen in PagerScreen::ALL {
-        let config = Config { pager: Pager { screen: Some(screen) }, ..Config::default() };
+        let pager = Pager { screen: Some(screen), ..Pager::default() };
+        let config = Config { pager, ..Config::default() };
         assert_eq!(round_trip(&config), config);
     }
     let text = serialize(&full()).unwrap();
@@ -245,6 +250,75 @@ fn settings_serialize_omits_pager_table_when_screen_is_unset() {
     let text = serialize(&Config::default()).unwrap();
     assert!(!text.contains("[pager]"), "{text}");
     assert!(text.contains("[api-keys]"), "{text}");
+}
+
+#[test]
+fn settings_round_trips_pager_wifi_when_set() {
+    let spellings = ["off", "all-channels", "6ghz-only"];
+    for (mode, spelling) in PagerWifiMode::ALL.into_iter().zip(spellings) {
+        let pager = Pager { wifi: Some(mode), ..Pager::default() };
+        let config = Config { pager, ..Config::default() };
+        let text = serialize(&config).unwrap();
+        assert!(text.contains(&format!("[pager]\nwifi = \"{spelling}\"")), "{text}");
+        assert_eq!(parse(&text).unwrap(), config);
+        assert_eq!(parse(&text).unwrap().pager.wifi(), mode);
+    }
+    assert_eq!(parse("").unwrap().pager.wifi(), PagerWifiMode::Off, "absent is off");
+}
+
+#[test]
+fn settings_parse_refuses_pager_wifi_when_value_is_unknown() {
+    for text in ["wifi = \"on\"", "wifi = true", "wifi = \"6ghz\"", "wifi-6ghz = true"] {
+        assert!(parse(&format!("[pager]\n{text}\n")).is_err(), "{text}");
+    }
+}
+
+#[test]
+fn settings_steps_pager_wifi_through_every_value_when_stepped_either_way() {
+    let mut mode = PagerWifiMode::Off;
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        mode = mode.step(true);
+        seen.push(mode);
+    }
+    use PagerWifiMode::{AllChannels, Off, SixGhzOnly};
+    assert_eq!(seen, [AllChannels, SixGhzOnly, Off]);
+    assert_eq!(Off.step(false), SixGhzOnly, "back from the first wraps to the last");
+}
+
+#[test]
+fn settings_writes_no_pager_table_when_only_wifi_absent() {
+    let text = serialize(&Config::default()).unwrap();
+    assert!(!text.contains("[pager]"), "{text}");
+    assert!(!text.contains("wifi"), "{text}");
+}
+
+#[test]
+fn settings_save_writes_pager_wifi_when_edit_moves_it() {
+    let store = Fake::empty();
+    let settings = kept(&store, Config::default(), &BridgeMemory::default());
+    let edit = |mode| SettingsEdit { pager_wifi: Some(mode), ..unmoved(&Config::default(), true) };
+
+    for mode in [PagerWifiMode::AllChannels, PagerWifiMode::SixGhzOnly] {
+        settings.save(&edit(mode), None).unwrap();
+        assert_eq!(store.config().pager.wifi, Some(mode));
+    }
+
+    settings.save(&edit(PagerWifiMode::Off), None).unwrap();
+    assert_eq!(store.config().pager.wifi, None, "off again, the key drops out");
+}
+
+#[test]
+fn settings_save_keeps_pager_wifi_when_edit_carries_none() {
+    let store = Fake::holding("[pager]\nwifi = \"all-channels\"\n");
+    let saved = load(store.as_ref()).unwrap();
+    let settings = kept(&store, saved.clone(), &BridgeMemory::default());
+
+    // Another row moves, so the whole copy is rewritten.
+    let edit = SettingsEdit { wait_for_fix: false, ..unmoved(&saved, true) };
+    settings.save(&edit, None).unwrap();
+
+    assert_eq!(store.config().pager.wifi, Some(PagerWifiMode::AllChannels));
 }
 
 #[test]
@@ -723,6 +797,57 @@ fn settings_save_link_leaves_the_key_out_when_usb_is_picked_over_an_absent_one()
     settings.save_link(Link::Bluetooth).unwrap();
     settings.save_link(Link::Usb).unwrap();
     assert_eq!(store.config().bridge.link, Some(Link::Usb), "a written key is rewritten");
+}
+
+#[test]
+fn settings_saves_only_pager_table_when_save_pager_is_called() {
+    let held = Config {
+        excluded_ssids: vec!["HomeNet".to_owned()],
+        bridge: Bridge { remember: Some(false), ..Bridge::default() },
+        gps: Gps { rate_hz: Some(2), wait_for_fix: Some(false) },
+        api_keys: ApiKeys { wdgwars: "abc123def456".to_owned(), ..ApiKeys::default() },
+        ..Config::default()
+    };
+    let store = Fake::holding(&serialize(&held).unwrap());
+    let saved = load(store.as_ref()).unwrap();
+    let settings = kept(&store, saved.clone(), &saved.bridge.memory());
+
+    settings.save_pager(PagerScreen::AwakeDimmed, PagerWifiMode::SixGhzOnly).unwrap();
+
+    let mut expected = saved;
+    expected.pager =
+        Pager { screen: Some(PagerScreen::AwakeDimmed), wifi: Some(PagerWifiMode::SixGhzOnly) };
+    assert_eq!(store.config(), expected, "every other key, the API key included, as written");
+    assert_eq!(settings.saved(), expected, "the saved copy follows");
+}
+
+#[test]
+fn settings_keeps_hand_written_pager_spelling_when_save_pager_moves_nothing() {
+    let store = Fake::holding("[pager]\nscreen = \"normal\"\nwifi = \"off\"\n");
+    let saved = load(store.as_ref()).unwrap();
+    let settings = kept(&store, saved, &BridgeMemory::default());
+
+    settings.save_pager(PagerScreen::Normal, PagerWifiMode::Off).unwrap();
+    let hand = Pager { screen: Some(PagerScreen::Normal), wifi: Some(PagerWifiMode::Off) };
+    assert_eq!(store.config().pager, hand, "as written by hand");
+
+    // A moved key is rewritten; the unmoved one keeps its spelling.
+    settings.save_pager(PagerScreen::Normal, PagerWifiMode::AllChannels).unwrap();
+    let moved = Pager { screen: Some(PagerScreen::Normal), wifi: Some(PagerWifiMode::AllChannels) };
+    assert_eq!(store.config().pager, moved);
+
+    let store = Fake::empty();
+    let settings = kept(&store, Config::default(), &BridgeMemory::default());
+    settings.save_pager(PagerScreen::Normal, PagerWifiMode::Off).unwrap();
+    assert_eq!(store.config().pager, Pager::default(), "absent stays absent");
+}
+
+#[test]
+fn settings_saves_nothing_when_save_pager_has_no_store() {
+    let settings = Settings::new(None, Config::default(), BridgeMemory::default());
+    let saved = settings.save_pager(PagerScreen::AwakeFull, PagerWifiMode::SixGhzOnly);
+    assert!(matches!(saved, Err(SaveError::Nowhere)), "{saved:?}");
+    assert_eq!(settings.saved(), Config::default(), "nothing saved, nothing changed");
 }
 
 #[test]

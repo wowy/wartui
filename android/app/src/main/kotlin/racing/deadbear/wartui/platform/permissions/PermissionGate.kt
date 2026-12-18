@@ -23,6 +23,14 @@ data class PermissionState(
     val approximate: Boolean = false,
 )
 
+/** Where [permission] stands. */
+internal fun PermissionState.of(permission: AppPermission): Grant =
+    when (permission) {
+        AppPermission.Bluetooth -> bluetooth
+        AppPermission.Location -> location
+        AppPermission.Notifications -> notifications
+    }
+
 /**
  * The app's runtime permissions, for a ViewModel, which holds no Context. It asks; whether
  * Bluetooth can be used when a request arrives stays the radio stack's own check.
@@ -44,6 +52,12 @@ interface SystemScreens {
     fun bluetoothSettings()
 
     fun locationSettings()
+
+    /** Developer options, where Android's Wi-Fi scan throttling is switched. */
+    fun developerOptions()
+
+    /** About phone, where tapping Build number shows Developer options. */
+    fun aboutPhone()
 
     /** The system's enable-Bluetooth prompt; whether the operator allowed Bluetooth on. */
     suspend fun enableBluetooth(): Boolean

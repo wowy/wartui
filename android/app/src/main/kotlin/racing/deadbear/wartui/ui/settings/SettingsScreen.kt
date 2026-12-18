@@ -45,9 +45,11 @@ import racing.deadbear.wartui.ui.kit.ConfirmSheet
 import racing.deadbear.wartui.ui.kit.ConfirmSheetContent
 import racing.deadbear.wartui.ui.kit.Mark
 import racing.deadbear.wartui.ui.kit.PreviewFrame
+import racing.deadbear.wartui.ui.kit.StatusLine
 import racing.deadbear.wartui.ui.kit.StepperRow
 import racing.deadbear.wartui.ui.kit.SwitchRow
 import racing.deadbear.wartui.ui.kit.TitledBox
+import racing.deadbear.wartui.ui.kit.Tone
 import racing.deadbear.wartui.ui.kit.Wordmark
 import racing.deadbear.wartui.ui.theme.WartuiTheme
 import racing.deadbear.wartui.core.Tone as CoreTone
@@ -58,6 +60,9 @@ data class SettingsActions(
     val onToggle: (SettingsRow) -> Unit,
     val onKeepScreenOn: (Boolean) -> Unit,
     val onVibrate: (Boolean) -> Unit,
+    val onPhoneWifi: (Boolean) -> Unit,
+    val onOpenThrottleScreen: () -> Unit,
+    val onCloseThrottleSheet: () -> Unit,
     val onDistance: (Distance) -> Unit,
     val onTemperature: (Temperature) -> Unit,
     val onOpenMap: () -> Unit,
@@ -69,12 +74,13 @@ data class SettingsActions(
     val onCancelFormat: () -> Unit,
     val onApply: () -> Unit,
     val onDiscard: () -> Unit,
+    val onShowSkippedMessages: () -> Unit,
 )
 
 /**
  * The Settings tab, drawn from [state]: the phone's settings first and the device's below, then
- * APPLY and DISCARD, and About. It holds no state: the format confirmation is up while [state]
- * says so.
+ * APPLY and DISCARD, and About. It holds no state: the format confirmation and the Wi-Fi scan
+ * throttling sheet are up while [state] says so.
  */
 @Composable
 fun SettingsScreen(
@@ -117,6 +123,14 @@ fun SettingsScreen(
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
         }
+        state.throttleSheet?.let { screen ->
+            ThrottleSheet(
+                screen = screen,
+                onOpen = actions.onOpenThrottleScreen,
+                onClose = actions.onCloseThrottleSheet,
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
+        }
     }
 }
 
@@ -143,10 +157,60 @@ private fun PhoneBox(
             onToggle = actions.onVibrate,
             enabled = loaded,
         )
+        PhoneWifiRow(shown.phoneWifi, loaded, state.throttleNote, actions.onPhoneWifi)
         UnitsRow(shown.units, loaded, actions.onDistance, actions.onTemperature)
         PageRow(stringResource(R.string.settings_map), actions.onOpenMap)
         PageRow(stringResource(R.string.settings_api_keys), actions.onOpenKeys)
         PageRow(stringResource(R.string.settings_excluded, state.excluded.size), actions.onOpenExcluded)
+        SkippedMessagesButton(state.skippedMessages, actions.onShowSkippedMessages)
+    }
+}
+
+/**
+ * The phone's own Wi-Fi scans in each capture: the switch, what it adds, and the note while
+ * Android's scan throttling holds the scans back.
+ */
+@Composable
+private fun PhoneWifiRow(
+    on: Boolean,
+    loaded: Boolean,
+    throttled: Boolean,
+    onToggle: (Boolean) -> Unit,
+) {
+    Column(modifier = Modifier.padding(bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        SwitchRow(label = stringResource(R.string.settings_phone_wifi), on = on, onToggle = onToggle, enabled = loaded)
+        Text(
+            text = stringResource(R.string.settings_phone_wifi_hint),
+            color = WartuiTheme.colors.hint,
+            style = WartuiTheme.type.small,
+        )
+        if (throttled) {
+            StatusLine(
+                text = stringResource(R.string.settings_phone_wifi_throttled),
+                tone = Tone.Warning,
+                maxLines = Int.MAX_VALUE,
+            )
+        }
+    }
+}
+
+/**
+ * Shows again every message saying why before Android's permission dialog that was answered NO
+ * THANKS, the one way back from that answer. Grayed while none is skipped, so the operator sees it
+ * is there before needing it.
+ */
+@Composable
+private fun SkippedMessagesButton(
+    skipped: Boolean,
+    onClick: () -> Unit,
+) {
+    Column(modifier = Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        BlockButton(text = stringResource(R.string.settings_show_skipped), onClick = onClick, enabled = skipped)
+        Text(
+            text = stringResource(R.string.settings_show_skipped_note),
+            color = WartuiTheme.colors.hint,
+            style = WartuiTheme.type.small,
+        )
     }
 }
 
@@ -440,6 +504,8 @@ internal val SampleSettings =
         formatConfirm = null,
         map = MapPageState(),
         territory = sampleTerritory(TerritoryState.OFF),
+        streets = sampleStreets(),
+        skippedMessages = true,
     )
 
 internal val NoSettingsActions =
@@ -448,6 +514,9 @@ internal val NoSettingsActions =
         onToggle = {},
         onKeepScreenOn = {},
         onVibrate = {},
+        onPhoneWifi = {},
+        onOpenThrottleScreen = {},
+        onCloseThrottleSheet = {},
         onDistance = {},
         onTemperature = {},
         onOpenMap = {},
@@ -459,6 +528,7 @@ internal val NoSettingsActions =
         onCancelFormat = {},
         onApply = {},
         onDiscard = {},
+        onShowSkippedMessages = {},
     )
 
 @Composable
@@ -467,13 +537,13 @@ private fun SettingsPreview(state: SettingsUiState) {
 }
 
 // The whole tab, in one image each: taller than a phone, which scrolls.
-@Preview(widthDp = 411, heightDp = 1450)
+@Preview(widthDp = 411, heightDp = 1560)
 @Composable
 private fun SettingsConnectedDirtyPreview() {
     SettingsPreview(SampleSettings)
 }
 
-@Preview(widthDp = 411, heightDp = 1450)
+@Preview(widthDp = 411, heightDp = 1560)
 @Composable
 private fun SettingsNoDevicePreview() {
     SettingsPreview(
@@ -484,8 +554,16 @@ private fun SettingsNoDevicePreview() {
             sd = null,
             canFormatSd = false,
             prefs = PhonePrefsState(keepScreenOn = false, units = Units(Distance.FEET, Temperature.FAHRENHEIT)),
+            skippedMessages = false,
         ),
     )
+}
+
+// The phone box alone, with phone Wi-Fi on while Android throttles its scans.
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun SettingsPhoneWifiThrottledPreview() {
+    SettingsPreview(SampleSettings.copy(prefs = PhonePrefsState(phoneWifi = true), throttleNote = true))
 }
 
 @Preview(widthDp = 411, heightDp = 860)

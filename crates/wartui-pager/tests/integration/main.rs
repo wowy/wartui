@@ -12,6 +12,7 @@ mod map;
 mod pairing;
 mod screen;
 mod session;
+mod source;
 mod ui_state;
 mod upload;
 mod wording;

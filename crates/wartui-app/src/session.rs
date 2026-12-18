@@ -93,6 +93,10 @@ pub struct SessionConfig {
     pub wait_for_fix: bool,
     /// Whether each bridge frame is stored raw beside what it decoded to.
     pub record_raw: bool,
+    /// Whether the run power-cycles a node found deaf on a channel, once per node
+    /// ([`EngineConfig::recover_deaf`]). The Pager and the phone always do; `wartui run
+    /// --keep-deaf` does not.
+    pub recover_deaf: bool,
     /// The Wi-Fi networks never captured, as the settings hold them.
     pub excluded_ssids: Vec<String>,
     /// The GPS receiver's rate, in hertz: the bridge's and each one on a host port.
@@ -204,14 +208,19 @@ impl Session {
         for gps in &receivers {
             gps.want_rate(config.gps_rate_hz);
         }
-        let info =
-            CaptureInfo { notes: config.notes, simulated: config.test_data, link: config.link };
+        let info = CaptureInfo {
+            notes: config.notes,
+            simulated: config.test_data,
+            link: config.link,
+            recover_deaf: config.recover_deaf,
+        };
         let engine = FleetEngine::new(
             EngineConfig {
                 auto_start: true,
                 start_bluetooth: config.bluetooth,
                 wait_for_fix: config.wait_for_fix,
                 record_raw: config.record_raw,
+                recover_deaf: config.recover_deaf,
                 position: config.position,
                 excluded_ssids: excluded_ssid_bytes(&config.excluded_ssids).collect(),
                 gps_rate_hz: config.gps_rate_hz,

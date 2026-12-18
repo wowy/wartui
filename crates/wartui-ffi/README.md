@@ -18,6 +18,7 @@ rules as the terminal (`crates/wartui-app/src/view/mod.rs`).
 | `LogSink` | `logTo` |
 | | `LocationFeed`: `push`, `lost`, `wanted`, `nextWanted`, `state` |
 | | `HealthFeed`: `set` |
+| | `WifiFeed`: `push`, `report`, `scanning`, `nextScanning` |
 
 `linkUuids()` gives the link service's UUIDs. Both languages call the rule enum `Invalid`
 `BrokenRule`, since inside `SettingsException.Invalid` Kotlin would read `Invalid` as that variant
@@ -42,7 +43,7 @@ describes. `nextTrail` returns null once the app has shut down.
 
 | An app built on `WartuiApp` uses | It leaves to `WartuiApp` |
 |---|---|
-| `Radio` over its `RadioDriver`; `UsbPorts`, where the phone can be a USB host; `Settings.open` over its two stores; `LocationFeed`; `HealthFeed`; `logTo`; `linkUuids`; `maxFixAccuracyM` | The link, the captures, their exports and uploads, the updates, and saving the settings, through `SettingsIntent` |
+| `Radio` over its `RadioDriver`; `UsbPorts`, where the phone can be a USB host; `Settings.open` over its two stores; `LocationFeed`; `HealthFeed`; `WifiFeed`; `logTo`; `linkUuids`; `maxFixAccuracyM`; `sourceReportEveryMs` | The link, the captures, their exports and uploads, the updates, and saving the settings, through `SettingsIntent` |
 
 The binding carries nothing else beside the `testing` feature's seams (§ "Smoke tests").
 `AppConfig.capturesDir` holds every capture, `tempDir` is where an upload's parts are built, and
@@ -82,6 +83,33 @@ overlay off cancels it.
 | `keepProgress` | while a keep waits or runs: `on` of `of` requests, worded `waiting for a position`, with why the phone gives none, `starting` or `2 of 5`; show CANCEL then |
 | `keepTold` | how the last keep ended: refreshed, with the cells; canceled; failed, and why; no position within 2 minutes |
 | `stored` | what the phone holds: its cells and the oldest tile's age, read at start and after each fetch |
+
+Keeping the streets for offline use rides `MapModel.streets`, apart from the territories. The core
+plans and the phone downloads, since only MapLibre's `OfflineManager` fills the map's tile
+database. The phone sends `MapIntent.streets(on)` with its streets switch at start and on each
+change, `keepStreets(radius)` with a radius from `radii`, `cancelKeepStreets` for its CANCEL, and
+`streetsKeepShown(true)` while the streets' keep is on screen and `streetsKeepShown(false)` as it
+leaves; the core wants location meanwhile. With no position the press waits up to 2 minutes for
+one, as the territories' keep does. A press is refused while the streets are off or a keep waits
+or runs.
+
+While a keep runs, `order` says what to download: the box (`south`, `west`, `north`, `east`, never
+across the antimeridian), `minZoom` to `topZoom`, the `tiles` planned, at most `maxBytes` and at
+most `parallel` requests at once, as OpenFreeMap's terms allow one download. Report its progress
+with `streetsProgress(id, tiles, bytes)` and its end with `streetsEnded(id, end)`: `kept`,
+`capped` at `maxBytes`, or `failed` for the `network` or `storage`. A `capped` keep is worded from
+the last progress reported, so report the tiles kept before the end. A report with any other `id` is
+ignored. CANCEL and the streets turned off take the order out of the model: stop the download then,
+and report nothing. Send `streetsHeld` with what the phone holds, or `None` for nothing. The order's
+box is never logged.
+
+| Field | Value |
+|---|---|
+| `radii` | the three radii, each a `StreetsChoice`: its `label`, and the `estimate` around the phone now, `to zoom 13, 2,475 tiles, up to 50 MB` |
+| `progress` | while a keep waits or runs: `on` of `of` tiles, worded `waiting for a position`, with why the phone gives none, `starting` or `1,200 of 2,475 tiles, 18.3 MB`; show CANCEL then |
+| `told` | how the last keep ended: kept, stopped at the cap, canceled, failed and why, or no position within 2 minutes |
+| `held` | what the phone reports it holds: `streets kept for offline: 2,475 tiles to zoom 13, 31.2 MB` |
+| `order` | the download to run, while a keep runs |
 
 `WartuiApp.territoryCells(bounds, zoom)` reads what to draw: the held cells in view as `geojson`,
 a FeatureCollection a map source takes as it is, with how many `runs` and `cells` it holds, the
@@ -219,6 +247,12 @@ position, is refused for every site.
   milliseconds; where the platform stamps satellite time, give the wall clock less the fix's age.
   Mock fixes, and fixes without an accuracy or worse than `maxFixAccuracyM()`, are refused
   (`crates/wartui-core/src/feed.rs`).
+- **A Wi-Fi result is stamped on this device's clock too.** `WifiResult.heardAtMs` is the wall
+  clock less the result's age on the monotonic clock. Map the platform's security onto
+  `WifiSecurity`, the node's ladder, with a mode it lacks as `Undefined`. A BSSID that is no address
+  or a frequency in no band is counted `invalid`. `WartuiApp.start`'s `wifi` runs it with each
+  capture started after `SettingsIntent.SetPhoneWifi(true)`: scan while `scanning` is true, and
+  report the scanner's `SourceReport` at each change and at least every `sourceReportEveryMs()`.
 - **On Android, `altMsl` is `Location.getMslAltitudeMeters()`, API 34 and later.** Below it,
   leave `altMsl` out: `getAltitude()` is a height above the ellipsoid, not above sea level.
 - **With the phone's location in the chain, the device's receiver is a bonus.**

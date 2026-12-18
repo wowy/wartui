@@ -12,13 +12,14 @@
 //! | Home "Link" | the other link, as left and right do, saved at once | nothing |
 //! | Home "Pair device" | get the adapter ready, then pair | nothing |
 //! | Home "Start WiFi capture" or "Start WiFi + BT capture" | start, in that scan mode | nothing |
-//! | Home "Map" | the map of the position, from a GPS receiver on the USB-A port | nothing |
+//! | Home "Map" | get the Pager ready, then the map of the position, from a GPS receiver on the USB-A port | nothing |
 //! | Home "Captures" | open the captures, the cursor on the first row | nothing |
-//! | Readying the Bluetooth adapter | nothing | Home, with the adapter given back |
+//! | Home "Settings" | open the Pager's own settings, with no capture | nothing |
+//! | Readying the Bluetooth adapter, or the Pager for a USB capture or the Map | nothing | Home, with what was taken given back |
 //! | Pairing | nothing | Home, the pairing given up and the adapter given back |
 //! | Pairing, ended | Home, the adapter given back | Home, the adapter given back |
 //! | Pairing, ended with the pairing perhaps forgotten by the device | forget it here too and pair again | Home, the adapter given back |
-//! | Returning the Bluetooth adapter | nothing | nothing |
+//! | Returning the Bluetooth adapter, or the Pager's settings | nothing | nothing |
 //! | Connecting | nothing | Home, with the link closed |
 //! | Refused | nothing | Home |
 //! | Fleet | the selected node | the capture menu |
@@ -29,8 +30,9 @@
 //! | GPS | nothing | the capture menu |
 //! | Map, live | follow the position again | the capture menu, on Map |
 //! | Map, a finished capture | fit its whole trail | the capture's actions, on Map |
-//! | Map, from Home | follow the position again | Home, on Map, the receiver let go |
+//! | Map, from Home | follow the position again | Home, on Map, once the receiver is let go and the Pager's settings given back |
 //! | Settings | apply, then the menu | the menu, nothing applied |
+//! | Settings, from Home | save, then Home | Home, nothing applied |
 //! | Faults and notes | nothing | the capture menu |
 //! | Stop confirm | stop | the capture menu |
 //! | Stopping | nothing | nothing |
@@ -61,11 +63,19 @@
 //! WiFi capture, below the link, so one A starts a capture.
 //!
 //! On Settings, up and down move between rows and left and right step the row, as
-//! `wartui_app::settings::form::Form::step` does. The first row, `screen`, is the Pager's alone and
-//! so is no row of the shared form: the screen holds its edited value, and [`UiState::pager_screen`]
-//! the one in force, which `crate::steer` moves once an apply goes through. The GPS screen asks the
-//! session for the receiver's sky as it opens and stops asking as it closes ([`Effect::ShowSky`]),
-//! as the terminal's GPS modal does.
+//! `wartui_app::settings::form::Form::step` does. The first two rows, `screen` and `Pager Wi-Fi`,
+//! are the Pager's alone and so are no rows of the shared form: the screen holds their edited
+//! values. [`UiState::pager_screen`] holds the screen in force, which `crate::steer` moves once an
+//! apply goes through. `Pager Wi-Fi` is in force from the next capture's start, which reads it from
+//! the saved settings.
+//!
+//! **Home's Settings opens only the Pager's own rows** ([`settings_rows`]), since every other row
+//! needs a connected device. Both screens step a row with the same code. A from Home asks the
+//! loop to save the two rows ([`Effect::SaveOwnSettings`]): with no device to tell,
+//! `crate::steer::save_own` saves them and puts `screen` in force, by the rules an apply follows.
+//!
+//! The GPS screen asks the session for the receiver's sky as it opens and stops asking as it closes
+//! ([`Effect::ShowSky`]), as the terminal's GPS modal does.
 //!
 //! **The Map acts on releases and on time as well as presses** ([`UiState::on_input`],
 //! [`UiState::on_tick`]); every other screen acts on a press alone. Left and right pan on the
@@ -106,7 +116,7 @@ use wartui_app::capture::{CaptureRow, Exports};
 use wartui_app::follow::{Outcome, Report};
 use wartui_app::ops::{PairFailure, PairStep, Paired};
 use wartui_app::settings::form::{Form, Row};
-use wartui_app::settings::{Link, PagerScreen};
+use wartui_app::settings::{Link, PagerScreen, PagerWifiMode};
 use wartui_app::view::{PowerCycle, RateShown, View, receiver_rate};
 use wartui_bridge::ble::Advertiser;
 use wartui_core::engine::{NO_CARRIER, Snapshot, power_cycled_text};
@@ -119,21 +129,31 @@ use crate::capture::Summary;
 use crate::map::{Camera, Extent, LIVE_ZOOM, Pan, World};
 use crate::wording;
 
+/// What the screens that take and give back name: what the Pager lends wartui.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Borrow {
+    /// Its Bluetooth adapter, for a pairing or a Bluetooth capture.
+    Bluetooth,
+    /// Its settings alone, `pineapd`'s, for a USB capture, or whatever an earlier run left.
+    Settings,
+}
+
 /// The screen that is up.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Screen {
     /// At launch: pick the link, pair, start a capture, Wi-Fi only or with Bluetooth, open the
-    /// captures, or exit.
+    /// captures, open the Pager's own settings, or exit.
     Home {
         /// The item under the cursor, one of [`home_items`].
         cursor: HomeItem,
     },
-    /// The Pager's Bluetooth adapter is being taken, for a capture or a pairing.
-    Readying,
+    /// What a capture or a pairing borrows is being taken.
+    Readying(Borrow),
     /// Pairing with the device over Bluetooth.
     Pairing(PairPage),
-    /// The Pager's Bluetooth adapter is being given back. The loop reads no buttons meanwhile.
-    Returning,
+    /// What a capture or a pairing borrowed is being given back. The loop reads no buttons
+    /// meanwhile.
+    Returning(Borrow),
     /// Waiting for the device to announce itself.
     Connecting,
     /// The capture did not start.
@@ -173,9 +193,12 @@ pub enum Screen {
     Settings {
         /// The `screen` row: what the Pager's screen does once applied.
         screen: PagerScreen,
-        /// The rows every front end has.
-        form: Box<Form>,
-        /// The row under the cursor, an index into [`ROWS`].
+        /// The `Pager Wi-Fi` row: what the next capture takes from the Pager's own Wi-Fi radio.
+        wifi: PagerWifiMode,
+        /// The rows every front end has, or `None` when opened from Home: then only the Pager's own
+        /// rows show, since the rest need a connected device.
+        form: Option<Box<Form>>,
+        /// The row under the cursor, an index into [`settings_rows`].
         cursor: usize,
     },
     /// Every fault, then every note.
@@ -478,6 +501,10 @@ pub enum Effect {
     OpenSettings,
     /// Put the settings screen's rows in force and save them.
     Apply,
+    /// Open the Pager's own settings from Home, seeded from what is saved and in force.
+    OpenOwnSettings,
+    /// Save the Pager's own settings, opened from Home, and put `screen` in force.
+    SaveOwnSettings,
     /// Power-cycle the node in `slot`, labeled `label`.
     PowerCycle {
         /// The node's slot.
@@ -512,7 +539,8 @@ pub enum Effect {
     },
     /// Stop the capture and show its summary.
     StopCapture,
-    /// Map on Home is up: take `pineapd`'s GPS off the USB-A port and search it for a receiver.
+    /// Map on Home is picked: take `pineapd`'s GPS off the USB-A port, then put the Map up and
+    /// search the port for a receiver.
     OpenHomeMap,
     /// Map on Home is down: let go of its receiver, and give `pineapd` back.
     CloseHomeMap,
@@ -535,6 +563,8 @@ pub enum HomeItem {
     Map,
     /// Open the captures.
     Captures,
+    /// Open the Pager's own settings.
+    Settings,
     /// Exit.
     Exit,
 }
@@ -542,10 +572,10 @@ pub enum HomeItem {
 /// Home's items over `link`, in order. Only a Bluetooth link is paired.
 #[must_use]
 pub const fn home_items(link: Link) -> &'static [HomeItem] {
-    use HomeItem::{Captures, Exit, Link as LinkRow, Map, Pair, Wifi, WifiBluetooth};
+    use HomeItem::{Captures, Exit, Link as LinkRow, Map, Pair, Settings, Wifi, WifiBluetooth};
     match link {
-        Link::Usb => &[LinkRow, Wifi, WifiBluetooth, Map, Captures, Exit],
-        Link::Bluetooth => &[LinkRow, Pair, Wifi, WifiBluetooth, Map, Captures, Exit],
+        Link::Usb => &[LinkRow, Wifi, WifiBluetooth, Map, Captures, Settings, Exit],
+        Link::Bluetooth => &[LinkRow, Pair, Wifi, WifiBluetooth, Map, Captures, Settings, Exit],
     }
 }
 
@@ -593,14 +623,17 @@ pub const MENU_STOP: usize = 5;
 pub enum SettingsRow {
     /// What the Pager's screen does while wartui runs, which no other front end has.
     Screen,
+    /// What the next capture takes from the Pager's own Wi-Fi radio, which no other front end has.
+    Wifi,
     /// A row of the form every front end shares.
     Shared(Row),
 }
 
 /// The settings screen's rows, in order: the Pager's own first. The API keys and the excluded
 /// SSIDs are not shown: the form carries them through from its seed.
-pub const ROWS: [SettingsRow; 11] = [
+pub const ROWS: [SettingsRow; 12] = [
     SettingsRow::Screen,
+    SettingsRow::Wifi,
     SettingsRow::Shared(Row::Pool),
     SettingsRow::Shared(Row::Planner),
     SettingsRow::Shared(Row::SparseNodes),
@@ -612,6 +645,16 @@ pub const ROWS: [SettingsRow; 11] = [
     SettingsRow::Shared(Row::SdLog),
     SettingsRow::Shared(Row::SdSpeed),
 ];
+
+/// How many of [`ROWS`] are the Pager's own, the first ones: all Home's Settings shows.
+pub const OWN_ROWS: usize = 2;
+
+/// The settings screen's rows: every one of [`ROWS`] with a `device` connected, else the Pager's
+/// own.
+#[must_use]
+pub fn settings_rows(device: bool) -> &'static [SettingsRow] {
+    if device { &ROWS } else { &ROWS[..OWN_ROWS] }
+}
 
 /// How long a notice said on a capture screen stays up, by the view's clock.
 pub const NOTICE_MS: i64 = 10_000;
@@ -627,6 +670,8 @@ pub struct Notice {
     pub text: String,
     /// The view's clock when it was said, or `None` with no view.
     pub at_ms: Option<i64>,
+    /// How Home draws it. A capture screen draws every notice alike.
+    pub tone: Tone,
 }
 
 /// A page of lines under a title: what an upload or an export shows.
@@ -734,20 +779,32 @@ impl UiState {
         }
     }
 
-    /// Say `text`, at `now_ms` by the view's clock, or with no view.
+    /// Say `text`, at `now_ms` by the view's clock, or with no view, as [`Tone::Fault`]: on Home a
+    /// notice is why the last capture ended or did not start.
     pub fn say(&mut self, text: String, now_ms: Option<i64>) {
-        self.notice = Some(Notice { text, at_ms: now_ms });
+        self.say_in(text, now_ms, Tone::Fault);
+    }
+
+    /// Say `text`, at `now_ms` by the view's clock, or with no view, in `tone`.
+    pub fn say_in(&mut self, text: String, now_ms: Option<i64>, tone: Tone) {
+        self.notice = Some(Notice { text, at_ms: now_ms, tone });
     }
 
     /// The notice while it is up at `now_ms`, the view's clock, or `None` with no view.
     #[must_use]
     pub fn notice(&self, now_ms: Option<i64>) -> Option<&str> {
+        self.notice_in(now_ms).map(|(text, _)| text)
+    }
+
+    /// The notice while it is up at `now_ms`, as [`Self::notice`], with its tone.
+    #[must_use]
+    pub fn notice_in(&self, now_ms: Option<i64>) -> Option<(&str, Tone)> {
         let notice = self.notice.as_ref()?;
         let up = match (notice.at_ms, now_ms) {
             (Some(at), Some(now)) => now - at < NOTICE_MS,
             _ => true,
         };
-        up.then_some(notice.text.as_str())
+        up.then_some((notice.text.as_str(), notice.tone))
     }
 
     /// The capture started: the fleet, with nothing said and no answer shown yet.
@@ -766,13 +823,7 @@ impl UiState {
     /// Back to Home, saying `why`.
     pub fn home(&mut self, why: Option<String>) {
         self.screen = HOME_START;
-        self.notice = why.map(|text| Notice { text, at_ms: None });
-    }
-
-    /// Map on Home did not open, and why: Home, on Map.
-    pub fn home_map_refused(&mut self, why: String) {
-        self.screen = Screen::Home { cursor: HomeItem::Map };
-        self.notice = Some(Notice { text: why, at_ms: None });
+        self.notice = why.map(|text| Notice { text, at_ms: None, tone: Tone::Fault });
     }
 
     /// The pairing began this step. Nothing when no pairing is up.
@@ -855,7 +906,7 @@ impl UiState {
                 let cursor = *cursor;
                 return self.on_home(cursor, button);
             }
-            (Screen::Connecting | Screen::Readying, Buttons::B)
+            (Screen::Connecting | Screen::Readying(_), Buttons::B)
             | (Screen::Pairing(PairPage { end: None, .. }), Buttons::B) => {
                 self.home(None);
                 return Effect::CancelConnect;
@@ -1052,26 +1103,40 @@ impl UiState {
                 self.screen = Screen::Menu { cursor: MENU_GPS };
                 return Effect::ShowSky(false);
             }
-            (Screen::Settings { .. }, Buttons::A) => return Effect::Apply,
-            (Screen::Settings { .. }, Buttons::B) => Screen::Menu { cursor: MENU_SETTINGS },
-            (Screen::Settings { cursor, .. }, Buttons::UP | Buttons::DOWN) => {
+            (Screen::Settings { form, .. }, Buttons::A) => {
+                return if form.is_some() { Effect::Apply } else { Effect::SaveOwnSettings };
+            }
+            (Screen::Settings { form: Some(_), .. }, Buttons::B) => {
+                Screen::Menu { cursor: MENU_SETTINGS }
+            }
+            (Screen::Settings { form: None, .. }, Buttons::B) => {
+                Screen::Home { cursor: HomeItem::Settings }
+            }
+            (Screen::Settings { form, cursor, .. }, Buttons::UP | Buttons::DOWN) => {
+                let last = settings_rows(form.is_some()).len() - 1;
                 let moved = if button == Buttons::UP {
                     cursor.saturating_sub(1)
                 } else {
-                    (*cursor + 1).min(ROWS.len() - 1)
+                    (*cursor + 1).min(last)
                 };
                 let changed = moved != *cursor;
                 *cursor = moved;
                 return redraw_if(changed);
             }
-            (Screen::Settings { screen, form, cursor }, Buttons::LEFT | Buttons::RIGHT) => {
+            (Screen::Settings { screen, wifi, form, cursor }, Buttons::LEFT | Buttons::RIGHT) => {
                 let next = button == Buttons::RIGHT;
-                match ROWS.get(*cursor) {
+                match settings_rows(form.is_some()).get(*cursor) {
                     Some(SettingsRow::Screen) => {
                         *screen = step_pager_screen(*screen, next);
                         return Effect::Redraw;
                     }
+                    Some(SettingsRow::Wifi) => {
+                        *wifi = wifi.step(next);
+                        return Effect::Redraw;
+                    }
                     Some(&SettingsRow::Shared(row)) => {
+                        // Only a screen with a form lists a shared row.
+                        let Some(form) = form else { return Effect::None };
                         // A locked row steps nothing, so it draws nothing new.
                         let before = form.clone();
                         form.step(row, if next { 1 } else { -1 });
@@ -1272,13 +1337,18 @@ impl UiState {
     fn pick_home(&mut self, item: HomeItem) -> Effect {
         let (screen, effect) = match item {
             HomeItem::Link => return self.change_link(),
-            HomeItem::Pair => (Screen::Readying, Effect::Pair),
+            HomeItem::Pair => (Screen::Readying(Borrow::Bluetooth), Effect::Pair),
             HomeItem::Wifi | HomeItem::WifiBluetooth => {
                 let bluetooth = item == HomeItem::WifiBluetooth;
                 (Screen::Connecting, Effect::StartCapture { bluetooth })
             }
-            HomeItem::Map => (Screen::Map(Box::new(MapScreen::home())), Effect::OpenHomeMap),
-            HomeItem::Captures => return Effect::OpenCaptures { cursor: 0 },
+            HomeItem::Map => (Screen::Readying(Borrow::Settings), Effect::OpenHomeMap),
+            HomeItem::Captures => {
+                // Home's notice is Home's: the loop says what Captures needs once it is read.
+                self.notice = None;
+                return Effect::OpenCaptures { cursor: 0 };
+            }
+            HomeItem::Settings => return Effect::OpenOwnSettings,
             HomeItem::Exit => return Effect::Quit,
         };
         self.notice = None;

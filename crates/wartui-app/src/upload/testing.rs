@@ -8,7 +8,9 @@ use std::time::Duration;
 
 use wartui_core::export::ExportSummary;
 use wartui_core::position::{Fix, PositionSource};
-use wartui_core::record::{Observation, Origin, Record};
+use wartui_core::record::{
+    Observation, Origin, Record, SourceId, SourceKind, SourceRadio, SourceSeen,
+};
 use wartui_core::store::{CaptureInfo, Store, StoreConfig, UploadRecord, UploadSite};
 use wartui_proto::bus::{RecordKind, Slot};
 
@@ -45,6 +47,36 @@ pub fn sighting(bssid: [u8; 6], at_ms: i64, lat: Option<f64>) -> Record {
     })
 }
 
+/// The source [`phone_sighting`] names: a phone's Wi-Fi radio.
+pub const PHONE: SourceId = SourceId(2);
+
+/// [`PHONE`]'s `source` row.
+#[must_use]
+pub fn phone_source() -> Record {
+    Record::Source(SourceSeen {
+        id: PHONE,
+        kind: SourceKind::Phone,
+        radio: Some(SourceRadio::Wifi),
+        name: "example phone".to_owned(),
+        capabilities: "2.4;5;6".to_owned(),
+        at_ms: EPOCH_MS,
+    })
+}
+
+/// One Wi-Fi sighting of `bssid` that [`PHONE`] heard on 6 GHz channel 37, positioned when `lat`
+/// is given: a host source's row, with no slot and no node record.
+#[must_use]
+pub fn phone_sighting(bssid: [u8; 6], at_ms: i64, lat: Option<f64>) -> Record {
+    let mut record = sighting(bssid, at_ms, lat);
+    if let Record::Observation(obs) = &mut record {
+        obs.origin = Origin::Host(PHONE);
+        obs.channel = 37;
+        obs.freq_mhz = Some(6135);
+        obs.raw_body = None;
+    }
+    record
+}
+
 /// A capture at `dir/wartui.db` holding `records`.
 #[must_use]
 pub fn capture(dir: &Path, records: Vec<Record>) -> PathBuf {
@@ -68,7 +100,7 @@ pub fn dated_capture(dir: &Path, stamp: &str, records: Vec<Record>, simulated: b
 fn capture_at(path: PathBuf, records: Vec<Record>, simulated: bool) -> PathBuf {
     let mut config = StoreConfig::new(&path);
     config.batch_interval = Duration::from_millis(10);
-    let info = CaptureInfo { notes: None, simulated, link: None };
+    let info = CaptureInfo { notes: None, simulated, link: None, recover_deaf: false };
     let store = Store::create(&config, &info, EPOCH_MS).expect("creating the store");
     assert_eq!(store.submit(records), 0, "nothing should have been dropped");
     store.close();

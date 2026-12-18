@@ -103,3 +103,67 @@ nothing in 8,520 frames up to its unplug. The cause is not known.
 
 Five more USB captures of about 16 s each, started one after another on a link already up, showed no
 garbled frame on the phone's screen. Neither did one of 5 s, started 39 s after a fresh connect.
+
+## Phone Wi-Fi scans
+
+Measured on 2026-12-17 for #750, on the same Pixel 8 (`shiba`, Android 17, build
+`CP4A.261205.008.B2`) with the bench build, against a 10-node device over Bluetooth. Every capture
+was Wi-Fi only, with `phone Wi-Fi` on. The phone lay still on a desk and on AC power throughout. The
+figures come from the bench's `wifi` lines, one per results broadcast, and from the captures (`wartui
+analyze` and read-only queries). They are counts and ages, never networks.
+
+| Run | Throttling | Screen | Length | Scans a minute | Wartui's own | Gap between scans |
+|---|---|---|---|---|---|---|
+| a | on | on | 16 min | 8.5 | 1.9 | own every 32 s, the system's about every 7 s |
+| b | off | on | 10 min | 17.7 | 17.7 | 3.4 s, back to back |
+| c | off | off | 28 min | 15.8 | 15.8 | 3.8 s, back to back |
+
+| Run | Results a minute | 2.4 GHz | 5 GHz | 6 GHz | Age at arrival, p50 / p95 / max | Refused as stale |
+|---|---|---|---|---|---|---|
+| a | 397 | 2,720 | 3,420 | 269 | 95 / 171 / 253 ms | 0 |
+| b | 920 | 3,407 | 4,496 | 1,323 | 116 / 243 / 302 ms | 0 |
+| c | 847 | 8,811 | 10,988 | 3,594 | 636 / 667 / 780 ms | 0 |
+
+### Every result of a scan carries one stamp
+
+- **The results of one broadcast differ in age by 2 ms at most.** This phone stamps every result
+  when its scan ends, not when its channel was heard. The issue's worry, a long tri-band scan's
+  first channels arriving past 5 s, does not arise here.
+- **So a result's true heard time is uncertain by the scan's length**, about 3.4 s for a full
+  tri-band scan on this phone, and the stamp is that scan's end.
+- **No result arrived older than 0.8 s, so the feed keeps its 5 s limit** (`PHONE_WIFI_MAX_AGE`).
+- **With the screen off, results arrive about half a second later** (p50 636 ms against 116 ms),
+  and still nowhere near the limit.
+
+### Throttling
+
+- **Throttled, Wartui's own scans ran one every 32 s and none was refused.** No broadcast in any
+  run reported a failed scan except one in run c.
+- **With the screen on, the system scanned about every 7 s of its own accord**, and Wartui took
+  those too. Most of them skipped 6 GHz: only 31 of run a's 137 broadcasts held a 6 GHz result, 16
+  of them Wartui's own.
+- **With throttling off, Wartui scanned back to back**, each scan starting as the last one's
+  results arrived. Every scan covered all three bands, and the system's own scans stopped showing
+  separately. 6 GHz results rose from 17 a minute to 132.
+- **The rows a capture stores rose far less than the results.** The phone stored 81 rows a minute
+  in run a and 88 in run b. A network already recorded is held back for 60 s unless it comes in
+  markedly stronger (`docs/sources.md` § "Deduplication"), and the phone stood still. More scans pay
+  while moving, where each network is in range for seconds; no drive was benched.
+
+### What the phone adds
+
+- **Run a**: the phone recorded 125 networks, 12 of them at 6 GHz, which no node hears. 19 networks
+  were the phone's alone. Every phone row was placed, by the phone's location.
+- **Security agrees with the nodes'.** Of the 106 networks both the nodes and the phone heard in run
+  a, every one got the same `AuthMode` token from each.
+- **6 GHz is scanned on its preferred scanning channels only.** That is Android's rule for an
+  ordinary app (`ScanRequestProxy.startScan`), so a 6 GHz network on another channel may go
+  unheard.
+
+### Screen off
+
+- **Run c scanned steadily for 28 minutes with the screen off**, 15 or 16 scans every minute, with
+  no gap over 4.2 s.
+- **The phone was on AC power, so Android's deep idle never began.** Deep idle refuses a scan
+  (`WifiServiceImpl.startScan`), and an unplugged phone parked with its screen off enters it. This
+  bench does not measure how soon.

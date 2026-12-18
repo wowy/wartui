@@ -36,6 +36,19 @@
     <string name="confirm_yes">yes</string>
     <string name="confirm_no">no</string>
 
+    <!-- The answers to every message saying why, shown before Android's permission dialog. -->
+    <string name="permission_continue">continue</string>
+    <string name="permission_no_thanks">no thanks</string>
+
+    <!-- Why Wartui asks for location, shown before Android's dialog. -->
+    <string name="location_why">Wartui places each network a capture hears with the phone\'s location, and centers offline maps downloads on it. Choose precise: approximate gives it no position.</string>
+
+    <!-- Why Wartui asks for Bluetooth, shown before Android's dialog. -->
+    <string name="bluetooth_why">Wartui finds the device and links to it over Bluetooth, which Android asks about as Nearby devices. You may connect to the device over USB without it.</string>
+
+    <!-- Why Wartui asks for notifications, shown before Android's dialog. -->
+    <string name="notifications_why">Wartui shows a notification while a capture or an update runs, so you can see it and get back to it with the screen off.</string>
+
     <!-- The tabs. -->
     <string name="tab_device">Device</string>
     <string name="tab_scan">Scan</string>
@@ -81,8 +94,18 @@
     <string name="device_bluetooth_settings">BLUETOOTH SETTINGS</string>
     <!-- The connected device and its nodes. -->
     <string name="device_bonds">bonds %1$d of %2$d</string>
-    <string name="device_open_pairing">OPEN PAIRING</string>
+    <!-- The gear on the device's card, as a screen reader names it, and the sheet it opens. -->
+    <string name="device_settings">device settings</string>
+    <string name="device_settings_title">device settings</string>
+    <string name="device_allow_pairing">ALLOW A NEW PAIRING</string>
     <string name="device_pairing_open">PAIRING OPEN %1$d s</string>
+    <string name="device_pairing_explained">for 2 minutes, a phone or computer that is not paired yet may pair with this device</string>
+    <!-- In place of ALLOW A NEW PAIRING over Bluetooth, where this phone holds the device's one connection. -->
+    <string name="device_pairing_power_cycle">to allow a new pairing, disconnect this phone and power-cycle the device</string>
+    <!-- FORGET ALL PAIRINGS, below the pairing, and its confirmation's yes. The confirmation's lines are the app core's. -->
+    <string name="device_forget_pairings">FORGET ALL PAIRINGS</string>
+    <string name="device_forget_pairings_explained">every paired device must pair again</string>
+    <string name="device_forget_pairings_yes">FORGET ALL</string>
     <string name="device_power_cycle">POWER-CYCLE %1$s</string>
     <string name="device_power_cycle_confirm">Power-cycle %1$s? It goes off for a second, then boots again.</string>
     <string name="device_sightings">sightings %1$,d</string>
@@ -266,6 +289,17 @@
     <!-- The phone's own settings, which take effect at once. -->
     <string name="settings_keep_screen_on">keep screen on</string>
     <string name="settings_vibrate">vibrate on link drop</string>
+    <!-- The phone's own Wi-Fi scans as a capture's source, which the core reads at each Start. -->
+    <string name="settings_phone_wifi">phone Wi-Fi</string>
+    <string name="settings_phone_wifi_hint">Adds the networks the phone hears, 6 GHz included, to each capture. Holds from the next Start.</string>
+    <!-- Under the switch while it and Android's Wi-Fi scan throttling are both on. -->
+    <string name="settings_phone_wifi_throttled">Wi-Fi scan throttling is on: the phone scans about every 30 seconds</string>
+    <!-- The sheet that turning phone Wi-Fi on raises while Android throttles the scans. -->
+    <string name="throttle_line">Android lets Wartui scan Wi-Fi about 4 times every 2 minutes. At driving speed, it misses the networks between scans and places the rest less well. Turn off Wi-Fi scan throttling in Developer options, under Networking, and the phone scans as often as it can.</string>
+    <string name="throttle_hidden">Developer options show once you tap Build number 7 times in About phone.</string>
+    <string name="throttle_open_developer_options">OPEN DEVELOPER OPTIONS</string>
+    <string name="throttle_open_about_phone">OPEN ABOUT PHONE</string>
+    <string name="throttle_not_now">NOT NOW</string>
     <string name="settings_streets">streets on the map</string>
     <string name="settings_streets_summary">Street tiles load from OpenFreeMap, which sees roughly where the map is looking. Turning this off also deletes the streets saved on this phone.</string>
     <string name="settings_units">units</string>
@@ -276,6 +310,9 @@
     <string name="settings_map">map</string>
     <string name="settings_api_keys">api keys</string>
     <string name="settings_excluded">excluded ssids (%1$d)</string>
+    <!-- Clears every NO THANKS on a message that says why before Android's permission dialog. -->
+    <string name="settings_show_skipped">SHOW SKIPPED MESSAGES AGAIN</string>
+    <string name="settings_show_skipped_note">Messages you answered no thanks show again the next time Wartui asks.</string>
     <!-- The mark on a row that opens a page. -->
     <string name="settings_open_page">&gt;</string>
     <!-- The tab's buttons. -->
@@ -295,7 +332,7 @@
     <!-- CLEAR's confirmation, filled with a key's label: "Are you sure you want to clear the WiGLE token?" -->
     <string name="keys_clear_confirm">Are you sure you want to clear the %1$s?</string>
 
-    <!-- The map page: streets on the map (settings_streets), the saved streets' cap and size, and MapLibre's error lines. -->
+    <!-- The map page: streets on the map (settings_streets), the saved streets' cap and size, the streets' keep for offline, and MapLibre's error lines. -->
     <string name="map_title">map</string>
     <string name="map_cache">saved streets</string>
     <string name="map_cache_50">50 MB</string>
@@ -306,6 +343,8 @@
     <string name="map_saved">%1$.1f MB saved</string>
     <string name="map_saved_none">0 MB saved</string>
     <string name="map_clear">CLEAR</string>
+    <!-- The streets' keep for offline, under CLEAR: its label is map_keep, its button map_keep_refresh. -->
+    <string name="map_streets_keep_summary">REFRESH fetches the streets this far around the phone, to draw with no network: up to 3,000 tiles and 50 MB, with less detail the farther it reaches. Pressed again, it replaces them once the new ones are kept.</string>
     <string name="map_errors">map errors in the log</string>
     <string name="map_errors_summary">Adds MapLibre\'s error lines to the phone\'s log. They can name the street tiles that failed, which show roughly where the map was looking.</string>
     <!-- The map page's WDGWars territories box: its title, which also labels the layers sheet's switch, and the box's switch. -->

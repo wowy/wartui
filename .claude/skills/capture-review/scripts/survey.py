@@ -38,7 +38,7 @@ NOT_FAULTS = ("power_on", "external")
 
 # Mirrors store::SCHEMA_VERSION in crates/wartui-core/src/store.rs. The survey reads this shape
 # only, as the store does.
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 15
 
 # Mirrors plan::MAX_NODES in crates/wartui-proto/src/plan/mod.rs.
 MAX_NODES = 14
@@ -90,16 +90,29 @@ SCAN_CHANNELS = [
 # nodes.
 BUSY_FIVE_GHZ = [36, 44, 157, 100, 149, 153, 48, 40, 161, 112]
 
-# The channel groups the yield section splits a capture by, in print order.
+# The channel groups the yield section splits a capture by, in print order: the fleet's scan-table
+# channels. A source beside the nodes may hear 6 GHz, which the yield section counts beside them.
 GROUPS = ("2.4 GHz", "busy 5 GHz", "quiet 5 GHz")
 
-# The index into GROUPS of a row's `channel`, as SQL.
-GROUP_SQL = (f"CASE WHEN channel <= 14 THEN 0 WHEN channel IN "
-             f"({','.join(map(str, BUSY_FIVE_GHZ))}) THEN 1 ELSE 2 END")
+# Mirrors export::wifi_band in crates/wartui-core/src/export.rs: each band's center frequencies, in
+# MHz. A band is read from `freq_mhz`, since a 6 GHz channel number is also a 2.4 or 5 GHz one.
+GHZ2_4_MHZ = (2400, 2500)
+GHZ5_MHZ = (4900, 5900)
+GHZ6_MHZ = (5925, 7125)
 
-# The rows a group counts, as SQL: Wi-Fi sightings naming a scan-table channel. A beacon naming
-# any other number is in no group; the observations section flags those.
-GROUPED_SQL = f"kind='wifi' AND channel IN ({','.join(map(str, SCAN_CHANNELS))})"
+# The index into GROUPS of a row, read from its `freq_mhz`, as SQL.
+GROUP_SQL = (f"CASE WHEN freq_mhz BETWEEN {GHZ2_4_MHZ[0]} AND {GHZ2_4_MHZ[1]} THEN 0 "
+             f"WHEN freq_mhz IN ({','.join(str(5000 + 5 * c) for c in BUSY_FIVE_GHZ)}) THEN 1 "
+             "ELSE 2 END")
+
+# The rows a group counts, as SQL: Wi-Fi sightings on a scan-table channel at a 2.4 or 5 GHz
+# frequency, so a 6 GHz row whose number the table shares is in none. A beacon naming any other
+# number is in no group either; the observations section flags those.
+GROUPED_SQL = (f"kind='wifi' AND channel IN ({','.join(map(str, SCAN_CHANNELS))}) "
+               f"AND freq_mhz BETWEEN {GHZ2_4_MHZ[0]} AND {GHZ5_MHZ[1]}")
+
+# The 6 GHz rows the yield section counts beside the groups, as SQL.
+GHZ6_SQL = f"kind='wifi' AND freq_mhz BETWEEN {GHZ6_MHZ[0]} AND {GHZ6_MHZ[1]}"
 
 # The floor section's line between a weak decode and a strong one, in dBm. A healthy C5 decodes
 # down to about -92, so 30-70% of the networks it hears on a channel have their strongest
@@ -129,6 +142,10 @@ FEW_FRAMES = 50
 # dB for one node and channel.
 NF_RAISED_DB = 6
 
+# A restart this soon after a `power_cycle` row's `done` answer for its slot, in ms, is that cycle's.
+# The answer comes once the node is powered again, and its first heartbeat follows within a beat.
+CYCLE_RESTART_MS = 30_000
+
 # Mirrors node::ASSIGNED_BEAT_MS in crates/wartui-proto/src/node.rs. A listen row covers the
 # dwells since the node's previous heartbeat, so it spans the beat before its rx_at.
 ASSIGNED_BEAT_MS = 5000
@@ -139,7 +156,8 @@ FRAMES_DROP = 0.5
 
 
 def channel_group(channel):
-    """The index into GROUPS of `channel`."""
+    """The index into GROUPS of `channel`, a scan-table channel: from a node's assignment or listen
+    rows, or from a row GROUPED_SQL keeps, none of them 6 GHz."""
     if channel <= 14:
         return 0
     return 1 if channel in BUSY_FIVE_GHZ else 2
@@ -666,6 +684,15 @@ def heartbeats(db, ctx):
                 f"AS gap FROM heartbeat WHERE {node_sql} ORDER BY gap DESC LIMIT 10",
             )
     restarts = sorted(ctx.get("restarts", []))
+    # A restart a power-cycle answered for is that cycle's, named by who asked, not a fault.
+    cycled = []
+    for r in restarts:
+        reason = cycle_reason(ctx, r[1], r[0])
+        if reason is not None:
+            cycled.append(r)
+            why = "the run's, for a deaf channel" if reason == "deaf" else "the operator's"
+            print(f"  restart near {rel(r[0])}: {label(r[1])} power-cycled ({why})")
+    restarts = [r for r in restarts if r not in cycled]
     groups = []
     for r in restarts:
         if groups and r[0] - groups[-1][-1][0] <= 30_000:
@@ -1536,15 +1563,18 @@ def observations(db, ctx):
         flag("WARN", "decode", f"{mcast} wifi observations whose bssid has the multicast bit set",
              "SELECT hex(bssid), COUNT(*) FROM observation WHERE kind='wifi' AND "
              "instr('13579BDF', substr(hex(bssid), 2, 1)) > 0 GROUP BY 1")
-    off = db.q(f"SELECT channel, COUNT(*) FROM observation WHERE kind='wifi' AND channel NOT IN "
-               f"({','.join(map(str, SCAN_CHANNELS))}) GROUP BY 1")
+    # A node's rows only: a node tunes only the scan table, so a channel outside it is a decode
+    # to look at. A source beside the nodes hears what its radio hears, 6 GHz included.
+    off = db.q(f"SELECT channel, COUNT(*) FROM observation WHERE kind='wifi' AND slot IS NOT NULL "
+               f"AND channel NOT IN ({','.join(map(str, SCAN_CHANNELS))}) GROUP BY 1")
     if off:
         print("  channels outside the scan table: "
               + "  ".join(f"{c}:{n}" for c, n in off))
         flag("WARN", "decode",
-             f"{sum(n for _, n in off)} wifi observations on channels outside the scan table "
+             f"{sum(n for _, n in off)} node wifi observations on channels outside the scan table "
              f"{[c for c, _ in off]}",
-             "SELECT channel, slot, COUNT(*) FROM observation WHERE channel NOT IN (...) "
+             "SELECT channel, slot, COUNT(*) FROM observation WHERE slot IS NOT NULL "
+             "AND channel NOT IN (...) "
              "GROUP BY 1, 2")
 
     rev = db.one("SELECT COUNT(*) FROM (SELECT rx_at - LAG(rx_at) OVER (ORDER BY id) d "
@@ -1698,7 +1728,7 @@ def channel_yield(db, ctx):
                          f"WHERE {GROUPED_SQL} GROUP BY 1"))
     # One stored row, and so one channel. A node reports a network again only after a 5 dB gain
     # or a minute, so one row is not proof of one visit.
-    single = dict(db.q(f"SELECT {GROUP_SQL}, COUNT(*) FROM (SELECT bssid, MIN(channel) channel "
+    single = dict(db.q(f"SELECT {GROUP_SQL}, COUNT(*) FROM (SELECT bssid, MIN(freq_mhz) freq_mhz "
                        f"FROM observation WHERE {GROUPED_SQL} GROUP BY bssid "
                        "HAVING COUNT(*) = 1) GROUP BY 1"))
     time = radio_time(db, ctx)
@@ -1708,7 +1738,11 @@ def channel_yield(db, ctx):
         one = single.get(g, 0)
         print(f"  {title:<12} {pct(time[g], sum(time)):>10}  {n:>8} {pct(n, total):>7}  "
               f"{one:>8} {pct(one, n):>7}")
-    per = db.q("SELECT channel, COUNT(DISTINCT bssid) FROM observation WHERE kind='wifi' "
+    # No node tunes 6 GHz, so it has no radio time: only a source beside the nodes hears it.
+    six = db.one(f"SELECT COUNT(DISTINCT bssid) FROM observation WHERE {GHZ6_SQL}") or 0
+    if six:
+        print(f"  {'6 GHz':<12} {'-':>10}  {six:>8} {pct(six, total):>7}")
+    per = db.q(f"SELECT channel, COUNT(DISTINCT bssid) FROM observation WHERE {GROUPED_SQL} "
                "GROUP BY 1 ORDER BY 2 DESC")
     for g, title in enumerate(GROUPS):
         mine = [(c, n) for c, n in per if c in SCAN_CHANNELS and channel_group(c) == g]
@@ -1789,6 +1823,81 @@ def listen_tally(db):
             "nf": statistics.median_low(nf) if nf else None, "nf_max": highest.get((slot, channel)),
         }
     return out
+
+
+def power_cycles(db):
+    """Each `done` answer to a power-cycle, as (rx_at, slot, reason), oldest first."""
+    if "power_cycle" not in db.tables:
+        return []
+    return db.q("SELECT rx_at, slot, reason FROM power_cycle WHERE outcome = 'done' ORDER BY rx_at")
+
+
+def cycle_reason(ctx, slot, at):
+    """Who asked for the power-cycle `slot`'s restart at `at` came from, or None for a restart no
+    cycle explains."""
+    for rx, s, reason in ctx.get("power_cycles", []):
+        if s == slot and 0 <= at - rx <= CYCLE_RESTART_MS:
+            return reason
+    return None
+
+
+def tiers_text(tiers):
+    """The deaf judgement's tiers, as words: `frames` is 1,000 dwells and 50 frames, `few_frames`
+    2,000 dwells and 5 frames on a quiet channel."""
+    names = sorted({t.replace("_", " ") for t in tiers})
+    return f"{' and '.join(names)} tier" if names else "no tier recorded"
+
+
+def deaf(db, ctx):
+    """What the run judged deaf as it ran, and each power-cycle it or the operator asked for."""
+    section("deaf pairs and power-cycles")
+    recover = db.one("SELECT v FROM kv WHERE k = 'capture.recover_deaf'")
+    print(f"  recover deaf nodes: {recover if recover is not None else 'not recorded'}")
+    pairs = db.q("SELECT rx_at, slot, channel, dwells, frames, weakest_rssi, action, tier "
+                 "FROM deaf_pair ORDER BY rx_at")
+    cycles = db.q("SELECT rx_at, slot, outcome, reason FROM power_cycle ORDER BY rx_at")
+    if not pairs and not cycles:
+        print("  none judged deaf and none power-cycled")
+        return
+    for rx, slot, channel, dwells, frames, weakest, action, tier in pairs:
+        if not wanted(ctx, slot):
+            continue
+        weakest = "-" if weakest is None else f"{weakest} dBm"
+        print(f"  {rel(rx)}  {named(slot)} deaf on {channel} ({tiers_text([tier])}): weakest "
+              f"{weakest} over {dwells:,} dwells, {frames:,} frames; asked {action}")
+    for rx, slot, outcome, reason in cycles:
+        if wanted(ctx, slot):
+            print(f"  {rel(rx)}  {named(slot)} power-cycle {outcome} ({reason})")
+    asked = {(r[1], r[0]) for r in cycles if r[3] == "deaf" and r[2] == "done"}
+    for slot in sorted({s for s, _ in asked}):
+        cycled_at = min(rx for s, rx in asked if s == slot)
+        before = tiers_text(p[7] for p in pairs if p[1] == slot and p[0] <= cycled_at)
+        again = [p for p in pairs if p[1] == slot and p[0] > cycled_at]
+        if again:
+            channels = ", ".join(str(p[2]) for p in again)
+            flag("WARN", "floor",
+                 f"{named(slot)} deaf on {channels} ({tiers_text(p[7] for p in again)}) again "
+                 f"after the run's power-cycle at {rel(cycled_at)} ({before})",
+                 f"SELECT * FROM deaf_pair WHERE slot='{slot}'; "
+                 f"SELECT * FROM power_cycle WHERE slot='{slot}'")
+        else:
+            flag("INFO", "floor",
+                 f"{named(slot)} was power-cycled at {rel(cycled_at)} for a deaf channel "
+                 f"({before}) and was not judged deaf after it",
+                 f"SELECT * FROM deaf_pair WHERE slot='{slot}'")
+    failed = [c for c in cycles if c[3] == "deaf" and c[2] != "done"]
+    for rx, slot, outcome, _ in failed:
+        before = tiers_text(p[7] for p in pairs if p[1] == slot and p[0] <= rx)
+        flag("WARN", "floor",
+             f"{named(slot)} was not power-cycled for a deaf channel ({before}) at {rel(rx)}: "
+             f"{outcome}",
+             f"SELECT * FROM power_cycle WHERE slot='{slot}'")
+    kept = [p for p in pairs if p[6] == "none" and not any(s == p[1] for s, _ in asked)]
+    for rx, slot, channel, *_, tier in kept:
+        flag("WARN", "floor",
+             f"{named(slot)} judged deaf on {channel} ({tiers_text([tier])}) at {rel(rx)} and "
+             "left deaf",
+             f"SELECT * FROM deaf_pair WHERE slot='{slot}' AND channel={channel}")
 
 
 def listen_lives(db, ctx):
@@ -2123,6 +2232,13 @@ WEAK_RECALL = 0.70
 WEAK_UNION = 50
 SWING = 0.30
 
+# A channel whose holder read the networks both drives heard there this many dB weaker, at the
+# median, over at least WEAK_UNION of them, is flagged, unless either holder reads deaf. A loss in
+# front of the receiver (the antenna, its cable or its place) lowers every network's RSSI by the
+# same dB and leaves the decode floor where it was, so neither the deaf flag nor recall alone
+# names it. #788 found two slots 3 to 4 dB weak on 5 GHz that lost a fifth of their channels.
+RSSI_SHIFT_DB = 3
+
 ZERO_BSSID = b"\x00" * 6
 
 # The settings that decide how a drive was dealt, as kv keys and as printed.
@@ -2168,7 +2284,8 @@ class Capture:
                 self.stopped += dt
         # Over the networks the yield section counts: bssid -> Counter(channel -> rows), and
         # (slot, channel) -> the networks that slot heard on that channel.
-        # (slot, channel) -> bssid -> that slot's strongest RSSI of it there, for the floor.
+        # (slot, channel) -> bssid -> that slot's strongest RSSI of it there, for the floor and
+        # the RSSI shift.
         self.rows = defaultdict(Counter)
         self.heard = defaultdict(set)
         self.best = defaultdict(dict)
@@ -2243,6 +2360,12 @@ class Capture:
             return None, len(values)
         return low_share(values), len(values)
 
+    def holder_best(self, channel):
+        """bssid -> the strongest RSSI `channel`'s holder had of it there. The holder's own, not
+        the fleet's: on 2.4 GHz a neighbor hears the channel too."""
+        h = self.holder(channel)
+        return {} if h is None else self.best.get((h[0], channel), {})
+
     def per_dwell(self, channel):
         """The holder of `channel`'s frames per dwell there, from the listen rows, or None."""
         h = self.holder(channel)
@@ -2273,6 +2396,27 @@ def network_channels(a, b):
 
 def recall(found, union):
     return f"{found}/{union} {pct(found, union)}" if union else "-"
+
+
+def rssi_shift(mine, theirs, networks):
+    """The median of `mine` minus `theirs`, two bssid -> strongest RSSI maps, over the networks
+    of `networks` both hold, as (median or None, how many). Each drive's strongest against the
+    other's, so a drive that reports a network more often reads it a little stronger."""
+    both = mine.keys() & theirs.keys() & networks
+    if not both:
+        return None, 0
+    return statistics.median(mine[s] - theirs[s] for s in both), len(both)
+
+
+def shift_text(shift, n):
+    return "-" if shift is None or n < FLOOR_MIN_NETWORKS else f"{shift:+g}"
+
+
+def reads_deaf(c, channel):
+    """Whether `channel`'s holder on drive `c` reads deaf by the inferred floor share."""
+    h = c.holder(channel)
+    share = None if h is None else c.low(h[0], [channel])[0]
+    return share is not None and share < DEAF_SHARE
 
 
 def slot_text(a, b, slot):
@@ -2473,19 +2617,36 @@ def compare_channels(a, b, counts):
           f"(* other nodes together held it {MIXED_SHARE:.0%}+ of the time); = the same board, "
           f"alone, on both; <={FLOOR_DBM}: the share of the holder's networks there whose "
           f"strongest sighting is at or below {FLOOR_DBM} dBm, - under {FLOOR_MIN_NETWORKS} "
-          f"networks, near 0% from a deaf receiver")
+          f"networks, near 0% from a deaf receiver; dRSSI: the median of {a.name}'s holder's "
+          f"strongest RSSI minus {b.name}'s holder's over the networks both heard there, - "
+          f"under {FLOOR_MIN_NETWORKS}, below 0 when {a.name} heard them weaker")
     low = f"<={FLOOR_DBM}"
     print(f"  {'ch':>4} {'group':<11} {a.name + ' holder':<18} {b.name + ' holder':<18} "
           f"{'union':>5}  {a.name + ' found':>14}  {b.name + ' found':>14}  "
-          f"{low + ' ' + a.name:>7} {low + ' ' + b.name:>7}")
+          f"{low + ' ' + a.name:>7} {low + ' ' + b.name:>7} {'dRSSI':>5}")
     order = sorted(counts, key=lambda c: (channel_group(c), -counts[c][0], c))
     for c in order:
-        union, fa, fb, _ = counts[c]
+        union, fa, fb, networks = counts[c]
         same = "=" if same_board(a, b, c) else " "
+        shift, n = rssi_shift(a.holder_best(c), b.holder_best(c), networks)
         print(f"  {c:>4} {GROUPS[channel_group(c)]:<11} {a.holder_text(c):<18} "
               f"{b.holder_text(c):<18} {union:>5}  {recall(fa, union):>14}  "
-              f"{recall(fb, union):>14}  {a.low_text(c):>7} {b.low_text(c):>7} {same}")
+              f"{recall(fb, union):>14}  {a.low_text(c):>7} {b.low_text(c):>7} "
+              f"{shift_text(shift, n):>5} {same}")
         ha, hb = a.holder(c), b.holder(c)
+        # A holder that hears every network weaker by the same few dB decodes as far down as
+        # ever, so its floor share looks healthy while its channel loses the weak tail. A deaf
+        # holder is left to the floor flags: the few networks it hears can read stronger.
+        if (shift is not None and n >= WEAK_UNION and abs(shift) >= RSSI_SHIFT_DB and ha and hb
+                and not ha[3] and not hb[3] and not reads_deaf(a, c) and not reads_deaf(b, c)):
+            x, y = (a, b) if shift < 0 else (b, a)
+            flag("WARN", "rssi",
+                 f"channel {c}: {x.name}'s holder ({x.holder_text(c)}) read the {n} networks both "
+                 f"drives heard there {abs(shift):g} dB weaker at the median than {y.name}'s "
+                 f"({y.holder_text(c)}), and neither reads deaf: a loss in front of the receiver "
+                 "(the antenna, its cable or its place in the enclosure), or the mount",
+                 f"SELECT bssid, MAX(rssi) FROM observation WHERE channel={c} AND slot IS NOT "
+                 "NULL GROUP BY 1 -- on each capture, then join on bssid")
         # Measured: a holder that received under half the frames per dwell the other drive's
         # holder did on the same channel heard less of the air, whatever the networks were.
         pa, pb = a.per_dwell(c), b.per_dwell(c)
@@ -2533,7 +2694,8 @@ def compare_same_board(a, b, counts):
 def compare_boards(a, b, counts):
     section("boards")
     print("  a board's own recall over the channels it held, by band, per drive: only what its "
-          "slot heard on each")
+          "slot heard on each; dRSSI: the median of its slot's strongest RSSI minus the other "
+          "drive's holder's, over the networks both heard on those channels")
     # In slot order, A's boards first, then any board only B held.
     boards = []
     for c in (a, b):
@@ -2543,7 +2705,7 @@ def compare_boards(a, b, counts):
                 boards.append(mac)
     for mac in boards:
         parts = []
-        for c in (a, b):
+        for c, other in ((a, b), (b, a)):
             slot = next((s for s, m in c.boards.items() if m == mac), None)
             if slot is None:
                 parts.append(f"{c.name} -")
@@ -2557,7 +2719,17 @@ def compare_boards(a, b, counts):
                 low, heard = c.low(slot, mine)
                 if mine:
                     low_text = "" if low is None else f", {low:.0%} <={FLOOR_DBM}"
-                    bands.append(f"{title} GHz {recall(found, union)}{low_text} "
+                    # As the rssi flag does, leave out a channel either holder held mixed or
+                    # reads deaf on: a deaf holder's few networks read strong.
+                    fair = [ch for ch in mine if not reads_deaf(c, ch) and not reads_deaf(other, ch)
+                            and not c.holders[ch][2] and other.holder(ch) is not None
+                            and not other.holder(ch)[3]]
+                    diffs = [c.best[(slot, ch)][s] - other.holder_best(ch)[s] for ch in fair
+                             for s in (c.best.get((slot, ch), {}).keys()
+                                       & other.holder_best(ch).keys() & counts[ch][3])]
+                    shift_part = ("" if len(diffs) < FLOOR_MIN_NETWORKS else
+                                  f", dRSSI {statistics.median(diffs):+g}")
+                    bands.append(f"{title} GHz {recall(found, union)}{low_text}{shift_part} "
                                  f"({' '.join(map(str, mine))})")
                 if five and union >= WEAK_UNION and found < WEAK_RECALL * union:
                     # Few weak networks among the ones it did hear names the receiver's floor;
@@ -2628,6 +2800,8 @@ def main():
     ctx["supply_losses"] = supply_losses(db)
     ctx["supply_reported"] = bool(
         db.one("SELECT COUNT(*) FROM bridge_status WHERE supply_lost IS NOT NULL"))
+    # The power-cycles answered, read early so heartbeats() can name one as a restart's cause.
+    ctx["power_cycles"] = power_cycles(db)
     nodes(db, ctx)
     heartbeats(db, ctx)
     assignments(db, ctx)
@@ -2639,6 +2813,7 @@ def main():
     gps(db, ctx)
     channel_yield(db, ctx)
     floor(db, ctx)
+    deaf(db, ctx)
     raw_frames(db, ctx)
     uploads(db, ctx)
     if args.log:

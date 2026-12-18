@@ -36,10 +36,12 @@ import racing.deadbear.wartui.core.Stage
 import racing.deadbear.wartui.core.TextLine
 import racing.deadbear.wartui.core.Tone
 import racing.deadbear.wartui.core.WartuiIntent
+import racing.deadbear.wartui.platform.permissions.BluetoothPrompter
 import racing.deadbear.wartui.platform.permissions.Grant
 import racing.deadbear.wartui.platform.permissions.NotificationPrompter
 import racing.deadbear.wartui.platform.permissions.PermissionGate
 import racing.deadbear.wartui.platform.permissions.PermissionState
+import racing.deadbear.wartui.platform.permissions.SkippedMessages
 import racing.deadbear.wartui.platform.permissions.SystemPrompts
 import racing.deadbear.wartui.ui.device.DeviceViewModel
 
@@ -52,6 +54,10 @@ class UsbAutoConnectTest {
     @Mock private lateinit var ports: PortsSink
 
     @Mock private lateinit var core: AppCore
+
+    /** Read wherever a test taps FIND DEVICES or a device, which not every test does. */
+    @Mock(strictness = Mock.Strictness.LENIENT)
+    private lateinit var skipped: SkippedMessages
 
     private val attached = MutableStateFlow(emptyList<UsbBridge>())
 
@@ -298,11 +304,19 @@ class UsbAutoConnectTest {
             sent(0)
         }
 
-    /** The Device tab over [gate], with Bluetooth granted. */
+    /** The Device tab over [gate], with Bluetooth granted, so no test here reaches a permission message. */
     private fun viewModel(gate: UsbGate): DeviceViewModel {
         val permissions = mock<PermissionGate>()
         whenever(permissions.state).thenReturn(MutableStateFlow(PermissionState(Grant.Granted, Grant.NotAsked, Grant.NotAsked)))
-        return DeviceViewModel(core, permissions, NotificationPrompter(permissions), gate, mock())
+        whenever(skipped.skipped).thenReturn(MutableStateFlow(emptySet()))
+        return DeviceViewModel(
+            core,
+            permissions,
+            BluetoothPrompter(permissions, skipped),
+            NotificationPrompter(permissions, skipped),
+            gate,
+            mock(),
+        )
     }
 
     /** The operator makes [choice] on the Device tab while a granted device at launch is attached. */

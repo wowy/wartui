@@ -1,5 +1,5 @@
-//! The Bluetooth adapter borrowed and given back with real processes: a helper that outlives the
-//! app, and an app killed with `SIGKILL`.
+//! The Bluetooth adapter and `pineapd`'s settings borrowed and given back with real processes: a
+//! helper that outlives the app, an app killed with `SIGKILL`, and a helper killed the same way.
 //!
 //! **The processes are this test binary**, run again for one ignored test that plays the helper or
 //! the app and does nothing without its environment variable. The helper runs the real
@@ -19,9 +19,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use bt_hci_transport::{PacketToController, PacketToHost, ReadHciError, Transport};
+use wartui_app::settings::Link;
 use wartui_bridge::ble::BleTransport;
 use wartui_central::BondStore;
-use wartui_pager::adapter::{self, Host, KEY, Keeper, Opened, Opening, Purpose, Taking, Waits};
+use wartui_pager::adapter::{
+    self, Adapter, Host, KEY, Keeper, Lent, Opened, Opening, Purpose, Ready, Taking, Waits,
+};
 use wartui_pager::capture::{self, Borrowed};
 use wartui_pager::pineapd;
 use wartui_pager::shell::Shell;
@@ -35,14 +38,49 @@ const WITHIN: Duration = Duration::from_secs(20);
 
 /// A Pager made of files: `did` lists what was done, `bound` exists while btusb has the adapter,
 /// `pending` holds `blue5`'s uncommitted setting, `gps` holds `pineapd`'s once it is changed,
-/// `stuck` refuses every bind, `gps-stuck` refuses `pineapd`'s setting, and `slow` holds the
-/// give-back up.
+/// `bands` holds the 6 GHz radio's uncommitted bands, `stuck` refuses every bind, `gps-stuck`
+/// refuses `pineapd`'s setting, and `slow` holds the give-back up.
 struct Scratch(PathBuf);
+
+/// The bands of `wlan1mon`, the interface on the 6 GHz radio, in flash.
+const BANDS: &str = "2,5,6";
 
 impl Scratch {
     fn note(&self, line: &str) -> io::Result<()> {
         let file = OpenOptions::new().create(true).append(true).open(self.0.join("did"));
         writeln!(file?, "{line}")
+    }
+
+    /// `wlan1mon`'s bands as `uci get` reads them.
+    fn bands(&self) -> String {
+        fs::read_to_string(self.0.join("bands")).unwrap_or_else(|_| BANDS.to_owned())
+    }
+
+    /// What `pineapd`'s bands and `iw` answer `argv`, or `None` for a command of `blue5`'s.
+    fn radio(&self, argv: &[&str]) -> Option<io::Result<Option<String>>> {
+        let pending = self.0.join("bands");
+        let done = |result: io::Result<()>| Some(result.map(|()| Some(String::new())));
+        let text = match argv {
+            ["uci", "show", "pineapd"] => format!(
+                "pineapd.wlan1mon=interface\npineapd.wlan1mon.device='wlan1mon'\n\
+                 pineapd.wlan1mon.disable='0'\npineapd.wlan1mon.hop='1'\n\
+                 pineapd.wlan1mon.bands='{}'\n",
+                self.bands()
+            ),
+            ["iw", "dev", "wlan1mon", "info"] => "Interface wlan1mon\n\twiphy 1\n".to_owned(),
+            ["iw", "phy", "phy1", "channels"] => "Band 4:\n\t* 5955 MHz [1] \n".to_owned(),
+            ["uci", "changes", "pineapd"] => match fs::read_to_string(&pending) {
+                Ok(bands) => format!("pineapd.wlan1mon.bands='{bands}'\n"),
+                Err(_) => String::new(),
+            },
+            ["uci", "-q", "get", "pineapd.wlan1mon.bands"] => self.bands(),
+            ["uci", "set", set] if set.starts_with("pineapd.wlan1mon.bands=") => {
+                return done(fs::write(pending, set.rsplit('=').next().unwrap_or_default()));
+            }
+            ["uci", "revert", "pineapd.wlan1mon.bands"] => return done(fs::remove_file(pending)),
+            _ => return None,
+        };
+        Some(Ok(Some(text)))
     }
 }
 
@@ -56,6 +94,9 @@ impl Shell for Scratch {
                 Some(_) if self.0.join("gps-stuck").exists() => None,
                 Some(value) => fs::write(gps, value).map(|()| Some(String::new()))?,
             });
+        }
+        if let Some(answer) = self.radio(argv) {
+            return answer;
         }
         let pending = self.0.join("pending");
         let hci = fs::read_to_string(&pending);
@@ -108,7 +149,10 @@ impl Host for Scratch {
     }
 }
 
-/// A capture's take.
+/// A Bluetooth capture's.
+const BLUETOOTH: Purpose = Purpose::capture(Link::Bluetooth, false);
+
+/// A Bluetooth capture's take.
 const TAKEN: [&str; 8] = [
     "uci -q get blue5.main.hci",
     "uci changes blue5",
@@ -129,6 +173,61 @@ const GIVEN_BACK: [&str; 8] = [
     "uci set pineapd.@pineapd[0].pineapgps=1",
     "/etc/init.d/pineapd restart",
 ];
+
+/// A USB capture's take in 6 GHz only.
+const USB_TAKEN: [&str; 8] = [
+    "uci -q get pineapd.@pineapd[0].pineapgps",
+    "uci show pineapd",
+    "iw dev wlan1mon info",
+    "iw phy phy1 channels",
+    "uci changes pineapd",
+    "uci set pineapd.@pineapd[0].pineapgps=0",
+    "uci set pineapd.wlan1mon.bands=6",
+    "/etc/init.d/pineapd restart",
+];
+const USB_GIVEN_BACK: [&str; 5] = [
+    "uci set pineapd.@pineapd[0].pineapgps=1",
+    "uci changes pineapd",
+    "uci revert pineapd.wlan1mon.bands",
+    "uci -q get pineapd.wlan1mon.bands",
+    "/etc/init.d/pineapd restart",
+];
+
+/// What a USB capture in 6 GHz only takes and gives back.
+fn usb_taken_and_given_back() -> Vec<String> {
+    USB_TAKEN.iter().chain(&USB_GIVEN_BACK).map(|line| (*line).to_owned()).collect()
+}
+
+/// The adapter `ready` holds.
+fn opened(ready: Ready) -> Adapter {
+    match ready {
+        Ready::Adapter(adapter) => adapter,
+        Ready::Lent(_) => panic!("an adapter was asked for"),
+    }
+}
+
+/// What `ready` lends, with no adapter.
+fn lent(ready: Ready) -> Lent {
+    match ready {
+        Ready::Lent(lent) => lent,
+        Ready::Adapter(_) => panic!("no adapter was asked for"),
+    }
+}
+
+/// `pineapd`'s settings in `dir`, as they are: its GPS, and the 6 GHz radio's bands and whether
+/// they are pending.
+fn pineapd_in(dir: &Path) -> (String, String, bool) {
+    let gps = fs::read_to_string(dir.join("gps")).unwrap_or_else(|_| "1".to_owned());
+    let bands = Scratch(dir.to_path_buf()).bands();
+    (gps, bands, dir.join("bands").exists())
+}
+
+/// Kill the helper that last started in `dir`, with `SIGKILL`.
+fn kill_helper(dir: &Path) {
+    let pid = fs::read_to_string(dir.join("helper")).expect("its id");
+    let killed = Command::new("kill").args(["-KILL", pid.trim()]).status();
+    assert!(killed.expect("kill runs").success());
+}
 
 /// A fresh scratch Pager, its adapter with btusb.
 fn scratch() -> tempfile::TempDir {
@@ -225,6 +324,7 @@ fn until(what: &str, done: impl Fn() -> bool) {
 fn plays_the_helper() {
     let Some(dir) = std::env::var_os(SCRATCH).map(PathBuf::from) else { return };
     let mut says = OpenOptions::new().write(true).open("/dev/fd/3").expect("descriptor 3");
+    fs::write(dir.join("helper"), std::process::id().to_string()).expect("a file");
     let waits = Waits { lock: Duration::from_secs(5), bind: Duration::from_millis(300) };
     let journal = dir.join("journal");
     let mut input = BufReader::new(io::stdin());
@@ -237,9 +337,23 @@ fn plays_the_helper() {
 fn plays_the_app() {
     let Some(dir) = std::env::var_os(SCRATCH).map(PathBuf::from) else { return };
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build();
+    // Over USB in 6 GHz only when its directory says so.
+    let usb = dir.join("usb").exists();
+    let purpose = Purpose::capture(if usb { Link::Usb } else { Link::Bluetooth }, usb);
     runtime.expect("a runtime").block_on(async {
-        let mut taking = keeper(&dir, gone).take(Purpose::Capture);
-        let _adapter = taking.ready().await.expect("ready");
+        let mut taking = keeper(&dir, gone).take(purpose);
+        let ready = taking.ready().await.expect("ready");
+        if dir.join("signal").exists() {
+            // A stop signal's way out: the give-back is left to the helper, for the exit.
+            let borrowed = Some(Borrowed::Pineapd(Box::new(lent(ready))));
+            assert_eq!(capture::let_go(None, borrowed, true).await, None);
+            fs::write(dir.join("holding"), "").expect("a file");
+            while !dir.join("exit").exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            return;
+        }
+        let _ready = ready;
         fs::write(dir.join("holding"), "").expect("a file");
         std::future::pending::<()>().await;
     });
@@ -249,8 +363,8 @@ fn plays_the_app() {
 async fn adapter_helper_gives_back_when_the_capture_is_done() {
     let dir = scratch();
     let keeper = keeper(dir.path(), gone);
-    let mut taking = keeper.take(Purpose::Capture);
-    let adapter = taking.ready().await.expect("ready");
+    let mut taking = keeper.take(BLUETOOTH);
+    let adapter = opened(taking.ready().await.expect("ready"));
     assert_eq!(did(dir.path()), TAKEN);
     assert!(!keeper.abandoned(), "its helper lives");
 
@@ -276,7 +390,7 @@ async fn opening_forever(dir: &Path) -> (Keeper, Taking) {
         }
     };
     let keeper = keeper(dir, first_never);
-    let mut taking = keeper.take(Purpose::Capture);
+    let mut taking = keeper.take(BLUETOOTH);
     let deadline = Instant::now() + WITHIN;
     while !opening.load(Ordering::Relaxed) {
         assert!(Instant::now() < deadline, "the helper did not free the adapter in time");
@@ -296,16 +410,16 @@ async fn adapter_is_waited_for_when_this_run_still_gives_it_back() {
     assert_eq!(taking.cancel().await, Err(wording::ADAPTER_SLOW.to_owned()));
     tokio::time::resume();
 
-    let mut taking = keeper.take(Purpose::Capture);
+    let mut taking = keeper.take(BLUETOOTH);
     let waited = tokio::time::timeout(Duration::from_millis(300), taking.ready()).await;
     assert!(waited.is_err(), "it waits for its own helper");
     assert_eq!(did(dir.path()), TAKEN, "and takes nothing meanwhile");
     // Given up and started again, it still waits.
     assert_eq!(taking.cancel().await, Err(wording::ADAPTER_SLOW.to_owned()));
-    let mut taking = keeper.take(Purpose::Capture);
+    let mut taking = keeper.take(BLUETOOTH);
 
     fs::remove_file(dir.path().join("slow")).expect("removed");
-    let adapter = taking.ready().await.expect("ready, and nobody else blamed");
+    let adapter = opened(taking.ready().await.expect("ready, and nobody else blamed"));
     let twice = [taken_and_given_back(), TAKEN.map(str::to_owned).to_vec()].concat();
     assert_eq!(did(dir.path()), twice);
     assert_eq!(adapter.give_back().await, Ok(()));
@@ -315,8 +429,8 @@ async fn adapter_is_waited_for_when_this_run_still_gives_it_back() {
 async fn adapter_is_never_taken_when_the_take_is_given_up_while_another_wartui_has_it() {
     let dir = scratch();
     let other = keeper(dir.path(), gone);
-    let adapter = other.take(Purpose::Capture).ready().await.expect("ready");
-    let mut taking = keeper(dir.path(), gone).take(Purpose::Capture);
+    let adapter = opened(other.take(BLUETOOTH).ready().await.expect("ready"));
+    let mut taking = keeper(dir.path(), gone).take(BLUETOOTH);
     let waited = tokio::time::timeout(Duration::from_millis(300), taking.ready()).await;
     assert!(waited.is_err(), "it waits for the lock");
     let began = Instant::now();
@@ -324,7 +438,7 @@ async fn adapter_is_never_taken_when_the_take_is_given_up_while_another_wartui_h
     assert!(began.elapsed() < Duration::from_secs(1), "there is nothing to wait for");
 
     assert_eq!(adapter.give_back().await, Ok(()));
-    let adapter = other.take(Purpose::Capture).ready().await.expect("ready");
+    let adapter = opened(other.take(BLUETOOTH).ready().await.expect("ready"));
     let twice = [taken_and_given_back(), TAKEN.map(str::to_owned).to_vec()].concat();
     assert_eq!(did(dir.path()), twice, "the one given up took nothing");
     assert_eq!(adapter.give_back().await, Ok(()));
@@ -342,7 +456,7 @@ async fn adapter_helper_gives_back_when_the_take_is_canceled() {
 async fn adapter_helper_gives_back_when_the_adapter_does_not_open() {
     let dir = scratch();
     let fails = |_| -> Opening { Box::pin(async { Err("no firmware".to_owned()) }) };
-    let mut taking = keeper(dir.path(), fails).take(Purpose::Capture);
+    let mut taking = keeper(dir.path(), fails).take(BLUETOOTH);
     let why = taking.ready().await.err();
     assert_eq!(why.as_deref(), Some(wording::ADAPTER_NOT_TAKEN));
     assert_eq!(taking.cancel().await, Ok(()));
@@ -373,8 +487,8 @@ fn adapter_helper_gives_back_when_the_app_is_killed() {
 #[tokio::test]
 async fn adapter_is_left_to_the_helper_when_a_stop_signal_ends_the_run() {
     let dir = scratch();
-    let mut taking = keeper(dir.path(), gone).take(Purpose::Capture);
-    let adapter = taking.ready().await.expect("ready");
+    let mut taking = keeper(dir.path(), gone).take(BLUETOOTH);
+    let adapter = opened(taking.ready().await.expect("ready"));
     let borrowed = Some(Borrowed::Adapter(Box::new(adapter)));
 
     let began = Instant::now();
@@ -386,30 +500,171 @@ async fn adapter_is_left_to_the_helper_when_a_stop_signal_ends_the_run() {
 }
 
 #[tokio::test]
-async fn adapter_is_held_until_its_helper_is_done_when_a_stop_signal_ended_the_run() {
+async fn adapter_helper_takes_a_usb_capture_only_once_an_earlier_one_is_back() {
     let dir = scratch();
     let ended = keeper(dir.path(), gone);
-    assert!(!ended.held(), "nothing was ever taken");
-    let adapter = ended.take(Purpose::Capture).ready().await.expect("ready");
-    assert!(ended.held());
+    let adapter = opened(ended.take(BLUETOOTH).ready().await.expect("ready"));
     fs::write(dir.path().join("slow"), "").expect("a file");
     let borrowed = Some(Borrowed::Adapter(Box::new(adapter)));
     assert_eq!(capture::let_go(None, borrowed, true).await, None);
 
-    // As the app launched next sees it.
+    // As the app launched next takes for a USB capture.
     let next = keeper(dir.path(), gone);
-    assert!(next.held() && !next.abandoned(), "its helper still gives back");
+    assert!(!next.abandoned(), "its helper still gives back");
+    let mut taking = next.take(Purpose::capture(Link::Usb, false));
+    let waited = tokio::time::timeout(Duration::from_millis(300), taking.ready()).await;
+    assert!(waited.is_err(), "it waits for the lock");
     fs::remove_file(dir.path().join("slow")).expect("removed");
-    until("the give-back", || !next.held());
-    assert_eq!(did(dir.path()), taken_and_given_back(), "pineapd is back by then");
+    let lent = lent(taking.ready().await.expect("ready"));
+    // `pineapd` is back on the device's port before it is turned off again.
+    let gps =
+        ["uci -q get pineapd.@pineapd[0].pineapgps", "uci set pineapd.@pineapd[0].pineapgps=0"];
+    let usb = [&gps[..], &["/etc/init.d/pineapd restart"]].concat();
+    let want = [taken_and_given_back(), usb.iter().map(|line| (*line).to_owned()).collect()];
+    assert_eq!(did(dir.path()), want.concat());
+    assert_eq!(lent.give_back().await, Ok(()));
+}
+
+#[tokio::test]
+async fn adapter_helper_gives_pineapd_back_when_a_usb_capture_in_6_ghz_alone_is_done() {
+    let dir = scratch();
+    let keeper = keeper(dir.path(), |_| panic!("no adapter is opened"));
+    let lent = lent(keeper.take(Purpose::capture(Link::Usb, true)).ready().await.expect("ready"));
+    assert_eq!(did(dir.path()), USB_TAKEN);
+    assert_eq!(pineapd_in(dir.path()), ("0".to_owned(), "6".to_owned(), true));
+    assert!(dir.path().join("bound").exists(), "the adapter is untouched");
+
+    let borrowed = Some(Borrowed::Pineapd(Box::new(lent)));
+    assert_eq!(capture::let_go(None, borrowed, false).await, None);
+    assert_eq!(did(dir.path()), usb_taken_and_given_back());
+    assert_eq!(pineapd_in(dir.path()), ("1".to_owned(), BANDS.to_owned(), false));
+    assert_eq!(fs::read_to_string(dir.path().join("journal")).expect("the journal"), "");
+}
+
+#[tokio::test]
+async fn adapter_helper_gives_pineapd_gps_alone_back_when_home_map_closes() {
+    let dir = scratch();
+    let keeper = keeper(dir.path(), |_| panic!("no adapter is opened"));
+    let lent = lent(keeper.take(Purpose::HOME_MAP).ready().await.expect("ready"));
+    let taken = [
+        "uci -q get pineapd.@pineapd[0].pineapgps",
+        "uci set pineapd.@pineapd[0].pineapgps=0",
+        "/etc/init.d/pineapd restart",
+    ];
+    assert_eq!(did(dir.path()), taken);
+    // Its GPS alone: the bands stay as they are.
+    assert_eq!(pineapd_in(dir.path()), ("0".to_owned(), BANDS.to_owned(), false));
+    assert!(dir.path().join("bound").exists(), "the adapter is untouched");
+
+    // As Map on Home closes: the same give-back as a USB capture's.
+    let borrowed = Some(Borrowed::Pineapd(Box::new(lent)));
+    assert_eq!(capture::let_go(None, borrowed, false).await, None);
+    let given_back = ["uci set pineapd.@pineapd[0].pineapgps=1", "/etc/init.d/pineapd restart"];
+    assert_eq!(did(dir.path()), [&taken[..], &given_back[..]].concat());
+    assert_eq!(pineapd_in(dir.path()), ("1".to_owned(), BANDS.to_owned(), false));
+    assert_eq!(fs::read_to_string(dir.path().join("journal")).expect("the journal"), "");
+}
+
+#[test]
+fn adapter_helper_gives_pineapd_back_when_a_stop_signal_ends_a_usb_capture() {
+    // In an app process of its own, which exits: a helper left alive in this one would outlive
+    // every test, and macOS sets a pipe's close-on-exec only after creating it, so it could hold
+    // another test's helper's input open.
+    let dir = scratch();
+    for marker in ["usb", "signal"] {
+        fs::write(dir.path().join(marker), "").expect("a file");
+    }
+    let mut app = this_binary("adapter::plays_the_app", dir.path())
+        .and_then(|mut app| app.stdout(Stdio::null()).process_group(0).spawn())
+        .expect("the app");
+    until("the stop", || dir.path().join("holding").exists());
+    // The helper's input stays open with the app, as the device's port does.
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(did(dir.path()), USB_TAKEN, "nothing given back while the app lives");
+
+    fs::write(dir.path().join("exit"), "").expect("a file");
+    assert!(app.wait().expect("reaped").success(), "the app exits as a signal stop does");
+    until("the give-back", || {
+        fs::read_to_string(dir.path().join("journal")).is_ok_and(|text| text.is_empty())
+    });
+    assert_eq!(did(dir.path()), usb_taken_and_given_back());
+    assert_eq!(pineapd_in(dir.path()), ("1".to_owned(), BANDS.to_owned(), false));
+}
+
+#[tokio::test]
+async fn adapter_helper_gives_both_back_when_a_bluetooth_capture_in_6_ghz_alone_is_done() {
+    let dir = scratch();
+    let keeper = keeper(dir.path(), gone);
+    let ready = keeper.take(Purpose::capture(Link::Bluetooth, true)).ready().await;
+    let adapter = opened(ready.expect("ready"));
+    assert_eq!(pineapd_in(dir.path()), ("0".to_owned(), "6".to_owned(), true));
+    assert_eq!(adapter.give_back().await, Ok(()));
+    assert_eq!(pineapd_in(dir.path()), ("1".to_owned(), BANDS.to_owned(), false));
+    assert!(dir.path().join("bound").exists());
+    let done = did(dir.path());
+    let restarts = done.iter().filter(|line| *line == "/etc/init.d/pineapd restart").count();
+    assert_eq!(restarts, 2, "one each way: {done:?}");
+}
+
+#[test]
+fn adapter_helper_gives_pineapd_back_when_a_usb_app_is_killed() {
+    let dir = scratch();
+    fs::write(dir.path().join("usb"), "").expect("a file");
+    let mut app = this_binary("adapter::plays_the_app", dir.path())
+        .and_then(|mut app| app.stdout(Stdio::null()).process_group(0).spawn())
+        .expect("the app");
+    until("the take", || dir.path().join("holding").exists());
+    assert_eq!(did(dir.path()), USB_TAKEN);
+
+    let group = format!("-{}", app.id());
+    let killed = Command::new("kill").args(["-KILL", "--", &group]).status();
+    assert!(killed.expect("kill runs").success());
+    app.wait().expect("reaped");
+
+    until("the give-back", || {
+        fs::read_to_string(dir.path().join("journal")).is_ok_and(|text| text.is_empty())
+    });
+    assert_eq!(did(dir.path()), usb_taken_and_given_back());
+    assert_eq!(pineapd_in(dir.path()), ("1".to_owned(), BANDS.to_owned(), false));
+}
+
+#[tokio::test]
+async fn adapter_gives_pineapd_back_by_another_helper_when_its_own_is_killed() {
+    let dir = scratch();
+    let keeper = keeper(dir.path(), gone);
+    let lent = lent(keeper.take(Purpose::capture(Link::Usb, true)).ready().await.expect("ready"));
+    kill_helper(dir.path());
+    until("its death", || keeper.abandoned());
+    assert_eq!(pineapd_in(dir.path()), ("0".to_owned(), "6".to_owned(), true), "nothing back");
+
+    assert_eq!(lent.give_back().await, Ok(()));
+    assert!(!keeper.abandoned());
+    assert_eq!(pineapd_in(dir.path()), ("1".to_owned(), BANDS.to_owned(), false));
+}
+
+#[tokio::test]
+async fn adapter_gives_pineapd_back_at_the_next_launch_when_its_helper_and_app_are_killed() {
+    let dir = scratch();
+    let killed = keeper(dir.path(), gone);
+    let lent = lent(killed.take(Purpose::capture(Link::Usb, true)).ready().await.expect("ready"));
+    kill_helper(dir.path());
+    until("its death", || killed.abandoned());
+    // The app dies too: nothing of its own is given back.
+    lent.abandon();
+
+    let next = keeper(dir.path(), gone);
+    assert_eq!(next.recover().await, Ok(()));
+    assert!(!next.abandoned());
+    assert_eq!(pineapd_in(dir.path()), ("1".to_owned(), BANDS.to_owned(), false));
+    assert_eq!(did(dir.path()), usb_taken_and_given_back());
 }
 
 #[tokio::test]
 async fn adapter_is_tried_again_and_reported_when_it_does_not_go_back() {
     let dir = scratch();
     let keeper = keeper(dir.path(), gone);
-    let mut taking = keeper.take(Purpose::Capture);
-    let adapter = taking.ready().await.expect("ready");
+    let mut taking = keeper.take(BLUETOOTH);
+    let adapter = opened(taking.ready().await.expect("ready"));
     fs::write(dir.path().join("stuck"), "").expect("a file");
     let left = adapter.give_back().await;
     assert_eq!(left, Err(wording::ADAPTER_LEFT.to_owned()));
@@ -427,8 +682,8 @@ async fn adapter_is_tried_again_and_reported_when_it_does_not_go_back() {
 #[tokio::test]
 async fn adapter_leaves_pineapd_alone_when_taken_for_a_pairing() {
     let dir = scratch();
-    let mut taking = keeper(dir.path(), gone).take(Purpose::Pairing);
-    let adapter = taking.ready().await.expect("ready");
+    let mut taking = keeper(dir.path(), gone).take(Purpose::PAIRING);
+    let adapter = opened(taking.ready().await.expect("ready"));
     assert_eq!(adapter.give_back().await, Ok(()));
     let mut want = taken_and_given_back();
     want.retain(|line| !line.contains("pineapd"));
@@ -439,7 +694,7 @@ async fn adapter_leaves_pineapd_alone_when_taken_for_a_pairing() {
 async fn adapter_reports_pineapd_when_only_its_gps_does_not_go_back() {
     let dir = scratch();
     let keeper = keeper(dir.path(), gone);
-    let adapter = keeper.take(Purpose::Capture).ready().await.expect("ready");
+    let adapter = opened(keeper.take(BLUETOOTH).ready().await.expect("ready"));
     fs::write(dir.path().join("gps-stuck"), "").expect("a file");
     assert_eq!(adapter.give_back().await, Err(wording::PINEAPD_LEFT.to_owned()));
     assert!(keeper.abandoned(), "the record stays for the next run");
@@ -457,8 +712,12 @@ async fn adapter_names_the_failure_when_no_helper_starts() {
     let dir = scratch();
     let missing = || Ok(Command::new("/nonexistent/wartui-pager"));
     let keeper = Keeper::with(missing, dir.path().join("journal"), gone);
-    let mut taking = keeper.take(Purpose::Capture);
+    let mut taking = keeper.take(BLUETOOTH);
     assert_eq!(taking.ready().await.err().as_deref(), Some(wording::ADAPTER_NOT_TAKEN));
     assert_eq!(taking.cancel().await, Ok(()));
     assert!(did(dir.path()).is_empty());
+    // A USB capture's names no Bluetooth.
+    let mut taking = keeper.take(Purpose::capture(Link::Usb, false));
+    assert_eq!(taking.ready().await.err().as_deref(), Some(wording::SETTINGS_NOT_READY));
+    assert_eq!(taking.cancel().await, Ok(()));
 }

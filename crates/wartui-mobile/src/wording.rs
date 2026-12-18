@@ -3,8 +3,11 @@
 //!
 //! **Every `match` on a type the view carries names each variant, with no wildcard arm**, so a new
 //! `Fault`, `WriteFailure`, `StopReason`, `Note`, `LinkFaultKind`, `NodeStatus`, `Planning`,
-//! `ScanShown`, `FeedLoss`, `ShareShown`, `PowerCycle`, `SdShown`, `Constellation` or
-//! `DisconnectCause` fails to compile here until it is worded.
+//! `ScanShown`, `FeedLoss`, `ShareShown`, `PowerCycle`, `SdShown`, `Constellation`,
+//! `DisconnectCause`, `SourceKind` or `SourceState` fails to compile here until it is worded.
+//!
+//! **A source is named as the operator knows it**, "phone Wi-Fi", from its kind and radio alone:
+//! the view carries no name of its own, which can be an interface or a platform's API.
 //!
 //! The terminal's fixes name its commands. A phone's name the app and the device, and
 //! `wartui update-device` only where a computer is the remedy.
@@ -24,7 +27,8 @@ use wartui_app::ops::NotReady;
 use wartui_app::view::{
     Augmentation, FanShown, Fault, FirmwareShown, FixShown, HostShown, LinkFault, LinkFaultKind,
     NodeStatus, Note, Planning, PowerAnswered, PowerCycle, ReceiverPort, ReceiverStatus,
-    ReceiverSummary, RejectsFrom, ScanShown, SdShown, Severity, ShareShown, SkyView, View,
+    ReceiverSummary, RejectsFrom, ScanShown, SdShown, Severity, ShareShown, SkyView, SourceRow,
+    View, channel_numbers, listed_channels,
 };
 use wartui_bridge::reasons::{self, ANSWERED, NOT_ATTACHED};
 use wartui_bridge::{DisconnectCause, NOT_OPENED, PORT_FORBIDDEN, TransportError};
@@ -32,6 +36,8 @@ use wartui_core::engine::{StopReason, WriteFailure};
 use wartui_core::feed::FeedLoss;
 use wartui_core::nmea::Constellation;
 use wartui_core::position::PositionSource;
+use wartui_core::record::{SourceKind, SourceRadio};
+use wartui_core::source::SourceState;
 use wartui_core::space::{RESERVE, whole_mib};
 use wartui_proto::bus::Version;
 use wartui_proto::link::{
@@ -54,6 +60,10 @@ pub const NO_BRIDGE: &str = "no device";
 
 /// The link line and the Scan tab's headline while a link is open and the bridge has not answered.
 pub const CONNECTING: &str = "connecting to the device";
+
+/// The notice for an intent that needs a device, with none connected, and why FORGET ALL PAIRINGS
+/// is locked then.
+pub const CONNECT_FIRST: &str = "connect a device first";
 
 /// Why Start is locked before the bridge has announced itself.
 pub const NOT_ANSWERED: &str = "the device has not answered yet";
@@ -191,6 +201,9 @@ pub fn status(status: NodeStatus) -> String {
         NodeStatus::NoHeartbeat => "no heartbeat".to_owned(),
         NodeStatus::OffBus => "not found".to_owned(),
         NodeStatus::Stale => "stale".to_owned(),
+        NodeStatus::Deaf { channels } => {
+            format!("deaf on {}", listed_channels(&channel_numbers(channels)))
+        }
         NodeStatus::Rebooted { times } => format!("rebooted x{times}"),
         NodeStatus::Alive => "alive".to_owned(),
     }
@@ -343,6 +356,37 @@ pub const fn feed_loss(loss: FeedLoss) -> &'static str {
     }
 }
 
+/// What an operator calls a source beside the nodes: the receiver and its radio.
+#[must_use]
+pub const fn source_name(kind: SourceKind, radio: SourceRadio) -> &'static str {
+    match (kind, radio) {
+        (SourceKind::Fleet, _) => "nodes",
+        (SourceKind::Pager, SourceRadio::Wifi) => "Pager Wi-Fi",
+        (SourceKind::Pager, SourceRadio::Bluetooth) => "Pager Bluetooth",
+        (SourceKind::Phone, SourceRadio::Wifi) => "phone Wi-Fi",
+        (SourceKind::Phone, SourceRadio::Bluetooth) => "phone Bluetooth",
+        (SourceKind::Sim, SourceRadio::Wifi) => "simulated Wi-Fi",
+        (SourceKind::Sim, SourceRadio::Bluetooth) => "simulated Bluetooth",
+    }
+}
+
+/// A source beside the nodes: its name, then its sightings while it records, in `Ok`, or why it
+/// does not, in `Warning`, or `off`, in `Hint`, when it is not turned on. `phone Wi-Fi 1,204`,
+/// `phone Bluetooth not allowed`.
+#[must_use]
+pub fn source_line(source: &SourceRow) -> TextLine {
+    let (state, tone) = match source.state {
+        SourceState::Running => (thousands(source.recorded), Tone::Ok),
+        SourceState::Waiting => ("waiting".to_owned(), Tone::Warning),
+        SourceState::Silent => ("not answering".to_owned(), Tone::Warning),
+        SourceState::RadioOff => ("radio off".to_owned(), Tone::Warning),
+        SourceState::Refused => ("not allowed".to_owned(), Tone::Warning),
+        SourceState::Absent => ("no radio".to_owned(), Tone::Warning),
+        SourceState::Off => ("off".to_owned(), Tone::Hint),
+    };
+    TextLine::new(format!("{} {state}", source_name(source.kind, source.radio)), tone)
+}
+
 /// A fault, as the terminal's fault box words it, leading with what to do or what broke.
 #[must_use]
 pub fn fault(fault: &Fault) -> String {
@@ -396,6 +440,15 @@ pub fn fault(fault: &Fault) -> String {
             let times = if *times > 1 { format!(" (×{times})") } else { String::new() };
             format!("{node} restarted: {cause}{times}")
         }
+        Fault::StillDeaf { node, channels, cycled: true } => format!(
+            "{node} still deaf on {} after a power-cycle: tap {node} on the Device tab and \
+             POWER-CYCLE",
+            listed_channels(channels)
+        ),
+        Fault::StillDeaf { node, channels, cycled: false } => format!(
+            "{node} deaf on {}: tap {node} on the Device tab and POWER-CYCLE",
+            listed_channels(channels)
+        ),
     }
 }
 
@@ -435,6 +488,9 @@ pub fn note(note: &Note) -> String {
         }
         Note::BridgeMinorApart { bridge, host, older: End::Host } => {
             format!("update the app: device firmware {bridge} is newer than wartui {host}")
+        }
+        Note::DeafCycled { node, channels } => {
+            format!("{node} was deaf on {}; power-cycled", listed_channels(channels))
         }
     }
 }
@@ -689,7 +745,7 @@ pub(crate) fn said(said: Said, file: Option<&str>) -> TextLine {
         None => lead.to_owned(),
     };
     match said {
-        Said::NeedsBridge => TextLine::new("connect a device first", Tone::Warning),
+        Said::NeedsBridge => TextLine::new(CONNECT_FIRST, Tone::Warning),
         Said::StillConnecting => TextLine::new(NOT_ANSWERED, Tone::Warning),
         Said::BridgeConnected => {
             TextLine::new("a device is connected: disconnect it first", Tone::Warning)
@@ -717,8 +773,42 @@ pub const LINK_DOWN: &str = "link down";
 /// Why a node's power-cycle is locked on a device with no carrier.
 pub const NO_CARRIER: &str = "no node slots";
 
-/// Why `OpenPairing` is locked while the device holds no bond: its window is open already.
-pub const OPEN_UNTIL_BONDED: &str = "open until a host bonds";
+/// Why `OpenPairing` is locked while the device holds no bond: its pairing window is open
+/// already, until a phone or computer pairs.
+pub const OPEN_UNTIL_BONDED: &str = "open until a phone or computer pairs";
+
+/// FORGET ALL PAIRINGS' confirm: the question.
+pub const FORGET_CONFIRM: &str = "forget every pairing?";
+
+/// What follows FORGET ALL PAIRINGS over `over`, for its confirm under [`FORGET_CONFIRM`]. Over
+/// Bluetooth the device drops this phone's link, and the phone must forget the device before it
+/// can pair again.
+#[must_use]
+pub const fn forget_follows(over: LinkOver) -> &'static [&'static str] {
+    match over {
+        LinkOver::Bluetooth => &[
+            "this phone's link will end. to reconnect, forget the device in Bluetooth settings, \
+             then connect and accept the pairing request.",
+            "every other phone and computer must do the same.",
+        ],
+        LinkOver::Usb | LinkOver::Simulated => &[
+            "every phone and computer paired with this device, this one included, must forget it \
+             in its Bluetooth settings and pair again.",
+        ],
+    }
+}
+
+/// Why [`FORGOT`] is the fix once the device dropped this phone after FORGET ALL PAIRINGS.
+pub const FORGOT_ALL_DETAIL: &str =
+    "the device forgot every pairing, and takes a new one until a phone or computer pairs";
+
+/// The notice when a second status after FORGET ALL PAIRINGS, over USB or the simulator, still
+/// reads a pairing.
+pub const NOT_FORGOTTEN: &str = "the device still keeps a pairing: try again";
+
+/// The notice once the device reports every pairing forgotten, over USB or the simulator.
+pub const FORGOTTEN_ALL: &str = "every pairing forgotten: each phone and computer must forget the \
+                                 device in its Bluetooth settings and pair again";
 
 /// The notice for a `PowerCycle` of a slot that holds no node.
 pub const NO_NODE_IN_SLOT: &str = "no node in that slot";
@@ -781,8 +871,8 @@ pub fn refused_detail() -> [String; 2] {
     let minutes = PAIR_WINDOW_SECS / 60;
     [
         format!(
-            "power-cycle the device and connect within {minutes} minutes, or open pairing from a \
-             paired host"
+            "power-cycle the device and connect within {minutes} minutes, or open its pairing \
+             window from a phone or computer on its DATA port"
         ),
         "if this phone was paired before, forget the device in Bluetooth settings first".to_owned(),
     ]
@@ -807,7 +897,8 @@ pub fn phone_forgot_detail() -> String {
     let minutes = PAIR_WINDOW_SECS / 60;
     format!(
         "power-cycle the device, then tap TRY AGAIN within {minutes} minutes and accept the \
-         pairing request, or open pairing from a paired host first"
+         pairing request, or open its pairing window first from a phone or computer on its DATA \
+         port"
     )
 }
 
@@ -1000,11 +1091,12 @@ pub fn power_answered(answer: &PowerAnswered) -> TextLine {
     }
 }
 
-/// What the nodes line counts a node of `status` as: `ok` for an alive one, and `rebooted`
-/// whatever the count.
+/// What the nodes line counts a node of `status` as: `ok` for an alive one, and `rebooted` and
+/// `deaf` whatever the count or the channels.
 const fn counted_as(status: NodeStatus) -> &'static str {
     match status {
         NodeStatus::Alive => "ok",
+        NodeStatus::Deaf { .. } => "deaf",
         NodeStatus::Rebooted { .. } => "rebooted",
         NodeStatus::Starting => "starting",
         NodeStatus::Stale => "stale",
@@ -1016,8 +1108,9 @@ const fn counted_as(status: NodeStatus) -> &'static str {
 }
 
 /// The order the nodes line counts in.
-const COUNTED: [&str; 8] = [
+const COUNTED: [&str; 9] = [
     "ok",
+    "deaf",
     "rebooted",
     "starting",
     "stale",
@@ -1101,7 +1194,7 @@ mod tests {
     use std::io::ErrorKind;
 
     use wartui_app::view::SlotShown;
-    use wartui_proto::plan::ChannelPool;
+    use wartui_proto::plan::{ChannelPool, ChannelSet};
 
     use super::*;
 
@@ -1136,6 +1229,8 @@ mod tests {
             Fault::BridgeRestarted { cause: ResetCause::Watchdog },
             Fault::FanStopped { duty_pct: 60 },
             Fault::NodeRestarted { node: "N3".to_owned(), cause: ResetCause::Brownout, times: 2 },
+            Fault::StillDeaf { node: "N10".to_owned(), channels: vec![48, 64], cycled: true },
+            Fault::StillDeaf { node: "N10".to_owned(), channels: vec![48], cycled: false },
         ]
     }
 
@@ -1148,20 +1243,80 @@ mod tests {
             Note::WaitingOnPairing { notice: "pairing".to_owned() },
             Note::WaitingOnReady { notice: "waiting".to_owned() },
             Note::BridgeMinorApart { bridge: APART, host: BRIDGE_VERSION, older: End::Host },
+            Note::DeafCycled { node: "N10".to_owned(), channels: vec![48] },
         ]
     }
 
+    /// Channels 48 and 64, as a node deaf on them reports them.
+    const DEAF_ON: ChannelSet = {
+        let mut set = ChannelSet::empty();
+        if let Some(idx) = index_of(48) {
+            set.insert(idx);
+        }
+        if let Some(idx) = index_of(64) {
+            set.insert(idx);
+        }
+        set
+    };
+
     /// Every node status.
-    const EVERY_STATUS: [NodeStatus; 8] = [
+    const EVERY_STATUS: [NodeStatus; 9] = [
         NodeStatus::NeedsUpdate,
         NodeStatus::HostBehind,
         NodeStatus::Starting,
         NodeStatus::NoHeartbeat,
         NodeStatus::OffBus,
         NodeStatus::Stale,
+        NodeStatus::Deaf { channels: DEAF_ON },
         NodeStatus::Rebooted { times: 2 },
         NodeStatus::Alive,
     ];
+
+    /// Every state a source reports.
+    const EVERY_SOURCE_STATE: [SourceState; 7] = [
+        SourceState::Off,
+        SourceState::Running,
+        SourceState::Waiting,
+        SourceState::RadioOff,
+        SourceState::Refused,
+        SourceState::Absent,
+        SourceState::Silent,
+    ];
+
+    /// A source of `kind` hearing with `radio`, in `state`, 1,204 sightings recorded.
+    fn source(kind: SourceKind, radio: SourceRadio, state: SourceState) -> SourceRow {
+        SourceRow {
+            id: wartui_core::record::SourceId(2),
+            kind,
+            radio,
+            state,
+            recorded: 1_204,
+            lost: 0,
+            has_bluetooth: false,
+        }
+    }
+
+    #[test]
+    fn wording_names_source_and_tones_its_state_when_any_source_is_worded() {
+        let line = |radio, state| source_line(&source(SourceKind::Phone, radio, state));
+        assert_eq!(
+            line(SourceRadio::Wifi, SourceState::Running),
+            TextLine::new("phone Wi-Fi 1,204", Tone::Ok)
+        );
+        assert_eq!(
+            line(SourceRadio::Bluetooth, SourceState::Refused),
+            TextLine::new("phone Bluetooth not allowed", Tone::Warning)
+        );
+        assert_eq!(
+            line(SourceRadio::Wifi, SourceState::Off),
+            TextLine::new("phone Wi-Fi off", Tone::Hint)
+        );
+        // The radio is named once.
+        assert_eq!(
+            line(SourceRadio::Bluetooth, SourceState::RadioOff),
+            TextLine::new("phone Bluetooth radio off", Tone::Warning)
+        );
+    }
 
     /// A stack's words, which no line the phone shows may hold.
     const POISON: &str = "GATT status 257 CCCD D-Bus os error 16";
@@ -1191,7 +1346,7 @@ mod tests {
     }
 
     #[test]
-    fn wording_never_says_jargon_when_wording_any_fault_note_status_or_power_cycle() {
+    fn wording_never_says_jargon_when_wording_any_fault_note_status_power_cycle_or_source() {
         let mut texts: Vec<String> = every_fault().iter().map(fault).collect();
         texts.extend(every_note().iter().map(note));
         for status in EVERY_STATUS {
@@ -1200,7 +1355,13 @@ mod tests {
         }
         texts.push(status_counts(&EVERY_STATUS));
         texts.extend(COUNTED.map(str::to_owned));
-        texts.extend([REFUSED, MAY_HAVE_REFUSED].map(str::to_owned));
+        texts.extend([REFUSED, MAY_HAVE_REFUSED, OPEN_UNTIL_BONDED, LINK_DOWN].map(str::to_owned));
+        let forget =
+            [FORGET_CONFIRM, FORGOT_ALL_DETAIL, FORGOTTEN_ALL, NOT_FORGOTTEN, CONNECT_FIRST];
+        texts.extend(forget.map(str::to_owned));
+        for over in [LinkOver::Bluetooth, LinkOver::Usb, LinkOver::Simulated] {
+            texts.extend(forget_follows(over).iter().map(|line| (*line).to_owned()));
+        }
         texts.extend(refused_detail());
         let planning = [
             Planning::Shares { held: 2, of: 3 },
@@ -1225,10 +1386,35 @@ mod tests {
             let slot = SlotShown { index: 0x86, label: "N14".to_owned() };
             texts.push(power_answered(&PowerAnswered { id: 1, slot, outcome }).text);
         }
+        let kinds = [SourceKind::Fleet, SourceKind::Pager, SourceKind::Phone, SourceKind::Sim];
+        for kind in kinds {
+            for radio in [SourceRadio::Wifi, SourceRadio::Bluetooth] {
+                for state in EVERY_SOURCE_STATE {
+                    texts.push(source_line(&source(kind, radio, state)).text);
+                }
+            }
+        }
         for text in &texts {
             assert_eq!(jargon_in(text), None, "{text}");
         }
         assert_eq!(status_counts(&[NodeStatus::HostBehind; 3]), "3 newer firmware");
+    }
+
+    #[test]
+    fn wording_names_node_channels_and_remedy_when_node_is_deaf() {
+        assert_eq!(super::status(NodeStatus::Deaf { channels: DEAF_ON }), "deaf on 48, 64");
+        let still = Fault::StillDeaf { node: "N10".to_owned(), channels: vec![48], cycled: true };
+        assert_eq!(
+            fault(&still),
+            "N10 still deaf on 48 after a power-cycle: tap N10 on the Device tab and POWER-CYCLE"
+        );
+        let kept =
+            Fault::StillDeaf { node: "N12".to_owned(), channels: vec![48, 64], cycled: false };
+        assert_eq!(fault(&kept), "N12 deaf on 48, 64: tap N12 on the Device tab and POWER-CYCLE");
+        let cycled = Note::DeafCycled { node: "N10".to_owned(), channels: vec![48] };
+        assert_eq!(note(&cycled), "N10 was deaf on 48; power-cycled");
+        let statuses = [NodeStatus::Alive, NodeStatus::Deaf { channels: DEAF_ON }];
+        assert_eq!(status_counts(&statuses), "1 ok, 1 deaf");
     }
 
     #[test]
@@ -1568,6 +1754,38 @@ mod tests {
         texts.push(map::keep_progress(2, 5));
         texts.extend([None, Some(10_800)].map(|oldest| map::territory_stored(12_345, oldest)));
         texts.push(map::territory_stored(1, Some(30)));
+        for text in texts {
+            assert!(!text.is_empty());
+            assert_eq!(jargon_in(&text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn wording_never_says_jargon_when_wording_streets() {
+        use crate::map::StreetsHeld;
+
+        let mut texts: Vec<String> = [
+            map::STREETS_SIZE_LATER,
+            map::STREETS_CANCELED,
+            map::STREETS_NO_POSITION,
+            map::STREETS_UNFETCHED,
+            map::STREETS_UNSAVED,
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        texts.extend([map::streets_estimate(13, 2_475), map::streets_estimate(0, 1)]);
+        texts.push(map::streets_progress(1_200, 2_475, 18_300_000));
+        texts.extend([map::streets_capped(1_900, 2_475), map::streets_capped(0, 1)]);
+        for distance in [crate::settings::Distance::Feet, crate::settings::Distance::Meters] {
+            for radius in crate::map::KeepRadius::ALL {
+                let label = map::keep_radius(radius, distance);
+                texts.push(map::streets_kept(2_475, 13, &label));
+            }
+        }
+        for tiles in [1_200, 2_475] {
+            let held = StreetsHeld { tiles, of: 2_475, top_zoom: 13, bytes: 31_200_000 };
+            texts.push(map::streets_held(held));
+        }
         for text in texts {
             assert!(!text.is_empty());
             assert_eq!(jargon_in(&text), None, "{text}");

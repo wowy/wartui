@@ -31,7 +31,8 @@ air" have the detail. The phone app's UPDATE does the same, in the same order.
 | channels            | The Wi-Fi channels the device splits across its nodes: `all`, `us` or `eu`               |
 | share               | The channels one node holds                                                               |
 | DATA, POWER, QWIIC  | The device's ports, by their labels on the case                                           |
-| node state          | `alive`, `stale`, `not found`, `starting`, `no heartbeat`, `needs update`, `newer firmware` or `rebooted xN`; "Reading the node blocks" says what each means |
+| node state          | `alive`, `stale`, `not found`, `starting`, `no heartbeat`, `needs update`, `newer firmware`, `deaf on 48` or `rebooted xN`; "Reading the node blocks" says what each means |
+| source              | A receiver on the host beside the nodes, such as `phone Wi-Fi` or `Pager Bluetooth`; "Reading the node blocks" says what the footer shows of it |
 
 ## Commands
 
@@ -82,6 +83,7 @@ board, swapped while the device was off, and starts afresh.
 | `--gps-max-age S`       | `5`         | How old a fix may be before falling back               |
 | `--sim N`               | —           | Run fake nodes instead of a device; see below          |
 | `--record-raw`          | off         | Also keep the undecoded bytes of every frame           |
+| `--keep-deaf`           | off         | Never power-cycle a node deaf on a channel             |
 | `--notes TEXT`          | —           | A note about this run, stored with the capture         |
 | `--scan wifi\|wifi-bt`  | asked       | The scan type, which holds for the run; see below      |
 | `--config PATH`         | per-OS path | See "Config file"                                      |
@@ -168,8 +170,22 @@ error, led by the sightings and the rows they fold into and the files written,
 `written to 3 files:` and a line for each. Then come distinct Wi-Fi networks (per band) and
 Bluetooth devices, sightings of each, rows of each, sightings by position source, what each node
 heard, and the capture's span. These totals cover accepted Wi-Fi and BLE sightings, including those
-without a position. A capture made with `--sim` or `--lat`/`--lon` still exports, with a warning not
-to submit the export anywhere. A sighting whose stored kind is neither Wi-Fi nor BLE is left out,
+without a position. The bands are 2.4 and 5 GHz, then `6 GHz` and `other` only when a capture holds
+some: a source beside the nodes, such as a phone's Wi-Fi, can hear 6 GHz, and `other` counts
+networks heard with no known frequency. A capture with such a source adds a `sources` block after
+the nodes, the sightings each source heard, the nodes first:
+
+```
+  sources    nodes        wifi 3,900,112  ble 112,233
+             phone Wi-Fi  wifi 1,204
+```
+
+Every source competes for a network's row, so the strongest positioned sighting wins whoever heard
+it, and a network only a phone heard is exported like any other. A 6 GHz row's `Channel` is its own
+channel number and its `Frequency` its center, `37` and `6135`, as WiGLE's format defines them.
+
+A capture made with `--sim` or `--lat`/`--lon` still exports, with a warning not to submit the
+export anywhere. A sighting whose stored kind is neither Wi-Fi nor BLE is left out,
 and a note says how many. Wi-Fi sightings with zero, broadcast or multicast addresses are also left
 out and counted in a warning. They remain in the capture and count towards the upload cutoff, but not
 the totals above. Locally administered unicast Wi-Fi and BLE random addresses remain exportable.
@@ -971,7 +987,8 @@ takes the slot labels, `N1` to `N10` or `N14`; another name is refused with the 
 is refused before anything is sent. A node with its own USB plugged in stays powered through a cycle.
 When the device takes the node supply to be lost, or to have dipped, it switches every node off and
 powers them again one at a time, as it does at the end of `update-nodes`
-([`docs/node-bus.md`](../../docs/node-bus.md#on-the-carrier-board)). Otherwise nothing
+([`docs/node-bus.md`](../../docs/node-bus.md#on-the-carrier-board)). A run also power-cycles a
+node it finds deaf on a channel, once ("A node deaf on a channel"). Otherwise nothing
 power-cycles a node on its own. Once the supply has been lost or has dipped, `wartui status` prints a `supply` line after `fan`:
 `supply     lost 2×, last 1h 3m ago, for 2.1 s`, or `out now` in place of how long it lasted while
 no node has answered. The supply is back once a node answers. A loss from before the radio last
@@ -1719,6 +1736,7 @@ The state is spelled out as well, so color is never the only signal.
 | `no heartbeat`   | Seen, but has never completed a sweep                                                                                                |
 | `needs update`   | Runs an older major or minor of the node firmware, so wartui cannot read its frames; update it with `wartui update-nodes`            |
 | `newer firmware` | Runs a newer major or minor of the node firmware than this wartui drives; update wartui                                              |
+| `deaf on 48`     | Hears strong frames on those channels and misses weak ones until it restarts; see "A node deaf on a channel"                        |
 | `rebooted xN`    | Its heartbeat counter fell, or its epoch went to 0 while it held its slot's share, so it has forgotten it; the device sends it again |
 
 The channel lines' color shows where an assignment stands
@@ -1749,6 +1767,24 @@ there is room, each channel's number is written downward under its bar, hundreds
 narrow screen, one row names each band's first channel, and the last where its label has room
 beside the band's. Channel 14 is not charted, since no setting holds it, and neither is Bluetooth,
 which has no channel.
+
+A capture can take sightings from receivers on the host beside the nodes, such as a phone's or the
+Pager's radios ([docs/sources.md](../../docs/sources.md)). Their sightings count in the big
+figures, and the footer gives them a line under its totals, which the grid gives up a row for:
+`simulated Wi-Fi 1,204 · simulated Bluetooth off` under `--sim`. Each names the receiver and its
+radio, then its sightings in green while it records, or in yellow why it does not:
+
+| State                        | Meaning                                                   |
+|------------------------------|-----------------------------------------------------------|
+| `waiting`                    | The platform is holding its scans back for now            |
+| `not answering`              | It has said nothing for a while                           |
+| `radio off`                  | Its radio, or a service its scan needs, is off            |
+| `not allowed`                | The platform refused it, as with a permission not granted |
+| `no radio`                   | The host has no such radio                                |
+| `off`                        | Not turned on, or not wanted by this run; plain           |
+
+With only the nodes scanning there is no such line, and the screen is as above. `--sim` runs a
+simulated Wi-Fi source and a Bluetooth one beside its nodes, the Bluetooth one `off` in a Wi-Fi run.
 
 The firmware is its version. A node on an older version than this build's adds an arrow and this
 build's version: `v0.1.2 ↑v0.1.3`. A different patch is still driven; an older major or minor is
@@ -1860,10 +1896,46 @@ The footer shows faults only once they happen, so a clean run has a clean footer
 - **`fan stopped at 40%: unplugged or stalled`**: the device read no tach pulse over a whole second
   at 20 % or more, where the fan always turns. Check the fan header. Below 20 % nothing is raised,
   since the fan may stop there by design.
+- **`N10 deaf on 48; select it and press p to power-cycle it`**: a node is deaf on those channels
+  and the run left it so: `--keep-deaf`, or the device could not switch its power. **`N10 still
+  deaf on 48 after a power-cycle; select it and press p`** is a node deaf again after the run's one
+  power-cycle. See "A node deaf on a channel".
+- **`N10 was deaf on 48; power-cycled`**, a line of its own below the totals: the run power-cycled
+  a deaf node and it came back hearing. Not a fault.
 - **`N3 restarted: brownout`**, with `(×3)` after repeats: a node restarted during the run for a
   fault, and the line stays for the run. `brownout` means check that node's supply; `software`, `watchdog` or `lockup` is the
   firmware; `unknown` is a cause this build cannot name. A power-on or a reset over USB is not
   shown.
+
+### A node deaf on a channel
+
+A node can start deaf on a channel: it hears strong frames there and misses weak ones until it
+restarts, so the capture loses that channel's distant networks. A run judges each node's channels
+from the counts it reports, and a node's block reads `deaf on 48` once one is judged deaf.
+
+| A channel is judged once it has | Deaf when its weakest frame is            |
+|---------------------------------|-------------------------------------------|
+| 1,000 dwells and 50 frames      | −85 dBm or stronger on 5 GHz, −91 on 2.4  |
+| 2,000 dwells and 5 frames       | −85 dBm or stronger on 5 GHz, −91 on 2.4  |
+
+A channel that hears no frame is never judged, and a quiet one is judged at 2,000 dwells. On real
+drives a deaf channel is caught 4 to 11 minutes in, and a quiet one on a node holding eight
+channels in about 34.
+
+A run with its scan started power-cycles a deaf node once, which cures it almost every time. The
+node's channels go unswept for a few seconds and the device deals them again twice. The footer
+then reads `N10 was deaf on 48; power-cycled`. A node deaf again after it gets no second cycle:
+the footer reads `N10 still deaf on 48 after a power-cycle; select it and press p`. A device with
+no node slots cannot switch node power, so it leaves a deaf node as it is.
+
+`wartui run --keep-deaf` leaves a deaf node as it is, for a bench that measures deaf nodes. The
+block still reads `deaf on 48`, and the footer `N10 deaf on 48; select it and press p to
+power-cycle it`. The Pager and the phone always power-cycle a deaf node once.
+
+The capture keeps a `deaf_pair` row for each channel judged deaf, its `tier` naming the row of the
+table that judged it (`frames` or `few_frames`), and a `power_cycle` row for each power-cycle the
+device answered, with who asked: `deaf` for the run, `operator` for `p`.
+`capture.recover_deaf` says whether the run power-cycled deaf nodes.
 
 ## The Bluetooth link
 
@@ -2372,6 +2444,7 @@ The capture records the host build and its settings in SQLite metadata:
 | `capture.bus_version` | The node-bus version the host understands |
 | `capture.rows_write_failed` | Rows lost to failed writes, written as the capture ends, and only when there were any. A disk still full then cannot keep it, nor the capture's end time |
 | `capture.rows_queue_dropped` | Rows dropped because the write queue was full, 0 included. Written with `capture.rows_write_failed` and never without it; the two add up to every row lost |
+| `capture.recover_deaf` | `true` when the run power-cycles a node deaf on a channel, `false` under `--keep-deaf` |
 | `capture.ended_by` | Why wartui ended the capture itself: `low_space` or `disk_full`, written as the capture ends. Absent means unknown: a quit, a closed link, a capture cut off, or a disk still full then |
 | `capture.settings.initial` | Initial host settings, normalized by the engine |
 | `capture.settings.NNN` | Runtime's first settings snapshot and subsequent changes, in capture order |

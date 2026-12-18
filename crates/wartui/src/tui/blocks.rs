@@ -23,7 +23,10 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Padding, Paragraph};
 use tui_scrollview::{ScrollView, ScrollViewState, ScrollbarVisibility};
-use wartui_app::view::{FirmwareShown, NodeRow, NodeStatus, Severity, ShareShown, View};
+use wartui_app::view::{
+    FirmwareShown, NodeRow, NodeStatus, Severity, ShareShown, View, channel_numbers,
+    listed_channels,
+};
 use wartui_proto::plan::ChannelSet;
 
 use super::format::channel_set;
@@ -368,7 +371,8 @@ fn version_label(firmware: Option<&FirmwareShown>) -> String {
 ///
 /// `stale`: sightings arrive, heartbeats do not. The device deals it no share. This
 /// differs from silence, which has other causes. `not found`: the device's `Status` shows the
-/// node's slot absent, so the node lost power, crashed or was unplugged.
+/// node's slot absent, so the node lost power, crashed or was unplugged. `deaf on 48`: the node
+/// hears strong frames on 48 and misses weak ones until it restarts.
 fn status_word(status: NodeStatus) -> String {
     match status {
         NodeStatus::NeedsUpdate => "needs update".to_owned(),
@@ -377,6 +381,9 @@ fn status_word(status: NodeStatus) -> String {
         NodeStatus::NoHeartbeat => "no heartbeat".to_owned(),
         NodeStatus::OffBus => "not found".to_owned(),
         NodeStatus::Stale => "stale".to_owned(),
+        NodeStatus::Deaf { channels } => {
+            format!("deaf on {}", listed_channels(&channel_numbers(channels)))
+        }
         NodeStatus::Rebooted { times } => format!("rebooted x{times}"),
         NodeStatus::Alive => "alive".to_owned(),
     }
@@ -421,10 +428,10 @@ mod tests {
     use wartui_app::settings::Settings;
     use wartui_core::engine::{NodeView, Snapshot};
     use wartui_proto::bus::{
-        Board, Capabilities, DieTemp, NODE_VERSION, NodeBoard, Slot, Vdd, Version,
+        Board, Capabilities, DieTemp, ListenChannel, NODE_VERSION, NodeBoard, Slot, Vdd, Version,
     };
     use wartui_proto::fleet::ScanMode;
-    use wartui_proto::plan::ChannelPool;
+    use wartui_proto::plan::{ChannelPool, index_of};
 
     use super::*;
     use crate::tui::draw;
@@ -1004,6 +1011,35 @@ mod tests {
         assert_eq!(state_fg(rebooted, "rebooted x1"), Some(Color::Cyan));
     }
 
+    /// `channels` as a set.
+    fn deaf_on(channels: &[u8]) -> ChannelSet {
+        let mut set = ChannelSet::empty();
+        for &channel in channels {
+            set.insert(index_of(channel).expect("in the table"));
+        }
+        set
+    }
+
+    #[test]
+    fn blocks_say_deaf_on_its_channels_when_power_cycled_node_is_deaf_again() {
+        // Deaf comes ahead of the restart its power-cycle caused, and warns.
+        let mut deaf = node(0x84, 1, true);
+        for channel in [48, 64] {
+            let heard = ListenChannel {
+                channel,
+                dwells: 1_000,
+                frames: 60,
+                beacons: 0,
+                weakest_rssi: Some(-80),
+                noise_floor_min: None,
+                noise_floor_max: None,
+            };
+            deaf.state.deaf.add(&heard);
+        }
+        assert_eq!(node_state(&deaf), ("deaf on 48, 64".to_owned(), Severity::Warning));
+        assert_eq!(state_fg(deaf, "deaf on 48, 64"), Some(Color::Yellow));
+    }
+
     #[test]
     fn blocks_never_say_jargon_when_wording_any_node_status_or_detail_line() {
         let statuses = [
@@ -1013,6 +1049,7 @@ mod tests {
             NodeStatus::NoHeartbeat,
             NodeStatus::OffBus,
             NodeStatus::Stale,
+            NodeStatus::Deaf { channels: deaf_on(&[48, 64]) },
             NodeStatus::Rebooted { times: 2 },
             NodeStatus::Alive,
         ];

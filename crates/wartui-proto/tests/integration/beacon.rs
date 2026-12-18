@@ -29,7 +29,18 @@ fn wpa(akms: &[u8]) -> Vec<u8> {
     out
 }
 
-fn suites(oui: &[u8], akms: &[u8]) -> Vec<u8> {
+/// An RSN element body like [`rsn`]'s whose AKM suites are whole selectors, for a key
+/// management defined under another OUI than `00-0F-AC`.
+fn rsn_selectors(akms: &[[u8; 4]]) -> Vec<u8> {
+    selectors(&[0x00, 0x0F, 0xAC], akms)
+}
+
+fn suites(oui: &[u8; 3], akms: &[u8]) -> Vec<u8> {
+    let akms: Vec<[u8; 4]> = akms.iter().map(|&akm| [oui[0], oui[1], oui[2], akm]).collect();
+    selectors(oui, &akms)
+}
+
+fn selectors(oui: &[u8; 3], akms: &[[u8; 4]]) -> Vec<u8> {
     let mut out = vec![0x01, 0x00];
     out.extend_from_slice(oui);
     out.push(4); // group cipher: CCMP
@@ -37,9 +48,8 @@ fn suites(oui: &[u8], akms: &[u8]) -> Vec<u8> {
     out.extend_from_slice(oui);
     out.push(4); // pairwise: CCMP
     out.extend_from_slice(&u16::try_from(akms.len()).expect("few AKMs").to_le_bytes());
-    for &akm in akms {
-        out.extend_from_slice(oui);
-        out.push(akm);
+    for akm in akms {
+        out.extend_from_slice(akm);
     }
     out.extend_from_slice(&0u16.to_le_bytes()); // RSN capabilities
     out
@@ -84,6 +94,43 @@ fn beacon_parser_classifies_network_as_open_when_no_privacy_or_ciphers_present()
 fn beacon_parser_classifies_network_as_wep_when_privacy_set_without_ciphers() {
     // Nothing else can explain an encrypted network that names no suite.
     assert_eq!(security_of(&ie(0, b"old")), Security::Wep);
+
+    // Only an RSN or WPA element moves it off WEP, not any other element.
+    let mut ies = ie(0, b"old");
+    ies.extend_from_slice(&ie(3, &[6]));
+    ies.extend_from_slice(&ie(61, &[6, 0, 0, 0, 0, 0]));
+    assert_eq!(security_of(&ies), Security::Wep);
+}
+
+#[test]
+fn beacon_parser_classifies_network_as_undefined_when_rsn_names_only_fils() {
+    // FILS-SHA256 and FILS-SHA384 have no `AuthMode` token. The host sources give
+    // `[UNDEFINED]` for such a mode, and an RSN element rules WEP out.
+    assert_eq!(security_of(&ie(48, &rsn(&[14]))), Security::Undefined);
+    assert_eq!(security_of(&ie(48, &rsn(&[14, 15]))), Security::Undefined);
+}
+
+#[test]
+fn beacon_parser_classifies_network_as_undefined_when_rsn_names_only_dpp() {
+    // DPP's AKM is the Wi-Fi Alliance's `50-6F-9A:2`, outside `00-0F-AC`, and has
+    // no `AuthMode` token.
+    let dpp = [0x50, 0x6F, 0x9A, 2];
+    assert_eq!(security_of(&ie(48, &rsn_selectors(&[dpp]))), Security::Undefined);
+}
+
+#[test]
+fn beacon_parser_classifies_network_as_undefined_when_rsn_names_unknown_suite() {
+    // A suite the parser does not read says nothing about the network but that it
+    // is not WEP.
+    assert_eq!(security_of(&ie(48, &rsn(&[0xEE]))), Security::Undefined);
+    let vendor = [0x02, 0x00, 0x00, 1];
+    assert_eq!(security_of(&ie(48, &rsn_selectors(&[vendor]))), Security::Undefined);
+}
+
+#[test]
+fn beacon_parser_classifies_network_as_undefined_when_wpa_names_no_known_akm() {
+    // The WPA element rules WEP out as the RSN one does.
+    assert_eq!(security_of(&ie(221, &wpa(&[0xEE]))), Security::Undefined);
 }
 
 #[test]
@@ -136,6 +183,97 @@ fn beacon_parser_classifies_network_as_undefined_when_given_unmapped_akm_suite()
     // `default`. Reproducing the gap is deliberate: the column is a contract
     // with an exporter, not a description of the network.
     assert_eq!(security_of(&ie(48, &rsn(&[18]))), Security::Undefined);
+}
+
+#[test]
+fn beacon_parser_classifies_network_as_wpa2_enterprise_when_rsn_names_ft_8021x() {
+    // AKM 3, FT over 802.1X.
+    assert_eq!(security_of(&ie(48, &rsn(&[3]))), Security::Wpa2Enterprise);
+}
+
+#[test]
+fn beacon_parser_classifies_network_as_wpa2_psk_when_rsn_names_ft_psk() {
+    // AKM 4, FT over PSK.
+    assert_eq!(security_of(&ie(48, &rsn(&[4]))), Security::Wpa2Psk);
+}
+
+#[test]
+fn beacon_parser_classifies_network_as_wpa2_enterprise_when_rsn_names_suite_b() {
+    // AKM 11, 802.1X Suite B.
+    assert_eq!(security_of(&ie(48, &rsn(&[11]))), Security::Wpa2Enterprise);
+}
+
+#[test]
+fn beacon_parser_classifies_network_as_wpa2_enterprise_when_rsn_names_suite_b_192() {
+    // AKM 12, 802.1X Suite B 192-bit.
+    assert_eq!(security_of(&ie(48, &rsn(&[12]))), Security::Wpa2Enterprise);
+}
+
+#[test]
+fn beacon_parser_classifies_network_as_wpa2_enterprise_when_rsn_names_ft_8021x_sha384() {
+    // AKM 13, FT over 802.1X with SHA-384.
+    assert_eq!(security_of(&ie(48, &rsn(&[13]))), Security::Wpa2Enterprise);
+}
+
+#[test]
+fn beacon_parser_classifies_network_as_wpa2_psk_when_rsn_names_ft_psk_sha384() {
+    // AKM 19, FT over PSK with SHA-384.
+    assert_eq!(security_of(&ie(48, &rsn(&[19]))), Security::Wpa2Psk);
+}
+
+#[test]
+fn beacon_parser_classifies_network_as_wpa2_psk_when_rsn_names_psk_sha384() {
+    // AKM 20, PSK with SHA-384.
+    assert_eq!(security_of(&ie(48, &rsn(&[20]))), Security::Wpa2Psk);
+}
+
+#[test]
+fn beacon_parser_classifies_network_as_wpa2_enterprise_when_rsn_names_ft_8021x_sha384_unrestricted()
+{
+    // AKM 22, FT over 802.1X with SHA-384, unrestricted.
+    assert_eq!(security_of(&ie(48, &rsn(&[22]))), Security::Wpa2Enterprise);
+}
+
+#[test]
+fn beacon_parser_classifies_network_as_wpa2_enterprise_when_rsn_names_8021x_sha384() {
+    // AKM 23, 802.1X with SHA-384.
+    assert_eq!(security_of(&ie(48, &rsn(&[23]))), Security::Wpa2Enterprise);
+}
+
+#[test]
+fn beacon_parser_classifies_network_as_wpa3_psk_when_rsn_names_sae_ext_key() {
+    // AKM 24, SAE with a group-dependent hash.
+    assert_eq!(security_of(&ie(48, &rsn(&[24]))), Security::Wpa3Psk);
+}
+
+#[test]
+fn beacon_parser_classifies_network_as_wpa3_psk_when_rsn_names_ft_sae_ext_key() {
+    // AKM 25, FT over SAE with a group-dependent hash.
+    assert_eq!(security_of(&ie(48, &rsn(&[25]))), Security::Wpa3Psk);
+}
+
+#[test]
+fn beacon_parser_classifies_network_as_wpa2_wpa3_psk_when_rsn_names_sae_ext_key_beside_psk() {
+    // SAE-EXT-KEY beside PSK is a transition network, as SAE beside PSK is.
+    assert_eq!(security_of(&ie(48, &rsn(&[2, 24]))), Security::Wpa2Wpa3Psk);
+}
+
+#[test]
+fn beacon_parser_classifies_network_as_wpa2_wpa3_psk_when_rsn_names_psk_sae_and_sae_ext_key() {
+    // A Wi-Fi 7 transition access point names all three.
+    assert_eq!(security_of(&ie(48, &rsn(&[2, 8, 24]))), Security::Wpa2Wpa3Psk);
+}
+
+#[test]
+fn beacon_parser_classifies_network_as_wpa2_psk_when_rsn_names_ft_psk_beside_psk() {
+    // FT-PSK adds no rung to plain PSK.
+    assert_eq!(security_of(&ie(48, &rsn(&[2, 4]))), Security::Wpa2Psk);
+}
+
+#[test]
+fn beacon_parser_classifies_network_as_wpa2_enterprise_when_rsn_names_ft_8021x_beside_psk() {
+    // 802.1X outranks PSK, FT-802.1X as AKM 1 does.
+    assert_eq!(security_of(&ie(48, &rsn(&[2, 3]))), Security::Wpa2Enterprise);
 }
 
 #[test]
@@ -372,8 +510,8 @@ fn beacon_parser_handles_corrupt_suite_count_without_overrunning_when_parsing_rs
     let mut body = vec![0x01, 0x00, 0x00, 0x0F, 0xAC, 4];
     body.extend_from_slice(&4000u16.to_le_bytes());
     let ap = parse_mgmt(&beacon(&ie(48, &body)), -50, 6).expect("still a beacon");
-    // No AKM was readable, so only the privacy bit remains to go on.
-    assert_eq!(ap.security, Security::Wep);
+    // An RSN element arrived, though no AKM was readable, so the network is not WEP.
+    assert_eq!(ap.security, Security::Undefined);
 }
 
 #[test]
