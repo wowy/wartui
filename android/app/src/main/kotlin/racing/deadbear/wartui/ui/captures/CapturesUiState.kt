@@ -151,13 +151,9 @@ sealed interface UploadStage {
         val needsKeys: Boolean,
     ) : UploadStage
 
-    /**
-     * Being sent. [sent] once every site has its data: the sheet may then close, and the upload
-     * ends on a notice. Until then it cannot be put away.
-     */
+    /** Being sent. The sheet cannot be put away until it ends. */
     data class Uploading(
         val progress: List<SiteProgress>,
-        val sent: Boolean,
     ) : UploadStage
 
     /** Ended: each site's outcome. */

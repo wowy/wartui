@@ -197,7 +197,7 @@ class CapturesViewModel(
     /** STOP: the upload ends before its next capture. */
     fun stopUpload() = send(CapturesIntent.StopUpload)
 
-    /** CLOSE on an ended job, on a sent upload, or on the save's or the share's line. */
+    /** CLOSE on an ended job, or on the save's or the share's line. */
     fun dismissJob() {
         local.update { it.copy(told = null) }
         send(CapturesIntent.DismissJob)
@@ -415,7 +415,7 @@ private fun job(
 
         is JobModel.UploadRefused -> upload(UploadStage.UploadRefused(job.lines, job.needsKeys))
 
-        is JobModel.Uploading -> upload(UploadStage.Uploading(job.progress, job.sent))
+        is JobModel.Uploading -> upload(UploadStage.Uploading(job.progress))
 
         is JobModel.Uploaded -> upload(UploadStage.Uploaded(job.outcome))
 

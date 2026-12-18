@@ -2,16 +2,17 @@
 //! a delete, a share and an upload. Every upload goes to a local listener, and the site a test
 //! does not use is `NOWHERE`.
 
-use std::net::TcpListener;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use tokio::time::timeout;
 use wartui_app::capture;
 use wartui_app::settings::ApiKeys;
 use wartui_app::upload::Endpoints;
-use wartui_app::upload::testing::{dated_capture, serve_once, serve_routed, serve_wdgwars};
+use wartui_app::upload::testing::{dated_capture, serve_once};
 
 use wartui_mobile::{
     App, AppModel, CapturesIntent, DeleteWhat, DeviceIntent, Intent, JobModel, ScanIntent, Seams,
@@ -231,13 +232,66 @@ async fn app_sends_nothing_when_upload_ticket_is_stale() {
     app.shutdown().await;
 }
 
+/// A local listener that answers one request per `(status, body)` in turn, holding the answer at
+/// `held` until the sender is sent to or dropped. Hands back its base and that sender.
+fn serve_held(answers: &[(&str, &str)], held: usize) -> (String, mpsc::Sender<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a local listener");
+    let base = format!("http://{}", listener.local_addr().expect("its address"));
+    let responses: Vec<String> = answers
+        .iter()
+        .map(|(status, body)| {
+            format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+        })
+        .collect();
+    let (release, released) = mpsc::channel();
+    std::thread::spawn(move || {
+        for (at, response) in responses.iter().enumerate() {
+            let (mut stream, _) = listener.accept().expect("a request");
+            read_request(&mut stream);
+            if at == held {
+                let _ = released.recv();
+            }
+            stream.write_all(response.as_bytes()).expect("writing the answer");
+        }
+    });
+    (base, release)
+}
+
+/// Read one request whole: its headers, then the body their `Content-Length` gives.
+fn read_request(stream: &mut TcpStream) {
+    let mut request = Vec::new();
+    let mut buf = [0u8; 8192];
+    let header_end = loop {
+        let n = stream.read(&mut buf).expect("reading the request");
+        assert!(n > 0, "the client hung up mid-request");
+        request.extend_from_slice(&buf[..n]);
+        if let Some(at) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+            break at + 4;
+        }
+    };
+    let headers = String::from_utf8_lossy(&request[..header_end]).to_ascii_lowercase();
+    let length = headers
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length:"))
+        .map_or(0, |n| n.trim().parse::<usize>().expect("a length"));
+    while request.len() < header_end + length {
+        let n = stream.read(&mut buf).expect("reading the body");
+        assert!(n > 0, "the client hung up mid-body");
+        request.extend_from_slice(&buf[..n]);
+    }
+}
+
 #[tokio::test]
 async fn app_keeps_upload_sheet_when_dismissed_before_data_is_sent() {
     let dir = tempfile::tempdir().expect("temp dir");
     let _ = dated_capture(&captures_dir(dir.path()), STAMP, two_rows(), false);
     // WiGLE's answer is held, so its data has not reached the site.
-    let wigle = serve_routed(|_| ("200 OK", WIGLE_QUEUED.to_owned(), true));
-    let app = App::start(deps_with(dir.path(), wigle_only(), endpoints(&wigle.base)));
+    let (wigle_base, release) = serve_held(&[("200 OK", WIGLE_QUEUED)], 0);
+    let app = App::start(deps_with(dir.path(), wigle_only(), endpoints(&wigle_base)));
     loaded(&app, 1).await;
     let ticket = confirm(&app, UploadWhich::One(NAME.to_owned())).await;
     send(&app, CapturesIntent::ConfirmUpload { ticket });
@@ -253,7 +307,7 @@ async fn app_keeps_upload_sheet_when_dismissed_before_data_is_sent() {
         model.captures.job
     );
 
-    drop(wigle.release);
+    drop(release);
     let model = until(&app, |model| matches!(model.captures.job, Some(JobModel::Uploaded { .. })))
         .await
         .value;
@@ -268,9 +322,15 @@ async fn app_closes_upload_sheet_and_ends_on_notice_when_dismissed_once_sent() {
     let dir = tempfile::tempdir().expect("temp dir");
     let _ = dated_capture(&captures_dir(dir.path()), STAMP, two_rows(), false);
     // WDGWars queues the part at once, and its job's first poll is held.
-    let wdgwars = serve_wdgwars(Some(42));
+    let (wdgwars_base, release) = serve_held(
+        &[
+            ("202 Accepted", r#"{"ok":true,"job_id":42}"#),
+            ("200 OK", r#"{"ok":true,"job_id":42,"status":"done","result":{"imported":2}}"#),
+        ],
+        1,
+    );
     let keys = ApiKeys { wdgwars: "examplekey456".to_owned(), ..ApiKeys::default() };
-    let endpoints = Endpoints { wdgwars: wdgwars.base, wigle: NOWHERE.to_owned() };
+    let endpoints = Endpoints { wdgwars: wdgwars_base, wigle: NOWHERE.to_owned() };
     let app = App::start(deps_with(dir.path(), keys, endpoints));
     loaded(&app, 1).await;
     let ticket = confirm(&app, UploadWhich::One(NAME.to_owned())).await;
@@ -283,7 +343,7 @@ async fn app_closes_upload_sheet_and_ends_on_notice_when_dismissed_once_sent() {
     send(&app, CapturesIntent::Export { capture: NAME.to_owned() });
     told(&app, "an upload is running").await;
 
-    drop(wdgwars.release);
+    drop(release);
     let model = told(&app, wording::captures::UPLOAD_FINISHED).await;
     assert_eq!(model.notice.map(|notice| notice.line.tone), Some(Tone::Text));
     assert_eq!(model.captures.job, None);

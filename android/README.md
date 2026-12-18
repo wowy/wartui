@@ -478,7 +478,7 @@ captures and API keys leave the phone only as the operator sends them:
 |---|---|
 | SHARE | Android's share sheet: the database or the WiGLE CSV |
 | SAVE TO | Android's file picker: the database or the WiGLE CSV, to a folder the operator picks |
-| UPLOAD, UPLOAD ALL NEW | WDGWars and WiGLE, with the keys in Settings' `api keys`. The upload sheet shows what goes; nothing is sent until its UPLOAD. While data is still going, STOP is the way out. Once every site has its data, CLOSE puts the sheet away without stopping anything, and the result shows as a notice. Test data is never uploaded. |
+| UPLOAD, UPLOAD ALL NEW | WDGWars and WiGLE, with the keys in Settings' `api keys`. The upload sheet shows what goes; nothing is sent until its UPLOAD. Test data is never uploaded. |
 
 ## The map's basemap
 

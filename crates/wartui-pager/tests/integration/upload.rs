@@ -8,9 +8,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use wartui_app::settings::ApiKeys;
 use wartui_app::upload::Endpoints;
-use wartui_app::upload::testing::{
-    EPOCH_MS, dated_capture, serve_once, serve_routed, serve_sequence, serve_wdgwars, sighting,
-};
+use wartui_app::upload::testing::{EPOCH_MS, dated_capture, serve_once, serve_sequence, sighting};
 use wartui_core::record::Record;
 use wartui_core::store::{Connection, UploadSite};
 use wartui_pager::ui::{Page, PageStage, Tone};
@@ -224,54 +222,51 @@ fn upload_sends_each_capture_in_turn_when_all_new_is_confirmed() {
 }
 
 #[test]
-fn upload_starts_next_capture_when_earlier_one_has_its_data() {
+fn upload_holds_next_capture_when_earlier_one_is_sending() {
     let tmp = tempfile::tempdir().unwrap();
     let newer = dated_capture(tmp.path(), "2026-05-02-18-00-00", two_rows(), false);
     let older = dated_capture(tmp.path(), "2026-05-01-18-00-00", two_rows(), false);
-    // The first capture's job, 42, and every WiGLE answer are held until released.
-    let wdgwars = serve_wdgwars(Some(42));
-    let wigle = serve_routed(|_| ("200 OK", WIGLE_QUEUED.to_owned(), true));
-    let (mut upload, mut rx) = upload(&wdgwars.base, &wigle.base);
-    upload.start(all_new(vec![newer, older], both()));
+    let (base, server) = serve_sequence(&[
+        ("202 Accepted", r#"{"ok":true,"job_id":42}"#),
+        ("200 OK", r#"{"ok":true,"job_id":42,"status":"done","result":{"imported":2}}"#),
+        ("202 Accepted", r#"{"ok":true,"job_id":43}"#),
+        ("200 OK", r#"{"ok":true,"job_id":43,"status":"done","result":{"imported":2}}"#),
+    ]);
+    let (mut upload, mut rx) = upload(&base, NOWHERE);
+    upload.start(all_new(vec![newer, older], keys("secret", "", "")));
     pump_until(&mut upload, &mut rx, 10, at(PageStage::Confirm));
     upload.send();
     assert!(has(&upload.page(), "WDGWars waits to send"), "{:?}", upload.page());
 
-    // WiGLE has yet to answer, so the first capture is still sending and the second waits.
+    // The first job is followed for two seconds before its first poll.
     pump_until(&mut upload, &mut rx, 10, |upload| has(&upload.page(), "WDGWars job 42 queued"));
     assert!(has(&upload.page(), "WDGWars waits to send"), "{:?}", upload.page());
-    assert_eq!(upload.page().stage, PageStage::Sending);
-
-    // Once it has, the second capture goes while job 42 is still followed.
-    drop(wigle.release);
-    pump_until(&mut upload, &mut rx, 20, at(PageStage::Sent));
-    assert!(!has(&upload.page(), "WDGWars waits to send"), "{:?}", upload.page());
-    assert!(!has(&upload.page(), "WDGWars job 42: imported 2"), "{:?}", upload.page());
-    drop(wdgwars.release);
     pump_until(&mut upload, &mut rx, 20, at(PageStage::Ended));
     let ended = upload.page();
     assert!(has(&ended, "WDGWars job 42: imported 2"), "{ended:?}");
     assert!(has(&ended, "WDGWars job 43: imported 2"), "{ended:?}");
-    assert_eq!(wigle.lines.lock().unwrap().len(), 2, "each capture's WiGLE upload");
+    server.join().unwrap();
 }
 
 #[test]
-fn upload_stops_before_next_capture_and_leaves_no_files_when_b_is_pressed_before_data_is_sent() {
+fn upload_stops_before_next_capture_and_leaves_no_files_when_b_is_pressed_while_sending() {
     let tmp = tempfile::tempdir().unwrap();
     let newer = dated_capture(tmp.path(), "2026-05-02-18-00-00", two_rows(), false);
     let older = dated_capture(tmp.path(), "2026-05-01-18-00-00", two_rows(), false);
-    // The first capture's WiGLE answer is held, so the second cannot start before B.
-    let wdgwars = serve_wdgwars(None);
-    let wigle = serve_routed(|_| ("200 OK", WIGLE_QUEUED.to_owned(), true));
-    let (mut upload, mut rx) = upload(&wdgwars.base, &wigle.base);
-    upload.start(all_new(vec![newer, older.clone()], both()));
+    // Only the first capture's job; a send of the second would find nothing listening.
+    let (base, server) = serve_sequence(&[
+        ("202 Accepted", r#"{"ok":true,"job_id":42}"#),
+        ("200 OK", r#"{"ok":true,"job_id":42,"status":"done","result":{"imported":2}}"#),
+    ]);
+    let (mut upload, mut rx) = upload(&base, NOWHERE);
+    upload.start(all_new(vec![newer, older.clone()], keys("secret", "", "")));
     pump_until(&mut upload, &mut rx, 10, at(PageStage::Confirm));
-    assert_eq!(part_files(tmp.path()).len(), 4);
+    assert_eq!(part_files(tmp.path()).len(), 2);
     upload.send();
 
+    // The first job is followed for two seconds before its first poll.
     pump_until(&mut upload, &mut rx, 10, |upload| has(&upload.page(), "WDGWars job 42 queued"));
     upload.stop();
-    drop(wigle.release);
     let finished = pump_until(&mut upload, &mut rx, 20, at(PageStage::Ended));
 
     let expected = Reported::Finished { failed: Vec::new(), unsent: vec![older] };
@@ -281,8 +276,7 @@ fn upload_stops_before_next_capture_and_leaves_no_files_when_b_is_pressed_before
     assert_eq!(tone_of(&ended, "WDGWars not sent: stopped"), Some(Tone::Warning), "{ended:?}");
     assert_eq!(tone_of(&ended, "2026-05-01 18:00:00 not sent"), Some(Tone::Warning), "{ended:?}");
     assert!(upload_dirs(tmp.path()).is_empty(), "{:?}", names(tmp.path()));
-    assert_eq!(wdgwars.lines.lock().unwrap().len(), 2, "only the first capture's upload and poll");
-    assert_eq!(wigle.lines.lock().unwrap().len(), 1, "only the first capture's upload");
+    server.join().unwrap();
 }
 
 #[test]
