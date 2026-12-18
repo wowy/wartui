@@ -131,7 +131,9 @@ POWER is the firmware's.
 Map on the capture menu shows the running capture's trail; Map on a capture's actions shows a
 finished one's. The trail is colored by the networks heard along it, as the phone colors it, over
 black. The live map shows the position as a yellow dot: the GPS
-fix, or the trail's last point while the capture has none.
+fix, or the trail's last point while the capture has none. A finished capture's map marks where the
+drive ended with a cyan dot. A trail that never moved more than a few meters, such as a capture
+taken at a desk, shows as a small block where it stood.
 
 | Button | Does |
 |---|---|

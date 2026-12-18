@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 use common::{
     DRIVE_END, POISON, all_alive, capture_rows, drive, fleet_of, longest_view, on_usb,
-    over_bluetooth, searching, view, with_each_fault, with_sky,
+    over_bluetooth, parked, searching, view, with_each_fault, with_sky,
 };
 use pagerctl::{Config, FakeBackend, Pager};
 use wartui_app::capture::Deleted;
@@ -454,6 +454,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let shorter = Projected::of(&drive(150), None);
     let mut saved = MapScreen::saved(capture_rows(3), 1);
     saved.camera = Camera::fit(shorter.extent().ok_or("a drive")?);
+    let at_rest = Projected::of(&parked(20), None);
+    let mut saved_parked = MapScreen::saved(capture_rows(3), 1);
+    saved_parked.camera = Camera::fit(at_rest.extent().ok_or("a parked trail")?);
     let none = Projected::default();
     let maps = [
         ("map-live", live(12, &[]), &trail),
@@ -462,6 +465,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("map-live-moved", live(12, &[Pan::Left, Pan::Up]), &trail),
         ("map-no-position", MapScreen::live(None), &none),
         ("map-capture", saved, &shorter),
+        ("map-capture-parked", saved_parked, &at_rest),
     ];
     for (name, map, trail) in maps {
         let frame = screen::draw_map(&map, trail, &fonts);

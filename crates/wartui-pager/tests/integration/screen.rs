@@ -1556,3 +1556,75 @@ fn screen_draws_saved_map_fitted_without_position_when_capture_map_is_up() {
         .any(|item| matches!(item, Item::Fill { color, .. } if *color == palette::HERE));
     assert!(!dot);
 }
+
+#[test]
+fn screen_draws_trail_near_center_when_its_points_all_fall_within_three_meters() {
+    let trail = Projected::of(&common::parked(20), None);
+    let mut map = MapScreen::saved(capture_rows(2), 0);
+    map.camera = Camera::fit(trail.extent().expect("a parked trail"));
+    assert_eq!(map.camera.zoom, *ZOOMS.end());
+    let frame = screen::draw_map(&map, &trail, &fonts());
+    let shown: Vec<&Item> = frame
+        .items
+        .iter()
+        .filter(|item| matches!(item, Item::Fill { color, .. } if palette::HEAT.contains(color)))
+        .collect();
+    // One block for the one run, not one per point.
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    let Item::Fill { x, y, w, h, .. } = shown[0] else { unreachable!() };
+    assert!(inside(shown[0]), "{shown:?}");
+    assert_eq!((*w, *h), (2, 2));
+    assert!((x - WIDTH / 2).abs() <= 4 && (y - HEIGHT / 2).abs() <= 4, "{x},{y}");
+}
+
+#[test]
+fn screen_draws_one_block_per_lineless_run_when_trail_breaks() {
+    // Two parked runs a break apart, far enough to be two places on screen.
+    let mut second = common::parked(3);
+    for segment in &mut second {
+        for point in &mut segment.points {
+            point.lon += 0.01;
+        }
+    }
+    second[0].joins_previous = false;
+    let segments: Vec<_> = common::parked(3).into_iter().chain(second).collect();
+    let trail = Projected::of(&segments, None);
+    let frame = screen::draw_map(&live_map(12, &[]), &trail, &fonts());
+    let blocks = frame
+        .items
+        .iter()
+        .filter(|item| matches!(item, Item::Fill { color, .. } if palette::HEAT.contains(color)))
+        .count();
+    assert_eq!(blocks, 2);
+    assert!(!frame.items.iter().any(|item| matches!(item, Item::Line { .. })));
+}
+
+#[test]
+fn screen_marks_trail_end_when_finished_map_is_drawn() {
+    let end = |map: &MapScreen, trail: &Projected| {
+        let frame = screen::draw_map(map, trail, &fonts());
+        frame
+            .items
+            .into_iter()
+            .filter(|item| matches!(item, Item::Fill { color, .. } if *color == palette::END))
+            .collect::<Vec<_>>()
+    };
+    for trail in [Projected::of(&common::drive(40), None), Projected::of(&common::parked(5), None)]
+    {
+        let mut map = MapScreen::saved(capture_rows(2), 0);
+        map.camera = Camera::fit(trail.extent().expect("a trail"));
+        let marks = end(&map, &trail);
+        assert!(!marks.is_empty());
+        // Around the trail's last point.
+        let (cx, cy) = map.camera.screen(trail.last().expect("a trail"));
+        for mark in &marks {
+            let Item::Fill { x, y, w, .. } = mark else { continue };
+            assert!(f64::from(*x) >= cx - 4.0 && f64::from(x + w) <= cx + 5.0, "{mark:?}");
+            assert!((f64::from(*y) - cy).abs() <= 4.0, "{mark:?}");
+        }
+        // The live map marks the position instead, in its own color.
+        assert!(end(&live_map(map.camera.zoom, &[]), &trail).is_empty());
+    }
+    assert_ne!(palette::END, palette::HERE);
+    assert!(!palette::HEAT.contains(&palette::END));
+}

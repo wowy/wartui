@@ -83,6 +83,8 @@ pub mod palette {
     ];
     /// The position on the map.
     pub const HERE: Color = WARNING;
+    /// Where a finished capture's trail ends, on its map.
+    pub const END: Color = Color::rgb(0x4D, 0xD0, 0xE1);
 }
 
 /// One screen's worth of drawing.

@@ -7,8 +7,14 @@
 //! each pixel of a line, those off the screen included. A segment is two lines a pixel apart, in
 //! its heat's color, as the phone colors it.
 //!
+//! **A trail that stays within a pixel still shows.** A capture taken at a desk, or a car parked,
+//! puts every point within a few meters, under a pixel even at the closest zoom, so no step draws
+//! a line. A run of joined segments that ends with no line drawn leaves one 2×2 block in its heat's
+//! color at its last point: one item per run, not per point.
+//!
 //! **The position is drawn after the trail**, a small disk with no ring, so the trail's end stays
-//! in sight under it.
+//! in sight under it. A finished capture's map marks where the drive ended the same way, in a color
+//! of its own ([`palette::END`]); its start needs no mark.
 
 use pagerctl::Color;
 use wartui_core::trail::Heat;
@@ -19,7 +25,7 @@ use crate::map::{Line, Projected, World, ZOOMS};
 use crate::ui::{MapOf, MapScreen};
 use crate::wording;
 
-/// The position's radius, in pixels.
+/// The position's radius, and the end mark's, in pixels.
 const HERE_RADIUS: i32 = 3;
 
 /// The longest the scale bar is drawn, in pixels.
@@ -39,13 +45,20 @@ pub fn draw_map(map: &MapScreen, trail: &Projected, fonts: &Fonts) -> Frame {
 
 /// The Map's items, onto `canvas`.
 pub(super) fn items(canvas: &mut Canvas<'_>, map: &MapScreen, trail: &Projected) {
-    let mut last = None;
+    let mut run = None;
     for line in trail.lines() {
-        last = segment(&mut canvas.items, map, line, last);
+        run = segment(canvas, map, line, run);
     }
-    if let Some(here) = map.here.filter(|_| map.of == MapOf::Live) {
-        let (x, y) = map.camera.screen(here);
-        disk(canvas, x.round() as i32, y.round() as i32);
+    if let Some(run) = run {
+        run.end(canvas);
+    }
+    let mark = match map.of {
+        MapOf::Live => map.here.map(|here| (here, palette::HERE)),
+        MapOf::Saved { .. } => trail.last().map(|end| (end, palette::END)),
+    };
+    if let Some((at, color)) = mark {
+        let (x, y) = map.camera.screen(at);
+        disk(canvas, x.round() as i32, y.round() as i32, color);
     }
     scale_bar(canvas, map);
     zoom_ticks(canvas, map.camera.zoom);
@@ -55,37 +68,64 @@ pub(super) fn items(canvas: &mut Canvas<'_>, map: &MapScreen, trail: &Projected)
     canvas.text(3, 1, WIDTH, line, palette::TEXT, Fonts::SMALL);
 }
 
-/// A trail segment, two pixels wide in its heat's color. `drawn` is where the last segment's line
-/// ended, as a point and on screen: a segment that starts there runs on from it, so steps under a
-/// pixel add up across segments, which are each about 100 m. Returns where this one's ends.
-fn segment(
-    items: &mut Vec<Item>,
-    map: &MapScreen,
-    line: &Line,
-    drawn: Option<(World, (f64, f64))>,
-) -> Option<(World, (f64, f64))> {
+/// A run of joined segments as drawn so far.
+#[derive(Debug, Clone, Copy)]
+struct Run {
+    /// The last segment's last point, which the next segment starts on when it joins.
+    end: World,
+    /// Where the last line drawn ended, on screen: steps under a pixel add up from there.
+    from: (f64, f64),
+    /// The last point, on screen.
+    last: (f64, f64),
+    /// A line was drawn.
+    drew: bool,
+    /// The last segment's heat color.
+    color: Color,
+}
+
+impl Run {
+    /// The run is over: with no line drawn, a 2×2 block at its last point shows it.
+    fn end(self, canvas: &mut Canvas<'_>) {
+        if !self.drew {
+            let (x, y) = (self.last.0.round() as i32, self.last.1.round() as i32);
+            canvas.fill(x, y, 2, 2, self.color);
+        }
+    }
+}
+
+/// A trail segment, two pixels wide in its heat's color. A segment that starts where `run` ended
+/// runs on from it, so steps under a pixel add up across segments, which are each about 100 m.
+/// After a break `run` ends and a new one starts. Returns the run as this segment leaves it.
+fn segment(canvas: &mut Canvas<'_>, map: &MapScreen, line: &Line, run: Option<Run>) -> Option<Run> {
     let color = palette::HEAT[heat_index(line.heat)];
     let first = *line.points.first()?;
-    // After a break the line starts again where the segment does.
-    let mut last = drawn.filter(|&(end, _)| end == first).map(|(_, at)| at);
-    for &point in &line.points {
+    let mut run = match run {
+        Some(run) if run.end == first => Run { color, ..run },
+        broken => {
+            if let Some(broken) = broken {
+                broken.end(canvas);
+            }
+            let at = map.camera.screen(first);
+            Run { end: first, from: at, last: at, drew: false, color }
+        }
+    };
+    for &point in &line.points[1..] {
         let at = map.camera.screen(point);
-        let Some(from) = last else {
-            last = Some(at);
-            continue;
-        };
+        run.last = at;
+        let from = run.from;
         let (dx, dy) = (at.0 - from.0, at.1 - from.1);
         if dx.abs() < 1.0 && dy.abs() < 1.0 {
             continue;
         }
-        clipped(items, from, at, color);
+        clipped(&mut canvas.items, from, at, color);
         // The second pixel, across the line's run.
         let (ox, oy) = if dx.abs() >= dy.abs() { (0.0, 1.0) } else { (1.0, 0.0) };
-        clipped(items, (from.0 + ox, from.1 + oy), (at.0 + ox, at.1 + oy), color);
-        last = Some(at);
+        clipped(&mut canvas.items, (from.0 + ox, from.1 + oy), (at.0 + ox, at.1 + oy), color);
+        run.from = at;
+        run.drew = true;
     }
-    let end = *line.points.last()?;
-    last.map(|at| (end, at))
+    run.end = *line.points.last()?;
+    Some(run)
 }
 
 /// `heat`'s place in [`palette::HEAT`].
@@ -127,12 +167,12 @@ fn clipped(items: &mut Vec<Item>, a: (f64, f64), b: (f64, f64), color: Color) {
     items.push(Item::Line { x0, y0, x1, y1, color });
 }
 
-/// The position: a filled disk at (`x`, `y`), a row at a time.
-fn disk(canvas: &mut Canvas<'_>, x: i32, y: i32) {
+/// The position, or a finished trail's end: a filled disk at (`x`, `y`), a row at a time.
+fn disk(canvas: &mut Canvas<'_>, x: i32, y: i32, color: Color) {
     let r = HERE_RADIUS;
     for dy in -r..=r {
         let half = f64::from(r * r - dy * dy).sqrt().floor() as i32;
-        canvas.fill(x - half, y + dy, 2 * half + 1, 1, palette::HERE);
+        canvas.fill(x - half, y + dy, 2 * half + 1, 1, color);
     }
 }
 

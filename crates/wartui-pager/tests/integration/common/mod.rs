@@ -613,3 +613,25 @@ pub fn drive(segments: usize) -> Vec<wartui_core::trail::TrailSegment> {
         })
         .collect()
 }
+
+/// A parked capture: `segments` joined segments whose points all fall within 3 m of
+/// [`DRIVE_END`], each heard by a few networks.
+pub fn parked(segments: usize) -> Vec<wartui_core::trail::TrailSegment> {
+    use wartui_core::trail::{Heat, TrailPoint, TrailSegment};
+    // About a meter a step, wandering in a 2 m box.
+    let point = |n: usize| TrailPoint {
+        lat: DRIVE_END.lat + 0.000_01 * (n % 3) as f64,
+        lon: DRIVE_END.lon + 0.000_01 * (n % 2) as f64,
+    };
+    (0..segments)
+        .map(|n| TrailSegment {
+            seq: u32::try_from(n + 1).unwrap_or(u32::MAX),
+            points: (2 * n..=2 * n + 2).map(point).collect(),
+            heard_aps: 12,
+            heat: Heat::Several,
+            started_ms: EPOCH_MS + 30_000 * n as i64,
+            ended_ms: EPOCH_MS + 30_000 * n as i64 + 29_000,
+            joins_previous: n > 0,
+        })
+        .collect()
+}
