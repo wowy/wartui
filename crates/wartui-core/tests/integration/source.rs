@@ -18,7 +18,7 @@ use wartui_core::record::{
 use wartui_core::runtime::{drive, now};
 use wartui_core::source::sim::SimSources;
 use wartui_core::source::{
-    FEED_CAPACITY, Pushed, SILENT_AFTER, Sighting, SightingFeed, SourceInfo, SourceState,
+    FEED_CAPACITY, Pushed, SILENT_AFTER, Sighting, SightingFeed, SourceInfo, SourceState, channel,
 };
 use wartui_core::store::{CaptureInfo, Store, StoreConfig, open_readonly};
 use wartui_proto::bus::{RecordKind, Security};
@@ -768,4 +768,30 @@ async fn drive_stores_6_ghz_rows_when_sim_sources_attached() {
         .collect::<Result<_, _>>()
         .expect("the source rows");
     assert_eq!(kinds, ["sim", "sim"]);
+}
+
+#[test]
+fn channel_reads_number_when_frequency_is_in_each_band() {
+    let cases = [
+        (2412, 1),
+        (2472, 13),
+        (2484, 14),
+        (4920, 184),
+        (5180, 36),
+        (5825, 165),
+        (5935, 2),
+        (5955, 1),
+        (6135, 37),
+        (7115, 233),
+    ];
+    for (freq_mhz, number) in cases {
+        assert_eq!(channel(freq_mhz), Some(number), "{freq_mhz} MHz");
+    }
+}
+
+#[test]
+fn channel_is_none_when_frequency_is_outside_every_band() {
+    for freq_mhz in [0, 2407, 2413, 2477, 2500, 4900, 5000, 5900, 5930, 5950, 7120, 60_480] {
+        assert_eq!(channel(freq_mhz), None, "{freq_mhz} MHz");
+    }
 }

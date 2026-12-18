@@ -7,11 +7,12 @@
 //! map's camera ([`map`]) and its WDGWars territories ([`territory`]), carries out
 //! what a button asks of the capture ([`steer`]), starts and stops it ([`capture`]), runs a
 //! capture's export on its own thread over `wartui_app::capture` ([`captures`]), uploads the
-//! loot's captures ([`upload`]), moves Hak5's `pineapd` off the device's port for its length
-//! ([`pineapd`]), keeps the screen on when asked to ([`awake`]) and drives the hardware
-//! ([`device`], from [`lights`]). Over Bluetooth it borrows the Pager's adapter from Hak5's `blue5`
-//! and the kernel ([`adapter`]), and pairs with the device ([`pairing`]). What changes Hak5's
-//! daemons goes through one seam ([`shell`]). The layout, the state machine, the lights and the
+//! loot's captures ([`upload`]), keeps the screen on when asked to ([`awake`]), reads the Pager's
+//! own Wi-Fi as a source beside the nodes ([`source`]) and drives the hardware ([`device`], from
+//! [`lights`]). A capture borrows Hak5's `pineapd` for its length, off the device's port and, in
+//! 6 GHz only, its bands narrowed ([`pineapd`]), and over Bluetooth the Pager's adapter from Hak5's
+//! `blue5` and the kernel, all through one helper process ([`adapter`]). It pairs with the device
+//! ([`pairing`]). What changes Hak5's daemons goes through one seam ([`shell`]). The layout, the state machine, the lights and the
 //! screen's rules are pure, so tests read frames, effects and requests rather than pixels.
 //!
 //! It names no `libc`, `ratatui`, `crossterm` or `clap`: `libc` stays in `wartui-desktop` and
@@ -30,6 +31,7 @@ pub mod pairing;
 pub mod pineapd;
 pub mod screen;
 pub mod shell;
+pub mod source;
 pub mod steer;
 pub mod territory;
 pub mod ui;

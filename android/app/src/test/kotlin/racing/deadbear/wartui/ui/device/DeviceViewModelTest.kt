@@ -3,6 +3,8 @@ package racing.deadbear.wartui.ui.device
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -10,6 +12,7 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withContext
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -19,9 +22,12 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.CsvSource
 import org.mockito.Mock
 import org.mockito.junit.jupiter.MockitoExtension
 import org.mockito.kotlin.any
+import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.never
@@ -35,6 +41,7 @@ import racing.deadbear.wartui.appcore.appModel
 import racing.deadbear.wartui.appcore.bridgeCard
 import racing.deadbear.wartui.appcore.connectModel
 import racing.deadbear.wartui.appcore.deviceModel
+import racing.deadbear.wartui.appcore.forgetConfirmOverBluetooth
 import racing.deadbear.wartui.appcore.nodeCard
 import racing.deadbear.wartui.appcore.problem
 import racing.deadbear.wartui.appcore.receiverCard
@@ -47,6 +54,7 @@ import racing.deadbear.wartui.core.DeviceModel
 import racing.deadbear.wartui.core.LinkModel
 import racing.deadbear.wartui.core.LinkOver
 import racing.deadbear.wartui.core.NearbyBridge
+import racing.deadbear.wartui.core.PairingShown
 import racing.deadbear.wartui.core.Remedy
 import racing.deadbear.wartui.core.Stage
 import racing.deadbear.wartui.core.TextLine
@@ -57,10 +65,12 @@ import racing.deadbear.wartui.core.UpdateOutcome
 import racing.deadbear.wartui.core.UpdateRunning
 import racing.deadbear.wartui.core.WartuiIntent
 import racing.deadbear.wartui.platform.permissions.AppPermission
+import racing.deadbear.wartui.platform.permissions.BluetoothPrompter
 import racing.deadbear.wartui.platform.permissions.Grant
 import racing.deadbear.wartui.platform.permissions.NotificationPrompter
 import racing.deadbear.wartui.platform.permissions.PermissionGate
 import racing.deadbear.wartui.platform.permissions.PermissionState
+import racing.deadbear.wartui.platform.permissions.SkippedMessages
 import racing.deadbear.wartui.platform.permissions.SystemScreens
 import racing.deadbear.wartui.platform.usb.UsbFailure
 import racing.deadbear.wartui.platform.usb.UsbGate
@@ -78,6 +88,10 @@ class DeviceViewModelTest {
 
     @Mock private lateinit var screens: SystemScreens
 
+    /** Read wherever a test reaches the prompter's message, which not every test does. */
+    @Mock(strictness = Mock.Strictness.LENIENT)
+    private lateinit var skipped: SkippedMessages
+
     private val dispatcher = StandardTestDispatcher()
 
     private val models = MutableStateFlow(appModel())
@@ -85,6 +99,14 @@ class DeviceViewModelTest {
     private val permissions = MutableStateFlow(PermissionState(Grant.Granted, Grant.NotAsked, Grant.NotAsked))
 
     private val port = MutableStateFlow<UsbState>(UsbState.Absent)
+
+    /** The messages the store holds as answered NO THANKS. */
+    private val held = MutableStateFlow<Set<AppPermission>>(emptySet())
+
+    /** The prompters the last [viewModel] took, so a test can answer their messages. */
+    private lateinit var bluetooth: BluetoothPrompter
+
+    private lateinit var notifications: NotificationPrompter
 
     @BeforeEach
     fun setUp() {
@@ -104,7 +126,17 @@ class DeviceViewModelTest {
         whenever(core.models).thenReturn(models)
         whenever(gate.state).thenReturn(permissions)
         whenever(usb.state).thenReturn(port)
-        return DeviceViewModel(core, gate, NotificationPrompter(gate), usb, screens, debug).also { advanceUntilIdle() }
+        whenever(skipped.skipped).thenReturn(held)
+        bluetooth = BluetoothPrompter(gate, skipped)
+        notifications = NotificationPrompter(gate, skipped)
+        return DeviceViewModel(core, gate, bluetooth, notifications, usb, screens, debug).also { advanceUntilIdle() }
+    }
+
+    /** NO THANKS on Bluetooth's message is kept, as the phone's store keeps it. */
+    private fun bluetoothSkipHolds() {
+        whenever(skipped.skip(AppPermission.Bluetooth)).doAnswer {
+            held.value = held.value + AppPermission.Bluetooth
+        }
     }
 
     /** The gate reads Bluetooth as [grant]. Location stays never asked throughout. */
@@ -151,6 +183,8 @@ class DeviceViewModelTest {
 
             device.find()
             advanceUntilIdle()
+            bluetooth.proceed()
+            advanceUntilIdle()
 
             // The order is the behavior: the system's request comes before the survey.
             inOrder(gate, core) {
@@ -168,6 +202,8 @@ class DeviceViewModelTest {
             val device = viewModel()
 
             device.find()
+            advanceUntilIdle()
+            bluetooth.proceed()
             advanceUntilIdle()
 
             sent(DeviceIntent.FindBridges)
@@ -415,13 +451,287 @@ class DeviceViewModelTest {
             assertEquals(listOf(RemedyButton.TryAgain), device.connectingState().problem?.buttons)
         }
 
+    /** The device settings sheet as it stands, after the gear is tapped. */
+    private fun TestScope.settingsOf(device: DeviceViewModel): DeviceSettingsShown? {
+        device.openSettings()
+        advanceUntilIdle()
+        return device.connectedState().settings
+    }
+
     @Test
-    fun `device view model locks open pairing when model gives a lock`() =
+    fun `device view model opens settings when gear is tapped`() =
+        runTest(dispatcher) {
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard())))
+            assertNull(device.connectedState().settings)
+
+            val settings = settingsOf(device)
+
+            assertEquals(DeviceSettingsShown(1u, 4u, PairingShown.Closed, lock = null, pairingOffered = true, forgetLock = null), settings)
+        }
+
+    @Test
+    fun `device view model closes settings when dismissed`() =
+        runTest(dispatcher) {
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard())))
+            settingsOf(device)
+
+            device.closeSettings()
+            advanceUntilIdle()
+
+            assertNull(device.connectedState().settings)
+        }
+
+    @Test
+    fun `device view model sends nothing when settings open or close`() =
+        runTest(dispatcher) {
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard())))
+
+            device.openSettings()
+            device.closeSettings()
+            advanceUntilIdle()
+
+            verify(core, never()).send(any())
+        }
+
+    @Test
+    fun `device view model sends open pairing when allowed from settings`() =
+        runTest(dispatcher) {
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard())))
+            settingsOf(device)
+
+            device.openPairing()
+            advanceUntilIdle()
+
+            verify(core, times(1)).send(WartuiIntent.Device(DeviceIntent.OpenPairing))
+        }
+
+    @Test
+    fun `device view model hides pairing when linked over bluetooth`() =
+        runTest(dispatcher) {
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard(pairingOffered = false))))
+
+            val settings = settingsOf(device)
+
+            assertEquals(false, settings?.pairingOffered)
+            assertEquals(false, settings?.pairingTakesTap)
+        }
+
+    @Test
+    fun `device view model offers pairing when linked over usb`() =
+        runTest(dispatcher) {
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard(pairingOffered = true))))
+
+            val settings = settingsOf(device)
+
+            assertEquals(true, settings?.pairingOffered)
+            assertEquals(true, settings?.pairingTakesTap)
+        }
+
+    @Test
+    fun `device view model locks pairing when window is open`() =
+        runTest(dispatcher) {
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard(pairing = PairingShown.Open(102u)))))
+
+            val settings = settingsOf(device)
+
+            assertEquals(PairingShown.Open(102u), settings?.pairing)
+            assertEquals(false, settings?.pairingTakesTap)
+        }
+
+    @Test
+    fun `device view model locks pairing with model reason when device holds no bond`() =
+        runTest(dispatcher) {
+            val lock = TextLine("open until a phone or computer pairs", Tone.HINT)
+            val card = bridgeCard(pairing = PairingShown.UntilBonded, pairingLock = lock)
+            val device = viewModel(connected(deviceModel(bridge = card)))
+
+            val settings = settingsOf(device)
+
+            assertEquals(lock, settings?.lock)
+            assertEquals(false, settings?.pairingTakesTap)
+        }
+
+    @Test
+    fun `device view model opens settings and locks pairing when link is down`() =
         runTest(dispatcher) {
             val lock = TextLine("link down", Tone.HINT)
-            val device = viewModel(connected(deviceModel(bridge = bridgeCard(pairingLock = lock))))
+            val down = connected(deviceModel(bridge = bridgeCard(pairingLock = lock))).copy(link = link(LinkOver.BLUETOOTH, up = false))
+            val device = viewModel(down)
 
-            assertEquals(lock, device.connectedState().card?.pairingLock)
+            val settings = settingsOf(device)
+
+            assertEquals(lock, settings?.lock)
+            assertEquals(false, settings?.pairingTakesTap)
+        }
+
+    @Test
+    fun `device view model closes settings when stage changes`() =
+        runTest(dispatcher) {
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard())))
+            settingsOf(device)
+
+            models.value = connected(deviceModel(bridge = bridgeCard()), Stage.SCANNING)
+            advanceUntilIdle()
+            assertNull(device.connectedState().settings)
+
+            // Back at the stage it opened at, it stays closed.
+            models.value = connected(deviceModel(bridge = bridgeCard()))
+            advanceUntilIdle()
+            assertNull(device.connectedState().settings)
+        }
+
+    @Test
+    fun `device view model closes settings when card goes`() =
+        runTest(dispatcher) {
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard())))
+            settingsOf(device)
+
+            models.value = connected(deviceModel(bridge = null))
+            advanceUntilIdle()
+            assertNull(device.connectedState().settings)
+
+            models.value = connected(deviceModel(bridge = bridgeCard()))
+            advanceUntilIdle()
+            assertNull(device.connectedState().settings)
+        }
+
+    /** FORGET ALL PAIRINGS tapped from the settings sheet, which the gear opened. */
+    private fun TestScope.forgetFromSettings(device: DeviceViewModel) {
+        settingsOf(device)
+        device.forgetPairings()
+        advanceUntilIdle()
+    }
+
+    @Test
+    fun `device view model opens forget confirmation and closes settings when forget all pairings is tapped`() =
+        runTest(dispatcher) {
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard())))
+
+            forgetFromSettings(device)
+
+            assertEquals(Confirming.ForgetPairings(forgetConfirmOverBluetooth), device.connectedState().confirming)
+            assertNull(device.connectedState().settings)
+            verify(core, never()).send(any())
+        }
+
+    @Test
+    fun `device view model carries model lines when forget confirmation opens`() =
+        runTest(dispatcher) {
+            val overUsb =
+                listOf(
+                    TextLine("forget every pairing?", Tone.TEXT),
+                    TextLine("every phone and computer paired with this device must pair again", Tone.WARNING),
+                )
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard(forgetConfirm = overUsb))))
+
+            forgetFromSettings(device)
+
+            assertEquals(Confirming.ForgetPairings(overUsb), device.connectedState().confirming)
+        }
+
+    @Test
+    fun `device view model sends nothing and closes forget confirmation when no is tapped`() =
+        runTest(dispatcher) {
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard())))
+            forgetFromSettings(device)
+
+            device.cancelConfirm()
+            device.confirmForgetPairings()
+            advanceUntilIdle()
+
+            assertNull(device.connectedState().confirming)
+            verify(core, never()).send(any())
+        }
+
+    @Test
+    fun `device view model sends one forget pairings when confirm is tapped twice`() =
+        runTest(dispatcher) {
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard())))
+            forgetFromSettings(device)
+
+            device.confirmForgetPairings()
+            device.confirmForgetPairings()
+            advanceUntilIdle()
+
+            sentAlone(DeviceIntent.ForgetPairings)
+            assertNull(device.connectedState().confirming)
+        }
+
+    @ParameterizedTest
+    @CsvSource(
+        "IDLE, false, link down",
+        "UPDATING, true, an update is running",
+        "SCANNING, true, a scan is running",
+    )
+    fun `device view model opens no forget confirmation and shows model reason when forget is locked`(
+        stage: Stage,
+        up: Boolean,
+        reason: String,
+    ) = runTest(dispatcher) {
+        val lock = TextLine(reason, Tone.HINT)
+        val model = connected(deviceModel(bridge = bridgeCard(forgetLock = lock)), stage).copy(link = link(LinkOver.BLUETOOTH, up))
+        val device = viewModel(model)
+
+        val settings = settingsOf(device)
+        device.forgetPairings()
+        device.confirmForgetPairings()
+        advanceUntilIdle()
+
+        assertEquals(lock, settings?.forgetLock)
+        assertNull(device.connectedState().confirming)
+        verify(core, never()).send(any())
+    }
+
+    @Test
+    fun `device view model drops forget confirmation when stage changes`() =
+        runTest(dispatcher) {
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard())))
+            forgetFromSettings(device)
+
+            models.value = connected(deviceModel(bridge = bridgeCard()), Stage.SUMMARY)
+            advanceUntilIdle()
+            assertNull(device.connectedState().confirming)
+
+            // Back at the stage it was asked at, it stays closed.
+            models.value = connected(deviceModel(bridge = bridgeCard()))
+            advanceUntilIdle()
+            assertNull(device.connectedState().confirming)
+            device.confirmForgetPairings()
+            advanceUntilIdle()
+            verify(core, never()).send(any())
+        }
+
+    @Test
+    fun `device view model drops forget confirmation when lock appears or card goes`() =
+        runTest(dispatcher) {
+            val open = connected(deviceModel(bridge = bridgeCard()))
+            val device = viewModel(open)
+            forgetFromSettings(device)
+
+            models.value = connected(deviceModel(bridge = bridgeCard(forgetLock = TextLine("link down", Tone.HINT))))
+            advanceUntilIdle()
+            assertNull(device.connectedState().confirming)
+
+            models.value = open
+            advanceUntilIdle()
+            forgetFromSettings(device)
+            models.value = connected(deviceModel(bridge = null))
+            advanceUntilIdle()
+            assertNull(device.connectedState().confirming)
+        }
+
+    @Test
+    fun `device view model sends no forget pairings when lock appears before confirm`() =
+        runTest(dispatcher) {
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard())))
+            forgetFromSettings(device)
+
+            models.value = connected(deviceModel(bridge = bridgeCard(forgetLock = TextLine("link down", Tone.HINT))))
+            // YES lands before the ViewModel collects the lock, so the tap reads the lock itself.
+            device.confirmForgetPairings()
+            advanceUntilIdle()
+
+            verify(core, never()).send(any())
         }
 
     @Test
@@ -587,6 +897,8 @@ class DeviceViewModelTest {
 
             device.pick("44:C0")
             advanceUntilIdle()
+            bluetooth.proceed()
+            advanceUntilIdle()
 
             // Location waits for Start or the Map tab: connecting needs no position.
             sent(DeviceIntent.Connect("44:C0"))
@@ -601,6 +913,8 @@ class DeviceViewModelTest {
             val device = viewModel()
 
             device.find()
+            advanceUntilIdle()
+            bluetooth.proceed()
             advanceUntilIdle()
 
             sent(DeviceIntent.FindBridges)
@@ -955,6 +1269,7 @@ class DeviceViewModelTest {
     fun `device view model sends one find devices when tapped again during a held request`() =
         runTest(dispatcher) {
             // A USB dialog lost out of sight holds the request back, so the operator taps again.
+            // Each tap gives up the request held, so its message shows again and is answered again.
             bluetoothReads(Grant.NotAsked)
             val answer = CompletableDeferred<Grant>()
             whenever { gate.request(AppPermission.Bluetooth) }.doSuspendableAnswer { answer.await() }
@@ -962,6 +1277,8 @@ class DeviceViewModelTest {
 
             repeat(3) {
                 device.find()
+                advanceUntilIdle()
+                bluetooth.proceed()
                 advanceUntilIdle()
             }
             answer.complete(Grant.Granted)
@@ -981,6 +1298,8 @@ class DeviceViewModelTest {
             val device = viewModel()
 
             device.find()
+            advanceUntilIdle()
+            bluetooth.proceed()
             advanceUntilIdle()
             device.connectUsb()
             advanceUntilIdle()
@@ -1043,12 +1362,176 @@ class DeviceViewModelTest {
 
             device.find()
             advanceUntilIdle()
+            bluetooth.proceed()
+            advanceUntilIdle()
             permissions.value = bluetoothGranted()
             advanceUntilIdle()
             answer.complete(Grant.Granted)
             advanceUntilIdle()
 
             sentAlone(DeviceIntent.FindBridges)
+        }
+
+    @Test
+    fun `device view model says why and sends nothing when find is tapped and bluetooth was never asked`() =
+        runTest(dispatcher) {
+            bluetoothReads(Grant.NotAsked)
+            val device = viewModel()
+
+            device.find()
+            advanceUntilIdle()
+
+            // The survey needs the grant, so it waits for the message's answer.
+            assertTrue(bluetooth.explaining.value)
+            verify(core, never()).send(any())
+            verifyBlocking(gate, never()) { request(any()) }
+        }
+
+    @Test
+    fun `device view model sends find devices and asks nothing when bluetooth message is answered no thanks`() =
+        runTest(dispatcher) {
+            bluetoothReads(Grant.NotAsked)
+            bluetoothSkipHolds()
+            val device = viewModel()
+
+            device.find()
+            advanceUntilIdle()
+            bluetooth.noThanks()
+            advanceUntilIdle()
+
+            // The radio's refusal comes back as the model's problem, which offers ALLOW BLUETOOTH.
+            sentAlone(DeviceIntent.FindBridges)
+            verify(skipped).skip(AppPermission.Bluetooth)
+            verifyBlocking(gate, never()) { request(any()) }
+        }
+
+    @Test
+    fun `device view model sends connect and asks nothing when bluetooth message is answered no thanks on a pick`() =
+        runTest(dispatcher) {
+            bluetoothReads(Grant.NotAsked)
+            bluetoothSkipHolds()
+            val device = viewModel()
+
+            device.pick("44:C0")
+            advanceUntilIdle()
+            assertTrue(bluetooth.explaining.value)
+            bluetooth.noThanks()
+            advanceUntilIdle()
+
+            sentAlone(DeviceIntent.Connect("44:C0"))
+            verify(skipped).skip(AppPermission.Bluetooth)
+            verifyBlocking(gate, never()) { request(any()) }
+        }
+
+    @Test
+    fun `device view model retries and asks nothing when bluetooth message is answered no thanks on try again`() =
+        runTest(dispatcher) {
+            bluetoothReads(Grant.NotAsked)
+            bluetoothSkipHolds()
+            val connect = connectModel(problem = problem(Remedy.RETRY, bridge = "44:C0"))
+            val device = viewModel(finding(deviceModel(connect = connect)))
+
+            device.remedy(RemedyButton.TryAgain)
+            advanceUntilIdle()
+            assertTrue(bluetooth.explaining.value)
+            bluetooth.noThanks()
+            advanceUntilIdle()
+
+            sentAlone(DeviceIntent.Connect("44:C0"))
+            verify(skipped).skip(AppPermission.Bluetooth)
+            verifyBlocking(gate, never()) { request(any()) }
+        }
+
+    @Test
+    fun `device view model sends find devices and says why again when bluetooth message is dismissed`() =
+        runTest(dispatcher) {
+            bluetoothReads(Grant.NotAsked)
+            val device = viewModel()
+
+            device.find()
+            advanceUntilIdle()
+            bluetooth.dismissed()
+            advanceUntilIdle()
+
+            sentAlone(DeviceIntent.FindBridges)
+            verify(skipped, never()).skip(any())
+            verifyBlocking(gate, never()) { request(any()) }
+
+            // A stray swipe silences nothing: the next FIND DEVICES says why again.
+            device.find()
+            advanceUntilIdle()
+
+            assertTrue(bluetooth.explaining.value)
+        }
+
+    @Test
+    fun `device view model asks android directly when allow bluetooth is tapped after no thanks`() =
+        runTest(dispatcher) {
+            bluetoothReads(Grant.NotAsked)
+            bluetoothSkipHolds()
+            whenever { gate.request(AppPermission.Bluetooth) }.thenReturn(Grant.Denied)
+            val device = viewModel()
+            device.find()
+            advanceUntilIdle()
+            bluetooth.noThanks()
+            advanceUntilIdle()
+            // The radio refused the survey, and the model offers ALLOW BLUETOOTH.
+            models.value = finding(deviceModel(connect = connectModel(problem = problem(Remedy.GRANT_BLUETOOTH))))
+            advanceUntilIdle()
+
+            device.remedy(RemedyButton.Allow)
+            advanceUntilIdle()
+
+            // The button names the permission and the problem's line says why, so no message.
+            assertFalse(bluetooth.explaining.value)
+            verifyBlocking(gate, times(1)) { request(AppPermission.Bluetooth) }
+        }
+
+    @Test
+    fun `device view model closes bluetooth message and sends connect usb alone when usb is connected`() =
+        runTest(dispatcher) {
+            bluetoothReads(Grant.NotAsked)
+            port.value = pluggedIn()
+            whenever { usb.connect() }.thenReturn(true)
+            val device = viewModel()
+            device.find()
+            advanceUntilIdle()
+            assertTrue(bluetooth.explaining.value)
+
+            device.connectUsb()
+            advanceUntilIdle()
+
+            assertFalse(bluetooth.explaining.value)
+            sentAlone(DeviceIntent.ConnectUsb)
+            verifyBlocking(gate, never()) { request(any()) }
+        }
+
+    @Test
+    fun `device view model asks again when find is tapped while the last ask is still closing`() =
+        runTest(dispatcher) {
+            // A USB dialog lost out of sight holds the request back, so the operator taps again.
+            // The given-up request takes a while to close, holding the prompter past the new tap.
+            bluetoothReads(Grant.NotAsked)
+            val answer = CompletableDeferred<Grant>()
+            whenever { gate.request(AppPermission.Bluetooth) }.doSuspendableAnswer {
+                try {
+                    answer.await()
+                } finally {
+                    withContext(NonCancellable) { delay(1) }
+                }
+            }
+            val device = viewModel()
+            device.find()
+            advanceUntilIdle()
+            bluetooth.proceed()
+            advanceUntilIdle()
+
+            device.find()
+            advanceUntilIdle()
+
+            // The survey needs the grant, so the new tap says why again rather than going unasked.
+            assertTrue(bluetooth.explaining.value)
+            verify(core, never()).send(any())
         }
 
     /** The model's UPDATE: [offer], [running] and [outcome], each absent unless a test gives it. */
@@ -1189,9 +1672,27 @@ class DeviceViewModelTest {
             device.update()
             device.confirmUpdate()
             advanceUntilIdle()
+            notifications.proceed()
+            advanceUntilIdle()
 
             sent(DeviceIntent.Update)
             verifyBlocking(gate) { request(AppPermission.Notifications) }
+        }
+
+    @Test
+    fun `device view model sends update and asks no notifications when operator answers no thanks`() =
+        runTest(dispatcher) {
+            val device = viewModel(offering(update(offer = updateOffer())))
+
+            device.update()
+            device.confirmUpdate()
+            advanceUntilIdle()
+            notifications.noThanks()
+            advanceUntilIdle()
+
+            sent(DeviceIntent.Update)
+            verify(skipped).skip(AppPermission.Notifications)
+            verifyBlocking(gate, never()) { request(any()) }
         }
 
     @Test

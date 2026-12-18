@@ -13,6 +13,8 @@
 //! | `rebooted xN` | the node restarted under the capture |
 //! | `buffer full` | sightings a node's full pending buffer turned away |
 //! | `pending` | a share in the device's plan that the node's heartbeat does not yet carry |
+//! | `not answering` | a source on the Pager beside the nodes has said nothing for a while |
+//! | `not allowed` | the Pager refused a source its radio |
 //!
 //! **ASCII and `°` only.** The atlas holds nothing else (`crate::fonts`), and pagerctl skips any
 //! other character silently, so `…` would vanish and `→` leave a gap. These words write `...`,
@@ -35,21 +37,22 @@ use std::path::Path;
 use wartui_app::capture::{CaptureRow, Deleted};
 use wartui_app::ops::NotReady;
 use wartui_app::settings::form::{Form, Lock, Row};
-use wartui_app::settings::{Applied, Link, PagerScreen, SaveError, SettingsEdit};
+use wartui_app::settings::{Link, PagerScreen, PagerWifiMode};
 use wartui_app::view::{
     Augmentation, Fault, FirmwareShown, FixShown, HostShown, NodeStatus, Note, Planning, RateShown,
     ReceiverPort, ReceiverStatus, ReceiverSummary, ReceiverView, RejectsFrom, ScanShown,
-    ShareShown, View,
+    ShareShown, SourceRow, View, channel_numbers, listed_channels,
 };
 use wartui_bridge::reasons::{self, ANSWERED, NOT_OPENED, PORT_FORBIDDEN};
 use wartui_bridge::{TransportError, USB_TOOK_DEVICE};
 use wartui_core::engine::{StopReason, WriteFailure};
 use wartui_core::nmea::Constellation;
+use wartui_core::record::{SourceKind, SourceRadio};
+use wartui_core::source::SourceState;
 use wartui_core::space::{RESERVE, whole_mib};
 use wartui_proto::bus::Version;
 use wartui_proto::link::BRIDGE_VERSION;
 use wartui_proto::link::{End, HOST_SILENCE_SECS, Standing};
-use wartui_proto::plan::PlanSettings;
 use wartui_proto::plan::{SCAN_CHANNELS, index_of};
 use wartui_proto::reset::ResetCause;
 
@@ -59,9 +62,10 @@ pub mod bluetooth;
 pub mod upload;
 pub use bluetooth::{
     ADAPTER_ABSENT, ADAPTER_BUSY, ADAPTER_LEFT, ADAPTER_NOT_TAKEN, ADAPTER_READYING,
-    ADAPTER_RETURNING, ADAPTER_SETTING_LEFT, ADAPTER_SLOW, ADAPTER_STILL_HELD, ADAPTER_TITLE,
-    CONNECTING_BLUETOOTH, LINK_UNSAVED, PAIR_AGAIN, PAIR_AGAIN_HINT, PAIR_ENDED_HINT, PAIR_HINT,
-    PAIR_TITLE, PINEAPD_LEFT, pair_failure, pair_step, paired,
+    ADAPTER_RETURNING, ADAPTER_SETTING_LEFT, ADAPTER_SLOW, ADAPTER_TITLE, CONNECTING_BLUETOOTH,
+    LINK_UNSAVED, PAIR_AGAIN, PAIR_AGAIN_HINT, PAIR_ENDED_HINT, PAIR_HINT, PAIR_TITLE,
+    PINEAPD_BANDS_LEFT, PINEAPD_LEFT, SETTINGS_BUSY, SETTINGS_NOT_READY, SETTINGS_READYING,
+    SETTINGS_RETURNING, SETTINGS_SLOW, SETTINGS_TITLE, pair_failure, pair_step, paired,
 };
 pub use upload::*;
 
@@ -118,6 +122,9 @@ pub fn status(status: NodeStatus) -> String {
         NodeStatus::NoHeartbeat => "no heartbeat".to_owned(),
         NodeStatus::OffBus => "not found".to_owned(),
         NodeStatus::Stale => "stale".to_owned(),
+        NodeStatus::Deaf { channels } => {
+            format!("deaf on {}", listed_channels(&channel_numbers(channels)))
+        }
         NodeStatus::Rebooted { times } => format!("rebooted x{times}"),
         NodeStatus::Alive => "alive".to_owned(),
     }
@@ -262,6 +269,38 @@ pub fn planning(planning: Planning) -> String {
         Planning::Undrivable { nodes } => format!("{nodes} undrivable"),
         Planning::AllSilent => "all nodes silent".to_owned(),
     }
+}
+
+/// What an operator calls a source beside the nodes: the receiver and its radio, never the
+/// interface it names itself by.
+#[must_use]
+pub const fn source_name(kind: SourceKind, radio: SourceRadio) -> &'static str {
+    match (kind, radio) {
+        (SourceKind::Fleet, _) => "nodes",
+        (SourceKind::Pager, SourceRadio::Wifi) => "Pager Wi-Fi",
+        (SourceKind::Pager, SourceRadio::Bluetooth) => "Pager Bluetooth",
+        (SourceKind::Phone, SourceRadio::Wifi) => "phone Wi-Fi",
+        (SourceKind::Phone, SourceRadio::Bluetooth) => "phone Bluetooth",
+        (SourceKind::Sim, SourceRadio::Wifi) => "simulated Wi-Fi",
+        (SourceKind::Sim, SourceRadio::Bluetooth) => "simulated Bluetooth",
+    }
+}
+
+/// A source beside the nodes: its name, then its sightings while it runs, else why it has none:
+/// `Pager Wi-Fi 1,204`, `Pager Bluetooth not allowed`.
+#[must_use]
+pub fn source_line(source: &SourceRow) -> String {
+    let name = source_name(source.kind, source.radio);
+    let state = match source.state {
+        SourceState::Running => thousands(source.recorded),
+        SourceState::Waiting => "waiting".to_owned(),
+        SourceState::Silent => "not answering".to_owned(),
+        SourceState::RadioOff => "radio off".to_owned(),
+        SourceState::Refused => "not allowed".to_owned(),
+        SourceState::Absent => "no radio".to_owned(),
+        SourceState::Off => "off".to_owned(),
+    };
+    format!("{name} {state}")
 }
 
 /// Which receiver it is, after what it does: ` on device`, ` on /dev/ttyUSB0`, or nothing before a
@@ -430,6 +469,14 @@ pub fn fault(fault: &Fault) -> String {
             let times = if *times > 1 { format!(" (x{times})") } else { String::new() };
             format!("{node} restarted: {cause}{times}")
         }
+        Fault::StillDeaf { node, channels, cycled: true } => format!(
+            "{node} still deaf on {} after a power-cycle: power-cycle it from its node screen",
+            listed_channels(channels)
+        ),
+        Fault::StillDeaf { node, channels, cycled: false } => format!(
+            "{node} deaf on {}: power-cycle it from its node screen",
+            listed_channels(channels)
+        ),
     };
     ascii(&text)
 }
@@ -493,6 +540,9 @@ pub fn note(note: &Note) -> String {
         Note::BridgeMinorApart { bridge, host, older: End::Host } => {
             format!("update wartui-pager: device {bridge} is newer than wartui {host}")
         }
+        Note::DeafCycled { node, channels } => {
+            format!("{node} was deaf on {}; power-cycled", listed_channels(channels))
+        }
     };
     ascii(&text)
 }
@@ -527,6 +577,30 @@ pub const ENGINE_BUSY: &str = "the engine is not accepting commands";
 /// while it reconnects, so one sent now would cut the node whenever the device comes back.
 pub const NOT_CONNECTED: &str = "the device is not connected, so it cannot switch node power";
 
+/// The note under the rows of Settings opened from Home, which shows only the Pager's own.
+pub const DEVICE_SETTINGS_ELSEWHERE: &str =
+    "The device's settings are in a running capture's menu.";
+
+/// Either Settings' notice once its rows are applied and saved.
+pub const SETTINGS_SAVED: &str = "settings applied and saved";
+
+/// Either Settings' notice once its rows are applied and the save failed.
+pub const SETTINGS_NOT_SAVED: &str = "settings applied, not saved";
+
+/// What an apply that turns wardrive esp on adds to its notice: what the service costs.
+pub const WARDRIVE_ESP_OPEN: &str = "; open to any phone in range";
+
+/// Either Settings' notice once its rows are applied: whether the save landed, and with
+/// `esp_opened`, an apply that turned wardrive esp on, what that costs.
+#[must_use]
+pub fn settings_notice(saved: bool, esp_opened: bool) -> String {
+    let mut line = (if saved { SETTINGS_SAVED } else { SETTINGS_NOT_SAVED }).to_owned();
+    if esp_opened {
+        line.push_str(WARDRIVE_ESP_OPEN);
+    }
+    line
+}
+
 /// A Home item, the link one showing `link`.
 #[must_use]
 pub const fn home_item(item: HomeItem, link: Link) -> &'static str {
@@ -538,6 +612,7 @@ pub const fn home_item(item: HomeItem, link: Link) -> &'static str {
         (HomeItem::WifiBluetooth, _) => "Start WiFi + BT capture",
         (HomeItem::Map, _) => "Map",
         (HomeItem::Captures, _) => "Captures",
+        (HomeItem::Settings, _) => "Settings",
         (HomeItem::Exit, _) => "Exit",
     }
 }
@@ -637,7 +712,7 @@ pub const SCREEN_ROW: &str = "screen";
 /// The `territories` row's label.
 pub const TERRITORIES_ROW: &str = "territories";
 
-/// Whether the map shows territories, as the `territories` row and its notice say it.
+/// Whether the map shows territories, as the `territories` row says it.
 #[must_use]
 pub const fn territories(on: bool) -> &'static str {
     if on { "on" } else { "off" }
@@ -651,6 +726,25 @@ pub const fn pager_screen(screen: PagerScreen) -> &'static str {
         PagerScreen::AwakeDimmed => "awake, dimmed",
         PagerScreen::AwakeFull => "awake, full",
     }
+}
+
+/// The `Pager Wi-Fi` row's label: what a capture takes from the Pager's own Wi-Fi radio.
+pub const WIFI_ROW: &str = "Pager Wi-Fi";
+
+/// What a capture takes from the Pager's own Wi-Fi radio, as the `Pager Wi-Fi` row says it.
+#[must_use]
+pub const fn wifi_mode(mode: PagerWifiMode) -> &'static str {
+    match mode {
+        PagerWifiMode::Off => "off",
+        PagerWifiMode::AllChannels => "all channels",
+        PagerWifiMode::SixGhzOnly => "6 GHz only",
+    }
+}
+
+/// A switch's value, as a row says it.
+#[must_use]
+pub const fn on_off(on: bool) -> &'static str {
+    if on { "on" } else { "off" }
 }
 
 /// A shared settings row's label.
@@ -673,7 +767,7 @@ pub const fn row(row: Row) -> &'static str {
 /// A shared settings row's value, or `None` while the row is locked.
 #[must_use]
 pub fn row_value(form: &Form, row: Row) -> Option<String> {
-    let on_off = |on: bool| if on { "on" } else { "off" }.to_owned();
+    let switch = |on: bool| on_off(on).to_owned();
     match row {
         Row::Pool => form.pool().map(|pool| pool.to_string()),
         Row::Planner => form.planner().map(|settings| settings.planner.to_string()),
@@ -682,11 +776,11 @@ pub fn row_value(form: &Form, row: Row) -> Option<String> {
             .filter(|settings| settings.planner == wartui_proto::plan::Planner::Weighted)
             .map(|settings| settings.sparse_nodes.to_string()),
         Row::Fan => form.fan().map(|duty| duty.to_string()),
-        Row::WardriveEsp => form.wardrive_esp().map(on_off),
-        Row::RememberBridge => Some(on_off(form.remember_bridge())),
-        Row::WaitForFix => Some(on_off(form.wait_for_fix())),
+        Row::WardriveEsp => form.wardrive_esp().map(switch),
+        Row::RememberBridge => Some(switch(form.remember_bridge())),
+        Row::WaitForFix => Some(switch(form.wait_for_fix())),
         Row::GpsRate => Some(format!("{} Hz", form.gps_rate())),
-        Row::SdLog => form.sd_log().map(on_off),
+        Row::SdLog => form.sd_log().map(switch),
         Row::SdSpeed => form.sd_speed().map(|speed| speed.to_string()),
     }
 }
@@ -699,82 +793,6 @@ pub const fn lock(lock: Lock) -> &'static str {
         Lock::NoFan => "no fan",
         Lock::EvenDeal => "even plan",
         Lock::NoSlot => "no slot",
-    }
-}
-
-/// The notice once `edit` is in force: what went to the device, what the Pager's screen does now
-/// when `screen` says it moved, whether the map shows territories when `territories` says it
-/// moved, and where the file was saved or why it was not.
-#[must_use]
-pub fn applied(
-    edit: &SettingsEdit,
-    screen: Option<PagerScreen>,
-    territories: Option<bool>,
-    applied: &Applied,
-) -> String {
-    let mut text = match edit.pool {
-        Some(pool) => format!("channels {pool} sent to the device"),
-        None => "settings applied".to_owned(),
-    };
-    // Writing into a `String` cannot fail.
-    if let Some(PlanSettings { planner, sparse_nodes }) = edit.planner {
-        let _ =
-            write!(text, "; scan plan {planner}, sparse nodes {sparse_nodes} sent to the device");
-    }
-    if let Some(duty) = edit.fan {
-        let _ = write!(text, "; fan {duty} sent to the device");
-    }
-    if let Some(on) = edit.wardrive_esp {
-        text.push_str(if on {
-            "; wardrive esp on sent to the device, open to any phone in range"
-        } else {
-            "; wardrive esp off sent to the device"
-        });
-    }
-    if let Some(on) = edit.sd_log {
-        text.push_str(if on {
-            "; sd debug log on sent to the device"
-        } else {
-            "; sd debug log off sent to the device"
-        });
-    }
-    if let Some(speed) = edit.sd_speed {
-        let _ = write!(text, "; sd speed {speed} sent to the device");
-    }
-    if let Some(rate) = edit.gps_rate {
-        let _ = write!(text, "; gps {rate} Hz");
-    }
-    if let Some(screen) = screen {
-        let _ = write!(text, "; screen {}", pager_screen(screen));
-    }
-    if let Some(on) = territories {
-        let _ = write!(text, "; territories {}", self::territories(on));
-    }
-    match applied.remember {
-        Some(true) => text.push_str("; device remembered"),
-        Some(false) => text.push_str("; device forgotten - each start scans for it"),
-        None => {}
-    }
-    match &applied.saved {
-        Ok(place) => {
-            // The row lives only in the file, so it changes nothing unless the save lands.
-            if applied.wait_for_fix_moved {
-                text.push_str("; gps wait from the next launch");
-            }
-            let _ = write!(text, "; saved to {place}");
-        }
-        Err(error) => text.push_str(&unsaved(error)),
-    }
-    ascii(&text)
-}
-
-/// The notice suffix saying why nothing was saved. A failed save's error is the store's or the
-/// serializer's, and names no remedy.
-#[must_use]
-pub fn unsaved(error: &SaveError) -> String {
-    match error {
-        SaveError::Nowhere => "; nowhere to save it - use --config".to_owned(),
-        SaveError::Invalid(_) | SaveError::Store(_) => "; could not save".to_owned(),
     }
 }
 

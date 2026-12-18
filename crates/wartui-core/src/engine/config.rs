@@ -85,6 +85,10 @@ pub struct EngineConfig {
     /// (`docs/sources.md` § "Bluetooth"). Read only with [`Self::start_bluetooth`]: a Wi-Fi run
     /// runs no Bluetooth source.
     pub bluetooth_source: Option<SourceId>,
+    /// Power-cycle a node found deaf on a channel, once per node per run (`engine/deaf.rs`). Off
+    /// by default, so a watch never cycles a node: a capture turns it on, and `wartui run
+    /// --keep-deaf` leaves it off for a bench that measures deaf pairs.
+    pub recover_deaf: bool,
 }
 
 impl Default for EngineConfig {
@@ -107,6 +111,7 @@ impl Default for EngineConfig {
             clock_trusted: false,
             sources: Vec::new(),
             bluetooth_source: None,
+            recover_deaf: false,
         }
     }
 }

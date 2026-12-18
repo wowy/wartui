@@ -150,7 +150,10 @@ fun ScanScreen(
     }
 }
 
-/** A running capture: the counts first and biggest, then the channels, nodes and what to know. */
+/**
+ * A running capture: the counts first and biggest, then the channels, the nodes, each receiver
+ * beside them and what to know.
+ */
 @Composable
 private fun Scanning(state: ScanUiState.Scanning) {
     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -170,6 +173,7 @@ private fun Scanning(state: ScanUiState.Scanning) {
     }
     ChannelBars(state.bars)
     StatusLine(state.nodesLine)
+    state.sources.forEach { StatusLine(it) }
     state.first?.let { first -> Told(first, state.more) }
 }
 
@@ -296,6 +300,7 @@ private val SampleScanning =
             listOf(1 to 0.9f, 6 to 1f, 11 to 0.7f, 36 to 0.3f, 40 to 0.2f, 44 to 0.1f, 149 to 0.4f, 157 to 0.05f)
                 .map { (channel, height) -> ChannelBar(channel.toString(), height) },
         nodesLine = line("13 of 14 ok   N4 stale", CoreTone.WARNING),
+        sources = emptyList(),
         first = line("N4 stale", CoreTone.FAULT),
         more = listOf(line("device a minor apart", CoreTone.HINT), line("receiver cold start", CoreTone.HINT)),
         confirmingStop = false,
@@ -438,6 +443,20 @@ private fun ScanFixWaitRemedyPreview() {
 @Composable
 private fun ScanScanningPreview() {
     ScanPreview(SampleScanning)
+}
+
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun ScanScanningSourcesPreview() {
+    ScanPreview(
+        SampleScanning.copy(
+            sources =
+                listOf(
+                    line("phone Wi-Fi 1,204", CoreTone.OK),
+                    line("phone Bluetooth not allowed", CoreTone.WARNING),
+                ),
+        ),
+    )
 }
 
 @Preview(widthDp = 411, heightDp = 1100)

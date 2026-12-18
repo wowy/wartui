@@ -24,6 +24,10 @@ data class PhonePrefsState(
     val territoryRefresh: RefreshAge = RefreshAge.THREE_HOURS,
     /** How far around the phone keep for offline's REFRESH asks for territories. */
     val keepRadius: KeepRadius = KeepRadius.SMALL,
+    /** How far around the phone the streets' keep for offline REFRESH fetches the streets. */
+    val streetsKeepRadius: KeepRadius = KeepRadius.SMALL,
+    /** The phone's own Wi-Fi scans in each capture: off until the operator turns them on. */
+    val phoneWifi: Boolean = false,
 )
 
 /**

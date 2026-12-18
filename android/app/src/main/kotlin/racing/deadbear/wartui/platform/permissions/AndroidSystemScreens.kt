@@ -59,13 +59,22 @@ class AndroidSystemScreens(
 
     override fun locationSettings() = open(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
 
-    private fun open(intent: Intent) {
+    override fun developerOptions() = open(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS), orSettings = true)
+
+    override fun aboutPhone() = open(Intent(Settings.ACTION_DEVICE_INFO_SETTINGS), orSettings = true)
+
+    /** Start [intent]'s screen, or, with [orSettings], the phone's settings where it has none. */
+    private fun open(
+        intent: Intent,
+        orSettings: Boolean = false,
+    ) {
         val activity = activity ?: return
         try {
             activity.startActivity(intent)
         } catch (e: ActivityNotFoundException) {
             // A phone's build may leave a settings screen out.
             Log.w(TAG, "the phone has no screen for ${intent.action}", e)
+            if (orSettings) open(Intent(Settings.ACTION_SETTINGS))
         }
     }
 

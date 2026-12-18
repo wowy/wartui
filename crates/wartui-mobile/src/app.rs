@@ -30,6 +30,13 @@
 //! UTC, the phone's word for which second it is, since `capture::dated_path` takes a local naive
 //! time. The directory is created first, as `Store::create` makes no parents.
 //!
+//! **The phone's Wi-Fi runs with a capture started with its switch on** ([`PhoneWifi`]).
+//! `SetPhoneWifi` is the phone's choice, sent at start and on change, and holds from the next
+//! capture's start: the running one keeps the sources it started with. `start_capture` is the only
+//! place a source is added, so a capture started with the switch off is a fleet's alone, and a
+//! watch runs none. Each start installs a fresh feed, and every end of a capture clears it: the
+//! stop, the close, and a start the session refused.
+//!
 //! **A capture's clock is trusted**: Android and iOS set their clocks from the network, so the
 //! bridge's receiver may be given the time with its database. No database is kept between runs.
 //!
@@ -78,6 +85,23 @@
 //! view. Either sets the problem, whose TRY AGAIN is the operator's Connect and may pair, though
 //! the device takes a new pairing only inside its pairing window, which its detail says. Neither
 //! closing the link nor a capture's stop touches it.
+//!
+//! **FORGET ALL PAIRINGS is heard to its end on the link it was sent over, from a status newer than
+//! the send** (`device::Forgetting`). A status is newer when the device's uptime in it passes the
+//! one read before the send, so a snapshot taken before the clear says nothing of it.
+//!
+//! - Over Bluetooth the link closes only on evidence that the device dropped this phone's pairing:
+//!   a drop after a newer status read none, or a reconnect that met the phone's stale pairing
+//!   (`LinkFaultKind::StaleBond`). A drop alone may be range, with the clear never landed, and
+//!   closing on it would send the operator to forget a device that still keeps every pairing, with
+//!   its window closed. So such a drop is the transport's to reconnect, and a link that comes back
+//!   keeps listening. On evidence the problem is set before the flow closes the link
+//!   (`flow`'s `//!`): forget the device in Bluetooth settings, then pair again.
+//! - Over USB or the simulator the link stays. The first newer status that reads no pairing says
+//!   every pairing went. One that reads a pairing left is believed only from the second, since
+//!   the first may answer a poll the device ran before the clear.
+//!
+//! A close, an open or a stage that leaves `Idle` and `Summary` stops listening.
 //!
 //! **`ConnectUsb` lists the phone's ports before it changes anything.** The model carries no "a
 //! device is plugged in": whether one is, and whether the operator granted it, is the phone's to
@@ -189,6 +213,7 @@ use wartui_core::feed::FixFeed;
 use wartui_core::gps::Gps;
 use wartui_core::health::{Health, HealthReader};
 use wartui_core::position::DEFAULT_MAX_AGE;
+use wartui_core::source::SightingFeed;
 use wartui_core::space::FreeSpace;
 use wartui_core::store::{self, StoreConfig, UploadSite};
 use wartui_core::territory::{Bounds, Held as TerritoryHeld};
@@ -201,11 +226,13 @@ use crate::captures::{
     UploadWhich,
 };
 use crate::device::{
-    self, Cause, ConnectModel, DeviceIntent, Remedy, UpdateOutcome, UpdateRunning, UpdateShown,
+    self, Cause, ConnectModel, DeviceIntent, Forgetting, Forgot, Remedy, Seen, UpdateOutcome,
+    UpdateRunning, UpdateShown,
 };
 use crate::flow::{self, At, Effect, Event, Refusal, Stage};
 use crate::intent::Intent;
 use crate::link::{self, Simulator};
+use crate::map::streets::StreetsKeep;
 use crate::map::territory::{self, Overlay, Pick};
 use crate::map::{
     self, Follow, MapBounds, MapIntent, Outcome, TerritoryBand, TerritoryCells, TerritoryState,
@@ -215,6 +242,7 @@ use crate::model::{AppModel, LinkModel, LinkOver, Notice, Numbered, TextLine, To
 use crate::scan::{self, ScanIntent, SummaryModel};
 use crate::scan_budget::Budgeted;
 use crate::settings::{self, Applying, ListEdit, Put, SettingsIntent, Tab};
+use crate::source::PhoneWifi;
 use crate::update::{self, DownloadError, Images, Pin, Reached, Updated};
 use crate::wording;
 use crate::wording::captures as words;
@@ -263,6 +291,8 @@ pub struct Deps {
     pub settings: Settings,
     /// The phone's location feed, or `None` where it has none.
     pub location: Option<FixFeed>,
+    /// The phone's Wi-Fi scanner, or `None` where it has none.
+    pub wifi: Option<PhoneWifi>,
     /// The phone's own battery and temperature, read once per host sample; `None` records nothing.
     pub health: Option<Arc<dyn Fn() -> Health + Send + Sync>>,
     /// The free space each capture stops itself by: `wartui_app::disk::DiskSpace` in a shipped app.
@@ -713,6 +743,10 @@ struct Core {
     ports: Option<Arc<dyn Ports>>,
     settings: Settings,
     location: Option<FixFeed>,
+    /// The phone's Wi-Fi scanner, a source of the captures started with `phone_wifi` on.
+    wifi: Option<PhoneWifi>,
+    /// The phone's switch for its Wi-Fi as a source, off until the phone says.
+    phone_wifi: bool,
     health: Option<Arc<dyn Fn() -> Health + Send + Sync>>,
     space: SpaceOf,
     captures: PathBuf,
@@ -735,6 +769,9 @@ struct Core {
     connecting_to: Option<String>,
     /// The pairing window the device last reported, and when.
     pairing_anchor: Option<(PairingShown, Instant)>,
+    /// FORGET ALL PAIRINGS was sent over this link, and its end not yet heard (the module's
+    /// `//!`).
+    forgetting: Option<Forgetting>,
     /// Whether the receiver's sky is on screen.
     sky: bool,
     /// The capture running, or the last one.
@@ -784,6 +821,8 @@ struct Core {
     map: MapShown,
     /// The map's WDGWars territory overlay.
     overlay: Overlay,
+    /// Keeping the map's streets for offline use.
+    streets: StreetsKeep,
     /// The saved WDGWars key, trimmed, for the territory requests. `Core` has no `Debug`.
     wdgwars_key: String,
     /// Where WDGWars is reached: its territory endpoint is on the upload's site.
@@ -828,6 +867,8 @@ struct MapShown {
     visible: bool,
     /// The keep-for-offline box is on screen.
     keep_shown: bool,
+    /// The streets' keep is on screen.
+    streets_keep_shown: bool,
     /// How many times it has come on screen.
     shows: u32,
     /// The trail's epoch: it moves whenever `shown` changes.
@@ -867,6 +908,8 @@ impl Core {
             ports: deps.ports,
             settings: deps.settings,
             location: deps.location,
+            wifi: deps.wifi,
+            phone_wifi: false,
             health: deps.health,
             space: deps.space,
             captures: deps.dirs.captures,
@@ -881,6 +924,7 @@ impl Core {
             connect: ConnectModel::default(),
             connecting_to: None,
             pairing_anchor: None,
+            forgetting: None,
             sky: false,
             capture: None,
             summary: None,
@@ -904,6 +948,7 @@ impl Core {
             map: MapShown {
                 visible: false,
                 keep_shown: false,
+                streets_keep_shown: false,
                 shows: 0,
                 epoch: map::FIRST_EPOCH,
                 shown: None,
@@ -924,6 +969,7 @@ impl Core {
             opening: None,
             incompatible: None,
             overlay: Overlay::new(!wdgwars_key.is_empty()),
+            streets: StreetsKeep::new(),
             wdgwars_key,
             wdgwars,
             territories,
@@ -938,13 +984,16 @@ impl Core {
         let units = self.tab.units();
         let offer = self.offer();
         let running = self.update_running();
+        let here = self.here();
         AppModel {
             stage,
             wants: Wants {
                 location: wants.location
                     || self.map.visible
                     || self.map.keep_shown
-                    || self.overlay.locating(),
+                    || self.map.streets_keep_shown
+                    || self.overlay.locating()
+                    || self.streets.locating(),
                 ..wants
             },
             link: LinkModel {
@@ -976,8 +1025,9 @@ impl Core {
                 self.running().is_some(),
                 self.map.read,
                 self.loaded,
-                self.here(),
+                here,
                 self.overlay.model(Instant::now(), Timestamp::now().as_second(), units),
+                self.streets.model(here.map(|here| (here.lat, here.lon)), units),
             ),
             captures: self.captures_model(),
             settings: settings::model(&self.tab, stage, self.view.as_ref(), self.controls_live()),
@@ -1103,15 +1153,16 @@ impl Core {
         });
         let here = (self.map.visible && self.view.is_none() && self.location.is_some())
             .then(|| now + Duration::from_secs(1));
-        let locating = self.overlay.locating().then(|| now + Duration::from_secs(1));
+        let locating = (self.overlay.locating() || self.streets.locating())
+            .then(|| now + Duration::from_secs(1));
         [pairing, retry, here, locating].into_iter().flatten().min()
     }
 
-    /// While a keep waits for a position, hand the overlay `here` and why the phone's location
-    /// gives none, and start the keep it returns. The loss is the phone's only while no view is
-    /// held: `here` is the view's position then.
+    /// While a keep waits for a position, hand the overlay and the streets keep `here` and why the
+    /// phone's location gives none, and start the territory keep the overlay returns. The loss is
+    /// the phone's only while no view is held: `here` is the view's position then.
     fn locate_keep(&mut self) {
-        if !self.overlay.locating() {
+        if !self.overlay.locating() && !self.streets.locating() {
             return;
         }
         let here = self.here().map(|here| (here.lat, here.lon));
@@ -1120,7 +1171,9 @@ impl Core {
         } else {
             None
         };
-        let job = self.overlay.located(here, loss, Instant::now());
+        let now = Instant::now();
+        self.streets.located(here, loss, now);
+        let job = self.overlay.located(here, loss, now);
         self.spawn_territory(job);
     }
 
@@ -1436,7 +1489,18 @@ impl Core {
         }
         let was_up = self.view.as_ref().map(|view| view.link.up);
         let (up, awaiting) = (view.link.up, view.awaiting_fix);
+        let seen = Seen {
+            up,
+            dropped: was_up == Some(true) && !up,
+            status: view.bridge_status.map(|status| (status.uptime_ms, status.bonds)),
+            stale_bond: view.faults.iter().any(|fault| {
+                matches!(fault, Fault::LinkDown(LinkFault { kind: LinkFaultKind::StaleBond, .. }))
+            }),
+        };
         self.view = Some(view);
+        if self.forgot(seen).await {
+            return;
+        }
         match (was_up, up) {
             (Some(true), false) => self.feed(Event::LinkDropped).await,
             (Some(false), true) => self.feed(Event::LinkBack).await,
@@ -1525,6 +1589,10 @@ impl Core {
             if before == At::Summary && at != At::Summary {
                 self.summary = None;
             }
+            // A clear's end is heard only between captures, on the link it was sent over.
+            if !matches!(at, At::Idle | At::Summary) {
+                self.forgetting = None;
+            }
             for effect in effects {
                 if let Some(next) = self.run(effect).await {
                     events.push_back(next);
@@ -1547,6 +1615,10 @@ impl Core {
             }
             Effect::PowerCycle { slot } => {
                 self.power_cycle(slot);
+                None
+            }
+            Effect::ForgetPairings => {
+                self.forget_pairings();
                 None
             }
             Effect::ShowSky(on) => {
@@ -1579,6 +1651,7 @@ impl Core {
             Effect::StopCapture => {
                 match std::mem::take(&mut self.held) {
                     Held::Capturing { session, .. } => {
+                        self.end_sources();
                         self.held = Held::Stopping { stop: tokio::spawn(session.stop()) };
                     }
                     other => self.held = other,
@@ -1637,6 +1710,55 @@ impl Core {
         }
     }
 
+    /// Have the device forget every pairing it keeps, on the link held while it is up.
+    fn forget_pairings(&mut self) {
+        let up = self.view.as_ref().is_some_and(|view| view.link.up);
+        match (self.controls(), self.over) {
+            (Some(controls), Some(over)) if up => {
+                if controls.command(Command::ClearBonds).is_err() {
+                    self.say(TextLine::new(wording::ENGINE_BUSY, Tone::Warning));
+                } else {
+                    tracing::info!(?over, "forgetting every pairing the device keeps");
+                    let status = self.view.as_ref().and_then(|view| view.bridge_status);
+                    let sent = Forgetting::sent(over, status.map(|status| status.uptime_ms));
+                    self.forgetting = Some(sent);
+                }
+            }
+            _ => self.say(TextLine::new(wording::LINK_DOWN, Tone::Warning)),
+        }
+    }
+
+    /// Follow FORGET ALL PAIRINGS on what a snapshot showed, `seen` (the module's `//!`). True
+    /// when the device dropped this phone for its pairing and the flow closed the link, leaving the
+    /// problem that says to forget the device.
+    async fn forgot(&mut self, seen: Seen) -> bool {
+        let Some(forgetting) = self.forgetting else { return false };
+        match forgetting.heard(seen) {
+            Forgot::Waiting(forgetting) => {
+                self.forgetting = Some(forgetting);
+                false
+            }
+            Forgot::Dropped => {
+                self.forgetting = None;
+                tracing::info!("the device dropped this phone after forgetting every pairing");
+                self.connect.problem = self.problem(Cause::ForgotAll);
+                self.feed(Event::Forgot).await;
+                true
+            }
+            Forgot::Forgotten => {
+                self.forgetting = None;
+                self.say(TextLine::new(wording::FORGOTTEN_ALL, Tone::Ok));
+                false
+            }
+            Forgot::NotForgotten => {
+                self.forgetting = None;
+                tracing::warn!("the device still keeps a pairing after forgetting every pairing");
+                self.say(TextLine::new(wording::NOT_FORGOTTEN, Tone::Warning));
+                false
+            }
+        }
+    }
+
     /// Power-cycle the node in `slot`, when its card allows it and the link is up as it arrives.
     fn power_cycle(&mut self, slot: u8) {
         let Some(view) = &self.view else {
@@ -1675,6 +1797,7 @@ impl Core {
             flow::Opening::Usb | flow::Opening::Simulated { .. } => None,
         };
         self.pairing_anchor = None;
+        self.forgetting = None;
         self.opening = Some(opening.clone());
         self.incompatible = None;
         self.settings = match over {
@@ -1713,6 +1836,7 @@ impl Core {
 
     /// Let go of what is held: stop a capture or a watch, and close the link.
     async fn close(&mut self) {
+        self.end_sources();
         let link = match std::mem::take(&mut self.held) {
             Held::Nothing => None,
             Held::Surveying { task, .. } => {
@@ -1772,6 +1896,7 @@ impl Core {
         self.waiting = None;
         self.announced = None;
         self.pairing_anchor = None;
+        self.forgetting = None;
     }
 
     /// The link a stop gave back, logging what it wrote.
@@ -1853,12 +1978,14 @@ impl Core {
             bluetooth,
             wait_for_fix: sources.waits_for_fix(self.settings.waits_for_fix(), simulated),
             record_raw: false,
+            // A deaf node is power-cycled once; only `wartui run` has a flag that keeps it.
+            recover_deaf: true,
             excluded_ssids: saved.excluded_ssids,
             gps_rate_hz: saved.gps.rate_hz.unwrap_or(ubx::DEFAULT_RATE_HZ),
             gps_aid_dir: None,
             clock_trusted: true,
             build: Some(self.build.clone()),
-            sources: Vec::new(),
+            sources: self.start_sources(),
             bluetooth_source: None,
         };
         let waits_for_fix = config.wait_for_fix;
@@ -1887,6 +2014,7 @@ impl Core {
                     ),
                 };
                 tracing::warn!(why, "the capture did not start");
+                self.end_sources();
                 self.say(TextLine::new(why, Tone::Fault));
                 self.held = Held::Linked { link: *link, bridge };
                 Event::Refused(refusal)
@@ -1918,6 +2046,22 @@ impl Core {
             bridge: Some(Gps::bridged(DEFAULT_MAX_AGE)),
             platform: self.location.clone(),
             ..Sources::default()
+        }
+    }
+
+    /// The phone's sources for a capture starting: its Wi-Fi, with a fresh feed, when the switch is
+    /// on and the phone has one.
+    fn start_sources(&self) -> Vec<SightingFeed> {
+        if !self.phone_wifi {
+            return Vec::new();
+        }
+        self.wifi.iter().map(PhoneWifi::install).collect()
+    }
+
+    /// A capture ended: the phone's sources drop what they hear until the next starts.
+    fn end_sources(&self) {
+        if let Some(wifi) = &self.wifi {
+            wifi.clear();
         }
     }
 
@@ -2214,6 +2358,7 @@ impl Core {
             SettingsIntent::AddExcluded(ssid) => self.edit_excluded(ListEdit::Add(ssid)),
             SettingsIntent::RemoveExcluded(ssid) => self.edit_excluded(ListEdit::Remove(ssid)),
             SettingsIntent::SetUnits(units) => self.tab.set_units(units),
+            SettingsIntent::SetPhoneWifi(on) => self.phone_wifi = on,
             SettingsIntent::Apply => self.apply_settings(),
             SettingsIntent::Discard => {
                 let seed = self.seed();
@@ -2358,6 +2503,19 @@ impl Core {
                 self.spawn_territory(job);
             }
             MapIntent::CancelKeepOffline => self.overlay.cancel_keep(),
+            MapIntent::Streets(on) => self.streets.switch(on),
+            MapIntent::KeepStreets(radius) => {
+                let here = self.here().map(|here| (here.lat, here.lon));
+                let distance = self.tab.units().distance;
+                self.streets.keep(radius, here, distance, Instant::now());
+            }
+            MapIntent::CancelKeepStreets => self.streets.cancel(),
+            MapIntent::StreetsKeepShown(shown) => self.map.streets_keep_shown = shown,
+            MapIntent::StreetsProgress { id, tiles, bytes } => {
+                self.streets.progress(id, tiles, bytes);
+            }
+            MapIntent::StreetsEnded { id, end } => self.streets.ended(id, end),
+            MapIntent::StreetsHeld(held) => self.streets.held(held),
         }
     }
 

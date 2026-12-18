@@ -9,16 +9,29 @@
 //!
 //! **The `screen` and `territories` rows go in force with an apply, saved or not**, as the
 //! terminal's rows do. Every apply carries both, so one that failed to save is saved by the next.
-//! The notice names each only when it moved. What is in force is `UiState::pager_screen`, which the
-//! loop hands to `crate::awake`, and `UiState::pager_territories`, which the next Map reads.
+//! What is in force is `UiState::pager_screen`, which the loop hands to `crate::awake`, and
+//! `UiState::pager_territories`, which the next Map reads.
+//!
+//! **The `Pager Wi-Fi` row is saved by an apply, and changes nothing in the running capture.** The
+//! next capture's start reads it from the saved settings, so the row opens on the saved value.
+//!
+//! **Home's Settings saves the Pager's three rows with no capture** ([`open_own`], [`save_own`]),
+//! by the same rules. A save there has no device to tell, so it never finds the engine busy.
+//!
+//! **Either Settings' notice says only whether the settings were applied and saved**
+//! ([`wording::settings_notice`]). The operator has just set each row, so naming them again says
+//! nothing new, and a line that lists them runs past the Pager's width. The one exception is an
+//! apply that turns wardrive esp on: the service lets any nearby phone take the device's Bluetooth
+//! connection, so the line says what it costs, as the terminal's settings do. The save's error is
+//! neither shown nor logged, since a toml error can quote a key.
 
 use wartui_app::session::Controls;
 use wartui_app::settings::form::Form;
-use wartui_app::settings::{Busy, SettingsEdit};
+use wartui_app::settings::{Busy, Config, Settings, SettingsEdit};
 use wartui_app::view::View;
 use wartui_core::engine::{Command, Snapshot};
 
-use crate::ui::{Effect, MENU_SETTINGS, Screen, UiState};
+use crate::ui::{Effect, HomeItem, MENU_SETTINGS, Screen, Tone, UiState};
 use crate::wording;
 
 /// Do what `effect` asks of the capture `controls` steer, whose latest snapshot is `snapshot`.
@@ -39,26 +52,31 @@ pub fn steer(ui: &mut UiState, effect: Effect, controls: &Controls, snapshot: &S
             ui.screen = Screen::Settings {
                 screen: ui.pager_screen,
                 territories: ui.pager_territories,
-                form: Box::new(form),
+                wifi: controls.settings().saved().pager.wifi(),
+                form: Some(Box::new(form)),
                 cursor: 0,
             };
         }
         Effect::Apply => {
-            let Screen::Settings { screen, territories, form, .. } = &ui.screen else { return };
-            let (screen, territories) = (*screen, *territories);
+            let Screen::Settings { screen, territories, wifi, form: Some(form), .. } = &ui.screen
+            else {
+                return;
+            };
+            let (screen, territories, wifi) = (*screen, *territories, *wifi);
             let edit = SettingsEdit {
                 pager_screen: Some(screen),
                 pager_territories: Some(territories),
+                pager_wifi: Some(wifi),
                 ..form.edit()
             };
             match controls.apply(&edit, snapshot) {
                 Ok(applied) => {
-                    let moved = (screen != ui.pager_screen).then_some(screen);
-                    let shown = (territories != ui.pager_territories).then_some(territories);
                     ui.pager_screen = screen;
                     ui.pager_territories = territories;
                     ui.screen = Screen::Menu { cursor: MENU_SETTINGS };
-                    ui.say(wording::applied(&edit, moved, shown, &applied), now);
+                    // The error is not shown or logged (the module's `//!`).
+                    let esp_opened = edit.wardrive_esp == Some(true);
+                    say_saved(ui, applied.saved.is_ok(), esp_opened, now);
                 }
                 // The screen stays open with its edits, for another A.
                 Err(Busy) => ui.say(wording::ENGINE_BUSY.to_owned(), now),
@@ -91,9 +109,47 @@ pub fn steer(ui: &mut UiState, effect: Effect, controls: &Controls, snapshot: &S
         | Effect::StopUpload
         | Effect::Export(_)
         | Effect::Delete { .. }
+        | Effect::OpenOwnSettings
+        | Effect::SaveOwnSettings
         | Effect::StopCapture
         | Effect::OpenHomeMap
         | Effect::CloseHomeMap
         | Effect::Quit => {}
     }
+}
+
+/// Open the Pager's own settings from Home, with no capture: `screen` and `territories` as in
+/// force, `Pager Wi-Fi` as `saved` has it.
+pub fn open_own(ui: &mut UiState, saved: &Config) {
+    ui.notice = None;
+    ui.screen = Screen::Settings {
+        screen: ui.pager_screen,
+        territories: ui.pager_territories,
+        wifi: saved.pager.wifi(),
+        form: None,
+        cursor: 0,
+    };
+}
+
+/// Save the Pager's own settings opened from Home through `settings`, put `screen` and
+/// `territories` in force, saved or not, and go back to Home on Settings, saying whether they were
+/// saved: as done when the save lands, and as a warning when it does not. Nothing when that screen
+/// is not up.
+pub fn save_own(ui: &mut UiState, settings: &Settings) {
+    let Screen::Settings { screen, territories, wifi, form: None, .. } = &ui.screen else {
+        return;
+    };
+    let (screen, territories, wifi) = (*screen, *territories, *wifi);
+    // The error is not shown or logged (the module's `//!`).
+    let saved = settings.save_pager(screen, territories, wifi).is_ok();
+    ui.pager_screen = screen;
+    ui.pager_territories = territories;
+    ui.screen = Screen::Home { cursor: HomeItem::Settings };
+    say_saved(ui, saved, false, None);
+}
+
+/// Say either Settings' notice at `now`: as done when the save landed, else as a warning.
+fn say_saved(ui: &mut UiState, saved: bool, esp_opened: bool, now: Option<i64>) {
+    let tone = if saved { Tone::Ok } else { Tone::Warning };
+    ui.say_in(wording::settings_notice(saved, esp_opened), now, tone);
 }

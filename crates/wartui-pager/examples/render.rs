@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use common::{
     DRIVE_END, POISON, TERRITORIES_FETCHED, all_alive, capture_rows, dense_cells, drive, fleet_of,
     longest_view, on_usb, over_bluetooth, overlay_read, parked, searching, territory_cells, view,
-    with_each_fault, with_sky, write_territories,
+    with_each_fault, with_sky, with_sources, write_territories,
 };
 use pagerctl::{Config, FakeBackend, Pager};
 use wartui_app::capture::Deleted;
@@ -24,7 +24,7 @@ use wartui_app::export::ExportError;
 use wartui_app::follow::Outcome;
 use wartui_app::ops::{self, NotReady, PairFailure, PairStep, Paired};
 use wartui_app::settings::form::Form;
-use wartui_app::settings::{Applied, Link, PagerScreen, SaveError, Settings, SettingsEdit};
+use wartui_app::settings::{Link, PagerScreen, PagerWifiMode, Settings};
 use wartui_app::territory::FetchError;
 use wartui_app::upload::{SendError, SiteError};
 use wartui_app::view::{RateShown, ReceiverStatus, ReceiverSummary, View};
@@ -39,9 +39,9 @@ use wartui_pager::map::{Camera, Pan, Projected, World};
 use wartui_pager::screen::{self, HEIGHT, WIDTH};
 use wartui_pager::territory::{Fetch, Overlay};
 use wartui_pager::ui::{
-    ACTION_DELETE, ACTION_MAP, Back, CAPTURES_DELETE_BOTH, CAPTURES_FIRST, Deleting, HomeItem,
-    MENU_MAP, MENU_SETTINGS, MapOf, MapScreen, Page, PageStage, PairPage, ROWS, Screen, Seen, Tone,
-    UiState,
+    ACTION_DELETE, ACTION_MAP, Back, Borrow, CAPTURES_DELETE_BOTH, CAPTURES_FIRST, Deleting,
+    HomeItem, MENU_MAP, MENU_SETTINGS, MapOf, MapScreen, Page, PageStage, PairPage, ROWS, Screen,
+    Seen, Tone, UiState,
 };
 use wartui_pager::wording;
 use wartui_proto::bus::{NodeBoard, Slot};
@@ -64,6 +64,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let one = view(&fleet_of(1, NodeBoard::Carrier14));
     let empty = view(&fleet_of(0, NodeBoard::Carrier14));
     let longest = longest_view();
+    // The Pager's radios beside the nodes, at an everyday count and at the longest.
+    let sources_longest = view(&with_sources());
+    let mut sources = sources_longest.clone();
+    sources.sources[0].recorded = 12_345;
     let sky = view(&with_sky(30));
     // Over Bluetooth, with the device's receiver and with one on the USB-A port.
     let device_gps = over_bluetooth(&with_sky(30));
@@ -102,34 +106,48 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         receiver.status = ReceiverStatus::Failed { reason: POISON.to_owned() };
     }
     let waiting = View { awaiting_fix: true, ..fleet.clone() };
-    let settings = |screen, cursor| {
+    let settings_with = |screen, wifi, cursor| {
         UiState::at(Screen::Settings {
             screen,
             territories: true,
-            form: Box::new(Form::open(&fleet, &Settings::default())),
+            wifi,
+            form: Some(Box::new(Form::open(&fleet, &Settings::default()))),
             cursor,
         })
+    };
+    let settings = |screen, cursor| settings_with(screen, PagerWifiMode::Off, cursor);
+    // The Pager's own settings, opened from Home with no capture.
+    let own_settings = |wifi, cursor| {
+        UiState::at(Screen::Settings {
+            screen: PagerScreen::AwakeDimmed,
+            territories: true,
+            wifi,
+            form: None,
+            cursor,
+        })
+    };
+    // Home after a save from its Settings, as `steer::save_own` says it.
+    let own_saved = |saved: bool| {
+        let mut ui = UiState::at(Screen::Home { cursor: HomeItem::Settings });
+        let (said, tone) = if saved {
+            (wording::SETTINGS_SAVED, Tone::Ok)
+        } else {
+            (wording::SETTINGS_NOT_SAVED, Tone::Warning)
+        };
+        ui.say_in(said.to_owned(), None, tone);
+        ui
     };
     let slot = Slot::from_u8(2).ok_or("a slot")?;
     let confirm = UiState::at(Screen::PowerCycle { index: 2, slot, label: "N3".to_owned() });
     let mut noticed = UiState::at(Screen::Fleet { selected: 2 });
     noticed.say("power-cycling N3".to_owned(), Some(fleet.now_ms));
     let mut applied = UiState::at(Screen::Menu { cursor: MENU_SETTINGS });
-    applied.say(
-        "channels EU sent to the device; wardrive esp on sent to the device, open to any phone in \
-         range; screen awake, dimmed; saved to /root/.config/wartui/wartui.toml"
-            .to_owned(),
-        Some(fleet.now_ms),
-    );
+    applied.say_in(wording::SETTINGS_SAVED.to_owned(), Some(fleet.now_ms), Tone::Ok);
+    let mut esp_applied = UiState::at(Screen::Menu { cursor: MENU_SETTINGS });
+    esp_applied.say_in(wording::settings_notice(true, true), Some(fleet.now_ms), Tone::Ok);
     let mut unsaved_applied = UiState::at(Screen::Menu { cursor: MENU_SETTINGS });
-    let store_failed = Applied {
-        remember: None,
-        wait_for_fix_moved: false,
-        saved: Err(SaveError::Store(std::io::Error::other(POISON))),
-    };
-    let edit =
-        SettingsEdit { fan: Some(wartui_proto::fan::FanDuty::FULL), ..SettingsEdit::default() };
-    unsaved_applied.say(wording::applied(&edit, None, None, &store_failed), Some(fleet.now_ms));
+    let unsaved_said = wording::SETTINGS_NOT_SAVED.to_owned();
+    unsaved_applied.say_in(unsaved_said, Some(fleet.now_ms), Tone::Warning);
     let mut busy = settings(PagerScreen::Normal, 0);
     busy.say(wording::ENGINE_BUSY.to_owned(), Some(fleet.now_ms));
     let summary = UiState::at(Screen::Summary(Summary {
@@ -165,8 +183,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ui
     };
     let home = |cursor| Screen::Home { cursor };
-    let mut still_held = UiState::at(home(HomeItem::Wifi));
-    still_held.say(wording::ADAPTER_STILL_HELD.to_owned(), None);
+    let mut bands_left = UiState::at(home(HomeItem::Wifi));
+    bands_left.say(wording::PINEAPD_BANDS_LEFT.to_owned(), None);
+    let mut settings_slow = UiState::at(home(HomeItem::Wifi));
+    settings_slow.say(wording::SETTINGS_SLOW.to_owned(), None);
     let unsaved = wording::LINK_UNSAVED;
     let none_near = TransportError::NotFound { bridge: None, secs: 12 };
     let none_near = wording::not_ready(&NotReady::Retried {
@@ -287,19 +307,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("home-bluetooth", bluetooth(home(HomeItem::Wifi), None), None),
         ("home-bluetooth-link", bluetooth(home(HomeItem::Link), None), None),
         ("home-bluetooth-notice", bluetooth(home(HomeItem::Wifi), Some(unsaved)), None),
+        ("home-settings", UiState::at(home(HomeItem::Settings)), None),
+        ("home-bluetooth-settings", bluetooth(home(HomeItem::Settings), None), None),
+        (
+            "home-bluetooth-long-notice",
+            bluetooth(home(HomeItem::Wifi), Some(&common::LONG_REASON.repeat(3))),
+            None,
+        ),
+        ("home-long-notice", home_said(&common::LONG_REASON.repeat(3)), None),
+        ("home-settings-saved", own_saved(true), None),
+        ("home-settings-unsaved", own_saved(false), None),
+        ("own-settings", own_settings(PagerWifiMode::Off, 0), None),
+        ("own-settings-wifi-all-channels", own_settings(PagerWifiMode::AllChannels, 2), None),
+        ("own-settings-wifi-6ghz-only", own_settings(PagerWifiMode::SixGhzOnly, 2), None),
         (
             "home-adapter-setting-left",
             bluetooth(home(HomeItem::Wifi), Some(wording::ADAPTER_SETTING_LEFT)),
             None,
         ),
         ("home-adapter-slow", bluetooth(home(HomeItem::Wifi), Some(wording::ADAPTER_SLOW)), None),
-        ("home-adapter-held", still_held, None),
+        ("home-pineapd-bands-left", bands_left, None),
+        ("home-settings-slow", settings_slow, None),
         ("home-cannot-connect", home_said(wording::CANNOT_CONNECT), None),
         ("home-not-simulated", home_said(wording::NOT_SIMULATED), None),
         ("home-captures-unread", home_said(wording::CAPTURES_UNREAD), None),
         ("home-delete-stopped", home_said(wording::DELETE_STOPPED), None),
-        ("readying", bluetooth(Screen::Readying, None), None),
-        ("returning", bluetooth(Screen::Returning, None), None),
+        ("readying", bluetooth(Screen::Readying(Borrow::Bluetooth), None), None),
+        ("returning", bluetooth(Screen::Returning(Borrow::Bluetooth), None), None),
+        ("readying-usb", UiState::at(Screen::Readying(Borrow::Settings)), None),
+        ("returning-usb", UiState::at(Screen::Returning(Borrow::Settings)), None),
         ("pairing", pairing(&first, None), None),
         ("pairing-every-step", pairing(&common::every_pair_step(), None), None),
         ("pairing-paired", pairing(&first, Some(Ok(common::paired(false)))), None),
@@ -337,11 +373,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("menu", UiState::at(Screen::Menu { cursor: 0 }), Some(&fleet)),
         ("menu-map", UiState::at(Screen::Menu { cursor: MENU_MAP }), Some(&fleet)),
         ("menu-applied", applied, Some(&fleet)),
+        ("menu-applied-wardrive-esp", esp_applied, Some(&fleet)),
         ("menu-unsaved", unsaved_applied, Some(&fleet)),
+        ("menu-sources", UiState::at(Screen::Menu { cursor: 0 }), Some(&sources)),
+        ("menu-sources-longest", UiState::at(Screen::Menu { cursor: 0 }), Some(&sources_longest)),
         ("settings", settings(PagerScreen::Normal, 0), Some(&fleet)),
         ("settings-awake-dimmed", settings(PagerScreen::AwakeDimmed, 0), Some(&fleet)),
         ("settings-awake-full", settings(PagerScreen::AwakeFull, 0), Some(&fleet)),
         ("settings-next-row", settings(PagerScreen::AwakeDimmed, 1), Some(&fleet)),
+        (
+            "settings-wifi-all-channels",
+            settings_with(PagerScreen::Normal, PagerWifiMode::AllChannels, 2),
+            Some(&fleet),
+        ),
+        (
+            "settings-wifi-6ghz-only",
+            settings_with(PagerScreen::Normal, PagerWifiMode::SixGhzOnly, 2),
+            Some(&fleet),
+        ),
         ("settings-scrolled", settings(PagerScreen::Normal, ROWS.len() - 1), Some(&fleet)),
         ("settings-busy", busy, Some(&fleet)),
         ("gps", UiState::at(Screen::Gps), Some(&sky)),

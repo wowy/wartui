@@ -6,11 +6,12 @@ use crate::common;
 use crate::common::{
     BOARDS, SIZES, all_alive, capture_rows, every_pair_failure, every_pair_step, fleet_of,
     longest_view, on_usb, over_bluetooth, paired, searching, view, with_each_fault, with_sky,
+    with_sources,
 };
 use pagerctl::Color;
 use wartui_app::capture::CaptureRow;
 use wartui_app::settings::form::Form;
-use wartui_app::settings::{Link, PagerScreen, Settings};
+use wartui_app::settings::{Link, PagerScreen, PagerWifiMode, Settings};
 use wartui_app::view::{
     Augmentation, FixShown, HostShown, HostView, LinkView, NodeStatus, Planning, RateShown,
     ReceiverStatus, ReceiverSummary, ScanShown, Severity, View, approx,
@@ -25,9 +26,9 @@ use wartui_pager::screen::palette;
 use wartui_pager::screen::{self, Frame, HEIGHT, Item, WIDTH};
 use wartui_pager::territory::Overlay;
 use wartui_pager::ui::{
-    Back, CAPTURES_DELETE_BOTH, CAPTURES_DELETE_DBS, CAPTURES_DELETE_EXPORTS, CAPTURES_FIRST,
-    Deleting, HomeItem, MapScreen, Page, PageStage, PairEnd, PairPage, ROWS, Screen, SettingsRow,
-    Tone, UiState, home_items,
+    Back, Borrow, CAPTURES_DELETE_BOTH, CAPTURES_DELETE_DBS, CAPTURES_DELETE_EXPORTS,
+    CAPTURES_FIRST, Deleting, HomeItem, MapScreen, OWN_ROWS, Page, PageStage, PairEnd, PairPage,
+    ROWS, Screen, SettingsRow, Tone, UiState, home_items,
 };
 use wartui_pager::wording;
 use wartui_proto::bus::{NodeBoard, Slot};
@@ -65,8 +66,15 @@ fn settings(view: &View, cursor: usize) -> Screen {
 
 /// The settings opened over `view`, the `screen` row at `screen` and the cursor on `cursor`.
 fn settings_with(view: &View, screen: PagerScreen, cursor: usize) -> Screen {
-    let form = Box::new(Form::open(view, &Settings::default()));
-    Screen::Settings { screen, territories: true, form, cursor }
+    let form = Some(Box::new(Form::open(view, &Settings::default())));
+    Screen::Settings { screen, territories: true, wifi: PagerWifiMode::Off, form, cursor }
+}
+
+/// The Pager's own settings, opened from Home, the `Pager Wi-Fi` row at `wifi` and the cursor on
+/// `cursor`.
+fn own_settings(wifi: PagerWifiMode, cursor: usize) -> Screen {
+    let screen = PagerScreen::AwakeDimmed;
+    Screen::Settings { screen, territories: true, wifi, form: None, cursor }
 }
 
 /// `row`'s label.
@@ -74,6 +82,7 @@ fn label(row: SettingsRow) -> &'static str {
     match row {
         SettingsRow::Screen => wording::SCREEN_ROW,
         SettingsRow::Territories => wording::TERRITORIES_ROW,
+        SettingsRow::Wifi => wording::WIFI_ROW,
         SettingsRow::Shared(row) => wording::row(row),
     }
 }
@@ -125,8 +134,10 @@ fn long_pairing(again: bool) -> PairPage {
 fn screens(view: &View) -> Vec<Screen> {
     let mut screens = vec![
         Screen::Home { cursor: HomeItem::WifiBluetooth },
-        Screen::Readying,
-        Screen::Returning,
+        Screen::Readying(Borrow::Bluetooth),
+        Screen::Readying(Borrow::Settings),
+        Screen::Returning(Borrow::Bluetooth),
+        Screen::Returning(Borrow::Settings),
         Screen::Pairing(PairPage::default()),
         Screen::Pairing(long_pairing(false)),
         Screen::Pairing(long_pairing(true)),
@@ -148,6 +159,9 @@ fn screens(view: &View) -> Vec<Screen> {
         settings_with(view, PagerScreen::AwakeDimmed, 0),
         settings_with(view, PagerScreen::AwakeFull, 0),
         settings(view, ROWS.len() - 1),
+        own_settings(PagerWifiMode::Off, 0),
+        own_settings(PagerWifiMode::AllChannels, OWN_ROWS - 1),
+        own_settings(PagerWifiMode::SixGhzOnly, OWN_ROWS - 1),
         Screen::Faults { scroll: 0 },
         Screen::Faults { scroll: usize::MAX },
         Screen::ConfirmStop,
@@ -190,7 +204,17 @@ fn every_view() -> Vec<View> {
         .flat_map(|&board| SIZES.iter().map(move |&n| view(&fleet_of(n, board))))
         .collect();
     views.extend(with_each_fault());
-    views.extend([longest_view(), view(&with_sky(0)), view(&with_sky(30))]);
+    views.extend([
+        longest_view(),
+        view(&with_sky(0)),
+        view(&with_sky(30)),
+        view(&with_sources()),
+        View {
+            faults: common::every_fault(),
+            notes: common::every_note(),
+            ..view(&with_sources())
+        },
+    ]);
     // The fix wait's box, over a full fleet and over the longest.
     let waiting = |snapshot| View { awaiting_fix: true, ..view(&snapshot) };
     views.push(waiting(fleet_of(14, wartui_proto::bus::NodeBoard::Carrier14)));
@@ -334,6 +358,49 @@ fn screen_shows_planner_when_no_node_holds_a_share() {
     let words = wording::planning(view.fleet.planning);
     let shown = colored(&frame);
     assert!(shown.contains(&(words.as_str(), screen::palette::FAULT)), "{shown:?}");
+}
+
+#[test]
+fn screen_shows_source_rows_under_sightings_when_menu_is_up_and_capture_has_sources() {
+    let mut view = view(&with_sources());
+    view.sources[0].recorded = 1_204;
+    let frame = drawn(Screen::Menu { cursor: 0 }, &view);
+    let shown = colored(&frame);
+    let wifi = ("Pager Wi-Fi 1,204", screen::palette::OK);
+    let bluetooth = ("Pager Bluetooth not allowed", screen::palette::WARNING);
+    let ble = format!("ble {} sightings", wording::thousands(view.totals.bluetooth_sightings));
+    let at = |text: &str| shown.iter().position(|(shown, _)| *shown == text);
+    let (ble, wifi_at, bluetooth_at) = (at(&ble), at(wifi.0), at(bluetooth.0));
+    assert!(shown.contains(&wifi) && shown.contains(&bluetooth), "{shown:?}");
+    assert!(ble < wifi_at && wifi_at < bluetooth_at, "under the sightings, in order: {shown:?}");
+    // What a source calls itself is never shown.
+    assert!(!joined(&frame).contains("wlan9"), "{shown:?}");
+
+    // A count too long for the column is cut, never the name.
+    let frame = drawn(Screen::Menu { cursor: 0 }, &common::view(&with_sources()));
+    let longest = texts(&frame).into_iter().find(|text| text.starts_with("Pager Wi-Fi"));
+    assert!(longest.is_some_and(|text| text.ends_with("...")), "{:?}", texts(&frame));
+}
+
+#[test]
+fn screen_shows_no_source_rows_when_menu_is_up_and_only_nodes_scan() {
+    let frame = drawn(Screen::Menu { cursor: 0 }, &view(&fleet_of(14, NodeBoard::Carrier14)));
+    let shown = joined(&frame);
+    for name in ["Pager", "phone", "simulated", "Wi-Fi", "Bluetooth"] {
+        assert!(!shown.contains(name), "{name}: {shown}");
+    }
+}
+
+#[test]
+fn screen_draws_fleet_as_without_sources_when_capture_has_sources() {
+    // The fleet screen keeps its glance values: the sources are the menu's.
+    let without = view(&fleet_of(14, NodeBoard::Carrier14));
+    let with = view(&with_sources());
+    assert_eq!(with.totals, without.totals);
+    for selected in [0, 5] {
+        let screen = Screen::Fleet { selected };
+        assert_eq!(drawn(screen.clone(), &with), drawn(screen, &without));
+    }
 }
 
 #[test]
@@ -555,7 +622,7 @@ fn screen_shows_items_and_cursor_when_menu_is_up() {
 fn screen_shows_every_home_item_when_home_is_up() {
     let ui = UiState::new();
     let shown = joined(&screen::draw(&ui, None, &fonts()));
-    for item in ["Start WiFi capture", "Start WiFi + BT capture", "Captures", "Exit"] {
+    for item in ["Start WiFi capture", "Start WiFi + BT capture", "Captures", "Settings", "Exit"] {
         assert!(shown.contains(item), "{item} in {shown}");
     }
 }
@@ -590,7 +657,8 @@ fn screen_keeps_home_items_apart_and_on_screen_when_a_long_notice_is_said() {
             lines.sort_unstable();
             let mut bottom = 0;
             for (y, x, text, size) in lines {
-                // Items over a notice share their leading, never their letters.
+                // The items, and as many lines of notice as leave them room, share their
+                // leading, never their letters.
                 assert!(y + 4 >= bottom, "{text} starts at {y}, above {bottom}");
                 assert!(x + fonts.width(text, size) <= WIDTH, "{text}");
                 bottom = y + fonts.line(size);
@@ -602,6 +670,44 @@ fn screen_keeps_home_items_apart_and_on_screen_when_a_long_notice_is_said() {
             }
         }
     }
+}
+
+/// Every text item of `frame` drawn in `color`.
+fn in_color(frame: &Frame, color: Color) -> Vec<&str> {
+    frame
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Text { text, color: drawn, .. } if *drawn == color => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn screen_cuts_home_notice_to_fewer_lines_when_more_items_leave_less_room() {
+    let long = common::LONG_REASON.repeat(3);
+    // Eight items over Bluetooth leave room for one line, seven over USB for two.
+    for (link, lines) in [(Link::Bluetooth, 1), (Link::Usb, 2)] {
+        assert_eq!(home_items(link).len(), 9 - lines, "{link:?}");
+        let frame = home(link, HomeItem::Wifi, Some(&long));
+        let notice = in_color(&frame, screen::palette::FAULT);
+        assert_eq!(notice.len(), lines, "{notice:?}");
+        assert!(notice[lines - 1].ends_with("..."), "{notice:?}");
+    }
+}
+
+#[test]
+fn screen_draws_home_notice_in_its_tone_when_one_is_said() {
+    let mut ui = UiState::at(Screen::Home { cursor: HomeItem::Settings });
+    ui.say_in("settings applied; saved to wartui.toml".to_owned(), None, Tone::Ok);
+    let frame = screen::draw(&ui, None, &fonts());
+    let saved = in_color(&frame, screen::palette::OK);
+    assert!(saved.contains(&"settings applied; saved to wartui.toml"), "{saved:?}");
+    let mut ui = UiState::new();
+    ui.home(Some("the link closed".to_owned()));
+    let frame = screen::draw(&ui, None, &fonts());
+    assert_eq!(in_color(&frame, screen::palette::FAULT), ["the link closed"]);
 }
 
 #[test]
@@ -627,12 +733,26 @@ fn screen_looks_over_the_picked_link_when_connecting() {
 #[test]
 fn screen_says_what_it_waits_for_when_the_adapter_moves() {
     let shown = |screen| joined(&screen::draw(&UiState::at(screen), None, &fonts()));
-    let readying = shown(Screen::Readying);
+    let readying = shown(Screen::Readying(Borrow::Bluetooth));
     assert!(readying.contains(wording::ADAPTER_READYING), "{readying}");
     assert!(readying.contains("B cancel"), "{readying}");
-    let returning = shown(Screen::Returning);
+    let returning = shown(Screen::Returning(Borrow::Bluetooth));
     assert!(returning.contains(wording::ADAPTER_RETURNING), "{returning}");
     assert!(!returning.contains("B "), "no button does anything: {returning}");
+}
+
+#[test]
+fn screen_names_no_bluetooth_when_a_usb_capture_borrows_the_pagers_settings() {
+    let shown = |screen| joined(&screen::draw(&UiState::at(screen), None, &fonts()));
+    let readying = shown(Screen::Readying(Borrow::Settings));
+    assert!(readying.contains(wording::SETTINGS_READYING), "{readying}");
+    assert!(readying.contains("B cancel"), "{readying}");
+    let returning = shown(Screen::Returning(Borrow::Settings));
+    assert!(returning.contains(wording::SETTINGS_RETURNING), "{returning}");
+    assert!(!returning.contains("B "), "no button does anything: {returning}");
+    for said in [readying, returning] {
+        assert!(!said.contains("Bluetooth"), "{said}");
+    }
 }
 
 #[test]
@@ -717,12 +837,13 @@ fn screen_shows_each_row_and_lock_when_settings_are_up() {
     for expected in [
         "< normal >",
         "< on >",
+        "< off >",
         "< All >",
         "even plan",
         "no fan",
         "update rate",
         "< 5 Hz >",
-        "1 of 12",
+        "1 of 13",
     ] {
         assert!(seen.contains(expected), "{expected} in {seen}");
     }
@@ -745,12 +866,26 @@ fn screen_shows_screen_row_whole_when_it_holds_each_value() {
 }
 
 #[test]
+fn screen_shows_wifi_row_under_territories_row_when_it_holds_each_value() {
+    let view = view(&fleet_of(7, wartui_proto::bus::NodeBoard::Carrier14));
+    let values = ["off", "all channels", "6 GHz only"];
+    for (wifi, value) in PagerWifiMode::ALL.into_iter().zip(values) {
+        let form = Some(Box::new(Form::open(&view, &Settings::default())));
+        let screen = PagerScreen::Normal;
+        let screen = Screen::Settings { screen, territories: true, wifi, form, cursor: 2 };
+        let shown = texts(&drawn(screen, &view)).join("\n");
+        // Whole, so the widest value fits beside its label uncut.
+        assert!(shown.contains(&format!("Pager Wi-Fi\n< {value} >")), "{shown}");
+    }
+}
+
+#[test]
 fn screen_keeps_cursor_row_on_screen_when_settings_scroll() {
     let view = view(&fleet_of(7, wartui_proto::bus::NodeBoard::Carrier14));
     let last = ROWS[ROWS.len() - 1];
     let frame = drawn(settings(&view, ROWS.len() - 1), &view);
     assert!(texts(&frame).contains(&label(last)), "{:?}", texts(&frame));
-    assert!(texts(&frame).contains(&"12 of 12"), "{:?}", texts(&frame));
+    assert!(texts(&frame).contains(&"13 of 13"), "{:?}", texts(&frame));
 }
 
 #[test]
@@ -1252,6 +1387,52 @@ fn screen_shows_export_result_when_exported_is_up() {
     let ui = UiState::at(Screen::Exported { page, scroll: 0, list: capture_rows(1), at: 0 });
     let shown = joined(&screen::draw(&ui, None, &fonts()));
     assert!(shown.contains("Exported") && shown.contains("40 sightings  12 deduped"), "{shown}");
+}
+
+#[test]
+fn screen_shows_settings_item_when_home_is_up_over_either_link() {
+    for link in [Link::Usb, Link::Bluetooth] {
+        let frame = home(link, HomeItem::Settings, None);
+        let lines = texts(&frame);
+        let at = lines.iter().position(|&text| text == "Settings").expect("Settings on Home");
+        // The cursor's mark, then the item, then Exit below it.
+        assert_eq!(lines.get(at - 1), Some(&">"), "{link:?}: {lines:?}");
+        assert_eq!(lines.get(at + 1), Some(&"Exit"), "{link:?}: {lines:?}");
+    }
+}
+
+#[test]
+fn screen_shows_only_own_rows_and_note_when_settings_open_from_home() {
+    let ui = UiState::at(own_settings(PagerWifiMode::Off, 0));
+    // No view: no capture runs.
+    let frame = screen::draw(&ui, None, &fonts());
+    let shown = joined(&frame);
+    for expected in [
+        wording::SCREEN_ROW,
+        "< awake, dimmed >",
+        wording::TERRITORIES_ROW,
+        "  on",
+        wording::WIFI_ROW,
+        "  off",
+        "1 of 3",
+        wording::DEVICE_SETTINGS_ELSEWHERE,
+        "up/down row  left/right change  A apply  B cancel",
+    ] {
+        assert!(shown.contains(expected), "{expected} in {shown}");
+    }
+    for &row in &ROWS[OWN_ROWS..] {
+        assert!(!shown.contains(label(row)), "{} in {shown}", label(row));
+    }
+    let note = frame.items.iter().find_map(|item| match item {
+        Item::Text { text, color, .. } if text == wording::DEVICE_SETTINGS_ELSEWHERE => {
+            Some(*color)
+        }
+        _ => None,
+    });
+    assert_eq!(note, Some(screen::palette::HINT));
+    let last = UiState::at(own_settings(PagerWifiMode::SixGhzOnly, 2));
+    let last = texts(&screen::draw(&last, None, &fonts())).join("\n");
+    assert!(last.contains("Pager Wi-Fi\n< 6 GHz only >") && last.contains("3 of 3"), "{last}");
 }
 
 #[test]

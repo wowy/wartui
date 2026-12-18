@@ -225,6 +225,19 @@ mod tests {
     }
 
     #[test]
+    fn counts_keep_big_digits_when_58_by_26_screen_shows_two_sources() {
+        // The source line takes a row from the node grid, never from the glance values.
+        let rendered = screen(&with_sources(), 58, 26);
+        assert!(rendered.contains("phone Wi-Fi 1,204 · phone Bluetooth"), "the line: {rendered}");
+        let lines: Vec<&str> = rendered.lines().collect();
+        let ap = lines.iter().position(|l| l.contains("unique APs")).expect("the AP label");
+        assert!(lines[ap].contains("unique BLE"), "side by side: {rendered}");
+        for (i, glyphs) in big("32").iter().enumerate() {
+            assert!(lines[ap + i].contains(glyphs.trim_end()), "{glyphs:?} in\n{rendered}");
+        }
+    }
+
+    #[test]
     fn counts_stack_big_unique_counts_when_both_do_not_fit_beside_each_other() {
         // Five-glyph figures for both, so the pair is wider than the narrow strip.
         let mut snapshot = busy();

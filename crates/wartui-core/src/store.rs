@@ -35,6 +35,12 @@
 //! link the host used is a `capture` column, written once at [`Store::create`]: a run picks its
 //! link before it opens it, and keeps it.
 //!
+//! A node judged deaf on a channel is a `deaf_pair` row naming the tier that judged it, and every
+//! bridge answer to a power-cycle a `power_cycle` row with who asked, the engine for a deaf node or
+//! the operator (`engine/deaf.rs`). A review then tells a restart the run caused from a supply
+//! event, and a verdict on a few frames from one on many. Whether the run cycles deaf nodes at
+//! all is `capture.recover_deaf`, written once at [`Store::create`].
+//!
 //! The version marker, [`SCHEMA_VERSION`], names a file's shape. [`check_version`] refuses any
 //! other marker, because queries against another shape fail or misread. There is no migration to
 //! offer, so the fix for a refused file is a new `--db` path.
@@ -50,7 +56,7 @@ pub use rusqlite::Connection;
 use rusqlite::{ErrorCode, OpenFlags, OptionalExtension, params};
 use wartui_proto::bus::{BUS_VERSION, RecordKind};
 use wartui_proto::fleet::ScanMode;
-use wartui_proto::link::PairWindow;
+use wartui_proto::link::{PairWindow, PowerOutcome};
 use wartui_proto::plan::{ChannelPool, PlanSettings, Planner};
 use wartui_proto::reset::ResetCause;
 
@@ -70,7 +76,7 @@ use crate::record::{CaptureSettings, HostLink, Record, SourceRadio};
 /// cannot see a change in meaning or a pragma, so the author bumps for a change in meaning by hand.
 ///
 /// Captures stamped 1 span several shapes, so 1 names no shape and the count starts at 2.
-pub const SCHEMA_VERSION: i32 = 13;
+pub const SCHEMA_VERSION: i32 = 15;
 
 /// The `kv` key holding the count of rows lost to failed writes. Written at the close, and only
 /// when there were any. A capture that was cut off, or whose disk was still full at the close, has
@@ -229,7 +235,8 @@ CREATE TABLE IF NOT EXISTS assignment (
   ble INTEGER NOT NULL
 );
 
--- The capture's provenance (`capture.bus_version`, `capture.host_commit` and the like), its
+-- The capture's provenance (`capture.bus_version`, `capture.host_commit` and the like), whether
+-- the run power-cycles a node deaf on a channel (`capture.recover_deaf`, `true` or `false`), its
 -- settings history (`capture.settings.*`), and, written together at the close and only when a write
 -- failed, the rows lost to failed writes (`capture.rows_write_failed`) and to a full write queue
 -- (`capture.rows_queue_dropped`, 0 included). Why wartui ended the capture itself
@@ -461,6 +468,38 @@ CREATE TABLE IF NOT EXISTS listen (
   weakest_rssi INTEGER,
   noise_floor_min INTEGER,
   noise_floor_max INTEGER
+);
+
+-- One row per channel a node was judged deaf on, once per pair in a node's life: from the
+-- `Listen` that settled it, its life's `dwells`, `frames` and `weakest_rssi` (dBm, NULL with no
+-- frame) as judged. `tier` is the tier those counts reached: `frames` (1,000 dwells and 50
+-- frames) or `few_frames` (2,000 dwells and 5 frames, short of 50). `action` is `power_cycle`
+-- when the engine asked for the node's power-cycle in that moment, and `none` when it asked for
+-- nothing: the node's one cycle of the run was used, the run kept deaf nodes
+-- (`capture.recover_deaf`), or the scan, the link or the carrier was not there.
+CREATE TABLE IF NOT EXISTS deaf_pair (
+  id INTEGER PRIMARY KEY,
+  rx_at INTEGER NOT NULL,
+  slot TEXT NOT NULL,
+  node_mac BLOB NOT NULL,
+  channel INTEGER NOT NULL,
+  dwells INTEGER NOT NULL,
+  frames INTEGER NOT NULL,
+  weakest_rssi INTEGER,
+  tier TEXT NOT NULL,
+  action TEXT NOT NULL
+);
+
+-- One row per answer the bridge gave this capture to a power-cycle of one node. `outcome` is
+-- `done`, `failed` (the carrier's switch did not answer), `not_driven` (no such slot) or
+-- `no_carrier`. `reason` is `deaf` when the engine asked for a node deaf on a channel, and
+-- `operator` when the operator did. A restart after a `done` row is that cycle's.
+CREATE TABLE IF NOT EXISTS power_cycle (
+  id INTEGER PRIMARY KEY,
+  rx_at INTEGER NOT NULL,
+  slot TEXT NOT NULL,
+  outcome TEXT NOT NULL,
+  reason TEXT NOT NULL
 );
 
 -- One row per node record, kept only with `--record-raw`: the slot it came from, its type
@@ -695,7 +734,13 @@ pub struct CaptureInfo {
     pub simulated: bool,
     /// The link the host reaches the bridge over, or `None` under `--sim`.
     pub link: Option<HostLink>,
+    /// Whether the run power-cycles a node deaf on a channel, kept as `capture.recover_deaf`.
+    pub recover_deaf: bool,
 }
+
+/// The `kv` key holding whether the run power-cycles a node deaf on a channel, `true` or `false`.
+/// Written at creation.
+pub const RECOVER_DEAF: &str = "capture.recover_deaf";
 
 /// The link this capture's host used, or `None` under `--sim`.
 ///
@@ -846,6 +891,7 @@ impl Store {
         )?;
         for (key, value) in [
             ("capture.bus_version", Some(BUS_VERSION.to_string())),
+            (RECOVER_DEAF, Some(capture.recover_deaf.to_string())),
             ("capture.core_version", Some(env!("CARGO_PKG_VERSION").to_owned())),
             ("capture.host_version", provenance.host_version.clone()),
             ("capture.host_commit", provenance.host_commit.clone()),
@@ -1513,6 +1559,16 @@ fn failure_of(error: &rusqlite::Error) -> WriteFailure {
     }
 }
 
+/// The word the store keeps for a power-cycle's outcome.
+const fn power_outcome_name(outcome: PowerOutcome) -> &'static str {
+    match outcome {
+        PowerOutcome::Done => "done",
+        PowerOutcome::Failed => "failed",
+        PowerOutcome::NotDriven => "not_driven",
+        PowerOutcome::NoCarrier => "no_carrier",
+    }
+}
+
 /// A count as SQLite's signed integer, saturating: no count here comes near the limit.
 fn column(count: u64) -> i64 {
     i64::try_from(count).unwrap_or(i64::MAX)
@@ -1830,6 +1886,36 @@ fn write_batch(conn: &mut Connection, pending: &[Record]) -> Result<Duration, ru
                         channel.noise_floor_max,
                     ])?;
                 }
+            }
+            Record::DeafPair(pair) => {
+                tx.prepare_cached(
+                    "INSERT INTO deaf_pair
+                       (rx_at, slot, node_mac, channel, dwells, frames, weakest_rssi, tier,
+                        action)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                )?
+                .execute(params![
+                    pair.rx_at_ms,
+                    pair.slot.to_string(),
+                    &pair.node_mac[..],
+                    pair.channel,
+                    pair.dwells,
+                    column(pair.frames),
+                    pair.weakest_rssi,
+                    pair.tier.as_str(),
+                    pair.action.name(),
+                ])?;
+            }
+            Record::PowerCycle(cycle) => {
+                tx.prepare_cached(
+                    "INSERT INTO power_cycle (rx_at, slot, outcome, reason) VALUES (?1,?2,?3,?4)",
+                )?
+                .execute(params![
+                    cycle.rx_at_ms,
+                    cycle.slot.to_string(),
+                    power_outcome_name(cycle.outcome),
+                    cycle.reason.name(),
+                ])?;
             }
             Record::Raw(raw) => {
                 tx.prepare_cached(

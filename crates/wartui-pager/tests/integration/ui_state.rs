@@ -14,7 +14,9 @@ use wartui_app::follow::{Outcome, Report};
 use wartui_app::ops::PairFailure;
 use wartui_app::session::Controls;
 use wartui_app::settings::form::{Form, Row};
-use wartui_app::settings::{Config, Link, PagerScreen, Settings, SettingsEdit, SettingsStore};
+use wartui_app::settings::{
+    Config, Link, PagerScreen, PagerWifiMode, Settings, SettingsEdit, SettingsStore,
+};
 use wartui_app::view::View;
 use wartui_bridge::remember::BridgeMemory;
 use wartui_core::engine::{Command, NO_CARRIER, PowerAnswer, Snapshot};
@@ -25,12 +27,13 @@ use wartui_pager::capture::Summary;
 use wartui_pager::fonts::Fonts;
 use wartui_pager::map::{Camera, LIVE_ZOOM, Projected, World, ZOOMS};
 use wartui_pager::screen::{self, Item};
-use wartui_pager::steer::steer;
+use wartui_pager::steer::{self, steer};
 use wartui_pager::ui::{
-    ACTION_DELETE, ACTION_MAP, Back, CAPTURES_DELETE_BOTH, CAPTURES_DELETE_DBS,
+    ACTION_DELETE, ACTION_MAP, Back, Borrow, CAPTURES_DELETE_BOTH, CAPTURES_DELETE_DBS,
     CAPTURES_DELETE_EXPORTS, CAPTURES_FIRST, Deleting, Effect, HOLD_MS, HomeItem, MENU_FAULTS,
-    MENU_MAP, MENU_SETTINGS, MENU_STOP, MENU_UPLOAD, MapOf, MapScreen, NOTICE_MS, Page, PageStage,
-    PairPage, ROWS, Screen, Seen, SettingsRow, Target, Tone, UiState, ZOOM_REPEAT_MS, home_items,
+    MENU_MAP, MENU_SETTINGS, MENU_STOP, MENU_UPLOAD, MapOf, MapScreen, NOTICE_MS, OWN_ROWS, Page,
+    PageStage, PairPage, ROWS, Screen, Seen, SettingsRow, Target, Tone, UiState, ZOOM_REPEAT_MS,
+    home_items, settings_rows,
 };
 use wartui_pager::wording;
 use wartui_proto::bus::{NodeBoard, Slot};
@@ -81,7 +84,7 @@ fn ui_state_goes_home_and_cancels_when_b_is_pressed_on_connecting() {
 #[test]
 fn ui_state_quits_when_a_is_pressed_on_exit() {
     let mut ui = UiState::new();
-    press(&mut ui, &[Buttons::DOWN; 4], None);
+    press(&mut ui, &[Buttons::DOWN; 5], None);
     assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Exit });
     assert_eq!(ui.on_button(Buttons::A, None), Effect::Quit);
 }
@@ -111,9 +114,10 @@ fn pair_page(ui: &UiState) -> &PairPage {
 
 #[test]
 fn home_offers_pairing_only_when_the_link_is_bluetooth() {
-    use HomeItem::{Captures, Exit, Link as LinkRow, Map, Pair, Wifi, WifiBluetooth};
-    assert_eq!(home_items(Link::Usb), [LinkRow, Wifi, WifiBluetooth, Map, Captures, Exit]);
-    let bluetooth = [LinkRow, Pair, Wifi, WifiBluetooth, Map, Captures, Exit];
+    use HomeItem::{Captures, Exit, Link as LinkRow, Map, Pair, Settings, Wifi, WifiBluetooth};
+    let usb = [LinkRow, Wifi, WifiBluetooth, Map, Captures, Settings, Exit];
+    assert_eq!(home_items(Link::Usb), usb);
+    let bluetooth = [LinkRow, Pair, Wifi, WifiBluetooth, Map, Captures, Settings, Exit];
     assert_eq!(home_items(Link::Bluetooth), bluetooth);
 }
 
@@ -156,7 +160,7 @@ fn ui_state_readies_the_adapter_when_pair_device_is_picked() {
     press(&mut ui, &[Buttons::UP], None);
     assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Pair });
     assert_eq!(ui.on_button(Buttons::A, None), Effect::Pair);
-    assert_eq!(ui.screen, Screen::Readying);
+    assert_eq!(ui.screen, Screen::Readying(Borrow::Bluetooth));
     assert_eq!(ui.on_button(Buttons::A, None), Effect::None);
     assert_eq!(ui.on_button(Buttons::B, None), Effect::CancelConnect);
     assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Wifi });
@@ -226,10 +230,12 @@ fn ui_state_ignores_pairing_news_when_its_screen_is_not_up() {
 fn ui_state_ignores_every_button_when_the_adapter_is_being_returned() {
     let buttons =
         [Buttons::A, Buttons::B, Buttons::UP, Buttons::DOWN, Buttons::LEFT, Buttons::RIGHT];
-    for button in buttons {
-        let mut ui = UiState::at(Screen::Returning);
+    for (button, borrow) in
+        buttons.into_iter().flat_map(|b| [(b, Borrow::Bluetooth), (b, Borrow::Settings)])
+    {
+        let mut ui = UiState::at(Screen::Returning(borrow));
         assert_eq!(ui.on_button(button, None), Effect::None);
-        assert_eq!(ui.screen, Screen::Returning);
+        assert_eq!(ui.screen, Screen::Returning(borrow));
     }
 }
 
@@ -281,9 +287,11 @@ fn ui_state_ignores_power_when_any_screen_is_up() {
         Screen::Stopping,
         Screen::StoppingUpload,
         Screen::Connecting,
-        Screen::Readying,
+        Screen::Readying(Borrow::Bluetooth),
+        Screen::Readying(Borrow::Settings),
         Screen::Pairing(PairPage::default()),
-        Screen::Returning,
+        Screen::Returning(Borrow::Bluetooth),
+        Screen::Returning(Borrow::Settings),
         Screen::ConfirmStop,
         Screen::Summary(Summary::default()),
         Screen::Refused { why: "no".to_owned() },
@@ -805,6 +813,12 @@ fn ui_state_sends_start_without_fix_when_a_is_pressed_while_awaiting_fix() {
     assert!(matches!(ui.screen, Screen::Menu { .. }));
 }
 
+/// Either Settings' notice once the save lands.
+const SAVED: Option<(&str, Tone)> = Some((wording::SETTINGS_SAVED, Tone::Ok));
+
+/// Either Settings' notice once the save fails.
+const NOT_SAVED: Option<(&str, Tone)> = Some((wording::SETTINGS_NOT_SAVED, Tone::Warning));
+
 #[test]
 fn ui_state_sends_each_row_when_it_is_stepped_and_applied() {
     let dir = tempfile::tempdir().expect("a temp dir");
@@ -822,7 +836,7 @@ fn ui_state_sends_each_row_when_it_is_stepped_and_applied() {
         // The rate starts at its top, so it steps down.
         let button = if row == Row::GpsRate { Buttons::LEFT } else { Buttons::RIGHT };
         assert_eq!(ui.on_button(button, Some(&view(&snapshot))), Effect::Redraw, "{row:?}");
-        let Screen::Settings { form, .. } = &ui.screen else { panic!("settings open") };
+        let Screen::Settings { form: Some(form), .. } = &ui.screen else { panic!("settings open") };
         let edit = form.edit();
         assert_eq!(ui.on_button(Buttons::A, Some(&view(&snapshot))), Effect::Apply);
         steer(&mut ui, Effect::Apply, &controls, &snapshot);
@@ -830,22 +844,20 @@ fn ui_state_sends_each_row_when_it_is_stepped_and_applied() {
         assert_eq!(ui.screen, Screen::Menu { cursor: MENU_SETTINGS }, "{row:?}");
         let commands = sent(&mut rx);
         assert_eq!(commands, command_for(row, &edit).into_iter().collect::<Vec<_>>(), "{row:?}");
-        let notice = ui.notice(Some(snapshot.now_ms)).expect("a notice").to_owned();
-        assert!(notice.contains("; saved to "), "{row:?}: {notice}");
+        // Wardrive esp turned on has its own line, which the tests after this one cover.
+        if row != Row::WardriveEsp {
+            assert_eq!(ui.notice_in(Some(snapshot.now_ms)), SAVED, "{row:?}");
+        }
         match row {
             Row::RememberBridge => {
                 let now = !BridgeMemory::default().is_enabled();
                 assert_eq!(edit.remember_bridge, now);
                 assert_eq!(controls.settings().memory().is_enabled(), now);
-                let said = if now { "device remembered" } else { "device forgotten" };
-                assert!(notice.contains(said), "{notice}");
             }
             Row::WaitForFix => {
                 assert!(!edit.wait_for_fix);
                 assert!(!controls.settings().saved().gps.waits_for_fix());
-                assert!(notice.contains("gps wait from the next launch"), "{notice}");
             }
-            Row::WardriveEsp => assert!(notice.contains("open to any phone in range"), "{notice}"),
             _ => assert!(!commands.is_empty(), "{row:?}"),
         }
     }
@@ -892,10 +904,17 @@ fn ui_state_keeps_settings_open_with_edits_when_engine_is_busy() {
     // An engine that has stopped takes no command.
     drop(rx);
     let mut ui = settings_open(&snapshot, &controls);
-    // The screen and the territories, which are the Pager's own, then the channels, which go to
-    // the engine.
-    let buttons = [Buttons::RIGHT, Buttons::DOWN, Buttons::RIGHT, Buttons::DOWN, Buttons::RIGHT];
-    press(&mut ui, &buttons, Some(&view(&snapshot)));
+    // The screen and the territories, which are the Pager's own, then past `Pager Wi-Fi` to the
+    // channels, which go to the engine.
+    let keys = [
+        Buttons::RIGHT,
+        Buttons::DOWN,
+        Buttons::RIGHT,
+        Buttons::DOWN,
+        Buttons::DOWN,
+        Buttons::RIGHT,
+    ];
+    press(&mut ui, &keys, Some(&view(&snapshot)));
     let edited = ui.screen.clone();
     steer(&mut ui, Effect::Apply, &controls, &snapshot);
     assert_eq!(ui.screen, edited, "the edits stay for another A");
@@ -909,13 +928,75 @@ fn ui_state_cancels_settings_when_b_is_pressed() {
     let snapshot = unlocked();
     let (controls, mut rx) = controls(Settings::default());
     let mut ui = settings_open(&snapshot, &controls);
-    let buttons = [Buttons::RIGHT, Buttons::DOWN, Buttons::RIGHT, Buttons::DOWN, Buttons::RIGHT];
-    press(&mut ui, &buttons, Some(&view(&snapshot)));
+    let keys = [
+        Buttons::RIGHT,
+        Buttons::DOWN,
+        Buttons::RIGHT,
+        Buttons::DOWN,
+        Buttons::RIGHT,
+        Buttons::DOWN,
+        Buttons::RIGHT,
+    ];
+    press(&mut ui, &keys, Some(&view(&snapshot)));
     assert_eq!(ui.on_button(Buttons::B, Some(&view(&snapshot))), Effect::Redraw);
     assert_eq!(ui.screen, Screen::Menu { cursor: MENU_SETTINGS });
     assert!(sent(&mut rx).is_empty());
     assert_eq!(ui.pager_screen, PagerScreen::Normal);
-    assert_eq!(screen_row(&settings_open(&snapshot, &controls)), PagerScreen::Normal, "dropped");
+    let reopened = settings_open(&snapshot, &controls);
+    assert_eq!(screen_row(&reopened), PagerScreen::Normal, "dropped");
+    assert_eq!(wifi_row(&reopened), PagerWifiMode::Off, "dropped");
+}
+
+/// The `Pager Wi-Fi` row's value on the settings `ui` has up.
+fn wifi_row(ui: &UiState) -> PagerWifiMode {
+    let Screen::Settings { wifi, .. } = &ui.screen else { panic!("settings open") };
+    *wifi
+}
+
+#[test]
+fn ui_state_steps_wifi_row_through_each_value_when_left_or_right_is_pressed() {
+    let snapshot = unlocked();
+    let (controls, _rx) = controls(Settings::default());
+    let mut ui = settings_open(&snapshot, &controls);
+    assert_eq!(wifi_row(&ui), PagerWifiMode::Off, "absent is off");
+    press(&mut ui, &[Buttons::DOWN; 2], Some(&view(&snapshot)));
+    let mut seen = Vec::new();
+    for button in [Buttons::RIGHT, Buttons::RIGHT, Buttons::RIGHT, Buttons::LEFT] {
+        assert_eq!(ui.on_button(button, Some(&view(&snapshot))), Effect::Redraw);
+        seen.push(wifi_row(&ui));
+    }
+    use PagerWifiMode::{AllChannels, Off, SixGhzOnly};
+    assert_eq!(seen, [AllChannels, SixGhzOnly, Off, SixGhzOnly]);
+    assert_eq!(screen_row(&ui), PagerScreen::Normal, "the screen row stays");
+    assert!(territories_row(&ui), "the territories row stays");
+}
+
+#[test]
+fn ui_state_saves_wifi_for_the_next_capture_when_settings_are_applied() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let snapshot = unlocked();
+    let (controls, mut rx) = controls(kept_in(&dir, "wartui.toml"));
+    let mut ui = settings_open(&snapshot, &controls);
+    press(&mut ui, &[Buttons::DOWN, Buttons::DOWN, Buttons::RIGHT], Some(&view(&snapshot)));
+    steer(&mut ui, Effect::Apply, &controls, &snapshot);
+
+    assert_eq!(controls.settings().saved().pager.wifi, Some(PagerWifiMode::AllChannels));
+    assert!(sent(&mut rx).is_empty(), "nothing goes to the engine");
+    assert_eq!(ui.pager_screen, PagerScreen::Normal, "the screen is unmoved");
+    assert_eq!(ui.notice_in(Some(snapshot.now_ms)), SAVED);
+
+    // Opened again, the row holds what was saved.
+    let mut ui = reopened(ui, &snapshot, &controls);
+    assert_eq!(wifi_row(&ui), PagerWifiMode::AllChannels);
+    steer(&mut ui, Effect::Apply, &controls, &snapshot);
+    assert_eq!(controls.settings().saved().pager.wifi, Some(PagerWifiMode::AllChannels));
+
+    // And off again: the key drops out.
+    let mut ui = reopened(ui, &snapshot, &controls);
+    press(&mut ui, &[Buttons::DOWN, Buttons::DOWN, Buttons::LEFT], Some(&view(&snapshot)));
+    steer(&mut ui, Effect::Apply, &controls, &snapshot);
+    assert_eq!(controls.settings().saved().pager.wifi, None);
+    assert_eq!(ui.notice_in(Some(snapshot.now_ms)), SAVED);
 }
 
 /// The `screen` row's value on the settings `ui` has up.
@@ -958,15 +1039,13 @@ fn ui_state_puts_screen_in_force_and_saves_it_when_settings_are_applied() {
     assert_eq!(ui.pager_screen, PagerScreen::AwakeDimmed);
     assert_eq!(controls.settings().saved().pager.screen, Some(PagerScreen::AwakeDimmed));
     assert!(sent(&mut rx).is_empty(), "nothing goes to the engine");
-    let notice = ui.notice(Some(snapshot.now_ms)).expect("a notice");
-    assert!(notice.starts_with("settings applied; screen awake, dimmed; saved to "), "{notice}");
+    assert_eq!(ui.notice_in(Some(snapshot.now_ms)), SAVED);
 
-    // Applied again, unmoved: the row opens where it stands, and the notice leaves it out.
+    // Applied again, unmoved: the row opens where it stands.
     let mut ui = reopened(ui, &snapshot, &controls);
     assert_eq!(screen_row(&ui), PagerScreen::AwakeDimmed);
     steer(&mut ui, Effect::Apply, &controls, &snapshot);
-    let notice = ui.notice(Some(snapshot.now_ms)).expect("a notice");
-    assert!(!notice.contains("screen"), "{notice}");
+    assert_eq!(ui.pager_screen, PagerScreen::AwakeDimmed);
 
     // And back to the Pager's own.
     let mut ui = reopened(ui, &snapshot, &controls);
@@ -974,8 +1053,7 @@ fn ui_state_puts_screen_in_force_and_saves_it_when_settings_are_applied() {
     steer(&mut ui, Effect::Apply, &controls, &snapshot);
     assert_eq!(ui.pager_screen, PagerScreen::Normal);
     assert_eq!(controls.settings().saved().pager.screen, None);
-    let notice = ui.notice(Some(snapshot.now_ms)).expect("a notice");
-    assert!(notice.contains("; screen normal"), "{notice}");
+    assert_eq!(ui.notice_in(Some(snapshot.now_ms)), SAVED);
 }
 
 /// The `territories` row's value on the settings `ui` has up.
@@ -1014,8 +1092,7 @@ fn ui_state_puts_territories_in_force_and_saves_them_when_settings_are_applied()
     let text = std::fs::read_to_string(dir.path().join("wartui.toml")).expect("the file");
     assert!(text.contains("territories = false"), "{text}");
     assert!(sent(&mut rx).is_empty(), "nothing goes to the engine");
-    let notice = ui.notice(Some(snapshot.now_ms)).expect("a notice");
-    assert!(notice.starts_with("settings applied; territories off; saved to "), "{notice}");
+    assert_eq!(ui.notice_in(Some(snapshot.now_ms)), SAVED);
 
     // Back on: the key drops out of the file.
     let mut ui = reopened(ui, &snapshot, &controls);
@@ -1024,8 +1101,7 @@ fn ui_state_puts_territories_in_force_and_saves_them_when_settings_are_applied()
     steer(&mut ui, Effect::Apply, &controls, &snapshot);
     assert!(ui.pager_territories);
     assert_eq!(controls.settings().saved().pager.territories, None);
-    let notice = ui.notice(Some(snapshot.now_ms)).expect("a notice");
-    assert!(notice.contains("; territories on"), "{notice}");
+    assert_eq!(ui.notice_in(Some(snapshot.now_ms)), SAVED);
 }
 
 /// The settings opened again from the menu `ui` is on.
@@ -1047,17 +1123,249 @@ fn ui_state_saves_screen_with_the_next_apply_when_an_earlier_save_failed() {
     let mut ui = settings_open(&snapshot, &controls);
     ui.on_button(Buttons::LEFT, Some(&view(&snapshot)));
     steer(&mut ui, Effect::Apply, &controls, &snapshot);
-    let notice = ui.notice(Some(snapshot.now_ms)).expect("a notice");
-    assert!(notice.contains("; screen awake, full; could not save"), "{notice}");
+    assert_eq!(ui.notice_in(Some(snapshot.now_ms)), NOT_SAVED);
     assert_eq!(ui.pager_screen, PagerScreen::AwakeFull, "in force all the same");
 
     std::fs::remove_file(&blocker).expect("removed");
     let mut ui = reopened(ui, &snapshot, &controls);
     steer(&mut ui, Effect::Apply, &controls, &snapshot);
     assert_eq!(controls.settings().saved().pager.screen, Some(PagerScreen::AwakeFull));
+    assert_eq!(ui.notice_in(Some(snapshot.now_ms)), SAVED);
+}
+
+/// The settings open over `snapshot`, the wardrive esp row stepped, then applied.
+fn wardrive_esp_stepped(snapshot: &Snapshot, controls: &Controls) -> UiState {
+    let mut ui = settings_open(snapshot, controls);
+    let row = SettingsRow::Shared(Row::WardriveEsp);
+    let place = ROWS.iter().position(|&r| r == row).expect("a row");
+    press(&mut ui, &vec![Buttons::DOWN; place], Some(&view(snapshot)));
+    assert_eq!(ui.on_button(Buttons::RIGHT, Some(&view(snapshot))), Effect::Redraw);
+    steer(&mut ui, Effect::Apply, controls, snapshot);
+    ui
+}
+
+#[test]
+fn ui_state_says_what_wardrive_esp_costs_when_an_apply_turns_it_on() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let snapshot = unlocked();
+    assert_eq!(snapshot.wardrive_esp, Some(false));
+    let (saving, mut rx) = controls(kept_in(&dir, "wartui.toml"));
+    let ui = wardrive_esp_stepped(&snapshot, &saving);
+    assert_eq!(sent(&mut rx), [Command::SetWardriveEsp(true)]);
+    let said = "settings applied and saved; open to any phone in range";
+    assert_eq!(ui.notice_in(Some(snapshot.now_ms)), Some((said, Tone::Ok)));
+
+    // Unsaved, the line still says what it costs.
+    let (unsaving, _rx) = controls(Settings::default());
+    let ui = wardrive_esp_stepped(&snapshot, &unsaving);
+    let said = "settings applied, not saved; open to any phone in range";
+    assert_eq!(ui.notice_in(Some(snapshot.now_ms)), Some((said, Tone::Warning)));
+}
+
+#[test]
+fn ui_state_says_the_short_line_when_an_apply_turns_wardrive_esp_off() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let snapshot = Snapshot { wardrive_esp: Some(true), ..unlocked() };
+    let (controls, mut rx) = controls(kept_in(&dir, "wartui.toml"));
+    let ui = wardrive_esp_stepped(&snapshot, &controls);
+    assert_eq!(sent(&mut rx), [Command::SetWardriveEsp(false)]);
+    assert_eq!(ui.notice_in(Some(snapshot.now_ms)), SAVED);
+}
+
+#[test]
+fn ui_state_clears_home_notice_when_captures_is_picked() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let settings = kept_in(&dir, "wartui.toml");
+    let mut ui = own_open(&settings.saved(), PagerScreen::Normal);
+    ui.on_button(Buttons::A, None);
+    steer::save_own(&mut ui, &settings);
+    assert_eq!(ui.notice_in(None), SAVED, "said on Home");
+
+    assert_eq!(ui.on_button(Buttons::UP, None), Effect::Redraw);
+    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Captures });
+    assert_eq!(ui.on_button(Buttons::A, None), Effect::OpenCaptures { cursor: 0 });
+    assert_eq!(ui.notice, None, "Home's notice stays on Home");
+}
+
+#[test]
+fn ui_state_says_not_saved_alone_when_capture_settings_store_fails_in_stack_words() {
+    let snapshot = unlocked();
+    let store = Some(Arc::new(Poisoned) as Arc<dyn SettingsStore>);
+    let settings = Settings::new(store, Config::default(), BridgeMemory::default());
+    let (controls, mut rx) = controls(settings);
+    let mut ui = settings_open(&snapshot, &controls);
+    // The screen, then past the Pager's other rows to the channels, which go to the engine all
+    // the same.
+    let keys = [Buttons::RIGHT, Buttons::DOWN, Buttons::DOWN, Buttons::DOWN, Buttons::RIGHT];
+    press(&mut ui, &keys, Some(&view(&snapshot)));
+    steer(&mut ui, Effect::Apply, &controls, &snapshot);
+
+    assert_eq!(ui.screen, Screen::Menu { cursor: MENU_SETTINGS });
+    assert_eq!(ui.pager_screen, PagerScreen::AwakeDimmed, "in force all the same");
+    assert!(matches!(sent(&mut rx)[..], [Command::SetPool { .. }]), "sent all the same");
+    assert_eq!(ui.notice_in(Some(snapshot.now_ms)), NOT_SAVED);
     let notice = ui.notice(Some(snapshot.now_ms)).expect("a notice");
-    assert!(notice.contains("; saved to "), "{notice}");
-    assert!(!notice.contains("; screen"), "it did not move: {notice}");
+    assert!(!notice.contains(common::POISON), "{notice}");
+}
+
+#[test]
+fn settings_rows_lists_only_pager_rows_when_no_device_is_connected() {
+    let own = [SettingsRow::Screen, SettingsRow::Territories, SettingsRow::Wifi];
+    assert_eq!(settings_rows(false), own);
+    assert_eq!(settings_rows(false), &ROWS[..OWN_ROWS], "the Pager's own come first");
+    assert_eq!(settings_rows(true), ROWS);
+}
+
+#[test]
+fn ui_state_asks_for_own_settings_when_a_is_pressed_on_home_settings() {
+    for link in [Link::Usb, Link::Bluetooth] {
+        let mut ui = UiState::new();
+        ui.link = link;
+        ui.say("the link closed".to_owned(), None);
+        // From Start WiFi capture, down past Captures.
+        let downs = home_items(link).iter().position(|&item| item == HomeItem::Settings).unwrap()
+            - home_items(link).iter().position(|&item| item == HomeItem::Wifi).unwrap();
+        press(&mut ui, &vec![Buttons::DOWN; downs], None);
+        assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Settings }, "{link:?}");
+        assert_eq!(ui.on_button(Buttons::A, None), Effect::OpenOwnSettings, "{link:?}");
+        assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Settings }, "the loop opens it");
+    }
+}
+
+/// The Pager's own settings opened from Home over `saved`, with `in_force` the screen in force.
+fn own_open(saved: &Config, in_force: PagerScreen) -> UiState {
+    let mut ui = UiState::at(Screen::Home { cursor: HomeItem::Settings });
+    ui.pager_screen = in_force;
+    ui.say("the link closed".to_owned(), None);
+    assert_eq!(ui.on_button(Buttons::A, None), Effect::OpenOwnSettings);
+    steer::open_own(&mut ui, saved);
+    ui
+}
+
+#[test]
+fn steer_opens_own_rows_from_saved_and_in_force_when_home_settings_is_picked() {
+    let mut saved = Config::default();
+    saved.pager.wifi = Some(PagerWifiMode::SixGhzOnly);
+    let ui = own_open(&saved, PagerScreen::AwakeFull);
+    let wifi = PagerWifiMode::SixGhzOnly;
+    let screen = PagerScreen::AwakeFull;
+    let expected = Screen::Settings { screen, territories: true, wifi, form: None, cursor: 0 };
+    assert_eq!(ui.screen, expected);
+    assert_eq!(ui.notice(None), None, "Home's notice goes");
+}
+
+#[test]
+fn ui_state_stops_cursor_at_last_own_row_when_settings_are_open_from_home() {
+    let mut ui = own_open(&Config::default(), PagerScreen::Normal);
+    assert_eq!(ui.on_button(Buttons::DOWN, None), Effect::Redraw);
+    assert_eq!(ui.on_button(Buttons::DOWN, None), Effect::Redraw);
+    assert_eq!(ui.on_button(Buttons::DOWN, None), Effect::None);
+    assert!(matches!(ui.screen, Screen::Settings { cursor: 2, .. }), "{:?}", ui.screen);
+    assert_eq!(ui.on_button(Buttons::UP, None), Effect::Redraw);
+    assert!(matches!(ui.screen, Screen::Settings { cursor: 1, .. }), "{:?}", ui.screen);
+}
+
+#[test]
+fn ui_state_steps_own_rows_when_left_or_right_is_pressed_from_home() {
+    let mut ui = own_open(&Config::default(), PagerScreen::Normal);
+    assert_eq!(ui.on_button(Buttons::RIGHT, None), Effect::Redraw);
+    assert_eq!(screen_row(&ui), PagerScreen::AwakeDimmed);
+    assert_eq!(ui.on_button(Buttons::LEFT, None), Effect::Redraw);
+    assert_eq!(screen_row(&ui), PagerScreen::Normal);
+    ui.on_button(Buttons::DOWN, None);
+    assert_eq!(ui.on_button(Buttons::RIGHT, None), Effect::Redraw);
+    assert!(!territories_row(&ui));
+    ui.on_button(Buttons::DOWN, None);
+    assert_eq!(ui.on_button(Buttons::RIGHT, None), Effect::Redraw);
+    assert_eq!(wifi_row(&ui), PagerWifiMode::AllChannels);
+    assert_eq!(ui.on_button(Buttons::LEFT, None), Effect::Redraw);
+    assert_eq!(wifi_row(&ui), PagerWifiMode::Off);
+    assert_eq!(ui.pager_screen, PagerScreen::Normal, "nothing in force until A");
+    assert!(ui.pager_territories, "nothing in force until A");
+}
+
+#[test]
+fn steer_saves_own_rows_and_goes_home_when_a_is_pressed_from_home() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let settings = kept_in(&dir, "wartui.toml");
+    let mut ui = own_open(&settings.saved(), PagerScreen::Normal);
+    let keys = [Buttons::RIGHT, Buttons::DOWN, Buttons::RIGHT, Buttons::DOWN, Buttons::RIGHT];
+    press(&mut ui, &keys, None);
+    assert_eq!(ui.on_button(Buttons::A, None), Effect::SaveOwnSettings);
+    steer::save_own(&mut ui, &settings);
+
+    let text = std::fs::read_to_string(dir.path().join("wartui.toml")).expect("the file");
+    let pager = "[pager]\nscreen = \"awake-dimmed\"\nterritories = false\nwifi = \"all-channels\"";
+    assert!(text.contains(pager), "{text}");
+    assert_eq!(ui.pager_screen, PagerScreen::AwakeDimmed);
+    assert!(!ui.pager_territories);
+    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Settings });
+    assert_eq!(ui.notice_in(None), SAVED, "said as done");
+
+    // Opened again, each row holds what was saved, and an unmoved save says the same.
+    let mut opened = own_open(&settings.saved(), ui.pager_screen);
+    opened.pager_territories = ui.pager_territories;
+    steer::open_own(&mut opened, &settings.saved());
+    let mut ui = opened;
+    let rows = (screen_row(&ui), territories_row(&ui), wifi_row(&ui));
+    assert_eq!(rows, (PagerScreen::AwakeDimmed, false, PagerWifiMode::AllChannels));
+    ui.on_button(Buttons::A, None);
+    steer::save_own(&mut ui, &settings);
+    assert_eq!(ui.notice_in(None), SAVED);
+}
+
+#[test]
+fn steer_puts_screen_in_force_and_says_not_saved_when_home_settings_have_no_store() {
+    let settings = Settings::default();
+    let mut ui = own_open(&settings.saved(), PagerScreen::Normal);
+    press(&mut ui, &[Buttons::RIGHT, Buttons::DOWN, Buttons::RIGHT, Buttons::A], None);
+    steer::save_own(&mut ui, &settings);
+
+    assert_eq!(ui.pager_screen, PagerScreen::AwakeDimmed, "in force all the same");
+    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Settings });
+    assert_eq!(ui.notice_in(None), NOT_SAVED, "said as a warning");
+}
+
+/// A store whose every save fails in a stack's words.
+#[derive(Debug)]
+struct Poisoned;
+
+impl SettingsStore for Poisoned {
+    fn load(&self) -> std::io::Result<Option<String>> {
+        Ok(None)
+    }
+
+    fn save(&self, _text: &str, _secret: bool) -> std::io::Result<()> {
+        Err(std::io::Error::other(common::POISON))
+    }
+
+    fn place(&self) -> String {
+        "/root/.config/wartui/wartui.toml".to_owned()
+    }
+}
+
+#[test]
+fn steer_says_not_saved_alone_when_home_settings_store_fails_in_stack_words() {
+    let store = Some(Arc::new(Poisoned) as Arc<dyn SettingsStore>);
+    let settings = Settings::new(store, Config::default(), BridgeMemory::default());
+    let mut ui = own_open(&settings.saved(), PagerScreen::Normal);
+    press(&mut ui, &[Buttons::RIGHT, Buttons::A], None);
+    steer::save_own(&mut ui, &settings);
+
+    assert_eq!(ui.pager_screen, PagerScreen::AwakeDimmed, "in force all the same");
+    assert_eq!(ui.notice_in(None), NOT_SAVED);
+    let notice = ui.notice(None).expect("a notice");
+    assert!(!notice.contains(common::POISON), "{notice}");
+}
+
+#[test]
+fn ui_state_goes_home_with_nothing_saved_when_b_is_pressed_from_home() {
+    let mut ui = own_open(&Config::default(), PagerScreen::Normal);
+    press(&mut ui, &[Buttons::RIGHT, Buttons::DOWN, Buttons::RIGHT], None);
+    // A redraw only: no save reaches the loop.
+    assert_eq!(ui.on_button(Buttons::B, None), Effect::Redraw);
+    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Settings });
+    assert_eq!(ui.pager_screen, PagerScreen::Normal);
 }
 
 #[test]
@@ -1135,7 +1443,7 @@ fn ui_state_seeds_settings_from_view_when_opened() {
     let snapshot = unlocked();
     let (controls, _rx) = controls(Settings::default());
     let ui = settings_open(&snapshot, &controls);
-    let Screen::Settings { form, .. } = &ui.screen else { panic!("settings open") };
+    let Screen::Settings { form: Some(form), .. } = &ui.screen else { panic!("settings open") };
     assert_eq!(**form, Form::open(&view(&snapshot), controls.settings()));
     assert_eq!(form.planner().map(|p| p.sparse_nodes), Some(SparseNodes::AUTO));
 }
@@ -1166,7 +1474,7 @@ fn ui_state_keeps_home_cursor_on_exit_and_opens_captures_when_picked() {
     let mut ui = UiState::new();
     press(&mut ui, &[Buttons::DOWN; 5], None);
     assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Exit });
-    press(&mut ui, &[Buttons::UP], None);
+    press(&mut ui, &[Buttons::UP; 2], None);
     assert_eq!(ui.on_button(Buttons::A, None), Effect::OpenCaptures { cursor: 0 });
 }
 
@@ -1572,34 +1880,29 @@ fn fixed_here() -> World {
 }
 
 #[test]
-fn ui_state_opens_home_map_when_map_is_picked_and_b_returns_home_on_map() {
+fn ui_state_readies_pager_when_home_map_is_picked() {
     for link in [Link::Usb, Link::Bluetooth] {
         let mut ui = UiState::new();
         ui.link = link;
         // From the first Start item, past the second.
         press(&mut ui, &[Buttons::DOWN; 2], None);
         assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Map }, "{link:?}");
+        // The Map is up only once `pineapd`'s GPS is taken: the loop puts it up.
         assert_eq!(press_at(&mut ui, Buttons::A, 0), Effect::OpenHomeMap);
-        let map = map_of(&ui);
-        assert_eq!((map.of.clone(), map.here), (MapOf::Home(Seen::Absent), None));
-        assert_eq!((map.camera.zoom, map.camera.following), (LIVE_ZOOM, true));
-        assert_eq!(map.saved_path(), None);
-        assert_eq!(press_at(&mut ui, Buttons::B, 10), Effect::CloseHomeMap);
-        assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Map });
+        assert_eq!(ui.screen, Screen::Readying(Borrow::Settings));
+        assert_eq!(press_at(&mut ui, Buttons::B, 10), Effect::CancelConnect);
     }
 }
 
 #[test]
-fn ui_state_says_why_on_home_map_item_when_home_map_is_refused() {
-    let mut ui = UiState::new();
-    press(&mut ui, &[Buttons::DOWN; 2], None);
-    press_at(&mut ui, Buttons::A, 0);
-    ui.home_map_refused(wording::ADAPTER_STILL_HELD.to_owned());
+fn ui_state_returns_home_on_map_when_b_closes_home_map() {
+    let mut ui = UiState::at(Screen::Map(Box::new(MapScreen::home())));
+    let map = map_of(&ui);
+    assert_eq!((map.of.clone(), map.here), (MapOf::Home(Seen::Absent), None));
+    assert_eq!((map.camera.zoom, map.camera.following), (LIVE_ZOOM, true));
+    assert_eq!(map.saved_path(), None);
+    assert_eq!(press_at(&mut ui, Buttons::B, 10), Effect::CloseHomeMap);
     assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Map });
-    assert_eq!(
-        ui.notice.as_ref().map(|notice| notice.text.as_str()),
-        Some(wording::ADAPTER_STILL_HELD)
-    );
 }
 
 #[test]

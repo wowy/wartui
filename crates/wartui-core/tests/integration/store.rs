@@ -12,18 +12,18 @@ use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension};
 use wartui_core::engine::{EngineConfig, FleetEngine, Now, StopReason, StorePeaks};
-use wartui_core::export::{ExportFilter, KindStats, wigle_csv};
+use wartui_core::export::{Bands, ExportFilter, KindStats, SourceStats, wigle_csv};
 use wartui_core::nmea::accuracy_from_hdop;
 use wartui_core::position::{Fix, PositionSource};
 use wartui_core::record::{
-    BatchGap, BridgeSeen, BridgeStatusSeen, Heartbeat, HostLink, HostStatus, Listen, NodePanic,
-    NodeSeen, Observation, Origin, RawFrame, Record, ShareChange, SourceId, SourceKind,
-    SourceRadio, SourceSeen,
+    BatchGap, BridgeSeen, BridgeStatusSeen, CycleReason, DeafAction, DeafPair, DeafTier, Heartbeat,
+    HostLink, HostStatus, Listen, NodePanic, NodeSeen, Observation, Origin, PowerCycled, RawFrame,
+    Record, ShareChange, SourceId, SourceKind, SourceRadio, SourceSeen,
 };
 use wartui_core::store::{
-    CaptureInfo, CaptureProvenance, Checkpoint, EndedBy, SCHEMA_VERSION, Store, StoreConfig,
-    StoreError, UploadSite, WriteFailure, capture_link, ended_by, fold_wal, is_simulated,
-    last_upload, open_readonly, open_readwrite, record_upload, set_upload_result,
+    CaptureInfo, CaptureProvenance, Checkpoint, EndedBy, RECOVER_DEAF, SCHEMA_VERSION, Store,
+    StoreConfig, StoreError, UploadSite, WriteFailure, capture_link, ended_by, fold_wal,
+    is_simulated, last_upload, open_readonly, open_readwrite, record_upload, set_upload_result,
 };
 use wartui_proto::bus::{
     BUS_VERSION, DieTemp, ListenChannel, NodeBoard, NodeBus, RecordKind, Slot, UpType, Vdd,
@@ -31,11 +31,11 @@ use wartui_proto::bus::{
 use wartui_proto::fan::{FanDuty, FanStats};
 use wartui_proto::fleet::ScanMode;
 use wartui_proto::link::{
-    BluetoothStatus, BridgeHealth, Central, HostOwner, PairWindow, QueueId, QueueStat,
-    RadioLinkStats, SupplyStats,
+    BluetoothStatus, BridgeHealth, Central, HostOwner, PairWindow, PowerOutcome, QueueId,
+    QueueStat, RadioLinkStats, SupplyStats,
 };
 use wartui_proto::mac::Mac;
-use wartui_proto::plan::{ChannelPool, PlanSettings, Planner, SparseNodes};
+use wartui_proto::plan::{ChannelPool, PlanSettings, Planner, SparseNodes, channel_info};
 use wartui_proto::radio_link::{BleCounters, RadioHealth};
 use wartui_proto::reset::ResetCause;
 
@@ -100,11 +100,13 @@ fn ble_observation(slot: Slot, bssid: [u8; 6], at_ms: i64, fix: Fix) -> Record {
     record
 }
 
-/// A Wi-Fi sighting on `channel`, otherwise as [`observation`].
+/// A Wi-Fi sighting on `channel`, at the frequency a node stores for it: the scan table's, or
+/// none outside it. Otherwise as [`observation`].
 fn on_channel(bssid: [u8; 6], channel: u16, at_ms: i64) -> Record {
     let mut record = observation(SLOT, bssid, -60, at_ms, fixed(37.0, -122.0));
     let Record::Observation(obs) = &mut record else { unreachable!() };
     obs.channel = channel;
+    obs.freq_mhz = u8::try_from(channel).ok().and_then(channel_info).map(|info| info.center_mhz);
     record
 }
 
@@ -119,7 +121,7 @@ fn open_at(path: &std::path::Path) -> Store {
     // Small and quick, so a test does not sit waiting for a batch window.
     config.batch_rows = 8;
     config.batch_interval = Duration::from_millis(10);
-    let info = CaptureInfo { notes: None, simulated: false, link: None };
+    let info = CaptureInfo { notes: None, simulated: false, link: None, recover_deaf: false };
     Store::create(&config, &info, EPOCH_MS).expect("creating the store")
 }
 
@@ -374,7 +376,7 @@ fn store_records_simulated_flag_when_capture_created() {
     for simulated in [false, true] {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = dir.path().join("wartui.db");
-        let info = CaptureInfo { notes: None, simulated, link: None };
+        let info = CaptureInfo { notes: None, simulated, link: None, recover_deaf: false };
         Store::create(&StoreConfig::new(&path), &info, EPOCH_MS)
             .expect("creating the store")
             .close();
@@ -1137,7 +1139,8 @@ fn store_records_link_when_capture_created() {
     ] {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = dir.path().join("wartui.db");
-        let info = CaptureInfo { notes: None, simulated: link.is_none(), link };
+        let info =
+            CaptureInfo { notes: None, simulated: link.is_none(), link, recover_deaf: false };
         Store::create(&StoreConfig::new(&path), &info, EPOCH_MS).expect("creating").close();
         let conn = open_readonly(&path).expect("reopening");
         let column: Option<String> =
@@ -1368,6 +1371,148 @@ fn store_writes_row_per_channel_when_listen_written() {
             (NODE.to_vec(), at, "A2".to_owned(), 165, 3, 0, 0, None, None, None),
         ]
     );
+}
+
+#[test]
+fn store_round_trips_deaf_pair_and_power_cycle_when_written() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let conn = write(
+        &dir,
+        vec![
+            Record::DeafPair(DeafPair {
+                rx_at_ms: EPOCH_MS + 1_000,
+                slot: SLOT,
+                node_mac: NODE,
+                channel: 48,
+                dwells: 1_000,
+                frames: 64,
+                weakest_rssi: Some(-81),
+                tier: DeafTier::Frames,
+                action: DeafAction::PowerCycle,
+            }),
+            Record::DeafPair(DeafPair {
+                rx_at_ms: EPOCH_MS + 2_000,
+                slot: OTHER_SLOT,
+                node_mac: OTHER,
+                channel: 6,
+                dwells: 2_400,
+                frames: 7,
+                weakest_rssi: None,
+                tier: DeafTier::FewFrames,
+                action: DeafAction::None,
+            }),
+            Record::PowerCycle(PowerCycled {
+                rx_at_ms: EPOCH_MS + 3_000,
+                slot: SLOT,
+                outcome: PowerOutcome::Done,
+                reason: CycleReason::Deaf,
+            }),
+            Record::PowerCycle(PowerCycled {
+                rx_at_ms: EPOCH_MS + 4_000,
+                slot: OTHER_SLOT,
+                outcome: PowerOutcome::NotDriven,
+                reason: CycleReason::Operator,
+            }),
+            Record::PowerCycle(PowerCycled {
+                rx_at_ms: EPOCH_MS + 5_000,
+                slot: SLOT,
+                outcome: PowerOutcome::Failed,
+                reason: CycleReason::Operator,
+            }),
+            Record::PowerCycle(PowerCycled {
+                rx_at_ms: EPOCH_MS + 6_000,
+                slot: SLOT,
+                outcome: PowerOutcome::NoCarrier,
+                reason: CycleReason::Operator,
+            }),
+        ],
+    );
+
+    type Pair = (i64, String, Vec<u8>, i64, i64, i64, Option<i64>, String, String);
+    let pairs: Vec<Pair> = conn
+        .prepare(
+            "SELECT rx_at, slot, node_mac, channel, dwells, frames, weakest_rssi, tier, action
+             FROM deaf_pair ORDER BY id",
+        )
+        .unwrap()
+        .query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+                r.get(8)?,
+            ))
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        pairs,
+        [
+            (
+                EPOCH_MS + 1_000,
+                "A2".to_owned(),
+                NODE.to_vec(),
+                48,
+                1_000,
+                64,
+                Some(-81),
+                "frames".to_owned(),
+                "power_cycle".to_owned()
+            ),
+            (
+                EPOCH_MS + 2_000,
+                "A3".to_owned(),
+                OTHER.to_vec(),
+                6,
+                2_400,
+                7,
+                None,
+                "few_frames".to_owned(),
+                "none".to_owned()
+            ),
+        ]
+    );
+
+    let cycles: Vec<(i64, String, String, String)> = conn
+        .prepare("SELECT rx_at, slot, outcome, reason FROM power_cycle ORDER BY id")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let row = |at: i64, slot: &str, outcome: &str, reason: &str| {
+        (EPOCH_MS + at, slot.to_owned(), outcome.to_owned(), reason.to_owned())
+    };
+    assert_eq!(
+        cycles,
+        [
+            row(3_000, "A2", "done", "deaf"),
+            row(4_000, "A3", "not_driven", "operator"),
+            row(5_000, "A2", "failed", "operator"),
+            row(6_000, "A2", "no_carrier", "operator"),
+        ]
+    );
+}
+
+#[test]
+fn store_records_recover_deaf_when_capture_created() {
+    for recover_deaf in [false, true] {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("wartui.db");
+        let info = CaptureInfo { recover_deaf, ..CaptureInfo::default() };
+        Store::create(&StoreConfig::new(&path), &info, EPOCH_MS).expect("creating").close();
+        let conn = open_readonly(&path).expect("read-only capture");
+        let value: String = conn
+            .query_row("SELECT v FROM kv WHERE k = ?1", [RECOVER_DEAF], |r| r.get(0))
+            .expect("the setting");
+        assert_eq!(value, recover_deaf.to_string());
+    }
 }
 
 /// A heartbeat's `node` record for `mac` in `SLOT`.
@@ -1894,7 +2039,7 @@ fn store_drops_without_blocking_when_queue_full() {
     config.queue_depth = 1;
     config.batch_rows = 1024;
     config.batch_interval = Duration::from_secs(3600);
-    let info = CaptureInfo { notes: None, simulated: false, link: None };
+    let info = CaptureInfo { notes: None, simulated: false, link: None, recover_deaf: false };
     let store = Store::create(&config, &info, EPOCH_MS).expect("creating the store");
 
     let flood: Vec<Record> =
@@ -2112,7 +2257,7 @@ fn store_reports_batch_timings_on_close_when_asked() {
     config.batch_rows = 8;
     config.batch_interval = Duration::from_secs(3600);
     config.timings = true;
-    let info = CaptureInfo { notes: None, simulated: false, link: None };
+    let info = CaptureInfo { notes: None, simulated: false, link: None, recover_deaf: false };
     let store = Store::create(&config, &info, EPOCH_MS).expect("creating the store");
 
     let rows: Vec<Record> = (0..20u8)
@@ -2156,7 +2301,7 @@ fn store_copies_and_truncates_wal_when_checkpoint_background() {
     // Any WAL at all is past the limit, so every pass that catches up is followed by a
     // truncation, and the last one, with the writer gone, always catches up.
     config.checkpoint = Checkpoint::Background { every: Duration::ZERO, truncate_at: 0 };
-    let info = CaptureInfo { notes: None, simulated: false, link: None };
+    let info = CaptureInfo { notes: None, simulated: false, link: None, recover_deaf: false };
     let store = Store::create(&config, &info, EPOCH_MS).expect("creating the store");
 
     for n in 0..20u8 {
@@ -2191,7 +2336,7 @@ fn store_counts_caught_up_passes_when_checkpoint_background() {
     config.batch_interval = Duration::from_secs(60);
     config.timings = true;
     config.checkpoint = Checkpoint::Background { every: Duration::ZERO, truncate_at: u64::MAX };
-    let info = CaptureInfo { notes: None, simulated: false, link: None };
+    let info = CaptureInfo { notes: None, simulated: false, link: None, recover_deaf: false };
     let store = Store::create(&config, &info, EPOCH_MS).expect("creating the store");
 
     assert_eq!(store.checkpoints_caught_up(), 0, "nothing has been committed yet");
@@ -2217,7 +2362,7 @@ fn store_counts_no_caught_up_passes_when_checkpoint_inline() {
     config.batch_rows = 10;
     config.batch_interval = Duration::from_secs(60);
     config.checkpoint = Checkpoint::Inline;
-    let info = CaptureInfo { notes: None, simulated: false, link: None };
+    let info = CaptureInfo { notes: None, simulated: false, link: None, recover_deaf: false };
     let store = Store::create(&config, &info, EPOCH_MS).expect("creating the store");
 
     let rows: Vec<Record> = (0..10u8)
@@ -2230,8 +2375,11 @@ fn store_counts_no_caught_up_passes_when_checkpoint_inline() {
     store.close();
 }
 
-/// The WAL file's size after twenty small commits, each settled before the next, under
-/// `checkpoint`.
+/// How far the WAL file grows past the schema's commit over twenty small commits, each settled
+/// before the next, under `checkpoint`.
+///
+/// Past the schema's commit, because that commit is the WAL's first and largest: it sets the
+/// file's high-water mark, which grows with every table the schema adds.
 ///
 /// Settled means committed, and — where there is a checkpointer — checkpointed: what the
 /// comparison below is about is what the WAL holds once a pass has had its turn, not how
@@ -2253,8 +2401,10 @@ fn wal_after_settled_commits(checkpoint: Checkpoint) -> u64 {
     config.wal_autocheckpoint_pages = Some(1_000_000);
     config.checkpoint = checkpoint;
     let checkpointed = matches!(checkpoint, Checkpoint::Background { .. });
-    let info = CaptureInfo { notes: None, simulated: false, link: None };
+    let info = CaptureInfo { notes: None, simulated: false, link: None, recover_deaf: false };
     let store = Store::create(&config, &info, EPOCH_MS).expect("creating the store");
+    let wal = dir.path().join("wartui.db-wal");
+    let created = std::fs::metadata(&wal).map_or(0, |m| m.len());
 
     for n in 0..20u64 {
         let caught_up = store.checkpoints_caught_up();
@@ -2267,12 +2417,12 @@ fn wal_after_settled_commits(checkpoint: Checkpoint) -> u64 {
             wait_for("a checkpoint to catch up", || store.checkpoints_caught_up() > caught_up);
         }
     }
-    let size = std::fs::metadata(dir.path().join("wartui.db-wal")).map_or(0, |m| m.len());
+    let size = std::fs::metadata(&wal).map_or(0, |m| m.len());
     let report = store.close();
     // What the waiting above rests on, checked rather than described: a submit the writer
     // split in two would put a commit's frames in the WAL that no pass was waited for.
     assert_eq!(report.batches.len(), 20, "one commit per submit");
-    size
+    size.saturating_sub(created)
 }
 
 #[test]
@@ -2283,11 +2433,11 @@ fn store_keeps_wal_one_commit_long_when_checkpoint_background() {
         every: Duration::ZERO,
         truncate_at: u64::MAX,
     });
-    // Never checkpointed, the WAL holds all twenty commits — 87 frames of it. Rewound, the
-    // file stops at its high-water mark of about 15, since rewinding reuses the frames
-    // rather than shortening the file. Every pass has caught up before the next commit is
-    // sent, so the sixfold gap that leaves is settled rather than raced for: the margin
-    // here is slack, not the thing under test.
+    // Never checkpointed, the WAL holds all twenty commits past the schema's — 70 frames of
+    // them. Rewound, the file stays within a frame of the schema's commit, its high-water mark,
+    // since rewinding reuses the frames rather than shortening the file. Every pass has caught
+    // up before the next commit is sent, so the gap that leaves is settled rather than raced
+    // for: the margin here is slack, not the thing under test.
     assert!(background * 4 < inline, "background {background} bytes, inline {inline}");
 }
 
@@ -2300,7 +2450,7 @@ fn store_background_checkpoint_runs_owed_pass_when_fleet_quiet() {
     config.batch_interval = Duration::from_millis(10);
     config.checkpoint =
         Checkpoint::Background { every: Duration::from_millis(200), truncate_at: u64::MAX };
-    let info = CaptureInfo { notes: None, simulated: false, link: None };
+    let info = CaptureInfo { notes: None, simulated: false, link: None, recover_deaf: false };
     let store = Store::create(&config, &info, EPOCH_MS).expect("creating the store");
 
     // Two commits well inside one interval, then nothing.
@@ -2347,7 +2497,7 @@ fn store_reports_no_passes_on_close_when_checkpoint_inline() {
     let mut config = StoreConfig::new(dir.path().join("wartui.db"));
     config.batch_interval = Duration::from_millis(10);
     config.checkpoint = Checkpoint::Inline;
-    let info = CaptureInfo { notes: None, simulated: false, link: None };
+    let info = CaptureInfo { notes: None, simulated: false, link: None, recover_deaf: false };
     let store = Store::create(&config, &info, EPOCH_MS).expect("creating the store");
     assert_eq!(store.submit(vec![observation(SLOT, [0xAA; 6], -60, EPOCH_MS, Fix::none())]), 0);
     let report = store.close();
@@ -2394,7 +2544,7 @@ fn store_uses_page_size_when_creating_file() {
     config.page_size = Some(16_384);
     config.cache_kib = Some(32 * 1024);
     config.wal_autocheckpoint_pages = Some(4000);
-    let info = CaptureInfo { notes: None, simulated: false, link: None };
+    let info = CaptureInfo { notes: None, simulated: false, link: None, recover_deaf: false };
     Store::create(&config, &info, EPOCH_MS).expect("creating the store").close();
 
     let conn = open_readonly(&path).expect("reopening read-only");
@@ -2715,7 +2865,7 @@ fn store_refuses_create_when_file_exists() {
     create(&path);
     let before = std::fs::read(&path).expect("reading the capture");
 
-    let info = CaptureInfo { notes: None, simulated: false, link: None };
+    let info = CaptureInfo { notes: None, simulated: false, link: None, recover_deaf: false };
     let created = Store::create(&StoreConfig::new(&path), &info, EPOCH_MS);
     assert!(
         matches!(&created, Err(StoreError::Exists(p)) if *p == path),
@@ -3256,7 +3406,7 @@ fn wigle_csv_preserves_channels_when_wifi_is_zero_or_off_pool() {
     assert_eq!(summary.invalid_address, 1);
     assert_eq!(summary.wifi_channel_zero, 3);
     assert_eq!(summary.last_id, Some(7));
-    assert_eq!(summary.wifi_bands, wartui_core::export::Bands { ghz2_4: 2, ghz5: 1, other: 1 });
+    assert_eq!(summary.wifi_bands, Bands { ghz2_4: 2, ghz5: 1, ghz6: 0, other: 1 });
 }
 
 #[test]
@@ -3405,7 +3555,199 @@ fn wigle_csv_counts_network_once_per_band_when_heard_on_both() {
 
     let (_, summary) = export(&conn);
     assert_eq!(summary.wifi.networks, 2);
-    assert_eq!(summary.wifi_bands, wartui_core::export::Bands { ghz2_4: 1, ghz5: 2, other: 0 });
+    assert_eq!(summary.wifi_bands, Bands { ghz2_4: 1, ghz5: 2, ghz6: 0, other: 0 });
+}
+
+/// The fleet's `source` row, first heard `at_ms`.
+fn fleet_source(at_ms: i64) -> Record {
+    Record::Source(SourceSeen {
+        id: SourceId::FLEET,
+        kind: SourceKind::Fleet,
+        radio: None,
+        name: "fleet".to_owned(),
+        capabilities: "1.0.0".to_owned(),
+        at_ms,
+    })
+}
+
+/// A sighting [`PHONE`] heard on 6 GHz `channel` at `freq_mhz`, otherwise as
+/// [`phone_observation`].
+fn phone_on(bssid: [u8; 6], channel: u16, freq_mhz: u16, at_ms: i64) -> Record {
+    let mut record = phone_observation(bssid, at_ms);
+    let Record::Observation(obs) = &mut record else { unreachable!() };
+    obs.channel = channel;
+    obs.freq_mhz = Some(freq_mhz);
+    record
+}
+
+/// `record` heard at `rssi` from `lat`, `lon`.
+fn heard_at(mut record: Record, rssi: i16, lat: f64, lon: f64) -> Record {
+    let Record::Observation(obs) = &mut record else { unreachable!() };
+    obs.rssi = rssi;
+    obs.fix = fixed(lat, lon);
+    record
+}
+
+#[test]
+fn export_counts_network_in_ghz6_when_frequency_is_in_6_ghz_band() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let conn = write(
+        &dir,
+        vec![
+            phone_source(EPOCH_MS),
+            on_channel([0x02, 0, 0x5E, 0x10, 0x60, 0x01], 1, EPOCH_MS),
+            // Channel 1 again, at 6 GHz: the number alone would read as 2.4 GHz.
+            phone_on([0x02, 0, 0x5E, 0x10, 0x60, 0x02], 1, 5955, EPOCH_MS),
+            phone_on([0x02, 0, 0x5E, 0x10, 0x60, 0x03], 37, 6135, EPOCH_MS),
+        ],
+    );
+
+    let (_, summary) = export(&conn);
+    assert_eq!(summary.wifi.networks, 3);
+    assert_eq!(summary.wifi_bands, Bands { ghz2_4: 1, ghz5: 0, ghz6: 2, other: 0 });
+}
+
+#[test]
+fn export_writes_6_ghz_channel_and_frequency_when_row_has_freq_mhz() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let conn = write(
+        &dir,
+        vec![
+            phone_source(EPOCH_MS),
+            phone_observation([0x02, 0, 0x5E, 0x10, 0x60, 0x01], EPOCH_MS),
+        ],
+    );
+
+    let (csv, _) = export(&conn);
+    let row = csv.lines().nth(2).expect("a row");
+    // WiGLE's v1.6 `Channel` is the number within its band, and `Frequency` its center.
+    assert!(row.contains(",37,6135,-60,"), "{row}");
+}
+
+#[test]
+fn export_picks_strongest_sighting_when_two_sources_heard_network() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let phone_wins = [0x02, 0, 0x5E, 0x10, 0x60, 0x01];
+    let node_wins = [0x02, 0, 0x5E, 0x10, 0x60, 0x02];
+    let conn = write(
+        &dir,
+        vec![
+            phone_source(EPOCH_MS),
+            heard_at(on_channel(phone_wins, 6, EPOCH_MS), -70, 37.0, -122.0),
+            heard_at(phone_observation(phone_wins, EPOCH_MS + 1000), -50, 37.5, -122.5),
+            heard_at(on_channel(node_wins, 6, EPOCH_MS), -50, 37.0, -122.0),
+            heard_at(phone_observation(node_wins, EPOCH_MS + 1000), -70, 37.5, -122.5),
+        ],
+    );
+
+    let (csv, summary) = export(&conn);
+    assert_eq!(summary.rows, 2, "one window each: {csv}");
+    let row = |mac: &str| csv.lines().find(|line| line.starts_with(mac)).expect("a row");
+    // The stronger sighting wins, with its own channel, frequency and position, whoever heard it.
+    let phone = row("02:00:5E:10:60:01");
+    assert!(phone.contains(",37,6135,-50,37.5,-122.5,"), "{phone}");
+    let node = row("02:00:5E:10:60:02");
+    assert!(node.contains(",6,2437,-50,37,-122,"), "{node}");
+}
+
+#[test]
+fn export_writes_network_when_only_host_source_heard_it() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let conn = write(
+        &dir,
+        vec![
+            phone_source(EPOCH_MS),
+            phone_observation([0x02, 0, 0x5E, 0x10, 0x60, 0x01], EPOCH_MS),
+        ],
+    );
+
+    let (csv, summary) = export(&conn);
+    assert_eq!(macs(&csv), ["02:00:5E:10:60:01"]);
+    assert_eq!((summary.rows, summary.wifi.networks, summary.wifi.rows), (1, 1, 1));
+    assert!(summary.nodes.is_empty(), "no node heard it: {:?}", summary.nodes);
+}
+
+#[test]
+fn export_counts_sightings_per_source_when_host_source_heard_some() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    // A source whose row was lost with its batch: its sightings still count.
+    let unnamed = SourceId(3);
+    let mut lost = phone_observation([0x02, 0, 0x5E, 0x10, 0x60, 0x05], EPOCH_MS);
+    let Record::Observation(obs) = &mut lost else { unreachable!() };
+    obs.origin = Origin::Host(unnamed);
+    let conn = write(
+        &dir,
+        vec![
+            fleet_source(EPOCH_MS),
+            phone_source(EPOCH_MS),
+            observation(
+                SLOT,
+                [0x02, 0, 0x5E, 0x10, 0x60, 0x01],
+                -60,
+                EPOCH_MS,
+                fixed(37.0, -122.0),
+            ),
+            ble_observation(SLOT, [0x02, 0, 0x5E, 0x10, 0x60, 0x02], EPOCH_MS, fixed(37.0, -122.0)),
+            phone_observation([0x02, 0, 0x5E, 0x10, 0x60, 0x01], EPOCH_MS + 1000),
+            phone_observation([0x02, 0, 0x5E, 0x10, 0x60, 0x03], EPOCH_MS),
+            phone_observation([0x02, 0, 0x5E, 0x10, 0x60, 0x04], EPOCH_MS),
+            lost,
+        ],
+    );
+
+    let (_, summary) = export(&conn);
+    assert_eq!(
+        summary.sources,
+        [
+            SourceStats {
+                id: SourceId::FLEET,
+                kind: Some(SourceKind::Fleet),
+                radio: None,
+                wifi: 1,
+                ble: 1
+            },
+            SourceStats {
+                id: PHONE,
+                kind: Some(SourceKind::Phone),
+                radio: Some(SourceRadio::Wifi),
+                wifi: 3,
+                ble: 0
+            },
+            SourceStats { id: unnamed, kind: None, radio: None, wifi: 1, ble: 0 },
+        ]
+    );
+    let nodes: Vec<_> = summary.nodes.iter().map(|n| (n.slot, n.wifi, n.ble)).collect();
+    assert_eq!(nodes, [(SLOT, 1, 1)], "the per-slot totals stay the nodes' alone");
+}
+
+#[test]
+fn export_counts_fleet_sighting_without_slot_in_fleet_total() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let conn = write(
+        &dir,
+        vec![
+            fleet_source(EPOCH_MS),
+            observation(SLOT, [0xAA; 6], -60, EPOCH_MS, fixed(37.0, -122.0)),
+        ],
+    );
+    // No build writes this, so only an edited file holds it: the slot's text as a blob.
+    let rw = Connection::open(dir.path().join("wartui.db")).expect("opening for writing");
+    rw.execute(
+        "INSERT INTO observation (rx_at, source, slot, bssid, ssid, security, channel, freq_mhz,
+                                  rssi, kind, rcoi, mfgr_id, lat, lon, alt, accuracy, pos_source,
+                                  pos_at, raw_body)
+         SELECT rx_at, source, X'4132', X'BABABABABABA', ssid, security, channel, freq_mhz, rssi,
+                kind, rcoi, mfgr_id, lat, lon, alt, accuracy, pos_source, pos_at, raw_body
+         FROM observation WHERE bssid = X'AAAAAAAAAAAA'",
+        [],
+    )
+    .expect("inserting the edited row");
+
+    let (_, summary) = export(&conn);
+    let nodes: Vec<_> = summary.nodes.iter().map(|n| (n.slot, n.wifi, n.ble)).collect();
+    assert_eq!(nodes, [(SLOT, 1, 0)]);
+    let fleet: Vec<_> = summary.sources.iter().map(|s| (s.id, s.wifi, s.ble)).collect();
+    assert_eq!(fleet, [(SourceId::FLEET, 2, 0)]);
 }
 
 #[test]
@@ -3679,7 +4021,7 @@ fn left_open(dir: &tempfile::TempDir) -> std::path::PathBuf {
     // Nothing copies the WAL back while the store runs.
     config.checkpoint = Checkpoint::Inline;
     config.wal_autocheckpoint_pages = Some(1_000_000);
-    let info = CaptureInfo { notes: None, simulated: false, link: None };
+    let info = CaptureInfo { notes: None, simulated: false, link: None, recover_deaf: false };
     let store = Store::create(&config, &info, EPOCH_MS).expect("creating the store");
     let rows: Vec<Record> = (0..LEFT_OPEN_ROWS as u8)
         .map(|m| observation(SLOT, [0x02, 0, 0, 4, 0, m], -60, EPOCH_MS, fixed(37.0, -122.0)))

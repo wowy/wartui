@@ -383,6 +383,7 @@ impl Form {
             // Not a row here: the Pager app adds its own.
             pager_screen: None,
             pager_territories: None,
+            pager_wifi: None,
             api_keys: self.api_keys.clone(),
             excluded_ssids: self.excluded.clone(),
         }

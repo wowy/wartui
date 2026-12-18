@@ -51,7 +51,7 @@ fun phonePrefsStore(
  * A file that cannot be read gives the defaults: the phone's own preferences are worth no refusal
  * to start, unlike `wartui.toml`. The read is tried again, at a growing interval, because a read
  * error ends DataStore's flow, and [state] would hold the defaults for the process otherwise. A
- * unit, a map cache size, a territory refresh age or a keep radius stored under a name this build
+ * unit, a map cache size, a territory refresh age or either keep radius stored under a name this build
  * has no case for reads as the default too.
  *
  * A change that cannot be saved leaves the preference as it was. The log names no value or path.
@@ -88,6 +88,8 @@ class DataStorePhonePrefs(
                 saved[TERRITORIES_SHOWN] = next.territoriesShown
                 saved[TERRITORY_REFRESH] = next.territoryRefresh.name
                 saved[KEEP_RADIUS] = next.keepRadius.name
+                saved[STREETS_KEEP_RADIUS] = next.streetsKeepRadius.name
+                saved[PHONE_WIFI] = next.phoneWifi
             }
         } catch (error: IOException) {
             log.warn("phone preferences were not saved (${error::class.simpleName})")
@@ -111,6 +113,8 @@ class DataStorePhonePrefs(
         val TERRITORIES_SHOWN = booleanPreferencesKey("territories_shown")
         val TERRITORY_REFRESH = stringPreferencesKey("territory_refresh")
         val KEEP_RADIUS = stringPreferencesKey("keep_radius")
+        val STREETS_KEEP_RADIUS = stringPreferencesKey("streets_keep_radius")
+        val PHONE_WIFI = booleanPreferencesKey("phone_wifi")
 
         fun toState(saved: Preferences): PhonePrefsState {
             val defaults = PhonePrefsState()
@@ -130,6 +134,9 @@ class DataStorePhonePrefs(
                 territoryRefresh =
                     RefreshAge.entries.firstOrNull { it.name == saved[TERRITORY_REFRESH] } ?: defaults.territoryRefresh,
                 keepRadius = KeepRadius.entries.firstOrNull { it.name == saved[KEEP_RADIUS] } ?: defaults.keepRadius,
+                streetsKeepRadius =
+                    KeepRadius.entries.firstOrNull { it.name == saved[STREETS_KEEP_RADIUS] } ?: defaults.streetsKeepRadius,
+                phoneWifi = saved[PHONE_WIFI] ?: defaults.phoneWifi,
             )
         }
     }

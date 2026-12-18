@@ -104,10 +104,3 @@ class PlatformPermissionGate(
             AppPermission.Notifications -> listOf(Manifest.permission.POST_NOTIFICATIONS)
         }
 }
-
-private fun PermissionState.of(permission: AppPermission): Grant =
-    when (permission) {
-        AppPermission.Bluetooth -> bluetooth
-        AppPermission.Location -> location
-        AppPermission.Notifications -> notifications
-    }

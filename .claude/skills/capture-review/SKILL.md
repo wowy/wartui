@@ -65,7 +65,7 @@ channel, so a channel's recall follows the board that held it as much as the pla
 board` (the channels one board held alone on both drives, which is the plan's own effect) and
 `boards` (what each board's own slot caught on the channels it held) before crediting either plan
 with a difference. `channels` and `boards` also give the holder's share of networks at or below
-−82 dBm: near 0% is a deaf receiver, which explains a recall gap without the plan. A WARN in its `compare` section, such as a planner changed mid-drive or a
+−82 dBm: near 0% is a deaf receiver, which explains a recall gap without the plan. Their `dRSSI` is the median difference in the holder's strongest RSSI over the networks both drives heard: a holder 3 dB or more down, and not deaf, has a loss in front of its receiver (the antenna, its cable or its place) and loses the weak tail with a healthy-looking floor. A WARN in its `compare` section, such as a planner changed mid-drive or a
 different carrier, means the drives were not dealt alike.
 
 Then look at what the capture produced for the user, which the survey does not open:

@@ -17,9 +17,12 @@
 //! | | [`LocationFeed`]: `push`, `lost`, `wanted`, `next_wanted`, `state` |
 //! | | [`max_fix_accuracy_m`], the coarsest fix a `LocationFeed` takes |
 //! | | [`HealthFeed`]: `set` |
+//! | | [`WifiFeed`]: `push`, `report`, `scanning`, `next_scanning` |
+//! | | [`source_report_every_ms`], the longest a `WifiFeed` goes without a report |
 //!
-//! An app calls [`Radio`], [`UsbPorts`], [`Settings`]' `open`, the two feeds, [`log_to`],
-//! [`link_uuids`] and [`max_fix_accuracy_m`], and leaves the rest to [`App`] (`app.rs`).
+//! An app calls [`Radio`], [`UsbPorts`], [`Settings`]' `open`, the three feeds, [`log_to`],
+//! [`link_uuids`], [`max_fix_accuracy_m`] and [`source_report_every_ms`], and leaves the rest to
+//! [`App`] (`app.rs`).
 //!
 //! Both languages call the rule enum `Invalid` `BrokenRule`, the app core's `Intent`
 //! `WartuiIntent`, the settings form's `Row` `SettingsRow`, the Settings tab's `Group`
@@ -55,7 +58,10 @@ mod view;
 #[cfg(feature = "testing")]
 pub use app::UploadEndpoints;
 pub use app::{App, AppConfig, AppError, AppModelNumbered, Rejected};
-pub use feeds::{HealthFeed, LocationFeed, max_fix_accuracy_m};
+pub use feeds::{
+    HealthFeed, LocationFeed, SourceReport, WifiFeed, WifiResult, WifiSecurity, WifiTally,
+    max_fix_accuracy_m, source_report_every_ms,
+};
 pub use log::{LogLevel, LogSink, SinkError, log_to};
 pub use radio::{Completion, DriverError, Heard, LinkUuids, Radio, RadioDriver, link_uuids};
 pub use settings::{

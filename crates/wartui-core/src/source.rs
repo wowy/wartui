@@ -308,3 +308,22 @@ pub fn is_stale(sighting: &Sighting, now_ms: i64, max_age: Duration) -> bool {
     let age_ms = now_ms.saturating_sub(sighting.heard_at_ms()).max(0);
     u128::from(age_ms.unsigned_abs()) > max_age.as_millis()
 }
+
+/// The channel number within its band of a center frequency in MHz, or `None` off every band's
+/// 5 MHz grid: 2.4 GHz 1 to 14, the 4.9 GHz band, 5 GHz, and 6 GHz from channel 1 with channel 2
+/// at 5935 MHz. Channel 0 is no channel, so 5000 MHz has none.
+#[must_use]
+pub fn channel(freq_mhz: u32) -> Option<u16> {
+    // 2.4 GHz channels sit at 2407 + 5 × channel, every other band's on whole 5 MHz.
+    let on_grid = freq_mhz.is_multiple_of(5);
+    let number = match freq_mhz {
+        2484 => 14,
+        2412..=2472 if (freq_mhz - 2407).is_multiple_of(5) => (freq_mhz - 2407) / 5,
+        4910..=4980 if on_grid => (freq_mhz - 4000) / 5,
+        5005..=5895 if on_grid => (freq_mhz - 5000) / 5,
+        5935 => 2,
+        5955..=7115 if on_grid => (freq_mhz - 5950) / 5,
+        _ => return None,
+    };
+    u16::try_from(number).ok()
+}

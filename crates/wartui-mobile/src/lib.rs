@@ -26,6 +26,8 @@
 //! | `newer firmware` | the node runs a newer major or minor: update the app |
 //! | `rebooted xN` | the node restarted under the capture |
 //! | `buffer full` | sightings a node's full pending buffer turned away |
+//! | `not answering` | a source on the phone beside the nodes has said nothing for a while |
+//! | `not allowed` | the phone refused a source its radio |
 //!
 //! A phone has room, so no line is cut to a width, and any character may be drawn.
 //!
@@ -42,6 +44,7 @@ pub mod model;
 pub mod scan;
 mod scan_budget;
 pub mod settings;
+pub mod source;
 mod update;
 pub mod wording;
 
@@ -60,9 +63,11 @@ pub use flow::Stage;
 pub use intent::Intent;
 pub use map::{
     CELL_CAP, DRAW_ZOOM, EmptyWhy, GridStep, HeatStep, Here, KeepChoice, KeepProgress, KeepRadius,
-    MERGE_ZOOM, MapBounds, MapCamera, MapIntent, MapModel, MapPoint, RefreshAge, SelectedCell,
-    StoredTile, TAP_ZOOM, TerritoryBand, TerritoryCells, TerritoryModel, TerritoryPrefs,
-    TerritoryState, TerritoryView, TrailDelta, TrailState,
+    MERGE_ZOOM, MapBounds, MapCamera, MapIntent, MapModel, MapPoint, RefreshAge, STREETS_BYTE_CAP,
+    STREETS_PARALLEL, STREETS_TILE_CAP, STREETS_TOP_ZOOM, SelectedCell, StoredTile, StreetsChoice,
+    StreetsEnd, StreetsFault, StreetsHeld, StreetsKeepModel, StreetsOrder, StreetsPlan, TAP_ZOOM,
+    TerritoryBand, TerritoryCells, TerritoryModel, TerritoryPrefs, TerritoryState, TerritoryView,
+    TrailDelta, TrailState,
 };
 pub use model::{AppModel, LinkModel, LinkOver, Notice, Numbered, TextLine, Tone, Wants};
 pub use scan::{FixWaitModel, LocationRemedy, ScanIntent, ScanModel, SummaryModel};
@@ -70,3 +75,4 @@ pub use settings::{
     Confirm, Distance, Group, KeyName, KeysShown, RowCard, RowKind, SettingsIntent, SettingsModel,
     Temperature, Units,
 };
+pub use source::{PHONE_WIFI, PHONE_WIFI_MAX_AGE, PhoneWifi, Tally, WifiResult};
