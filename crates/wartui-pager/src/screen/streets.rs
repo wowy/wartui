@@ -16,18 +16,26 @@
 //! points are. A road wider than a pixel is that many lines a pixel apart, and each counts against
 //! [`STREET_ITEMS`].
 //!
-//! **A frame keeps to [`STREET_ITEMS`], spent from the screen's center out.** Motorways and trunk
-//! and primary roads always draw. Every other piece, a line or a water span, waits its turn by its
-//! distance from the center, the less important kinds [`TIER_PX`] farther back each: secondary and
-//! tertiary roads and water, then rail and waterways, then minor roads. So past the budget the
-//! screen's edges lose minor roads first, and the center keeps every kind the zoom draws. A
-//! tile that arrives later, at an edge, adds pieces behind the center's, so it never takes streets
-//! away from where the operator is, and the order is the same every frame.
+//! **A frame draws every street the zoom allows up to [`STREET_ITEMS`]**, which a dense city's
+//! view stays well inside. A view past it is trimmed by whole tile ([`StreetTrim`]): the tile
+//! whose middle lies farthest from the screen's center loses its minor roads first, then the next
+//! farthest, then each in turn loses rail and waterways, then secondary and tertiary roads and
+//! water. Motorways and trunk and primary roads always draw.
+//!
+//! **A trim holds while the view does.** A frame is drawn several times a second, and the camera
+//! follows the position, so a trim planned afresh each frame would move its edge with every fix.
+//! A trim is kept, and its tiles trimmed alike, until the camera moves more than a quarter of the
+//! screen, the zoom changes, or a tile arrives or leaves. The caller keeps it between frames, so
+//! drawing stays a function of what it is given. Every order that reaches a frame is total: tiles
+//! by distance then place, and pieces in their tile's, kind's and feature's order.
 
 use pagerctl::Color;
 
 use super::{HEIGHT, Item, WIDTH, palette};
-use crate::map::{Camera, REF_ZOOM, STREET_ITEMS, TIER_PX, WIDE_MINOR_ZOOM, WIDE_ROAD_ZOOM, World};
+use crate::map::{
+    Camera, REF_ZOOM, STREET_ITEMS, WIDE_MINOR_ZOOM, WIDE_ROAD_ZOOM, WORLD_WIDTH, World,
+    street_zoom,
+};
 use crate::streets::tile::{Point, Shape};
 use crate::streets::{Decoded, Kind};
 
@@ -37,45 +45,59 @@ const SUB: u32 = 4;
 /// One screen pixel, in sixteenths.
 const ONE: i64 = 1 << SUB;
 
-/// How far back `kind` waits for the budget, in screen pixels, or `None` when it always draws.
-const fn behind(kind: Kind) -> Option<i64> {
+/// The tier `kind` is trimmed in, the first first, or `None` when it always draws.
+const fn tier(kind: Kind) -> Option<u8> {
     match kind {
         Kind::Motorway | Kind::Major => None,
-        Kind::Secondary | Kind::Water => Some(0),
-        Kind::Rail | Kind::Waterway => Some(TIER_PX),
-        Kind::Minor => Some(2 * TIER_PX),
+        Kind::Minor => Some(0),
+        Kind::Rail | Kind::Waterway => Some(1),
+        Kind::Secondary | Kind::Water => Some(2),
     }
 }
 
+/// How many tiers a tile can be trimmed of.
+const TIERS: usize = 3;
+
 /// One kind's items in pieces, each piece a line at one step with its width, or a water span,
-/// and how far it lies from the screen's center.
+/// and the tile it comes from.
 #[derive(Default)]
 struct Pieces {
     items: Vec<Item>,
-    /// Each piece's distance from the center in screen pixels, and where its items end.
-    ends: Vec<(i64, usize)>,
+    /// Each piece's tile, by its place in the frame's tiles, and where its items end.
+    ends: Vec<(usize, usize)>,
 }
 
 impl Pieces {
-    /// The items pushed since the last piece are one, `far` from the center.
-    fn close(&mut self, far: i64) {
+    /// The items pushed since the last piece are one, from the frame's tile `tile`.
+    fn close(&mut self, tile: usize) {
         let start = self.ends.last().map_or(0, |&(_, end)| end);
         if self.items.len() > start {
-            self.ends.push((far, self.items.len()));
+            self.ends.push((tile, self.items.len()));
         }
     }
 
-    /// Its items, only the pieces `kept` names, in order.
-    fn kept(self, kept: &[bool]) -> Vec<Item> {
+    /// Its items from tiles `kept` keeps, in order.
+    fn kept(self, kept: impl Fn(usize) -> bool) -> Vec<Item> {
         let mut start = 0;
         let mut items = Vec::with_capacity(self.items.len());
-        for (&(_, end), &keep) in self.ends.iter().zip(kept) {
-            if keep {
+        for &(tile, end) in &self.ends {
+            if kept(tile) {
                 items.extend_from_slice(&self.items[start..end]);
             }
             start = end;
         }
         items
+    }
+
+    /// How many of its items come from each of `tiles` tiles.
+    fn by_tile(&self, tiles: usize) -> Vec<usize> {
+        let mut counts = vec![0; tiles];
+        let mut start = 0;
+        for &(tile, end) in &self.ends {
+            counts[tile] += end - start;
+            start = end;
+        }
+        counts
     }
 }
 
@@ -84,21 +106,66 @@ const fn px(v: i64) -> i64 {
     (v + ONE / 2) >> SUB
 }
 
-/// How far the box from (`left`, `top`) to (`right`, `bottom`), in sixteenths of a pixel, lies
-/// from the screen's center, in pixels: about its distance, without a square root.
-const fn far(left: i64, top: i64, right: i64, bottom: i64) -> i64 {
-    let (cx, cy) = ((WIDTH as i64 / 2) << SUB, (HEIGHT as i64 / 2) << SUB);
-    let dx = max(max(left - cx, cx - right), 0);
-    let dy = max(max(top - cy, cy - bottom), 0);
-    (max(dx, dy) + min(dx, dy) / 2) >> SUB
+/// What a frame past [`STREET_ITEMS`] leaves out, tile by tile, and the view it was planned for.
+/// The caller keeps it from one frame to the next (the module's `//!`). No `Debug`: it holds
+/// places.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct StreetTrim {
+    /// The camera's zoom when planned.
+    zoom: u8,
+    /// The camera's center when planned.
+    center: World,
+    /// Each tile drawn, by its corner, north to south then west to east, and how many tiers it
+    /// leaves out.
+    tiles: Vec<(World, u8)>,
 }
 
-const fn max(a: i64, b: i64) -> i64 {
-    if a > b { a } else { b }
-}
+impl StreetTrim {
+    /// Whether it still holds for `camera` over the tiles cornered at `corners`, in its order.
+    fn holds(&self, camera: &Camera, corners: &[World]) -> bool {
+        let scale = 1i64 << REF_ZOOM.saturating_sub(camera.zoom);
+        let (dx, dy) = (camera.center.x - self.center.x, camera.center.y - self.center.y);
+        self.zoom == camera.zoom
+            && self.tiles.len() == corners.len()
+            && self.tiles.iter().zip(corners).all(|((held, _), corner)| held == corner)
+            && dx.abs() <= i64::from(WIDTH) / 4 * scale
+            && dy.abs() <= i64::from(HEIGHT) / 4 * scale
+    }
 
-const fn min(a: i64, b: i64) -> i64 {
-    if a < b { a } else { b }
+    /// The tiers the tile cornered at `corner` leaves out.
+    fn dropped(&self, corner: World) -> u8 {
+        self.tiles.iter().find(|(held, _)| *held == corner).map_or(0, |&(_, dropped)| dropped)
+    }
+
+    /// The trim for `camera` over the tiles cornered at `corners`, in [`Self`]'s order, which hold
+    /// `always` items that always draw and `items[tile][tier]` that can be left out: none when
+    /// they fit [`STREET_ITEMS`], else the farthest tiles' least tiers first until they do.
+    fn plan(camera: &Camera, corners: &[World], always: usize, items: &[[usize; TIERS]]) -> Self {
+        let mut tiles: Vec<(World, u8)> = corners.iter().map(|&corner| (corner, 0)).collect();
+        let mut total = always + items.iter().flatten().sum::<usize>();
+        if total > STREET_ITEMS {
+            let half = (WORLD_WIDTH >> street_zoom(camera.zoom)) / 2;
+            let far = |corner: World| {
+                let dx = (corner.x + half - camera.center.x).abs();
+                let dy = (corner.y + half - camera.center.y).abs();
+                dx.max(dy) + dx.min(dy) / 2
+            };
+            // The farthest first; ties by place, so the order is the same every time.
+            let mut order: Vec<usize> = (0..tiles.len()).collect();
+            order
+                .sort_by_key(|&t| (std::cmp::Reverse(far(corners[t])), corners[t].y, corners[t].x));
+            let steps =
+                (1..=TIERS as u8).flat_map(|left_out| order.iter().map(move |&t| (t, left_out)));
+            for (t, left_out) in steps {
+                if total <= STREET_ITEMS {
+                    break;
+                }
+                total -= items[t][usize::from(left_out - 1)];
+                tiles[t].1 = left_out;
+            }
+        }
+        Self { zoom: camera.zoom, center: camera.center, tiles }
+    }
 }
 
 /// The streets' items for one frame.
@@ -132,68 +199,56 @@ const fn look(kind: Kind, zoom: u8) -> (usize, Color) {
     }
 }
 
-/// The streets `tiles` hold, each at its corner, as `camera` sees them.
-pub(super) fn streets(camera: &Camera, tiles: &[(World, &Decoded)]) -> Drawn {
+/// The streets `tiles` hold, each at its corner, as `camera` sees them, trimmed as `trim` says,
+/// which is planned again when it no longer holds.
+pub(super) fn streets(
+    camera: &Camera,
+    tiles: &[(World, &Decoded)],
+    trim: &mut StreetTrim,
+) -> Drawn {
     if tiles.is_empty() {
         return Drawn::default();
     }
     let view = View::of(camera);
     let mut kinds = vec![(Kind::Water, water(&view, tiles))];
     kinds.extend(Kind::LINES.iter().map(|&kind| (kind, lines(&view, tiles, kind, camera.zoom))));
-    let kept = spend(&kinds);
-    let mut drawn = kinds.into_iter().zip(kept).map(|((_, pieces), kept)| pieces.kept(&kept));
+    // The tiles in the trim's order, and where each of the frame's lies in it.
+    let mut corners: Vec<World> = tiles.iter().map(|&(corner, _)| corner).collect();
+    corners.sort_by_key(|corner| (corner.y, corner.x));
+    if !trim.holds(camera, &corners) {
+        let at = |t: usize| corners.iter().position(|&corner| corner == tiles[t].0).unwrap_or(0);
+        let mut always = 0;
+        let mut items = vec![[0; TIERS]; corners.len()];
+        for (kind, pieces) in &kinds {
+            for (t, count) in pieces.by_tile(tiles.len()).into_iter().enumerate() {
+                match tier(*kind) {
+                    Some(tier) => items[at(t)][usize::from(tier)] += count,
+                    None => always += count,
+                }
+            }
+        }
+        *trim = StreetTrim::plan(camera, &corners, always, &items);
+    }
+    let mut drawn = kinds.into_iter().map(|(kind, pieces)| {
+        // A tile keeps a kind when it leaves out fewer tiers than the kind's.
+        pieces.kept(|t| tier(kind).is_none_or(|tier| tier >= trim.dropped(tiles[t].0)))
+    });
     let water = drawn.next().unwrap_or_default();
     Drawn { water, lines: drawn.flatten().collect() }
-}
-
-/// Which pieces of `kinds` a frame draws: all of them when they fit [`STREET_ITEMS`], else those
-/// that always draw, then the rest nearest the center first, each kind as far back as it waits,
-/// until the next would not fit.
-fn spend(kinds: &[(Kind, Pieces)]) -> Vec<Vec<bool>> {
-    let total: usize = kinds.iter().map(|(_, pieces)| pieces.items.len()).sum();
-    let mut kept: Vec<Vec<bool>> =
-        kinds.iter().map(|(_, pieces)| vec![true; pieces.ends.len()]).collect();
-    if total <= STREET_ITEMS {
-        return kept;
-    }
-    let always: usize = kinds
-        .iter()
-        .filter(|(kind, _)| behind(*kind).is_none())
-        .map(|(_, pieces)| pieces.items.len())
-        .sum();
-    let mut waiting: Vec<(i64, usize, usize, usize)> = Vec::new();
-    for (k, (kind, pieces)) in kinds.iter().enumerate() {
-        let Some(back) = behind(*kind) else { continue };
-        let mut start = 0;
-        for (i, &(far, end)) in pieces.ends.iter().enumerate() {
-            waiting.push((far + back, k, i, end - start));
-            start = end;
-        }
-        kept[k].fill(false);
-    }
-    // Stable, so pieces as far back keep their kind's and their own order.
-    waiting.sort_by_key(|&(key, ..)| key);
-    let mut left = STREET_ITEMS.saturating_sub(always);
-    for (_, k, i, items) in waiting {
-        if items > left {
-            break;
-        }
-        left -= items;
-        kept[k][i] = true;
-    }
-    kept
 }
 
 /// The camera's transform from a tile's points to sixteenths of a screen pixel.
 struct View {
     center: World,
     shift: u32,
+    /// A tile's side, in [`World`] pixels.
+    side: i64,
 }
 
 impl View {
     fn of(camera: &Camera) -> Self {
         let shift = u32::from(REF_ZOOM.saturating_sub(camera.zoom)).saturating_sub(SUB);
-        Self { center: camera.center, shift }
+        Self { center: camera.center, shift, side: WORLD_WIDTH >> street_zoom(camera.zoom) }
     }
 
     /// `p` of the tile cornered at `origin`, in sixteenths of a screen pixel.
@@ -220,12 +275,23 @@ const fn ceil_div(n: i64, d: i64) -> i64 {
     -(-n).div_euclid(d)
 }
 
-/// The water in `tiles`, as 1-px-tall spans merged per row, a piece each.
+/// The water in `tiles`, as 1-px-tall spans merged per row within each tile, a piece each. A tile's
+/// water is cut to its own square, since a tile's polygons run past its edges into its
+/// neighbors', so a span belongs to one tile, which the trim needs.
 fn water(view: &View, tiles: &[(World, &Decoded)]) -> Pieces {
     let (w, h) = (WIDTH as usize, HEIGHT as usize);
     let mut mask: Option<Vec<bool>> = None;
     let mut rows: Vec<Vec<i64>> = vec![Vec::new(); h];
-    for &(origin, decoded) in tiles {
+    let mut spans = Pieces::default();
+    // A sixteenths coordinate as the first pixel whose center lies at or past it, within `n`.
+    let first_at = |v: i64, n: usize| ceil_div(v - ONE / 2, ONE).clamp(0, n as i64) as usize;
+    for (t, &(origin, decoded)) in tiles.iter().enumerate() {
+        let side = i32::try_from(view.side).unwrap_or(i32::MAX);
+        let (left, top) = view.at(origin, Point { x: 0, y: 0 });
+        let (right, bottom) = view.at(origin, Point { x: side, y: side });
+        let (c0, c1) = (first_at(left, w), first_at(right, w));
+        let (r0, r1) = (first_at(top, h), first_at(bottom, h));
+        let mut filled = false;
         for shape in decoded.shapes(Kind::Water) {
             if !view.meets(origin, shape) {
                 continue;
@@ -240,8 +306,8 @@ fn water(view: &View, tiles: &[(World, &Decoded)]) -> Pieces {
                     }
                     // The rows whose pixel centers the edge crosses, half-open at its top.
                     let (lo, hi) = (y0.min(y1), y0.max(y1));
-                    let first = ceil_div(lo - ONE / 2, ONE).clamp(0, h as i64) as usize;
-                    let last = ceil_div(hi - ONE / 2, ONE).clamp(0, h as i64) as usize;
+                    let first = first_at(lo, h).max(r0);
+                    let last = first_at(hi, h).min(r1);
                     for (row, xs) in rows.iter_mut().enumerate().take(last).skip(first) {
                         let cy = row as i64 * ONE + ONE / 2;
                         xs.push(x0 + (cy - y0) * (x1 - x0) / (y1 - y0));
@@ -254,37 +320,39 @@ fn water(view: &View, tiles: &[(World, &Decoded)]) -> Pieces {
             for (row, xs) in rows.iter_mut().enumerate().take(last_row).skip(first_row) {
                 xs.sort_unstable();
                 for pair in xs.as_chunks::<2>().0 {
-                    let a = ceil_div(pair[0] - ONE / 2, ONE).clamp(0, w as i64) as usize;
-                    let b = ceil_div(pair[1] - ONE / 2, ONE).clamp(0, w as i64) as usize;
-                    mask[row * w + a..row * w + b].fill(true);
+                    let a = first_at(pair[0], w).max(c0);
+                    let b = first_at(pair[1], w).min(c1);
+                    if a < b {
+                        mask[row * w + a..row * w + b].fill(true);
+                        filled = true;
+                    }
                 }
                 xs.clear();
             }
         }
-    }
-    let Some(mask) = mask else { return Pieces::default() };
-    let mut spans = Pieces::default();
-    for (row, line) in mask.chunks_exact(w).enumerate() {
-        let mut col = 0;
-        while col < w {
-            if !line[col] {
-                col += 1;
-                continue;
+        let Some(mask) = mask.as_mut().filter(|_| filled) else { continue };
+        for row in r0..r1 {
+            let line = &mut mask[row * w..(row + 1) * w];
+            let mut col = c0;
+            while col < c1 {
+                if !line[col] {
+                    col += 1;
+                    continue;
+                }
+                let start = col;
+                while col < c1 && line[col] {
+                    line[col] = false;
+                    col += 1;
+                }
+                spans.items.push(Item::Fill {
+                    x: start as i32,
+                    y: row as i32,
+                    w: (col - start) as i32,
+                    h: 1,
+                    color: palette::WATER,
+                });
+                spans.close(t);
             }
-            let start = col;
-            while col < w && line[col] {
-                col += 1;
-            }
-            spans.items.push(Item::Fill {
-                x: start as i32,
-                y: row as i32,
-                w: (col - start) as i32,
-                h: 1,
-                color: palette::WATER,
-            });
-            let (left, right) = ((start as i64) << SUB, ((col - 1) as i64) << SUB);
-            let y = (row as i64) << SUB;
-            spans.close(far(left, y, right, y));
         }
     }
     spans
@@ -294,7 +362,7 @@ fn water(view: &View, tiles: &[(World, &Decoded)]) -> Pieces {
 fn lines(view: &View, tiles: &[(World, &Decoded)], kind: Kind, zoom: u8) -> Pieces {
     let (width, color) = look(kind, zoom);
     let mut pieces = Pieces::default();
-    for &(origin, decoded) in tiles {
+    for (t, &(origin, decoded)) in tiles.iter().enumerate() {
         for shape in decoded.shapes(kind) {
             if !view.meets(origin, shape) {
                 continue;
@@ -316,13 +384,13 @@ fn lines(view: &View, tiles: &[(World, &Decoded)], kind: Kind, zoom: u8) -> Piec
                     if let Some(last) = end
                         && !runs_on(from, last, at)
                     {
-                        draw(&mut pieces, from, last, width, color);
+                        draw(&mut pieces, (from, last), width, color, t);
                         start = Some(last);
                     }
                     end = Some(at);
                 }
                 if let (Some(from), Some(to)) = (start, end) {
-                    draw(&mut pieces, from, to, width, color);
+                    draw(&mut pieces, (from, to), width, color, t);
                 }
             }
         }
@@ -337,16 +405,20 @@ const fn runs_on(a: (i64, i64), b: (i64, i64), c: (i64, i64)) -> bool {
     u.0 * v.1 == u.1 * v.0 && u.0 * v.0 + u.1 * v.1 > 0
 }
 
-/// The line from `a` to `b`, `width` pixels wide across its run, onto `pieces` as one piece.
-fn draw(pieces: &mut Pieces, a: (i64, i64), b: (i64, i64), width: usize, color: Color) {
+/// The line from `a` to `b`, `width` pixels wide across its run, onto `pieces` as one piece of
+/// the frame's tile `tile`.
+fn draw(pieces: &mut Pieces, (a, b): Line, width: usize, color: Color, tile: usize) {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
     let (ox, oy) = if dx.abs() >= dy.abs() { (0, ONE) } else { (ONE, 0) };
     for &k in ACROSS.iter().take(width) {
         let (ox, oy) = (ox * k, oy * k);
         clipped(&mut pieces.items, (a.0 + ox, a.1 + oy), (b.0 + ox, b.1 + oy), color);
     }
-    pieces.close(far(min(a.0, b.0), min(a.1, b.1), max(a.0, b.0), max(a.1, b.1)));
+    pieces.close(tile);
 }
+
+/// A line's ends, in sixteenths of a pixel.
+type Line = ((i64, i64), (i64, i64));
 
 /// The line from `a` to `b`, in sixteenths of a pixel, clipped to the screen (Cohen–Sutherland, in
 /// integers), or nothing when it misses it.

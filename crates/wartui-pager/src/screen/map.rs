@@ -44,6 +44,7 @@
 use pagerctl::Color;
 use wartui_core::trail::Heat;
 
+use super::streets::StreetTrim;
 use super::{Canvas, Frame, HEIGHT, Item, WIDTH, clamped_fill, palette, streets};
 use crate::fonts::Fonts;
 use crate::map::{Camera, Line, Projected, World, ZOOMS, fill_percent, grids, outlines};
@@ -63,7 +64,7 @@ const SCALE_M: [u32; 14] =
     [10, 20, 50, 100, 200, 500, 1_000, 2_000, 5_000, 10_000, 20_000, 50_000, 100_000, 200_000];
 
 /// The Map `map` shows, with `trail` over the `territories` the overlay last read and the
-/// `streets` it holds.
+/// `streets` it holds, trimmed afresh if they pass their budget.
 #[must_use]
 pub fn draw_map(
     map: &MapScreen,
@@ -72,8 +73,22 @@ pub fn draw_map(
     streets: &Streets,
     fonts: &Fonts,
 ) -> Frame {
+    draw_map_with(map, trail, territories, streets, &mut StreetTrim::default(), fonts)
+}
+
+/// [`draw_map`], with the streets' trim the last frame left in `trim`, which keeps it while the
+/// view holds and plans it again when not (`super::streets`).
+#[must_use]
+pub fn draw_map_with(
+    map: &MapScreen,
+    trail: &Projected,
+    territories: &Overlay,
+    streets: &Streets,
+    trim: &mut StreetTrim,
+    fonts: &Fonts,
+) -> Frame {
     let mut canvas = Canvas { fonts, items: Vec::new() };
-    items(&mut canvas, map, trail, territories, streets);
+    items(&mut canvas, map, trail, territories, streets, trim);
     Frame { items: canvas.items }
 }
 
@@ -84,8 +99,9 @@ pub(super) fn items(
     trail: &Projected,
     territories: &Overlay,
     streets: &Streets,
+    trim: &mut StreetTrim,
 ) {
-    let drawn = streets::streets(&map.camera, &streets.shown(&map.camera));
+    let drawn = streets::streets(&map.camera, &streets.shown(&map.camera), trim);
     let attributed = !drawn.is_empty();
     canvas.items.extend(drawn.water);
     cell_fills(canvas, &map.camera, territories);

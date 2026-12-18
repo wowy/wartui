@@ -17,8 +17,8 @@
 //! first position looks at the world's corner, and asks for nothing there.
 //!
 //! **The last [`MEMORY_TILES`] tiles stay decoded**, the least recently shown going first. A screen
-//! meets at most four tiles, since they are 512 px at every zoom, so that holds a zoom step and a
-//! pan or two each way.
+//! meets at most four tiles, since they are 512 px at every zoom, so that holds one place's tiles
+//! at every zoom, or several screens' pans at one, in a few MB: the Pager has memory to spare.
 //!
 //! **A failure is logged once** ([`Streets::fetched`]): one that repeats in the same terms is not
 //! logged again until a fetch succeeds. Its line names the request's kind and host and why
@@ -48,7 +48,7 @@ use crate::map::{Camera, World};
 pub const DIR: &str = "streets";
 
 /// How many decoded tiles stay in memory.
-pub const MEMORY_TILES: usize = 16;
+pub const MEMORY_TILES: usize = 32;
 
 /// A fetch to run for a tile. No `Debug`: it holds the tile.
 pub struct FetchAsk {

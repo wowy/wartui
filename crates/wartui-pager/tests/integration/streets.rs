@@ -11,10 +11,9 @@ use wartui_app::territory::FAILED_HOLD;
 use wartui_pager::fonts::Fonts;
 use wartui_pager::map::{
     Camera, MINOR_ZOOM, Pan, Projected, RAIL_ZOOM, REF_ZOOM, SECONDARY_ZOOM, STREET_ITEMS,
-    TERTIARY_ZOOM, TIER_PX, WIDE_MINOR_ZOOM, WIDE_ROAD_ZOOM, World, ZOOMS, fill_percent,
-    street_zoom,
+    TERTIARY_ZOOM, WIDE_MINOR_ZOOM, WIDE_ROAD_ZOOM, World, ZOOMS, fill_percent, street_zoom,
 };
-use wartui_pager::screen::{self, Frame, HEIGHT, Item, WIDTH, palette};
+use wartui_pager::screen::{self, Frame, HEIGHT, Item, StreetTrim, WIDTH, palette};
 use wartui_pager::streets::fetch::{Request, Why, host};
 use wartui_pager::streets::mvt::{self, Geom, Pb};
 use wartui_pager::streets::tile::{Point, road, simplify};
@@ -1140,7 +1139,7 @@ fn screen_fills_lake_around_its_island_when_water_is_drawn() {
 
 #[test]
 fn screen_draws_minor_roads_when_zoom_is_closest_and_tiles_are_not_dense() {
-    assert_eq!(STREET_ITEMS, 3_000);
+    assert_eq!(STREET_ITEMS, 8_000);
     for zoom in MINOR_ZOOM..=*ZOOMS.end() {
         let dir = tempfile::tempdir().unwrap();
         let frame = drawn(dir.path(), zoom, &[], None, false);
@@ -1170,19 +1169,6 @@ fn screen_keeps_streets_under_budget_when_tiles_are_dense() {
     }
 }
 
-/// How far `item` lies from the screen's center, in pixels, as the budget measures a piece.
-fn far(item: &Item) -> i32 {
-    let (left, top, right, bottom) = match *item {
-        Item::Line { x0, y0, x1, y1, .. } => (x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)),
-        Item::Fill { x, y, w, h, .. } => (x, y, x + w - 1, y + h - 1),
-        Item::Text { .. } => return i32::MAX,
-    };
-    let (cx, cy) = (WIDTH / 2, HEIGHT / 2);
-    let dx = (left - cx).max(cx - right).max(0);
-    let dy = (top - cy).max(cy - bottom).max(0);
-    dx.max(dy) + dx.min(dy) / 2
-}
-
 /// The lines in `color` in `frame`.
 fn lines_of(frame: &Frame, color: Color) -> Vec<Item> {
     frame
@@ -1193,78 +1179,165 @@ fn lines_of(frame: &Frame, color: Color) -> Vec<Item> {
         .collect()
 }
 
-#[test]
-fn screen_spends_budget_from_center_when_tiles_are_dense() {
-    // Short stubs of minor and of secondary roads, 4 px long, every 8 px across and 4 px down,
-    // and one motorway: far past the budget at zoom 14, where a tile's unit is an eighth of a
-    // pixel and the screen lies in the one tile.
+/// Whether `frame` draws a minor road wholly in the box from (`x0`, `y0`) to (`x1`, `y1`),
+/// those excluded.
+fn minor_in(frame: &Frame, (x0, y0): (i32, i32), (x1, y1): (i32, i32)) -> bool {
+    lines_of(frame, palette::MINOR_ROAD).iter().any(|item| match *item {
+        Item::Line { x0: a, y0: b, x1: c, y1: d, .. } => {
+            (x0..x1).contains(&a.min(c))
+                && (x0..x1).contains(&a.max(c))
+                && (y0..y1).contains(&b.min(d))
+                && (y0..y1).contains(&b.max(d))
+        }
+        _ => false,
+    })
+}
+
+/// A street tile of short stubs, 4 px long at zoom 14: minor roads every 8 px across and 4 px
+/// down, secondary roads every 8 px across and 16 px down, and one motorway. Over a whole screen
+/// at zoom 14 that is about 9,200 items, past the budget by under a quarter screen's minor roads.
+fn stubs() -> Vec<u8> {
     let stub =
         |class: &'static str, x: i32, y: i32| Feature::road(class, vec![(x, y), (x + 32, y)]);
-    let mut roads = vec![Feature::road("motorway", vec![(0, 2000), (4096, 2000)])];
+    // The motorway near each tile's foot: on the screen above the corner wherever it lies.
+    let mut roads = vec![Feature::road("motorway", vec![(0, 3900), (4096, 3900)])];
     for x in (0..4096).step_by(64) {
         for y in (0..4096).step_by(32) {
             roads.push(stub("minor", x, y));
-            roads.push(stub("secondary", x, y + 16));
+        }
+        for y in (16..4096).step_by(128) {
+            roads.push(stub("secondary", x, y));
         }
     }
+    one_layer("transportation", &roads)
+}
+
+/// The corner four street tiles meet at, for a view at zoom 14.
+fn corner() -> World {
+    let tile = TileId { z: 13, x: 100 << 5, y: 90 << 5 };
+    World { x: i64::from(tile.x) * tile.side(), y: i64::from(tile.y) * tile.side() }
+}
+
+/// The live map at zoom 14 centered `dx` and `dy` screen pixels from [`corner`].
+fn near_corner(dx: i64, dy: i64) -> MapScreen {
+    let scale = 1i64 << (REF_ZOOM - 14);
+    let mut map =
+        MapScreen::live(Some(World { x: corner().x + dx * scale, y: corner().y + dy * scale }));
+    map.camera.zoom = 14;
+    map.camera.following = false;
+    map
+}
+
+/// The four tiles around [`corner`], each holding `body`, saved in `dir` and read, the nearest
+/// `map`'s center first.
+fn stubbed(dir: &Path, map: &MapScreen, body: &[u8]) -> Streets {
+    let tiles = cover(&map.camera);
+    assert_eq!(tiles.len(), 4);
+    for placed in &tiles {
+        cache::save(dir, placed.tile, body, SystemTime::now()).unwrap();
+    }
+    held_in(dir, &map.camera, true)
+}
+
+/// `map` over `streets`, with no trail, keeping the trim in `trim`.
+fn trimmed(map: &MapScreen, streets: &Streets, trim: &mut StreetTrim) -> Frame {
+    screen::draw_map_with(map, &Projected::default(), &Overlay::new(), streets, trim, &fonts())
+}
+
+#[test]
+fn screen_trims_farthest_tiles_first_when_streets_pass_budget() {
+    // The tiles' corner 60 px left and 30 px above the center: the north-west tile is the
+    // farthest, then the south-west, the north-east and the south-east, under the center.
+    let map = near_corner(60, 30);
     let dir = tempfile::tempdir().unwrap();
-    let (map, streets) = centered(dir.path(), 14, &one_layer("transportation", &roads));
-    let frame = screen::draw_map(&map, &Projected::default(), &Overlay::new(), &streets, &fonts());
+    let streets = stubbed(dir.path(), &map, &stubs());
+    let frame = trimmed(&map, &streets, &mut StreetTrim::default());
     let items = street_items(&frame);
-    assert!(items <= STREET_ITEMS && items + 3 > STREET_ITEMS, "{items}");
-    let reach = |color: Color| lines_of(&frame, color).iter().map(far).max().expect("drawn");
-    let (minor, secondary) = (reach(palette::MINOR_ROAD), reach(palette::MAJOR_ROAD));
-    let tier = i32::try_from(TIER_PX).unwrap();
-    // Secondary roads reach two tiers farther than minor roads, a pixel of rounding either way.
-    assert!((secondary - minor - 2 * tier).abs() <= 2, "{secondary} {minor}");
-    // Every minor stub nearer than the farthest drawn is drawn: no holes, center first.
-    let drawn = lines_of(&frame, palette::MINOR_ROAD);
-    for x in (0..4096).step_by(64) {
-        for y in (0..4096).step_by(32) {
-            // On screen: the tile's middle is the screen's center, at 8 units a pixel.
-            let (sx, sy) = (WIDTH / 2 + (x - 2048) / 8, HEIGHT / 2 + (y - 2048) / 8);
-            let stub =
-                Item::Line { x0: sx, y0: sy, x1: sx + 4, y1: sy, color: palette::MINOR_ROAD };
-            if !inside(&stub) || far(&stub) + 2 >= minor {
-                continue;
-            }
-            let found = drawn.iter().any(|item| {
-                matches!(*item, Item::Line { x0, y0, .. } if (x0 - sx).abs() <= 1 && (y0 - sy).abs() <= 1)
-            });
-            assert!(found, "a minor stub {} px out, inside {minor}", far(&stub));
-        }
+    assert!(items <= STREET_ITEMS, "{items}");
+    let (corner_x, corner_y) = (WIDTH / 2 - 60, HEIGHT / 2 - 30);
+    // The two western tiles leave out their minor roads; the eastern keep them.
+    assert!(!minor_in(&frame, (0, 0), (corner_x, HEIGHT)), "west");
+    assert!(minor_in(&frame, (corner_x + 1, 0), (WIDTH, corner_y)), "north-east");
+    assert!(minor_in(&frame, (corner_x + 1, corner_y + 1), (WIDTH, HEIGHT)), "south-east");
+    // Every tile keeps its secondary roads and the motorway.
+    for (x0, x1) in [(0, corner_x), (corner_x + 1, WIDTH)] {
+        let secondary = lines_of(&frame, palette::MAJOR_ROAD)
+            .iter()
+            .any(|item| matches!(*item, Item::Line { x0: a, .. } if (x0..x1).contains(&a)));
+        assert!(secondary, "{x0}..{x1}");
     }
-    // The motorway always draws, across the screen.
-    let ends: Vec<(i32, i32)> = lines_of(&frame, palette::MOTORWAY)
-        .iter()
-        .filter_map(|item| match *item {
-            Item::Line { x0, x1, .. } => Some((x0.min(x1), x0.max(x1))),
-            _ => None,
-        })
-        .collect();
-    assert!(ends.iter().any(|&(left, _)| left == 0), "{ends:?}");
-    assert!(ends.iter().any(|&(_, right)| right == WIDTH - 1), "{ends:?}");
+    assert!(!lines_of(&frame, palette::MOTORWAY).is_empty());
+    for item in &frame.items {
+        assert!(inside(item), "{item:?}");
+    }
+}
+
+#[test]
+fn screen_keeps_trim_when_center_moves_a_few_pixels() {
+    // Just north-west of the corner, the south-east tile is the farthest.
+    let dir = tempfile::tempdir().unwrap();
+    let first = near_corner(-1, -2);
+    let streets = stubbed(dir.path(), &first, &stubs());
+    let mut trim = StreetTrim::default();
+    let frame = trimmed(&first, &streets, &mut trim);
+    let (cx, cy) = (WIDTH / 2 + 1, HEIGHT / 2 + 2);
+    assert!(!minor_in(&frame, (cx + 1, cy + 1), (WIDTH, HEIGHT)), "south-east trimmed");
+    assert!(minor_in(&frame, (0, 0), (cx - 1, cy - 1)), "north-west kept");
+    // Three pixels each way puts the corner north-west of the center, where a fresh trim would
+    // take the north-west tile instead. The kept trim holds.
+    let moved = near_corner(2, 2);
+    let held = trimmed(&moved, &streets, &mut trim);
+    let (cx, cy) = (WIDTH / 2 - 2, HEIGHT / 2 - 2);
+    assert!(!minor_in(&held, (cx + 1, cy + 1), (WIDTH, HEIGHT)), "south-east still trimmed");
+    assert!(minor_in(&held, (0, 0), (cx - 1, cy - 1)), "north-west still kept");
+    let fresh = trimmed(&moved, &streets, &mut StreetTrim::default());
+    assert!(!minor_in(&fresh, (0, 0), (cx - 1, cy - 1)), "a fresh trim takes the north-west");
+    // Drawn again, the frame is the same.
+    assert!(trimmed(&moved, &streets, &mut trim) == held);
+}
+
+#[test]
+fn screen_plans_trim_again_when_center_moves_past_a_quarter_screen() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = near_corner(-1, -2);
+    let streets = stubbed(dir.path(), &first, &stubs());
+    let mut trim = StreetTrim::default();
+    let _ = trimmed(&first, &streets, &mut trim);
+    // A quarter of the screen's width is 120 px: past it, the trim is planned afresh.
+    let moved = near_corner(-1 + 121, -2);
+    let frame = trimmed(&moved, &streets, &mut trim);
+    assert!(frame == trimmed(&moved, &streets, &mut StreetTrim::default()));
+    // And at a new zoom, afresh too.
+    let mut zoomed = first.clone();
+    zoomed.camera.zoom = 13;
+    let _ = trimmed(&first, &streets, &mut trim);
+    let streets_13 = held_in(dir.path(), &zoomed.camera, true);
+    let frame = trimmed(&zoomed, &streets_13, &mut trim);
+    assert!(frame == trimmed(&zoomed, &streets_13, &mut StreetTrim::default()));
 }
 
 #[test]
 fn screen_keeps_center_minor_roads_when_tiles_arrive_one_by_one() {
+    let map = near_corner(60, 30);
     let dir = tempfile::tempdir().unwrap();
-    let map = live(14, &[]);
-    // Every tile of the screen saved, then read one at a time, the nearest the center first.
-    let _ = streets_read(dir.path(), &map.camera, true);
+    let _ = stubbed(dir.path(), &map, &stubs());
     let mut streets = Streets::new(true);
     streets.open();
+    // Read one at a time, the nearest the center first, as the loop does, the trim kept.
+    let mut trim = StreetTrim::default();
     let mut near: Option<Vec<Item>> = None;
     let mut arrived = 0;
     while let Some(tile) = streets.camera(&map.camera) {
         streets.read(read(dir.path(), tile, SystemTime::now()));
         arrived += 1;
-        let frame =
-            screen::draw_map(&map, &Projected::default(), &Overlay::new(), &streets, &fonts());
+        let frame = trimmed(&map, &streets, &mut trim);
         let minor = lines_of(&frame, palette::MINOR_ROAD);
+        let central = |item: &&Item| {
+            matches!(**item, Item::Line { x0, y0, .. }
+                if (x0 - WIDTH / 2).abs() <= 40 && (y0 - HEIGHT / 2).abs() <= 20)
+        };
         match &near {
-            // The first tile's minor roads near the center.
-            None => near = Some(minor.into_iter().filter(|item| far(item) <= 40).collect()),
+            None => near = Some(minor.iter().filter(central).cloned().collect()),
             Some(near) => {
                 for item in near {
                     assert!(minor.contains(item), "after tile {arrived}: {item:?}");
@@ -1272,7 +1345,7 @@ fn screen_keeps_center_minor_roads_when_tiles_arrive_one_by_one() {
             }
         }
     }
-    assert!(arrived > 1, "{arrived}");
+    assert_eq!(arrived, 4);
     assert!(!near.unwrap_or_default().is_empty());
 }
 
@@ -1304,4 +1377,79 @@ fn screen_draws_attribution_when_streets_are_on_screen() {
             .iter()
             .any(|item| matches!(item, Item::Text { text, .. } if *text == attribution))
     );
+}
+
+/// `camera`'s screen tiles from `dir`, read into an overlay in `order`: the nearest first, or the
+/// farthest.
+fn held_in(dir: &Path, camera: &Camera, nearest_first: bool) -> Streets {
+    let mut tiles: Vec<TileId> = cover(camera).into_iter().map(|placed| placed.tile).collect();
+    if !nearest_first {
+        tiles.reverse();
+    }
+    let mut streets = Streets::new(true);
+    streets.open();
+    for tile in tiles {
+        streets.read(read(dir, tile, SystemTime::now()));
+    }
+    streets
+}
+
+/// Assert that the map at `camera` over the tiles `dir` holds draws one frame, however often it is
+/// drawn and in whatever order its tiles came in.
+fn assert_draws_alike(dir: &Path, camera: Camera, what: &str) -> Frame {
+    let mut map = MapScreen::live(Some(camera.center));
+    map.camera = camera;
+    let draw = |streets: &Streets| {
+        screen::draw_map(&map, &Projected::default(), &Overlay::new(), streets, &fonts())
+    };
+    let streets = held_in(dir, &map.camera, true);
+    let first = draw(&streets);
+    for n in 0..50 {
+        assert!(draw(&streets) == first, "{what}: draw {n} differs");
+    }
+    let reversed = held_in(dir, &map.camera, false);
+    assert!(draw(&reversed) == first, "{what}: tiles read farthest first");
+    // A fresh overlay of the same tiles.
+    assert!(draw(&held_in(dir, &map.camera, true)) == first, "{what}: a fresh overlay");
+    first
+}
+
+#[test]
+fn screen_draws_same_frame_when_same_state_is_drawn_again() {
+    for zoom in ZOOMS {
+        for pans in [&[][..], &[Pan::Left, Pan::Up], &[Pan::Right; 3]] {
+            let dir = tempfile::tempdir().unwrap();
+            let map = live(zoom, pans);
+            let _ = streets_read(dir.path(), &map.camera, true);
+            let frame = assert_draws_alike(dir.path(), map.camera, &format!("{zoom} {pans:?}"));
+            for item in &frame.items {
+                assert!(inside(item), "{zoom}: {item:?}");
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "reads real tiles a bench saved, which stay outside the repository: \
+    set WARTUI_CITY_TILES to their directory"]
+fn screen_draws_same_frame_when_real_city_is_drawn_again() {
+    let (source, held) = real_tiles("WARTUI_CITY_TILES").expect("WARTUI_CITY_TILES");
+    for zoom in [12, 13, 14] {
+        let z = street_zoom(zoom);
+        let Some(middle) = crate::common::streets::real_middle(&held, z) else { continue };
+        // The middle and a grid of views around it, a third of a screen apart.
+        let scale = 1i64 << (REF_ZOOM - zoom);
+        for dy in -3..=3 {
+            for dx in -3..=3 {
+                let center = World {
+                    x: middle.x + dx * i64::from(WIDTH) / 3 * scale,
+                    y: middle.y + dy * i64::from(HEIGHT) / 3 * scale,
+                };
+                let camera = Camera { center, zoom, following: false };
+                let dir = tempfile::tempdir().unwrap();
+                let _ = crate::common::streets::real_read(&source, dir.path(), &camera);
+                assert_draws_alike(dir.path(), camera, &format!("{zoom} {dx} {dy}"));
+            }
+        }
+    }
 }

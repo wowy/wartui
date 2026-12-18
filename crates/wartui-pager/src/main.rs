@@ -517,6 +517,8 @@ async fn run(
     let (street_news_tx, mut street_news) = mpsc::unbounded_channel();
     // Built on, so a launch with streets off deletes any saved ones too.
     let mut street_overlay = Streets::new(true);
+    // The streets' trim, kept from one Map frame to the next (`screen::StreetTrim`).
+    let mut street_trim = screen::StreetTrim::default();
     let mut street = Street {
         dir: wartui_desktop::config::state_dir().map(|dir| dir.join(streets::DIR)),
         client: Arc::new(streets::Client::new(streets::fetch::OPENFREEMAP)),
@@ -874,7 +876,14 @@ async fn run(
         at_home = home;
         match &ui.screen {
             Screen::Map(map) => {
-                let frame = screen::draw_map(map, &projected, &overlay, &street_overlay, fonts);
+                let frame = screen::draw_map_with(
+                    map,
+                    &projected,
+                    &overlay,
+                    &street_overlay,
+                    &mut street_trim,
+                    fonts,
+                );
                 device.send(Request::Frame(frame));
             }
             _ => draw(&mut ui, view.as_ref()),

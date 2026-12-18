@@ -17,7 +17,7 @@
 //! classes [`road`] names for it, as the phone's style draws them. Every other layer and class is
 //! skipped unread.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use super::mvt::{self, Geom};
 use crate::map::{
@@ -83,12 +83,13 @@ pub fn cover(camera: &Camera) -> Vec<Placed> {
             placed.push((far, Placed { tile, origin }));
         }
     }
-    placed.sort_by_key(|&(far, _)| far);
+    // Ties by place, north to south then west to east, so the order is total.
+    placed.sort_by_key(|&(far, placed)| (far, placed.origin.y, placed.origin.x));
     placed.into_iter().map(|(_, placed)| placed).collect()
 }
 
 /// What the map draws a feature as.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Kind {
     /// A water body, filled.
     Water,
@@ -150,7 +151,7 @@ pub struct Shape {
 /// A tile, decoded and projected: its shapes by kind.
 #[derive(Default)]
 pub struct Decoded {
-    shapes: HashMap<Kind, Vec<Shape>>,
+    shapes: BTreeMap<Kind, Vec<Shape>>,
 }
 
 impl Decoded {

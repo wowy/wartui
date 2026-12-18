@@ -44,7 +44,8 @@ use crate::wording;
 mod map;
 mod streets;
 
-pub use map::draw_map;
+pub use map::{draw_map, draw_map_with};
+pub use streets::StreetTrim;
 
 /// The screen's width at the landscape rotation.
 pub const WIDTH: i32 = 480;
@@ -199,7 +200,8 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
         // The loop draws the trail with `draw_map`; with none, the map is bare.
         (Screen::Map(shown), _) => {
             let (trail, territories) = (crate::map::Projected::default(), Overlay::new());
-            map::items(&mut canvas, shown, &trail, &territories, &Streets::new(false));
+            let none = &Streets::new(false);
+            map::items(&mut canvas, shown, &trail, &territories, none, &mut StreetTrim::default());
         }
         (Screen::Refused { why }, _) => {
             message(&mut canvas, "Capture not started", why, palette::FAULT, "B home");
