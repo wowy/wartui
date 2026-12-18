@@ -40,10 +40,12 @@ import racing.deadbear.wartui.platform.usb.UsbState
  * The Device tab's state, from the app core's model, and its taps, as intents.
  *
  * What is shown, locked or worded is the model's, but for the USB row, which is the USB gate's.
- * The ViewModel's own state is which tile is picked, whether the receiver's sky is open, and which
- * confirmation is up, the update's and its stop's among them: the core has no part in them until
- * the operator acts. Each confirmation closes when the model takes away what it would send, and
- * its YES reads the model again before sending.
+ * The ViewModel's own state is which tile is picked, whether the receiver's sky is open, whether
+ * the device settings sheet is open, and which confirmation is up, the update's and its stop's
+ * among them: the core has no part in them until the operator acts. Each confirmation closes when
+ * the model takes away what it would send, and its YES reads the model again before sending. The
+ * settings sheet opens with the link down too, its pairing locked by the model, and closes when the
+ * stage changes or the card goes.
  *
  * Only an operator's action asks for a permission. FIND DEVICES, a tap on a device and a retry
  * ask for Bluetooth through [bluetooth] while it was never asked, after a message saying why, then
@@ -214,6 +216,16 @@ class DeviceViewModel(
     }
 
     fun openPairing() = send(DeviceIntent.OpenPairing)
+
+    /** Open the device settings sheet, while a device is linked and the model gives its card. */
+    fun openSettings() {
+        val model = core.models.value
+        if (model.stage.linked() && model.device.bridge != null) local.update { it.copy(settingsAt = model.stage) }
+    }
+
+    fun closeSettings() {
+        local.update { it.copy(settingsAt = null) }
+    }
 
     /** Pick the node in [slot], whose card shows under the grid. */
     fun pickTile(slot: UByte) {
@@ -401,6 +413,8 @@ private data class Local(
     val picked: UByte? = null,
     val skyOpen: Boolean = false,
     val asked: Asked? = null,
+    /** The stage the device settings sheet opened at, while it is open. */
+    val settingsAt: Stage? = null,
 )
 
 /** The confirmation asked for, by what it acts on. */
@@ -437,8 +451,17 @@ private fun Local.forgetGone(
             Asked.StopUpdate -> asked.takeIf { device.update.running.let { it != null && it.stopLock == null } }
             null -> null
         }
-    return copy(picked = picked?.takeIf(present), asked = asked)
+    // Keyed on its stage, as an update's confirmation is: a stage passed unseen still closes it.
+    val settingsAt = settingsAt?.takeIf { it == stage && device.bridge != null }
+    return copy(picked = picked?.takeIf(present), asked = asked, settingsAt = settingsAt)
 }
+
+/** Whether a device is linked at this stage, so the Device tab draws its card. */
+private fun Stage.linked(): Boolean =
+    when (this) {
+        Stage.NO_BRIDGE, Stage.CONNECTING -> false
+        Stage.IDLE, Stage.WAITING_FOR_FIX, Stage.SCANNING, Stage.STOPPING, Stage.SUMMARY, Stage.UPDATING -> true
+    }
 
 private fun deviceUiState(
     model: AppModel,
@@ -493,6 +516,10 @@ private fun deviceUiState(
                 notes = device.notes,
                 usb = usbRow(usb).takeIf { model.link.kind == LinkOver.USB && usb != UsbState.Attached },
                 confirming = confirming(local.asked, device),
+                settings =
+                    device.bridge
+                        ?.takeIf { local.settingsAt == model.stage }
+                        ?.let { DeviceSettingsShown(it.bonds, it.bondsMax, it.pairing, it.pairingLock, it.pairingOffered) },
             )
         }
     }

@@ -51,6 +51,7 @@ import racing.deadbear.wartui.core.DeviceModel
 import racing.deadbear.wartui.core.LinkModel
 import racing.deadbear.wartui.core.LinkOver
 import racing.deadbear.wartui.core.NearbyBridge
+import racing.deadbear.wartui.core.PairingShown
 import racing.deadbear.wartui.core.Remedy
 import racing.deadbear.wartui.core.Stage
 import racing.deadbear.wartui.core.TextLine
@@ -447,13 +448,148 @@ class DeviceViewModelTest {
             assertEquals(listOf(RemedyButton.TryAgain), device.connectingState().problem?.buttons)
         }
 
+    /** The device settings sheet as it stands, after the gear is tapped. */
+    private fun TestScope.settingsOf(device: DeviceViewModel): DeviceSettingsShown? {
+        device.openSettings()
+        advanceUntilIdle()
+        return device.connectedState().settings
+    }
+
     @Test
-    fun `device view model locks open pairing when model gives a lock`() =
+    fun `device view model opens settings when gear is tapped`() =
+        runTest(dispatcher) {
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard())))
+            assertNull(device.connectedState().settings)
+
+            val settings = settingsOf(device)
+
+            assertEquals(DeviceSettingsShown(1u, 4u, PairingShown.Closed, lock = null, pairingOffered = true), settings)
+        }
+
+    @Test
+    fun `device view model closes settings when dismissed`() =
+        runTest(dispatcher) {
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard())))
+            settingsOf(device)
+
+            device.closeSettings()
+            advanceUntilIdle()
+
+            assertNull(device.connectedState().settings)
+        }
+
+    @Test
+    fun `device view model sends nothing when settings open or close`() =
+        runTest(dispatcher) {
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard())))
+
+            device.openSettings()
+            device.closeSettings()
+            advanceUntilIdle()
+
+            verify(core, never()).send(any())
+        }
+
+    @Test
+    fun `device view model sends open pairing when allowed from settings`() =
+        runTest(dispatcher) {
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard())))
+            settingsOf(device)
+
+            device.openPairing()
+            advanceUntilIdle()
+
+            verify(core, times(1)).send(WartuiIntent.Device(DeviceIntent.OpenPairing))
+        }
+
+    @Test
+    fun `device view model hides pairing when linked over bluetooth`() =
+        runTest(dispatcher) {
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard(pairingOffered = false))))
+
+            val settings = settingsOf(device)
+
+            assertEquals(false, settings?.pairingOffered)
+            assertEquals(false, settings?.pairingTakesTap)
+        }
+
+    @Test
+    fun `device view model offers pairing when linked over usb`() =
+        runTest(dispatcher) {
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard(pairingOffered = true))))
+
+            val settings = settingsOf(device)
+
+            assertEquals(true, settings?.pairingOffered)
+            assertEquals(true, settings?.pairingTakesTap)
+        }
+
+    @Test
+    fun `device view model locks pairing when window is open`() =
+        runTest(dispatcher) {
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard(pairing = PairingShown.Open(102u)))))
+
+            val settings = settingsOf(device)
+
+            assertEquals(PairingShown.Open(102u), settings?.pairing)
+            assertEquals(false, settings?.pairingTakesTap)
+        }
+
+    @Test
+    fun `device view model locks pairing with model reason when device holds no bond`() =
+        runTest(dispatcher) {
+            val lock = TextLine("open until a phone or computer pairs", Tone.HINT)
+            val card = bridgeCard(pairing = PairingShown.UntilBonded, pairingLock = lock)
+            val device = viewModel(connected(deviceModel(bridge = card)))
+
+            val settings = settingsOf(device)
+
+            assertEquals(lock, settings?.lock)
+            assertEquals(false, settings?.pairingTakesTap)
+        }
+
+    @Test
+    fun `device view model opens settings and locks pairing when link is down`() =
         runTest(dispatcher) {
             val lock = TextLine("link down", Tone.HINT)
-            val device = viewModel(connected(deviceModel(bridge = bridgeCard(pairingLock = lock))))
+            val down = connected(deviceModel(bridge = bridgeCard(pairingLock = lock))).copy(link = link(LinkOver.BLUETOOTH, up = false))
+            val device = viewModel(down)
 
-            assertEquals(lock, device.connectedState().card?.pairingLock)
+            val settings = settingsOf(device)
+
+            assertEquals(lock, settings?.lock)
+            assertEquals(false, settings?.pairingTakesTap)
+        }
+
+    @Test
+    fun `device view model closes settings when stage changes`() =
+        runTest(dispatcher) {
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard())))
+            settingsOf(device)
+
+            models.value = connected(deviceModel(bridge = bridgeCard()), Stage.SCANNING)
+            advanceUntilIdle()
+            assertNull(device.connectedState().settings)
+
+            // Back at the stage it opened at, it stays closed.
+            models.value = connected(deviceModel(bridge = bridgeCard()))
+            advanceUntilIdle()
+            assertNull(device.connectedState().settings)
+        }
+
+    @Test
+    fun `device view model closes settings when card goes`() =
+        runTest(dispatcher) {
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard())))
+            settingsOf(device)
+
+            models.value = connected(deviceModel(bridge = null))
+            advanceUntilIdle()
+            assertNull(device.connectedState().settings)
+
+            models.value = connected(deviceModel(bridge = bridgeCard()))
+            advanceUntilIdle()
+            assertNull(device.connectedState().settings)
         }
 
     @Test

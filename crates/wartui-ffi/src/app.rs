@@ -715,8 +715,13 @@ pub struct BridgeCard {
     pub bonds_max: u8,
     /// Whether a phone that holds no bond may pair, counted down each second.
     pub pairing: PairingShown,
-    /// Why `OpenPairing` is locked, when it is: `link down`, `open until a host bonds`.
+    /// Why `OpenPairing` is locked, when it is: `link down`, `an update is running`, `open until a
+    /// phone or computer pairs`.
     pub pairing_lock: Option<TextLine>,
+    /// Whether the phone may open the pairing window: only over USB or the simulator. Over
+    /// Bluetooth the phone holds the device's one connection, and the device advertises to nobody
+    /// else while it does, so the window would let nobody in.
+    pub pairing_offered: bool,
 }
 
 /// A node.
