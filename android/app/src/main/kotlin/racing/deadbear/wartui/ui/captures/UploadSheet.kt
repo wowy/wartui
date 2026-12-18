@@ -32,8 +32,10 @@ data class UploadActions(
 
 /**
  * The upload, one sheet over the model's stages. UPLOAD is the only button that sends the yes,
- * with the ticket the confirm was drawn with. While it sends, the sheet cannot be put away: STOP
- * is the way to end it. [placement] places the body in a preview alone, as [SheetFrame]'s does.
+ * with the ticket the confirm was drawn with. While data is still going, the sheet cannot be put
+ * away: STOP is the way to end it. Once every site has its data, closing it stops nothing, so it
+ * closes as an ended job does and the upload's result comes as a notice. [placement] places the
+ * body in a preview alone, as [SheetFrame]'s does.
  */
 @Composable
 internal fun UploadSheet(
@@ -45,9 +47,10 @@ internal fun UploadSheet(
         when (stage) {
             is UploadStage.UploadPreparing, is UploadStage.UploadConfirm -> actions.onCancel
             is UploadStage.UploadRefused, is UploadStage.Uploaded -> actions.onClose
-            is UploadStage.Uploading -> ({})
+            is UploadStage.Uploading -> if (stage.sent) actions.onClose else ({})
         }
-    SheetFrame(onDismiss = onDismiss, placement = placement, dismissable = stage !is UploadStage.Uploading) {
+    val dismissable = stage !is UploadStage.Uploading || stage.sent
+    SheetFrame(onDismiss = onDismiss, placement = placement, dismissable = dismissable) {
         when (stage) {
             is UploadStage.UploadPreparing -> Preparing(stage, actions)
             is UploadStage.UploadConfirm -> Confirm(stage, actions)
@@ -106,7 +109,12 @@ private fun Sending(
         Heading(site.capture, stage.progress.getOrNull(index - 1)?.capture)
         SiteProgressLine(site)
     }
-    BlockButton(text = stringResource(R.string.captures_stop), onClick = actions.onStop)
+    if (stage.sent) {
+        StatusLine(text = stringResource(R.string.captures_upload_sent), tone = KitTone.Hint, maxLines = Int.MAX_VALUE)
+        BlockButton(text = stringResource(R.string.captures_close), onClick = actions.onClose)
+    } else {
+        BlockButton(text = stringResource(R.string.captures_stop), onClick = actions.onStop)
+    }
 }
 
 @Composable
@@ -218,6 +226,24 @@ private fun UploadingPreview() {
                     SiteProgress(Dec06, previewLine("WiGLE"), previewLine("sending part 1 of 2")),
                     SiteProgress(Dec07, previewLine("WDGWars"), previewLine("waiting", CoreTone.HINT)),
                 ),
+                sent = false,
+            ),
+        ),
+    )
+}
+
+@Preview(widthDp = 360, heightDp = 900)
+@Composable
+private fun UploadSentPreview() {
+    CapturesPreview(
+        uploadPreview(
+            UploadStage.Uploading(
+                listOf(
+                    SiteProgress(Dec06, previewLine("WDGWars"), previewLine("sent, job 4821 processing", CoreTone.OK)),
+                    SiteProgress(Dec06, previewLine("WiGLE"), previewLine("sent, transaction 20261206-00123", CoreTone.OK)),
+                    SiteProgress(Dec07, previewLine("WDGWars"), previewLine("sent, job 4822 queued", CoreTone.OK)),
+                ),
+                sent = true,
             ),
         ),
     )

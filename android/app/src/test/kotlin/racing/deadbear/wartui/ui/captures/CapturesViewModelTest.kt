@@ -39,6 +39,7 @@ import racing.deadbear.wartui.core.JobModel
 import racing.deadbear.wartui.core.MapIntent
 import racing.deadbear.wartui.core.ShareTo
 import racing.deadbear.wartui.core.ShareWhat
+import racing.deadbear.wartui.core.SiteProgress
 import racing.deadbear.wartui.core.SiteSummary
 import racing.deadbear.wartui.core.TextLine
 import racing.deadbear.wartui.core.Tone
@@ -309,6 +310,24 @@ class CapturesViewModelTest {
             val captures = viewModel(listed(job = JobModel.UploadRefused(lines, needsKeys = true)))
 
             assertEquals(CapturesSheet.Upload(UploadStage.UploadRefused(lines, needsKeys = true)), captures.loaded().sheet)
+        }
+
+    @Test
+    fun `captures view model marks upload sent when every site has its data`() =
+        runTest(dispatcher) {
+            val progress = listOf(SiteProgress(null, TextLine("WDGWars", Tone.TEXT), TextLine("sent, job 4821 processing", Tone.OK)))
+            val captures = viewModel(listed(job = JobModel.Uploading(progress, sent = true)))
+
+            assertEquals(CapturesSheet.Upload(UploadStage.Uploading(progress, sent = true)), captures.loaded().sheet)
+        }
+
+    @Test
+    fun `captures view model keeps upload unsent while data is still going`() =
+        runTest(dispatcher) {
+            val progress = listOf(SiteProgress(null, TextLine("WiGLE", Tone.TEXT), TextLine("sending part 1 of 2", Tone.TEXT)))
+            val captures = viewModel(listed(job = JobModel.Uploading(progress, sent = false)))
+
+            assertEquals(CapturesSheet.Upload(UploadStage.Uploading(progress, sent = false)), captures.loaded().sheet)
         }
 
     @Test
