@@ -330,6 +330,99 @@ pub fn serve(
     (base, handle)
 }
 
+/// What a [`Listener`] saw.
+#[derive(Debug, Default)]
+pub struct Seen {
+    /// Each request's path, as it arrived.
+    pub paths: Vec<String>,
+    /// The most requests it held at once, from reading one's head to answering it.
+    pub most: usize,
+    open: usize,
+}
+
+/// A listener on a free local port that answers each request on a thread of its own, by its
+/// path, after a delay its answer names, until [`Listener::finish`].
+pub struct Listener {
+    /// Its base URL.
+    pub base: String,
+    addr: std::net::SocketAddr,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    seen: Arc<Mutex<Seen>>,
+    handle: std::thread::JoinHandle<()>,
+}
+
+/// One answer of a [`Listener`]'s: the response, and how long to wait before sending it.
+pub type Answer = (Response, std::time::Duration);
+
+impl Listener {
+    /// Start one that answers each request's path with what `answer` says, given its base URL.
+    pub fn serve(answer: impl Fn(&str, &str) -> Answer + Send + Sync + 'static) -> Self {
+        use std::sync::atomic::Ordering;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a local port");
+        let addr = listener.local_addr().expect("an address");
+        let base = format!("http://{addr}");
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = Arc::new(Mutex::new(Seen::default()));
+        let answer = Arc::new(answer);
+        let (accepting, seen_by, at) = (Arc::clone(&stop), Arc::clone(&seen), base.clone());
+        let handle = std::thread::spawn(move || {
+            let mut answering = Vec::new();
+            for stream in listener.incoming() {
+                if accepting.load(Ordering::SeqCst) {
+                    break;
+                }
+                let Ok(mut stream) = stream else { continue };
+                let (seen, answer, base) = (Arc::clone(&seen_by), Arc::clone(&answer), at.clone());
+                answering.push(std::thread::spawn(move || {
+                    let mut request = Vec::new();
+                    let mut buf = [0u8; 4096];
+                    while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match stream.read(&mut buf) {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => request.extend_from_slice(&buf[..n]),
+                        }
+                    }
+                    let head = String::from_utf8_lossy(&request).into_owned();
+                    let path = head.split_whitespace().nth(1).unwrap_or("").to_owned();
+                    {
+                        let mut seen = seen.lock().unwrap();
+                        seen.paths.push(path.clone());
+                        seen.open += 1;
+                        seen.most = seen.most.max(seen.open);
+                    }
+                    let ((status, headers, body), delay) = answer(&base, &path);
+                    std::thread::sleep(delay);
+                    // Counted closed before the answer goes, so a request the client sends once
+                    // it has the answer never overlaps this one here.
+                    seen.lock().unwrap().open -= 1;
+                    let mut response = format!(
+                        "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: \
+                         close\r\n\r\n",
+                        body.len()
+                    )
+                    .into_bytes();
+                    response.extend_from_slice(&body);
+                    let _ = stream.write_all(&response);
+                }));
+            }
+            for thread in answering {
+                thread.join().expect("an answer");
+            }
+        });
+        Self { base, addr, stop, seen, handle }
+    }
+
+    /// Stop it, once every request it took is answered, and say what it saw.
+    pub fn finish(self) -> Seen {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        // Wakes the accept, which then stops.
+        let _ = std::net::TcpStream::connect(self.addr);
+        self.handle.join().expect("the listener");
+        std::mem::take(&mut *self.seen.lock().unwrap())
+    }
+}
+
 /// Real street tiles a bench saved, laid out as the Pager's cache, `{z}/{x}/{y}.pbf`, in the
 /// directory `var` names. `None` when it names none. Real tiles say where someone was and come
 /// under the ODbL, so they stay outside the repository: only an ignored test or a render reads

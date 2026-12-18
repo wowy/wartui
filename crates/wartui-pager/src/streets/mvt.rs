@@ -8,6 +8,12 @@
 //! **Nothing is copied that the map does not keep.** A layer's features stay as slices of the tile
 //! until one is asked for, and a feature's tags and geometry are read from their packed bytes as
 //! they are walked, so a layer the map skips is never decoded.
+//!
+//! **A keep checks a tile, it does not decode it** ([`check`]). A keep only needs to know a body is
+//! a tile, such as to refuse a captive portal's page, and decoding projects every shape: on the
+//! Pager that is 28 ms a tile, where walking each layer and each feature's header is under 2 ms.
+//! A body that passes and then does not decode, its geometry broken, is caught as the map reads it:
+//! that copy falls through to the next (`super::read`).
 
 use std::io::Read as _;
 
@@ -183,6 +189,21 @@ pub struct Layer<'a> {
     /// Each value's string, or `None` for a value of another type.
     values: Vec<Option<&'a str>>,
     features: Vec<&'a [u8]>,
+}
+
+/// Whether `bytes` read as a tile, inflated when they carry gzip's magic: every layer and every
+/// feature's header walked, no geometry projected.
+///
+/// # Errors
+/// As [`inflate`] and [`layers`], and as a feature's read.
+pub fn check(bytes: &[u8]) -> Result<(), Error> {
+    let body = inflate(bytes)?;
+    for layer in layers(&body)? {
+        for feature in layer.features() {
+            feature?;
+        }
+    }
+    Ok(())
 }
 
 /// The layers of the tile `body`, already inflated ([`inflate`]).

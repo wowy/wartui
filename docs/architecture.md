@@ -273,15 +273,16 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   a record of its center, radius and keep time each, which a keep writes to a directory of its own
   and puts in place, as a new area or over the one it replaces, only once it ends kept or at the
   byte cap; `mvt` reads a tile's
-  protobuf by hand, `tile` keeps the layers and road classes the zoom draws and projects them once
+  protobuf by hand, and checks one for a keep without projecting it, `tile` keeps the layers and road classes the zoom draws and projects them once
   in `map`'s pixels, each line simplified to within a pixel, `cache` keeps the tiles gzipped in the state directory under a cap, evicting the
   least recently used and never a kept tile, and `fetch` asks the host through `wartui_app::agent`, logging each request's
   kind and host alone; `screen` draws them in integers, water as merged spans under the
   territories' fills and the roads over them, within an item budget that a view past it keeps by
   trimming whole tiles, the farthest first, held while the view holds; `keep` keeps the streets and
   territories around the map's center for offline use, whatever the screen: the streets' plan
-  within OpenFreeMap's caps, by zoom then distance, the blocking job that fetches it one tile at a
-  time into `streets::kept`, which area it adds or replaces, refused with less free space than a
+  within OpenFreeMap's caps, by zoom then distance, the blocking job that fetches it three tiles
+  at a time, on workers that fetch and check while its own thread saves, into `streets::kept`,
+  which area it adds or replaces, refused with less free space than a
   capture's reserve and a whole keep, and the pure `Run` that orders the territories' job, which holds the
   territory overlay's one request, before the streets', its jobs run by the loop on blocking
   threads, and Kept areas, a page off Keep for offline, lists the areas and removes one after a

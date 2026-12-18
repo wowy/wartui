@@ -5,9 +5,16 @@
 //! **Apart from the cache, so its trim never takes them.** The cache keeps the tiles shown last,
 //! up to its cap, and a long drive through new places would evict a keep made the night before.
 //! Each area sits in a directory of its own, `kept/<id>/{z}/{x}/{y}.pbf`, gzipped and written as
-//! the cache writes a tile: whole or not at all, and an empty file read as missing. A read tries the
+//! the cache writes a tile, through a rename, and an empty file read as missing. A read tries the
 //! cache first, for a tile the map fetched since the keep, then each area, newest first
 //! (`super::read`).
+//!
+//! **A keep's tiles are not synced one by one** (`super::cache::save_unsynced`, and a copy in place
+//! of a link). They land in the keep's own directory and become an area only at [`promote`], so a
+//! sync per tile, 10 ms on the Pager's card, buys nothing: a power cut mid-keep loses the keep
+//! whatever was synced. One that follows the promote can leave a tile empty, which reads as
+//! missing, or one that does not decode, which falls through to the next copy. The record is
+//! synced ([`write_record`]) before the promote's rename.
 //!
 //! **An area is a directory with its record** ([`RECORD`], `kept/<id>/area`): the keep's center,
 //! radius, tiles planned, top zoom and when it ran ([`Record`]). The record is what the next keep's

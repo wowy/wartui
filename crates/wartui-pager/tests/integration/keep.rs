@@ -17,10 +17,10 @@ use wartui_app::upload::SiteError;
 use wartui_core::trail::TrailPoint;
 use wartui_pager::fonts::Fonts;
 use wartui_pager::keep::{
-    AreaNow, BYTE_CAP, Counts, End, FAILED_IN_A_ROW, KEPT_AREAS, Next, Part, Progress, ROOM_NEEDED,
-    Run, Site, StreetsAsk, StreetsPlan, StreetsReport, Survey, TILE_CAP, TerritoryOrder, ZOOMS,
-    areas_now, ended_line, keep_streets, placement, record, started_line, streets_size,
-    streets_to_fetch, survey, target, territory_end,
+    AreaNow, BYTE_CAP, Counts, End, FAILED_IN_A_ROW, KEEP_PARALLEL, KEPT_AREAS, Next, Part,
+    Progress, ROOM_NEEDED, Run, Site, StreetsAsk, StreetsPlan, StreetsReport, Survey, TILE_CAP,
+    TerritoryOrder, ZOOMS, areas_now, ended_line, keep_streets, placement, record, started_line,
+    streets_size, streets_to_fetch, survey, target, territory_end,
 };
 use wartui_pager::map::{Camera, Projected, WORLD_WIDTH, World, street_zoom};
 use wartui_pager::screen::{self, Item};
@@ -32,7 +32,9 @@ use wartui_pager::ui::{
 };
 use wartui_pager::wording;
 
-use crate::common::streets::{Response, gzipped, logged, serve, street_tile, tilejson, walk};
+use crate::common::streets::{
+    Answer, Listener, Response, gzipped, logged, serve, street_tile, tilejson, walk,
+};
 use crate::common::{DRIVE_END, POISON};
 
 /// A radius whose box holds a tile or two at each zoom, so a keep's requests stay few.
@@ -73,6 +75,37 @@ fn answers(base: &str, tiles: usize) -> Vec<Response> {
         vec![("200 OK", "Content-Type: application/json\r\n".to_owned(), tilejson(base))];
     answers.extend(std::iter::repeat_with(tile_answer).take(tiles));
     answers
+}
+
+/// A [`Listener`] that answers the TileJSON at once, and each tile's request with what `tile` says
+/// for its path.
+fn tiles_served(tile: impl Fn(&str) -> Answer + Send + Sync + 'static) -> Listener {
+    Listener::serve(move |base, path| {
+        if path == "/planet" {
+            let json = ("200 OK", "Content-Type: application/json\r\n".to_owned(), tilejson(base));
+            (json, Duration::ZERO)
+        } else {
+            tile(path)
+        }
+    })
+}
+
+/// Whether the request `path` asks for `tile`.
+fn asks_for(path: &str, tile: TileId) -> bool {
+    path.ends_with(&tile_path(tile))
+}
+
+/// How long a slow listener here takes to answer, so several requests are in flight at once.
+const SLOW: Duration = Duration::from_millis(100);
+
+/// A radius whose plan holds enough tiles that a keep has several in flight more than once.
+const WIDE_RADIUS: f64 = 1_000.0;
+
+/// The plan of [`WIDE_RADIUS`] around [`center`].
+fn wide_plan() -> StreetsPlan {
+    let plan = StreetsPlan::new(center(), WIDE_RADIUS).expect("a plan");
+    assert!(plan.tiles().len() >= 3 * KEEP_PARALLEL as usize, "{}", plan.tiles().len());
+    plan
 }
 
 /// The area every keep here keeps into, unless it says otherwise.
@@ -232,8 +265,11 @@ fn keep_streets_puts_tiles_in_kept_area_when_every_tile_is_fetched() {
     assert_eq!(told, (0..=count).map(|on| (on, count)).collect::<Vec<_>>(), "none held fresh");
     assert_eq!(report.reused, 0);
     assert_eq!(requests.len(), tiles.len() + 1, "one request a tile, after the TileJSON");
-    for (request, &tile) in requests[1..].iter().zip(&tiles) {
-        assert!(request.contains(&tile_path(tile)), "in order: {request}");
+    // The first goes alone, with the TileJSON; the rest run at once, so arrive in any order.
+    assert!(requests[1].contains(&tile_path(tiles[0])), "{}", requests[1]);
+    for &tile in &tiles {
+        let asked = requests[1..].iter().filter(|request| request.contains(&tile_path(tile)));
+        assert_eq!(asked.count(), 1, "{:?}", zxy(tile));
     }
     for &tile in &tiles {
         let saved = std::fs::read(cache::path(&area(&root), tile)).expect("kept");
@@ -352,8 +388,9 @@ fn keep_streets_skips_tile_when_host_answers_a_lone_404_or_5xx() {
     assert_eq!(report.end, End::Kept { tiles: Some(count - 2), territories: false });
     assert_eq!(report.skipped, 2);
     assert_eq!(requests.len(), tiles.len() + 1, "not asked again");
+    // The 404 is the first tile's, which goes alone; the 5xx is one of those run at once after.
     assert!(!cache::path(&area(&root), tiles[0]).exists());
-    assert!(cache::path(&area(&root), tiles[1]).exists());
+    assert_eq!(held(&root).tiles, count - 2);
 }
 
 /// A captive portal's answer to a tile: its own page, with a 200.
@@ -370,30 +407,34 @@ fn bare(status: &'static str) -> Response {
     (status, String::new(), Vec::new())
 }
 
-/// A keep of [`small_plan`] against a listener giving the TileJSON then `tiles`, over a kept area
-/// an earlier keep left: its report, the requests made, the earlier keep's tile and the root.
+/// A keep of `plan` against a listener answering each tile with `tile`, over a kept area an earlier
+/// keep left: its report, the paths asked for, the TileJSON's first, the earlier keep's tile and
+/// the root.
 fn kept_over_old(
-    tiles: Vec<Response>,
+    plan: StreetsPlan,
+    tile: impl Fn(&str) -> Answer + Send + Sync + 'static,
     byte_cap: u64,
 ) -> (StreetsReport, Vec<String>, TileId, tempfile::TempDir) {
-    let (base, server) = serve(move |base| {
-        let mut answers = answers(base, 0);
-        answers.extend(tiles);
-        answers
-    });
+    let listener = tiles_served(tile);
     let dir = tempfile::tempdir().unwrap();
     let root = root_in(&dir);
     let old = old_keep(&root);
     let streets = Streets::new(true);
-    let (ask, _) = ask(small_plan(), &streets);
+    let (ask, _) = ask(plan, &streets);
     let report = keep_streets(
         &root,
-        &Client::new(&base),
+        &Client::new(&listener.base),
         &ask,
         (byte_cap, None, SystemTime::now()),
         |_, _| {},
     );
-    (report, server.join().unwrap(), old, dir)
+    (report, listener.finish().paths, old, dir)
+}
+
+/// The most tile requests a keep makes that ends at the `n`th answer: those `n`, and those handed
+/// out while the last came back.
+const fn asked_at_most(n: u32) -> usize {
+    (n + KEEP_PARALLEL - 1) as usize
 }
 
 /// Whether the earlier keep's `old` tile is the whole kept area under `dir`'s root.
@@ -404,19 +445,22 @@ fn only_old_kept(dir: &tempfile::TempDir, old: TileId) -> bool {
 
 #[test]
 fn keep_streets_leaves_old_area_and_ends_refused_when_portal_answers_every_tile() {
-    let pages = (0..FAILED_IN_A_ROW).map(|_| portal_page()).collect();
-    let (report, requests, old, dir) = kept_over_old(pages, BYTE_CAP);
+    let (report, requests, old, dir) =
+        kept_over_old(small_plan(), |_| (portal_page(), Duration::ZERO), BYTE_CAP);
     assert_eq!(report.end, End::Refused(Site::Streets));
     assert_eq!((report.kept, report.skipped), (0, FAILED_IN_A_ROW));
-    assert_eq!(requests.len(), 1 + FAILED_IN_A_ROW as usize, "no tile asked past the run");
+    let tiles = requests.len() - 1;
+    assert!(tiles <= asked_at_most(FAILED_IN_A_ROW), "no tile asked past the run: {tiles}");
     assert!(only_old_kept(&dir, old), "nothing saved, and the old area stays");
 }
 
 #[test]
 fn keep_streets_ends_refused_after_one_request_when_host_answers_429_or_403() {
     for status in ["429 Too Many Requests", "403 Forbidden"] {
-        let (report, requests, old, dir) = kept_over_old(vec![bare(status)], BYTE_CAP);
+        let (report, requests, old, dir) =
+            kept_over_old(small_plan(), move |_| (bare(status), Duration::ZERO), BYTE_CAP);
         assert_eq!(report.end, End::Refused(Site::Streets), "{status}");
+        // The first tile goes alone, with the TileJSON.
         assert_eq!(requests.len(), 2, "{status}: the TileJSON and one tile");
         assert!(only_old_kept(&dir, old), "{status}");
     }
@@ -424,21 +468,22 @@ fn keep_streets_ends_refused_after_one_request_when_host_answers_429_or_403() {
 
 #[test]
 fn keep_streets_ends_refused_when_three_tiles_in_a_row_answer_5xx() {
-    let errors = vec![
-        bare("500 Internal Server Error"),
-        bare("502 Bad Gateway"),
-        bare("503 Service Unavailable"),
-    ];
-    let (report, requests, old, dir) = kept_over_old(errors, BYTE_CAP);
+    let errors = ["500 Internal Server Error", "502 Bad Gateway", "503 Service Unavailable"];
+    let answered = std::sync::atomic::AtomicUsize::new(0);
+    let (report, requests, old, dir) = kept_over_old(
+        small_plan(),
+        move |_| (bare(errors[answered.fetch_add(1, Ordering::SeqCst) % 3]), Duration::ZERO),
+        BYTE_CAP,
+    );
     assert_eq!(report.end, End::Refused(Site::Streets));
-    assert_eq!(requests.len(), 4);
+    assert!(requests.len() - 1 <= asked_at_most(FAILED_IN_A_ROW), "{}", requests.len());
     assert!(only_old_kept(&dir, old));
 }
 
 #[test]
 fn keep_streets_leaves_old_area_when_every_tile_answers_404() {
-    let missing = (0..FAILED_IN_A_ROW).map(|_| bare("404 Not Found")).collect();
-    let (report, _, old, dir) = kept_over_old(missing, BYTE_CAP);
+    let (report, _, old, dir) =
+        kept_over_old(small_plan(), |_| (bare("404 Not Found"), Duration::ZERO), BYTE_CAP);
     assert_eq!(report.end, End::Refused(Site::Streets));
     assert_eq!(report.kept, 0);
     assert!(only_old_kept(&dir, old));
@@ -447,7 +492,8 @@ fn keep_streets_leaves_old_area_when_every_tile_answers_404() {
 #[test]
 fn keep_streets_never_puts_keep_in_place_when_it_stops_with_no_tile_kept() {
     // The portal's page passes the byte cap before any tile is kept.
-    let (report, requests, old, dir) = kept_over_old(vec![portal_page()], 1);
+    let (report, requests, old, dir) =
+        kept_over_old(small_plan(), |_| (portal_page(), Duration::ZERO), 1);
     assert_eq!(report.end, End::Refused(Site::Streets), "never kept nor capped");
     assert_eq!(requests.len(), 2);
     assert!(only_old_kept(&dir, old));
@@ -1430,13 +1476,14 @@ fn keep_streets_never_passes_byte_cap_when_last_tile_is_larger() {
     let plan = small_plan();
     let of = u32::try_from(plan.tiles().len()).unwrap();
     let third = plan.tiles()[2];
-    let gz = |body: &Vec<u8>| -> Response {
-        ("200 OK", "Content-Type: application/x-protobuf\r\n".to_owned(), body.clone())
-    };
-    // Fetched: the large tile arrives third.
-    let (base, server) = serve(|base| {
-        let json = ("200 OK", "Content-Type: application/json\r\n".to_owned(), tilejson(base));
-        vec![json, gz(&small), gz(&small), gz(&large)]
+    // Fetched: the large tile is the third, and comes back after the second, which is in flight
+    // beside it.
+    let (small_body, large_body) = (small.clone(), large.clone());
+    let listener = tiles_served(move |path| {
+        let (body, delay) =
+            if asks_for(path, third) { (&large_body, SLOW) } else { (&small_body, Duration::ZERO) };
+        let header = "Content-Type: application/x-protobuf\r\n".to_owned();
+        (("200 OK", header, body.clone()), delay)
     });
     let dir = tempfile::tempdir().unwrap();
     let root = root_in(&dir);
@@ -1444,12 +1491,12 @@ fn keep_streets_never_passes_byte_cap_when_last_tile_is_larger() {
     let (fetched, _) = ask(small_plan(), &streets);
     let report = keep_streets(
         &root,
-        &Client::new(&base),
+        &Client::new(&listener.base),
         &fetched,
         (cap, None, SystemTime::now()),
         |_, _| {},
     );
-    server.join().unwrap();
+    listener.finish();
     assert_eq!(report.end, End::Capped { tiles: 2, of }, "fetched");
     assert_eq!(report.bytes, 2 * s, "fetched");
     assert!(!cache::path(&area(&root), third).exists(), "fetched: dropped, not saved");
@@ -1470,6 +1517,134 @@ fn keep_streets_never_passes_byte_cap_when_last_tile_is_larger() {
     assert_eq!(report.end, End::Capped { tiles: 2, of }, "reused");
     assert_eq!(report.bytes, 2 * s, "reused");
     assert!(!cache::path(&area(&root), third).exists(), "reused: not linked");
+}
+
+// Several requests at once.
+
+/// A keep of `plan` into [`AREA`] under `dir`'s root, against `listener`, within `byte_cap`, with
+/// `progress`: its report and what the listener saw.
+fn kept_against(
+    dir: &tempfile::TempDir,
+    (plan, listener): (StreetsPlan, Listener),
+    byte_cap: u64,
+    progress: impl FnMut(u32, u32, &AtomicBool),
+) -> (StreetsReport, crate::common::streets::Seen) {
+    let mut progress = progress;
+    let streets = Streets::new(true);
+    let (ask, cancel) = ask(plan, &streets);
+    let report = keep_streets(
+        &root_in(dir),
+        &Client::new(&listener.base),
+        &ask,
+        (byte_cap, None, SystemTime::now()),
+        |on, of| progress(on, of, &cancel),
+    );
+    (report, listener.finish())
+}
+
+#[test]
+fn keep_streets_runs_keep_parallel_requests_at_most_when_answers_take_time() {
+    assert_eq!(KEEP_PARALLEL, wartui_app::openfreemap::PARALLEL - 1, "one left for the map");
+    let plan = wide_plan();
+    let tiles = plan.tiles().to_vec();
+    let dir = tempfile::tempdir().unwrap();
+    let listener = tiles_served(|_| (tile_answer(), SLOW));
+    let (report, seen) = kept_against(&dir, (plan, listener), BYTE_CAP, |_, _, _| {});
+
+    assert!(seen.most <= KEEP_PARALLEL as usize, "{}", seen.most);
+    assert!(seen.most > 1, "several at once");
+    let count = u32::try_from(tiles.len()).unwrap();
+    assert_eq!(report.end, End::Kept { tiles: Some(count), territories: false });
+    assert_eq!(seen.paths.iter().filter(|path| *path == "/planet").count(), 1, "one TileJSON");
+    assert_eq!(seen.paths.len(), tiles.len() + 1, "one request a tile");
+    let root = root_in(&dir);
+    for &tile in &tiles {
+        assert!(cache::path(&area(&root), tile).exists(), "{:?}", zxy(tile));
+    }
+    assert_eq!(held(&root).tiles, count, "the plan, whole");
+}
+
+#[test]
+fn keep_streets_hands_out_no_tile_after_429_when_tiles_are_in_flight() {
+    let plan = wide_plan();
+    let tiles = plan.tiles().to_vec();
+    // The third tile is refused at once, while the second and the fourth are still answered.
+    let refused = tiles[2];
+    let (report, requests, old, dir) = kept_over_old(
+        plan,
+        move |path| {
+            if asks_for(path, refused) {
+                (bare("429 Too Many Requests"), Duration::ZERO)
+            } else {
+                (tile_answer(), SLOW)
+            }
+        },
+        BYTE_CAP,
+    );
+
+    assert_eq!(report.end, End::Refused(Site::Streets));
+    // The first alone, then three at once, and none once the 429 came back.
+    assert_eq!(requests.len() - 1, 1 + KEEP_PARALLEL as usize, "{}", requests.len());
+    for &tile in &tiles[..=KEEP_PARALLEL as usize] {
+        assert!(requests.iter().any(|path| asks_for(path, tile)), "{:?}", zxy(tile));
+    }
+    assert!(only_old_kept(&dir, old), "what was in flight is dropped, and the old area stays");
+}
+
+#[test]
+fn keep_streets_never_passes_byte_cap_when_tiles_are_in_flight() {
+    let plan = wide_plan();
+    let of = u32::try_from(plan.tiles().len()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let listener = tiles_served(|_| (tile_answer(), SLOW));
+    // Room for a few of the plan's tiles.
+    let cap = street_tile(5, false).len() as u64 * 9 / 2;
+    let (report, seen) = kept_against(&dir, (plan, listener), cap, |_, _, _| {});
+
+    assert!(matches!(report.end, End::Capped { of: planned, .. } if planned == of), "{report:?}");
+    assert!(report.bytes <= cap);
+    assert!(held(&root_in(&dir)).bytes <= cap);
+    assert!(seen.most > 1, "several at once");
+    // Each tile asked for fits beside those in flight: none is fetched to be dropped.
+    assert_eq!(seen.paths.len() - 1, report.kept as usize);
+}
+
+#[test]
+fn keep_streets_hands_out_no_tile_after_cancel_when_tiles_are_in_flight() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = tiles_served(|_| (tile_answer(), SLOW));
+    let (report, seen) = kept_against(&dir, (wide_plan(), listener), BYTE_CAP, |on, _, cancel| {
+        if on == 2 {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    });
+
+    assert_eq!(report.end, End::Canceled);
+    // The first alone, then three at once; canceled as the second came back, nothing more.
+    assert_eq!(seen.paths.len() - 1, 1 + KEEP_PARALLEL as usize);
+    assert_eq!(walk(&root_in(&dir)), 0, "the keep's own tiles go");
+}
+
+#[test]
+fn keep_streets_ends_refused_when_three_answers_in_a_row_fail_with_tiles_in_flight() {
+    let first = wide_plan().tiles()[0];
+    // The first tile is kept; every later one fails, slowly, so several are in flight.
+    let (report, requests, old, dir) = kept_over_old(
+        wide_plan(),
+        move |path| {
+            if asks_for(path, first) {
+                (tile_answer(), Duration::ZERO)
+            } else {
+                (bare("503 Service Unavailable"), SLOW)
+            }
+        },
+        BYTE_CAP,
+    );
+
+    assert_eq!(report.end, End::Refused(Site::Streets));
+    assert_eq!((report.kept, report.skipped), (1, FAILED_IN_A_ROW));
+    assert!(requests.len() - 1 <= 1 + asked_at_most(FAILED_IN_A_ROW), "{}", requests.len());
+    assert!(only_old_kept(&dir, old), "a keep refused leaves the old area");
 }
 
 /// Back from the Keep page, pan the map at `at_ms`, and open Keep around the new center.

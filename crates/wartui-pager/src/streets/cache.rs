@@ -11,7 +11,8 @@
 //! stray `.tmp` is removed by the next trim. A file found empty, as a rename that reached the
 //! disk before its data can leave, is missing: it is fetched again. So an empty tile, which the
 //! host answers with a 204, is saved as a gzip stream of nothing, never as an empty file: a cut
-//! file then fails to inflate, and a whole one reads as empty.
+//! file then fails to inflate, and a whole one reads as empty. A keep's tiles skip the sync
+//! ([`save_unsynced`]), for the reason `super::kept` gives.
 //!
 //! **The cap is `[pager] saved-streets`**, the phone's three sizes, passed to [`trim`] by its
 //! caller (`super::Writes`), so a smaller size takes effect with the next trim.
@@ -87,6 +88,20 @@ pub fn load(dir: &Path, tile: TileId, now: SystemTime) -> io::Result<Cached> {
 /// # Errors
 /// When the directory or the file cannot be written.
 pub fn save(dir: &Path, tile: TileId, bytes: &[u8], now: SystemTime) -> io::Result<()> {
+    write(dir, tile, bytes, now, true)
+}
+
+/// [`save`], renamed into place without syncing it to the disk first: for a keep's tiles, which
+/// become an area only as the keep ends (`super::kept`).
+///
+/// # Errors
+/// When the directory or the file cannot be written.
+pub fn save_unsynced(dir: &Path, tile: TileId, bytes: &[u8], now: SystemTime) -> io::Result<()> {
+    write(dir, tile, bytes, now, false)
+}
+
+/// Write `bytes` as `tile` under `dir` through a partial file, synced first when `sync`.
+fn write(dir: &Path, tile: TileId, bytes: &[u8], now: SystemTime, sync: bool) -> io::Result<()> {
     let path = path(dir, tile);
     let parent = path.parent().ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
     fs::create_dir_all(parent)?;
@@ -94,7 +109,9 @@ pub fn save(dir: &Path, tile: TileId, bytes: &[u8], now: SystemTime) -> io::Resu
     let mut file = File::create(&partial)?;
     file.write_all(bytes)?;
     file.set_times(FileTimes::new().set_accessed(now).set_modified(now))?;
-    file.sync_all()?;
+    if sync {
+        file.sync_all()?;
+    }
     drop(file);
     fs::rename(&partial, &path)
 }

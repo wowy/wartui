@@ -7,17 +7,25 @@
 //!
 //! **OpenFreeMap's terms set the streets' limits** (`wartui_app::openfreemap`, which quotes them):
 //! one keep is one download the operator started, of at most [`TILE_CAP`] tiles and [`BYTE_CAP`]
-//! bytes, sent with wartui's User-Agent. So the keep runs one request at a time, beside the map's
-//! own fetch: two at most, under the terms' four. It stops before a tile that could pass the byte
-//! cap, by the largest tile so far, and a tile that would pass it all the same is dropped, not
-//! kept: an area never holds more. Nothing retries it, and a host that refuses is not asked
-//! on:
+//! bytes, sent with wartui's User-Agent, made with at most [`PARALLEL`] requests at once. So the
+//! keep runs [`KEEP_PARALLEL`] requests at once, beside the map's own fetch: four at most, the
+//! terms' limit. Nothing retries a tile, and a host that refuses is not asked on:
 //!
 //! - A request that reaches no host ends the keep.
 //! - A tile answered [`REFUSING`] (429, 403, 401) ends it refused at once.
-//! - A tile not found, a 5xx, a body cut short, or an answer that does not decode as a tile, as the
-//!   map's own fetch checks it, is skipped and counted. [`FAILED_IN_A_ROW`] in a row end the keep
-//!   refused: a captive portal answers every tile with its own page and a 200.
+//! - A tile not found, a 5xx, a body cut short, or an answer that does not read as a tile
+//!   ([`mvt::check`]) is skipped and counted. [`FAILED_IN_A_ROW`] in a row, as they come back, end
+//!   the keep refused: a captive portal answers every tile with its own page and a 200.
+//!
+//! **One thread hands out the tiles and writes them** ([`keep_streets`]); its workers only fetch
+//! and check. So every save goes through the guard one at a time, and the counts, the byte cap and
+//! each end are decided in one place. A tile is handed out only while the bytes kept, and the
+//! largest tile so far for it and each tile in flight, fit under the byte cap; a tile that would
+//! pass the cap all the same is dropped, not kept: an area never holds more. Cancel is read before
+//! each tile, so nothing new starts once canceled. Once the keep ends, nothing more is handed out,
+//! and what comes back from requests in flight is dropped. The first request goes alone, since it
+//! asks for the TileJSON too (`crate::streets::fetch`). Tiles are handed out in the plan's order,
+//! but come back as they are answered, so a keep cut short may lack a few tiles before its last.
 //!
 //! **A keep adds an area or replaces one** (`wartui_app::openfreemap::place`, which says why):
 //! it replaces the area whose center lies within a quarter of its radius, else adds one while
@@ -39,10 +47,11 @@
 //! (`crate::streets::cache::REFRESH_AGE`), non-empty and readable, is linked into the keep's
 //! directory, else copied with its modified time, so its age carries over and it is refreshed when
 //! the map would refresh it. So areas that overlap share their tiles' storage. A copy is not
-//! decoded: both stores hold only tiles that decoded as they were saved. It goes through the same
-//! guard as a save, so streets turned off mid-keep still leave nothing. Its bytes count against the
-//! cap with the fetched ones, as the area holds both: a capped keep repeated stops at the same tile
-//! with no request. The Keep page counts the tiles to fetch ([`streets_to_fetch`]). Only a keep
+//! checked again: the saved tiles hold only tiles that decoded, and the kept areas only tiles that
+//! passed [`mvt::check`], and a copy that does not decode as the map reads it falls through to the
+//! next (`crate::streets::read`). It goes through the same guard as a save, so streets turned off
+//! mid-keep still leave nothing. Its bytes count against the cap with the fetched ones, as the area
+//! holds both: a capped keep repeated stops at the same tile with no request. The Keep page counts the tiles to fetch ([`streets_to_fetch`]). Only a keep
 //! that replaces the area near it can be up to date, when that area holds the whole plan fresh
 //! ([`streets_unkept`]): a saved tile is not kept until a keep links it in, since the cache's trim
 //! may take it, and a keep that adds an area or replaces the oldest has a new area to fill. Up to
@@ -78,12 +87,12 @@ use std::fs::{self, File, FileTimes, OpenOptions};
 use std::io;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 
 use wartui_app::disk::DiskSpace;
-use wartui_app::openfreemap::{KeptCenter, Placement, TileBox, distance_m, top_zoom};
+use wartui_app::openfreemap::{KeptCenter, PARALLEL, Placement, TileBox, distance_m, top_zoom};
 use wartui_app::territory::FetchError;
 use wartui_app::territory::step::{KeepAsk, KeepOutcome, KeepReport};
 use wartui_core::space::{FreeSpace, RESERVE};
@@ -94,7 +103,7 @@ use crate::map::{World, street_zoom};
 use crate::streets::fetch::Failure as TileFailure;
 use crate::streets::fetch::{Request, Why};
 use crate::streets::kept::{Record, Target};
-use crate::streets::{Client, Guard, TileId, cache, decode, kept, mvt};
+use crate::streets::{Client, Guard, TileId, cache, kept, mvt};
 use crate::territory::Failure;
 
 /// The tile zooms a keep holds: those the map draws, one below each view zoom.
@@ -109,6 +118,10 @@ pub const REFUSING: [u16; 3] = [429, 403, 401];
 /// short, or an answer that is no tile. A lone failure is skipped; a run says the host, or a portal
 /// in front of it, answers no tile at all.
 pub const FAILED_IN_A_ROW: u32 = 3;
+
+/// How many requests a keep makes at once: the terms' [`PARALLEL`], less one for the map's own
+/// fetch, which can run beside it.
+pub const KEEP_PARALLEL: u32 = PARALLEL - 1;
 
 /// How often a running keep's progress reaches the loop at most, so the map is not painted again
 /// for every tile.
@@ -503,8 +516,8 @@ pub struct StreetsReport {
 /// A fresh copy of `tile` the Pager holds as of `now`, which a keep uses in place of a request:
 /// in the kept areas' directories `areas` first, newest first, then in the saved tiles under the
 /// streets' directory `root`. Fresh is no older than [`cache::REFRESH_AGE`], as the map reads it,
-/// non-empty and readable. Its path and size. Not decoded: both hold only tiles that decoded as
-/// they were saved.
+/// non-empty and readable. Its path and size. Not checked again: each store holds only tiles
+/// checked as they were saved (the module's `//!`).
 fn fresh_copy(
     (root, areas): (&Path, &[PathBuf]),
     tile: TileId,
@@ -560,7 +573,8 @@ pub fn streets_unkept(root: &Path, plan: &StreetsPlan, placed: Placement, now: S
 }
 
 /// Put the copy at `from` at `to`: a hard link, else a copy whose modified time is the original's,
-/// so its age carries over either way.
+/// so its age carries over either way. Not synced, as a keep's tiles are not
+/// (`crate::streets::kept`).
 fn place(from: &Path, to: &Path) -> io::Result<()> {
     let parent = to.parent().ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
     fs::create_dir_all(parent)?;
@@ -572,17 +586,16 @@ fn place(from: &Path, to: &Path) -> io::Result<()> {
     fs::copy(from, &partial)?;
     let file = OpenOptions::new().write(true).open(&partial)?;
     file.set_times(FileTimes::new().set_modified(modified))?;
-    file.sync_all()?;
     drop(file);
     fs::rename(&partial, to)
 }
 
-/// The streets' part: keep `ask`'s tiles in order into a keep's own directory under the streets'
-/// directory `root`, as of `now`, and make them `ask`'s area once all were asked for or the bytes
-/// reached `byte_cap` ([`BYTE_CAP`] but in a test). With `free`, the free bytes on the streets'
-/// disk, known and under [`ROOM_NEEDED`], it ends [`End::NoRoom`] at once. A tile with a fresh
-/// copy on the Pager is linked in from it ([`streets_to_fetch`]); any other is fetched through
-/// `client`, one at a time. Blocking. `progress` runs first with none of the tiles to fetch done,
+/// The streets' part: keep `ask`'s tiles into a keep's own directory under the streets' directory
+/// `root`, as of `now`, and make them `ask`'s area once all were asked for or the bytes reached
+/// `byte_cap` ([`BYTE_CAP`] but in a test). With `free`, the free bytes on the streets' disk, known
+/// and under [`ROOM_NEEDED`], it ends [`End::NoRoom`] at once. A tile with a fresh copy on the
+/// Pager is linked in from it ([`streets_to_fetch`]); any other is fetched through `client`, up to
+/// [`KEEP_PARALLEL`] at once. Blocking. `progress` runs first with none of the tiles to fetch done,
 /// then after each tile with those done, kept or skipped, and the tiles to fetch. Logs counts and a
 /// failure's kind and host alone.
 pub fn keep_streets(
@@ -608,121 +621,42 @@ pub fn keep_streets(
         report.end = End::Unsaved;
         return report;
     }
-    let of = u32::try_from(ask.plan.tiles.len()).unwrap_or(u32::MAX);
-    let areas = area_dirs(root);
     let due = streets_to_fetch(root, &ask.plan, now);
     progress(0, due);
-    let mut largest = 0;
-    let mut failed_in_a_row = 0;
-    let mut end = End::Kept { tiles: None, territories: false };
-    for &tile in &ask.plan.tiles {
-        if ask.cancel.load(Ordering::Relaxed) {
-            end = End::Canceled;
-            break;
+    let mut keeping = Keeping {
+        root,
+        next,
+        ask,
+        byte_cap,
+        now,
+        of: u32::try_from(ask.plan.tiles.len()).unwrap_or(u32::MAX),
+        report,
+        largest: 0,
+        failed_in_a_row: 0,
+    };
+    let (jobs, queue) = mpsc::channel::<TileId>();
+    let queue = Mutex::new(queue);
+    let (answers, answered) = mpsc::channel::<Fetched>();
+    // The workers log through the subscriber the keep's thread has.
+    let dispatch = tracing::dispatcher::get_default(Clone::clone);
+    let end = std::thread::scope(|scope| {
+        for _ in 0..KEEP_PARALLEL {
+            let (queue, answers, dispatch) = (&queue, answers.clone(), dispatch.clone());
+            scope.spawn(move || {
+                tracing::dispatcher::with_default(&dispatch, || {
+                    fetch_tiles(client, queue, &answers)
+                });
+            });
         }
-        // Stop before a tile that could pass the cap, by the largest tile so far.
-        if report.bytes + largest > byte_cap {
-            end = End::Capped { tiles: report.kept, of };
-            break;
-        }
-        let room = byte_cap - report.bytes;
-        if let Some((from, size)) = fresh_copy((root, &areas), tile, now) {
-            if size > room {
-                end = End::Capped { tiles: report.kept, of };
-                break;
-            }
-            let mut placed = Ok(());
-            if !ask.guard.write(root, || placed = place(&from, &cache::path(&next, tile))) {
-                end = End::Canceled;
-                break;
-            }
-            match placed {
-                Ok(()) => {
-                    report.kept += 1;
-                    report.reused += 1;
-                    report.bytes += size;
-                    largest = largest.max(size);
-                    progress(report.kept - report.reused + report.skipped, due);
-                    continue;
-                }
-                // Gone since it was found, as a trim may take it: fetched instead.
-                Err(error) => {
-                    tracing::debug!(kind = %error.kind(), "a street tile was not reused");
-                }
-            }
-        }
-        let began = Instant::now();
-        let failure = match client.tile(tile) {
-            Ok((body, host)) => {
-                let size = body.len() as u64;
-                largest = largest.max(size);
-                // As the map's fetch: an answer that is no tile, such as a captive portal's page,
-                // is never saved.
-                if decode(&body, tile).is_ok() {
-                    match save(root, (&next, room), &ask.guard, tile, &body, now) {
-                        Save::Written(saved) => {
-                            report.kept += 1;
-                            report.bytes += saved;
-                            largest = largest.max(saved);
-                        }
-                        // Dropped, not saved: the area stays within the cap.
-                        Save::Full => {
-                            end = End::Capped { tiles: report.kept, of };
-                            break;
-                        }
-                        Save::Dropped => {
-                            end = End::Canceled;
-                            break;
-                        }
-                        Save::Failed => {
-                            end = End::Unsaved;
-                            break;
-                        }
-                    }
-                    tracing::debug!(
-                        bytes = size,
-                        fetched_ms = began.elapsed().as_millis(),
-                        "kept a street tile for offline use"
-                    );
-                    failed_in_a_row = 0;
-                    None
-                } else {
-                    Some(TileFailure { request: Request::Tile, host, why: Why::NotATile })
-                }
-            }
-            Err(failure) => Some(failure),
-        };
-        if let Some(failure) = failure {
-            match (failure.request, failure.why) {
-                (_, Why::Unreached | Why::TimedOut) => {
-                    tracing::warn!(%failure, "keeping the streets for offline use");
-                    end = End::Unreached;
-                    break;
-                }
-                (Request::Metadata, _) => {
-                    tracing::warn!(%failure, "keeping the streets for offline use");
-                    end = End::Refused(Site::Streets);
-                    break;
-                }
-                (Request::Tile, Why::Status(code)) if REFUSING.contains(&code) => {
-                    tracing::warn!(%failure, "keeping the streets for offline use");
-                    end = End::Refused(Site::Streets);
-                    break;
-                }
-                (Request::Tile, _) => {
-                    report.skipped += 1;
-                    failed_in_a_row += 1;
-                    if failed_in_a_row >= FAILED_IN_A_ROW {
-                        tracing::warn!(%failure, "keeping the streets for offline use");
-                        end = End::Refused(Site::Streets);
-                        break;
-                    }
-                    tracing::debug!(%failure, "a street tile kept for offline use was skipped");
-                }
-            }
-        }
-        progress(report.kept - report.reused + report.skipped, due);
-    }
+        drop(answers);
+        let end = keeping.run(&jobs, &answered, |report| {
+            progress(report.kept - report.reused + report.skipped, due);
+        });
+        // The queue closes: each worker returns once its request is answered.
+        drop(jobs);
+        end
+    });
+    let mut report = keeping.report;
     report.end = match end {
         // No tile kept is nothing to put in place of the last keep.
         End::Kept { .. } | End::Capped { .. } if report.kept == 0 => End::Refused(Site::Streets),
@@ -750,6 +684,236 @@ pub fn keep_streets(
     report
 }
 
+/// What a worker hands back for a tile.
+struct Fetched {
+    tile: TileId,
+    /// The body and the host that sent it, once the body reads as a tile ([`mvt::check`]).
+    answer: Result<(Vec<u8>, String), TileFailure>,
+    /// The body's bytes, whether or not it reads as a tile: 0 with none.
+    size: u64,
+    /// How long the request took.
+    took: Duration,
+}
+
+/// Fetch and check each tile `queue` hands out through `client`, and send what came back to
+/// `answers`, until the queue closes: a keep's worker.
+fn fetch_tiles(
+    client: &Client,
+    queue: &Mutex<mpsc::Receiver<TileId>>,
+    answers: &mpsc::Sender<Fetched>,
+) {
+    loop {
+        let next = queue.lock().map_err(drop).and_then(|queue| queue.recv().map_err(drop));
+        let Ok(tile) = next else { return };
+        let began = Instant::now();
+        let (answer, size) = match client.tile(tile) {
+            Ok((body, host)) => {
+                let size = body.len() as u64;
+                // As the map's fetch: an answer that is no tile, such as a captive portal's page,
+                // is never saved.
+                let answer = match mvt::check(&body) {
+                    Ok(()) => Ok((body, host)),
+                    Err(_) => Err(TileFailure { request: Request::Tile, host, why: Why::NotATile }),
+                };
+                (answer, size)
+            }
+            Err(failure) => (Err(failure), 0),
+        };
+        if answers.send(Fetched { tile, answer, size, took: began.elapsed() }).is_err() {
+            return;
+        }
+    }
+}
+
+/// A streets' keep under way, on the thread that hands out its tiles and writes them.
+struct Keeping<'a> {
+    root: &'a Path,
+    /// The keep's own directory.
+    next: PathBuf,
+    ask: &'a StreetsAsk,
+    byte_cap: u64,
+    now: SystemTime,
+    /// The tiles planned.
+    of: u32,
+    report: StreetsReport,
+    /// The largest tile so far, as fetched or saved.
+    largest: u64,
+    failed_in_a_row: u32,
+}
+
+/// How a fresh copy's link went.
+enum Linked {
+    Kept,
+    /// Gone since it was found, as a trim may take it: fetched instead.
+    Gone,
+    /// The streets turned off.
+    Dropped,
+}
+
+impl Keeping<'_> {
+    /// Hand out the plan's tiles in order to `jobs` and take what `answered` brings back, until
+    /// every tile was asked for or the keep ends: how it ended, its tiles not counted yet in a
+    /// [`End::Kept`]. `progress` runs after each tile.
+    fn run(
+        &mut self,
+        jobs: &mpsc::Sender<TileId>,
+        answered: &mpsc::Receiver<Fetched>,
+        mut progress: impl FnMut(&StreetsReport),
+    ) -> End {
+        let areas = area_dirs(self.root);
+        let mut tiles = self.ask.plan.tiles.iter().copied();
+        // The next tile to hand out, and its fresh copy, once looked for.
+        let mut pending: Option<(TileId, Option<(PathBuf, u64)>)> = None;
+        let mut in_flight: u64 = 0;
+        // One request until the first answer, which brings the TileJSON with it.
+        let mut parallel: u64 = 1;
+        let mut ended: Option<End> = None;
+        loop {
+            while ended.is_none() {
+                if self.ask.cancel.load(Ordering::Relaxed) {
+                    ended = Some(End::Canceled);
+                    break;
+                }
+                if pending.is_none() {
+                    let Some(tile) = tiles.next() else { break };
+                    pending = Some((tile, fresh_copy((self.root, &areas), tile, self.now)));
+                }
+                let Some((tile, copy)) = pending.as_mut() else { break };
+                let tile = *tile;
+                // Room for this tile and those in flight, by the largest tile so far; else wait
+                // for those in flight, or with none, stop before it.
+                let reserved = self.report.bytes + in_flight * self.largest;
+                let size = copy.as_ref().map_or(self.largest, |&(_, size)| size.max(self.largest));
+                if reserved + size > self.byte_cap {
+                    if in_flight == 0 {
+                        ended = Some(self.capped());
+                    }
+                    break;
+                }
+                if let Some((from, size)) = copy.take() {
+                    match self.link(&from, size, tile) {
+                        Linked::Kept => {
+                            pending = None;
+                            progress(&self.report);
+                            continue;
+                        }
+                        Linked::Gone => {}
+                        Linked::Dropped => {
+                            ended = Some(End::Canceled);
+                            break;
+                        }
+                    }
+                }
+                if in_flight >= parallel {
+                    break;
+                }
+                if jobs.send(tile).is_err() {
+                    ended = Some(End::Stopped);
+                    break;
+                }
+                in_flight += 1;
+                pending = None;
+            }
+            if in_flight == 0 {
+                return ended.unwrap_or(End::Kept { tiles: None, territories: false });
+            }
+            // Every worker gone before it answered.
+            let Ok(fetched) = answered.recv() else { return End::Stopped };
+            in_flight -= 1;
+            parallel = u64::from(KEEP_PARALLEL);
+            // Once the keep has ended, what was in flight is dropped.
+            if ended.is_none() {
+                ended = self.answered(fetched);
+                if ended.is_none() {
+                    progress(&self.report);
+                }
+            }
+        }
+    }
+
+    /// The keep stops at the cap, with the tiles kept so far.
+    const fn capped(&self) -> End {
+        End::Capped { tiles: self.report.kept, of: self.of }
+    }
+
+    /// Link `tile`'s fresh copy at `from`, of `size` bytes, into the keep's directory.
+    fn link(&mut self, from: &Path, size: u64, tile: TileId) -> Linked {
+        let mut placed = Ok(());
+        let to = cache::path(&self.next, tile);
+        if !self.ask.guard.write(self.root, || placed = place(from, &to)) {
+            return Linked::Dropped;
+        }
+        match placed {
+            Ok(()) => {
+                self.report.kept += 1;
+                self.report.reused += 1;
+                self.report.bytes += size;
+                self.largest = self.largest.max(size);
+                Linked::Kept
+            }
+            Err(error) => {
+                tracing::debug!(kind = %error.kind(), "a street tile was not reused");
+                Linked::Gone
+            }
+        }
+    }
+
+    /// A worker brought back `fetched`: save its tile, or count its failure. How the keep ends
+    /// with it, if it does.
+    fn answered(&mut self, fetched: Fetched) -> Option<End> {
+        let Fetched { tile, answer, size, took } = fetched;
+        self.largest = self.largest.max(size);
+        let failure = match answer {
+            Ok((body, _)) => {
+                let room = self.byte_cap.saturating_sub(self.report.bytes);
+                match save(self.root, (&self.next, room), &self.ask.guard, tile, &body, self.now) {
+                    Save::Written(saved) => {
+                        self.report.kept += 1;
+                        self.report.bytes += saved;
+                        self.largest = self.largest.max(saved);
+                    }
+                    // Dropped, not saved: the area stays within the cap.
+                    Save::Full => return Some(self.capped()),
+                    Save::Dropped => return Some(End::Canceled),
+                    Save::Failed => return Some(End::Unsaved),
+                }
+                tracing::debug!(
+                    bytes = size,
+                    fetched_ms = took.as_millis(),
+                    "kept a street tile for offline use"
+                );
+                self.failed_in_a_row = 0;
+                return None;
+            }
+            Err(failure) => failure,
+        };
+        match (failure.request, failure.why) {
+            (_, Why::Unreached | Why::TimedOut) => {
+                tracing::warn!(%failure, "keeping the streets for offline use");
+                Some(End::Unreached)
+            }
+            (Request::Metadata, _) => {
+                tracing::warn!(%failure, "keeping the streets for offline use");
+                Some(End::Refused(Site::Streets))
+            }
+            (Request::Tile, Why::Status(code)) if REFUSING.contains(&code) => {
+                tracing::warn!(%failure, "keeping the streets for offline use");
+                Some(End::Refused(Site::Streets))
+            }
+            (Request::Tile, _) => {
+                self.report.skipped += 1;
+                self.failed_in_a_row += 1;
+                if self.failed_in_a_row >= FAILED_IN_A_ROW {
+                    tracing::warn!(%failure, "keeping the streets for offline use");
+                    return Some(End::Refused(Site::Streets));
+                }
+                tracing::debug!(%failure, "a street tile kept for offline use was skipped");
+                None
+            }
+        }
+    }
+}
+
 /// How a kept tile's save went.
 enum Save {
     /// Written, this many bytes.
@@ -762,8 +926,8 @@ enum Save {
 }
 
 /// Save `bytes`, `tile` as fetched, gzipped in the keep's directory `next` as of `now`, through
-/// `guard` on the streets' directory `root`, when it fits in `room` bytes. A failure is logged by
-/// its kind.
+/// `guard` on the streets' directory `root`, when it fits in `room` bytes. Not synced
+/// (`crate::streets::kept`). A failure is logged by its kind.
 fn save(
     root: &Path,
     (next, room): (&Path, u64),
@@ -785,7 +949,7 @@ fn save(
         return Save::Full;
     }
     let mut saved = Ok(());
-    if !guard.write(root, || saved = cache::save(next, tile, &gzipped, now)) {
+    if !guard.write(root, || saved = cache::save_unsynced(next, tile, &gzipped, now)) {
         return Save::Dropped;
     }
     match saved {

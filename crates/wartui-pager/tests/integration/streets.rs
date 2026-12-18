@@ -175,6 +175,34 @@ fn mvt_reads_string_tags_when_values_mix_types() {
 }
 
 #[test]
+fn mvt_check_passes_tile_when_plain_gzipped_or_empty() {
+    let body = street_tile(7, true);
+    assert_eq!(mvt::check(&body), Ok(()));
+    assert_eq!(mvt::check(&gzipped(&body)), Ok(()));
+    // A 204's empty tile, as `decode` reads it.
+    assert_eq!(mvt::check(&[]), Ok(()));
+    assert_eq!(mvt::check(&gzipped(&[])), Ok(()));
+}
+
+#[test]
+fn mvt_check_refuses_body_when_decode_does() {
+    let body = street_tile(7, false);
+    let refused: [(&str, Vec<u8>); 7] = [
+        ("html", b"<!DOCTYPE html><html><body>Sign in to continue</body></html>".to_vec()),
+        ("text", b"Sign in to continue".to_vec()),
+        ("status text", b"Service Unavailable".to_vec()),
+        ("cut short", body[..body.len() / 2].to_vec()),
+        ("garbage", vec![0xFF; 32]),
+        ("gzipped html", gzipped(b"<html><body>Sign in</body></html>")),
+        ("gzip cut short", gzipped(&body)[..100].to_vec()),
+    ];
+    for (what, bytes) in refused {
+        assert!(decode(&bytes, some_tile()).is_err(), "{what}: decode refuses it");
+        assert!(mvt::check(&bytes).is_err(), "{what}");
+    }
+}
+
+#[test]
 fn tile_decodes_alike_when_gzipped_or_plain() {
     let body = street_tile(7, false);
     let tile = some_tile();

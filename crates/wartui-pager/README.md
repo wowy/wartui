@@ -372,12 +372,13 @@ offline, which reads the areas afresh.
   does.
 
 - **The limits, and why**: OpenFreeMap's terms allow one download the operator starts, of at most
-  3,000 tiles and 50 MB. So a keep plans the zooms the map draws, 9 to 14, over the circle's box,
-  and the top zoom falls until the plan fits 3,000 tiles: a wider circle keeps less detail. It asks
-  for one tile at a time, lower zooms first and nearest the center first, so a keep cut short holds
-  the whole area from afar and the center's detail. It stops before a tile that could pass 50 MB,
-  and drops one that would, so a kept area never holds more. The map's own fetch may run beside
-  it: two requests at most.
+  3,000 tiles and 50 MB, made with at most four requests at once. So a keep plans the zooms the map
+  draws, 9 to 14, over the circle's box, and the top zoom falls until the plan fits 3,000 tiles: a
+  wider circle keeps less detail. It asks for three tiles at a time, lower zooms first and nearest
+  the center first, so a keep cut short holds the whole area from afar and the center's detail,
+  less perhaps a few tiles still being fetched. The map's own fetch may run beside it: four
+  requests at most. It asks for a tile only while that tile and those being fetched fit under
+  50 MB, and drops one that would pass it, so a kept area never holds more.
 - **The territories** come first, for the whole circle, and only with a WDGWars key and the
   `territories` row on. Meanwhile the map's own territories wait, so WDGWars sees one request at a
   time.
