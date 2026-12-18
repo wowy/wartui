@@ -402,7 +402,7 @@ fn progress_line(site: UploadSite, progress: &Progress) -> String {
         Progress::Part { bytes, .. } => {
             format!("upload: {} sending {}", site.label(), size(*bytes))
         }
-        Progress::Queued { job } => format!("upload: WDGWars job {job} queued"),
+        Progress::Queued { job, .. } => format!("upload: WDGWars job {job} queued"),
         Progress::State { job, state } => {
             format!("upload: WDGWars job {job} {}", state_name(*state))
         }

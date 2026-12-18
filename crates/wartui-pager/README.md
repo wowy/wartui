@@ -114,6 +114,7 @@ The choice is not kept, since the device keeps no scan mode, so Home opens on St
 | Upload, preparing | up and down: scroll | nothing | cancel, back |
 | Upload, confirm | up and down: scroll | send | cancel, back, saying `not uploaded` |
 | Upload, sending | up and down: scroll | nothing | back; the upload stops after the capture it is on |
+| Upload, sent | up and down: scroll | nothing | back; the upload carries on and ends on a notice |
 | Upload, ended | up and down: scroll | back | back |
 | Exporting | nothing | nothing | nothing |
 | Exported | up and down: scroll | Captures, on the same row | Captures, on the same row |
@@ -542,10 +543,12 @@ that is the sightings and the rows they fold into (`WDGWars  812,345 sightings  
 WiGLE is sent every sighting with a position (`WiGLE  143,789 sightings  no dedup`). "Upload all
 new" asks once for every capture. Nothing is sent before A. B on the confirm drops the upload. B
 while it sends leaves the page and stops the upload after the capture it is on; the rest are not
-sent. One that ends with its page closed says so on a notice: `upload finished`,
-`upload: WiGLE failed`, or `upload stopped: 2 captures not sent`. On Captures, a notice stays until
-A or B. Stopping a capture drops an upload still preparing or asking. A `--sim` capture holds test
-data and is never uploaded.
+sent. Once every site has its data the hint reads `B back, already sent`, and B leaves without
+stopping anything: WDGWars' import is followed to its end in the background. One that ends with
+its page closed says so on a notice: `upload finished`, `upload: WiGLE failed`, or
+`upload stopped: 2 captures not sent`. On Captures, a notice stays until A or B. Stopping a
+capture drops an upload still preparing or asking. A `--sim` capture holds test data and is never
+uploaded.
 
 An upload builds each site's files in a directory of their own in `/root/loot/wartui`, beside the
 captures, as `wartui-2026-12-05-14-30-07.wigle.csv.gz`, and deletes each once it is sent or the

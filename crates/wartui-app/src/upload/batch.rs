@@ -43,6 +43,12 @@
 //! their files deleted, their sites [`SendState::Stopped`] and the captures in [`Ended::Sent`]'s
 //! `unsent`. A stop is the operator's, so it sets no `died`.
 //!
+//! **Once every site has its data, the upload is sent** ([`Batch::sent`]): WiGLE's at its outcome,
+//! WDGWars' once it queues the last part. What follows is WDGWars' job follow, up to two minutes a
+//! part, with the data already at the site. A front end may then let the operator leave without
+//! stopping anything: the follow runs to its end, records its result and reports as usual. An
+//! earlier part's follow is not sent, since the next part has yet to go.
+//!
 //! **"All new" prepares every capture and asks once.** [`prepare`] decides what is new: a capture
 //! with nothing new is left off the confirm and counted ([`all_new_summary`]). Nothing filters on
 //! a capture's upload record first, so a capture uploaded once and grown since still goes. A
@@ -127,6 +133,14 @@ pub enum Stage {
     Ended(Ended),
 }
 
+impl Stage {
+    /// Whether it is sending and every site has handed over all it will (the module's `//!`).
+    #[must_use]
+    pub fn sent(&self) -> bool {
+        matches!(self, Self::Sending { sends, .. } if sends.iter().all(|send| send.sent))
+    }
+}
+
 /// One ready site of one capture, as a send goes.
 #[derive(Debug)]
 pub struct SiteSending {
@@ -136,6 +150,9 @@ pub struct SiteSending {
     pub site: UploadSite,
     /// Where its send stands.
     pub state: SendState,
+    /// It has handed over everything it will: its last part is queued, or it has ended. Stays
+    /// set as its job is followed.
+    pub sent: bool,
 }
 
 /// Where one site's send stands.
@@ -154,6 +171,17 @@ pub enum SendState {
     /// It never said its outcome: its thread panicked or never started, or the send panicked
     /// before its capture began. The site counts as failed.
     Died,
+}
+
+impl SendState {
+    /// Whether a site at this state has handed over everything it will.
+    fn sends_all(&self) -> bool {
+        match self {
+            Self::Going(Progress::Queued { n, of, .. }) => n == of,
+            Self::Done(_) | Self::Stopped | Self::Died => true,
+            Self::Waiting { .. } | Self::Starting { .. } | Self::Going(_) => false,
+        }
+    }
 }
 
 /// How a batch ended.
@@ -515,6 +543,12 @@ impl Batch {
         )
     }
 
+    /// Whether it is sending and every site has its data (the module's `//!`).
+    #[must_use]
+    pub fn sent(&self) -> bool {
+        self.stage.sent()
+    }
+
     /// Whether a prepare lives: its report has not arrived.
     #[must_use]
     pub fn prepare_lives(&self) -> bool {
@@ -608,6 +642,7 @@ impl Batch {
             }
             (Stage::Sending { sends, .. }, Event::Site { at, state }) => {
                 if let Some(send) = sends.get_mut(at) {
+                    send.sent |= state.sends_all();
                     send.state = state;
                 }
             }
@@ -673,7 +708,7 @@ impl Batch {
                     consent: Consent::to(&prepared),
                     prepared,
                 });
-                sends.push(SiteSending { capture: path.clone(), site, state });
+                sends.push(SiteSending { capture: path.clone(), site, state, sent: false });
             }
             plan.push(CaptureSend { db: path, sites });
         }
@@ -781,6 +816,7 @@ mod tests {
 
     use super::*;
     use crate::upload::testing::{part, prepared};
+    use crate::upload::{PartOutcome, wdgwars, wigle};
 
     /// A local server for a site the test should never reach.
     const NOWHERE: &str = "http://127.0.0.1:9";
@@ -923,6 +959,7 @@ mod tests {
             capture: PathBuf::from("absent.db"),
             site,
             state: SendState::Starting { parts: 1, bytes: 9 },
+            sent: false,
         };
         let sends = vec![sending(UploadSite::Wdgwars), sending(UploadSite::Wigle)];
         batch.stage = Stage::Sending { all_new: false, sends, failed: Vec::new() };
@@ -939,6 +976,77 @@ mod tests {
             }
         }
         finished
+    }
+
+    /// `batch` takes the report that the site at `at` is now at `state`.
+    fn site_at(batch: &mut Batch, at: usize, state: SendState) {
+        let report = Report { generation: batch.generation, event: Event::Site { at, state } };
+        assert_eq!(batch.on_report(report).0, Reported::Changed);
+    }
+
+    fn wigle_done() -> SendState {
+        let queued = wigle::Queued { trans_id: "1".to_owned(), warning: None };
+        let part = PartOutcome::Wigle { queued, unrecorded: None };
+        SendState::Done(Outcome { parts: 1, attempted: vec![part] })
+    }
+
+    fn queued(n: usize, of: usize) -> SendState {
+        SendState::Going(Progress::Queued { job: 42, n, of })
+    }
+
+    #[test]
+    fn upload_batch_is_sent_when_every_site_has_its_last_part() {
+        let mut batch = sending_both();
+        assert!(!batch.sent());
+        site_at(&mut batch, 1, wigle_done());
+        assert!(!batch.sent(), "WDGWars has yet to queue");
+        site_at(&mut batch, 0, queued(1, 1));
+        assert!(batch.sent());
+        // The job's follow keeps it sent.
+        let state = wdgwars::JobState::Processing;
+        site_at(&mut batch, 0, SendState::Going(Progress::State { job: 42, state }));
+        assert!(batch.sent());
+    }
+
+    #[test]
+    fn upload_batch_is_not_sent_when_split_upload_follows_earlier_part() {
+        let mut batch = sending_both();
+        site_at(&mut batch, 1, wigle_done());
+        site_at(&mut batch, 0, queued(1, 2));
+        assert!(!batch.sent(), "the second part has yet to go");
+        let state = wdgwars::JobState::Processing;
+        site_at(&mut batch, 0, SendState::Going(Progress::State { job: 42, state }));
+        assert!(!batch.sent());
+        site_at(&mut batch, 0, SendState::Going(Progress::Part { n: 2, of: 2, bytes: 9 }));
+        assert!(!batch.sent());
+        site_at(&mut batch, 0, queued(2, 2));
+        assert!(batch.sent());
+    }
+
+    #[test]
+    fn upload_batch_is_not_sent_when_later_capture_waits() {
+        let mut batch = sending_both();
+        let Stage::Sending { sends, .. } = &mut batch.stage else { unreachable!() };
+        sends[1].capture = PathBuf::from("later.db");
+        sends[1].state = SendState::Waiting { bytes: 9 };
+        site_at(&mut batch, 0, queued(1, 1));
+        assert!(!batch.sent(), "the later capture has yet to go");
+    }
+
+    #[test]
+    fn upload_batch_is_not_sent_when_not_sending() {
+        let mut batch = Batch::new(nowhere());
+        assert!(!batch.sent());
+        batch.stage = Stage::Confirming { ticket: 0, all_new: false, found: Vec::new() };
+        assert!(!batch.sent());
+        let mut batch = sending_both();
+        site_at(&mut batch, 0, queued(1, 1));
+        site_at(&mut batch, 1, wigle_done());
+        assert!(batch.sent());
+        let event = Event::Sent { died: false, unsent: Vec::new() };
+        let (reported, _) = batch.on_report(Report { generation: batch.generation, event });
+        assert!(matches!(reported, Reported::Finished { .. }));
+        assert!(!batch.sent(), "an ended upload is no longer sending");
     }
 
     #[test]

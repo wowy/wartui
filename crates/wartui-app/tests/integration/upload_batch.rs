@@ -248,7 +248,7 @@ fn upload_batch_stops_before_next_capture_when_stopped() {
     // The first job is followed for two seconds before its first poll.
     pump_until(&mut batch, &tx, &rx, 10, |batch| {
         let Stage::Sending { sends, .. } = batch.stage() else { return false };
-        matches!(sends[0].state, SendState::Going(Progress::Queued { job: 42 }))
+        matches!(sends[0].state, SendState::Going(Progress::Queued { job: 42, .. }))
     });
     batch.stop();
     let finished = pump_until(&mut batch, &tx, &rx, 20, ended);

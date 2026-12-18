@@ -853,8 +853,8 @@ fn finish(
 pub enum Progress {
     /// Part `n` of `of`, a file of `bytes`, is being sent. Before each part.
     Part { n: usize, of: usize, bytes: u64 },
-    /// WDGWars took the part as `job`. Once, before the first poll.
-    Queued { job: u64 },
+    /// WDGWars took part `n` of `of` as `job`. Once, before the first poll.
+    Queued { job: u64, n: usize, of: usize },
     /// A poll found the job queued or processing.
     State { job: u64, state: wdgwars::JobState },
     /// A poll failed, and the wait carries on.
@@ -974,7 +974,7 @@ fn upload_on(
             Ok(Sent::Wigle { queued, unrecorded }) => PartOutcome::Wigle { queued, unrecorded },
             Ok(Sent::Wdgwars { client, job }) => {
                 let id = job.id;
-                say(Progress::Queued { job: id });
+                say(Progress::Queued { job: id, n, of });
                 let started = now();
                 let elapsed = || now().saturating_sub(started);
                 let give_up = wdgwars::give_up(job.rows);
@@ -1461,7 +1461,7 @@ mod tests {
         let names: Vec<String> = (1..=of).map(|n| format!("wartui-{n}.csv.gz")).collect();
         assert_eq!(sent_files(&requests), names);
         assert!(matches!(said[0], Progress::Part { n: 1, .. }), "{said:?}");
-        assert!(said.contains(&Progress::Queued { job: of as u64 }));
+        assert!(said.contains(&Progress::Queued { job: of as u64, n: of, of }));
         assert_eq!((outcome.parts, outcome.sent(), outcome.attempted.len()), (of, of, of));
         assert!(!outcome.failed(), "{outcome:?}");
         // Each part is recorded, so nothing is new, and every file is gone.
@@ -2029,7 +2029,7 @@ mod tests {
             said,
             [
                 Progress::Part { n: 1, of: 1, bytes },
-                Progress::Queued { job: 42 },
+                Progress::Queued { job: 42, n: 1, of: 1 },
                 Progress::State { job: 42, state: wdgwars::JobState::Processing },
             ]
         );

@@ -730,12 +730,14 @@ fn ui_state_says_how_upload_ended_when_its_page_is_not_up() {
     let mut ui = UiState::at(Screen::Captures { list: rows(), cursor: 1 });
     ui.upload_ended(&[UploadSite::Wigle], &[], Some(5_000));
     assert_eq!(ui.notice(Some(6_000)), Some("upload: WiGLE failed"));
+    assert_eq!(ui.notice_in(Some(6_000)).map(|(_, tone)| tone), Some(Tone::Fault));
     let mut ui = UiState::at(Screen::Home { cursor: HomeItem::Wifi });
     ui.upload_ended(&[], &[], None);
-    assert_eq!(ui.notice(None), Some("upload finished"));
+    assert_eq!(ui.notice_in(None), Some(("upload finished", Tone::Ok)));
     let unsent = [PathBuf::from("/root/loot/wartui/wartui-2026-12-05-14-30-07.db")];
     ui.upload_ended(&[], &unsent, None);
-    assert_eq!(ui.notice(None), Some("upload stopped: 2026-12-05 14:30:07 not sent"));
+    let stopped = "upload stopped: 2026-12-05 14:30:07 not sent";
+    assert_eq!(ui.notice_in(None), Some((stopped, Tone::Warning)));
 }
 
 #[test]
@@ -795,6 +797,17 @@ fn ui_state_stops_upload_after_its_capture_when_b_is_pressed_while_sending() {
     assert_eq!(ui.on_button(Buttons::A, None), Effect::None);
     assert_eq!(ui.on_button(Buttons::B, None), Effect::StopUpload);
     assert_eq!(ui.screen, Screen::Captures { list: rows(), cursor: row_of(1) });
+}
+
+#[test]
+fn ui_state_goes_back_without_stop_when_b_is_pressed_once_sent() {
+    let mut ui = upload_at(PageStage::Sent, from_captures());
+    assert_eq!(ui.on_button(Buttons::A, None), Effect::None);
+    assert_eq!(ui.on_button(Buttons::B, None), Effect::Redraw);
+    assert_eq!(ui.screen, Screen::Captures { list: rows(), cursor: row_of(1) });
+    // The follow ends after the page is left, so its end is a notice.
+    ui.upload_ended(&[UploadSite::Wigle], &[], Some(0));
+    assert_eq!(ui.notice(Some(0)), Some("upload: WiGLE failed"));
 }
 
 #[test]

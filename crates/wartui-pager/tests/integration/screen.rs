@@ -151,8 +151,8 @@ fn longest_page(stage: PageStage) -> Page {
     Page { title: "Upload finished".to_owned(), lines, stage }
 }
 
-const STAGES: [PageStage; 4] =
-    [PageStage::Working, PageStage::Confirm, PageStage::Sending, PageStage::Ended];
+const STAGES: [PageStage; 5] =
+    [PageStage::Working, PageStage::Confirm, PageStage::Sending, PageStage::Sent, PageStage::Ended];
 
 /// A pairing of more steps than fit, the last ones at their longest, ended in a failure.
 fn long_pairing(again: bool) -> PairPage {
@@ -1467,6 +1467,7 @@ fn screen_shows_upload_hint_when_confirm_is_up() {
         (PageStage::Working, "B cancel"),
         (PageStage::Confirm, "A upload  B cancel"),
         (PageStage::Sending, "B back, stop after this capture"),
+        (PageStage::Sent, "B back, already sent"),
         (PageStage::Ended, "A or B back"),
     ] {
         let frame = upload_page(stage);

@@ -799,8 +799,10 @@ pub enum PageStage {
     Working,
     /// Asking the operator.
     Confirm,
-    /// Sent, and still going.
+    /// Sending, some data not yet at the sites.
     Sending,
+    /// Every site has its data, and a job's follow may still be going.
+    Sent,
     /// Over.
     Ended,
 }
@@ -911,7 +913,13 @@ impl UiState {
     /// page is not up, say how.
     pub fn upload_ended(&mut self, failed: &[UploadSite], unsent: &[PathBuf], now_ms: Option<i64>) {
         if !matches!(self.screen, Screen::Upload { .. }) {
-            self.say(wording::upload_ended(failed, unsent), now_ms);
+            // An upload left once sent mostly ends clean, which is no fault.
+            let tone = match (failed.is_empty(), unsent.is_empty()) {
+                (true, true) => Tone::Ok,
+                (true, false) => Tone::Warning,
+                (false, _) => Tone::Fault,
+            };
+            self.say_in(wording::upload_ended(failed, unsent), now_ms, tone);
         }
     }
 
@@ -1761,6 +1769,8 @@ impl UiState {
                 self.leave_upload(Effect::CancelUpload)
             }
             (PageStage::Sending, false) => self.leave_upload(Effect::StopUpload),
+            // The data is at the sites: leaving stops nothing, and the upload ends on a notice.
+            (PageStage::Sent, false) => self.leave_upload(Effect::Redraw),
             (PageStage::Ended, _) => {
                 let Screen::Upload { back, .. } = &mut self.screen else { return Effect::None };
                 // The captures are read again, for each site's new last upload.

@@ -469,6 +469,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             None,
         ),
         ("upload-confirm", upload(confirm_page), None),
+        (
+            "upload-sent",
+            upload(page(
+                "Uploading",
+                PageStage::Sent,
+                &[
+                    ("WDGWars job 42 processing", Tone::Text),
+                    ("WiGLE  uploaded: transaction 20261205-00001", Tone::Ok),
+                ],
+            )),
+            None,
+        ),
         ("upload-ended", upload(ended_page), None),
         ("upload-failed", upload(failed_page), None),
         (

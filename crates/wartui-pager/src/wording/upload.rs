@@ -352,7 +352,7 @@ pub fn waiting(site: UploadSite, bytes: u64) -> String {
 pub fn progress(site: UploadSite, progress: &Progress) -> String {
     match progress {
         Progress::Part { n, of, bytes } => sending(site, *n, *of, *bytes),
-        Progress::Queued { job } => format!("WDGWars job {job} queued"),
+        Progress::Queued { job, .. } => format!("WDGWars job {job} queued"),
         Progress::State { job, state } => format!("WDGWars job {job} {}", state_name(*state)),
         Progress::PollFailed { job, .. } => format!("WDGWars job {job}: poll failed, retrying"),
     }
@@ -885,7 +885,10 @@ mod tests {
     fn upload_words_follow_job_when_wdgwars_reports_progress() {
         assert_eq!(sending(W, 1, 1, 55_001), "WDGWars sending 56 kB");
         assert_eq!(waiting(G, 55_001), "WiGLE waits to send 56 kB");
-        assert_eq!(progress(W, &Progress::Queued { job: 42 }), "WDGWars job 42 queued");
+        assert_eq!(
+            progress(W, &Progress::Queued { job: 42, n: 1, of: 1 }),
+            "WDGWars job 42 queued"
+        );
         let state = Progress::State { job: 42, state: JobState::Processing };
         assert_eq!(progress(W, &state), "WDGWars job 42 processing");
         let failed = Progress::PollFailed { job: 42, error: SiteError::NotText };

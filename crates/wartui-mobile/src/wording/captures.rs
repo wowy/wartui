@@ -52,6 +52,8 @@ pub const DELETE_WAITING: &str = "a delete is waiting for its answer";
 pub const UPLOAD_RUNNING: &str = "an upload is running";
 /// The notice for a delete refused while a canceled upload still deletes what it built.
 pub const UPLOAD_STOPPING: &str = "the upload is still stopping";
+/// An upload whose sheet was closed ended with no site failed and no capture left.
+pub const UPLOAD_FINISHED: &str = "upload finished";
 /// The notice for a job refused while a share is prepared.
 pub const SHARE_PREPARING: &str = "a share is being prepared";
 /// Why a capture of test data is not uploaded. On a phone only the simulator makes one.
@@ -297,6 +299,23 @@ pub fn unsent(captures: &[PathBuf]) -> String {
     }
 }
 
+/// How an upload ended once its sheet was closed, as a notice: the `failed` sites, each named
+/// once, and the `unsent` captures a stop left. Plain when it finished clean, else a warning.
+#[must_use]
+pub fn upload_ended(failed: &[UploadSite], unsent: &[PathBuf]) -> TextLine {
+    let mut sites: Vec<&str> = failed.iter().map(|&site| site_name(site)).collect();
+    sites.sort_unstable();
+    sites.dedup();
+    let sites = sites.join(" and ");
+    let text = match (sites.is_empty(), unsent.is_empty()) {
+        (true, true) => return TextLine::new(UPLOAD_FINISHED, Tone::Text),
+        (false, true) => format!("upload: {sites} failed"),
+        (true, false) => format!("upload stopped: {}", self::unsent(unsent)),
+        (false, false) => format!("upload: {sites} failed; {}", self::unsent(unsent)),
+    };
+    TextLine::new(text, Tone::Warning)
+}
+
 /// A site's line while an earlier capture is sent.
 #[must_use]
 pub fn waiting(site: UploadSite, bytes: u64) -> String {
@@ -309,7 +328,7 @@ pub fn waiting(site: UploadSite, bytes: u64) -> String {
 pub fn progress(site: UploadSite, progress: &Progress) -> String {
     match progress {
         Progress::Part { n, of, bytes } => sending(site, *n, *of, *bytes),
-        Progress::Queued { job } => format!("WDGWars job {job} queued"),
+        Progress::Queued { job, .. } => format!("WDGWars job {job} queued"),
         Progress::State { job, state } => format!("WDGWars job {job} {}", state_name(*state)),
         Progress::PollFailed { job, .. } => format!("WDGWars job {job}: poll failed, retrying"),
     }
@@ -779,6 +798,27 @@ mod tests {
         let two = [one[0].clone(), PathBuf::from("/data/captures/wartui-2026-12-04-09-00-00.db")];
         assert_eq!(unsent(&one), "2026-12-05 14:30 not sent");
         assert_eq!(unsent(&two), "2 captures not sent");
+    }
+
+    #[test]
+    fn upload_words_say_how_upload_ended_when_its_sheet_was_closed() {
+        let two = [
+            PathBuf::from("/data/captures/wartui-2026-12-05-14-30-07.db"),
+            PathBuf::from("/data/captures/wartui-2026-12-04-09-00-00.db"),
+        ];
+        assert_eq!(upload_ended(&[], &[]), TextLine::new("upload finished", Tone::Text));
+        assert_eq!(
+            upload_ended(&[G, G], &[]),
+            TextLine::new("upload: WiGLE failed", Tone::Warning)
+        );
+        assert_eq!(
+            upload_ended(&[], &two),
+            TextLine::new("upload stopped: 2 captures not sent", Tone::Warning)
+        );
+        assert_eq!(
+            upload_ended(&[G, W], &two),
+            TextLine::new("upload: WDGWars and WiGLE failed; 2 captures not sent", Tone::Warning)
+        );
     }
 
     #[test]

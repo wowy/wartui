@@ -222,7 +222,7 @@ fn on_stderr(site: UploadSite) -> impl FnMut(Progress) {
             said = None;
             last_error = None;
         }
-        Progress::Queued { job } => eprintln!("uploaded; WDGWars queued it as job {job}"),
+        Progress::Queued { job, .. } => eprintln!("uploaded; WDGWars queued it as job {job}"),
         Progress::State { job, state } => {
             if said != Some(state) {
                 eprintln!("job {job}: {}", state_name(state));
