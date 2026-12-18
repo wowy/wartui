@@ -7,14 +7,24 @@
 //! the loop's thread.
 //!
 //! **It reads and asks only while a Map is up and `[pager] streets` is not `false`.** Turned off,
-//! it drops what it holds, and the loop deletes the saved tiles ([`cache::clear`]).
+//! it drops what it holds, and the loop deletes the saved tiles ([`clear`]).
+//!
+//! **A save never outlives the clear that follows it.** A fetch runs on its own thread, and may be
+//! past its cancel check as the streets turn off. So the saved tiles have a generation
+//! ([`Writes`]), moved on the loop's thread as they turn off, and a save and a clear each take one
+//! lock: a save from an earlier generation drops its tile, and the first save of a new generation
+//! finishes a clear not yet run before it writes. So no tile from before the switch stays, and none
+//! fetched after a quick off and on is lost to the clear.
 //!
 //! **Only the screen's tiles, nearest its center first** ([`tile::cover`]). One read of the cache
 //! runs at a time, and one fetch beside it: a tile the cache lacks, or one past
 //! [`cache::REFRESH_AGE`], whose saved copy stays drawn until the fetch replaces it. A failure
-//! holds fetches for `FAILED_HOLD`, the territories' minute, so panning with no network asks
-//! nothing of anyone, and the saved tiles stay drawn whatever their age. A Map that waits for its
-//! first position looks at the world's corner, and asks for nothing there.
+//! that reached no host, or the TileJSON's, holds every fetch for `FAILED_HOLD`, the
+//! territories' minute, so panning with no network asks nothing of anyone, and the saved tiles
+//! stay drawn whatever their age. Any other failure, a status or a tile that does not decode,
+//! holds that tile alone for as long, so the screen's other tiles still come; the last
+//! [`FAILED_TILES`] such are remembered. A Map that waits for its first position looks at the
+//! world's corner, and asks for nothing there.
 //!
 //! **The last [`MEMORY_TILES`] tiles stay decoded**, the least recently shown going first. A screen
 //! meets at most four tiles, since they are 512 px at every zoom, so that holds one place's tiles
@@ -33,8 +43,8 @@ pub mod mvt;
 pub mod tile;
 
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime};
 
 use wartui_app::territory::FAILED_HOLD;
@@ -50,11 +60,66 @@ pub const DIR: &str = "streets";
 /// How many decoded tiles stay in memory.
 pub const MEMORY_TILES: usize = 32;
 
+/// How many tiles' own failures are remembered, the oldest going first.
+pub const FAILED_TILES: usize = 64;
+
+/// The saved tiles' generation, which moves as the streets turn off, and the last one cleared
+/// for, under the lock every save and clear takes (the module's `//!`).
+#[derive(Default)]
+pub struct Writes(Mutex<(u64, u64)>);
+
+impl Writes {
+    /// The generation a save asked for now belongs to.
+    fn generation(&self) -> u64 {
+        self.0.lock().map_or(0, |held| held.0)
+    }
+
+    /// The streets turned off: saves asked for before drop their tiles.
+    fn forget(&self) {
+        if let Ok(mut held) = self.0.lock() {
+            held.0 += 1;
+        }
+    }
+
+    /// Run `write` in `dir` for a save of `generation`, after any clear still owed. Returns whether
+    /// it ran: not when the streets have turned off since.
+    fn write(&self, dir: &Path, generation: u64, write: impl FnOnce()) -> bool {
+        let Ok(mut held) = self.0.lock() else { return false };
+        if held.0 != generation {
+            return false;
+        }
+        Self::settle(&mut held, dir);
+        write();
+        true
+    }
+
+    /// Clear `dir` if this generation has not been yet.
+    fn clear(&self, dir: &Path) {
+        if let Ok(mut held) = self.0.lock() {
+            Self::settle(&mut held, dir);
+        }
+    }
+
+    /// Run the clear `held` still owes, if any.
+    fn settle(held: &mut (u64, u64), dir: &Path) {
+        if held.1 != held.0 {
+            clear_now(dir);
+            held.1 = held.0;
+        }
+    }
+}
+
+/// A clear of the saved tiles, owed since the streets turned off. No `Debug`, as nothing here.
+pub struct Clear(Arc<Writes>);
+
 /// A fetch to run for a tile. No `Debug`: it holds the tile.
 pub struct FetchAsk {
     /// The tile.
     pub tile: TileId,
     cancel: Arc<AtomicBool>,
+    /// The saved tiles' guard, and the generation the fetch was asked in.
+    writes: Arc<Writes>,
+    generation: u64,
 }
 
 impl FetchAsk {
@@ -127,6 +192,10 @@ pub struct Streets {
     fetching: Option<(TileId, Arc<AtomicBool>)>,
     /// Fetches wait until then.
     held_until: Option<Instant>,
+    /// Tiles whose own fetch failed, and when, the oldest first.
+    failed: Vec<(TileId, Instant)>,
+    /// The saved tiles' guard.
+    writes: Arc<Writes>,
     /// The last failure logged, so one that repeats is logged once.
     logged: Option<Failure>,
 }
@@ -134,7 +203,7 @@ pub struct Streets {
 impl Streets {
     /// No Map up; streets shown when `on`.
     #[must_use]
-    pub const fn new(on: bool) -> Self {
+    pub fn new(on: bool) -> Self {
         Self {
             on,
             up: false,
@@ -144,21 +213,28 @@ impl Streets {
             reading: None,
             fetching: None,
             held_until: None,
+            failed: Vec::new(),
+            writes: Arc::default(),
             logged: None,
         }
     }
 
-    /// `[pager] streets` is `on` now. Returns whether it just turned off, when the saved tiles go:
-    /// what is in memory goes at once, and a fetch running is canceled.
-    pub fn turn(&mut self, on: bool) -> bool {
+    /// `[pager] streets` is `on` now. Returns the clear owed when it just turned off, to run with
+    /// [`clear`]: what is in memory goes at once, a fetch running is canceled, and no save asked
+    /// for before writes.
+    pub fn turn(&mut self, on: bool) -> Option<Clear> {
         let off = self.on && !on;
         self.on = on;
         if !on {
             self.memory.clear();
             self.missing.clear();
+            self.failed.clear();
             self.cancel();
         }
-        off
+        off.then(|| {
+            self.writes.forget();
+            Clear(Arc::clone(&self.writes))
+        })
     }
 
     /// Whether streets are shown.
@@ -244,20 +320,24 @@ impl Streets {
         if self.held_until.is_some_and(|end| end > now) {
             return None;
         }
-        let tile = self.next_due()?;
+        let tile =
+            self.due_tiles().find(|&tile| self.tile_held(tile).is_none_or(|end| end <= now))?;
         let cancel = Arc::new(AtomicBool::new(false));
         self.fetching = Some((tile, Arc::clone(&cancel)));
-        Some(FetchAsk { tile, cancel })
+        let writes = Arc::clone(&self.writes);
+        Some(FetchAsk { tile, cancel, generation: writes.generation(), writes })
     }
 
     /// The running fetch ended as `fetch`, as of `now`. Returns the failure to log: one not logged
     /// since the last success, in other terms than the last.
     pub fn fetched(&mut self, fetch: Fetch, now: Instant) -> Option<Failure> {
-        let canceled =
-            self.fetching.take().is_none_or(|(_, cancel)| cancel.load(Ordering::Relaxed));
+        let ran = self.fetching.take();
+        let canceled = ran.as_ref().is_none_or(|(_, cancel)| cancel.load(Ordering::Relaxed));
+        let tile_of = ran.map(|(tile, _)| tile);
         match fetch {
             Fetch::Fetched(tile, decoded) => {
                 self.missing.retain(|missing| *missing != tile);
+                self.failed.retain(|(failed, _)| *failed != tile);
                 if self.on {
                     self.keep(tile, decoded, false);
                 }
@@ -270,7 +350,12 @@ impl Streets {
                 if canceled || !self.up {
                     return None;
                 }
-                self.held_until = Some(now + FAILED_HOLD);
+                let everywhere = failure.request == fetch::Request::Metadata
+                    || matches!(failure.why, fetch::Why::Unreached | fetch::Why::TimedOut);
+                match tile_of {
+                    Some(tile) if !everywhere => self.hold_tile(tile, now),
+                    _ => self.held_until = Some(now + FAILED_HOLD),
+                }
                 if self.logged.as_ref() == Some(&failure) {
                     return None;
                 }
@@ -278,8 +363,8 @@ impl Streets {
                 Some(failure)
             }
             Fetch::Stopped => {
-                if !canceled {
-                    self.held_until = Some(now + FAILED_HOLD);
+                if let Some(tile) = tile_of.filter(|_| !canceled) {
+                    self.hold_tile(tile, now);
                 }
                 None
             }
@@ -290,8 +375,19 @@ impl Streets {
     /// is held.
     #[must_use]
     pub fn wake_at(&self) -> Option<Instant> {
-        let ready = self.on && self.up && self.fetching.is_none();
-        if ready && self.next_due().is_some() { self.held_until } else { None }
+        if !self.on || !self.up || self.fetching.is_some() {
+            return None;
+        }
+        // Each due tile is free once both holds on it end; the first such, if all are held.
+        let mut first: Option<Instant> = None;
+        for tile in self.due_tiles() {
+            let free = match (self.held_until, self.tile_held(tile)) {
+                (None, None) => return None,
+                (a, b) => a.max(b)?,
+            };
+            first = Some(first.map_or(free, |first| first.min(free)));
+        }
+        first
     }
 
     /// The decoded tiles `camera`'s screen meets, with where each lies for it.
@@ -309,12 +405,27 @@ impl Streets {
             .collect()
     }
 
-    /// The nearest of the screen's tiles to fetch.
-    fn next_due(&self) -> Option<TileId> {
-        self.cover.iter().map(|placed| placed.tile).find(|tile| {
+    /// The screen's tiles to fetch, the nearest first.
+    fn due_tiles(&self) -> impl Iterator<Item = TileId> + '_ {
+        self.cover.iter().map(|placed| placed.tile).filter(|tile| {
             self.missing.contains(tile)
                 || self.memory.iter().any(|held| held.tile == *tile && held.stale)
         })
+    }
+
+    /// When `tile`'s own failure stops holding it, if one does.
+    fn tile_held(&self, tile: TileId) -> Option<Instant> {
+        self.failed.iter().find(|(failed, _)| *failed == tile).map(|&(_, at)| at + FAILED_HOLD)
+    }
+
+    /// `tile`'s own fetch failed `now`: it waits, and the others do not.
+    fn hold_tile(&mut self, tile: TileId, now: Instant) {
+        self.failed.retain(|(failed, at)| *failed != tile && *at + FAILED_HOLD > now);
+        self.failed.push((tile, now));
+        if self.failed.len() > FAILED_TILES {
+            let over = self.failed.len() - FAILED_TILES;
+            self.failed.drain(..over);
+        }
     }
 
     /// Keep `decoded` as `tile`, the most recently shown, past any copy of it.
@@ -391,9 +502,32 @@ pub fn fetch(dir: &Path, client: &Client, ask: &FetchAsk, now: SystemTime) -> Fe
         }
     };
     if !ask.canceled() {
-        let gzipped = if mvt::is_gzip(&bytes) { Ok(bytes.clone()) } else { cache::gzip(&bytes) };
-        let saved = gzipped.and_then(|gz| cache::save(dir, ask.tile, &gz, now));
-        if let Err(error) = saved {
+        save(dir, ask, &bytes, now);
+    }
+    tracing::debug!(
+        bytes = bytes.len(),
+        fetched_ms,
+        total_ms = began.elapsed().as_millis(),
+        "fetched a street tile"
+    );
+    Fetch::Fetched(ask.tile, decoded)
+}
+
+/// Save `bytes`, `ask`'s tile as fetched, gzipped in `dir` as of `now`, and trim the saved tiles
+/// to [`cache::CAP_BYTES`], unless the streets have turned off since it was asked for: then it
+/// drops the tile and returns `false`. Blocking. A failure is logged by its kind.
+pub fn save(dir: &Path, ask: &FetchAsk, bytes: &[u8], now: SystemTime) -> bool {
+    // An empty tile, a 204, is kept as a gzip stream of nothing, never as an empty file.
+    let gzipped = if mvt::is_gzip(bytes) { Ok(bytes.to_vec()) } else { cache::gzip(bytes) };
+    let gzipped = match gzipped {
+        Ok(gzipped) => gzipped,
+        Err(error) => {
+            tracing::warn!(kind = %error.kind(), "saving a street tile");
+            return false;
+        }
+    };
+    ask.writes.write(dir, ask.generation, || {
+        if let Err(error) = cache::save(dir, ask.tile, &gzipped, now) {
             tracing::warn!(kind = %error.kind(), "saving a street tile");
         }
         match cache::trim(dir, cache::CAP_BYTES) {
@@ -407,18 +541,17 @@ pub fn fetch(dir: &Path, client: &Client, ask: &FetchAsk, now: SystemTime) -> Fe
             Ok(_) => {}
             Err(error) => tracing::warn!(kind = %error.kind(), "trimming the saved streets"),
         }
-    }
-    tracing::debug!(
-        bytes = bytes.len(),
-        fetched_ms,
-        total_ms = began.elapsed().as_millis(),
-        "fetched a street tile"
-    );
-    Fetch::Fetched(ask.tile, decoded)
+    })
 }
 
-/// Delete the saved tiles in `dir`. Blocking. A failure is logged by its kind.
-pub fn clear(dir: &Path) {
+/// Run `clear`: delete the saved tiles in `dir`, unless a save of the new generation already has.
+/// Blocking. A failure is logged by its kind.
+pub fn clear(dir: &Path, clear: &Clear) {
+    clear.0.clear(dir);
+}
+
+/// Delete the saved tiles in `dir` now. A failure is logged by its kind.
+fn clear_now(dir: &Path) {
     match cache::clear(dir) {
         Ok(()) => tracing::info!("the saved streets are deleted"),
         Err(error) => tracing::warn!(kind = %error.kind(), "deleting the saved streets"),

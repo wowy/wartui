@@ -6,8 +6,12 @@
 //! ([`trim`]). A save sets both and a load the access time, explicitly, since a mount's `noatime`
 //! or `relatime` stops the kernel's own access times but not an explicit one.
 //!
-//! **A file is written whole or not at all**: to a `.tmp` beside it, then renamed over it, so a
-//! killed app leaves no half a tile to decode. A stray `.tmp` is removed by the next trim.
+//! **A file is written whole or not at all**: to a `.tmp` beside it, synced to the disk, then
+//! renamed over it, so neither a killed app nor a power cut leaves half a tile to decode. A
+//! stray `.tmp` is removed by the next trim. A file found empty, as a rename that reached the
+//! disk before its data can leave, is missing: it is fetched again. So an empty tile, which the
+//! host answers with a 204, is saved as a gzip stream of nothing, never as an empty file: a cut
+//! file then fails to inflate, and a whole one reads as empty.
 //!
 //! **No path reaches a log.** A tile's path says where the operator was, and `io::Error`'s own
 //! words name none, so callers log an error's kind alone.
@@ -63,6 +67,9 @@ pub fn load(dir: &Path, tile: TileId, now: SystemTime) -> io::Result<Cached> {
     };
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;
+    if bytes.is_empty() {
+        return Ok(Cached::Missing);
+    }
     let fetched = file.metadata()?.modified()?;
     let stale = now.duration_since(fetched).is_ok_and(|age| age > REFRESH_AGE);
     // A file the app cannot mark used still draws; it goes sooner from a full cache.
@@ -82,6 +89,7 @@ pub fn save(dir: &Path, tile: TileId, bytes: &[u8], now: SystemTime) -> io::Resu
     let mut file = File::create(&partial)?;
     file.write_all(bytes)?;
     file.set_times(FileTimes::new().set_accessed(now).set_modified(now))?;
+    file.sync_all()?;
     drop(file);
     fs::rename(&partial, &path)
 }

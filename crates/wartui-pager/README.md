@@ -249,16 +249,17 @@ street tiles, from OpenStreetMap's data.
 - **The saved streets**: the tiles the map has shown stay on the Pager in
   `/root/.local/state/wartui/streets/`, gzipped, up to 100 MB, the phone's default. Past it, the
   tiles shown longest ago go first. A saved tile draws whatever its age; one older than 30 days is
-  asked for again while the network allows, and the saved one draws until then. A failed request
-  waits a minute before the next. With no network, the map draws the saved tiles, and nothing
-  where none is saved.
+  asked for again while the network allows, and the saved one draws until then. A request that
+  reaches no host holds every request for a minute; a tile the host refuses or sends broken waits
+  a minute alone, and the rest still come. With no network, the map draws the saved tiles, and
+  nothing where none is saved.
 - **The log**: each request reaching the network logs one line, `map request: tile from
-  tiles.openfreemap.org` (or `metadata` for the tiles' index, once a day), naming its kind and
-  host and never its tile. A failure logs one line in the same terms, once until a request
-  succeeds.
-- **Attribution**: while streets are on the screen, `(c) OpenStreetMap` shows above the zoom
-  ticks. The data's license asks for the full line, `© OpenFreeMap © OpenMapTiles © OpenStreetMap
-  contributors`.
+  tiles.openfreemap.org` (or `metadata` for the tiles' index, once a day, and a minute after it
+  fails), naming its kind and host and never its tile. A failure logs one line in the same terms,
+  once until a request succeeds.
+- **Attribution**: while streets are on the screen, the map shows the short form above the zoom
+  ticks, `(c) OpenStreetMap`. The full credit the data's license asks for is this one:
+  `© OpenFreeMap © OpenMapTiles © OpenStreetMap contributors`.
 
 | Zoom | Draws |
 |---|---|

@@ -14,12 +14,12 @@ use wartui_pager::map::{
     TERTIARY_ZOOM, WIDE_MINOR_ZOOM, WIDE_ROAD_ZOOM, World, ZOOMS, fill_percent, street_zoom,
 };
 use wartui_pager::screen::{self, Frame, HEIGHT, Item, StreetTrim, WIDTH, palette};
-use wartui_pager::streets::fetch::{Request, Why, host};
+use wartui_pager::streets::fetch::{Request, TILEJSON_AGE, Why, host};
 use wartui_pager::streets::mvt::{self, Geom, Pb};
 use wartui_pager::streets::tile::{Point, road, simplify};
 use wartui_pager::streets::{
-    Client, Failure, Fetch, Kind, MEMORY_TILES, Read, Streets, TileId, cache, cover, decode, fetch,
-    read,
+    Client, FAILED_TILES, Failure, Fetch, Kind, MEMORY_TILES, Read, Streets, TileId, cache, cover,
+    decode, fetch, read, save,
 };
 use wartui_pager::territory::Overlay;
 use wartui_pager::ui::MapScreen;
@@ -413,6 +413,22 @@ fn cover_wraps_column_when_screen_crosses_antimeridian() {
 }
 
 #[test]
+fn cache_reads_empty_file_as_missing_when_a_save_was_cut() {
+    // A power cut can leave the rename on disk and not the data.
+    let dir = tempfile::tempdir().unwrap();
+    let tile = some_tile();
+    let path = cache::path(dir.path(), tile);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, b"").unwrap();
+    assert!(matches!(cache::load(dir.path(), tile, SystemTime::now()), Ok(cache::Cached::Missing)));
+    assert!(matches!(read(dir.path(), tile, SystemTime::now()), Read::Missing(_)));
+    // A gzip stream cut short does not inflate: missing too.
+    let whole = gzipped(&street_tile(1, false));
+    std::fs::write(&path, &whole[..whole.len() / 2]).unwrap();
+    assert!(matches!(read(dir.path(), tile, SystemTime::now()), Read::Missing(_)));
+}
+
+#[test]
 fn cache_trims_least_recently_used_when_past_cap() {
     let dir = tempfile::tempdir().unwrap();
     let base = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
@@ -477,13 +493,13 @@ fn streets_deletes_saved_tiles_when_turned_off() {
     let camera = camera(12);
     let mut streets = streets_read(&saved, &camera, false);
     assert!(!streets.shown(&camera).is_empty());
-    assert!(!streets.turn(true), "still on");
-    assert!(streets.turn(false), "turned off: the saved tiles go");
+    assert!(streets.turn(true).is_none(), "still on");
+    let clear = streets.turn(false).expect("turned off: the saved tiles go");
     assert!(streets.shown(&camera).is_empty(), "and what is in memory");
     assert!(streets.camera(&camera).is_none());
     assert!(streets.due(Instant::now()).is_none());
-    assert!(!streets.turn(false), "already off");
-    wartui_pager::streets::clear(&saved);
+    assert!(streets.turn(false).is_none(), "already off");
+    wartui_pager::streets::clear(&saved, &clear);
     assert!(!saved.exists());
     // Nothing to delete is no failure.
     assert!(cache::clear(&saved).is_ok());
@@ -576,6 +592,76 @@ fn streets_holds_fetches_for_a_minute_when_one_fails() {
     }
     assert!(streets.due(now + Duration::from_secs(30)).is_none());
     assert!(streets.due(now + FAILED_HOLD).is_some());
+}
+
+#[test]
+fn streets_fetches_other_tiles_when_one_tile_fails() {
+    let camera = camera(12);
+    let mut streets = Streets::new(true);
+    streets.open();
+    while let Some(tile) = streets.camera(&camera) {
+        streets.read(Read::Missing(tile));
+    }
+    let now = Instant::now();
+    let first = streets.due(now).expect("a fetch");
+    // The host answers, but not this tile: it alone waits.
+    streets.fetched(Fetch::Failed(failure(Why::Status(404))), now);
+    let next = streets.due(now).expect("the next tile still comes");
+    assert_ne!(zxy(next.tile), zxy(first.tile));
+    streets.fetched(Fetch::Failed(failure(Why::NotATile)), now);
+    let third = streets.due(now).expect("and the next");
+    assert_ne!(zxy(third.tile), zxy(first.tile));
+    assert_ne!(zxy(third.tile), zxy(next.tile));
+    let decoded = decode(&street_tile(1, false), third.tile).unwrap();
+    streets.fetched(Fetch::Fetched(third.tile, decoded), now);
+    // Every other tile failed alike: the first comes back once its minute is up.
+    while let Some(ask) = streets.due(now) {
+        streets.fetched(Fetch::Failed(failure(Why::Status(503))), now);
+        assert_ne!(zxy(ask.tile), zxy(first.tile));
+    }
+    assert_eq!(streets.wake_at(), Some(now + FAILED_HOLD));
+    let again = streets.due(now + FAILED_HOLD).expect("held a minute only");
+    assert_eq!(zxy(again.tile), zxy(first.tile));
+}
+
+#[test]
+fn streets_forgets_oldest_tile_failures_when_too_many_are_held() {
+    let mut streets = Streets::new(true);
+    streets.open();
+    let now = Instant::now();
+    let mut camera = camera(14);
+    let mut first = None;
+    // More tiles fail, each alone, than the overlay remembers.
+    for _ in 0..(FAILED_TILES + 8) {
+        while let Some(tile) = streets.camera(&camera) {
+            streets.read(Read::Missing(tile));
+        }
+        while let Some(ask) = streets.due(now) {
+            first.get_or_insert(ask.tile);
+            streets.fetched(Fetch::Failed(failure(Why::Status(500))), now);
+        }
+        camera.pan(Pan::Right);
+        camera.pan(Pan::Right);
+        camera.pan(Pan::Right);
+    }
+    // The first to fail is forgotten, so it is asked for again at once.
+    let first = first.expect("a failure");
+    let mut back = self::camera(14);
+    back.center = World {
+        x: i64::from(first.x) * first.side() + 1,
+        y: i64::from(first.y) * first.side() + 1,
+    };
+    while let Some(tile) = streets.camera(&back) {
+        streets.read(Read::Missing(tile));
+    }
+    let asked: Vec<_> = std::iter::from_fn(|| {
+        let ask = streets.due(now)?;
+        let tile = ask.tile;
+        streets.fetched(Fetch::Failed(failure(Why::Status(500))), now);
+        Some(zxy(tile))
+    })
+    .collect();
+    assert!(asked.contains(&zxy(first)), "{}", asked.len());
 }
 
 #[test]
@@ -791,6 +877,102 @@ fn fetch_asks_metadata_once_when_template_is_under_a_day_old() {
     assert!(matches!(fetch(dir.path(), &client, &ask, SystemTime::now()), Fetch::Fetched(..)));
     let requests = server.join().unwrap();
     assert_eq!(requests.iter().filter(|r| r.starts_with("GET /planet HTTP")).count(), 1);
+}
+
+#[test]
+fn fetch_holds_tilejson_a_minute_when_its_refresh_fails() {
+    let tile = some_tile();
+    let (base, server) = serve(move |base| {
+        let tile = || ("200 OK", String::new(), street_tile(5, false));
+        vec![
+            ("200 OK", String::new(), tilejson(base)),
+            tile(),
+            // A day on, the TileJSON fails: the old template names the tile.
+            ("503 Service Unavailable", String::new(), Vec::new()),
+            tile(),
+            // Within the minute, tiles alone.
+            tile(),
+            // Past it, the TileJSON is asked for again.
+            ("200 OK", String::new(), tilejson(base)),
+            tile(),
+        ]
+    });
+    let client = Client::new(&base);
+    let start = Instant::now();
+    let day = start + TILEJSON_AGE + Duration::from_secs(1);
+    for now in [start, day, day + Duration::from_secs(30), day + FAILED_HOLD] {
+        assert!(client.tile_at(tile, now).is_ok());
+    }
+    let requests = server.join().unwrap();
+    let planet: Vec<bool> = requests.iter().map(|r| r.starts_with("GET /planet HTTP")).collect();
+    assert_eq!(planet, [true, false, true, false, false, true, false]);
+}
+
+#[test]
+fn fetch_saves_empty_tile_as_gzip_of_nothing_when_host_answers_204() {
+    let camera = camera(13);
+    let (base, server) = serve(move |base| {
+        vec![("200 OK", String::new(), tilejson(base)), ("204 No Content", String::new(), vec![])]
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let (_, ask) = asked(&camera);
+    let outcome = fetch(dir.path(), &Client::new(&base), &ask, SystemTime::now());
+    server.join().unwrap();
+    let Fetch::Fetched(_, decoded) = outcome else { panic!("fetched") };
+    assert!(decoded.is_empty());
+    let saved = std::fs::read(cache::path(dir.path(), ask.tile)).unwrap();
+    assert!(!saved.is_empty() && mvt::is_gzip(&saved), "never an empty file");
+    assert!(matches!(read(dir.path(), ask.tile, SystemTime::now()), Read::Loaded { .. }));
+}
+
+#[test]
+fn fetch_drops_tile_when_streets_turn_off_mid_flight() {
+    // A fetch past its cancel check reaches its save after the streets turned off and the saved
+    // tiles were cleared: the save drops its tile.
+    let camera = camera(13);
+    let dir = tempfile::tempdir().unwrap();
+    let saved = dir.path().join("streets");
+    let (mut streets, ask) = asked(&camera);
+    cache::save(&saved, ask.tile, &gzipped(&street_tile(1, false)), SystemTime::now()).unwrap();
+    let clear = streets.turn(false).expect("turned off");
+    wartui_pager::streets::clear(&saved, &clear);
+    assert!(!save(&saved, &ask, &street_tile(2, false), SystemTime::now()));
+    assert!(!saved.exists(), "nothing written after the clear");
+}
+
+#[test]
+fn fetch_keeps_tile_when_streets_turn_off_and_on_before_clear_runs() {
+    let camera = camera(13);
+    let dir = tempfile::tempdir().unwrap();
+    let saved = dir.path().join("streets");
+    let (mut streets, before) = asked(&camera);
+    cache::save(&saved, before.tile, &gzipped(&street_tile(1, false)), SystemTime::now()).unwrap();
+    // Off, then on again, while the clear has not run yet.
+    let clear = streets.turn(false).expect("turned off");
+    assert!(streets.turn(true).is_none());
+    // The fetch asked for before the switch drops its tile, and reports back.
+    assert!(!save(&saved, &before, &street_tile(3, false), SystemTime::now()));
+    streets.fetched(Fetch::Stopped, Instant::now());
+    let tile = streets.camera(&camera).unwrap();
+    streets.read(Read::Missing(tile));
+    let after = streets.due(Instant::now()).expect("a fetch");
+    // The new fetch saves before the clear runs: the clear owed runs first, and its tile stays.
+    assert!(save(&saved, &after, &street_tile(2, false), SystemTime::now()));
+    wartui_pager::streets::clear(&saved, &clear);
+    assert!(cache::path(&saved, after.tile).exists(), "kept after the late clear");
+    assert_eq!(walk(&saved), 1, "the new tile alone");
+}
+
+/// How many files lie under `dir`.
+fn walk(dir: &Path) -> usize {
+    std::fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .flatten()
+                .map(|entry| if entry.path().is_dir() { walk(&entry.path()) } else { 1 })
+                .sum()
+        })
+        .unwrap_or(0)
 }
 
 #[test]

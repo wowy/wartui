@@ -3,7 +3,8 @@
 //!
 //! **The tiles' address comes from the TileJSON**, `{base}/planet`, whose `tiles` template names a
 //! versioned set. It is kept for [`TILEJSON_AGE`], so a new set is taken up within a day, and an
-//! old template stays in use while a newer one cannot be fetched.
+//! old template stays in use while a newer one cannot be fetched: a failed refresh is not tried
+//! again for `FAILED_HOLD`, so the tiles meanwhile cost one request each, not two.
 //!
 //! **Each request that reaches the network logs one line**, `map request: tile from
 //! tiles.openfreemap.org`, its kind and its host, as the phone's `MapRequestLog` does. A tile's
@@ -18,6 +19,8 @@
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
+
+use wartui_app::territory::FAILED_HOLD;
 
 use super::tile::TileId;
 
@@ -102,7 +105,7 @@ impl std::fmt::Display for Failure {
 pub struct Client {
     base: String,
     agent: ureq::Agent,
-    /// The TileJSON's template, and when it was fetched.
+    /// The TileJSON's template, and when to ask for it again.
     template: Mutex<Option<(String, Instant)>>,
 }
 
@@ -123,7 +126,15 @@ impl Client {
     /// # Errors
     /// A [`Failure`] of the TileJSON or of the tile.
     pub fn tile(&self, tile: TileId) -> Result<(Vec<u8>, String), Failure> {
-        let template = self.template()?;
+        self.tile_at(tile, Instant::now())
+    }
+
+    /// [`Self::tile`] as of `now`, which decides when the TileJSON is asked for again.
+    ///
+    /// # Errors
+    /// A [`Failure`] of the TileJSON or of the tile.
+    pub fn tile_at(&self, tile: TileId, now: Instant) -> Result<(Vec<u8>, String), Failure> {
+        let template = self.template(now)?;
         let url = template
             .replace("{z}", &tile.z.to_string())
             .replace("{x}", &tile.x.to_string())
@@ -132,11 +143,11 @@ impl Client {
         Ok((bytes, host(&url).to_owned()))
     }
 
-    /// The tile template, as kept or fetched now.
-    fn template(&self) -> Result<String, Failure> {
+    /// The tile template as of `now`, as kept or fetched now.
+    fn template(&self, now: Instant) -> Result<String, Failure> {
         let kept = self.template.lock().map(|kept| kept.clone()).unwrap_or(None);
-        if let Some((template, at)) = &kept
-            && at.elapsed() < TILEJSON_AGE
+        if let Some((template, again)) = &kept
+            && now < *again
         {
             return Ok(template.clone());
         }
@@ -148,17 +159,18 @@ impl Client {
                 why: Why::NotTileJson,
             })
         });
-        match (fetched, kept) {
-            (Ok(template), _) => {
-                if let Ok(mut kept) = self.template.lock() {
-                    *kept = Some((template.clone(), Instant::now()));
-                }
-                Ok(template)
+        let (kept, answer) = match (fetched, kept) {
+            (Ok(template), _) => (Some((template.clone(), now + TILEJSON_AGE)), Ok(template)),
+            // A newer one cannot be had: the old one still names tiles, and the TileJSON waits.
+            (Err(_), Some((template, _))) => {
+                (Some((template.clone(), now + FAILED_HOLD)), Ok(template))
             }
-            // A newer one cannot be had: the old one still names tiles.
-            (Err(_), Some((template, _))) => Ok(template),
-            (Err(failure), None) => Err(failure),
+            (Err(failure), None) => (None, Err(failure)),
+        };
+        if let Ok(mut held) = self.template.lock() {
+            *held = kept;
         }
+        answer
     }
 
     /// The body at `url`, logging the request's kind and host as it goes.

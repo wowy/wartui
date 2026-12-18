@@ -1031,10 +1031,10 @@ impl Street {
     /// Follow `[pager] streets`, deleting the saved tiles as it turns off; open the overlay as a
     /// Map comes up and close it as the Map goes; and run the read and the fetch it asks for.
     fn steer(&mut self, ui: &UiState, overlay: &mut Streets) {
-        if overlay.turn(ui.pager_streets)
+        if let Some(clear) = overlay.turn(ui.pager_streets)
             && let Some(dir) = self.dir.clone()
         {
-            tokio::task::spawn_blocking(move || streets::clear(&dir));
+            tokio::task::spawn_blocking(move || streets::clear(&dir, &clear));
         }
         let Screen::Map(map) = &ui.screen else {
             if overlay.is_up() {
