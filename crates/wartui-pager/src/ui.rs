@@ -69,7 +69,8 @@
 //! again with no reading screen ([`UiState::refresh_captures`]), for each site's new last upload:
 //! the list, its cursor and the notice stay until the read is in, and stay as they are if it fails.
 //! One that ends on the reading screen asks for another read, since the one under way may have
-//! missed it.
+//! missed it. A delete's line and an upload's end said while reading are both kept, joined, and
+//! reach Home if B leaves the reading screen first.
 //!
 //! **Home's rows depend on the link**: "Pair device" is there only over Bluetooth ([`home_items`]).
 //! The cursor is the item itself, so a row that appears above it moves nothing. It starts on Start
@@ -1045,7 +1046,22 @@ impl UiState {
     pub fn read_captures(&mut self, cursor: usize, said: Option<String>) -> u64 {
         let ticket = self.next_read();
         self.screen = Screen::ReadingCaptures { cursor, ticket, said };
+        // A notice from before belongs to the screen left; one said while reading, such as an
+        // upload's end, is kept with `said` ([`Self::reading_notice`]).
+        self.notice = None;
         ticket
+    }
+
+    /// What the reading screen leaves to say: a delete's `said` and any notice said while it was
+    /// up, such as an upload's end, joined so neither hides the other. The tone is the notice's
+    /// alone, else a fault, as [`Self::say`] gives a delete's line.
+    fn reading_notice(&mut self, said: Option<String>) -> Option<(String, Tone)> {
+        match (said, self.notice.take()) {
+            (Some(said), Some(notice)) => Some((format!("{said}; {}", notice.text), Tone::Fault)),
+            (Some(said), None) => Some((said, Tone::Fault)),
+            (None, Some(notice)) => Some((notice.text, notice.tone)),
+            (None, None) => None,
+        }
     }
 
     /// The captures may have changed under the list, as an upload ends: the ticket of a read to
@@ -1073,16 +1089,18 @@ impl UiState {
         match &mut self.screen {
             Screen::ReadingCaptures { ticket: waited, cursor, said } if *waited == ticket => {
                 let (cursor, said) = (*cursor, said.take());
+                let line = self.reading_notice(said);
                 match read {
                     Ok(list) => {
                         self.captures(list, cursor);
-                        if let Some(said) = said {
-                            self.say(said, None);
+                        if let Some((text, tone)) = line {
+                            self.say_in(text, None, tone);
                         }
                     }
-                    // Home says what a delete did and why the captures could not be read.
-                    Err(why) => self.home(Some(match said {
-                        Some(said) => format!("{said}; {why}"),
+                    // Home says what a delete did, and an upload's end, and why the captures could
+                    // not be read.
+                    Err(why) => self.home(Some(match line {
+                        Some((text, _)) => format!("{text}; {why}"),
                         None => why,
                     })),
                 }
@@ -1180,10 +1198,17 @@ impl UiState {
                 return Effect::Home;
             }
             (Screen::Summary(_), Buttons::A) => return Effect::OpenCaptures { cursor: 0 },
-            (
-                Screen::Summary(_) | Screen::Captures { .. } | Screen::ReadingCaptures { .. },
-                Buttons::B,
-            ) => {
+            // What a delete did, or an upload's end, still reaches Home.
+            (Screen::ReadingCaptures { said, .. }, Buttons::B) => {
+                let said = said.take();
+                let line = self.reading_notice(said);
+                self.home(None);
+                if let Some((text, tone)) = line {
+                    self.say_in(text, None, tone);
+                }
+                return Effect::Home;
+            }
+            (Screen::Summary(_) | Screen::Captures { .. }, Buttons::B) => {
                 self.home(None);
                 return Effect::Home;
             }

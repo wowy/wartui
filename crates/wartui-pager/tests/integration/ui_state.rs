@@ -688,6 +688,41 @@ fn ui_state_goes_home_with_delete_said_first_when_captures_cannot_be_read_after_
 }
 
 #[test]
+fn ui_state_says_what_delete_did_on_home_when_b_leaves_the_reading_screen() {
+    let mut ui =
+        UiState::at(Screen::ConfirmDelete { list: rows(), what: Deleting::Dbs, cursor: 0 });
+    let ticket = ui.read_captures(CAPTURES_DELETE_DBS, Some("deleted 2 captures".to_owned()));
+    assert_eq!(ui.on_button(Buttons::B, None), Effect::Home);
+    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Wifi });
+    assert_eq!(ui.notice(None), Some("deleted 2 captures"));
+    // The read lands after B, and changes nothing.
+    assert!(!ui.captures_read(ticket, Ok(rows())));
+    assert_eq!(ui.notice(None), Some("deleted 2 captures"));
+}
+
+#[test]
+fn ui_state_keeps_upload_end_beside_delete_said_when_upload_ends_while_reading() {
+    let mut ui =
+        UiState::at(Screen::ConfirmDelete { list: rows(), what: Deleting::Dbs, cursor: 0 });
+    ui.read_captures(CAPTURES_DELETE_DBS, Some("deleted 2 captures".to_owned()));
+    ui.upload_ended(&[UploadSite::Wigle], &[], None);
+    let ticket = ui.refresh_captures().expect("a fresh read");
+    assert!(ui.captures_read(ticket, Ok(rows())));
+    assert!(matches!(ui.screen, Screen::Captures { .. }), "{:?}", ui.screen);
+    assert_eq!(ui.notice_in(None), Some(("deleted 2 captures; upload: WiGLE failed", Tone::Fault)));
+}
+
+#[test]
+fn ui_state_keeps_upload_end_when_it_ends_while_captures_are_read() {
+    let mut ui = UiState::at(Screen::Home { cursor: HomeItem::Wifi });
+    ui.read_captures(0, None);
+    ui.upload_ended(&[], &[], None);
+    let ticket = ui.refresh_captures().expect("a fresh read");
+    assert!(ui.captures_read(ticket, Ok(rows())));
+    assert_eq!(ui.notice_in(None), Some(("upload finished", Tone::Ok)));
+}
+
+#[test]
 fn ui_state_says_what_delete_did_when_captures_are_read_after_it() {
     let mut ui =
         UiState::at(Screen::ConfirmDelete { list: rows(), what: Deleting::Dbs, cursor: 0 });
