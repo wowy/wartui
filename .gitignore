@@ -43,6 +43,9 @@ __pycache__/
 wartui-*.csv
 wartui-*.csv.gz
 
+# The Pager's payload, which `tools/pager/package.sh … dist` writes.
+/dist/
+
 # Wartui log files (for debugging)
 /*.log
 
