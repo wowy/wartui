@@ -86,7 +86,8 @@ private fun PairingAction(
     settings: DeviceSettingsShown,
     onAllowPairing: () -> Unit,
 ) {
-    // Until a phone or computer pairs, the window is open already: the lock line says so.
+    // Until a phone or computer pairs, the window is open already and the lock line says so. The
+    // button keeps its name, and the 2-minute line is left out.
     val text =
         when (val pairing = settings.pairing) {
             PairingShown.Closed -> stringResource(R.string.device_allow_pairing)
@@ -95,7 +96,9 @@ private fun PairingAction(
         }
     BlockButton(text = text, onClick = onAllowPairing, enabled = settings.pairingTakesTap)
     settings.lock?.let { StatusLine(it, maxLines = Int.MAX_VALUE) }
-    StatusLine(stringResource(R.string.device_pairing_explained), KitTone.Hint, maxLines = Int.MAX_VALUE)
+    if (settings.pairingExplained) {
+        StatusLine(stringResource(R.string.device_pairing_explained), KitTone.Hint, maxLines = Int.MAX_VALUE)
+    }
 }
 
 @Composable

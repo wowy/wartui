@@ -24,6 +24,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.CsvSource
+import org.junit.jupiter.params.provider.MethodSource
 import org.mockito.Mock
 import org.mockito.junit.jupiter.MockitoExtension
 import org.mockito.kotlin.any
@@ -549,6 +550,30 @@ class DeviceViewModelTest {
 
             assertEquals(lock, settings?.lock)
             assertEquals(false, settings?.pairingTakesTap)
+        }
+
+    @Test
+    fun `device view model drops pairing explanation when window is open until bonded`() =
+        runTest(dispatcher) {
+            val lock = TextLine("open until a phone or computer pairs", Tone.HINT)
+            val card = bridgeCard(pairing = PairingShown.UntilBonded, pairingLock = lock)
+            val device = viewModel(connected(deviceModel(bridge = card)))
+
+            val settings = settingsOf(device)
+
+            assertEquals(false, settings?.pairingExplained)
+            assertEquals(lock, settings?.lock)
+        }
+
+    @ParameterizedTest
+    @MethodSource("windowsNotUntilBonded")
+    fun `device view model explains pairing when window is not open until bonded`(pairing: PairingShown) =
+        runTest(dispatcher) {
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard(pairing = pairing))))
+
+            val settings = settingsOf(device)
+
+            assertEquals(true, settings?.pairingExplained)
         }
 
     @Test
@@ -1899,5 +1924,11 @@ class DeviceViewModelTest {
                 listOfNotNull("C5".takeIf { strings.split(Regex("[^\\p{L}\\p{N}:_]+")).contains("C5") })
 
         assertEquals(emptyList<String>(), jargon)
+    }
+
+    private companion object {
+        /** Every window but the one open until a pairing, each of which keeps the 2-minute line. */
+        @JvmStatic
+        fun windowsNotUntilBonded(): List<PairingShown> = listOf(PairingShown.Closed, PairingShown.Open(102u))
     }
 }
