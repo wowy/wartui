@@ -21,12 +21,15 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.RegisterExtension
 import racing.deadbear.wartui.core.SettingsRow
+import racing.deadbear.wartui.core.UpdateModel
 import racing.deadbear.wartui.ui.device.DeviceScreen
 import racing.deadbear.wartui.ui.device.DeviceSettingsPage
 import racing.deadbear.wartui.ui.device.NoDeviceActions
 import racing.deadbear.wartui.ui.device.NoPageActions
 import racing.deadbear.wartui.ui.device.SampleConnected
+import racing.deadbear.wartui.ui.device.SampleDeviceStep
 import racing.deadbear.wartui.ui.device.SamplePage
+import racing.deadbear.wartui.ui.device.UsbRow
 import racing.deadbear.wartui.ui.settings.NoSettingsActions
 import racing.deadbear.wartui.ui.settings.SampleSettings
 import racing.deadbear.wartui.ui.settings.SettingsScreen
@@ -36,8 +39,9 @@ import racing.deadbear.wartui.ui.theme.WartuiTheme
 /**
  * The device settings page and the Settings tab on ART, each composed alone from a sample state:
  * the device's rows and its pairing on the page, APPLY and DISCARD floating over it only while a
- * row is staged, BACK and the system back gesture leaving it, and the Settings tab holding only the
- * way there. The rows' values are sample text.
+ * row is staged, BACK and the system back gesture leaving it, the device on USB and an update's
+ * progress over it, and the Settings tab holding only the way there. The rows' values are sample
+ * text.
  */
 @OptIn(ExperimentalTestApi::class)
 class DeviceSettingsPageTest {
@@ -150,6 +154,36 @@ class DeviceSettingsPageTest {
             Espresso.pressBackUnconditionally()
 
             runOnIdle { assertEquals(1, backs) }
+        }
+
+    @Test
+    fun `device tab shows connect on settings page when device is on usb`() =
+        compose.use {
+            var connects = 0
+            val open = SampleConnected.copy(usb = UsbRow.Plugged(refused = false, locked = false), settings = SamplePage)
+            setContent { WartuiTheme { DeviceScreen(state = open, actions = NoDeviceActions.copy(onConnectUsb = { connects++ })) } }
+
+            onNodeWithText(context.getString(R.string.device_settings_title)).performScrollTo()
+            onNodeWithText(context.getString(R.string.device_usb_connect)).performScrollTo().performClick()
+
+            runOnIdle { assertEquals(1, connects) }
+        }
+
+    @Test
+    fun `device tab shows stop on settings page when update runs`() =
+        compose.use {
+            var stops = 0
+            val open =
+                SampleConnected.copy(
+                    update = UpdateModel(offer = null, running = SampleDeviceStep, outcome = null),
+                    settings = SamplePage.copy(dirty = false),
+                )
+            setContent { WartuiTheme { DeviceScreen(state = open, actions = NoDeviceActions.copy(onStopUpdate = { stops++ })) } }
+
+            onNodeWithText(context.getString(R.string.device_settings_title)).performScrollTo()
+            onNodeWithText(context.getString(R.string.device_update_stop)).performScrollTo().performClick()
+
+            runOnIdle { assertEquals(1, stops) }
         }
 
     @Test

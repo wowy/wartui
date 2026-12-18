@@ -127,7 +127,8 @@ fun DeviceScreen(
  * card decides whether it can be open, and a page that outlived the card would set nothing. The
  * system back gesture closes it as BACK does. FORGET ALL PAIRINGS' and the format's confirmations
  * are sheets over it, and the page stays under them. A preview has no window for a sheet, so it
- * draws a confirmation's body along the bottom, over the page.
+ * draws a confirmation's body along the bottom, over the page. The page hides the Connected body,
+ * so it carries that body's boxes that need the operator: the device on USB, and the update's.
  */
 @Composable
 private fun SettingsOpen(
@@ -138,7 +139,11 @@ private fun SettingsOpen(
 ) {
     if (!LocalInspectionMode.current) BackHandler(onBack = actions.settings.onBack)
     Box(modifier = modifier.fillMaxSize()) {
-        DeviceSettingsPage(settings = settings, actions = actions.settings)
+        DeviceSettingsPage(settings = settings, actions = actions.settings) {
+            state.usb?.let { UsbBox(it, actions.onConnectUsb) }
+            state.update.running?.let { UpdateBox(it, actions.onStopUpdate) }
+            state.update.outcome?.let { OutcomeBox(it, actions.onDismissUpdate) }
+        }
         state.confirming?.let { Confirmation(it, actions, Modifier.align(Alignment.BottomCenter)) }
         settings.formatConfirm?.let { line ->
             DestructiveConfirm(
@@ -1123,6 +1128,25 @@ private fun DeviceSettingsOpenPreview() {
     DevicePreview(SampleConnected.copy(settings = SamplePage))
 }
 
+/** The page open while an update runs: its progress and STOP above the locked rows. */
+@Preview(widthDp = 411, heightDp = 1500)
+@Composable
+private fun DeviceSettingsUpdatingPreview() {
+    DevicePreview(updating(SampleDeviceStep).copy(settings = SampleUpdatingPage))
+}
+
+/** The page open with the device on the phone's USB port: CONNECT above the rows. */
+@Preview(widthDp = 411, heightDp = 1500)
+@Composable
+private fun DeviceSettingsUsbPreview() {
+    DevicePreview(
+        SampleConnected.copy(
+            usb = UsbRow.Plugged(refused = false, locked = false),
+            settings = SamplePage.copy(dirty = false),
+        ),
+    )
+}
+
 /** FORMAT SD CARD's confirmation over the page. */
 @Preview(widthDp = 411, heightDp = 1500)
 @Composable
@@ -1235,14 +1259,20 @@ private fun DeviceUpdateDownloadingPreview() {
     DevicePreview(updating(UpdateRunning(step = step, nodes = emptyList(), stopLock = null, device = null, noticeLine = null)))
 }
 
+/** The device's own step of an update, with STOP open. */
+internal val SampleDeviceStep =
+    UpdateRunning(
+        step = line("updating the device", CoreTone.HINT),
+        nodes = emptyList(),
+        stopLock = null,
+        device = updateRow("device", "0.6.0 -> 0.7.0  41%", percent = 41u),
+        noticeLine = "0.6.0 -> 0.7.0  41%",
+    )
+
 @Preview(widthDp = 411, heightDp = 860)
 @Composable
 private fun DeviceUpdateDeviceStepPreview() {
-    val step = line("updating the device", CoreTone.HINT)
-    val device = updateRow("device", "0.6.0 -> 0.7.0  41%", percent = 41u)
-    DevicePreview(
-        updating(UpdateRunning(step = step, nodes = emptyList(), stopLock = null, device = device, noticeLine = "0.6.0 -> 0.7.0  41%")),
-    )
+    DevicePreview(updating(SampleDeviceStep))
 }
 
 @Preview(widthDp = 411, heightDp = 860)

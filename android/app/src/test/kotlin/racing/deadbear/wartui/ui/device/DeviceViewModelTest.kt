@@ -547,6 +547,9 @@ class DeviceViewModelTest {
             val device = viewModel(connected(deviceModel(bridge = bridgeCard())))
 
             assertNull(device.closeSettings())
+            advanceUntilIdle()
+
+            verify(core, never()).send(any())
         }
 
     @Test
@@ -557,6 +560,9 @@ class DeviceViewModelTest {
             device.closeSettings()
 
             assertNull(device.closeSettings())
+            advanceUntilIdle()
+
+            verify(core, times(1)).send(any())
         }
 
     @Test
@@ -590,7 +596,7 @@ class DeviceViewModelTest {
         }
 
     @Test
-    fun `device view model sends nothing when settings open or close with nothing staged`() =
+    fun `device view model discards when settings close with nothing staged`() =
         runTest(dispatcher) {
             val device = viewModel(connected(deviceModel(bridge = bridgeCard())))
 
@@ -598,7 +604,8 @@ class DeviceViewModelTest {
             device.closeSettings()
             advanceUntilIdle()
 
-            verify(core, never()).send(any())
+            verify(core, times(1)).send(WartuiIntent.Settings(SettingsIntent.Discard))
+            verify(core, times(1)).send(any())
         }
 
     @Test

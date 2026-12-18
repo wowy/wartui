@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -71,12 +72,18 @@ data class DeviceSettingsActions(
  *
  * FORGET ALL PAIRINGS shows on every link, drawn as a wipe is: every phone and computer paired with
  * the device must pair again. Its confirmation says what follows over the link held.
+ *
+ * [top] draws above the device's rows. The page stays open across the link's stages and takes the
+ * whole tab, so what needs the operator in those stages, the device on USB with CONNECT and an
+ * update's progress or outcome, shows on it too. The tab fills it, which keeps the page to its own
+ * state.
  */
 @Composable
 fun DeviceSettingsPage(
     settings: DeviceSettingsShown,
     actions: DeviceSettingsActions,
     modifier: Modifier = Modifier,
+    top: @Composable ColumnScope.() -> Unit = {},
 ) {
     // The bar's height as last laid out, so the page's end scrolls clear of it.
     var barHeight by remember { mutableIntStateOf(0) }
@@ -91,6 +98,7 @@ fun DeviceSettingsPage(
                     .padding(bottom = clearance),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            top()
             TitledBox(title = stringResource(R.string.device_settings_title), modifier = Modifier.fillMaxWidth()) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     settings.rows.forEach { ModelRow(it, actions.onNudge, actions.onToggle) }
@@ -269,19 +277,22 @@ private fun DeviceSettingsPageLinkDownPreview() {
     )
 }
 
-@Preview(widthDp = 411, heightDp = 1500)
-@Composable
-private fun DeviceSettingsPageUpdatingPreview() {
-    val running = previewLine("an update is running", Tone.HINT)
-    PagePreview(
+/** The page while an update runs: every row and action locked for it. */
+internal val SampleUpdatingPage =
+    previewLine("an update is running", Tone.HINT).let { running ->
         SamplePage.copy(
             rows = lockedRows("an update is running"),
             canFormatSd = false,
             dirty = false,
             lock = running,
             forgetLock = running,
-        ),
-    )
+        )
+    }
+
+@Preview(widthDp = 411, heightDp = 1500)
+@Composable
+private fun DeviceSettingsPageUpdatingPreview() {
+    PagePreview(SampleUpdatingPage)
 }
 
 @Preview(widthDp = 411, heightDp = 1500)

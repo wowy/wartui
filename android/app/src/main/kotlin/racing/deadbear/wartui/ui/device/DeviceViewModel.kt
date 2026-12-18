@@ -248,10 +248,14 @@ class DeviceViewModel(
     /**
      * BACK, or the phone's back gesture: leaving the page discards what it staged. Returns where
      * the page was opened from, for the shell to go back to, or null when it was not open.
+     *
+     * It sends DISCARD whether or not the model shows a row staged: the core takes intents in
+     * turn, so the model may not yet show a step sent a moment before, and that step would stay
+     * staged for a later APPLY. DISCARD with nothing staged changes nothing.
      */
     fun closeSettings(): SettingsOrigin? {
         val from = local.value.settingsOpen ?: return null
-        if (core.models.value.settings.dirty) sendSettings(SettingsIntent.Discard)
+        sendSettings(SettingsIntent.Discard)
         local.update { it.copy(settingsOpen = null) }
         return from
     }
