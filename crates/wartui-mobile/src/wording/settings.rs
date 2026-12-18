@@ -2,8 +2,9 @@
 //! key's and the excluded list's failed save, and the SD card's format.
 //!
 //! The values, locks and apply notice keep the Pager's words (`crates/wartui-pager/src/wording.rs`)
-//! and the format keeps the terminal's, so an operator who knows one reads the other. The rows'
-//! labels are the phone's own, from its string resources.
+//! and the format's outcome keeps the terminal's, so an operator who knows one reads the other. The
+//! format's confirm asks a question, which the phone's confirm sheet answers with its buttons. The
+//! rows' labels are the phone's own, from its string resources.
 
 use std::fmt::Write as _;
 
@@ -195,10 +196,10 @@ pub(crate) fn dropped(device: Device, rows: bool, format: bool) -> Option<String
     Some(format!("{what}: {why}"))
 }
 
-/// What the format's yes does: `everything on the 29.7 GB card is erased`.
+/// The format confirm's question: `erase everything on the 29.7 GB card?`.
 #[must_use]
 pub fn format_confirm(card_mb: u32) -> String {
-    format!("everything on the {} card is erased", size(card_mb))
+    format!("erase everything on the {} card?", size(card_mb))
 }
 
 /// The device's answer to a format.
@@ -254,6 +255,18 @@ mod tests {
         let warning = |text| TextLine::new(text, Tone::Warning);
         assert_eq!(excluded_not_saved(true), warning("excluded ssids in use for now; not saved"));
         assert_eq!(excluded_not_saved(false), warning("excluded ssids not saved"));
+    }
+
+    #[test]
+    fn format_confirm_asks_to_erase_card_when_card_has_a_size() {
+        for (card_mb, said) in [
+            (30_413, "erase everything on the 29.7 GB card?"),
+            (512, "erase everything on the 512 MB card?"),
+        ] {
+            let line = format_confirm(card_mb);
+            assert_eq!(line, said);
+            assert_eq!(crate::wording::jargon_in(&line), None, "{line}");
+        }
     }
 
     #[test]

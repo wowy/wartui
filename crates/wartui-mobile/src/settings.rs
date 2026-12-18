@@ -224,7 +224,7 @@ impl fmt::Debug for KeysShown {
 pub struct Confirm {
     /// What the yes takes.
     pub ticket: u64,
-    /// What the yes does: `everything on the 29.7 GB card is erased`.
+    /// The question the yes answers: `erase everything on the 29.7 GB card?`.
     pub line: TextLine,
 }
 

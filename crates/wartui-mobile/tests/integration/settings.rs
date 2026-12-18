@@ -272,7 +272,7 @@ async fn app_formats_sd_only_when_ticket_matches() {
     app.send(settings(SettingsIntent::FormatSd)).expect("the app takes it");
     let asked = until(&app, |model| model.settings.sd_format.is_some()).await.value;
     let confirm = asked.settings.sd_format.expect("a confirm");
-    assert!(confirm.line.text.starts_with("everything on the "), "{:?}", confirm.line);
+    assert!(confirm.line.text.starts_with("erase everything on the "), "{:?}", confirm.line);
 
     let stale = SettingsIntent::ConfirmFormatSd { ticket: confirm.ticket + 1 };
     app.send(settings(stale)).expect("the app takes it");
