@@ -18,12 +18,18 @@ import kotlinx.coroutines.launch
 import racing.deadbear.wartui.BuildConfig
 import racing.deadbear.wartui.appcore.AppCore
 import racing.deadbear.wartui.core.AppModel
+import racing.deadbear.wartui.core.BridgeCard
 import racing.deadbear.wartui.core.DeviceIntent
 import racing.deadbear.wartui.core.DeviceModel
 import racing.deadbear.wartui.core.LinkOver
 import racing.deadbear.wartui.core.NodeCard
 import racing.deadbear.wartui.core.Problem
 import racing.deadbear.wartui.core.Remedy
+import racing.deadbear.wartui.core.RowCard
+import racing.deadbear.wartui.core.SettingsGroup
+import racing.deadbear.wartui.core.SettingsIntent
+import racing.deadbear.wartui.core.SettingsModel
+import racing.deadbear.wartui.core.SettingsRow
 import racing.deadbear.wartui.core.Stage
 import racing.deadbear.wartui.core.UpdateOffer
 import racing.deadbear.wartui.core.WartuiIntent
@@ -41,12 +47,19 @@ import racing.deadbear.wartui.platform.usb.UsbState
  *
  * What is shown, locked or worded is the model's, but for the USB row, which is the USB gate's.
  * The ViewModel's own state is which tile is picked, whether the receiver's sky is open, whether
- * the device settings sheet is open, and which confirmation is up, the update's, its stop's and
+ * the device settings page is open, and which confirmation is up, the update's, its stop's and
  * FORGET ALL PAIRINGS' among them: the core has no part in them until the operator acts. Each
  * confirmation closes when the model takes away what it would send, and its YES reads the model
- * again before sending. The settings sheet opens with the link down too, its actions locked by the
- * model, and closes when the stage changes or the card goes. FORGET ALL PAIRINGS closes the sheet
- * as its confirmation opens, since one sheet is up at a time.
+ * again before sending. The settings page opens with the link down too, its actions locked by the
+ * model, and closes only when the card goes. A stage change leaves it open: a fix arriving or a
+ * scan starting must not take the page away mid-edit, and the model locks what the new stage
+ * forbids. FORGET ALL PAIRINGS' confirmation is a sheet over the page, which stays open under it.
+ *
+ * The page's rows are the device's settings, which the core stages ([nudge], [toggle]) until
+ * [applySettings] or [discardSettings]. A tap the model would refuse, a step on a locked row, past
+ * the end of its range or on a phone's row, sends nothing. FORMAT SD CARD is the model's
+ * confirmation, not this ViewModel's: [formatSd] asks the core, which holds the question and its
+ * ticket, and [confirmFormat] reads the ticket at the moment of the yes.
  *
  * Only an operator's action asks for a permission. FIND DEVICES, a tap on a device and a retry
  * ask for Bluetooth through [bluetooth] while it was never asked, after a message saying why, then
@@ -218,23 +231,69 @@ class DeviceViewModel(
 
     fun openPairing() = send(DeviceIntent.OpenPairing)
 
-    /** Open the device settings sheet, while a device is linked and the model gives its card. */
+    /** Open the device settings page, while a device is linked and the model gives its card. */
     fun openSettings() {
         val model = core.models.value
-        if (model.stage.linked() && model.device.bridge != null) local.update { it.copy(settingsAt = model.stage) }
+        if (model.stage.linked() && model.device.bridge != null) local.update { it.copy(settingsOpen = true) }
     }
 
     fun closeSettings() {
-        local.update { it.copy(settingsAt = null) }
+        local.update { it.copy(settingsOpen = false) }
     }
 
-    /**
-     * Ask first: FORGET ALL PAIRINGS takes a tap only while the model gives the card with no lock.
-     * The confirmation takes the settings sheet's place.
-     */
+    /** Step the device's [row] by [delta], while the model has it unlocked and able to move that way. */
+    fun nudge(
+        row: SettingsRow,
+        delta: Byte,
+    ) {
+        val card = deviceRow(row) ?: return
+        val moves =
+            when {
+                delta < 0 -> card.canStepDown
+                delta > 0 -> card.canStepUp
+                else -> false
+            }
+        if (card.lock == null && moves) sendSettings(SettingsIntent.Step(row, delta))
+    }
+
+    /** Flip the device's switch [row], unless the model locks it. A switch flips on a step of 1. */
+    fun toggle(row: SettingsRow) {
+        val card = deviceRow(row) ?: return
+        if (card.lock == null) sendSettings(SettingsIntent.Step(row, 1))
+    }
+
+    /** APPLY: send the staged rows to the device and save them. */
+    fun applySettings() = sendSettings(SettingsIntent.Apply)
+
+    /** DISCARD: drop the staged rows. */
+    fun discardSettings() = sendSettings(SettingsIntent.Discard)
+
+    /** Ask to format the card, while the model allows it. Its confirmation follows; nothing is erased until its yes. */
+    fun formatSd() {
+        if (core.models.value.settings.canFormatSd) sendSettings(SettingsIntent.FormatSd)
+    }
+
+    /** The operator's yes, for the confirmation the model holds now. */
+    fun confirmFormat() {
+        val ticket =
+            core.models.value.settings.sdFormat
+                ?.ticket ?: return
+        sendSettings(SettingsIntent.ConfirmFormatSd(ticket))
+    }
+
+    /** No, or the sheet swiped away. */
+    fun cancelFormat() = sendSettings(SettingsIntent.CancelFormatSd)
+
+    /** The model's card for [row], while it is one of the device's. */
+    private fun deviceRow(row: SettingsRow): RowCard? =
+        core.models.value.settings.rows
+            .firstOrNull { it.row == row }
+            ?.takeIf { it.group.device() }
+
+    /** Ask first: FORGET ALL PAIRINGS takes a tap only while the model gives the card with no lock. */
     fun forgetPairings() {
         val model = core.models.value
-        if (model.device.forgettable()) local.update { it.copy(asked = Asked.ForgetPairings(model.stage), settingsAt = null) }
+        if (model.device.forgettable()) local.update { it.copy(asked = Asked.ForgetPairings(model.stage)) }
     }
 
     fun confirmForgetPairings() {
@@ -370,6 +429,8 @@ class DeviceViewModel(
 
     private fun send(intent: DeviceIntent) = core.send(WartuiIntent.Device(intent))
 
+    private fun sendSettings(intent: SettingsIntent) = core.send(WartuiIntent.Settings(intent))
+
     private companion object {
         const val SIMULATED_NODES: UByte = 14u
     }
@@ -432,8 +493,8 @@ private data class Local(
     val picked: UByte? = null,
     val skyOpen: Boolean = false,
     val asked: Asked? = null,
-    /** The stage the device settings sheet opened at, while it is open. */
-    val settingsAt: Stage? = null,
+    /** The device settings page is open. */
+    val settingsOpen: Boolean = false,
 )
 
 /** The confirmation asked for, by what it acts on. */
@@ -479,10 +540,17 @@ private fun Local.forgetGone(
             is Asked.ForgetPairings -> asked.takeIf { it.at == stage && device.forgettable() }
             null -> null
         }
-    // Keyed on its stage, as an update's confirmation is: a stage passed unseen still closes it.
-    val settingsAt = settingsAt?.takeIf { it == stage && device.bridge != null }
-    return copy(picked = picked?.takeIf(present), asked = asked, settingsAt = settingsAt)
+    // Only the card going closes the page: a stage change while linked leaves it open.
+    val settingsOpen = settingsOpen && stage.linked() && device.bridge != null
+    return copy(picked = picked?.takeIf(present), asked = asked, settingsOpen = settingsOpen)
 }
+
+/** Whether a row of [this] group is one the device keeps, which the device settings page draws. */
+private fun SettingsGroup.device(): Boolean =
+    when (this) {
+        SettingsGroup.BRIDGE -> true
+        SettingsGroup.PHONE -> false
+    }
 
 /** Whether a device is linked at this stage, so the Device tab draws its card. */
 private fun Stage.linked(): Boolean =
@@ -544,14 +612,29 @@ private fun deviceUiState(
                 notes = device.notes,
                 usb = usbRow(usb).takeIf { model.link.kind == LinkOver.USB && usb != UsbState.Attached },
                 confirming = confirming(local.asked, device),
-                settings =
-                    device.bridge
-                        ?.takeIf { local.settingsAt == model.stage }
-                        ?.let { DeviceSettingsShown(it.bonds, it.bondsMax, it.pairing, it.pairingLock, it.pairingOffered, it.forgetLock) },
+                settings = device.bridge?.takeIf { local.settingsOpen }?.let { settingsShown(it, model.settings) },
             )
         }
     }
 }
+
+/** The device settings page, from [card]'s pairing and the device's rows in [settings]. */
+private fun settingsShown(
+    card: BridgeCard,
+    settings: SettingsModel,
+) = DeviceSettingsShown(
+    rows = settings.rows.filter { it.group.device() },
+    sd = settings.sd,
+    canFormatSd = settings.canFormatSd,
+    formatConfirm = settings.sdFormat?.line,
+    dirty = settings.dirty,
+    bonds = card.bonds,
+    bondsMax = card.bondsMax,
+    pairing = card.pairing,
+    lock = card.pairingLock,
+    pairingOffered = card.pairingOffered,
+    forgetLock = card.forgetLock,
+)
 
 /** The confirmation [asked] for, worded from [device], or none once what it acts on is gone. */
 private fun confirming(

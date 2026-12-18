@@ -14,7 +14,6 @@ import kotlinx.coroutines.test.setMain
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
-import org.junit.jupiter.api.Assertions.assertInstanceOf
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
@@ -41,7 +40,6 @@ import racing.deadbear.wartui.appcore.settingsModel
 import racing.deadbear.wartui.appcore.streetsKeepModel
 import racing.deadbear.wartui.appcore.territoryModel
 import racing.deadbear.wartui.core.AppModel
-import racing.deadbear.wartui.core.Confirm
 import racing.deadbear.wartui.core.KeepProgress
 import racing.deadbear.wartui.core.KeepRadius
 import racing.deadbear.wartui.core.KeyName
@@ -132,83 +130,74 @@ class SettingsViewModelTest {
 
     private val fan = rowCard(SettingsRow.FAN)
 
+    private val wait = rowCard(SettingsRow.WAIT_FOR_FIX, SettingsGroup.PHONE, RowKind.Switch(true), "on")
+
     /** One key saved, as the model masks it; the mask is invented. */
     private val wdgwarsSaved = KeysShown(wdgwars = "abc••••••456", wigleName = null, wigleToken = null)
 
-    private val formatAsked = Confirm(ticket = 7UL, line = TextLine("everything on the 29.7 GB card is erased", Tone.WARNING))
-
     @Test
-    fun `settings view model sends step when row is nudged`() =
+    fun `settings view model sends step when phone row is toggled`() =
         runTest(dispatcher) {
-            val settings = viewModel(appModel(settings = settingsModel(rows = listOf(fan))))
+            val settings = viewModel(appModel(settings = settingsModel(rows = listOf(wait))))
 
-            settings.nudge(SettingsRow.FAN, 1)
-            settings.nudge(SettingsRow.FAN, -1)
+            settings.toggle(SettingsRow.WAIT_FOR_FIX)
 
-            sent(SettingsIntent.Step(SettingsRow.FAN, 1))
-            sent(SettingsIntent.Step(SettingsRow.FAN, -1))
+            // A switch flips on a step of 1, whichever way it stands, and the core saves it at once.
+            sent(SettingsIntent.Step(SettingsRow.WAIT_FOR_FIX, 1))
+            notSent(SettingsIntent.Apply)
         }
 
     @Test
-    fun `settings view model does not step when row is locked`() =
+    fun `settings view model does not step when phone row is locked`() =
         runTest(dispatcher) {
-            val locked = rowCard(SettingsRow.FAN, value = "", lock = TextLine("no device", Tone.HINT))
-            val wardriveEsp =
-                rowCard(SettingsRow.WARDRIVE_ESP, kind = RowKind.Switch(false), value = "", lock = TextLine("no device", Tone.HINT))
-            val settings = viewModel(appModel(settings = settingsModel(rows = listOf(locked, wardriveEsp))))
+            val locked =
+                rowCard(SettingsRow.REMEMBER_BRIDGE, SettingsGroup.PHONE, RowKind.Switch(true), "on", lock = TextLine("locked", Tone.HINT))
+            val settings = viewModel(appModel(settings = settingsModel(rows = listOf(locked))))
 
-            settings.nudge(SettingsRow.FAN, 1)
+            settings.toggle(SettingsRow.REMEMBER_BRIDGE)
+
+            verify(core, never()).send(any())
+        }
+
+    @Test
+    fun `settings view model does not step when row is the device's`() =
+        runTest(dispatcher) {
+            // The device's rows are the device settings page's, where a step is staged.
+            val wardriveEsp = rowCard(SettingsRow.WARDRIVE_ESP, kind = RowKind.Switch(true), value = "on")
+            val settings = viewModel(appModel(settings = settingsModel(rows = listOf(wardriveEsp))))
+
             settings.toggle(SettingsRow.WARDRIVE_ESP)
 
             verify(core, never()).send(any())
         }
 
     @Test
-    fun `settings view model does not step when row cannot move that way`() =
+    fun `settings view model shows only phone rows when model gives both groups`() =
         runTest(dispatcher) {
-            val top = rowCard(SettingsRow.FAN, value = "100%", canStepUp = false)
-            val settings = viewModel(appModel(settings = settingsModel(rows = listOf(top))))
-
-            settings.nudge(SettingsRow.FAN, 1)
-            settings.nudge(SettingsRow.FAN, -1)
-
-            notSent(SettingsIntent.Step(SettingsRow.FAN, 1))
-            sent(SettingsIntent.Step(SettingsRow.FAN, -1))
-        }
-
-    @Test
-    fun `settings view model groups rows by phone and bridge`() =
-        runTest(dispatcher) {
-            val wait = rowCard(SettingsRow.WAIT_FOR_FIX, SettingsGroup.PHONE, RowKind.Switch(true), "on")
             val pool = rowCard(SettingsRow.POOL, value = "US")
             val remember = rowCard(SettingsRow.REMEMBER_BRIDGE, SettingsGroup.PHONE, RowKind.Switch(true), "on")
-            val title = TextLine("device 44:C0", Tone.TEXT)
-            val settings = viewModel(appModel(settings = settingsModel(rows = listOf(wait, pool, remember, fan), bridgeTitle = title)))
+            val settings = viewModel(appModel(settings = settingsModel(rows = listOf(wait, pool, remember, fan))))
 
-            val state = settings.uiState.value
-            assertEquals(listOf(wait, remember), state.phoneRows)
-            assertEquals(listOf(pool, fan), state.deviceRows)
-            assertEquals(title, state.deviceTitle)
+            assertEquals(listOf(wait, remember), settings.uiState.value.phoneRows)
         }
 
     @Test
-    fun `settings view model draws a switch when row kind is switch`() =
+    fun `settings view model opens way to device settings when device is linked`() =
         runTest(dispatcher) {
-            val wardriveEsp = rowCard(SettingsRow.WARDRIVE_ESP, kind = RowKind.Switch(true), value = "on")
-            val settings = viewModel(appModel(settings = settingsModel(rows = listOf(wardriveEsp))))
+            val title = TextLine("device 44:C0", Tone.TEXT)
+            val settings = viewModel(appModel(settings = settingsModel(rows = listOf(fan), bridgeTitle = title)))
 
-            val kind =
-                assertInstanceOf(
-                    RowKind.Switch::class.java,
-                    settings.uiState.value.deviceRows
-                        .single()
-                        .kind,
-                )
-            assertEquals(true, kind.on)
+            assertEquals(title, settings.uiState.value.deviceTitle)
+            assertTrue(settings.uiState.value.deviceSettingsOpen)
+        }
 
-            // A switch flips on a step of 1, whichever way it stands.
-            settings.toggle(SettingsRow.WARDRIVE_ESP)
-            sent(SettingsIntent.Step(SettingsRow.WARDRIVE_ESP, 1))
+    @Test
+    fun `settings view model dims way to device settings when no device is linked`() =
+        runTest(dispatcher) {
+            val settings = viewModel(appModel(settings = settingsModel(rows = listOf(fan))))
+
+            assertNull(settings.uiState.value.deviceTitle)
+            assertFalse(settings.uiState.value.deviceSettingsOpen)
         }
 
     @Test
@@ -308,76 +297,6 @@ class SettingsViewModelTest {
                     .toString()
                     .contains(key),
             )
-        }
-
-    @Test
-    fun `settings view model hides format when model cannot format`() =
-        runTest(dispatcher) {
-            val sd = TextLine("SD 29.7 GB, 29.6 GB free", Tone.TEXT)
-            val settings = viewModel(appModel(settings = settingsModel(sd = sd, canFormatSd = true)))
-
-            models.value = appModel(settings = settingsModel(sd = sd, canFormatSd = false))
-            advanceUntilIdle()
-
-            assertFalse(settings.uiState.value.canFormatSd)
-            assertEquals(sd, settings.uiState.value.sd)
-        }
-
-    @Test
-    fun `settings view model shows confirmation when model asks to format`() =
-        runTest(dispatcher) {
-            val settings = viewModel(appModel(settings = settingsModel(canFormatSd = true)))
-
-            settings.formatSd()
-            models.value = appModel(settings = settingsModel(sdFormat = formatAsked))
-            advanceUntilIdle()
-
-            sent(SettingsIntent.FormatSd)
-            assertEquals(formatAsked.line, settings.uiState.value.formatConfirm)
-        }
-
-    @Test
-    fun `settings view model cancels format when sheet is dismissed`() =
-        runTest(dispatcher) {
-            val settings = viewModel(appModel(settings = settingsModel(sdFormat = formatAsked)))
-
-            settings.cancelFormat()
-
-            sent(SettingsIntent.CancelFormatSd)
-            notSent(SettingsIntent.ConfirmFormatSd(formatAsked.ticket))
-        }
-
-    @Test
-    fun `settings view model sends confirm with ticket when format is approved`() =
-        runTest(dispatcher) {
-            val settings = viewModel(appModel(settings = settingsModel(sdFormat = formatAsked)))
-
-            settings.confirmFormat()
-
-            sent(SettingsIntent.ConfirmFormatSd(7UL))
-        }
-
-    @Test
-    fun `settings view model sends nothing when format is approved and no confirmation is up`() =
-        runTest(dispatcher) {
-            // The model closed the confirmation, as the device going does, before the yes landed.
-            val settings = viewModel()
-
-            settings.confirmFormat()
-
-            verify(core, never()).send(any())
-        }
-
-    @Test
-    fun `settings view model sends apply and discard when tapped`() =
-        runTest(dispatcher) {
-            val settings = viewModel(appModel(settings = settingsModel(dirty = true)))
-
-            settings.apply()
-            settings.discard()
-
-            sent(SettingsIntent.Apply)
-            sent(SettingsIntent.Discard)
         }
 
     @Test

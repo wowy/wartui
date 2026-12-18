@@ -23,8 +23,8 @@ import racing.deadbear.wartui.ui.kit.Tab
 
 /**
  * What the shell draws on every tab: the link's line, the notice while the core holds one and the
- * operator has not dismissed it, the Settings tab's mark while it has edits staged
- * ([settingsDirty]), which leaving the tab keeps, and the message saying why location,
+ * operator has not dismissed it, the Device tab's mark while the device settings page has rows
+ * staged ([deviceSettingsDirty]), which leaving the tab keeps, and the message saying why location,
  * notifications or Bluetooth are asked while it is up ([explainingLocation],
  * [explainingNotifications], [explainingBluetooth]).
  */
@@ -32,7 +32,7 @@ import racing.deadbear.wartui.ui.kit.Tab
 data class ShellUiState(
     val link: TextLine,
     val notice: Notice?,
-    val settingsDirty: Boolean,
+    val deviceSettingsDirty: Boolean,
     val explainingLocation: Boolean,
     val explainingNotifications: Boolean,
     val explainingBluetooth: Boolean,
@@ -159,7 +159,7 @@ private fun shellUiState(
 ) = ShellUiState(
     link = model.link.line,
     notice = model.notice?.takeIf { it.id != dismissed },
-    settingsDirty = model.settings.dirty,
+    deviceSettingsDirty = model.settings.dirty,
     explainingLocation = explainingLocation,
     explainingNotifications = explainingNotifications,
     explainingBluetooth = explainingBluetooth,

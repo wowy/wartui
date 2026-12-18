@@ -156,18 +156,18 @@ class ShellViewModelTest {
         }
 
     @Test
-    fun `shell marks settings when model is dirty`() =
+    fun `shell marks device settings when model is dirty`() =
         runTest(dispatcher) {
             val models = MutableStateFlow(appModel())
             whenever(core.models).thenReturn(models)
             val shell =
                 ShellViewModel(core, LocationPrompter(gate, skipped), NotificationPrompter(gate, skipped), BluetoothPrompter(gate, skipped))
-            assertFalse(shell.uiState.value.settingsDirty)
+            assertFalse(shell.uiState.value.deviceSettingsDirty)
 
             models.value = appModel(settings = settingsModel(dirty = true))
             advanceUntilIdle()
 
-            assertTrue(shell.uiState.value.settingsDirty)
+            assertTrue(shell.uiState.value.deviceSettingsDirty)
         }
 
     /** A shell over a phone that never asked for location, with no message skipped. */

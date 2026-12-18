@@ -17,6 +17,7 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertInstanceOf
+import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
@@ -46,10 +47,13 @@ import racing.deadbear.wartui.appcore.forgetConfirmOverBluetooth
 import racing.deadbear.wartui.appcore.nodeCard
 import racing.deadbear.wartui.appcore.problem
 import racing.deadbear.wartui.appcore.receiverCard
+import racing.deadbear.wartui.appcore.rowCard
+import racing.deadbear.wartui.appcore.settingsModel
 import racing.deadbear.wartui.appcore.updateOffer
 import racing.deadbear.wartui.appcore.updateOutcome
 import racing.deadbear.wartui.appcore.updateRunning
 import racing.deadbear.wartui.core.AppModel
+import racing.deadbear.wartui.core.Confirm
 import racing.deadbear.wartui.core.DeviceIntent
 import racing.deadbear.wartui.core.DeviceModel
 import racing.deadbear.wartui.core.LinkModel
@@ -57,6 +61,11 @@ import racing.deadbear.wartui.core.LinkOver
 import racing.deadbear.wartui.core.NearbyBridge
 import racing.deadbear.wartui.core.PairingShown
 import racing.deadbear.wartui.core.Remedy
+import racing.deadbear.wartui.core.RowKind
+import racing.deadbear.wartui.core.SettingsGroup
+import racing.deadbear.wartui.core.SettingsIntent
+import racing.deadbear.wartui.core.SettingsModel
+import racing.deadbear.wartui.core.SettingsRow
 import racing.deadbear.wartui.core.Stage
 import racing.deadbear.wartui.core.TextLine
 import racing.deadbear.wartui.core.Tone
@@ -148,11 +157,23 @@ class DeviceViewModelTest {
     private fun connected(
         device: DeviceModel,
         stage: Stage = Stage.IDLE,
-    ) = appModel(stage = stage, link = LinkModel(LinkOver.BLUETOOTH, up = true, line = TextLine("BT 44:C0 up", Tone.OK)), device = device)
+        settings: SettingsModel = settingsModel(),
+    ) = appModel(
+        stage = stage,
+        link = LinkModel(LinkOver.BLUETOOTH, up = true, line = TextLine("BT 44:C0 up", Tone.OK)),
+        device = device,
+        settings = settings,
+    )
 
     private fun finding(device: DeviceModel) = appModel(stage = Stage.NO_BRIDGE, device = device)
 
     private fun sent(intent: DeviceIntent) = verify(core).send(WartuiIntent.Device(intent))
+
+    private fun sentSettings(intent: SettingsIntent) = verify(core).send(WartuiIntent.Settings(intent))
+
+    private val fan = rowCard(SettingsRow.FAN)
+
+    private val formatAsked = Confirm(ticket = 7UL, line = TextLine("everything on the 29.7 GB card is erased", Tone.WARNING))
 
     private fun DeviceViewModel.connectedState() = assertInstanceOf(DeviceUiState.Connected::class.java, uiState.value)
 
@@ -452,7 +473,7 @@ class DeviceViewModelTest {
             assertEquals(listOf(RemedyButton.TryAgain), device.connectingState().problem?.buttons)
         }
 
-    /** The device settings sheet as it stands, after the gear is tapped. */
+    /** The device settings page as it stands, after the gear is tapped. */
     private fun TestScope.settingsOf(device: DeviceViewModel): DeviceSettingsShown? {
         device.openSettings()
         advanceUntilIdle()
@@ -467,11 +488,26 @@ class DeviceViewModelTest {
 
             val settings = settingsOf(device)
 
-            assertEquals(DeviceSettingsShown(1u, 4u, PairingShown.Closed, lock = null, pairingOffered = true, forgetLock = null), settings)
+            assertEquals(
+                DeviceSettingsShown(
+                    rows = emptyList(),
+                    sd = null,
+                    canFormatSd = false,
+                    formatConfirm = null,
+                    dirty = false,
+                    bonds = 1u,
+                    bondsMax = 4u,
+                    pairing = PairingShown.Closed,
+                    lock = null,
+                    pairingOffered = true,
+                    forgetLock = null,
+                ),
+                settings,
+            )
         }
 
     @Test
-    fun `device view model closes settings when dismissed`() =
+    fun `device view model closes settings when back is tapped`() =
         runTest(dispatcher) {
             val device = viewModel(connected(deviceModel(bridge = bridgeCard())))
             settingsOf(device)
@@ -590,19 +626,19 @@ class DeviceViewModelTest {
         }
 
     @Test
-    fun `device view model closes settings when stage changes`() =
+    fun `device view model keeps settings open when stage changes`() =
         runTest(dispatcher) {
             val device = viewModel(connected(deviceModel(bridge = bridgeCard())))
             settingsOf(device)
 
+            // A fix arriving or a scan starting must not take the page away mid-edit.
+            models.value = connected(deviceModel(bridge = bridgeCard()), Stage.WAITING_FOR_FIX)
+            advanceUntilIdle()
+            assertNotNull(device.connectedState().settings)
+
             models.value = connected(deviceModel(bridge = bridgeCard()), Stage.SCANNING)
             advanceUntilIdle()
-            assertNull(device.connectedState().settings)
-
-            // Back at the stage it opened at, it stays closed.
-            models.value = connected(deviceModel(bridge = bridgeCard()))
-            advanceUntilIdle()
-            assertNull(device.connectedState().settings)
+            assertNotNull(device.connectedState().settings)
         }
 
     @Test
@@ -620,7 +656,191 @@ class DeviceViewModelTest {
             assertNull(device.connectedState().settings)
         }
 
-    /** FORGET ALL PAIRINGS tapped from the settings sheet, which the gear opened. */
+    @Test
+    fun `device view model closes settings when device is disconnected`() =
+        runTest(dispatcher) {
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard())))
+            settingsOf(device)
+
+            models.value = finding(deviceModel())
+            advanceUntilIdle()
+            models.value = connected(deviceModel(bridge = bridgeCard()))
+            advanceUntilIdle()
+
+            assertNull(device.connectedState().settings)
+        }
+
+    @Test
+    fun `device view model opens no settings when card is not given`() =
+        runTest(dispatcher) {
+            val device = viewModel(connected(deviceModel(bridge = null)))
+
+            assertNull(settingsOf(device))
+        }
+
+    @Test
+    fun `device view model shows only device rows in settings`() =
+        runTest(dispatcher) {
+            val wait = rowCard(SettingsRow.WAIT_FOR_FIX, SettingsGroup.PHONE, RowKind.Switch(true), "on")
+            val pool = rowCard(SettingsRow.POOL, value = "US")
+            val sd = TextLine("SD 29.7 GB, 29.6 GB free", Tone.TEXT)
+            val model = settingsModel(rows = listOf(wait, pool, fan), sd = sd, canFormatSd = true, dirty = true)
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard()), settings = model))
+
+            val settings = settingsOf(device)
+
+            assertEquals(listOf(pool, fan), settings?.rows)
+            assertEquals(sd, settings?.sd)
+            assertEquals(true, settings?.canFormatSd)
+            assertEquals(true, settings?.dirty)
+        }
+
+    @Test
+    fun `device view model sends step when device row is nudged or toggled`() =
+        runTest(dispatcher) {
+            val wardriveEsp = rowCard(SettingsRow.WARDRIVE_ESP, kind = RowKind.Switch(false), value = "off")
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard()), settings = settingsModel(rows = listOf(fan, wardriveEsp))))
+            settingsOf(device)
+
+            device.nudge(SettingsRow.FAN, 1)
+            device.nudge(SettingsRow.FAN, -1)
+            device.toggle(SettingsRow.WARDRIVE_ESP)
+
+            sentSettings(SettingsIntent.Step(SettingsRow.FAN, 1))
+            sentSettings(SettingsIntent.Step(SettingsRow.FAN, -1))
+            // A switch flips on a step of 1, whichever way it stands.
+            sentSettings(SettingsIntent.Step(SettingsRow.WARDRIVE_ESP, 1))
+            // Staged: nothing reaches the device until APPLY.
+            verify(core, never()).send(WartuiIntent.Settings(SettingsIntent.Apply))
+        }
+
+    @Test
+    fun `device view model does not step when row is the phone's`() =
+        runTest(dispatcher) {
+            val wait = rowCard(SettingsRow.WAIT_FOR_FIX, SettingsGroup.PHONE, RowKind.Switch(true), "on")
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard()), settings = settingsModel(rows = listOf(wait))))
+
+            device.toggle(SettingsRow.WAIT_FOR_FIX)
+            device.nudge(SettingsRow.WAIT_FOR_FIX, 1)
+            advanceUntilIdle()
+
+            verify(core, never()).send(any())
+        }
+
+    @Test
+    fun `device view model does not step when row cannot move that way`() =
+        runTest(dispatcher) {
+            val top = rowCard(SettingsRow.FAN, value = "100%", canStepUp = false)
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard()), settings = settingsModel(rows = listOf(top))))
+
+            device.nudge(SettingsRow.FAN, 1)
+            device.nudge(SettingsRow.FAN, -1)
+
+            verify(core, never()).send(WartuiIntent.Settings(SettingsIntent.Step(SettingsRow.FAN, 1)))
+            sentSettings(SettingsIntent.Step(SettingsRow.FAN, -1))
+        }
+
+    @ParameterizedTest
+    @CsvSource(
+        "IDLE, false, no device",
+        "UPDATING, true, an update is running",
+    )
+    fun `device view model does not step and shows model reason when row is locked`(
+        stage: Stage,
+        up: Boolean,
+        reason: String,
+    ) = runTest(dispatcher) {
+        val lock = TextLine(reason, Tone.HINT)
+        val locked = rowCard(SettingsRow.FAN, lock = lock, canStepDown = false, canStepUp = false)
+        val wardriveEsp = rowCard(SettingsRow.WARDRIVE_ESP, kind = RowKind.Switch(true), value = "on", lock = lock)
+        val rows = settingsModel(rows = listOf(locked, wardriveEsp))
+        val model = connected(deviceModel(bridge = bridgeCard()), stage, rows).copy(link = link(LinkOver.BLUETOOTH, up))
+        val device = viewModel(model)
+
+        val settings = settingsOf(device)
+        device.nudge(SettingsRow.FAN, 1)
+        device.nudge(SettingsRow.FAN, -1)
+        device.toggle(SettingsRow.WARDRIVE_ESP)
+        advanceUntilIdle()
+
+        assertEquals(listOf(lock, lock), settings?.rows?.map { it.lock })
+        verify(core, never()).send(any())
+    }
+
+    @Test
+    fun `device view model sends apply and discard when tapped`() =
+        runTest(dispatcher) {
+            val device =
+                viewModel(connected(deviceModel(bridge = bridgeCard()), settings = settingsModel(rows = listOf(fan), dirty = true)))
+            settingsOf(device)
+
+            device.applySettings()
+            device.discardSettings()
+
+            sentSettings(SettingsIntent.Apply)
+            sentSettings(SettingsIntent.Discard)
+        }
+
+    @Test
+    fun `device view model asks to format when model can format`() =
+        runTest(dispatcher) {
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard()), settings = settingsModel(canFormatSd = true)))
+            settingsOf(device)
+
+            device.formatSd()
+            models.value = connected(deviceModel(bridge = bridgeCard()), settings = settingsModel(sdFormat = formatAsked))
+            advanceUntilIdle()
+
+            sentSettings(SettingsIntent.FormatSd)
+            assertEquals(formatAsked.line, device.connectedState().settings?.formatConfirm)
+        }
+
+    @Test
+    fun `device view model sends no format when model cannot format`() =
+        runTest(dispatcher) {
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard()), settings = settingsModel(canFormatSd = false)))
+            settingsOf(device)
+
+            device.formatSd()
+            advanceUntilIdle()
+
+            assertEquals(false, device.connectedState().settings?.canFormatSd)
+            verify(core, never()).send(any())
+        }
+
+    @Test
+    fun `device view model sends confirm with ticket when format is approved`() =
+        runTest(dispatcher) {
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard()), settings = settingsModel(sdFormat = formatAsked)))
+
+            device.confirmFormat()
+
+            sentSettings(SettingsIntent.ConfirmFormatSd(7UL))
+        }
+
+    @Test
+    fun `device view model sends nothing when format is approved and no confirmation is up`() =
+        runTest(dispatcher) {
+            // The model closed the confirmation, as the device going does, before the yes landed.
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard())))
+
+            device.confirmFormat()
+
+            verify(core, never()).send(any())
+        }
+
+    @Test
+    fun `device view model cancels format when no is tapped`() =
+        runTest(dispatcher) {
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard()), settings = settingsModel(sdFormat = formatAsked)))
+
+            device.cancelFormat()
+
+            sentSettings(SettingsIntent.CancelFormatSd)
+            verify(core, never()).send(WartuiIntent.Settings(SettingsIntent.ConfirmFormatSd(formatAsked.ticket)))
+        }
+
+    /** FORGET ALL PAIRINGS tapped from the settings page, which the gear opened. */
     private fun TestScope.forgetFromSettings(device: DeviceViewModel) {
         settingsOf(device)
         device.forgetPairings()
@@ -628,14 +848,15 @@ class DeviceViewModelTest {
     }
 
     @Test
-    fun `device view model opens forget confirmation and closes settings when forget all pairings is tapped`() =
+    fun `device view model opens forget confirmation over settings when forget all pairings is tapped`() =
         runTest(dispatcher) {
             val device = viewModel(connected(deviceModel(bridge = bridgeCard())))
 
             forgetFromSettings(device)
 
             assertEquals(Confirming.ForgetPairings(forgetConfirmOverBluetooth), device.connectedState().confirming)
-            assertNull(device.connectedState().settings)
+            // The confirmation is a sheet over the page, which stays open under it.
+            assertNotNull(device.connectedState().settings)
             verify(core, never()).send(any())
         }
 

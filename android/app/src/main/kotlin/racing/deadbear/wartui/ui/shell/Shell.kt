@@ -36,6 +36,7 @@ import racing.deadbear.wartui.ui.captures.CapturesViewModel
 import racing.deadbear.wartui.ui.captures.UploadActions
 import racing.deadbear.wartui.ui.device.DeviceActions
 import racing.deadbear.wartui.ui.device.DeviceScreen
+import racing.deadbear.wartui.ui.device.DeviceSettingsActions
 import racing.deadbear.wartui.ui.device.DeviceViewModel
 import racing.deadbear.wartui.ui.kit.Mark
 import racing.deadbear.wartui.ui.kit.Tab
@@ -107,7 +108,7 @@ fun Shell(
                     selected = selected,
                     onSelect = select,
                     modifier = Modifier.background(colors.raised).navigationBarsPadding(),
-                    marked = if (header.settingsDirty) setOf(Tab.Settings) else emptySet(),
+                    marked = if (header.deviceSettingsDirty) setOf(Tab.Device) else emptySet(),
                 )
             },
             containerColor = colors.ground,
@@ -147,6 +148,12 @@ fun Shell(
                 composable(Tab.Settings.name) {
                     SettingsRoute(
                         settings,
+                        // The page is the Device tab's own state: open it, then show the tab.
+                        onOpenDeviceSettings =
+                            dropUnlessResumed {
+                                device.openSettings()
+                                open(Tab.Device)
+                            },
                         pages =
                             SettingsPages(
                                 map = dropUnlessResumed { navController.navigate(SETTINGS_MAP) },
@@ -294,10 +301,20 @@ private fun DeviceRoute(device: DeviceViewModel) {
                 onConnectUsb = device::connectUsb,
                 onSimulate = device::simulate,
                 onCancel = device::cancel,
-                onOpenPairing = device::openPairing,
                 onOpenSettings = device::openSettings,
-                onCloseSettings = device::closeSettings,
-                onForgetPairings = device::forgetPairings,
+                settings =
+                    DeviceSettingsActions(
+                        onNudge = device::nudge,
+                        onToggle = device::toggle,
+                        onApply = device::applySettings,
+                        onDiscard = device::discardSettings,
+                        onFormatSd = device::formatSd,
+                        onConfirmFormat = device::confirmFormat,
+                        onCancelFormat = device::cancelFormat,
+                        onAllowPairing = device::openPairing,
+                        onForgetPairings = device::forgetPairings,
+                        onBack = device::closeSettings,
+                    ),
                 onConfirmForgetPairings = device::confirmForgetPairings,
                 onPickTile = device::pickTile,
                 onPowerCycle = device::powerCycle,
@@ -416,6 +433,7 @@ private class SettingsPages(
 @Composable
 private fun SettingsRoute(
     settings: SettingsViewModel,
+    onOpenDeviceSettings: () -> Unit,
     pages: SettingsPages,
 ) {
     val state by settings.uiState.collectAsStateWithLifecycle()
@@ -425,7 +443,6 @@ private fun SettingsRoute(
         state = state,
         actions =
             SettingsActions(
-                onNudge = settings::nudge,
                 onToggle = settings::toggle,
                 onKeepScreenOn = settings::setKeepScreenOn,
                 onVibrate = settings::setVibrate,
@@ -438,11 +455,7 @@ private fun SettingsRoute(
                 onOpenKeys = pages.keys,
                 onOpenExcluded = pages.excluded,
                 onOpenLicenses = pages.licenses,
-                onFormatSd = settings::formatSd,
-                onConfirmFormat = settings::confirmFormat,
-                onCancelFormat = settings::cancelFormat,
-                onApply = settings::apply,
-                onDiscard = settings::discard,
+                onOpenDeviceSettings = onOpenDeviceSettings,
                 onShowSkippedMessages = settings::showSkippedMessages,
             ),
     )

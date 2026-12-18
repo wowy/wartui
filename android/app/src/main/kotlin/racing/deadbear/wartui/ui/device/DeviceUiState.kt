@@ -6,6 +6,7 @@ import racing.deadbear.wartui.core.NearbyBridge
 import racing.deadbear.wartui.core.NodeCard
 import racing.deadbear.wartui.core.PairingShown
 import racing.deadbear.wartui.core.ReceiverCard
+import racing.deadbear.wartui.core.RowCard
 import racing.deadbear.wartui.core.TextLine
 import racing.deadbear.wartui.core.UpdateModel
 import racing.deadbear.wartui.core.UpdateOffer
@@ -66,7 +67,8 @@ sealed interface DeviceUiState {
      * [confirming] are the ViewModel's own state. [usb] is the device on the port while the link is
      * over USB and has lost it. CONNECT attaches it, and the link finds it by itself. [update] is
      * the model's UPDATE as it stands: its offer, the update running and the last one's outcome.
-     * [settings] is the device settings sheet while it is open, read from the model's card.
+     * [settings] is the device settings page while it is open, read from the model's card and its
+     * settings: the tab draws it in place of the rest.
      */
     data class Connected(
         val card: BridgeCard?,
@@ -85,14 +87,28 @@ sealed interface DeviceUiState {
 }
 
 /**
- * The device settings sheet: the bonds the device holds, ALLOW A NEW PAIRING with the model's
- * [lock] on it, and FORGET ALL PAIRINGS with the model's [forgetLock]. The button reads the
- * window's countdown while [pairing] is open, and [pairingExplained] drops the 2-minute line while
- * it is open until a pairing. [pairingOffered] is the model's: whether this phone's link lets it
- * open the window at all. FORGET ALL PAIRINGS shows on every link.
+ * The device settings page: every setting the device keeps, in one place.
+ *
+ * [rows] are the model's rows in the device's group, as the model orders them, each with the
+ * model's lock: `no device` with the link down, or the update's while one runs. Their steps are
+ * staged in the core until APPLY or DISCARD, which take a tap while [dirty]. [sd] is the card's
+ * line, FORMAT SD CARD shows while [canFormatSd], and [formatConfirm] is the format
+ * confirmation's line while the model holds it up. The ticket its yes takes is not here: it is the
+ * model's at the moment of the yes.
+ *
+ * Then pairing: the bonds the device holds, ALLOW A NEW PAIRING with the model's [lock] on it, and
+ * FORGET ALL PAIRINGS with the model's [forgetLock]. The button reads the window's countdown while
+ * [pairing] is open, and [pairingExplained] drops the 2-minute line while it is open until a
+ * pairing. [pairingOffered] is the model's: whether this phone's link lets it open the window at
+ * all. FORGET ALL PAIRINGS shows on every link.
  */
 @Immutable
 data class DeviceSettingsShown(
+    val rows: List<RowCard>,
+    val sd: TextLine?,
+    val canFormatSd: Boolean,
+    val formatConfirm: TextLine?,
+    val dirty: Boolean,
     val bonds: UByte,
     val bondsMax: UByte,
     val pairing: PairingShown,
@@ -104,7 +120,7 @@ data class DeviceSettingsShown(
     val pairingTakesTap: Boolean get() = pairingOffered && pairing == PairingShown.Closed && lock == null
 
     /**
-     * Whether the sheet explains the 2-minute window. Until a pairing, the window is open already
+     * Whether the page explains the 2-minute window. Until a pairing, the window is open already
      * and the model's [lock] says so; the 2-minute line would contradict it.
      */
     val pairingExplained: Boolean

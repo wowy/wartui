@@ -42,18 +42,18 @@ import racing.deadbear.wartui.source.ScanThrottle
  * The Settings tab's state, from the app core's model and the phone's own preferences, and its
  * taps, as intents.
  *
- * The staged edits live in the app core, so leaving the tab or the app loses none of them. This
- * ViewModel keeps one thing of its own: which key CLEAR's confirmation asks about, since the core
- * saves a key the moment it hears of it and so holds no confirmation for one. A tap the model
- * would refuse, a step on a locked row or past the end of its range, CLEAR on a key not saved,
- * sends nothing.
+ * Every row here takes effect at once: the core saves a phone row, a key and the excluded list the
+ * moment it hears of them, so the tab has no APPLY. The device's rows, which the core stages, are
+ * the device settings page's, on the Device tab ([racing.deadbear.wartui.ui.device.DeviceViewModel]).
+ * This ViewModel keeps one thing of its own: which key CLEAR's confirmation asks about, since the
+ * core holds no confirmation for one. A tap the model would refuse, a flip of a locked row or of a
+ * device's row, CLEAR on a key not saved, sends nothing.
  *
  * A key's text passes through [setKey] to the core, which saves it at once, and is kept nowhere
  * here. No intent, model or state is logged or turned into a string: the binding's `SetKey` prints
  * its text, and the model's keys print masked.
  *
- * The phone's own preferences take effect at once: APPLY and DISCARD settle the core's staged
- * edits, not these. The saved streets are the phone's too: the map page reads their size from
+ * The phone's own preferences take effect at once too. The saved streets are the phone's too: the map page reads their size from
  * [tiles], which no model carries, and its CLEAR deletes them with no notice of the tab's own.
  * The page also asks [keeper] to read what the phone holds of the kept streets, which the core
  * words in the streets model.
@@ -114,25 +114,18 @@ class SettingsViewModel(
             ),
         )
 
-    /** Step [row] by [delta], while the model has it unlocked and able to move that way. */
-    fun nudge(
-        row: SettingsRow,
-        delta: Byte,
-    ) {
-        val card = card(row) ?: return
-        val moves =
-            when {
-                delta < 0 -> card.canStepDown
-                delta > 0 -> card.canStepUp
-                else -> false
-            }
-        if (card.lock == null && moves) send(SettingsIntent.Step(row, delta))
-    }
-
-    /** Flip the switch [row], unless the model locks it. */
+    /**
+     * Flip the phone's switch [row], unless the model locks it. A device's row is the device
+     * settings page's, where its step is staged.
+     */
     fun toggle(row: SettingsRow) {
         val card = card(row) ?: return
-        if (card.lock == null) send(SettingsIntent.Step(row, 1))
+        val phone =
+            when (card.group) {
+                SettingsGroup.PHONE -> true
+                SettingsGroup.BRIDGE -> false
+            }
+        if (phone && card.lock == null) send(SettingsIntent.Step(row, 1))
     }
 
     /** Save [key] as [text]. Blank text sends nothing: the core reads empty text as a clear. */
@@ -168,24 +161,6 @@ class SettingsViewModel(
      * reflects the first matches nothing, and a removal the core refuses can be tapped again.
      */
     fun removeExcluded(ssid: String) = send(SettingsIntent.RemoveExcluded(ssid))
-
-    fun apply() = send(SettingsIntent.Apply)
-
-    fun discard() = send(SettingsIntent.Discard)
-
-    /** Ask to format the card. The model's confirmation follows; nothing is erased until its yes. */
-    fun formatSd() = send(SettingsIntent.FormatSd)
-
-    /** The operator's yes, for the confirmation the model holds now. */
-    fun confirmFormat() {
-        val ticket =
-            core.models.value.settings.sdFormat
-                ?.ticket ?: return
-        send(SettingsIntent.ConfirmFormatSd(ticket))
-    }
-
-    /** No, or the sheet swiped away. */
-    fun cancelFormat() = send(SettingsIntent.CancelFormatSd)
 
     fun setKeepScreenOn(on: Boolean) = updatePrefs { it.copy(keepScreenOn = on) }
 
@@ -370,8 +345,8 @@ private fun settingsUiState(
     map: MapPageState,
     keeps: Pair<TerritoryModel, StreetsKeepModel>,
 ): SettingsUiState {
-    val (phone, device) =
-        settings.rows.partition { card ->
+    val phone =
+        settings.rows.filter { card ->
             when (card.group) {
                 SettingsGroup.PHONE -> true
                 SettingsGroup.BRIDGE -> false
@@ -379,17 +354,12 @@ private fun settingsUiState(
         }
     return SettingsUiState(
         phoneRows = phone,
-        deviceRows = device,
         deviceTitle = settings.bridgeTitle,
         prefs = own.prefs,
         keys = settings.keys,
         clearConfirm = clearConfirm,
         excluded = settings.excluded,
         excludedRefusal = settings.excludedRefusal,
-        dirty = settings.dirty,
-        sd = settings.sd,
-        canFormatSd = settings.canFormatSd,
-        formatConfirm = settings.sdFormat?.line,
         map = map,
         territory = keeps.first,
         streets = keeps.second,

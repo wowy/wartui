@@ -97,6 +97,6 @@ private fun Tab.label(): Int =
 private fun TabBarPreview() {
     PreviewFrame {
         TabBar(selected = Tab.Scan, onSelect = {})
-        TabBar(selected = Tab.Settings, onSelect = {}, marked = setOf(Tab.Settings))
+        TabBar(selected = Tab.Device, onSelect = {}, marked = setOf(Tab.Device))
     }
 }
