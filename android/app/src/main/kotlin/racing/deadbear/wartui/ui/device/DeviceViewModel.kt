@@ -58,12 +58,13 @@ import racing.deadbear.wartui.platform.usb.UsbState
  * The page's rows are the device's settings, which the core stages ([nudge], [toggle]) until
  * [applySettings] or [discardSettings]. Leaving the page with BACK or the phone's back gesture
  * ([closeSettings]) discards them: the operator left without APPLY, and rows left staged would
- * surprise them on the next visit, ready for an APPLY meant for another row. The page closing
- * because the card went sends nothing, since the core drops the staged rows itself. A tap the
- * model would refuse, a step on a locked row, past the end of its range or on a phone's row, sends
- * nothing. FORMAT SD CARD is the model's confirmation, not this ViewModel's: [formatSd] asks the
- * core, which holds the question and its ticket, and [confirmFormat] reads the ticket at the
- * moment of the yes.
+ * surprise them on the next visit, ready for an APPLY meant for another row. The page keeps where
+ * it was opened from ([SettingsOrigin]), and [closeSettings] returns it so the shell can go back
+ * there; which tab that is stays the shell's. The page closing because the card went sends
+ * nothing, since the core drops the staged rows itself. A tap the model would refuse, a step on a
+ * locked row, past the end of its range or on a phone's row, sends nothing. FORMAT SD CARD is the
+ * model's confirmation, not this ViewModel's: [formatSd] asks the core, which holds the question
+ * and its ticket, and [confirmFormat] reads the ticket at the moment of the yes.
  *
  * Only an operator's action asks for a permission. FIND DEVICES, a tap on a device and a retry
  * ask for Bluetooth through [bluetooth] while it was never asked, after a message saying why, then
@@ -235,16 +236,24 @@ class DeviceViewModel(
 
     fun openPairing() = send(DeviceIntent.OpenPairing)
 
-    /** Open the device settings page, while a device is linked and the model gives its card. */
-    fun openSettings() {
+    /**
+     * Open the device settings page, while a device is linked and the model gives its card. The
+     * page remembers [from], so leaving it can return the operator there.
+     */
+    fun openSettings(from: SettingsOrigin = SettingsOrigin.Card) {
         val model = core.models.value
-        if (model.stage.linked() && model.device.bridge != null) local.update { it.copy(settingsOpen = true) }
+        if (model.stage.linked() && model.device.bridge != null) local.update { it.copy(settingsOpen = from) }
     }
 
-    /** BACK, or the phone's back gesture: leaving the page discards what it staged. */
-    fun closeSettings() {
+    /**
+     * BACK, or the phone's back gesture: leaving the page discards what it staged. Returns where
+     * the page was opened from, for the shell to go back to, or null when it was not open.
+     */
+    fun closeSettings(): SettingsOrigin? {
+        val from = local.value.settingsOpen ?: return null
         if (core.models.value.settings.dirty) sendSettings(SettingsIntent.Discard)
-        local.update { it.copy(settingsOpen = false) }
+        local.update { it.copy(settingsOpen = null) }
+        return from
     }
 
     /** Step the device's [row] by [delta], while the model has it unlocked and able to move that way. */
@@ -499,8 +508,8 @@ private data class Local(
     val picked: UByte? = null,
     val skyOpen: Boolean = false,
     val asked: Asked? = null,
-    /** The device settings page is open. */
-    val settingsOpen: Boolean = false,
+    /** Where the device settings page was opened from, while it is open. */
+    val settingsOpen: SettingsOrigin? = null,
 )
 
 /** The confirmation asked for, by what it acts on. */
@@ -547,7 +556,7 @@ private fun Local.forgetGone(
             null -> null
         }
     // Only the card going closes the page: a stage change while linked leaves it open.
-    val settingsOpen = settingsOpen && stage.linked() && device.bridge != null
+    val settingsOpen = settingsOpen?.takeIf { stage.linked() && device.bridge != null }
     return copy(picked = picked?.takeIf(present), asked = asked, settingsOpen = settingsOpen)
 }
 
@@ -618,7 +627,7 @@ private fun deviceUiState(
                 notes = device.notes,
                 usb = usbRow(usb).takeIf { model.link.kind == LinkOver.USB && usb != UsbState.Attached },
                 confirming = confirming(local.asked, device),
-                settings = device.bridge?.takeIf { local.settingsOpen }?.let { settingsShown(it, model.settings) },
+                settings = device.bridge?.takeIf { local.settingsOpen != null }?.let { settingsShown(it, model.settings) },
             )
         }
     }

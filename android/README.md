@@ -220,7 +220,9 @@ terminal's manual has the rule
 
 The device's rows are staged on the device settings page. Once a row moves, APPLY and DISCARD float
 over the bottom of the page: APPLY sends and saves the staged rows, DISCARD drops them, and the two
-go once nothing is staged. Leaving the page with BACK or the phone's back gesture discards them.
+go once nothing is staged. Leaving the page with BACK or the phone's back gesture discards them
+and returns to where the page was opened from: the Device tab, or the Settings tab when its
+`device settings` row opened it.
 Switching tabs leaves the page open and the rows staged, and while any are staged the Device tab
 reads `Device*`, whichever tab is open. Every row on the Settings tab, `wait for gps` and `remember
 device` included, the API keys and the excluded SSIDs take effect at once.

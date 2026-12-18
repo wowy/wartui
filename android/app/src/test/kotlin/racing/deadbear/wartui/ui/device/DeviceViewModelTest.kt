@@ -519,6 +519,77 @@ class DeviceViewModelTest {
         }
 
     @Test
+    fun `device view model returns card when settings opened from gear close`() =
+        runTest(dispatcher) {
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard())))
+            settingsOf(device)
+
+            assertEquals(SettingsOrigin.Card, device.closeSettings())
+        }
+
+    @Test
+    fun `device view model returns settings tab when settings opened from settings tab close`() =
+        runTest(dispatcher) {
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard())))
+            device.openSettings(SettingsOrigin.SettingsTab)
+            advanceUntilIdle()
+            assertNotNull(device.connectedState().settings)
+
+            assertEquals(SettingsOrigin.SettingsTab, device.closeSettings())
+            advanceUntilIdle()
+
+            assertNull(device.connectedState().settings)
+        }
+
+    @Test
+    fun `device view model returns no origin when settings close while not open`() =
+        runTest(dispatcher) {
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard())))
+
+            assertNull(device.closeSettings())
+        }
+
+    @Test
+    fun `device view model returns no origin when settings close a second time`() =
+        runTest(dispatcher) {
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard())))
+            device.openSettings(SettingsOrigin.SettingsTab)
+            device.closeSettings()
+
+            assertNull(device.closeSettings())
+        }
+
+    @Test
+    fun `device view model returns no origin when settings close after card goes`() =
+        runTest(dispatcher) {
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard())))
+            device.openSettings(SettingsOrigin.SettingsTab)
+            advanceUntilIdle()
+
+            models.value = connected(deviceModel(bridge = null))
+            advanceUntilIdle()
+            models.value = connected(deviceModel(bridge = bridgeCard()))
+            advanceUntilIdle()
+
+            assertNull(device.connectedState().settings)
+            assertNull(device.closeSettings())
+        }
+
+    @Test
+    fun `device view model discards when settings opened from settings tab close with rows staged`() =
+        runTest(dispatcher) {
+            val staged = settingsModel(rows = listOf(fan), dirty = true)
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard()), settings = staged))
+            device.openSettings(SettingsOrigin.SettingsTab)
+
+            device.closeSettings()
+            advanceUntilIdle()
+
+            verify(core, times(1)).send(WartuiIntent.Settings(SettingsIntent.Discard))
+            verify(core, times(1)).send(any())
+        }
+
+    @Test
     fun `device view model sends nothing when settings open or close with nothing staged`() =
         runTest(dispatcher) {
             val device = viewModel(connected(deviceModel(bridge = bridgeCard())))

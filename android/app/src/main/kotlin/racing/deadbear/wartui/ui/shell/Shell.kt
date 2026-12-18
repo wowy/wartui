@@ -38,6 +38,7 @@ import racing.deadbear.wartui.ui.device.DeviceActions
 import racing.deadbear.wartui.ui.device.DeviceScreen
 import racing.deadbear.wartui.ui.device.DeviceSettingsActions
 import racing.deadbear.wartui.ui.device.DeviceViewModel
+import racing.deadbear.wartui.ui.device.SettingsOrigin
 import racing.deadbear.wartui.ui.kit.Mark
 import racing.deadbear.wartui.ui.kit.Tab
 import racing.deadbear.wartui.ui.kit.TabBar
@@ -119,7 +120,7 @@ fun Shell(
                 startDestination = start.name,
                 modifier = Modifier.padding(padding),
             ) {
-                composable(Tab.Device.name) { DeviceRoute(device) }
+                composable(Tab.Device.name) { DeviceRoute(device, onReturnToSettings = { open(Tab.Settings) }) }
                 composable(Tab.Scan.name) { ScanRoute(scan, onOpenDevice = { open(Tab.Device) }) }
                 composable(Tab.Map.name) {
                     MapRoute(
@@ -149,9 +150,10 @@ fun Shell(
                     SettingsRoute(
                         settings,
                         // The page is the Device tab's own state: open it, then show the tab.
+                        // Leaving the page comes back here.
                         onOpenDeviceSettings =
                             dropUnlessResumed {
-                                device.openSettings()
+                                device.openSettings(SettingsOrigin.SettingsTab)
                                 open(Tab.Device)
                             },
                         pages =
@@ -281,9 +283,16 @@ private fun ScanRoute(
     )
 }
 
-/** The sky is shown only while on screen: leaving the tab or the app closes it. */
+/**
+ * The sky is shown only while on screen: leaving the tab or the app closes it. Leaving the device
+ * settings page returns to where it was opened from: [onReturnToSettings] when that was the
+ * Settings tab, and the Device tab otherwise, which is already shown.
+ */
 @Composable
-private fun DeviceRoute(device: DeviceViewModel) {
+private fun DeviceRoute(
+    device: DeviceViewModel,
+    onReturnToSettings: () -> Unit,
+) {
     val state by device.uiState.collectAsStateWithLifecycle()
     // A rotation stops the activity and disposes this route, but the tab stays on screen, so the
     // sky stays open through one.
@@ -313,7 +322,7 @@ private fun DeviceRoute(device: DeviceViewModel) {
                         onCancelFormat = device::cancelFormat,
                         onAllowPairing = device::openPairing,
                         onForgetPairings = device::forgetPairings,
-                        onBack = device::closeSettings,
+                        onBack = { if (device.closeSettings() == SettingsOrigin.SettingsTab) onReturnToSettings() },
                     ),
                 onConfirmForgetPairings = device::confirmForgetPairings,
                 onPickTile = device::pickTile,
