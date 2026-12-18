@@ -66,6 +66,8 @@
 
 pub mod ble;
 mod gate;
+#[cfg(test)]
+mod log_capture;
 pub mod pace;
 pub mod pairer;
 pub mod pipe;

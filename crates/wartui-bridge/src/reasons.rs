@@ -8,7 +8,8 @@
 //! they carry the stack's terms, and on a phone some give a device's full address. So each
 //! transport words a failure by where it happened, here, and logs the stack's words beside that
 //! line ([`TransportError::said`]; `ble.rs` and `serial.rs` carry them to the log apart from the
-//! reason). [`stack_words_in`] is what the rule refuses, for every crate's wording tests.
+//! reason, and name the cause there too, for a front end whose remedy is not the reason's).
+//! [`stack_words_in`] is what the rule refuses, for every crate's wording tests.
 //! [`desktop_words_in`] finds a remedy only a desktop has, for a front end that has none.
 //!
 //! [`samples`] gives one instance of every line, the [`TransportError`]s' included, so a front
