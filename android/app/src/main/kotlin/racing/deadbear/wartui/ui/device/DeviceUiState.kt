@@ -87,8 +87,9 @@ sealed interface DeviceUiState {
 /**
  * The device settings sheet: the bonds the device holds, ALLOW A NEW PAIRING with the model's
  * [lock] on it, and FORGET ALL PAIRINGS with the model's [forgetLock]. The button reads the
- * window's countdown while [pairing] is open. [pairingOffered] is the model's: whether this phone's
- * link lets it open the window at all. FORGET ALL PAIRINGS shows on every link.
+ * window's countdown while [pairing] is open, and [pairingExplained] drops the 2-minute line while
+ * it is open until a pairing. [pairingOffered] is the model's: whether this phone's link lets it
+ * open the window at all. FORGET ALL PAIRINGS shows on every link.
  */
 @Immutable
 data class DeviceSettingsShown(
@@ -101,6 +102,17 @@ data class DeviceSettingsShown(
 ) {
     /** Whether ALLOW A NEW PAIRING takes a tap: only where offered, with the window closed and no lock. */
     val pairingTakesTap: Boolean get() = pairingOffered && pairing == PairingShown.Closed && lock == null
+
+    /**
+     * Whether the sheet explains the 2-minute window. Until a pairing, the window is open already
+     * and the model's [lock] says so; the 2-minute line would contradict it.
+     */
+    val pairingExplained: Boolean
+        get() =
+            when (pairing) {
+                PairingShown.Closed, is PairingShown.Open -> true
+                PairingShown.UntilBonded -> false
+            }
 }
 
 /** The device on the phone's USB port. With none there the tab draws no row. */
