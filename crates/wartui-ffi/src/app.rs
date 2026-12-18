@@ -722,6 +722,14 @@ pub struct BridgeCard {
     /// Bluetooth the phone holds the device's one connection, and the device advertises to nobody
     /// else while it does, so the window would let nobody in.
     pub pairing_offered: bool,
+    /// Why `ForgetPairings` is locked, when it is: `connect a device first`, `the device has not
+    /// answered yet`, `an update is running`, `a scan is running`, `link down`. `None` only at
+    /// `Idle` or `Summary` with the link up.
+    pub forget_lock: Option<TextLine>,
+    /// FORGET ALL PAIRINGS' confirm: the question, then what follows over the link held. Over
+    /// Bluetooth the device ends this phone's link, and the phone must forget the device to pair
+    /// again.
+    pub forget_confirm: Vec<TextLine>,
 }
 
 /// A node.
@@ -794,6 +802,9 @@ pub enum DeviceIntent {
     Simulate { nodes: u8 },
     /// Open the device's pairing window, so another phone or host can pair.
     OpenPairing,
+    /// Forget every pairing the device keeps: every phone and computer paired with it must pair
+    /// again.
+    ForgetPairings,
     /// Switch the node in `slot`, a `NodeCard.slot`, off and on.
     PowerCycle { slot: u8 },
     /// The receiver's sky is on screen, or not.

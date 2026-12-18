@@ -5522,6 +5522,19 @@ fn engine_sends_open_pairing_when_commanded() {
 }
 
 #[test]
+fn engine_sends_clear_bonds_then_status_when_commanded() {
+    let clock = Clock::new();
+    let mut engine = engine(EngineConfig::default(), &clock);
+    engine.handle(connected(), clock.at(0));
+
+    let batch = engine.handle(Event::Command(Command::ClearBonds), clock.at(1));
+
+    // The `Status` behind it shows the bonds gone.
+    assert_eq!(batch.bulk, [HostToBridge::ClearBonds, HostToBridge::GetStatus]);
+    assert!(batch.urgent.is_empty() && batch.records.is_empty());
+}
+
+#[test]
 fn engine_reports_sd_speed_when_status_arrives() {
     let clock = Clock::new();
     let mut engine = FleetEngine::new(EngineConfig::default(), clock.at(0));

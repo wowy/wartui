@@ -297,6 +297,8 @@ private fun DeviceRoute(device: DeviceViewModel) {
                 onOpenPairing = device::openPairing,
                 onOpenSettings = device::openSettings,
                 onCloseSettings = device::closeSettings,
+                onForgetPairings = device::forgetPairings,
+                onConfirmForgetPairings = device::confirmForgetPairings,
                 onPickTile = device::pickTile,
                 onPowerCycle = device::powerCycle,
                 onConfirmPowerCycle = device::confirmPowerCycle,

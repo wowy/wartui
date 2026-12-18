@@ -61,6 +61,10 @@ pub const NO_BRIDGE: &str = "no device";
 /// The link line and the Scan tab's headline while a link is open and the bridge has not answered.
 pub const CONNECTING: &str = "connecting to the device";
 
+/// The notice for an intent that needs a device, with none connected, and why FORGET ALL PAIRINGS
+/// is locked then.
+pub const CONNECT_FIRST: &str = "connect a device first";
+
 /// Why Start is locked before the bridge has announced itself.
 pub const NOT_ANSWERED: &str = "the device has not answered yet";
 
@@ -741,7 +745,7 @@ pub(crate) fn said(said: Said, file: Option<&str>) -> TextLine {
         None => lead.to_owned(),
     };
     match said {
-        Said::NeedsBridge => TextLine::new("connect a device first", Tone::Warning),
+        Said::NeedsBridge => TextLine::new(CONNECT_FIRST, Tone::Warning),
         Said::StillConnecting => TextLine::new(NOT_ANSWERED, Tone::Warning),
         Said::BridgeConnected => {
             TextLine::new("a device is connected: disconnect it first", Tone::Warning)
@@ -772,6 +776,39 @@ pub const NO_CARRIER: &str = "no node slots";
 /// Why `OpenPairing` is locked while the device holds no bond: its pairing window is open
 /// already, until a phone or computer pairs.
 pub const OPEN_UNTIL_BONDED: &str = "open until a phone or computer pairs";
+
+/// FORGET ALL PAIRINGS' confirm: the question.
+pub const FORGET_CONFIRM: &str = "forget every pairing?";
+
+/// What follows FORGET ALL PAIRINGS over `over`, for its confirm under [`FORGET_CONFIRM`]. Over
+/// Bluetooth the device drops this phone's link, and the phone must forget the device before it
+/// can pair again.
+#[must_use]
+pub const fn forget_follows(over: LinkOver) -> &'static [&'static str] {
+    match over {
+        LinkOver::Bluetooth => &[
+            "this phone's link will end. to reconnect, forget the device in Bluetooth settings, \
+             then connect and accept the pairing request.",
+            "every other phone and computer must do the same.",
+        ],
+        LinkOver::Usb | LinkOver::Simulated => &[
+            "every phone and computer paired with this device, this one included, must forget it \
+             in its Bluetooth settings and pair again.",
+        ],
+    }
+}
+
+/// Why [`FORGOT`] is the fix once the device dropped this phone after FORGET ALL PAIRINGS.
+pub const FORGOT_ALL_DETAIL: &str =
+    "the device forgot every pairing, and takes a new one until a phone or computer pairs";
+
+/// The notice when a second status after FORGET ALL PAIRINGS, over USB or the simulator, still
+/// reads a pairing.
+pub const NOT_FORGOTTEN: &str = "the device still keeps a pairing: try again";
+
+/// The notice once the device reports every pairing forgotten, over USB or the simulator.
+pub const FORGOTTEN_ALL: &str = "every pairing forgotten: each phone and computer must forget the \
+                                 device in its Bluetooth settings and pair again";
 
 /// The notice for a `PowerCycle` of a slot that holds no node.
 pub const NO_NODE_IN_SLOT: &str = "no node in that slot";
@@ -1319,6 +1356,12 @@ mod tests {
         texts.push(status_counts(&EVERY_STATUS));
         texts.extend(COUNTED.map(str::to_owned));
         texts.extend([REFUSED, MAY_HAVE_REFUSED, OPEN_UNTIL_BONDED, LINK_DOWN].map(str::to_owned));
+        let forget =
+            [FORGET_CONFIRM, FORGOT_ALL_DETAIL, FORGOTTEN_ALL, NOT_FORGOTTEN, CONNECT_FIRST];
+        texts.extend(forget.map(str::to_owned));
+        for over in [LinkOver::Bluetooth, LinkOver::Usb, LinkOver::Simulated] {
+            texts.extend(forget_follows(over).iter().map(|line| (*line).to_owned()));
+        }
         texts.extend(refused_detail());
         let planning = [
             Planning::Shares { held: 2, of: 3 },

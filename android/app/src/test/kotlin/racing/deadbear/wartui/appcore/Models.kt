@@ -256,11 +256,21 @@ fun problem(
         over = over,
     )
 
-/** A device's card, its link up and its pairing closed. */
+/** FORGET ALL PAIRINGS' confirm over Bluetooth, as sample text: the question, then what follows. */
+val forgetConfirmOverBluetooth: List<TextLine> =
+    listOf(
+        TextLine("forget every pairing?", Tone.TEXT),
+        TextLine("this phone's link will end", Tone.WARNING),
+        TextLine("every other phone and computer must do the same", Tone.WARNING),
+    )
+
+/** A device's card, its link up, its pairing closed and FORGET ALL PAIRINGS unlocked. */
 fun bridgeCard(
     pairing: PairingShown = PairingShown.Closed,
     pairingLock: TextLine? = null,
     pairingOffered: Boolean = true,
+    forgetLock: TextLine? = null,
+    forgetConfirm: List<TextLine> = forgetConfirmOverBluetooth,
 ): BridgeCard =
     BridgeCard(
         name = TextLine("device 44:C0", Tone.TEXT),
@@ -275,6 +285,8 @@ fun bridgeCard(
         pairing = pairing,
         pairingLock = pairingLock,
         pairingOffered = pairingOffered,
+        forgetLock = forgetLock,
+        forgetConfirm = forgetConfirm,
     )
 
 /** An alive node in [slot], placed at the same [tile]. */

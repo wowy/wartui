@@ -41,11 +41,12 @@ import racing.deadbear.wartui.platform.usb.UsbState
  *
  * What is shown, locked or worded is the model's, but for the USB row, which is the USB gate's.
  * The ViewModel's own state is which tile is picked, whether the receiver's sky is open, whether
- * the device settings sheet is open, and which confirmation is up, the update's and its stop's
- * among them: the core has no part in them until the operator acts. Each confirmation closes when
- * the model takes away what it would send, and its YES reads the model again before sending. The
- * settings sheet opens with the link down too, its pairing locked by the model, and closes when the
- * stage changes or the card goes.
+ * the device settings sheet is open, and which confirmation is up, the update's, its stop's and
+ * FORGET ALL PAIRINGS' among them: the core has no part in them until the operator acts. Each
+ * confirmation closes when the model takes away what it would send, and its YES reads the model
+ * again before sending. The settings sheet opens with the link down too, its actions locked by the
+ * model, and closes when the stage changes or the card goes. FORGET ALL PAIRINGS closes the sheet
+ * as its confirmation opens, since one sheet is up at a time.
  *
  * Only an operator's action asks for a permission. FIND DEVICES, a tap on a device and a retry
  * ask for Bluetooth through [bluetooth] while it was never asked, after a message saying why, then
@@ -225,6 +226,24 @@ class DeviceViewModel(
 
     fun closeSettings() {
         local.update { it.copy(settingsAt = null) }
+    }
+
+    /**
+     * Ask first: FORGET ALL PAIRINGS takes a tap only while the model gives the card with no lock.
+     * The confirmation takes the settings sheet's place.
+     */
+    fun forgetPairings() {
+        val model = core.models.value
+        if (model.device.forgettable()) local.update { it.copy(asked = Asked.ForgetPairings(model.stage), settingsAt = null) }
+    }
+
+    fun confirmForgetPairings() {
+        val asked = local.value.asked as? Asked.ForgetPairings ?: return
+        local.update { it.copy(asked = null) }
+        // The card may have gone or locked since the ask, or the stage moved on, before the
+        // model's update reached it.
+        val model = core.models.value
+        if (model.stage == asked.at && model.device.forgettable()) send(DeviceIntent.ForgetPairings)
     }
 
     /** Pick the node in [slot], whose card shows under the grid. */
@@ -435,7 +454,15 @@ private sealed interface Asked {
     ) : Asked
 
     data object StopUpdate : Asked
+
+    /** FORGET ALL PAIRINGS, asked at stage [at], keyed on it as [Update] is. */
+    data class ForgetPairings(
+        val at: Stage,
+    ) : Asked
 }
+
+/** Whether the model offers FORGET ALL PAIRINGS: its card is given, with no lock. */
+private fun DeviceModel.forgettable(): Boolean = bridge.let { it != null && it.forgetLock == null }
 
 private fun Local.forgetGone(
     device: DeviceModel,
@@ -449,6 +476,7 @@ private fun Local.forgetGone(
             Asked.Disconnect -> asked.takeIf { device.disconnectConfirm != null }
             is Asked.Update -> asked.takeIf { it.at == stage && device.update.offer.let { offer -> offer != null && offer.lock == null } }
             Asked.StopUpdate -> asked.takeIf { device.update.running.let { it != null && it.stopLock == null } }
+            is Asked.ForgetPairings -> asked.takeIf { it.at == stage && device.forgettable() }
             null -> null
         }
     // Keyed on its stage, as an update's confirmation is: a stage passed unseen still closes it.
@@ -519,7 +547,7 @@ private fun deviceUiState(
                 settings =
                     device.bridge
                         ?.takeIf { local.settingsAt == model.stage }
-                        ?.let { DeviceSettingsShown(it.bonds, it.bondsMax, it.pairing, it.pairingLock, it.pairingOffered) },
+                        ?.let { DeviceSettingsShown(it.bonds, it.bondsMax, it.pairing, it.pairingLock, it.pairingOffered, it.forgetLock) },
             )
         }
     }
@@ -535,6 +563,7 @@ private fun confirming(
         Asked.Disconnect -> device.disconnectConfirm?.let { Confirming.Disconnect(it) }
         is Asked.Update -> device.update.offer?.let { Confirming.Update(it.lines, it.warning) }
         Asked.StopUpdate -> Confirming.StopUpdate
+        is Asked.ForgetPairings -> device.bridge?.let { Confirming.ForgetPairings(it.forgetConfirm) }
         null -> null
     }
 

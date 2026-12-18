@@ -1,7 +1,8 @@
 //! A phone's Bluetooth that reaches one simulated device by bytes ([`WireSim`]) and can forget it,
 //! as an operator does in the phone's settings: the link drops, and a connect that may not pair
 //! fails as `NoBond`. It can also fail every subscription, as a phone whose pairing the device
-//! refused does.
+//! refused does, lose every write, as a link out of range does, and fail every connect as
+//! `PeerForgotBond`, as a phone whose pairing the device dropped does.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -34,6 +35,10 @@ pub struct Forgetting {
     dropped: watch::Sender<bool>,
     /// How every subscription fails, once set.
     subscriptions_fail: Mutex<Option<RadioError>>,
+    /// Every write is lost, once set.
+    deaf: Arc<AtomicBool>,
+    /// The device dropped the phone's pairing: every connect meets the stale one.
+    peer_forgot: AtomicBool,
 }
 
 impl Forgetting {
@@ -49,6 +54,8 @@ impl Forgetting {
             forgotten: AtomicBool::new(false),
             dropped: watch::Sender::new(false),
             subscriptions_fail: Mutex::new(None),
+            deaf: Arc::new(AtomicBool::new(false)),
+            peer_forgot: AtomicBool::new(false),
         })
     }
 
@@ -66,6 +73,23 @@ impl Forgetting {
     pub fn forget(&self) {
         self.forgotten.store(true, Ordering::SeqCst);
         self.dropped.send_replace(true);
+    }
+
+    /// Drop the link as the device does once it forgets this phone's pairing: the phone still
+    /// holds its own.
+    pub fn drop_link(&self) {
+        self.dropped.send_replace(true);
+    }
+
+    /// Lose every write from now on, as a link out of range does: nothing sent reaches the device.
+    pub fn deafen(&self) {
+        self.deaf.store(true, Ordering::SeqCst);
+    }
+
+    /// Fail every connect from now on as the phone's stale pairing does, once the device dropped
+    /// its own.
+    pub fn peer_forgot(&self) {
+        self.peer_forgot.store(true, Ordering::SeqCst);
     }
 
     /// Fail every subscription from now on with `error`. Each connect then leaves the device's
@@ -106,6 +130,10 @@ impl Radio for Forgetting {
         may_pair: bool,
     ) -> BoxFuture<'a, Result<Connected, RadioError>> {
         async move {
+            if self.peer_forgot.load(Ordering::SeqCst) {
+                let stale = "the peer removed its pairing information";
+                return Err(RadioError::new(RadioErrorKind::PeerForgotBond, stale));
+            }
             if !may_pair && self.forgotten.load(Ordering::SeqCst) {
                 return Err(RadioError::new(RadioErrorKind::NoBond, "no pairing with the device"));
             }
@@ -117,7 +145,8 @@ impl Radio for Forgetting {
             let wire = self.wire.lock().unwrap_or_else(PoisonError::into_inner).take();
             let (down, up) =
                 wire.ok_or_else(|| RadioError::new(RadioErrorKind::Other, "connected once"))?;
-            let connection = Link { down, up: Some(up), dropped: self.dropped.subscribe() };
+            let dropped = self.dropped.subscribe();
+            let connection = Link { down, up: Some(up), dropped, deaf: Arc::clone(&self.deaf) };
             Ok(Connected { connection: Box::new(connection), made: true })
         }
         .boxed()
@@ -133,6 +162,7 @@ struct Link {
     down: WireDown,
     up: Option<WireUp>,
     dropped: watch::Receiver<bool>,
+    deaf: Arc<AtomicBool>,
 }
 
 impl Connection for Link {
@@ -170,7 +200,9 @@ impl Connection for Link {
         bytes: &'a [u8],
         _kind: WriteKind,
     ) -> BoxFuture<'a, Result<(), RadioError>> {
-        self.down.write(bytes);
+        if !self.deaf.load(Ordering::SeqCst) {
+            self.down.write(bytes);
+        }
         async { Ok(()) }.boxed()
     }
 

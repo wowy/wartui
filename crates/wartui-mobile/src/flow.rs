@@ -52,6 +52,16 @@
 //! device, before it answers, while a capture stops or while an update runs, they are refused with
 //! a notice.
 //!
+//! **`ForgetPairings` goes to the device held between captures only**, from `Idle` or `Summary`.
+//! Over Bluetooth the clear ends this phone's link, which would end a capture's. When the device
+//! has dropped this phone for its pairing ([`Event::Forgot`]), the flow closes the link rather than
+//! let the transport reconnect: the phone would try its key, which the device no longer holds, and
+//! wait on a stale pairing with nothing to tap. `crate::app` feeds it only on evidence that the
+//! clear landed, never on a drop alone, which may be range: closing then would strand a phone whose
+//! pairing the device still keeps, its window closed. Android offers an app no public way to remove its own pairing, so
+//! the operator forgets the device in Bluetooth settings, then connects and pairs inside the
+//! window the clear left open, which stays open until a phone or computer pairs.
+//!
 //! **An update runs between captures only.** `Update` from `Idle` or `Summary` moves to `Updating`
 //! and asks for the download first ([`Effect::Download`]), while the watch still holds the link.
 //! Only a download that succeeded runs the update ([`Event::Downloaded`]), and one that failed or
@@ -66,9 +76,9 @@
 //! An update that leaves the device incompatible, or ends before it runs, returns to `NoBridge`
 //! ([`Event::UpdateLeftIncompatible`]), where the outcome and the problem say why.
 //!
-//! **An update locks what would disturb it.** `Disconnect`, `Start`, `OpenPairing` and `PowerCycle`
-//! are refused while `Updating`, saying an update runs: the operator stops it first
-//! (`StopUpdate`). `DismissUpdate` is `crate::app`'s, as the Captures tab's intents are.
+//! **An update locks what would disturb it.** `Disconnect`, `Start`, `OpenPairing`, `PowerCycle`
+//! and `ForgetPairings` are refused while `Updating`, saying an update runs: the operator stops it
+//! first (`StopUpdate`). `DismissUpdate` is `crate::app`'s, as the Captures tab's intents are.
 
 use crate::device::DeviceIntent;
 use crate::intent::Intent;
@@ -183,6 +193,8 @@ pub(crate) enum Event {
     UpdateEnded { link_back: bool, ended: bool },
     /// `Update` at `NoBridge`, whose incompatible device's problem offers an update.
     UpdateIncompatible,
+    /// The device dropped the Bluetooth link after this phone had it forget every pairing.
+    Forgot,
     /// The update left the device incompatible, or ended before it ran on one.
     UpdateLeftIncompatible,
 }
@@ -217,6 +229,8 @@ pub(crate) enum Effect {
     OpenPairing,
     /// Power-cycle the node in `slot`.
     PowerCycle { slot: u8 },
+    /// Clear every pairing the device keeps.
+    ForgetPairings,
     /// Show the receiver's sky, or stop.
     ShowSky(bool),
     /// Download and check the update's images, with the watch still running.
@@ -244,17 +258,19 @@ pub(crate) enum Opening {
 /// A notice the flow raises.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Said {
-    /// Start, `OpenPairing`, `PowerCycle` or `Update`, with no bridge.
+    /// Start, `OpenPairing`, `PowerCycle`, `ForgetPairings` or `Update`, with no bridge.
     NeedsBridge,
-    /// Start, `OpenPairing`, `PowerCycle` or `Update`, before the bridge has answered.
+    /// Start, `OpenPairing`, `PowerCycle`, `ForgetPairings` or `Update`, before the bridge has
+    /// answered.
     StillConnecting,
     /// `Connect`, `ConnectUsb`, `Simulate` or `FindBridges`, with a bridge already connected.
     BridgeConnected,
-    /// Start or `Update`, while a capture runs.
+    /// Start, `ForgetPairings` or `Update`, while a capture runs.
     ScanRunning,
-    /// Start, `OpenPairing`, `PowerCycle` or `Update`, while a capture stops.
+    /// Start, `OpenPairing`, `PowerCycle`, `ForgetPairings` or `Update`, while a capture stops.
     ScanStopping,
-    /// `Disconnect`, Start, `OpenPairing`, `PowerCycle` or `Update`, while an update runs.
+    /// `Disconnect`, Start, `OpenPairing`, `PowerCycle`, `ForgetPairings` or `Update`, while an
+    /// update runs.
     Updating,
     /// The update task, or the watch it took the link from, panicked, so the link went with it.
     UpdateFailed,
@@ -350,6 +366,10 @@ pub(crate) fn step(at: At, event: Event) -> (At, Vec<Effect>) {
         Event::SeveralAdvertising if at == At::Connecting => {
             (At::NoBridge, vec![Effect::Close, Effect::Survey { connect_one: false }])
         }
+        // Nothing reconnects a link the device dropped for want of a pairing (the module's `//!`).
+        Event::Forgot if matches!(at, At::Idle | At::Summary) => {
+            (At::NoBridge, vec![Effect::Close])
+        }
         // Each of these answers an effect of the stage it names, so it arrives nowhere else.
         Event::OpenFailed
         | Event::Announced
@@ -368,7 +388,8 @@ pub(crate) fn step(at: At, event: Event) -> (At, Vec<Effect>) {
         | Event::DownloadEnded
         | Event::UpdateEnded { .. }
         | Event::UpdateIncompatible
-        | Event::UpdateLeftIncompatible => (at, vec![]),
+        | Event::UpdateLeftIncompatible
+        | Event::Forgot => (at, vec![]),
     }
 }
 
@@ -398,6 +419,7 @@ fn device(at: At, intent: DeviceIntent) -> (At, Vec<Effect>) {
         DeviceIntent::FindBridges => return find(at, false),
         DeviceIntent::OpenPairing => return on_device(at, Effect::OpenPairing),
         DeviceIntent::PowerCycle { slot } => return on_device(at, Effect::PowerCycle { slot }),
+        DeviceIntent::ForgetPairings => return forget(at),
         DeviceIntent::ShowSky(on) => return (at, vec![Effect::ShowSky(on)]),
         DeviceIntent::Update => return update(at),
         DeviceIntent::StopUpdate if at == At::Updating => return (at, vec![Effect::StopUpdate]),
@@ -451,6 +473,18 @@ fn on_device(at: At, effect: Effect) -> (At, Vec<Effect>) {
         At::Idle | At::Summary | At::WaitingForFix | At::Scanning => (at, vec![effect]),
         At::NoBridge => (at, vec![Effect::Say(Said::NeedsBridge)]),
         At::Connecting => (at, vec![Effect::Say(Said::StillConnecting)]),
+        At::Stopping(_) => (at, vec![Effect::Say(Said::ScanStopping)]),
+        At::Updating => (at, vec![Effect::Say(Said::Updating)]),
+    }
+}
+
+/// What `ForgetPairings` does at `at`: only between captures (the module's `//!`).
+fn forget(at: At) -> (At, Vec<Effect>) {
+    match at {
+        At::Idle | At::Summary => (at, vec![Effect::ForgetPairings]),
+        At::NoBridge => (at, vec![Effect::Say(Said::NeedsBridge)]),
+        At::Connecting => (at, vec![Effect::Say(Said::StillConnecting)]),
+        At::WaitingForFix | At::Scanning => (at, vec![Effect::Say(Said::ScanRunning)]),
         At::Stopping(_) => (at, vec![Effect::Say(Said::ScanStopping)]),
         At::Updating => (at, vec![Effect::Say(Said::Updating)]),
     }
@@ -769,6 +803,54 @@ mod tests {
     }
 
     #[test]
+    fn flow_forget_sends_to_device_when_idle_or_summary() {
+        for at in [At::Idle, At::Summary] {
+            let (stays, effects) = step(at, device(DeviceIntent::ForgetPairings));
+            assert_eq!((stays, effects), (at, vec![Effect::ForgetPairings]), "{at:?}");
+        }
+    }
+
+    #[test]
+    fn flow_forget_refuses_with_a_notice_when_stage_allows_no_forget() {
+        let cases = [
+            (At::NoBridge, Said::NeedsBridge),
+            (At::Connecting, Said::StillConnecting),
+            // Over Bluetooth the clear would end the capture's link.
+            (At::WaitingForFix, Said::ScanRunning),
+            (At::Scanning, Said::ScanRunning),
+            (At::Stopping(Then::Summary), Said::ScanStopping),
+            (At::Updating, Said::Updating),
+        ];
+        for (at, said) in cases {
+            let (stays, effects) = step(at, device(DeviceIntent::ForgetPairings));
+            assert_eq!((stays, effects), (at, vec![Effect::Say(said)]), "{at:?}");
+        }
+    }
+
+    #[test]
+    fn flow_forget_closes_to_no_bridge_when_device_drops_link_after_forget() {
+        for at in [At::Idle, At::Summary] {
+            let (at, effects) = step(at, Event::Forgot);
+            assert_eq!((at, effects), (At::NoBridge, vec![Effect::Close]));
+        }
+    }
+
+    #[test]
+    fn flow_forget_ignores_drop_when_not_idle_or_summary() {
+        let all = [
+            At::NoBridge,
+            At::Connecting,
+            At::WaitingForFix,
+            At::Scanning,
+            At::Stopping(Then::Summary),
+            At::Updating,
+        ];
+        for at in all {
+            assert_eq!(step(at, Event::Forgot), (at, vec![]), "{at:?}");
+        }
+    }
+
+    #[test]
     fn flow_shows_sky_when_asked_anywhere() {
         for at in [At::NoBridge, At::Connecting, At::Idle, At::Scanning, At::Stopping(Then::Ended)]
         {
@@ -909,6 +991,7 @@ mod tests {
             device(DeviceIntent::Disconnect),
             device(DeviceIntent::OpenPairing),
             device(DeviceIntent::PowerCycle { slot: 3 }),
+            device(DeviceIntent::ForgetPairings),
             start(),
         ];
         for intent in refused {

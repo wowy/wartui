@@ -22,6 +22,8 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.CsvSource
 import org.mockito.Mock
 import org.mockito.junit.jupiter.MockitoExtension
 import org.mockito.kotlin.any
@@ -39,6 +41,7 @@ import racing.deadbear.wartui.appcore.appModel
 import racing.deadbear.wartui.appcore.bridgeCard
 import racing.deadbear.wartui.appcore.connectModel
 import racing.deadbear.wartui.appcore.deviceModel
+import racing.deadbear.wartui.appcore.forgetConfirmOverBluetooth
 import racing.deadbear.wartui.appcore.nodeCard
 import racing.deadbear.wartui.appcore.problem
 import racing.deadbear.wartui.appcore.receiverCard
@@ -463,7 +466,7 @@ class DeviceViewModelTest {
 
             val settings = settingsOf(device)
 
-            assertEquals(DeviceSettingsShown(1u, 4u, PairingShown.Closed, lock = null, pairingOffered = true), settings)
+            assertEquals(DeviceSettingsShown(1u, 4u, PairingShown.Closed, lock = null, pairingOffered = true, forgetLock = null), settings)
         }
 
     @Test
@@ -590,6 +593,145 @@ class DeviceViewModelTest {
             models.value = connected(deviceModel(bridge = bridgeCard()))
             advanceUntilIdle()
             assertNull(device.connectedState().settings)
+        }
+
+    /** FORGET ALL PAIRINGS tapped from the settings sheet, which the gear opened. */
+    private fun TestScope.forgetFromSettings(device: DeviceViewModel) {
+        settingsOf(device)
+        device.forgetPairings()
+        advanceUntilIdle()
+    }
+
+    @Test
+    fun `device view model opens forget confirmation and closes settings when forget all pairings is tapped`() =
+        runTest(dispatcher) {
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard())))
+
+            forgetFromSettings(device)
+
+            assertEquals(Confirming.ForgetPairings(forgetConfirmOverBluetooth), device.connectedState().confirming)
+            assertNull(device.connectedState().settings)
+            verify(core, never()).send(any())
+        }
+
+    @Test
+    fun `device view model carries model lines when forget confirmation opens`() =
+        runTest(dispatcher) {
+            val overUsb =
+                listOf(
+                    TextLine("forget every pairing?", Tone.TEXT),
+                    TextLine("every phone and computer paired with this device must pair again", Tone.WARNING),
+                )
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard(forgetConfirm = overUsb))))
+
+            forgetFromSettings(device)
+
+            assertEquals(Confirming.ForgetPairings(overUsb), device.connectedState().confirming)
+        }
+
+    @Test
+    fun `device view model sends nothing and closes forget confirmation when no is tapped`() =
+        runTest(dispatcher) {
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard())))
+            forgetFromSettings(device)
+
+            device.cancelConfirm()
+            device.confirmForgetPairings()
+            advanceUntilIdle()
+
+            assertNull(device.connectedState().confirming)
+            verify(core, never()).send(any())
+        }
+
+    @Test
+    fun `device view model sends one forget pairings when confirm is tapped twice`() =
+        runTest(dispatcher) {
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard())))
+            forgetFromSettings(device)
+
+            device.confirmForgetPairings()
+            device.confirmForgetPairings()
+            advanceUntilIdle()
+
+            sentAlone(DeviceIntent.ForgetPairings)
+            assertNull(device.connectedState().confirming)
+        }
+
+    @ParameterizedTest
+    @CsvSource(
+        "IDLE, false, link down",
+        "UPDATING, true, an update is running",
+        "SCANNING, true, a scan is running",
+    )
+    fun `device view model opens no forget confirmation and shows model reason when forget is locked`(
+        stage: Stage,
+        up: Boolean,
+        reason: String,
+    ) = runTest(dispatcher) {
+        val lock = TextLine(reason, Tone.HINT)
+        val model = connected(deviceModel(bridge = bridgeCard(forgetLock = lock)), stage).copy(link = link(LinkOver.BLUETOOTH, up))
+        val device = viewModel(model)
+
+        val settings = settingsOf(device)
+        device.forgetPairings()
+        device.confirmForgetPairings()
+        advanceUntilIdle()
+
+        assertEquals(lock, settings?.forgetLock)
+        assertNull(device.connectedState().confirming)
+        verify(core, never()).send(any())
+    }
+
+    @Test
+    fun `device view model drops forget confirmation when stage changes`() =
+        runTest(dispatcher) {
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard())))
+            forgetFromSettings(device)
+
+            models.value = connected(deviceModel(bridge = bridgeCard()), Stage.SUMMARY)
+            advanceUntilIdle()
+            assertNull(device.connectedState().confirming)
+
+            // Back at the stage it was asked at, it stays closed.
+            models.value = connected(deviceModel(bridge = bridgeCard()))
+            advanceUntilIdle()
+            assertNull(device.connectedState().confirming)
+            device.confirmForgetPairings()
+            advanceUntilIdle()
+            verify(core, never()).send(any())
+        }
+
+    @Test
+    fun `device view model drops forget confirmation when lock appears or card goes`() =
+        runTest(dispatcher) {
+            val open = connected(deviceModel(bridge = bridgeCard()))
+            val device = viewModel(open)
+            forgetFromSettings(device)
+
+            models.value = connected(deviceModel(bridge = bridgeCard(forgetLock = TextLine("link down", Tone.HINT))))
+            advanceUntilIdle()
+            assertNull(device.connectedState().confirming)
+
+            models.value = open
+            advanceUntilIdle()
+            forgetFromSettings(device)
+            models.value = connected(deviceModel(bridge = null))
+            advanceUntilIdle()
+            assertNull(device.connectedState().confirming)
+        }
+
+    @Test
+    fun `device view model sends no forget pairings when lock appears before confirm`() =
+        runTest(dispatcher) {
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard())))
+            forgetFromSettings(device)
+
+            models.value = connected(deviceModel(bridge = bridgeCard(forgetLock = TextLine("link down", Tone.HINT))))
+            // YES lands before the ViewModel collects the lock, so the tap reads the lock itself.
+            device.confirmForgetPairings()
+            advanceUntilIdle()
+
+            verify(core, never()).send(any())
         }
 
     @Test
