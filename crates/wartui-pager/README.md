@@ -276,8 +276,13 @@ and rail, each a darker gray.
 | 13 | 3 px | 1 px | 1 px |
 | 14 | 3 px | 2 px | 1 px |
 
-A view too dense to draw in time leaves out minor roads first, then rail, rivers, secondary and
-tertiary roads, water, and trunk and primary roads; motorways always draw.
+A view too dense to draw in time keeps every kind nearest the middle of the screen and leaves out
+the least important toward its edges: minor roads first, then rail and rivers, then secondary and
+tertiary roads and water. Motorways and trunk and primary roads always draw. A tile that arrives
+later never takes streets away from the middle.
+
+To see how long the Pager takes to paint the map, run with `RUST_LOG=debug` and `--log-file`: each
+frame logs a `frame painted` line with its item count and milliseconds, and nothing of where it is.
 
 | `streets` | `[pager] streets` in `wartui.toml` |
 |---|---|

@@ -85,9 +85,15 @@ pub const WIDE_ROAD_ZOOM: u8 = 13;
 /// 1 px.
 pub const WIDE_MINOR_ZOOM: u8 = 14;
 
-/// The most items the streets may add to a frame. Past it, a frame drops its least important
-/// classes whole, minor roads first, so a dense view still paints in time.
+/// The most items the streets may add to a frame. Past it, a frame leaves out the least important
+/// kinds toward the screen's edges, minor roads first, so a dense view still paints in time. The
+/// paint thread logs each frame's items and time at `debug`, from which a bench sets it.
 pub const STREET_ITEMS: usize = 3_000;
+
+/// How much farther from the screen's center each less important tier of streets waits for
+/// [`STREET_ITEMS`], in screen pixels: secondary and tertiary roads and water first, then rail and
+/// waterways, then minor roads.
+pub const TIER_PX: i64 = 32;
 
 /// A held cell's fill, in hundredths of its gang's brightness, out from [`DIM_FILL_ZOOM`].
 pub const FILL_PERCENT: u32 = 50;

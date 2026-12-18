@@ -3,10 +3,15 @@
 //!
 //! **A tile is projected once, as it is decoded**, into [`World`] pixels from its own corner, so
 //! a frame only shifts and scales integers: the Pager has no floating-point unit. A point lands
-//! exactly, since a tile's side in [`World`] pixels is a power of two its extent divides. Points
-//! within half a pixel of the last one kept, at the one zoom that draws the tile, are dropped
-//! here, which a frame would skip anyway. Offsets from the corner fit an `i32`, half the memory of
-//! a [`World`] point.
+//! exactly, since a tile's side in [`World`] pixels is a power of two its extent divides. Offsets
+//! from the corner fit an `i32`, half the memory of a [`World`] point.
+//!
+//! **A line is simplified once, as it is projected** ([`simplify`]), to within a pixel at the one
+//! zoom that draws the tile, keeping its ends. OpenStreetMap's roads carry many points per bend a
+//! pixel wide, and each step left is an item a frame paints: on real tiles this draws 40 to 55%
+//! fewer road items, and a dense city's frame then fits its budget whole. A ring drops
+//! only the points within half a pixel of the last one kept: water is filled by row, so its points
+//! cost a frame time but no items.
 //!
 //! **What is kept is what the map draws at the tile's zoom**: water, waterways, and the road
 //! classes [`road`] names for it, as the phone's style draws them. Every other layer and class is
@@ -170,8 +175,8 @@ pub fn decode(bytes: &[u8], tile: TileId) -> Result<Decoded, mvt::Error> {
     let body = mvt::inflate(bytes)?;
     let zoom = tile.view_zoom();
     let side = tile.side();
-    // Half a screen pixel at the zoom that draws the tile.
-    let near = (1i64 << REF_ZOOM.saturating_sub(zoom)) / 2;
+    // A screen pixel at the zoom that draws the tile.
+    let pixel = 1i64 << REF_ZOOM.saturating_sub(zoom);
     let mut decoded = Decoded::default();
     for layer in mvt::layers(&body)? {
         let wanted = match layer.name {
@@ -195,7 +200,7 @@ pub fn decode(bytes: &[u8], tile: TileId) -> Result<Decoded, mvt::Error> {
                 },
             };
             let rings = wanted == Geom::Polygon;
-            if let Some(shape) = project(&feature.parts()?, side, extent, near, rings) {
+            if let Some(shape) = project(&feature.parts()?, side, extent, pixel, rings) {
                 decoded.shapes.entry(kind).or_default().push(shape);
             }
         }
@@ -204,15 +209,17 @@ pub fn decode(bytes: &[u8], tile: TileId) -> Result<Decoded, mvt::Error> {
 }
 
 /// `parts`, in a layer's units over `extent`, as a [`Shape`] in a tile of `side` [`World`]
-/// pixels, dropping points within `near` of the last kept. `None` when no part keeps enough
+/// pixels whose screen pixel is `pixel` of them: a line simplified to within a pixel, a ring with
+/// the points within half a pixel of the last kept dropped. `None` when no part keeps enough
 /// points: two for a line, three for a ring.
 fn project(
     parts: &[Vec<(i32, i32)>],
     side: i64,
     extent: i64,
-    near: i64,
+    pixel: i64,
     rings: bool,
 ) -> Option<Shape> {
+    let near = if rings { pixel / 2 } else { 0 };
     let at = |v: i32| {
         let v = (i64::from(v) * side).div_euclid(extent);
         v.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
@@ -238,6 +245,9 @@ fn project(
             }
             points.push(point);
         }
+        if !rings {
+            points = simplify(&points, pixel);
+        }
         if points.len() < fewest {
             continue;
         }
@@ -248,4 +258,55 @@ fn project(
         kept.push(points);
     }
     (!kept.is_empty()).then_some(Shape { min, max, parts: kept })
+}
+
+/// `points` simplified by Douglas–Peucker: the fewest of them, ends kept, such that every point
+/// dropped lies within `tolerance` of the line kept between its neighbors. In integers, since the
+/// Pager has no floating-point unit.
+#[must_use]
+pub fn simplify(points: &[Point], tolerance: i64) -> Vec<Point> {
+    if points.len() < 3 {
+        return points.to_vec();
+    }
+    let mut keep = vec![false; points.len()];
+    let (first, last) = (0, points.len() - 1);
+    keep[first] = true;
+    keep[last] = true;
+    let mut spans = vec![(first, last)];
+    while let Some((a, b)) = spans.pop() {
+        let mut farthest = None;
+        for i in a + 1..b {
+            let far = off_line(points[i], points[a], points[b]);
+            if farthest.is_none_or(|(_, most)| far > most) {
+                farthest = Some((i, far));
+            }
+        }
+        let Some((i, far)) = farthest else { continue };
+        let reach = i128::from(tolerance);
+        if far > reach * reach {
+            keep[i] = true;
+            spans.push((a, i));
+            spans.push((i, b));
+        }
+    }
+    points.iter().zip(keep).filter_map(|(&point, kept)| kept.then_some(point)).collect()
+}
+
+/// The square of `p`'s distance from the segment from `a` to `b`, rounded down.
+fn off_line(p: Point, a: Point, b: Point) -> i128 {
+    let d = |from: Point, to: Point| {
+        (i128::from(to.x) - i128::from(from.x), i128::from(to.y) - i128::from(from.y))
+    };
+    let (ab, ap) = (d(a, b), d(a, p));
+    let length = ab.0 * ab.0 + ab.1 * ab.1;
+    let along = ab.0 * ap.0 + ab.1 * ap.1;
+    if length == 0 || along <= 0 {
+        return ap.0 * ap.0 + ap.1 * ap.1;
+    }
+    if along >= length {
+        let bp = d(b, p);
+        return bp.0 * bp.0 + bp.1 * bp.1;
+    }
+    let cross = ab.0 * ap.1 - ab.1 * ap.0;
+    cross * cross / length
 }

@@ -10,13 +10,14 @@ use pagerctl::Color;
 use wartui_app::territory::FAILED_HOLD;
 use wartui_pager::fonts::Fonts;
 use wartui_pager::map::{
-    Camera, MINOR_ZOOM, Pan, Projected, RAIL_ZOOM, SECONDARY_ZOOM, STREET_ITEMS, TERTIARY_ZOOM,
-    WIDE_MINOR_ZOOM, WIDE_ROAD_ZOOM, World, ZOOMS, fill_percent, street_zoom,
+    Camera, MINOR_ZOOM, Pan, Projected, RAIL_ZOOM, REF_ZOOM, SECONDARY_ZOOM, STREET_ITEMS,
+    TERTIARY_ZOOM, TIER_PX, WIDE_MINOR_ZOOM, WIDE_ROAD_ZOOM, World, ZOOMS, fill_percent,
+    street_zoom,
 };
 use wartui_pager::screen::{self, Frame, HEIGHT, Item, WIDTH, palette};
 use wartui_pager::streets::fetch::{Request, Why, host};
 use wartui_pager::streets::mvt::{self, Geom, Pb};
-use wartui_pager::streets::tile::road;
+use wartui_pager::streets::tile::{Point, road, simplify};
 use wartui_pager::streets::{
     Client, Failure, Fetch, Kind, MEMORY_TILES, Read, Streets, TileId, cache, cover, decode, fetch,
     read,
@@ -26,7 +27,8 @@ use wartui_pager::ui::MapScreen;
 use wartui_pager::wording;
 
 use crate::common::streets::{
-    Feature, Geometry, Value, commands, gzipped, layer, serve, street_tile, streets_read, tile,
+    Feature, Geometry, Value, commands, gzipped, layer, real_tiles, serve, street_tile,
+    streets_read, tile,
 };
 use crate::common::{
     DRIVE_END, TERRITORIES_FETCHED, overlay_read, territory_cells, write_territories,
@@ -235,6 +237,134 @@ fn tile_projects_points_exactly_when_extent_divides_side() {
     assert_eq!((shape.min.x, shape.max.y), (0, side / 2));
 }
 
+/// The distance from `p` to the segment from `a` to `b`.
+fn off(p: Point, a: Point, b: Point) -> f64 {
+    let (px, py, ax, ay, bx, by) = (
+        f64::from(p.x),
+        f64::from(p.y),
+        f64::from(a.x),
+        f64::from(a.y),
+        f64::from(b.x),
+        f64::from(b.y),
+    );
+    let (dx, dy) = (bx - ax, by - ay);
+    let length = dx * dx + dy * dy;
+    let t = if length == 0.0 { 0.0 } else { ((px - ax) * dx + (py - ay) * dy) / length };
+    let t = t.clamp(0.0, 1.0);
+    (px - ax - t * dx).hypot(py - ay - t * dy)
+}
+
+#[test]
+fn tile_simplify_keeps_ends_and_stays_within_a_pixel_when_line_wiggles() {
+    // One screen pixel at zoom 13, in World pixels.
+    let pixel = 1i64 << (REF_ZOOM - 13);
+    // A line that wiggles under half a pixel, with a bump of five pixels, and one that turns
+    // back on itself.
+    let wiggle: Vec<Point> = (0..200)
+        .map(|i| {
+            let bump = (20 - (i - 100i32).abs()).max(0) * 64;
+            Point { x: i * 64, y: if i % 2 == 0 { 100 } else { -100 } + bump }
+        })
+        .collect();
+    let back = vec![Point { x: 0, y: 0 }, Point { x: 5_000, y: 0 }, Point { x: 0, y: 10 }];
+    for points in [&wiggle, &back] {
+        let kept = simplify(points, pixel);
+        assert_eq!(kept.first(), points.first());
+        assert_eq!(kept.last(), points.last());
+        // Every point lies within a pixel of the line kept, a unit of rounding aside.
+        for &p in points {
+            let near = kept.windows(2).map(|w| off(p, w[0], w[1])).fold(f64::MAX, f64::min);
+            assert!(near <= pixel as f64 + 1.0, "{p:?}: {near}");
+        }
+    }
+    assert!(simplify(&wiggle, pixel).len() <= 6, "{}", simplify(&wiggle, pixel).len());
+    assert_eq!(simplify(&back, pixel).len(), 3, "the turn back is kept");
+    assert_eq!(simplify(&wiggle[..2], pixel), wiggle[..2]);
+}
+
+#[test]
+fn tile_simplifies_road_when_its_points_lie_within_a_pixel() {
+    let points: Vec<(i32, i32)> = (0..=64).map(|i| (i * 64, 2048 + (i % 2))).collect();
+    let body = one_layer("transportation", &[Feature::road("motorway", points)]);
+    let decoded = decode(&body, some_tile()).unwrap();
+    let shape = &decoded.shapes(Kind::Motorway)[0];
+    assert_eq!(shape.parts[0].len(), 2, "its ends alone");
+}
+
+/// The steps of `points` a frame draws a line for, at a screen pixel of `pixel`: those that move
+/// a pixel or more from where the last drawn ended.
+fn drawn_steps(points: &[Point], pixel: i64) -> usize {
+    let mut steps = 0;
+    let mut from = points[0];
+    for &p in &points[1..] {
+        if (i64::from(p.x - from.x)).abs() >= pixel || (i64::from(p.y - from.y)).abs() >= pixel {
+            steps += 1;
+            from = p;
+        }
+    }
+    steps
+}
+
+#[test]
+#[ignore = "reads real tiles a bench saved, which stay outside the repository: \
+    set WARTUI_REAL_TILES or WARTUI_CITY_TILES to their directory"]
+fn tile_drops_items_when_real_tiles_are_simplified() {
+    let sets: Vec<_> = ["WARTUI_REAL_TILES", "WARTUI_CITY_TILES"]
+        .into_iter()
+        .filter_map(|var| Some((var, real_tiles(var)?)))
+        .collect();
+    assert!(!sets.is_empty(), "no tiles named");
+    for (var, (dir, tiles)) in sets {
+        for zoom in [12, 13] {
+            let (mut raw, mut kept) = (0, 0);
+            let pixel = 1i64 << (REF_ZOOM - zoom);
+            for &tile in tiles.iter().filter(|tile| tile.view_zoom() == zoom) {
+                let bytes = std::fs::read(cache::path(&dir, tile)).unwrap();
+                let body = mvt::inflate(&bytes).unwrap();
+                let side = tile.side();
+                // The lines the map keeps, as the tile holds them and as decoded.
+                for layer in mvt::layers(&body).unwrap() {
+                    if !matches!(layer.name, "transportation" | "waterway") {
+                        continue;
+                    }
+                    let extent = i64::from(layer.extent);
+                    for feature in layer.features() {
+                        let feature = feature.unwrap();
+                        let kept_class = layer.name == "waterway"
+                            || feature.tag("class").unwrap().and_then(|c| road(c, zoom)).is_some();
+                        if feature.geom != Geom::Line || !kept_class {
+                            continue;
+                        }
+                        for part in feature.parts().unwrap() {
+                            let at = |v: i32| (i64::from(v) * side / extent) as i32;
+                            let points: Vec<Point> =
+                                part.iter().map(|&(x, y)| Point { x: at(x), y: at(y) }).collect();
+                            raw += drawn_steps(&points, pixel);
+                        }
+                    }
+                }
+                let decoded = decode(&bytes, tile).unwrap();
+                for kind in Kind::LINES {
+                    for shape in decoded.shapes(kind) {
+                        kept +=
+                            shape.parts.iter().map(|part| drawn_steps(part, pixel)).sum::<usize>();
+                    }
+                }
+            }
+            if raw == 0 {
+                continue;
+            }
+            let dropped = 100 - kept * 100 / raw;
+            println!(
+                "{var} at zoom {zoom}: {raw} steps drawn before, {kept} after, {dropped}% fewer"
+            );
+            // Measured: 51 to 54% at zoom 12 and 42% at zoom 13 on both sets.
+            let least = if zoom == 12 { 50 } else { 40 };
+            assert!(dropped >= least, "{var} at zoom {zoom}: {dropped}%");
+        }
+    }
+}
+
 #[test]
 fn cover_holds_screen_tiles_one_zoom_below_when_camera_is_at_each_zoom() {
     for zoom in ZOOMS {
@@ -243,6 +373,8 @@ fn cover_holds_screen_tiles_one_zoom_below_when_camera_is_at_each_zoom() {
             let camera = map.camera;
             let placed = cover(&camera);
             assert!((1..=4).contains(&placed.len()), "{zoom}: {}", placed.len());
+            // Memory holds four screens' tiles at the widest, so a pan back never reads again.
+            assert!(MEMORY_TILES >= 4 * placed.len());
             for p in &placed {
                 assert_eq!(p.tile.z, street_zoom(zoom), "{zoom}");
                 assert_eq!(p.tile.z + 1, zoom);
@@ -1032,7 +1164,116 @@ fn screen_keeps_streets_under_budget_when_tiles_are_dense() {
             .iter()
             .any(|item| matches!(item, Item::Line { color, .. } if *color == palette::MOTORWAY));
         assert!(motorway, "motorways always draw at {zoom}");
+        for item in &frame.items {
+            assert!(inside(item), "{zoom}: {item:?}");
+        }
     }
+}
+
+/// How far `item` lies from the screen's center, in pixels, as the budget measures a piece.
+fn far(item: &Item) -> i32 {
+    let (left, top, right, bottom) = match *item {
+        Item::Line { x0, y0, x1, y1, .. } => (x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)),
+        Item::Fill { x, y, w, h, .. } => (x, y, x + w - 1, y + h - 1),
+        Item::Text { .. } => return i32::MAX,
+    };
+    let (cx, cy) = (WIDTH / 2, HEIGHT / 2);
+    let dx = (left - cx).max(cx - right).max(0);
+    let dy = (top - cy).max(cy - bottom).max(0);
+    dx.max(dy) + dx.min(dy) / 2
+}
+
+/// The lines in `color` in `frame`.
+fn lines_of(frame: &Frame, color: Color) -> Vec<Item> {
+    frame
+        .items
+        .iter()
+        .filter(|item| matches!(item, Item::Line { color: c, .. } if *c == color))
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn screen_spends_budget_from_center_when_tiles_are_dense() {
+    // Short stubs of minor and of secondary roads, 4 px long, every 8 px across and 4 px down,
+    // and one motorway: far past the budget at zoom 14, where a tile's unit is an eighth of a
+    // pixel and the screen lies in the one tile.
+    let stub =
+        |class: &'static str, x: i32, y: i32| Feature::road(class, vec![(x, y), (x + 32, y)]);
+    let mut roads = vec![Feature::road("motorway", vec![(0, 2000), (4096, 2000)])];
+    for x in (0..4096).step_by(64) {
+        for y in (0..4096).step_by(32) {
+            roads.push(stub("minor", x, y));
+            roads.push(stub("secondary", x, y + 16));
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (map, streets) = centered(dir.path(), 14, &one_layer("transportation", &roads));
+    let frame = screen::draw_map(&map, &Projected::default(), &Overlay::new(), &streets, &fonts());
+    let items = street_items(&frame);
+    assert!(items <= STREET_ITEMS && items + 3 > STREET_ITEMS, "{items}");
+    let reach = |color: Color| lines_of(&frame, color).iter().map(far).max().expect("drawn");
+    let (minor, secondary) = (reach(palette::MINOR_ROAD), reach(palette::MAJOR_ROAD));
+    let tier = i32::try_from(TIER_PX).unwrap();
+    // Secondary roads reach two tiers farther than minor roads, a pixel of rounding either way.
+    assert!((secondary - minor - 2 * tier).abs() <= 2, "{secondary} {minor}");
+    // Every minor stub nearer than the farthest drawn is drawn: no holes, center first.
+    let drawn = lines_of(&frame, palette::MINOR_ROAD);
+    for x in (0..4096).step_by(64) {
+        for y in (0..4096).step_by(32) {
+            // On screen: the tile's middle is the screen's center, at 8 units a pixel.
+            let (sx, sy) = (WIDTH / 2 + (x - 2048) / 8, HEIGHT / 2 + (y - 2048) / 8);
+            let stub =
+                Item::Line { x0: sx, y0: sy, x1: sx + 4, y1: sy, color: palette::MINOR_ROAD };
+            if !inside(&stub) || far(&stub) + 2 >= minor {
+                continue;
+            }
+            let found = drawn.iter().any(|item| {
+                matches!(*item, Item::Line { x0, y0, .. } if (x0 - sx).abs() <= 1 && (y0 - sy).abs() <= 1)
+            });
+            assert!(found, "a minor stub {} px out, inside {minor}", far(&stub));
+        }
+    }
+    // The motorway always draws, across the screen.
+    let ends: Vec<(i32, i32)> = lines_of(&frame, palette::MOTORWAY)
+        .iter()
+        .filter_map(|item| match *item {
+            Item::Line { x0, x1, .. } => Some((x0.min(x1), x0.max(x1))),
+            _ => None,
+        })
+        .collect();
+    assert!(ends.iter().any(|&(left, _)| left == 0), "{ends:?}");
+    assert!(ends.iter().any(|&(_, right)| right == WIDTH - 1), "{ends:?}");
+}
+
+#[test]
+fn screen_keeps_center_minor_roads_when_tiles_arrive_one_by_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let map = live(14, &[]);
+    // Every tile of the screen saved, then read one at a time, the nearest the center first.
+    let _ = streets_read(dir.path(), &map.camera, true);
+    let mut streets = Streets::new(true);
+    streets.open();
+    let mut near: Option<Vec<Item>> = None;
+    let mut arrived = 0;
+    while let Some(tile) = streets.camera(&map.camera) {
+        streets.read(read(dir.path(), tile, SystemTime::now()));
+        arrived += 1;
+        let frame =
+            screen::draw_map(&map, &Projected::default(), &Overlay::new(), &streets, &fonts());
+        let minor = lines_of(&frame, palette::MINOR_ROAD);
+        match &near {
+            // The first tile's minor roads near the center.
+            None => near = Some(minor.into_iter().filter(|item| far(item) <= 40).collect()),
+            Some(near) => {
+                for item in near {
+                    assert!(minor.contains(item), "after tile {arrived}: {item:?}");
+                }
+            }
+        }
+    }
+    assert!(arrived > 1, "{arrived}");
+    assert!(!near.unwrap_or_default().is_empty());
 }
 
 #[test]

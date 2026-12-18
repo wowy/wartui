@@ -328,3 +328,61 @@ pub fn serve(
     });
     (base, handle)
 }
+
+/// Real street tiles a bench saved, laid out as the Pager's cache, `{z}/{x}/{y}.pbf`, in the
+/// directory `var` names. `None` when it names none. Real tiles say where someone was and come
+/// under the ODbL, so they stay outside the repository: only an ignored test or a render reads
+/// them, and only from a path given at run time.
+#[must_use]
+pub fn real_tiles(var: &str) -> Option<(std::path::PathBuf, Vec<TileId>)> {
+    let dir = std::path::PathBuf::from(std::env::var_os(var)?);
+    let number = |entry: &std::fs::DirEntry| -> Option<u32> {
+        let name = entry.file_name().into_string().ok()?;
+        name.strip_suffix(".pbf").unwrap_or(&name).parse().ok()
+    };
+    let mut tiles = Vec::new();
+    for z in std::fs::read_dir(&dir).ok()?.flatten() {
+        let Some(zoom) = number(&z).and_then(|z| u8::try_from(z).ok()) else { continue };
+        for x in std::fs::read_dir(z.path()).ok()?.flatten() {
+            let Some(column) = number(&x) else { continue };
+            for y in std::fs::read_dir(x.path()).ok()?.flatten() {
+                let is_tile = y.path().extension().is_some_and(|ext| ext == "pbf");
+                if let Some(row) = number(&y).filter(|_| is_tile) {
+                    tiles.push(TileId { z: zoom, x: column, y: row });
+                }
+            }
+        }
+    }
+    Some((dir, tiles))
+}
+
+/// The middle of the box `tiles` of zoom `z` fill, or `None` when they hold none of it.
+#[must_use]
+pub fn real_middle(tiles: &[TileId], z: u8) -> Option<wartui_pager::map::World> {
+    let at = tiles.iter().filter(|tile| tile.z == z);
+    let (x0, x1) = (at.clone().map(|t| t.x).min()?, at.clone().map(|t| t.x).max()? + 1);
+    let (y0, y1) = (at.clone().map(|t| t.y).min()?, at.map(|t| t.y).max()? + 1);
+    let side = wartui_pager::map::WORLD_WIDTH >> z;
+    Some(wartui_pager::map::World {
+        x: (i64::from(x0) + i64::from(x1)) * side / 2,
+        y: (i64::from(y0) + i64::from(y1)) * side / 2,
+    })
+}
+
+/// The Streets overlay on a Map at `camera`, holding each of its screen's tiles that `source`
+/// holds, read as the loop would through a copy in `cache_dir`.
+pub fn real_read(source: &Path, cache_dir: &Path, camera: &Camera) -> Streets {
+    let now = SystemTime::now();
+    for placed in cover(camera) {
+        let from = cache::path(source, placed.tile);
+        if let Ok(bytes) = std::fs::read(&from) {
+            cache::save(cache_dir, placed.tile, &bytes, now).expect("a saved tile");
+        }
+    }
+    let mut streets = Streets::new(true);
+    streets.open();
+    while let Some(tile) = streets.camera(camera) {
+        streets.read(read(cache_dir, tile, now));
+    }
+    streets
+}

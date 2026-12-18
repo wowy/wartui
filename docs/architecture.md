@@ -258,10 +258,11 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   which of the screen's tiles to read from the saved tiles and which to fetch, one of each at a time
   on blocking threads that report to the loop, and keeps the last 16 decoded; `mvt` reads a tile's
   protobuf by hand, `tile` keeps the layers and road classes the zoom draws and projects them once
-  in `map`'s pixels, `cache` keeps the tiles gzipped in the state directory under a cap, evicting the
+  in `map`'s pixels, each line simplified to within a pixel, `cache` keeps the tiles gzipped in the state directory under a cap, evicting the
   least recently used, and `fetch` asks the host through `wartui_app::agent`, logging each request's
   kind and host alone; `screen` draws them in integers, water as merged spans under the
-  territories' fills and the roads over them, within an item budget; `steer` does
+  territories' fills and the roads over them, within an item budget spent from the screen's center
+  out; `steer` does
   what a button asks of the capture through its `Controls`; `capture` starts and stops it, in
   `/root/loot/wartui`, and reads a GPS receiver on the USB-A port, for a capture or for Map on Home,
   which has none; `pineapd` holds the steps that move Hak5's `pineapd` off that port and narrow its
