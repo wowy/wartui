@@ -395,6 +395,7 @@ mod tests {
             gps: Gps { rate_hz: Some(2), wait_for_fix: Some(false) },
             pager: Pager {
                 screen: Some(PagerScreen::AwakeDimmed),
+                territories: Some(false),
                 wifi: Some(PagerWifiMode::SixGhzOnly),
             },
             api_keys: ApiKeys {

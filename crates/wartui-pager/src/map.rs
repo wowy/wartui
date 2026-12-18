@@ -16,6 +16,19 @@
 //! holds tens of thousands of points. A closed segment never changes, so only new ones and the open
 //! one are projected again.
 //!
+//! **The territories' look by zoom sits beside [`ZOOMS`]**, so a bench that changes the steps
+//! changes them together. Up to [`OUTLINE_ZOOM`] a cell is a few pixels, and a held cell is a
+//! fill alone; a gang's adjacent cells in a row are one run, which looks the same and paints as
+//! one item. From [`OUTLINE_ZOOM`] each cell also takes an outline, and from [`GRID_ZOOM`] the
+//! unheld cells of a fetched tile take a faint grid. Zoom 10 holds about four times zoom 11's
+//! cells on the screen, so it draws fills alone for its item count.
+//!
+//! **The territories' cap comes from the paint cost** ([`territory_cap`]). The Pager paints about
+//! a thousand items in some 50 ms, so the territories may add [`TERRITORY_ITEMS`] to a frame. A
+//! read covers the screen padded by half a screen each side, four screens' area, so about a
+//! quarter of what it holds is on the screen at once. An outlined cell is five items, a fill and
+//! four edges; a fill or a run is one.
+//!
 //! **Following** keeps the camera on what A asked for: the position on the live map, the whole
 //! trail on a finished one. A pan turns it off. A zoom keeps the center, and turns off only a
 //! finished capture's fit, which would otherwise undo it.
@@ -32,11 +45,48 @@ pub const ZOOMS: RangeInclusive<u8> = 9..=14;
 /// The zoom the live map opens at.
 pub const LIVE_ZOOM: u8 = 12;
 
+/// The farthest zoom at which a held territory cell is outlined, and read alone: further out,
+/// cells are fills alone, and a gang's adjacent cells in a row are read as one run.
+pub const OUTLINE_ZOOM: u8 = 11;
+
+/// The farthest zoom at which the unheld cells of a fetched tile take a grid.
+pub const GRID_ZOOM: u8 = 11;
+
+/// The most items the territories may add to a frame, beside the trail and the plates.
+pub const TERRITORY_ITEMS: usize = 800;
+
+/// The screens' area one territory read covers: the screen padded by half a screen each side.
+const READ_SCREENS: usize = 4;
+
+/// Whether territory cells are outlined, and read one by one, at `zoom`.
+#[must_use]
+pub const fn outlines(zoom: u8) -> bool {
+    zoom >= OUTLINE_ZOOM
+}
+
+/// Whether the unheld cells of a fetched tile take a grid at `zoom`.
+#[must_use]
+pub const fn grids(zoom: u8) -> bool {
+    zoom >= GRID_ZOOM
+}
+
+/// The most cells one territory read at `zoom` holds before it is refused: [`TERRITORY_ITEMS`] on
+/// the screen, at five items an outlined cell and one a fill or a run, over a read of
+/// [`READ_SCREENS`] screens.
+#[must_use]
+pub const fn territory_cap(zoom: u8) -> usize {
+    let per_cell = if outlines(zoom) { 5 } else { 1 };
+    TERRITORY_ITEMS * READ_SCREENS / per_cell
+}
+
 /// The zoom [`World`] points are stored at: 256 · 2²⁴ = 2³² pixels around the world.
 pub const REF_ZOOM: u8 = 24;
 
 /// The world's width in [`World`] pixels.
 const WORLD: f64 = 4_294_967_296.0;
+
+/// The world's width in [`World`] pixels, as an integer.
+pub const WORLD_WIDTH: i64 = 1 << 32;
 
 /// The farthest latitude Web Mercator draws, north or south.
 const MAX_LAT: f64 = 85.051_128_78;
@@ -92,6 +142,15 @@ pub struct Extent {
 }
 
 impl Extent {
+    /// Whether `other` lies wholly inside this box.
+    #[must_use]
+    pub const fn holds(self, other: Self) -> bool {
+        self.min.x <= other.min.x
+            && self.min.y <= other.min.y
+            && other.max.x <= self.max.x
+            && other.max.y <= self.max.y
+    }
+
     /// The box that holds this one and `at`.
     #[must_use]
     pub fn with(self, at: World) -> Self {
@@ -207,8 +266,32 @@ pub enum Pan {
 
 impl Camera {
     /// [`World`] pixels per screen pixel at the camera's zoom.
-    const fn scale(&self) -> i64 {
+    #[must_use]
+    pub const fn scale(&self) -> i64 {
         1 << (REF_ZOOM - self.zoom)
+    }
+
+    /// `at` on screen, in whole pixels, by integer arithmetic alone: (0, 0) is the top left.
+    #[must_use]
+    pub const fn pixel(&self, at: World) -> (i64, i64) {
+        let scale = self.scale();
+        (
+            (at.x - self.center.x).div_euclid(scale) + WIDTH as i64 / 2,
+            (at.y - self.center.y).div_euclid(scale) + HEIGHT as i64 / 2,
+        )
+    }
+
+    /// The box the screen shows, grown by `pad` halves of the screen at each edge, in [`World`]
+    /// pixels.
+    #[must_use]
+    pub const fn span(&self, pad: i64) -> Extent {
+        let scale = self.scale();
+        let half_w = WIDTH as i64 * scale / 2 * (1 + pad);
+        let half_h = HEIGHT as i64 * scale / 2 * (1 + pad);
+        Extent {
+            min: World { x: self.center.x - half_w, y: self.center.y - half_h },
+            max: World { x: self.center.x + half_w, y: self.center.y + half_h },
+        }
     }
 
     /// `at` on screen, unrounded: (0, 0) is the top left.

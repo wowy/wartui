@@ -6,6 +6,11 @@
 //! token in its `Authorization`. So its target is capped at `debug` whatever `RUST_LOG` asks for
 //! ([`UREQ_PROTO`]).
 //!
+//! **No territory request's box reaches a log either.** Its query names where the map looks, and
+//! so where the operator is. `ureq` writes a request's path and query in `debug` lines once `trace`
+//! is on for any target, so its target is capped at `info` ([`UREQ`]), whatever `RUST_LOG` asks
+//! for. A front end that fetches territories, as the Pager does, writes its log through here.
+//!
 //! Non-blocking, because the engine is on the other end of some of these events and a log write
 //! must never be what delays an assignment.
 
@@ -25,6 +30,11 @@ const DEFAULT_FILTER: &str = "info";
 /// The target ureq-proto logs under, capped at `debug` in the log file whatever `RUST_LOG` says.
 /// Its `debug` lines carry no header value.
 const UREQ_PROTO: &str = "ureq_proto";
+
+/// The target ureq logs under, capped at `info` in the log file whatever `RUST_LOG` says. Its
+/// `debug` lines carry a request's query. It is a prefix of [`UREQ_PROTO`], whose own, longer
+/// directive outranks it there.
+const UREQ: &str = "ureq";
 
 /// Send `tracing` output to `path`, appending, if one was given, and log that `name` at `version`
 /// is starting. `RUST_LOG` sets the filter.
@@ -46,7 +56,7 @@ pub fn to_file(path: Option<&Path>, name: &str, version: &str) -> io::Result<Opt
 }
 
 /// The log file's layer: `rust_log`'s filter, or [`DEFAULT_FILTER`] when it is unset or does not
-/// parse, then the [`UREQ_PROTO`] cap.
+/// parse, then the [`UREQ_PROTO`] and [`UREQ`] caps.
 ///
 /// The cap is a second filter joined with `and`, not a directive added to `RUST_LOG`'s: a more
 /// specific directive, such as `ureq_proto::util=trace`, would outrank it.
@@ -58,8 +68,10 @@ where
     let filter = rust_log
         .and_then(|text| EnvFilter::try_new(text).ok())
         .unwrap_or_else(|| EnvFilter::new(DEFAULT_FILTER));
-    let cap =
-        Targets::new().with_default(LevelFilter::TRACE).with_target(UREQ_PROTO, LevelFilter::DEBUG);
+    let cap = Targets::new()
+        .with_default(LevelFilter::TRACE)
+        .with_target(UREQ_PROTO, LevelFilter::DEBUG)
+        .with_target(UREQ, LevelFilter::INFO);
     tracing_subscriber::fmt::layer()
         // A log file is read with `tail`, and escape codes in one are noise.
         .with_ansi(false)
@@ -116,12 +128,17 @@ mod tests {
         tracing::trace!(target: "wartui", "wartui trace");
     }
 
-    /// ureq-proto and wartui each log, as `log` records, which reach `tracing` through the bridge
-    /// `init` installs. ureq-proto logs this way.
-    fn bridged() {
+    /// Install the `log` bridge `init` installs, once for every test.
+    fn bridge() {
         static BRIDGE: std::sync::Once = std::sync::Once::new();
         // `LogTracer` hands each record to the thread's default subscriber, the test's own.
         BRIDGE.call_once(|| tracing_log::LogTracer::init().unwrap());
+    }
+
+    /// ureq-proto and wartui each log, as `log` records, which reach `tracing` through the bridge
+    /// `init` installs. ureq-proto logs this way.
+    fn bridged() {
+        bridge();
         log::trace!(target: "ureq_proto::util", "request head row");
         log::debug!(target: "ureq_proto::util", "request sent");
         log::trace!(target: "wartui", "wartui trace");
@@ -133,6 +150,32 @@ mod tests {
         assert!(!logged.contains("request head row"), "{logged}");
         assert!(logged.contains("request sent"), "{logged}");
         assert!(logged.contains("wartui trace"), "{logged}");
+    }
+
+    /// ureq logs a territory request's query, as a `log` record through the bridge, beside a
+    /// line of its own at `info`.
+    fn queried() {
+        bridge();
+        log::debug!(
+            target: "ureq::unversioned::transport",
+            "GET /api/member-territories?compact=1&bbox=-123,37,-122,38"
+        );
+        log::trace!(target: "ureq::pool", "pooled connection");
+        log::info!(target: "ureq::run", "ureq info line");
+        log::debug!(target: "ureq_proto::util", "request sent");
+    }
+
+    #[test]
+    fn log_drops_ureq_debug_when_rust_log_is_trace() {
+        for rust_log in ["trace", "trace,ureq=trace", "trace,ureq::unversioned=trace"] {
+            let logged = logged_under(rust_log, queried);
+            assert!(!logged.contains("bbox"), "{rust_log}: {logged}");
+            assert!(!logged.contains("member-territories"), "{rust_log}: {logged}");
+            assert!(!logged.contains("pooled connection"), "{rust_log}: {logged}");
+            assert!(logged.contains("ureq info line"), "{rust_log}: {logged}");
+            // ureq-proto keeps its own, longer cap.
+            assert!(logged.contains("request sent"), "{rust_log}: {logged}");
+        }
     }
 
     #[test]

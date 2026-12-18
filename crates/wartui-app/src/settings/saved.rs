@@ -23,7 +23,7 @@
 //! bridge's rows go only when they moved, and never reach the store: the bridge stores every pool,
 //! planner, duty, wardrive esp and log setting it is sent. A row left where the store put it keeps
 //! the store's spelling, a hand-written `true` included; only a moved row is rewritten. The `[pager]` table is the Pager app's alone, so an edit from any
-//! other front end carries `None` for it and the save keeps what is stored.
+//! other front end carries `None` for its rows and the save keeps what is stored.
 //! [`apply_excluded`] applies and saves only the excluded list, [`Settings::save_excluded`] saves
 //! it with no engine to tell, [`Settings::save_wait_for_fix`] saves only `[gps] wait-for-fix`, and
 //! [`Settings::save_link`] only `[device] link`: a front end that picks the link before a run saves
@@ -99,6 +99,9 @@ pub struct SettingsEdit {
     /// What the Pager's screen does, from the Pager app, or `None` to keep what is stored: no other
     /// front end has a row for it.
     pub pager_screen: Option<PagerScreen>,
+    /// Whether the Pager's map shows WDGWars territories, from the Pager app, or `None` to keep
+    /// what is stored, as [`Self::pager_screen`].
+    pub pager_territories: Option<bool>,
     /// What a capture takes from the Pager's own Wi-Fi radio, from the Pager app, or `None` to keep
     /// what is stored: no other front end has a row for it.
     pub pager_wifi: Option<PagerWifiMode>,
@@ -250,21 +253,24 @@ impl Settings {
         self.write(pending?)
     }
 
-    /// Save the Pager's `screen` and `wifi` rows as `[pager]`, over the settings as last
-    /// saved. Nothing else changes. An unmoved key keeps its stored spelling, as an apply's does.
+    /// Save the Pager's `screen`, `territories` and `wifi` rows as `[pager]`, over the settings as
+    /// last saved. Nothing else changes. An unmoved key keeps its stored spelling, as an apply's
+    /// does.
     ///
     /// # Errors
     /// Why nothing was saved.
     pub fn save_pager(
         &self,
         screen: PagerScreen,
+        territories: bool,
         wifi: PagerWifiMode,
     ) -> Result<String, SaveError> {
         let _saving = self.saving();
         let pending = {
             let state = self.lock();
             let mut written = state.saved.clone();
-            written.pager = pager_written(&state.saved.pager, Some(screen), Some(wifi));
+            let (screen, territories, wifi) = (Some(screen), Some(territories), Some(wifi));
+            written.pager = pager_written(&state.saved.pager, screen, territories, wifi);
             state.prepare(written)
         };
         self.write(pending?)
@@ -463,7 +469,12 @@ impl State {
                 ..Bridge::default()
             },
             gps: Gps { rate_hz, wait_for_fix },
-            pager: pager_written(&self.saved.pager, edit.pager_screen, edit.pager_wifi),
+            pager: pager_written(
+                &self.saved.pager,
+                edit.pager_screen,
+                edit.pager_territories,
+                edit.pager_wifi,
+            ),
             api_keys: edit.api_keys.trimmed(),
         };
         self.prepare(written)
@@ -513,18 +524,27 @@ const fn wait_for_fix_key(wait: bool) -> Option<bool> {
     if wait { None } else { Some(false) }
 }
 
-/// `[pager]` as written for `screen` and `wifi` over `saved`: `None`, or a value equal to the
-/// saved one, keeps the saved key's spelling, and only a moved key is rewritten.
-fn pager_written(saved: &Pager, screen: Option<PagerScreen>, wifi: Option<PagerWifiMode>) -> Pager {
+/// `[pager]` as written for `screen`, `territories` and `wifi` over `saved`: `None`, or a value
+/// equal to the saved one, keeps the saved key's spelling, and only a moved key is rewritten.
+fn pager_written(
+    saved: &Pager,
+    screen: Option<PagerScreen>,
+    territories: Option<bool>,
+    wifi: Option<PagerWifiMode>,
+) -> Pager {
     let screen = match screen {
         Some(screen) if screen != saved.screen() => pager_screen_key(screen),
         _ => saved.screen,
+    };
+    let territories = match territories {
+        Some(on) if on != saved.territories() => pager_territories_key(on),
+        _ => saved.territories,
     };
     let wifi = match wifi {
         Some(mode) if mode != saved.wifi() => pager_wifi_key(mode),
         _ => saved.wifi,
     };
-    Pager { screen, wifi }
+    Pager { screen, territories, wifi }
 }
 
 /// `[pager] screen` as written for `screen`: absent for the Pager's own behavior.
@@ -533,6 +553,11 @@ const fn pager_screen_key(screen: PagerScreen) -> Option<PagerScreen> {
         PagerScreen::Normal => None,
         PagerScreen::AwakeDimmed | PagerScreen::AwakeFull => Some(screen),
     }
+}
+
+/// `[pager] territories` as written for `on`: absent for on, the default.
+const fn pager_territories_key(on: bool) -> Option<bool> {
+    if on { None } else { Some(false) }
 }
 
 /// `[pager] wifi` as written for `mode`: absent for off.

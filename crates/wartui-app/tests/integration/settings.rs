@@ -75,6 +75,7 @@ fn full() -> Config {
         gps: Gps { rate_hz: Some(2), wait_for_fix: Some(false) },
         pager: Pager {
             screen: Some(PagerScreen::AwakeDimmed),
+            territories: Some(false),
             wifi: Some(PagerWifiMode::SixGhzOnly),
         },
         api_keys: ApiKeys {
@@ -382,6 +383,54 @@ fn settings_save_writes_pager_screen_when_an_earlier_save_of_it_failed() {
     store.fail(false);
     settings.save(&edit, None).unwrap();
     assert_eq!(store.config().pager.screen, Some(PagerScreen::AwakeDimmed));
+}
+
+#[test]
+fn settings_serialize_writes_pager_territories_that_reloads_when_off() {
+    let config = Config {
+        pager: Pager { territories: Some(false), ..Pager::default() },
+        ..Config::default()
+    };
+    assert_eq!(round_trip(&config), config);
+    assert!(!round_trip(&config).pager.territories());
+    let text = serialize(&config).unwrap();
+    assert!(text.contains("[pager]\nterritories = false"), "{text}");
+}
+
+#[test]
+fn settings_parse_reads_pager_territories_on_when_absent() {
+    assert!(parse("").unwrap().pager.territories());
+    assert!(parse("[pager]\nterritories = true\n").unwrap().pager.territories());
+    assert!(!parse("[pager]\nterritories = false\n").unwrap().pager.territories());
+}
+
+#[test]
+fn settings_save_writes_pager_territories_when_edit_moves_it() {
+    let store = Fake::empty();
+    let settings = kept(&store, Config::default(), &BridgeMemory::default());
+    let edit =
+        |on| SettingsEdit { pager_territories: Some(on), ..unmoved(&Config::default(), true) };
+
+    settings.save(&edit(false), None).unwrap();
+    assert_eq!(store.config().pager.territories, Some(false));
+    let text = serialize(&store.config()).unwrap();
+    assert!(text.contains("territories = false"), "{text}");
+
+    settings.save(&edit(true), None).unwrap();
+    assert_eq!(store.config().pager.territories, None, "back on, the key drops out");
+}
+
+#[test]
+fn settings_save_keeps_pager_territories_when_edit_carries_none() {
+    let store = Fake::holding("[pager]\nterritories = false\n");
+    let saved = load(store.as_ref()).unwrap();
+    let settings = kept(&store, saved.clone(), &BridgeMemory::default());
+
+    // Another row moves, so the whole copy is rewritten.
+    let edit = SettingsEdit { wait_for_fix: false, ..unmoved(&saved, true) };
+    settings.save(&edit, None).unwrap();
+
+    assert_eq!(store.config().pager.territories, Some(false));
 }
 
 #[test]
@@ -812,40 +861,47 @@ fn settings_saves_only_pager_table_when_save_pager_is_called() {
     let saved = load(store.as_ref()).unwrap();
     let settings = kept(&store, saved.clone(), &saved.bridge.memory());
 
-    settings.save_pager(PagerScreen::AwakeDimmed, PagerWifiMode::SixGhzOnly).unwrap();
+    settings.save_pager(PagerScreen::AwakeDimmed, false, PagerWifiMode::SixGhzOnly).unwrap();
 
     let mut expected = saved;
-    expected.pager =
-        Pager { screen: Some(PagerScreen::AwakeDimmed), wifi: Some(PagerWifiMode::SixGhzOnly) };
+    expected.pager = Pager {
+        screen: Some(PagerScreen::AwakeDimmed),
+        territories: Some(false),
+        wifi: Some(PagerWifiMode::SixGhzOnly),
+    };
     assert_eq!(store.config(), expected, "every other key, the API key included, as written");
     assert_eq!(settings.saved(), expected, "the saved copy follows");
 }
 
 #[test]
 fn settings_keeps_hand_written_pager_spelling_when_save_pager_moves_nothing() {
-    let store = Fake::holding("[pager]\nscreen = \"normal\"\nwifi = \"off\"\n");
+    let store = Fake::holding("[pager]\nscreen = \"normal\"\nterritories = true\nwifi = \"off\"\n");
     let saved = load(store.as_ref()).unwrap();
     let settings = kept(&store, saved, &BridgeMemory::default());
 
-    settings.save_pager(PagerScreen::Normal, PagerWifiMode::Off).unwrap();
-    let hand = Pager { screen: Some(PagerScreen::Normal), wifi: Some(PagerWifiMode::Off) };
+    settings.save_pager(PagerScreen::Normal, true, PagerWifiMode::Off).unwrap();
+    let hand = Pager {
+        screen: Some(PagerScreen::Normal),
+        territories: Some(true),
+        wifi: Some(PagerWifiMode::Off),
+    };
     assert_eq!(store.config().pager, hand, "as written by hand");
 
-    // A moved key is rewritten; the unmoved one keeps its spelling.
-    settings.save_pager(PagerScreen::Normal, PagerWifiMode::AllChannels).unwrap();
-    let moved = Pager { screen: Some(PagerScreen::Normal), wifi: Some(PagerWifiMode::AllChannels) };
+    // A moved key is rewritten; the unmoved ones keep their spelling.
+    settings.save_pager(PagerScreen::Normal, true, PagerWifiMode::AllChannels).unwrap();
+    let moved = Pager { wifi: Some(PagerWifiMode::AllChannels), ..hand };
     assert_eq!(store.config().pager, moved);
 
     let store = Fake::empty();
     let settings = kept(&store, Config::default(), &BridgeMemory::default());
-    settings.save_pager(PagerScreen::Normal, PagerWifiMode::Off).unwrap();
+    settings.save_pager(PagerScreen::Normal, true, PagerWifiMode::Off).unwrap();
     assert_eq!(store.config().pager, Pager::default(), "absent stays absent");
 }
 
 #[test]
 fn settings_saves_nothing_when_save_pager_has_no_store() {
     let settings = Settings::new(None, Config::default(), BridgeMemory::default());
-    let saved = settings.save_pager(PagerScreen::AwakeFull, PagerWifiMode::SixGhzOnly);
+    let saved = settings.save_pager(PagerScreen::AwakeFull, false, PagerWifiMode::SixGhzOnly);
     assert!(matches!(saved, Err(SaveError::Nowhere)), "{saved:?}");
     assert_eq!(settings.saved(), Config::default(), "nothing saved, nothing changed");
 }

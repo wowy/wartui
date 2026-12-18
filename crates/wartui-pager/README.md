@@ -42,6 +42,7 @@ against the last release, so it needs the tags (`git fetch --tags`).
 | Captures and exports | `/root/loot/wartui` |
 | The GPS receiver's saved database | `/root/.local/state/wartui/gps-aid`, one file per device |
 | The Bluetooth pairings | `/root/.local/state/wartui/bluetooth-bonds.json`, readable by root alone, since it holds their keys |
+| The WDGWars territories | `/root/.local/state/wartui/territories.db`, a cache ([§ "WDGWars territories"](#wdgwars-territories)) |
 
 ## Running it
 
@@ -126,13 +127,14 @@ not turned on. Its sightings count in the unique counts too. With only the nodes
 scanning there is no such row.
 
 The settings are the terminal's settings modal, less the API keys and excluded SSIDs, which are kept
-as the file has them, with the Pager's own rows first: `screen` ("The screen" below) and `Pager
-Wi-Fi` ("Pager Wi-Fi" below). A row with nothing to change says why, in the terminal's words.
-Home's Settings opens with no capture running, and holds only the Pager's own rows:
+as the file has them, with the Pager's own rows first: `screen` ("The screen" below), `territories`
+("WDGWars territories" below) and `Pager Wi-Fi` ("Pager Wi-Fi" below). A row with nothing to change
+says why, in the terminal's words. Home's Settings opens with no capture running, and holds only the
+Pager's own rows:
 
 | Rows | Changed on |
 |---|---|
-| `screen`, `Pager Wi-Fi` | Home's Settings, or a capture's |
+| `screen`, `territories`, `Pager Wi-Fi` | Home's Settings, or a capture's |
 | every other row | a capture's Settings only, since it needs the device connected |
 
 Each press that does something says so on the bottom line for 10 s. The Summary gives the capture's
@@ -187,9 +189,49 @@ The top line is empty while the map follows. It says:
 | `plug a gps receiver into the USB-A port` | from Home, until a receiver is found |
 | `the Pager's gps unreadable` | from Home, when one is found and cannot be read |
 
-The scale bar is at the bottom left.
+The scale bar is at the bottom left. Between it and the zoom ticks, a line says what the WDGWars
+territories wait on ([§ "WDGWars territories"](#wdgwars-territories)).
 
 The trail is read only while the map is up, every two seconds on a running capture.
+
+## WDGWars territories
+
+Every map, live, finished or from Home, shows WDGWars territories under the trail and the position
+while a WDGWars key is set under `[api-keys]` in `wartui.toml` and the settings' `territories` row
+is `on`. The row is on Home's Settings and on a capture's.
+
+- **What the Pager fetches**: the territories around the map's view, one request at a time, only
+  while a map is up. It sends the key as an upload does. With no key, or the row `off`, it neither
+  fetches nor reads the cache.
+- **What it keeps**: the territories fetched stay on the Pager in
+  `/root/.local/state/wartui/territories.db`. It is a cache, not a capture: no upload or export
+  takes it. A fetch trims it to the territories near the view.
+- **When it asks again**: a territory the Pager holds is asked for again once it is 3 h old, while
+  a map shows it. A failed fetch waits a minute before the next.
+- **With no network**, every territory the Pager holds, whatever its age.
+
+| Zoom | Draws |
+|---|---|
+| 9, 10 | each held cell filled in its gang's color at half brightness, a gang's adjacent cells in a row as one block |
+| 11 to 14 | each held cell alone, filled and outlined in its gang's color, and unheld cells outlined by a dark gray grid |
+
+Where the Pager holds no territories, nothing is drawn, not even the grid.
+
+| Line | When |
+|---|---|
+| `WDGWars refused the key; check wartui.toml` | the site refused the key |
+| `too many territories to draw; zoom in` | the view holds more cells than the Pager draws in time |
+| `fetching territories` | a fetch runs |
+| `WDGWars not reached; showing saved` | the last fetch reached no site: the map shows the cache |
+| `territories not updated; showing saved` | the last fetch failed otherwise: the map shows the cache |
+| `no territories held here yet` | the view's territories are fetched, and no one holds a cell in it |
+
+| `territories` | `[pager] territories` in `wartui.toml` |
+|---|---|
+| `on` | absent, or `true` |
+| `off` | `false` |
+
+A on either Settings puts the row in force for the next map, and saves it.
 
 ## GPS
 
@@ -289,7 +331,7 @@ Keeping the screen on uses more of the battery. How much has not been measured.
 ## Pager Wi-Fi
 
 The Pager's own Wi-Fi can scan beside the nodes, and it hears 6 GHz, which the nodes cannot. The
-settings' second row, `Pager Wi-Fi`, picks what a capture takes from it:
+settings' third row, `Pager Wi-Fi`, picks what a capture takes from it:
 
 | `Pager Wi-Fi` | `[pager] wifi` in `wartui.toml` | A capture takes |
 |---|---|---|

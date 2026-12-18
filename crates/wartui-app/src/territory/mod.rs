@@ -36,14 +36,20 @@
 //! the site wrote them. Nothing here logs or prints the key or a request's head.
 //!
 //! `ureq` itself writes a request's path and query to its `log` lines once `trace` is on for any
-//! target. Only the phone fetches territories, and its log bridges no `log` (`wartui-ffi`'s
-//! `log`), so no box reaches a log. A front end that carries `log` lines into a file caps the
-//! `ureq` target at `info` before it fetches territories. A cap at `debug` does not hide the
-//! query: with `trace` on anywhere, `ureq` puts it in a `debug` line.
+//! target. The phone and the Pager fetch territories. The phone's log bridges no `log`
+//! (`wartui-ffi`'s `log`). The Pager's log file does, and `wartui_desktop::log` caps the `ureq`
+//! target at `info` in every desktop log file, so no box reaches a log. A cap at `debug` does not
+//! hide the query: with `trace` on anywhere, `ureq` puts it in a `debug` line.
+//!
+//! A front end's job runs one [`step`] at a time ([`fetch_next`]): read the view's stored tiles,
+//! plan, fetch. The timing beside it is shared too: a failure holds the next request for
+//! [`FAILED_HOLD`], a view with nothing due is planned again in [`REPLAN_EVERY`], and a tile is
+//! due at [`REFRESH_AGE`] unless the front end lets the operator set another.
 
 mod answer;
 mod keep;
 mod plan;
+pub mod step;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -52,6 +58,7 @@ use wartui_core::territory::{Region, Territories, TerritoryError};
 
 pub use keep::{EARTH_RADIUS_M, KeepPlan};
 pub use plan::{due, next_request};
+pub use step::{Step, fetch_next, open_writer, stored_in};
 
 use crate::http::{SiteError, agent, wdgwars_status};
 
@@ -68,6 +75,17 @@ pub const MAX_STORED_CELLS: u32 = 160_000;
 
 /// How often the site rebuilds its grid: the soonest a pre-fetch asks again.
 pub const GRID_REBUILD: Duration = Duration::from_secs(5 * 60);
+
+/// How long a failed fetch holds a view's automatic requests, so a site that is down, or a network
+/// that is gone, is not asked again on every pan.
+pub const FAILED_HOLD: Duration = Duration::from_secs(60);
+
+/// How often a view with nothing due is planned again, as its tiles age.
+pub const REPLAN_EVERY: Duration = Duration::from_secs(60);
+
+/// How old a stored tile grows before a view asks for it again, where the operator sets no other
+/// age: the phone's default `refresh after`.
+pub const REFRESH_AGE: Duration = Duration::from_secs(3 * 60 * 60);
 
 /// The most decoded bytes an answer may run to: twice the most a true answer can be, since
 /// [`MAX_STORED_CELLS`] compact cells are about 16 MB.

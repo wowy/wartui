@@ -108,12 +108,11 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 use wartui_app::territory::{
-    Client, FetchError, Fetched, KeepPlan, MIN_ZOOM, due as tile_due, next_request,
+    Client, FetchError, Fetched, KeepPlan, MIN_ZOOM, Step, due as tile_due, fetch_next,
+    open_writer, stored_in,
 };
 use wartui_core::feed::FeedLoss;
-use wartui_core::territory::{
-    Bounds, CellsIn, Held, Reader, Region, Territories, TerritoryError, Tile, ViewIn,
-};
+use wartui_core::territory::{Bounds, CellsIn, Held, Reader, Region, Territories, Tile, ViewIn};
 
 #[cfg(test)]
 use super::locate::KEEP_LOCATE_FOR;
@@ -127,11 +126,10 @@ mod geojson;
 /// How long the camera rests before a plan.
 pub const SETTLE: Duration = Duration::from_secs(1);
 
-/// How often a view with nothing due is planned again while the overlay asks.
-pub const REPLAN_EVERY: Duration = Duration::from_secs(60);
-
-/// How long a failure, or CANCEL, holds automatic requests.
-pub const FAILED_HOLD: Duration = Duration::from_secs(60);
+/// How often a view with nothing due is planned again while the overlay asks, and how long a
+/// failure, or CANCEL, holds automatic requests: the Pager's too, so both live in
+/// `wartui_app::territory`.
+pub use wartui_app::territory::{FAILED_HOLD, REPLAN_EVERY};
 
 /// The lowest zoom the overlay asks, reads and draws at: [`MIN_ZOOM`], below which the site sends
 /// no cells. Frames stay smooth there on every phone and tablet benched, and the slowest draws a
@@ -1398,17 +1396,18 @@ pub(crate) fn fetch(
     now: i64,
     fetching: impl FnOnce(),
 ) -> Report {
-    let stored = stored_in(path, ask.view);
-    let Some(region) = next_request(ask.view, ask.zoom, &stored, now, ask.age) else {
-        let view = Some(summary(ask.view, &stored));
-        return Report { view, outcome: Outcome::NothingDue, stored: read_stored(path) };
+    let planned = |region: Region| {
+        fetching();
+        tracing::debug!(tiles = region.tiles(), "fetching WDGWars territories");
     };
-    fetching();
-    tracing::debug!(tiles = region.tiles(), "fetching WDGWars territories");
-    let fetched = fetch_region(path, client, region, ask, now);
+    let stepped = fetch_next(path, client, ask.view, ask.zoom, ask.age, now, &ask.cancel, planned);
     let committed = Instant::now();
-    let outcome = match fetched {
-        Ok(fetched) => {
+    let outcome = match stepped {
+        Ok(Step::NothingDue { stored }) => {
+            let view = Some(summary(ask.view, &stored));
+            return Report { view, outcome: Outcome::NothingDue, stored: read_stored(path) };
+        }
+        Ok(Step::Fetched(fetched)) => {
             tracing::debug!(
                 tiles = fetched.tiles,
                 cells = fetched.cells,
@@ -1433,26 +1432,6 @@ pub(crate) fn fetch(
     };
     let view = Some(summary(ask.view, &stored_in(path, ask.view)));
     Report { view, outcome, stored: read_stored(path) }
-}
-
-/// Fetch `region` into the file at `path`, keeping the view's tiles through the trim.
-fn fetch_region(
-    path: &Path,
-    client: &Client,
-    region: Region,
-    ask: &Ask,
-    now: i64,
-) -> Result<Fetched, FetchError> {
-    let mut territories = writer(path)?;
-    client.fetch(region, &Region::covering(ask.view), &mut territories, now, &ask.cancel)
-}
-
-/// The writer on the file at `path`, created with its directory when missing.
-fn writer(path: &Path) -> Result<Territories, FetchError> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(TerritoryError::Io)?;
-    }
-    Ok(Territories::open(path)?)
 }
 
 /// The keep's job: plan `ask`'s circle against the territories at `path`, and fetch its due
@@ -1493,7 +1472,7 @@ fn keep_with(
     tracing::debug!(regions = requests.len(), tiles, "keeping WDGWars territories for offline use");
     let mut failed = None;
     if !requests.is_empty() {
-        match writer(path) {
+        match open_writer(path) {
             Ok(mut territories) => {
                 for region in requests {
                     match fetch(region, plan.keep(), &mut territories, clock()) {
@@ -1580,21 +1559,6 @@ fn stored_for(path: &Path, regions: &[Region]) -> Vec<Tile> {
         Ok(tiles)
     });
     match read {
-        Ok(tiles) => tiles,
-        Err(error) => {
-            tracing::warn!(%error, "reading the stored WDGWars territories");
-            Vec::new()
-        }
-    }
-}
-
-/// The stored tiles that meet `view`: none when the file is missing or cannot be read, which the
-/// next fetch rebuilds.
-fn stored_in(path: &Path, view: Bounds) -> Vec<Tile> {
-    if !path.exists() {
-        return Vec::new();
-    }
-    match Reader::open(path).and_then(|reader| reader.tiles_in(view)) {
         Ok(tiles) => tiles,
         Err(error) => {
             tracing::warn!(%error, "reading the stored WDGWars territories");
@@ -1952,6 +1916,12 @@ mod tests {
         // `docs/territory-findings.md` § "The overlay on a phone": at least 1.25 times the densest
         // padded view benched at zoom 6, 40,556 cells.
         assert_eq!(CELL_CAP, 60_000);
+    }
+
+    #[test]
+    fn territory_refresh_age_defaults_to_shared_age_when_unset() {
+        // The Pager has no `refresh after` row and refreshes at the phone's default.
+        assert_eq!(RefreshAge::default().age(), wartui_app::territory::REFRESH_AGE);
     }
 
     #[test]

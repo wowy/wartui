@@ -32,6 +32,7 @@ use wartui_proto::bus::BUSES;
 
 use crate::capture::Summary;
 use crate::fonts::Fonts;
+use crate::territory::Overlay;
 use crate::ui::{
     ACTIONS, Borrow, CAPTURES_DELETE_BOTH, CAPTURES_DELETE_DBS, CAPTURES_DELETE_EXPORTS,
     CAPTURES_FIRST, Deleting, GRID_COLUMNS, HomeItem, MENU, Page, PageStage, PairPage, Screen,
@@ -175,7 +176,8 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
         (Screen::Pairing(page), _) => pairing(&mut canvas, page),
         // The loop draws the trail with `draw_map`; with none, the map is bare.
         (Screen::Map(shown), _) => {
-            map::items(&mut canvas, shown, &crate::map::Projected::default())
+            let (trail, territories) = (crate::map::Projected::default(), Overlay::new());
+            map::items(&mut canvas, shown, &trail, &territories);
         }
         (Screen::Refused { why }, _) => {
             message(&mut canvas, "Capture not started", why, palette::FAULT, "B home");
@@ -240,8 +242,8 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
             page_screen(&mut canvas, page, *scroll, "exporting, please wait");
         }
         // Opened from Home: the Pager's own rows, which need no device.
-        (Screen::Settings { screen, wifi, form: None, cursor }, _) => {
-            settings(&mut canvas, (*screen, *wifi), None, *cursor);
+        (Screen::Settings { screen, territories, wifi, form: None, cursor }, _) => {
+            settings(&mut canvas, (*screen, *territories, *wifi), None, *cursor);
             bottom(&mut canvas, notice, 1);
         }
         (_, None) => {
@@ -270,8 +272,8 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
             gps(&mut canvas, view, ui.rate);
             bottom(&mut canvas, notice, 1);
         }
-        (Screen::Settings { screen, wifi, form: Some(form), cursor }, Some(view)) => {
-            settings(&mut canvas, (*screen, *wifi), Some((form, view)), *cursor);
+        (Screen::Settings { screen, territories, wifi, form: Some(form), cursor }, Some(view)) => {
+            settings(&mut canvas, (*screen, *territories, *wifi), Some((form, view)), *cursor);
             bottom(&mut canvas, notice, 1);
         }
         (Screen::Faults { scroll }, Some(view)) => {
@@ -897,12 +899,12 @@ fn page_screen(canvas: &mut Canvas<'_>, page: &Page, scroll: usize, working: &st
 }
 
 /// Settings: a row each, the cursor's kept on screen, a locked row saying why. `own` is the Pager's
-/// own rows, `screen` and `Pager Wi-Fi`. `device` is the form and the view now, which the SD rows'
-/// locks read, or `None` when opened from Home: then only the Pager's own rows show, and a note
-/// says where the device's are.
+/// own rows, `screen`, `territories` and `Pager Wi-Fi`. `device` is the form and the view now,
+/// which the SD rows' locks read, or `None` when opened from Home: then only the Pager's own rows
+/// show, and a note says where the device's are.
 fn settings(
     canvas: &mut Canvas<'_>,
-    (screen, wifi): (PagerScreen, PagerWifiMode),
+    (screen, territories, wifi): (PagerScreen, bool, PagerWifiMode),
     device: Option<(&Form, &View)>,
     cursor: usize,
 ) {
@@ -923,6 +925,9 @@ fn settings(
         let (label, value) = match row {
             SettingsRow::Screen => {
                 (wording::SCREEN_ROW, Ok(wording::pager_screen(screen).to_owned()))
+            }
+            SettingsRow::Territories => {
+                (wording::TERRITORIES_ROW, Ok(wording::territories(territories).to_owned()))
             }
             SettingsRow::Wifi => (wording::WIFI_ROW, Ok(wording::wifi_mode(wifi).to_owned())),
             SettingsRow::Shared(row) => {

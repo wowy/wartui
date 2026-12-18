@@ -14,8 +14,9 @@ use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 
 use common::{
-    DRIVE_END, POISON, all_alive, capture_rows, drive, fleet_of, longest_view, on_usb,
-    over_bluetooth, parked, searching, view, with_each_fault, with_sky, with_sources,
+    DRIVE_END, POISON, TERRITORIES_FETCHED, all_alive, capture_rows, dense_cells, drive, fleet_of,
+    longest_view, on_usb, over_bluetooth, overlay_read, parked, searching, territory_cells, view,
+    with_each_fault, with_sky, with_sources, write_territories,
 };
 use pagerctl::{Config, FakeBackend, Pager};
 use wartui_app::capture::Deleted;
@@ -24,6 +25,7 @@ use wartui_app::follow::Outcome;
 use wartui_app::ops::{self, NotReady, PairFailure, PairStep, Paired};
 use wartui_app::settings::form::Form;
 use wartui_app::settings::{Link, PagerScreen, PagerWifiMode, Settings};
+use wartui_app::territory::FetchError;
 use wartui_app::upload::{SendError, SiteError};
 use wartui_app::view::{RateShown, ReceiverStatus, ReceiverSummary, View};
 use wartui_bridge::{DisconnectCause, TransportError, reasons};
@@ -35,6 +37,7 @@ use wartui_pager::device::paint;
 use wartui_pager::fonts::Fonts;
 use wartui_pager::map::{Camera, Pan, Projected, World};
 use wartui_pager::screen::{self, HEIGHT, WIDTH};
+use wartui_pager::territory::{Fetch, Overlay};
 use wartui_pager::ui::{
     ACTION_DELETE, ACTION_MAP, Back, Borrow, CAPTURES_DELETE_BOTH, CAPTURES_FIRST, Deleting,
     HomeItem, MENU_MAP, MENU_SETTINGS, MapOf, MapScreen, Page, PageStage, PairPage, ROWS, Screen,
@@ -106,6 +109,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let settings_with = |screen, wifi, cursor| {
         UiState::at(Screen::Settings {
             screen,
+            territories: true,
             wifi,
             form: Some(Box::new(Form::open(&fleet, &Settings::default()))),
             cursor,
@@ -114,7 +118,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let settings = |screen, cursor| settings_with(screen, PagerWifiMode::Off, cursor);
     // The Pager's own settings, opened from Home with no capture.
     let own_settings = |wifi, cursor| {
-        UiState::at(Screen::Settings { screen: PagerScreen::AwakeDimmed, wifi, form: None, cursor })
+        UiState::at(Screen::Settings {
+            screen: PagerScreen::AwakeDimmed,
+            territories: true,
+            wifi,
+            form: None,
+            cursor,
+        })
     };
     // Home after a save from its Settings, as `steer::save_own` says it.
     let own_saved = |saved: bool| {
@@ -308,8 +318,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("home-settings-saved", own_saved(true), None),
         ("home-settings-unsaved", own_saved(false), None),
         ("own-settings", own_settings(PagerWifiMode::Off, 0), None),
-        ("own-settings-wifi-all-channels", own_settings(PagerWifiMode::AllChannels, 1), None),
-        ("own-settings-wifi-6ghz-only", own_settings(PagerWifiMode::SixGhzOnly, 1), None),
+        ("own-settings-wifi-all-channels", own_settings(PagerWifiMode::AllChannels, 2), None),
+        ("own-settings-wifi-6ghz-only", own_settings(PagerWifiMode::SixGhzOnly, 2), None),
         (
             "home-adapter-setting-left",
             bluetooth(home(HomeItem::Wifi), Some(wording::ADAPTER_SETTING_LEFT)),
@@ -373,12 +383,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("settings-next-row", settings(PagerScreen::AwakeDimmed, 1), Some(&fleet)),
         (
             "settings-wifi-all-channels",
-            settings_with(PagerScreen::Normal, PagerWifiMode::AllChannels, 1),
+            settings_with(PagerScreen::Normal, PagerWifiMode::AllChannels, 2),
             Some(&fleet),
         ),
         (
             "settings-wifi-6ghz-only",
-            settings_with(PagerScreen::Normal, PagerWifiMode::SixGhzOnly, 1),
+            settings_with(PagerScreen::Normal, PagerWifiMode::SixGhzOnly, 2),
             Some(&fleet),
         ),
         ("settings-scrolled", settings(PagerScreen::Normal, ROWS.len() - 1), Some(&fleet)),
@@ -527,7 +537,46 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("map-home", home_map, &trail),
     ];
     for (name, map, trail) in maps {
-        let frame = screen::draw_map(&map, trail, &fonts);
+        let frame = screen::draw_map(&map, trail, &Overlay::new(), &fonts);
+        paint(&mut pager, &frame, &fonts);
+        let path = out.join(format!("{name}.png"));
+        write_png(&path, &pager.frame())?;
+        println!("{}", path.display());
+    }
+    // The Map over a synthetic territory cache: each look by zoom, then the over-cap and offline
+    // lines.
+    let caches = tempfile::tempdir()?;
+    let held = caches.path().join("held.db");
+    write_territories(&held, &territory_cells(), TERRITORIES_FETCHED);
+    let dense = caches.path().join("dense.db");
+    write_territories(&dense, &dense_cells(), TERRITORIES_FETCHED);
+    let offline = |zoom: u8| {
+        let map = live(zoom, &[]);
+        let mut overlay = overlay_read(&held, &map.camera);
+        let now = std::time::Instant::now();
+        if overlay.due(now).is_some() {
+            let error = SiteError::Unreached {
+                url: "https://example.invalid/api/member-territories".to_owned(),
+                error: POISON.to_owned(),
+            };
+            overlay.fetched(Fetch::Failed(FetchError::Site(error)), now);
+        }
+        (map, overlay)
+    };
+    let shown = |zoom: u8, cache: &Path| {
+        let map = live(zoom, &[]);
+        let overlay = overlay_read(cache, &map.camera);
+        (map, overlay)
+    };
+    let territory_maps = [
+        ("map-territories-z9", shown(9, &held)),
+        ("map-territories-z11", shown(11, &held)),
+        ("map-territories-z13", shown(13, &held)),
+        ("map-territories-over-cap", shown(9, &dense)),
+        ("map-territories-offline", offline(11)),
+    ];
+    for (name, (map, overlay)) in territory_maps {
+        let frame = screen::draw_map(&map, &trail, &overlay, &fonts);
         paint(&mut pager, &frame, &fonts);
         let path = out.join(format!("{name}.png"));
         write_png(&path, &pager.frame())?;
