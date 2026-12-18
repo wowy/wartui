@@ -44,8 +44,13 @@ interface OfflineRegions {
     /** At most [perHost] map requests in flight to one host, until [restoreRequests]. */
     fun limitRequests(perHost: Int)
 
-    /** MapLibre's own per-host limit again. */
-    fun restoreRequests()
+    /**
+     * MapLibre's own per-host limit again, once every map request left in OkHttp's dispatcher,
+     * queued or running, is canceled, or after a bound. MapLibre cancels a stopped keep's requests
+     * on its own threads some time after [KeptRegion.setActive] returns, 150–290 ms on an emulator,
+     * and raising the limit before that would send the queued ones at once.
+     */
+    suspend fun restoreRequests()
 }
 
 /**

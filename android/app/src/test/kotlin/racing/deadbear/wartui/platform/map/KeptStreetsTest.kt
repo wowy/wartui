@@ -450,9 +450,31 @@ class KeptStreetsTest {
             events.send(RegionEvent.Status(status(2_475, 31_200_000, complete = true)))
             runCurrent()
 
-            inOrder(regions) {
+            inOrder(regions, region) {
                 verify(regions).limitRequests(4)
-                verify(regions).restoreRequests()
+                verifyBlocking(region) { setActive(false) }
+                verifyBlocking(regions) { restoreRequests() }
+            }
+        }
+
+    @Test
+    fun `kept streets stop the download before restoring the request limit when capped`() =
+        runTest {
+            newRegion()
+            regionKept(status(1_900, stopAt + 1_000))
+            keeper()
+            orders.value = order
+            runCurrent()
+
+            events.send(RegionEvent.Status(status(1_850, stopAt + 1)))
+            runCurrent()
+
+            assertEquals(listOf(MapIntent.StreetsEnded(7u, StreetsEnd.Capped)), ended())
+            // MapLibre's queued requests are canceled, not sent at once under a raised limit.
+            inOrder(regions, region) {
+                verify(regions).limitRequests(4)
+                verifyBlocking(region) { setActive(false) }
+                verifyBlocking(regions) { restoreRequests() }
             }
         }
 
@@ -468,9 +490,10 @@ class KeptStreetsTest {
             events.send(RegionEvent.Error(RegionErrorReason.Connection))
             advanceTimeBy(30_001)
 
-            inOrder(regions) {
+            inOrder(regions, region) {
                 verify(regions).limitRequests(4)
-                verify(regions).restoreRequests()
+                verifyBlocking(region) { setActive(false) }
+                verifyBlocking(regions) { restoreRequests() }
             }
         }
 
@@ -498,9 +521,10 @@ class KeptStreetsTest {
                 verifyBlocking(region) { delete() }
             }
             verifyBlocking(old, never()) { delete() }
-            inOrder(regions) {
+            inOrder(regions, region) {
                 verify(regions).limitRequests(4)
-                verify(regions).restoreRequests()
+                verifyBlocking(region) { setActive(false) }
+                verifyBlocking(regions) { restoreRequests() }
             }
         }
 
@@ -522,8 +546,8 @@ class KeptStreetsTest {
 
             inOrder(regions, region) {
                 verify(region).download()
-                verify(regions).restoreRequests()
                 verifyBlocking(region) { setActive(false) }
+                verifyBlocking(regions) { restoreRequests() }
                 verifyBlocking(region) { delete() }
                 verifyBlocking(regions) { clearAmbient() }
             }

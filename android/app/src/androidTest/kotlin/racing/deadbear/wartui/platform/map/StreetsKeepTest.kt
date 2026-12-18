@@ -166,6 +166,7 @@ class StreetsKeepTest {
             delay(2_000)
 
             assertEquals(asked, host.tiles.size)
+            assertTrue(host.most.get() <= 4, "at most 4 tile requests in flight, not ${host.most.get()}")
             assertTrue(asked < slippyCount(TINY_SOUTH, TINY_WEST, WIDE_NORTH, WIDE_EAST, WIDE_TOP.toInt()))
             assertEquals(emptyList<MapIntent>(), drained().filterIsInstance<MapIntent.StreetsEnded>())
         }
@@ -220,14 +221,26 @@ class StreetsKeepTest {
     @Test
     fun `streets keep stops at the byte cap`() =
         runBlocking {
-            // Random, so MapLibre's database cannot compress it smaller.
+            // Slow, so the cap comes well before the last tile while four requests are still at the host.
+            host.tileDelayMs = 300
+            // Random letters, so the body does not compress to nearly nothing in MapLibre's database.
             host.tileBody = Random(TAG.hashCode()).let { random -> String(CharArray(2_000) { 'a' + random.nextInt(26) }) }
-            // Four requests in flight stop it 2 MiB short, so this stops it once 6,000 bytes land.
+            // Four requests in flight stop it 2 MiB short, so it stops once 6,000 bytes land. MapLibre
+            // reports bytes per batch of 64 resources, and the region's glyph ranges fill the first,
+            // so it caps at the second batch, well short of the box.
             val cap = 4uL * 512u * 1024u + 6_000u
             orders.value = order(id = 6u, top = WIDE_TOP, north = WIDE_NORTH, east = WIDE_EAST, maxBytes = cap)
 
             assertEquals(StreetsEnd.Capped, ended(6u))
-            assertTrue(host.tiles.size < slippyCount(TINY_SOUTH, TINY_WEST, WIDE_NORTH, WIDE_EAST, WIDE_TOP.toInt()))
+            // The requests sent as it stops still land: MapLibre cancels one at a time, and each
+            // cancel frees a slot that a request not yet canceled takes, within the four.
+            delay(1_000)
+            val asked = host.tiles.size
+            delay(2_000)
+            Log.i(TAG, "capped: tiles $asked, at most ${host.most.get()} in flight")
+            assertEquals(asked, host.tiles.size)
+            assertTrue(host.most.get() <= 4, "at most 4 tile requests in flight, not ${host.most.get()}")
+            assertTrue(asked < slippyCount(TINY_SOUTH, TINY_WEST, WIDE_NORTH, WIDE_EAST, WIDE_TOP.toInt()))
         }
 
     @Test

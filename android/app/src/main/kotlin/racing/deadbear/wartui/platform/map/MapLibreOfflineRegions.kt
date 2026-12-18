@@ -138,7 +138,7 @@ class MapLibreOfflineRegions(
 
     override fun limitRequests(perHost: Int) = MapLibreSetup.limitRequests(perHost)
 
-    override fun restoreRequests() = MapLibreSetup.restoreRequests()
+    override suspend fun restoreRequests() = MapLibreSetup.restoreRequests()
 
     private fun database() = File(app.filesDir, DATABASE)
 
