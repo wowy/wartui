@@ -10,16 +10,18 @@
 //! **A prepare takes each capture in turn**, since building its parts reads the whole capture. A
 //! send takes the captures in their order, one after another. For each, every ready site sends on
 //! a thread of its own, because a send takes as long as the uplink and the two end separately.
-//! The next capture starts once every site of this one has handed over its last part or ended,
-//! and [`SendJob::run`] joins every site after the last capture. A WDGWars job's follow runs on
-//! beside the later captures: it is the site's work on data it already holds, and no later
-//! capture's cutoff waits on it, since each capture records its own uploads in its own file. One
-//! capture sends at a time while earlier ones only poll, which keeps the uplink to two sends. Each
-//! job reports its end however it ends, panic included, so a batch never stays on preparing or
-//! sending. A site that never said its outcome counts as failed ([`SendState::Died`]): its thread
-//! panicked, never started, or the send itself panicked before its capture began. A send that
-//! panicked before joining every site says so in [`Ended::Sent`]'s `died`. A site that said its
-//! outcome keeps it, joined or not, so no site is counted twice.
+//! The next capture starts once every site of this one has handed over its last part or ended. A
+//! WDGWars job's follow runs on beside it: it is the site's work on data it already holds, and no
+//! later capture's cutoff waits on it, since each capture records its own uploads in its own file.
+//! Only the capture just before may still be following (`FOLLOWED`): [`SendJob::run`] joins the
+//! one two back before the next starts, and the rest after the last. However many captures go,
+//! each site then polls at most two jobs, on at most four site threads in all. One capture sends at
+//! a time while the one before only polls, which keeps the uplink to two sends. Each job reports
+//! its end however it ends, panic included, so a batch never stays on preparing or sending. A site
+//! that never said its outcome counts as failed ([`SendState::Died`]): its thread panicked, never
+//! started, or the send itself panicked before its capture began. A send that panicked before
+//! joining every site says so in [`Ended::Sent`]'s `died`. A site that said its outcome keeps it,
+//! joined or not, so no site is counted twice.
 //!
 //! **Every report carries its batch's generation.** A start that is taken and a cancel that drops
 //! something move it on, so the report of an upload the operator left behind changes nothing,
@@ -67,6 +69,7 @@
 //! [`Batch`], [`Report`], [`Found`] and the jobs write `Debug` by hand, so no key and nothing of a
 //! prepared upload is printed.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -350,9 +353,9 @@ struct SiteSend {
 
 impl SendJob {
     /// Send each capture in turn, every ready site of one on a thread of its own. The next capture
-    /// starts once every site of this one has queued its last part or ended; a WDGWars job's follow
-    /// runs on beside it. Blocks until every send has ended, joining each site after the last
-    /// capture. Reports each site's progress and outcome through `report`, from those threads too,
+    /// starts once every site of this one has queued its last part or ended, and the capture two
+    /// back has ended; a WDGWars job's follow runs on beside it. Blocks until every send has
+    /// ended. Reports each site's progress and outcome through `report`, from those threads too,
     /// then a last report however it ends. Once [`Batch::stop`] is called, the captures not yet
     /// started are dropped.
     pub fn run(self, report: impl Fn(Report) + Send + Sync) {
@@ -374,8 +377,19 @@ impl SendJob {
             unsent: Vec::new(),
         };
         std::thread::scope(|scope| {
-            let mut threads = Vec::new();
+            // Each capture's site threads, oldest first, until joined.
+            let mut running: VecDeque<Vec<SiteThread<'_>>> = VecDeque::new();
+            let join = |threads: Vec<SiteThread<'_>>, joined: &mut usize| {
+                for (site, at, thread) in threads {
+                    join_site(thread, site, at, &site_ended[at], &report, generation);
+                    *joined += 1;
+                }
+            };
             for CaptureSend { db, sites } in plan {
+                // At most FOLLOWED earlier captures' follows run beside this one.
+                while running.len() > FOLLOWED {
+                    join(running.pop_front().unwrap_or_default(), &mut ended.joined);
+                }
                 if stop.load(Ordering::Relaxed) {
                     for send in sites {
                         say(Event::Site { at: send.at, state: SendState::Stopped });
@@ -388,6 +402,7 @@ impl SendJob {
                 // Each site holds a sender until it has handed over all it will. Nothing is sent
                 // on it: `recv` returns once every sender has dropped, a panic's unwind included.
                 let (handing, handed) = channel::<()>();
+                let mut threads = Vec::new();
                 for SiteSend { at, site, prepared, consent } in sites {
                     say(Event::Site { at, state: starting(&prepared) });
                     let (db, endpoints, report) = (db.clone(), &endpoints, &report);
@@ -412,16 +427,23 @@ impl SendJob {
                     });
                     threads.push((site, at, thread));
                 }
+                running.push_back(threads);
                 drop(handing);
                 let _ = handed.recv();
             }
-            for (site, at, thread) in threads {
-                join_site(thread, site, at, &site_ended[at], &report, generation);
-                ended.joined += 1;
+            for threads in running {
+                join(threads, &mut ended.joined);
             }
         });
     }
 }
+
+/// How many earlier captures' sites may still run, following their jobs, beside the capture being
+/// sent (the module's `//!`). One keeps the polls to a pair per site, however many captures go.
+const FOLLOWED: usize = 1;
+
+/// A site's send of one capture, on a thread of its own.
+type SiteThread<'scope> = (UploadSite, usize, ScopedJoinHandle<'scope, ()>);
 
 /// A site's state as its first part goes.
 fn starting(prepared: &Prepared) -> SendState {

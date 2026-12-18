@@ -288,6 +288,46 @@ fn upload_batch_sends_next_capture_when_earlier_capture_is_followed() {
 }
 
 #[test]
+fn upload_batch_holds_third_capture_when_first_capture_is_still_followed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let captures: Vec<PathBuf> =
+        ["2026-05-01-18-00-00", "2026-05-02-18-00-00", "2026-05-03-18-00-00"]
+            .into_iter()
+            .map(|stamp| dated_capture(tmp.path(), stamp, two_rows(), false))
+            .collect();
+    // The first capture's job, 42, is followed until the test lets its poll answer.
+    let site = serve_wdgwars(Some(42));
+    let mut batch = batch(&site.base, NOWHERE);
+    let (tx, rx) = channel();
+    run_prepare(
+        batch.start(request(captures, keys("secret", "", ""), true)).expect("a prepare"),
+        &tx,
+    );
+    pump_until(&mut batch, &tx, &rx, 10, confirming);
+    run_send(batch.confirm(ticket(&batch)).expect("the confirm on show"), &tx);
+
+    // The second capture goes beside the first's follow; the third waits for that follow to end,
+    // so no more than two captures' jobs are followed at once.
+    pump_until(&mut batch, &tx, &rx, 20, |batch| sending_at(batch, 1, done));
+    std::thread::sleep(Duration::from_millis(200));
+    while let Ok(report) = rx.try_recv() {
+        let _ = batch.on_report(report);
+    }
+    assert!(
+        sending_at(&batch, 2, |state| matches!(state, SendState::Waiting { .. })),
+        "the third capture started while the first was followed: {:?}",
+        batch.stage()
+    );
+    assert!(!batch.sent(), "{:?}", batch.stage());
+
+    drop(site.release);
+    let finished = pump_until(&mut batch, &tx, &rx, 20, ended);
+    assert_eq!(finished, Some(Reported::Finished { failed: Vec::new(), unsent: Vec::new() }));
+    let lines = site.lines.lock().unwrap().clone();
+    assert_eq!(lines.iter().filter(|line| line.starts_with("POST ")).count(), 3, "{lines:?}");
+}
+
+#[test]
 fn upload_batch_stops_before_next_capture_when_stopped_before_every_site_is_sent() {
     let tmp = tempfile::tempdir().unwrap();
     let first = dated_capture(tmp.path(), "2026-05-01-18-00-00", two_rows(), false);
