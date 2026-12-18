@@ -135,9 +135,10 @@ POWER is the firmware's.
 Map on the capture menu shows the running capture's trail; Map on a capture's actions shows a
 finished one's. Map on Home shows the position alone, with no capture, from a GPS receiver on the
 Pager's USB-A port ([§ "GPS"](#gps)). The trail is colored by the networks heard along it, as the
-phone colors it, over the streets ([§ "Streets"](#streets)). The live map shows the position as a yellow dot: the GPS
-fix, or the trail's last point while the capture has none. A finished capture's map marks where the
-drive ended with a cyan dot. A trail that never moved more than a few meters, such as a capture
+phone colors it, edged in black so it reads over the streets ([§ "Streets"](#streets)). The live
+map shows the position as a yellow dot ringed in black: the GPS fix, or the trail's last point while
+the capture has none. A finished capture's map marks where the drive ended with a cyan dot, ringed
+the same way. A trail that never moved more than a few meters, such as a capture
 taken at a desk, shows as a small block where it stood.
 
 | Button | Does |
@@ -190,7 +191,8 @@ is `on`.
 | Zoom | Draws |
 |---|---|
 | 9, 10 | each held cell filled in its gang's color at half brightness, a gang's adjacent cells in a row as one block |
-| 11 to 14 | each held cell alone, filled and outlined in its gang's color, and unheld cells outlined by a dark gray grid |
+| 11, 12 | each held cell alone, filled at half brightness and outlined in its gang's color, and unheld cells outlined by a dark gray grid |
+| 13, 14 | as 11, with the fill dimmer, so the streets over it read |
 
 Where the Pager holds no territories, nothing is drawn, not even the grid.
 
@@ -241,8 +243,15 @@ street tiles, from OpenStreetMap's data.
 | 11, 12 | as 10, and tertiary roads and rail |
 | 13, 14 | as 11, and minor roads, service roads and tracks |
 
-Water is blue, the roads light gray: motorways the lightest, then the major roads, each two pixels
-wide, then minor roads and rail, one pixel wide. A view too dense to draw in time leaves out minor
+Water is blue, the roads white and light gray: motorways white, then the major roads, minor roads
+and rail, each a darker gray.
+
+| Zoom | Motorways and major roads | Minor roads | Rail and rivers |
+|---|---|---|---|
+| 9 to 12 | 2 px | — | 1 px |
+| 13 | 3 px | 1 px | 1 px |
+| 14 | 3 px | 2 px | 1 px |
+ A view too dense to draw in time leaves out minor
 roads first, then rail, rivers, secondary and tertiary roads, water, and trunk and primary roads;
 motorways always draw.
 

@@ -550,8 +550,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         paint(&mut pager, &frame, &fonts);
         let path = out.join(format!("map-{name}-z{zoom}.png"));
         write_png(&path, &pager.frame())?;
-        let street_colors = [
-            palette::WATER,
+        // The water's spans and the street lines' colors; white is the scale bar's too, which is
+        // fills alone.
+        let lines = [
             palette::WATERWAY,
             palette::MOTORWAY,
             palette::MAJOR_ROAD,
@@ -562,9 +563,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .items
             .iter()
             .filter(|item| match item {
-                Item::Fill { color, .. } | Item::Line { color, .. } => {
-                    street_colors.contains(color)
-                }
+                Item::Fill { color, .. } => *color == palette::WATER,
+                Item::Line { color, .. } => lines.contains(color),
                 Item::Text { .. } => false,
             })
             .count();

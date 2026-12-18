@@ -6,15 +6,17 @@
 //! trail skips any step under a pixel, carried across the segments that join, and every line is
 //! clipped to the screen here: pagerctl walks
 //! each pixel of a line, those off the screen included. A segment is two lines a pixel apart, in
-//! its heat's color, as the phone colors it.
+//! its heat's color, as the phone colors it, over a black casing of a line each side, so it reads
+//! over white roads and a gang's fill. The whole trail's casing is drawn before any of its color,
+//! so one segment's casing never cuts the segment before it.
 //!
 //! **A trail that stays within a pixel still shows.** A capture taken at a desk, or a car parked,
 //! puts every point within a few meters, under a pixel even at the closest zoom, so no step draws
 //! a line. A run of joined segments that ends with no line drawn leaves one 2×2 block in its heat's
 //! color at its last point: one item per run, not per point.
 //!
-//! **The position is drawn after the trail**, a small disk with no ring, so the trail's end stays
-//! in sight under it. A finished capture's map marks where the drive ended the same way, in a color
+//! **The position is drawn after the trail**, a small disk on a black one a pixel wider, so the
+//! trail's end stays in sight under it and the dot reads on a white road. A finished capture's map marks where the drive ended the same way, in a color
 //! of its own ([`palette::END`]); its start needs no mark.
 //!
 //! **Map on Home draws no trail**, whatever `trail` holds: it runs with no capture, and the trail
@@ -23,8 +25,8 @@
 //! **Streets and WDGWars territories are drawn under the trail and the position**, in layers,
 //! bottom to top: water (`super::streets`), the territories' grid and fills, waterways and roads,
 //! then the territories' outlines. pagerctl has no alpha, so a held cell is a solid fill at half its
-//! gang's brightness, which the roads' light grays and the trail's colors stay readable over, and
-//! the water under it is hidden. From `map::OUTLINE_ZOOM` each cell takes a 1-px outline in its
+//! gang's brightness, dimmer at the closest zooms (`map::fill_percent`), which the roads' light
+//! grays and the trail's colors stay readable over, and the water under it is hidden. From `map::OUTLINE_ZOOM` each cell takes a 1-px outline in its
 //! gang's color at 0.9, over the roads so a cell's edge stays whole, and from `map::GRID_ZOOM` each
 //! fetched tile a faint grid, under the fills and the roads, so it shows only around the unheld
 //! cells and never cuts a road. The territories come from the overlay's last read at the camera's
@@ -42,9 +44,9 @@
 use pagerctl::Color;
 use wartui_core::trail::Heat;
 
-use super::{Canvas, Frame, HEIGHT, Item, WIDTH, palette, streets};
+use super::{Canvas, Frame, HEIGHT, Item, WIDTH, clamped_fill, palette, streets};
 use crate::fonts::Fonts;
-use crate::map::{Camera, Line, Projected, World, ZOOMS, grids, outlines};
+use crate::map::{Camera, Line, Projected, World, ZOOMS, fill_percent, grids, outlines};
 use crate::streets::Streets;
 use crate::territory::{Cells, Overlay};
 use crate::ui::{MapOf, MapScreen};
@@ -90,20 +92,25 @@ pub(super) fn items(
     canvas.items.extend(drawn.lines);
     cell_edges(canvas, &map.camera, territories);
     let home = matches!(map.of, MapOf::Home(_));
+    let mut drawn = Trail::default();
     let mut run = None;
     for line in trail.lines().filter(|_| !home) {
-        run = segment(canvas, map, line, run);
+        run = segment(&mut drawn, map, line, run);
     }
     if let Some(run) = run {
-        run.end(canvas);
+        run.end(&mut drawn);
     }
+    canvas.items.extend(drawn.casing);
+    canvas.items.extend(drawn.color);
     let mark = match map.of {
         MapOf::Live | MapOf::Home(_) => map.here.map(|here| (here, palette::HERE)),
         MapOf::Saved { .. } => trail.last().map(|end| (end, palette::END)),
     };
     if let Some((at, color)) = mark {
         let (x, y) = map.camera.screen(at);
-        disk(canvas, x.round() as i32, y.round() as i32, color);
+        let (x, y) = (x.round() as i32, y.round() as i32);
+        disk(canvas, x, y, HERE_RADIUS + 1, Color::BLACK);
+        disk(canvas, x, y, HERE_RADIUS, color);
     }
     let scale_right = scale_bar(canvas, map);
     let (ticks_left, ticks_top) = zoom_ticks(canvas, map.camera.zoom);
@@ -123,9 +130,9 @@ pub(super) fn items(
 /// The color of the grid over a fetched tile's unheld cells.
 const GRID: Color = Color::rgb(0x2C, 0x2C, 0x2C);
 
-/// `rgb` with each channel scaled by `tenths` tenths.
-fn dimmed(rgb: u32, tenths: u32) -> Color {
-    let scale = |shift: u32| (((rgb >> shift) & 0xFF) * tenths / 10) as u8;
+/// `rgb` with each channel scaled by `percent` hundredths.
+fn dimmed(rgb: u32, percent: u32) -> Color {
+    let scale = |shift: u32| (((rgb >> shift) & 0xFF) * percent / 100) as u8;
     Color::rgb(scale(16), scale(8), scale(0))
 }
 
@@ -153,11 +160,12 @@ fn cell_fills(canvas: &mut Canvas<'_>, camera: &Camera, territories: &Overlay) {
             }
         }
     }
+    let percent = fill_percent(camera.zoom);
     for patch in patches {
         let Some((left, top, right, bottom)) = on_screen(camera, patch.min, patch.max) else {
             continue;
         };
-        canvas.fill(left, top, right - left, bottom - top, dimmed(patch.rgb, 5));
+        canvas.fill(left, top, right - left, bottom - top, dimmed(patch.rgb, percent));
     }
 }
 
@@ -172,7 +180,7 @@ fn cell_edges(canvas: &mut Canvas<'_>, camera: &Camera, territories: &Overlay) {
         if on_screen(camera, patch.min, patch.max).is_none() {
             continue;
         }
-        let edge = dimmed(patch.rgb, 9);
+        let edge = dimmed(patch.rgb, 90);
         let (x0, y0) = camera.pixel(patch.min);
         let (x1, y1) = camera.pixel(patch.max);
         let (x0, y0, x1, y1) = (x_of(x0), y_of(y0), x_of(x1), y_of(y1));
@@ -228,6 +236,13 @@ fn bottom_line(canvas: &mut Canvas<'_>, line: &str, from: i32, to: i32) {
     canvas.text(x, y, w + 1, line, palette::TEXT, Fonts::SMALL);
 }
 
+/// The trail's items: its black casing, drawn first, and its heat colors over it.
+#[derive(Debug, Default)]
+struct Trail {
+    casing: Vec<Item>,
+    color: Vec<Item>,
+}
+
 /// A run of joined segments as drawn so far.
 #[derive(Debug, Clone, Copy)]
 struct Run {
@@ -244,26 +259,28 @@ struct Run {
 }
 
 impl Run {
-    /// The run is over: with no line drawn, a 2×2 block at its last point shows it.
-    fn end(self, canvas: &mut Canvas<'_>) {
+    /// The run is over: with no line drawn, a 2×2 block at its last point shows it, cased as a
+    /// line is.
+    fn end(self, trail: &mut Trail) {
         if !self.drew {
             let (x, y) = (self.last.0.round() as i32, self.last.1.round() as i32);
-            canvas.fill(x, y, 2, 2, self.color);
+            trail.casing.extend(clamped_fill(x - 1, y - 1, 4, 4, Color::BLACK));
+            trail.color.extend(clamped_fill(x, y, 2, 2, self.color));
         }
     }
 }
 
-/// A trail segment, two pixels wide in its heat's color. A segment that starts where `run` ended
+/// A trail segment, two pixels wide in its heat's color over a black pixel each side. A segment that starts where `run` ended
 /// runs on from it, so steps under a pixel add up across segments, which are each about 100 m.
 /// After a break `run` ends and a new one starts. Returns the run as this segment leaves it.
-fn segment(canvas: &mut Canvas<'_>, map: &MapScreen, line: &Line, run: Option<Run>) -> Option<Run> {
+fn segment(trail: &mut Trail, map: &MapScreen, line: &Line, run: Option<Run>) -> Option<Run> {
     let color = palette::HEAT[heat_index(line.heat)];
     let first = *line.points.first()?;
     let mut run = match run {
         Some(run) if run.end == first => Run { color, ..run },
         broken => {
             if let Some(broken) = broken {
-                broken.end(canvas);
+                broken.end(trail);
             }
             let at = map.camera.screen(first);
             Run { end: first, from: at, last: at, drew: false, color }
@@ -277,10 +294,17 @@ fn segment(canvas: &mut Canvas<'_>, map: &MapScreen, line: &Line, run: Option<Ru
         if dx.abs() < 1.0 && dy.abs() < 1.0 {
             continue;
         }
-        clipped(&mut canvas.items, from, at, color);
-        // The second pixel, across the line's run.
+        // Across the line's run: the color at 0 and 1, the casing at −1 and 2.
         let (ox, oy) = if dx.abs() >= dy.abs() { (0.0, 1.0) } else { (1.0, 0.0) };
-        clipped(&mut canvas.items, (from.0 + ox, from.1 + oy), (at.0 + ox, at.1 + oy), color);
+        let shifted = |k: f64| ((from.0 + ox * k, from.1 + oy * k), (at.0 + ox * k, at.1 + oy * k));
+        for k in [-1.0, 2.0] {
+            let (a, b) = shifted(k);
+            clipped(&mut trail.casing, a, b, Color::BLACK);
+        }
+        for k in [0.0, 1.0] {
+            let (a, b) = shifted(k);
+            clipped(&mut trail.color, a, b, color);
+        }
         run.from = at;
         run.drew = true;
     }
@@ -327,9 +351,9 @@ fn clipped(items: &mut Vec<Item>, a: (f64, f64), b: (f64, f64), color: Color) {
     items.push(Item::Line { x0, y0, x1, y1, color });
 }
 
-/// The position, or a finished trail's end: a filled disk at (`x`, `y`), a row at a time.
-fn disk(canvas: &mut Canvas<'_>, x: i32, y: i32, color: Color) {
-    let r = HERE_RADIUS;
+/// A filled disk of radius `r` at (`x`, `y`), a row at a time: the position, a finished trail's
+/// end, or the black ring under either.
+fn disk(canvas: &mut Canvas<'_>, x: i32, y: i32, r: i32, color: Color) {
     for dy in -r..=r {
         let half = f64::from(r * r - dy * dy).sqrt().floor() as i32;
         canvas.fill(x - half, y + dy, 2 * half + 1, 1, color);

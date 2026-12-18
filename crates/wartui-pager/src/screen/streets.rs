@@ -12,7 +12,8 @@
 //! **Lines are cheap to paint**, as the trail's are: a step under a pixel is skipped, carried
 //! across a line's points, and every line is clipped to the screen here, since pagerctl walks
 //! each pixel of a line, those off the screen included. A feature whose box misses the screen is
-//! skipped before its points are. Major roads and motorways are two lines a pixel apart.
+//! skipped before its points are. A road wider than a pixel is that many lines a pixel apart, and
+//! each counts against [`STREET_ITEMS`].
 //!
 //! **A frame keeps to [`STREET_ITEMS`].** The classes by zoom (`crate::map`) keep a dense view
 //! near it; past it, the least important kinds are dropped whole, minor roads first, then rail,
@@ -22,7 +23,7 @@
 use pagerctl::Color;
 
 use super::{HEIGHT, Item, WIDTH, palette};
-use crate::map::{Camera, REF_ZOOM, STREET_ITEMS, World};
+use crate::map::{Camera, REF_ZOOM, STREET_ITEMS, WIDE_MINOR_ZOOM, WIDE_ROAD_ZOOM, World};
 use crate::streets::tile::{Point, Shape};
 use crate::streets::{Decoded, Kind};
 
@@ -52,12 +53,16 @@ impl Drawn {
     }
 }
 
-/// A line kind's width in pixels and its color.
-const fn look(kind: Kind) -> (u8, Color) {
+/// Where each line of a wide road runs, in pixels across its run: the middle, then each side.
+const ACROSS: [i64; 3] = [0, 1, -1];
+
+/// A line kind's width in pixels at `zoom`, and its color.
+const fn look(kind: Kind, zoom: u8) -> (usize, Color) {
+    let road = if zoom >= WIDE_ROAD_ZOOM { 3 } else { 2 };
     match kind {
-        Kind::Motorway => (2, palette::MOTORWAY),
-        Kind::Major | Kind::Secondary => (2, palette::MAJOR_ROAD),
-        Kind::Minor => (1, palette::MINOR_ROAD),
+        Kind::Motorway => (road, palette::MOTORWAY),
+        Kind::Major | Kind::Secondary => (road, palette::MAJOR_ROAD),
+        Kind::Minor => (if zoom >= WIDE_MINOR_ZOOM { 2 } else { 1 }, palette::MINOR_ROAD),
         Kind::Rail => (1, palette::RAIL),
         Kind::Waterway | Kind::Water => (1, palette::WATERWAY),
     }
@@ -71,7 +76,7 @@ pub(super) fn streets(camera: &Camera, tiles: &[(World, &Decoded)]) -> Drawn {
     let view = View::of(camera);
     let mut water = water(&view, tiles);
     let mut lines: Vec<(Kind, Vec<Item>)> =
-        Kind::LINES.iter().map(|&kind| (kind, lines(&view, tiles, kind))).collect();
+        Kind::LINES.iter().map(|&kind| (kind, lines(&view, tiles, kind, camera.zoom))).collect();
     let mut total = water.len() + lines.iter().map(|(_, items)| items.len()).sum::<usize>();
     for dropped in DROPPED_FIRST {
         if total <= STREET_ITEMS {
@@ -194,9 +199,9 @@ fn water(view: &View, tiles: &[(World, &Decoded)]) -> Vec<Item> {
     spans
 }
 
-/// The lines of `kind` in `tiles`, clipped to the screen.
-fn lines(view: &View, tiles: &[(World, &Decoded)], kind: Kind) -> Vec<Item> {
-    let (width, color) = look(kind);
+/// The lines of `kind` in `tiles` at `zoom`, clipped to the screen.
+fn lines(view: &View, tiles: &[(World, &Decoded)], kind: Kind, zoom: u8) -> Vec<Item> {
+    let (width, color) = look(kind, zoom);
     let mut items = Vec::new();
     for &(origin, decoded) in tiles {
         for shape in decoded.shapes(kind) {
@@ -215,10 +220,10 @@ fn lines(view: &View, tiles: &[(World, &Decoded)], kind: Kind) -> Vec<Item> {
                     if dx.abs() < ONE && dy.abs() < ONE {
                         continue;
                     }
-                    clipped(&mut items, start, at, color);
-                    if width > 1 {
-                        // The second pixel, across the line's run.
-                        let (ox, oy) = if dx.abs() >= dy.abs() { (0, ONE) } else { (ONE, 0) };
+                    // Each pixel of the width, across the line's run.
+                    let (ox, oy) = if dx.abs() >= dy.abs() { (0, ONE) } else { (ONE, 0) };
+                    for &k in ACROSS.iter().take(width) {
+                        let (ox, oy) = (ox * k, oy * k);
                         clipped(
                             &mut items,
                             (start.0 + ox, start.1 + oy),

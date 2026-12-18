@@ -11,7 +11,7 @@ use wartui_app::territory::FAILED_HOLD;
 use wartui_pager::fonts::Fonts;
 use wartui_pager::map::{
     Camera, MINOR_ZOOM, Pan, Projected, RAIL_ZOOM, SECONDARY_ZOOM, STREET_ITEMS, TERTIARY_ZOOM,
-    World, ZOOMS, street_zoom,
+    WIDE_MINOR_ZOOM, WIDE_ROAD_ZOOM, World, ZOOMS, fill_percent, street_zoom,
 };
 use wartui_pager::screen::{self, Frame, HEIGHT, Item, WIDTH, palette};
 use wartui_pager::streets::fetch::{Request, Why, host};
@@ -749,15 +749,9 @@ fn drawn(dir: &Path, zoom: u8, pans: &[Pan], territories: Option<&Path>, dense: 
     screen::draw_map(&map, &trail, &overlay, &streets, &fonts())
 }
 
-/// The streets' colors.
-const STREET_COLORS: [Color; 6] = [
-    palette::WATER,
-    palette::WATERWAY,
-    palette::MOTORWAY,
-    palette::MAJOR_ROAD,
-    palette::MINOR_ROAD,
-    palette::RAIL,
-];
+/// The street lines' colors. White is the scale bar's too, which is fills alone.
+const STREET_LINES: [Color; 5] =
+    [palette::WATERWAY, palette::MOTORWAY, palette::MAJOR_ROAD, palette::MINOR_ROAD, palette::RAIL];
 
 /// An item's color.
 const fn color(item: &Item) -> Option<Color> {
@@ -767,12 +761,16 @@ const fn color(item: &Item) -> Option<Color> {
     }
 }
 
-/// How many of `frame`'s items are the streets'.
+/// How many of `frame`'s items are the streets': the water's spans and the street lines.
 fn street_items(frame: &Frame) -> usize {
     frame
         .items
         .iter()
-        .filter(|item| color(item).is_some_and(|c| STREET_COLORS.contains(&c)))
+        .filter(|item| match item {
+            Item::Fill { color, .. } => *color == palette::WATER,
+            Item::Line { color, .. } => STREET_LINES.contains(color),
+            Item::Text { .. } => false,
+        })
         .count()
 }
 
@@ -825,7 +823,8 @@ fn screen_draws_streets_in_layers_when_territories_are_shown() {
     let caches = tempfile::tempdir().unwrap();
     let held = caches.path().join("territories.db");
     write_territories(&held, &territory_cells(), TERRITORIES_FETCHED);
-    let frame = drawn(&caches.path().join("streets"), 13, &[], Some(&held), false);
+    // Zoom 12: at 13 the fixture's minor roads pass the budget and are dropped.
+    let frame = drawn(&caches.path().join("streets"), 12, &[], Some(&held), false);
     let place = |found: &dyn Fn(&Item) -> bool| -> (usize, usize) {
         let first = frame.items.iter().position(found).expect("drawn");
         let last = frame.items.iter().rposition(found).expect("drawn");
@@ -833,33 +832,40 @@ fn screen_draws_streets_in_layers_when_territories_are_shown() {
     };
     let water = place(&|item| color(item) == Some(palette::WATER));
     let roads = place(
-        &|item| matches!(item, Item::Line { color, .. } if [palette::MOTORWAY, palette::MAJOR_ROAD, palette::MINOR_ROAD].contains(color)),
+        &|item| matches!(item, Item::Line { color, .. } if [palette::MOTORWAY, palette::MAJOR_ROAD, palette::RAIL].contains(color)),
     );
-    // A fill a gang's color at half brightness, and an outline in it at 0.9.
-    let half = |rgb: u32, tenths: u32| {
-        let c = |shift: u32| (((rgb >> shift) & 0xFF) * tenths / 10) as u8;
+    // A fill a gang's color dimmed for zoom 12, and an outline in it at 0.9.
+    let dimmed = |rgb: u32, percent: u32| {
+        let c = |shift: u32| (((rgb >> shift) & 0xFF) * percent / 100) as u8;
         Color::rgb(c(16), c(8), c(0))
     };
     let fills = place(&|item| {
-        crate::common::GANGS.iter().any(|&(_, rgb)| color(item) == Some(half(rgb, 5)))
+        crate::common::GANGS
+            .iter()
+            .any(|&(_, rgb)| color(item) == Some(dimmed(rgb, fill_percent(12))))
     });
     let edges = place(&|item| {
-        crate::common::GANGS.iter().any(|&(_, rgb)| color(item) == Some(half(rgb, 9)))
+        crate::common::GANGS.iter().any(|&(_, rgb)| color(item) == Some(dimmed(rgb, 90)))
     });
     let trail =
         place(&|item| matches!(item, Item::Line { color, .. } if palette::HEAT.contains(color)));
+    let casing = place(&|item| matches!(item, Item::Line { color, .. } if *color == Color::BLACK));
+    let ring =
+        place(&|item| matches!(item, Item::Fill { color, h: 1, .. } if *color == Color::BLACK));
+    let dot = place(&|item| matches!(item, Item::Fill { color, .. } if *color == palette::HERE));
     assert!(water.1 < fills.0, "water under the fills");
     assert!(fills.1 < roads.0, "fills under the roads");
     assert!(roads.1 < edges.0, "roads under the outlines");
-    assert!(edges.1 < trail.0, "outlines under the trail");
+    assert!(edges.1 < casing.0, "outlines under the trail's casing");
+    assert!(casing.1 < trail.0, "the casing under the trail");
+    assert!(trail.1 < ring.1 && ring.1 < dot.0, "the trail, the dot's ring, the dot");
     // Waterways before roads, the least roads first.
     let waterway =
         place(&|item| matches!(item, Item::Line { color, .. } if *color == palette::WATERWAY));
-    let minor =
-        place(&|item| matches!(item, Item::Line { color, .. } if *color == palette::MINOR_ROAD));
+    let rail = place(&|item| matches!(item, Item::Line { color, .. } if *color == palette::RAIL));
     let motorway =
         place(&|item| matches!(item, Item::Line { color, .. } if *color == palette::MOTORWAY));
-    assert!(waterway.1 < minor.0 && minor.1 < motorway.0);
+    assert!(waterway.1 < rail.0 && rail.1 < motorway.0);
 }
 
 #[test]
@@ -880,6 +886,72 @@ fn screen_draws_road_classes_by_zoom_when_streets_are_shown() {
         assert_eq!(has(palette::RAIL), zoom >= RAIL_ZOOM, "{zoom}");
         assert_eq!(has(palette::MINOR_ROAD), zoom >= MINOR_ZOOM, "{zoom}");
     }
+}
+
+/// Each run of adjacent rows that the level lines in `color` take in `frame`, by its length.
+fn widths(frame: &Frame, color: Color) -> Vec<usize> {
+    let mut rows: Vec<i32> = frame
+        .items
+        .iter()
+        .filter_map(|item| match *item {
+            Item::Line { y0, y1, color: c, .. } if y0 == y1 && c == color => Some(y0),
+            _ => None,
+        })
+        .collect();
+    rows.sort_unstable();
+    rows.dedup();
+    let mut runs: Vec<usize> = Vec::new();
+    for (i, &row) in rows.iter().enumerate() {
+        match runs.last_mut() {
+            Some(run) if i > 0 && rows[i - 1] + 1 == row => *run += 1,
+            _ => runs.push(1),
+        }
+    }
+    runs
+}
+
+#[test]
+fn screen_draws_roads_wider_when_zoom_is_closest() {
+    for zoom in ZOOMS {
+        let dir = tempfile::tempdir().unwrap();
+        let (map, streets) = centered(dir.path(), zoom, &every_class());
+        let frame =
+            screen::draw_map(&map, &Projected::default(), &Overlay::new(), &streets, &fonts());
+        // Each road a run of rows as wide as its class draws at this zoom.
+        let road = if zoom >= WIDE_ROAD_ZOOM { 3 } else { 2 };
+        let minor = if zoom >= WIDE_MINOR_ZOOM { 2 } else { 1 };
+        let all = |color: Color, width: usize| {
+            let runs = widths(&frame, color);
+            !runs.is_empty() && runs.iter().all(|&run| run == width)
+        };
+        assert!(all(palette::MOTORWAY, road), "{zoom}: motorway");
+        assert!(all(palette::MAJOR_ROAD, road), "{zoom}: major roads");
+        assert!(all(palette::RAIL, 1) || zoom < RAIL_ZOOM, "{zoom}: rail");
+        assert!(all(palette::MINOR_ROAD, minor) || zoom < MINOR_ZOOM, "{zoom}: minor roads");
+    }
+    assert_eq!((WIDE_ROAD_ZOOM, WIDE_MINOR_ZOOM), (13, 14));
+}
+
+#[test]
+fn screen_counts_each_line_of_a_wide_road_when_budget_is_kept() {
+    // One motorway across each tile: the same tiles cover the screen at every zoom, so a 3-px road
+    // is three items where a 2-px road is two.
+    let body =
+        one_layer("transportation", &[Feature::road("motorway", vec![(0, 2048), (4096, 2048)])]);
+    let count = |zoom: u8| {
+        let dir = tempfile::tempdir().unwrap();
+        let (map, streets) = centered(dir.path(), zoom, &body);
+        street_items(&screen::draw_map(
+            &map,
+            &Projected::default(),
+            &Overlay::new(),
+            &streets,
+            &fonts(),
+        ))
+    };
+    let (two, three) = (count(WIDE_ROAD_ZOOM - 1), count(WIDE_ROAD_ZOOM));
+    assert!(two > 0 && two % 2 == 0, "{two}");
+    assert_eq!(three * 2, two * 3);
 }
 
 /// The live map at `zoom` on the middle of a street tile, every tile its screen meets holding
@@ -935,13 +1007,30 @@ fn screen_fills_lake_around_its_island_when_water_is_drawn() {
 }
 
 #[test]
+fn screen_draws_minor_roads_when_zoom_is_closest_and_tiles_are_not_dense() {
+    assert_eq!(STREET_ITEMS, 3_000);
+    for zoom in MINOR_ZOOM..=*ZOOMS.end() {
+        let dir = tempfile::tempdir().unwrap();
+        let frame = drawn(dir.path(), zoom, &[], None, false);
+        let minor = frame
+            .items
+            .iter()
+            .any(|item| matches!(item, Item::Line { color, .. } if *color == palette::MINOR_ROAD));
+        assert!(minor, "{zoom}: {}", street_items(&frame));
+    }
+}
+
+#[test]
 fn screen_keeps_streets_under_budget_when_tiles_are_dense() {
     for zoom in ZOOMS {
         let dir = tempfile::tempdir().unwrap();
         let frame = drawn(dir.path(), zoom, &[], None, true);
         let items = street_items(&frame);
         assert!(items <= STREET_ITEMS, "{zoom}: {items}");
-        let motorway = frame.items.iter().any(|item| color(item) == Some(palette::MOTORWAY));
+        let motorway = frame
+            .items
+            .iter()
+            .any(|item| matches!(item, Item::Line { color, .. } if *color == palette::MOTORWAY));
         assert!(motorway, "motorways always draw at {zoom}");
     }
 }

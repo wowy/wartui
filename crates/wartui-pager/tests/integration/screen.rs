@@ -1513,7 +1513,89 @@ fn screen_colors_trail_by_heat_when_map_is_drawn() {
     for heat in palette::HEAT {
         assert!(colors.contains(&heat), "{heat:?}");
     }
-    assert!(colors.iter().all(|color| palette::HEAT.contains(color)));
+    // Every line is the trail's, in a heat's color or its black casing.
+    assert!(colors.iter().all(|color| palette::HEAT.contains(color) || *color == Color::BLACK));
+}
+
+#[test]
+fn screen_cases_trail_in_black_under_its_colors_when_map_is_drawn() {
+    let trail = Projected::of(&common::drive(60), None);
+    let mut map = MapScreen::saved(capture_rows(2), 0);
+    map.camera = Camera::fit(trail.extent().expect("a trail"));
+    let frame = screen::draw_map(&map, &trail, &Overlay::new(), &Streets::new(false), &fonts());
+    let line = |black: bool| {
+        move |item: &Item| {
+            matches!(item, Item::Line { color, .. }
+                if (*color == Color::BLACK) == black && (black || palette::HEAT.contains(color)))
+        }
+    };
+    let casing: Vec<usize> =
+        frame.items.iter().enumerate().filter(|(_, i)| line(true)(i)).map(|(n, _)| n).collect();
+    let color: Vec<usize> =
+        frame.items.iter().enumerate().filter(|(_, i)| line(false)(i)).map(|(n, _)| n).collect();
+    // A casing line each side of each step's two colored lines, the whole casing first.
+    assert!(!color.is_empty());
+    assert_eq!(casing.len(), color.len());
+    assert!(casing.last() < color.first());
+    for item in &frame.items {
+        assert!(inside(item), "{item:?}");
+    }
+    // Each colored pair lies between its casing, a pixel either side across its run.
+    let level = |item: &Item| match *item {
+        Item::Line { x0, y0, x1, y1, .. } => (x0, y0, x1, y1),
+        _ => unreachable!(),
+    };
+    let (c0, c1) = (level(&frame.items[color[0]]), level(&frame.items[color[1]]));
+    let (k0, k1) = (level(&frame.items[casing[0]]), level(&frame.items[casing[1]]));
+    let across = (c1.0 - c0.0, c1.1 - c0.1);
+    assert!(matches!(across, (0, 1) | (1, 0)), "{across:?}");
+    assert_eq!((k0.0, k0.1), (c0.0 - across.0, c0.1 - across.1));
+    assert_eq!((k1.0, k1.1), (c0.0 + 2 * across.0, c0.1 + 2 * across.1));
+}
+
+/// The rows of black fills drawn just before the first fill in `color`, and that fill's index.
+fn ring_under(frame: &Frame, color: Color) -> (Vec<(i32, i32, i32)>, usize) {
+    let first = frame
+        .items
+        .iter()
+        .position(|item| matches!(item, Item::Fill { color: c, .. } if *c == color))
+        .expect("the dot");
+    let ring = frame.items[..first]
+        .iter()
+        .rev()
+        .map_while(|item| match *item {
+            Item::Fill { x, y, w, h: 1, color } if color == Color::BLACK => Some((x, y, w)),
+            _ => None,
+        })
+        .collect();
+    (ring, first)
+}
+
+#[test]
+fn screen_draws_black_ring_under_each_dot_when_map_is_drawn() {
+    let trail = Projected::of(&common::drive(60), None);
+    let mut saved = MapScreen::saved(capture_rows(2), 0);
+    saved.camera = Camera::fit(trail.extent().expect("a trail"));
+    for (map, color) in [(live_map(14, &[]), palette::HERE), (saved, palette::END)] {
+        let frame = screen::draw_map(&map, &trail, &Overlay::new(), &Streets::new(false), &fonts());
+        let (ring, first) = ring_under(&frame, color);
+        // A disk of radius 4 under the radius-3 dot: 9 rows, 9 px at its widest.
+        assert_eq!(ring.len(), 9, "{ring:?}");
+        assert_eq!(ring.iter().map(|&(_, _, w)| w).max(), Some(9));
+        let dot: Vec<(i32, i32, i32)> = frame.items[first..]
+            .iter()
+            .filter_map(|item| match *item {
+                Item::Fill { x, y, w, color: c, .. } if c == color => Some((x, y, w)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(dot.len(), 7, "{dot:?}");
+        // Each of the dot's rows lies inside the ring's, a pixel short of it either side.
+        for &(x, y, w) in &dot {
+            let &(rx, _, rw) = ring.iter().find(|&&(_, ry, _)| ry == y).expect("a ring row");
+            assert!(rx < x && x + w < rx + rw, "{x},{y}");
+        }
+    }
 }
 
 #[test]
@@ -1669,6 +1751,12 @@ fn screen_draws_trail_near_center_when_its_points_all_fall_within_three_meters()
     assert!(inside(shown[0]), "{shown:?}");
     assert_eq!((*w, *h), (2, 2));
     assert!((x - WIDTH / 2).abs() <= 4 && (y - HEIGHT / 2).abs() <= 4, "{x},{y}");
+    // Cased as a line is: a black 4×4 block under it, drawn first.
+    let casing = frame.items.iter().position(|item| {
+        *item == Item::Fill { x: x - 1, y: y - 1, w: 4, h: 4, color: Color::BLACK }
+    });
+    let block = frame.items.iter().position(|item| item == shown[0]);
+    assert!(casing.expect("the casing") < block.expect("the block"));
 }
 
 #[test]

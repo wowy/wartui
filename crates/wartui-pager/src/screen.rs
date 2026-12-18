@@ -91,16 +91,23 @@ pub mod palette {
     /// Water on the map: a deep, grayed blue, brighter than the phone's so it reads on black, and
     /// darker and duller than a gang's fill at half brightness.
     pub const WATER: Color = Color::rgb(0x12, 0x2A, 0x40);
-    /// A river or a stream on the map, a little brighter than water, so a 1-px line reads.
-    pub const WATERWAY: Color = Color::rgb(0x24, 0x4C, 0x70);
-    /// A motorway on the map: the lightest gray, which reads over a gang's fill.
-    pub const MOTORWAY: Color = Color::rgb(0xD0, 0xD0, 0xD0);
+    /// A river or a stream on the map, brighter than water, so a 1-px line reads.
+    pub const WATERWAY: Color = Color::rgb(0x34, 0x6A, 0x9C);
+    /// A motorway on the map: white, which reads over a gang's fill.
+    pub const MOTORWAY: Color = Color::WHITE;
     /// A trunk, primary, secondary or tertiary road on the map.
-    pub const MAJOR_ROAD: Color = Color::rgb(0xA8, 0xA8, 0xA8);
+    pub const MAJOR_ROAD: Color = Color::rgb(0xE0, 0xE0, 0xE0);
     /// A minor road, a service road or a track on the map.
-    pub const MINOR_ROAD: Color = Color::rgb(0x70, 0x70, 0x70);
+    pub const MINOR_ROAD: Color = Color::rgb(0xB8, 0xB8, 0xB8);
     /// A railway on the map.
-    pub const RAIL: Color = Color::rgb(0x58, 0x58, 0x58);
+    pub const RAIL: Color = Color::rgb(0x90, 0x90, 0x90);
+}
+
+/// The fill of `w` by `h` at (`x`, `y`) cut to the screen, or `None` when none of it shows.
+fn clamped_fill(x: i32, y: i32, w: i32, h: i32, color: Color) -> Option<Item> {
+    let (x0, y0) = (x.max(0), y.max(0));
+    let (x1, y1) = ((x + w).min(WIDTH), (y + h).min(HEIGHT));
+    (x1 > x0 && y1 > y0).then_some(Item::Fill { x: x0, y: y0, w: x1 - x0, h: y1 - y0, color })
 }
 
 /// One screen's worth of drawing.
@@ -308,11 +315,7 @@ impl Canvas<'_> {
 
     /// A rectangle, clamped to the screen.
     fn fill(&mut self, x: i32, y: i32, w: i32, h: i32, color: Color) {
-        let (x0, y0) = (x.max(0), y.max(0));
-        let (x1, y1) = ((x + w).min(WIDTH), (y + h).min(HEIGHT));
-        if x1 > x0 && y1 > y0 {
-            self.items.push(Item::Fill { x: x0, y: y0, w: x1 - x0, h: y1 - y0, color });
-        }
+        self.items.extend(clamped_fill(x, y, w, h, color));
     }
 
     /// A `thick` outline inside the rectangle.
