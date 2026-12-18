@@ -369,16 +369,19 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   behind `OfflineRegions` (`MapLibreOfflineRegions`), so its rules run in JVM tests. `KeptStreets`
   is its one owner, so a keep's download and a clear never overlap. It holds the saved streets,
   the ones the map has shown, up to the operator's choice of 50, 100 or 200 MB (100 by default),
-  and the kept streets, one offline region a streets keep fetched. As `StreetsKeeper` it runs the
-  download each `MapModel.streets.order` asks for, in the app's scope, within OpenFreeMap's terms:
-  the order's parallel limit on OkHttp's dispatcher, its byte cap less the requests in flight,
-  checked as MapLibre reports its bytes, once per batch of 64 resources. It
-  reports its progress, its end and what the phone holds, and its region's metadata holds only the
-  tiles planned, the top zoom and whether its keep finished. A keep downloads its region beside the
-  kept one and deletes the old only once it ends kept or capped; a failed or canceled keep deletes
-  its own, and the old area stays. A region is marked finished in its metadata when its keep ends
-  kept or capped, and an unfinished one left behind, as by a killed app, is deleted at the next
-  measure. The region names the streets' style by a URL in a reserved domain,
+  and the kept streets, up to five areas, an offline region each that a streets keep fetched. As
+  `StreetsKeeper` it runs the download each `MapModel.streets.order` asks for, in the app's scope,
+  within OpenFreeMap's terms: the order's parallel limit on OkHttp's dispatcher, its byte cap less
+  the requests in flight, checked as MapLibre reports its bytes, once per batch of 64 resources. It
+  reports its progress, its end and every area the phone holds, and each region's metadata holds
+  the tiles planned, the top zoom, the order's center, radius and time, and whether its keep
+  finished. The core places each keep and names the region it replaces in the order's `replaces`;
+  `KeptStreets` only obeys it. A keep downloads its region beside the kept ones and deletes the one
+  named only once it ends kept or capped, never another; a failed or canceled keep deletes its own,
+  and every area stays. `remove` deletes one area on the operator's confirm, never while a keep
+  runs. A region is marked finished in its metadata when its keep ends kept or capped, and an
+  unfinished one left behind, as by a killed app, or one whose metadata holds no center, is deleted
+  at the next measure. The region names the streets' style by a URL in a reserved domain,
   where the style is stored first: MapLibre's offline download stalls on an `asset://` style. The
   ambient cache's cap is the saved streets' size plus the kept streets' bytes, and a running keep's
   byte cap on top, since MapLibre counts its regions against it. `MapPrefsWatch` sets that size and MapLibre's error lines, a

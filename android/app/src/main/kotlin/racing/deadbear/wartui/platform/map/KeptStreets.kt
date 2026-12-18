@@ -36,20 +36,24 @@ internal const val KEEP_ROOM = 50_000_000L
  * The saved streets and the kept streets, which share MapLibre's tile database: one owner, so a
  * keep's download and a clear never overlap.
  *
- * **One kept area, replaced only by a good one.** A new order makes its region beside the kept
- * ones and downloads it. Ended kept or capped, it deletes the others, so a new REFRESH replaces
- * what the last one kept. Ended failed, or left the model by CANCEL or the streets turned off, it
- * deletes its own region and the old area stays as it was: a keep lost to no signal costs the
- * operator nothing they had. Nothing is reported of an order that left: the core ended it. When
- * the regions cannot be listed a keep makes none, since it could not delete them after. Should two
- * be there anyway, the cap counts both and the held line is the newest's. CLEAR stops a keep and
- * deletes every region.
+ * **Up to five kept areas, a region each, replaced only by a good keep.** A new order makes its
+ * region beside the kept ones and downloads it. The core decides what the keep does to the others,
+ * by OpenFreeMap's terms and the five-area bound, and names the region it replaces in the order's
+ * `replaces`: an area whose center lies near the keep's, or the oldest with five kept. This class
+ * only obeys it. Ended kept or capped, the keep deletes that region, if it was listed as the keep
+ * started, and no other; with none named it adds an area. Ended failed, or left the model by
+ * CANCEL or the streets turned off, it deletes its own region and every area stays as it was: a
+ * keep lost to no signal costs the operator nothing they had. Nothing is reported of an order that
+ * left: the core ended it. When the regions cannot be listed a keep makes none, since it could not
+ * delete the one it replaces after. [remove] deletes one area on the operator's confirm, never
+ * while a keep runs. CLEAR stops a keep and deletes every region.
  *
  * **A finished region is marked.** A keep that ends kept or capped marks its region done
- * ([KeptPlan.done]) before it deletes the old ones, and a mark that fails ends it failed for
- * storage, so the old area stays. A keep that never reaches its end, as when Android kills the app
+ * ([KeptPlan.done]) before it deletes the one it replaces, and a mark that fails ends it failed for
+ * storage, so that area stays. A keep that never reaches its end, as when Android kills the app
  * mid-download, or whose region would not delete, leaves an unmarked region: each measure deletes
- * any but the one downloading, so it never shows as held nor takes room.
+ * any but the one downloading, so it never shows as held nor takes room. So does a region whose
+ * plan does not decode, which holds no center the core could place a keep against.
  *
  * **OpenFreeMap's terms.** The core plans at most 3,000 tiles. Here the download makes at most the
  * order's `parallel` requests to one host, and stops before the order's `maxBytes`: the requests
@@ -60,8 +64,8 @@ internal const val KEEP_ROOM = 50_000_000L
  * **The ambient cap.** MapLibre counts the offline regions against its ambient cache's cap and
  * never evicts them, so the cap is the saved streets' size and the kept streets' bytes together,
  * which leaves the saved streets their own room. Until the kept streets are measured it leaves
- * [KEEP_ROOM] for them, so nothing saved is evicted on a guess. While a keep runs the old area is
- * still held, so the cap leaves the order's `maxBytes` on top of it.
+ * [KEEP_ROOM] for them, so nothing saved is evicted on a guess. While a keep runs every area is
+ * still held, the one it replaces included, so the cap leaves the order's `maxBytes` on top of them.
  *
  * **A keep fails on a stall.** MapLibre retries a failed request on its own and reports each
  * failure, so one transient failure, or one tile the host lacks, ends nothing. A keep fails once no
@@ -70,12 +74,12 @@ internal const val KEEP_ROOM = 50_000_000L
  * it, a region that cannot be listed or made. MapLibre's own tile count limit ends it at once.
  *
  * **What the core hears.** Progress at most twice a second and once at the end, so the last count
- * comes before how the keep ended, then [MapIntent.StreetsHeld]: after each keep, after each clear,
- * and at [refreshHeld], which MapLibre's setup for a map and the Settings tab's `map` page call.
- * Nothing is measured at start: reading a region sets MapLibre up, which loads its native library,
- * and a start that never shows the map or its settings does not pay for that. A region's metadata
- * holds the tiles planned, the top zoom and whether its keep finished ([KeptPlan]), so the held
- * line survives a restart.
+ * comes before how the keep ended, then [MapIntent.StreetsHeld], every done region: after each
+ * keep, after each clear and removal, and at [refreshHeld], which MapLibre's setup for a map and
+ * the Settings tab's `map` page call. Nothing is measured at start: reading a region sets MapLibre
+ * up, which loads its native library, and a start that never shows the map or its settings does
+ * not pay for that. A region's metadata holds the tiles planned, the top zoom, the order's center,
+ * radius and time, and whether its keep finished ([KeptPlan]), so the areas survive a restart.
  *
  * **The log** says a keep started, with its zooms and tiles, that a request failed, by MapLibre's
  * reason alone, and how it ended, with its tiles and bytes. MapLibre's message for a failure can
@@ -156,6 +160,22 @@ class KeptStreets(
 
     override suspend fun refreshHeld() = database.withLock { measure() }
 
+    /**
+     * Delete the region [id] names and tell the core what is left. While a keep runs it does
+     * nothing: the keep's order was placed against the areas as they stood, and may name this one.
+     * Holding [control] keeps a new order from starting until the region is gone.
+     */
+    override suspend fun remove(id: Long) {
+        control.withLock {
+            if (running?.isActive == true) return
+            database.withLock {
+                // With no file no map has run, so there is nothing to remove.
+                if (regions.exists()) regions.regions()?.firstOrNull { it.id == id }?.drop()
+                measure()
+            }
+        }
+    }
+
     override suspend fun bytes(): Long = regions.bytes()
 
     override suspend fun configure(
@@ -171,16 +191,16 @@ class KeptStreets(
         order: StreetsOrder,
         report: (MapIntent) -> Unit,
     ) {
-        // The regions held as the keep starts, which a good end replaces.
+        // The regions held as the keep starts, among which a good end drops the one it replaces.
         var old: List<KeptRegion> = emptyList()
         val region =
             database.withLock {
-                // Unlisted, the regions there could not be deleted once the new one is kept.
+                // Unlisted, the region it replaces could not be deleted once the new one is kept.
                 old = regions.regions() ?: return@withLock null
                 kept = bytesOf(old.associateWith { it.status() })
                 keeping = order.maxBytes.toLong()
                 applyCap()
-                regions.create(area(order), KeptPlan(order.tiles, order.topZoom))?.also { downloading = it.id }
+                regions.create(area(order), planOf(order))?.also { downloading = it.id }
             }
         log.info("streets keep started: zoom ${order.minZoom}-${order.topZoom}, ${order.tiles} tiles")
         if (region == null) {
@@ -223,7 +243,7 @@ class KeptStreets(
                 log.info("streets keep ended: $outcome, ${last?.tiles ?: 0} tiles, ${last?.bytes ?: 0} bytes")
                 database.withLock {
                     when (end) {
-                        StreetsEnd.Kept, StreetsEnd.Capped -> old.forEach { it.drop() }
+                        StreetsEnd.Kept, StreetsEnd.Capped -> old.filter { it.id.toULong() == order.replaces }.forEach { it.drop() }
                         is StreetsEnd.Failed, null -> region.delete()
                     }
                     downloading = null
@@ -302,28 +322,28 @@ class KeptStreets(
 
     /**
      * Read what the phone holds, under [database]: set the cap by every region's bytes, and tell
-     * the core what the newest holds. The region a keep downloads is not held yet, so it counts in
-     * neither: the keep's own room covers it. A region whose status cannot be read counts as
-     * [KEEP_ROOM]. Regions that cannot be listed change nothing: the cap and the core keep what
-     * they had.
+     * the core every done region, oldest made first. The region a keep downloads is not held yet,
+     * so it counts in neither: the keep's own room covers it. A region whose status cannot be read
+     * counts as [KEEP_ROOM] and is not told. Regions that cannot be listed change nothing: the cap
+     * and the core keep what they had.
      */
     private suspend fun measure() {
         if (!regions.exists()) {
             kept = 0
             applyCap()
-            report?.invoke(MapIntent.StreetsHeld(null))
+            report?.invoke(MapIntent.StreetsHeld(emptyList()))
             return
         }
         val listed = regions.regions()?.filter { it.id != downloading } ?: return
-        // Left by a keep that never ended, or whose region would not delete.
+        // Left by a keep that never ended, or whose region would not delete, or by a plan that does not decode.
         val unfinished = listed.filterNot { it.done }
         val gone = unfinished.filter { it.drop() }.map { it.id }.toSet()
         val left = listed.filterNot { it.id in gone }
         val statuses = left.associateWith { it.status() }
         kept = bytesOf(statuses)
         applyCap()
-        val newest = left.filter { it.done }.maxByOrNull { it.id }
-        report?.invoke(MapIntent.StreetsHeld(heldOf(newest?.plan, newest?.let { statuses[it] })))
+        val held = left.filter { it.done }.sortedBy { it.id }.mapNotNull { heldOf(it, statuses[it]) }
+        report?.invoke(MapIntent.StreetsHeld(held))
     }
 
     /**
@@ -367,12 +387,26 @@ class KeptStreets(
         /** The bytes of regions with [statuses], one that cannot be read as a whole keep's. */
         fun bytesOf(statuses: Map<KeptRegion, RegionStatus?>): Long = statuses.values.sumOf { it?.bytes ?: KEEP_ROOM }
 
+        /** What [order] plans, with its center, radius and time, so the core can read it back. */
+        fun planOf(order: StreetsOrder) = KeptPlan(order.tiles, order.topZoom, order.lat, order.lon, order.meters, order.keptUnix)
+
         fun heldOf(
-            plan: KeptPlan?,
+            region: KeptRegion,
             status: RegionStatus?,
         ): StreetsHeld? {
+            val plan = region.plan
             if (plan == null || status == null) return null
-            return StreetsHeld(status.tiles.toUIntClamped(), plan.tiles, plan.top, status.bytes.coerceAtLeast(0).toULong())
+            return StreetsHeld(
+                id = region.id.toULong(),
+                tiles = status.tiles.toUIntClamped(),
+                of = plan.tiles,
+                topZoom = plan.top,
+                bytes = status.bytes.coerceAtLeast(0).toULong(),
+                lat = plan.lat,
+                lon = plan.lon,
+                meters = plan.meters,
+                keptUnix = plan.kept,
+            )
         }
 
         /** Every reason MapLibre gives is a request's, so the network's; a stall with none is too. */

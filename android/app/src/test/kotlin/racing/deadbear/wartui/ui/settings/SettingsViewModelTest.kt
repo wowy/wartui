@@ -50,6 +50,7 @@ import racing.deadbear.wartui.core.RowKind
 import racing.deadbear.wartui.core.SettingsGroup
 import racing.deadbear.wartui.core.SettingsIntent
 import racing.deadbear.wartui.core.SettingsRow
+import racing.deadbear.wartui.core.StreetsArea
 import racing.deadbear.wartui.core.TerritoryState
 import racing.deadbear.wartui.core.TextLine
 import racing.deadbear.wartui.core.Tone
@@ -761,6 +762,77 @@ class SettingsViewModelTest {
             advanceUntilIdle()
 
             assertEquals(told, settings.uiState.value.streets)
+        }
+
+    /** A kept area as the core words it; the line names no place. */
+    private val area = StreetsArea(9u, TextLine("kept 3 days ago, 80 km, 2,475 tiles to zoom 13, 31.2 MB, 190 km away", Tone.HINT))
+
+    @Test
+    fun `settings view model asks to confirm and removes nothing when an area remove is tapped`() =
+        runTest(dispatcher) {
+            val settings = viewModel()
+
+            settings.askRemove(area)
+            advanceUntilIdle()
+
+            assertEquals(area, settings.uiState.value.map.removeConfirm)
+            verifyBlocking(keeper, never()) { remove(any()) }
+        }
+
+    @Test
+    fun `settings view model removes the area by its region id when the removal is confirmed`() =
+        runTest(dispatcher) {
+            val settings = viewModel()
+
+            settings.askRemove(area)
+            settings.confirmRemove()
+            advanceUntilIdle()
+
+            verifyBlocking(keeper) { remove(9L) }
+            assertNull(settings.uiState.value.map.removeConfirm)
+        }
+
+    @Test
+    fun `settings view model removes nothing when the removal is dismissed`() =
+        runTest(dispatcher) {
+            val settings = viewModel()
+
+            settings.askRemove(area)
+            settings.cancelRemove()
+            advanceUntilIdle()
+            // A yes that lands after the no finds no confirmation up.
+            settings.confirmRemove()
+            advanceUntilIdle()
+
+            assertNull(settings.uiState.value.map.removeConfirm)
+            verifyBlocking(keeper, never()) { remove(any()) }
+        }
+
+    @Test
+    fun `settings view model asks no removal when a streets keep runs`() =
+        runTest(dispatcher) {
+            val keeping = streetsKeepModel(progress = KeepProgress(on = 0u, of = 0u, line = "starting"), areas = listOf(area))
+            val settings = viewModel(appModel(map = mapModel(streets = keeping)))
+
+            settings.askRemove(area)
+            advanceUntilIdle()
+
+            assertNull(settings.uiState.value.map.removeConfirm)
+        }
+
+    @Test
+    fun `settings view model removes nothing when a streets keep starts while the removal is up`() =
+        runTest(dispatcher) {
+            val settings = viewModel()
+            settings.askRemove(area)
+            advanceUntilIdle()
+
+            models.value = appModel(map = mapModel(streets = streetsKeepModel(progress = KeepProgress(0u, 0u, "starting"))))
+            settings.confirmRemove()
+            advanceUntilIdle()
+
+            assertNull(settings.uiState.value.map.removeConfirm)
+            verifyBlocking(keeper, never()) { remove(any()) }
         }
 
     @Test

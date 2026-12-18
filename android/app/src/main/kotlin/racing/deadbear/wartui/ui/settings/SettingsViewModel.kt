@@ -22,6 +22,7 @@ import racing.deadbear.wartui.core.SettingsGroup
 import racing.deadbear.wartui.core.SettingsIntent
 import racing.deadbear.wartui.core.SettingsModel
 import racing.deadbear.wartui.core.SettingsRow
+import racing.deadbear.wartui.core.StreetsArea
 import racing.deadbear.wartui.core.StreetsKeepModel
 import racing.deadbear.wartui.core.Temperature
 import racing.deadbear.wartui.core.TerritoryModel
@@ -45,8 +46,8 @@ import racing.deadbear.wartui.source.ScanThrottle
  * Every row here takes effect at once: the core saves a phone row, a key and the excluded list the
  * moment it hears of them, so the tab has no APPLY. The device's rows, which the core stages, are
  * the device settings page's, on the Device tab ([racing.deadbear.wartui.ui.device.DeviceViewModel]).
- * This ViewModel keeps one thing of its own: which key CLEAR's confirmation asks about, since the
- * core holds no confirmation for one. A tap the model would refuse, a flip of a locked row or of a
+ * This ViewModel keeps two things of its own: which key CLEAR's confirmation asks about, and which
+ * kept streets area REMOVE's asks about, since the core holds no confirmation for either. A tap the model would refuse, a flip of a locked row or of a
  * device's row, CLEAR on a key not saved, sends nothing.
  *
  * A key's text passes through [setKey] to the core, which saves it at once, and is kept nowhere
@@ -56,7 +57,7 @@ import racing.deadbear.wartui.source.ScanThrottle
  * The phone's own preferences take effect at once too. The saved streets are the phone's too: the map page reads their size from
  * [tiles], which no model carries, and its CLEAR deletes them with no notice of the tab's own.
  * The page also asks [keeper] to read what the phone holds of the kept streets, which the core
- * words in the streets model.
+ * words in the streets model, and to remove one area once the operator confirms.
  * The territory overlay's switch and refresh after are phone preferences too, which
  * [racing.deadbear.wartui.platform.prefs.TerritorySync] sends on; the page draws the core's
  * territory model. Keep for offline's radius is one as well, but rides its REFRESH's intent
@@ -307,6 +308,30 @@ class SettingsViewModel(
             }
         }
     }
+
+    /**
+     * A kept area's REMOVE: ask to confirm. Nothing is removed until [confirmRemove]. While a
+     * streets keep waits or runs it asks nothing, as the page offers no REMOVE then.
+     */
+    fun askRemove(area: StreetsArea) {
+        if (core.models.value.map.streets.progress != null) return
+        mapPage.update { it.copy(removeConfirm = area) }
+    }
+
+    /**
+     * The operator's yes: remove the area the confirmation asks about. A keep started meanwhile
+     * keeps every area: [keeper] refuses while one runs, and one that waits for a position sends
+     * nothing here.
+     */
+    fun confirmRemove() {
+        val area = mapPage.value.removeConfirm ?: return
+        mapPage.update { it.copy(removeConfirm = null) }
+        if (core.models.value.map.streets.progress != null) return
+        viewModelScope.launch { keeper.remove(area.id.toLong()) }
+    }
+
+    /** No, the sheet swiped away, or the page left. */
+    fun cancelRemove() = mapPage.update { it.copy(removeConfirm = null) }
 
     /** Every message answered NO THANKS shows again at its next action. */
     fun showSkippedMessages() = skipped.showAll()

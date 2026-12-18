@@ -60,7 +60,7 @@ import kotlin.time.Duration.Companion.seconds
  * so it still appears. MapLibre never retries "Other", so the keep stalls and fails after 30 s.
  * To see why a request failed, log the exception around `chain.proceed` in [ToLocal].
  *
- * The boxes are synthetic, near 0° N 0° E, and every order is the test's own.
+ * The boxes are synthetic, near 0° N 0° E or 10° N 20° E, and every order is the test's own.
  */
 class StreetsKeepTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -125,8 +125,22 @@ class StreetsKeepTest {
 
             assertEquals(StreetsEnd.Kept, ended(1u))
             assertEquals(5, host.tiles.size)
-            val held = held()
-            assertEquals(StreetsHeld(tiles = 5u, of = 5u, topZoom = 4u, bytes = held.bytes), held)
+            val held = held().single()
+            val order = order(id = 1u, top = 4u)
+            assertEquals(
+                StreetsHeld(
+                    id = held.id,
+                    tiles = 5u,
+                    of = 5u,
+                    topZoom = 4u,
+                    bytes = held.bytes,
+                    lat = order.lat,
+                    lon = order.lon,
+                    meters = order.meters,
+                    keptUnix = order.keptUnix,
+                ),
+                held,
+            )
         }
 
     @Test
@@ -188,7 +202,7 @@ class StreetsKeepTest {
         }
 
     @Test
-    fun `streets keep replaces the kept area only once a new keep ends kept`() =
+    fun `streets keep replaces the area its order names only once it ends kept`() =
         runBlocking {
             orders.value = order(id = 9u, top = 4u)
             assertEquals(StreetsEnd.Kept, ended(9u))
@@ -197,10 +211,11 @@ class StreetsKeepTest {
             assertEquals(1, first?.size)
             // Its metadata, read again from MapLibre, marks it finished.
             assertEquals(listOf(true), regions.regions()?.map { it.plan?.done })
+            val named = firstHeld.single().id
 
-            // A keep canceled partway leaves the first area as it was.
+            // A keep canceled partway leaves the first area as it was, though its order names it.
             host.tileDelayMs = 300
-            orders.value = order(id = 10u, top = WIDE_TOP, north = WIDE_NORTH, east = WIDE_EAST)
+            orders.value = order(id = 10u, top = WIDE_TOP, north = WIDE_NORTH, east = WIDE_EAST, replaces = named)
             withTimeout(DEADLINE) { while (host.tiles.size < 5 + 4) delay(50) }
             drained()
             orders.value = null
@@ -209,13 +224,54 @@ class StreetsKeepTest {
 
             // A keep that ends kept replaces it.
             host.tileDelayMs = 0
-            orders.value = order(id = 11u, top = 4u)
+            orders.value = order(id = 11u, top = 4u, replaces = named)
             assertEquals(StreetsEnd.Kept, ended(11u))
             // The old area goes after the end is told, before what the phone holds is.
-            held()
+            val lastHeld = held()
             val last = regions.regions()?.map { it.id }
             assertEquals(1, last?.size)
             assertTrue(last != first, "the new keep's region, not the first's")
+            assertEquals(last?.map { it.toULong() }, lastHeld.map { it.id })
+        }
+
+    @Test
+    fun `streets keep adds an area and leaves the first when its order replaces none`() =
+        runBlocking {
+            orders.value = order(id = 12u, top = 4u)
+            assertEquals(StreetsEnd.Kept, ended(12u))
+            val first = held().single()
+
+            // A second keep elsewhere, with a later time, adds.
+            orders.value = order(id = 13u, top = 4u, south = 10.1, west = 20.1, north = 10.11, east = 20.11, keptUnix = KEPT + 60)
+            assertEquals(StreetsEnd.Kept, ended(13u))
+
+            val both = held()
+            assertEquals(2, both.size)
+            // Bytes aside: MapLibre may count a tile both regions share in each.
+            assertTrue(both.any { it.id == first.id && it.tiles == first.tiles }, "the first area as it was, not $both")
+            assertEquals(listOf(KEPT, KEPT + 60), both.map { it.keptUnix })
+            assertEquals(2, regions.regions()?.size)
+        }
+
+    @Test
+    fun `streets keep drops only the area its order replaces and leaves the others`() =
+        runBlocking {
+            orders.value = order(id = 14u, top = 4u)
+            assertEquals(StreetsEnd.Kept, ended(14u))
+            val first = held().single()
+            orders.value = order(id = 15u, top = 4u, south = 10.1, west = 20.1, north = 10.11, east = 20.11)
+            assertEquals(StreetsEnd.Kept, ended(15u))
+            val second = held().single { it.id != first.id }
+
+            // A third keep, near the first's center, replaces the first alone.
+            orders.value = order(id = 16u, top = 4u, replaces = first.id, keptUnix = KEPT + 120)
+            assertEquals(StreetsEnd.Kept, ended(16u))
+
+            val left = held()
+            assertEquals(2, left.size)
+            assertTrue(left.any { it.id == second.id && it.tiles == second.tiles }, "the second area as it was, not $left")
+            assertTrue(left.none { it.id == first.id }, "the first area gone, not $left")
+            assertEquals(left.map { it.id }.sorted(), regions.regions()?.map { it.id.toULong() }?.sorted())
         }
 
     @Test
@@ -252,13 +308,13 @@ class StreetsKeepTest {
             keeper.clear()
 
             assertEquals(emptyList<KeptRegion>(), regions.regions())
-            assertEquals(MapIntent.StreetsHeld(null), drained().last())
+            assertEquals(MapIntent.StreetsHeld(emptyList()), drained().last())
         }
 
-    /** The last held the keeper told, waiting for one. */
-    private suspend fun held(): StreetsHeld =
+    /** The next areas the keeper tells, waiting for them. */
+    private suspend fun held(): List<StreetsHeld> =
         withTimeout(DEADLINE) {
-            var held: StreetsHeld? = null
+            var held: List<StreetsHeld>? = null
             while (held == null) {
                 val report = reports.receive()
                 if (report is MapIntent.StreetsHeld) held = report.v1
@@ -287,8 +343,15 @@ class StreetsKeepTest {
         north: Double = TINY_NORTH,
         east: Double = TINY_EAST,
         maxBytes: ULong = 50_000_000u,
+        replaces: ULong? = null,
+        keptUnix: Long = KEPT,
     ) = StreetsOrder(
         id = id,
+        lat = (south + north) / 2,
+        lon = (west + east) / 2,
+        meters = 1_000.0,
+        keptUnix = keptUnix,
+        replaces = replaces,
         south = south,
         west = west,
         north = north,
@@ -375,6 +438,9 @@ class StreetsKeepTest {
         const val WIDE_NORTH = 1.6
         const val WIDE_EAST = 1.6
         const val WIDE_TOP: UByte = 10u
+
+        /** A keep's time, in Unix seconds: any fixed one. */
+        const val KEPT = 1_700_000_000L
 
         const val TAG = "StreetsKeepTest"
 

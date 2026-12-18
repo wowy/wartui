@@ -479,6 +479,8 @@ private fun MapPageRoute(
     val state by settings.uiState.collectAsStateWithLifecycle()
     // The saved streets' size is read each time the page opens: a map shown since may have added to it.
     LaunchedEffect(settings) { settings.openedMap() }
+    // A confirmation left open goes with the page, so it never greets a later visit.
+    DisposableEffect(settings) { onDispose { settings.cancelRemove() } }
     MapPage(
         prefs = state.prefs,
         page = state.map,
@@ -502,6 +504,9 @@ private fun MapPageRoute(
                 onRefreshStreets = settings::refreshKeptStreets,
                 onCancelStreets = settings::cancelKeepStreets,
                 onStreetsKeepShown = { if (it) settings.streetsKeepShown() else settings.streetsKeepHidden() },
+                onRemoveArea = settings::askRemove,
+                onConfirmRemove = settings::confirmRemove,
+                onCancelRemove = settings::cancelRemove,
             ),
         onBack = onBack,
     )
