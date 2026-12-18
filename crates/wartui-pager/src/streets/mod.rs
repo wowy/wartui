@@ -57,7 +57,7 @@ pub mod mvt;
 pub mod tile;
 
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime};
 
@@ -80,15 +80,18 @@ pub const FAILED_TILES: usize = 64;
 
 /// The saved tiles' generation, which moves as the streets turn off, and the last one cleared
 /// for, under the lock every save and clear takes, and the cap every save trims to (the module's
-/// `//!`).
+/// `//!`). The cap is held in megabytes: the Pager's MIPS32 has no 64-bit atomics.
 pub struct Writes {
     held: Mutex<(u64, u64)>,
-    cap: AtomicU64,
+    cap_mb: AtomicU32,
 }
 
 impl Default for Writes {
     fn default() -> Self {
-        Self { held: Mutex::default(), cap: AtomicU64::new(PagerSavedStreets::default().bytes()) }
+        Self {
+            held: Mutex::default(),
+            cap_mb: AtomicU32::new(PagerSavedStreets::default().megabytes()),
+        }
     }
 }
 
@@ -126,7 +129,7 @@ impl Writes {
 
     /// The bytes the saved tiles may hold.
     fn cap(&self) -> u64 {
-        self.cap.load(Ordering::Relaxed)
+        u64::from(self.cap_mb.load(Ordering::Relaxed)) * 1_000_000
     }
 
     /// Run the clear `held` still owes, if any.
@@ -303,9 +306,9 @@ impl Streets {
     /// `[pager] saved-streets` is `size` now, which every later save trims to. Returns the trim
     /// owed when the cap just shrank, to run with [`trim`].
     pub fn size(&mut self, size: PagerSavedStreets) -> Option<Trim> {
-        let cap = size.bytes();
-        let was = self.writes.cap.swap(cap, Ordering::Relaxed);
-        (cap < was).then(|| Trim {
+        let cap_mb = size.megabytes();
+        let was = self.writes.cap_mb.swap(cap_mb, Ordering::Relaxed);
+        (cap_mb < was).then(|| Trim {
             writes: Arc::clone(&self.writes),
             generation: self.writes.generation(),
         })
