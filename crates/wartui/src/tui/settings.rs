@@ -2923,12 +2923,15 @@ mod tests {
         assert_eq!(
             lines,
             [
-                "format the SD card as FAT32?",
-                "everything on the 58.9 GB card is erased.",
+                "erase everything on the 58.9 GB card?",
+                "it is formatted as FAT32.",
                 "",
                 "y format · any other key cancels",
             ]
         );
+        for line in &lines {
+            assert_eq!(crate::text::jargon_in(line), None, "{line}");
+        }
 
         ui.on_sd_key(key(KeyCode::Char('y')), &snapshot);
 
@@ -3248,7 +3251,8 @@ mod tests {
         let rendered = handheld(&snapshot, &mut ui).backend().to_string();
 
         assert!(rendered.contains(" format sd card "), "{rendered}");
-        assert!(rendered.contains("everything on the 58.9 GB card is erased."), "{rendered}");
+        assert!(rendered.contains("erase everything on the 58.9 GB card?"), "{rendered}");
+        assert!(rendered.contains("it is formatted as FAT32."), "{rendered}");
         assert!(rendered.contains("y format · any other key cancels"), "{rendered}");
         assert!(rendered.contains(" settings "), "the modal behind it: {rendered}");
     }

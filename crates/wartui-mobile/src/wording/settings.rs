@@ -2,9 +2,8 @@
 //! key's and the excluded list's failed save, and the SD card's format.
 //!
 //! The values, locks and apply notice keep the Pager's words (`crates/wartui-pager/src/wording.rs`)
-//! and the format's outcome keeps the terminal's, so an operator who knows one reads the other. The
-//! format's confirm asks a question, which the phone's confirm sheet answers with its buttons. The
-//! rows' labels are the phone's own, from its string resources.
+//! and the format's confirm and outcome keep the terminal's, so an operator who knows one reads the
+//! other. The rows' labels are the phone's own, from its string resources.
 
 use std::fmt::Write as _;
 
