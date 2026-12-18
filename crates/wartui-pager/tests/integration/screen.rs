@@ -20,11 +20,13 @@ use wartui_core::space::RESERVE;
 use wartui_core::store::{UploadRecord, UploadSite};
 use wartui_pager::capture::Summary;
 use wartui_pager::fonts::Fonts;
+use wartui_pager::map::{Camera, Pan, Projected, World, ZOOMS};
+use wartui_pager::screen::palette;
 use wartui_pager::screen::{self, Frame, HEIGHT, Item, WIDTH};
 use wartui_pager::ui::{
     Back, CAPTURES_DELETE_BOTH, CAPTURES_DELETE_DBS, CAPTURES_DELETE_EXPORTS, CAPTURES_FIRST,
-    Deleting, HomeItem, Page, PageStage, PairEnd, PairPage, ROWS, Screen, SettingsRow, Tone,
-    UiState, home_items,
+    Deleting, HomeItem, MapScreen, Page, PageStage, PairEnd, PairPage, ROWS, Screen, SettingsRow,
+    Tone, UiState, home_items,
 };
 use wartui_pager::wording;
 use wartui_proto::bus::{NodeBoard, Slot};
@@ -136,6 +138,9 @@ fn screens(view: &View) -> Vec<Screen> {
         },
         Screen::Menu { cursor: 3 },
         Screen::Gps,
+        Screen::Map(Box::new(MapScreen::live(None))),
+        Screen::Map(Box::new(MapScreen::live(Some(World::of(common::DRIVE_END))))),
+        Screen::Map(Box::new(MapScreen::saved(capture_rows(3), 1))),
         settings(view, 0),
         settings_with(view, PagerScreen::AwakeDimmed, 0),
         settings_with(view, PagerScreen::AwakeFull, 0),
@@ -1395,4 +1400,159 @@ fn screen_shows_notice_above_hint_when_actions_are_up() {
     ui.say(wording::NOT_DELETED.to_owned(), None);
     let shown = texts(&screen::draw(&ui, None, &fonts())).join("\n");
     assert!(shown.contains(wording::NOT_DELETED) && shown.contains("A pick  B back"), "{shown}");
+}
+
+/// The live map on the drive's end at `zoom`, its camera moved by `pans`.
+fn live_map(zoom: u8, pans: &[Pan]) -> MapScreen {
+    let mut map = MapScreen::live(Some(World::of(common::DRIVE_END)));
+    map.camera.zoom = zoom;
+    for &pan in pans {
+        map.camera.pan(pan);
+    }
+    map
+}
+
+/// Whether `item` lies wholly inside the screen.
+fn inside(item: &Item) -> bool {
+    match item {
+        Item::Text { x, y, w, h, .. } | Item::Fill { x, y, w, h, .. } => {
+            *x >= 0 && *y >= 0 && *w > 0 && *h > 0 && x + w <= WIDTH && y + h <= HEIGHT
+        }
+        Item::Line { x0, y0, x1, y1, .. } => {
+            [*x0, *x1].iter().all(|x| (0..WIDTH).contains(x))
+                && [*y0, *y1].iter().all(|y| (0..HEIGHT).contains(y))
+        }
+    }
+}
+
+#[test]
+fn screen_keeps_every_map_item_inside_screen_when_trail_runs_off_it() {
+    let trail = Projected::of(&common::drive(300), None);
+    let pans: [&[Pan]; 4] =
+        [&[], &[Pan::Left, Pan::Left], &[Pan::Up, Pan::Right, Pan::Right], &[Pan::Down; 4]];
+    for zoom in ZOOMS {
+        for pans in pans {
+            let frame = screen::draw_map(&live_map(zoom, pans), &trail, &fonts());
+            for item in &frame.items {
+                assert!(inside(item), "{zoom} {pans:?}: {item:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn screen_draws_trail_then_position_and_scale_bar_when_live_map_is_up() {
+    let trail = Projected::of(&common::drive(60), None);
+    let frame = screen::draw_map(&live_map(14, &[]), &trail, &fonts());
+    let last_line = frame.items.iter().rposition(|item| matches!(item, Item::Line { .. }));
+    let first_dot = frame
+        .items
+        .iter()
+        .position(|item| matches!(item, Item::Fill { color, .. } if *color == palette::HERE));
+    let (last_line, first_dot) = (last_line.expect("the trail"), first_dot.expect("the position"));
+    assert!(first_dot > last_line, "the position is drawn after the trail");
+    // The dot sits on the screen's center, where the camera follows the position.
+    let dot = frame
+        .items
+        .iter()
+        .filter(|item| matches!(item, Item::Fill { color, .. } if *color == palette::HERE));
+    for item in dot {
+        let Item::Fill { x, y, w, .. } = item else { continue };
+        assert!((WIDTH / 2 - 4..=WIDTH / 2 + 4).contains(x), "{item:?}");
+        assert!(x + w <= WIDTH / 2 + 4 && (HEIGHT / 2 - 3..=HEIGHT / 2 + 3).contains(y));
+    }
+    let texts = texts(&frame);
+    assert!(texts.iter().any(|text| text.ends_with(" m") || text.ends_with(" km")), "{texts:?}");
+    assert!(texts.contains(&wording::MAP_FOLLOWING), "{texts:?}");
+}
+
+#[test]
+fn screen_colors_trail_by_heat_when_map_is_drawn() {
+    let trail = Projected::of(&common::drive(60), None);
+    let frame = screen::draw_map(&live_map(11, &[]), &trail, &fonts());
+    let colors: Vec<Color> = frame
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Line { color, .. } => Some(*color),
+            _ => None,
+        })
+        .collect();
+    for heat in palette::HEAT {
+        assert!(colors.contains(&heat), "{heat:?}");
+    }
+    assert!(colors.iter().all(|color| palette::HEAT.contains(color)));
+}
+
+#[test]
+fn screen_lights_one_zoom_tick_per_step_when_map_is_drawn() {
+    let trail = Projected::default();
+    for zoom in ZOOMS {
+        let frame = screen::draw_map(&live_map(zoom, &[]), &trail, &fonts());
+        // The ticks are the fills of the lit and dim colors at the bottom right, left to right.
+        let ticks: Vec<(i32, Color)> = frame
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Fill { x, color, .. }
+                    if *x > WIDTH - 60 && (*color == palette::TEXT || *color == palette::DIM) =>
+                {
+                    Some((*x, *color))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ticks.len(), ZOOMS.len(), "{zoom}: {ticks:?}");
+        let lit = ticks.iter().position(|&(_, color)| color == palette::TEXT);
+        assert_eq!(lit, Some(usize::from(zoom - ZOOMS.start())), "{zoom}");
+    }
+}
+
+#[test]
+fn screen_says_what_a_does_when_map_is_drawn_in_each_state() {
+    let trail = Projected::default();
+    let here = World::of(common::DRIVE_END);
+    let mut moved = MapScreen::live(Some(here));
+    moved.camera.pan(Pan::Left);
+    let cases = [
+        (MapScreen::live(None), wording::MAP_NO_POSITION),
+        (MapScreen::live(Some(here)), wording::MAP_FOLLOWING),
+        (moved, wording::MAP_RECENTER),
+        (MapScreen::saved(capture_rows(2), 0), wording::MAP_WHOLE_TRAIL),
+    ];
+    for (map, line) in cases {
+        let frame = screen::draw_map(&map, &trail, &fonts());
+        assert_eq!(texts(&frame)[1], line, "{:?}", texts(&frame));
+    }
+}
+
+#[test]
+fn screen_skips_steps_under_a_pixel_but_draws_the_trail_when_zoomed_out() {
+    // 600 steps of about 70 m: a third of a pixel each at the farthest zoom.
+    let drive = common::drive(300);
+    let steps = 2 * drive.len();
+    let trail = Projected::of(&drive, None);
+    let lines = |zoom| {
+        let frame = screen::draw_map(&live_map(zoom, &[]), &trail, &fonts());
+        frame.items.iter().filter(|item| matches!(item, Item::Line { .. })).count()
+    };
+    let farthest = lines(*ZOOMS.start());
+    // Steps under a pixel add up across segments, so the line still shows, in fewer pieces.
+    assert!(farthest > 50 && farthest < steps, "{farthest} of {steps}");
+    assert!(lines(*ZOOMS.end()) <= 2 * steps);
+}
+
+#[test]
+fn screen_draws_saved_map_fitted_without_position_when_capture_map_is_up() {
+    let drive = common::drive(40);
+    let trail = Projected::of(&drive, None);
+    let mut map = MapScreen::saved(capture_rows(2), 0);
+    map.camera = Camera::fit(trail.extent().expect("a drive"));
+    let frame = screen::draw_map(&map, &trail, &fonts());
+    assert!(frame.items.iter().any(|item| matches!(item, Item::Line { .. })));
+    let dot = frame
+        .items
+        .iter()
+        .any(|item| matches!(item, Item::Fill { color, .. } if *color == palette::HERE));
+    assert!(!dot);
 }

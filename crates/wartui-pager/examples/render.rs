@@ -14,8 +14,8 @@ use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 
 use common::{
-    POISON, all_alive, capture_rows, fleet_of, longest_view, on_usb, over_bluetooth, searching,
-    view, with_each_fault, with_sky,
+    DRIVE_END, POISON, all_alive, capture_rows, drive, fleet_of, longest_view, on_usb,
+    over_bluetooth, searching, view, with_each_fault, with_sky,
 };
 use pagerctl::{Config, FakeBackend, Pager};
 use wartui_app::capture::Deleted;
@@ -32,10 +32,11 @@ use wartui_pager::capture::Summary;
 use wartui_pager::captures::not_exported;
 use wartui_pager::device::paint;
 use wartui_pager::fonts::Fonts;
+use wartui_pager::map::{Camera, Pan, Projected, World};
 use wartui_pager::screen::{self, HEIGHT, WIDTH};
 use wartui_pager::ui::{
-    ACTION_DELETE, Back, CAPTURES_DELETE_BOTH, CAPTURES_FIRST, Deleting, HomeItem, Page, PageStage,
-    PairPage, ROWS, Screen, Tone, UiState,
+    ACTION_DELETE, ACTION_MAP, Back, CAPTURES_DELETE_BOTH, CAPTURES_FIRST, Deleting, HomeItem,
+    MENU_MAP, MENU_SETTINGS, MapScreen, Page, PageStage, PairPage, ROWS, Screen, Tone, UiState,
 };
 use wartui_pager::wording;
 use wartui_proto::bus::{NodeBoard, Slot};
@@ -107,14 +108,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let confirm = UiState::at(Screen::PowerCycle { index: 2, slot, label: "N3".to_owned() });
     let mut noticed = UiState::at(Screen::Fleet { selected: 2 });
     noticed.say("power-cycling N3".to_owned(), Some(fleet.now_ms));
-    let mut applied = UiState::at(Screen::Menu { cursor: 1 });
+    let mut applied = UiState::at(Screen::Menu { cursor: MENU_SETTINGS });
     applied.say(
         "channels EU sent to the device; wardrive esp on sent to the device, open to any phone in \
          range; screen awake, dimmed; saved to /root/.config/wartui/wartui.toml"
             .to_owned(),
         Some(fleet.now_ms),
     );
-    let mut unsaved_applied = UiState::at(Screen::Menu { cursor: 1 });
+    let mut unsaved_applied = UiState::at(Screen::Menu { cursor: MENU_SETTINGS });
     let store_failed = Applied {
         remember: None,
         wait_for_fix_moved: false,
@@ -327,6 +328,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("node-longest", UiState::at(Screen::Node { index: 0 }), Some(&longest)),
         ("power-cycle-confirm", confirm, Some(&fleet)),
         ("menu", UiState::at(Screen::Menu { cursor: 0 }), Some(&fleet)),
+        ("menu-map", UiState::at(Screen::Menu { cursor: MENU_MAP }), Some(&fleet)),
         ("menu-applied", applied, Some(&fleet)),
         ("menu-unsaved", unsaved_applied, Some(&fleet)),
         ("settings", settings(PagerScreen::Normal, 0), Some(&fleet)),
@@ -369,6 +371,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         (
             "capture-actions",
             UiState::at(Screen::CaptureActions { list: capture_rows(3), at: 1, cursor: 0 }),
+            None,
+        ),
+        (
+            "capture-actions-map",
+            UiState::at(Screen::CaptureActions {
+                list: capture_rows(3),
+                at: 1,
+                cursor: ACTION_MAP,
+            }),
             None,
         ),
         ("capture-actions-not-deleted", not_deleted, None),
@@ -423,6 +434,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ];
     for (name, ui, view) in shots {
         let frame = screen::draw(&ui, view, &fonts);
+        paint(&mut pager, &frame, &fonts);
+        let path = out.join(format!("{name}.png"));
+        write_png(&path, &pager.frame())?;
+        println!("{}", path.display());
+    }
+    // The Map, drawn with a trail of its own: live, following and moved off, and a finished
+    // capture fitted.
+    let trail = Projected::of(&drive(400), None);
+    let here = World::of(DRIVE_END);
+    let live = |zoom: u8, pans: &[Pan]| {
+        let mut map = MapScreen::live(Some(here));
+        map.camera.zoom = zoom;
+        for &pan in pans {
+            map.camera.pan(pan);
+        }
+        map
+    };
+    let shorter = Projected::of(&drive(150), None);
+    let mut saved = MapScreen::saved(capture_rows(3), 1);
+    saved.camera = Camera::fit(shorter.extent().ok_or("a drive")?);
+    let none = Projected::default();
+    let maps = [
+        ("map-live", live(12, &[]), &trail),
+        ("map-live-z9", live(9, &[]), &trail),
+        ("map-live-z14", live(14, &[]), &trail),
+        ("map-live-moved", live(12, &[Pan::Left, Pan::Up]), &trail),
+        ("map-no-position", MapScreen::live(None), &none),
+        ("map-capture", saved, &shorter),
+    ];
+    for (name, map, trail) in maps {
+        let frame = screen::draw_map(&map, trail, &fonts);
         paint(&mut pager, &frame, &fonts);
         let path = out.join(format!("{name}.png"));
         write_png(&path, &pager.frame())?;

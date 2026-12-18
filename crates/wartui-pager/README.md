@@ -87,14 +87,16 @@ The choice is not kept, since the device keeps no scan mode, so Home opens on St
 | Nodes | move between nodes | open the node | capture menu |
 | Nodes, waiting for a GPS fix | nothing | start without a fix | capture menu |
 | Node | up and down: the previous or next node | power-cycle it, after a confirm | nodes |
-| Capture menu | move | pick: GPS, Settings, Upload this capture, Faults and notes, Stop capture | nodes |
+| Capture menu | move | pick: GPS, Map, Settings, Upload this capture, Faults and notes, Stop capture | nodes |
 | GPS | nothing | nothing | capture menu |
+| Map, live | left and right: pan; up and down: tap to pan, hold to zoom ([below](#the-map)) | follow the position again | capture menu |
+| Map, a finished capture | as on the live map | fit the whole trail | the capture's actions |
 | Settings | up and down: row; left and right: change | apply and save | capture menu, nothing applied |
 | Faults and notes | up and down: scroll | nothing | capture menu |
 | Stop confirm | nothing | stop | capture menu |
 | Summary | nothing | Captures | Home |
 | Captures | move | row 1: upload every capture's new rows; rows 2 to 4: a delete, after a confirm; else the capture's actions | Home |
-| Capture actions | move | Upload, Export, or Delete after a confirm | Captures, on the same row |
+| Capture actions | move | Upload, Export, Map, or Delete after a confirm | Captures, on the same row |
 | Delete confirm | up and down: the DB only, or with its export, when the capture has one | delete | back, saying `not deleted` |
 | Upload, preparing | up and down: scroll | nothing | cancel, back |
 | Upload, confirm | up and down: scroll | send | cancel, back, saying `not uploaded` |
@@ -123,6 +125,29 @@ With under 1 GB free, the nodes screen says `disk 812 MB free: the capture stops
 ([§ "When the disk runs short"](../wartui/README.md#when-the-disk-runs-short)).
 
 POWER is the firmware's.
+
+## The map
+
+Map on the capture menu shows the running capture's trail; Map on a capture's actions shows a
+finished one's. The trail is colored by the networks heard along it, as the phone colors it, over
+black. The live map shows the position as a yellow dot: the GPS
+fix, or the trail's last point while the capture has none.
+
+| Button | Does |
+|---|---|
+| left, right | pan a third of the screen |
+| up, down, tapped | pan a third of the screen |
+| up, down, held | after half a second, zoom one step in (up) or out (down), then another every 0.7 s while held |
+| A | live: follow the position again; finished: fit the whole trail |
+| B | back where the map was opened from |
+
+The map zooms in whole steps from 9, about 94 km across the screen, to 14, about 3 km; the ticks
+at the bottom right show which step is lit. The live map opens on the position at step 12, about
+12 km across, and follows it until a pan. A finished capture's map fits its whole trail at the
+closest step that holds it. The top line says `following`, `A: re-center` after a pan, or `no
+position yet`, and `A: whole trail` on a finished capture. The scale bar is at the bottom left.
+
+The trail is read only while the map is up, every two seconds on a running capture.
 
 ## GPS
 

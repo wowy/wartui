@@ -26,6 +26,8 @@
 //! | Power-cycle confirm | power-cycle | the node, not power-cycled |
 //! | Capture menu | the item under the cursor | the fleet |
 //! | GPS | nothing | the capture menu |
+//! | Map, live | follow the position again | the capture menu, on Map |
+//! | Map, a finished capture | fit its whole trail | the capture's actions, on Map |
 //! | Settings | apply, then the menu | the menu, nothing applied |
 //! | Faults and notes | nothing | the capture menu |
 //! | Stop confirm | stop | the capture menu |
@@ -35,7 +37,7 @@
 //! | Captures | row 0: upload every capture's new rows; rows 1 to 3: a delete; else the capture's actions | Home |
 //! | Captures "Delete DBs" | ask to delete every capture; with none, say so | Home |
 //! | Captures "Delete exports", "Delete all DBs + exports" | ask to delete | Home |
-//! | Capture actions | Upload, Export, or ask to Delete | the captures, on the same row |
+//! | Capture actions | Upload, Export, Map, or ask to Delete | the captures, on the same row |
 //! | Delete confirm | delete, then the captures reread | where it was asked from, saying `not deleted` |
 //! | Delete confirm, a capture with an export | as the item says: the DB only, or the DB and its export | the capture's actions, saying `not deleted` |
 //! | Capture menu "Upload this capture" | upload the running capture | nothing |
@@ -63,6 +65,20 @@
 //! session for the receiver's sky as it opens and stops asking as it closes ([`Effect::ShowSky`]),
 //! as the terminal's GPS modal does.
 //!
+//! **The Map acts on releases and on time as well as presses** ([`UiState::on_input`],
+//! [`UiState::on_tick`]); every other screen acts on a press alone. Left and right pan on the
+//! press. Up and down start a hold: released before [`HOLD_MS`] it pans, and reaching it zooms one
+//! step, up closer and down farther, then again every [`ZOOM_REPEAT_MS`] while held, kept inside
+//! `crate::map::ZOOMS`. A release after a zoom does nothing. Times are the input's own, in
+//! milliseconds, so a test drives a hold with no clock, and the loop asks [`UiState::hold_due`]
+//! when to call `on_tick`. A hold ends at its release, at any other press, which means its release
+//! was lost, and whenever the Map is not up: `on_tick` and `hold_due` see no hold off the Map, so a
+//! screen the loop puts up in its place leaves none running.
+//!
+//! The Map's camera follows what A asks for (`crate::map`). The loop hands the Map the position and
+//! the trail's extent as they change ([`UiState::locate`], [`UiState::bound`]), so the camera stays
+//! pure.
+//!
 //! **A notice is said once and fades.** It takes a capture screen's bottom line for
 //! [`NOTICE_MS`] by the view's clock, or until another replaces it. One said with no view, on Home
 //! or Connecting, stays until replaced. On Captures and a capture's actions, A or B clears it,
@@ -76,7 +92,7 @@
 
 use std::path::PathBuf;
 
-use pagerctl::Buttons;
+use pagerctl::{Buttons, EventKind};
 use wartui_app::capture::{CaptureRow, Exports};
 use wartui_app::ops::{PairFailure, PairStep, Paired};
 use wartui_app::settings::form::{Form, Row};
@@ -85,9 +101,11 @@ use wartui_app::view::{PowerCycle, RateShown, View, receiver_rate};
 use wartui_bridge::ble::Advertiser;
 use wartui_core::engine::{NO_CARRIER, Snapshot, power_cycled_text};
 use wartui_core::store::UploadSite;
+use wartui_core::trail::TrailPoint;
 use wartui_proto::bus::Slot;
 
 use crate::capture::Summary;
+use crate::map::{Camera, Extent, LIVE_ZOOM, Pan, World};
 use crate::wording;
 
 /// The screen that is up.
@@ -138,6 +156,8 @@ pub enum Screen {
     },
     /// The receiver and its sky.
     Gps,
+    /// A capture's trail on a map: the running one's, or a finished one's.
+    Map(Box<MapScreen>),
     /// The settings, as edited since they opened. Boxed, since a form is large.
     Settings {
         /// The `screen` row: what the Pager's screen does once applied.
@@ -209,6 +229,91 @@ pub enum Screen {
         at: usize,
     },
 }
+
+/// What the Map shows, and where B returns to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MapScreen {
+    /// Where it looks.
+    pub camera: Camera,
+    /// Whose trail it shows.
+    pub of: MapOf,
+    /// The position on the live map, once one is known.
+    pub here: Option<World>,
+    /// The box the trail fills, once it is read.
+    pub extent: Option<Extent>,
+}
+
+impl MapScreen {
+    /// The running capture's map, following `here`, at [`LIVE_ZOOM`].
+    #[must_use]
+    pub fn live(here: Option<World>) -> Self {
+        let camera = Camera { center: here.unwrap_or_default(), zoom: LIVE_ZOOM, following: true };
+        Self { camera, of: MapOf::Live, here, extent: None }
+    }
+
+    /// `list[at]`'s map, fitting the whole trail once it is read.
+    #[must_use]
+    pub fn saved(list: Vec<CaptureRow>, at: usize) -> Self {
+        let camera = Camera { center: World::default(), zoom: LIVE_ZOOM, following: true };
+        Self { camera, of: MapOf::Saved { list, at }, here: None, extent: None }
+    }
+
+    /// The finished capture's file, or `None` on the live map.
+    #[must_use]
+    pub fn saved_path(&self) -> Option<&std::path::Path> {
+        match &self.of {
+            MapOf::Live => None,
+            MapOf::Saved { list, at } => list.get(*at).map(|row| row.path.as_path()),
+        }
+    }
+
+    /// Put the camera where following asks: on `here` live, around the whole trail saved.
+    fn follow(&mut self) {
+        match self.of {
+            MapOf::Live => {
+                if let Some(here) = self.here {
+                    self.camera.center = here;
+                }
+            }
+            MapOf::Saved { .. } => {
+                if let Some(extent) = self.extent {
+                    self.camera = Camera::fit(extent);
+                }
+            }
+        }
+    }
+}
+
+/// Whose trail the Map shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MapOf {
+    /// The running capture's.
+    Live,
+    /// A finished capture's, opened from its actions.
+    Saved {
+        /// The captures, kept to return to.
+        list: Vec<CaptureRow>,
+        /// The capture, an index into `list`.
+        at: usize,
+    },
+}
+
+/// Up or down held on the Map.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Hold {
+    /// [`Buttons::UP`] or [`Buttons::DOWN`].
+    button: Buttons,
+    /// When it next zooms, in the input's milliseconds.
+    due_ms: u64,
+    /// It has zoomed, so its release does nothing.
+    zoomed: bool,
+}
+
+/// How long up or down is held on the Map before it zooms rather than pans, in milliseconds.
+pub const HOLD_MS: u64 = 500;
+
+/// How often a held up or down zooms again after the first step, in milliseconds.
+pub const ZOOM_REPEAT_MS: u64 = 700;
 
 /// What the pairing screen shows.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -378,14 +483,18 @@ pub const fn home_items(link: Link) -> &'static [HomeItem] {
 const HOME_START: Screen = Screen::Home { cursor: HomeItem::Wifi };
 
 /// The capture menu's items, in order.
-pub const MENU: [&str; 5] =
-    ["GPS", "Settings", "Upload this capture", "Faults and notes", "Stop capture"];
+pub const MENU: [&str; 6] =
+    ["GPS", "Map", "Settings", "Upload this capture", "Faults and notes", "Stop capture"];
 
-/// A capture's actions, in order.
-pub const ACTIONS: [&str; 3] = ["Upload", "Export", "Delete"];
+/// A capture's actions, in order: Delete last.
+pub const ACTIONS: [&str; 4] = ["Upload", "Export", "Map", "Delete"];
 
+/// [`ACTIONS`]' export item.
+const ACTION_EXPORT: usize = 1;
+/// [`ACTIONS`]' map item.
+pub const ACTION_MAP: usize = 2;
 /// [`ACTIONS`]' delete item.
-pub const ACTION_DELETE: usize = 2;
+pub const ACTION_DELETE: usize = 3;
 
 /// The Captures row "Delete DBs".
 pub const CAPTURES_DELETE_DBS: usize = 1;
@@ -397,15 +506,17 @@ pub const CAPTURES_DELETE_BOTH: usize = 3;
 pub const CAPTURES_FIRST: usize = 4;
 
 /// [`MENU`]'s GPS item.
-const MENU_GPS: usize = 0;
+pub const MENU_GPS: usize = 0;
+/// [`MENU`]'s map item.
+pub const MENU_MAP: usize = 1;
 /// [`MENU`]'s settings item.
-pub const MENU_SETTINGS: usize = 1;
+pub const MENU_SETTINGS: usize = 2;
 /// [`MENU`]'s upload item.
-pub const MENU_UPLOAD: usize = 2;
+pub const MENU_UPLOAD: usize = 3;
 /// [`MENU`]'s faults item.
-const MENU_FAULTS: usize = 3;
+pub const MENU_FAULTS: usize = 4;
 /// [`MENU`]'s stop item.
-const MENU_STOP: usize = 4;
+pub const MENU_STOP: usize = 5;
 
 /// A row of the settings screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -505,6 +616,8 @@ pub struct UiState {
     /// The receiver's fix rate as of the last snapshot, for the GPS screen: read beside the view,
     /// which a phone's binding mirrors.
     pub rate: Option<RateShown>,
+    /// Up or down held on the Map.
+    hold: Option<Hold>,
 }
 
 impl Default for UiState {
@@ -536,6 +649,7 @@ impl UiState {
             power_shown: None,
             pager_screen: PagerScreen::Normal,
             rate: None,
+            hold: None,
         }
     }
 
@@ -712,14 +826,18 @@ impl UiState {
                         self.screen = upload_screen(back);
                         return Effect::Upload(Target::Capture(path));
                     }
-                    ACTION_DELETE => {
-                        self.screen =
-                            Screen::ConfirmDelete { list, what: Deleting::One(at), cursor: 0 };
+                    ACTION_EXPORT => {
+                        self.screen = exporting_screen(list, at);
+                        return Effect::Export(path);
+                    }
+                    ACTION_MAP => {
+                        self.screen = Screen::Map(Box::new(MapScreen::saved(list, at)));
                         return Effect::Redraw;
                     }
                     _ => {
-                        self.screen = exporting_screen(list, at);
-                        return Effect::Export(path);
+                        self.screen =
+                            Screen::ConfirmDelete { list, what: Deleting::One(at), cursor: 0 };
+                        return Effect::Redraw;
                     }
                 }
             }
@@ -833,6 +951,10 @@ impl UiState {
                     self.screen = Screen::Gps;
                     return Effect::ShowSky(true);
                 }
+                MENU_MAP => {
+                    let here = view.and_then(|view| located(&view.position));
+                    Screen::Map(Box::new(MapScreen::live(here)))
+                }
                 MENU_SETTINGS => return Effect::OpenSettings,
                 MENU_UPLOAD => {
                     self.screen = upload_screen(Back::Menu);
@@ -896,9 +1018,119 @@ impl UiState {
                 return Effect::StopCapture;
             }
             (Screen::ConfirmStop, Buttons::B) => Screen::Menu { cursor: MENU_STOP },
+            // The Map reads releases and time too: `on_input`.
             _ => return Effect::None,
         };
         self.go(next)
+    }
+
+    /// What `button`'s press or release, at `at_ms` by the input's clock, does on the screen that
+    /// is up. Off the Map, a press is [`on_button`](Self::on_button) and a release nothing.
+    pub fn on_input(
+        &mut self,
+        button: Buttons,
+        kind: EventKind,
+        at_ms: u64,
+        view: Option<&View>,
+    ) -> Effect {
+        let Screen::Map(map) = &mut self.screen else {
+            self.hold = None;
+            return match kind {
+                EventKind::Press => self.on_button(button, view),
+                EventKind::Release => Effect::None,
+            };
+        };
+        if kind == EventKind::Release {
+            let Some(hold) = self.hold.filter(|hold| hold.button == button) else {
+                return Effect::None;
+            };
+            self.hold = None;
+            return match (hold.zoomed, at_ms >= hold.due_ms) {
+                (true, _) => Effect::None,
+                // Held long enough, though no tick came before the release.
+                (false, true) => redraw_if(zoom(map, button == Buttons::UP)),
+                (false, false) => {
+                    map.camera.pan(if button == Buttons::UP { Pan::Up } else { Pan::Down });
+                    Effect::Redraw
+                }
+            };
+        }
+        // A press while a hold runs means its release was lost.
+        self.hold = None;
+        match button {
+            Buttons::UP | Buttons::DOWN => {
+                self.hold = Some(Hold { button, due_ms: at_ms + HOLD_MS, zoomed: false });
+                Effect::None
+            }
+            Buttons::LEFT | Buttons::RIGHT => {
+                map.camera.pan(if button == Buttons::LEFT { Pan::Left } else { Pan::Right });
+                Effect::Redraw
+            }
+            Buttons::A => {
+                map.camera.following = true;
+                map.follow();
+                Effect::Redraw
+            }
+            Buttons::B => {
+                let back = match std::mem::replace(&mut map.of, MapOf::Live) {
+                    MapOf::Live => Screen::Menu { cursor: MENU_MAP },
+                    MapOf::Saved { list, at } => {
+                        Screen::CaptureActions { list, at, cursor: ACTION_MAP }
+                    }
+                };
+                self.screen = back;
+                Effect::Redraw
+            }
+            _ => Effect::None,
+        }
+    }
+
+    /// The time `now_ms`, by the input's clock, has come: a held up or down that is due zooms.
+    pub fn on_tick(&mut self, now_ms: u64) -> Effect {
+        let Screen::Map(map) = &mut self.screen else {
+            self.hold = None;
+            return Effect::None;
+        };
+        let Some(hold) = self.hold.as_mut().filter(|hold| now_ms >= hold.due_ms) else {
+            return Effect::None;
+        };
+        hold.zoomed = true;
+        hold.due_ms = now_ms + ZOOM_REPEAT_MS;
+        let closer = hold.button == Buttons::UP;
+        redraw_if(zoom(map, closer))
+    }
+
+    /// When [`on_tick`](Self::on_tick) is next due, by the input's clock, or `None` with no hold
+    /// running on the Map.
+    #[must_use]
+    pub fn hold_due(&self) -> Option<u64> {
+        matches!(self.screen, Screen::Map(_)).then_some(self.hold?.due_ms)
+    }
+
+    /// The live position is `here` as of now: the live Map keeps it, and a following camera moves
+    /// onto it. Nothing on any other screen.
+    pub fn locate(&mut self, here: Option<World>) {
+        let Screen::Map(map) = &mut self.screen else { return };
+        if map.of != MapOf::Live || map.here == here {
+            return;
+        }
+        map.here = here;
+        if map.camera.following {
+            map.follow();
+        }
+    }
+
+    /// The trail fills `extent` as of now: the Map keeps it, and a finished capture's following
+    /// camera fits it. Nothing on any other screen.
+    pub fn bound(&mut self, extent: Option<Extent>) {
+        let Screen::Map(map) = &mut self.screen else { return };
+        if map.extent == extent {
+            return;
+        }
+        map.extent = extent;
+        if map.camera.following && map.of != MapOf::Live {
+            map.follow();
+        }
     }
 
     /// Home: the cursor moves, left and right change the link on its row, and A picks.
@@ -1094,6 +1326,21 @@ fn scroll_page(page: &Page, scroll: &mut usize, up: bool) -> Effect {
     let changed = moved != *scroll;
     *scroll = moved;
     redraw_if(changed)
+}
+
+/// One zoom step on `map`, closer with `closer`. A finished capture's fit stops following, which
+/// would undo it. Returns whether the zoom moved.
+fn zoom(map: &mut MapScreen, closer: bool) -> bool {
+    let moved = map.camera.step_zoom(closer);
+    if moved && map.of != MapOf::Live {
+        map.camera.following = false;
+    }
+    moved
+}
+
+/// The position `position` gives, when it is located.
+fn located(position: &wartui_app::view::PositionView) -> Option<World> {
+    Some(World::of(TrailPoint { lat: position.lat?, lon: position.lon? }))
 }
 
 /// A redraw when `changed`.

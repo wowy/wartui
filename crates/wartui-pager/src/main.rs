@@ -76,6 +76,13 @@
 //! once. An upload that ends while its page is not up says how in a notice. A stopped capture drops
 //! an upload still preparing or asking, so a later one never shows its confirm.
 //!
+//! **The Map's trail is read only while the Map is up**, by `wartui_app::follow` on a task of its
+//! own: the running capture's on the live map, a finished capture's on its own. Each publish is
+//! projected once ([`Projected`]), and after every event the loop hands the Map the position, the
+//! capture's fix or else the trail's last point, and the box the trail fills. A held up or down
+//! zooms on a timer the loop runs beside the buttons, due when `UiState::hold_due` says on the
+//! input's clock (`Device::instant_at`).
+//!
 //! **At launch the loop removes any `.upload` directory a killed upload left in the loot**
 //! (`upload::remove_leftovers`), after the first frame and before the first button is read, when
 //! no upload of this process has started. A directory whose pid is a live process other than this
@@ -98,8 +105,9 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use pagerctl::{Buttons, Pager};
+use pagerctl::{Event, Pager};
 use tokio::sync::{mpsc, watch};
+use wartui_app::follow::{FIRST_EPOCH, Follow, Trail, follow};
 use wartui_app::ops::{self, NotReady};
 use wartui_app::session::Session;
 use wartui_app::settings::{self, Config, Link, PagerScreen, Settings, SettingsStore};
@@ -122,6 +130,7 @@ use wartui_pager::captures;
 use wartui_pager::device::{Device, Request};
 use wartui_pager::fonts::Fonts;
 use wartui_pager::lights::Lights;
+use wartui_pager::map::{Projected, World};
 use wartui_pager::pairing::{News, Pairing, Wanted};
 use wartui_pager::screen;
 use wartui_pager::steer::steer;
@@ -140,7 +149,7 @@ const BLUETOOTH_READY_WITHIN: Duration = Duration::from_secs(60);
 /// The longest the app goes on giving the Bluetooth adapter back once a stop signal interrupts it.
 const SIGNAL_REST_WITHIN: Duration = Duration::from_millis(500);
 
-/// Presses queued for the loop.
+/// Presses and releases queued for the loop.
 const BUTTON_QUEUE: usize = 16;
 
 /// What the command line asked for.
@@ -410,7 +419,7 @@ async fn run(
     device: &Device,
     awake: &Awake,
     screen: PagerScreen,
-    mut buttons: mpsc::Receiver<Buttons>,
+    mut buttons: mpsc::Receiver<Event>,
 ) -> bool {
     // Built once, before the loop, so no signal falls between two streams (`Terminate`'s `//!`).
     let mut terminate = Terminate::new();
@@ -431,6 +440,11 @@ async fn run(
         device.send(Request::Frame(screen::draw(ui, view, fonts)));
     };
     let keeper = Keeper::new(args.log_file.as_deref());
+    // The Map's trail, read by its own task only while the Map is up (the module's `//!`).
+    let (asked_tx, asked) = watch::channel(Follow::first());
+    let (trail_tx, mut trails) = watch::channel(Trail::empty(FIRST_EPOCH, 0));
+    let follower = tokio::spawn(follow(asked, trail_tx, |_| {}));
+    let mut projected = Projected::default();
     // A link picked on Home that could not be saved.
     let mut unsaved = None;
     ui.link = shown_link(args, unsaved, ui.link);
@@ -448,14 +462,17 @@ async fn run(
         draw(&ui, None);
     }
     while !signal {
+        let hold_due =
+            ui.hold_due().map(|ms| tokio::time::Instant::from_std(device.instant_at(ms)));
+        let map_up = matches!(ui.screen, Screen::Map(_));
         tokio::select! {
-            button = buttons.recv(), if reading => {
-                let Some(button) = button else {
+            event = buttons.recv(), if reading => {
+                let Some(event) = event else {
                     tracing::warn!("the Pager's buttons are not being read");
                     reading = false;
                     continue;
                 };
-                match ui.on_button(button, view.as_ref()) {
+                match ui.on_input(event.button, event.kind, event.ms, view.as_ref()) {
                     Effect::None => continue,
                     Effect::Redraw => {}
                     Effect::Quit => break,
@@ -664,11 +681,31 @@ async fn run(
                 }
             }
             Some(page) = exports.recv() => ui.exported(page),
+            () = sleep_until(hold_due), if hold_due.is_some() => {
+                if ui.on_tick(device.input_ms()) == Effect::None {
+                    continue;
+                }
+            }
+            changed = trails.changed(), if map_up => {
+                if changed.is_err() {
+                    continue;
+                }
+                let trail = trails.borrow_and_update();
+                projected.update(trail.epoch(), trail.closed(), trail.open());
+            }
             () = terminate.recv() => {
                 tracing::info!("stop signal received");
                 signal = true;
                 break;
             }
+        }
+        if follow_map(&ui, &phase, &asked_tx) {
+            // Another capture's trail: none until the follower publishes it.
+            projected = Projected::default();
+        }
+        if matches!(ui.screen, Screen::Map(_)) {
+            ui.locate(here(view.as_ref(), &projected));
+            ui.bound(projected.extent());
         }
         // A run may have saved its link, and the file is the operator's to edit meanwhile.
         let home = matches!(ui.screen, Screen::Home { .. });
@@ -676,8 +713,15 @@ async fn run(
             ui.link = shown_link(args, unsaved, ui.link);
         }
         at_home = home;
-        draw(&ui, view.as_ref());
+        match &ui.screen {
+            Screen::Map(map) => {
+                device.send(Request::Frame(screen::draw_map(map, &projected, fonts)));
+            }
+            _ => draw(&ui, view.as_ref()),
+        }
     }
+    // Dropped, its request channel ends the follower, which drops any read under way.
+    drop(asked_tx);
     // First, and not waited for: the capture's commit can outlast a stop signal's second.
     awake.set(PagerScreen::Normal);
     match phase {
@@ -719,7 +763,65 @@ async fn run(
     if !signal {
         device.send(lights.finish());
     }
+    if let Err(error) = follower.await {
+        tracing::error!(%error, "the map's trail follower ended");
+    }
     clean
+}
+
+/// Sleep until `due`, or forever with none: the select's branch is off then.
+async fn sleep_until(due: Option<tokio::time::Instant>) {
+    match due {
+        Some(due) => tokio::time::sleep_until(due).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Ask the follower for the trail the Map shows, or for nothing while it is not up: the running
+/// capture's on the live map, a finished capture's on its own. Another capture is another epoch,
+/// so its trail starts empty; the same one resumes from its last row. Returns whether the epoch
+/// moved.
+fn follow_map(ui: &UiState, phase: &Phase, asked: &watch::Sender<Follow>) -> bool {
+    let wanted = match &ui.screen {
+        Screen::Map(map) => match (map.saved_path(), phase) {
+            (Some(path), _) => Some((path.to_path_buf(), false)),
+            (None, Phase::Running(running)) => Some((running.path.clone(), true)),
+            (None, _) => None,
+        },
+        _ => None,
+    };
+    let mut moved = false;
+    asked.send_if_modified(|follow| {
+        let before = follow.clone();
+        match wanted {
+            Some((path, live)) => {
+                if follow.capture.as_ref() != Some(&path) {
+                    follow.epoch = follow.epoch.wrapping_add(1).max(FIRST_EPOCH);
+                    follow.capture = Some(path);
+                    moved = true;
+                }
+                follow.live = live;
+                if !follow.visible {
+                    follow.visible = true;
+                    follow.shows = follow.shows.wrapping_add(1);
+                }
+            }
+            None => follow.visible = false,
+        }
+        *follow != before
+    });
+    moved
+}
+
+/// Where the live map puts the position: the receiver's fix when the capture has one, else the
+/// trail's last point.
+fn here(view: Option<&View>, trail: &Projected) -> Option<World> {
+    let position = view.map(|view| &view.position);
+    let fix = position.and_then(|position| Some((position.lat?, position.lon?)));
+    match fix {
+        Some((lat, lon)) => Some(World::of(wartui_core::trail::TrailPoint { lat, lon })),
+        None => trail.last(),
+    }
 }
 
 /// Remove the upload directories a killed upload left in [`LOOT_DIR`], and log what went.
@@ -898,9 +1000,9 @@ async fn connect(link: &mut LinkHandle, over: Link) -> Result<Option<BridgeInfo>
     }
 }
 
-/// What the Bluetooth adapter's return is waited for beside: a stop signal, and the presses made
-/// meanwhile.
-type Waits<'a> = (&'a mut Terminate, &'a mut mpsc::Receiver<Buttons>);
+/// What the Bluetooth adapter's return is waited for beside: a stop signal, and the presses and
+/// releases made meanwhile.
+type Waits<'a> = (&'a mut Terminate, &'a mut mpsc::Receiver<Event>);
 
 /// The end of `work`, the Bluetooth adapter's return, or `None` when a stop signal came first. The
 /// work then gets [`SIGNAL_REST_WITHIN`] more and is dropped. Presses made meanwhile do nothing,

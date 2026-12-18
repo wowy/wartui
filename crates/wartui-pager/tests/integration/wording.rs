@@ -22,7 +22,7 @@ use wartui_core::engine::{NO_CARRIER, StopReason, WriteFailure, power_cycled_tex
 use wartui_core::space::{RESERVE, WARN};
 use wartui_pager::fonts::Fonts;
 use wartui_pager::screen::{self, Item};
-use wartui_pager::ui::{HomeItem, PairPage, Screen, UiState, home_items};
+use wartui_pager::ui::{HomeItem, MapScreen, PairPage, Screen, UiState, home_items};
 use wartui_pager::wording;
 use wartui_proto::bus::{NodeBoard, Slot};
 use wartui_proto::fan::FanDuty;
@@ -406,6 +406,7 @@ fn screens_never_say_jargon_when_drawn_with_their_hints() {
             Screen::Gps,
             Screen::Faults { scroll: 0 },
             Screen::ConfirmStop,
+            Screen::Map(Box::new(MapScreen::live(None))),
         ];
         for screen in screens {
             for text in drawn_texts(screen, view, &fonts) {
@@ -775,4 +776,21 @@ fn upload_wording_names_the_failed_step_when_a_capture_fails_in_stack_words() {
         assert!(!line.contains("257"), "{line}");
     }
     assert_eq!(lines[2], "WiGLE could not be reached: check the Pager's connection");
+}
+
+#[test]
+fn map_wording_never_says_jargon_when_it_says_what_a_does_or_the_scale() {
+    for line in [
+        wording::MAP_FOLLOWING,
+        wording::MAP_RECENTER,
+        wording::MAP_NO_POSITION,
+        wording::MAP_WHOLE_TRAIL,
+    ] {
+        assert_plain(line);
+        // The top line is one short line.
+        assert!(line.len() <= 20, "{line}");
+    }
+    for meters in [10, 500, 1_000, 2_000, 200_000] {
+        assert_plain(&wording::scale(meters));
+    }
 }

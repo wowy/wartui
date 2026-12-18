@@ -100,7 +100,10 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   `upload` (a capture sent to WDGWars and WiGLE: each site's body and cutoff, the operator's
   consent, the send and the job followed, and `upload::batch`, one capture or every capture's new
   rows taken from prepare to each site's outcome: one prepare at a time, the ticketed confirm,
-  cancel and stop) and `territory` (WDGWars' territories near the map: one region of whole 1°
+  cancel and stop) and `follow` (a capture's trail for a map, the phone's and the Pager's: one
+  task reads it through `wartui_core::trail` while the map is visible, a connection per read, the
+  running capture every two seconds and once more at the stop, and publishes it on a watch channel
+  by epoch and rev) and `territory` (WDGWars' territories near the map: one region of whole 1°
   tiles, at most 8 a side, fetched gzipped and imported into `wartui-core`'s territory database as
   the body arrives, never held whole, then the file trimmed to its cap beside the map view's
   tiles; the pure plan of which tiles are due and which region a map view asks for next; and
@@ -132,8 +135,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   while the device updates, through `wartui_app::update::bridge`, then the nodes, through
   `wartui_app::update::nodes`, and gives it back; an incompatible device's problem offers it too,
   on a link the update opens to that device), `map` (the Map tab's
-  model, and the follower's body: the capture shown read through `wartui_core::trail`, streamed by `App::next_trail` as deltas named
-  by epoch and rev; and `map::territory`, the WDGWars territory overlay's pure state, which says
+  model, and the trail `wartui_app::follow` publishes, streamed by `App::next_trail` as deltas
+  named by epoch and rev; and `map::territory`, the WDGWars territory overlay's pure state, which says
   when the camera's view asks `wartui_app::territory` for a region, one fetch at a time on `app`'s
   job channel, publishes the draw, merge and tap zoom boundaries, reads a tapped cell on the same channel
   and words its state, age, failures and selected cell, and runs KEEP FOR OFFLINE in the same
@@ -225,7 +228,10 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   `wartui-pager` binary, which draws `wartui_app::view::View` on the Pager's 480×222 screen with
   `pagerctl` and is steered with its buttons, over USB or Bluetooth or against the simulator
   (`--sim N`), and run on the device by `payload/payload.sh`.
-  `screen` lays out each screen as plain data and `ui` moves between them, both pure; `steer` does
+  `screen` lays out each screen as plain data and `ui` moves between them, both pure, the Map
+  included: `ui` tells a tap from a hold by the input's own times, and `map` is its camera on Web
+  Mercator, whole zoom steps in one range, and the trail projected once per publish of
+  `wartui_app::follow`, which the loop runs only while the Map is up; `steer` does
   what a button asks of the capture through its `Controls`; `capture` starts and stops it, in
   `/root/loot/wartui`, and reads a GPS receiver on the USB-A port; `pineapd` moves Hak5's `pineapd`
   off that port for a capture, uncommitted; `adapter` borrows the Pager's Bluetooth adapter from
@@ -234,7 +240,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   turns the view into the status LED and the vibration motor; `awake` keeps the screen on as
   `[pager] screen` says, from launch, by waking Hak5's daemon over its socket, its rules pure and
   its backlight behind `Panel`;
-  `device` gives the `Pager` to a paint thread and reads its buttons on another; `wording` is its
+  `device` gives the `Pager` to a paint thread and reads its buttons' presses and releases on
+  another; `wording` is its
   own, in
   the TUI's terms and the atlas's characters, and words a failure by what failed, with no stack's
   own words, which go to the log where the failure is reported; `captures` runs an export on its own thread and

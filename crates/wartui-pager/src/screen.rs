@@ -38,6 +38,10 @@ use crate::ui::{
 };
 use crate::wording;
 
+mod map;
+
+pub use map::draw_map;
+
 /// The screen's width at the landscape rotation.
 pub const WIDTH: i32 = 480;
 /// The screen's height at the landscape rotation.
@@ -69,6 +73,16 @@ pub mod palette {
     pub const WARNING: Color = Color::rgb(0xFF, 0xDC, 0x00);
     /// Something to fix.
     pub const FAULT: Color = Color::rgb(0xFF, 0x41, 0x36);
+    /// A trail segment's color by its heat, `Heat::Zero` first: the phone's dark theme's.
+    pub const HEAT: [Color; 5] = [
+        Color::rgb(0x6A, 0x17, 0x6E),
+        Color::rgb(0xB1, 0x32, 0x5A),
+        Color::rgb(0xE8, 0x64, 0x2A),
+        Color::rgb(0xFB, 0xB3, 0x2F),
+        Color::rgb(0xFC, 0xFF, 0xA4),
+    ];
+    /// The position on the map.
+    pub const HERE: Color = WARNING;
 }
 
 /// One screen's worth of drawing.
@@ -146,6 +160,10 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
             message(&mut canvas, title, body, palette::TEXT, "");
         }
         (Screen::Pairing(page), _) => pairing(&mut canvas, page),
+        // The loop draws the trail with `draw_map`; with none, the map is bare.
+        (Screen::Map(shown), _) => {
+            map::items(&mut canvas, shown, &crate::map::Projected::default())
+        }
         (Screen::Refused { why }, _) => {
             message(&mut canvas, "Capture not started", why, palette::FAULT, "B home");
         }

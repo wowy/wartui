@@ -856,11 +856,49 @@ pub fn deleted(deleted: &Deleted) -> String {
     ascii(&text)
 }
 
+/// The Map's top line on the live map, following the position.
+pub const MAP_FOLLOWING: &str = "following";
+/// The Map's top line on the live map, moved off the position.
+pub const MAP_RECENTER: &str = "A: re-center";
+/// The Map's top line on the live map before the first position.
+pub const MAP_NO_POSITION: &str = "no position yet";
+/// The Map's top line on a finished capture's map.
+pub const MAP_WHOLE_TRAIL: &str = "A: whole trail";
+
+/// The Map's top line: what it follows, or what A does.
+#[must_use]
+pub fn map_line(map: &crate::ui::MapScreen) -> &'static str {
+    match (&map.of, map.here, map.camera.following) {
+        (crate::ui::MapOf::Saved { .. }, _, _) => MAP_WHOLE_TRAIL,
+        (crate::ui::MapOf::Live, None, _) => MAP_NO_POSITION,
+        (crate::ui::MapOf::Live, Some(_), true) => MAP_FOLLOWING,
+        (crate::ui::MapOf::Live, Some(_), false) => MAP_RECENTER,
+    }
+}
+
+/// The scale bar's length, `meters`: `500 m`, `2 km`.
+#[must_use]
+pub fn scale(meters: u32) -> String {
+    if meters >= 1_000 && meters.is_multiple_of(1_000) {
+        format!("{} km", meters / 1_000)
+    } else {
+        format!("{meters} m")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use wartui_bridge::DisconnectCause;
 
     use super::*;
+
+    #[test]
+    fn scale_says_meters_under_a_kilometer_and_kilometers_from_one() {
+        assert_eq!(scale(10), "10 m");
+        assert_eq!(scale(500), "500 m");
+        assert_eq!(scale(1_000), "1 km");
+        assert_eq!(scale(200_000), "200 km");
+    }
 
     #[test]
     fn ascii_spells_symbols_when_text_has_them() {
