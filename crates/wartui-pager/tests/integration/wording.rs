@@ -593,6 +593,7 @@ fn bluetooth_wording_never_says_jargon_when_it_is_any_fixed_text() {
         wording::PAIR_HINT,
         wording::PAIR_ENDED_HINT,
         wording::PAIR_AGAIN_HINT,
+        wording::HOME_TITLE,
         wording::HOME_HINT,
         wording::HOME_LINK_HINT,
     ];

@@ -315,7 +315,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             bluetooth(home(HomeItem::Wifi), Some(wording::ADAPTER_SETTING_LEFT)),
             None,
         ),
-        ("home-adapter-slow", bluetooth(home(HomeItem::Wifi), Some(wording::ADAPTER_SLOW)), None),
+        ("home-notice-page", bluetooth(home(HomeItem::Wifi), Some(wording::ADAPTER_SLOW)), None),
         ("home-pineapd-bands-left", bands_left, None),
         ("home-settings-slow", settings_slow, None),
         ("home-cannot-connect", home_said(wording::CANNOT_CONNECT), None),
@@ -478,7 +478,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             None,
         ),
     ];
-    for (name, ui, view) in shots {
+    for (name, mut ui, view) in shots {
+        // As the loop does before every frame: a notice too long for Home's lines gets a page.
+        let now = view.map(|view| view.now_ms);
+        ui.page_notice(now, |link, text, tone| screen::home_notice_page(&fonts, link, text, tone));
         let frame = screen::draw(&ui, view, &fonts);
         paint(&mut pager, &frame, &fonts);
         let path = out.join(format!("{name}.png"));
