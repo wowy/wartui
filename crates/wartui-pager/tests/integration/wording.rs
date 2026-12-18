@@ -320,7 +320,7 @@ fn wording_never_says_jargon_when_every_setting_is_applied() {
         let applied =
             Applied { remember: Some(on), wait_for_fix_moved: on, saved: Err(SaveError::Nowhere) };
         for screen in PagerScreen::ALL {
-            assert_plain(&wording::applied(&edit, Some(screen), Some(on), &applied));
+            assert_plain(&wording::applied(&edit, Some(screen), Some(on), Some(on), &applied));
         }
     }
 }
@@ -731,7 +731,7 @@ fn wording_says_could_not_save_alone_when_the_settings_store_fails() {
     let failed = || SaveError::Store(std::io::Error::other(POISON));
     assert_eq!(wording::unsaved(&failed()), "; could not save");
     let applied = Applied { remember: None, wait_for_fix_moved: false, saved: Err(failed()) };
-    let text = wording::applied(&SettingsEdit::default(), None, None, &applied);
+    let text = wording::applied(&SettingsEdit::default(), None, None, None, &applied);
     assert_eq!(text, "settings applied; could not save");
 }
 
@@ -741,18 +741,41 @@ fn wording_names_territories_when_the_row_moves() {
         Applied { remember: None, wait_for_fix_moved: false, saved: Ok("wartui.toml".to_owned()) };
     let edit = SettingsEdit::default();
     assert_eq!(
-        wording::applied(&edit, None, Some(false), &applied),
+        wording::applied(&edit, None, Some(false), None, &applied),
         "settings applied; territories off; saved to wartui.toml"
     );
     assert_eq!(
-        wording::applied(&edit, None, Some(true), &applied),
+        wording::applied(&edit, None, Some(true), None, &applied),
         "settings applied; territories on; saved to wartui.toml"
     );
     assert_eq!(
-        wording::applied(&edit, None, None, &applied),
+        wording::applied(&edit, None, None, None, &applied),
         "settings applied; saved to wartui.toml"
     );
     assert_plain(wording::TERRITORIES_ROW);
+}
+
+#[test]
+fn wording_names_streets_when_the_row_moves() {
+    let applied =
+        Applied { remember: None, wait_for_fix_moved: false, saved: Ok("wartui.toml".to_owned()) };
+    let edit = SettingsEdit::default();
+    assert_eq!(
+        wording::applied(&edit, None, None, Some(false), &applied),
+        "settings applied; streets off; saved to wartui.toml"
+    );
+    assert_eq!(
+        wording::applied(&edit, None, Some(true), Some(true), &applied),
+        "settings applied; territories on; streets on; saved to wartui.toml"
+    );
+    assert_plain(wording::STREETS_ROW);
+}
+
+#[test]
+fn wording_draws_attribution_in_atlas_characters_when_streets_are_shown() {
+    // The atlas has no `©`.
+    assert_eq!(wording::ascii(wording::MAP_ATTRIBUTION), "(c) OpenStreetMap");
+    assert_plain(&wording::ascii(wording::MAP_ATTRIBUTION));
 }
 
 /// A fetch's failures, each carrying a stack's words where it carries any text.

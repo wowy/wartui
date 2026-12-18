@@ -20,14 +20,21 @@
 //! **Map on Home draws no trail**, whatever `trail` holds: it runs with no capture, and the trail
 //! the loop keeps is the last map's.
 //!
-//! **WDGWars territories are drawn first, under the trail and the position**, from the overlay's
-//! last read at the camera's zoom (`crate::territory`). pagerctl has no alpha, so a held cell is a
-//! solid fill at half its gang's brightness, which the trail's colors stay readable over. From
-//! `map::OUTLINE_ZOOM` each cell takes a 1-px outline in its gang's color at 0.9, and from
-//! `map::GRID_ZOOM` each fetched tile a faint grid, under the fills, so it shows only around the
-//! unheld cells. A tile never fetched draws nothing, not even the grid. Every edge is a 1-px fill,
-//! which the canvas clamps, so nothing off the screen is painted. A patch off the screen is
-//! skipped before it becomes an item.
+//! **Streets and WDGWars territories are drawn under the trail and the position**, in layers,
+//! bottom to top: water (`super::streets`), the territories' grid and fills, waterways and roads,
+//! then the territories' outlines. pagerctl has no alpha, so a held cell is a solid fill at half its
+//! gang's brightness, which the roads' light grays and the trail's colors stay readable over, and
+//! the water under it is hidden. From `map::OUTLINE_ZOOM` each cell takes a 1-px outline in its
+//! gang's color at 0.9, over the roads so a cell's edge stays whole, and from `map::GRID_ZOOM` each
+//! fetched tile a faint grid, under the fills and the roads, so it shows only around the unheld
+//! cells and never cuts a road. The territories come from the overlay's last read at the camera's
+//! zoom (`crate::territory`); a tile never fetched draws nothing, not even the grid. Every edge is
+//! a 1-px fill, which the canvas clamps, so nothing off the screen is painted. A patch off the
+//! screen is skipped before it becomes an item.
+//!
+//! **Streets carry their attribution**, `© OpenStreetMap`, written `(c)` in the atlas's
+//! characters, in the small font above the zoom ticks, whenever anything of them is on the
+//! screen: their data's license asks for it.
 //!
 //! **The territories' line is the bottom one**, centered between the scale bar and the zoom
 //! ticks on a black plate, and only when there is something to say. The top line keeps its own.
@@ -35,9 +42,10 @@
 use pagerctl::Color;
 use wartui_core::trail::Heat;
 
-use super::{Canvas, Frame, HEIGHT, Item, WIDTH, palette};
+use super::{Canvas, Frame, HEIGHT, Item, WIDTH, palette, streets};
 use crate::fonts::Fonts;
 use crate::map::{Camera, Line, Projected, World, ZOOMS, grids, outlines};
+use crate::streets::Streets;
 use crate::territory::{Cells, Overlay};
 use crate::ui::{MapOf, MapScreen};
 use crate::wording;
@@ -52,11 +60,18 @@ const SCALE_MAX_PX: f64 = 100.0;
 const SCALE_M: [u32; 14] =
     [10, 20, 50, 100, 200, 500, 1_000, 2_000, 5_000, 10_000, 20_000, 50_000, 100_000, 200_000];
 
-/// The Map `map` shows, with `trail` over the `territories` the overlay last read.
+/// The Map `map` shows, with `trail` over the `territories` the overlay last read and the
+/// `streets` it holds.
 #[must_use]
-pub fn draw_map(map: &MapScreen, trail: &Projected, territories: &Overlay, fonts: &Fonts) -> Frame {
+pub fn draw_map(
+    map: &MapScreen,
+    trail: &Projected,
+    territories: &Overlay,
+    streets: &Streets,
+    fonts: &Fonts,
+) -> Frame {
     let mut canvas = Canvas { fonts, items: Vec::new() };
-    items(&mut canvas, map, trail, territories);
+    items(&mut canvas, map, trail, territories, streets);
     Frame { items: canvas.items }
 }
 
@@ -66,8 +81,14 @@ pub(super) fn items(
     map: &MapScreen,
     trail: &Projected,
     territories: &Overlay,
+    streets: &Streets,
 ) {
-    cells(canvas, &map.camera, territories);
+    let drawn = streets::streets(&map.camera, &streets.shown(&map.camera));
+    let attributed = !drawn.is_empty();
+    canvas.items.extend(drawn.water);
+    cell_fills(canvas, &map.camera, territories);
+    canvas.items.extend(drawn.lines);
+    cell_edges(canvas, &map.camera, territories);
     let home = matches!(map.of, MapOf::Home(_));
     let mut run = None;
     for line in trail.lines().filter(|_| !home) {
@@ -85,7 +106,10 @@ pub(super) fn items(
         disk(canvas, x.round() as i32, y.round() as i32, color);
     }
     let scale_right = scale_bar(canvas, map);
-    let ticks_left = zoom_ticks(canvas, map.camera.zoom);
+    let (ticks_left, ticks_top) = zoom_ticks(canvas, map.camera.zoom);
+    if attributed {
+        attribution(canvas, ticks_top);
+    }
     if let Some(said) = territories.said(&map.camera) {
         bottom_line(canvas, wording::territory_line(said), scale_right, ticks_left);
     }
@@ -105,9 +129,9 @@ fn dimmed(rgb: u32, tenths: u32) -> Color {
     Color::rgb(scale(16), scale(8), scale(0))
 }
 
-/// The territories the overlay read at the camera's zoom: the grid, then each fill, then each
-/// outline at a zoom that draws them.
-fn cells(canvas: &mut Canvas<'_>, camera: &Camera, territories: &Overlay) {
+/// The territories the overlay read at the camera's zoom, under the roads: the grid, at a zoom
+/// that draws it, then each fill.
+fn cell_fills(canvas: &mut Canvas<'_>, camera: &Camera, territories: &Overlay) {
     let Some(layer) = territories.layer_at(camera.zoom) else { return };
     let Cells::Shown { patches, tiles } = &layer.cells else { return };
     if grids(camera.zoom) {
@@ -129,23 +153,45 @@ fn cells(canvas: &mut Canvas<'_>, camera: &Camera, territories: &Overlay) {
             }
         }
     }
-    let outlined = outlines(camera.zoom);
     for patch in patches {
         let Some((left, top, right, bottom)) = on_screen(camera, patch.min, patch.max) else {
             continue;
         };
         canvas.fill(left, top, right - left, bottom - top, dimmed(patch.rgb, 5));
-        if outlined {
-            let edge = dimmed(patch.rgb, 9);
-            let (x0, y0) = camera.pixel(patch.min);
-            let (x1, y1) = camera.pixel(patch.max);
-            let (x0, y0, x1, y1) = (x_of(x0), y_of(y0), x_of(x1), y_of(y1));
-            canvas.fill(x0, y0, x1 - x0, 1, edge);
-            canvas.fill(x0, y1 - 1, x1 - x0, 1, edge);
-            canvas.fill(x0, y0 + 1, 1, y1 - y0 - 2, edge);
-            canvas.fill(x1 - 1, y0 + 1, 1, y1 - y0 - 2, edge);
-        }
     }
+}
+
+/// Each held cell's outline, over the roads, at a zoom that draws them.
+fn cell_edges(canvas: &mut Canvas<'_>, camera: &Camera, territories: &Overlay) {
+    if !outlines(camera.zoom) {
+        return;
+    }
+    let Some(layer) = territories.layer_at(camera.zoom) else { return };
+    let Cells::Shown { patches, .. } = &layer.cells else { return };
+    for patch in patches {
+        if on_screen(camera, patch.min, patch.max).is_none() {
+            continue;
+        }
+        let edge = dimmed(patch.rgb, 9);
+        let (x0, y0) = camera.pixel(patch.min);
+        let (x1, y1) = camera.pixel(patch.max);
+        let (x0, y0, x1, y1) = (x_of(x0), y_of(y0), x_of(x1), y_of(y1));
+        canvas.fill(x0, y0, x1 - x0, 1, edge);
+        canvas.fill(x0, y1 - 1, x1 - x0, 1, edge);
+        canvas.fill(x0, y0 + 1, 1, y1 - y0 - 2, edge);
+        canvas.fill(x1 - 1, y0 + 1, 1, y1 - y0 - 2, edge);
+    }
+}
+
+/// The streets' attribution, right-aligned just above the zoom ticks' plate, whose top is `above`,
+/// on a black plate.
+fn attribution(canvas: &mut Canvas<'_>, above: i32) {
+    let text = wording::ascii(wording::MAP_ATTRIBUTION);
+    let h = canvas.fonts.line(Fonts::SMALL);
+    let w = canvas.fonts.width(&text, Fonts::SMALL);
+    let (x, y) = (WIDTH - 6 - w, above - h);
+    canvas.fill(x - 3, y - 1, w + 6, h + 1, Color::BLACK);
+    canvas.text(x, y, w + 1, &text, palette::HINT, Fonts::SMALL);
 }
 
 /// The box from `min` to `max` on screen, cut to it, as left, top, right and bottom with the right
@@ -314,8 +360,8 @@ fn scale_bar(canvas: &mut Canvas<'_>, map: &MapScreen) -> i32 {
 }
 
 /// A tick per step in [`ZOOMS`], bottom right, farthest first, each taller than the last, the
-/// camera's lit. Returns where the plate starts.
-fn zoom_ticks(canvas: &mut Canvas<'_>, zoom: u8) -> i32 {
+/// camera's lit. Returns where the plate starts, and its top.
+fn zoom_ticks(canvas: &mut Canvas<'_>, zoom: u8) -> (i32, i32) {
     let steps = ZOOMS.count() as i32;
     let (w, gap, base) = (3, 3, HEIGHT - 4);
     let tallest = 4 + 2 * (steps - 1);
@@ -333,5 +379,5 @@ fn zoom_ticks(canvas: &mut Canvas<'_>, zoom: u8) -> i32 {
         let color = if step == zoom { palette::TEXT } else { palette::DIM };
         canvas.fill(left + i * (w + gap), base - h, w, h, color);
     }
-    left - 3
+    (left - 3, base - tallest - 3)
 }

@@ -17,6 +17,7 @@ use wartui_pager::map::{
     territory_cap,
 };
 use wartui_pager::screen::{self, Frame, HEIGHT, Item, WIDTH};
+use wartui_pager::streets::Streets;
 use wartui_pager::territory::{
     Cells, Fetch, FetchAsk, Overlay, Patch, ReadAsk, Said, fetch, key, read,
 };
@@ -59,7 +60,7 @@ fn cache(cells: &[(i32, i32, u32)]) -> (tempfile::TempDir, std::path::PathBuf) {
 /// `map` drawn over `overlay`, with no trail.
 fn drawn(map: &MapScreen, overlay: &Overlay) -> Frame {
     let fonts = Fonts::load().expect("the atlas");
-    screen::draw_map(map, &Projected::default(), overlay, &fonts)
+    screen::draw_map(map, &Projected::default(), overlay, &Streets::new(false), &fonts)
 }
 
 /// Each fill's color.

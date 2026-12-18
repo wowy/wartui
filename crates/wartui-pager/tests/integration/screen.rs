@@ -23,6 +23,7 @@ use wartui_pager::fonts::Fonts;
 use wartui_pager::map::{Camera, Pan, Projected, World, ZOOMS};
 use wartui_pager::screen::palette;
 use wartui_pager::screen::{self, Frame, HEIGHT, Item, WIDTH};
+use wartui_pager::streets::Streets;
 use wartui_pager::territory::Overlay;
 use wartui_pager::ui::{
     Back, CAPTURES_DELETE_BOTH, CAPTURES_DELETE_DBS, CAPTURES_DELETE_EXPORTS, CAPTURES_FIRST,
@@ -66,7 +67,7 @@ fn settings(view: &View, cursor: usize) -> Screen {
 /// The settings opened over `view`, the `screen` row at `screen` and the cursor on `cursor`.
 fn settings_with(view: &View, screen: PagerScreen, cursor: usize) -> Screen {
     let form = Box::new(Form::open(view, &Settings::default()));
-    Screen::Settings { screen, territories: true, form, cursor }
+    Screen::Settings { screen, territories: true, streets: true, form, cursor }
 }
 
 /// `row`'s label.
@@ -74,6 +75,7 @@ fn label(row: SettingsRow) -> &'static str {
     match row {
         SettingsRow::Screen => wording::SCREEN_ROW,
         SettingsRow::Territories => wording::TERRITORIES_ROW,
+        SettingsRow::Streets => wording::STREETS_ROW,
         SettingsRow::Shared(row) => wording::row(row),
     }
 }
@@ -717,12 +719,13 @@ fn screen_shows_each_row_and_lock_when_settings_are_up() {
     for expected in [
         "< normal >",
         "< on >",
+        "  on",
         "< All >",
         "even plan",
         "no fan",
         "update rate",
         "< 5 Hz >",
-        "1 of 12",
+        "1 of 13",
     ] {
         assert!(seen.contains(expected), "{expected} in {seen}");
     }
@@ -750,7 +753,7 @@ fn screen_keeps_cursor_row_on_screen_when_settings_scroll() {
     let last = ROWS[ROWS.len() - 1];
     let frame = drawn(settings(&view, ROWS.len() - 1), &view);
     assert!(texts(&frame).contains(&label(last)), "{:?}", texts(&frame));
-    assert!(texts(&frame).contains(&"12 of 12"), "{:?}", texts(&frame));
+    assert!(texts(&frame).contains(&"13 of 13"), "{:?}", texts(&frame));
 }
 
 #[test]
@@ -1442,7 +1445,13 @@ fn screen_keeps_every_map_item_inside_screen_when_trail_runs_off_it() {
         [&[], &[Pan::Left, Pan::Left], &[Pan::Up, Pan::Right, Pan::Right], &[Pan::Down; 4]];
     for zoom in ZOOMS {
         for pans in pans {
-            let frame = screen::draw_map(&live_map(zoom, pans), &trail, &Overlay::new(), &fonts());
+            let frame = screen::draw_map(
+                &live_map(zoom, pans),
+                &trail,
+                &Overlay::new(),
+                &Streets::new(false),
+                &fonts(),
+            );
             for item in &frame.items {
                 assert!(inside(item), "{zoom} {pans:?}: {item:?}");
             }
@@ -1453,7 +1462,13 @@ fn screen_keeps_every_map_item_inside_screen_when_trail_runs_off_it() {
 #[test]
 fn screen_draws_trail_then_position_and_scale_bar_when_live_map_is_up() {
     let trail = Projected::of(&common::drive(60), None);
-    let frame = screen::draw_map(&live_map(14, &[]), &trail, &Overlay::new(), &fonts());
+    let frame = screen::draw_map(
+        &live_map(14, &[]),
+        &trail,
+        &Overlay::new(),
+        &Streets::new(false),
+        &fonts(),
+    );
     let last_line = frame.items.iter().rposition(|item| matches!(item, Item::Line { .. }));
     let first_dot = frame
         .items
@@ -1480,7 +1495,13 @@ fn screen_draws_trail_then_position_and_scale_bar_when_live_map_is_up() {
 #[test]
 fn screen_colors_trail_by_heat_when_map_is_drawn() {
     let trail = Projected::of(&common::drive(60), None);
-    let frame = screen::draw_map(&live_map(11, &[]), &trail, &Overlay::new(), &fonts());
+    let frame = screen::draw_map(
+        &live_map(11, &[]),
+        &trail,
+        &Overlay::new(),
+        &Streets::new(false),
+        &fonts(),
+    );
     let colors: Vec<Color> = frame
         .items
         .iter()
@@ -1499,7 +1520,13 @@ fn screen_colors_trail_by_heat_when_map_is_drawn() {
 fn screen_lights_one_zoom_tick_per_step_when_map_is_drawn() {
     let trail = Projected::default();
     for zoom in ZOOMS {
-        let frame = screen::draw_map(&live_map(zoom, &[]), &trail, &Overlay::new(), &fonts());
+        let frame = screen::draw_map(
+            &live_map(zoom, &[]),
+            &trail,
+            &Overlay::new(),
+            &Streets::new(false),
+            &fonts(),
+        );
         // The ticks are the fills of the lit and dim colors at the bottom right, left to right.
         let ticks: Vec<(i32, Color)> = frame
             .items
@@ -1535,7 +1562,7 @@ fn screen_says_what_a_does_when_map_is_drawn_in_each_state() {
         (unfitted, Some(wording::MAP_WHOLE_TRAIL)),
     ];
     for (map, line) in cases {
-        let frame = screen::draw_map(&map, &trail, &Overlay::new(), &fonts());
+        let frame = screen::draw_map(&map, &trail, &Overlay::new(), &Streets::new(false), &fonts());
         let texts = texts(&frame);
         assert_eq!(texts.get(1).copied(), line, "{texts:?}");
         // With nothing to say, no plate covers the map's corner either.
@@ -1551,7 +1578,7 @@ fn screen_draws_position_alone_when_home_map_is_up() {
     // The trail the loop keeps is the last map's: Home's draws none of it.
     let trail = Projected::of(&common::drive(40), None);
     let mut map = MapScreen::home();
-    let frame = screen::draw_map(&map, &trail, &Overlay::new(), &fonts());
+    let frame = screen::draw_map(&map, &trail, &Overlay::new(), &Streets::new(false), &fonts());
     let line = texts(&frame)[1];
     assert_eq!(line, "plug a gps receiver into the USB-A port");
     assert!(fonts().width(line, Fonts::SMALL) + 6 <= WIDTH, "one line");
@@ -1565,7 +1592,7 @@ fn screen_draws_position_alone_when_home_map_is_up() {
     let here = World::of(common::DRIVE_END);
     map.here = Some(here);
     map.camera.center = here;
-    let frame = screen::draw_map(&map, &trail, &Overlay::new(), &fonts());
+    let frame = screen::draw_map(&map, &trail, &Overlay::new(), &Streets::new(false), &fonts());
     assert!(!heat(&frame));
     let marks: Vec<&Item> = frame
         .items
@@ -1594,7 +1621,13 @@ fn screen_skips_steps_under_a_pixel_but_draws_the_trail_when_zoomed_out() {
     let steps = 2 * drive.len();
     let trail = Projected::of(&drive, None);
     let lines = |zoom| {
-        let frame = screen::draw_map(&live_map(zoom, &[]), &trail, &Overlay::new(), &fonts());
+        let frame = screen::draw_map(
+            &live_map(zoom, &[]),
+            &trail,
+            &Overlay::new(),
+            &Streets::new(false),
+            &fonts(),
+        );
         frame.items.iter().filter(|item| matches!(item, Item::Line { .. })).count()
     };
     let farthest = lines(*ZOOMS.start());
@@ -1609,7 +1642,7 @@ fn screen_draws_saved_map_fitted_without_position_when_capture_map_is_up() {
     let trail = Projected::of(&drive, None);
     let mut map = MapScreen::saved(capture_rows(2), 0);
     map.camera = Camera::fit(trail.extent().expect("a drive"));
-    let frame = screen::draw_map(&map, &trail, &Overlay::new(), &fonts());
+    let frame = screen::draw_map(&map, &trail, &Overlay::new(), &Streets::new(false), &fonts());
     assert!(frame.items.iter().any(|item| matches!(item, Item::Line { .. })));
     let dot = frame
         .items
@@ -1624,7 +1657,7 @@ fn screen_draws_trail_near_center_when_its_points_all_fall_within_three_meters()
     let mut map = MapScreen::saved(capture_rows(2), 0);
     map.camera = Camera::fit(trail.extent().expect("a parked trail"));
     assert_eq!(map.camera.zoom, *ZOOMS.end());
-    let frame = screen::draw_map(&map, &trail, &Overlay::new(), &fonts());
+    let frame = screen::draw_map(&map, &trail, &Overlay::new(), &Streets::new(false), &fonts());
     let shown: Vec<&Item> = frame
         .items
         .iter()
@@ -1650,7 +1683,13 @@ fn screen_draws_one_block_per_lineless_run_when_trail_breaks() {
     second[0].joins_previous = false;
     let segments: Vec<_> = common::parked(3).into_iter().chain(second).collect();
     let trail = Projected::of(&segments, None);
-    let frame = screen::draw_map(&live_map(12, &[]), &trail, &Overlay::new(), &fonts());
+    let frame = screen::draw_map(
+        &live_map(12, &[]),
+        &trail,
+        &Overlay::new(),
+        &Streets::new(false),
+        &fonts(),
+    );
     let blocks = frame
         .items
         .iter()
@@ -1663,7 +1702,7 @@ fn screen_draws_one_block_per_lineless_run_when_trail_breaks() {
 #[test]
 fn screen_marks_trail_end_when_finished_map_is_drawn() {
     let end = |map: &MapScreen, trail: &Projected| {
-        let frame = screen::draw_map(map, trail, &Overlay::new(), &fonts());
+        let frame = screen::draw_map(map, trail, &Overlay::new(), &Streets::new(false), &fonts());
         frame
             .items
             .into_iter()

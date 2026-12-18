@@ -7,10 +7,12 @@
 //! node whenever the device came back. A settings screen whose apply finds the engine busy stays
 //! open with its edits, as the terminal's does.
 //!
-//! **The `screen` and `territories` rows go in force with an apply, saved or not**, as the
-//! terminal's rows do. Every apply carries both, so one that failed to save is saved by the next.
-//! The notice names each only when it moved. What is in force is `UiState::pager_screen`, which the
-//! loop hands to `crate::awake`, and `UiState::pager_territories`, which the next Map reads.
+//! **The `screen`, `territories` and `streets` rows go in force with an apply, saved or not**, as
+//! the terminal's rows do. Every apply carries all three, so one that failed to save is saved by
+//! the next. The notice names each only when it moved. What is in force is `UiState::pager_screen`,
+//! which the loop hands to `crate::awake`, `UiState::pager_territories`, which the next Map reads,
+//! and `UiState::pager_streets`, which the loop's streets follow at once, deleting the saved ones
+//! as it turns off.
 
 use wartui_app::session::Controls;
 use wartui_app::settings::form::Form;
@@ -39,26 +41,32 @@ pub fn steer(ui: &mut UiState, effect: Effect, controls: &Controls, snapshot: &S
             ui.screen = Screen::Settings {
                 screen: ui.pager_screen,
                 territories: ui.pager_territories,
+                streets: ui.pager_streets,
                 form: Box::new(form),
                 cursor: 0,
             };
         }
         Effect::Apply => {
-            let Screen::Settings { screen, territories, form, .. } = &ui.screen else { return };
-            let (screen, territories) = (*screen, *territories);
+            let Screen::Settings { screen, territories, streets, form, .. } = &ui.screen else {
+                return;
+            };
+            let (screen, territories, streets) = (*screen, *territories, *streets);
             let edit = SettingsEdit {
                 pager_screen: Some(screen),
                 pager_territories: Some(territories),
+                pager_streets: Some(streets),
                 ..form.edit()
             };
             match controls.apply(&edit, snapshot) {
                 Ok(applied) => {
                     let moved = (screen != ui.pager_screen).then_some(screen);
                     let shown = (territories != ui.pager_territories).then_some(territories);
+                    let drawn = (streets != ui.pager_streets).then_some(streets);
                     ui.pager_screen = screen;
                     ui.pager_territories = territories;
+                    ui.pager_streets = streets;
                     ui.screen = Screen::Menu { cursor: MENU_SETTINGS };
-                    ui.say(wording::applied(&edit, moved, shown, &applied), now);
+                    ui.say(wording::applied(&edit, moved, shown, drawn, &applied), now);
                 }
                 // The screen stays open with its edits, for another A.
                 Err(Busy) => ui.say(wording::ENGINE_BUSY.to_owned(), now),

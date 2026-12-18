@@ -29,6 +29,14 @@
 //! quarter of what it holds is on the screen at once. An outlined cell is five items, a fill and
 //! four edges; a fill or a run is one.
 //!
+//! **The streets' look by zoom sits beside [`ZOOMS`] too.** Their tiles are 512 px, as MapLibre
+//! draws them, so a view at zoom z draws tiles of zoom z − 1 ([`street_zoom`]), and the phone's
+//! style, written for those tiles, reads its zoom one lower than the view's. Motorways, trunk and
+//! primary roads draw at every step; secondary roads from [`SECONDARY_ZOOM`], tertiary from
+//! [`TERTIARY_ZOOM`], rail from [`RAIL_ZOOM`] and minor roads from [`MINOR_ZOOM`]. The steps out to
+//! zoom 10 hold each road four or sixteen times over on the screen, so they keep to the larger
+//! classes for the item count, as [`STREET_ITEMS`] caps what a frame draws.
+//!
 //! **Following** keeps the camera on what A asked for: the position on the live map, the whole
 //! trail on a finished one. A pan turns it off. A zoom keeps the center, and turns off only a
 //! finished capture's fit, which would otherwise undo it.
@@ -54,6 +62,28 @@ pub const GRID_ZOOM: u8 = 11;
 
 /// The most items the territories may add to a frame, beside the trail and the plates.
 pub const TERRITORY_ITEMS: usize = 800;
+
+/// The farthest zoom that draws secondary roads.
+pub const SECONDARY_ZOOM: u8 = 10;
+
+/// The farthest zoom that draws tertiary roads.
+pub const TERTIARY_ZOOM: u8 = 11;
+
+/// The farthest zoom that draws rail: the phone's style's zoom 10.
+pub const RAIL_ZOOM: u8 = 11;
+
+/// The farthest zoom that draws minor roads, service roads and tracks: the phone's style's zoom 12.
+pub const MINOR_ZOOM: u8 = 13;
+
+/// The most items the streets may add to a frame. Past it, a frame drops its least important
+/// classes whole, minor roads first, so a dense view still paints in time.
+pub const STREET_ITEMS: usize = 1_500;
+
+/// The zoom of the street tiles a view at `zoom` draws: 512-px tiles, one zoom below.
+#[must_use]
+pub const fn street_zoom(zoom: u8) -> u8 {
+    zoom.saturating_sub(1)
+}
 
 /// The screens' area one territory read covers: the screen padded by half a screen each side.
 const READ_SCREENS: usize = 4;

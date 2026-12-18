@@ -43,6 +43,7 @@ against the last release, so it needs the tags (`git fetch --tags`).
 | The GPS receiver's saved database | `/root/.local/state/wartui/gps-aid`, one file per device |
 | The Bluetooth pairings | `/root/.local/state/wartui/bluetooth-bonds.json`, readable by root alone, since it holds their keys |
 | The WDGWars territories | `/root/.local/state/wartui/territories.db`, a cache ([§ "WDGWars territories"](#wdgwars-territories)) |
+| The saved streets | `/root/.local/state/wartui/streets/`, a cache ([§ "Streets"](#streets)) |
 
 ## Running it
 
@@ -115,9 +116,9 @@ red below. The capture menu shows the link, the scan, the planner and the sighti
 items.
 
 The settings are the terminal's settings modal, less the API keys and excluded SSIDs, which are
-kept as the file has them, with the Pager's own rows first: `screen` ("The screen" below) and
-`territories` ("WDGWars territories" below). A row with
-nothing to change says why, in the terminal's words. Each press that does something says so on the
+kept as the file has them, with the Pager's own rows first: `screen` ("The screen" below),
+`territories` ("WDGWars territories" below) and `streets` ("Streets" below). A row with nothing to
+change says why, in the terminal's words. Each press that does something says so on the
 bottom line for 10 s. The Summary gives the capture's file name, the rows written and dropped, why
 the capture stopped itself if it did, any port that has not closed, and whether the Pager's own
 Bluetooth or GPS may be off.
@@ -133,8 +134,8 @@ POWER is the firmware's.
 
 Map on the capture menu shows the running capture's trail; Map on a capture's actions shows a
 finished one's. Map on Home shows the position alone, with no capture, from a GPS receiver on the
-Pager's USB-A port ([§ "GPS"](#gps)). The trail is colored by the networks heard along it, as the phone colors it, over
-black. The live map shows the position as a yellow dot: the GPS
+Pager's USB-A port ([§ "GPS"](#gps)). The trail is colored by the networks heard along it, as the
+phone colors it, over the streets ([§ "Streets"](#streets)). The live map shows the position as a yellow dot: the GPS
 fix, or the trail's last point while the capture has none. A finished capture's map marks where the
 drive ended with a cyan dot. A trail that never moved more than a few meters, such as a capture
 taken at a desk, shows as a small block where it stood.
@@ -208,6 +209,49 @@ Where the Pager holds no territories, nothing is drawn, not even the grid.
 | `off` | `false` |
 
 A applies the row at once and saves it.
+
+## Streets
+
+Every map, live, finished or from Home, draws streets under the territories' outlines, the trail
+and the position while the settings' `streets` row is `on`, as it is by default: OpenFreeMap's
+street tiles, from OpenStreetMap's data.
+
+- **What the tile host sees**: the Pager's IP address and which tiles the map views, which says
+  roughly where the Pager is. It is asked only while a map is up, for the tiles on the screen,
+  nearest its middle first, one at a time. Every request names wartui and its version, as
+  OpenFreeMap asks.
+- **The saved streets**: the tiles the map has shown stay on the Pager in
+  `/root/.local/state/wartui/streets/`, gzipped, up to 100 MB, the phone's default. Past it, the
+  tiles shown longest ago go first. A saved tile draws whatever its age; one older than 30 days is
+  asked for again while the network allows, and the saved one draws until then. A failed request
+  waits a minute before the next. With no network, the map draws the saved tiles, and nothing
+  where none is saved.
+- **The log**: each request reaching the network logs one line, `map request: tile from
+  tiles.openfreemap.org` (or `metadata` for the tiles' index, once a day), naming its kind and
+  host and never its tile. A failure logs one line in the same terms, once until a request
+  succeeds.
+- **Attribution**: while streets are on the screen, `(c) OpenStreetMap` shows above the zoom
+  ticks. The data's license asks for the full line, `© OpenFreeMap © OpenMapTiles © OpenStreetMap
+  contributors`.
+
+| Zoom | Draws |
+|---|---|
+| 9 | water, rivers, motorways, trunk and primary roads |
+| 10 | as 9, and secondary roads |
+| 11, 12 | as 10, and tertiary roads and rail |
+| 13, 14 | as 11, and minor roads, service roads and tracks |
+
+Water is blue, the roads light gray: motorways the lightest, then the major roads, each two pixels
+wide, then minor roads and rail, one pixel wide. A view too dense to draw in time leaves out minor
+roads first, then rail, rivers, secondary and tertiary roads, water, and trunk and primary roads;
+motorways always draw.
+
+| `streets` | `[pager] streets` in `wartui.toml` |
+|---|---|
+| `on` | absent, or `true` |
+| `off` | `false` |
+
+A applies the row at once and saves it. Turned off, the saved streets are deleted.
 
 ## GPS
 

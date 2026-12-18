@@ -110,8 +110,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   `territory::step`, one blocking step of a map view's fetch, plan then fetch, and the backoff and
   refresh timings the phone and the Pager share; and `KeepPlan`, KEEP FOR OFFLINE's pure plan: the tiles meeting a circle, those due packed into
   regions nearest first, and the whole circle as every fetch's trim `keep`)
-  and `http` (what the site clients share, the uploads' and the territories': the agent, the
-  reading of an answer, WDGWars'
+  and `http` (what the site clients share, the uploads' and the territories': the agent, which
+  the Pager's street tiles use too as `wartui_app::agent`, the reading of an answer, WDGWars'
   statuses and `SiteError`) and `update` (the nodes and the bridge updated over the link: the app-only
   images and their checks, a release's image fetched against its `SHA256SUMS` and the release
   cache pruned to the build's own tag, the offer of what one UPDATE brings up to date, the device
@@ -236,7 +236,15 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   territories on every Map while a key is set and `[pager] territories` allows: its `Overlay`, pure,
   says when the view asks for a read of the cache and for a fetch through `wartui_app::territory`,
   one at a time on blocking threads that report to the loop, and a read projects the cells in
-  `map`'s pixels once, refusing past a cell cap the paint budget sets; `steer` does
+  `map`'s pixels once, refusing past a cell cap the paint budget sets; `streets` draws
+  OpenFreeMap's vector tiles on every Map while `[pager] streets` allows: its `Streets`, pure, says
+  which of the screen's tiles to read from the saved tiles and which to fetch, one of each at a time
+  on blocking threads that report to the loop, and keeps the last 16 decoded; `mvt` reads a tile's
+  protobuf by hand, `tile` keeps the layers and road classes the zoom draws and projects them once
+  in `map`'s pixels, `cache` keeps the tiles gzipped in the state directory under a cap, evicting the
+  least recently used, and `fetch` asks the host through `wartui_app::agent`, logging each request's
+  kind and host alone; `screen` draws them in integers, water as merged spans under the
+  territories' fills and the roads over them, within an item budget; `steer` does
   what a button asks of the capture through its `Controls`; `capture` starts and stops it, in
   `/root/loot/wartui`, and reads a GPS receiver on the USB-A port, for a capture or for Map on Home,
   which has none; `pineapd` moves Hak5's `pineapd` off that port for either, uncommitted; `adapter` borrows the Pager's Bluetooth adapter from

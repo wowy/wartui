@@ -72,7 +72,11 @@ fn full() -> Config {
             link: Some(Link::Bluetooth),
         },
         gps: Gps { rate_hz: Some(2), wait_for_fix: Some(false) },
-        pager: Pager { screen: Some(PagerScreen::AwakeDimmed), territories: Some(false) },
+        pager: Pager {
+            screen: Some(PagerScreen::AwakeDimmed),
+            territories: Some(false),
+            streets: Some(false),
+        },
         api_keys: ApiKeys {
             wdgwars: "abc123def456".to_owned(),
             wigle_name: "AIDexamplename".to_owned(),
@@ -359,6 +363,51 @@ fn settings_save_keeps_pager_territories_when_edit_carries_none() {
     settings.save(&edit, None).unwrap();
 
     assert_eq!(store.config().pager.territories, Some(false));
+}
+
+#[test]
+fn settings_serialize_writes_pager_streets_that_reloads_when_off() {
+    let config =
+        Config { pager: Pager { streets: Some(false), ..Pager::default() }, ..Config::default() };
+    assert_eq!(round_trip(&config), config);
+    assert!(!round_trip(&config).pager.streets());
+    let text = serialize(&config).unwrap();
+    assert!(text.contains("[pager]\nstreets = false"), "{text}");
+}
+
+#[test]
+fn settings_parse_reads_pager_streets_on_when_absent() {
+    assert!(parse("").unwrap().pager.streets());
+    assert!(parse("[pager]\nstreets = true\n").unwrap().pager.streets());
+    assert!(!parse("[pager]\nstreets = false\n").unwrap().pager.streets());
+}
+
+#[test]
+fn settings_save_writes_pager_streets_when_edit_moves_it() {
+    let store = Fake::empty();
+    let settings = kept(&store, Config::default(), &BridgeMemory::default());
+    let edit = |on| SettingsEdit { pager_streets: Some(on), ..unmoved(&Config::default(), true) };
+
+    settings.save(&edit(false), None).unwrap();
+    assert_eq!(store.config().pager.streets, Some(false));
+    let text = serialize(&store.config()).unwrap();
+    assert!(text.contains("streets = false"), "{text}");
+
+    settings.save(&edit(true), None).unwrap();
+    assert_eq!(store.config().pager.streets, None, "back on, the key drops out");
+}
+
+#[test]
+fn settings_save_keeps_pager_streets_when_edit_carries_none() {
+    let store = Fake::holding("[pager]\nstreets = false\n");
+    let saved = load(store.as_ref()).unwrap();
+    let settings = kept(&store, saved.clone(), &BridgeMemory::default());
+
+    // Another row moves, so the whole copy is rewritten.
+    let edit = SettingsEdit { wait_for_fix: false, ..unmoved(&saved, true) };
+    settings.save(&edit, None).unwrap();
+
+    assert_eq!(store.config().pager.streets, Some(false));
 }
 
 #[test]

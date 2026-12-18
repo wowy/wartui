@@ -75,8 +75,10 @@ pub enum SiteError {
 /// An agent for a site's API. Every request names wartui and its version. Statuses are mapped by
 /// each client rather than by `ureq`, so a refusal is reported in the site's own terms, and
 /// redirects reach the client rather than being followed. Sending the body has no deadline: a
-/// large file over a slow tether takes as long as it takes.
-pub(crate) fn agent() -> ureq::Agent {
+/// large file over a slow tether takes as long as it takes. A front end fetches its map's own
+/// requests with it too, so they name wartui as these do.
+#[must_use]
+pub fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .user_agent(crate::USER_AGENT)
         .http_status_as_error(false)

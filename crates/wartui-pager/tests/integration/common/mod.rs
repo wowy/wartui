@@ -3,6 +3,8 @@
 
 #![allow(dead_code)]
 
+pub mod streets;
+
 use std::time::{Duration, Instant};
 
 use jiff::civil::{date, time};

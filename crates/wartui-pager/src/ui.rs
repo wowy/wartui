@@ -61,12 +61,13 @@
 //! WiFi capture, below the link, so one A starts a capture.
 //!
 //! On Settings, up and down move between rows and left and right step the row, as
-//! `wartui_app::settings::form::Form::step` does. The first two rows, `screen` and `territories`,
-//! are the Pager's alone and so are no rows of the shared form: the screen holds their edited
-//! values, and [`UiState::pager_screen`] and [`UiState::pager_territories`] the ones in force,
-//! which `crate::steer` moves once an apply goes through. A Map reads `territories` as it opens. The GPS screen asks the
-//! session for the receiver's sky as it opens and stops asking as it closes ([`Effect::ShowSky`]),
-//! as the terminal's GPS modal does.
+//! `wartui_app::settings::form::Form::step` does. The first three rows, `screen`, `territories`
+//! and `streets`, are the Pager's alone and so are no rows of the shared form: the screen holds
+//! their edited values, and [`UiState::pager_screen`], [`UiState::pager_territories`] and
+//! [`UiState::pager_streets`] the ones in force, which `crate::steer` moves once an apply goes
+//! through. A Map reads `territories` as it opens; the loop follows `streets` at once. The GPS
+//! screen asks the session for the receiver's sky as it opens and stops asking as it closes
+//! ([`Effect::ShowSky`]), as the terminal's GPS modal does.
 //!
 //! **The Map acts on releases and on time as well as presses** ([`UiState::on_input`],
 //! [`UiState::on_tick`]); every other screen acts on a press alone. Left and right pan on the
@@ -176,6 +177,8 @@ pub enum Screen {
         screen: PagerScreen,
         /// The `territories` row: whether the map shows WDGWars territories once applied.
         territories: bool,
+        /// The `streets` row: whether the map draws streets once applied.
+        streets: bool,
         /// The rows every front end has.
         form: Box<Form>,
         /// The row under the cursor, an index into [`ROWS`].
@@ -598,15 +601,18 @@ pub enum SettingsRow {
     Screen,
     /// Whether the Pager's map shows WDGWars territories, which no other front end has.
     Territories,
+    /// Whether the Pager's map draws streets, which no other front end has.
+    Streets,
     /// A row of the form every front end shares.
     Shared(Row),
 }
 
 /// The settings screen's rows, in order: the Pager's own first. The API keys and the excluded
 /// SSIDs are not shown: the form carries them through from its seed.
-pub const ROWS: [SettingsRow; 12] = [
+pub const ROWS: [SettingsRow; 13] = [
     SettingsRow::Screen,
     SettingsRow::Territories,
+    SettingsRow::Streets,
     SettingsRow::Shared(Row::Pool),
     SettingsRow::Shared(Row::Planner),
     SettingsRow::Shared(Row::SparseNodes),
@@ -691,6 +697,8 @@ pub struct UiState {
     pub pager_screen: PagerScreen,
     /// Whether the map shows WDGWars territories now, while a WDGWars key is set.
     pub pager_territories: bool,
+    /// Whether the map draws streets now.
+    pub pager_streets: bool,
     /// The receiver's fix rate as of the last snapshot, for the GPS screen: read beside the view,
     /// which a phone's binding mirrors.
     pub rate: Option<RateShown>,
@@ -729,6 +737,7 @@ impl UiState {
             power_shown: None,
             pager_screen: PagerScreen::Normal,
             pager_territories: true,
+            pager_streets: true,
             rate: None,
             hold: None,
             followed: None,
@@ -1074,7 +1083,7 @@ impl UiState {
                 return redraw_if(changed);
             }
             (
-                Screen::Settings { screen, territories, form, cursor },
+                Screen::Settings { screen, territories, streets, form, cursor },
                 Buttons::LEFT | Buttons::RIGHT,
             ) => {
                 let next = button == Buttons::RIGHT;
@@ -1085,6 +1094,10 @@ impl UiState {
                     }
                     Some(SettingsRow::Territories) => {
                         *territories = !*territories;
+                        return Effect::Redraw;
+                    }
+                    Some(SettingsRow::Streets) => {
+                        *streets = !*streets;
                         return Effect::Redraw;
                     }
                     Some(&SettingsRow::Shared(row)) => {

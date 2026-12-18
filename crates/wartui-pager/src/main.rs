@@ -151,6 +151,7 @@ use wartui_pager::map::{Projected, World};
 use wartui_pager::pairing::{News, Pairing, Wanted};
 use wartui_pager::screen;
 use wartui_pager::steer::steer;
+use wartui_pager::streets::{self, Streets};
 use wartui_pager::territory::{self, Fetch, Overlay};
 use wartui_pager::ui::{Effect, Page, PageStage, PairPage, Screen, Target, Tone, UiState};
 use wartui_pager::upload::{Reported, Request as UploadRequest, Upload};
@@ -320,16 +321,16 @@ fn with_pager(args: &Args) -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
-    let (screen, territories) = match load_saved(args) {
-        Ok((saved, _)) => (saved.pager.screen(), saved.pager.territories()),
+    let (screen, territories, streets) = match load_saved(args) {
+        Ok((saved, _)) => (saved.pager.screen(), saved.pager.territories(), saved.pager.streets()),
         Err(error) => {
             tracing::warn!(error, "the screen stays the Pager's own");
-            (PagerScreen::Normal, true)
+            (PagerScreen::Normal, true, true)
         }
     };
     // Held after the runtime, so a panic's unwind gives the level back before it waits on anything.
     let awake = Awake::start(screen);
-    let pager = (screen, territories);
+    let pager = (screen, territories, streets);
     let clean = runtime.block_on(run(args, &fonts, &device, &awake, pager, buttons));
     awake.stop();
     device.stop();
@@ -439,14 +440,15 @@ impl Phase {
 }
 
 /// The loop: draw, then wait for a press, a new snapshot, the device or a stop signal. `screen` is
-/// what `awake` keeps the Pager's screen at as it starts, and `territories` whether a Map shows
-/// WDGWars territories. Returns whether every capture stopped cleanly.
+/// what `awake` keeps the Pager's screen at as it starts, `territories` whether a Map shows
+/// WDGWars territories, and `streets` whether it draws streets. Returns whether every capture
+/// stopped cleanly.
 async fn run(
     args: &Args,
     fonts: &Fonts,
     device: &Device,
     awake: &Awake,
-    (screen, territories): (PagerScreen, bool),
+    (screen, territories, streets): (PagerScreen, bool, bool),
     mut buttons: mpsc::Receiver<Event>,
 ) -> bool {
     // Built once, before the loop, so no signal falls between two streams (`Terminate`'s `//!`).
@@ -457,6 +459,7 @@ async fn run(
     let mut ui = UiState::new();
     ui.pager_screen = screen;
     ui.pager_territories = territories;
+    ui.pager_streets = streets;
     let mut phase = Phase::Idle;
     let mut view: Option<View> = None;
     let mut lights = Lights::new();
@@ -486,6 +489,15 @@ async fn run(
         client: None,
         news: news_tx,
     };
+    // The Map's streets (`streets`' `//!`).
+    let (street_news_tx, mut street_news) = mpsc::unbounded_channel();
+    // Built on, so a launch with streets off deletes any saved ones too.
+    let mut street_overlay = Streets::new(true);
+    let mut street = Street {
+        dir: wartui_desktop::config::state_dir().map(|dir| dir.join(streets::DIR)),
+        client: Arc::new(streets::Client::new(streets::fetch::OPENFREEMAP)),
+        news: street_news_tx,
+    };
     let mut home_gps = tokio::time::interval(HOME_GPS_EVERY);
     home_gps.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     // A link picked on Home that could not be saved.
@@ -510,6 +522,7 @@ async fn run(
         let map_up = matches!(ui.screen, Screen::Map(_));
         let mapping = map_up && matches!(phase, Phase::Mapping(_));
         let territory_due = overlay.wake_at().map(tokio::time::Instant::from_std);
+        let street_due = street_overlay.wake_at().map(tokio::time::Instant::from_std);
         tokio::select! {
             event = buttons.recv(), if reading => {
                 let Some(event) = event else {
@@ -764,6 +777,18 @@ async fn run(
                 territory::News::Unread => overlay.unread(),
             },
             () = sleep_until(territory_due), if territory_due.is_some() => {}
+            Some(said) = street_news.recv() => match said {
+                streets::News::Read(read) => street_overlay.read(read),
+                streets::News::Unread => street_overlay.unread(),
+                streets::News::Fetched(fetch) => {
+                    let now = std::time::Instant::now();
+                    if let Some(failure) = street_overlay.fetched(fetch, now) {
+                        // Its kind, host and why: never the tile (`streets::fetch`).
+                        tracing::warn!(%failure, "map request failed");
+                    }
+                }
+            },
+            () = sleep_until(street_due), if street_due.is_some() => {}
             Some(report) = followed.recv() => {
                 if !ui.followed(report) {
                     continue;
@@ -798,6 +823,7 @@ async fn run(
             }
         }
         territory.steer(args, &ui, &mut overlay);
+        street.steer(&ui, &mut street_overlay);
         // A run may have saved its link, and the file is the operator's to edit meanwhile.
         let home = matches!(ui.screen, Screen::Home { .. });
         if home && !at_home {
@@ -806,7 +832,8 @@ async fn run(
         at_home = home;
         match &ui.screen {
             Screen::Map(map) => {
-                device.send(Request::Frame(screen::draw_map(map, &projected, &overlay, fonts)));
+                let frame = screen::draw_map(map, &projected, &overlay, &street_overlay, fonts);
+                device.send(Request::Frame(frame));
             }
             _ => draw(&ui, view.as_ref()),
         }
@@ -815,6 +842,7 @@ async fn run(
     drop(asked_tx);
     // A fetch under way commits nothing once canceled.
     overlay.close();
+    street_overlay.close();
     // First, and not waited for: the capture's commit can outlast a stop signal's second.
     awake.set(PagerScreen::Normal);
     match phase {
@@ -934,6 +962,68 @@ impl Territory {
         let (saved, _) = load_saved(args).ok()?;
         let key = territory::key(&saved.api_keys, on)?;
         Some(Arc::new(Client::new(&Endpoints::live().wdgwars, key)))
+    }
+}
+
+/// What the loop holds for the Map's streets beside the overlay.
+struct Street {
+    /// The saved tiles' directory, or `None` with no state directory, which draws none.
+    dir: Option<PathBuf>,
+    /// The tiles' host.
+    client: Arc<streets::Client>,
+    /// Where the jobs report.
+    news: mpsc::UnboundedSender<streets::News>,
+}
+
+impl Street {
+    /// Follow `[pager] streets`, deleting the saved tiles as it turns off; open the overlay as a
+    /// Map comes up and close it as the Map goes; and run the read and the fetch it asks for.
+    fn steer(&mut self, ui: &UiState, overlay: &mut Streets) {
+        if overlay.turn(ui.pager_streets)
+            && let Some(dir) = self.dir.clone()
+        {
+            tokio::task::spawn_blocking(move || streets::clear(&dir));
+        }
+        let Screen::Map(map) = &ui.screen else {
+            if overlay.is_up() {
+                overlay.close();
+            }
+            return;
+        };
+        if !overlay.is_up() {
+            overlay.open();
+        }
+        let Some(dir) = &self.dir else { return };
+        if let Some(tile) = overlay.camera(&map.camera) {
+            let (dir, news) = (dir.clone(), self.news.clone());
+            let read = tokio::task::spawn_blocking(move || {
+                streets::read(&dir, tile, std::time::SystemTime::now())
+            });
+            tokio::spawn(async move {
+                let said = match read.await {
+                    Ok(read) => streets::News::Read(read),
+                    Err(error) => {
+                        tracing::error!(%error, "the street read's thread ended");
+                        streets::News::Unread
+                    }
+                };
+                // Closed only as the loop ends, when no Map is left to tell.
+                let _ = news.send(said);
+            });
+        }
+        if let Some(ask) = overlay.due(std::time::Instant::now()) {
+            let (dir, client, news) = (dir.clone(), Arc::clone(&self.client), self.news.clone());
+            let job = tokio::task::spawn_blocking(move || {
+                streets::fetch(&dir, &client, &ask, std::time::SystemTime::now())
+            });
+            tokio::spawn(async move {
+                let fetch = job.await.unwrap_or_else(|error| {
+                    tracing::error!(%error, "the street fetch's thread ended");
+                    streets::Fetch::Stopped
+                });
+                let _ = news.send(streets::News::Fetched(fetch));
+            });
+        }
     }
 }
 

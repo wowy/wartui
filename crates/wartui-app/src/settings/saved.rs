@@ -100,6 +100,9 @@ pub struct SettingsEdit {
     /// Whether the Pager's map shows WDGWars territories, from the Pager app, or `None` to keep
     /// what is stored, as [`Self::pager_screen`].
     pub pager_territories: Option<bool>,
+    /// Whether the Pager's map draws streets, from the Pager app, or `None` to keep what is
+    /// stored, as [`Self::pager_screen`].
+    pub pager_streets: Option<bool>,
     /// The keys as typed, which are trimmed before they are saved.
     pub api_keys: ApiKeys,
     /// The list in force, which is saved and not sent.
@@ -437,8 +440,12 @@ impl State {
             _ => self.saved.pager.screen,
         };
         let territories = match edit.pager_territories {
-            Some(on) if on != self.saved.pager.territories() => pager_territories_key(on),
+            Some(on) if on != self.saved.pager.territories() => pager_on_key(on),
             _ => self.saved.pager.territories,
+        };
+        let streets = match edit.pager_streets {
+            Some(on) if on != self.saved.pager.streets() => pager_on_key(on),
+            _ => self.saved.pager.streets,
         };
         let written = Config {
             excluded_ssids: edit.excluded_ssids.clone(),
@@ -449,7 +456,7 @@ impl State {
                 ..Bridge::default()
             },
             gps: Gps { rate_hz, wait_for_fix },
-            pager: Pager { screen, territories },
+            pager: Pager { screen, territories, streets },
             api_keys: edit.api_keys.trimmed(),
         };
         self.prepare(written)
@@ -507,8 +514,8 @@ const fn pager_screen_key(screen: PagerScreen) -> Option<PagerScreen> {
     }
 }
 
-/// `[pager] territories` as written for `on`: absent for on, the default.
-const fn pager_territories_key(on: bool) -> Option<bool> {
+/// `[pager] territories` or `[pager] streets` as written for `on`: absent for on, the default.
+const fn pager_on_key(on: bool) -> Option<bool> {
     if on { None } else { Some(false) }
 }
 

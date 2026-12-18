@@ -31,6 +31,7 @@ use wartui_proto::bus::BUSES;
 
 use crate::capture::Summary;
 use crate::fonts::Fonts;
+use crate::streets::Streets;
 use crate::territory::Overlay;
 use crate::ui::{
     ACTIONS, CAPTURES_DELETE_BOTH, CAPTURES_DELETE_DBS, CAPTURES_DELETE_EXPORTS, CAPTURES_FIRST,
@@ -40,6 +41,7 @@ use crate::ui::{
 use crate::wording;
 
 mod map;
+mod streets;
 
 pub use map::draw_map;
 
@@ -86,6 +88,19 @@ pub mod palette {
     pub const HERE: Color = WARNING;
     /// Where a finished capture's trail ends, on its map.
     pub const END: Color = Color::rgb(0x4D, 0xD0, 0xE1);
+    /// Water on the map: a deep, grayed blue, brighter than the phone's so it reads on black, and
+    /// darker and duller than a gang's fill at half brightness.
+    pub const WATER: Color = Color::rgb(0x12, 0x2A, 0x40);
+    /// A river or a stream on the map, a little brighter than water, so a 1-px line reads.
+    pub const WATERWAY: Color = Color::rgb(0x24, 0x4C, 0x70);
+    /// A motorway on the map: the lightest gray, which reads over a gang's fill.
+    pub const MOTORWAY: Color = Color::rgb(0xD0, 0xD0, 0xD0);
+    /// A trunk, primary, secondary or tertiary road on the map.
+    pub const MAJOR_ROAD: Color = Color::rgb(0xA8, 0xA8, 0xA8);
+    /// A minor road, a service road or a track on the map.
+    pub const MINOR_ROAD: Color = Color::rgb(0x70, 0x70, 0x70);
+    /// A railway on the map.
+    pub const RAIL: Color = Color::rgb(0x58, 0x58, 0x58);
 }
 
 /// One screen's worth of drawing.
@@ -166,7 +181,7 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
         // The loop draws the trail with `draw_map`; with none, the map is bare.
         (Screen::Map(shown), _) => {
             let (trail, territories) = (crate::map::Projected::default(), Overlay::new());
-            map::items(&mut canvas, shown, &trail, &territories);
+            map::items(&mut canvas, shown, &trail, &territories, &Streets::new(false));
         }
         (Screen::Refused { why }, _) => {
             message(&mut canvas, "Capture not started", why, palette::FAULT, "B home");
@@ -256,8 +271,8 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
             gps(&mut canvas, view, ui.rate);
             bottom(&mut canvas, notice, 1);
         }
-        (Screen::Settings { screen, territories, form, cursor }, Some(view)) => {
-            settings(&mut canvas, (*screen, *territories), form, *cursor, view);
+        (Screen::Settings { screen, territories, streets, form, cursor }, Some(view)) => {
+            settings(&mut canvas, (*screen, *territories, *streets), form, *cursor, view);
             bottom(&mut canvas, notice, 1);
         }
         (Screen::Faults { scroll }, Some(view)) => {
@@ -831,11 +846,11 @@ fn page_screen(canvas: &mut Canvas<'_>, page: &Page, scroll: usize, working: &st
     });
 }
 
-/// Settings: a row each, the cursor's kept on screen, a locked row saying why. `screen` and
-/// `territories` are the Pager's own rows. `live` is the view now, which the SD rows' locks read.
+/// Settings: a row each, the cursor's kept on screen, a locked row saying why. `screen`,
+/// `territories` and `streets` are the Pager's own rows. `live` is the view now, which the SD rows' locks read.
 fn settings(
     canvas: &mut Canvas<'_>,
-    (screen, territories): (PagerScreen, bool),
+    (screen, territories, streets): (PagerScreen, bool, bool),
     form: &Form,
     cursor: usize,
     live: &View,
@@ -859,6 +874,9 @@ fn settings(
             }
             SettingsRow::Territories => {
                 (wording::TERRITORIES_ROW, Ok(wording::territories(territories).to_owned()))
+            }
+            SettingsRow::Streets => {
+                (wording::STREETS_ROW, Ok(wording::streets(streets).to_owned()))
             }
             SettingsRow::Shared(row) => (
                 wording::row(row),
