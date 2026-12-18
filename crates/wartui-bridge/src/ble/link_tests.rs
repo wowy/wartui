@@ -18,6 +18,7 @@ use super::{
     SCAN_FOR, SCAN_START_WITHIN, WRITE_WITHIN, WriteKind, connect_timeout_text, find_advertiser,
     survey,
 };
+use crate::log_capture::Captured;
 use crate::pipe::{RadioError, RadioErrorKind, Sighting};
 use crate::reasons::{
     BLUETOOTH_DROPPED, RADIO_NOT_RESPONDING, STOPPED_ANSWERING, pairing_notice, ready_notice,
@@ -683,6 +684,32 @@ async fn ble_link_reports_maybe_not_bonded_when_link_drops_ten_seconds_after_con
     let (reason, cause) = disconnected(&mut handle).await;
     assert_eq!(reason, TransportError::MaybeNotBonded { bridge: "44:C0".to_owned() }.to_string());
     assert_eq!(cause, DisconnectCause::MaybeNotBonded);
+}
+
+#[tokio::test(start_paused = true)]
+async fn ble_link_logs_cause_when_device_refuses_phone() {
+    // The reason names the terminal's remedy, so a phone's logcat goes by the cause beside it.
+    let log = Captured::start();
+    let refused = Connects::FailsAs(RadioErrorKind::PairingFailed, GATT_257.to_owned());
+    let fake = radio_on(PHONE, [FakeBridge { connects: refused, ..bridge_a() }]);
+    let mut handle = start(named(&fake));
+
+    assert_eq!(disconnected(&mut handle).await, maybe_refused());
+    let lines = log.lines_with("Bluetooth link down");
+    assert_eq!(lines.len(), 1, "one line in {lines:?}");
+    assert!(lines[0].contains("cause=MaybeNotBonded"), "no cause in {}", lines[0]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn ble_link_logs_cause_when_subscription_is_refused_for_bonding() {
+    let log = Captured::start();
+    let fake = radio_on(PHONE, [FakeBridge { subscribes: Subscribes::NotBonded, ..bridge_a() }]);
+    let mut handle = start(named(&fake));
+
+    assert_eq!(disconnected(&mut handle).await.1, DisconnectCause::NotBonded);
+    let lines = log.lines_with("Bluetooth link down");
+    assert_eq!(lines.len(), 1, "one line in {lines:?}");
+    assert!(lines[0].contains("cause=NotBonded"), "no cause in {}", lines[0]);
 }
 
 /// Android 17's words for a link that ended as it paired.

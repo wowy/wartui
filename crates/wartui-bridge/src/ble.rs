@@ -182,7 +182,9 @@
 //! call that failed, never the stack's words ([`RadioError::text`]): an Android GATT status,
 //! btleplug's or BlueZ's text name no remedy, and some give a device's full address. A try's end
 //! carries those words apart from its reason, and [`supervise`] logs them beside it on the lines
-//! it writes, so one `--log-file` run or one logcat holds both, and no screen shows them.
+//! it writes, so one `--log-file` run or one logcat holds both, and no screen shows them. It logs
+//! the try's cause there too. A reason names the terminal's remedy, so a log read off a desktop,
+//! a phone's logcat or the Pager's log, goes by the cause.
 //! [`find_advertiser`] has no supervisor, so it logs its own failure's words. A failure is logged
 //! once, where it is reported, and a repeat is one that says the same line in the same words. A
 //! driver's own line is the exception: an adapter's [`Inbox`](crate::pipe::Inbox) ends a link it
@@ -1029,13 +1031,24 @@ async fn supervise(transport: BleTransport, mut plumbing: LinkPlumbing) {
             End::Over { reason, cause: DisconnectCause::NoBond, said, .. } => {
                 // Only a new transport from the operator's Connect may pair, so the run ends here
                 // (§ "Only the operator's Connect pairs").
-                tracing::warn!(reason = %reason, said = said.as_deref(), "Bluetooth link down");
-                let down = LinkEvent::Disconnected { reason, cause: DisconnectCause::NoBond };
+                let cause = DisconnectCause::NoBond;
+                tracing::warn!(
+                    reason = %reason,
+                    cause = ?cause,
+                    said = said.as_deref(),
+                    "Bluetooth link down"
+                );
+                let down = LinkEvent::Disconnected { reason, cause };
                 let _ = plumbing.events.send(down).await;
                 return;
             }
             End::Over { reason, cause, announced: true, said } => {
-                tracing::warn!(reason = %reason, said = said.as_deref(), "Bluetooth link down");
+                tracing::warn!(
+                    reason = %reason,
+                    cause = ?cause,
+                    said = said.as_deref(),
+                    "Bluetooth link down"
+                );
                 previous = LastDown::default();
                 let wait = backoff.reset();
                 let down = LinkEvent::Disconnected { reason, cause };
@@ -1052,9 +1065,15 @@ async fn supervise(transport: BleTransport, mut plumbing: LinkPlumbing) {
         let said = said.as_deref();
         let wait = backoff.after(cause);
         if previous.repeats(&reason, said) {
-            tracing::debug!(reason = %reason, said, "Bluetooth link still down");
+            tracing::debug!(reason = %reason, cause = ?cause, said, "Bluetooth link still down");
         } else {
-            tracing::warn!(reason = %reason, said, retry_in = ?wait, "Bluetooth link down");
+            tracing::warn!(
+                reason = %reason,
+                cause = ?cause,
+                said,
+                retry_in = ?wait,
+                "Bluetooth link down"
+            );
         }
         if plumbing.events.send(LinkEvent::Disconnected { reason, cause }).await.is_err() {
             return;

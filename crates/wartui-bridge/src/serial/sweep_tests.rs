@@ -14,6 +14,7 @@ use wartui_proto::mac::{self, Mac};
 
 use super::fake::{Behavior, FakePorts};
 use super::{Cadence, Down, Pass, SerialTransport, probe, sweep};
+use crate::log_capture::Captured;
 use crate::ports::{
     CH343_PID, CH343_VID, ESPRESSIF_VID, PortCandidate, SERIAL_JTAG_PID, candidate,
 };
@@ -268,6 +269,18 @@ async fn serial_link_reports_no_bridge_found_when_nothing_is_attached() {
 
     assert_eq!(disconnected(&mut handle).await, TransportError::NoBridgeFound.to_string());
     assert!(fake.opened().is_empty());
+}
+
+#[tokio::test]
+async fn serial_link_logs_cause_when_sweep_fails() {
+    let log = Captured::start();
+    let fake = FakePorts::default();
+    let mut handle = start(SerialTransport::new(fake.ports()));
+
+    assert_eq!(disconnected(&mut handle).await, TransportError::NoBridgeFound.to_string());
+    let lines = log.lines_with("link down");
+    assert_eq!(lines.len(), 1, "one line in {lines:?}");
+    assert!(lines[0].contains("cause=Other"), "no cause in {}", lines[0]);
 }
 
 #[tokio::test]

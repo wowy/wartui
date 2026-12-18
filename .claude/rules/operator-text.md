@@ -56,7 +56,9 @@ an operator reads: "the device", the ports' labels, no chip names.
   no `Caused by:`. The phone and the Pager have no such exception.
   → `crates/wartui/src/main.rs`, `error_text` and `link_line`
 - **Diagnostics keep their terms**: `sniff`, `status`, `sd-log`, first-time setup's progress lines,
-  and every log line.
+  and every log line. A transport's `link down` line keeps its reason as the terminal words it and
+  names its `cause` beside it, so a reader of a phone's or the Pager's log goes by the cause rather
+  than the desktop's remedy. → `crates/wartui-bridge/src/ble.rs`, `supervise`
 
 ## Tests
 

@@ -597,17 +597,30 @@ async fn supervise(transport: SerialTransport, mut plumbing: crate::LinkPlumbing
             }
         };
 
+        let cause = DisconnectCause::Other;
         if previous.repeats(&reason, said.as_deref()) {
             repeats = repeats.saturating_add(1);
-            tracing::debug!(reason = %reason, said = said.as_deref(), repeats, "link still down");
+            tracing::debug!(
+                reason = %reason,
+                cause = ?cause,
+                said = said.as_deref(),
+                repeats,
+                "link still down"
+            );
         } else {
             // The view has one line to say this on and shares it with everything
             // else, so a log file is where a link that keeps failing the same way
             // becomes obvious.
-            tracing::warn!(reason = %reason, said = said.as_deref(), retry_in = ?delay, "link down");
+            tracing::warn!(
+                reason = %reason,
+                cause = ?cause,
+                said = said.as_deref(),
+                retry_in = ?delay,
+                "link down"
+            );
             repeats = 0;
         }
-        let down = LinkEvent::Disconnected { reason, cause: DisconnectCause::Other };
+        let down = LinkEvent::Disconnected { reason, cause };
         if plumbing.events.send(down).await.is_err() {
             return;
         }
@@ -763,8 +776,15 @@ async fn sweep(
                 if let Some(mac) = announced {
                     let Down { reason, said } = down;
                     let said = said.as_deref();
-                    tracing::warn!(reason = %reason, said, mac = %mac::full(&mac), "link down");
-                    let down = LinkEvent::Disconnected { reason, cause: DisconnectCause::Other };
+                    let cause = DisconnectCause::Other;
+                    tracing::warn!(
+                        reason = %reason,
+                        cause = ?cause,
+                        said,
+                        mac = %mac::full(&mac),
+                        "link down"
+                    );
+                    let down = LinkEvent::Disconnected { reason, cause };
                     if plumbing.events.send(down).await.is_err() {
                         return Pass::HandleDropped;
                     }
