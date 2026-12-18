@@ -1130,8 +1130,8 @@ enum KeepNews {
     Committed,
     /// The territories' job ended so.
     Territories(KeepReport),
-    /// The streets' job has done this many tiles.
-    Tiles(u32),
+    /// The streets' job has fetched this many of the tiles it fetches.
+    Tiles(u32, u32),
     /// The streets' job ended so.
     Streets(keep::StreetsReport),
 }
@@ -1197,7 +1197,8 @@ impl Keeping {
             .flatten();
         let requests = keyed.then(|| page.survey.and_then(|survey| survey.requests));
         let Some(run) = keep::Run::start(order, plan.clone()) else { return };
-        tracing::info!("{}", keep::started_line(plan.as_ref(), requests));
+        let fetch = page.survey.and_then(|survey| survey.fetch);
+        tracing::info!("{}", keep::started_line(plan.as_ref(), fetch, requests));
         if run.has_territories() {
             overlay.pause();
         }
@@ -1253,12 +1254,13 @@ impl Keeping {
                 let (client, progress, news) =
                     (Arc::clone(client), self.news.clone(), self.news.clone());
                 let job = tokio::task::spawn_blocking(move || {
-                    let mut told = std::time::Instant::now();
+                    // The first, which says how many it fetches, then at most once a period.
+                    let mut told: Option<std::time::Instant> = None;
                     let now = std::time::SystemTime::now();
-                    keep::keep_streets(&root, &client, &ask, (keep::BYTE_CAP, now), |done| {
-                        if told.elapsed() >= keep::PROGRESS_EVERY {
-                            told = std::time::Instant::now();
-                            let _ = progress.send(KeepNews::Tiles(done));
+                    keep::keep_streets(&root, &client, &ask, (keep::BYTE_CAP, now), |done, of| {
+                        if told.is_none_or(|at| at.elapsed() >= keep::PROGRESS_EVERY) {
+                            told = Some(std::time::Instant::now());
+                            let _ = progress.send(KeepNews::Tiles(done, of));
                         }
                     })
                 });
@@ -1266,7 +1268,7 @@ impl Keeping {
                     let report = job.await.unwrap_or_else(|error| {
                         tracing::error!(%error, "the street keep's thread ended");
                         let end = keep::End::Stopped;
-                        keep::StreetsReport { end, kept: 0, skipped: 0, bytes: 0 }
+                        keep::StreetsReport { end, kept: 0, reused: 0, skipped: 0, bytes: 0 }
                     });
                     let _ = news.send(KeepNews::Streets(report));
                 });
@@ -1299,8 +1301,8 @@ impl Keeping {
                 run.committed();
                 None
             }
-            KeepNews::Tiles(on) => {
-                run.tiles(on);
+            KeepNews::Tiles(on, of) => {
+                run.tiles(on, of);
                 None
             }
             KeepNews::Territories(report) => {

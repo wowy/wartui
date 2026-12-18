@@ -32,7 +32,7 @@
 //! | Map, live | tapped: follow the position again; held: keep for offline | the capture menu, on Map |
 //! | Map, a finished capture | tapped: fit its whole trail; held: keep for offline | the capture's actions, on Map |
 //! | Map, from Home | tapped: follow the position again; held: keep for offline | Home, on Map, once the receiver is let go and the Pager's settings given back |
-//! | Keep for offline | keep around the map's center; while a keep runs, cancel it | the Map, its camera as it was |
+//! | Keep for offline | keep around the map's center; while a keep runs, cancel it; once one ended kept, ok: the Map | the Map, its camera as it was |
 //! | Settings | apply, then the menu | the menu, nothing applied |
 //! | Settings, from Home | save, then Home | Home, nothing applied |
 //! | Faults and notes | nothing | the capture menu |
@@ -105,7 +105,10 @@
 //! [`KEEP_HOLD_MS`] it re-centers; held that long it opens Keep for offline ([`Screen::Keep`])
 //! around the map's center, wherever it is panned, and its release does nothing. A map with no center yet, such as Home's
 //! before a fix, says on its bottom line that there is no position to keep around. The Keep page
-//! returns to the same Map, its camera as it was. A keep runs whatever the screen
+//! returns to the same Map, its camera as it was, on B, and on A once it shows a keep that ended
+//! kept or at the byte cap, or an area already up to date ([`UiState::keep_done`]): a keep would
+//! fetch nothing new. A page
+//! opened afresh offers a keep again. A keep runs whatever the screen
 //! (`crate::keep`): the loop hands its progress and its end to the state ([`UiState::keep_progress`],
 //! [`UiState::keep_ended`]), and the Map's bottom line shows the progress, then how it ended for
 //! [`NOTICE_MS`] or until the next pan or zoom. [`UiState::hold_due`] covers that line's end too, so
@@ -1293,7 +1296,12 @@ impl UiState {
                     return Effect::CancelKeep;
                 }
                 let Screen::Keep(page) = &self.screen else { return Effect::None };
-                return if self.keeps_any(page) { Effect::StartKeep } else { Effect::None };
+                if self.keep_done(page) {
+                    // Kept, or nothing due: A is `ok`, as B. A keep would fetch nothing new.
+                    Screen::Map(Box::new(page.map.clone()))
+                } else {
+                    return if self.keeps_any(page) { Effect::StartKeep } else { Effect::None };
+                }
             }
             (Screen::Faults { .. }, Buttons::B) => Screen::Menu { cursor: MENU_FAULTS },
             (Screen::Faults { scroll }, Buttons::UP) => {
@@ -1444,8 +1452,31 @@ impl UiState {
         }
         let page = KeepPage { map: (**map).clone(), center: map.camera.center, survey: None };
         self.hold = None;
+        // A page opened afresh offers a keep, whatever the last one did.
+        if self.keeping.is_none() {
+            self.keep_end = None;
+        }
         self.screen = Screen::Keep(Box::new(page));
         Effect::OpenKeep
+    }
+
+    /// Whether the Keep page `page` has nothing for A to start: it shows a keep that ended kept or
+    /// at the byte cap, or what a keep takes is up to date. A then says `ok` and goes back, as B
+    /// does, since a keep would fetch nothing new, or stop at the same cap.
+    #[must_use]
+    pub fn keep_done(&self, page: &KeepPage) -> bool {
+        let ended = matches!(self.keep_end, Some(End::Kept { .. } | End::Capped { .. }));
+        self.keeping.is_none() && (ended || self.keep_up_to_date(page))
+    }
+
+    /// Whether everything a keep from `page` takes is up to date, as the loop read it: no street
+    /// tile to fetch and no territory request.
+    #[must_use]
+    pub fn keep_up_to_date(&self, page: &KeepPage) -> bool {
+        let Some(survey) = page.survey else { return false };
+        let streets = !self.keeps_streets(page) || survey.fetch == Some(0);
+        let territories = !self.keeps_territories(page) || survey.requests == Some(0);
+        self.keeps_any(page) && streets && territories
     }
 
     /// The loop read `survey` for the Keep page that is up. Nothing on any other screen.

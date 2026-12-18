@@ -875,6 +875,7 @@ fn wording_is_plain_when_keep_page_and_map_line_are_shown() {
     for line in [
         wording::KEEP_TITLE,
         wording::KEEP_HINT,
+        wording::KEEP_OK_HINT,
         wording::KEEP_CANCEL_HINT,
         wording::KEEP_NOTHING_HINT,
         wording::KEEP_NO_POSITION,
@@ -895,10 +896,22 @@ fn wording_is_plain_when_keep_page_and_map_line_are_shown() {
         }
     }
     let size = Some((9..=14, 2_480));
-    assert_eq!(wording::keep_streets(true, size.clone()), "streets: zoom 9-14, 2,480 tiles");
-    assert_eq!(wording::keep_streets(false, size), "streets: off in Settings");
-    assert_eq!(wording::keep_streets(true, None), "streets: none to keep here");
-    let survey = |keyed, requests| Some(keep::Survey { keyed, requests, kept: None });
+    assert_eq!(wording::keep_streets(true, size.clone(), None), "streets: zoom 9-14, 2,480 tiles");
+    assert_eq!(
+        wording::keep_streets(true, size.clone(), Some(1_204)),
+        "streets: zoom 9-14, 1,204 of 2,480 to fetch"
+    );
+    assert_eq!(
+        wording::keep_streets(true, size.clone(), Some(2_480)),
+        "streets: zoom 9-14, 2,480 tiles to fetch"
+    );
+    assert_eq!(
+        wording::keep_streets(true, size.clone(), Some(0)),
+        "streets: zoom 9-14, 2,480 tiles, up to date"
+    );
+    assert_eq!(wording::keep_streets(false, size, Some(0)), "streets: off in Settings");
+    assert_eq!(wording::keep_streets(true, None, None), "streets: none to keep here");
+    let survey = |keyed, requests| Some(keep::Survey { keyed, requests, kept: None, fetch: None });
     for (on, surveyed, said) in [
         (true, survey(true, Some(12)), "territories: 12 requests"),
         (true, survey(true, Some(1)), "territories: 1 request"),
@@ -911,14 +924,15 @@ fn wording_is_plain_when_keep_page_and_map_line_are_shown() {
         assert_eq!(wording::keep_territories(on, surveyed), said);
         assert_plain(said);
     }
-    let kept = |age| Some(keep::KeptNow { tiles: 2_480, bytes: 31_249_999, age });
+    let kept = Some(keep::KeptNow { tiles: 2_480, bytes: 31_249_999, age: Duration::ZERO });
+    assert_eq!(wording::keep_held(kept), "kept now: 2,480 tiles, 31.2 MB");
     for (age, said) in [
-        (Duration::from_secs(59 * 60), "kept now: 2,480 tiles, 31.2 MB, under an hour old"),
-        (Duration::from_secs(3_600), "kept now: 2,480 tiles, 31.2 MB, 1 hour old"),
-        (Duration::from_secs(47 * 3_600), "kept now: 2,480 tiles, 31.2 MB, 47 hours old"),
-        (Duration::from_secs(3 * 86_400), "kept now: 2,480 tiles, 31.2 MB, 3 days old"),
+        (Duration::from_secs(59 * 60), "kept under an hour ago"),
+        (Duration::from_secs(3_600), "kept 1 hour ago"),
+        (Duration::from_secs(47 * 3_600), "kept 47 hours ago"),
+        (Duration::from_secs(3 * 86_400), "kept 3 days ago"),
     ] {
-        assert_eq!(wording::keep_held(kept(age)), said);
+        assert_eq!(wording::keep_age(age), said);
         assert_plain(said);
     }
     assert_eq!(wording::keep_held(None), wording::KEEP_NOTHING_KEPT);

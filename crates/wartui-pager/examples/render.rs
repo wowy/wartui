@@ -561,17 +561,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let age = Duration::from_secs(3 * 86_400);
     let kept = keep::KeptNow { tiles: 2_480, bytes: 31_200_000, age };
-    let surveyed = Some(keep::Survey { keyed: true, requests: Some(12), kept: Some(kept) });
+    let survey =
+        keep::Survey { keyed: true, requests: Some(12), kept: Some(kept), fetch: Some(412) };
+    let surveyed = Some(survey);
     let running = keep::Progress { part: keep::Part::Streets, on: 340, of: 2_480 };
-    let capped = keep::End::Capped { tiles: 1_200, of: 2_480 };
     let mut keep_running = keep_page(surveyed);
     keep_running.keep_progress(running);
     let mut keep_ended = keep_page(surveyed);
-    keep_ended.keep_ended(capped, 0);
+    keep_ended.keep_ended(keep::End::Kept { tiles: Some(816), territories: true }, 0);
     let mut keep_nothing =
-        keep_page(Some(keep::Survey { keyed: false, requests: None, kept: None }));
+        keep_page(Some(keep::Survey { keyed: false, requests: None, kept: None, fetch: None }));
     keep_nothing.pager_streets = false;
+    // Every line at its widest: 3,000 tiles, 50.0 MB, 99 days, the widest radius and a refusal.
+    let worst_kept = keep::KeptNow {
+        tiles: keep::TILE_CAP,
+        bytes: keep::BYTE_CAP,
+        age: Duration::from_secs(99 * 86_400),
+    };
+    let worst_survey =
+        keep::Survey { keyed: false, requests: None, kept: Some(worst_kept), fetch: Some(1_458) };
+    let mut keep_worst = keep_page(Some(worst_survey));
+    keep_worst.pager_keep_radius = PagerKeepRadius::Large;
+    keep_worst.keep_ended(keep::End::Refused(keep::Site::Streets), 0);
+    let up_to_date = keep::Survey { requests: Some(0), fetch: Some(0), ..survey };
     let keeps = [
+        ("keep-worst", keep_worst),
+        ("keep-up-to-date", keep_page(Some(up_to_date))),
         ("keep-idle", keep_page(surveyed)),
         ("keep-running", keep_running),
         ("keep-ended", keep_ended),

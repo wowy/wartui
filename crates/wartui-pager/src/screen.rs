@@ -1026,9 +1026,12 @@ fn keep(canvas: &mut Canvas<'_>, ui: &UiState, page: &KeepPage) {
     let size = crate::keep::streets_size(page.center, radius.meters());
     let lines = [
         wording::keep_area(radius),
-        wording::keep_streets(ui.pager_streets, size),
+        wording::keep_streets(ui.pager_streets, size, page.survey.and_then(|survey| survey.fetch)),
         wording::keep_territories(ui.pager_territories, page.survey),
         page.survey.map_or_else(String::new, |survey| wording::keep_held(survey.kept)),
+        page.survey
+            .and_then(|survey| survey.kept)
+            .map_or_else(String::new, |kept| wording::keep_age(kept.age)),
     ];
     for line in lines.iter().filter(|line| !line.is_empty()) {
         canvas.text(MARGIN + 4, y, LINE_W, line, palette::TEXT, Fonts::BODY);
@@ -1047,6 +1050,7 @@ fn keep(canvas: &mut Canvas<'_>, ui: &UiState, page: &KeepPage) {
     }
     canvas.hint(match ui.keeping {
         Some(_) => wording::KEEP_CANCEL_HINT,
+        None if ui.keep_done(page) => wording::KEEP_OK_HINT,
         None if ui.keeps_any(page) => wording::KEEP_HINT,
         None => wording::KEEP_NOTHING_HINT,
     });

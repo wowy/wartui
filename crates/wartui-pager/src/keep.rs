@@ -8,9 +8,9 @@
 //! **OpenFreeMap's terms set the streets' limits** (`wartui_app::openfreemap`, which quotes them):
 //! one keep is one download the operator started, of at most [`TILE_CAP`] tiles and [`BYTE_CAP`]
 //! bytes, sent with wartui's User-Agent. So the keep runs one request at a time, beside the map's
-//! own fetch: two at most, under the terms' four. It stops before a request that could pass the
-//! byte cap, by the largest tile it has fetched, so the bytes it takes stay under it. Nothing
-//! retries it, and a host that refuses is not asked on:
+//! own fetch: two at most, under the terms' four. It stops before a tile that could pass the byte
+//! cap, by the largest tile so far, so the kept area stays under it. Nothing retries it, and a host
+//! that refuses is not asked on:
 //!
 //! - A request that reaches no host ends the keep.
 //! - A tile answered [`REFUSING`] (429, 403, 401) ends it refused at once.
@@ -20,6 +20,16 @@
 //!
 //! Only a keep that ends kept or at the byte cap, with at least one tile kept, replaces the kept
 //! area; any other leaves the last keep's tiles as they were.
+//!
+//! **A tile the Pager holds fresh is not fetched again.** A copy in the kept area, else in the
+//! saved tiles, no older than the map's refresh age (`crate::streets::cache::REFRESH_AGE`),
+//! non-empty and readable, is linked into the keep's directory, else copied with its modified time,
+//! so its age carries over and it is refreshed when the map would refresh it. It is not decoded:
+//! both stores hold only tiles that decoded as they were saved. It goes through the same guard as
+//! a save, so streets turned off mid-keep still leave nothing. Its bytes count against the cap
+//! with the fetched ones, as the kept area holds both: a capped keep repeated stops at the same
+//! tile with no request. The Keep page counts the tiles to fetch ([`streets_to_fetch`]), and with
+//! none and no territory request due, A has nothing to start (`crate::ui`).
 //!
 //! **The plan holds the zooms the map draws** ([`ZOOMS`]: tile zooms 8 to 13, view zooms 9 to 14),
 //! over the circle's bounding box, clamped to Web Mercator's latitudes and never across the
@@ -46,8 +56,10 @@
 //! `Debug` print counts alone, and [`Run`] and the jobs' asks have none.
 
 use std::fmt;
+use std::fs::{self, File, FileTimes, OpenOptions};
+use std::io;
 use std::ops::RangeInclusive;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
@@ -163,6 +175,9 @@ pub struct Survey {
     pub requests: Option<u32>,
     /// What the kept area holds, or `None` with nothing kept.
     pub kept: Option<KeptNow>,
+    /// The street tiles a keep fetches, those with no fresh copy, when known: the streets'
+    /// directory and an area to plan.
+    pub fetch: Option<u32>,
 }
 
 /// What the kept area holds, as the Keep page words it.
@@ -205,7 +220,10 @@ pub fn survey(
             None
         }
     });
-    Survey { keyed, requests, kept }
+    let fetch = streets.and_then(|root| {
+        StreetsPlan::new(center, meters).map(|plan| streets_to_fetch(root, &plan, now))
+    });
+    Survey { keyed, requests, kept, fetch }
 }
 
 /// Which part of a keep runs.
@@ -316,27 +334,72 @@ impl StreetsAsk {
 pub struct StreetsReport {
     /// How it ended: [`End::Kept`] or [`End::Capped`] when the kept area was replaced.
     pub end: End,
-    /// The tiles kept.
+    /// The tiles kept, those reused among them.
     pub kept: u32,
+    /// The tiles kept from a fresh copy the Pager held, with no request.
+    pub reused: u32,
     /// The tiles the host refused or sent broken, skipped.
     pub skipped: u32,
-    /// The bytes the tiles came to, as received.
+    /// The bytes counted against the cap: the kept tiles as saved, reused or fetched, and any
+    /// answer skipped.
     pub bytes: u64,
 }
 
-/// The streets' part: fetch `ask`'s tiles through `client` in order, one at a time, into a keep's
-/// own directory under the streets' directory `root`, saved as of `now`, and make them the kept
-/// area once all were asked for or the bytes reached `byte_cap` ([`BYTE_CAP`] but in a test).
-/// Blocking. `progress` runs after each tile with the tiles done, kept or skipped. Logs counts and
-/// a failure's kind and host alone.
+/// A fresh copy of `tile` the Pager holds as of `now`, which a keep uses in place of a request:
+/// in the kept area under the streets' directory `root` first, then in the saved tiles. Fresh is
+/// no older than [`cache::REFRESH_AGE`], as the map reads it, non-empty and readable. Its path and
+/// size. Not decoded: both hold only tiles that decoded as they were saved.
+fn fresh_copy(root: &Path, tile: TileId, now: SystemTime) -> Option<(PathBuf, u64)> {
+    [kept::dir(root), root.to_path_buf()].into_iter().find_map(|dir| {
+        let path = cache::path(&dir, tile);
+        let meta = File::open(&path).and_then(|file| file.metadata()).ok()?;
+        let modified = meta.modified().ok()?;
+        let fresh = now.duration_since(modified).map_or(true, |age| age <= cache::REFRESH_AGE);
+        (meta.is_file() && meta.len() > 0 && fresh).then_some((path, meta.len()))
+    })
+}
+
+/// The tiles of `plan` a keep fetches as of `now`: those with no fresh copy under the streets'
+/// directory `root`. Blocking.
+#[must_use]
+pub fn streets_to_fetch(root: &Path, plan: &StreetsPlan, now: SystemTime) -> u32 {
+    let due = plan.tiles.iter().filter(|&&tile| fresh_copy(root, tile, now).is_none()).count();
+    u32::try_from(due).unwrap_or(u32::MAX)
+}
+
+/// Put the copy at `from` at `to`: a hard link, else a copy whose modified time is the original's,
+/// so its age carries over either way.
+fn place(from: &Path, to: &Path) -> io::Result<()> {
+    let parent = to.parent().ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+    fs::create_dir_all(parent)?;
+    if fs::hard_link(from, to).is_ok() {
+        return Ok(());
+    }
+    let modified = fs::metadata(from)?.modified()?;
+    let partial = to.with_extension("pbf.part");
+    fs::copy(from, &partial)?;
+    let file = OpenOptions::new().write(true).open(&partial)?;
+    file.set_times(FileTimes::new().set_modified(modified))?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(&partial, to)
+}
+
+/// The streets' part: keep `ask`'s tiles in order into a keep's own directory under the streets'
+/// directory `root`, as of `now`, and make them the kept area once all were asked for or the bytes
+/// reached `byte_cap` ([`BYTE_CAP`] but in a test). A tile with a fresh copy on the Pager is linked
+/// in from it ([`streets_to_fetch`]); any other is fetched through `client`, one at a time.
+/// Blocking. `progress` runs first with none of the tiles to fetch done, then after each tile with
+/// those done, kept or skipped, and the tiles to fetch. Logs counts and a failure's kind and host
+/// alone.
 pub fn keep_streets(
     root: &Path,
     client: &Client,
     ask: &StreetsAsk,
     (byte_cap, now): (u64, SystemTime),
-    mut progress: impl FnMut(u32),
+    mut progress: impl FnMut(u32, u32),
 ) -> StreetsReport {
-    let mut report = StreetsReport { end: End::Canceled, kept: 0, skipped: 0, bytes: 0 };
+    let mut report = StreetsReport { end: End::Canceled, kept: 0, reused: 0, skipped: 0, bytes: 0 };
     let next = kept::next(root);
     let mut began = Ok(());
     if ask.cancel.load(Ordering::Relaxed) || !ask.guard.write(root, || began = kept::begin(root)) {
@@ -348,6 +411,8 @@ pub fn keep_streets(
         return report;
     }
     let of = u32::try_from(ask.plan.tiles.len()).unwrap_or(u32::MAX);
+    let due = streets_to_fetch(root, &ask.plan, now);
+    progress(0, due);
     let mut largest = 0;
     let mut failed_in_a_row = 0;
     let mut end = End::Kept { tiles: None, territories: false };
@@ -356,10 +421,31 @@ pub fn keep_streets(
             end = End::Canceled;
             break;
         }
-        // Stop before a request that could pass the cap, by the largest tile so far.
+        // Stop before a tile that could pass the cap, by the largest tile so far.
         if report.bytes + largest > byte_cap {
             end = End::Capped { tiles: report.kept, of };
             break;
+        }
+        if let Some((from, size)) = fresh_copy(root, tile, now) {
+            let mut placed = Ok(());
+            if !ask.guard.write(root, || placed = place(&from, &cache::path(&next, tile))) {
+                end = End::Canceled;
+                break;
+            }
+            match placed {
+                Ok(()) => {
+                    report.kept += 1;
+                    report.reused += 1;
+                    report.bytes += size;
+                    largest = largest.max(size);
+                    progress(report.kept - report.reused + report.skipped, due);
+                    continue;
+                }
+                // Gone since it was found, as a trim may take it: fetched instead.
+                Err(error) => {
+                    tracing::debug!(kind = %error.kind(), "a street tile was not reused");
+                }
+            }
         }
         let began = Instant::now();
         let failure = match client.tile(tile) {
@@ -370,8 +456,13 @@ pub fn keep_streets(
                 // As the map's fetch: an answer that is no tile, such as a captive portal's page,
                 // is never saved.
                 if decode(&body, tile).is_ok() {
+                    report.bytes -= size;
                     match save(root, &next, &ask.guard, tile, &body, now) {
-                        Save::Written => report.kept += 1,
+                        Save::Written(saved) => {
+                            report.kept += 1;
+                            report.bytes += saved;
+                            largest = largest.max(saved);
+                        }
                         Save::Dropped => {
                             end = End::Canceled;
                             break;
@@ -423,7 +514,7 @@ pub fn keep_streets(
                 }
             }
         }
-        progress(report.kept + report.skipped);
+        progress(report.kept - report.reused + report.skipped, due);
     }
     report.end = match end {
         // No tile kept is nothing to put in place of the last keep.
@@ -451,7 +542,8 @@ pub fn keep_streets(
 
 /// How a kept tile's save went.
 enum Save {
-    Written,
+    /// Written, this many bytes.
+    Written(u64),
     /// The streets turned off: nothing written.
     Dropped,
     Failed,
@@ -481,7 +573,7 @@ fn save(
         return Save::Dropped;
     }
     match saved {
-        Ok(()) => Save::Written,
+        Ok(()) => Save::Written(gzipped.len() as u64),
         Err(error) => {
             tracing::warn!(kind = %error.kind(), "keeping a street tile for offline use");
             Save::Failed
@@ -509,7 +601,7 @@ pub struct Run {
     /// The territories' requests planned and committed.
     requests: Option<u32>,
     committed: u32,
-    /// The street tiles planned and done.
+    /// The street tiles to fetch and fetched: all planned until the job says how many it fetches.
     tiles_of: u32,
     tiles_on: u32,
     /// The streets' job was started.
@@ -608,9 +700,10 @@ impl Run {
         self.committed += 1;
     }
 
-    /// The streets' job has done `on` tiles.
-    pub const fn tiles(&mut self, on: u32) {
+    /// The streets' job has done `on` of the `of` tiles it fetches.
+    pub const fn tiles(&mut self, on: u32, of: u32) {
         self.tiles_on = on;
+        self.tiles_of = of;
     }
 
     /// The territories' job reported `report`: how the keep ended when they were not kept. When
@@ -659,8 +752,12 @@ impl Run {
     pub fn counts(&self) -> Counts {
         let report = self.streets_report;
         Counts {
-            tiles_of: self.tiles_of,
+            tiles_of: self
+                .streets
+                .as_ref()
+                .map_or(0, |plan| u32::try_from(plan.tiles.len()).unwrap_or(u32::MAX)),
             kept: report.map_or(0, |report| report.kept),
+            reused: report.map_or(0, |report| report.reused),
             skipped: report.map_or(0, |report| report.skipped),
             bytes: report.map_or(0, |report| report.bytes),
             requests: self.committed,
@@ -673,25 +770,33 @@ impl Run {
 pub struct Counts {
     /// The street tiles planned.
     pub tiles_of: u32,
-    /// The street tiles kept.
+    /// The street tiles kept, those reused among them.
     pub kept: u32,
+    /// The street tiles reused from a fresh copy, with no request.
+    pub reused: u32,
     /// The street tiles skipped.
     pub skipped: u32,
-    /// The bytes the street tiles came to.
+    /// The bytes the kept street tiles came to, as [`StreetsReport::bytes`].
     pub bytes: u64,
     /// The territories' requests committed.
     pub requests: u32,
 }
 
 /// A keep's started line, for the log: `keep for offline started: streets zoom 9-14, 2480 tiles,
-/// territories 12 requests`. Counts alone.
+/// 12 to fetch, territories 12 requests`, with `fetch` the tiles to fetch when the page read them.
+/// Counts alone.
 #[must_use]
-pub fn started_line(streets: Option<&StreetsPlan>, requests: Option<Option<u32>>) -> String {
+pub fn started_line(
+    streets: Option<&StreetsPlan>,
+    fetch: Option<u32>,
+    requests: Option<Option<u32>>,
+) -> String {
     let streets = streets.map_or_else(
         || "streets off".to_owned(),
         |plan| {
             let (low, top) = (*ZOOMS.start() + 1, plan.top + 1);
-            format!("streets zoom {low}-{top}, {} tiles", plan.tiles.len())
+            let fetch = fetch.map_or_else(String::new, |fetch| format!(", {fetch} to fetch"));
+            format!("streets zoom {low}-{top}, {} tiles{fetch}", plan.tiles.len())
         },
     );
     let territories = match requests {
@@ -716,9 +821,10 @@ pub fn ended_line(end: End, counts: Counts) -> String {
         End::Stopped => "a job's thread ended",
         End::Canceled => "canceled",
     };
-    let Counts { tiles_of, kept, skipped, bytes, requests } = counts;
+    let Counts { tiles_of, kept, reused, skipped, bytes, requests } = counts;
+    let fetched = kept - reused;
     format!(
-        "keep for offline ended: {how}; streets {kept} of {tiles_of} tiles kept, {skipped} \
-         skipped, {bytes} bytes; territories {requests} requests"
+        "keep for offline ended: {how}; streets {kept} of {tiles_of} tiles kept, {reused} reused, \
+         {fetched} fetched, {skipped} skipped, {bytes} bytes; territories {requests} requests"
     )
 }

@@ -84,7 +84,7 @@ pub struct Held {
     pub tiles: u32,
     /// Their bytes, as saved.
     pub bytes: u64,
-    /// When the oldest was fetched: about when the keep ran.
+    /// When the oldest was fetched: a tile a keep reused keeps its own time.
     pub fetched: SystemTime,
 }
 

@@ -751,3 +751,8 @@ pub fn overlay_read(
     overlay.read(read(path, &ask));
     overlay
 }
+
+/// The room the Map's bottom line has, in pixels: between the scale bar's plate, which ends by
+/// 109 px at its longest, and the zoom ticks' plate, which starts at 438, less a 4 px gap each side
+/// and the line's own plate margins.
+pub const BOTTOM_LINE_ROOM: i32 = (438 - 4) - (109 + 4) - 6;

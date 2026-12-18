@@ -939,6 +939,8 @@ pub const MAP_ATTRIBUTION: &str = "© OpenStreetMap";
 pub const KEEP_TITLE: &str = "Keep for offline";
 /// The Keep page's hint with something to keep.
 pub const KEEP_HINT: &str = "A keep  B back";
+/// The Keep page's hint once a keep ended kept or at the byte cap: A goes back, as B does.
+pub const KEEP_OK_HINT: &str = "A ok  B back";
 /// The Keep page's hint while a keep runs.
 pub const KEEP_CANCEL_HINT: &str = "A cancel  B back";
 /// The Keep page's hint with nothing to keep: the streets and territories off, or no key.
@@ -954,15 +956,32 @@ pub fn keep_area(radius: PagerKeepRadius) -> String {
     format!("within {} of the map's center", keep_radius(radius))
 }
 
-/// The Keep page's line on the streets: `streets: zoom 9-14, 2,480 tiles`, given `size`, the view
-/// zooms and the tiles (`crate::keep::streets_size`), or why none are kept.
+/// The Keep page's line on the streets, given `size`, the view zooms and the tiles
+/// (`crate::keep::streets_size`), and `fetch`, the tiles with no fresh copy once read:
+/// `streets: zoom 9-14, 2,480 tiles to fetch`, `zoom 9-14, 12 of 2,480 to fetch`, `zoom 9-14, 2,480
+/// tiles, up to date`, or `zoom 9-14, 2,480 tiles` before the read. Or why none are kept. Each fits
+/// one page line at 3,000 tiles.
 #[must_use]
-pub fn keep_streets(on: bool, size: Option<(std::ops::RangeInclusive<u8>, u32)>) -> String {
-    match (on, size) {
-        (false, _) => "streets: off in Settings".to_owned(),
-        (true, None) => "streets: none to keep here".to_owned(),
-        (true, Some((zooms, tiles))) => {
-            format!("streets: zoom {}-{}, {}", zooms.start(), zooms.end(), tiles_worded(tiles))
+pub fn keep_streets(
+    on: bool,
+    size: Option<(std::ops::RangeInclusive<u8>, u32)>,
+    fetch: Option<u32>,
+) -> String {
+    let Some((zooms, tiles)) = size.filter(|_| on) else {
+        let why = if on { "none to keep here" } else { "off in Settings" };
+        return format!("streets: {why}");
+    };
+    let (low, top) = (zooms.start(), zooms.end());
+    let tiles_said = tiles_worded(tiles);
+    match fetch {
+        None => format!("streets: zoom {low}-{top}, {tiles_said}"),
+        Some(0) => format!("streets: zoom {low}-{top}, {tiles_said}, up to date"),
+        Some(fetch) if fetch >= tiles => {
+            format!("streets: zoom {low}-{top}, {tiles_said} to fetch")
+        }
+        Some(fetch) => {
+            let (fetch, tiles) = (thousands(u64::from(fetch)), thousands(u64::from(tiles)));
+            format!("streets: zoom {low}-{top}, {fetch} of {tiles} to fetch")
         }
     }
 }
@@ -985,12 +1004,25 @@ pub fn keep_territories(on: bool, survey: Option<crate::keep::Survey>) -> String
     format!("territories: {state}")
 }
 
-/// The Keep page's line on what the kept streets hold: `kept now: 2,480 tiles, 31.2 MB, 3 days
-/// old`.
+/// The Keep page's line on what the kept streets hold: `kept now: 2,480 tiles, 31.2 MB`. Their age
+/// goes on a line of its own ([`keep_age`]), so each fits the screen whole.
 #[must_use]
 pub fn keep_held(kept: Option<crate::keep::KeptNow>) -> String {
     let Some(kept) = kept else { return KEEP_NOTHING_KEPT.to_owned() };
-    format!("kept now: {}, {}, {}", tiles_worded(kept.tiles), megabytes(kept.bytes), age(kept.age))
+    format!("kept now: {}, {}", tiles_worded(kept.tiles), megabytes(kept.bytes))
+}
+
+/// How long ago the kept streets were kept: `kept under an hour ago`, `kept 5 hours ago`, `kept 3
+/// days ago`.
+#[must_use]
+pub fn keep_age(age: std::time::Duration) -> String {
+    let hours = age.as_secs() / 3_600;
+    match hours {
+        0 => "kept under an hour ago".to_owned(),
+        1 => "kept 1 hour ago".to_owned(),
+        2..48 => format!("kept {hours} hours ago"),
+        _ => format!("kept {} days ago", hours / 24),
+    }
 }
 
 /// A running keep, as the Map's bottom line and the Keep page say it: `keeping for offline: 340 of
@@ -1004,13 +1036,14 @@ pub fn keep_progress(progress: crate::keep::Progress) -> String {
         Part::Territories if progress.of == 0 => {
             "keeping for offline: planning territories".to_owned()
         }
-        Part::Territories => format!("keeping for offline: territories {on} of {of}"),
+        Part::Territories => format!("keeping territories: {on} of {of}"),
         Part::Streets => format!("keeping for offline: {on} of {of}"),
     }
 }
 
 /// How a keep ended, as the Map's bottom line and the Keep page say it. A failure is worded by its
-/// kind (`crate::keep::territory_end`); the job logs the error's own words.
+/// kind (`crate::keep::territory_end`); the job logs the error's own words. Each fits the Map's
+/// bottom line between the scale bar and the zoom ticks, and one line of the Keep page.
 #[must_use]
 pub fn keep_ended(end: crate::keep::End) -> String {
     use crate::keep::{End, Site};
@@ -1028,17 +1061,11 @@ pub fn keep_ended(end: crate::keep::End) -> String {
             thousands(u64::from(of)),
             crate::keep::BYTE_CAP / 1_000_000
         ),
-        End::Unreached => "keep stopped: no network; kept streets unchanged".to_owned(),
-        End::KeyRefused => "keep stopped: WDGWars refused the key; check wartui.toml".to_owned(),
-        End::Refused(Site::Territories) => {
-            "keep stopped: WDGWars sent an unexpected answer; try later".to_owned()
-        }
-        End::Refused(Site::Streets) => {
-            "keep stopped: the street map sent an unexpected answer; try later".to_owned()
-        }
-        End::Unsaved => {
-            "keep stopped: could not save on the Pager; check its free space".to_owned()
-        }
+        End::Unreached => "keep stopped: no network".to_owned(),
+        End::KeyRefused => "keep stopped: key refused; check wartui.toml".to_owned(),
+        End::Refused(Site::Territories) => "keep stopped by WDGWars; try later".to_owned(),
+        End::Refused(Site::Streets) => "keep stopped by the map host; try later".to_owned(),
+        End::Unsaved => "keep not saved; check the Pager's free space".to_owned(),
         End::Stopped => "keep stopped unexpectedly; try again".to_owned(),
         End::Canceled => "keep canceled; kept streets unchanged".to_owned(),
     }
@@ -1053,17 +1080,6 @@ fn tiles_worded(tiles: u32) -> String {
 fn megabytes(bytes: u64) -> String {
     // Exact to a byte below 2^53, far past the Pager's storage.
     format!("{:.1} MB", bytes as f64 / 1_000_000.0)
-}
-
-/// How old a keep is: `under an hour old`, `5 hours old`, `3 days old`.
-fn age(age: std::time::Duration) -> String {
-    let hours = age.as_secs() / 3_600;
-    match hours {
-        0 => "under an hour old".to_owned(),
-        1 => "1 hour old".to_owned(),
-        2..48 => format!("{hours} hours old"),
-        _ => format!("{} days old", hours / 24),
-    }
 }
 
 /// The territories' line while a fetch runs.
