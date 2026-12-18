@@ -840,10 +840,10 @@ async fn run(
                         let now_ms = view.as_ref().map(|view| view.now_ms);
                         ui.upload_ended(&failed, &unsent, now_ms);
                         // Left while sending, Captures may be up: each site's last upload is new.
-                        if let Screen::Captures { cursor, .. } = ui.screen
-                            && let Err(why) = reread(&mut ui, cursor).await
-                        {
-                            ui.home(Some(why));
+                        // A list that cannot be read stays up beside the notice, which says how
+                        // the upload ended; `reread` logs why.
+                        if let Screen::Captures { cursor, .. } = ui.screen {
+                            let _ = reread(&mut ui, cursor).await;
                         }
                     }
                 }
