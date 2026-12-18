@@ -326,7 +326,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   the ones the map has shown, up to the operator's choice of 50, 100 or 200 MB (100 by default),
   and the kept streets, one offline region a streets keep fetched. As `StreetsKeeper` it runs the
   download each `MapModel.streets.order` asks for, in the app's scope, within OpenFreeMap's terms:
-  the order's parallel limit on OkHttp's dispatcher, its byte cap less the requests in flight. It
+  the order's parallel limit on OkHttp's dispatcher, its byte cap less the requests in flight,
+  checked as MapLibre reports its bytes, once per batch of 64 resources. It
   reports its progress, its end and what the phone holds, and its region's metadata holds only the
   tiles planned, the top zoom and whether its keep finished. A keep downloads its region beside the
   kept one and deletes the old only once it ends kept or capped; a failed or canceled keep deletes

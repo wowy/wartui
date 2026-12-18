@@ -42,6 +42,8 @@ import racing.deadbear.wartui.platform.prefs.MapCache
 import racing.deadbear.wartui.ui.kit.Heat
 import racing.deadbear.wartui.ui.theme.WartuiColors
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeMark
 
 /**
@@ -651,6 +653,12 @@ internal object MapLibreSetup {
     /** The most requests in flight to one host, as MapLibre's own client allows. */
     private const val PER_HOST = 20
 
+    /** How often [restoreRequests] checks whether MapLibre's cancels have arrived. */
+    private val SETTLE_EVERY = 10.milliseconds
+
+    /** The longest [restoreRequests] waits for them, against the 150–290 ms an emulator takes. */
+    private val SETTLE_WITHIN = 5.seconds
+
     /** OkHttp's dispatcher for every map request. */
     private val dispatcher = Dispatcher().apply { maxRequestsPerHost = PER_HOST }
 
@@ -685,8 +693,23 @@ internal object MapLibreSetup {
         dispatcher.maxRequestsPerHost = perHost
     }
 
-    /** MapLibre's own limit again. Any thread. */
-    fun restoreRequests() {
+    /**
+     * MapLibre's own limit again, once each call in [dispatcher] as it is called is canceled or
+     * finished, or after [SETTLE_WITHIN]. Any thread. Called just after a keep's region is stopped.
+     *
+     * Running calls are in the snapshot too: MapLibre cancels one call at a time, and each cancel
+     * frees a slot that a queued call not yet canceled takes, so a keep's call can still be live
+     * after its queue is all canceled. It is a snapshot so that a map page's calls made meanwhile,
+     * as the operator pans, do not hold it; a map page's calls in the snapshot just finish under
+     * the narrow limit.
+     */
+    suspend fun restoreRequests() {
+        val snapshot = dispatcher.queuedCalls() + dispatcher.runningCalls()
+        awaitSettled(
+            { snapshotSettled(snapshot, dispatcher.queuedCalls() + dispatcher.runningCalls()) { it.isCanceled() } },
+            SETTLE_EVERY,
+            SETTLE_WITHIN,
+        )
         dispatcher.maxRequestsPerHost = PER_HOST
     }
 

@@ -1,16 +1,22 @@
 package racing.deadbear.wartui.platform.map
 
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
 import org.junit.jupiter.params.ParameterizedTest
@@ -450,10 +456,55 @@ class KeptStreetsTest {
             events.send(RegionEvent.Status(status(2_475, 31_200_000, complete = true)))
             runCurrent()
 
-            inOrder(regions) {
+            inOrder(regions, region) {
                 verify(regions).limitRequests(4)
-                verify(regions).restoreRequests()
+                verifyBlocking(region) { setActive(false) }
+                verifyBlocking(regions) { restoreRequests() }
             }
+        }
+
+    @Test
+    fun `kept streets stop the download before restoring the request limit when capped`() =
+        runTest {
+            newRegion()
+            regionKept(status(1_900, stopAt + 1_000))
+            keeper()
+            orders.value = order
+            runCurrent()
+
+            events.send(RegionEvent.Status(status(1_850, stopAt + 1)))
+            runCurrent()
+
+            assertEquals(listOf(MapIntent.StreetsEnded(7u, StreetsEnd.Capped)), ended())
+            // MapLibre's queued requests are canceled, not sent at once under a raised limit.
+            inOrder(regions, region) {
+                verify(regions).limitRequests(4)
+                verifyBlocking(region) { setActive(false) }
+                verifyBlocking(regions) { restoreRequests() }
+            }
+        }
+
+    @Test
+    fun `kept streets restore the request limit when stopping the download fails`() =
+        runTest {
+            newRegion()
+            whenever { region.setActive(false) }.thenThrow(IllegalStateException("not stopped"))
+            // The throw ends the keep and its follower, so they run beside the test, which keeps it.
+            val thrown = mutableListOf<Throwable>()
+            val beside =
+                CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler) + CoroutineExceptionHandler { _, e -> thrown += e })
+            val keeper = KeptStreets(regions, log)
+            beside.launch { keeper.follow(orders) { reports += it } }
+            runCurrent()
+            orders.value = order
+            runCurrent()
+
+            events.send(RegionEvent.Status(status(2_475, 31_200_000, complete = true)))
+            runCurrent()
+
+            verifyBlocking(regions) { restoreRequests() }
+            assertTrue(thrown.single() is IllegalStateException, "the stop's failure, not $thrown")
+            beside.cancel()
         }
 
     @Test
@@ -468,9 +519,10 @@ class KeptStreetsTest {
             events.send(RegionEvent.Error(RegionErrorReason.Connection))
             advanceTimeBy(30_001)
 
-            inOrder(regions) {
+            inOrder(regions, region) {
                 verify(regions).limitRequests(4)
-                verify(regions).restoreRequests()
+                verifyBlocking(region) { setActive(false) }
+                verifyBlocking(regions) { restoreRequests() }
             }
         }
 
@@ -498,9 +550,10 @@ class KeptStreetsTest {
                 verifyBlocking(region) { delete() }
             }
             verifyBlocking(old, never()) { delete() }
-            inOrder(regions) {
+            inOrder(regions, region) {
                 verify(regions).limitRequests(4)
-                verify(regions).restoreRequests()
+                verifyBlocking(region) { setActive(false) }
+                verifyBlocking(regions) { restoreRequests() }
             }
         }
 
@@ -522,8 +575,8 @@ class KeptStreetsTest {
 
             inOrder(regions, region) {
                 verify(region).download()
-                verify(regions).restoreRequests()
                 verifyBlocking(region) { setActive(false) }
+                verifyBlocking(regions) { restoreRequests() }
                 verifyBlocking(region) { delete() }
                 verifyBlocking(regions) { clearAmbient() }
             }

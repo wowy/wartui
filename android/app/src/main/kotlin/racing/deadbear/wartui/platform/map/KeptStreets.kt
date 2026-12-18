@@ -53,7 +53,9 @@ internal const val KEEP_ROOM = 50_000_000L
  *
  * **OpenFreeMap's terms.** The core plans at most 3,000 tiles. Here the download makes at most the
  * order's `parallel` requests to one host, and stops before the order's `maxBytes`: the requests
- * in flight as the cap is met still land, so it stops [IN_FLIGHT_BYTES] short for each.
+ * in flight as the cap is met still land, so it stops [IN_FLIGHT_BYTES] short for each. MapLibre
+ * reports its bytes once per batch of 64 resources, so the cap is checked per batch, and a batch
+ * that lands past the stop point still holds.
  *
  * **The ambient cap.** MapLibre counts the offline regions against its ambient cache's cap and
  * never evicts them, so the cap is the saved streets' size and the kept streets' bytes together,
@@ -196,9 +198,16 @@ class KeptStreets(
         try {
             end = download(region, order, latest, report)
         } finally {
-            regions.restoreRequests()
             withContext(NonCancellable) {
-                region.setActive(false)
+                // MapLibre keeps up to 20 requests queued against the limit. Stop the download, then
+                // wait for MapLibre's cancels before raising it, so they never go at once, and every
+                // request of this keep is canceled or finished before its end is told.
+                try {
+                    region.setActive(false)
+                } finally {
+                    // Restored whether or not the stop went through, or the limit stays narrow.
+                    regions.restoreRequests()
+                }
                 // A good end holds only once the region is marked done.
                 end =
                     when (val ended = end) {
@@ -336,7 +345,10 @@ class KeptStreets(
     private val KeptRegion.done: Boolean get() = plan?.done == true
 
     private companion object {
-        /** The bytes one request in flight may still land once the cap is met. */
+        /**
+         * The bytes one request in flight may still land once the cap is met. MapLibre reports bytes
+         * per batch of 64 resources, so the keep sees the cap met only as a batch ends.
+         */
         const val IN_FLIGHT_BYTES = 512L * 1024
 
         val PROGRESS_EVERY = 500.milliseconds
