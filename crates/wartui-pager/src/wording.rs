@@ -654,6 +654,15 @@ pub const NOT_SIMULATED: &str = "could not start the simulator";
 /// Why a capture did not start when its file, or the loot it goes in, could not be made.
 pub const CAPTURE_NOT_CREATED: &str = "could not create the capture file";
 
+/// The Captures screen's title, and the reading screen's.
+pub const CAPTURES_TITLE: &str = "Captures";
+
+/// The reading screen's line while the captures are read.
+pub const CAPTURES_READING: &str = "reading the captures...";
+
+/// The reading screen's buttons.
+pub const CAPTURES_READING_HINT: &str = "B back";
+
 /// Why Captures did not open, or did not open again after a delete.
 pub const CAPTURES_UNREAD: &str = "could not read the captures";
 

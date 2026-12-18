@@ -108,6 +108,7 @@ The choice is not kept, since the device keeps no scan mode, so Home opens on St
 | Faults and notes | up and down: scroll | nothing | capture menu |
 | Stop confirm | nothing | stop | capture menu |
 | Summary | nothing | Captures | Home |
+| Reading the captures | nothing | nothing | Home |
 | Captures | move | row 1: upload every capture's new rows; rows 2 to 4: a delete, after a confirm; else the capture's actions | Home |
 | Capture actions | move | Upload, Export, Map, or Delete after a confirm | Captures, on the same row |
 | Delete confirm | up and down: the DB only, or with its export, when the capture has one | delete | back, saying `not deleted` |
@@ -528,9 +529,10 @@ after the app has gone.
 
 ## Uploading and exporting
 
-Captures is on Home, and on the Summary's A. Its first row uploads every capture's new rows; any
-other row opens that capture's actions, Upload and Export. The capture menu's Upload this capture
-sends the running capture.
+Captures is on Home, and on the Summary's A. It says `reading the captures...` while the loot is
+read, and B there goes Home. Its first row uploads every capture's new rows; any other row opens
+that capture's actions, Upload and Export. The capture menu's Upload this capture sends the running
+capture.
 
 The keys are read from the config file (`--config`) at each upload, so a change takes effect on
 the next one. They are not edited on the Pager. Put them under `[api-keys]`: `wdgwars`, and

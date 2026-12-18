@@ -131,6 +131,11 @@
 //! up, so a delete never meets one. The delete runs on a blocking thread, then the captures are
 //! read again and the notice says what went; on Captures a notice stays until A or B, so it is
 //! read. If the captures cannot be read again, Home's notice says what went and why.
+//!
+//! **The captures are read on a thread of their own** (`captures::spawn_read`, whose `//!` says
+//! why), which sends the list on a channel the loop reads beside the buttons. Opening Captures and
+//! a delete put a reading screen up until the list arrives; an upload's end reads them again behind
+//! the list. `UiState::captures_read` drops a read it no longer waits for.
 
 use std::ffi::OsString;
 use std::future::Future;
@@ -503,6 +508,9 @@ async fn run(
     let (reports_tx, mut reports) = mpsc::unbounded_channel();
     let mut upload = Upload::new(Endpoints::live(), reports_tx);
     let (exports_tx, mut exports) = mpsc::unbounded_channel();
+    // The captures' reads (`captures`' `//!`). One under way at exit is not waited for: it only
+    // reads, and its send fails once this is dropped.
+    let (reads_tx, mut reads) = mpsc::unbounded_channel();
     let mut ui = UiState::new();
     ui.pager_screen = screen;
     ui.pager_territories = territories;
@@ -669,9 +677,8 @@ async fn run(
                         }
                     }
                     Effect::OpenCaptures { cursor } => {
-                        if let Err(why) = reread(&mut ui, cursor).await {
-                            ui.home(Some(why));
-                        }
+                        let ticket = ui.read_captures(cursor, None);
+                        captures::spawn_read(PathBuf::from(LOOT_DIR), ticket, reads_tx.clone());
                     }
                     Effect::Delete { captures, exports, cursor } => {
                         // An upload reads its captures, and can outlive its screen. A canceled
@@ -700,11 +707,8 @@ async fn run(
                                 }
                             }
                         };
-                        match reread(&mut ui, cursor).await {
-                            Ok(()) => ui.say(said, None),
-                            // Home says what went and why the captures could not be read.
-                            Err(why) => ui.home(Some(format!("{said}; {why}"))),
-                        }
+                        let ticket = ui.read_captures(cursor, Some(said));
+                        captures::spawn_read(PathBuf::from(LOOT_DIR), ticket, reads_tx.clone());
                     }
                     Effect::Upload(target) => {
                         begin_upload(target, args, &phase, &mut upload, &mut ui);
@@ -840,15 +844,19 @@ async fn run(
                         let now_ms = view.as_ref().map(|view| view.now_ms);
                         ui.upload_ended(&failed, &unsent, now_ms);
                         // Left while sending, Captures may be up: each site's last upload is new.
-                        // A list that cannot be read stays up beside the notice, which says how
-                        // the upload ended; `reread` logs why.
-                        if let Screen::Captures { cursor, .. } = ui.screen {
-                            let _ = reread(&mut ui, cursor).await;
+                        if let Some(ticket) = ui.refresh_captures() {
+                            let dir = PathBuf::from(LOOT_DIR);
+                            captures::spawn_read(dir, ticket, reads_tx.clone());
                         }
                     }
                 }
             }
             Some(page) = exports.recv() => ui.exported(page),
+            Some((ticket, read)) = reads.recv() => {
+                if !ui.captures_read(ticket, read) {
+                    continue;
+                }
+            }
             () = sleep_until(hold_due), if hold_due.is_some() => {
                 match ui.on_tick(device.input_ms()) {
                     Effect::None => continue,
@@ -1466,27 +1474,6 @@ async fn remove_leftover_uploads() {
             }
         }
         Err(error) => tracing::warn!(%error, "removing leftover uploads"),
-    }
-}
-
-/// Read the captures and show them, the cursor on `cursor`.
-///
-/// # Errors
-/// Why they could not be read, for the caller to say; the screen is left as it was.
-async fn reread(ui: &mut UiState, cursor: usize) -> Result<(), String> {
-    match tokio::task::spawn_blocking(|| wartui_app::capture::rows(Path::new(LOOT_DIR))).await {
-        Ok(Ok(list)) => {
-            ui.captures(list, cursor);
-            Ok(())
-        }
-        Ok(Err(error)) => {
-            tracing::warn!(dir = LOOT_DIR, %error, "reading the captures");
-            Err(wording::CAPTURES_UNREAD.to_owned())
-        }
-        Err(error) => {
-            tracing::error!(%error, "reading the captures: the thread ended");
-            Err(wording::CAPTURES_UNREAD.to_owned())
-        }
     }
 }
 

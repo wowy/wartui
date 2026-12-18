@@ -623,6 +623,149 @@ fn ui_state_clamps_cursor_when_captures_are_shown() {
 }
 
 #[test]
+fn ui_state_shows_reading_screen_when_captures_are_opened() {
+    let mut ui = UiState::new();
+    let ticket = ui.read_captures(row_of(1), None);
+    assert_eq!(ui.screen, Screen::ReadingCaptures { cursor: row_of(1), ticket, said: None });
+    // Nothing but B does anything until the list is in.
+    for button in [Buttons::A, Buttons::UP, Buttons::DOWN, Buttons::LEFT, Buttons::RIGHT] {
+        assert_eq!(ui.on_button(button, None), Effect::None);
+    }
+}
+
+#[test]
+fn ui_state_shows_captures_at_cursor_when_their_read_arrives() {
+    let mut ui = UiState::new();
+    let ticket = ui.read_captures(row_of(1), None);
+    assert!(ui.captures_read(ticket, Ok(rows())));
+    assert_eq!(ui.screen, Screen::Captures { list: rows(), cursor: row_of(1) });
+    assert_eq!(ui.notice(None), None);
+}
+
+#[test]
+fn ui_state_ignores_captures_read_when_b_left_the_reading_screen() {
+    let mut ui = UiState::new();
+    let ticket = ui.read_captures(0, None);
+    assert_eq!(ui.on_button(Buttons::B, None), Effect::Home);
+    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Wifi });
+    assert!(!ui.captures_read(ticket, Ok(rows())));
+    assert!(!ui.captures_read(ticket, Err(wording::CAPTURES_UNREAD.to_owned())));
+    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Wifi });
+    assert_eq!(ui.notice(None), None);
+}
+
+#[test]
+fn ui_state_ignores_captures_read_when_its_ticket_is_stale() {
+    let mut ui = UiState::new();
+    let first = ui.read_captures(0, None);
+    let latest = ui.read_captures(row_of(1), Some("deleted 1 capture".to_owned()));
+    assert!(!ui.captures_read(first, Ok(Vec::new())));
+    assert!(!ui.captures_read(first, Err(wording::CAPTURES_UNREAD.to_owned())));
+    let said = Some("deleted 1 capture".to_owned());
+    let waiting = Screen::ReadingCaptures { cursor: row_of(1), ticket: latest, said };
+    assert_eq!(ui.screen, waiting);
+    assert!(ui.captures_read(latest, Ok(rows())));
+    assert_eq!(ui.screen, Screen::Captures { list: rows(), cursor: row_of(1) });
+}
+
+#[test]
+fn ui_state_goes_home_with_reason_when_captures_cannot_be_read() {
+    let mut ui = UiState::new();
+    let ticket = ui.read_captures(0, None);
+    assert!(ui.captures_read(ticket, Err(wording::CAPTURES_UNREAD.to_owned())));
+    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Wifi });
+    assert_eq!(ui.notice_in(None), Some((wording::CAPTURES_UNREAD, Tone::Fault)));
+}
+
+#[test]
+fn ui_state_goes_home_with_delete_said_first_when_captures_cannot_be_read_after_it() {
+    let mut ui =
+        UiState::at(Screen::ConfirmDelete { list: rows(), what: Deleting::Dbs, cursor: 0 });
+    let ticket = ui.read_captures(CAPTURES_DELETE_DBS, Some("deleted 2 captures".to_owned()));
+    assert!(ui.captures_read(ticket, Err(wording::CAPTURES_UNREAD.to_owned())));
+    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Wifi });
+    assert_eq!(ui.notice(None), Some("deleted 2 captures; could not read the captures"));
+}
+
+#[test]
+fn ui_state_says_what_delete_did_when_captures_are_read_after_it() {
+    let mut ui =
+        UiState::at(Screen::ConfirmDelete { list: rows(), what: Deleting::Dbs, cursor: 0 });
+    let ticket = ui.read_captures(CAPTURES_DELETE_DBS, Some("deleted 2 captures".to_owned()));
+    assert!(ui.captures_read(ticket, Ok(Vec::new())));
+    assert_eq!(ui.screen, Screen::Captures { list: Vec::new(), cursor: CAPTURES_DELETE_DBS });
+    assert_eq!(ui.notice(None), Some("deleted 2 captures"));
+}
+
+#[test]
+fn ui_state_refreshes_captures_keeping_cursor_and_notice_when_upload_ends_on_captures() {
+    let mut ui = UiState::at(Screen::Captures { list: rows(), cursor: row_of(1) });
+    ui.upload_ended(&[UploadSite::Wigle], &[], None);
+    let ticket = ui.refresh_captures().expect("Captures is up");
+    // The operator moves on while the read runs: the list keeps where they are.
+    assert_eq!(ui.on_button(Buttons::UP, None), Effect::Redraw);
+    let mut read = rows();
+    read[0].bytes = 1;
+    assert!(ui.captures_read(ticket, Ok(read.clone())));
+    assert_eq!(ui.screen, Screen::Captures { list: read, cursor: row_of(0) });
+    assert_eq!(ui.notice(None), Some("upload: WiGLE failed"));
+}
+
+#[test]
+fn ui_state_clamps_refreshed_cursor_when_captures_are_fewer() {
+    let mut ui = UiState::at(Screen::Captures { list: rows(), cursor: row_of(1) });
+    let ticket = ui.refresh_captures().expect("Captures is up");
+    let one = rows()[..1].to_vec();
+    assert!(ui.captures_read(ticket, Ok(one.clone())));
+    assert_eq!(ui.screen, Screen::Captures { list: one, cursor: row_of(0) });
+}
+
+#[test]
+fn ui_state_keeps_list_and_notice_when_refresh_cannot_read_captures() {
+    let mut ui = UiState::at(Screen::Captures { list: rows(), cursor: row_of(1) });
+    ui.upload_ended(&[], &[], None);
+    let ticket = ui.refresh_captures().expect("Captures is up");
+    assert!(!ui.captures_read(ticket, Err(wording::CAPTURES_UNREAD.to_owned())));
+    assert_eq!(ui.screen, Screen::Captures { list: rows(), cursor: row_of(1) });
+    assert_eq!(ui.notice(None), Some("upload finished"));
+}
+
+#[test]
+fn ui_state_asks_no_refresh_when_captures_are_not_up() {
+    let mut ui = UiState::new();
+    assert_eq!(ui.refresh_captures(), None);
+    let mut ui = UiState::at(Screen::CaptureActions { list: rows(), at: 0, cursor: 0 });
+    assert_eq!(ui.refresh_captures(), None);
+}
+
+#[test]
+fn ui_state_ignores_refresh_when_captures_were_left_before_it_arrived() {
+    let mut ui = UiState::at(Screen::Captures { list: rows(), cursor: row_of(1) });
+    let ticket = ui.refresh_captures().expect("Captures is up");
+    assert_eq!(ui.on_button(Buttons::A, None), Effect::Redraw);
+    let actions = Screen::CaptureActions { list: rows(), at: 1, cursor: 0 };
+    assert_eq!(ui.screen, actions);
+    assert!(!ui.captures_read(ticket, Ok(Vec::new())));
+    assert_eq!(ui.screen, actions);
+}
+
+#[test]
+fn ui_state_reads_again_when_upload_ends_on_the_reading_screen() {
+    let mut ui = UiState::new();
+    let said = Some("deleted 1 capture".to_owned());
+    let first = ui.read_captures(row_of(1), said.clone());
+    // The read under way may have missed the upload's end.
+    let again = ui.refresh_captures().expect("Captures is being read");
+    assert_ne!(again, first);
+    let waiting = Screen::ReadingCaptures { cursor: row_of(1), ticket: again, said };
+    assert_eq!(ui.screen, waiting);
+    assert!(!ui.captures_read(first, Ok(Vec::new())));
+    assert!(ui.captures_read(again, Ok(rows())));
+    assert_eq!(ui.screen, Screen::Captures { list: rows(), cursor: row_of(1) });
+    assert_eq!(ui.notice(None), Some("deleted 1 capture"));
+}
+
+#[test]
 fn ui_state_moves_cursor_within_captures_when_up_or_down_is_pressed() {
     let mut ui = UiState::at(Screen::Captures { list: rows(), cursor: 0 });
     assert_eq!(ui.on_button(Buttons::UP, None), Effect::None);
