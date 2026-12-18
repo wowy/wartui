@@ -86,6 +86,12 @@
 //! the device takes a new pairing only inside its pairing window, which its detail says. Neither
 //! closing the link nor a capture's stop touches it.
 //!
+//! **FORGET ALL PAIRINGS is heard to its end on the link it was sent over.** Over Bluetooth the
+//! device drops this phone, and the flow closes the link (`flow`'s `//!`), so the problem is set
+//! from the clear before the close: forget the device in Bluetooth settings, then pair again. Over
+//! USB or the simulator the link stays, and the first status with no bond says it is done. A
+//! close, an open or a stage that leaves `Idle` and `Summary` stops listening for either.
+//!
 //! **`ConnectUsb` lists the phone's ports before it changes anything.** The model carries no "a
 //! device is plugged in": whether one is, and whether the operator granted it, is the phone's to
 //! know and show. So with no port offered the notice says so, and the stage, a survey and a link
@@ -751,6 +757,9 @@ struct Core {
     connecting_to: Option<String>,
     /// The pairing window the device last reported, and when.
     pairing_anchor: Option<(PairingShown, Instant)>,
+    /// FORGET ALL PAIRINGS was sent over this link, and its end not yet heard: over Bluetooth the
+    /// device's drop, over USB or the simulator a status with no bond.
+    forgetting: Option<LinkOver>,
     /// Whether the receiver's sky is on screen.
     sky: bool,
     /// The capture running, or the last one.
@@ -903,6 +912,7 @@ impl Core {
             connect: ConnectModel::default(),
             connecting_to: None,
             pairing_anchor: None,
+            forgetting: None,
             sky: false,
             capture: None,
             summary: None,
@@ -1467,7 +1477,11 @@ impl Core {
         }
         let was_up = self.view.as_ref().map(|view| view.link.up);
         let (up, awaiting) = (view.link.up, view.awaiting_fix);
+        let bonds = view.bridge_status.map(|status| status.bonds);
         self.view = Some(view);
+        if self.forgot(was_up, up, bonds).await {
+            return;
+        }
         match (was_up, up) {
             (Some(true), false) => self.feed(Event::LinkDropped).await,
             (Some(false), true) => self.feed(Event::LinkBack).await,
@@ -1556,6 +1570,10 @@ impl Core {
             if before == At::Summary && at != At::Summary {
                 self.summary = None;
             }
+            // A clear's end is heard only between captures, on the link it was sent over.
+            if !matches!(at, At::Idle | At::Summary) {
+                self.forgetting = None;
+            }
             for effect in effects {
                 if let Some(next) = self.run(effect).await {
                     events.push_back(next);
@@ -1578,6 +1596,10 @@ impl Core {
             }
             Effect::PowerCycle { slot } => {
                 self.power_cycle(slot);
+                None
+            }
+            Effect::ForgetPairings => {
+                self.forget_pairings();
                 None
             }
             Effect::ShowSky(on) => {
@@ -1669,6 +1691,44 @@ impl Core {
         }
     }
 
+    /// Have the device forget every pairing it keeps, on the link held while it is up.
+    fn forget_pairings(&mut self) {
+        let up = self.view.as_ref().is_some_and(|view| view.link.up);
+        match (self.controls(), self.over) {
+            (Some(controls), Some(over)) if up => {
+                if controls.command(Command::ClearBonds).is_err() {
+                    self.say(TextLine::new(wording::ENGINE_BUSY, Tone::Warning));
+                } else {
+                    tracing::info!(?over, "forgetting every pairing the device keeps");
+                    self.forgetting = Some(over);
+                }
+            }
+            _ => self.say(TextLine::new(wording::LINK_DOWN, Tone::Warning)),
+        }
+    }
+
+    /// How FORGET ALL PAIRINGS ended, as `snapshot` reads it with the link `was_up` and `up` and
+    /// the device holding `bonds`. Over Bluetooth the device drops this phone, and the flow closes
+    /// the link, leaving the problem that says to forget the device (`flow`'s `//!`). Over USB or
+    /// the simulator the first status with no bond says it is done.
+    async fn forgot(&mut self, was_up: Option<bool>, up: bool, bonds: Option<u8>) -> bool {
+        match self.forgetting {
+            Some(LinkOver::Bluetooth) if was_up == Some(true) && !up => {
+                self.forgetting = None;
+                tracing::info!("the device dropped the link after forgetting every pairing");
+                self.connect.problem = self.problem(Cause::ForgotAll);
+                self.feed(Event::Forgot).await;
+                true
+            }
+            Some(LinkOver::Usb | LinkOver::Simulated) if bonds == Some(0) => {
+                self.forgetting = None;
+                self.say(TextLine::new(wording::FORGOTTEN_ALL, Tone::Ok));
+                false
+            }
+            Some(_) | None => false,
+        }
+    }
+
     /// Power-cycle the node in `slot`, when its card allows it and the link is up as it arrives.
     fn power_cycle(&mut self, slot: u8) {
         let Some(view) = &self.view else {
@@ -1707,6 +1767,7 @@ impl Core {
             flow::Opening::Usb | flow::Opening::Simulated { .. } => None,
         };
         self.pairing_anchor = None;
+        self.forgetting = None;
         self.opening = Some(opening.clone());
         self.incompatible = None;
         self.settings = match over {
@@ -1805,6 +1866,7 @@ impl Core {
         self.waiting = None;
         self.announced = None;
         self.pairing_anchor = None;
+        self.forgetting = None;
     }
 
     /// The link a stop gave back, logging what it wrote.

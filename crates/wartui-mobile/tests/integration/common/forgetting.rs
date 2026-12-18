@@ -68,6 +68,12 @@ impl Forgetting {
         self.dropped.send_replace(true);
     }
 
+    /// Drop the link as the device does once it forgets this phone's pairing: the phone still
+    /// holds its own.
+    pub fn drop_link(&self) {
+        self.dropped.send_replace(true);
+    }
+
     /// Fail every subscription from now on with `error`. Each connect then leaves the device's
     /// halves alone, so every retry fails the same way.
     pub fn fail_subscriptions(&self, error: RadioError) {

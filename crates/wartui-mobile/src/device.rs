@@ -35,6 +35,11 @@
 //! **An update locks pairing and each node's power-cycle**, saying it runs, as the flow refuses
 //! both while `Updating`.
 //!
+//! **FORGET ALL PAIRINGS is locked outside `Idle` and `Summary`** ([`BridgeCard::forget_lock`]),
+//! as the flow refuses it: over Bluetooth the clear ends this phone's link, and a capture's with
+//! it. It is offered over every link: over Bluetooth its confirm says the link ends and how to pair
+//! again.
+//!
 //! **The pairing window is offered only over USB or the simulator**
 //! ([`BridgeCard::pairing_offered`]). The device serves one Bluetooth central at a time and
 //! advertises to nobody while one is connected, so a phone linked over Bluetooth would open a
@@ -289,6 +294,13 @@ pub struct BridgeCard {
     /// Bluetooth the phone holds the device's one connection, and the device advertises to nobody
     /// else while it does, so the window would let nobody in.
     pub pairing_offered: bool,
+    /// Why `ForgetPairings` is locked, when it is: `an update is running`, `a scan is running`,
+    /// `link down`. `None` at `Idle` or `Summary` with the link up.
+    pub forget_lock: Option<TextLine>,
+    /// FORGET ALL PAIRINGS' confirm: the question, then what follows over the link held. Over
+    /// Bluetooth the device ends this phone's link, and the phone must forget the device to pair
+    /// again.
+    pub forget_confirm: Vec<TextLine>,
 }
 
 /// A node.
@@ -367,6 +379,9 @@ pub enum DeviceIntent {
     },
     /// Open the device's pairing window, so another phone or host can pair.
     OpenPairing,
+    /// Forget every pairing the device keeps: every phone and computer paired with it must pair
+    /// again.
+    ForgetPairings,
     /// Switch the node in `slot`, a [`NodeCard::slot`], off and on.
     PowerCycle {
         /// The node's slot byte.
@@ -399,6 +414,9 @@ pub(crate) enum Cause<'a> {
     Pairing,
     /// The subscription that waited on the pairing is through.
     Through,
+    /// The device dropped this phone's Bluetooth link after this phone had it forget every
+    /// pairing.
+    ForgotAll,
 }
 
 /// The Device tab at `stage`, over `over`, from `view`, the watch's or the capture's latest.
@@ -426,7 +444,7 @@ pub(crate) fn model(
     DeviceModel {
         connect: connect.clone(),
         bridge: view.and_then(|view| {
-            card(view, over.unwrap_or(LinkOver::Simulated), pairing, units, updating)
+            card(view, over.unwrap_or(LinkOver::Simulated), pairing, units, stage)
         }),
         slots,
         nodes: rows.into_iter().map(|row| node(row, slots, units, updating)).collect(),
@@ -584,15 +602,16 @@ pub(crate) fn retry_in_s(held_for: Option<Duration>) -> Option<u32> {
     held_for.map(|left| u32::try_from(left.as_millis().div_ceil(1000)).unwrap_or(u32::MAX))
 }
 
-/// The device card, once the view has a device.
+/// The device card at `stage`, once the view has a device.
 fn card(
     view: &View,
     over: LinkOver,
     pairing: Option<PairingShown>,
     units: Units,
-    updating: bool,
+    stage: Stage,
 ) -> Option<BridgeCard> {
     let bridge = view.bridge.as_ref()?;
+    let updating = stage == Stage::Updating;
     let status = view.bridge_status;
     let link = if view.link.up {
         TextLine::new(wording::device_link(over, view.link.host), Tone::Ok)
@@ -613,6 +632,17 @@ fn card(
         LinkOver::Usb | LinkOver::Simulated => true,
         LinkOver::Bluetooth => false,
     };
+    // As the flow refuses it: a clear ends a Bluetooth link, a capture's with it.
+    let forget_lock = match stage {
+        Stage::Updating => Some(update_words::UPDATE_RUNNING),
+        Stage::WaitingForFix | Stage::Scanning | Stage::Stopping => Some(wording::SCAN_RUNNING),
+        Stage::NoBridge | Stage::Connecting | Stage::Idle | Stage::Summary => {
+            (!view.link.up).then_some(wording::LINK_DOWN)
+        }
+    };
+    let forget_confirm = std::iter::once(TextLine::new(wording::FORGET_CONFIRM, Tone::Text))
+        .chain(wording::forget_follows(over).iter().map(|line| TextLine::new(*line, Tone::Warning)))
+        .collect();
     Some(BridgeCard {
         name: TextLine::new(wording::device_name(&bridge.mac_tail), Tone::Text),
         link,
@@ -631,6 +661,8 @@ fn card(
         pairing,
         pairing_lock,
         pairing_offered,
+        forget_lock: forget_lock.map(|why| TextLine::new(why, Tone::Hint)),
+        forget_confirm,
     })
 }
 
@@ -746,6 +778,11 @@ pub(crate) fn problem(
         Cause::NoneHeard => none_advertising(),
         Cause::Silent | Cause::Through => not_answering(over),
         Cause::Pairing => accept_pairing(),
+        Cause::ForgotAll => (
+            fault(wording::FORGOT),
+            vec![hint(wording::FORGOT_ALL_DETAIL)],
+            Remedy::ForgetInSystemSettings,
+        ),
     };
     Some(Problem { line, detail, remedy, bridge, over })
 }
@@ -1151,7 +1188,13 @@ mod tests {
             kinds.iter().map(|&kind| RadioError::new(kind, "the stack's words")).collect();
         let mut all: Vec<Cause<'_>> = ends.iter().map(Cause::NotReady).collect();
         all.extend(errors.iter().map(Cause::Survey));
-        all.extend([Cause::NoneHeard, Cause::Silent, Cause::Pairing, Cause::Through]);
+        all.extend([
+            Cause::NoneHeard,
+            Cause::Silent,
+            Cause::Pairing,
+            Cause::Through,
+            Cause::ForgotAll,
+        ]);
         for cause in all {
             let problem = problem(cause, None, None).expect("a problem");
             assert!(!problem.line.text.is_empty(), "{cause:?}");
@@ -1641,5 +1684,64 @@ mod tests {
         for stage in [Stage::NoBridge, Stage::Connecting, Stage::Idle, Stage::Summary] {
             assert_eq!(shown(stage, &view, None).disconnect_confirm, None, "{stage:?}");
         }
+    }
+
+    #[test]
+    fn device_model_locks_forget_with_a_reason_when_stage_or_link_allows_none() {
+        let mut snapshot = snapshot(NodeBoard::Carrier14, &[0]);
+        let lock = |stage, snapshot: &Snapshot| {
+            let card = shown(stage, &view(snapshot), None).bridge.expect("a device card");
+            card.forget_lock.map(|line| line.text)
+        };
+        for stage in [Stage::Idle, Stage::Summary] {
+            assert_eq!(lock(stage, &snapshot), None, "{stage:?}");
+        }
+        assert_eq!(lock(Stage::Updating, &snapshot).as_deref(), Some(update_words::UPDATE_RUNNING));
+        for stage in [Stage::WaitingForFix, Stage::Scanning, Stage::Stopping] {
+            assert_eq!(lock(stage, &snapshot).as_deref(), Some(wording::SCAN_RUNNING), "{stage:?}");
+        }
+        snapshot.link_up = false;
+        for stage in [Stage::Idle, Stage::Summary] {
+            assert_eq!(lock(stage, &snapshot).as_deref(), Some(wording::LINK_DOWN), "{stage:?}");
+        }
+    }
+
+    #[test]
+    fn device_model_words_forget_confirm_by_link_when_linked() {
+        // Over Bluetooth the device ends this phone's link, which says how to reconnect.
+        let bluetooth = card_over(LinkOver::Bluetooth).forget_confirm;
+        assert_eq!(
+            texts(&bluetooth),
+            [
+                "forget every pairing?",
+                "this phone's link will end. to reconnect, forget the device in Bluetooth \
+                 settings, then connect and accept the pairing request.",
+                "every other phone and computer must do the same.",
+            ]
+        );
+        let usb = card_over(LinkOver::Usb).forget_confirm;
+        assert_eq!(
+            texts(&usb),
+            [
+                "forget every pairing?",
+                "every phone and computer paired with this device, this one included, must \
+                 forget it in its Bluetooth settings and pair again.",
+            ]
+        );
+        assert_eq!(card_over(LinkOver::Simulated).forget_confirm, usb);
+        assert_eq!(bluetooth[0].tone, Tone::Text);
+        assert!(bluetooth[1..].iter().all(|line| line.tone == Tone::Warning));
+    }
+
+    #[test]
+    fn device_problem_says_forget_in_settings_when_device_dropped_phone_after_forget() {
+        let problem =
+            problem(Cause::ForgotAll, Some("96:C4".to_owned()), Some(LinkOver::Bluetooth))
+                .expect("a problem");
+        assert_eq!(problem.line, TextLine::new(wording::FORGOT, Tone::Fault));
+        assert_eq!(texts(&problem.detail), [wording::FORGOT_ALL_DETAIL]);
+        assert_eq!(problem.remedy, Remedy::ForgetInSystemSettings);
+        assert_eq!(problem.bridge.as_deref(), Some("96:C4"));
+        assert_eq!(problem.over, Some(LinkOver::Bluetooth));
     }
 }
