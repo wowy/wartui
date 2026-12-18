@@ -6,36 +6,39 @@
 use crate::common::{
     BOARDS, LONG_REASON, POISON, SIZES, every_fault, every_note, every_pair_failure,
     every_pair_step, fleet_of, heard, longest_view, on_usb, paired, searching, view, with_sky,
+    with_sources,
 };
 use wartui_app::capture::Deleted;
 use wartui_app::follow::Outcome;
 use wartui_app::ops::{NotReady, PairFailure};
 use wartui_app::settings::form::{Lock, Row};
-use wartui_app::settings::{Applied, Link, PagerScreen, SaveError, SettingsEdit};
+use wartui_app::settings::{Link, PagerScreen, PagerWifiMode};
 use wartui_app::territory::{AnswerError, FetchError};
 use wartui_app::upload::SiteError;
 use wartui_app::view::{
     Fault, LinkFault, LinkFaultKind, NodeStatus, Note, Planning, RateShown, ReceiverPort,
-    ReceiverStatus, ReceiverSummary, ReceiverView, View,
+    ReceiverStatus, ReceiverSummary, ReceiverView, SourceRow, View,
 };
 use wartui_bridge::pipe::RadioErrorKind;
 use wartui_bridge::reasons::{self, desktop_words_in, stack_words_in};
 use wartui_bridge::{DisconnectCause, TransportError};
 use wartui_core::engine::{NO_CARRIER, StopReason, WriteFailure, power_cycled_text};
+use wartui_core::record::{SourceId, SourceKind, SourceRadio};
+use wartui_core::source::SourceState;
 use wartui_core::space::{RESERVE, WARN};
 use wartui_core::territory::TerritoryError;
 use wartui_pager::fonts::Fonts;
 use wartui_pager::map::World;
 use wartui_pager::screen::{self, Item};
 use wartui_pager::territory::{Failure, Said};
-use wartui_pager::ui::{HomeItem, MapOf, MapScreen, PairPage, Screen, Seen, UiState, home_items};
+use wartui_pager::ui::{
+    Borrow, HomeItem, MapOf, MapScreen, PairPage, Screen, Seen, UiState, home_items,
+};
 use wartui_pager::wording;
 use wartui_proto::bus::{NodeBoard, Slot};
-use wartui_proto::fan::FanDuty;
 use wartui_proto::link::{BRIDGE_VERSION, End, PowerOutcome, Standing};
-use wartui_proto::plan::{ChannelPool, PlanSettings};
+use wartui_proto::plan::{ChannelSet, index_of};
 use wartui_proto::reset::ResetCause;
-use wartui_proto::sd::SdSpeed;
 
 /// Words for the Bluetooth link's parts, and a desktop's answers, that only a developer reads.
 const PARTS: [&str; 14] = [
@@ -205,6 +208,28 @@ fn wording_never_says_jargon_when_given_any_fault() {
     }
 }
 
+/// `channels` as a set.
+fn deaf_on(channels: &[u8]) -> ChannelSet {
+    let mut set = ChannelSet::empty();
+    for &channel in channels {
+        set.insert(index_of(channel).expect("in the table"));
+    }
+    set
+}
+
+#[test]
+fn wording_names_node_channels_and_remedy_when_node_is_deaf() {
+    let still = Fault::StillDeaf { node: "N10".to_owned(), channels: vec![48], cycled: true };
+    assert_eq!(
+        wording::fault(&still),
+        "N10 still deaf on 48 after a power-cycle: power-cycle it from its node screen"
+    );
+    let kept = Fault::StillDeaf { node: "N12".to_owned(), channels: vec![48, 64], cycled: false };
+    assert_eq!(wording::fault(&kept), "N12 deaf on 48, 64: power-cycle it from its node screen");
+    let cycled = Note::DeafCycled { node: "N10".to_owned(), channels: vec![48] };
+    assert_eq!(wording::note(&cycled), "N10 was deaf on 48; power-cycled");
+}
+
 #[test]
 fn wording_names_cause_and_rows_when_writes_fail() {
     let said = |rows, failure| wording::fault(&Fault::WriteFailed { rows, failure });
@@ -298,30 +323,16 @@ fn wording_never_says_jargon_when_given_any_settings_row_or_lock() {
     for screen in PagerScreen::ALL {
         assert_plain(wording::pager_screen(screen));
     }
+    assert_plain(wording::WIFI_ROW);
+    for mode in PagerWifiMode::ALL {
+        assert_plain(wording::wifi_mode(mode));
+    }
+    for on in [true, false] {
+        assert_plain(wording::on_off(on));
+    }
     let locks = [Lock::NoBridge, Lock::NoFan, Lock::EvenDeal, Lock::NoSlot];
     for lock in locks {
         assert_plain(wording::lock(lock));
-    }
-}
-
-#[test]
-fn wording_never_says_jargon_when_every_setting_is_applied() {
-    for on in [true, false] {
-        let edit = SettingsEdit {
-            pool: Some(ChannelPool::All),
-            planner: Some(PlanSettings::default()),
-            fan: Some(FanDuty::FULL),
-            wardrive_esp: Some(on),
-            sd_log: Some(on),
-            sd_speed: Some(SdSpeed::Mhz20),
-            gps_rate: Some(5),
-            ..SettingsEdit::default()
-        };
-        let applied =
-            Applied { remember: Some(on), wait_for_fix_moved: on, saved: Err(SaveError::Nowhere) };
-        for screen in PagerScreen::ALL {
-            assert_plain(&wording::applied(&edit, Some(screen), Some(on), Some(on), &applied));
-        }
     }
 }
 
@@ -334,12 +345,17 @@ fn wording_never_says_jargon_when_given_any_node_status_or_planning() {
         NodeStatus::NoHeartbeat,
         NodeStatus::OffBus,
         NodeStatus::Stale,
+        NodeStatus::Deaf { channels: deaf_on(&[48, 64]) },
         NodeStatus::Rebooted { times: 2 },
         NodeStatus::Alive,
     ];
     for status in statuses {
         assert_plain(&wording::status(status));
     }
+    assert_eq!(
+        wording::status(NodeStatus::Deaf { channels: deaf_on(&[48, 64]) }),
+        "deaf on 48, 64"
+    );
     let plannings = [
         Planning::Shares { held: 2, of: 3 },
         Planning::NoneUsable { alive: 2 },
@@ -355,6 +371,43 @@ fn wording_never_says_jargon_when_given_any_node_status_or_planning() {
     }
     assert_eq!(wording::status(NodeStatus::HostBehind), "newer firmware");
     assert_eq!(wording::status(NodeStatus::OffBus), "not found");
+}
+
+#[test]
+fn wording_never_says_jargon_when_given_any_source_in_any_state() {
+    let kinds = [SourceKind::Fleet, SourceKind::Pager, SourceKind::Phone, SourceKind::Sim];
+    let states = [
+        SourceState::Off,
+        SourceState::Running,
+        SourceState::Waiting,
+        SourceState::RadioOff,
+        SourceState::Refused,
+        SourceState::Absent,
+        SourceState::Silent,
+    ];
+    let row = |kind, radio, state| SourceRow {
+        id: SourceId(2),
+        kind,
+        radio,
+        state,
+        recorded: 1_204,
+        lost: 0,
+        has_bluetooth: false,
+    };
+    for kind in kinds {
+        for radio in [SourceRadio::Wifi, SourceRadio::Bluetooth] {
+            for state in states {
+                let line = wording::source_line(&row(kind, radio, state));
+                assert_plain(&line);
+                assert_eq!(wording::ascii(&line), line, "the atlas has every character");
+            }
+        }
+    }
+    let line = |radio, state| wording::source_line(&row(SourceKind::Pager, radio, state));
+    assert_eq!(line(SourceRadio::Wifi, SourceState::Running), "Pager Wi-Fi 1,204");
+    assert_eq!(line(SourceRadio::Bluetooth, SourceState::Refused), "Pager Bluetooth not allowed");
+    // The radio is named once.
+    assert_eq!(line(SourceRadio::Bluetooth, SourceState::RadioOff), "Pager Bluetooth radio off");
 }
 
 #[test]
@@ -395,15 +448,17 @@ fn screens_never_say_jargon_when_drawn_with_their_hints() {
         .iter()
         .flat_map(|&board| SIZES.iter().map(move |&n| view(&fleet_of(n, board))))
         .collect();
-    views.push(longest_view());
+    views.extend([longest_view(), view(&with_sources())]);
     for view in &views {
         let index = view.nodes.first().map_or(0, |node| node.slot.index);
         let slot = Slot::from_u8(index).expect("a slot");
         let screens = [
             Screen::Home { cursor: HomeItem::Wifi },
             Screen::Connecting,
-            Screen::Readying,
-            Screen::Returning,
+            Screen::Readying(Borrow::Bluetooth),
+            Screen::Readying(Borrow::Settings),
+            Screen::Returning(Borrow::Bluetooth),
+            Screen::Returning(Borrow::Settings),
             Screen::Pairing(PairPage::default()),
             Screen::Fleet { selected: index },
             Screen::Node { index },
@@ -529,7 +584,13 @@ fn bluetooth_wording_never_says_jargon_when_it_is_any_fixed_text() {
         wording::PINEAPD_LEFT,
         wording::ADAPTER_SETTING_LEFT,
         wording::ADAPTER_SLOW,
-        wording::ADAPTER_STILL_HELD,
+        wording::PINEAPD_BANDS_LEFT,
+        wording::SETTINGS_TITLE,
+        wording::SETTINGS_READYING,
+        wording::SETTINGS_RETURNING,
+        wording::SETTINGS_BUSY,
+        wording::SETTINGS_NOT_READY,
+        wording::SETTINGS_SLOW,
         wording::CONNECTING_BLUETOOTH,
         wording::PAIR_TITLE,
         wording::PAIR_AGAIN,
@@ -727,48 +788,48 @@ fn pairing_wording_leaves_out_stack_words_when_the_pagers_bluetooth_fails() {
 }
 
 #[test]
-fn wording_says_could_not_save_alone_when_the_settings_store_fails() {
-    let failed = || SaveError::Store(std::io::Error::other(POISON));
-    assert_eq!(wording::unsaved(&failed()), "; could not save");
-    let applied = Applied { remember: None, wait_for_fix_moved: false, saved: Err(failed()) };
-    let text = wording::applied(&SettingsEdit::default(), None, None, None, &applied);
-    assert_eq!(text, "settings applied; could not save");
+fn wording_is_plain_when_settings_are_opened_from_home_or_applied() {
+    assert_plain(wording::DEVICE_SETTINGS_ELSEWHERE);
+    for link in [Link::Usb, Link::Bluetooth] {
+        for &item in home_items(link) {
+            assert_plain(wording::home_item(item, link));
+        }
+    }
+    // Either Settings' notice. The save's error never reaches it: `steer` drops it, and the
+    // Pager's `ui_state` tests feed both Settings a poisoned store.
+    assert_eq!(wording::SETTINGS_SAVED, "settings applied and saved");
+    assert_eq!(wording::SETTINGS_NOT_SAVED, "settings applied, not saved");
+    for text in [wording::SETTINGS_SAVED, wording::SETTINGS_NOT_SAVED] {
+        assert_plain(text);
+    }
+    // An apply that turns wardrive esp on says what it costs, saved or not.
+    for (saved, said) in [
+        (true, "settings applied and saved; open to any phone in range"),
+        (false, "settings applied, not saved; open to any phone in range"),
+    ] {
+        assert_eq!(wording::settings_notice(saved, true), said);
+        assert_plain(&wording::settings_notice(saved, true));
+        let short = if saved { wording::SETTINGS_SAVED } else { wording::SETTINGS_NOT_SAVED };
+        assert_eq!(wording::settings_notice(saved, false), short);
+    }
 }
 
 #[test]
-fn wording_names_territories_when_the_row_moves() {
-    let applied =
-        Applied { remember: None, wait_for_fix_moved: false, saved: Ok("wartui.toml".to_owned()) };
-    let edit = SettingsEdit::default();
-    assert_eq!(
-        wording::applied(&edit, None, Some(false), None, &applied),
-        "settings applied; territories off; saved to wartui.toml"
-    );
-    assert_eq!(
-        wording::applied(&edit, None, Some(true), None, &applied),
-        "settings applied; territories on; saved to wartui.toml"
-    );
-    assert_eq!(
-        wording::applied(&edit, None, None, None, &applied),
-        "settings applied; saved to wartui.toml"
-    );
+fn wording_is_plain_when_territories_row_is_shown() {
     assert_plain(wording::TERRITORIES_ROW);
+    assert_eq!((wording::territories(true), wording::territories(false)), ("on", "off"));
+    for on in [true, false] {
+        assert_plain(wording::territories(on));
+    }
 }
 
 #[test]
-fn wording_names_streets_when_the_row_moves() {
-    let applied =
-        Applied { remember: None, wait_for_fix_moved: false, saved: Ok("wartui.toml".to_owned()) };
-    let edit = SettingsEdit::default();
-    assert_eq!(
-        wording::applied(&edit, None, None, Some(false), &applied),
-        "settings applied; streets off; saved to wartui.toml"
-    );
-    assert_eq!(
-        wording::applied(&edit, None, Some(true), Some(true), &applied),
-        "settings applied; territories on; streets on; saved to wartui.toml"
-    );
+fn wording_is_plain_when_streets_row_is_shown() {
     assert_plain(wording::STREETS_ROW);
+    assert_eq!((wording::streets(true), wording::streets(false)), ("on", "off"));
+    for on in [true, false] {
+        assert_plain(wording::streets(on));
+    }
 }
 
 #[test]

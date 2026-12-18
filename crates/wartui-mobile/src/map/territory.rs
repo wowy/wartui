@@ -72,25 +72,23 @@
 //! **KEEP FOR OFFLINE shares the one slot.** A keep needs no map view and no zoom: it asks with the
 //! overlay on and a key set, around `here`. The operator starts it with the keep-for-offline box's
 //! REFRESH, around the phone's position at the press, so pressing again elsewhere refreshes around
-//! the new position. With no position at the press it waits for one, for [`KEEP_LOCATE_FOR`],
-//! wanting the phone's location meanwhile: the press may come before the location permission is
-//! answered or before the first fix, and a line that only says to try again cannot tell the
-//! operator that location is off. Its line says why the phone gives no position, when the phone
-//! says. It holds no slot while it waits. It fetches only tiles older than one grid rebuild, so
-//! REFRESH and keeping are one action. A keep asked for while a view's job runs waits, and starts
-//! as that job reports, before the view's next plan; while a keep runs, no view's plan starts, and
-//! when it reports the view plans again, since its commits may have stored the view's tiles. The
-//! keep is one job for the whole circle ([`keep`]): it plans once and fetches each region in turn,
-//! saying how many it plans and when each commits, so the progress and the revision move with each
-//! commit. Each fetch passes the whole circle to the trim as `keep`, so a later region never evicts
-//! an earlier one. A failure ends it and says why, holds no view's request and is not retried; what
-//! landed stays. CANCEL, the overlay turned off, a key change and shutdown cancel it, and a
-//! canceled keep's failure reads as the cancel, as a view's does. Off forgets how it ended. A
-//! canceled keep reads as ended at once, but holds the slot until its job next reads the cancel,
-//! which may be a response away. A KEEP asked for meanwhile is queued behind it, so the press is
-//! not lost, and starts as it reports, its ending untold. A later KEEP replaces the queued one.
-//! CANCEL, off and shutdown drop it; a key change keeps it, to run with the new key, unless the key
-//! was cleared.
+//! the new position. With no position at the press it waits for one, as the streets' keep does
+//! ([`locate`](super::locate) gives the reasons), wanting the phone's location meanwhile. Its line
+//! says why the phone gives no position, when the phone says. It holds no slot while it waits. It
+//! fetches only tiles older than one grid rebuild, so REFRESH and keeping are one action. A keep
+//! asked for while a view's job runs waits, and starts as that job reports, before the view's next
+//! plan; while a keep runs, no view's plan starts, and when it reports the view plans again, since
+//! its commits may have stored the view's tiles. The keep is one job for the whole circle
+//! ([`keep`]): it plans once and fetches each region in turn, saying how many it plans and when
+//! each commits, so the progress and the revision move with each commit. Each fetch passes the
+//! whole circle to the trim as `keep`, so a later region never evicts an earlier one. A failure
+//! ends it and says why, holds no view's request and is not retried; what landed stays. CANCEL, the
+//! overlay turned off, a key change and shutdown cancel it, and a canceled keep's failure reads as
+//! the cancel, as a view's does. Off forgets how it ended. A canceled keep reads as ended at once,
+//! but holds the slot until its job next reads the cancel, which may be a response away. A KEEP
+//! asked for meanwhile is queued behind it, so the press is not lost, and starts as it reports, its
+//! ending untold. A later KEEP replaces the queued one. CANCEL, off and shutdown drop it; a key
+//! change keeps it, to run with the new key, unless the key was cleared.
 //!
 //! **What the file holds is read at start and as each job ends**, so the model words it before any
 //! fetch: the cells and the oldest tile's age.
@@ -116,6 +114,9 @@ use wartui_app::territory::{
 use wartui_core::feed::FeedLoss;
 use wartui_core::territory::{Bounds, CellsIn, Held, Reader, Region, Territories, Tile, ViewIn};
 
+#[cfg(test)]
+use super::locate::KEEP_LOCATE_FOR;
+use super::locate::Locating;
 use crate::model::{TextLine, Tone};
 use crate::settings::{Distance, Units};
 use crate::wording::map as words;
@@ -129,11 +130,6 @@ pub const SETTLE: Duration = Duration::from_secs(1);
 /// failure, or CANCEL, holds automatic requests: the Pager's too, so both live in
 /// `wartui_app::territory`.
 pub use wartui_app::territory::{FAILED_HOLD, REPLAN_EVERY};
-
-/// How long a keep asked for with no position waits for one. It ends at all because the operator
-/// may be where the phone never places itself, and the phone's location should not stay wanted
-/// for nothing. [`words::KEEP_NO_POSITION`] names it.
-pub const KEEP_LOCATE_FOR: Duration = Duration::from_secs(120);
 
 /// The lowest zoom the overlay asks, reads and draws at: [`MIN_ZOOM`], below which the site sends
 /// no cells. Frames stay smooth there on every phone and tablet benched, and the slowest draws a
@@ -701,26 +697,10 @@ struct KeepOrder {
     label: String,
 }
 
-/// A keep waiting for a position. It holds none.
-struct Locating {
-    radius: KeepRadius,
-    distance: Distance,
-    /// When it was asked for.
-    since: Instant,
-    /// Why the phone's location gives no fix, as last read.
-    loss: Option<FeedLoss>,
-}
-
-impl Locating {
-    /// Its keep around `lat`, `lon`.
-    fn order(&self, lat: f64, lon: f64) -> KeepOrder {
-        let meters = self.radius.meters(self.distance);
-        KeepOrder { lat, lon, meters, label: words::keep_radius(self.radius, self.distance) }
-    }
-
-    /// Its progress: none yet, worded with the loss.
-    fn progress(&self) -> KeepProgress {
-        KeepProgress { on: 0, of: 0, line: words::keep_locating(self.loss) }
+impl KeepOrder {
+    /// `locating`'s keep around `lat`, `lon`.
+    fn around(locating: &Locating, lat: f64, lon: f64) -> Self {
+        Self { lat, lon, meters: locating.meters(), label: locating.label() }
     }
 }
 
@@ -965,9 +945,9 @@ impl Overlay {
             Keep::Locating(_) | Keep::Waiting(_) | Keep::Running(_) => return None,
         }
         self.keep_told = None;
-        let locating = Locating { radius, distance, since: now, loss: None };
-        let next = match placed(here, radius.meters(distance)) {
-            Some((lat, lon)) => Next::Order(locating.order(lat, lon)),
+        let locating = Locating::new(radius, distance, now);
+        let next = match placed(here, locating.meters()) {
+            Some((lat, lon)) => Next::Order(KeepOrder::around(&locating, lat, lon)),
             None => Next::Locating(locating),
         };
         self.queue_keep(next, now)
@@ -975,8 +955,9 @@ impl Overlay {
 
     /// While a keep waits for a position: `here`, the position now, and `loss`, why the phone's
     /// location gives none. A position starts the keep around it, as [`Self::keep`] would; with
-    /// none the keep words `loss`, and ends once [`KEEP_LOCATE_FOR`] has passed since it was asked
-    /// for. Returns the job to start.
+    /// none the keep words `loss`, and ends once
+    /// [`KEEP_LOCATE_FOR`](super::locate::KEEP_LOCATE_FOR) has passed since it was asked for.
+    /// Returns the job to start.
     pub(crate) fn located(
         &mut self,
         here: Option<(f64, f64)>,
@@ -988,12 +969,11 @@ impl Overlay {
             Keep::Running(Keeping { next: Some(Next::Locating(locating)), .. }) => locating,
             _ => return None,
         };
-        if let Some((lat, lon)) = placed(here, locating.radius.meters(locating.distance)) {
-            let order = locating.order(lat, lon);
+        if let Some((lat, lon)) = placed(here, locating.meters()) {
+            let order = KeepOrder::around(locating, lat, lon);
             return self.queue_keep(Next::Order(order), now);
         }
-        if now.duration_since(locating.since) < KEEP_LOCATE_FOR {
-            locating.loss = loss;
+        if locating.waits(loss, now) {
             return None;
         }
         match &mut self.keep {

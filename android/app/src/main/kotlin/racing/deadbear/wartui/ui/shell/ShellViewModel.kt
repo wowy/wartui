@@ -16,19 +16,26 @@ import racing.deadbear.wartui.appcore.AppCore
 import racing.deadbear.wartui.core.AppModel
 import racing.deadbear.wartui.core.Notice
 import racing.deadbear.wartui.core.TextLine
+import racing.deadbear.wartui.platform.permissions.BluetoothPrompter
 import racing.deadbear.wartui.platform.permissions.LocationPrompter
+import racing.deadbear.wartui.platform.permissions.NotificationPrompter
 import racing.deadbear.wartui.ui.kit.Tab
 
 /**
  * What the shell draws on every tab: the link's line, the notice while the core holds one and the
- * operator has not dismissed it, and the Settings tab's mark while it has edits staged ([settingsDirty]), which leaving the tab
- * keeps.
+ * operator has not dismissed it, the Settings tab's mark while it has edits staged
+ * ([settingsDirty]), which leaving the tab keeps, and the message saying why location,
+ * notifications or Bluetooth are asked while it is up ([explainingLocation],
+ * [explainingNotifications], [explainingBluetooth]).
  */
 @Immutable
 data class ShellUiState(
     val link: TextLine,
     val notice: Notice?,
     val settingsDirty: Boolean,
+    val explainingLocation: Boolean,
+    val explainingNotifications: Boolean,
+    val explainingBluetooth: Boolean,
 )
 
 /**
@@ -39,10 +46,17 @@ data class ShellUiState(
  *
  * A tab opened from outside the shell, as the capture's notification opens Scan, waits in
  * [requested] until the shell has shown it.
+ *
+ * The messages saying why location, notifications and Bluetooth are asked are [prompter]'s,
+ * [notifications]' and [bluetooth]'s. The shell only hosts them, so each shows on whichever tab
+ * asked: Start, the Map tab and REFRESH ask for location, Start and UPDATE for notifications, and
+ * the Device tab's FIND DEVICES, a tap on a device and TRY AGAIN for Bluetooth.
  */
 class ShellViewModel(
     core: AppCore,
     private val prompter: LocationPrompter,
+    private val notifications: NotificationPrompter,
+    private val bluetooth: BluetoothPrompter,
 ) : ViewModel() {
     /** The tab the app opens on, decided once: Device with no device up, else Scan. */
     val startTab: Tab = if (core.models.value.link.up) Tab.Scan else Tab.Device
@@ -51,8 +65,18 @@ class ShellViewModel(
     private val dismissed = MutableStateFlow<ULong?>(null)
 
     val uiState: StateFlow<ShellUiState> =
-        combine(core.models, dismissed, ::shellUiState)
-            .stateIn(viewModelScope, SharingStarted.Eagerly, shellUiState(core.models.value, null))
+        combine(core.models, dismissed, prompter.explaining, notifications.explaining, bluetooth.explaining, ::shellUiState)
+            .stateIn(
+                viewModelScope,
+                SharingStarted.Eagerly,
+                shellUiState(
+                    core.models.value,
+                    null,
+                    prompter.explaining.value,
+                    notifications.explaining.value,
+                    bluetooth.explaining.value,
+                ),
+            )
 
     init {
         // Forgotten once the core's notice clears or changes, so the next notice shows.
@@ -69,7 +93,10 @@ class ShellViewModel(
     /** The tab to show next, or null. The shell shows it, then calls [shown]. */
     val requested: StateFlow<Tab?> = shownNext
 
-    /** The operator opened [tab]. The map places the phone on it, so opening it asks for location. */
+    /**
+     * The operator opened [tab]. The map places the phone on it, so opening it asks for location.
+     * The map opens whatever the answer.
+     */
     fun opened(tab: Tab) {
         when (tab) {
             Tab.Map -> viewModelScope.launch { prompter.onAction() }
@@ -94,13 +121,46 @@ class ShellViewModel(
     fun dismissNotice() {
         dismissed.value = uiState.value.notice?.id
     }
+
+    /** CONTINUE on location's message saying why: Android's dialog follows. */
+    fun continueLocation() = prompter.proceed()
+
+    /** NO THANKS on location's message saying why: it stays down until Settings shows it again. */
+    fun noThanksLocation() = prompter.noThanks()
+
+    /** Location's message swiped away, closed with back or tapped outside: no answer. */
+    fun dismissLocation() = prompter.dismissed()
+
+    /** CONTINUE on notifications' message saying why: Android's dialog follows. */
+    fun continueNotifications() = notifications.proceed()
+
+    /** NO THANKS on notifications' message saying why: it stays down until Settings shows it again. */
+    fun noThanksNotifications() = notifications.noThanks()
+
+    /** Notifications' message swiped away, closed with back or tapped outside: no answer. */
+    fun dismissNotifications() = notifications.dismissed()
+
+    /** CONTINUE on Bluetooth's message saying why: Android's dialog follows. */
+    fun continueBluetooth() = bluetooth.proceed()
+
+    /** NO THANKS on Bluetooth's message saying why: it stays down until Settings shows it again. */
+    fun noThanksBluetooth() = bluetooth.noThanks()
+
+    /** Bluetooth's message swiped away, closed with back or tapped outside: no answer. */
+    fun dismissBluetooth() = bluetooth.dismissed()
 }
 
 private fun shellUiState(
     model: AppModel,
     dismissed: ULong?,
+    explainingLocation: Boolean,
+    explainingNotifications: Boolean,
+    explainingBluetooth: Boolean,
 ) = ShellUiState(
     link = model.link.line,
     notice = model.notice?.takeIf { it.id != dismissed },
     settingsDirty = model.settings.dirty,
+    explainingLocation = explainingLocation,
+    explainingNotifications = explainingNotifications,
+    explainingBluetooth = explainingBluetooth,
 )

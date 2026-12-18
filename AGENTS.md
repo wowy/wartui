@@ -250,7 +250,7 @@ its `paths` name the files.
 | Updates | images on trial, `update-device`, `update-nodes`, release asset names | `.claude/rules/updates.md` |
 | Firmware | the P4's cores, SD log and I2C, a node's radio, resets | `.claude/rules/firmware.md` |
 | Held dependencies | `trouble-host`, the `esp-radio` set, `colorgrad` | `.claude/rules/dependencies.md` |
-| The Pager | its Bluetooth adapter | `.claude/rules/pager.md` |
+| The Pager | what a capture borrows from it, and its Wi-Fi source | `.claude/rules/pager.md` |
 | Sighting sources | a phone's or the Pager's radios as sources: the feed, deduplication, the store's shape | `.claude/rules/sources.md` |
 | Operator text | how a failure is worded on each front end, and where an error's own text goes | `.claude/rules/operator-text.md` |
 

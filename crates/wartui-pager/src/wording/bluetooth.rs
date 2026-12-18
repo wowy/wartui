@@ -1,4 +1,6 @@
-//! The Bluetooth link's wording: the adapter, the pairing, and why the link is down.
+//! The Bluetooth link's wording: the adapter, the pairing, and why the link is down. What a USB
+//! capture borrows through the adapter's helper, `pineapd`'s settings alone, is worded here too,
+//! beside the adapter's, without naming Bluetooth.
 //!
 //! The transport's texts for a named cause name a desktop's command line and a PC, so each such
 //! failure is worded here by its cause, for an operator with six buttons. A failure the transport
@@ -46,15 +48,38 @@ pub const ADAPTER_SETTING_LEFT: &str = "the Pager's own Bluetooth may stay off, 
 pub const ADAPTER_SLOW: &str =
     "the Pager's Bluetooth is still being given back: if it stays off, reboot the Pager";
 
-/// A USB capture was asked for while a helper still has the adapter, and the GPS with it.
-pub const ADAPTER_STILL_HELD: &str =
-    "the Pager's Bluetooth and GPS are still being given back: try again in a few seconds";
-
 /// The adapter may not have been given back.
 pub const ADAPTER_LEFT: &str = "the Pager's own Bluetooth may be off: a reboot restores it";
 
 /// The adapter was given back, and the GPS of `pineapd`, held for the capture too, may not be.
 pub const PINEAPD_LEFT: &str = "the Pager's own GPS may be off: a reboot restores it";
+
+/// The bands of `pineapd`'s 6 GHz radio, narrowed for the capture, may not be back, and a reboot
+/// may not undo that.
+pub const PINEAPD_BANDS_LEFT: &str = "the Pager's own Wi-Fi may stay on 6 GHz alone, even after \
+    a reboot: wartui's Pager manual says how to restore it";
+
+/// The title of the screens that get the Pager ready for a USB capture or Map on Home, and give
+/// its settings back.
+pub const SETTINGS_TITLE: &str = "Pager";
+
+/// While a USB capture's or Map on Home's settings are being taken.
+pub const SETTINGS_READYING: &str = "getting the Pager ready...";
+
+/// While a capture's or Map on Home's settings with no Bluetooth are being given back, or whatever
+/// an earlier run left.
+pub const SETTINGS_RETURNING: &str = "giving the Pager's settings back...";
+
+/// Another wartui holds what a USB capture or Map on Home borrows.
+pub const SETTINGS_BUSY: &str =
+    "another wartui is changing the Pager's settings: try again once it has ended";
+
+/// What a USB capture or Map on Home borrows could not be taken. What was changed is undone.
+pub const SETTINGS_NOT_READY: &str = "the Pager did not get ready: try again, or reboot the Pager";
+
+/// The settings are being given back still, past the time that takes.
+pub const SETTINGS_SLOW: &str =
+    "the Pager's settings are still being given back: if its GPS stays off, reboot the Pager";
 
 /// The Connecting screen's line over Bluetooth while no device has answered, and the pairing
 /// screen's first.

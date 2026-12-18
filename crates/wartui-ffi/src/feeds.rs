@@ -7,6 +7,12 @@
 //! `wartui_core::position::DEFAULT_MAX_AGE`, the position chain's.
 //!
 //! [`HealthFeed`] holds the host's latest health reading, which every capture row records.
+//!
+//! [`WifiFeed`] is the phone's Wi-Fi scanner as a capture's source, over the app core's
+//! `PhoneWifi`, which installs a fresh feed per capture (`wartui_mobile::source`). The phone pushes
+//! a scan's results whether or not a capture runs, and scans while [`WifiFeed::scanning`] says so.
+//! Security crosses as the node's `AuthMode` ladder ([`WifiSecurity`]), never the platform's string,
+//! and a state as [`SourceReport`], which has no `Silent`: only the runtime gives that.
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -15,6 +21,9 @@ use wartui_core::feed::{FeedLoss, FeedView, FixFeed, LocationFix, MAX_ACCURACY_M
 use wartui_core::health::Health;
 use wartui_core::position::DEFAULT_MAX_AGE;
 use wartui_core::runtime::now;
+use wartui_core::source::{REPORT_EVERY, SourceState};
+use wartui_mobile::source::{self, PhoneWifi, Tally};
+use wartui_proto::bus::Security;
 
 /// One fix from the platform's location services.
 #[uniffi::remote(Record)]
@@ -198,9 +207,231 @@ impl HealthFeed {
     }
 }
 
+/// One access point the phone's Wi-Fi scanner heard. Kotlin's and Swift's generated text of one
+/// prints its BSSID and SSID, so a log never holds one.
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct WifiResult {
+    /// Its BSSID, `aa:bb:cc:dd:ee:ff` in either case. One that is no address is counted invalid.
+    pub bssid: String,
+    /// Its SSID's bytes, empty when hidden.
+    pub ssid: Vec<u8>,
+    /// Its security, mapped from the platform's description onto the node's ladder.
+    pub security: WifiSecurity,
+    /// The center frequency it was heard on, in MHz. One in no Wi-Fi band is counted invalid.
+    pub freq_mhz: u32,
+    /// Its signal strength, in dBm.
+    pub rssi: i32,
+    /// When it was last heard, in Unix milliseconds on this device's clock: the wall clock less
+    /// the result's age on the monotonic clock.
+    pub heard_at_ms: i64,
+    /// The roaming consortium element's body, verbatim, when it sent one.
+    pub rcoi: Option<Vec<u8>>,
+}
+
+impl std::fmt::Debug for WifiResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The BSSID and the SSID name a real network, so no log holds either.
+        f.debug_struct("WifiResult")
+            .field("freq_mhz", &self.freq_mhz)
+            .field("rssi", &self.rssi)
+            .field("heard_at_ms", &self.heard_at_ms)
+            .finish_non_exhaustive()
+    }
+}
+
+impl From<WifiResult> for source::WifiResult {
+    fn from(result: WifiResult) -> Self {
+        let WifiResult { bssid, ssid, security, freq_mhz, rssi, heard_at_ms, rcoi } = result;
+        Self { bssid, ssid, security: security.into(), freq_mhz, rssi, heard_at_ms, rcoi }
+    }
+}
+
+/// An access point's security, as the node's `AuthMode` ladder names it. A mode the ladder lacks,
+/// such as OWE, is `Undefined`, as the node gives it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum WifiSecurity {
+    Open,
+    Wep,
+    WpaPsk,
+    Wpa2Psk,
+    WpaWpa2Psk,
+    /// `[WPA2]`: WPA2 Enterprise, as the node names it.
+    Wpa2Enterprise,
+    Wpa3Psk,
+    Wpa2Wpa3Psk,
+    WapiPsk,
+    Undefined,
+}
+
+impl From<WifiSecurity> for Security {
+    fn from(security: WifiSecurity) -> Self {
+        match security {
+            WifiSecurity::Open => Self::Open,
+            WifiSecurity::Wep => Self::Wep,
+            WifiSecurity::WpaPsk => Self::WpaPsk,
+            WifiSecurity::Wpa2Psk => Self::Wpa2Psk,
+            WifiSecurity::WpaWpa2Psk => Self::WpaWpa2Psk,
+            WifiSecurity::Wpa2Enterprise => Self::Wpa2Enterprise,
+            WifiSecurity::Wpa3Psk => Self::Wpa3Psk,
+            WifiSecurity::Wpa2Wpa3Psk => Self::Wpa2Wpa3Psk,
+            WifiSecurity::WapiPsk => Self::WapiPsk,
+            WifiSecurity::Undefined => Self::Undefined,
+        }
+    }
+}
+
+/// What the phone's scanner says it is doing. Report each change, and again at least every
+/// [`source_report_every_ms`]: a source silent for three times that is taken as stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum SourceReport {
+    /// The operator has not turned it on, or the capture does not want it.
+    Off,
+    /// Its scans deliver results.
+    Running,
+    /// Android held a scan back, as it does one asked for too often.
+    Waiting,
+    /// Wi-Fi or its scanning, or location services, is switched off, or a scan fails to start.
+    RadioOff,
+    /// Precise location is not granted, so the phone gives no results.
+    Refused,
+    /// The phone has no Wi-Fi.
+    Absent,
+}
+
+impl From<SourceReport> for SourceState {
+    fn from(report: SourceReport) -> Self {
+        match report {
+            SourceReport::Off => Self::Off,
+            SourceReport::Running => Self::Running,
+            SourceReport::Waiting => Self::Waiting,
+            SourceReport::RadioOff => Self::RadioOff,
+            SourceReport::Refused => Self::Refused,
+            SourceReport::Absent => Self::Absent,
+        }
+    }
+}
+
+/// What [`WifiFeed::push`] did with a scan's results.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct WifiTally {
+    /// Queued for the capture.
+    pub taken: u32,
+    /// Older than the feed's limit already, so refused.
+    pub stale: u32,
+    /// The feed was full, so dropped.
+    pub full: u32,
+    /// A BSSID that is no address, or a frequency in no Wi-Fi band.
+    pub invalid: u32,
+}
+
+impl From<Tally> for WifiTally {
+    fn from(tally: Tally) -> Self {
+        let Tally { taken, stale, full, invalid } = tally;
+        Self { taken, stale, full, invalid }
+    }
+}
+
+/// The longest the phone's scanner goes without reporting its state, in milliseconds
+/// (`wartui_core::source::REPORT_EVERY`).
+#[uniffi::export]
+#[must_use]
+pub fn source_report_every_ms() -> u64 {
+    u64::try_from(REPORT_EVERY.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// The phone's Wi-Fi scanner, as a capture's source. Results pushed while no capture runs are
+/// dropped.
+#[derive(Debug, uniffi::Object)]
+pub struct WifiFeed {
+    wifi: PhoneWifi,
+}
+
+#[uniffi::export]
+impl WifiFeed {
+    /// The scanner of a phone called `name`, its model, that hears `capabilities`, its bands
+    /// (`2.4 5 6 GHz`). Both go into each capture's source row.
+    #[uniffi::constructor]
+    #[must_use]
+    pub fn new(name: String, capabilities: String) -> Arc<Self> {
+        Arc::new(Self { wifi: PhoneWifi::new(name, capabilities) })
+    }
+
+    /// One scan's results, as they arrive. The tally says what became of them; all zero while no
+    /// capture runs.
+    pub fn push(&self, results: Vec<WifiResult>) -> WifiTally {
+        self.wifi.push(results.into_iter().map(Into::into), now().unix_ms).into()
+    }
+
+    /// What the scanner is doing.
+    pub fn report(&self, state: SourceReport) {
+        self.wifi.report(state.into());
+    }
+
+    /// Whether the running capture wants the scanner scanning.
+    #[must_use]
+    pub fn scanning(&self) -> bool {
+        self.wifi.scanning()
+    }
+
+    /// Waits until `scanning` differs from `was`, and returns it.
+    pub async fn next_scanning(&self, was: bool) -> bool {
+        self.wifi.next_scanning(was).await
+    }
+}
+
+impl WifiFeed {
+    /// The scanner, for the app core.
+    pub(crate) fn wifi(&self) -> PhoneWifi {
+        self.wifi.clone()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wartui_core::source::Sighting;
+
+    #[test]
+    fn wifi_security_maps_onto_node_security_when_any_variant_is_given() {
+        let cases = [
+            (WifiSecurity::Open, Security::Open),
+            (WifiSecurity::Wep, Security::Wep),
+            (WifiSecurity::WpaPsk, Security::WpaPsk),
+            (WifiSecurity::Wpa2Psk, Security::Wpa2Psk),
+            (WifiSecurity::WpaWpa2Psk, Security::WpaWpa2Psk),
+            (WifiSecurity::Wpa2Enterprise, Security::Wpa2Enterprise),
+            (WifiSecurity::Wpa3Psk, Security::Wpa3Psk),
+            (WifiSecurity::Wpa2Wpa3Psk, Security::Wpa2Wpa3Psk),
+            (WifiSecurity::WapiPsk, Security::WapiPsk),
+            (WifiSecurity::Undefined, Security::Undefined),
+        ];
+        for (given, node) in cases {
+            assert_eq!(Security::from(given), node, "{given:?}");
+        }
+    }
+
+    #[test]
+    fn wifi_feed_pushes_sighting_with_frequency_when_result_is_6_ghz() {
+        let feed = WifiFeed::new("Pixel 9".to_owned(), "2.4 5 6 GHz".to_owned());
+        let installed = feed.wifi().install();
+        let result = WifiResult {
+            // A locally administered BSSID.
+            bssid: "02:00:5E:10:44:C0".to_owned(),
+            ssid: b"lab".to_vec(),
+            security: WifiSecurity::Wpa3Psk,
+            freq_mhz: 6135,
+            rssi: -70,
+            heard_at_ms: now().unix_ms,
+            rcoi: None,
+        };
+        assert_eq!(feed.push(vec![result]).taken, 1);
+
+        let drained = installed.drain();
+        let [Sighting::Wifi { channel, freq_mhz, .. }] = drained.sightings.as_slice() else {
+            panic!("one Wi-Fi sighting: {}", drained.sightings.len());
+        };
+        assert_eq!((*channel, *freq_mhz), (37, 6135));
+    }
 
     #[test]
     fn health_feed_reads_latest_when_set_after_it_was_made() {

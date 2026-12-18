@@ -22,15 +22,21 @@ import racing.deadbear.wartui.core.SettingsGroup
 import racing.deadbear.wartui.core.SettingsIntent
 import racing.deadbear.wartui.core.SettingsModel
 import racing.deadbear.wartui.core.SettingsRow
+import racing.deadbear.wartui.core.StreetsKeepModel
 import racing.deadbear.wartui.core.Temperature
 import racing.deadbear.wartui.core.TerritoryModel
 import racing.deadbear.wartui.core.TerritoryState
 import racing.deadbear.wartui.core.WartuiIntent
+import racing.deadbear.wartui.platform.map.StreetsKeeper
 import racing.deadbear.wartui.platform.map.TileCache
+import racing.deadbear.wartui.platform.permissions.AppPermission
 import racing.deadbear.wartui.platform.permissions.LocationPrompter
+import racing.deadbear.wartui.platform.permissions.SkippedMessages
+import racing.deadbear.wartui.platform.permissions.SystemScreens
 import racing.deadbear.wartui.platform.prefs.MapCache
 import racing.deadbear.wartui.platform.prefs.PhonePrefs
 import racing.deadbear.wartui.platform.prefs.PhonePrefsState
+import racing.deadbear.wartui.source.ScanThrottle
 
 /**
  * The Settings tab's state, from the app core's model and the phone's own preferences, and its
@@ -49,42 +55,62 @@ import racing.deadbear.wartui.platform.prefs.PhonePrefsState
  * The phone's own preferences take effect at once: APPLY and DISCARD settle the core's staged
  * edits, not these. The saved streets are the phone's too: the map page reads their size from
  * [tiles], which no model carries, and its CLEAR deletes them with no notice of the tab's own.
+ * The page also asks [keeper] to read what the phone holds of the kept streets, which the core
+ * words in the streets model.
  * The territory overlay's switch and refresh after are phone preferences too, which
  * [racing.deadbear.wartui.platform.prefs.TerritorySync] sends on; the page draws the core's
  * territory model. Keep for offline's radius is one as well, but rides its REFRESH's intent
- * rather than the overlay's preferences, so [refreshKept] reads it here.
+ * rather than the overlay's preferences, so [refreshKept] reads it here. The streets' keep for
+ * offline has a radius of its own, which [refreshKeptStreets] reads the same way.
  *
- * REFRESH centers on the phone's position, which with no device is the phone's own fix. The core
- * wants location while keep for offline is on screen ([keepShown]), and REFRESH asks the
- * [prompter], since a phone never asked feeds no fix.
+ * Each REFRESH centers on the phone's position, which with no device is the phone's own fix. The
+ * core wants location while either keep for offline is on screen ([keepShown],
+ * [streetsKeepShown]), and REFRESH asks the [prompter], since a phone never asked feeds no fix.
+ * The keep is sent whatever the answer.
+ *
+ * The messages saying why before Android's permission dialogs are the phone's too: a NO THANKS on
+ * one holds in [skipped] until [showSkippedMessages] clears them all.
+ *
+ * `phone Wi-Fi` is a phone preference too. Android's Wi-Fi scan throttle, which [throttle] reads,
+ * holds its scans to about one every 30 s, and only the operator can turn it off, in Developer
+ * options. So turning the switch on while it holds raises a sheet that leads there through
+ * [screens], and a note stays under the switch while both are on. Android says nothing when the
+ * throttle changes, so it is read again as the tab resumes ([onResume]): the note clears on the
+ * way back from Developer options.
  */
 class SettingsViewModel(
     private val core: AppCore,
     private val prefs: PhonePrefs,
     private val tiles: TileCache,
+    private val keeper: StreetsKeeper,
     private val prompter: LocationPrompter,
+    private val skipped: SkippedMessages,
+    private val throttle: ScanThrottle,
+    private val screens: SystemScreens,
 ) : ViewModel() {
     private val clearConfirm = MutableStateFlow<KeyName?>(null)
+
+    private val wifi = MutableStateFlow(WifiThrottle(throttled = throttle.throttled()))
 
     private val mapPage = MutableStateFlow(MapPageState())
 
     val uiState: StateFlow<SettingsUiState> =
         combine(
             core.models.map { it.settings }.distinctUntilChanged(),
-            prefs.state,
+            combine(prefs.state, skipped.skipped, wifi, ::PhoneOwn),
             clearConfirm,
             mapPage,
-            core.models.map { it.map.territory }.distinctUntilChanged(),
+            core.models.map { it.map.territory to it.map.streets }.distinctUntilChanged(),
             ::settingsUiState,
         ).stateIn(
             viewModelScope,
             SharingStarted.Eagerly,
             settingsUiState(
                 core.models.value.settings,
-                prefs.state.value,
+                PhoneOwn(prefs.state.value, skipped.skipped.value, wifi.value),
                 clearConfirm.value,
                 mapPage.value,
-                core.models.value.map.territory,
+                core.models.value.map.territory to core.models.value.map.streets,
             ),
         )
 
@@ -167,6 +193,45 @@ class SettingsViewModel(
 
     fun setStreets(on: Boolean) = updatePrefs { it.copy(streetsOnMap = on) }
 
+    /**
+     * Save `phone Wi-Fi`. Turning it on while Android throttles the scans raises the sheet, which
+     * leads to Developer options, or to About phone while they are hidden.
+     */
+    fun setPhoneWifi(on: Boolean) {
+        updatePrefs { it.copy(phoneWifi = on) }
+        if (!on) {
+            wifi.update { it.copy(sheet = null) }
+            return
+        }
+        val throttled = throttle.throttled()
+        val sheet =
+            when {
+                !throttled -> null
+                throttle.developerOptionsOn() -> ThrottleScreen.DeveloperOptions
+                else -> ThrottleScreen.AboutPhone
+            }
+        wifi.value = WifiThrottle(throttled = throttled, sheet = sheet)
+    }
+
+    /** The sheet's button: the screen it names. The sheet closes. */
+    fun openThrottleScreen() {
+        val sheet = wifi.value.sheet ?: return
+        wifi.update { it.copy(sheet = null) }
+        when (sheet) {
+            ThrottleScreen.DeveloperOptions -> screens.developerOptions()
+            ThrottleScreen.AboutPhone -> screens.aboutPhone()
+        }
+    }
+
+    /** NOT NOW, or the sheet swiped away: it closes, and the switch stays on. */
+    fun closeThrottleSheet() = wifi.update { it.copy(sheet = null) }
+
+    /** The tab resumed: the throttle may have changed in Developer options meanwhile. */
+    fun onResume() {
+        val throttled = throttle.throttled()
+        wifi.update { it.copy(throttled = throttled) }
+    }
+
     fun setUnits(distance: Distance) = updatePrefs { it.copy(units = it.units.copy(distance = distance)) }
 
     fun setUnits(temperature: Temperature) = updatePrefs { it.copy(units = it.units.copy(temperature = temperature)) }
@@ -211,17 +276,51 @@ class SettingsViewModel(
         }
     }
 
-    /** The map page opened: read the saved streets' size. */
+    fun setStreetsKeepRadius(radius: KeepRadius) = updatePrefs { it.copy(streetsKeepRadius = radius) }
+
+    /**
+     * The streets' keep for offline REFRESH: keep the streets within the saved radius of the phone.
+     * Before the saved preferences are read it sends nothing, since the radius shown is only the
+     * default.
+     */
+    fun refreshKeptStreets() {
+        val radius = prefs.state.value?.streetsKeepRadius ?: return
+        viewModelScope.launch { prompter.onAction() }
+        core.send(WartuiIntent.Map(MapIntent.KeepStreets(radius)))
+    }
+
+    /** End the running streets keep. A tap once it has ended sends nothing. */
+    fun cancelKeepStreets() {
+        if (core.models.value.map.streets.progress != null) {
+            core.send(WartuiIntent.Map(MapIntent.CancelKeepStreets))
+        }
+    }
+
+    /** The streets' keep for offline came on screen: the core wants the phone's location while it shows. */
+    fun streetsKeepShown() = core.send(WartuiIntent.Map(MapIntent.StreetsKeepShown(true)))
+
+    /** The streets' keep for offline left the screen. */
+    fun streetsKeepHidden() = core.send(WartuiIntent.Map(MapIntent.StreetsKeepShown(false)))
+
+    /** The map page opened: read the saved streets' size, and what the phone holds of the kept ones. */
     fun openedMap() {
         viewModelScope.launch {
             val saved = tiles.bytes()
             mapPage.update { it.copy(saved = saved) }
+            keeper.refreshHeld()
         }
     }
 
-    /** Delete the saved streets, then read their size again. A tap while a clear runs does nothing. */
+    /**
+     * Delete the saved and kept streets, then read their size again. A tap while a clear runs does
+     * nothing. A streets keep that runs is canceled first, so the core ends it as canceled: the
+     * clear stops its download, which reports no end.
+     */
     fun clearMap() {
         if (mapPage.value.clearing) return
+        if (core.models.value.map.streets.progress != null) {
+            core.send(WartuiIntent.Map(MapIntent.CancelKeepStreets))
+        }
         mapPage.update { it.copy(clearing = true) }
         viewModelScope.launch {
             try {
@@ -234,6 +333,9 @@ class SettingsViewModel(
         }
     }
 
+    /** Every message answered NO THANKS shows again at its next action. */
+    fun showSkippedMessages() = skipped.showAll()
+
     private fun updatePrefs(change: (PhonePrefsState) -> PhonePrefsState) {
         viewModelScope.launch { prefs.update(change) }
     }
@@ -245,12 +347,28 @@ class SettingsViewModel(
     private fun send(intent: SettingsIntent) = core.send(WartuiIntent.Settings(intent))
 }
 
+/**
+ * What the phone keeps of its own: its preferences, the messages answered NO THANKS, and Android's
+ * Wi-Fi scan throttle.
+ */
+private data class PhoneOwn(
+    val prefs: PhonePrefsState?,
+    val skipped: Set<AppPermission>,
+    val wifi: WifiThrottle,
+)
+
+/** Android's Wi-Fi scan throttle as last read, and the sheet about it while it is up. */
+private data class WifiThrottle(
+    val throttled: Boolean,
+    val sheet: ThrottleScreen? = null,
+)
+
 private fun settingsUiState(
     settings: SettingsModel,
-    prefs: PhonePrefsState?,
+    own: PhoneOwn,
     clearConfirm: KeyName?,
     map: MapPageState,
-    territory: TerritoryModel,
+    keeps: Pair<TerritoryModel, StreetsKeepModel>,
 ): SettingsUiState {
     val (phone, device) =
         settings.rows.partition { card ->
@@ -263,7 +381,7 @@ private fun settingsUiState(
         phoneRows = phone,
         deviceRows = device,
         deviceTitle = settings.bridgeTitle,
-        prefs = prefs,
+        prefs = own.prefs,
         keys = settings.keys,
         clearConfirm = clearConfirm,
         excluded = settings.excluded,
@@ -273,6 +391,10 @@ private fun settingsUiState(
         canFormatSd = settings.canFormatSd,
         formatConfirm = settings.sdFormat?.line,
         map = map,
-        territory = territory,
+        territory = keeps.first,
+        streets = keeps.second,
+        skippedMessages = own.skipped.isNotEmpty(),
+        throttleSheet = own.wifi.sheet,
+        throttleNote = own.prefs?.phoneWifi == true && own.wifi.throttled,
     )
 }

@@ -5,20 +5,27 @@
 //! keyboard: `--sim N` (0 to 14 simulated nodes; without it the device is reached over the link
 //! Home shows), `--config PATH` for `wartui.toml`, and `--log-file PATH`, without which the
 //! transport's logs are lost on the Pager. `--hold-adapter` is for the app itself: that process is
-//! the Bluetooth adapter's helper ([`wartui_pager::adapter`]), and touches neither the screen nor a
-//! runtime of the app's.
+//! the helper that borrows the Pager's settings and Bluetooth adapter ([`wartui_pager::adapter`]),
+//! and touches neither the screen nor a runtime of the app's.
 //!
 //! **The Pager is opened before the runtime**, since opening it and spawning its threads block,
 //! and is stopped after the loop returns, so the screen is given back before the process exits.
 //!
-//! **A USB capture starts at the device's `Ready`.** Either Start item takes `pineapd` off the
-//! device's port, opens the link and waits on Connecting for the device to announce itself, so a
-//! device that never answers leaves no capture file. Each reason the transport gives is shown,
-//! and the wait goes on, since the transport retries. Once a device has been heard as
-//! incompatible, the wait reads the link for a readable `Ready` instead: `ops::ready` answers at
-//! once for such a link. B on Connecting closes the link and gives `pineapd` back. Ahead of all of
-//! it, the start is refused, back on Home, while an adapter's helper still has `pineapd`'s GPS to
-//! give back, since that would put `pineapd` on the device's port mid-capture.
+//! **Every capture but the simulator's borrows through the adapter's helper first**
+//! ([`wartui_pager::adapter`]): `pineapd`'s GPS, its bands in 6 GHz only, and over Bluetooth the
+//! Pager's adapter. Taking and giving back each last some seconds, so each has a screen that says
+//! so, naming Bluetooth only when the adapter is part of it. Both are waited for beside the stop
+//! signal: on one the app exits at once, and the helper, which outlives it, gives everything back.
+//! What a dead helper left is given back at launch, after the first frame. A new helper waits for
+//! an earlier one and gives back what it left before it takes, so no capture starts with `pineapd`
+//! still to be given back over its port.
+//!
+//! **A USB capture starts at the device's `Ready`.** Once `pineapd` is off the device's port, it
+//! opens the link and waits on Connecting for the device to announce itself, so a device that never
+//! answers leaves no capture file. Each reason the transport gives is shown, and the wait goes on,
+//! since the transport retries. Once a device has been heard as incompatible, the wait reads the
+//! link for a readable `Ready` instead: `ops::ready` answers at once for such a link. B on
+//! Connecting closes the link and gives `pineapd` back.
 //!
 //! **A capture over either link reads a GPS receiver on the Pager's USB-A port**
 //! (`capture::receiver`), USB ones too, since a hub there can carry the device and a receiver. The
@@ -28,10 +35,7 @@
 //! kernel through the helper, then opens the link on it, and Connecting shows each failure as the
 //! transport reports it. Pair device takes it the same way and runs `wartui_app::ops::pair` on it,
 //! polled in the loop. The adapter stays taken while the pairing's result is up, so pairing again
-//! from there needs no second take. Taking and giving back each last some seconds, so each has a
-//! screen that says so. Both are waited for beside the stop signal: on one the app exits at once,
-//! and the helper, which outlives it, gives the adapter back. What a dead helper left is given back
-//! at launch, after the first frame.
+//! from there needs no second take.
 //!
 //! **The link is the config's**, read at launch and whenever Home comes back, since a run saves the
 //! link it connected over. A change on Home is saved at once. One that cannot be saved holds for
@@ -46,12 +50,19 @@
 //! stop sends no `LED FINISH`: the payload hands the LED back itself, since the `LED` command takes
 //! about 0.4 s of that second.
 //!
+//! **The Pager's Wi-Fi source runs with a capture when `[pager] wifi` is not off as it starts**
+//! (`wartui_pager::source`), and not in the simulator's. A save on Home's Settings, or an apply on
+//! a capture's, saves the row and leaves any running capture as it is. The source only reads, and
+//! 6 GHz only's narrowing is the helper's, asked for with the rest at the start, so a stop drops
+//! the source only once `capture::stop` or `capture::commit` has returned, and its end waits a
+//! quarter second at most.
+//!
 //! **The screen is kept as `[pager] screen` says from launch** ([`Awake`]), on Home and Captures
-//! too, and an apply on Settings changes it. A config file that does not load leaves the Pager's
-//! own behavior, and the capture's start says why. As the loop ends it goes back to normal, ahead
-//! of the capture's stop and without waiting, so on a stop signal the level is back before the
-//! commit, which the `SIGKILL` can cut off. The thread is joined once the loop has returned, and
-//! the handle's drop does the same on any other way out.
+//! too, and a save on Home's Settings or an apply on a capture's changes it. A config file that
+//! does not load leaves the Pager's own behavior, and the capture's start says why. As the loop
+//! ends it goes back to normal, ahead of the capture's stop and without waiting, so on a stop
+//! signal the level is back before the commit, which the `SIGKILL` can cut off. The thread is
+//! joined once the loop has returned, and the handle's drop does the same on any other way out.
 //!
 //! **SQLite's temp files go in the loot directory.** An export or an upload's prepare sorts through
 //! temp files of about 95 bytes per sighting: 54 MiB for 571k sightings. SQLite puts them in
@@ -94,10 +105,11 @@
 //! the error.
 //!
 //! **Map on Home runs with no capture**, on a GPS receiver on the USB-A port alone, and draws no
-//! trail. Opening it takes `pineapd` off the port and starts the search (`capture::HomeGps`), with
-//! the Map already up, and B lets go in a stop's order, as does the loop's end. While it is up the
-//! loop reads the receiver every [`HOME_GPS_EVERY`] and hands the Map what it reports. It is refused,
-//! back on Home, while an adapter's helper lives, as a USB start is.
+//! trail. Opening it borrows `pineapd`'s GPS through the helper, as a USB start does, then puts
+//! the Map up and starts the search (`capture::HomeGps`). B gives it back in a stop's order, as
+//! does the loop's end. The take and the give-back each have the screen a USB capture's has. While
+//! the Map is up the loop reads the receiver every [`HOME_GPS_EVERY`] and hands the Map what it
+//! reports.
 //!
 //! **At launch the loop removes any `.upload` directory a killed upload left in the loot**
 //! (`upload::remove_leftovers`), after the first frame and before the first button is read, when
@@ -126,7 +138,9 @@ use tokio::sync::{mpsc, watch};
 use wartui_app::follow::{FIRST_EPOCH, Follow, Trail, follow};
 use wartui_app::ops::{self, NotReady};
 use wartui_app::session::Session;
-use wartui_app::settings::{self, Config, Link, PagerScreen, Settings, SettingsStore};
+use wartui_app::settings::{
+    self, Config, Link, PagerScreen, PagerWifiMode, Settings, SettingsStore,
+};
 use wartui_app::territory::Client;
 use wartui_app::upload::{CANCEL_WAIT, Endpoints, remove_leftovers};
 use wartui_app::view::View;
@@ -140,7 +154,7 @@ use wartui_bridge::{BridgeInfo, LinkEvent, LinkHandle, TransportError};
 use wartui_core::engine::Snapshot;
 use wartui_desktop::Terminate;
 use wartui_desktop::config::ConfigFile;
-use wartui_pager::adapter::{self, Adapter, Keeper, Purpose, Taking};
+use wartui_pager::adapter::{self, Adapter, Keeper, Purpose, Ready, Taking};
 use wartui_pager::awake::Awake;
 use wartui_pager::capture::{self, Borrowed, HomeGps, LOOT_DIR, NotStarted, Receiver, Summary};
 use wartui_pager::captures;
@@ -150,10 +164,13 @@ use wartui_pager::lights::Lights;
 use wartui_pager::map::{Projected, World};
 use wartui_pager::pairing::{News, Pairing, Wanted};
 use wartui_pager::screen;
-use wartui_pager::steer::steer;
+use wartui_pager::source::PagerWifi;
+use wartui_pager::steer::{self, steer};
 use wartui_pager::streets::{self, Streets};
 use wartui_pager::territory::{self, Fetch, Overlay};
-use wartui_pager::ui::{Effect, Page, PageStage, PairPage, Screen, Target, Tone, UiState};
+use wartui_pager::ui::{
+    Borrow, Effect, HomeItem, MapScreen, Page, PageStage, PairPage, Screen, Target, Tone, UiState,
+};
 use wartui_pager::upload::{Reported, Request as UploadRequest, Upload};
 use wartui_pager::wording;
 use wartui_proto::plan::MAX_NODES;
@@ -165,7 +182,7 @@ const READY_WITHIN: Duration = Duration::from_secs(5);
 /// again. The driver scans on underneath, so it restarts nothing.
 const BLUETOOTH_READY_WITHIN: Duration = Duration::from_secs(60);
 
-/// The longest the app goes on giving the Bluetooth adapter back once a stop signal interrupts it.
+/// The longest the app goes on giving back through the helper once a stop signal interrupts it.
 const SIGNAL_REST_WITHIN: Duration = Duration::from_millis(500);
 
 /// How often Map on Home reads its receiver.
@@ -183,7 +200,7 @@ struct Args {
     config: Option<PathBuf>,
     /// `--log-file PATH`: where the logs go.
     log_file: Option<PathBuf>,
-    /// `--hold-adapter`: this process is the Bluetooth adapter's helper.
+    /// `--hold-adapter`: this process is the helper that borrows the Pager's settings and adapter.
     hold_adapter: bool,
 }
 
@@ -220,7 +237,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> {
     Ok(parsed)
 }
 
-/// `--hold-adapter`: hold the Bluetooth adapter until standard input ends, then give it back.
+/// `--hold-adapter`: hold what the app asks for until standard input ends, then give it back.
 fn hold_adapter(args: &Args) -> ExitCode {
     // A log that cannot be opened stops nothing: the adapter matters more.
     let path = args.log_file.as_deref();
@@ -354,6 +371,9 @@ struct Running {
     /// The search for a receiver on the USB-A port, which a stop drops first. The simulator's
     /// capture has none.
     receiver: Option<Receiver>,
+    /// The Pager's Wi-Fi source, when `[pager] wifi` was not off at the start. A stop drops it
+    /// after the capture's stop, so it never delays the commit.
+    wifi: Option<PagerWifi>,
 }
 
 /// A capture waiting for the device to announce itself.
@@ -367,12 +387,14 @@ struct Connecting {
     bluetooth: bool,
 }
 
-/// What the Bluetooth adapter is taken for.
+/// What the helper takes for.
 enum Then {
-    /// A capture, with what [`Connecting`] needs.
+    /// A capture over the link `settings` names, with what [`Connecting`] needs.
     Capture { settings: Settings, saved: Config, memory: BridgeMemory, bluetooth: bool },
     /// A pairing with the device near, or with `preferred` when several are.
     Pair { preferred: Option<BridgeSpec> },
+    /// Map on Home, on a GPS receiver on the USB-A port.
+    Map,
 }
 
 /// A pairing, or its result, and the adapter it ran on.
@@ -385,7 +407,7 @@ struct Paired {
 enum Phase {
     /// No capture.
     Idle,
-    /// The Bluetooth adapter is being taken.
+    /// What a capture, a pairing or Map on Home borrows is being taken.
     Taking(Box<(Taking, Then)>),
     /// Pairing, or showing how it ended.
     Pairing(Box<Paired>),
@@ -400,16 +422,18 @@ enum Phase {
 }
 
 impl Phase {
-    /// Whether it holds the Bluetooth adapter, which takes seconds to give back.
-    fn holds_adapter(&self) -> bool {
+    /// What it borrows through the helper, which takes seconds to give back.
+    fn borrows(&self) -> Option<Borrow> {
         let borrowed = match self {
-            Self::Idle | Self::Mapping(_) => return false,
-            Self::Taking(_) | Self::Pairing(_) => return true,
+            Self::Idle => return None,
+            Self::Taking(taking) => return Some(taking.1.borrows()),
+            Self::Pairing(_) => return Some(Borrow::Bluetooth),
+            Self::Mapping(_) => return Some(Borrow::Settings),
             Self::Connecting(connecting) => &connecting.borrowed,
             Self::Running(running) => &running.borrowed,
             Self::Refused { borrowed, .. } => borrowed,
         };
-        matches!(borrowed, Some(Borrowed::Adapter(_)))
+        borrowed.as_ref().map(borrows)
     }
 
     /// Let go of what it holds, with no capture running. Returns what may not be back, as the
@@ -431,10 +455,7 @@ impl Phase {
             Self::Refused { link, borrowed } => {
                 capture::let_go(link.map(|link| *link), borrowed, signal).await
             }
-            Self::Mapping(gps) => {
-                gps.stop(signal).await;
-                None
-            }
+            Self::Mapping(gps) => gps.stop(signal).await,
         }
     }
 }
@@ -507,8 +528,8 @@ async fn run(
     draw(&ui, None);
     remove_leftover_uploads().await;
     if keeper.abandoned() {
-        tracing::warn!("an earlier run left the Bluetooth adapter taken");
-        ui.screen = Screen::Returning;
+        tracing::warn!("an earlier run left something taken");
+        ui.screen = Screen::Returning(Borrow::Settings);
         draw(&ui, None);
         match returned(keeper.recover(), (&mut terminate, &mut buttons)).await {
             Some(recovered) => ui.home(recovered.err()),
@@ -530,6 +551,7 @@ async fn run(
                     reading = false;
                     continue;
                 };
+                let before = ui.pager_screen;
                 match ui.on_input(event.button, event.kind, event.ms, view.as_ref()) {
                     Effect::None => continue,
                     Effect::Redraw => {}
@@ -551,7 +573,7 @@ async fn run(
                     }
                     Effect::StartCapture { bluetooth } => {
                         draw(&ui, None);
-                        phase = begin(args, &keeper, &mut ui, bluetooth).await;
+                        phase = begin(args, &keeper, &mut ui, bluetooth);
                         if let Phase::Running(running) = &phase {
                             let snapshot = running.snapshots.borrow();
                             ui.rate_of(&snapshot);
@@ -584,18 +606,19 @@ async fn run(
                         view = None;
                     }
                     Effect::OpenHomeMap => {
-                        if keeper.held() {
-                            ui.home_map_refused(wording::ADAPTER_STILL_HELD.to_owned());
-                        } else if matches!(phase, Phase::Idle) {
-                            // The Map is up while `pineapd` restarts, which takes a second or so.
-                            draw(&ui, None);
-                            phase = Phase::Mapping(Box::new(HomeGps::start().await));
+                        if matches!(phase, Phase::Idle) {
+                            phase = take(&keeper, Then::Map, &mut ui);
+                        } else {
+                            // Home is up only with nothing held: never left on Readying.
+                            ui.screen = Screen::Home { cursor: HomeItem::Map };
                         }
                     }
                     Effect::CloseHomeMap => {
                         if matches!(phase, Phase::Mapping(_)) {
                             let held = std::mem::replace(&mut phase, Phase::Idle);
-                            held.let_go(false).await;
+                            let waits = (&mut terminate, &mut buttons);
+                            signal = go_home(held, None, &mut ui, &draw, waits).await;
+                            on_map_item(&mut ui);
                         }
                     }
                     Effect::OpenCaptures { cursor } => {
@@ -654,16 +677,27 @@ async fn run(
                         }
                         Err(error) => ui.exported(captures::not_exported(error)),
                     },
+                    Effect::OpenOwnSettings => match load_saved(args) {
+                        Ok((saved, _)) => steer::open_own(&mut ui, &saved),
+                        Err(error) => {
+                            ui.home(Some(error));
+                            ui.screen = Screen::Home { cursor: HomeItem::Settings };
+                        }
+                    },
+                    Effect::SaveOwnSettings => match load_settings(args) {
+                        Ok((_, settings)) => steer::save_own(&mut ui, &settings),
+                        // The screen stays open with its edits, for another A.
+                        Err(error) => ui.say(error, None),
+                    },
                     effect => {
                         if let Phase::Running(running) = &phase {
                             let snapshot = running.snapshots.borrow().clone();
-                            let before = ui.pager_screen;
                             steer(&mut ui, effect, &running.session.controls(), &snapshot);
-                            if ui.pager_screen != before {
-                                awake.set(ui.pager_screen);
-                            }
                         }
                     }
+                }
+                if ui.pager_screen != before {
+                    awake.set(ui.pager_screen);
                 }
             }
             heard = heard(&mut phase) => match heard {
@@ -719,12 +753,12 @@ async fn run(
                 }
                 // The transport retries: say why, and wait again.
                 Heard::Ready(Err(why)) => ui.say(wording::not_ready(&why), None),
-                Heard::Adapter(Ok(adapter)) => {
+                Heard::Taken(Ok(ready)) => {
                     let Phase::Taking(taking) = std::mem::replace(&mut phase, Phase::Idle) else {
                         continue;
                     };
                     let (_, then) = *taking;
-                    phase = match proceed(adapter, then, &mut ui) {
+                    phase = match proceed(*ready, then, &mut ui) {
                         Ok(phase) => phase,
                         Err((held, why)) => {
                             let why = Some(why);
@@ -734,10 +768,15 @@ async fn run(
                         }
                     };
                 }
-                Heard::Adapter(Err(why)) => {
+                Heard::Taken(Err(why)) => {
+                    let map =
+                        matches!(&phase, Phase::Taking(taking) if matches!(taking.1, Then::Map));
                     let held = std::mem::replace(&mut phase, Phase::Idle);
                     let waits = (&mut terminate, &mut buttons);
                     signal = go_home(held, Some(why), &mut ui, &draw, waits).await;
+                    if map {
+                        on_map_item(&mut ui);
+                    }
                 }
                 Heard::Pairing(News::Step(step)) => ui.pair_step(&step),
                 Heard::Pairing(News::Ended(ended)) => ui.pair_ended(&ended),
@@ -849,9 +888,10 @@ async fn run(
         Phase::Running(running) => {
             ui.screen = Screen::Stopping;
             draw(&ui, None);
-            let Running { session, path, borrowed, receiver, .. } = *running;
+            let Running { session, path, borrowed, receiver, wifi, .. } = *running;
             drop(receiver);
             let summary = capture::stop(session, &path, borrowed, signal).await;
+            drop(wifi);
             clean &= !summary.failed;
         }
         other => {
@@ -1211,8 +1251,8 @@ enum Heard {
     Snapshot(Result<(), watch::error::RecvError>),
     /// The end of a wait for the device.
     Ready(Result<Option<BridgeInfo>, NotReady>),
-    /// The Bluetooth adapter is ready, or why it is not.
-    Adapter(Result<Box<Adapter>, String>),
+    /// What was asked of the helper is taken, or why it is not.
+    Taken(Result<Box<Ready>, String>),
     /// What the pairing says.
     Pairing(News),
 }
@@ -1225,7 +1265,7 @@ async fn heard(phase: &mut Phase) -> Heard {
             let over = connecting.settings.link().unwrap_or_default();
             Heard::Ready(connect(&mut connecting.link, over).await)
         }
-        Phase::Taking(taking) => Heard::Adapter(taking.0.ready().await.map(Box::new)),
+        Phase::Taking(taking) => Heard::Taken(taking.0.ready().await.map(Box::new)),
         Phase::Pairing(paired) => Heard::Pairing(paired.pairing.news().await),
         Phase::Idle | Phase::Refused { .. } | Phase::Mapping(_) => std::future::pending().await,
     }
@@ -1258,13 +1298,13 @@ async fn connect(link: &mut LinkHandle, over: Link) -> Result<Option<BridgeInfo>
     }
 }
 
-/// What the Bluetooth adapter's return is waited for beside: a stop signal, and the presses and
+/// What a give-back through the helper is waited for beside: a stop signal, and the presses and
 /// releases made meanwhile.
 type Waits<'a> = (&'a mut Terminate, &'a mut mpsc::Receiver<Event>);
 
-/// The end of `work`, the Bluetooth adapter's return, or `None` when a stop signal came first. The
-/// work then gets [`SIGNAL_REST_WITHIN`] more and is dropped. Presses made meanwhile do nothing,
-/// rather than act on the screen that follows.
+/// The end of `work`, a give-back through the helper, or `None` when a stop signal came first.
+/// The work then gets [`SIGNAL_REST_WITHIN`] more and is dropped. Presses made meanwhile do
+/// nothing, rather than act on the screen that follows.
 async fn returned<T>(work: impl Future<Output = T>, (terminate, buttons): Waits<'_>) -> Option<T> {
     let mut work = pin!(work);
     let done = tokio::select! {
@@ -1280,8 +1320,8 @@ async fn returned<T>(work: impl Future<Output = T>, (terminate, buttons): Waits<
     Some(done)
 }
 
-/// Let go of what `phase` holds and put Home up, saying `why` and what may not be back. The
-/// Bluetooth adapter's return has a screen of its own. Returns whether a stop signal cut it short.
+/// Let go of what `phase` holds and put Home up, saying `why` and what may not be back. A give-back
+/// through the helper has a screen of its own. Returns whether a stop signal cut it short.
 async fn go_home(
     phase: Phase,
     why: Option<String>,
@@ -1289,8 +1329,8 @@ async fn go_home(
     draw: &impl Fn(&UiState, Option<&View>),
     waits: Waits<'_>,
 ) -> bool {
-    let left = if phase.holds_adapter() {
-        ui.screen = Screen::Returning;
+    let left = if let Some(borrow) = phase.borrows() {
+        ui.screen = Screen::Returning(borrow);
         draw(ui, None);
         match returned(phase.let_go(false), waits).await {
             Some(left) => left,
@@ -1305,21 +1345,23 @@ async fn go_home(
 }
 
 /// Stop the capture `running`, saying what it waits for once its last batch is in. Returns what it
-/// wrote, and whether a stop signal cut the Bluetooth adapter's return short. Over USB the stop
-/// runs to its end.
+/// wrote, and whether a stop signal cut the give-back short. The simulator's stop runs to its end.
 async fn stop(
     running: Running,
     ui: &mut UiState,
     draw: &impl Fn(&UiState, Option<&View>),
     waits: Waits<'_>,
 ) -> (Summary, bool) {
-    let Running { session, path, borrowed, receiver, .. } = running;
+    let Running { session, path, borrowed, receiver, wifi, .. } = running;
     drop(receiver);
-    if !matches!(borrowed, Some(Borrowed::Adapter(_))) {
-        return (capture::stop(session, &path, borrowed, false).await, false);
-    }
+    let Some(borrow) = borrowed.as_ref().map(borrows) else {
+        let summary = capture::stop(session, &path, borrowed, false).await;
+        drop(wifi);
+        return (summary, false);
+    };
     let (mut summary, link) = capture::commit(session, &path).await;
-    ui.screen = Screen::Returning;
+    drop(wifi);
+    ui.screen = Screen::Returning(borrow);
     draw(ui, None);
     let rest = capture::release(&mut summary, link, borrowed, false);
     let signalled = returned(rest, waits).await.is_none();
@@ -1327,10 +1369,9 @@ async fn stop(
 }
 
 /// A Start item, scanning Bluetooth beside Wi-Fi when `bluetooth`: the simulator's capture at once,
-/// the wait for the device over USB, with `pineapd` off its port, or the wait for the Bluetooth
-/// adapter. A failure goes back Home, or to Refused, and so does a USB start while an adapter's
-/// helper lives.
-async fn begin(args: &Args, keeper: &Keeper, ui: &mut UiState, bluetooth: bool) -> Phase {
+/// or the wait for the helper to take what the capture borrows. A failure goes back Home, or to
+/// Refused.
+fn begin(args: &Args, keeper: &Keeper, ui: &mut UiState, bluetooth: bool) -> Phase {
     let (saved, settings) = match load_settings(args) {
         Ok(loaded) => loaded,
         Err(error) => {
@@ -1354,24 +1395,7 @@ async fn begin(args: &Args, keeper: &Keeper, ui: &mut UiState, bluetooth: bool) 
     }
     let memory = settings.memory();
     let settings = settings.over(ui.link);
-    if ui.link == Link::Bluetooth {
-        return take_adapter(keeper, Then::Capture { settings, saved, memory, bluetooth }, ui);
-    }
-    if keeper.held() {
-        ui.home(Some(wording::ADAPTER_STILL_HELD.to_owned()));
-        return Phase::Idle;
-    }
-    let borrowed = capture::take().await;
-    match SerialTransport::new(wartui_desktop::serial_ports()).remember_in(memory).start() {
-        Ok(link) => {
-            Phase::Connecting(Box::new(Connecting { link, settings, saved, borrowed, bluetooth }))
-        }
-        Err(error) => {
-            capture::give_back(borrowed, false).await;
-            ui.home(Some(cannot_open(&error)));
-            Phase::Idle
-        }
-    }
+    take(keeper, Then::Capture { settings, saved, memory, bluetooth }, ui)
 }
 
 /// The link could not be opened: logged, and worded for Home.
@@ -1385,7 +1409,7 @@ fn begin_pairing(args: &Args, keeper: &Keeper, ui: &mut UiState) -> Phase {
     match load_saved(args) {
         Ok((saved, _)) => {
             let preferred = saved.bridge.memory().recall().map(BridgeSpec::Mac);
-            take_adapter(keeper, Then::Pair { preferred }, ui)
+            take(keeper, Then::Pair { preferred }, ui)
         }
         Err(error) => {
             ui.home(Some(error));
@@ -1394,25 +1418,59 @@ fn begin_pairing(args: &Args, keeper: &Keeper, ui: &mut UiState) -> Phase {
     }
 }
 
-/// Start taking the Bluetooth adapter for `then`.
-fn take_adapter(keeper: &Keeper, then: Then, ui: &mut UiState) -> Phase {
-    ui.screen = Screen::Readying;
-    let purpose = match then {
-        Then::Capture { .. } => Purpose::Capture,
-        Then::Pair { .. } => Purpose::Pairing,
-    };
-    Phase::Taking(Box::new((keeper.take(purpose), then)))
+impl Then {
+    /// What the helper is asked to take for it.
+    fn purpose(&self) -> Purpose {
+        match self {
+            Self::Capture { settings, saved, .. } => {
+                let six_ghz = saved.pager.wifi() == PagerWifiMode::SixGhzOnly;
+                Purpose::capture(settings.link().unwrap_or_default(), six_ghz)
+            }
+            Self::Pair { .. } => Purpose::PAIRING,
+            Self::Map => Purpose::HOME_MAP,
+        }
+    }
+
+    /// What the screens that take and give back name for it.
+    fn borrows(&self) -> Borrow {
+        if self.purpose().adapter { Borrow::Bluetooth } else { Borrow::Settings }
+    }
 }
 
-/// The adapter is ready: go on to what it was taken for.
+/// What the screens that take and give back name for `borrowed`.
+const fn borrows(borrowed: &Borrowed) -> Borrow {
+    match borrowed {
+        Borrowed::Adapter(_) => Borrow::Bluetooth,
+        Borrowed::Pineapd(_) => Borrow::Settings,
+    }
+}
+
+/// Start taking what `then` borrows.
+fn take(keeper: &Keeper, then: Then, ui: &mut UiState) -> Phase {
+    ui.screen = Screen::Readying(then.borrows());
+    Phase::Taking(Box::new((keeper.take(then.purpose()), then)))
+}
+
+/// What was asked is taken: go on to what it was taken for, opening the link over the adapter or
+/// over USB.
 ///
 /// # Errors
 /// What to let go of, and why it did not start, for Home.
-fn proceed(adapter: Box<Adapter>, then: Then, ui: &mut UiState) -> Result<Phase, (Phase, String)> {
-    match then {
-        Then::Capture { settings, saved, memory, bluetooth } => {
-            let started = BleTransport::new(adapter.radio()).remember_in(memory).start();
-            let borrowed = Some(Borrowed::Adapter(adapter));
+fn proceed(ready: Ready, then: Then, ui: &mut UiState) -> Result<Phase, (Phase, String)> {
+    match (then, ready) {
+        (Then::Capture { settings, saved, memory, bluetooth }, ready) => {
+            let (started, borrowed) = match ready {
+                Ready::Adapter(adapter) => {
+                    let started = BleTransport::new(adapter.radio()).remember_in(memory).start();
+                    (started, Borrowed::Adapter(Box::new(adapter)))
+                }
+                Ready::Lent(lent) => {
+                    let ports = wartui_desktop::serial_ports();
+                    let started = SerialTransport::new(ports).remember_in(memory).start();
+                    (started, Borrowed::Pineapd(Box::new(lent)))
+                }
+            };
+            let borrowed = Some(borrowed);
             match started {
                 Ok(link) => {
                     ui.screen = Screen::Connecting;
@@ -1422,11 +1480,33 @@ fn proceed(adapter: Box<Adapter>, then: Then, ui: &mut UiState) -> Result<Phase,
                 Err(error) => Err((Phase::Refused { link: None, borrowed }, cannot_open(&error))),
             }
         }
-        Then::Pair { preferred } => {
+        (Then::Pair { preferred }, Ready::Adapter(adapter)) => {
             ui.screen = Screen::Pairing(PairPage::default());
+            let adapter = Box::new(adapter);
             let pairing = Pairing::start(adapter.radio(), Wanted::Near { preferred });
             Ok(Phase::Pairing(Box::new(Paired { pairing, adapter })))
         }
+        // A pairing always asks for the adapter, and the helper answers with one.
+        (Then::Pair { .. }, Ready::Lent(lent)) => {
+            let borrowed = Some(Borrowed::Pineapd(Box::new(lent)));
+            Err((Phase::Refused { link: None, borrowed }, wording::ADAPTER_NOT_TAKEN.to_owned()))
+        }
+        (Then::Map, Ready::Lent(lent)) => {
+            ui.screen = Screen::Map(Box::new(MapScreen::home()));
+            Ok(Phase::Mapping(Box::new(HomeGps::start(lent))))
+        }
+        // Map on Home never asks for the adapter, and the helper answers with none.
+        (Then::Map, Ready::Adapter(adapter)) => {
+            let borrowed = Some(Borrowed::Adapter(Box::new(adapter)));
+            Err((Phase::Refused { link: None, borrowed }, wording::SETTINGS_NOT_READY.to_owned()))
+        }
+    }
+}
+
+/// Home, on its Map item, with what it says kept.
+fn on_map_item(ui: &mut UiState) {
+    if matches!(ui.screen, Screen::Home { .. }) {
+        ui.screen = Screen::Home { cursor: HomeItem::Map };
     }
 }
 
@@ -1445,6 +1525,7 @@ fn start(
     let over = settings.link().unwrap_or_default();
     // Dropped on the way out when the capture does not start.
     let receiver = (!sim).then(capture::receiver);
+    let wifi = if sim { None } else { PagerWifi::start(saved.pager.wifi()) };
     let planned = match capture::session_config(
         Path::new(LOOT_DIR),
         zone::now(),
@@ -1452,6 +1533,7 @@ fn start(
         sim,
         bluetooth,
         receiver.as_ref().map(Receiver::gps),
+        wifi.iter().map(PagerWifi::feed).collect(),
     ) {
         Ok(planned) => planned,
         Err(why) => {
@@ -1466,7 +1548,7 @@ fn start(
             ui.started();
             let snapshots = session.snapshots();
             let link = over;
-            let running = Running { session, snapshots, path, borrowed, link, receiver };
+            let running = Running { session, snapshots, path, borrowed, link, receiver, wifi };
             Phase::Running(Box::new(running))
         }
         Err(NotStarted { why, link }) => {

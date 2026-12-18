@@ -11,21 +11,23 @@ use wartui_app::view::{
     Note, PairingShown, PlannerShown, Planning, PlatformView, PowerAnswered, PowerCycle,
     RATE_SHORT_FOR_MS, RateShown, ReceiverPort, ReceiverStatus, ReceiverSummary, RejectsFrom,
     SatelliteShown, ScanShown, SdAnswered, SdLogShown, SdShown, SdSpeed, SettingsShown, Severity,
-    ShareShown, SkyDate, SlotShown, View, approx, receiver_rate,
+    ShareShown, SkyDate, SlotShown, SourceRow, View, approx, receiver_rate,
 };
 use wartui_bridge::{BridgeCore, DisconnectCause, LinkEvent};
 use wartui_core::engine::{
-    EngineConfig, Event, FleetEngine, NodeView, Now, PowerAnswer, SdAnswer, Snapshot, StoreStats,
-    WriteFailure,
+    DeafCycle, EngineConfig, Event, FleetEngine, NodeView, Now, PowerAnswer, SdAnswer, Snapshot,
+    SourceView, StoreStats, WriteFailure,
 };
 use wartui_core::feed::{FeedLoss, FixFeed};
 use wartui_core::gps::{Gps, GpsCounters, GpsStatus, GpsView};
 use wartui_core::health::Health;
 use wartui_core::nmea::{Constellation, FixMode, Satellite, Sky};
 use wartui_core::position::{DEFAULT_MAX_AGE, Fix, PositionSource};
+use wartui_core::record::{SourceId, SourceKind, SourceRadio};
+use wartui_core::source::SourceState;
 use wartui_core::space::{RESERVE, WARN};
 use wartui_proto::bus::{
-    Board, Capabilities, DieTemp, NODE_VERSION, NodeBoard, Slot, Vdd, Version,
+    Board, Capabilities, DieTemp, ListenChannel, NODE_VERSION, NodeBoard, Slot, Vdd, Version,
 };
 use wartui_proto::fan::{FanDuty, FanStats};
 use wartui_proto::fleet::{ScanMode, Share};
@@ -33,7 +35,9 @@ use wartui_proto::link::{
     BRIDGE_VERSION, BridgeHealth, Central, End, PairWindow, PowerOutcome, SdFormatOutcome, SdLog,
     SdState, SdStatus, Standing, Trial,
 };
-use wartui_proto::plan::{ChannelPool, ChannelSet, IndexRun, PlanSettings, Planner, SparseNodes};
+use wartui_proto::plan::{
+    ChannelPool, ChannelSet, IndexRun, PlanSettings, Planner, SparseNodes, index_of,
+};
 use wartui_proto::reset::ResetCause;
 
 use crate::common::{BRIDGE, bridge_info, node, receiver, running, snapshot};
@@ -265,6 +269,7 @@ fn view_ranks_node_status_in_precedence_order_when_several_hold() {
     view.state.last_heartbeat = None;
     view.on_bus = false;
     view.state.reboots = 2;
+    make_deaf(&mut view, &[48]);
     let status = |view: &NodeView| row_of(view.clone()).status;
     assert_eq!(status(&view), NodeStatus::NeedsUpdate);
     let caps = Capabilities::here(Board::Esp32c5);
@@ -281,9 +286,102 @@ fn view_ranks_node_status_in_precedence_order_when_several_hold() {
     view.on_bus = true;
     assert_eq!(status(&view), NodeStatus::Stale);
     view.assignable = true;
+    assert_eq!(status(&view), NodeStatus::Deaf { channels: channel_set(&[48]) });
+    view.state.deaf.clear();
     assert_eq!(status(&view), NodeStatus::Rebooted { times: 2 });
     view.state.reboots = 0;
     assert_eq!(status(&view), NodeStatus::Alive);
+}
+
+/// Make `view`'s node deaf on `channels` in this life.
+fn make_deaf(view: &mut NodeView, channels: &[u8]) {
+    for &channel in channels {
+        let heard = ListenChannel {
+            channel,
+            dwells: 1_000,
+            frames: 60,
+            beacons: 0,
+            weakest_rssi: Some(-80),
+            noise_floor_min: None,
+            noise_floor_max: None,
+        };
+        view.state.deaf.add(&heard);
+    }
+}
+
+/// `channels` as a set of scan-table indices.
+fn channel_set(channels: &[u8]) -> ChannelSet {
+    let mut set = ChannelSet::empty();
+    for &channel in channels {
+        set.insert(index_of(channel).expect("in the table"));
+    }
+    set
+}
+
+/// The deaf notes and faults of `node` alone in a running capture.
+fn deaf_lines(node: NodeView) -> (Vec<Note>, Vec<Fault>) {
+    let view = usb(&running(vec![node]));
+    let notes = view.notes.into_iter().filter(|n| matches!(n, Note::DeafCycled { .. })).collect();
+    let faults = view.faults.into_iter().filter(|f| matches!(f, Fault::StillDeaf { .. })).collect();
+    (notes, faults)
+}
+
+#[test]
+fn view_names_node_deaf_on_its_channels_when_pairs_are_judged_deaf() {
+    let mut deaf = node(0x84);
+    make_deaf(&mut deaf, &[64, 48]);
+    let row = row_of(deaf);
+    assert_eq!(row.deaf, [48, 64], "in scan-table order");
+    let want = NodeStatus::Deaf { channels: channel_set(&[48, 64]) };
+    assert_eq!((row.status, row.severity), (want, Severity::Warning));
+}
+
+#[test]
+fn view_notes_power_cycle_when_deaf_node_is_not_deaf_after_it() {
+    let mut cured = node(0x84);
+    cured.state.deaf_cycle = DeafCycle::Done;
+    cured.state.deaf_cycled_on = vec![48];
+    cured.state.reboots = 1;
+    let (notes, faults) = deaf_lines(cured);
+    assert_eq!(notes, [Note::DeafCycled { node: "N7".to_owned(), channels: vec![48] }]);
+    assert!(faults.is_empty(), "{faults:?}");
+}
+
+#[test]
+fn view_names_still_deaf_fault_when_node_is_deaf_after_its_cycle() {
+    let mut again = node(0x84);
+    again.state.deaf_cycle = DeafCycle::Done;
+    again.state.deaf_cycled_on = vec![48];
+    make_deaf(&mut again, &[48]);
+    let (notes, faults) = deaf_lines(again);
+    assert!(notes.is_empty(), "{notes:?}");
+    let want = Fault::StillDeaf { node: "N7".to_owned(), channels: vec![48], cycled: true };
+    assert_eq!(faults, [want]);
+}
+
+#[test]
+fn view_names_deaf_fault_when_run_leaves_node_deaf() {
+    // The run keeps deaf nodes, or the device could not switch this one.
+    for cycle in [DeafCycle::None, DeafCycle::Failed] {
+        let mut deaf = node(0x84);
+        deaf.state.deaf_cycle = cycle;
+        make_deaf(&mut deaf, &[48, 64]);
+        let (notes, faults) = deaf_lines(deaf);
+        assert!(notes.is_empty(), "{cycle:?}: {notes:?}");
+        let want =
+            Fault::StillDeaf { node: "N7".to_owned(), channels: vec![48, 64], cycled: false };
+        assert_eq!(faults, [want], "{cycle:?}");
+    }
+}
+
+#[test]
+fn view_names_neither_note_nor_fault_when_cycle_is_asked_and_unanswered() {
+    let mut asked = node(0x84);
+    asked.state.deaf_cycle = DeafCycle::Asked;
+    asked.state.deaf_cycled_on = vec![48];
+    make_deaf(&mut asked, &[48]);
+    let (notes, faults) = deaf_lines(asked);
+    assert!(notes.is_empty() && faults.is_empty(), "{notes:?} {faults:?}");
 }
 
 #[test]
@@ -1359,4 +1457,63 @@ fn receiver_rate_holds_device_receiver_to_settings_rate_when_receiver_is_the_dev
     // Clamped as the engine writes it.
     snapshot.gps_rate_hz = 9;
     assert_eq!(receiver_rate(&snapshot).and_then(|shown| shown.asked), Some(5));
+}
+
+/// A host source's view, `name` what it calls itself.
+fn source(id: u32, kind: SourceKind, radio: SourceRadio, state: SourceState) -> SourceView {
+    SourceView {
+        id: SourceId(id),
+        kind,
+        radio,
+        name: "wlan1".to_owned(),
+        state,
+        recorded: 1_204,
+        deduplicated: 300,
+        excluded: 2,
+        dropped: 5,
+        refused: 7,
+        has_bluetooth: false,
+    }
+}
+
+#[test]
+fn view_carries_source_rows_when_snapshot_has_host_sources() {
+    let mut snapshot = running(Vec::new());
+    let mut bluetooth = source(3, SourceKind::Phone, SourceRadio::Bluetooth, SourceState::Refused);
+    bluetooth.recorded = 0;
+    bluetooth.dropped = u64::MAX;
+    bluetooth.has_bluetooth = true;
+    snapshot.sources =
+        vec![source(2, SourceKind::Phone, SourceRadio::Wifi, SourceState::Running), bluetooth];
+    let shown = usb(&snapshot).sources;
+    assert_eq!(
+        shown,
+        [
+            SourceRow {
+                id: SourceId(2),
+                kind: SourceKind::Phone,
+                radio: SourceRadio::Wifi,
+                state: SourceState::Running,
+                recorded: 1_204,
+                lost: 12,
+                has_bluetooth: false,
+            },
+            // The two losses together, held at the most a `u64` holds.
+            SourceRow {
+                id: SourceId(3),
+                kind: SourceKind::Phone,
+                radio: SourceRadio::Bluetooth,
+                state: SourceState::Refused,
+                recorded: 0,
+                lost: u64::MAX,
+                has_bluetooth: true,
+            },
+        ]
+    );
+}
+
+#[test]
+fn view_carries_no_source_rows_when_only_fleet_scans() {
+    let view = usb(&running(vec![node(0x10)]));
+    assert!(view.sources.is_empty(), "{:?}", view.sources);
 }

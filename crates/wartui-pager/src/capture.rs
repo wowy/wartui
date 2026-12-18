@@ -21,42 +21,35 @@
 //!
 //! **The reader lets go of its port before `pineapd` can want it back, and nothing waits for
 //! that.** [`Receiver`]'s drop is the first step of every stop and only sets a flag, which the
-//! reader polls every 200 ms. `pineapd` is restarted last by a button stop and by the adapter's
-//! helper, and takes over a second to come up, which is also what keeps a signal stop's earlier
-//! restart clear.
+//! reader polls every 200 ms. `pineapd` is restarted last, by the adapter's helper, and takes over
+//! a second to come up.
 //!
-//! **Map on Home reads the same receiver with no capture** ([`HomeGps`]). It takes `pineapd`'s GPS
-//! off the USB-A port, then starts the search, as a USB capture does, and lets go in a stop's
-//! order: the search first, then `pineapd` back, waiting for its restart unless on a signal. Both
-//! steps are in one value, so `pineapd` goes back once, as the Map closes or the loop ends. A
-//! killed app leaves `pineapd`'s GPS off until a reboot, as a killed USB capture does. Home has no
-//! capture, but a living adapter's helper may still have `pineapd` to give back, from another
-//! instance or a give-back under way, so the Map refuses to open then, as a USB start does
-//! (`crate::adapter`).
+//! **A capture that ends itself is stopped as a button stops one**, so what it borrowed goes back
+//! whatever ended it. The Summary says why ([`Summary::reason`]).
 //!
-//! **A capture that ends itself is stopped as a button stops one**, so the port or the adapter goes
-//! back whatever ended it. The Summary says why ([`Summary::reason`]).
+//! **Every capture but the simulator's borrows through the adapter's helper** ([`Borrowed`],
+//! `crate::adapter`): `pineapd`'s GPS, its bands in 6 GHz only, and over Bluetooth the Pager's
+//! adapter too. The helper outlives the app, so a killed capture over either link is given back.
+//!
+//! **Map on Home reads the same receiver with no capture** ([`HomeGps`]). It borrows `pineapd`'s
+//! GPS through the helper, as a USB capture does, and searches the port once that is taken. It lets
+//! go in a stop's order: the search first, then `pineapd` back through the helper ([`give_back`]).
+//! Both are in one value, so `pineapd` goes back once, as the Map closes or the loop ends, and a
+//! killed app's helper gives it back too.
 //!
 //! **[`stop`] runs the stop's steps in one of two orders.** A button stop stops the session, so
 //! the last batch commits; closes the link and every transport `wartui_bridge::close_all` waits
-//! for; names the ports still held; and gives `pineapd`'s GPS back last. A restarted `pineapd`
-//! with its GPS on opens the device's port, so it restarts only after the wait for the app's
-//! handles to close.
+//! for; names the ports still held; and gives back last, waiting for the helper, which takes some
+//! seconds. A restarted `pineapd` with its GPS on opens the device's port, so it restarts only after
+//! the wait for the app's handles to close. Over Bluetooth the link's close goes before the
+//! adapter, since it runs on it, and the adapter's give-back waits for the transports itself.
 //!
 //! The firmware's stop gives a payload about a second between `SIGINT` and `SIGKILL`
-//! (`docs/pager-findings.md` § "Payloads"). A signal stop commits the last batch first, with the
-//! core to itself: `pineapd`'s restart competes with the commit for the Pager's one core. It then
-//! gives `pineapd` back, ahead of the link's close and `close_all`, the steps that could outlast
-//! the `SIGKILL`. The `uci set` is quick and the restart is not waited for; `pineapd` takes over
-//! a second to come up, by which time the binary has exited. A signal stop names no held port.
-//!
-//! **Over Bluetooth a capture borrows the Pager's adapter instead** ([`Borrowed`]), and the
-//! adapter's helper takes `pineapd`'s GPS off USB-A with it and gives it back after it
-//! (`crate::adapter`). So only a killed USB capture leaves `pineapd` for a reboot to restore. The
-//! link's close goes before the adapter in both orders, since it runs on it. A button stop waits
-//! for the adapter to be given back, which takes some seconds. A signal stop gives the link
-//! [`SIGNAL_CLOSE_WITHIN`] and the radio a little more, then leaves the adapter to the helper,
-//! which outlives the app (`crate::adapter`).
+//! (`docs/pager-findings.md` § "Payloads"). A signal stop commits the last batch first, then closes
+//! the link, and leaves the give-back to the helper. Over USB the helper's input stays open until
+//! the process exits, so the kernel closes it with the device's port. Over Bluetooth the link gets
+//! [`SIGNAL_CLOSE_WITHIN`] and the radio a little more, then the helper's input closes. A signal
+//! stop names no held port.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -69,14 +62,13 @@ use wartui_app::settings::{Config, Link, Settings};
 use wartui_bridge::{BridgeInfo, LinkHandle};
 use wartui_core::engine::StopReason;
 use wartui_core::gps::Gps;
+use wartui_core::source::SightingFeed;
 use wartui_core::store::StoreConfig;
 use wartui_core::ubx;
 use wartui_desktop::config::gps_aid_dir;
 use wartui_desktop::gps::GpsConfig;
 
-use crate::adapter::Adapter;
-use crate::pineapd::{self, Taken};
-use crate::shell::{Shell, System};
+use crate::adapter::{Adapter, Lent};
 use crate::wording;
 
 /// Where every capture goes.
@@ -98,12 +90,12 @@ const PORTS_CLOSE_WITHIN: Duration = Duration::from_secs(2);
 /// The longest a signal stop waits for a Bluetooth link to close.
 const SIGNAL_CLOSE_WITHIN: Duration = Duration::from_millis(400);
 
-/// What a run changed on the Pager, to give back however it ends. The simulator borrows nothing.
+/// What a run borrowed of the Pager, to give back however it ends. The simulator borrows nothing.
 #[derive(Debug)]
 pub enum Borrowed {
-    /// The device's USB port, from `pineapd`.
-    Port(Taken),
-    /// The Pager's Bluetooth adapter.
+    /// `pineapd`'s settings alone, for a USB capture.
+    Pineapd(Box<Lent>),
+    /// The Pager's Bluetooth adapter, with `pineapd`'s settings for a capture.
     Adapter(Box<Adapter>),
 }
 
@@ -133,24 +125,20 @@ pub fn receiver() -> Receiver {
     Receiver(wartui_desktop::gps::spawn(config))
 }
 
-/// Map on Home's receiver: the search on the USB-A port, and what was taken from `pineapd` for it
-/// (the module's `//!`). Dropped, it stops the search and gives nothing back, as a `SIGKILL` would.
+/// Map on Home's receiver: the search on the USB-A port, and `pineapd`'s GPS, lent for it by the
+/// helper (the module's `//!`). Dropped, it stops the search, and the helper gives `pineapd` back
+/// unwatched.
 #[derive(Debug)]
 pub struct HomeGps {
     receiver: Receiver,
-    taken: Taken,
+    lent: Lent,
 }
 
 impl HomeGps {
-    /// Take `pineapd`'s GPS off the USB-A port, then search the port, off the runtime's workers.
-    pub async fn start() -> Self {
-        match tokio::task::spawn_blocking(|| Self::open(&mut System::default(), receiver)).await {
-            Ok(opened) => opened,
-            Err(error) => {
-                tracing::error!(%error, "taking pineapd for the map panicked");
-                Self { receiver: receiver(), taken: Taken::default() }
-            }
-        }
+    /// Search the USB-A port, `pineapd`'s GPS `lent` off it.
+    #[must_use]
+    pub fn start(lent: Lent) -> Self {
+        Self { receiver: receiver(), lent }
     }
 
     /// What the search finds.
@@ -159,29 +147,13 @@ impl HomeGps {
         &self.receiver.0
     }
 
-    /// Stop the search, then give `pineapd` back, off the runtime's workers, waiting for its
-    /// restart unless on a `signal`.
-    pub async fn stop(self, signal: bool) {
-        let close = move || {
-            // A failure is in the log, and a reboot undoes it.
-            let _ = self.close(&mut System::default(), !signal);
-        };
-        if tokio::task::spawn_blocking(close).await.is_err() {
-            tracing::error!("giving pineapd back after the map panicked");
-        }
-    }
-
-    /// [`pineapd::take`] through `shell`, then `search`.
-    fn open(shell: &mut dyn Shell, search: impl FnOnce() -> Receiver) -> Self {
-        let taken = pineapd::take(shell);
-        Self { receiver: search(), taken }
-    }
-
-    /// Drop the search, then [`pineapd::give_back`] through `shell`, waiting when `wait`.
-    fn close(self, shell: &mut dyn Shell, wait: bool) -> Result<(), pineapd::Left> {
-        let Self { receiver, taken } = self;
+    /// Stop the search, then give `pineapd` back as a USB capture's stop does: through the helper,
+    /// waiting for it, or on a `signal` leaving it to the helper. Returns what may not be back, as
+    /// the operator reads it.
+    pub async fn stop(self, signal: bool) -> Option<String> {
+        let Self { receiver, lent } = self;
         drop(receiver);
-        pineapd::give_back(shell, &taken, wait)
+        give_back(Some(Borrowed::Pineapd(Box::new(lent))), signal).await
     }
 }
 
@@ -224,8 +196,9 @@ pub struct Summary {
 
 /// A capture named for `now` in `dir`, created first, from the saved settings `saved`, scanning
 /// Bluetooth beside Wi-Fi when `bluetooth`. `fallback` is the receiver that places rows until the
-/// device's holds a fix. `sim` is the simulator's capture: test data, over no link, whose device
-/// has no receiver to wait for.
+/// device's holds a fix. `sources` are the Pager's own radios the capture takes sightings from
+/// beside the nodes (`crate::source`). `sim` is the simulator's capture: test data, over no link,
+/// whose device has no receiver to wait for.
 ///
 /// # Errors
 /// When `dir` cannot be created: the operator's line, the error logged.
@@ -236,6 +209,7 @@ pub fn session_config(
     sim: bool,
     bluetooth: bool,
     fallback: Option<Gps>,
+    sources: Vec<SightingFeed>,
 ) -> Result<Planned, String> {
     std::fs::create_dir_all(dir).map_err(|error| {
         tracing::warn!(dir = %dir.display(), %error, "creating the captures' directory");
@@ -243,17 +217,19 @@ pub fn session_config(
     })?;
     let path = dir.join(wartui_app::capture::dated_path(now));
     let bridge = Some(Gps::bridged(GPS_MAX_AGE));
-    let sources = Sources { bridge, fallback, ..Sources::default() };
+    let positions = Sources { bridge, fallback, ..Sources::default() };
     let config = SessionConfig {
         store: StoreConfig::new(&path),
         space: Box::new(DiskSpace::holding(&path)),
         notes: None,
         test_data: sim,
         link: (!sim).then(|| Link::Usb.into()),
-        position: sources.chain(GPS_MAX_AGE),
+        position: positions.chain(GPS_MAX_AGE),
         bluetooth,
-        wait_for_fix: sources.waits_for_fix(saved.gps.waits_for_fix(), sim),
+        wait_for_fix: positions.waits_for_fix(saved.gps.waits_for_fix(), sim),
         record_raw: false,
+        // A deaf node is power-cycled once; only `wartui run` has a flag that keeps it.
+        recover_deaf: true,
         excluded_ssids: saved.excluded_ssids.clone(),
         gps_rate_hz: saved.gps.rate_hz.unwrap_or(ubx::DEFAULT_RATE_HZ),
         // Kept outside the loot, which the operator empties. The simulated device has no receiver.
@@ -264,7 +240,7 @@ pub fn session_config(
             host_commit: option_env!("WARTUI_HOST_COMMIT").map(str::to_owned),
             release_tag: option_env!("WARTUI_RELEASE_TAG").map(str::to_owned),
         }),
-        sources: Vec::new(),
+        sources,
         bluetooth_source: None,
     };
     Ok(Planned { config, path })
@@ -391,17 +367,13 @@ pub async fn let_go(
     give_back(borrowed, signal).await
 }
 
-/// Close `link`, and return what is still to give back of what was `borrowed`. On a `signal` the
-/// port goes back ahead of the close, and a Bluetooth link's close is cut short (the module's
-/// `//!`).
+/// Close `link`, and return what was `borrowed`, to give back. On a `signal` a Bluetooth link's
+/// close is cut short (the module's `//!`).
 async fn close(
     link: Option<LinkHandle>,
-    mut borrowed: Option<Borrowed>,
+    borrowed: Option<Borrowed>,
     signal: bool,
 ) -> Option<Borrowed> {
-    if signal && matches!(borrowed, Some(Borrowed::Port(_))) {
-        give_back(borrowed.take(), true).await;
-    }
     let Some(link) = link else { return borrowed };
     if signal && matches!(borrowed, Some(Borrowed::Adapter(_))) {
         let closed = tokio::time::timeout(SIGNAL_CLOSE_WITHIN, link.close()).await;
@@ -413,23 +385,16 @@ async fn close(
     borrowed
 }
 
-/// Give back what was `borrowed`, the one way everything goes back: `pineapd` off the runtime's
-/// workers, waiting for its restart unless on a `signal`, and the adapter with its radio stopped,
-/// which a `signal` leaves to the helper. Returns what may not be back, as the operator reads it.
+/// Give back what was `borrowed`, the one way everything goes back: through the helper, waiting
+/// for it, or on a `signal` leaving it to the helper, the adapter's radio stopped first. Returns
+/// what may not be back, as the operator reads it.
 pub async fn give_back(borrowed: Option<Borrowed>, signal: bool) -> Option<String> {
     match borrowed? {
-        Borrowed::Port(taken) => {
-            if taken.changed() {
-                let give_back = move || {
-                    // A failure is in the log, and a reboot undoes it.
-                    let _ = pineapd::give_back(&mut System::default(), &taken, !signal);
-                };
-                if tokio::task::spawn_blocking(give_back).await.is_err() {
-                    tracing::error!("giving pineapd back panicked");
-                }
-            }
+        Borrowed::Pineapd(lent) if signal => {
+            lent.abandon();
             None
         }
+        Borrowed::Pineapd(lent) => lent.give_back().await.err(),
         Borrowed::Adapter(adapter) if signal => {
             adapter.abandon().await;
             None
@@ -438,85 +403,9 @@ pub async fn give_back(borrowed: Option<Borrowed>, signal: bool) -> Option<Strin
     }
 }
 
-/// Take `pineapd`'s GPS off the device's port, off the runtime's workers.
-pub async fn take() -> Option<Borrowed> {
-    let taken = tokio::task::spawn_blocking(|| pineapd::take(&mut System::default())).await;
-    taken.ok().map(Borrowed::Port)
-}
-
 #[cfg(test)]
 mod tests {
-    use std::io;
-
     use super::*;
-
-    /// A shell that answers `uci get` with `1`, and records each command with whether the search
-    /// `gps` had stopped as it ran.
-    struct Recording {
-        gps: Gps,
-        ran: Vec<(String, bool)>,
-    }
-
-    impl Shell for Recording {
-        fn output(&mut self, argv: &[&str]) -> io::Result<Option<String>> {
-            self.ran.push((argv.join(" "), self.gps.is_stopped()));
-            Ok(Some(if argv.get(1) == Some(&"-q") { "1\n".to_owned() } else { String::new() }))
-        }
-
-        fn restart(&mut self, argv: &[&str], wait: bool) -> io::Result<()> {
-            self.ran.push((format!("{} wait={wait}", argv.join(" ")), self.gps.is_stopped()));
-            Ok(())
-        }
-
-        fn exists(&mut self, path: &str) -> bool {
-            unreachable!("the map has no kernel file: {path}")
-        }
-
-        fn write(&mut self, path: &str, _text: &str) -> io::Result<()> {
-            unreachable!("the map has no kernel file: {path}")
-        }
-    }
-
-    fn opened() -> (HomeGps, Recording) {
-        let gps = Gps::detached();
-        let mut shell = Recording { gps: gps.clone(), ran: Vec::new() };
-        let mut searched = false;
-        let map = HomeGps::open(&mut shell, || {
-            searched = true;
-            Receiver(gps)
-        });
-        assert!(searched);
-        (map, shell)
-    }
-
-    #[test]
-    fn home_gps_takes_pineapd_before_it_searches_when_the_map_opens() {
-        let (map, shell) = opened();
-        let taken = [
-            format!("uci -q get {}", pineapd::KEY),
-            format!("uci set {}=0", pineapd::KEY),
-            format!("{} restart wait=true", pineapd::INIT),
-        ];
-        let ran: Vec<&str> = shell.ran.iter().map(|(command, _)| command.as_str()).collect();
-        assert_eq!(ran, taken);
-        assert!(map.taken.changed());
-        assert!(!map.gps().is_stopped());
-    }
-
-    #[test]
-    fn home_gps_stops_search_then_gives_pineapd_back_once_when_the_map_closes() {
-        for wait in [true, false] {
-            let (map, mut shell) = opened();
-            shell.ran.clear();
-            assert_eq!(map.close(&mut shell, wait), Ok(()));
-            let back = [
-                (format!("uci set {}=1", pineapd::KEY), true),
-                (format!("{} restart wait={wait}", pineapd::INIT), true),
-            ];
-            // Each command ran with the search stopped already, and nothing else ran.
-            assert_eq!(shell.ran, back);
-        }
-    }
 
     #[test]
     fn receiver_stops_its_search_when_it_is_dropped() {

@@ -65,12 +65,13 @@ use wartui_mobile::{
     MapIntent, MapModel, MapPoint, NearbyBridge, NodeCard, NodeUpdate, Notice, Numbered, Problem,
     ReceiverCard, RefreshAge, Remedy, RowCard, RowKind, ScanIntent, ScanModel, SelectedCell,
     SettingsIntent, SettingsModel, ShareTo, ShareWhat, SiteProgress, SiteSummary, SkyRow, Stage,
-    StoredTile, SummaryModel, Temperature, TerritoryBand, TerritoryCells, TerritoryModel,
+    StoredTile, StreetsChoice, StreetsEnd, StreetsFault, StreetsHeld, StreetsKeepModel,
+    StreetsOrder, SummaryModel, Temperature, TerritoryBand, TerritoryCells, TerritoryModel,
     TerritoryPrefs, TerritoryState, TerritoryView, TextLine, Tone, TrailDelta, TrailState, Units,
     UpdateModel, UpdateOffer, UpdateOutcome, UpdateRunning, UploadWhich, Wants,
 };
 
-use crate::feeds::{HealthFeed, LocationFeed};
+use crate::feeds::{HealthFeed, LocationFeed, WifiFeed};
 use crate::radio::Radio;
 use crate::runtime::{runtime, spawn};
 use crate::settings::Settings;
@@ -161,11 +162,13 @@ pub struct App {
 impl App {
     /// Start the app, with nothing open. `radio` is `None` where the phone has no Bluetooth, and
     /// `location` and `health` where it gives neither. `usb` is the phone's USB port, which
-    /// `ConnectUsb` opens, or `None` where the app offers none.
+    /// `ConnectUsb` opens, or `None` where the app offers none. `wifi` is the phone's Wi-Fi
+    /// scanner, a source of each capture started with `SettingsIntent.SetPhoneWifi(true)`, or
+    /// `None` where the phone gives none.
     ///
     /// # Errors
     /// [`AppError::NoTempDir`] on Android when no temporary directory is set.
-    #[uniffi::constructor(default(usb = None))]
+    #[uniffi::constructor(default(usb = None, wifi = None))]
     pub fn start(
         config: AppConfig,
         radio: Option<Arc<Radio>>,
@@ -173,9 +176,11 @@ impl App {
         location: Option<Arc<LocationFeed>>,
         health: Option<Arc<HealthFeed>>,
         usb: Option<Arc<UsbPorts>>,
+        wifi: Option<Arc<WifiFeed>>,
     ) -> Result<Arc<Self>, AppError> {
         let ends = Ends { endpoints: Endpoints::live(), releases: Releases::live() };
-        starting(config, radio, usb, &settings, location, health, ends)
+        let phone = Phone { radio, usb, location, health, wifi };
+        starting(config, phone, &settings, ends)
     }
 
     /// Queue `intent`, and return at once.
@@ -257,7 +262,8 @@ impl App {
             endpoints: Endpoints { wdgwars, wigle },
             releases: Releases { base: releases_base },
         };
-        starting(config, radio, None, &settings, location, health, ends)
+        let phone = Phone { radio, usb: None, location, health, wifi: None };
+        starting(config, phone, &settings, ends)
     }
 
     /// [`Self::start_with_endpoints`] with no radio, where `Simulate` opens a fleet a minor version
@@ -320,7 +326,8 @@ impl App {
         + Sync
         + 'static,
     ) -> Result<Arc<Self>, AppError> {
-        let deps = deps(config, None, None, settings, location, None, ends)?;
+        let phone = Phone { radio: None, usb: None, location, health: None, wifi: None };
+        let deps = deps(config, phone, settings, ends)?;
         // The app core spawns its tasks here.
         let handle =
             tokio::runtime::Handle::try_current().unwrap_or_else(|_| runtime().handle().clone());
@@ -336,17 +343,23 @@ struct Ends {
     releases: Releases,
 }
 
+/// What the phone gives the app core, each `None` where it gives none.
+struct Phone {
+    radio: Option<Arc<Radio>>,
+    usb: Option<Arc<UsbPorts>>,
+    location: Option<Arc<LocationFeed>>,
+    health: Option<Arc<HealthFeed>>,
+    wifi: Option<Arc<WifiFeed>>,
+}
+
 /// Start the app core on the library's runtime, reaching the sites at `ends`.
 fn starting(
     config: AppConfig,
-    radio: Option<Arc<Radio>>,
-    usb: Option<Arc<UsbPorts>>,
+    phone: Phone,
     settings: &Settings,
-    location: Option<Arc<LocationFeed>>,
-    health: Option<Arc<HealthFeed>>,
     ends: Ends,
 ) -> Result<Arc<App>, AppError> {
-    let deps = deps(config, radio, usb, settings, location, health, ends)?;
+    let deps = deps(config, phone, settings, ends)?;
     // The app core spawns its tasks here.
     let _inside = runtime().enter();
     Ok(Arc::new(App { app: Arc::new(wartui_mobile::App::start(deps)) }))
@@ -355,11 +368,8 @@ fn starting(
 /// What the app core is given, reaching the sites at `ends`.
 fn deps(
     config: AppConfig,
-    radio: Option<Arc<Radio>>,
-    usb: Option<Arc<UsbPorts>>,
+    phone: Phone,
     settings: &Settings,
-    location: Option<Arc<LocationFeed>>,
-    health: Option<Arc<HealthFeed>>,
     ends: Ends,
 ) -> Result<Deps, AppError> {
     if cfg!(target_os = "android") && temp::found().is_none() {
@@ -367,6 +377,7 @@ fn deps(
     }
     let AppConfig { captures_dir, temp_dir, data_dir, build } = config;
     let Ends { endpoints, releases } = ends;
+    let Phone { radio, usb, location, health, wifi } = phone;
     let health = health.map(|feed| {
         let read: Arc<dyn Fn() -> Health + Send + Sync> = Arc::new(move || feed.latest());
         read
@@ -376,6 +387,7 @@ fn deps(
         ports: usb.map(|usb| usb as Arc<dyn pipe::Ports>),
         settings: settings.app(),
         location: location.map(|feed| feed.feed()),
+        wifi: wifi.map(|feed| feed.wifi()),
         health,
         space: Arc::new(|capture| Box::new(DiskSpace::holding(capture))),
         dirs: Dirs {
@@ -703,8 +715,21 @@ pub struct BridgeCard {
     pub bonds_max: u8,
     /// Whether a phone that holds no bond may pair, counted down each second.
     pub pairing: PairingShown,
-    /// Why `OpenPairing` is locked, when it is: `link down`, `open until a host bonds`.
+    /// Why `OpenPairing` is locked, when it is: `link down`, `an update is running`, `open until a
+    /// phone or computer pairs`.
     pub pairing_lock: Option<TextLine>,
+    /// Whether the phone may open the pairing window: only over USB or the simulator. Over
+    /// Bluetooth the phone holds the device's one connection, and the device advertises to nobody
+    /// else while it does, so the window would let nobody in.
+    pub pairing_offered: bool,
+    /// Why `ForgetPairings` is locked, when it is: `connect a device first`, `the device has not
+    /// answered yet`, `an update is running`, `a scan is running`, `link down`. `None` only at
+    /// `Idle` or `Summary` with the link up.
+    pub forget_lock: Option<TextLine>,
+    /// FORGET ALL PAIRINGS' confirm: the question, then what follows over the link held. Over
+    /// Bluetooth the device ends this phone's link, and the phone must forget the device to pair
+    /// again.
+    pub forget_confirm: Vec<TextLine>,
 }
 
 /// A node.
@@ -777,6 +802,9 @@ pub enum DeviceIntent {
     Simulate { nodes: u8 },
     /// Open the device's pairing window, so another phone or host can pair.
     OpenPairing,
+    /// Forget every pairing the device keeps: every phone and computer paired with it must pair
+    /// again.
+    ForgetPairings,
     /// Switch the node in `slot`, a `NodeCard.slot`, off and on.
     PowerCycle { slot: u8 },
     /// The receiver's sky is on screen, or not.
@@ -826,6 +854,9 @@ pub struct ScanModel {
     pub faults: Vec<TextLine>,
     /// What the operator should know that is no fault, in the view's order.
     pub notes: Vec<TextLine>,
+    /// Each receiver on the phone beside the nodes, in the view's order: `phone Wi-Fi 1,204`, or
+    /// why it records nothing. Empty when only the nodes scan.
+    pub sources: Vec<TextLine>,
     /// The wait for a fix, while the capture holds its scan for one.
     pub fix_wait: Option<FixWaitModel>,
     /// The stopped capture, in `Summary`.
@@ -910,6 +941,8 @@ pub struct MapModel {
     pub state: TrailState,
     /// The WDGWars territory overlay.
     pub territory: TerritoryModel,
+    /// Keeping the streets for offline use.
+    pub streets: StreetsKeepModel,
 }
 
 /// Where the phone is.
@@ -981,6 +1014,110 @@ pub enum MapIntent {
     KeepOffline(KeepRadius),
     /// End KEEP FOR OFFLINE. What it stored stays.
     CancelKeepOffline,
+    /// The switch for the streets on the map: sent at start and on each change. Off ends a streets
+    /// keep.
+    Streets(bool),
+    /// Keep the streets within this radius of the phone's position, the model's `here`, for
+    /// offline use. The model's `streets.order` then says what to download.
+    KeepStreets(KeepRadius),
+    /// End keeping the streets: the order leaves the model. Stop its download.
+    CancelKeepStreets,
+    /// The streets' keep is on screen, or not. The core wants the phone's location while it is.
+    StreetsKeepShown(bool),
+    /// The download of order `id` has kept `tiles` tiles and `bytes` bytes.
+    StreetsProgress { id: u64, tiles: u32, bytes: u64 },
+    /// The download of order `id` ended. A cancel is the core's own: never report one.
+    StreetsEnded { id: u64, end: StreetsEnd },
+    /// What the phone holds of the streets kept: `None` for nothing.
+    StreetsHeld(Option<StreetsHeld>),
+}
+
+/// Keeping the streets for offline use, as the Map tab shows it.
+#[uniffi::remote(Record)]
+pub struct StreetsKeepModel {
+    /// The three radii, worded in the units set.
+    pub radii: Vec<StreetsChoice>,
+    /// While a keep waits or runs: the tiles kept of those planned, worded `waiting for a
+    /// position`, with why the phone gives none, `starting` or `1,200 of 2,475 tiles, 18.3 MB`.
+    /// Offer CANCEL then.
+    pub progress: Option<KeepProgress>,
+    /// How the last keep ended, until the next starts or the streets are turned off.
+    pub told: Option<TextLine>,
+    /// What the phone reports it holds: `streets kept for offline: 2,475 tiles to zoom 13,
+    /// 31.2 MB`.
+    pub held: Option<TextLine>,
+    /// The download to run, while a keep runs. Its box is never logged.
+    pub order: Option<StreetsOrder>,
+}
+
+/// One radius to keep the streets within, worded.
+#[uniffi::remote(Record)]
+pub struct StreetsChoice {
+    /// The radius to send back in `MapIntent.KeepStreets`.
+    pub radius: KeepRadius,
+    /// It, worded in the units set: `50 mi`, `80 km`.
+    pub label: String,
+    /// What a keep there takes, around the phone now: `to zoom 13, 2,475 tiles, up to 50 MB`.
+    pub estimate: String,
+}
+
+/// The download to run while a streets keep runs: a box, a zoom range and OpenFreeMap's limits.
+/// Never logged.
+#[uniffi::remote(Record)]
+pub struct StreetsOrder {
+    /// Names this keep: report its progress and its end with it.
+    pub id: u64,
+    /// The box's south edge, in degrees.
+    pub south: f64,
+    /// The box's west edge, in degrees, never east of `east`.
+    pub west: f64,
+    /// The box's north edge, in degrees.
+    pub north: f64,
+    /// The box's east edge, in degrees.
+    pub east: f64,
+    /// The lowest zoom to keep.
+    pub min_zoom: u8,
+    /// The highest zoom to keep.
+    pub top_zoom: u8,
+    /// The tiles planned.
+    pub tiles: u32,
+    /// Stop once this many bytes are kept, and report `Capped`.
+    pub max_bytes: u64,
+    /// Make at most this many requests at once.
+    pub parallel: u32,
+}
+
+/// What the phone holds of the streets kept.
+#[uniffi::remote(Record)]
+pub struct StreetsHeld {
+    /// The tiles held.
+    pub tiles: u32,
+    /// The tiles planned. Fewer held means the keep is incomplete.
+    pub of: u32,
+    /// The highest zoom planned.
+    pub top_zoom: u8,
+    /// The bytes held.
+    pub bytes: u64,
+}
+
+/// How a streets download ended. A cancel is the core's own, so the phone never reports one.
+#[uniffi::remote(Enum)]
+pub enum StreetsEnd {
+    /// Every tile planned is kept.
+    Kept,
+    /// It stopped at the order's `max_bytes`.
+    Capped,
+    /// It failed.
+    Failed(StreetsFault),
+}
+
+/// Why a streets download failed.
+#[uniffi::remote(Enum)]
+pub enum StreetsFault {
+    /// The tiles could not be fetched.
+    Network,
+    /// The tiles could not be saved on the phone.
+    Storage,
 }
 
 /// How far around the phone KEEP FOR OFFLINE reaches. The units set decide the distance: miles
@@ -1619,6 +1756,8 @@ pub enum SettingsIntent {
     RemoveExcluded(String),
     /// Word lengths, speeds and temperatures in these units.
     SetUnits(Units),
+    /// Run the phone's Wi-Fi as a source of the captures started from now on.
+    SetPhoneWifi(bool),
     /// Put what is staged in force, and save it.
     Apply,
     /// Drop what is staged.

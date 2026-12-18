@@ -237,4 +237,7 @@ dependencies {
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.android.test.compose)
     androidTestImplementation(libs.espresso.core)
+    // The street keep's test serves its tiles from the device itself.
+    androidTestImplementation(libs.mockwebserver)
+    androidTestImplementation(libs.okhttp.tls)
 }

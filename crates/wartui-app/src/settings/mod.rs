@@ -1,9 +1,9 @@
 //! The settings an operator wants to stop typing every run, and the rules any stored copy follows.
 //!
 //! [`Config`] is everything the settings hold: the excluded SSIDs, the `[device]` remembered and
-//! the link that reaches it, the `[gps]` rate and wait, the `[pager]` app's screen, and the
-//! `[api-keys]`. Every table denies unknown fields, so a typo is caught rather than silently
-//! ignored.
+//! the link that reaches it, the `[gps]` rate and wait, the `[pager]` app's screen and 6 GHz
+//! source, and the `[api-keys]`. Every table denies unknown fields, so a typo is caught rather than
+//! silently ignored.
 //!
 //! **The operator's own decision**, so a mistake is refused rather than absorbed: [`parse`]
 //! refuses an unknown key or an out-of-range value and says which, and [`load`] names the store
@@ -157,8 +157,9 @@ impl Gps {
 }
 
 /// The `[pager]` table: what `wartui-pager` does on the WiFi Pineapple Pager, and nothing any other
-/// front end reads. `screen` absent means [`PagerScreen::Normal`], and `territories` and `streets`
-/// absent mean on. It sits in the one schema so the terminal reads a file the Pager wrote, and a save from any
+/// front end reads. `screen` absent means [`PagerScreen::Normal`], `territories` and `streets`
+/// absent mean on, and `wifi` absent means [`PagerWifiMode::Off`]. It sits in the one schema so the
+/// terminal reads a file the Pager wrote, and a save from any
 /// front end keeps it.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
@@ -171,6 +172,9 @@ pub struct Pager {
     /// Whether the Pager's map draws streets.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub streets: Option<bool>,
+    /// What a capture takes from the Pager's own Wi-Fi radio, from its next start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wifi: Option<PagerWifiMode>,
 }
 
 impl Pager {
@@ -192,9 +196,18 @@ impl Pager {
         self.streets.unwrap_or(true)
     }
 
+    /// What a capture takes from the Pager's own Wi-Fi radio: absent means nothing.
+    #[must_use]
+    pub fn wifi(&self) -> PagerWifiMode {
+        self.wifi.unwrap_or_default()
+    }
+
     /// Whether no key is set, so [`serialize`] writes no `[pager]` table at all.
     fn is_empty(&self) -> bool {
-        self.screen.is_none() && self.territories.is_none() && self.streets.is_none()
+        self.screen.is_none()
+            && self.territories.is_none()
+            && self.streets.is_none()
+            && self.wifi.is_none()
     }
 }
 
@@ -214,6 +227,35 @@ pub enum PagerScreen {
 impl PagerScreen {
     /// Every value, in the order a settings row steps through.
     pub const ALL: [Self; 3] = [Self::Normal, Self::AwakeDimmed, Self::AwakeFull];
+}
+
+/// What a capture takes from the Pager's own Wi-Fi radio, through Hak5's `pineapd`:
+/// `[pager] wifi`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub enum PagerWifiMode {
+    /// Nothing.
+    #[default]
+    #[serde(rename = "off")]
+    Off,
+    /// Every access point `pineapd` hears, on every band it hops, changing nothing on the Pager.
+    #[serde(rename = "all-channels")]
+    AllChannels,
+    /// Only 6 GHz access points, with `pineapd`'s 6 GHz radio held to 6 GHz for the capture.
+    #[serde(rename = "6ghz-only")]
+    SixGhzOnly,
+}
+
+impl PagerWifiMode {
+    /// Every value, in the order a settings row steps through.
+    pub const ALL: [Self; 3] = [Self::Off, Self::AllChannels, Self::SixGhzOnly];
+
+    /// The value before or, with `next`, after this one in [`Self::ALL`], wrapping past either end.
+    #[must_use]
+    pub fn step(self, next: bool) -> Self {
+        let len = Self::ALL.len();
+        let index = Self::ALL.iter().position(|&mode| mode == self).unwrap_or(0);
+        Self::ALL[if next { index + 1 } else { index + len - 1 } % len]
+    }
 }
 
 /// The `[api-keys]` table. An empty string means not set, and is written anyway.

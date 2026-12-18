@@ -1,5 +1,6 @@
 package racing.deadbear.wartui.ui.scan
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
@@ -12,14 +13,17 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertInstanceOf
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
 import org.mockito.Mock
 import org.mockito.junit.jupiter.MockitoExtension
 import org.mockito.kotlin.any
+import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.never
@@ -47,6 +51,7 @@ import racing.deadbear.wartui.platform.permissions.LocationPrompter
 import racing.deadbear.wartui.platform.permissions.NotificationPrompter
 import racing.deadbear.wartui.platform.permissions.PermissionGate
 import racing.deadbear.wartui.platform.permissions.PermissionState
+import racing.deadbear.wartui.platform.permissions.SkippedMessages
 import racing.deadbear.wartui.platform.permissions.SystemScreens
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -58,6 +63,10 @@ class ScanViewModelTest {
 
     @Mock private lateinit var screens: SystemScreens
 
+    /** Read wherever a test reaches the prompter's message, which not every test does. */
+    @Mock(strictness = Mock.Strictness.LENIENT)
+    private lateinit var skipped: SkippedMessages
+
     private val dispatcher = StandardTestDispatcher()
 
     private val idle = appModel(stage = Stage.IDLE, scan = scanModel().copy(canStart = null))
@@ -65,6 +74,14 @@ class ScanViewModelTest {
     private val permissions = MutableStateFlow(PermissionState(Grant.Granted, Grant.Granted, Grant.Granted))
 
     private val serviceRefused = MutableStateFlow(false)
+
+    /** What [skipped] holds, as the phone's store holds it. */
+    private val held = MutableStateFlow<Set<AppPermission>>(emptySet())
+
+    /** The prompters the last [viewModel] took, so a test can answer their messages. */
+    private lateinit var location: LocationPrompter
+
+    private lateinit var notifications: NotificationPrompter
 
     @BeforeEach
     fun setUp() {
@@ -81,12 +98,15 @@ class ScanViewModelTest {
     private fun viewModel(models: MutableStateFlow<AppModel>): ScanViewModel {
         whenever(core.models).thenReturn(models)
         whenever(gate.state).thenReturn(permissions)
+        whenever(skipped.skipped).thenReturn(held)
+        location = LocationPrompter(gate, skipped)
+        notifications = NotificationPrompter(gate, skipped)
         return ScanViewModel(
             core,
             gate,
             screens,
-            LocationPrompter(gate),
-            NotificationPrompter(gate),
+            location,
+            notifications,
             serviceRefused,
             utcOffsetS = { OFFSET_S },
         )
@@ -94,6 +114,13 @@ class ScanViewModelTest {
 
     private fun locationReads(grant: Grant) {
         permissions.value = PermissionState(Grant.Granted, grant, Grant.Granted)
+    }
+
+    /** NO THANKS on location is kept, as the phone's store keeps it. */
+    private fun locationSkipHolds() {
+        whenever(skipped.skip(AppPermission.Location)).doAnswer {
+            held.value = held.value + AppPermission.Location
+        }
     }
 
     @Test
@@ -124,8 +151,40 @@ class ScanViewModelTest {
 
             viewModel(idle).startWifi()
             advanceUntilIdle()
+            location.proceed()
+            advanceUntilIdle()
 
             verifyBlocking(gate) { request(AppPermission.Location) }
+        }
+
+    @Test
+    fun `scan view model starts capture and asks no location when operator answers no thanks`() =
+        runTest(dispatcher) {
+            locationReads(Grant.NotAsked)
+
+            viewModel(idle).startWifi()
+            advanceUntilIdle()
+            location.noThanks()
+            advanceUntilIdle()
+
+            verify(core).send(WartuiIntent.Scan(ScanIntent.Start(bluetooth = false, utcOffsetS = OFFSET_S)))
+            verify(skipped).skip(AppPermission.Location)
+            verifyBlocking(gate, never()) { request(AppPermission.Location) }
+        }
+
+    @Test
+    fun `scan view model starts without a fix and asks no location when operator answers no thanks`() =
+        runTest(dispatcher) {
+            locationReads(Grant.NotAsked)
+
+            viewModel(idle).startWithoutFix()
+            advanceUntilIdle()
+            location.noThanks()
+            advanceUntilIdle()
+
+            verify(core).send(WartuiIntent.Scan(ScanIntent.StartWithoutFix))
+            verify(skipped).skip(AppPermission.Location)
+            verifyBlocking(gate, never()) { request(AppPermission.Location) }
         }
 
     @Test
@@ -137,6 +196,8 @@ class ScanViewModelTest {
             val model = viewModel(idle)
 
             model.startWifiBt()
+            advanceUntilIdle()
+            location.proceed()
             advanceUntilIdle()
 
             verify(core).send(WartuiIntent.Scan(ScanIntent.Start(bluetooth = true, utcOffsetS = OFFSET_S)))
@@ -152,12 +213,68 @@ class ScanViewModelTest {
 
             viewModel(idle).startWifi()
             advanceUntilIdle()
+            location.proceed()
+            advanceUntilIdle()
+            notifications.proceed()
+            advanceUntilIdle()
 
             // One system dialog at a time: location's first, as it places the capture.
             inOrder(gate) {
                 verifyBlocking(gate) { request(AppPermission.Location) }
                 verifyBlocking(gate) { request(AppPermission.Notifications) }
             }
+        }
+
+    @Test
+    fun `scan view model starts capture and asks no notifications when operator answers no thanks`() =
+        runTest(dispatcher) {
+            permissions.value = PermissionState(Grant.Granted, Grant.Granted, Grant.NotAsked)
+
+            viewModel(idle).startWifi()
+            advanceUntilIdle()
+            notifications.noThanks()
+            advanceUntilIdle()
+
+            verify(core).send(WartuiIntent.Scan(ScanIntent.Start(bluetooth = false, utcOffsetS = OFFSET_S)))
+            verify(skipped).skip(AppPermission.Notifications)
+            verifyBlocking(gate, never()) { request(AppPermission.Notifications) }
+        }
+
+    @Test
+    fun `scan view model says why notifications are asked only once location is answered`() =
+        runTest(dispatcher) {
+            permissions.value = PermissionState(Grant.Granted, Grant.NotAsked, Grant.NotAsked)
+            val answer = CompletableDeferred<Grant>()
+            whenever { gate.request(AppPermission.Location) }.doSuspendableAnswer { answer.await() }
+
+            viewModel(idle).startWifi()
+            advanceUntilIdle()
+            location.proceed()
+            advanceUntilIdle()
+            assertFalse(notifications.explaining.value)
+
+            answer.complete(Grant.Granted)
+            advanceUntilIdle()
+
+            assertTrue(notifications.explaining.value)
+        }
+
+    @Test
+    fun `scan view model says why notifications are asked only once location message is answered`() =
+        runTest(dispatcher) {
+            permissions.value = PermissionState(Grant.Granted, Grant.NotAsked, Grant.NotAsked)
+
+            viewModel(idle).startWifi()
+            advanceUntilIdle()
+            // One message at a time: location's first, as it places the capture.
+            assertTrue(location.explaining.value)
+            assertFalse(notifications.explaining.value)
+
+            location.noThanks()
+            advanceUntilIdle()
+
+            assertFalse(location.explaining.value)
+            assertTrue(notifications.explaining.value)
         }
 
     @Test
@@ -260,6 +377,36 @@ class ScanViewModelTest {
         }
 
     @Test
+    fun `scan view model asks android directly when grant is tapped after location no thanks`() =
+        runTest(dispatcher) {
+            locationReads(Grant.NotAsked)
+            locationSkipHolds()
+            whenever { gate.request(AppPermission.Location) }.thenReturn(Grant.Granted)
+            val models = MutableStateFlow(idle)
+            val model = viewModel(models)
+            model.startWifi()
+            advanceUntilIdle()
+            location.noThanks()
+            advanceUntilIdle()
+
+            // NO THANKS answers Android nothing: the wait still offers the grant.
+            val line = TextLine("no fix from the phone yet", Tone.WARNING)
+            models.value = appModel(stage = Stage.WAITING_FOR_FIX, scan = scanModel().copy(fixWait = FixWaitModel(line, waitedS = 12UL)))
+            advanceUntilIdle()
+            assertEquals(
+                ScanUiState.FixWait(line, 12UL, LocationRemedy.GRANT, confirmingStop = false, foregroundOnly = null),
+                model.uiState.value,
+            )
+
+            // The button names the permission, so it asks Android with no message.
+            model.remedy()
+            advanceUntilIdle()
+
+            assertFalse(location.explaining.value)
+            verifyBlocking(gate) { request(AppPermission.Location) }
+        }
+
+    @Test
     fun `scan view model offers no remedy when idle and location was never asked`() =
         runTest(dispatcher) {
             // A remembered device reaches idle at launch, with nobody having acted.
@@ -357,6 +504,25 @@ class ScanViewModelTest {
             advanceUntilIdle()
 
             assertNull(assertInstanceOf(ScanUiState.Scanning::class.java, model.uiState.value).foregroundOnly)
+        }
+
+    @Test
+    fun `scan view model shows source lines when model carries them`() =
+        runTest(dispatcher) {
+            val sources = listOf(TextLine("phone Wi-Fi 1,204", Tone.OK), TextLine("phone Bluetooth not allowed", Tone.WARNING))
+            val model = viewModel(appModel(stage = Stage.SCANNING, scan = scanModel().copy(sources = sources)))
+            advanceUntilIdle()
+
+            assertEquals(sources, assertInstanceOf(ScanUiState.Scanning::class.java, model.uiState.value).sources)
+        }
+
+    @Test
+    fun `scan view model shows no source lines when model carries none`() =
+        runTest(dispatcher) {
+            val model = viewModel(appModel(stage = Stage.SCANNING))
+            advanceUntilIdle()
+
+            assertEquals(emptyList<TextLine>(), assertInstanceOf(ScanUiState.Scanning::class.java, model.uiState.value).sources)
         }
 
     @Test

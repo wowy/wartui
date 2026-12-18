@@ -157,6 +157,14 @@ pub enum Command {
     /// `bluetooth`.
     OpenPairing,
 
+    /// Ask the bridge to forget every Bluetooth bond it keeps, so each phone and computer must pair
+    /// again. Its pairing window then stays open until one does.
+    ///
+    /// Sent once, at once, with a `GetStatus` behind it, so
+    /// [`Snapshot::bridge_status`](super::Snapshot::bridge_status) shows the bonds gone. Over
+    /// Bluetooth the bridge then drops the central linked to it, whose bond is gone.
+    ClearBonds,
+
     /// Run the bridge's GPS receiver at this many hertz, clamped to [`crate::ubx::RATE_HZ`]
     /// ([`EngineConfig::gps_rate_hz`]).
     ///

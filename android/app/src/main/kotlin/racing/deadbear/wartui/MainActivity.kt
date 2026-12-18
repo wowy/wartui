@@ -130,9 +130,9 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun Tabs(core: AppCore) {
-        val shell = viewModel { ShellViewModel(core, app.prompter) }
+        val shell = viewModel { ShellViewModel(core, app.prompter, app.notifications, app.bluetooth) }
         val scan = viewModel { ScanViewModel(core, permissions, app.screens, app.prompter, app.notifications, app.serviceStarter.refused) }
-        val device = viewModel { DeviceViewModel(core, permissions, app.notifications, app.usb, app.screens) }
+        val device = viewModel { DeviceViewModel(core, permissions, app.bluetooth, app.notifications, app.usb, app.screens) }
         val map =
             viewModel {
                 // A release ships a debug build, so only the bench flag keeps the bench's tools out of it.
@@ -140,7 +140,19 @@ class MainActivity : ComponentActivity() {
                 val fetchWatch = if (BuildConfig.BENCH) TerritoryFetchWatch(TrafficRxBytes(), benchLog) else null
                 MapViewModel(core, app.phonePrefs, app.tileCache, Dispatchers.Default, benchLog = benchLog, fetchWatch = fetchWatch)
             }
-        val settings = viewModel { SettingsViewModel(core, app.phonePrefs, app.tileCache, app.prompter) }
+        val settings =
+            viewModel {
+                SettingsViewModel(
+                    core,
+                    app.phonePrefs,
+                    app.tileCache,
+                    app.streetsKeeper,
+                    app.prompter,
+                    app.skippedMessages,
+                    app.scanThrottle,
+                    app.screens,
+                )
+            }
         val captures = viewModel { CapturesViewModel(core, app.androidFiles) }
         LaunchedEffect(core) { keepScreenOn(core) }
         val tap by taps.collectAsStateWithLifecycle()

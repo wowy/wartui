@@ -957,6 +957,16 @@ mod tests {
     }
 
     #[test]
+    fn cli_parser_keeps_deaf_nodes_when_run_is_given_keep_deaf() {
+        let cli = parse(["wartui", "run", "--keep-deaf"]).unwrap();
+        let Some(Command::Run(args)) = cli.command else { panic!("not run") };
+        assert!(args.keep_deaf);
+        assert!(parse(["wartui", "--keep-deaf"]).unwrap().run.keep_deaf);
+        // Omitted, the run power-cycles a deaf node once.
+        assert!(!parse(["wartui"]).unwrap().run.keep_deaf);
+    }
+
+    #[test]
     fn cli_parser_accepts_scan_type_when_given_to_run_bare_or_simulated() {
         use crate::run::ScanType;
 

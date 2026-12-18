@@ -145,8 +145,8 @@ It is signed with the debug key, so it updates the installed app in place, captu
 kept, and any debug APK goes back over it the same way. No CI run or release builds it: a release
 ships the debug build, which shows none of these tools.
 
-It also logs what a bench of the WDGWars territories measures. The app's lines are under the
-`wartui-bench` tag, an event word and then `key=value` pairs:
+It also logs what a bench of the WDGWars territories and of phone Wi-Fi measures. The app's lines
+are under the `wartui-bench` tag, an event word and then `key=value` pairs:
 
 | Event | What it measures |
 |---|---|
@@ -157,6 +157,7 @@ It also logs what a bench of the WDGWars territories measures. The app's lines a
 | `shown` | the time to screen: from the set to the end of the last parse of the cells' tiles (`set_to_parsed_ms`), and from the set, and from the rest when the drawing answers one, to the first frame after it (`set_to_shown_ms`, `rest_to_shown_ms`); the tiles parsed, and the longest frame from the set to that one and the frames of 33.3 ms or more among them. `shown superseded` is a set the next one replaced mid-parse, and `shown unparsed` one whose tiles never parsed, as when the zoom hides the cells. A line ending `overlapped` is a set made while the one before still waited: a parse of the earlier data may be counted in it, so the summary leaves it out |
 | `frames` | at each camera idle, the frames since the last: count, p50, p90 and p99, frames of 16.7 and 33.3 ms or more, the longest, the most draw calls, buffer memory. A frame's time is MapLibre's CPU time to encode and render it. |
 | `display` | the display's refresh rate, at the map's start |
+| `wifi` | each Wi-Fi results broadcast while a capture scans: whether the results were updated (`updated`) and whether the app's own scan was outstanding (`own`), the results Android holds and the new ones among them, the new ones' ages at arrival (`age_min`, `age_p50`, `age_p95`, `age_max`), their count and p95 age per band (`g24`, `g5`, `g6`, `g24_p95`, …), whether scans are throttled, and what the feed took or refused as stale or invalid. A line carries counts and milliseconds only, never a network or a place |
 | `fetching` | how long the overlay's state stayed fetching, from entering it to leaving it, and the bytes the app received over that span. The span holds the settle wait, the plan and every region the view's fetch covers, and the bytes include any map tile fetched meanwhile: a view's time and bytes, not one region's. The library's `fetched WDGWars territories` line times each region. |
 
 `rendered` is a lower bound: MapLibre converts the GeoJSON and parses its tiles on workers, and
@@ -205,11 +206,17 @@ device. A simulated capture is test data: no site takes it.
 
 | Tab | What it shows and does |
 |---|---|
-| Device | With no device, the devices nearby, FIND DEVICES, the device on the phone's USB port with CONNECT ([§ "Over USB"](#over-usb)), and why the last attempt failed, with its remedy ([§ "Pairing a device"](#pairing-a-device)); an incompatible device's offers UPDATE. Once connected, the device's card (link, firmware, uptime, temperature, fan, SD card, bonds, OPEN PAIRING, and UPDATE with what it brings up to date), a tile per node slot (tap one for its card and POWER-CYCLE), the GPS receiver and its satellites, the faults and notes, and DISCONNECT. While an update runs, its progress shows with STOP, and its outcome stays until DISMISS ([§ "Updating the device"](#updating-the-device)). While a USB link is down with the cable in, the device on USB shows here too, with CONNECT. |
-| Scan | START WIFI or START WIFI + BT. With `wait for gps` on, the scan waits for a fix, and START WITHOUT A FIX skips the wait. While it runs: the unique AP and BLE counts, the channel bars, the nodes, and the first fault or note. STOP asks first, then the summary: the file, the rows written and dropped. With under 1 GB of storage free, a note says `storage 812 MB free: the capture stops at 256 MB`. Under 256 MB the scan stops itself and shows the summary, which says why, with the device still connected, and START starts nothing and says `not enough space`. The tab says when the scan stops with the screen, and offers GRANT LOCATION, ALLOW PRECISE LOCATION or TURN ON LOCATION when the phone's location is lost. |
+| Device | With no device, the devices nearby, FIND DEVICES, the device on the phone's USB port with CONNECT ([§ "Over USB"](#over-usb)), and why the last attempt failed, with its remedy ([§ "Pairing a device"](#pairing-a-device)); an incompatible device's offers UPDATE. Once connected, the device's card (link, firmware, uptime, temperature, fan, SD card, bonds, UPDATE with what it brings up to date, and a gear that opens the device settings: the bonds the device holds and, over USB, ALLOW A NEW PAIRING, which opens the device's pairing window for 2 minutes; over Bluetooth this phone holds the device's one connection, so the sheet says to disconnect this phone and power-cycle the device instead; and FORGET ALL PAIRINGS, which forgets every pairing the device keeps, behind a confirm ([§ "Forgetting every pairing"](#forgetting-every-pairing))), a tile per node slot (tap one for its card and POWER-CYCLE), the GPS receiver and its satellites, the faults and notes, and DISCONNECT. While an update runs, its progress shows with STOP, and its outcome stays until DISMISS ([§ "Updating the device"](#updating-the-device)). While a USB link is down with the cable in, the device on USB shows here too, with CONNECT. |
+| Scan | START WIFI or START WIFI + BT. With `wait for gps` on, the scan waits for a fix, and START WITHOUT A FIX skips the wait. While it runs: the unique AP and BLE counts, the channel bars, the nodes, a line per receiver on the phone that records beside them, such as `phone Wi-Fi 1,204` or why it records nothing (`phone Bluetooth not allowed`), and the first fault or note. With only the device's nodes scanning, no receiver line shows. STOP asks first, then the summary: the file, the rows written and dropped. With under 1 GB of storage free, a note says `storage 812 MB free: the capture stops at 256 MB`. Under 256 MB the scan stops itself and shows the summary, which says why, with the device still connected, and START starts nothing and says `not enough space`. The tab says when the scan stops with the screen, and offers GRANT LOCATION, ALLOW PRECISE LOCATION or TURN ON LOCATION when the phone's location is lost. |
 | Map | The capture's trail, each stretch colored by how many Wi-Fi networks it heard, the phone's position, and the unique AP count. FOLLOW keeps the camera on the phone. It shows the running capture, else the latest; a capture opened from the Captures tab shows until LIVE VIEW or LATEST CAPTURE. LAYERS opens a sheet with the WDGWars territories switch and the line that says what is in the way, with API KEYS when no WDGWars key is set. With the switch on, each held cell is filled and outlined in its gang's color under the trail, unheld cells are outlined by a gray grid, and a line over the map says when to zoom in, that part of the view has no data or that the view holds too many territories ([§ "WDGWars territories"](#wdgwars-territories)). |
 | Captures | Every capture, newest first: its size, `+ csv` once exported, each site's last upload, and a `running`, `test data` or `unreadable` mark. A row opens to MAP, UPLOAD, EXPORT, SHARE, SAVE TO, DELETE and DELETE EXPORT. Over the list, UPLOAD ALL NEW and DELETE…. |
-| Settings | The phone's rows (`wait for gps`, `remember device`, `keep screen on`, `vibrate on link drop`, `units`) and pages (`map`, `api keys`, `excluded ssids`); the device's rows and FORMAT SD CARD while one is connected; About, with the version and OPEN-SOURCE LICENSES: the hand-kept list (`res/raw/licenses.txt`: the fonts, the Android and Kotlin libraries and the map data), then the notices of the Rust crates the library links, which the AAR carries as an asset. The `map` page holds the streets' choices and the WDGWars territories box: the switch, `refresh after`, the data's age, a running fetch's line and CANCEL, and the line when something is in the way, which leads to `api keys` when no WDGWars key is set. With the switch on and a key set, the box holds `keep for offline` too: its distance, REFRESH, its progress with CANCEL while it runs, how the last one ended, and what the phone holds ([§ "WDGWars territories"](#wdgwars-territories)). |
+| Settings | The phone's rows (`wait for gps`, `remember device`, `keep screen on`, `vibrate on link drop`, `phone Wi-Fi` ([§ "Phone Wi-Fi"](#phone-wi-fi)), `units`) and pages (`map`, `api keys`, `excluded ssids`), and SHOW SKIPPED MESSAGES AGAIN, which brings back each message answered NO THANKS ([§ "Permissions"](#permissions)); the device's rows and FORMAT SD CARD while one is connected; About, with the version and OPEN-SOURCE LICENSES: the hand-kept list (`res/raw/licenses.txt`: the fonts, the Android and Kotlin libraries and the map data), then the notices of the Rust crates the library links, which the AAR carries as an asset. The `map` page holds the streets' choices, the streets' `keep for offline` while streets are on (its distance and what a keep there takes, REFRESH, its progress with CANCEL while it runs, how the last one ended, and what the phone holds, [§ "The map's basemap"](#the-maps-basemap)), and the WDGWars territories box: the switch, `refresh after`, the data's age, a running fetch's line and CANCEL, and the line when something is in the way, which leads to `api keys` when no WDGWars key is set. With the switch on and a key set, the box holds `keep for offline` too: its distance, REFRESH, its progress with CANCEL while it runs, how the last one ended, and what the phone holds ([§ "WDGWars territories"](#wdgwars-territories)). |
+
+A node deaf on a channel reads `deaf on 48` on its tile. A scan power-cycles it once, and the
+faults and notes say `N10 was deaf on 48; power-cycled`, or `N10 still deaf on 48 after a
+power-cycle: tap N10 on the Device tab and POWER-CYCLE` when the cycle did not cure it. The
+terminal's manual has the rule
+([§ "A node deaf on a channel"](../crates/wartui/README.md#a-node-deaf-on-a-channel)).
 
 The device's rows, `wait for gps` and `remember device` are staged: APPLY sends and saves them, and
 DISCARD drops them. While any are staged the tab reads `Settings*`. The phone's own rows, the API
@@ -230,8 +237,9 @@ the networks the operator excluded.
    refused.
 2. Tap the device. The `connecting` box lists the steps; CANCEL leaves.
 3. The first time, the device takes this phone only inside its pairing window: power-cycle it and
-   connect within 2 minutes, or open pairing from a phone or host already paired with it (OPEN
-   PAIRING on its Device tab).
+   connect within 2 minutes, or open its pairing window from a phone or computer on its DATA port.
+   On a phone linked over USB, that's the gear on the Device tab's device card, then ALLOW A NEW
+   PAIRING.
    Android then shows a pairing request, sometimes only as a notification. Accept it.
 4. Once the device answers, its card shows. With `remember device` on, Wartui connects to it at
    each launch, when it was last used over Bluetooth. A device on USB connects by itself too, once
@@ -241,7 +249,8 @@ Wartui never pairs on a connect it makes by itself: its connect at launch, or a 
 link drops. Only tapping a device, or TRY AGAIN, may bring up a pairing request. If the device is
 forgotten in Android's Bluetooth settings, the link ends, and the Device tab says this phone no
 longer has a pairing with the device. The device takes a new pairing only inside its pairing
-window: power-cycle it and tap TRY AGAIN within 2 minutes, or open pairing from a paired host first.
+window: power-cycle it and tap TRY AGAIN within 2 minutes, or open its pairing window first from a
+phone or computer on its DATA port.
 
 When a connection fails, the `not connected` box says why
 ([§ "Over USB"](#over-usb) has a USB connection's own lines):
@@ -255,10 +264,10 @@ When a connection fails, the `not connected` box says why
 | `accept the pairing request on this phone` | Accept it, from the notification shade if Android put it there. |
 | `the pairing request was not accepted in time` | TRY AGAIN, and accept the request. |
 | `connected, but the device has not answered` | Wait: a USB host may hold the device, which answers 15 s after USB goes quiet. |
-| `the device refused this phone` | Power-cycle the device and connect within 2 minutes, or open pairing from a paired host. If this phone was paired before, forget the device in BLUETOOTH SETTINGS first. |
+| `the device refused this phone` | Power-cycle the device and connect within 2 minutes, or open its pairing window from a phone or computer on its DATA port. If this phone was paired before, forget the device in BLUETOOTH SETTINGS first. |
 | `the device may have refused this phone` | Come closer, then do as for `the device refused this phone`. The link dropped as the phone paired: a device outside its pairing window does that, and so does a loss of range. |
 | `forget the device in Bluetooth settings, then pair again` | The device holds no pairing with this phone: forget it in BLUETOOTH SETTINGS, then pair again. |
-| `this phone no longer has a pairing with the device` | Power-cycle the device and tap TRY AGAIN within 2 minutes, then accept the pairing request, or open pairing from a paired host first. |
+| `this phone no longer has a pairing with the device` | Power-cycle the device and tap TRY AGAIN within 2 minutes, then accept the pairing request, or open its pairing window first from a phone or computer on its DATA port. |
 | `the link closed` | TRY AGAIN |
 | `the device runs firmware …, and this app …` | When the device is the older end, tap UPDATE ([§ "Updating the device"](#updating-the-device)). Otherwise, update the app. |
 | `could not connect to XX:YY over Bluetooth; check the device is powered and in range`, or `could not connect to XX:YY in 10s; …` | Power the device and come closer. TRY AGAIN. |
@@ -271,6 +280,21 @@ When a connection fails, the `not connected` box says why
 `XX:YY` is the end of the device's address. Android's own account of a failure, with its status
 number, goes to the phone's log (`adb logcat`) and never to the screen: attach the log to a bug
 report.
+
+### Forgetting every pairing
+
+FORGET ALL PAIRINGS, in the device settings behind the gear on the device's card, forgets every
+phone and computer the device is paired with. It asks first, and it takes a tap only while no
+capture or update runs and the link is up.
+
+- **Over Bluetooth**, the device ends this phone's link, and the Device tab says `forget the
+  device in Bluetooth settings, then pair again` with BLUETOOTH SETTINGS. Forget the device there,
+  then on the Device tab tap FIND DEVICES and the device, and accept the pairing request. Wartui
+  cannot remove Android's pairing itself.
+- **Over USB**, the link stays, and the card's bonds read 0.
+
+Every other phone and computer must forget the device in its own Bluetooth settings and pair again
+inside the pairing window. With no pairing kept, the window stays open until one pairs.
 
 ## Over USB
 
@@ -296,8 +320,8 @@ with the cable in, at a plug, and as you accept Android's offer.
   CONNECT, or unplug the device and plug it back in.
 - With two devices plugged in it waits until you unplug one.
 
-While Wartui runs the device over USB, no other phone or computer can use it over Bluetooth. OPEN
-PAIRING works over USB, to pair a phone for later.
+While Wartui runs the device over USB, no other phone or computer can use it over Bluetooth. ALLOW
+A NEW PAIRING, under the device card's gear, works over USB, to pair a phone for later.
 
 **A cable pulled during a capture ends nothing.** The link reads down, and the phone buzzes with
 `vibrate on link drop` on. Plug the cable back in and the same capture runs on, without what
@@ -383,19 +407,60 @@ with nobody having acted, so that asks for nothing.
 
 | Permission | Why | When it is asked |
 |---|---|---|
-| `BLUETOOTH_SCAN`, `BLUETOOTH_CONNECT` | To find the device and link to it. The scan is declared `neverForLocation`. | FIND DEVICES, a tap on a device or TRY AGAIN, while never asked; afterwards ALLOW BLUETOOTH. SIMULATE asks nothing. |
-| `ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION` | The phone's location places a capture's rows where the device has no receiver, and centers keep for offline. Only precise location feeds the capture. Nothing runs location in the background. | Start, Start without a fix, opening the Map tab, keep for offline's REFRESH, and the Scan tab's GRANT LOCATION or ALLOW PRECISE LOCATION. Connecting asks for Bluetooth only. |
-| `POST_NOTIFICATIONS` | The notification of a capture or an update. Each runs without it. | Start and Start without a fix, after location, and UPDATE's confirm. |
+| `BLUETOOTH_SCAN`, `BLUETOOTH_CONNECT` | To find the device and link to it. The scan is declared `neverForLocation`. | FIND DEVICES, a tap on a device or TRY AGAIN, while never asked. A message saying why comes first: CONTINUE opens Android's dialog, NO THANKS asks nothing until Settings' SHOW SKIPPED MESSAGES AGAIN, and swiping the message away answers nothing. Either way the action goes on, and without the grant the Device tab offers ALLOW BLUETOOTH, which asks Android directly. SIMULATE asks nothing. |
+| `ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION` | The phone's location places a capture's rows where the device has no receiver, and centers each keep for offline, the streets' and the territories'. Only precise location feeds the capture. `phone Wi-Fi` needs precise location too: without it Android gives the app no scan results. Nothing runs location in the background. | Start, Start without a fix, opening the Map tab and either keep for offline's REFRESH, while never asked. A message saying why comes first: CONTINUE opens Android's dialog, NO THANKS asks nothing until Settings' SHOW SKIPPED MESSAGES AGAIN, and swiping the message away answers nothing. The Scan tab's GRANT LOCATION or ALLOW PRECISE LOCATION ask Android directly. Connecting asks for Bluetooth only. |
+| `POST_NOTIFICATIONS` | The notification of a capture or an update. Each runs without it. | Start and Start without a fix, after location, and UPDATE's confirm, while never asked. A message saying why comes first: CONTINUE opens Android's dialog, NO THANKS asks nothing until Settings' SHOW SKIPPED MESSAGES AGAIN, and swiping the message away answers nothing. |
 | The device on USB | To use the device over a cable. It is Android's grant of that one device, not a permission in the app's settings, and Android may ask again after the device is unplugged. | CONNECT on `device on USB` or TRY AGAIN after a USB problem, and a cable plugged back in while the link is over USB, whenever Android has not granted the device. Accepting Android's offer to open Wartui grants it too. |
-| `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_LOCATION`, `FOREGROUND_SERVICE_CONNECTED_DEVICE` | The service that keeps a capture or an update running with the screen off. Its types follow the grants and the link: location while precise location is granted, connected device while Bluetooth is, or while the link is over USB. With neither, the scan stops with the screen, and the Scan tab says so. During an update it runs as connected device alone, whatever the location grant: an update places nothing. | Never: granted at install. |
+| `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_LOCATION`, `FOREGROUND_SERVICE_CONNECTED_DEVICE` | The service that keeps a capture or an update running with the screen off, the phone's Wi-Fi scans included. Its types follow the grants and the link: location while precise location is granted, connected device while Bluetooth is, or while the link is over USB. With neither, the scan stops with the screen, and the Scan tab says so. During an update it runs as connected device alone, whatever the location grant: an update places nothing. | Never: granted at install. |
+| `ACCESS_WIFI_STATE`, `CHANGE_WIFI_STATE` | The phone's own Wi-Fi scans while `phone Wi-Fi` is on: starting a scan, reading its results, and reading whether Android throttles the scans. | Never: granted at install. |
 | `WAKE_LOCK` | The service's partial wake lock while a capture or an update runs. | Never: granted at install. |
 | `VIBRATE` | The buzz when the link to the device drops during a capture, and when it returns. | Never: granted at install. |
 | `INTERNET` | Street tiles, WDGWars territories and uploads. | Never: it is not a runtime permission. |
 
 An action asks only until the operator answers: a dismissed dialog answers nothing, so the next
-action asks again. After a refusal, the remedy buttons above are the way back.
+action asks again. The messages before each dialog work the same way when swiped away. NO THANKS
+on one is kept on the phone, so it stays down until SHOW SKIPPED MESSAGES AGAIN, in the Settings
+tab's phone box, shows it the next time Wartui asks. After a refusal, the remedy buttons above are
+the way back.
 
 Wartui asks for no storage permission: SAVE TO goes through Android's own file picker.
+
+## Phone Wi-Fi
+
+With `phone Wi-Fi` on, in the Settings tab's phone box, each capture adds the networks the phone's
+own Wi-Fi hears to the device's. The phone hears every band it has, 6 GHz included, but only on
+6 GHz's preferred scanning channels: that is how Android lets an app scan there. The switch holds
+from the next Start, so a capture started with it off records the device's networks alone.
+
+Android lets an app scan Wi-Fi about 4 times every 2 minutes. At driving speed, the phone misses
+the networks between scans and places the rest less well. Turning `phone Wi-Fi` on while that
+throttling is on raises a sheet that says so:
+
+| Developer options | The sheet offers |
+|---|---|
+| Shown | OPEN DEVELOPER OPTIONS: turn off Wi-Fi scan throttling, under Networking |
+| Hidden | OPEN ABOUT PHONE: tap Build number 7 times, and Developer options show |
+
+NOT NOW, or swiping the sheet away, closes it and leaves the switch on. While the switch and the
+throttling are both on, a note under the switch says `Wi-Fi scan throttling is on: the phone scans
+about every 30 seconds`, and Wartui scans every 32 seconds. With it off, Wartui starts each scan
+as the last one's results arrive, about every 4 seconds. Coming back to the tab reads the
+throttling again, so the note clears once it is off. Turning Developer options off turns the
+throttling back on.
+
+With the screen off, the capture's service keeps the scans going while it holds precise location.
+Android's deep idle, which a phone parked a while with its screen off enters, stops them.
+
+While a capture runs, the Scan tab's line for the receiver says what it does:
+
+| It says | What it means |
+|---|---|
+| `phone Wi-Fi 1,204` | It records: the networks it added so far |
+| `phone Wi-Fi waiting` | Android holds its scans back |
+| `phone Wi-Fi radio off` | Location, or Wi-Fi and its scanning, is switched off |
+| `phone Wi-Fi not allowed` | Precise location is not granted |
+| `phone Wi-Fi no radio` | The phone has no Wi-Fi |
+| `phone Wi-Fi not answering` | It has said nothing for 30 seconds |
 
 ## Captures
 
@@ -420,7 +485,27 @@ page holds the choices.
   roughly where the phone is.
 - **The saved streets**: the tiles the map has shown stay on the phone, up to `saved streets`,
   50 MB, 100 MB (the default) or 200 MB, so a drive through them draws with no signal. CLEAR
-  deletes them, and so does turning streets off.
+  deletes them, and so does turning streets off. The size the page shows counts the kept streets
+  too.
+- **Kept streets**: REFRESH, under the streets' `keep for offline` on the `map` page, fetches the
+  streets within the chosen distance of the phone, so the map draws them with no network. Its
+  limits are OpenFreeMap's terms for one download: at most 3,000 tiles and 50 MB, with at most 4
+  requests at once. So it keeps every zoom up to the highest that fits in 3,000 tiles, and a
+  wider distance keeps less detail; the line under the distance says how far in it reaches. It
+  stops at 50 MB. The phone keeps one area. REFRESH again replaces it only once the new keep ends
+  kept or stopped at 50 MB; a failed or canceled one leaves the old area as it was. While one runs
+  the phone holds both, briefly up to 50 MB more. The kept streets sit on top of `saved streets`,
+  up to 50 MB more, and no tile the map shows evicts them. MapLibre fetches each zoom row by row,
+  lowest zoom first, so a keep stopped at 50 MB holds the lower zooms and only part of the top
+  zoom. MapLibre tries a failed request again on its own, so a keep fails only after 30 s with no
+  progress, whether a request failed or none answered. CLEAR deletes the kept streets, and so does
+  turning streets off; CLEAR during a keep cancels it first. Like the territories' keep, it centers
+  on the phone's position, waits up to 2 minutes for one, and asks for the location permission if
+  it has never been asked; CANCEL ends it. Each keep logs two lines under `wartui-map`:
+  `streets keep started: zoom 0-13, 2475 tiles`, then how it ended, with its tiles and bytes. No
+  line names where.
+- **The tile path**: the map asks for OpenFreeMap's latest planet tiles by a stable path,
+  `planet/latest`, so the saved streets keep drawing offline across OpenFreeMap's weekly builds.
 - **The log**: each request reaching the network logs one line under the tag `wartui-map`,
   `map request: tile from tiles.openfreemap.org`, naming its kind and host and never its tile.
   `map errors in the log`, off by default, adds MapLibre's own error lines, which can name a tile.
@@ -445,7 +530,8 @@ the Settings tab's `map` page or under the map's LAYERS.
   app follows while the `map` page shows keep for offline; the first REFRESH asks for the location
   permission if it has never been asked. With no position yet, it waits up to 2 minutes for one,
   saying why the phone gives none, such as location turned off, and CANCEL ends the wait. Pressed
-  again elsewhere, it refreshes around the new position. The street tiles are not part of it.
+  again elsewhere, it refreshes around the new position. The street tiles are not part of it: they
+  have a keep of their own ([§ "The map's basemap"](#the-maps-basemap)).
   There is no REFRESH for the map's view: its tiles are asked for again as they
   pass `refresh after`.
 - **What it needs**: `INTERNET`, and location for keep for offline's REFRESH.
@@ -483,8 +569,8 @@ artifact `wartui-app-previews`.
 
 | Command, in `android/` | What it runs |
 |---|---|
-| `./gradlew :app:testDebugUnitTest` | The app's JVM tests: the ViewModels, the permission, USB, service and map rules, and the GATT driver against a scripted phone |
-| `./gradlew :app:connectedDebugAndroidTest` | On a running emulator: a simulated scan by touch (`AppScanTest`), its capture listed, exported and deleted (`AppCapturesTest`), the Map tab's grid style (`MapTabTest`), the Settings pages' fields (`SettingsFieldsTest`), the kit's bottom sheet refusing a swipe, back and a tap outside it while undismissable and taking them after, and opening whole (`WartuiSheetTest`), and the Keystore's key store (`KeystoreSecretStoreTest`). Nothing uploads. |
+| `./gradlew :app:testDebugUnitTest` | The app's JVM tests: the ViewModels, the permission, USB, service, map and phone Wi-Fi rules, and the GATT driver against a scripted phone |
+| `./gradlew :app:connectedDebugAndroidTest` | On a running emulator: a simulated scan by touch (`AppScanTest`), its capture listed, exported and deleted (`AppCapturesTest`), the Map tab's grid style (`MapTabTest`), the Settings pages' fields (`SettingsFieldsTest`), a streets keep's download through MapLibre against a tile host on the emulator itself, which no request leaves (`StreetsKeepTest`), the kit's bottom sheet refusing a swipe, back and a tap outside it while undismissable and taking them after, and opening whole (`WartuiSheetTest`), the Keystore's key store (`KeystoreSecretStoreTest`), and a Wi-Fi scan on the emulator's virtual radio, its broadcasts and results (`AndroidWifiScannerTest`). Nothing uploads. |
 | `./gradlew :wartui-core:connectedAndroidTest` | On a running emulator: the shipped binding on ART |
 | `./gradlew ktlintCheck` | The Kotlin's format; `ktlintFormat` fixes it |
 

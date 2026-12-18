@@ -70,10 +70,14 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   [`sources.md`](sources.md) is the design for the sightings a capture takes from other receivers
   than its nodes. `source` is its feed: a `SightingFeed` a host source pushes typed sightings
   into, bounded and never blocking, which `runtime::drive` drains into the engine as
-  `Event::Source` and `Event::SourceState`, and `source::sim`, the two simulated sources `--sim`
-  runs, 6 GHz Wi-Fi and Bluetooth. The engine places and records a source's sightings
+  `Event::Source` and `Event::SourceState`, with `source::channel`, the channel a Wi-Fi frequency
+  names, which the phone's and the Pager's Wi-Fi sources share, and `source::sim`, the two
+  simulated sources `--sim` runs, 6 GHz Wi-Fi and Bluetooth. The engine places and records a source's sightings
   (`engine/source.rs`), deduplicates them in a table per source (`engine/dedup.rs`), and hands a
-  running Bluetooth source the run's Bluetooth (`engine/scan.rs`).
+  running Bluetooth source the run's Bluetooth (`engine/scan.rs`). `engine/deaf.rs` judges each
+  node's channels from its `Listen` records and asks once per run for the power-cycle of a node
+  deaf on one; `store` keeps each verdict as a `deaf_pair` row and each power-cycle the bridge
+  answers as a `power_cycle` row.
 - **`crates/wartui-app`** — the headless app layer a phone binds to, and the TUI too: `settings`
   (the schema of `wartui.toml` and its rules, the `SettingsStore` seam, `Split`, which keeps the API
   keys in a `SecretStore`, `Settings`, the one path that saves them, with a capture running or none,
@@ -93,7 +97,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   an incompatible bridge alike) and `view` (what a fleet view shows of a
   snapshot, decided once as plain data: the faults and their order, an incompatible bridge first,
   the notes, a bridge a minor apart among them, each node's state, the planner, the receiver and a
-  phone's location feed, the settings in force and the bridge's answers to a power-cycle and a
+  phone's location feed, each host source's state and counts by its kind and radio, never its
+  own name, the settings in force and the bridge's answers to a power-cycle and a
   format; beside it `receiver_rate`, the receiver's fix rate for the TUI's and the Pager's GPS
   screens) and `export` (a capture written as a
   WiGLE CSV, and what a report calls its nodes) and
@@ -144,8 +149,16 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   slot: one job that fetches the circle around `here` region by region, its progress, how it ended
   and what the cache holds worded in the model; `App::territory_cells` reads a view's
   cells, as GeoJSON text `map::territory::geojson` writes from micro-degrees, and its stored
-  tiles outside the task, refusing past a cell cap with a line to show), `scan`
-  (the Scan tab's model, built purely from the stage and the `View`), `device` (the Device tab's
+  tiles outside the task, refusing past a cell cap with a line to show; `map::streets`, keeping
+  the map's street tiles for offline use: the box and zooms planned within OpenFreeMap's limits,
+  the order the phone's MapLibre download runs from, and its progress, how it ended and what the
+  phone holds, worded; and `map::locate`, the wait for a position both keeps share), `scan`
+  (the Scan tab's model, built purely from the stage and the `View`, a line per host source among
+  it), `source` (`PhoneWifi`, the phone's Wi-Fi scanner as a capture's source: a handle the phone's
+  adapter pushes into for the app's life, which installs a fresh `SightingFeed` as each capture
+  started with `SettingsIntent::SetPhoneWifi` on starts and clears it as the capture ends, checks
+  each result's BSSID and band and reads its channel from its frequency with
+  `wartui_core::source::channel`), `device` (the Device tab's
   model: finding and connecting a device, one problem named by its cause with a remedy, the
   device, node and receiver cards, and UPDATE's offer, progress and outcome, built purely), `captures` (the Captures tab's cards, what each
   locks and why, and an upload's model worded from the batch's stage), `scan_budget` (the phone's
@@ -196,10 +209,14 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   UniFFI, for Kotlin and Swift, and what the phone gives it. `App` (`src/app.rs`) is the app core,
   which a phone app drives with intents and draws from its models, the Device tab's UPDATE included
   and KEEP FOR OFFLINE (`MapIntent.keepOffline`, which the Settings tab's keep-for-offline box
-  sends from its REFRESH, and `cancelKeepOffline`), and asks
+  sends from its REFRESH, and `cancelKeepOffline`) and keeping the streets for offline use
+  (`MapIntent.keepStreets` and `cancelKeepStreets`, the model's `streets.order` for the phone's
+  download, and its reports back as `streetsProgress`, `streetsEnded` and `streetsHeld`), and asks
   for the territory cells in its map view with `territoryCells`. It carries nothing else an app
   calls but the phone's side: the radio, the USB port, the settings stores, the location and
-  health feeds and the log. `AppConfig.dataDir` holds what the app keeps that is not a capture: the
+  health feeds, the Wi-Fi scanner (`WifiFeed`, over the app core's `PhoneWifi`: a scan's results
+  with their security on the node's ladder, the scanner's state, and whether a capture wants it
+  scanning) and the log. `AppConfig.dataDir` holds what the app keeps that is not a capture: the
   territory cache `territories.db`, and UPDATE's release images. The crate and its generator are
   the only crates that name UniFFI: the app's types stay free of it and cross as remote
   declarations here, which repeat each field list, so a field added on one side only fails to
@@ -247,12 +264,17 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   territories' fills and the roads over them, within an item budget; `steer` does
   what a button asks of the capture through its `Controls`; `capture` starts and stops it, in
   `/root/loot/wartui`, and reads a GPS receiver on the USB-A port, for a capture or for Map on Home,
-  which has none; `pineapd` moves Hak5's `pineapd` off that port for either, uncommitted; `adapter` borrows the Pager's Bluetooth adapter from
-  Hak5's `blue5` and the kernel, through a helper process that gives it back, and changes the Pager
-  through the same seam as `pineapd`, `shell`; `pairing` runs the app's pairing flow on it; `lights`
+  which has none; `pineapd` holds the steps that move Hak5's `pineapd` off that port and narrow its
+  6 GHz radio to 6 GHz, uncommitted; `adapter` runs them for every capture and for Map on Home, and
+  borrows the Pager's Bluetooth adapter from Hak5's `blue5` and the kernel over Bluetooth, through a
+  helper process that gives everything back on any exit, and changes the Pager through one seam,
+  `shell`; `pairing` runs the app's pairing flow on it; `lights`
   turns the view into the status LED and the vibration motor; `awake` keeps the screen on as
   `[pager] screen` says, from launch, by waking Hak5's daemon over its socket, its rules pure and
-  its backlight behind `Panel`;
+  its backlight behind `Panel`; `source` reads `pineapd`'s recon from the same daemon with `GET`
+  requests into a `SightingFeed` while `[pager] wifi` is not off, every band in all channels and
+  6 GHz alone in 6 GHz only, changing nothing on the Pager, its paging and security mapping pure (`source::recon`, `source::security`) and its rules
+  stepped on a clock the caller gives (`Poller`);
   `device` gives the `Pager` to a paint thread and reads its buttons' presses and releases on
   another; `wording` is its
   own, in
@@ -270,9 +292,10 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   one boundary to the binding: `AppCore`, the seam its ViewModels hold, over `CoreHandle`, the
   binding's `WartuiApp` as an interface, whose numbered models `ModelRepository` follows into a
   `StateFlow`; `WartuiApplication` builds them once per process. `ui/shell` is the five-tab shell,
-  `ui/scan` the Scan tab, `ui/device` the Device tab (finding and connecting a device, its card,
-  its nodes and its receiver, and a debug build's simulator), `ui/map` the Map tab (the trail the
-  core streams, followed by `TrailFollower`, and the WDGWars territories, read for each camera rest
+  `ui/scan` the Scan tab, `ui/device` the Device tab (finding and connecting a device, its card
+  and the device settings sheet its gear opens, its nodes and its receiver, and a debug build's
+  simulator), `ui/map` the Map tab (the trail the core streams, followed by `TrailFollower`, and
+  the WDGWars territories, read for each camera rest
   by `TerritoryFollower`, held by `MapViewModel` and drawn by `MapBinder` onto a `MapSurface`,
   whose one implementation, `MapLibreSurface`, is the only UI code that names MapLibre; its street
   tiles come from OpenFreeMap through an OkHttp client whose `wartui-map` log line names each
@@ -295,13 +318,14 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   own screens. Its `SystemPrompts` is the one lock every system prompt of the app takes, Android's
   USB dialog included, since a prompt opened over that dialog leaves it out of reach. Its
   `LocationPrompter` asks for location only on an operator's action that needs it (Start, Start
-  without a fix, opening the Map tab, and the Scan tab's remedy), never at launch and never on a
-  model change: a device connects at launch and wants location with nobody having acted.
-  Connect asks for Bluetooth only. Package `platform/usb` is the phone's USB port: `PlatformUsbGate`
-  asks for the device, hands its descriptor to the binding's `UsbPorts` through `PortsSink`,
-  detaches it as the cable goes, and attaches a replugged one by itself while the app core's link is
-  over USB. It meets Android only through `UsbHost` (`AndroidUsbHost`), and which device is on the
-  port is its state, never the model's. The host numbers each plug (`PlugNumbers`), since Android
+  without a fix, opening the Map tab and keep for offline's REFRESH), never at launch and never on a
+  model change: a device connects at launch and wants location with nobody having acted. It,
+  `NotificationPrompter` and `BluetoothPrompter` share `PermissionPrompter`, which says why before
+  Android's dialog. Connecting asks for Bluetooth only, through `BluetoothPrompter`. Package
+  `platform/usb` is the phone's USB port: `PlatformUsbGate` asks for the device, hands its
+  descriptor to the binding's `UsbPorts` through `PortsSink`, detaches it as the cable goes, and
+  attaches a replugged one by itself while the app core's link is over USB. It meets Android only
+  through `UsbHost` (`AndroidUsbHost`), and which device is on the port is its state, never the model's. The host numbers each plug (`PlugNumbers`), since Android
   may give a replugged device the id it had. `UsbAutoConnect` connects a device Android already lets
   the app use, once a plug, while no device is connected, and asks for nothing. The other adapters
   the core starts with each sit behind an interface the project owns, so their rules run in JVM tests:
@@ -312,13 +336,36 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   `HealthFeed`). `platform/files` takes a capture's files off the phone: the share sheet over the
   `FileProvider`, and the Storage Access Framework's pickers for Save to, so the app asks for no
   storage permission. `platform/prefs` keeps the phone's own preferences, which Rust never stores,
-  in DataStore, and sends the core the operator's units. `platform/map` keeps MapLibre's tile
-  cache in step with them: the cache holds the streets the map has shown, up to the operator's
-  choice of 50, 100 or 200 MB (100 by default), and `MapPrefsWatch` sets that size and MapLibre's
-  error lines, a switch off by default, and deletes the cache whenever "streets on the map" is
-  off; the Map tab deletes it again each time its grid style loads, after any street tile still
-  in flight. The Settings tab's map page holds those settings and a button that clears the cache.
-  None of them sets MapLibre up: they wait for a map or a clear to.
+  in DataStore, and sends the core the operator's units, `phone Wi-Fi` (`PhoneWifiSync`), the
+  streets switch (`StreetsSync`) and the territory overlay's preferences. Package `source` is the
+  phone's Wi-Fi as a capture's source: `WifiPump` scans through `WifiScanner`
+  (`AndroidWifiScanner`) while the core's `WifiFeed` reads scanning, at Android's throttled pace
+  when it holds, pushes each result once, and reports its state; `securityOf` maps Android's
+  security description onto the node's ladder. `platform/map` owns MapLibre's tile database, every call to it
+  behind `OfflineRegions` (`MapLibreOfflineRegions`), so its rules run in JVM tests. `KeptStreets`
+  is its one owner, so a keep's download and a clear never overlap. It holds the saved streets,
+  the ones the map has shown, up to the operator's choice of 50, 100 or 200 MB (100 by default),
+  and the kept streets, one offline region a streets keep fetched. As `StreetsKeeper` it runs the
+  download each `MapModel.streets.order` asks for, in the app's scope, within OpenFreeMap's terms:
+  the order's parallel limit on OkHttp's dispatcher, its byte cap less the requests in flight,
+  checked as MapLibre reports its bytes, once per batch of 64 resources. It
+  reports its progress, its end and what the phone holds, and its region's metadata holds only the
+  tiles planned, the top zoom and whether its keep finished. A keep downloads its region beside the
+  kept one and deletes the old only once it ends kept or capped; a failed or canceled keep deletes
+  its own, and the old area stays. A region is marked finished in its metadata when its keep ends
+  kept or capped, and an unfinished one left behind, as by a killed app, is deleted at the next
+  measure. The region names the streets' style by a URL in a reserved domain,
+  where the style is stored first: MapLibre's offline download stalls on an `asset://` style. The
+  ambient cache's cap is the saved streets' size plus the kept streets' bytes, and a running keep's
+  byte cap on top, since MapLibre counts its regions against it. `MapPrefsWatch` sets that size and MapLibre's error lines, a
+  switch off by default, and deletes both whenever "streets on the map" is off; the Map tab
+  deletes them again each time its grid style loads, after any street tile still in flight. The
+  Settings tab's map page holds those settings, a button that clears both, and the streets' keep
+  for offline. What the phone holds of the kept streets is read once MapLibre is set up and when
+  that page opens, never at start, so a start that shows no map loads no MapLibre. A keep
+  fails only after 30 s with no progress, failed requests or not, since MapLibre retries a failed
+  one on its own. Only the keep sets a region's observer: MapLibre keeps one per region, so a
+  region listed to read what the phone holds sets none.
   Package `service` keeps a capture alive with the screen off: a foreground service that follows
   `wants.keepAlive`, its types worked out from the grants held and whether the link is over USB,
   with the capture's notification and a partial wake lock, and the buzz when the link to the device

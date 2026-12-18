@@ -239,6 +239,10 @@ impl FleetEngine {
                 batch.bulk.push(HostToBridge::OpenPairing);
                 batch.bulk.push(HostToBridge::GetStatus);
             }
+            Command::ClearBonds => {
+                batch.bulk.push(HostToBridge::ClearBonds);
+                batch.bulk.push(HostToBridge::GetStatus);
+            }
             Command::SetPool { pool } => {
                 batch.bulk.push(HostToBridge::SetPool { pool });
                 batch.bulk.push(HostToBridge::GetStatus);

@@ -472,7 +472,7 @@ mod tests {
         let mut config = StoreConfig::new(&path);
         config.batch_rows = 8;
         config.batch_interval = Duration::from_millis(10);
-        let info = CaptureInfo { notes: None, simulated: false, link: None };
+        let info = CaptureInfo { notes: None, simulated: false, link: None, recover_deaf: false };
         let store = Store::create(&config, &info, EPOCH_MS).expect("creating the store");
         // A drive north at 10 m a second, each row its own network.
         let records = (0u8..10)

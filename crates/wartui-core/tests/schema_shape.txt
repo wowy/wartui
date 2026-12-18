@@ -1,4 +1,4 @@
-SCHEMA_VERSION 13
+SCHEMA_VERSION 15
 
 CREATE TABLE assignment (
   id INTEGER PRIMARY KEY,
@@ -90,6 +90,19 @@ CREATE TABLE capture (
   link TEXT,
   notes TEXT,
   simulated INTEGER NOT NULL
+)
+
+CREATE TABLE deaf_pair (
+  id INTEGER PRIMARY KEY,
+  rx_at INTEGER NOT NULL,
+  slot TEXT NOT NULL,
+  node_mac BLOB NOT NULL,
+  channel INTEGER NOT NULL,
+  dwells INTEGER NOT NULL,
+  frames INTEGER NOT NULL,
+  weakest_rssi INTEGER,
+  tier TEXT NOT NULL,
+  action TEXT NOT NULL
 )
 
 CREATE TABLE heartbeat (
@@ -202,6 +215,14 @@ CREATE TABLE observation (
   pos_source TEXT NOT NULL,
   pos_at INTEGER,
   raw_body BLOB
+)
+
+CREATE TABLE power_cycle (
+  id INTEGER PRIMARY KEY,
+  rx_at INTEGER NOT NULL,
+  slot TEXT NOT NULL,
+  outcome TEXT NOT NULL,
+  reason TEXT NOT NULL
 )
 
 CREATE TABLE raw_frame (

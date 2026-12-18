@@ -41,8 +41,10 @@ sealed interface ScanUiState {
     ) : ScanUiState
 
     /**
-     * A capture running. [first] is the most urgent fault, or else the first note, and [more] the
-     * rest of them in the same order, behind a "+N". [foregroundOnly] is as [FixWait]'s.
+     * A capture running. [sources] holds a line per receiver beside the nodes, such as the phone's
+     * Wi-Fi, and is empty when only the nodes scan. [first] is the most urgent fault, or else the
+     * first note, and [more] the rest of them in the same order, behind a "+N". [foregroundOnly] is
+     * as [FixWait]'s.
      */
     data class Scanning(
         val headline: TextLine,
@@ -51,6 +53,7 @@ sealed interface ScanUiState {
         val uniqueBluetooth: ULong,
         val bars: List<ChannelBar>,
         val nodesLine: TextLine,
+        val sources: List<TextLine>,
         val first: TextLine?,
         val more: List<TextLine>,
         val confirmingStop: Boolean,

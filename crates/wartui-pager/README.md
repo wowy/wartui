@@ -55,7 +55,8 @@ wartui-pager --log-file PATH                # the only way to see transport logs
 ```
 
 `--hold-adapter` is the app's own: it starts itself with it to borrow the Pager's Bluetooth
-([§ "Hak5's Bluetooth"](#hak5s-bluetooth)), and logs that to the log file's name with `.adapter`
+([§ "Hak5's Bluetooth"](#hak5s-bluetooth)) and `pineapd`'s settings
+([§ "Hak5's `pineapd`"](#hak5s-pineapd)), and logs that to the log file's name with `.adapter`
 appended.
 
 Every capture goes in `/root/loot/wartui`, the simulator's included, named as `wartui run` names
@@ -79,8 +80,9 @@ The choice is not kept, since the device keeps no scan mode, so Home opens on St
 
 | Screen | D-pad | A | B |
 |---|---|---|---|
-| Home | up and down: move; left and right on Link: change it | pick: Link (change it), Pair device (over Bluetooth), Start WiFi capture, Start WiFi + BT capture, Map, Captures or Exit | nothing |
+| Home | up and down: move; left and right on Link: change it | pick: Link (change it), Pair device (over Bluetooth), Start WiFi capture, Start WiFi + BT capture, Map, Captures, Settings or Exit | nothing |
 | Bluetooth, getting ready | nothing | nothing | Home, once the Pager's Bluetooth is given back |
+| Pager, getting ready, for a USB capture or Map | nothing | nothing | Home, once the Pager's settings are given back |
 | Pair device, running | nothing | nothing | cancel, Home |
 | Pair device, ended | nothing | Home; or forget the pairing and pair again, when the screen offers it | Home |
 | Bluetooth, being given back | nothing | nothing | nothing |
@@ -93,8 +95,9 @@ The choice is not kept, since the device keeps no scan mode, so Home opens on St
 | GPS | nothing | nothing | capture menu |
 | Map, live | left and right: pan; up and down: tap to pan, hold to zoom ([below](#the-map)) | follow the position again | capture menu |
 | Map, a finished capture | as on the live map | fit the whole trail | the capture's actions |
-| Map, from Home | as on the live map | follow the position again | Home, on Map |
+| Map, from Home | as on the live map | follow the position again | Home, on Map, once the Pager's settings are given back |
 | Settings | up and down: row; left and right: change | apply and save | capture menu, nothing applied |
+| Settings, from Home | up and down: row; left and right: change | apply and save, Home | Home, nothing applied |
 | Faults and notes | up and down: scroll | nothing | capture menu |
 | Stop confirm | nothing | stop | capture menu |
 | Summary | nothing | Captures | Home |
@@ -113,20 +116,36 @@ and a line naming each node that is not ok, worst first. Its header shows the li
 and which one it is (["GPS"](#gps) below), `pos none` while rows get no position, the Pager's
 temperature as its About menu shows it, and its battery charge, green above 30%, yellow down to 10%,
 red below. The capture menu shows the link, the scan, the planner and the sightings beside its
-items.
+items. Under them, a row for each of the Pager's own radios scanning beside the nodes, such as
+`Pager Wi-Fi 1,204`: its sightings in green while it records, or in yellow why it does not
+(`waiting`, `not answering`, `radio off`, `not allowed`, `no radio`), and `off` in gray when it is
+not turned on. Its sightings count in the unique counts too. With only the nodes
+scanning there is no such row.
 
-The settings are the terminal's settings modal, less the API keys and excluded SSIDs, which are
-kept as the file has them, with the Pager's own rows first: `screen` ("The screen" below),
-`territories` ("WDGWars territories" below) and `streets` ("Streets" below). A row with nothing to
-change says why, in the terminal's words. Each press that does something says so on the
-bottom line for 10 s. The Summary gives the capture's file name, the rows written and dropped, why
-the capture stopped itself if it did, any port that has not closed, and whether the Pager's own
-Bluetooth or GPS may be off.
+The settings are the terminal's settings modal, less the API keys and excluded SSIDs, which are kept
+as the file has them, with the Pager's own rows first: `screen` ("The screen" below), `territories`
+("WDGWars territories" below), `streets` ("Streets" below) and `Pager Wi-Fi` ("Pager Wi-Fi" below).
+A row with nothing to change says why, in the terminal's words. Home's Settings opens with no
+capture running, and holds only the Pager's own rows:
+
+| Rows | Changed on |
+|---|---|
+| `screen`, `territories`, `streets`, `Pager Wi-Fi` | Home's Settings, or a capture's |
+| every other row | a capture's Settings only, since it needs the device connected |
+
+Each press that does something says so on the bottom line for 10 s. The Summary gives the capture's
+file name, the rows written and dropped, why the capture stopped itself if it did, any port that has
+not closed, and whether the Pager's own Bluetooth or GPS may be off, or its Wi-Fi on 6 GHz alone.
 
 With under 1 GB free, the nodes screen says `disk 812 MB free: the capture stops at 256 MB`. Under
 256 MB the capture stops itself and opens the Summary: `stopped: disk nearly full, 254 MB free`, or
 `stopped: disk full` after a write that found no room. The terminal's manual has the rules
 ([§ "When the disk runs short"](../wartui/README.md#when-the-disk-runs-short)).
+
+A node deaf on a channel reads `deaf on 48`. A capture power-cycles it once, and Faults and notes
+says `N10 was deaf on 48; power-cycled`, or `N10 still deaf on 48 after a power-cycle: power-cycle
+it from its node screen` when the cycle did not cure it. The terminal's manual has the rule
+([§ "A node deaf on a channel"](../wartui/README.md#a-node-deaf-on-a-channel)).
 
 POWER is the firmware's.
 
@@ -176,7 +195,7 @@ The trail is read only while the map is up, every two seconds on a running captu
 
 Every map, live, finished or from Home, shows WDGWars territories under the trail and the position
 while a WDGWars key is set under `[api-keys]` in `wartui.toml` and the settings' `territories` row
-is `on`.
+is `on`. The row is on Home's Settings and on a capture's.
 
 - **What the Pager fetches**: the territories around the map's view, one request at a time, only
   while a map is up. It sends the key as an upload does. With no key, or the row `off`, it neither
@@ -210,7 +229,7 @@ Where the Pager holds no territories, nothing is drawn, not even the grid.
 | `on` | absent, or `true` |
 | `off` | `false` |
 
-A applies the row at once and saves it.
+A on either Settings puts the row in force for the next map, and saves it.
 
 ## Streets
 
@@ -251,16 +270,17 @@ and rail, each a darker gray.
 | 9 to 12 | 2 px | — | 1 px |
 | 13 | 3 px | 1 px | 1 px |
 | 14 | 3 px | 2 px | 1 px |
- A view too dense to draw in time leaves out minor
-roads first, then rail, rivers, secondary and tertiary roads, water, and trunk and primary roads;
-motorways always draw.
+
+A view too dense to draw in time leaves out minor roads first, then rail, rivers, secondary and
+tertiary roads, water, and trunk and primary roads; motorways always draw.
 
 | `streets` | `[pager] streets` in `wartui.toml` |
 |---|---|
 | `on` | absent, or `true` |
 | `off` | `false` |
 
-A applies the row at once and saves it. Turned off, the saved streets are deleted.
+The row is on Home's Settings and on a capture's. A on either Settings puts the row in force at
+once, and saves it. Turned off, the saved streets are deleted.
 
 ## GPS
 
@@ -282,8 +302,8 @@ The simulator's captures read no receiver.
 It can be plugged in during a capture. Pulled out, its last fix places rows until it is 5 s old, and
 plugged back in, it is found again. Rows with no position are still written.
 
-Map on Home reads the same receiver with no capture, and needs no device. The search starts as the
-map opens and stops as B leaves it.
+Map on Home reads the same receiver with no capture, and needs no device. The search starts once
+`pineapd` is off the port ([§ "Hak5's `pineapd`"](#hak5s-pineapd)) and stops as B leaves the map.
 
 The screens say which receiver they show:
 
@@ -343,8 +363,8 @@ Both levels are the ones in the Pager's own settings. `awake, full` is the brigh
 the most the screen can do, and wartui never raises the screen above what the Pager gives it.
 `awake, dimmed` stays dimmed when a button is pressed.
 
-A applies the row at once and saves it. A saved value holds from wartui's launch, on Home and
-Captures too. wartui changes none of the Pager's own settings.
+A applies the row at once and saves it, on Home's Settings or a capture's. A saved value holds from
+wartui's launch, on Home and Captures too. wartui changes none of the Pager's own settings.
 
 **POWER still turns the screen off**, and wartui leaves it off. The next button brings it back, and
 `awake, dimmed` returns to its level within half a second, or within 4 s when the button follows
@@ -357,6 +377,38 @@ before that dim leaves the screen at the dim level until the Pager next dims it 
 
 Keeping the screen on uses more of the battery. How much has not been measured.
 
+## Pager Wi-Fi
+
+The Pager's own Wi-Fi can scan beside the nodes, and it hears 6 GHz, which the nodes cannot. The
+settings' fourth row, `Pager Wi-Fi`, picks what a capture takes from it:
+
+| `Pager Wi-Fi` | `[pager] wifi` in `wartui.toml` | A capture takes |
+|---|---|---|
+| `off` | absent, or `"off"` | nothing |
+| `all channels` | `"all-channels"` | every network `pineapd` hears, on 2.4, 5 and 6 GHz |
+| `6 GHz only` | `"6ghz-only"` | 6 GHz alone, with the Pager's 6 GHz radio held to 6 GHz |
+
+It is off by default. Change it on Home's Settings or a capture's. A saves the row, and it holds
+from the next capture: a running one is left as it started.
+
+wartui reads what Hak5's `pineapd` hears, once a second. Its rows are stored under the Pager's own
+source and placed as the nodes' are. A network both hear is stored under each. Reading costs the
+Pager's daemon about 5 to 6% more of the processor.
+
+**All channels changes nothing on the Pager.** `pineapd` hops each radio's bands as Hak5 set them:
+by default `wlan1mon` hops 95 channels across 2.4, 5 and 6 GHz, 200 ms each, so a 6 GHz channel
+comes round every 20 s.
+
+**6 GHz only holds the radio that hears 6 GHz to 6 GHz for the capture**, so a 6 GHz channel comes
+round in about 12 s. The capture sets that interface's bands, `pineapd.wlan1mon.bands`, to `6` in
+the restart that turns `pineapd`'s GPS off, and gives the value back when it ends
+([§ "Hak5's `pineapd`"](#hak5s-pineapd)). `wlan0mon` keeps its bands. **Hak5's own recon, alerts
+and handshake capture lose 2.4 and 5 GHz on that radio meanwhile.** An interface that is disabled,
+does not hop or does not list `6` is left as it is.
+
+The capture menu's `Pager Wi-Fi` line says `radio off` when no interface hops what the mode takes,
+or `pineapd`'s daemon does not answer, and `no radio` when the Pager has no radio for it.
+
 ## Stopping
 
 Stop capture, then Exit, is the way out. The firmware's B stop does not reach the app while it
@@ -365,8 +417,8 @@ holds the screen, for a press or a long hold.
 A stop signal stops the capture as Stop capture does, and exits. The payload passes the
 firmware's on and waits for the app, so a stop from the firmware still commits the capture. The
 process exits non-zero when a capture does not stop cleanly. Over Bluetooth, a stop signal does not
-wait for the Pager's Bluetooth: a process of its own gives that back, and the Pager's GPS with it,
-in the seconds after the app has gone.
+wait for the Pager's Bluetooth or `pineapd`: a process of its own gives them back in the seconds
+after the app has gone.
 
 ## Uploading and exporting
 
@@ -433,16 +485,34 @@ deleted`), since the upload reads its captures. After a delete the list is read 
 
 `pineapd` reads a GPS on the USB-A port by default, and takes a share of the stream of whatever is
 there, the device or a GPS receiver. A capture over either link turns its GPS off
-(`uci set pineapd.@pineapd[0].pineapgps=0`) and restarts it before the link opens, and sets the
-value it read back and restarts it again when the capture ends. Map on Home does the same as it
-opens and closes. The change is never committed, so a reboot restores it.
+(`uci set pineapd.@pineapd[0].pineapgps=0`), and in `6 GHz only` holds its 6 GHz radio to 6 GHz
+([§ "Pager Wi-Fi"](#pager-wi-fi)), with one restart before the link opens. When the capture ends
+it sets the values it read back and restarts `pineapd` again. Map on Home turns its GPS off the same
+way as it opens, and back as it closes. Neither change is committed, so a reboot restores them. A
+pairing leaves `pineapd` alone.
 
-After a `SIGKILL`, a USB capture's change, or Map on Home's, stays until that reboot. A Bluetooth
-capture's is given back by the process that gives the Bluetooth back (below). Until it has, neither
-a USB capture nor Map on Home starts, and Home says to try again in a few seconds. A pairing leaves `pineapd` alone. If `pineapd`'s
-GPS is still off after the app (`uci get pineapd.@pineapd[0].pineapgps` reads `0`),
-`uci set pineapd.@pineapd[0].pineapgps=1`, `uci commit pineapd` and `/etc/init.d/pineapd restart`
-turn it back on.
+The process that borrows the Pager's Bluetooth (below) makes these changes for every capture, over
+USB too, and for Map on Home, so they come back however the app ends, a `SIGKILL` included. With no
+Bluetooth its screens read `getting the Pager ready...` and `giving the Pager's settings back...`.
+A capture or Map on Home started while an earlier one's are still being given back waits for them.
+
+**Saving a `pineapd` change during a `6 GHz only` capture saves the narrowed bands too**, from
+Hak5's web interface or with `uci commit` over SSH. Giving back puts the old value in its place and
+runs `uci commit pineapd`, which saves the GPS's value with it. It does not when `pineapd` has other
+unsaved changes, which that would save as well: then the app says that the Pager's own Wi-Fi may
+stay on 6 GHz alone, and leaves the old value unsaved, for the next save of those changes to save
+too. The next capture starts as usual.
+
+To restore them by hand, with no wartui running, when `uci get pineapd.@pineapd[0].pineapgps` reads
+`0` or `uci get pineapd.wlan1mon.bands` reads `6`. The commit saves every other `pineapd` change that
+`uci changes pineapd` lists:
+
+```sh
+uci set pineapd.@pineapd[0].pineapgps=1
+uci set pineapd.wlan1mon.bands=2,5,6       # Hak5's default
+uci commit pineapd
+/etc/init.d/pineapd restart
+```
 
 ## Hak5's Bluetooth
 
@@ -451,20 +521,21 @@ data to a device ([`docs/pager-findings.md`](../../docs/pager-findings.md)). A p
 over Bluetooth borrows the adapter: it points `blue5` at one that is not there
 (`uci set blue5.main.hci=1`, left uncommitted) and restarts it, then unbinds the kernel's driver.
 **Hak5's own Bluetooth scanning stops meanwhile.** A USB capture leaves the adapter alone. A
-Bluetooth capture turns `pineapd`'s GPS off too, last, and gives it back last (above).
+Bluetooth capture changes `pineapd` too, last, and gives it back last (above).
 
 The app starts a second process, `wartui-pager --hold-adapter`, which makes those changes and undoes
 them when the app ends, however it ends: Stop capture, a crash, or the firmware's `SIGKILL`. Giving
 back takes a few seconds, so that process can outlive the app. It writes what it changed to
-`/tmp/wartui-pager.adapter`, and should it die too, the next launch gives the adapter back. A reboot
-restores everything, unless the borrowed setting was saved.
+`/tmp/wartui-pager.adapter`, and should it die too, the app gives it all back at its next give-back
+or its next launch. A reboot restores everything, unless a borrowed setting was saved.
 
 **Saving a `blue5` change during a pairing or a capture saves the borrowed setting too**, whether from
 Hak5's web interface or with `uci commit` over SSH. Giving back puts the old value in its place and
-runs `uci commit blue5`, the one commit wartui makes. It does not when `blue5` has other unsaved
-changes, which that would save as well: then the app says that the Pager's Bluetooth may stay off. A
-reboot before the adapter is given back leaves the borrowed setting saved. Restore it by hand for
-both.
+runs `uci commit blue5`, wartui's only commit to `blue5`. It does not when `blue5` has other
+unsaved changes, which that would save as well: then the app says that the Pager's Bluetooth may
+stay off, and leaves the old value unsaved, for the next save of those changes to save too. The next
+capture starts as usual. A reboot before the adapter is given back leaves the borrowed setting saved. Restore it by
+hand for both.
 
 To check by hand, `uci get blue5.main.hci` reads `0` and `ls /sys/bus/usb/drivers/btusb` lists
 the adapter, as `1-1.2:1.0` or the like. To restore it by hand, with no wartui running:
@@ -530,7 +601,7 @@ Elsewhere:
 | `the link is kept for this run only: it could not be saved` | Home's Link |
 | `could not start the simulator` · `could not read the captures` | Home |
 | `deleted 5 of 7 captures: wartui-2026-12-05-14-30-07.db was not deleted` | Captures, after a delete |
-| `; could not save` | the end of the settings' notice |
+| `settings applied, not saved` | either Settings, after A: the rows are applied, and `wartui.toml` could not be written |
 | `the Pager's gps unreadable` · `failed` · `gps: failed` | the nodes header, the faults and the GPS screen's title · the GPS screen's status · the wait for a fix |
 | `WiGLE could not be reached: check the Pager's connection` · `WiGLE sent an answer wartui could not read` | an upload |
 | `the capture could not be opened` · `the capture could not be read` · `the upload's file could not be written` · `the export's file could not be created` | an upload or an export |
@@ -543,8 +614,15 @@ Elsewhere:
 - **The Pager's own Bluetooth may be off.** Some step of giving it back failed. Reboot the Pager, or
   restore it by hand ([§ "Hak5's Bluetooth"](#hak5s-bluetooth)). The log with `.adapter` appended
   says which step.
-- **The Pager's own GPS may be off.** The Bluetooth is back, and `pineapd`'s GPS setting or its
-  restart failed. Reboot the Pager, or turn it on by hand ([§ "Hak5's `pineapd`"](#hak5s-pineapd)).
+- **The Pager's own GPS may be off.** `pineapd`'s GPS setting or its restart failed. Reboot the
+  Pager, or turn it on by hand ([§ "Hak5's `pineapd`"](#hak5s-pineapd)).
+- **The Pager's own Wi-Fi may stay on 6 GHz alone, even after a reboot.** Its bands were saved while
+  narrowed, or could not be checked. Restore them by hand ([§ "Hak5's `pineapd`"](#hak5s-pineapd)).
+- **The Pager did not get ready, or another wartui is changing its settings.** A USB capture could
+  not borrow `pineapd`, or another wartui's helper holds it. Try again once it has ended, or reboot
+  the Pager.
+- **The Pager's settings are still being given back.** As for its Bluetooth (below): the next
+  capture waits for them. If its GPS stays off, reboot the Pager.
 - **A USB GPS receiver is not read.** Check that it is on the USB-A port or a hub there. With a fix
   on the device, the USB receiver is left closed. The `--log-file` log says what the search found.
 - **The Pager's own Bluetooth may stay off, even after a reboot.** Its setting was saved while wartui

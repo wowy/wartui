@@ -5,7 +5,7 @@ use wartui_core::engine::{NodeView, Snapshot};
 use wartui_proto::bus::{Board, Capabilities, Compat, NODE_VERSION, Version};
 use wartui_proto::fleet::ScanMode;
 use wartui_proto::mac;
-use wartui_proto::plan::SCAN_CHANNELS;
+use wartui_proto::plan::{ChannelSet, SCAN_CHANNELS, index_of};
 
 /// One node, as of the snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,6 +39,9 @@ pub struct NodeRow {
     pub supply_dropped: bool,
     /// Whether a power-cycle can be asked for, or why not.
     pub power_cycle: PowerCycle,
+    /// The channels it is deaf on in this life, in scan-table order: it hears strong frames there
+    /// and misses weak ones until it restarts. Empty for a node that is not.
+    pub deaf: Vec<u8>,
 }
 
 impl NodeRow {
@@ -71,6 +74,7 @@ impl NodeRow {
             hot: state.hot(),
             supply_dropped: state.supply_dropped(),
             power_cycle: power_cycle(snapshot),
+            deaf: state.deaf_channels(),
         }
     }
 }
@@ -126,6 +130,13 @@ pub enum NodeStatus {
     OffBus,
     /// Heartbeats have stopped, or it is not yet drivable: the bridge deals it no share.
     Stale,
+    /// It is deaf on these channels in this life: it hears strong frames there and misses weak
+    /// ones until it restarts. Ahead of [`Self::Rebooted`], since a node power-cycled for it has
+    /// restarted too.
+    Deaf {
+        /// The channels, as a set of scan-table indices ([`channel_numbers`] reads them).
+        channels: ChannelSet,
+    },
     /// It restarted under the capture.
     Rebooted {
         /// How many times.
@@ -171,10 +182,30 @@ fn status(node: &NodeView) -> (NodeStatus, Severity) {
     if !node.assignable {
         return (NodeStatus::Stale, Severity::Warning);
     }
+    let deaf = state.deaf_channels();
+    if !deaf.is_empty() {
+        let mut channels = ChannelSet::empty();
+        for idx in deaf.into_iter().filter_map(index_of) {
+            channels.insert(idx);
+        }
+        return (NodeStatus::Deaf { channels }, Severity::Warning);
+    }
     if state.reboots > 0 {
         return (NodeStatus::Rebooted { times: state.reboots }, Severity::Notice);
     }
     (NodeStatus::Alive, Severity::Ok)
+}
+
+/// The channel numbers of `set`, in scan-table order.
+#[must_use]
+pub fn channel_numbers(set: ChannelSet) -> Vec<u8> {
+    set.indices().filter_map(|idx| SCAN_CHANNELS.get(usize::from(idx)).copied()).collect()
+}
+
+/// Channel numbers as the operator reads them in a list: `48`, `48, 64`.
+#[must_use]
+pub fn listed_channels(channels: &[u8]) -> String {
+    channels.iter().map(u8::to_string).collect::<Vec<_>>().join(", ")
 }
 
 /// What a node scans.
@@ -208,12 +239,7 @@ fn share(node: &NodeView, stopped: bool) -> ShareShown {
     if held.ble {
         return ShareShown::Bluetooth { pending };
     }
-    let channels = held
-        .channels
-        .indices()
-        .filter_map(|idx| SCAN_CHANNELS.get(usize::from(idx)).copied())
-        .collect();
-    ShareShown::Channels { channels, pending }
+    ShareShown::Channels { channels: channel_numbers(held.channels), pending }
 }
 
 /// Whether a power-cycle of a node can be asked for.

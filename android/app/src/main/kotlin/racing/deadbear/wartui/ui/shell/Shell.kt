@@ -17,6 +17,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -61,6 +62,9 @@ import racing.deadbear.wartui.ui.theme.WartuiTheme
  * The app's frame on every tab: the wordmark and the link's line on top, the tabs along the
  * bottom, and the selected tab between. The core's notice is a banner drawn over the top of the
  * screen while it holds one, so it never moves the layout. No tab draws a notice of its own.
+ * The messages saying why location, notifications and Bluetooth are asked are sheets drawn here
+ * too, one at a time, since Start, the Map tab, REFRESH, UPDATE and the Device tab's FIND DEVICES
+ * ask from different tabs.
  */
 @Composable
 fun Shell(
@@ -186,6 +190,28 @@ fun Shell(
                     .statusBarsPadding()
                     .padding(horizontal = 16.dp, vertical = 8.dp),
         )
+        if (header.explainingLocation) {
+            PermissionWhySheet(
+                line = stringResource(R.string.location_why),
+                onContinue = shell::continueLocation,
+                onNoThanks = shell::noThanksLocation,
+                onDismiss = shell::dismissLocation,
+            )
+        } else if (header.explainingNotifications) {
+            PermissionWhySheet(
+                line = stringResource(R.string.notifications_why),
+                onContinue = shell::continueNotifications,
+                onNoThanks = shell::noThanksNotifications,
+                onDismiss = shell::dismissNotifications,
+            )
+        } else if (header.explainingBluetooth) {
+            PermissionWhySheet(
+                line = stringResource(R.string.bluetooth_why),
+                onContinue = shell::continueBluetooth,
+                onNoThanks = shell::noThanksBluetooth,
+                onDismiss = shell::dismissBluetooth,
+            )
+        }
     }
 }
 
@@ -269,6 +295,10 @@ private fun DeviceRoute(device: DeviceViewModel) {
                 onSimulate = device::simulate,
                 onCancel = device::cancel,
                 onOpenPairing = device::openPairing,
+                onOpenSettings = device::openSettings,
+                onCloseSettings = device::closeSettings,
+                onForgetPairings = device::forgetPairings,
+                onConfirmForgetPairings = device::confirmForgetPairings,
                 onPickTile = device::pickTile,
                 onPowerCycle = device::powerCycle,
                 onConfirmPowerCycle = device::confirmPowerCycle,
@@ -389,6 +419,8 @@ private fun SettingsRoute(
     pages: SettingsPages,
 ) {
     val state by settings.uiState.collectAsStateWithLifecycle()
+    // Android's Wi-Fi scan throttle may have changed in Developer options while the app was away.
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { settings.onResume() }
     SettingsScreen(
         state = state,
         actions =
@@ -397,6 +429,9 @@ private fun SettingsRoute(
                 onToggle = settings::toggle,
                 onKeepScreenOn = settings::setKeepScreenOn,
                 onVibrate = settings::setVibrate,
+                onPhoneWifi = settings::setPhoneWifi,
+                onOpenThrottleScreen = settings::openThrottleScreen,
+                onCloseThrottleSheet = settings::closeThrottleSheet,
                 onDistance = { settings.setUnits(it) },
                 onTemperature = { settings.setUnits(it) },
                 onOpenMap = pages.map,
@@ -408,6 +443,7 @@ private fun SettingsRoute(
                 onCancelFormat = settings::cancelFormat,
                 onApply = settings::apply,
                 onDiscard = settings::discard,
+                onShowSkippedMessages = settings::showSkippedMessages,
             ),
     )
 }
@@ -425,6 +461,7 @@ private fun MapPageRoute(
         prefs = state.prefs,
         page = state.map,
         territory = state.territory,
+        streets = state.streets,
         actions =
             MapPageActions(
                 onStreets = settings::setStreets,
@@ -439,6 +476,10 @@ private fun MapPageRoute(
                 onRefreshKept = settings::refreshKept,
                 onCancelKeep = settings::cancelKeep,
                 onKeepShown = { if (it) settings.keepShown() else settings.keepHidden() },
+                onStreetsKeepRadius = settings::setStreetsKeepRadius,
+                onRefreshStreets = settings::refreshKeptStreets,
+                onCancelStreets = settings::cancelKeepStreets,
+                onStreetsKeepShown = { if (it) settings.streetsKeepShown() else settings.streetsKeepHidden() },
             ),
         onBack = onBack,
     )

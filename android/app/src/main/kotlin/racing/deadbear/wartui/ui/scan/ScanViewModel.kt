@@ -35,15 +35,18 @@ import racing.deadbear.wartui.core.ChannelBar as CoreChannelBar
  *
  * Start and Start without a fix ask for location once sent: the capture is placed by the phone's
  * fixes. The wait for a fix is the app core's, so neither holds its intent for the answer. Then
- * they ask for notifications, after location's answer so one dialog shows at a time: the capture's
- * notification shows only with it. The remedy is the way back after a refusal, so it asks for
- * location whatever the gate read before, and never for notifications.
+ * they ask for notifications, after location's answer so one message or dialog shows at a time:
+ * the capture's notification shows only with it. Each prompter says why before Android's dialog,
+ * and the capture runs whatever the operator answers to either. The remedy is the way back after a
+ * refusal or a NO THANKS, so it asks Android for location whatever the gate read before, with no
+ * message: the operator tapped a button that names the permission. It never asks for
+ * notifications.
  *
  * The one rule of its own is the fix wait's remedy while location was never asked. The operator
- * may dismiss the dialog Start showed, which answers nothing: the location feed then reports
- * nothing, so the model offers no remedy, and the wait would leave no way to ask. Starting was the
- * operator's act, so the wait offers the grant. Idle offers none: a remembered device reaches it
- * at launch, with nobody having acted.
+ * may dismiss the message or the dialog Start showed, or answer NO THANKS, and none of these
+ * answers Android: the location feed then reports nothing, so the model offers no remedy, and the
+ * wait would leave no way to ask. Starting was the operator's act, so the wait offers the grant.
+ * Idle offers none: a remembered device reaches it at launch, with nobody having acted.
  *
  * The tab says the scan runs only in the foreground when no grant and no USB link lets the
  * capture's service run, or when [serviceRefused] says Android refused it.
@@ -213,6 +216,7 @@ private fun scanUiState(
                 uniqueBluetooth = scan.uniqueBluetooth,
                 bars = bars(scan.chart),
                 nodesLine = scan.nodesLine,
+                sources = scan.sources,
                 first = told.firstOrNull(),
                 more = told.drop(1),
                 confirmingStop = confirmingStop,

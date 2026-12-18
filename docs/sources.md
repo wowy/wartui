@@ -38,7 +38,10 @@ Bluetooth, which otherwise costs the fleet a whole node.
 - **A source may widen its feed's limit only on a bench's figures**, as `FixFeed` takes its gap
   per feed. A platform that delivers a whole scan at its end stamps the first channel seconds
   before the last, and a limit under the scan's length refuses part of every scan. Each source's
-  issue measures its results' ages before it keeps 5 s.
+  issue measures its results' ages before it keeps 5 s. The Pager's Wi-Fi keeps 5 s: its ages
+  measured 0 to 2 s (`docs/pager-findings.md`). The phone's Wi-Fi keeps 5 s: its results arrived at
+  most 0.8 s old, since Android stamps a whole scan's results at its end
+  (`docs/android-app-findings.md`).
 - **The heard time only gates the limit.** It is not stored: a row's `rx_at` is when the engine
   took it, as a node's is, so a row's time and position are of one moment.
 - **The feed names no platform type**, no `rusqlite` and no `async`, so it compiles for a phone
@@ -106,7 +109,8 @@ The fleet's sightings pass through no host deduplication.
 - **A Wi-Fi sighting's security is the node's `AuthMode` token**, the vocabulary
   `wartui_proto::beacon` writes, since the export quotes the stored text into the row. Each
   adapter maps its platform's description onto it, and a mode the vocabulary lacks takes
-  `[UNDEFINED]`, as the node gives OWE. A platform's own string is never stored.
+  `[UNDEFINED]`, as the node gives OWE or a key management it does not read. A platform's own
+  string is never stored.
 - **A new kind adds a feed variant and a table of its own.** A Meshtastic or Meshcore node, or an
   aircraft heard over ADS-B, is not a network: it has no BSSID, security or channel. It never adds
   columns to `observation`, and never a `RecordKind` value. Its source is still a `source` row.
@@ -193,5 +197,16 @@ Bluetooth source benches them.
 
 ## In the export
 
-Every source competes for a network's best signal and position. A network only a host source
-heard is exported. Totals are kept per source beside the per-slot ones.
+- **Every source competes for a network's best signal and position.** The fold has no source
+  filter: a window's row is its strongest positioned sighting, whoever heard it.
+- **A network only a host source heard is exported**, like any other.
+- **A band is read from `freq_mhz`**: 2,400 to 2,500 MHz is 2.4 GHz, 4,900 to 5,900 MHz is 5 GHz
+  and 5,925 to 7,125 MHz is 6 GHz. NULL, or anything else, is no known band.
+- **A 6 GHz row's `Channel` is its own channel number, and its `Frequency` its center MHz**:
+  `37` and `6135`. WiGLE's v1.6 format defines `Channel` as "Integer channel value for the
+  observed signal" and `Frequency` as "Integer center frequency value in MHz for the observed
+  signal", and WiGLE's own Android app writes a 6 GHz row the same way. A row with no frequency
+  gets a blank `Frequency`.
+- **Totals are kept per source beside the per-slot ones.** A row with no slot counts in its
+  source's total. `wartui analyze` and an upload's confirmation list them when a capture holds a
+  source beside the fleet.

@@ -12,12 +12,13 @@ use wartui_proto::bus::{ListenChannel, NodeBoard, NodeBus, RecordKind, Slot};
 use wartui_proto::fan::FanStats;
 use wartui_proto::fleet::ScanMode;
 use wartui_proto::link::{
-    BluetoothStatus, BridgeHealth, HostOwner, QueueStats, RadioLinkStats, SupplyStats,
+    BluetoothStatus, BridgeHealth, HostOwner, PowerOutcome, QueueStats, RadioLinkStats, SupplyStats,
 };
 use wartui_proto::mac::Mac;
 use wartui_proto::plan::{ChannelPool, ChannelSet, PlanSettings};
 use wartui_proto::reset::ResetCause;
 
+pub use crate::engine::DeafTier;
 use crate::position::Fix;
 
 /// Raw SSID bytes as text, for showing to a person or writing into a column parsed as text.
@@ -220,6 +221,83 @@ pub struct Listen {
     pub channels: Vec<ListenChannel>,
 }
 
+/// A channel a node was judged deaf on, once per pair in a node's life (`engine/deaf.rs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeafPair {
+    /// Unix milliseconds of the `Listen` that settled it.
+    pub rx_at_ms: i64,
+    /// The node-bus slot it came from.
+    pub slot: Slot,
+    /// Which node, by the MAC its record carries.
+    pub node_mac: Mac,
+    /// The channel number.
+    pub channel: u8,
+    /// Dwells in this life when it was judged.
+    pub dwells: u32,
+    /// Frames in this life when it was judged.
+    pub frames: u64,
+    /// The weakest frame's RSSI in this life, in dBm.
+    pub weakest_rssi: Option<i8>,
+    /// The tier its counts reached.
+    pub tier: DeafTier,
+    /// What the engine did about it in the same moment.
+    pub action: DeafAction,
+}
+
+/// What the engine did about a deaf pair.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeafAction {
+    /// It asked for the node's power-cycle.
+    PowerCycle,
+    /// It asked for nothing: the node's cycle is used, the run keeps deaf nodes, or the scan, the
+    /// link or the carrier was not there to cycle it.
+    None,
+}
+
+impl DeafAction {
+    /// The word the store keeps.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::PowerCycle => "power_cycle",
+            Self::None => "none",
+        }
+    }
+}
+
+/// The bridge's answer to a power-cycle of one node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PowerCycled {
+    /// Unix milliseconds of receipt.
+    pub rx_at_ms: i64,
+    /// The slot it answered for.
+    pub slot: Slot,
+    /// What happened.
+    pub outcome: PowerOutcome,
+    /// Who asked.
+    pub reason: CycleReason,
+}
+
+/// Who asked for a power-cycle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CycleReason {
+    /// The engine, for a node deaf on a channel.
+    Deaf,
+    /// The operator: `p`, or its Pager and phone counterparts.
+    Operator,
+}
+
+impl CycleReason {
+    /// The word the store keeps.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Deaf => "deaf",
+            Self::Operator => "operator",
+        }
+    }
+}
+
 /// Names a `source` row: who heard a sighting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SourceId(pub u32);
@@ -253,6 +331,14 @@ impl SourceKind {
             Self::Sim => "sim",
         }
     }
+
+    /// The kind a `source.kind` token names, or `None` for a token this build does not write.
+    #[must_use]
+    pub fn parse(token: &str) -> Option<Self> {
+        [Self::Fleet, Self::Pager, Self::Phone, Self::Sim]
+            .into_iter()
+            .find(|kind| kind.as_str() == token)
+    }
 }
 
 /// What a source hears with, as `source.radio` stores it.
@@ -272,6 +358,12 @@ impl SourceRadio {
             Self::Wifi => "wifi",
             Self::Bluetooth => "bluetooth",
         }
+    }
+
+    /// The radio a `source.radio` token names, or `None` for a token this build does not write.
+    #[must_use]
+    pub fn parse(token: &str) -> Option<Self> {
+        [Self::Wifi, Self::Bluetooth].into_iter().find(|radio| radio.as_str() == token)
     }
 }
 
@@ -500,6 +592,10 @@ pub enum Record {
     NodePanic(NodePanic),
     /// Append what a node received on each channel.
     Listen(Listen),
+    /// Append a channel a node was judged deaf on.
+    DeafPair(DeafPair),
+    /// Append the bridge's answer to a power-cycle.
+    PowerCycle(PowerCycled),
     /// Append a sample of the host's own state.
     HostStatus(HostStatus),
 }

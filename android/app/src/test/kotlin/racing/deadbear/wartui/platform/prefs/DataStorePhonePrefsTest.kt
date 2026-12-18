@@ -59,6 +59,8 @@ class DataStorePhonePrefsTest {
             territoriesShown = true,
             territoryRefresh = RefreshAge.TWELVE_HOURS,
             keepRadius = KeepRadius.LARGE,
+            streetsKeepRadius = KeepRadius.MEDIUM,
+            phoneWifi = true,
         )
 
     /** A scope of the test's own, which closes a store on it when cancelled. */
@@ -187,6 +189,53 @@ class DataStorePhonePrefsTest {
             assertEquals(KeepRadius.SMALL, read.keepRadius)
             assertTrue(read.territoriesShown)
             job.cancelAndJoin()
+        }
+
+    @Test
+    fun `phone prefs read the small streets keep radius when none was saved`() =
+        runTest {
+            val (scope, job) = storeScope()
+            val store = phonePrefsStore(scope) { file }
+            // A file holding the territories' keep radius and no streets keep radius.
+            store.edit { saved -> saved[stringPreferencesKey("keep_radius")] = "LARGE" }
+            val prefs = DataStorePhonePrefs(store, scope, log)
+
+            val read = prefs.state.filterNotNull().first()
+            assertEquals(KeepRadius.SMALL, read.streetsKeepRadius)
+            assertEquals(KeepRadius.LARGE, read.keepRadius)
+            job.cancelAndJoin()
+        }
+
+    @Test
+    fun `phone prefs read the small streets keep radius when its saved name is unknown`() =
+        runTest {
+            val (scope, job) = storeScope()
+            val store = phonePrefsStore(scope) { file }
+            store.edit { saved ->
+                saved[stringPreferencesKey("streets_keep_radius")] = "HUGE"
+                saved[booleanPreferencesKey("territories_shown")] = true
+            }
+            val prefs = DataStorePhonePrefs(store, scope, log)
+
+            val read = prefs.state.filterNotNull().first()
+            assertEquals(KeepRadius.SMALL, read.streetsKeepRadius)
+            assertTrue(read.territoriesShown)
+            job.cancelAndJoin()
+        }
+
+    @Test
+    fun `phone prefs keep the streets keep radius apart from the territories one when reopened`() =
+        runTest {
+            val (first, firstJob) = open()
+            val radii = PhonePrefsState(keepRadius = KeepRadius.SMALL, streetsKeepRadius = KeepRadius.LARGE)
+            first.update { radii }
+            assertEquals(radii, first.state.filterNotNull().first { it == radii })
+            firstJob.cancelAndJoin()
+
+            val (second, secondJob) = open()
+
+            assertEquals(radii, second.state.filterNotNull().first())
+            secondJob.cancelAndJoin()
         }
 
     @Test

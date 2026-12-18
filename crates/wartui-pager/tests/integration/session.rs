@@ -15,9 +15,11 @@ use wartui_bridge::sim::{SimConfig, SimTransport};
 use wartui_core::engine::{Snapshot, StopReason};
 use wartui_core::gps::Gps;
 use wartui_core::position::PositionSource;
+use wartui_core::source::SightingFeed;
 use wartui_core::space::RESERVE;
 use wartui_core::store::open_readonly;
 use wartui_pager::capture;
+use wartui_pager::source::{Bands, PAGER_WIFI, PagerWifi};
 use wartui_pager::steer::steer;
 use wartui_pager::ui::{Effect, MENU_SETTINGS, Screen, UiState};
 use wartui_proto::fleet::ScanMode;
@@ -42,8 +44,9 @@ async fn session_records_and_stops_capture_when_steered_from_buttons() {
     let dir = tempfile::tempdir().expect("a temp dir");
     let loot = dir.path().join("loot");
     let now = date(2026, 12, 5).at(9, 20, 0, 0);
-    let planned = capture::session_config(&loot, now, &Config::default(), true, false, None)
-        .expect("the directory is created");
+    let planned =
+        capture::session_config(&loot, now, &Config::default(), true, false, None, Vec::new())
+            .expect("the directory is created");
     let path = planned.path.clone();
     assert_eq!(path.parent(), Some(loot.as_path()));
     let link = SimTransport::new(SimConfig { node_count: 3, speed: 60.0, ..SimConfig::default() })
@@ -56,13 +59,14 @@ async fn session_records_and_stops_capture_when_steered_from_buttons() {
     let snapshot = seen(&session, |s| s.nodes.len() == 3 && s.counters.observations > 0).await;
     assert_eq!(snapshot.pool, Some(ChannelPool::All));
 
-    // Menu, Settings, the pool row one step on, then A.
+    // Menu, Settings, the pool row, under the Pager's own two, one step on, then A.
     let controls = session.controls();
     let mut ui = UiState::at(Screen::Menu { cursor: MENU_SETTINGS });
     let shown = View::of(&snapshot, Link::Usb);
     let effect = ui.on_button(Buttons::A, Some(&shown));
     steer(&mut ui, effect, &controls, &snapshot);
     // Past the screen, territories and streets rows, which are the Pager's own.
+    assert_eq!(ui.on_button(Buttons::DOWN, Some(&shown)), Effect::Redraw);
     assert_eq!(ui.on_button(Buttons::DOWN, Some(&shown)), Effect::Redraw);
     assert_eq!(ui.on_button(Buttons::DOWN, Some(&shown)), Effect::Redraw);
     assert_eq!(ui.on_button(Buttons::DOWN, Some(&shown)), Effect::Redraw);
@@ -88,8 +92,9 @@ async fn session_records_and_stops_capture_when_steered_from_buttons() {
 /// for the bridge to report `mode`, then stop it.
 async fn starts_in(dir: &std::path::Path, bluetooth: bool, mode: ScanMode) {
     let now = date(2026, 12, 5).at(9, 20, 0, 0);
-    let planned = capture::session_config(dir, now, &Config::default(), true, bluetooth, None)
-        .expect("the directory is created");
+    let planned =
+        capture::session_config(dir, now, &Config::default(), true, bluetooth, None, Vec::new())
+            .expect("the directory is created");
     let path = planned.path.clone();
     let link = SimTransport::new(SimConfig { node_count: 3, speed: 60.0, ..SimConfig::default() })
         .start()
@@ -108,7 +113,7 @@ async fn session_gives_summary_its_reason_when_capture_stopped_itself() {
     let dir = tempfile::tempdir().expect("a temp dir");
     let now = date(2026, 12, 5).at(9, 20, 0, 0);
     let mut planned =
-        capture::session_config(dir.path(), now, &Config::default(), true, false, None)
+        capture::session_config(dir.path(), now, &Config::default(), true, false, None, Vec::new())
             .expect("the directory is created");
     let path = planned.path.clone();
     let disk = FakeDisk::with(RESERVE);
@@ -136,7 +141,7 @@ async fn session_refuses_start_in_words_when_space_is_under_the_reserve() {
     let dir = tempfile::tempdir().expect("a temp dir");
     let now = date(2026, 12, 5).at(9, 20, 0, 0);
     let mut planned =
-        capture::session_config(dir.path(), now, &Config::default(), true, false, None)
+        capture::session_config(dir.path(), now, &Config::default(), true, false, None, Vec::new())
             .expect("the directory is created");
     planned.config.space = Box::new(FakeDisk::with(96 << 20));
     let path = planned.path.clone();
@@ -176,6 +181,7 @@ fn session_config_says_file_not_created_when_loot_cannot_be_made() {
         true,
         false,
         None,
+        Vec::new(),
     )
     .expect_err("refused");
     // The OS's words go to the log, not the screen.
@@ -186,13 +192,22 @@ fn session_config_says_file_not_created_when_loot_cannot_be_made() {
 fn session_config_records_link_and_waits_for_fix_when_over_usb() {
     let dir = tempfile::tempdir().expect("a temp dir");
     let now = date(2026, 12, 5).at(9, 20, 0, 0);
-    let usb = capture::session_config(dir.path(), now, &Config::default(), false, false, None)
-        .expect("planned");
+    let usb = capture::session_config(
+        dir.path(),
+        now,
+        &Config::default(),
+        false,
+        false,
+        None,
+        Vec::new(),
+    )
+    .expect("planned");
     assert!(usb.config.link.is_some());
     assert!(!usb.config.test_data);
     assert!(usb.config.wait_for_fix, "the bridge's receiver can fix");
-    let sim = capture::session_config(dir.path(), now, &Config::default(), true, false, None)
-        .expect("planned");
+    let sim =
+        capture::session_config(dir.path(), now, &Config::default(), true, false, None, Vec::new())
+            .expect("planned");
     assert!(sim.config.link.is_none());
     assert!(sim.config.test_data);
     assert!(!sim.config.wait_for_fix, "the simulated bridge has no receiver");
@@ -205,9 +220,16 @@ fn session_config_places_by_fallback_when_the_device_has_no_fix() {
     let now = date(2026, 12, 5).at(9, 20, 0, 0);
     let receiver = Gps::detached();
     let fallback = Some(receiver.clone());
-    let planned =
-        capture::session_config(dir.path(), now, &Config::default(), false, true, fallback)
-            .expect("planned");
+    let planned = capture::session_config(
+        dir.path(),
+        now,
+        &Config::default(),
+        false,
+        true,
+        fallback,
+        Vec::new(),
+    )
+    .expect("planned");
     assert_eq!(planned.config.position.resolve(1_000).source, PositionSource::None);
     receiver.feed(GGA, 1_000);
     assert_eq!(planned.config.position.resolve(1_000).source, PositionSource::Gps);
@@ -218,11 +240,38 @@ fn session_config_carries_picked_mode_when_home_picks_bluetooth() {
     let dir = tempfile::tempdir().expect("a temp dir");
     let now = date(2026, 12, 5).at(9, 20, 0, 0);
     for bluetooth in [true, false] {
-        let planned =
-            capture::session_config(dir.path(), now, &Config::default(), false, bluetooth, None)
-                .expect("planned");
+        let planned = capture::session_config(
+            dir.path(),
+            now,
+            &Config::default(),
+            false,
+            bluetooth,
+            None,
+            Vec::new(),
+        )
+        .expect("planned");
         assert_eq!(planned.config.bluetooth, bluetooth);
     }
+}
+
+#[test]
+fn session_config_carries_sources_when_given() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let now = date(2026, 12, 5).at(9, 20, 0, 0);
+    let feed = SightingFeed::new(PagerWifi::info(Bands::SixGhz));
+    let planned = capture::session_config(
+        dir.path(),
+        now,
+        &Config::default(),
+        false,
+        false,
+        None,
+        vec![feed],
+    )
+    .expect("planned");
+    let ids: Vec<_> = planned.config.sources.iter().map(SightingFeed::id).collect();
+    assert_eq!(ids, [PAGER_WIFI]);
+    assert_eq!(planned.config.bluetooth_source, None, "6 GHz takes no Bluetooth");
 }
 
 #[tokio::test(start_paused = true)]
@@ -231,8 +280,9 @@ async fn session_records_the_link_the_run_is_over_when_it_starts() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let now = date(2026, 12, 5).at(9, 20, 0, 0);
         let saved = Config::default();
-        let planned = capture::session_config(dir.path(), now, &saved, false, false, None)
-            .expect("the directory is created");
+        let planned =
+            capture::session_config(dir.path(), now, &saved, false, false, None, Vec::new())
+                .expect("the directory is created");
         let path = planned.path.clone();
         let link =
             SimTransport::new(SimConfig { node_count: 1, speed: 60.0, ..SimConfig::default() })

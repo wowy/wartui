@@ -14,8 +14,9 @@ import racing.deadbear.wartui.ui.theme.WartuiTheme
 
 /**
  * A bottom sheet that asks once: a [line], a yes and a no. A [destructive] yes is drawn in the
- * fault color. Swiping it away or tapping outside it answers no. [detail] draws under the line,
- * for what the yes would do: the kit knows no screen's model, so the screen fills it.
+ * fault color. Swiping it away, back or tapping outside it answers no, unless the caller passes
+ * [onDismiss] for a sheet where leaving it is not an answer. [detail] draws under the line, for
+ * what the yes would do: the kit knows no screen's model, so the screen fills it.
  *
  * The caller shows it by composing it and hides it by not, so whether it is up is the caller's
  * state.
@@ -29,9 +30,10 @@ fun ConfirmSheet(
     yes: String = stringResource(R.string.confirm_yes),
     no: String = stringResource(R.string.confirm_no),
     destructive: Boolean = false,
+    onDismiss: () -> Unit = onNo,
     detail: @Composable ColumnScope.() -> Unit = {},
 ) {
-    WartuiSheet(onDismiss = onNo, modifier = modifier) {
+    WartuiSheet(onDismiss = onDismiss, modifier = modifier) {
         ConfirmBody(line = line, yes = yes, no = no, destructive = destructive, onYes = onYes, onNo = onNo, detail = detail)
     }
 }

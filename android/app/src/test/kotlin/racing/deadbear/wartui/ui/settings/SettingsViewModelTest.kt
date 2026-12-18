@@ -27,6 +27,7 @@ import org.mockito.junit.jupiter.MockitoExtension
 import org.mockito.kotlin.any
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.doSuspendableAnswer
+import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
@@ -37,6 +38,7 @@ import racing.deadbear.wartui.appcore.appModel
 import racing.deadbear.wartui.appcore.mapModel
 import racing.deadbear.wartui.appcore.rowCard
 import racing.deadbear.wartui.appcore.settingsModel
+import racing.deadbear.wartui.appcore.streetsKeepModel
 import racing.deadbear.wartui.appcore.territoryModel
 import racing.deadbear.wartui.core.AppModel
 import racing.deadbear.wartui.core.Confirm
@@ -54,15 +56,19 @@ import racing.deadbear.wartui.core.TerritoryState
 import racing.deadbear.wartui.core.TextLine
 import racing.deadbear.wartui.core.Tone
 import racing.deadbear.wartui.core.WartuiIntent
+import racing.deadbear.wartui.platform.map.StreetsKeeper
 import racing.deadbear.wartui.platform.map.TileCache
 import racing.deadbear.wartui.platform.permissions.AppPermission
 import racing.deadbear.wartui.platform.permissions.Grant
 import racing.deadbear.wartui.platform.permissions.LocationPrompter
 import racing.deadbear.wartui.platform.permissions.PermissionGate
 import racing.deadbear.wartui.platform.permissions.PermissionState
+import racing.deadbear.wartui.platform.permissions.SkippedMessages
+import racing.deadbear.wartui.platform.permissions.SystemScreens
 import racing.deadbear.wartui.platform.prefs.MapCache
 import racing.deadbear.wartui.platform.prefs.PhonePrefs
 import racing.deadbear.wartui.platform.prefs.PhonePrefsState
+import racing.deadbear.wartui.source.ScanThrottle
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @ExtendWith(MockitoExtension::class)
@@ -73,13 +79,26 @@ class SettingsViewModelTest {
 
     @Mock private lateinit var tiles: TileCache
 
+    @Mock private lateinit var keeper: StreetsKeeper
+
     @Mock private lateinit var gate: PermissionGate
+
+    @Mock private lateinit var skipped: SkippedMessages
+
+    @Mock private lateinit var throttle: ScanThrottle
+
+    @Mock private lateinit var screens: SystemScreens
 
     private val dispatcher = StandardTestDispatcher()
 
     private val models = MutableStateFlow(appModel())
 
     private val saved = MutableStateFlow<PhonePrefsState?>(PhonePrefsState())
+
+    private val held = MutableStateFlow<Set<AppPermission>>(emptySet())
+
+    /** The prompter the last [viewModel] took, so a test can answer its message. */
+    private lateinit var location: LocationPrompter
 
     @BeforeEach
     fun setUp() {
@@ -95,7 +114,9 @@ class SettingsViewModelTest {
         models.value = model
         whenever(core.models).thenReturn(models)
         whenever(prefs.state).thenReturn(saved)
-        return SettingsViewModel(core, prefs, tiles, LocationPrompter(gate)).also { advanceUntilIdle() }
+        whenever(skipped.skipped).thenReturn(held)
+        location = LocationPrompter(gate, skipped)
+        return SettingsViewModel(core, prefs, tiles, keeper, location, skipped, throttle, screens).also { advanceUntilIdle() }
     }
 
     /** The location grant reads [grant]; stubbed only where REFRESH runs, since strict stubs fail an unused one. */
@@ -417,6 +438,34 @@ class SettingsViewModelTest {
         }
 
     @Test
+    fun `settings view model shows skipped messages when the store holds one`() =
+        runTest(dispatcher) {
+            val settings = viewModel()
+            assertFalse(settings.uiState.value.skippedMessages)
+
+            held.value = setOf(AppPermission.Notifications)
+            advanceUntilIdle()
+            assertTrue(settings.uiState.value.skippedMessages)
+
+            held.value = emptySet()
+            advanceUntilIdle()
+            assertFalse(settings.uiState.value.skippedMessages)
+        }
+
+    @Test
+    fun `settings view model shows every skipped message again when button is tapped`() =
+        runTest(dispatcher) {
+            held.value = setOf(AppPermission.Notifications)
+            val settings = viewModel()
+
+            settings.showSkippedMessages()
+
+            verify(skipped).showAll()
+            // The phone's own: nothing is staged in the core.
+            verify(core, never()).send(any())
+        }
+
+    @Test
     fun `settings view model reads the saved size when the map page opens`() =
         runTest(dispatcher) {
             whenever { tiles.bytes() }.thenReturn(13_002_342L)
@@ -427,6 +476,8 @@ class SettingsViewModelTest {
             advanceUntilIdle()
 
             assertEquals(MapPageState(saved = 13_002_342L), settings.uiState.value.map)
+            // What the phone holds of the kept streets is read as the page opens, not at start.
+            verifyBlocking(keeper) { refreshHeld() }
         }
 
     @Test
@@ -445,6 +496,23 @@ class SettingsViewModelTest {
 
             assertEquals(MapPageState(saved = 24_576L, clearing = false), settings.uiState.value.map)
             verifyBlocking(tiles, times(1)) { clear() }
+            verify(core, never()).send(any())
+        }
+
+    @Test
+    fun `settings view model cancels a running streets keep before clearing when clear is tapped`() =
+        runTest(dispatcher) {
+            whenever { tiles.bytes() }.thenReturn(24_576L)
+            val keeping = streetsKeepModel(progress = KeepProgress(on = 1_200u, of = 2_475u, line = "1,200 of 2,475 tiles, 18.3 MB"))
+            val settings = viewModel(appModel(map = mapModel(streets = keeping)))
+
+            settings.clearMap()
+            advanceUntilIdle()
+
+            inOrder(core, tiles) {
+                verify(core).send(WartuiIntent.Map(MapIntent.CancelKeepStreets))
+                verifyBlocking(tiles) { clear() }
+            }
         }
 
     @Test
@@ -557,9 +625,42 @@ class SettingsViewModelTest {
 
             settings.refreshKept()
             advanceUntilIdle()
+            location.proceed()
+            advanceUntilIdle()
 
             verifyBlocking(gate) { request(AppPermission.Location) }
             verify(core).send(WartuiIntent.Map(MapIntent.KeepOffline(KeepRadius.SMALL)))
+        }
+
+    @Test
+    fun `settings view model sends keep offline and says why location is asked when refresh is tapped`() =
+        runTest(dispatcher) {
+            locationReads(Grant.NotAsked)
+            val settings = viewModel()
+
+            settings.refreshKept()
+            advanceUntilIdle()
+
+            // The keep goes before any answer.
+            verify(core).send(WartuiIntent.Map(MapIntent.KeepOffline(KeepRadius.SMALL)))
+            assertTrue(location.explaining.value)
+            verifyBlocking(gate, never()) { request(any()) }
+        }
+
+    @Test
+    fun `settings view model sends keep offline and asks no location when operator answers no thanks`() =
+        runTest(dispatcher) {
+            locationReads(Grant.NotAsked)
+            val settings = viewModel()
+
+            settings.refreshKept()
+            advanceUntilIdle()
+            location.noThanks()
+            advanceUntilIdle()
+
+            verify(core).send(WartuiIntent.Map(MapIntent.KeepOffline(KeepRadius.SMALL)))
+            verify(skipped).skip(AppPermission.Location)
+            verifyBlocking(gate, never()) { request(any()) }
         }
 
     @Test
@@ -636,5 +737,237 @@ class SettingsViewModelTest {
             settings.cancelKeep()
 
             verify(core, never()).send(any())
+        }
+
+    @ParameterizedTest
+    @EnumSource(KeepRadius::class)
+    fun `settings view model sends keep streets with the saved radius when streets refresh is tapped`(radius: KeepRadius) =
+        runTest(dispatcher) {
+            // The territories' radius is another preference, which the streets keep never reads.
+            saved.value = PhonePrefsState(keepRadius = KeepRadius.LARGE, streetsKeepRadius = radius)
+            locationReads(Grant.Granted)
+            val settings = viewModel()
+
+            settings.refreshKeptStreets()
+            advanceUntilIdle()
+
+            verify(core).send(WartuiIntent.Map(MapIntent.KeepStreets(radius)))
+            verifyBlocking(gate, never()) { request(any()) }
+        }
+
+    @Test
+    fun `settings view model sends keep streets and says why location is asked when streets refresh is tapped`() =
+        runTest(dispatcher) {
+            locationReads(Grant.NotAsked)
+            val settings = viewModel()
+
+            settings.refreshKeptStreets()
+            advanceUntilIdle()
+
+            verify(core).send(WartuiIntent.Map(MapIntent.KeepStreets(KeepRadius.SMALL)))
+            assertTrue(location.explaining.value)
+        }
+
+    @Test
+    fun `settings view model sends no keep streets when streets refresh is tapped before preferences are read`() =
+        runTest(dispatcher) {
+            saved.value = null
+            val settings = viewModel()
+
+            settings.refreshKeptStreets()
+
+            verify(core, never()).send(any())
+        }
+
+    @Test
+    fun `settings view model saves the streets keep radius when one is picked`() =
+        runTest(dispatcher) {
+            val settings = viewModel()
+
+            settings.setStreetsKeepRadius(KeepRadius.MEDIUM)
+            advanceUntilIdle()
+
+            val change = argumentCaptor<(PhonePrefsState) -> PhonePrefsState>()
+            verifyBlocking(prefs) { update(change.capture()) }
+            assertEquals(PhonePrefsState(streetsKeepRadius = KeepRadius.MEDIUM), change.firstValue(PhonePrefsState()))
+            verify(core, never()).send(any())
+        }
+
+    @Test
+    fun `settings view model sends cancel keep streets when a streets keep runs`() =
+        runTest(dispatcher) {
+            val keeping = streetsKeepModel(progress = KeepProgress(on = 0u, of = 0u, line = "starting"))
+            val settings = viewModel(appModel(map = mapModel(streets = keeping)))
+
+            settings.cancelKeepStreets()
+
+            verify(core).send(WartuiIntent.Map(MapIntent.CancelKeepStreets))
+        }
+
+    @Test
+    fun `settings view model sends no cancel keep streets when no streets keep runs`() =
+        runTest(dispatcher) {
+            // A territories keep running is not the streets'.
+            val territory = territoryModel(TerritoryState.READY, keepProgress = KeepProgress(on = 2u, of = 5u, line = "2 of 5"))
+            val settings = viewModel(appModel(map = mapModel(territory = territory)))
+
+            settings.cancelKeepStreets()
+
+            verify(core, never()).send(any())
+        }
+
+    @Test
+    fun `settings view model sends streets keep shown when the streets keep shows and leaves`() =
+        runTest(dispatcher) {
+            val settings = viewModel()
+
+            settings.streetsKeepShown()
+            settings.streetsKeepHidden()
+
+            val intents = argumentCaptor<WartuiIntent>()
+            verify(core, times(2)).send(intents.capture())
+            assertEquals(
+                listOf(WartuiIntent.Map(MapIntent.StreetsKeepShown(true)), WartuiIntent.Map(MapIntent.StreetsKeepShown(false))),
+                intents.allValues,
+            )
+        }
+
+    @Test
+    fun `settings view model shows the streets keep as the model gives it`() =
+        runTest(dispatcher) {
+            val told = streetsKeepModel(told = TextLine("keeping the streets for offline use was canceled", Tone.HINT))
+            val settings = viewModel()
+
+            models.value = appModel(map = mapModel(streets = told))
+            advanceUntilIdle()
+
+            assertEquals(told, settings.uiState.value.streets)
+        }
+
+    @Test
+    fun `settings view model saves phone wifi when the switch is flipped`() =
+        runTest(dispatcher) {
+            val settings = viewModel()
+
+            settings.setPhoneWifi(true)
+            advanceUntilIdle()
+
+            val change = argumentCaptor<(PhonePrefsState) -> PhonePrefsState>()
+            verifyBlocking(prefs) { update(change.capture()) }
+            assertEquals(PhonePrefsState(phoneWifi = true), change.firstValue(PhonePrefsState()))
+            // The core hears of it from the app's own sync, not from the tab.
+            verify(core, never()).send(any())
+        }
+
+    @Test
+    fun `settings view model offers developer options when phone wifi turns on while throttled`() =
+        runTest(dispatcher) {
+            whenever(throttle.throttled()).thenReturn(true)
+            whenever(throttle.developerOptionsOn()).thenReturn(true)
+            val settings = viewModel()
+
+            settings.setPhoneWifi(true)
+            advanceUntilIdle()
+
+            assertEquals(ThrottleScreen.DeveloperOptions, settings.uiState.value.throttleSheet)
+        }
+
+    @Test
+    fun `settings view model offers about phone when phone wifi turns on while developer options are hidden`() =
+        runTest(dispatcher) {
+            whenever(throttle.throttled()).thenReturn(true)
+            whenever(throttle.developerOptionsOn()).thenReturn(false)
+            val settings = viewModel()
+
+            settings.setPhoneWifi(true)
+            advanceUntilIdle()
+
+            assertEquals(ThrottleScreen.AboutPhone, settings.uiState.value.throttleSheet)
+        }
+
+    @Test
+    fun `settings view model shows no throttle sheet when phone wifi turns on unthrottled`() =
+        runTest(dispatcher) {
+            whenever(throttle.throttled()).thenReturn(false)
+            val settings = viewModel()
+
+            settings.setPhoneWifi(true)
+            advanceUntilIdle()
+
+            assertNull(settings.uiState.value.throttleSheet)
+            verify(throttle, never()).developerOptionsOn()
+        }
+
+    @Test
+    fun `settings view model shows no throttle sheet when phone wifi turns off`() =
+        runTest(dispatcher) {
+            whenever(throttle.throttled()).thenReturn(true)
+            val settings = viewModel()
+
+            settings.setPhoneWifi(false)
+            advanceUntilIdle()
+
+            assertNull(settings.uiState.value.throttleSheet)
+        }
+
+    @ParameterizedTest
+    @EnumSource(ThrottleScreen::class)
+    fun `settings view model opens the sheet's screen and closes it when its button is tapped`(screen: ThrottleScreen) =
+        runTest(dispatcher) {
+            whenever(throttle.throttled()).thenReturn(true)
+            whenever(throttle.developerOptionsOn()).thenReturn(screen == ThrottleScreen.DeveloperOptions)
+            val settings = viewModel()
+            settings.setPhoneWifi(true)
+            advanceUntilIdle()
+
+            settings.openThrottleScreen()
+            advanceUntilIdle()
+
+            when (screen) {
+                ThrottleScreen.DeveloperOptions -> verify(screens).developerOptions()
+                ThrottleScreen.AboutPhone -> verify(screens).aboutPhone()
+            }
+            assertNull(settings.uiState.value.throttleSheet)
+        }
+
+    @Test
+    fun `settings view model closes throttle sheet and opens nothing when not now is tapped`() =
+        runTest(dispatcher) {
+            whenever(throttle.throttled()).thenReturn(true)
+            whenever(throttle.developerOptionsOn()).thenReturn(true)
+            val settings = viewModel()
+            settings.setPhoneWifi(true)
+            advanceUntilIdle()
+
+            settings.closeThrottleSheet()
+            advanceUntilIdle()
+
+            assertNull(settings.uiState.value.throttleSheet)
+            verify(screens, never()).developerOptions()
+            verify(screens, never()).aboutPhone()
+        }
+
+    @Test
+    fun `settings view model clears throttle note when throttling is off on resume`() =
+        runTest(dispatcher) {
+            saved.value = PhonePrefsState(phoneWifi = true)
+            whenever(throttle.throttled()).thenReturn(true, false)
+            val settings = viewModel()
+            assertTrue(settings.uiState.value.throttleNote)
+
+            // Back from Developer options, with throttling turned off there.
+            settings.onResume()
+            advanceUntilIdle()
+
+            assertFalse(settings.uiState.value.throttleNote)
+        }
+
+    @Test
+    fun `settings view model shows no throttle note when phone wifi is off`() =
+        runTest(dispatcher) {
+            whenever(throttle.throttled()).thenReturn(true)
+            val settings = viewModel()
+
+            assertFalse(settings.uiState.value.throttleNote)
         }
 }

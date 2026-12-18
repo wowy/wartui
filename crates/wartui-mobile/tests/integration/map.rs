@@ -1,11 +1,13 @@
 //! The Map tab driven through its intents and read through its model and the trail's stream: a
 //! saved capture's trail, and a running one's, placed by fixes pushed along a line; and the WDGWars
-//! territory overlay and KEEP FOR OFFLINE, against a local WDGWars.
+//! territory overlay and KEEP FOR OFFLINE, against a local WDGWars; and keeping the streets for
+//! offline use, the phone's download played by its intents.
 //!
-//! Every position is synthetic, near 0° N 0° E. A row's time is the wall clock, which the paused
-//! clock does not move, so the trail's time cuts never fire and each pushed step is far enough to
-//! pass the 100 m cut. The store commits on its own thread in real time, so a live test waits in
-//! real time for each step to reach the trail, and the paused clock moves the fleet in between.
+//! Every position is synthetic, near 0° N 0° E, or at 37° N 0° E for the streets. A row's time is
+//! the wall clock, which the paused clock does not move, so the trail's time cuts never fire and
+//! each pushed step is far enough to pass the 100 m cut. The store commits on its own thread in
+//! real time, so a live test waits in real time for each step to reach the trail, and the paused
+//! clock moves the fleet in between.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -20,9 +22,10 @@ use wartui_core::trail::TrailPoint;
 use wartui_mobile::{
     App, AppModel, CELL_CAP, CapturesIntent, DeleteWhat, Deps, DeviceIntent, Distance, EmptyWhy,
     GridStep, Here, Intent, JobModel, KeepRadius, KeyName, MapBounds, MapCamera, MapIntent,
-    MapPoint, RefreshAge, ScanIntent, SelectedCell, SettingsIntent, Stage, StoredTile,
-    TerritoryBand, TerritoryCells, TerritoryModel, TerritoryPrefs, TerritoryState, TerritoryView,
-    TextLine, Tone, TrailState, Units,
+    MapPoint, RefreshAge, ScanIntent, SelectedCell, SettingsIntent, Stage, StoredTile, StreetsEnd,
+    StreetsFault, StreetsHeld, StreetsKeepModel, StreetsOrder, StreetsPlan, TerritoryBand,
+    TerritoryCells, TerritoryModel, TerritoryPrefs, TerritoryState, TerritoryView, TextLine, Tone,
+    TrailState, Units,
 };
 
 use crate::common::territory::{
@@ -1951,5 +1954,387 @@ async fn territory_keep_debug_prints_no_center_when_formatted() {
         assert!(!shown.contains(secret), "{secret} in {shown}");
     }
     site.release();
+    app.shutdown().await;
+}
+
+/// Where the phone keeps the streets around: synthetic, at 37° N 0° E, where the hand-worked plans
+/// of `map::streets` lie.
+const STREETS_AT: TrailPoint = TrailPoint { lat: 37.0, lon: 0.0 };
+
+/// An app with no device, its files in `dir` and the phone's feed `feed`.
+fn streets_app(dir: &Path, feed: &FixFeed) -> App {
+    App::start(deps(dir, Some(feed.clone())))
+}
+
+/// Wait for a streets keep's model `seen` holds for, and return it.
+async fn streets(app: &App, seen: impl Fn(&StreetsKeepModel) -> bool) -> StreetsKeepModel {
+    until(app, |model| seen(&model.map.streets)).await.value.map.streets
+}
+
+/// Keep the streets at `radius`, the phone holding a fresh fix at [`STREETS_AT`], and wait for the
+/// order.
+async fn keep_streets(app: &App, feed: &FixFeed, radius: KeepRadius) -> StreetsOrder {
+    push(feed, STREETS_AT);
+    send(app, MapIntent::KeepStreets(radius));
+    streets(app, |model| model.order.is_some()).await.order.expect("an order")
+}
+
+/// What the phone holds, sent last so the model that shows it has taken every intent before.
+fn holding(tiles: u32) -> StreetsHeld {
+    StreetsHeld { tiles, of: 2_475, top_zoom: 13, bytes: 31_200_000 }
+}
+
+/// Send `held`, the first the phone reports, and wait for the model that words it: every intent
+/// sent before has been taken.
+async fn settled(app: &App, held: StreetsHeld) -> StreetsKeepModel {
+    send(app, MapIntent::StreetsHeld(Some(held)));
+    streets(app, |model| model.held.is_some()).await
+}
+
+#[tokio::test(start_paused = true)]
+async fn streets_keep_orders_box_around_position_when_pressed_with_one() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let feed = FixFeed::new(DEFAULT_MAX_AGE);
+    let app = streets_app(dir.path(), &feed);
+
+    let order = keep_streets(&app, &feed, KeepRadius::Small).await;
+
+    let plan = StreetsPlan::new(STREETS_AT.lat, STREETS_AT.lon, 80_000.0).expect("a plan");
+    assert_eq!(order.id, 1);
+    assert_eq!(
+        (order.south, order.west, order.north, order.east),
+        (plan.south, plan.west, plan.north, plan.east)
+    );
+    assert!(order.south < 37.0 && order.north > 37.0 && order.west < 0.0 && order.east > 0.0);
+    assert_eq!((order.min_zoom, order.top_zoom, order.tiles), (0, 13, 2_475));
+    assert_eq!((order.max_bytes, order.parallel), (50_000_000, 4));
+    let model = app.model().value.map.streets;
+    let progress = model.progress.expect("running");
+    assert_eq!((progress.on, progress.of, progress.line.as_str()), (0, 2_475, "starting"));
+    assert_eq!(model.told, None);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn streets_keep_waits_and_words_loss_then_orders_when_first_fix_comes() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let feed = FixFeed::new(DEFAULT_MAX_AGE);
+    let app = streets_app(dir.path(), &feed);
+    feed.lost(FeedLoss::Disabled);
+
+    send(&app, MapIntent::KeepStreets(KeepRadius::Small));
+    let waiting = streets(&app, |model| model.progress.is_some()).await;
+    let progress = waiting.progress.expect("waiting");
+    assert_eq!((progress.on, progress.of), (0, 0));
+    assert_eq!(progress.line, "waiting for a position: the phone's location is off");
+    assert_eq!(waiting.order, None);
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert_eq!(app.model().value.map.streets.order, None);
+
+    push(&feed, STREETS_AT);
+    let model = streets(&app, |model| model.order.is_some()).await;
+
+    let order = model.order.expect("an order");
+    assert_eq!((order.id, order.top_zoom, order.tiles), (1, 13, 2_475));
+    assert_eq!(model.progress.map(|progress| progress.line), Some("starting".to_owned()));
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn streets_keep_says_no_position_when_none_comes_within_two_minutes() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let feed = FixFeed::new(DEFAULT_MAX_AGE);
+    let app = streets_app(dir.path(), &feed);
+
+    send(&app, MapIntent::KeepStreets(KeepRadius::Medium));
+    streets(&app, |model| model.progress.is_some()).await;
+    tokio::time::sleep(Duration::from_secs(120)).await;
+    let model = streets(&app, |model| model.told.is_some()).await;
+
+    assert_eq!(
+        model.told,
+        Some(TextLine::new(
+            "no position within 2 minutes to keep the streets around; try again under open sky",
+            Tone::Warning
+        ))
+    );
+    assert_eq!((model.progress, model.order), (None, None));
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn streets_keep_ignores_later_reports_when_canceled() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let feed = FixFeed::new(DEFAULT_MAX_AGE);
+    let app = streets_app(dir.path(), &feed);
+    let order = keep_streets(&app, &feed, KeepRadius::Small).await;
+
+    send(&app, MapIntent::CancelKeepStreets);
+    let canceled = streets(&app, |model| model.order.is_none()).await;
+    // The canceled download reports late.
+    send(&app, MapIntent::StreetsProgress { id: order.id, tiles: 10, bytes: 1_000 });
+    send(&app, MapIntent::StreetsEnded { id: order.id, end: StreetsEnd::Kept });
+    let model = settled(&app, holding(10)).await;
+
+    let told = Some(TextLine::new("keeping the streets for offline use was canceled", Tone::Hint));
+    assert_eq!((canceled.told, canceled.progress), (told.clone(), None));
+    assert_eq!((model.told, model.progress, model.order), (told, None, None));
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn streets_keep_ends_and_forgets_how_it_ended_when_streets_turned_off() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let feed = FixFeed::new(DEFAULT_MAX_AGE);
+    let app = streets_app(dir.path(), &feed);
+    let first = keep_streets(&app, &feed, KeepRadius::Small).await;
+    send(&app, MapIntent::CancelKeepStreets);
+    streets(&app, |model| model.told.is_some()).await;
+    let second = keep_streets(&app, &feed, KeepRadius::Small).await;
+
+    send(&app, MapIntent::Streets(false));
+    let off = streets(&app, |model| model.order.is_none()).await;
+
+    assert_eq!((first.id, second.id), (1, 2));
+    assert_eq!((off.told, off.progress), (None, None));
+    // A late report of the keep the switch ended changes nothing.
+    send(&app, MapIntent::StreetsEnded { id: second.id, end: StreetsEnd::Kept });
+    let model = settled(&app, holding(2_475)).await;
+    assert_eq!((model.told, model.progress, model.order), (None, None, None));
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn streets_keep_refuses_press_when_streets_are_off() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let feed = FixFeed::new(DEFAULT_MAX_AGE);
+    let app = streets_app(dir.path(), &feed);
+    send(&app, MapIntent::Streets(false));
+    push(&feed, STREETS_AT);
+
+    send(&app, MapIntent::KeepStreets(KeepRadius::Small));
+    let off = settled(&app, holding(2_475)).await;
+
+    assert_eq!((off.progress, off.order), (None, None));
+    // On again, a press orders.
+    send(&app, MapIntent::Streets(true));
+    let order = keep_streets(&app, &feed, KeepRadius::Small).await;
+    assert_eq!(order.id, 1);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn streets_keep_refuses_press_when_one_runs() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let feed = FixFeed::new(DEFAULT_MAX_AGE);
+    let app = streets_app(dir.path(), &feed);
+    let first = keep_streets(&app, &feed, KeepRadius::Small).await;
+
+    send(&app, MapIntent::KeepStreets(KeepRadius::Large));
+    let model = settled(&app, holding(2_475)).await;
+
+    assert_eq!(model.order, Some(first));
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn streets_keep_words_progress_when_phone_reports() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let feed = FixFeed::new(DEFAULT_MAX_AGE);
+    let app = streets_app(dir.path(), &feed);
+    let order = keep_streets(&app, &feed, KeepRadius::Small).await;
+
+    // Another download's report is ignored.
+    send(&app, MapIntent::StreetsProgress { id: order.id + 1, tiles: 9, bytes: 9 });
+    let other = settled(&app, holding(9)).await;
+    send(&app, MapIntent::StreetsProgress { id: order.id, tiles: 1_200, bytes: 18_300_000 });
+    let model = streets(&app, |model| model.progress.as_ref().is_some_and(|p| p.on > 0)).await;
+
+    let starting = other.progress.expect("running");
+    assert_eq!((starting.on, starting.of, starting.line.as_str()), (0, 2_475, "starting"));
+    let progress = model.progress.expect("running");
+    assert_eq!((progress.on, progress.of), (1_200, 2_475));
+    assert_eq!(progress.line, "1,200 of 2,475 tiles, 18.3 MB");
+    assert_eq!(model.order, Some(order));
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn streets_keep_words_each_end_when_phone_reports_it() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let feed = FixFeed::new(DEFAULT_MAX_AGE);
+    let app = streets_app(dir.path(), &feed);
+    let ends = [
+        (StreetsEnd::Kept, "kept 2,475 street tiles to zoom 13 within 80 km", Tone::Ok),
+        // No progress before it: none counts as kept.
+        (
+            StreetsEnd::Capped,
+            "stopped at 50 MB with 0 of 2,475 street tiles kept; part of the area may show less \
+             detail",
+            Tone::Hint,
+        ),
+        (
+            StreetsEnd::Failed(StreetsFault::Network),
+            "the streets could not be fetched; check the phone's connection and try again",
+            Tone::Warning,
+        ),
+        (
+            StreetsEnd::Failed(StreetsFault::Storage),
+            "the streets could not be saved on the phone; free some space and try again",
+            Tone::Fault,
+        ),
+    ];
+
+    for (end, text, tone) in ends {
+        let order = keep_streets(&app, &feed, KeepRadius::Small).await;
+        send(&app, MapIntent::StreetsEnded { id: order.id, end });
+        let model = streets(&app, |model| model.order.is_none()).await;
+
+        assert_eq!(model.told, Some(TextLine::new(text, tone)), "{end:?}");
+        assert_eq!(model.progress, None, "{end:?}");
+    }
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn streets_keep_words_tiles_last_reported_when_capped() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let feed = FixFeed::new(DEFAULT_MAX_AGE);
+    let app = streets_app(dir.path(), &feed);
+    let order = keep_streets(&app, &feed, KeepRadius::Small).await;
+
+    send(&app, MapIntent::StreetsProgress { id: order.id, tiles: 1_200, bytes: 18_300_000 });
+    send(&app, MapIntent::StreetsProgress { id: order.id, tiles: 1_900, bytes: 49_800_000 });
+    send(&app, MapIntent::StreetsEnded { id: order.id, end: StreetsEnd::Capped });
+    let model = streets(&app, |model| model.order.is_none()).await;
+
+    let text = "stopped at 50 MB with 1,900 of 2,475 street tiles kept; part of the area may show \
+                less detail";
+    assert_eq!(model.told, Some(TextLine::new(text, Tone::Hint)));
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn streets_model_words_held_when_complete_and_incomplete() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let feed = FixFeed::new(DEFAULT_MAX_AGE);
+    let app = streets_app(dir.path(), &feed);
+    assert_eq!(app.model().value.map.streets.held, None);
+
+    let complete = StreetsHeld { tiles: 2_475, of: 2_475, top_zoom: 13, bytes: 31_200_000 };
+    send(&app, MapIntent::StreetsHeld(Some(complete)));
+    let whole = streets(&app, |model| model.held.is_some()).await;
+    let part = StreetsHeld { tiles: 1_200, of: 2_475, top_zoom: 13, bytes: 18_300_000 };
+    send(&app, MapIntent::StreetsHeld(Some(part)));
+    let partial = streets(&app, |model| model.held != whole.held).await;
+    send(&app, MapIntent::StreetsHeld(None));
+    let none = streets(&app, |model| model.held.is_none()).await;
+
+    let line = |text: &str| Some(TextLine::new(text, Tone::Hint));
+    assert_eq!(whole.held, line("streets kept for offline: 2,475 tiles to zoom 13, 31.2 MB"));
+    assert_eq!(
+        partial.held,
+        line("streets kept for offline: 1,200 of 2,475 tiles to zoom 13, 18.3 MB")
+    );
+    assert_eq!(none.held, None);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn streets_model_words_estimate_when_position_known_in_both_units() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let feed = FixFeed::new(DEFAULT_MAX_AGE);
+    let app = streets_app(dir.path(), &feed);
+    let later = "the size shows once the phone has a position";
+    let before = app.model().value.map.streets;
+    let estimates: Vec<&str> = before.radii.iter().map(|choice| choice.estimate.as_str()).collect();
+    assert_eq!(estimates, [later, later, later]);
+
+    push(&feed, STREETS_AT);
+    let metric = until(&app, |model| model.map.here.is_some()).await.value.map.streets;
+    let units = Units { distance: Distance::Feet, ..Units::default() };
+    app.send(Intent::Settings(SettingsIntent::SetUnits(units))).expect("the app takes it");
+    let imperial = streets(&app, |model| model.radii[0].label == "50 mi").await;
+
+    let worded = |model: &StreetsKeepModel| -> Vec<(KeepRadius, String, String)> {
+        let radii = model.radii.iter();
+        radii.map(|choice| (choice.radius, choice.label.clone(), choice.estimate.clone())).collect()
+    };
+    let row = |radius, label: &str, estimate: &str| (radius, label.to_owned(), estimate.to_owned());
+    assert_eq!(
+        worded(&metric),
+        [
+            row(KeepRadius::Small, "80 km", "to zoom 13, 2,475 tiles, up to 50 MB"),
+            row(KeepRadius::Medium, "160 km", "to zoom 12, 2,447 tiles, up to 50 MB"),
+            row(KeepRadius::Large, "400 km", "to zoom 10, 985 tiles, up to 50 MB"),
+        ]
+    );
+    assert_eq!(
+        worded(&imperial),
+        [
+            row(KeepRadius::Small, "50 mi", "to zoom 13, 2,517 tiles, up to 50 MB"),
+            row(KeepRadius::Medium, "100 mi", "to zoom 12, 2,447 tiles, up to 50 MB"),
+            row(KeepRadius::Large, "250 mi", "to zoom 10, 985 tiles, up to 50 MB"),
+        ]
+    );
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_wants_location_when_streets_keep_is_shown() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let app = App::start(deps(dir.path(), Some(FixFeed::new(DEFAULT_MAX_AGE))));
+    assert!(!app.model().value.wants.location, "no device, and the map hidden");
+
+    send(&app, MapIntent::StreetsKeepShown(true));
+    let shown = until(&app, |model| model.wants.location).await.value;
+    send(&app, MapIntent::StreetsKeepShown(false));
+    let hidden = until(&app, |model| !model.wants.location).await.value;
+
+    assert_eq!(shown.stage, Stage::NoBridge);
+    assert_eq!(hidden.stage, Stage::NoBridge);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_wants_location_while_streets_keep_waits_for_position() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let feed = FixFeed::new(DEFAULT_MAX_AGE);
+    let app = streets_app(dir.path(), &feed);
+    assert!(!app.model().value.wants.location, "the map hidden, and the keep too");
+
+    send(&app, MapIntent::KeepStreets(KeepRadius::Small));
+    let waiting =
+        until(&app, |model| model.wants.location && model.map.streets.progress.is_some()).await;
+    send(&app, MapIntent::CancelKeepStreets);
+    let canceled = until(&app, |model| !model.wants.location).await.value;
+
+    assert_eq!(waiting.value.map.streets.order, None);
+    assert_eq!(
+        canceled.map.streets.told,
+        Some(TextLine::new("keeping the streets for offline use was canceled", Tone::Hint))
+    );
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn streets_keep_debug_prints_no_coordinate_when_formatted() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let feed = FixFeed::new(DEFAULT_MAX_AGE);
+    let app = streets_app(dir.path(), &feed);
+    let center = TrailPoint { lat: 37.012_345, lon: 0.067_891 };
+    push(&feed, center);
+    let intent = Intent::Map(MapIntent::KeepStreets(KeepRadius::Small));
+    app.send(intent.clone()).expect("the app takes it");
+    let model = streets(&app, |model| model.order.is_some()).await;
+    let order = model.order.clone().expect("an order");
+
+    let shown = format!("{intent:?} {model:?} {order:?}");
+
+    let edges = [order.south, order.west, order.north, order.east].map(|edge| edge.to_string());
+    for secret in ["37.012345", "0.067891"].iter().copied().chain(edges.iter().map(String::as_str))
+    {
+        assert!(!shown.contains(secret), "{secret} in {shown}");
+    }
     app.shutdown().await;
 }

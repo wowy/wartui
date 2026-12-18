@@ -38,6 +38,9 @@ import racing.deadbear.wartui.core.SettingsModel
 import racing.deadbear.wartui.core.SettingsRow
 import racing.deadbear.wartui.core.Stage
 import racing.deadbear.wartui.core.StoredTile
+import racing.deadbear.wartui.core.StreetsChoice
+import racing.deadbear.wartui.core.StreetsKeepModel
+import racing.deadbear.wartui.core.StreetsOrder
 import racing.deadbear.wartui.core.Temperature
 import racing.deadbear.wartui.core.TerritoryBand
 import racing.deadbear.wartui.core.TerritoryModel
@@ -253,10 +256,21 @@ fun problem(
         over = over,
     )
 
-/** A device's card, its link up and its pairing closed. */
+/** FORGET ALL PAIRINGS' confirm over Bluetooth, as sample text: the question, then what follows. */
+val forgetConfirmOverBluetooth: List<TextLine> =
+    listOf(
+        TextLine("forget every pairing?", Tone.TEXT),
+        TextLine("this phone's link will end", Tone.WARNING),
+        TextLine("every other phone and computer must do the same", Tone.WARNING),
+    )
+
+/** A device's card, its link up, its pairing closed and FORGET ALL PAIRINGS unlocked. */
 fun bridgeCard(
     pairing: PairingShown = PairingShown.Closed,
     pairingLock: TextLine? = null,
+    pairingOffered: Boolean = true,
+    forgetLock: TextLine? = null,
+    forgetConfirm: List<TextLine> = forgetConfirmOverBluetooth,
 ): BridgeCard =
     BridgeCard(
         name = TextLine("device 44:C0", Tone.TEXT),
@@ -270,6 +284,9 @@ fun bridgeCard(
         bondsMax = 4u,
         pairing = pairing,
         pairingLock = pairingLock,
+        pairingOffered = pairingOffered,
+        forgetLock = forgetLock,
+        forgetConfirm = forgetConfirm,
     )
 
 /** An alive node in [slot], placed at the same [tile]. */
@@ -315,6 +332,7 @@ fun scanModel(): ScanModel =
         nodesLine = TextLine("0 of 0 ok", Tone.TEXT),
         faults = emptyList(),
         notes = emptyList(),
+        sources = emptyList(),
         fixWait = null,
         summary = null,
         canStart = TextLine("no device", Tone.WARNING),
@@ -337,6 +355,7 @@ fun mapModel(
     pinned: Boolean = false,
     defaultLive: Boolean = false,
     territory: TerritoryModel = territoryModel(),
+    streets: StreetsKeepModel = streetsKeepModel(),
 ): MapModel =
     MapModel(
         epoch = epoch,
@@ -349,7 +368,17 @@ fun mapModel(
         legend = Heat.entries.map { HeatStep(it, it.name) },
         state = state,
         territory = territory,
+        streets = streets,
     )
+
+/** The streets' keep for offline with no keep running, told or held, which a test changes where its case needs. */
+fun streetsKeepModel(
+    radii: List<StreetsChoice> = emptyList(),
+    progress: KeepProgress? = null,
+    told: TextLine? = null,
+    held: TextLine? = null,
+    order: StreetsOrder? = null,
+): StreetsKeepModel = StreetsKeepModel(radii = radii, progress = progress, told = told, held = held, order = order)
 
 /** The map's territory overlay in [state], with no line, age or keep, which a test changes where its case needs. */
 fun territoryModel(

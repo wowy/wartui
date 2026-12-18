@@ -12,6 +12,7 @@ mod map;
 mod pairing;
 mod screen;
 mod session;
+mod source;
 mod streets;
 mod territory;
 mod ui_state;

@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    The device settings gear, drawn for this app: an octagonal ring around a square hole, with a
+    square-ended tooth on each of its eight sides. Straight edges only, so it reads as blocky as the
+    rest of the kit. White, tinted where it is drawn.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- The ring: a regular octagon 15 units across its flats, the hole cut by the even-odd rule. -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M8.89,4.5 L15.11,4.5 L19.5,8.89 L19.5,15.11 L15.11,19.5 L8.89,19.5 L4.5,15.11 L4.5,8.89 Z M9.5,9.5 L9.5,14.5 L14.5,14.5 L14.5,9.5 Z" />
+    <!-- The teeth on the flats that face up, down, left and right. -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M10.2,1.5 h3.6 v3.5 h-3.6 Z M10.2,19 h3.6 v3.5 h-3.6 Z M1.5,10.2 h3.5 v3.6 h-3.5 Z M19,10.2 h3.5 v3.6 h-3.5 Z" />
+    <!-- The teeth on the diagonal flats, each square to its flat. -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M15.68,18.22 L18.22,15.68 L20.7,18.15 L18.15,20.7 Z M8.32,18.22 L5.78,15.68 L3.3,18.15 L5.85,20.7 Z M15.68,5.78 L18.22,8.32 L20.7,5.85 L18.15,3.3 Z M8.32,5.78 L5.78,8.32 L3.3,5.85 L5.85,3.3 Z" />
+</vector>

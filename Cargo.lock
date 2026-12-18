@@ -4073,6 +4073,7 @@ dependencies = [
  "jiff",
  "pagerctl",
  "png",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",

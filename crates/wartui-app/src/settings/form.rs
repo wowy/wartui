@@ -384,6 +384,7 @@ impl Form {
             pager_screen: None,
             pager_territories: None,
             pager_streets: None,
+            pager_wifi: None,
             api_keys: self.api_keys.clone(),
             excluded_ssids: self.excluded.clone(),
         }
