@@ -7,17 +7,19 @@
 //! node whenever the device came back. A settings screen whose apply finds the engine busy stays
 //! open with its edits, as the terminal's does.
 //!
-//! **The `screen`, `territories`, `streets` and `keep radius` rows go in force with an apply, saved
-//! or not**, as the terminal's rows do. Every apply carries all four, so one that failed to save is
-//! saved by the next. What is in force is `UiState::pager_screen`, which the loop hands to
-//! `crate::awake`, `UiState::pager_territories`, which the next Map reads,
+//! **The `screen`, `territories`, `streets`, `keep radius` and `saved streets` rows go in force
+//! with an apply, saved or not**, as the terminal's rows do. Every apply carries all five, so one
+//! that failed to save is saved by the next. What is in force is `UiState::pager_screen`, which the
+//! loop hands to `crate::awake`, `UiState::pager_territories`, which the next Map reads,
 //! `UiState::pager_streets`, which the loop's streets follow at once, deleting the saved ones as it
-//! turns off, and `UiState::pager_keep_radius`, which the next keep for offline reads.
+//! turns off, `UiState::pager_keep_radius`, which the next keep for offline reads, and
+//! `UiState::pager_saved_streets`, which the loop's streets follow at once, trimming the saved ones
+//! as it shrinks.
 //!
 //! **The `Pager Wi-Fi` row is saved by an apply, and changes nothing in the running capture.** The
 //! next capture's start reads it from the saved settings, so the row opens on the saved value.
 //!
-//! **Home's Settings saves the Pager's five rows with no capture** ([`open_own`], [`save_own`]), by
+//! **Home's Settings saves the Pager's six rows with no capture** ([`open_own`], [`save_own`]), by
 //! the same rules. A save there has no device to tell, so it never finds the engine busy.
 //!
 //! **Either Settings' notice says only whether the settings were applied and saved**
@@ -55,6 +57,7 @@ pub fn steer(ui: &mut UiState, effect: Effect, controls: &Controls, snapshot: &S
                 screen: ui.pager_screen,
                 territories: ui.pager_territories,
                 streets: ui.pager_streets,
+                saved_streets: ui.pager_saved_streets,
                 keep_radius: ui.pager_keep_radius,
                 wifi: controls.settings().saved().pager.wifi(),
                 form: Some(Box::new(form)),
@@ -66,6 +69,7 @@ pub fn steer(ui: &mut UiState, effect: Effect, controls: &Controls, snapshot: &S
                 screen,
                 territories,
                 streets,
+                saved_streets,
                 keep_radius,
                 wifi,
                 form: Some(form),
@@ -74,12 +78,13 @@ pub fn steer(ui: &mut UiState, effect: Effect, controls: &Controls, snapshot: &S
             else {
                 return;
             };
-            let (screen, territories, streets, keep_radius, wifi) =
-                (*screen, *territories, *streets, *keep_radius, *wifi);
+            let (screen, territories, streets, saved_streets, keep_radius, wifi) =
+                (*screen, *territories, *streets, *saved_streets, *keep_radius, *wifi);
             let edit = SettingsEdit {
                 pager_screen: Some(screen),
                 pager_territories: Some(territories),
                 pager_streets: Some(streets),
+                pager_saved_streets: Some(saved_streets),
                 pager_keep_radius: Some(keep_radius),
                 pager_wifi: Some(wifi),
                 ..form.edit()
@@ -89,6 +94,7 @@ pub fn steer(ui: &mut UiState, effect: Effect, controls: &Controls, snapshot: &S
                     ui.pager_screen = screen;
                     ui.pager_territories = territories;
                     ui.pager_streets = streets;
+                    ui.pager_saved_streets = saved_streets;
                     ui.pager_keep_radius = keep_radius;
                     ui.screen = Screen::Menu { cursor: MENU_SETTINGS };
                     // The error is not shown or logged (the module's `//!`).
@@ -138,14 +144,15 @@ pub fn steer(ui: &mut UiState, effect: Effect, controls: &Controls, snapshot: &S
     }
 }
 
-/// Open the Pager's own settings from Home, with no capture: `screen`, `territories`, `streets`
-/// and `keep radius` as in force, `Pager Wi-Fi` as `saved` has it.
+/// Open the Pager's own settings from Home, with no capture: `screen`, `territories`, `streets`,
+/// `keep radius` and `saved streets` as in force, `Pager Wi-Fi` as `saved` has it.
 pub fn open_own(ui: &mut UiState, saved: &Config) {
     ui.notice = None;
     ui.screen = Screen::Settings {
         screen: ui.pager_screen,
         territories: ui.pager_territories,
         streets: ui.pager_streets,
+        saved_streets: ui.pager_saved_streets,
         keep_radius: ui.pager_keep_radius,
         wifi: saved.pager.wifi(),
         form: None,
@@ -154,12 +161,20 @@ pub fn open_own(ui: &mut UiState, saved: &Config) {
 }
 
 /// Save the Pager's own settings opened from Home through `settings`, put `screen`, `territories`,
-/// `streets` and `keep radius` in force, saved or not, and go back to Home on Settings, saying
-/// whether they were saved: as done when the save lands, and as a warning when it does not.
-/// Nothing when that screen is not up.
+/// `streets`, `keep radius` and `saved streets` in force, saved or not, and go back to Home on
+/// Settings, saying whether they were saved: as done when the save lands, and as a warning when it
+/// does not. Nothing when that screen is not up.
 pub fn save_own(ui: &mut UiState, settings: &Settings) {
-    let Screen::Settings { screen, territories, streets, keep_radius, wifi, form: None, .. } =
-        &ui.screen
+    let Screen::Settings {
+        screen,
+        territories,
+        streets,
+        saved_streets,
+        keep_radius,
+        wifi,
+        form: None,
+        ..
+    } = &ui.screen
     else {
         return;
     };
@@ -167,6 +182,7 @@ pub fn save_own(ui: &mut UiState, settings: &Settings) {
         screen: *screen,
         territories: *territories,
         streets: *streets,
+        saved_streets: *saved_streets,
         keep_radius: *keep_radius,
         wifi: *wifi,
     };
@@ -175,6 +191,7 @@ pub fn save_own(ui: &mut UiState, settings: &Settings) {
     ui.pager_screen = rows.screen;
     ui.pager_territories = rows.territories;
     ui.pager_streets = rows.streets;
+    ui.pager_saved_streets = rows.saved_streets;
     ui.pager_keep_radius = rows.keep_radius;
     ui.screen = Screen::Home { cursor: HomeItem::Settings };
     say_saved(ui, saved, false, None);

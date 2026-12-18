@@ -158,10 +158,10 @@ impl Gps {
 
 /// The `[pager]` table: what `wartui-pager` does on the WiFi Pineapple Pager, and nothing any other
 /// front end reads. `screen` absent means [`PagerScreen::Normal`], `territories` and `streets`
-/// absent mean on, `keep-radius` absent means [`PagerKeepRadius::Small`], and `wifi` absent means
-/// [`PagerWifiMode::Off`]. It sits in the one schema so the
-/// terminal reads a file the Pager wrote, and a save from any
-/// front end keeps it.
+/// absent mean on, `keep-radius` absent means [`PagerKeepRadius::Small`], `saved-streets` absent
+/// means [`PagerSavedStreets::Mb100`], and `wifi` absent means [`PagerWifiMode::Off`]. It sits in
+/// the one schema so the terminal reads a file the Pager wrote, and a save from any front end
+/// keeps it.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Pager {
@@ -176,6 +176,9 @@ pub struct Pager {
     /// How far around the map's center the Pager's keep for offline reaches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_radius: Option<PagerKeepRadius>,
+    /// How much the Pager keeps of the streets its map has shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_streets: Option<PagerSavedStreets>,
     /// What a capture takes from the Pager's own Wi-Fi radio, from its next start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wifi: Option<PagerWifiMode>,
@@ -206,6 +209,12 @@ impl Pager {
         self.keep_radius.unwrap_or_default()
     }
 
+    /// How much the Pager keeps of the streets its map has shown: absent means 100 MB.
+    #[must_use]
+    pub fn saved_streets(&self) -> PagerSavedStreets {
+        self.saved_streets.unwrap_or_default()
+    }
+
     /// What a capture takes from the Pager's own Wi-Fi radio: absent means nothing.
     #[must_use]
     pub fn wifi(&self) -> PagerWifiMode {
@@ -218,6 +227,7 @@ impl Pager {
             && self.territories.is_none()
             && self.streets.is_none()
             && self.keep_radius.is_none()
+            && self.saved_streets.is_none()
             && self.wifi.is_none()
     }
 }
@@ -281,6 +291,51 @@ impl PagerKeepRadius {
     pub fn step(self, next: bool) -> Self {
         let len = Self::ALL.len();
         let index = Self::ALL.iter().position(|&radius| radius == self).unwrap_or(0);
+        Self::ALL[if next { index + 1 } else { index + len - 1 } % len]
+    }
+}
+
+/// How much the Pager keeps of the streets its map has shown: `[pager] saved-streets`. The
+/// phone's three sizes, in decimal megabytes. The streets kept for offline are outside it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub enum PagerSavedStreets {
+    /// 50 MB.
+    #[serde(rename = "50MB")]
+    Mb50,
+    /// 100 MB.
+    #[default]
+    #[serde(rename = "100MB")]
+    Mb100,
+    /// 200 MB.
+    #[serde(rename = "200MB")]
+    Mb200,
+}
+
+impl PagerSavedStreets {
+    /// Every value, in the order a settings row steps through.
+    pub const ALL: [Self; 3] = [Self::Mb50, Self::Mb100, Self::Mb200];
+
+    /// The size in whole megabytes.
+    #[must_use]
+    pub const fn megabytes(self) -> u32 {
+        match self {
+            Self::Mb50 => 50,
+            Self::Mb100 => 100,
+            Self::Mb200 => 200,
+        }
+    }
+
+    /// The size in bytes, a megabyte being 1,000,000.
+    #[must_use]
+    pub fn bytes(self) -> u64 {
+        u64::from(self.megabytes()) * 1_000_000
+    }
+
+    /// The value before or, with `next`, after this one in [`Self::ALL`], wrapping past either end.
+    #[must_use]
+    pub fn step(self, next: bool) -> Self {
+        let len = Self::ALL.len();
+        let index = Self::ALL.iter().position(|&size| size == self).unwrap_or(0);
         Self::ALL[if next { index + 1 } else { index + len - 1 } % len]
     }
 }

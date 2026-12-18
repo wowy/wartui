@@ -6,6 +6,7 @@ use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
 
 use pagerctl::Color;
+use wartui_app::settings::PagerSavedStreets;
 use wartui_app::territory::FAILED_HOLD;
 use wartui_pager::fonts::Fonts;
 use wartui_pager::map::{
@@ -18,7 +19,7 @@ use wartui_pager::streets::mvt::{self, Geom, Pb};
 use wartui_pager::streets::tile::{Point, road, simplify};
 use wartui_pager::streets::{
     Client, FAILED_TILES, Failure, Fetch, Kind, MEMORY_TILES, Read, Streets, TileId, cache, cover,
-    decode, fetch, read, save,
+    decode, fetch, kept, read, save,
 };
 use wartui_pager::territory::Overlay;
 use wartui_pager::ui::MapScreen;
@@ -458,7 +459,7 @@ fn cache_removes_partial_file_when_trimmed() {
     let partial = cache::path(dir.path(), tile).with_extension("pbf.tmp");
     assert!(!partial.exists(), "a save leaves no partial file");
     std::fs::write(&partial, b"half").unwrap();
-    cache::trim(dir.path(), cache::CAP_BYTES).unwrap();
+    cache::trim(dir.path(), PagerSavedStreets::default().bytes()).unwrap();
     assert!(!partial.exists());
     assert!(cache::path(dir.path(), tile).exists());
 }
@@ -891,6 +892,49 @@ fn fetch_drops_tile_when_streets_turn_off_mid_flight() {
     wartui_pager::streets::clear(&saved, &clear);
     assert!(!save(&saved, &ask, &street_tile(2, false), SystemTime::now()));
     assert!(!saved.exists(), "nothing written after the clear");
+}
+
+/// Save a tile of `bytes` as `tile` under `dir`, last used at `used`. Sparse, so a test fills a
+/// cap of tens of MB in no time.
+fn sized(dir: &Path, tile: TileId, bytes: u64, used: SystemTime) {
+    cache::save(dir, tile, b"tile", used).unwrap();
+    let file = std::fs::OpenOptions::new().write(true).open(cache::path(dir, tile)).unwrap();
+    file.set_len(bytes).unwrap();
+    file.set_times(std::fs::FileTimes::new().set_accessed(used)).unwrap();
+}
+
+#[test]
+fn streets_trims_saved_tiles_least_recently_used_when_saved_streets_shrinks() {
+    const TILE: u64 = 20 * 1000 * 1000;
+    let camera = camera(13);
+    let dir = tempfile::tempdir().unwrap();
+    let saved = dir.path().join("streets");
+    let (mut streets, ask) = asked(&camera);
+    let base = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    let at = |secs: u64| base + Duration::from_secs(secs);
+    // Five saved tiles, 100 MB, the first used last, and the kept streets as large beside them.
+    let tiles: Vec<TileId> = (0..6).map(|x| TileId { z: 12, x, y: 7 }).collect();
+    for (i, &tile) in tiles[..5].iter().enumerate() {
+        sized(&saved, tile, TILE, at(if i == 0 { 100 } else { i as u64 }));
+        sized(&kept::dir(&saved), tile, TILE, base);
+    }
+    let on_disk = |tiles: &[TileId]| -> Vec<bool> {
+        tiles.iter().map(|&tile| cache::path(&saved, tile).exists()).collect()
+    };
+    assert!(streets.size(PagerSavedStreets::Mb100).is_none(), "unchanged");
+    assert!(streets.size(PagerSavedStreets::Mb200).is_none(), "a larger size only raises it");
+
+    let trim = streets.size(PagerSavedStreets::Mb50).expect("a smaller size trims at once");
+    wartui_pager::streets::trim(&saved, &trim);
+    assert_eq!(on_disk(&tiles[..5]), [true, false, false, false, true], "40 MB, the last used");
+    assert_eq!(walk(&kept::dir(&saved)), 5, "the kept streets are outside the cap");
+
+    // A later save trims to the smaller size too.
+    sized(&saved, tiles[5], TILE, at(200));
+    assert!(save(&saved, &ask, &street_tile(2, false), at(300)));
+    assert_eq!(on_disk(&tiles), [true, false, false, false, false, true]);
+    assert!(cache::path(&saved, ask.tile).exists(), "the tile saved stays");
+    assert_eq!(walk(&kept::dir(&saved)), 5);
 }
 
 #[test]

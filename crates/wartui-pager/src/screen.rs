@@ -23,7 +23,7 @@
 use pagerctl::Color;
 use wartui_app::capture::CaptureRow;
 use wartui_app::settings::form::Form;
-use wartui_app::settings::{Link, PagerKeepRadius, PagerScreen, PagerWifiMode};
+use wartui_app::settings::{Link, PagerKeepRadius, PagerSavedStreets, PagerScreen, PagerWifiMode};
 use wartui_app::view::{
     NodeRow, Planning, RateShown, ReceiverSummary, ScanShown, Severity, ShareShown, View, approx,
 };
@@ -273,6 +273,7 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
                 screen,
                 territories,
                 streets,
+                saved_streets,
                 keep_radius,
                 wifi,
                 form: None,
@@ -280,7 +281,7 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
             },
             _,
         ) => {
-            let own = (*screen, *territories, *streets, *keep_radius, *wifi);
+            let own = (*screen, *territories, *streets, *saved_streets, *keep_radius, *wifi);
             settings(&mut canvas, own, None, *cursor);
             bottom(&mut canvas, notice, 1);
         }
@@ -316,6 +317,7 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
                 screen,
                 territories,
                 streets,
+                saved_streets,
                 keep_radius,
                 wifi,
                 form: Some(form),
@@ -323,7 +325,7 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
             },
             Some(view),
         ) => {
-            let own = (*screen, *territories, *streets, *keep_radius, *wifi);
+            let own = (*screen, *territories, *streets, *saved_streets, *keep_radius, *wifi);
             settings(&mut canvas, own, Some((form, view)), *cursor);
             bottom(&mut canvas, notice, 1);
         }
@@ -946,12 +948,12 @@ fn page_screen(canvas: &mut Canvas<'_>, page: &Page, scroll: usize, working: &st
 }
 
 /// Settings: a row each, the cursor's kept on screen, a locked row saying why. `own` is the Pager's
-/// own rows, `screen`, `territories`, `streets`, `keep radius` and `Pager Wi-Fi`. `device` is the form and the
-/// view now, which the SD rows' locks read, or `None` when opened from Home: then only the Pager's
-/// own rows show, and a note says where the device's are.
+/// own rows, `screen`, `territories`, `streets`, `keep radius`, `saved streets` and `Pager Wi-Fi`.
+/// `device` is the form and the view now, which the SD rows' locks read, or `None` when opened from
+/// Home: then only the Pager's own rows show, and a note says where the device's are.
 fn settings(
     canvas: &mut Canvas<'_>,
-    (screen, territories, streets, keep_radius, wifi): Own,
+    (screen, territories, streets, saved_streets, keep_radius, wifi): Own,
     device: Option<(&Form, &View)>,
     cursor: usize,
 ) {
@@ -978,6 +980,9 @@ fn settings(
             }
             SettingsRow::Streets => {
                 (wording::STREETS_ROW, Ok(wording::streets(streets).to_owned()))
+            }
+            SettingsRow::SavedStreets => {
+                (wording::SAVED_STREETS_ROW, Ok(wording::saved_streets(saved_streets).to_owned()))
             }
             SettingsRow::KeepRadius => {
                 (wording::KEEP_RADIUS_ROW, Ok(wording::keep_radius(keep_radius).to_owned()))
@@ -1013,9 +1018,9 @@ fn settings(
     canvas.hint("up/down row  left/right change  A apply  B cancel");
 }
 
-/// The Pager's own Settings rows: `screen`, `territories`, `streets`, `keep radius` and
-/// `Pager Wi-Fi`.
-type Own = (PagerScreen, bool, bool, PagerKeepRadius, PagerWifiMode);
+/// The Pager's own Settings rows: `screen`, `territories`, `streets`, `keep radius`,
+/// `saved streets` and `Pager Wi-Fi`. The tuple holds them in the order the screen names them.
+type Own = (PagerScreen, bool, bool, PagerSavedStreets, PagerKeepRadius, PagerWifiMode);
 
 /// Keep for offline: the area, what a keep takes of the streets and the territories, what is kept
 /// now, and a running keep's progress or how the last ended.

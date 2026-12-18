@@ -11,7 +11,9 @@ use crate::common::{
 use pagerctl::Color;
 use wartui_app::capture::CaptureRow;
 use wartui_app::settings::form::Form;
-use wartui_app::settings::{Link, PagerKeepRadius, PagerScreen, PagerWifiMode, Settings};
+use wartui_app::settings::{
+    Link, PagerKeepRadius, PagerSavedStreets, PagerScreen, PagerWifiMode, Settings,
+};
 use wartui_app::view::{
     Augmentation, FixShown, HostShown, HostView, LinkView, NodeStatus, Planning, RateShown,
     ReceiverStatus, ReceiverSummary, ScanShown, Severity, View, approx,
@@ -69,16 +71,45 @@ fn settings(view: &View, cursor: usize) -> Screen {
 fn settings_with(view: &View, screen: PagerScreen, cursor: usize) -> Screen {
     let form = Some(Box::new(Form::open(view, &Settings::default())));
     let wifi = PagerWifiMode::Off;
-    let keep_radius = PagerKeepRadius::Small;
-    Screen::Settings { screen, territories: true, streets: true, keep_radius, wifi, form, cursor }
+    let (keep_radius, saved_streets) = (PagerKeepRadius::Small, PagerSavedStreets::Mb100);
+    let (territories, streets) = (true, true);
+    Screen::Settings {
+        screen,
+        territories,
+        streets,
+        keep_radius,
+        saved_streets,
+        wifi,
+        form,
+        cursor,
+    }
 }
 
 /// The Pager's own settings, opened from Home, the `Pager Wi-Fi` row at `wifi` and the cursor on
 /// `cursor`.
 fn own_settings(wifi: PagerWifiMode, cursor: usize) -> Screen {
+    own_settings_sized(PagerSavedStreets::Mb100, wifi, cursor)
+}
+
+/// The Pager's own settings, opened from Home, the `saved streets` row at `saved_streets`, the
+/// `Pager Wi-Fi` row at `wifi` and the cursor on `cursor`.
+fn own_settings_sized(
+    saved_streets: PagerSavedStreets,
+    wifi: PagerWifiMode,
+    cursor: usize,
+) -> Screen {
     let (screen, keep_radius) = (PagerScreen::AwakeDimmed, PagerKeepRadius::Small);
     let (territories, streets) = (true, true);
-    Screen::Settings { screen, territories, streets, keep_radius, wifi, form: None, cursor }
+    Screen::Settings {
+        screen,
+        territories,
+        streets,
+        keep_radius,
+        saved_streets,
+        wifi,
+        form: None,
+        cursor,
+    }
 }
 
 /// `row`'s label.
@@ -88,6 +119,7 @@ fn label(row: SettingsRow) -> &'static str {
         SettingsRow::Territories => wording::TERRITORIES_ROW,
         SettingsRow::Streets => wording::STREETS_ROW,
         SettingsRow::KeepRadius => wording::KEEP_RADIUS_ROW,
+        SettingsRow::SavedStreets => wording::SAVED_STREETS_ROW,
         SettingsRow::Wifi => wording::WIFI_ROW,
         SettingsRow::Shared(row) => wording::row(row),
     }
@@ -929,7 +961,9 @@ fn screen_shows_each_row_and_lock_when_settings_are_up() {
         "< 5 Hz >",
         "  80 km (50 mi)",
         "< 80 km (50 mi) >",
-        "1 of 15",
+        "  100 MB",
+        "< 100 MB >",
+        "1 of 16",
     ] {
         assert!(seen.contains(expected), "{expected} in {seen}");
     }
@@ -952,18 +986,30 @@ fn screen_shows_screen_row_whole_when_it_holds_each_value() {
 }
 
 #[test]
-fn screen_shows_wifi_row_under_keep_radius_row_when_it_holds_each_value() {
+fn screen_shows_wifi_row_under_saved_streets_row_when_it_holds_each_value() {
     let view = view(&fleet_of(7, wartui_proto::bus::NodeBoard::Carrier14));
     let values = ["off", "all channels", "6 GHz only"];
     for (wifi, value) in PagerWifiMode::ALL.into_iter().zip(values) {
         let form = Some(Box::new(Form::open(&view, &Settings::default())));
         let screen = PagerScreen::Normal;
         let (territories, streets, keep_radius) = (true, true, PagerKeepRadius::Small);
-        let screen =
-            Screen::Settings { screen, territories, streets, keep_radius, wifi, form, cursor: 4 };
+        let saved_streets = PagerSavedStreets::Mb100;
+        let screen = Screen::Settings {
+            screen,
+            territories,
+            streets,
+            keep_radius,
+            saved_streets,
+            wifi,
+            form,
+            cursor: 5,
+        };
         let shown = texts(&drawn(screen, &view)).join("\n");
         // Whole, so the widest value fits beside its label uncut.
-        assert!(shown.contains(&format!("Pager Wi-Fi\n< {value} >")), "{shown}");
+        assert!(
+            shown.contains(&format!("saved streets\n  100 MB\n>\nPager Wi-Fi\n< {value} >")),
+            "{shown}"
+        );
     }
 }
 
@@ -973,7 +1019,7 @@ fn screen_keeps_cursor_row_on_screen_when_settings_scroll() {
     let last = ROWS[ROWS.len() - 1];
     let frame = drawn(settings(&view, ROWS.len() - 1), &view);
     assert!(texts(&frame).contains(&label(last)), "{:?}", texts(&frame));
-    assert!(texts(&frame).contains(&"15 of 15"), "{:?}", texts(&frame));
+    assert!(texts(&frame).contains(&"16 of 16"), "{:?}", texts(&frame));
 }
 
 #[test]
@@ -1503,9 +1549,11 @@ fn screen_shows_only_own_rows_and_note_when_settings_open_from_home() {
         wording::STREETS_ROW,
         wording::KEEP_RADIUS_ROW,
         "  80 km (50 mi)",
+        wording::SAVED_STREETS_ROW,
+        "  100 MB",
         wording::WIFI_ROW,
         "  off",
-        "1 of 5",
+        "1 of 6",
         wording::DEVICE_SETTINGS_ELSEWHERE,
         "up/down row  left/right change  A apply  B cancel",
     ] {
@@ -1523,7 +1571,21 @@ fn screen_shows_only_own_rows_and_note_when_settings_open_from_home() {
     assert_eq!(note, Some(screen::palette::HINT));
     let last = UiState::at(own_settings(PagerWifiMode::SixGhzOnly, OWN_ROWS - 1));
     let last = texts(&screen::draw(&last, None, &fonts())).join("\n");
-    assert!(last.contains("Pager Wi-Fi\n< 6 GHz only >") && last.contains("5 of 5"), "{last}");
+    assert!(last.contains("Pager Wi-Fi\n< 6 GHz only >") && last.contains("6 of 6"), "{last}");
+}
+
+#[test]
+fn screen_shows_saved_streets_row_under_keep_radius_row_when_it_holds_each_value() {
+    let values = ["50 MB", "100 MB", "200 MB"];
+    for (size, value) in PagerSavedStreets::ALL.into_iter().zip(values) {
+        let ui = UiState::at(own_settings_sized(size, PagerWifiMode::Off, 4));
+        let shown = texts(&screen::draw(&ui, None, &fonts())).join("\n");
+        let expected = format!("keep radius\n  80 km (50 mi)\n>\nsaved streets\n< {value} >");
+        assert!(shown.contains(&expected) && shown.contains("5 of 6"), "{shown}");
+        // The note under the rows still shows, so the rows fit without scrolling.
+        assert!(shown.contains(wording::DEVICE_SETTINGS_ELSEWHERE), "{shown}");
+        assert!(shown.contains(wording::SCREEN_ROW), "{shown}");
+    }
 }
 
 #[test]

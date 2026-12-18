@@ -65,14 +65,14 @@
 //! WiFi capture, below the link, so one A starts a capture.
 //!
 //! On Settings, up and down move between rows and left and right step the row, as
-//! `wartui_app::settings::form::Form::step` does. The first five rows, `screen`, `territories`,
-//! `streets`, `keep radius` and `Pager Wi-Fi`, are the Pager's alone and so are no rows of the
-//! shared form: the screen holds their edited values. [`UiState::pager_screen`],
-//! [`UiState::pager_territories`], [`UiState::pager_streets`] and [`UiState::pager_keep_radius`]
-//! hold the ones in force, which `crate::steer` moves once an apply goes through; a Map reads
-//! `territories` as it opens, the loop follows `streets` at once, and the next keep for offline
-//! reads `keep radius`. `Pager Wi-Fi` is in force from the next capture's start, which reads it
-//! from the saved settings.
+//! `wartui_app::settings::form::Form::step` does. The first six rows, `screen`, `territories`,
+//! `streets`, `keep radius`, `saved streets` and `Pager Wi-Fi`, are the Pager's alone and so are no
+//! rows of the shared form: the screen holds their edited values. [`UiState::pager_screen`],
+//! [`UiState::pager_territories`], [`UiState::pager_streets`], [`UiState::pager_keep_radius`] and
+//! [`UiState::pager_saved_streets`] hold the ones in force, which `crate::steer` moves once an
+//! apply goes through; a Map reads `territories` as it opens, the loop follows `streets` and `saved
+//! streets` at once, and the next keep for offline reads `keep radius`. `Pager Wi-Fi` is in force
+//! from the next capture's start, which reads it from the saved settings.
 //!
 //! **A notice too long for Home's lines opens as a page of its own** ([`Screen::HomeNotice`]), so
 //! its remedy is read rather than cut with `...`. Home holds 8 items over Bluetooth, which leave a
@@ -84,9 +84,9 @@
 //!
 //! **Home's Settings opens only the Pager's own rows** ([`settings_rows`]), since every other row
 //! needs a connected device. Both screens step a row with the same code. A from Home asks the
-//! loop to save the five rows ([`Effect::SaveOwnSettings`]): with no device to tell,
-//! `crate::steer::save_own` saves them and puts `screen`, `territories`, `streets` and `keep
-//! radius` in force, by the rules an apply follows.
+//! loop to save the six rows ([`Effect::SaveOwnSettings`]): with no device to tell,
+//! `crate::steer::save_own` saves them and puts `screen`, `territories`, `streets`, `keep
+//! radius` and `saved streets` in force, by the rules an apply follows.
 //!
 //! The GPS screen asks the session for the receiver's sky as it opens and stops asking as it closes
 //! ([`Effect::ShowSky`]), as the terminal's GPS modal does.
@@ -152,7 +152,7 @@ use wartui_app::capture::{CaptureRow, Exports};
 use wartui_app::follow::{Outcome, Report};
 use wartui_app::ops::{PairFailure, PairStep, Paired};
 use wartui_app::settings::form::{Form, Row};
-use wartui_app::settings::{Link, PagerKeepRadius, PagerScreen, PagerWifiMode};
+use wartui_app::settings::{Link, PagerKeepRadius, PagerSavedStreets, PagerScreen, PagerWifiMode};
 use wartui_app::view::{PowerCycle, RateShown, View, receiver_rate};
 use wartui_bridge::ble::Advertiser;
 use wartui_core::engine::{NO_CARRIER, Snapshot, power_cycled_text};
@@ -245,6 +245,9 @@ pub enum Screen {
         territories: bool,
         /// The `streets` row: whether the map draws streets once applied.
         streets: bool,
+        /// The `saved streets` row: how much of the streets the map has shown stays saved once
+        /// applied.
+        saved_streets: PagerSavedStreets,
         /// The `keep radius` row: how far the next keep for offline reaches once applied.
         keep_radius: PagerKeepRadius,
         /// The `Pager Wi-Fi` row: what the next capture takes from the Pager's own Wi-Fi radio.
@@ -720,6 +723,9 @@ pub enum SettingsRow {
     Streets,
     /// How far the Pager's keep for offline reaches, which no other front end has.
     KeepRadius,
+    /// How much of the streets the Pager's map has shown stays saved, which no other front end
+    /// has.
+    SavedStreets,
     /// What the next capture takes from the Pager's own Wi-Fi radio, which no other front end has.
     Wifi,
     /// A row of the form every front end shares.
@@ -728,11 +734,12 @@ pub enum SettingsRow {
 
 /// The settings screen's rows, in order: the Pager's own first. The API keys and the excluded
 /// SSIDs are not shown: the form carries them through from its seed.
-pub const ROWS: [SettingsRow; 15] = [
+pub const ROWS: [SettingsRow; 16] = [
     SettingsRow::Screen,
     SettingsRow::Territories,
     SettingsRow::Streets,
     SettingsRow::KeepRadius,
+    SettingsRow::SavedStreets,
     SettingsRow::Wifi,
     SettingsRow::Shared(Row::Pool),
     SettingsRow::Shared(Row::Planner),
@@ -747,7 +754,7 @@ pub const ROWS: [SettingsRow; 15] = [
 ];
 
 /// How many of [`ROWS`] are the Pager's own, the first ones: all Home's Settings shows.
-pub const OWN_ROWS: usize = 5;
+pub const OWN_ROWS: usize = 6;
 
 /// The settings screen's rows: every one of [`ROWS`] with a `device` connected, else the Pager's
 /// own.
@@ -832,6 +839,8 @@ pub struct UiState {
     pub pager_territories: bool,
     /// Whether the map draws streets now.
     pub pager_streets: bool,
+    /// How much of the streets the map has shown stays saved now.
+    pub pager_saved_streets: PagerSavedStreets,
     /// How far the next keep for offline reaches.
     pub pager_keep_radius: PagerKeepRadius,
     /// The keep for offline that runs, and how far it has come.
@@ -885,6 +894,7 @@ impl UiState {
             pager_screen: PagerScreen::Normal,
             pager_territories: true,
             pager_streets: true,
+            pager_saved_streets: PagerSavedStreets::Mb100,
             pager_keep_radius: PagerKeepRadius::Small,
             keeping: None,
             keep_end: None,
@@ -1271,7 +1281,16 @@ impl UiState {
                 return redraw_if(changed);
             }
             (
-                Screen::Settings { screen, territories, streets, keep_radius, wifi, form, cursor },
+                Screen::Settings {
+                    screen,
+                    territories,
+                    streets,
+                    saved_streets,
+                    keep_radius,
+                    wifi,
+                    form,
+                    cursor,
+                },
                 Buttons::LEFT | Buttons::RIGHT,
             ) => {
                 let next = button == Buttons::RIGHT;
@@ -1286,6 +1305,10 @@ impl UiState {
                     }
                     Some(SettingsRow::Streets) => {
                         *streets = !*streets;
+                        return Effect::Redraw;
+                    }
+                    Some(SettingsRow::SavedStreets) => {
+                        *saved_streets = saved_streets.step(next);
                         return Effect::Redraw;
                     }
                     Some(SettingsRow::KeepRadius) => {

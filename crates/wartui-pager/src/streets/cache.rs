@@ -13,6 +13,9 @@
 //! host answers with a 204, is saved as a gzip stream of nothing, never as an empty file: a cut
 //! file then fails to inflate, and a whole one reads as empty.
 //!
+//! **The cap is `[pager] saved-streets`**, the phone's three sizes, passed to [`trim`] by its
+//! caller (`super::Writes`), so a smaller size takes effect with the next trim.
+//!
 //! **The trim reads only the zooms' directories**, named by number, so the streets kept for
 //! offline use (`super::kept`), which live beside them under `kept`, are never trimmed: they are
 //! the operator's, and only a new keep or the streets turned off removes them.
@@ -26,9 +29,6 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use super::tile::TileId;
-
-/// How large the saved tiles may grow before the least recently used go: the phone's default.
-pub const CAP_BYTES: u64 = 100 * 1000 * 1000;
 
 /// How old a saved tile grows before the map asks for it again. It stays drawn until a fetch
 /// replaces it.
