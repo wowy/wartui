@@ -1,5 +1,6 @@
-//! The Map: a capture's trail over black, with the position, a scale bar, the zoom and one line
-//! that says what A does.
+//! The Map: a capture's trail over black, with the position, a scale bar, the zoom and, only when
+//! there is something to say, one line: why it shows nothing, or what A does once the camera has
+//! left what it follows.
 //!
 //! **Cheap to paint.** The Pager paints a frame of about a thousand items in some 50 ms, so the
 //! trail skips any step under a pixel, carried across the segments that join, and every line is
@@ -66,10 +67,11 @@ pub(super) fn items(canvas: &mut Canvas<'_>, map: &MapScreen, trail: &Projected)
     }
     scale_bar(canvas, map);
     zoom_ticks(canvas, map.camera.zoom);
-    let line = wording::map_line(map);
-    let w = canvas.fonts.width(line, Fonts::SMALL);
-    canvas.fill(0, 0, w + 6, canvas.fonts.line(Fonts::SMALL) + 2, Color::BLACK);
-    canvas.text(3, 1, WIDTH, line, palette::TEXT, Fonts::SMALL);
+    if let Some(line) = wording::map_line(map) {
+        let w = canvas.fonts.width(line, Fonts::SMALL);
+        canvas.fill(0, 0, w + 6, canvas.fonts.line(Fonts::SMALL) + 2, Color::BLACK);
+        canvas.text(3, 1, WIDTH, line, palette::TEXT, Fonts::SMALL);
+    }
 }
 
 /// A run of joined segments as drawn so far.

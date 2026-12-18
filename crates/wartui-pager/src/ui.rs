@@ -79,8 +79,14 @@
 //!
 //! The Map's camera follows what A asks for (`crate::map`). The loop hands the Map the position and
 //! the trail's extent as they change ([`UiState::locate`], [`UiState::bound`]), so the camera stays
-//! pure. Map on Home has no capture and no trail: the loop hands it what the receiver on the USB-A
-//! port reports instead ([`UiState::heard`]).
+//! pure. It hands the Map the trail it shows, by the follower's number, and what each read came to
+//! ([`UiState::reading`], [`UiState::followed`]), so a capture that cannot be read or holds no
+//! position says so. Map on Home has no capture and no trail: the loop hands it what the receiver
+//! on the USB-A port reports instead ([`UiState::heard`]).
+//!
+//! **A zoom keeps following.** Only a pan leaves the position. A finished capture follows by
+//! fitting its whole trail, which the next read would put back over a zoom, so there a zoom stops
+//! following too.
 //!
 //! **A notice is said once and fades.** It takes a capture screen's bottom line for
 //! [`NOTICE_MS`] by the view's clock, or until another replaces it. One said with no view, on Home
@@ -97,6 +103,7 @@ use std::path::PathBuf;
 
 use pagerctl::{Buttons, EventKind};
 use wartui_app::capture::{CaptureRow, Exports};
+use wartui_app::follow::{Outcome, Report};
 use wartui_app::ops::{PairFailure, PairStep, Paired};
 use wartui_app::settings::form::{Form, Row};
 use wartui_app::settings::{Link, PagerScreen};
@@ -245,6 +252,10 @@ pub struct MapScreen {
     pub here: Option<World>,
     /// The box the trail fills, once it is read.
     pub extent: Option<Extent>,
+    /// The trail it shows, as the follower numbers it, once the loop has asked for one.
+    pub epoch: Option<u32>,
+    /// What the follower's last read of that trail came to.
+    pub read: Option<Outcome>,
 }
 
 impl MapScreen {
@@ -252,14 +263,15 @@ impl MapScreen {
     #[must_use]
     pub fn live(here: Option<World>) -> Self {
         let camera = Camera { center: here.unwrap_or_default(), zoom: LIVE_ZOOM, following: true };
-        Self { camera, of: MapOf::Live, here, extent: None }
+        Self { camera, of: MapOf::Live, here, extent: None, epoch: None, read: None }
     }
 
     /// `list[at]`'s map, fitting the whole trail once it is read.
     #[must_use]
     pub fn saved(list: Vec<CaptureRow>, at: usize) -> Self {
         let camera = Camera { center: World::default(), zoom: LIVE_ZOOM, following: true };
-        Self { camera, of: MapOf::Saved { list, at }, here: None, extent: None }
+        let of = MapOf::Saved { list, at };
+        Self { camera, of, here: None, extent: None, epoch: None, read: None }
     }
 
     /// Home's map, with no capture, following the position at [`LIVE_ZOOM`] once the receiver
@@ -267,7 +279,8 @@ impl MapScreen {
     #[must_use]
     pub fn home() -> Self {
         let camera = Camera { center: World::default(), zoom: LIVE_ZOOM, following: true };
-        Self { camera, of: MapOf::Home(Seen::Absent), here: None, extent: None }
+        let of = MapOf::Home(Seen::Absent);
+        Self { camera, of, here: None, extent: None, epoch: None, read: None }
     }
 
     /// The finished capture's file, or `None` on the live map and Home's.
@@ -675,6 +688,8 @@ pub struct UiState {
     pub rate: Option<RateShown>,
     /// Up or down held on the Map.
     hold: Option<Hold>,
+    /// The trail follower's last report, kept for a Map that opens on its trail later.
+    followed: Option<Report>,
 }
 
 impl Default for UiState {
@@ -707,6 +722,7 @@ impl UiState {
             pager_screen: PagerScreen::Normal,
             rate: None,
             hold: None,
+            followed: None,
         }
     }
 
@@ -1182,6 +1198,30 @@ impl UiState {
         }
     }
 
+    /// The Map shows the trail the follower numbers `epoch`: a new one takes what the follower last
+    /// reported of it. Nothing on Home's map, which has no trail, or on any other screen.
+    pub fn reading(&mut self, epoch: u32) {
+        let Screen::Map(map) = &mut self.screen else { return };
+        if matches!(map.of, MapOf::Home(_)) || map.epoch == Some(epoch) {
+            return;
+        }
+        map.epoch = Some(epoch);
+        map.read =
+            self.followed.filter(|report| report.epoch == epoch).map(|report| report.outcome);
+    }
+
+    /// The trail follower reports `report`: the Map showing its trail keeps the outcome, and a
+    /// report on another trail is kept only for later. Returns whether the Map changed.
+    pub fn followed(&mut self, report: Report) -> bool {
+        self.followed = Some(report);
+        let Screen::Map(map) = &mut self.screen else { return false };
+        if map.epoch != Some(report.epoch) || map.read == Some(report.outcome) {
+            return false;
+        }
+        map.read = Some(report.outcome);
+        true
+    }
+
     /// Map on Home's receiver is `gps`, as of `now_ms` by the wall clock: the Map keeps what it
     /// reports and the position of its current fix, and a following camera moves onto it. Returns
     /// whether the Map changed; nothing on any other screen.
@@ -1408,11 +1448,12 @@ fn scroll_page(page: &Page, scroll: &mut usize, up: bool) -> Effect {
     redraw_if(changed)
 }
 
-/// One zoom step on `map`, closer with `closer`. A finished capture's fit stops following, which
-/// would undo it. Returns whether the zoom moved.
+/// One zoom step on `map`, closer with `closer`. A zoom keeps following the position; on a
+/// finished capture following is the fit, which the next read would put back, so the zoom stops
+/// it. Returns whether the zoom moved.
 fn zoom(map: &mut MapScreen, closer: bool) -> bool {
     let moved = map.camera.step_zoom(closer);
-    if moved && map.of != MapOf::Live {
+    if moved && matches!(map.of, MapOf::Saved { .. }) {
         map.camera.following = false;
     }
     moved

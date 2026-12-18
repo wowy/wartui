@@ -20,6 +20,7 @@ use common::{
 use pagerctl::{Config, FakeBackend, Pager};
 use wartui_app::capture::Deleted;
 use wartui_app::export::ExportError;
+use wartui_app::follow::Outcome;
 use wartui_app::ops::{self, NotReady, PairFailure, PairStep, Paired};
 use wartui_app::settings::form::Form;
 use wartui_app::settings::{Applied, Link, PagerScreen, SaveError, Settings, SettingsEdit};
@@ -460,6 +461,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut saved_parked = MapScreen::saved(capture_rows(3), 1);
     saved_parked.camera = Camera::fit(at_rest.extent().ok_or("a parked trail")?);
     let none = Projected::default();
+    let mut unreadable = MapScreen::saved(capture_rows(3), 2);
+    unreadable.read = Some(Outcome::Unreadable);
     let mut home_map = MapScreen::home();
     home_map.of = MapOf::Home(Seen::Found);
     home_map.here = Some(World::of(DRIVE_END));
@@ -472,6 +475,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("map-no-position", MapScreen::live(None), &none),
         ("map-capture", saved, &shorter),
         ("map-capture-parked", saved_parked, &at_rest),
+        ("map-capture-unreadable", unreadable, &none),
         // Home's map draws no trail, whatever the last map left.
         ("map-home-no-receiver", MapScreen::home(), &trail),
         ("map-home", home_map, &trail),

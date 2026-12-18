@@ -1463,7 +1463,8 @@ fn screen_draws_trail_then_position_and_scale_bar_when_live_map_is_up() {
     }
     let texts = texts(&frame);
     assert!(texts.iter().any(|text| text.ends_with(" m") || text.ends_with(" km")), "{texts:?}");
-    assert!(texts.contains(&wording::MAP_FOLLOWING), "{texts:?}");
+    // Following, the top line says nothing.
+    assert_eq!(texts.len(), 1, "{texts:?}");
 }
 
 #[test]
@@ -1514,15 +1515,24 @@ fn screen_says_what_a_does_when_map_is_drawn_in_each_state() {
     let here = World::of(common::DRIVE_END);
     let mut moved = MapScreen::live(Some(here));
     moved.camera.pan(Pan::Left);
+    let mut unfitted = MapScreen::saved(capture_rows(2), 0);
+    unfitted.camera.following = false;
     let cases = [
-        (MapScreen::live(None), wording::MAP_NO_POSITION),
-        (MapScreen::live(Some(here)), wording::MAP_FOLLOWING),
-        (moved, wording::MAP_RECENTER),
-        (MapScreen::saved(capture_rows(2), 0), wording::MAP_WHOLE_TRAIL),
+        (MapScreen::live(None), Some(wording::MAP_NO_POSITION)),
+        (MapScreen::live(Some(here)), None),
+        (moved, Some(wording::MAP_RECENTER)),
+        (MapScreen::saved(capture_rows(2), 0), None),
+        (unfitted, Some(wording::MAP_WHOLE_TRAIL)),
     ];
     for (map, line) in cases {
         let frame = screen::draw_map(&map, &trail, &fonts());
-        assert_eq!(texts(&frame)[1], line, "{:?}", texts(&frame));
+        let texts = texts(&frame);
+        assert_eq!(texts.get(1).copied(), line, "{texts:?}");
+        // With nothing to say, no plate covers the map's corner either.
+        let plate = frame.items.iter().any(
+            |item| matches!(item, Item::Fill { x: 0, y: 0, color, .. } if *color == Color::BLACK),
+        );
+        assert_eq!(plate, line.is_some(), "{texts:?}");
     }
 }
 
@@ -1564,7 +1574,7 @@ fn screen_draws_position_alone_when_home_map_is_up() {
             .iter()
             .any(|item| matches!(item, Item::Fill { color, .. } if *color == palette::END))
     );
-    assert_eq!(texts(&frame)[1], wording::MAP_FOLLOWING);
+    assert_eq!(texts(&frame).len(), 1, "following, the top line says nothing");
 }
 
 #[test]

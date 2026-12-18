@@ -10,6 +10,7 @@ use crate::common::{every_pair_failure, every_pair_step, fleet_of, paired, view}
 use pagerctl::{Buttons, EventKind};
 use tokio::sync::mpsc;
 use wartui_app::capture::{CaptureRow, Exports, Uploads, started};
+use wartui_app::follow::{Outcome, Report};
 use wartui_app::ops::PairFailure;
 use wartui_app::session::Controls;
 use wartui_app::settings::form::{Form, Row};
@@ -1611,4 +1612,57 @@ fn ui_state_ignores_receiver_when_map_is_not_home() {
     let mut ui = UiState::at(Screen::Map(Box::new(MapScreen::home())));
     ui.locate(Some(somewhere()));
     assert_eq!(map_of(&ui).here, None);
+}
+
+#[test]
+fn ui_state_keeps_following_when_home_map_zooms_but_not_when_capture_map_does() {
+    let mut ui = UiState::at(Screen::Map(Box::new(MapScreen::home())));
+    ui.heard(&fixed_at(10_000), 10_500);
+    press_at(&mut ui, Buttons::UP, 0);
+    assert_eq!(ui.on_tick(HOLD_MS), Effect::Redraw);
+    let camera = map_of(&ui).camera;
+    assert_eq!((camera.zoom, camera.center, camera.following), (LIVE_ZOOM + 1, fixed_here(), true));
+    // A finished capture's following is its fit, which a zoom leaves.
+    let mut ui = UiState::at(Screen::Map(Box::new(MapScreen::saved(rows(), 0))));
+    ui.bound(Projected::of(&common::drive(40), None).extent());
+    press_at(&mut ui, Buttons::DOWN, 0);
+    assert_eq!(ui.on_tick(HOLD_MS), Effect::Redraw);
+    assert!(!map_of(&ui).camera.following);
+}
+
+#[test]
+fn ui_state_keeps_outcome_of_shown_trail_when_follower_reports() {
+    let unreadable = Report { epoch: 3, outcome: Outcome::Unreadable };
+    let mut ui = UiState::at(Screen::Map(Box::new(MapScreen::saved(rows(), 0))));
+    ui.reading(3);
+    assert!(ui.followed(unreadable));
+    assert_eq!(map_of(&ui).read, Some(Outcome::Unreadable));
+    assert!(!ui.followed(unreadable), "nothing changed");
+    // Another trail's report is not this map's.
+    let other = Report { epoch: 4, outcome: Outcome::Read { total_aps: 9, positioned: true } };
+    assert!(!ui.followed(other));
+    assert_eq!(map_of(&ui).read, Some(Outcome::Unreadable));
+}
+
+#[test]
+fn ui_state_takes_last_report_when_map_opens_on_its_trail_later() {
+    let unplaced = Report { epoch: 3, outcome: Outcome::Read { total_aps: 9, positioned: false } };
+    // Reported while another screen was up: the follower does not report it again.
+    let mut ui = UiState::new();
+    assert!(!ui.followed(unplaced));
+    ui.screen = Screen::Map(Box::new(MapScreen::saved(rows(), 0)));
+    ui.reading(3);
+    assert_eq!(map_of(&ui).read, Some(unplaced.outcome));
+    // Another trail starts with nothing read.
+    ui.screen = Screen::Map(Box::new(MapScreen::saved(rows(), 1)));
+    ui.reading(4);
+    assert_eq!((map_of(&ui).epoch, map_of(&ui).read), (Some(4), None));
+}
+
+#[test]
+fn ui_state_ignores_follower_when_home_map_is_up() {
+    let mut ui = UiState::at(Screen::Map(Box::new(MapScreen::home())));
+    ui.reading(3);
+    assert!(!ui.followed(Report { epoch: 3, outcome: Outcome::Unreadable }));
+    assert_eq!((map_of(&ui).epoch, map_of(&ui).read), (None, None));
 }

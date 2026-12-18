@@ -149,10 +149,21 @@ The map zooms in whole steps from 9, about 94 km across the screen, to 14, about
 at the bottom right show which step is lit. The live map opens on the position at step 12, about
 12 km across, and follows it until a pan. A finished capture's map fits its whole trail at the
 closest step that holds it. Map on Home opens at step 12 and follows the receiver's fix as the live
-map does. The top line says `following`, `A: re-center` after a pan, or `no position yet`, and `A:
-whole trail` on a finished capture. From Home it says `plug a gps receiver into the USB-A port`
-until a receiver is found, `the Pager's gps unreadable` when one is found and cannot be read, and
-`no position yet` until the receiver has a fix. The scale bar is at the bottom left.
+map does. A zoom keeps following the position; on a finished capture it leaves the fit.
+
+The top line is empty while the map follows. It says:
+
+| Line | When |
+|---|---|
+| `A: re-center` | after a pan, on the live map or Home's |
+| `A: whole trail` | after a pan or a zoom, on a finished capture |
+| `no position yet` | before the first position, on the live map or Home's |
+| `this capture is unreadable` | the capture cannot be read, as when another wartui build wrote it |
+| `no positions in this capture` | a finished capture has no row with a position |
+| `plug a gps receiver into the USB-A port` | from Home, until a receiver is found |
+| `the Pager's gps unreadable` | from Home, when one is found and cannot be read |
+
+The scale bar is at the bottom left.
 
 The trail is read only while the map is up, every two seconds on a running capture.
 

@@ -857,30 +857,39 @@ pub fn deleted(deleted: &Deleted) -> String {
     ascii(&text)
 }
 
-/// The Map's top line on the live map, following the position.
-pub const MAP_FOLLOWING: &str = "following";
-/// The Map's top line on the live map, moved off the position.
+/// The Map's top line on the live map and Home's, moved off the position.
 pub const MAP_RECENTER: &str = "A: re-center";
 /// The Map's top line on the live map before the first position.
 pub const MAP_NO_POSITION: &str = "no position yet";
-/// The Map's top line on a finished capture's map.
+/// The Map's top line on a finished capture's map, moved off the whole trail.
 pub const MAP_WHOLE_TRAIL: &str = "A: whole trail";
 /// Map on Home's top line while no receiver is found on the USB-A port.
 pub const MAP_PLUG_RECEIVER: &str = "plug a gps receiver into the USB-A port";
+/// The Map's top line when its capture cannot be read, in the Captures row's term.
+pub const MAP_UNREADABLE: &str = "this capture is unreadable";
+/// The Map's top line on a finished capture with no positioned row.
+pub const MAP_NO_POSITIONS: &str = "no positions in this capture";
 
-/// The Map's top line: what it follows, or what A does.
+/// The Map's top line: why it shows nothing, or what A does while the camera is off what it
+/// follows. `None` while it follows, with nothing to say.
 #[must_use]
-pub fn map_line(map: &crate::ui::MapScreen) -> &'static str {
+pub fn map_line(map: &crate::ui::MapScreen) -> Option<&'static str> {
     use crate::ui::{MapOf, Seen};
-    match (&map.of, map.here, map.camera.following) {
-        (MapOf::Saved { .. }, _, _) => MAP_WHOLE_TRAIL,
-        (MapOf::Home(Seen::Absent), None, _) => MAP_PLUG_RECEIVER,
+    use wartui_app::follow::Outcome;
+    let following = map.camera.following;
+    // `wartui_app::follow` logs why a capture is unreadable.
+    let line = match (&map.of, map.read, map.here) {
+        (MapOf::Saved { .. } | MapOf::Live, Some(Outcome::Unreadable), _) => MAP_UNREADABLE,
+        (MapOf::Saved { .. }, Some(Outcome::Read { positioned: false, .. }), _) => MAP_NO_POSITIONS,
+        (MapOf::Saved { .. }, _, _) if !following => MAP_WHOLE_TRAIL,
+        (MapOf::Home(Seen::Absent), _, None) => MAP_PLUG_RECEIVER,
         // `wartui_core::gps` logs the reason as it fails.
-        (MapOf::Home(Seen::Unreadable), None, _) => GPS_UNREADABLE,
-        (MapOf::Live | MapOf::Home(Seen::Found), None, _) => MAP_NO_POSITION,
-        (MapOf::Live | MapOf::Home(_), Some(_), true) => MAP_FOLLOWING,
-        (MapOf::Live | MapOf::Home(_), Some(_), false) => MAP_RECENTER,
-    }
+        (MapOf::Home(Seen::Unreadable), _, None) => GPS_UNREADABLE,
+        (MapOf::Live | MapOf::Home(Seen::Found), _, None) => MAP_NO_POSITION,
+        (MapOf::Live | MapOf::Home(_), _, Some(_)) if !following => MAP_RECENTER,
+        _ => return None,
+    };
+    Some(line)
 }
 
 /// The scale bar's length, `meters`: `500 m`, `2 km`.

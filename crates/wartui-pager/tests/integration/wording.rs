@@ -8,6 +8,7 @@ use crate::common::{
     every_pair_step, fleet_of, heard, longest_view, on_usb, paired, searching, view, with_sky,
 };
 use wartui_app::capture::Deleted;
+use wartui_app::follow::Outcome;
 use wartui_app::ops::{NotReady, PairFailure};
 use wartui_app::settings::form::{Lock, Row};
 use wartui_app::settings::{Applied, Link, PagerScreen, SaveError, SettingsEdit};
@@ -781,15 +782,14 @@ fn upload_wording_names_the_failed_step_when_a_capture_fails_in_stack_words() {
 
 #[test]
 fn map_wording_never_says_jargon_when_it_says_what_a_does_or_the_scale() {
-    for line in [
-        wording::MAP_FOLLOWING,
-        wording::MAP_RECENTER,
-        wording::MAP_NO_POSITION,
-        wording::MAP_WHOLE_TRAIL,
-    ] {
+    for line in [wording::MAP_RECENTER, wording::MAP_NO_POSITION, wording::MAP_WHOLE_TRAIL] {
         assert_plain(line);
         // The top line is one short line.
         assert!(line.len() <= 20, "{line}");
+    }
+    for line in [wording::MAP_UNREADABLE, wording::MAP_NO_POSITIONS, wording::MAP_PLUG_RECEIVER] {
+        assert_plain(line);
+        assert!(line.len() <= 40, "{line}");
     }
     for meters in [10, 500, 1_000, 2_000, 200_000] {
         assert_plain(&wording::scale(meters));
@@ -799,16 +799,44 @@ fn map_wording_never_says_jargon_when_it_says_what_a_does_or_the_scale() {
 #[test]
 fn map_wording_says_what_the_receiver_needs_when_home_map_has_no_position() {
     let line = |seen| wording::map_line(&MapScreen { of: MapOf::Home(seen), ..MapScreen::home() });
-    assert_eq!(line(Seen::Absent), "plug a gps receiver into the USB-A port");
-    assert_eq!(line(Seen::Unreadable), wording::GPS_UNREADABLE);
-    assert_eq!(line(Seen::Found), wording::MAP_NO_POSITION);
-    for seen in [Seen::Absent, Seen::Unreadable, Seen::Found] {
-        assert_plain(line(seen));
-    }
-    // With a position, it says what A does, as on the live map.
+    assert_eq!(line(Seen::Absent), Some("plug a gps receiver into the USB-A port"));
+    assert_eq!(line(Seen::Unreadable), Some(wording::GPS_UNREADABLE));
+    assert_eq!(line(Seen::Found), Some(wording::MAP_NO_POSITION));
+    // With a position it says nothing while following, and what A does once moved off.
     let here = Some(World::of(crate::common::DRIVE_END));
     let mut map = MapScreen { of: MapOf::Home(Seen::Absent), here, ..MapScreen::home() };
-    assert_eq!(wording::map_line(&map), wording::MAP_FOLLOWING);
+    assert_eq!(wording::map_line(&map), None);
     map.camera.following = false;
-    assert_eq!(wording::map_line(&map), wording::MAP_RECENTER);
+    assert_eq!(wording::map_line(&map), Some(wording::MAP_RECENTER));
+}
+
+#[test]
+fn map_wording_says_why_a_capture_map_is_empty_when_its_read_says_so() {
+    let unreadable = Some(Outcome::Unreadable);
+    let unplaced = Some(Outcome::Read { total_aps: 40, positioned: false });
+    let placed = Some(Outcome::Read { total_aps: 40, positioned: true });
+    let saved = |read, following| {
+        let mut map = MapScreen { read, ..MapScreen::saved(Vec::new(), 0) };
+        map.camera.following = following;
+        wording::map_line(&map)
+    };
+    for following in [true, false] {
+        // Why it is empty takes the line over what A does.
+        assert_eq!(saved(unreadable, following), Some("this capture is unreadable"));
+        assert_eq!(saved(unplaced, following), Some("no positions in this capture"));
+    }
+    assert_eq!(saved(placed, true), None);
+    assert_eq!(saved(placed, false), Some(wording::MAP_WHOLE_TRAIL));
+    assert_eq!(saved(None, false), Some(wording::MAP_WHOLE_TRAIL));
+    // The live map says its capture is unreadable, position or not; with no row placed yet it
+    // waits for a position as before.
+    let here = Some(World::of(crate::common::DRIVE_END));
+    for at in [None, here] {
+        let live = MapScreen { read: unreadable, ..MapScreen::live(at) };
+        assert_eq!(wording::map_line(&live), Some(wording::MAP_UNREADABLE));
+    }
+    let live = MapScreen { read: unplaced, ..MapScreen::live(None) };
+    assert_eq!(wording::map_line(&live), Some(wording::MAP_NO_POSITION));
+    let live = MapScreen { read: unplaced, ..MapScreen::live(here) };
+    assert_eq!(wording::map_line(&live), None);
 }

@@ -77,7 +77,9 @@
 //! an upload still preparing or asking, so a later one never shows its confirm.
 //!
 //! **The Map's trail is read only while the Map is up**, by `wartui_app::follow` on a task of its
-//! own: the running capture's on the live map, a finished capture's on its own. Each publish is
+//! own: the running capture's on the live map, a finished capture's on its own. Its reports reach
+//! the loop on a channel, and the Map keeps the one for the trail it shows, so a capture that
+//! cannot be read, or holds no position, says so. Each publish is
 //! projected once ([`Projected`]), and after every event the loop hands the Map the position, the
 //! capture's fix or else the trail's last point, and the box the trail fills. A held up or down
 //! zooms on a timer the loop runs beside the buttons, due when `UiState::hold_due` says on the
@@ -458,7 +460,11 @@ async fn run(
     // The Map's trail, read by its own task only while the Map is up (the module's `//!`).
     let (asked_tx, asked) = watch::channel(Follow::first());
     let (trail_tx, mut trails) = watch::channel(Trail::empty(FIRST_EPOCH, 0));
-    let follower = tokio::spawn(follow(asked, trail_tx, |_| {}));
+    let (followed_tx, mut followed) = mpsc::unbounded_channel();
+    let follower = tokio::spawn(follow(asked, trail_tx, move |report| {
+        // Closed only as the loop ends, when no Map is left to tell.
+        let _ = followed_tx.send(report);
+    }));
     let mut projected = Projected::default();
     let mut home_gps = tokio::time::interval(HOME_GPS_EVERY);
     home_gps.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -725,6 +731,11 @@ async fn run(
                     continue;
                 }
             }
+            Some(report) = followed.recv() => {
+                if !ui.followed(report) {
+                    continue;
+                }
+            }
             changed = trails.changed(), if map_up => {
                 if changed.is_err() {
                     continue;
@@ -743,6 +754,10 @@ async fn run(
             projected = Projected::default();
         }
         if matches!(ui.screen, Screen::Map(_)) {
+            let asked = asked_tx.borrow().clone();
+            if asked.visible {
+                ui.reading(asked.epoch);
+            }
             ui.locate(here(view.as_ref(), &projected));
             ui.bound(projected.extent());
             if let Phase::Mapping(gps) = &phase {
