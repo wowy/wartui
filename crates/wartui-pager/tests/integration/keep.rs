@@ -14,9 +14,9 @@ use wartui_app::upload::SiteError;
 use wartui_core::trail::TrailPoint;
 use wartui_pager::fonts::Fonts;
 use wartui_pager::keep::{
-    BYTE_CAP, Counts, End, KeptNow, Next, Part, Progress, Run, Site, StreetsAsk, StreetsPlan,
-    StreetsReport, Survey, TILE_CAP, TerritoryOrder, ZOOMS, ended_line, keep_streets, started_line,
-    streets_size, survey, territory_end,
+    BYTE_CAP, Counts, End, FAILED_IN_A_ROW, KeptNow, Next, Part, Progress, Run, Site, StreetsAsk,
+    StreetsPlan, StreetsReport, Survey, TILE_CAP, TerritoryOrder, ZOOMS, ended_line, keep_streets,
+    started_line, streets_size, survey, territory_end,
 };
 use wartui_pager::map::{Camera, WORLD_WIDTH, World, street_zoom};
 use wartui_pager::screen::{self, Item};
@@ -267,12 +267,14 @@ fn keep_streets_leaves_old_area_when_canceled() {
 }
 
 #[test]
-fn keep_streets_skips_tile_when_host_answers_404() {
+fn keep_streets_skips_tile_when_host_answers_a_lone_404_or_5xx() {
     let plan = small_plan();
     let tiles = plan.tiles().to_vec();
     let (base, server) = serve(|base| {
-        let mut answers = answers(base, tiles.len() - 1);
+        // A lone 404, then later a lone 5xx: each skipped.
+        let mut answers = answers(base, tiles.len() - 2);
         answers.insert(1, ("404 Not Found", String::new(), Vec::new()));
+        answers.insert(3, ("500 Internal Server Error", String::new(), Vec::new()));
         answers
     });
     let dir = tempfile::tempdir().unwrap();
@@ -284,11 +286,117 @@ fn keep_streets_skips_tile_when_host_answers_404() {
     let requests = server.join().unwrap();
 
     let count = u32::try_from(tiles.len()).unwrap();
-    assert_eq!(report.end, End::Kept { tiles: Some(count - 1), territories: false });
-    assert_eq!(report.skipped, 1);
+    assert_eq!(report.end, End::Kept { tiles: Some(count - 2), territories: false });
+    assert_eq!(report.skipped, 2);
     assert_eq!(requests.len(), tiles.len() + 1, "not asked again");
     assert!(!cache::path(&kept::dir(&root), tiles[0]).exists());
     assert!(cache::path(&kept::dir(&root), tiles[1]).exists());
+}
+
+/// A captive portal's answer to a tile: its own page, with a 200.
+fn portal_page() -> Response {
+    (
+        "200 OK",
+        "Content-Type: text/html\r\n".to_owned(),
+        b"<html><body>Sign in</body></html>".to_vec(),
+    )
+}
+
+/// An answer of `status` with no body.
+fn bare(status: &'static str) -> Response {
+    (status, String::new(), Vec::new())
+}
+
+/// A keep of [`small_plan`] against a listener giving the TileJSON then `tiles`, over a kept area
+/// an earlier keep left: its report, the requests made, the earlier keep's tile and the root.
+fn kept_over_old(
+    tiles: Vec<Response>,
+    byte_cap: u64,
+) -> (StreetsReport, Vec<String>, TileId, tempfile::TempDir) {
+    let (base, server) = serve(move |base| {
+        let mut answers = answers(base, 0);
+        answers.extend(tiles);
+        answers
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let root = root_in(&dir);
+    let old = old_keep(&root);
+    let streets = Streets::new(true);
+    let (ask, _) = ask(small_plan(), &streets);
+    let report =
+        keep_streets(&root, &Client::new(&base), &ask, (byte_cap, SystemTime::now()), |_| {});
+    (report, server.join().unwrap(), old, dir)
+}
+
+/// Whether the earlier keep's `old` tile is the whole kept area under `dir`'s root.
+fn only_old_kept(dir: &tempfile::TempDir, old: TileId) -> bool {
+    let root = root_in(dir);
+    cache::path(&kept::dir(&root), old).exists() && walk(&root) == 1
+}
+
+#[test]
+fn keep_streets_leaves_old_area_and_ends_refused_when_portal_answers_every_tile() {
+    let pages = (0..FAILED_IN_A_ROW).map(|_| portal_page()).collect();
+    let (report, requests, old, dir) = kept_over_old(pages, BYTE_CAP);
+    assert_eq!(report.end, End::Refused(Site::Streets));
+    assert_eq!((report.kept, report.skipped), (0, FAILED_IN_A_ROW));
+    assert_eq!(requests.len(), 1 + FAILED_IN_A_ROW as usize, "no tile asked past the run");
+    assert!(only_old_kept(&dir, old), "nothing saved, and the old area stays");
+}
+
+#[test]
+fn keep_streets_ends_refused_after_one_request_when_host_answers_429_or_403() {
+    for status in ["429 Too Many Requests", "403 Forbidden"] {
+        let (report, requests, old, dir) = kept_over_old(vec![bare(status)], BYTE_CAP);
+        assert_eq!(report.end, End::Refused(Site::Streets), "{status}");
+        assert_eq!(requests.len(), 2, "{status}: the TileJSON and one tile");
+        assert!(only_old_kept(&dir, old), "{status}");
+    }
+}
+
+#[test]
+fn keep_streets_ends_refused_when_three_tiles_in_a_row_answer_5xx() {
+    let errors = vec![
+        bare("500 Internal Server Error"),
+        bare("502 Bad Gateway"),
+        bare("503 Service Unavailable"),
+    ];
+    let (report, requests, old, dir) = kept_over_old(errors, BYTE_CAP);
+    assert_eq!(report.end, End::Refused(Site::Streets));
+    assert_eq!(requests.len(), 4);
+    assert!(only_old_kept(&dir, old));
+}
+
+#[test]
+fn keep_streets_leaves_old_area_when_every_tile_answers_404() {
+    let missing = (0..FAILED_IN_A_ROW).map(|_| bare("404 Not Found")).collect();
+    let (report, _, old, dir) = kept_over_old(missing, BYTE_CAP);
+    assert_eq!(report.end, End::Refused(Site::Streets));
+    assert_eq!(report.kept, 0);
+    assert!(only_old_kept(&dir, old));
+}
+
+#[test]
+fn keep_streets_never_puts_keep_in_place_when_it_stops_with_no_tile_kept() {
+    // The portal's page passes the byte cap before any tile is kept.
+    let (report, requests, old, dir) = kept_over_old(vec![portal_page()], 1);
+    assert_eq!(report.end, End::Refused(Site::Streets), "never kept nor capped");
+    assert_eq!(requests.len(), 2);
+    assert!(only_old_kept(&dir, old));
+}
+
+#[test]
+fn keep_map_draws_kept_tile_when_saved_copy_does_not_decode() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = root_in(&dir);
+    let now = SystemTime::now();
+    let tile = small_plan().tiles()[0];
+    let corrupt = gzipped(&[0xFF; 32]);
+    assert!(wartui_pager::streets::decode(&corrupt, tile).is_err(), "a copy that does not decode");
+    cache::save(&root, tile, &corrupt, now).unwrap();
+    cache::save(&kept::dir(&root), tile, &gzipped(&street_tile(4, false)), now).unwrap();
+    let Read::Loaded { decoded, .. } = read(&root, tile, now) else { panic!("the kept copy") };
+    assert!(!decoded.is_empty());
 }
 
 #[test]

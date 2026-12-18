@@ -10,7 +10,8 @@
 //! it drops what it holds, and the loop deletes the saved tiles ([`clear`]).
 //!
 //! **A read tries the saved tiles, then the streets kept for offline use** ([`kept`]), so a tile
-//! the map fetched since a keep draws first, and a kept tile draws with no network. A kept tile is
+//! the map fetched since a keep draws first, and a kept tile draws with no network. A saved copy
+//! that does not read or decode passes to the kept copy, so a broken file never hides a good one. A kept tile is
 //! no tile missing, so the map asks for it only once it is past [`cache::REFRESH_AGE`], and then
 //! saves the answer in the cache, leaving the kept area as the keep left it.
 //!
@@ -483,36 +484,36 @@ impl Streets {
 
 /// Read `tile` from the saved tiles in `dir` as of `now`, else from the streets kept for offline
 /// use under it, and decode it. Blocking. A copy that cannot be read or decoded counts as missing,
-/// so a fetch replaces it; the failure is logged by its kind, without the tile.
+/// so the kept copy draws in its place, or with none a fetch replaces it; the failure is logged by
+/// its kind, without the tile.
 #[must_use]
 pub fn read(dir: &Path, tile: TileId, now: SystemTime) -> Read {
     let began = Instant::now();
-    let load = |from: &Path| match cache::load(from, tile, now) {
-        Ok(cache::Cached::Found { bytes, stale }) => Some((bytes, stale)),
-        Ok(cache::Cached::Missing) => None,
-        Err(error) => {
-            tracing::warn!(kind = %error.kind(), "reading a saved street tile");
-            None
-        }
-    };
-    let Some((bytes, stale)) = load(dir).or_else(|| load(&kept::dir(dir))) else {
-        return Read::Missing(tile);
-    };
-    match decode(&bytes, tile) {
-        Ok(decoded) => {
-            tracing::debug!(
-                bytes = bytes.len(),
-                stale,
-                read_ms = began.elapsed().as_millis(),
-                "read a saved street tile"
-            );
-            Read::Loaded { tile, decoded, stale }
-        }
-        Err(error) => {
-            tracing::warn!(%error, "a saved street tile does not decode; fetching it again");
-            Read::Missing(tile)
+    for from in [dir.to_path_buf(), kept::dir(dir)] {
+        let (bytes, stale) = match cache::load(&from, tile, now) {
+            Ok(cache::Cached::Found { bytes, stale }) => (bytes, stale),
+            Ok(cache::Cached::Missing) => continue,
+            Err(error) => {
+                tracing::warn!(kind = %error.kind(), "reading a saved street tile");
+                continue;
+            }
+        };
+        match decode(&bytes, tile) {
+            Ok(decoded) => {
+                tracing::debug!(
+                    bytes = bytes.len(),
+                    stale,
+                    read_ms = began.elapsed().as_millis(),
+                    "read a saved street tile"
+                );
+                return Read::Loaded { tile, decoded, stale };
+            }
+            Err(error) => {
+                tracing::warn!(%error, "a saved street tile does not decode; fetching it again");
+            }
         }
     }
+    Read::Missing(tile)
 }
 
 /// Fetch `ask`'s tile through `client`, decode it, save it gzipped in `dir` as of `now`, and trim

@@ -8,8 +8,8 @@
 //! a tile the map fetched since the keep, then the kept area (`super::read`).
 //!
 //! **A keep writes to a directory of its own, and replaces the kept area only once it ends
-//! kept or stopped at the byte cap** ([`promote`]). A keep that failed or was canceled leaves the
-//! area it found, so a keep cut short by a lost network costs nothing already kept. A keep killed
+//! kept or stopped at the byte cap, with a tile kept** ([`promote`]). A keep that failed, was
+//! refused or was canceled leaves the area it found, so a keep cut short by a lost network costs nothing already kept. A keep killed
 //! midway leaves its directory, which the next keep removes as it begins ([`begin`]).
 //!
 //! **Every write goes through the streets' generation lock** (`super::Guard`), as a save of the

@@ -331,11 +331,14 @@ unchanged`.
 - **The territories** come first, for the whole circle, and only with a WDGWars key and the
   `territories` row on. Meanwhile the map's own territories wait, so WDGWars sees one request at a
   time.
-- **What ends it**: no network ends it. A tile the host refuses or sends broken is skipped and
-  counted, and not asked for again.
+- **What ends it**: no network ends it. A tile answered 429, 403 or 401 ends it at once, since
+  the host has said stop. A tile not found, a 5xx, a body cut short, or an answer that is no tile,
+  such as a captive portal's page, is skipped and counted, and not asked for again; three in a row
+  end the keep, as `the street map sent an unexpected answer`.
 - **The kept streets** sit in `streets/kept/`, apart from the saved streets, so their 100 MB trim
   never takes them. A map draws a saved tile first, else a kept one. A new keep replaces them only
-  once it ends kept or at 50 MB; a keep that fails or is canceled leaves them. Turning `streets` off
+  once it ends kept or at 50 MB with at least one tile kept; a keep that fails, is refused or is
+  canceled leaves them. Turning `streets` off
   deletes them.
 - **The log**: one line as a keep starts and one as it ends, `keep for offline started: streets
   zoom 9-14, 2480 tiles, territories 12 requests`, with how it ended and the tiles, requests and

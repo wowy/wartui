@@ -10,8 +10,16 @@
 //! bytes, sent with wartui's User-Agent. So the keep runs one request at a time, beside the map's
 //! own fetch: two at most, under the terms' four. It stops before a request that could pass the
 //! byte cap, by the largest tile it has fetched, so the bytes it takes stay under it. Nothing
-//! retries it: a tile the host refuses or sends broken is skipped and counted, and a request that
-//! reaches no host ends it.
+//! retries it, and a host that refuses is not asked on:
+//!
+//! - A request that reaches no host ends the keep.
+//! - A tile answered [`REFUSING`] (429, 403, 401) ends it refused at once.
+//! - A tile not found, a 5xx, a body cut short, or an answer that does not decode as a tile, as the
+//!   map's own fetch checks it, is skipped and counted. [`FAILED_IN_A_ROW`] in a row end the keep
+//!   refused: a captive portal answers every tile with its own page and a 200.
+//!
+//! Only a keep that ends kept or at the byte cap, with at least one tile kept, replaces the kept
+//! area; any other leaves the last keep's tiles as they were.
 //!
 //! **The plan holds the zooms the map draws** ([`ZOOMS`]: tile zooms 8 to 13, view zooms 9 to 14),
 //! over the circle's bounding box, clamped to Web Mercator's latitudes and never across the
@@ -51,13 +59,23 @@ use wartui_app::territory::step::{KeepAsk, KeepOutcome, KeepReport};
 pub use wartui_app::openfreemap::{BYTE_CAP, TILE_CAP};
 
 use crate::map::{World, street_zoom};
+use crate::streets::fetch::Failure as TileFailure;
 use crate::streets::fetch::{Request, Why};
-use crate::streets::{Client, Guard, TileId, cache, kept, mvt};
+use crate::streets::{Client, Guard, TileId, cache, decode, kept, mvt};
 use crate::territory::Failure;
 
 /// The tile zooms a keep holds: those the map draws, one below each view zoom.
 pub const ZOOMS: RangeInclusive<u8> =
     street_zoom(*crate::map::ZOOMS.start())..=street_zoom(*crate::map::ZOOMS.end());
+
+/// The tile statuses that refuse the keep itself, not one tile: too many requests, forbidden and
+/// unauthorized. The keep ends at the first, as asking on would be asking a host that said stop.
+pub const REFUSING: [u16; 3] = [429, 403, 401];
+
+/// How many tiles in a row may fail before the keep ends refused: not found, a 5xx, a body cut
+/// short, or an answer that is no tile. A lone failure is skipped; a run says the host, or a portal
+/// in front of it, answers no tile at all.
+pub const FAILED_IN_A_ROW: u32 = 3;
 
 /// How often a running keep's progress reaches the loop at most, so the map is not painted again
 /// for every tile.
@@ -254,10 +272,10 @@ pub enum End {
 }
 
 impl End {
-    /// Whether it replaced the kept streets.
+    /// Whether it replaced the kept streets: ended kept or capped with a tile kept.
     #[must_use]
     pub const fn kept_streets(self) -> bool {
-        matches!(self, Self::Kept { tiles: Some(_), .. } | Self::Capped { .. })
+        matches!(self, Self::Kept { tiles: Some(1..), .. } | Self::Capped { tiles: 1.., .. })
     }
 }
 
@@ -331,6 +349,7 @@ pub fn keep_streets(
     }
     let of = u32::try_from(ask.plan.tiles.len()).unwrap_or(u32::MAX);
     let mut largest = 0;
+    let mut failed_in_a_row = 0;
     let mut end = End::Kept { tiles: None, territories: false };
     for &tile in &ask.plan.tiles {
         if ask.cancel.load(Ordering::Relaxed) {
@@ -343,29 +362,40 @@ pub fn keep_streets(
             break;
         }
         let began = Instant::now();
-        match client.tile(tile) {
-            Ok((body, _)) => {
+        let failure = match client.tile(tile) {
+            Ok((body, host)) => {
                 let size = body.len() as u64;
                 report.bytes += size;
                 largest = largest.max(size);
-                match save(root, &next, &ask.guard, tile, &body, now) {
-                    Save::Written => report.kept += 1,
-                    Save::Dropped => {
-                        end = End::Canceled;
-                        break;
+                // As the map's fetch: an answer that is no tile, such as a captive portal's page,
+                // is never saved.
+                if decode(&body, tile).is_ok() {
+                    match save(root, &next, &ask.guard, tile, &body, now) {
+                        Save::Written => report.kept += 1,
+                        Save::Dropped => {
+                            end = End::Canceled;
+                            break;
+                        }
+                        Save::Failed => {
+                            end = End::Unsaved;
+                            break;
+                        }
                     }
-                    Save::Failed => {
-                        end = End::Unsaved;
-                        break;
-                    }
+                    tracing::debug!(
+                        bytes = size,
+                        fetched_ms = began.elapsed().as_millis(),
+                        "kept a street tile for offline use"
+                    );
+                    failed_in_a_row = 0;
+                    None
+                } else {
+                    Some(TileFailure { request: Request::Tile, host, why: Why::NotATile })
                 }
-                tracing::debug!(
-                    bytes = size,
-                    fetched_ms = began.elapsed().as_millis(),
-                    "kept a street tile for offline use"
-                );
             }
-            Err(failure) => match (failure.request, failure.why) {
+            Err(failure) => Some(failure),
+        };
+        if let Some(failure) = failure {
+            match (failure.request, failure.why) {
                 (_, Why::Unreached | Why::TimedOut) => {
                     tracing::warn!(%failure, "keeping the streets for offline use");
                     end = End::Unreached;
@@ -376,15 +406,28 @@ pub fn keep_streets(
                     end = End::Refused(Site::Streets);
                     break;
                 }
-                (Request::Tile, _) => {
-                    tracing::debug!(%failure, "a street tile kept for offline use was skipped");
-                    report.skipped += 1;
+                (Request::Tile, Why::Status(code)) if REFUSING.contains(&code) => {
+                    tracing::warn!(%failure, "keeping the streets for offline use");
+                    end = End::Refused(Site::Streets);
+                    break;
                 }
-            },
+                (Request::Tile, _) => {
+                    report.skipped += 1;
+                    failed_in_a_row += 1;
+                    if failed_in_a_row >= FAILED_IN_A_ROW {
+                        tracing::warn!(%failure, "keeping the streets for offline use");
+                        end = End::Refused(Site::Streets);
+                        break;
+                    }
+                    tracing::debug!(%failure, "a street tile kept for offline use was skipped");
+                }
+            }
         }
         progress(report.kept + report.skipped);
     }
     report.end = match end {
+        // No tile kept is nothing to put in place of the last keep.
+        End::Kept { .. } | End::Capped { .. } if report.kept == 0 => End::Refused(Site::Streets),
         End::Kept { .. } => End::Kept { tiles: Some(report.kept), territories: false },
         other => other,
     };
