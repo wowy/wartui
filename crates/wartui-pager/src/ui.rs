@@ -29,9 +29,10 @@
 //! | Power-cycle confirm | power-cycle | the node, not power-cycled |
 //! | Capture menu | the item under the cursor | the fleet |
 //! | GPS | nothing | the capture menu |
-//! | Map, live | follow the position again | the capture menu, on Map |
-//! | Map, a finished capture | fit its whole trail | the capture's actions, on Map |
-//! | Map, from Home | follow the position again | Home, on Map, once the receiver is let go and the Pager's settings given back |
+//! | Map, live | tapped: follow the position again; held: keep for offline | the capture menu, on Map |
+//! | Map, a finished capture | tapped: fit its whole trail; held: keep for offline | the capture's actions, on Map |
+//! | Map, from Home | tapped: follow the position again; held: keep for offline | Home, on Map, once the receiver is let go and the Pager's settings given back |
+//! | Keep for offline | once its read is in, keep around the map's center; while a keep runs, cancel it; once one for its area ended kept, or all is up to date, ok: the Map | the Map, its camera as it was, with any trail report since |
 //! | Settings | apply, then the menu | the menu, nothing applied |
 //! | Settings, from Home | save, then Home | Home, nothing applied |
 //! | Faults and notes | nothing | the capture menu |
@@ -64,12 +65,14 @@
 //! WiFi capture, below the link, so one A starts a capture.
 //!
 //! On Settings, up and down move between rows and left and right step the row, as
-//! `wartui_app::settings::form::Form::step` does. The first four rows, `screen`, `territories`,
-//! `streets` and `Pager Wi-Fi`, are the Pager's alone and so are no rows of the shared form: the
-//! screen holds their edited values. [`UiState::pager_screen`], [`UiState::pager_territories`] and
-//! [`UiState::pager_streets`] hold the ones in force, which `crate::steer` moves once an apply goes
-//! through; a Map reads `territories` as it opens, and the loop follows `streets` at once.
-//! `Pager Wi-Fi` is in force from the next capture's start, which reads it from the saved settings.
+//! `wartui_app::settings::form::Form::step` does. The first five rows, `screen`, `territories`,
+//! `streets`, `keep radius` and `Pager Wi-Fi`, are the Pager's alone and so are no rows of the
+//! shared form: the screen holds their edited values. [`UiState::pager_screen`],
+//! [`UiState::pager_territories`], [`UiState::pager_streets`] and [`UiState::pager_keep_radius`]
+//! hold the ones in force, which `crate::steer` moves once an apply goes through; a Map reads
+//! `territories` as it opens, the loop follows `streets` at once, and the next keep for offline
+//! reads `keep radius`. `Pager Wi-Fi` is in force from the next capture's start, which reads it
+//! from the saved settings.
 //!
 //! **A notice too long for Home's lines opens as a page of its own** ([`Screen::HomeNotice`]), so
 //! its remedy is read rather than cut with `...`. Home holds 8 items over Bluetooth, which leave a
@@ -81,9 +84,9 @@
 //!
 //! **Home's Settings opens only the Pager's own rows** ([`settings_rows`]), since every other row
 //! needs a connected device. Both screens step a row with the same code. A from Home asks the
-//! loop to save the four rows ([`Effect::SaveOwnSettings`]): with no device to tell,
-//! `crate::steer::save_own` saves them and puts `screen`, `territories` and `streets` in force, by
-//! the rules an apply follows.
+//! loop to save the five rows ([`Effect::SaveOwnSettings`]): with no device to tell,
+//! `crate::steer::save_own` saves them and puts `screen`, `territories`, `streets` and `keep
+//! radius` in force, by the rules an apply follows.
 //!
 //! The GPS screen asks the session for the receiver's sky as it opens and stops asking as it closes
 //! ([`Effect::ShowSky`]), as the terminal's GPS modal does.
@@ -97,6 +100,28 @@
 //! when to call `on_tick`. A hold ends at its release, at any other press, which means its release
 //! was lost, and whenever the Map is not up: `on_tick` and `hold_due` see no hold off the Map, so a
 //! screen the loop puts up in its place leaves none running.
+//!
+//! **A acts on its release on the Map**, so a tap and a hold can differ. Released before
+//! [`KEEP_HOLD_MS`] it re-centers; held that long it opens Keep for offline ([`Screen::Keep`])
+//! around the map's center, wherever it is panned, and its release does nothing. A map with no
+//! center yet, such as Home's before a fix, says on its bottom line that there is no position to
+//! keep around.
+//!
+//! **The Keep page acts only on what it knows.** The loop reads what a keep takes, the key
+//! included, on a blocking thread, and tags the read with the page's generation, one more on each
+//! opening ([`UiState::surveyed`]): a read for a page since closed is dropped. Until its read is
+//! in, A starts nothing, since a keep started then would leave the territories out. A keep's end
+//! belongs to its center and radius ([`UiState::page_end`]): a page for another area shows a
+//! running keep's progress, then offers its own keep. The page returns to its Map, the camera as it
+//! was and with any trail report that came meanwhile, on B, and on A once it shows a keep that
+//! ended kept or at the byte cap, or a kept area already up to date ([`UiState::keep_done`]): a
+//! keep would fetch nothing new. A page opened afresh offers a keep again.
+//!
+//! A keep runs whatever the screen (`crate::keep`): the loop hands its start, its progress and its
+//! end to the state ([`UiState::keep_started`], [`UiState::keep_progress`],
+//! [`UiState::keep_ended`]), and the Map's bottom line shows the progress, then how it ended for
+//! [`NOTICE_MS`] or until the next pan or zoom. [`UiState::hold_due`] covers that line's end too, so
+//! the loop draws the Map again as it goes.
 //!
 //! The Map's camera follows what A asks for (`crate::map`). The loop hands the Map the position and
 //! the trail's extent as they change ([`UiState::locate`], [`UiState::bound`]), so the camera stays
@@ -127,7 +152,7 @@ use wartui_app::capture::{CaptureRow, Exports};
 use wartui_app::follow::{Outcome, Report};
 use wartui_app::ops::{PairFailure, PairStep, Paired};
 use wartui_app::settings::form::{Form, Row};
-use wartui_app::settings::{Link, PagerScreen, PagerWifiMode};
+use wartui_app::settings::{Link, PagerKeepRadius, PagerScreen, PagerWifiMode};
 use wartui_app::view::{PowerCycle, RateShown, View, receiver_rate};
 use wartui_bridge::ble::Advertiser;
 use wartui_core::engine::{NO_CARRIER, Snapshot, power_cycled_text};
@@ -137,6 +162,7 @@ use wartui_core::trail::TrailPoint;
 use wartui_proto::bus::Slot;
 
 use crate::capture::Summary;
+use crate::keep::{End, Progress, Survey};
 use crate::map::{Camera, Extent, LIVE_ZOOM, Pan, World};
 use crate::wording;
 
@@ -209,6 +235,8 @@ pub enum Screen {
     Gps,
     /// A capture's trail on a map: the running one's, or a finished one's.
     Map(Box<MapScreen>),
+    /// Keep for offline, around the center of the map it was opened from.
+    Keep(Box<KeepPage>),
     /// The settings, as edited since they opened. Boxed, since a form is large.
     Settings {
         /// The `screen` row: what the Pager's screen does once applied.
@@ -217,6 +245,8 @@ pub enum Screen {
         territories: bool,
         /// The `streets` row: whether the map draws streets once applied.
         streets: bool,
+        /// The `keep radius` row: how far the next keep for offline reaches once applied.
+        keep_radius: PagerKeepRadius,
         /// The `Pager Wi-Fi` row: what the next capture takes from the Pager's own Wi-Fi radio.
         wifi: PagerWifiMode,
         /// The rows every front end has, or `None` when opened from Home: then only the Pager's own
@@ -368,6 +398,33 @@ impl MapScreen {
     }
 }
 
+/// The Keep for offline page: the map it returns to, the center it keeps around, and what the loop
+/// read for it. Its `Debug` prints the survey alone: the center says where the operator is.
+#[derive(Clone, PartialEq, Eq)]
+pub struct KeepPage {
+    /// The Map B returns to, its camera as it was.
+    pub map: MapScreen,
+    /// The center a keep reaches around: the map's, as it was opened.
+    pub center: World,
+    /// What the loop read for the page, once it has.
+    pub survey: Option<Survey>,
+}
+
+impl std::fmt::Debug for KeepPage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KeepPage").field("survey", &self.survey).finish_non_exhaustive()
+    }
+}
+
+/// What the Map's bottom line says for a while, until [`NOTICE_MS`] pass or the next pan or zoom.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Told {
+    /// A held A found no center to keep around.
+    NoPosition,
+    /// A keep ended so.
+    Ended(End),
+}
+
 /// Whose trail the Map shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MapOf {
@@ -409,12 +466,12 @@ impl Seen {
     }
 }
 
-/// Up or down held on the Map.
+/// Up, down or A held on the Map.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Hold {
-    /// [`Buttons::UP`] or [`Buttons::DOWN`].
+    /// [`Buttons::UP`], [`Buttons::DOWN`] or [`Buttons::A`].
     button: Buttons,
-    /// When it next zooms, in the input's milliseconds.
+    /// When it next zooms, or opens Keep for offline, in the input's milliseconds.
     due_ms: u64,
     /// It has zoomed, so its release does nothing.
     zoomed: bool,
@@ -422,6 +479,10 @@ struct Hold {
 
 /// How long up or down is held on the Map before it zooms rather than pans, in milliseconds.
 pub const HOLD_MS: u64 = 500;
+
+/// How long A is held on the Map before it opens Keep for offline rather than re-centers, in
+/// milliseconds.
+pub const KEEP_HOLD_MS: u64 = 1_000;
 
 /// How often a held up or down zooms again after the first step, in milliseconds.
 pub const ZOOM_REPEAT_MS: u64 = 700;
@@ -568,6 +629,12 @@ pub enum Effect {
     OpenHomeMap,
     /// Map on Home is down: let go of its receiver, and give `pineapd` back.
     CloseHomeMap,
+    /// Keep for offline is up: read what its page shows.
+    OpenKeep,
+    /// Start a keep for offline around the Keep page's center.
+    StartKeep,
+    /// Cancel the keep for offline that runs.
+    CancelKeep,
     /// Exit.
     Quit,
 }
@@ -651,6 +718,8 @@ pub enum SettingsRow {
     Territories,
     /// Whether the Pager's map draws streets, which no other front end has.
     Streets,
+    /// How far the Pager's keep for offline reaches, which no other front end has.
+    KeepRadius,
     /// What the next capture takes from the Pager's own Wi-Fi radio, which no other front end has.
     Wifi,
     /// A row of the form every front end shares.
@@ -659,10 +728,11 @@ pub enum SettingsRow {
 
 /// The settings screen's rows, in order: the Pager's own first. The API keys and the excluded
 /// SSIDs are not shown: the form carries them through from its seed.
-pub const ROWS: [SettingsRow; 14] = [
+pub const ROWS: [SettingsRow; 15] = [
     SettingsRow::Screen,
     SettingsRow::Territories,
     SettingsRow::Streets,
+    SettingsRow::KeepRadius,
     SettingsRow::Wifi,
     SettingsRow::Shared(Row::Pool),
     SettingsRow::Shared(Row::Planner),
@@ -677,7 +747,7 @@ pub const ROWS: [SettingsRow; 14] = [
 ];
 
 /// How many of [`ROWS`] are the Pager's own, the first ones: all Home's Settings shows.
-pub const OWN_ROWS: usize = 4;
+pub const OWN_ROWS: usize = 5;
 
 /// The settings screen's rows: every one of [`ROWS`] with a `device` connected, else the Pager's
 /// own.
@@ -762,6 +832,20 @@ pub struct UiState {
     pub pager_territories: bool,
     /// Whether the map draws streets now.
     pub pager_streets: bool,
+    /// How far the next keep for offline reaches.
+    pub pager_keep_radius: PagerKeepRadius,
+    /// The keep for offline that runs, and how far it has come.
+    pub keeping: Option<Progress>,
+    /// How the last keep for offline ended, until the next starts: the Keep page for its area says
+    /// it ([`Self::page_end`]).
+    pub keep_end: Option<End>,
+    /// The running or last keep's center and radius: its end belongs to a page for that area alone.
+    keep_area: Option<(World, PagerKeepRadius)>,
+    /// The Keep page's generation, one more on each opening: a survey read for an earlier page is
+    /// dropped ([`Self::surveyed`]).
+    keep_opened: u32,
+    /// What the Map's bottom line says for a while, and until when, by the input's clock.
+    told: Option<(Told, u64)>,
     /// The receiver's fix rate as of the last snapshot, for the GPS screen: read beside the view,
     /// which a phone's binding mirrors.
     pub rate: Option<RateShown>,
@@ -801,6 +885,12 @@ impl UiState {
             pager_screen: PagerScreen::Normal,
             pager_territories: true,
             pager_streets: true,
+            pager_keep_radius: PagerKeepRadius::Small,
+            keeping: None,
+            keep_end: None,
+            keep_area: None,
+            keep_opened: 0,
+            told: None,
             rate: None,
             hold: None,
             followed: None,
@@ -1181,7 +1271,7 @@ impl UiState {
                 return redraw_if(changed);
             }
             (
-                Screen::Settings { screen, territories, streets, wifi, form, cursor },
+                Screen::Settings { screen, territories, streets, keep_radius, wifi, form, cursor },
                 Buttons::LEFT | Buttons::RIGHT,
             ) => {
                 let next = button == Buttons::RIGHT;
@@ -1198,6 +1288,10 @@ impl UiState {
                         *streets = !*streets;
                         return Effect::Redraw;
                     }
+                    Some(SettingsRow::KeepRadius) => {
+                        *keep_radius = keep_radius.step(next);
+                        return Effect::Redraw;
+                    }
                     Some(SettingsRow::Wifi) => {
                         *wifi = wifi.step(next);
                         return Effect::Redraw;
@@ -1211,6 +1305,24 @@ impl UiState {
                         return redraw_if(before != *form);
                     }
                     None => return Effect::None,
+                }
+            }
+            (Screen::Keep(page), Buttons::B) => back_from_keep(self.followed, page),
+            (Screen::Keep(_), Buttons::A) => {
+                if self.keeping.is_some() {
+                    return Effect::CancelKeep;
+                }
+                let Screen::Keep(page) = &self.screen else { return Effect::None };
+                if page.survey.is_none() {
+                    // Until the page knows what a keep takes, A starts nothing: a keep started now
+                    // would leave the territories out for want of the key's answer.
+                    return Effect::None;
+                }
+                if self.keep_done(page) {
+                    // Kept, or nothing due: A is `ok`, as B. A keep would fetch nothing new.
+                    back_from_keep(self.followed, page)
+                } else {
+                    return if self.keeps_any(page) { Effect::StartKeep } else { Effect::None };
                 }
             }
             (Screen::Faults { .. }, Buttons::B) => Screen::Menu { cursor: MENU_FAULTS },
@@ -1257,11 +1369,21 @@ impl UiState {
                 return Effect::None;
             };
             self.hold = None;
-            return match (hold.zoomed, at_ms >= hold.due_ms) {
-                (true, _) => Effect::None,
+            return match (hold.zoomed, at_ms >= hold.due_ms, button) {
+                (true, _, _) => Effect::None,
                 // Held long enough, though no tick came before the release.
-                (false, true) => redraw_if(zoom(map, button == Buttons::UP)),
-                (false, false) => {
+                (false, true, Buttons::A) => self.open_keep(at_ms),
+                (false, false, Buttons::A) => {
+                    map.camera.following = true;
+                    map.follow();
+                    Effect::Redraw
+                }
+                (false, true, _) => {
+                    self.told = None;
+                    redraw_if(zoom(map, button == Buttons::UP))
+                }
+                (false, false, _) => {
+                    self.told = None;
                     map.camera.pan(if button == Buttons::UP { Pan::Up } else { Pan::Down });
                     Effect::Redraw
                 }
@@ -1275,13 +1397,13 @@ impl UiState {
                 Effect::None
             }
             Buttons::LEFT | Buttons::RIGHT => {
+                self.told = None;
                 map.camera.pan(if button == Buttons::LEFT { Pan::Left } else { Pan::Right });
                 Effect::Redraw
             }
             Buttons::A => {
-                map.camera.following = true;
-                map.follow();
-                Effect::Redraw
+                self.hold = Some(Hold { button, due_ms: at_ms + KEEP_HOLD_MS, zoomed: false });
+                Effect::None
             }
             Buttons::B => {
                 let (back, effect) = match std::mem::replace(&mut map.of, MapOf::Live) {
@@ -1300,26 +1422,169 @@ impl UiState {
         }
     }
 
-    /// The time `now_ms`, by the input's clock, has come: a held up or down that is due zooms.
+    /// The time `now_ms`, by the input's clock, has come: a held up or down that is due zooms, a
+    /// held A that is due opens Keep for offline, and the bottom line's word whose time is up goes.
     pub fn on_tick(&mut self, now_ms: u64) -> Effect {
         let Screen::Map(map) = &mut self.screen else {
             self.hold = None;
             return Effect::None;
         };
+        let lapsed = self.told.is_some_and(|(_, until)| now_ms >= until);
+        if lapsed {
+            self.told = None;
+        }
         let Some(hold) = self.hold.as_mut().filter(|hold| now_ms >= hold.due_ms) else {
-            return Effect::None;
+            return redraw_if(lapsed);
         };
         hold.zoomed = true;
+        if hold.button == Buttons::A {
+            // Once: its release does nothing, and it is never due again.
+            hold.due_ms = u64::MAX;
+            return self.open_keep(now_ms);
+        }
         hold.due_ms = now_ms + ZOOM_REPEAT_MS;
         let closer = hold.button == Buttons::UP;
-        redraw_if(zoom(map, closer))
+        self.told = None;
+        if zoom(map, closer) || lapsed { Effect::Redraw } else { Effect::None }
     }
 
-    /// When [`on_tick`](Self::on_tick) is next due, by the input's clock, or `None` with no hold
-    /// running on the Map.
+    /// When [`on_tick`](Self::on_tick) is next due, by the input's clock: a hold's next step or the
+    /// end of the bottom line's word on the Map, whichever is sooner. `None` with neither, or off
+    /// the Map.
     #[must_use]
     pub fn hold_due(&self) -> Option<u64> {
-        matches!(self.screen, Screen::Map(_)).then_some(self.hold?.due_ms)
+        if !matches!(self.screen, Screen::Map(_)) {
+            return None;
+        }
+        let hold = self.hold.map(|hold| hold.due_ms);
+        let told = self.told.map(|(_, until)| until);
+        match (hold, told) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    /// A held A on the Map, at `now_ms` by the input's clock: Keep for offline around its center,
+    /// or, with none yet, the bottom line saying so.
+    fn open_keep(&mut self, now_ms: u64) -> Effect {
+        let Screen::Map(map) = &self.screen else { return Effect::None };
+        if map.camera.center == World::default() {
+            self.told = Some((Told::NoPosition, now_ms + NOTICE_MS.unsigned_abs()));
+            return Effect::Redraw;
+        }
+        let page = KeepPage { map: (**map).clone(), center: map.camera.center, survey: None };
+        self.hold = None;
+        self.keep_opened = self.keep_opened.wrapping_add(1);
+        // A page opened afresh offers a keep, whatever the last one did.
+        if self.keeping.is_none() {
+            self.keep_end = None;
+        }
+        self.screen = Screen::Keep(Box::new(page));
+        Effect::OpenKeep
+    }
+
+    /// Whether the Keep page `page` has nothing for A to start: it shows a keep that ended kept or
+    /// at the byte cap, or what a keep takes is up to date. A then says `ok` and goes back, as B
+    /// does, since a keep would fetch nothing new, or stop at the same cap.
+    #[must_use]
+    pub fn keep_done(&self, page: &KeepPage) -> bool {
+        let ended = matches!(self.page_end(page), Some(End::Kept { .. } | End::Capped { .. }));
+        self.keeping.is_none() && (ended || self.keep_up_to_date(page))
+    }
+
+    /// Whether everything a keep from `page` takes is up to date, as the loop read it: the kept area
+    /// holds every street tile fresh, and no territory request is due.
+    #[must_use]
+    pub fn keep_up_to_date(&self, page: &KeepPage) -> bool {
+        let Some(survey) = page.survey else { return false };
+        // The kept area itself: a saved tile is not kept until a keep links it in.
+        let streets = !self.keeps_streets(page) || survey.unkept == Some(0);
+        let territories = !self.keeps_territories(page) || survey.requests == Some(0);
+        self.keeps_any(page) && streets && territories
+    }
+
+    /// How the last keep ended, for the Keep page `page`: only when the keep was for its center and
+    /// radius. A page for another area offers its own keep.
+    #[must_use]
+    pub fn page_end(&self, page: &KeepPage) -> Option<End> {
+        let ours = self.keep_area == Some((page.center, self.pager_keep_radius));
+        self.keep_end.filter(|_| ours)
+    }
+
+    /// The Keep page's generation, which the loop reads as it starts a survey and hands back with
+    /// it ([`Self::surveyed`]).
+    #[must_use]
+    pub const fn keep_generation(&self) -> u32 {
+        self.keep_opened
+    }
+
+    /// The loop read `survey` for the Keep page of `generation`. Nothing on any other screen, or
+    /// on a page opened since, which reads its own.
+    pub fn surveyed(&mut self, generation: u32, survey: Survey) {
+        if let Screen::Keep(page) = &mut self.screen
+            && generation == self.keep_opened
+        {
+            page.survey = Some(survey);
+        }
+    }
+
+    /// Whether a keep from `page` keeps anything: the streets with the row on, or the territories
+    /// with the row on and a key.
+    #[must_use]
+    pub fn keeps_any(&self, page: &KeepPage) -> bool {
+        self.keeps_streets(page) || self.keeps_territories(page)
+    }
+
+    /// Whether a keep from `page` keeps the streets: the row on, and an area to plan.
+    #[must_use]
+    pub fn keeps_streets(&self, page: &KeepPage) -> bool {
+        let meters = self.pager_keep_radius.meters();
+        self.pager_streets && crate::keep::streets_size(page.center, meters).is_some()
+    }
+
+    /// Whether a keep from `page` keeps the territories: the row on and a WDGWars key.
+    #[must_use]
+    pub fn keeps_territories(&self, page: &KeepPage) -> bool {
+        self.pager_territories && page.survey.is_some_and(|survey| survey.keyed)
+    }
+
+    /// A keep for offline started around `center`, at the radius set, as `progress`: its end is
+    /// for a Keep page of that area.
+    pub fn keep_started(&mut self, center: World, progress: Progress) {
+        self.keep_progress(progress);
+        self.keep_area = Some((center, self.pager_keep_radius));
+    }
+
+    /// A keep for offline moved on to `progress`, or started ([`Self::keep_started`] says where).
+    pub fn keep_progress(&mut self, progress: Progress) {
+        if self.keeping.is_none() {
+            self.keep_end = None;
+            self.told = None;
+        }
+        self.keeping = Some(progress);
+    }
+
+    /// The keep for offline ended as `end`, at `now_ms` by the input's clock: the Keep page says
+    /// how, and the Map's bottom line for [`NOTICE_MS`].
+    pub fn keep_ended(&mut self, end: End, now_ms: u64) {
+        self.keeping = None;
+        self.keep_end = Some(end);
+        self.told = Some((Told::Ended(end), now_ms + NOTICE_MS.unsigned_abs()));
+    }
+
+    /// What the Map's bottom line says of keeping for offline: a keep's progress while it runs,
+    /// else, until [`Self::on_tick`] finds its time up, how it ended or that a held A found no
+    /// center.
+    #[must_use]
+    pub fn keep_line(&self) -> Option<String> {
+        if let Some(progress) = self.keeping {
+            return Some(wording::keep_progress(progress));
+        }
+        let (told, _) = self.told?;
+        Some(match told {
+            Told::NoPosition => wording::KEEP_NO_POSITION.to_owned(),
+            Told::Ended(end) => wording::keep_ended(end),
+        })
     }
 
     /// The live position is `here` as of now: the live Map keeps it, and a following camera moves
@@ -1639,4 +1904,16 @@ fn step(selected: u8, dpad: Buttons, view: &View) -> Option<u8> {
 fn neighbor(index: u8, next: bool, view: &View) -> Option<u8> {
     let slots = view.nodes.iter().map(|node| node.slot.index);
     if next { slots.filter(|&s| s > index).min() } else { slots.filter(|&s| s < index).max() }
+}
+
+/// The Map the Keep page `page` came from, as it was, with `followed`, the trail follower's last
+/// report, when it is on its trail: one that came while the page was up shows.
+fn back_from_keep(followed: Option<Report>, page: &KeepPage) -> Screen {
+    let mut map = page.map.clone();
+    if let Some(report) = followed
+        && map.epoch == Some(report.epoch)
+    {
+        map.read = Some(report.outcome);
+    }
+    Screen::Map(Box::new(map))
 }

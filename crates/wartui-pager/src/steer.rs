@@ -7,16 +7,17 @@
 //! node whenever the device came back. A settings screen whose apply finds the engine busy stays
 //! open with its edits, as the terminal's does.
 //!
-//! **The `screen`, `territories` and `streets` rows go in force with an apply, saved or not**, as
-//! the terminal's rows do. Every apply carries all three, so one that failed to save is saved by
-//! the next. What is in force is `UiState::pager_screen`, which the loop hands to `crate::awake`,
-//! `UiState::pager_territories`, which the next Map reads, and `UiState::pager_streets`, which the
-//! loop's streets follow at once, deleting the saved ones as it turns off.
+//! **The `screen`, `territories`, `streets` and `keep radius` rows go in force with an apply, saved
+//! or not**, as the terminal's rows do. Every apply carries all four, so one that failed to save is
+//! saved by the next. What is in force is `UiState::pager_screen`, which the loop hands to
+//! `crate::awake`, `UiState::pager_territories`, which the next Map reads,
+//! `UiState::pager_streets`, which the loop's streets follow at once, deleting the saved ones as it
+//! turns off, and `UiState::pager_keep_radius`, which the next keep for offline reads.
 //!
 //! **The `Pager Wi-Fi` row is saved by an apply, and changes nothing in the running capture.** The
 //! next capture's start reads it from the saved settings, so the row opens on the saved value.
 //!
-//! **Home's Settings saves the Pager's four rows with no capture** ([`open_own`], [`save_own`]), by
+//! **Home's Settings saves the Pager's five rows with no capture** ([`open_own`], [`save_own`]), by
 //! the same rules. A save there has no device to tell, so it never finds the engine busy.
 //!
 //! **Either Settings' notice says only whether the settings were applied and saved**
@@ -28,7 +29,7 @@
 
 use wartui_app::session::Controls;
 use wartui_app::settings::form::Form;
-use wartui_app::settings::{Busy, Config, Settings, SettingsEdit};
+use wartui_app::settings::{Busy, Config, PagerRows, Settings, SettingsEdit};
 use wartui_app::view::View;
 use wartui_core::engine::{Command, Snapshot};
 
@@ -54,22 +55,32 @@ pub fn steer(ui: &mut UiState, effect: Effect, controls: &Controls, snapshot: &S
                 screen: ui.pager_screen,
                 territories: ui.pager_territories,
                 streets: ui.pager_streets,
+                keep_radius: ui.pager_keep_radius,
                 wifi: controls.settings().saved().pager.wifi(),
                 form: Some(Box::new(form)),
                 cursor: 0,
             };
         }
         Effect::Apply => {
-            let Screen::Settings { screen, territories, streets, wifi, form: Some(form), .. } =
-                &ui.screen
+            let Screen::Settings {
+                screen,
+                territories,
+                streets,
+                keep_radius,
+                wifi,
+                form: Some(form),
+                ..
+            } = &ui.screen
             else {
                 return;
             };
-            let (screen, territories, streets, wifi) = (*screen, *territories, *streets, *wifi);
+            let (screen, territories, streets, keep_radius, wifi) =
+                (*screen, *territories, *streets, *keep_radius, *wifi);
             let edit = SettingsEdit {
                 pager_screen: Some(screen),
                 pager_territories: Some(territories),
                 pager_streets: Some(streets),
+                pager_keep_radius: Some(keep_radius),
                 pager_wifi: Some(wifi),
                 ..form.edit()
             };
@@ -78,6 +89,7 @@ pub fn steer(ui: &mut UiState, effect: Effect, controls: &Controls, snapshot: &S
                     ui.pager_screen = screen;
                     ui.pager_territories = territories;
                     ui.pager_streets = streets;
+                    ui.pager_keep_radius = keep_radius;
                     ui.screen = Screen::Menu { cursor: MENU_SETTINGS };
                     // The error is not shown or logged (the module's `//!`).
                     let esp_opened = edit.wardrive_esp == Some(true);
@@ -119,38 +131,51 @@ pub fn steer(ui: &mut UiState, effect: Effect, controls: &Controls, snapshot: &S
         | Effect::StopCapture
         | Effect::OpenHomeMap
         | Effect::CloseHomeMap
+        | Effect::OpenKeep
+        | Effect::StartKeep
+        | Effect::CancelKeep
         | Effect::Quit => {}
     }
 }
 
-/// Open the Pager's own settings from Home, with no capture: `screen`, `territories` and `streets`
-/// as in force, `Pager Wi-Fi` as `saved` has it.
+/// Open the Pager's own settings from Home, with no capture: `screen`, `territories`, `streets`
+/// and `keep radius` as in force, `Pager Wi-Fi` as `saved` has it.
 pub fn open_own(ui: &mut UiState, saved: &Config) {
     ui.notice = None;
     ui.screen = Screen::Settings {
         screen: ui.pager_screen,
         territories: ui.pager_territories,
         streets: ui.pager_streets,
+        keep_radius: ui.pager_keep_radius,
         wifi: saved.pager.wifi(),
         form: None,
         cursor: 0,
     };
 }
 
-/// Save the Pager's own settings opened from Home through `settings`, put `screen`, `territories`
-/// and `streets` in force, saved or not, and go back to Home on Settings, saying whether they were
-/// saved: as done when the save lands, and as a warning when it does not. Nothing when that screen
-/// is not up.
+/// Save the Pager's own settings opened from Home through `settings`, put `screen`, `territories`,
+/// `streets` and `keep radius` in force, saved or not, and go back to Home on Settings, saying
+/// whether they were saved: as done when the save lands, and as a warning when it does not.
+/// Nothing when that screen is not up.
 pub fn save_own(ui: &mut UiState, settings: &Settings) {
-    let Screen::Settings { screen, territories, streets, wifi, form: None, .. } = &ui.screen else {
+    let Screen::Settings { screen, territories, streets, keep_radius, wifi, form: None, .. } =
+        &ui.screen
+    else {
         return;
     };
-    let (screen, territories, streets, wifi) = (*screen, *territories, *streets, *wifi);
+    let rows = PagerRows {
+        screen: *screen,
+        territories: *territories,
+        streets: *streets,
+        keep_radius: *keep_radius,
+        wifi: *wifi,
+    };
     // The error is not shown or logged (the module's `//!`).
-    let saved = settings.save_pager(screen, territories, streets, wifi).is_ok();
-    ui.pager_screen = screen;
-    ui.pager_territories = territories;
-    ui.pager_streets = streets;
+    let saved = settings.save_pager(rows).is_ok();
+    ui.pager_screen = rows.screen;
+    ui.pager_territories = rows.territories;
+    ui.pager_streets = rows.streets;
+    ui.pager_keep_radius = rows.keep_radius;
     ui.screen = Screen::Home { cursor: HomeItem::Settings };
     say_saved(ui, saved, false, None);
 }

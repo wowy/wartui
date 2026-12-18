@@ -12,6 +12,7 @@ mod common;
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use common::streets::{real_middle, real_read, real_tiles, streets_read};
 use common::{
@@ -25,7 +26,7 @@ use wartui_app::export::ExportError;
 use wartui_app::follow::Outcome;
 use wartui_app::ops::{self, NotReady, PairFailure, PairStep, Paired};
 use wartui_app::settings::form::Form;
-use wartui_app::settings::{Link, PagerScreen, PagerWifiMode, Settings};
+use wartui_app::settings::{Link, PagerKeepRadius, PagerScreen, PagerWifiMode, Settings};
 use wartui_app::territory::FetchError;
 use wartui_app::upload::{SendError, SiteError};
 use wartui_app::view::{RateShown, ReceiverStatus, ReceiverSummary, View};
@@ -36,14 +37,15 @@ use wartui_pager::capture::Summary;
 use wartui_pager::captures::not_exported;
 use wartui_pager::device::paint;
 use wartui_pager::fonts::Fonts;
+use wartui_pager::keep;
 use wartui_pager::map::{Camera, Pan, Projected, World, ZOOMS};
-use wartui_pager::screen::{self, HEIGHT, Item, WIDTH, palette};
+use wartui_pager::screen::{self, HEIGHT, Item, StreetTrim, WIDTH, palette};
 use wartui_pager::streets::Streets;
 use wartui_pager::territory::{Fetch, Overlay};
 use wartui_pager::ui::{
     ACTION_DELETE, ACTION_MAP, Back, Borrow, CAPTURES_DELETE_BOTH, CAPTURES_FIRST, Deleting,
-    HomeItem, MENU_MAP, MENU_SETTINGS, MapOf, MapScreen, Page, PageStage, PairPage, ROWS, Screen,
-    Seen, Tone, UiState,
+    HomeItem, KeepPage, MENU_MAP, MENU_SETTINGS, MapOf, MapScreen, Page, PageStage, PairPage, ROWS,
+    Screen, Seen, Tone, UiState,
 };
 use wartui_pager::wording;
 use wartui_proto::bus::{NodeBoard, Slot};
@@ -113,6 +115,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             screen,
             territories: true,
             streets: true,
+            keep_radius: PagerKeepRadius::Small,
             wifi,
             form: Some(Box::new(Form::open(&fleet, &Settings::default()))),
             cursor,
@@ -125,6 +128,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             screen: PagerScreen::AwakeDimmed,
             territories: true,
             streets: true,
+            keep_radius: PagerKeepRadius::Small,
             wifi,
             form: None,
             cursor,
@@ -322,8 +326,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("home-settings-saved", own_saved(true), None),
         ("home-settings-unsaved", own_saved(false), None),
         ("own-settings", own_settings(PagerWifiMode::Off, 0), None),
-        ("own-settings-wifi-all-channels", own_settings(PagerWifiMode::AllChannels, 3), None),
-        ("own-settings-wifi-6ghz-only", own_settings(PagerWifiMode::SixGhzOnly, 3), None),
+        ("own-settings-keep-radius", own_settings(PagerWifiMode::Off, 3), None),
+        ("own-settings-wifi-all-channels", own_settings(PagerWifiMode::AllChannels, 4), None),
+        ("own-settings-wifi-6ghz-only", own_settings(PagerWifiMode::SixGhzOnly, 4), None),
         (
             "home-adapter-setting-left",
             bluetooth(home(HomeItem::Wifi), Some(wording::ADAPTER_SETTING_LEFT)),
@@ -547,6 +552,85 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         write_png(&path, &pager.frame())?;
         println!("{}", path.display());
     }
+    // Keep for offline: its page idle, running, ended, and with nothing to keep, then the Map's
+    // line while a keep runs and once it ends.
+    let keep_page = |survey| {
+        let map = live(12, &[]);
+        let center = map.camera.center;
+        UiState::at(Screen::Keep(Box::new(KeepPage { map, center, survey })))
+    };
+    let age = Duration::from_secs(3 * 86_400);
+    let kept = keep::KeptNow { tiles: 2_480, bytes: 31_200_000, age };
+    let survey = keep::Survey {
+        keyed: true,
+        requests: Some(12),
+        kept: Some(kept),
+        fetch: Some(412),
+        unkept: Some(412),
+    };
+    let surveyed = Some(survey);
+    let running = keep::Progress { part: keep::Part::Streets, on: 340, of: 2_480 };
+    let mut keep_running = keep_page(surveyed);
+    keep_running.keep_progress(running);
+    let mut keep_ended = keep_page(surveyed);
+    keep_ended.keep_started(keep_ended_center(&keep_ended), running);
+    keep_ended.keep_ended(keep::End::Kept { tiles: Some(816), territories: true }, 0);
+    let mut keep_nothing = keep_page(Some(keep::Survey {
+        keyed: false,
+        requests: None,
+        kept: None,
+        fetch: None,
+        unkept: None,
+    }));
+    keep_nothing.pager_streets = false;
+    // Every line at its widest: 3,000 tiles, 50.0 MB, 99 days, the widest radius and a refusal.
+    let worst_kept = keep::KeptNow {
+        tiles: keep::TILE_CAP,
+        bytes: keep::BYTE_CAP,
+        age: Duration::from_secs(99 * 86_400),
+    };
+    let worst_survey = keep::Survey {
+        keyed: false,
+        requests: None,
+        kept: Some(worst_kept),
+        fetch: Some(1_458),
+        unkept: Some(1_458),
+    };
+    let mut keep_worst = keep_page(Some(worst_survey));
+    keep_worst.pager_keep_radius = PagerKeepRadius::Large;
+    keep_worst.keep_started(keep_ended_center(&keep_worst), running);
+    keep_worst.keep_ended(keep::End::Refused(keep::Site::Streets), 0);
+    let up_to_date = keep::Survey { requests: Some(0), fetch: Some(0), unkept: Some(0), ..survey };
+    let keeps = [
+        ("keep-worst", keep_worst),
+        ("keep-up-to-date", keep_page(Some(up_to_date))),
+        ("keep-idle", keep_page(surveyed)),
+        ("keep-running", keep_running),
+        ("keep-ended", keep_ended),
+        ("keep-nothing", keep_nothing),
+    ];
+    for (name, ui) in keeps {
+        paint(&mut pager, &screen::draw(&ui, None, &fonts), &fonts);
+        let path = out.join(format!("{name}.png"));
+        write_png(&path, &pager.frame())?;
+        println!("{}", path.display());
+    }
+    let lines = [
+        ("map-keeping", wording::keep_progress(running)),
+        (
+            "map-kept",
+            wording::keep_ended(keep::End::Kept { tiles: Some(2_480), territories: true }),
+        ),
+    ];
+    for (name, line) in lines {
+        let layers = (&Overlay::new(), &Streets::new(false));
+        let trim = (&mut StreetTrim::default(), Some(line.as_str()));
+        let frame = screen::draw_map_with(&live(12, &[]), &trail, layers, trim, &fonts);
+        paint(&mut pager, &frame, &fonts);
+        let path = out.join(format!("{name}.png"));
+        write_png(&path, &pager.frame())?;
+        println!("{}", path.display());
+    }
     // The Map over a synthetic territory cache: each look by zoom, then the over-cap and offline
     // lines.
     let caches = tempfile::tempdir()?;
@@ -692,4 +776,10 @@ fn rated(rate: RateShown) -> UiState {
     let mut ui = UiState::at(Screen::Gps);
     ui.rate = Some(rate);
     ui
+}
+
+/// The center of the Keep page `ui` shows.
+fn keep_ended_center(ui: &UiState) -> wartui_pager::map::World {
+    let Screen::Keep(page) = &ui.screen else { panic!("a Keep page") };
+    page.center
 }

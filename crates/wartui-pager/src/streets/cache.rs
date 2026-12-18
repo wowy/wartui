@@ -13,6 +13,10 @@
 //! host answers with a 204, is saved as a gzip stream of nothing, never as an empty file: a cut
 //! file then fails to inflate, and a whole one reads as empty.
 //!
+//! **The trim reads only the zooms' directories**, named by number, so the streets kept for
+//! offline use (`super::kept`), which live beside them under `kept`, are never trimmed: they are
+//! the operator's, and only a new keep or the streets turned off removes them.
+//!
 //! **No path reaches a log.** A tile's path says where the operator was, and `io::Error`'s own
 //! words name none, so callers log an error's kind alone.
 
@@ -104,7 +108,8 @@ pub struct Trimmed {
 }
 
 /// Remove the least recently used tiles under `dir` until it holds `cap` bytes or fewer, and any
-/// file a killed save left.
+/// file a killed save left. Only the zooms' directories are read: the kept streets beside them are
+/// neither counted nor removed.
 ///
 /// # Errors
 /// When `dir` exists and cannot be listed.
@@ -119,6 +124,11 @@ pub fn trim(dir: &Path, cap: u64) -> io::Result<Trimmed> {
         Err(error) => return Err(error),
     };
     for zoom in zooms.flatten() {
+        // A zoom is a number; the kept streets' directories are not.
+        let numbered = zoom.file_name().to_str().is_some_and(|name| name.parse::<u8>().is_ok());
+        if !numbered {
+            continue;
+        }
         let Ok(xs) = fs::read_dir(zoom.path()) else { continue };
         for column in xs.flatten() {
             let Ok(files) = fs::read_dir(column.path()) else { continue };

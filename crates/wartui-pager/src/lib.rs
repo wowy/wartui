@@ -26,6 +26,7 @@ pub mod capture;
 pub mod captures;
 pub mod device;
 pub mod fonts;
+pub mod keep;
 pub mod lights;
 pub mod map;
 pub mod pairing;

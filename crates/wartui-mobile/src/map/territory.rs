@@ -4,7 +4,8 @@
 //! [`Overlay`] is pure: it takes tokio's clock for the debounce and the holds, and Unix seconds for
 //! a tile's age, so a test on the paused clock decides both. `app` holds it, spawns the [`Job`] it
 //! returns, and hands back the [`Report`] or [`KeepReport`]. [`fetch`] and [`keep`] are the jobs'
-//! bodies, on the blocking pool.
+//! bodies, on the blocking pool; [`keep`] is `wartui_app::territory::step`'s, which the Pager's
+//! keep runs too.
 //!
 //! **It asks only while the map is visible, the overlay on, a WDGWars key set and the camera at
 //! [`MIN_ZOOM`] or closer.** Below it the site sends no cells. A change that breaks any of these
@@ -107,12 +108,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tokio::time::Instant;
+use wartui_app::territory::step::millis;
+pub(crate) use wartui_app::territory::step::{
+    KeepAsk, KeepOutcome, KeepReport, Stored, keep, read_stored,
+};
 use wartui_app::territory::{
-    Client, FetchError, Fetched, KeepPlan, MIN_ZOOM, Step, due as tile_due, fetch_next,
-    open_writer, stored_in,
+    Client, FetchError, KeepPlan, MIN_ZOOM, Step, due as tile_due, fetch_next, stored_in,
 };
 use wartui_core::feed::FeedLoss;
-use wartui_core::territory::{Bounds, CellsIn, Held, Reader, Region, Territories, Tile, ViewIn};
+use wartui_core::territory::{Bounds, CellsIn, Held, Reader, Region, Tile, ViewIn};
 
 #[cfg(test)]
 use super::locate::KEEP_LOCATE_FOR;
@@ -578,14 +582,6 @@ pub(crate) enum Job {
     Keep(KeepAsk),
 }
 
-/// What a keep is asked to do: fetch the due tiles of a circle. No `Debug`: it holds the center.
-pub(crate) struct KeepAsk {
-    lat: f64,
-    lon: f64,
-    meters: f64,
-    cancel: Arc<AtomicBool>,
-}
-
 /// A tapped point to read the cell of, at the overlay's pick number `seq` and `revision`. No
 /// `Debug`: it holds the point.
 pub(crate) struct Pick {
@@ -615,35 +611,6 @@ pub(crate) struct Report {
     pub(crate) outcome: Outcome,
     /// What the file holds as the job ended, `None` when it could not be read.
     pub(crate) stored: Option<Stored>,
-}
-
-/// How a keep ended.
-pub(crate) enum KeepOutcome {
-    /// Every due region was fetched and committed; the circle's tiles hold `cells`.
-    Kept { cells: u32 },
-    /// It was canceled. What landed before stays.
-    Canceled,
-    /// A fetch stored nothing, and the keep ended there. What landed before stays.
-    Failed(FetchError),
-    /// The job panicked before it reported.
-    Stopped,
-}
-
-/// A keep's report.
-pub(crate) struct KeepReport {
-    /// How it ended.
-    pub(crate) outcome: KeepOutcome,
-    /// What the file holds as the keep ended, `None` when it could not be read.
-    pub(crate) stored: Option<Stored>,
-}
-
-/// What the whole file holds.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct Stored {
-    /// The cells its tiles hold.
-    cells: u32,
-    /// When its oldest tile was fetched, in Unix seconds; `None` with no tile.
-    oldest: Option<i64>,
 }
 
 /// What the stored tiles of a planned view come to.
@@ -1150,7 +1117,7 @@ impl Overlay {
             label,
             next: None,
         });
-        Job::Keep(KeepAsk { lat, lon, meters, cancel })
+        Job::Keep(KeepAsk::new(lat, lon, meters, cancel))
     }
 
     /// The running job planned a region and is fetching it.
@@ -1434,139 +1401,6 @@ pub(crate) fn fetch(
     Report { view, outcome, stored: read_stored(path) }
 }
 
-/// The keep's job: plan `ask`'s circle against the territories at `path`, and fetch its due
-/// regions through `client` in turn, nearest first, each stamped `clock()` (Unix seconds) and
-/// passing the whole circle as the trim's `keep`. Blocking. `planned` runs once with the count of
-/// requests, and `committed` after each region commits. It stops at the first failure or cancel,
-/// and what landed before stays.
-pub(crate) fn keep(
-    path: &Path,
-    client: &Client,
-    ask: &KeepAsk,
-    clock: impl Fn() -> i64,
-    planned: impl FnOnce(u32),
-    committed: impl Fn(),
-) -> KeepReport {
-    keep_with(path, ask, clock, planned, committed, |region, keep, territories, now| {
-        client.fetch(region, keep, territories, now, &ask.cancel)
-    })
-}
-
-/// [`keep`], each region fetched through `fetch(region, keep, into, now)`.
-fn keep_with(
-    path: &Path,
-    ask: &KeepAsk,
-    clock: impl Fn() -> i64,
-    planned: impl FnOnce(u32),
-    committed: impl Fn(),
-    mut fetch: impl FnMut(Region, &[Region], &mut Territories, i64) -> Result<Fetched, FetchError>,
-) -> KeepReport {
-    let Some(plan) = KeepPlan::new(ask.lat, ask.lon, ask.meters) else {
-        // The overlay checked the center before it asked.
-        planned(0);
-        return KeepReport { outcome: KeepOutcome::Kept { cells: 0 }, stored: read_stored(path) };
-    };
-    let requests = plan.requests(&stored_for(path, plan.keep()), clock());
-    planned(u32::try_from(requests.len()).unwrap_or(u32::MAX));
-    let tiles: u32 = requests.iter().map(|region| region.tiles()).sum();
-    tracing::debug!(regions = requests.len(), tiles, "keeping WDGWars territories for offline use");
-    let mut failed = None;
-    if !requests.is_empty() {
-        match open_writer(path) {
-            Ok(mut territories) => {
-                for region in requests {
-                    match fetch(region, plan.keep(), &mut territories, clock()) {
-                        Ok(fetched) => {
-                            tracing::debug!(
-                                tiles = fetched.tiles,
-                                cells = fetched.cells,
-                                decoded = fetched.decoded,
-                                waited_ms = millis(fetched.waited),
-                                imported_ms = millis(fetched.imported),
-                                trimmed_ms = millis(fetched.trimmed),
-                                "kept WDGWars territories for offline use"
-                            );
-                            committed();
-                        }
-                        Err(error) => {
-                            failed = Some(error);
-                            break;
-                        }
-                    }
-                }
-            }
-            Err(error) => failed = Some(error),
-        }
-    }
-    let outcome = match failed {
-        None => KeepOutcome::Kept { cells: plan.cells(&stored_for(path, plan.keep())) },
-        Some(FetchError::Canceled) => {
-            tracing::debug!("keeping WDGWars territories for offline use was canceled");
-            KeepOutcome::Canceled
-        }
-        Some(error) => {
-            tracing::warn!(%error, "keeping WDGWars territories for offline use");
-            KeepOutcome::Failed(error)
-        }
-    };
-    KeepReport { outcome, stored: read_stored(path) }
-}
-
-/// `duration` in milliseconds, to a tenth, as a timing log gives it.
-fn millis(duration: Duration) -> f64 {
-    (duration.as_secs_f64() * 10_000.0).round() / 10.0
-}
-
-/// What the whole file at `path` holds: nothing when it is missing or no import has filled it,
-/// `None` when it cannot be read, which is logged.
-pub(crate) fn read_stored(path: &Path) -> Option<Stored> {
-    if !path.exists() {
-        return Some(Stored::default());
-    }
-    match Reader::open(path).and_then(|reader| reader.status()) {
-        Ok(status) => Some(status.map_or_else(Stored::default, |status| Stored {
-            cells: status.cells,
-            oldest: status.oldest,
-        })),
-        Err(error) => {
-            tracing::warn!(%error, "reading what the WDGWars territory cache holds");
-            None
-        }
-    }
-}
-
-/// The stored tiles inside `regions`: none when the file is missing or cannot be read, which the
-/// next fetch rebuilds.
-fn stored_for(path: &Path, regions: &[Region]) -> Vec<Tile> {
-    // A micro-degree short of the north and east edges, so a read takes no tile beyond them.
-    const SHORT: f64 = 1e-6;
-    if !path.exists() {
-        return Vec::new();
-    }
-    let read = Reader::open(path).and_then(|reader| {
-        let mut tiles = Vec::new();
-        for region in regions {
-            let bounds = Bounds::from_degrees(
-                f64::from(region.south()),
-                f64::from(region.west()),
-                f64::from(region.north()) - SHORT,
-                f64::from(region.east()) - SHORT,
-            );
-            if let Some(bounds) = bounds {
-                tiles.extend(reader.tiles_in(bounds)?);
-            }
-        }
-        Ok(tiles)
-    });
-    match read {
-        Ok(tiles) => tiles,
-        Err(error) => {
-            tracing::warn!(%error, "reading the stored WDGWars territories");
-            Vec::new()
-        }
-    }
-}
-
 /// The held cell at `lat`, `lon` in the territories at `path`. Blocking. `None` for an unheld
 /// cell, a tile not stored, or a missing file; a read that fails is logged, without the point, and
 /// reads as `None`.
@@ -1687,6 +1521,7 @@ fn summary(view: Bounds, stored: &[Tile]) -> ViewSummary {
 #[cfg(test)]
 mod tests {
     use wartui_app::upload::SiteError;
+    use wartui_core::territory::Territories;
 
     use super::*;
     use crate::settings::Temperature;
@@ -2386,18 +2221,6 @@ mod tests {
     }
 
     /// What a fetch of `region` that stored nothing reports.
-    fn fetched(region: Region) -> Fetched {
-        Fetched {
-            tiles: region.tiles(),
-            cells: 0,
-            skipped: 0,
-            decoded: 0,
-            waited: Duration::ZERO,
-            imported: Duration::ZERO,
-            trimmed: Duration::ZERO,
-        }
-    }
-
     fn kept(outcome: KeepOutcome) -> KeepReport {
         KeepReport { outcome, stored: Some(Stored::default()) }
     }
@@ -2552,7 +2375,7 @@ mod tests {
 
         let job = overlay.located(Some(HERE), None, now + Duration::from_secs(6));
         let Some(Job::Keep(ask)) = job else { panic!("the keep starts") };
-        assert_eq!((ask.lat, ask.lon, ask.meters), (HERE.0, HERE.1, 80_000.0));
+        assert_eq!((ask.center(), ask.meters()), (HERE, 80_000.0));
         assert!(!overlay.locating());
         let progress = overlay.model(now, 0, METRIC).keep_progress.expect("running");
         assert_eq!(progress.line, "starting");
@@ -2640,7 +2463,7 @@ mod tests {
         let Some(Job::Keep(ask)) = overlay.located(Some(HERE), None, later) else {
             panic!("the keep starts")
         };
-        assert_eq!(ask.meters, 80_000.0);
+        assert_eq!(ask.meters(), 80_000.0);
     }
 
     #[test]
@@ -2736,7 +2559,7 @@ mod tests {
         let refused = FetchError::Site(SiteError::CredentialsRejected { reason: None });
         let next = overlay.keep_reported(kept(KeepOutcome::Failed(refused)), now);
         let Some(Job::Keep(ask)) = next else { panic!("the queued keep starts") };
-        assert_eq!(ask.meters, 160_000.0, "the later press");
+        assert_eq!(ask.meters(), 160_000.0, "the later press");
         let model = overlay.model(now, 0, METRIC);
         assert_eq!(model.keep_told, None, "the canceled keep's ending is not told");
         assert_eq!(model.keep_progress.map(|p| p.line), Some("starting".to_owned()));
@@ -2836,74 +2659,6 @@ mod tests {
         overlay.keep_reported(kept(KeepOutcome::Stopped), now);
         let told = overlay.model(now, 0, METRIC).keep_told.expect("how it ended");
         assert_eq!(told, TextLine::new(words::TERRITORY_STOPPED, Tone::Fault));
-    }
-
-    #[test]
-    fn territory_keep_passes_whole_circle_to_trim_when_fetching_each_region() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let path = dir.path().join("data").join("territories.db");
-        let (lat, lon) = HERE;
-        let meters = 400_000.0;
-        let ask = KeepAsk { lat, lon, meters, cancel: Arc::new(AtomicBool::new(false)) };
-        let plan = KeepPlan::new(lat, lon, meters).expect("a plan");
-        let mut asked = Vec::new();
-        let planned = std::cell::Cell::new(None);
-        let commits = std::cell::Cell::new(0);
-
-        let report = keep_with(
-            &path,
-            &ask,
-            || 1_800_000_000,
-            |of| planned.set(Some(of)),
-            || commits.set(commits.get() + 1),
-            |region, keep, _into, now| {
-                asked.push((region, keep.to_vec(), now));
-                Ok(fetched(region))
-            },
-        );
-
-        let requests = plan.requests(&[], 1_800_000_000);
-        assert!(requests.len() > 1, "a circle wider than one region");
-        assert_eq!(planned.get(), Some(u32::try_from(requests.len()).unwrap()));
-        assert_eq!(commits.get(), requests.len());
-        let regions: Vec<Region> = asked.iter().map(|(region, _, _)| *region).collect();
-        assert_eq!(regions, requests);
-        // Each fetch keeps the whole circle, so a later one never evicts an earlier one.
-        for (_, keep, now) in &asked {
-            assert_eq!(keep, plan.keep());
-            assert_eq!(*now, 1_800_000_000);
-        }
-        assert!(matches!(report.outcome, KeepOutcome::Kept { cells: 0 }));
-        assert_eq!(report.stored, Some(Stored::default()), "the file is empty");
-    }
-
-    #[test]
-    fn territory_keep_stops_at_first_failure_when_a_fetch_fails() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let path = dir.path().join("territories.db");
-        let (lat, lon) = HERE;
-        let ask = KeepAsk { lat, lon, meters: 400_000.0, cancel: Arc::new(AtomicBool::new(false)) };
-        let fetches = std::cell::Cell::new(0);
-        let commits = std::cell::Cell::new(0);
-
-        let report = keep_with(
-            &path,
-            &ask,
-            || 0,
-            |_| {},
-            || commits.set(commits.get() + 1),
-            |region, _keep, _into, _now| {
-                fetches.set(fetches.get() + 1);
-                if fetches.get() == 2 {
-                    Err(FetchError::RegionTooLarge)
-                } else {
-                    Ok(fetched(region))
-                }
-            },
-        );
-
-        assert_eq!((fetches.get(), commits.get()), (2, 1));
-        assert!(matches!(report.outcome, KeepOutcome::Failed(FetchError::RegionTooLarge)));
     }
 
     #[test]

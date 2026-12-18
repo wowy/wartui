@@ -104,6 +104,13 @@
 //! fetch's failure as it is reported, without the query, which `wartui_app::territory` cuts from
 //! the error.
 //!
+//! **A keep for offline runs whatever the screen** (`wartui_pager::keep`), until it ends or the
+//! loop does. The loop holds its `Run`, runs its territories' and its streets' jobs on blocking
+//! threads that report on a channel of their own, and hands their progress and end to the screen.
+//! The WDGWars key is read as the keep starts, as a Map reads it; the streets go through the Map's
+//! own client. Turning the streets off cancels a keep that keeps them, and the loop's end leaves a
+//! keep's jobs to the exit: their tiles stay apart from the kept area, which the next keep removes.
+//!
 //! **Map on Home runs with no capture**, on a GPS receiver on the USB-A port alone, and draws no
 //! trail. Opening it borrows `pineapd`'s GPS through the helper, as a USB start does, then puts
 //! the Map up and starts the search (`capture::HomeGps`). B gives it back in a stop's order, as
@@ -139,9 +146,10 @@ use wartui_app::follow::{FIRST_EPOCH, Follow, Trail, follow};
 use wartui_app::ops::{self, NotReady};
 use wartui_app::session::Session;
 use wartui_app::settings::{
-    self, Config, Link, PagerScreen, PagerWifiMode, Settings, SettingsStore,
+    self, Config, Link, PagerKeepRadius, PagerScreen, PagerWifiMode, Settings, SettingsStore,
 };
 use wartui_app::territory::Client;
+use wartui_app::territory::step::{KeepAsk, KeepOutcome, KeepReport};
 use wartui_app::upload::{CANCEL_WAIT, Endpoints, remove_leftovers};
 use wartui_app::view::View;
 use wartui_app::zone;
@@ -160,6 +168,7 @@ use wartui_pager::capture::{self, Borrowed, HomeGps, LOOT_DIR, NotStarted, Recei
 use wartui_pager::captures;
 use wartui_pager::device::{Device, Request};
 use wartui_pager::fonts::Fonts;
+use wartui_pager::keep;
 use wartui_pager::lights::Lights;
 use wartui_pager::map::{Projected, World};
 use wartui_pager::pairing::{News, Pairing, Wanted};
@@ -338,16 +347,19 @@ fn with_pager(args: &Args) -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
-    let (screen, territories, streets) = match load_saved(args) {
-        Ok((saved, _)) => (saved.pager.screen(), saved.pager.territories(), saved.pager.streets()),
+    let (screen, territories, streets, keep_radius) = match load_saved(args) {
+        Ok((saved, _)) => {
+            let pager = &saved.pager;
+            (pager.screen(), pager.territories(), pager.streets(), pager.keep_radius())
+        }
         Err(error) => {
             tracing::warn!(error, "the screen stays the Pager's own");
-            (PagerScreen::Normal, true, true)
+            (PagerScreen::Normal, true, true, PagerKeepRadius::default())
         }
     };
     // Held after the runtime, so a panic's unwind gives the level back before it waits on anything.
     let awake = Awake::start(screen);
-    let pager = (screen, territories, streets);
+    let pager = (screen, territories, streets, keep_radius);
     let clean = runtime.block_on(run(args, &fonts, &device, &awake, pager, buttons));
     awake.stop();
     device.stop();
@@ -469,7 +481,7 @@ async fn run(
     fonts: &Fonts,
     device: &Device,
     awake: &Awake,
-    (screen, territories, streets): (PagerScreen, bool, bool),
+    (screen, territories, streets, keep_radius): (PagerScreen, bool, bool, PagerKeepRadius),
     mut buttons: mpsc::Receiver<Event>,
 ) -> bool {
     // Built once, before the loop, so no signal falls between two streams (`Terminate`'s `//!`).
@@ -481,6 +493,7 @@ async fn run(
     ui.pager_screen = screen;
     ui.pager_territories = territories;
     ui.pager_streets = streets;
+    ui.pager_keep_radius = keep_radius;
     let mut phase = Phase::Idle;
     let mut view: Option<View> = None;
     let mut lights = Lights::new();
@@ -523,6 +536,20 @@ async fn run(
         dir: wartui_desktop::config::state_dir().map(|dir| dir.join(streets::DIR)),
         client: Arc::new(streets::Client::new(streets::fetch::OPENFREEMAP)),
         news: street_news_tx,
+    };
+    // A keep for offline (`keep`'s `//!`). An area a promote cut short set aside goes back first.
+    if let Some(root) = &street.dir
+        && let Err(error) = streets::kept::recover(root)
+    {
+        tracing::warn!(kind = %error.kind(), "putting back the streets kept for offline use");
+    }
+    let (keep_news_tx, mut keep_news) = mpsc::unbounded_channel();
+    let mut keeping = Keeping {
+        run: None,
+        client: None,
+        streets: street.dir.clone(),
+        territories: territory.path.clone(),
+        news: keep_news_tx,
     };
     let mut home_gps = tokio::time::interval(HOME_GPS_EVERY);
     home_gps.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -694,6 +721,9 @@ async fn run(
                         // The screen stays open with its edits, for another A.
                         Err(error) => ui.say(error, None),
                     },
+                    Effect::OpenKeep => keeping.survey(args, &ui),
+                    Effect::StartKeep => keeping.start(args, &mut ui, &mut overlay),
+                    Effect::CancelKeep => keeping.cancel(),
                     effect => {
                         if let Phase::Running(running) = &phase {
                             let snapshot = running.snapshots.borrow().clone();
@@ -799,8 +829,19 @@ async fn run(
             }
             Some(page) = exports.recv() => ui.exported(page),
             () = sleep_until(hold_due), if hold_due.is_some() => {
-                if ui.on_tick(device.input_ms()) == Effect::None {
-                    continue;
+                match ui.on_tick(device.input_ms()) {
+                    Effect::None => continue,
+                    Effect::OpenKeep => keeping.survey(args, &ui),
+                    _ => {}
+                }
+            }
+            Some(said) = keep_news.recv() => {
+                let ended = keeping.heard(said, &mut ui, &mut overlay, &mut street_overlay);
+                if let Some(end) = ended {
+                    ui.keep_ended(end, device.input_ms());
+                    if matches!(ui.screen, Screen::Keep(_)) {
+                        keeping.survey(args, &ui);
+                    }
                 }
             }
             _ = home_gps.tick(), if mapping => {
@@ -866,6 +907,10 @@ async fn run(
                 ui.heard(gps.gps(), jiff::Timestamp::now().as_millisecond());
             }
         }
+        if let Some(end) = keeping.steer(&ui, overlay.busy(), (&street_overlay, &street.client)) {
+            keeping.end(end, &mut overlay);
+            ui.keep_ended(end, device.input_ms());
+        }
         territory.steer(args, &ui, &mut overlay);
         street.steer(&ui, &mut street_overlay);
         // A run may have saved its link, and the file is the operator's to edit meanwhile.
@@ -876,12 +921,12 @@ async fn run(
         at_home = home;
         match &ui.screen {
             Screen::Map(map) => {
+                let line = ui.keep_line();
                 let frame = screen::draw_map_with(
                     map,
                     &projected,
-                    &overlay,
-                    &street_overlay,
-                    &mut street_trim,
+                    (&overlay, &street_overlay),
+                    (&mut street_trim, line.as_deref()),
                     fonts,
                 );
                 device.send(Request::Frame(frame));
@@ -891,7 +936,8 @@ async fn run(
     }
     // Dropped, its request channel ends the follower, which drops any read under way.
     drop(asked_tx);
-    // A fetch under way commits nothing once canceled.
+    // A fetch under way commits nothing once canceled; a keep's jobs stop at their next check.
+    keeping.cancel();
     overlay.close();
     street_overlay.close();
     // First, and not waited for: the capture's commit can outlast a stop signal's second.
@@ -1077,6 +1123,250 @@ impl Street {
             });
         }
     }
+}
+
+/// What a keep's jobs tell the loop.
+enum KeepNews {
+    /// What the Keep page of this generation shows, read.
+    Surveyed(u32, keep::Survey),
+    /// The territories planned this many requests.
+    Planned(u32),
+    /// The territories committed a request.
+    Committed,
+    /// The territories' job ended so.
+    Territories(KeepReport),
+    /// The streets' job has fetched this many of the tiles it fetches.
+    Tiles(u32, u32),
+    /// The streets' job ended so.
+    Streets(keep::StreetsReport),
+}
+
+/// What the loop holds for a keep for offline (the module's `//!`).
+struct Keeping {
+    /// The keep under way.
+    run: Option<keep::Run>,
+    /// WDGWars' client, with the key read as the keep under way started, when it keeps territories.
+    client: Option<Arc<Client>>,
+    /// The streets' directory, or `None` with no state directory, which keeps none.
+    streets: Option<PathBuf>,
+    /// `territories.db`, or `None` with no state directory, which keeps none.
+    territories: Option<PathBuf>,
+    /// Where the jobs report.
+    news: mpsc::UnboundedSender<KeepNews>,
+}
+
+impl Keeping {
+    /// Read what the Keep page that is up shows, on a blocking thread. The WDGWars key is read now,
+    /// as a Map reads it; a config that does not load reads as no key, and its error is not logged
+    /// (`Territory::client`).
+    fn survey(&self, args: &Args, ui: &UiState) {
+        let Screen::Keep(page) = &ui.screen else { return };
+        let keyed = load_saved(args)
+            .ok()
+            .and_then(|(saved, _)| territory::key(&saved.api_keys, true))
+            .is_some();
+        let circle = (page.center, ui.pager_keep_radius.meters());
+        let generation = ui.keep_generation();
+        let (streets, territories) = (self.streets.clone(), self.territories.clone());
+        let news = self.news.clone();
+        let read = tokio::task::spawn_blocking(move || {
+            let now = std::time::SystemTime::now();
+            keep::survey(streets.as_deref(), territories.as_deref(), circle, keyed, now)
+        });
+        tokio::spawn(async move {
+            match read.await {
+                // Closed only as the loop ends, when no page is left to tell.
+                Ok(survey) => drop(news.send(KeepNews::Surveyed(generation, survey))),
+                Err(error) => tracing::error!(%error, "the keep survey's thread ended"),
+            }
+        });
+    }
+
+    /// Start a keep around the Keep page's center, with nothing else running: the territories with
+    /// their row on and a key, read now, and the streets with theirs on. The map's own territory
+    /// fetch waits while the territories do.
+    fn start(&mut self, args: &Args, ui: &mut UiState, overlay: &mut Overlay) {
+        let Screen::Keep(page) = &ui.screen else { return };
+        if self.run.is_some() {
+            return;
+        }
+        let center = page.center;
+        let meters = ui.pager_keep_radius.meters();
+        let key = (ui.keeps_territories(page) && self.territories.is_some())
+            .then(|| load_saved(args).ok())
+            .flatten()
+            .and_then(|(saved, _)| territory::key(&saved.api_keys, ui.pager_territories));
+        let keyed = key.is_some();
+        self.client = key.map(|key| Arc::new(Client::new(&Endpoints::live().wdgwars, key)));
+        let order = keyed.then_some(keep::TerritoryOrder { center: page.center, meters });
+        let plan = (ui.keeps_streets(page) && self.streets.is_some())
+            .then(|| keep::StreetsPlan::new(page.center, meters))
+            .flatten();
+        let requests = keyed.then(|| page.survey.and_then(|survey| survey.requests));
+        let Some(run) = keep::Run::start(order, plan.clone()) else { return };
+        let fetch = page.survey.and_then(|survey| survey.fetch);
+        tracing::info!("{}", keep::started_line(plan.as_ref(), fetch, requests));
+        if run.has_territories() {
+            overlay.pause();
+        }
+        ui.keep_started(center, run.progress());
+        self.run = Some(run);
+    }
+
+    /// Cancel the keep under way, if any: each job stops at its next check.
+    fn cancel(&self) {
+        if let Some(run) = &self.run {
+            run.cancel();
+        }
+    }
+
+    /// Start the keep's next job, the map's own territory fetch `busy` or not, through the streets'
+    /// guard and `client`. Returns how the keep ended when it ends here: canceled before a job
+    /// started. Turning the streets off cancels a keep that keeps them.
+    fn steer(
+        &mut self,
+        ui: &UiState,
+        busy: bool,
+        (streets, client): (&Streets, &Arc<streets::Client>),
+    ) -> Option<keep::End> {
+        let run = self.run.as_mut()?;
+        if run.has_streets() && !ui.pager_streets {
+            run.cancel();
+        }
+        match run.next(busy) {
+            keep::Next::Wait => None,
+            keep::Next::Ended(end) => Some(end),
+            keep::Next::Territories(ask) => {
+                let Some(path) = self.territories.clone() else {
+                    return Some(keep::End::Canceled);
+                };
+                let Some(client) = self.client.clone() else { return Some(keep::End::Canceled) };
+                let (planned, committed, news) =
+                    (self.news.clone(), self.news.clone(), self.news.clone());
+                let job = tokio::task::spawn_blocking(move || {
+                    territory_keep(&path, &client, &ask, &planned, &committed)
+                });
+                tokio::spawn(async move {
+                    let report = job.await.unwrap_or_else(|error| {
+                        tracing::error!(%error, "the territory keep's thread ended");
+                        KeepReport { outcome: KeepOutcome::Stopped, stored: None }
+                    });
+                    let _ = news.send(KeepNews::Territories(report));
+                });
+                None
+            }
+            keep::Next::Streets(plan, cancel) => {
+                let Some(root) = self.streets.clone() else { return Some(keep::End::Canceled) };
+                let ask = keep::StreetsAsk::new(plan, streets.guard(), cancel);
+                let (client, progress, news) =
+                    (Arc::clone(client), self.news.clone(), self.news.clone());
+                let job = tokio::task::spawn_blocking(move || {
+                    // The first, which says how many it fetches, then at most once a period.
+                    let mut told: Option<std::time::Instant> = None;
+                    let now = std::time::SystemTime::now();
+                    keep::keep_streets(&root, &client, &ask, (keep::BYTE_CAP, now), |done, of| {
+                        if told.is_none_or(|at| at.elapsed() >= keep::PROGRESS_EVERY) {
+                            told = Some(std::time::Instant::now());
+                            let _ = progress.send(KeepNews::Tiles(done, of));
+                        }
+                    })
+                });
+                tokio::spawn(async move {
+                    let report = job.await.unwrap_or_else(|error| {
+                        tracing::error!(%error, "the street keep's thread ended");
+                        let end = keep::End::Stopped;
+                        keep::StreetsReport { end, kept: 0, reused: 0, skipped: 0, bytes: 0 }
+                    });
+                    let _ = news.send(KeepNews::Streets(report));
+                });
+                None
+            }
+        }
+    }
+
+    /// A job told `said`: the screen follows the keep's progress. Returns how the keep ended when it
+    /// ends with this, logged; a survey goes to the Keep page.
+    fn heard(
+        &mut self,
+        said: KeepNews,
+        ui: &mut UiState,
+        overlay: &mut Overlay,
+        streets: &mut Streets,
+    ) -> Option<keep::End> {
+        if let KeepNews::Surveyed(generation, survey) = said {
+            ui.surveyed(generation, survey);
+            return None;
+        }
+        let run = self.run.as_mut()?;
+        let end = match said {
+            KeepNews::Surveyed(..) => None,
+            KeepNews::Planned(of) => {
+                run.planned(of);
+                None
+            }
+            KeepNews::Committed => {
+                run.committed();
+                None
+            }
+            KeepNews::Tiles(on, of) => {
+                run.tiles(on, of);
+                None
+            }
+            KeepNews::Territories(report) => {
+                if let KeepOutcome::Failed(error) = &report.outcome {
+                    // The error names the URL without its query (`wartui_app::territory`).
+                    tracing::warn!(%error, "keeping WDGWars territories for offline use");
+                }
+                overlay.resume(std::time::Instant::now());
+                run.territories_done(&report)
+            }
+            KeepNews::Streets(report) => {
+                let end = run.streets_done(report);
+                if end.kept_streets() {
+                    streets.forget_missing();
+                }
+                Some(end)
+            }
+        };
+        match end {
+            Some(end) => {
+                self.end(end, overlay);
+                Some(end)
+            }
+            None => {
+                ui.keep_progress(run.progress());
+                None
+            }
+        }
+    }
+
+    /// The keep under way ended as `end`: log it, and let the map's own territory fetch go on.
+    fn end(&mut self, end: keep::End, overlay: &mut Overlay) {
+        self.client = None;
+        let Some(run) = self.run.take() else { return };
+        tracing::info!("{}", keep::ended_line(end, run.counts()));
+        overlay.resume(std::time::Instant::now());
+    }
+}
+
+/// Keep the territories `ask` asks for in the file at `path` through `client`, telling the loop on
+/// `planned` and `committed` as it goes. Blocking.
+fn territory_keep(
+    path: &Path,
+    client: &Client,
+    ask: &KeepAsk,
+    planned: &mpsc::UnboundedSender<KeepNews>,
+    committed: &mpsc::UnboundedSender<KeepNews>,
+) -> KeepReport {
+    let clock = || jiff::Timestamp::now().as_second();
+    wartui_app::territory::keep(
+        path,
+        client,
+        ask,
+        clock,
+        |of| drop(planned.send(KeepNews::Planned(of))),
+        || drop(committed.send(KeepNews::Committed)),
+    )
 }
 
 /// Sleep until `due`, or forever with none: the select's branch is off then.

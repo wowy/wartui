@@ -26,6 +26,11 @@
 //! whatever their age. A closed Map cancels its fetch, whose ending is then ignored; the next Map
 //! waits for it to report before it asks.
 //!
+//! **A keep for offline holds the one request** (`crate::keep`). While a keep's territories wait or
+//! run, the overlay starts no fetch of its own ([`Overlay::pause`]): the keep waits for a fetch
+//! already running to report, and the overlay plans again once the keep's part ends, with the file's
+//! revision moved, since the keep's commits may have stored the view's tiles.
+//!
 //! **A failure is logged once**: a fetch that fails again in the same words, after each hold, is
 //! not logged again ([`Overlay::fetched`]). Its line says what failed, never the error's words.
 //!
@@ -242,6 +247,8 @@ pub struct Overlay {
     failure: Option<Failure>,
     /// The last failure logged, in its own words, so one that repeats is logged once.
     logged: Option<String>,
+    /// A keep for offline holds the one request.
+    paused: bool,
 }
 
 impl Overlay {
@@ -315,9 +322,35 @@ impl Overlay {
         self.reading = false;
     }
 
-    /// The fetch to start as of `now`: one is planned and due, and none runs.
+    /// A keep for offline takes the one request: no fetch of the overlay's starts until
+    /// [`Self::resume`]. One running goes on; [`Self::busy`] says when it has reported.
+    pub const fn pause(&mut self) {
+        self.paused = true;
+    }
+
+    /// The keep's territories ended as of `now`: the overlay asks again, and reads the file again,
+    /// since the keep's commits may have stored the view's tiles.
+    pub fn resume(&mut self, now: Instant) {
+        if !self.paused {
+            return;
+        }
+        self.paused = false;
+        self.revision += 1;
+        if self.view.is_some() {
+            self.plan_at = Some(self.after_hold(now));
+        }
+    }
+
+    /// Whether a fetch of the overlay's runs, a canceled one included until it reports.
+    #[must_use]
+    pub const fn busy(&self) -> bool {
+        self.job.is_some()
+    }
+
+    /// The fetch to start as of `now`: one is planned and due, none runs, and no keep holds the
+    /// request.
     pub fn due(&mut self, now: Instant) -> Option<FetchAsk> {
-        if !self.asks || !self.up || self.job.is_some() || self.plan_at? > now {
+        if self.paused || !self.asks || !self.up || self.job.is_some() || self.plan_at? > now {
             return None;
         }
         let (view, zoom, _) = *self.view.as_ref()?;
@@ -378,10 +411,12 @@ impl Overlay {
         None
     }
 
-    /// When [`Self::due`] next starts a fetch: `None` while one runs or none is planned.
+    /// When [`Self::due`] next starts a fetch: `None` while one runs, a keep holds the request, or
+    /// none is planned.
     #[must_use]
     pub fn wake_at(&self) -> Option<Instant> {
-        let ready = self.asks && self.up && self.job.is_none() && self.view.is_some();
+        let ready =
+            !self.paused && self.asks && self.up && self.job.is_none() && self.view.is_some();
         if ready { self.plan_at } else { None }
     }
 

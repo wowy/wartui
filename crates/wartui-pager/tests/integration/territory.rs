@@ -447,7 +447,7 @@ fn territory_line_fits_between_plates_when_scale_bar_is_longest() {
     // The scale bar's plate ends by 109 px and the zoom ticks' starts at 438: the room between,
     // less a gap and the plate's margins, holds each line whole.
     let fonts = Fonts::load().expect("the atlas");
-    let room = (438 - 4) - (109 + 4) - 6;
+    let room = crate::common::BOTTOM_LINE_ROOM;
     for said in [
         Said::KeyRefused,
         Said::TooMany,

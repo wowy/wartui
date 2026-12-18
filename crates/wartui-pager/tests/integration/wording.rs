@@ -3,6 +3,8 @@
 //! holds a stack's own words or a remedy only a desktop has (`wartui_bridge::reasons`). Over
 //! Bluetooth, none names what owns the Pager's adapter, a protocol's parts, or a desktop's command.
 
+use std::time::Duration;
+
 use crate::common::{
     BOARDS, LONG_REASON, POISON, SIZES, every_fault, every_note, every_pair_failure,
     every_pair_step, fleet_of, heard, longest_view, on_usb, paired, searching, view, with_sky,
@@ -12,7 +14,8 @@ use wartui_app::capture::Deleted;
 use wartui_app::follow::Outcome;
 use wartui_app::ops::{NotReady, PairFailure};
 use wartui_app::settings::form::{Lock, Row};
-use wartui_app::settings::{Link, PagerScreen, PagerWifiMode};
+use wartui_app::settings::{Link, PagerKeepRadius, PagerScreen, PagerWifiMode};
+use wartui_app::territory::step::KeepOutcome;
 use wartui_app::territory::{AnswerError, FetchError};
 use wartui_app::upload::SiteError;
 use wartui_app::view::{
@@ -28,6 +31,7 @@ use wartui_core::source::SourceState;
 use wartui_core::space::{RESERVE, WARN};
 use wartui_core::territory::TerritoryError;
 use wartui_pager::fonts::Fonts;
+use wartui_pager::keep;
 use wartui_pager::map::World;
 use wartui_pager::screen::{self, Item};
 use wartui_pager::territory::{Failure, Said};
@@ -838,6 +842,119 @@ fn wording_draws_attribution_in_atlas_characters_when_streets_are_shown() {
     // The atlas has no `©`.
     assert_eq!(wording::ascii(wording::MAP_ATTRIBUTION), "(c) OpenStreetMap");
     assert_plain(&wording::ascii(wording::MAP_ATTRIBUTION));
+}
+
+#[test]
+fn wording_is_plain_when_keep_radius_row_is_shown() {
+    assert_plain(wording::KEEP_RADIUS_ROW);
+    let said: Vec<&str> = PagerKeepRadius::ALL.into_iter().map(wording::keep_radius).collect();
+    assert_eq!(said, ["80 km (50 mi)", "160 km (100 mi)", "400 km (250 mi)"]);
+    for radius in PagerKeepRadius::ALL {
+        assert_plain(wording::keep_radius(radius));
+        assert_plain(&wording::keep_area(radius));
+    }
+}
+
+/// Every way a keep for offline ends.
+const EVERY_KEEP_END: [keep::End; 11] = [
+    keep::End::Kept { tiles: Some(2_480), territories: true },
+    keep::End::Kept { tiles: Some(1), territories: false },
+    keep::End::Kept { tiles: None, territories: true },
+    keep::End::Capped { tiles: 1_200, of: 2_480 },
+    keep::End::Unreached,
+    keep::End::KeyRefused,
+    keep::End::Refused(keep::Site::Territories),
+    keep::End::Refused(keep::Site::Streets),
+    keep::End::Unsaved,
+    keep::End::Stopped,
+    keep::End::Canceled,
+];
+
+#[test]
+fn wording_is_plain_when_keep_page_and_map_line_are_shown() {
+    for line in [
+        wording::KEEP_TITLE,
+        wording::KEEP_HINT,
+        wording::KEEP_OK_HINT,
+        wording::KEEP_CANCEL_HINT,
+        wording::KEEP_NOTHING_HINT,
+        wording::KEEP_NO_POSITION,
+        wording::KEEP_NOTHING_KEPT,
+    ] {
+        assert_plain(line);
+    }
+    for end in EVERY_KEEP_END {
+        assert_plain(&wording::keep_ended(end));
+    }
+    assert_eq!(
+        wording::keep_ended(keep::End::Capped { tiles: 1_200, of: 2_480 }),
+        "kept 1,200 of 2,480 tiles; stopped at 50 MB"
+    );
+    for part in [keep::Part::Starting, keep::Part::Territories, keep::Part::Streets] {
+        for (on, of) in [(0, 0), (340, 2_480)] {
+            assert_plain(&wording::keep_progress(keep::Progress { part, on, of }));
+        }
+    }
+    let size = Some((9..=14, 2_480));
+    assert_eq!(wording::keep_streets(true, size.clone(), None), "streets: zoom 9-14, 2,480 tiles");
+    assert_eq!(
+        wording::keep_streets(true, size.clone(), Some((1_204, 1_300))),
+        "streets: zoom 9-14, 1,204 of 2,480 to fetch"
+    );
+    assert_eq!(
+        wording::keep_streets(true, size.clone(), Some((2_480, 2_480))),
+        "streets: zoom 9-14, 2,480 tiles to fetch"
+    );
+    assert_eq!(
+        wording::keep_streets(true, size.clone(), Some((0, 0))),
+        "streets: zoom 9-14, 2,480 tiles, up to date"
+    );
+    // Saved but not kept: a keep links them in.
+    assert_eq!(
+        wording::keep_streets(true, size.clone(), Some((0, 2_480))),
+        "streets: zoom 9-14, 0 of 2,480 to fetch"
+    );
+    assert_eq!(wording::keep_streets(false, size, Some((0, 0))), "streets: off in Settings");
+    assert_eq!(wording::keep_streets(true, None, None), "streets: none to keep here");
+    let survey = |keyed, requests| {
+        Some(keep::Survey { keyed, requests, kept: None, fetch: None, unkept: None })
+    };
+    for (on, surveyed, said) in [
+        (true, survey(true, Some(12)), "territories: 12 requests"),
+        (true, survey(true, Some(1)), "territories: 1 request"),
+        (true, survey(true, Some(0)), "territories: up to date"),
+        (true, survey(true, None), "territories: none to keep here"),
+        (true, survey(false, None), "territories: no WDGWars key in wartui.toml"),
+        (true, None, "territories: checking..."),
+        (false, survey(true, Some(12)), "territories: off in Settings"),
+    ] {
+        assert_eq!(wording::keep_territories(on, surveyed), said);
+        assert_plain(said);
+    }
+    let kept = Some(keep::KeptNow { tiles: 2_480, bytes: 31_249_999, age: Duration::ZERO });
+    assert_eq!(wording::keep_held(kept), "kept now: 2,480 tiles, 31.2 MB");
+    for (age, said) in [
+        (Duration::from_secs(59 * 60), "kept under an hour ago"),
+        (Duration::from_secs(3_600), "kept 1 hour ago"),
+        (Duration::from_secs(47 * 3_600), "kept 47 hours ago"),
+        (Duration::from_secs(3 * 86_400), "kept 3 days ago"),
+    ] {
+        assert_eq!(wording::keep_age(age), said);
+        assert_plain(said);
+    }
+    assert_eq!(wording::keep_held(None), wording::KEEP_NOTHING_KEPT);
+}
+
+#[test]
+fn keep_line_words_failure_by_kind_when_territories_fail_in_stack_words() {
+    for (error, _) in poisoned_fetches() {
+        let unsaved = matches!(error, FetchError::Store(_));
+        let end = keep::territory_end(&KeepOutcome::Failed(error)).expect("an end");
+        assert_eq!(end == keep::End::Unsaved, unsaved);
+        let said = wording::keep_ended(end);
+        assert!(!said.contains(POISON), "{said}");
+        assert_plain(&said);
+    }
 }
 
 /// A fetch's failures, each carrying a stack's words where it carries any text.

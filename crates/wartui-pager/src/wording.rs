@@ -37,7 +37,7 @@ use std::path::Path;
 use wartui_app::capture::{CaptureRow, Deleted};
 use wartui_app::ops::NotReady;
 use wartui_app::settings::form::{Form, Lock, Row};
-use wartui_app::settings::{Link, PagerScreen, PagerWifiMode};
+use wartui_app::settings::{Link, PagerKeepRadius, PagerScreen, PagerWifiMode};
 use wartui_app::view::{
     Augmentation, Fault, FirmwareShown, FixShown, HostShown, NodeStatus, Note, Planning, RateShown,
     ReceiverPort, ReceiverStatus, ReceiverSummary, ReceiverView, RejectsFrom, ScanShown,
@@ -740,6 +740,19 @@ pub const fn pager_screen(screen: PagerScreen) -> &'static str {
     }
 }
 
+/// The `keep radius` row's label: how far a keep for offline reaches.
+pub const KEEP_RADIUS_ROW: &str = "keep radius";
+
+/// How far a keep for offline reaches, as the `keep radius` row and the Keep page say it.
+#[must_use]
+pub const fn keep_radius(radius: PagerKeepRadius) -> &'static str {
+    match radius {
+        PagerKeepRadius::Small => "80 km (50 mi)",
+        PagerKeepRadius::Medium => "160 km (100 mi)",
+        PagerKeepRadius::Large => "400 km (250 mi)",
+    }
+}
+
 /// The `Pager Wi-Fi` row's label: what a capture takes from the Pager's own Wi-Fi radio.
 pub const WIFI_ROW: &str = "Pager Wi-Fi";
 
@@ -921,6 +934,154 @@ pub const MAP_NO_POSITIONS: &str = "no positions in this capture";
 /// The streets' attribution, which their data's license asks for wherever they are drawn. The
 /// atlas has no `©`, so it is drawn `(c)` ([`ascii`]).
 pub const MAP_ATTRIBUTION: &str = "© OpenStreetMap";
+
+/// The Keep for offline page's title.
+pub const KEEP_TITLE: &str = "Keep for offline";
+/// The Keep page's hint with something to keep.
+pub const KEEP_HINT: &str = "A keep  B back";
+/// The Keep page's hint once a keep ended kept or at the byte cap: A goes back, as B does.
+pub const KEEP_OK_HINT: &str = "A ok  B back";
+/// The Keep page's hint while a keep runs.
+pub const KEEP_CANCEL_HINT: &str = "A cancel  B back";
+/// The Keep page's hint with nothing to keep: the streets and territories off, or no key.
+pub const KEEP_NOTHING_HINT: &str = "B back";
+/// The Map's bottom line once a held A found no center to keep around.
+pub const KEEP_NO_POSITION: &str = "no position to keep around";
+/// The Keep page's line on what is kept, with nothing kept.
+pub const KEEP_NOTHING_KEPT: &str = "kept now: nothing";
+
+/// The Keep page's line on the area: `within 80 km (50 mi) of the map's center`.
+#[must_use]
+pub fn keep_area(radius: PagerKeepRadius) -> String {
+    format!("within {} of the map's center", keep_radius(radius))
+}
+
+/// The Keep page's line on the streets, given `size`, the view zooms and the tiles
+/// (`crate::keep::streets_size`), and `due` once read: the tiles to fetch, those with no fresh copy,
+/// and the tiles the kept area lacks fresh. `streets: zoom 9-14, 2,480 tiles to fetch`, `zoom 9-14,
+/// 12 of 2,480 to fetch`, `0 of 2,480 to fetch` with the rest saved but not kept, `zoom 9-14, 2,480
+/// tiles, up to date` with the kept area whole, or `zoom 9-14, 2,480 tiles` before the read. Or why
+/// none are kept. Each fits one page line at 3,000 tiles.
+#[must_use]
+pub fn keep_streets(
+    on: bool,
+    size: Option<(std::ops::RangeInclusive<u8>, u32)>,
+    due: Option<(u32, u32)>,
+) -> String {
+    let Some((zooms, tiles)) = size.filter(|_| on) else {
+        let why = if on { "none to keep here" } else { "off in Settings" };
+        return format!("streets: {why}");
+    };
+    let (low, top) = (zooms.start(), zooms.end());
+    let tiles_said = tiles_worded(tiles);
+    match due {
+        None => format!("streets: zoom {low}-{top}, {tiles_said}"),
+        Some((_, 0)) => format!("streets: zoom {low}-{top}, {tiles_said}, up to date"),
+        Some((fetch, _)) if fetch >= tiles => {
+            format!("streets: zoom {low}-{top}, {tiles_said} to fetch")
+        }
+        Some((fetch, _)) => {
+            let (fetch, tiles) = (thousands(u64::from(fetch)), thousands(u64::from(tiles)));
+            format!("streets: zoom {low}-{top}, {fetch} of {tiles} to fetch")
+        }
+    }
+}
+
+/// The Keep page's line on the territories: `territories: 12 requests`, or why none are kept.
+/// `survey` is `None` until the loop has read it.
+#[must_use]
+pub fn keep_territories(on: bool, survey: Option<crate::keep::Survey>) -> String {
+    let state = match (on, survey) {
+        (false, _) => "off in Settings".to_owned(),
+        (true, None) => "checking...".to_owned(),
+        (true, Some(survey)) if !survey.keyed => "no WDGWars key in wartui.toml".to_owned(),
+        (true, Some(survey)) => match survey.requests {
+            None => "none to keep here".to_owned(),
+            Some(0) => "up to date".to_owned(),
+            Some(1) => "1 request".to_owned(),
+            Some(of) => format!("{} requests", thousands(u64::from(of))),
+        },
+    };
+    format!("territories: {state}")
+}
+
+/// The Keep page's line on what the kept streets hold: `kept now: 2,480 tiles, 31.2 MB`. Their age
+/// goes on a line of its own ([`keep_age`]), so each fits the screen whole.
+#[must_use]
+pub fn keep_held(kept: Option<crate::keep::KeptNow>) -> String {
+    let Some(kept) = kept else { return KEEP_NOTHING_KEPT.to_owned() };
+    format!("kept now: {}, {}", tiles_worded(kept.tiles), megabytes(kept.bytes))
+}
+
+/// How long ago the kept streets were kept: `kept under an hour ago`, `kept 5 hours ago`, `kept 3
+/// days ago`.
+#[must_use]
+pub fn keep_age(age: std::time::Duration) -> String {
+    let hours = age.as_secs() / 3_600;
+    match hours {
+        0 => "kept under an hour ago".to_owned(),
+        1 => "kept 1 hour ago".to_owned(),
+        2..48 => format!("kept {hours} hours ago"),
+        _ => format!("kept {} days ago", hours / 24),
+    }
+}
+
+/// A running keep, as the Map's bottom line and the Keep page say it: `keeping for offline: 340 of
+/// 2,480`.
+#[must_use]
+pub fn keep_progress(progress: crate::keep::Progress) -> String {
+    use crate::keep::Part;
+    let (on, of) = (thousands(u64::from(progress.on)), thousands(u64::from(progress.of)));
+    match progress.part {
+        Part::Starting => "keeping for offline: starting".to_owned(),
+        Part::Territories if progress.of == 0 => {
+            "keeping for offline: planning territories".to_owned()
+        }
+        Part::Territories => format!("keeping territories: {on} of {of}"),
+        Part::Streets => format!("keeping for offline: {on} of {of}"),
+    }
+}
+
+/// How a keep ended, as the Map's bottom line and the Keep page say it. A failure is worded by its
+/// kind (`crate::keep::territory_end`); the job logs the error's own words. Each fits the Map's
+/// bottom line between the scale bar and the zoom ticks, and one line of the Keep page.
+#[must_use]
+pub fn keep_ended(end: crate::keep::End) -> String {
+    use crate::keep::{End, Site};
+    match end {
+        End::Kept { tiles: Some(tiles), territories: true } => {
+            format!("kept for offline: {} and territories", tiles_worded(tiles))
+        }
+        End::Kept { tiles: Some(tiles), territories: false } => {
+            format!("kept for offline: {}", tiles_worded(tiles))
+        }
+        End::Kept { tiles: None, .. } => "kept for offline: territories".to_owned(),
+        End::Capped { tiles, of } => format!(
+            "kept {} of {} tiles; stopped at {} MB",
+            thousands(u64::from(tiles)),
+            thousands(u64::from(of)),
+            crate::keep::BYTE_CAP / 1_000_000
+        ),
+        End::Unreached => "keep stopped: no network".to_owned(),
+        End::KeyRefused => "keep stopped: key refused; check wartui.toml".to_owned(),
+        End::Refused(Site::Territories) => "keep stopped by WDGWars; try later".to_owned(),
+        End::Refused(Site::Streets) => "keep stopped by the map host; try later".to_owned(),
+        End::Unsaved => "keep not saved; check the Pager's free space".to_owned(),
+        End::Stopped => "keep stopped unexpectedly; try again".to_owned(),
+        End::Canceled => "keep canceled; kept streets unchanged".to_owned(),
+    }
+}
+
+/// `1 tile`, `2,480 tiles`.
+fn tiles_worded(tiles: u32) -> String {
+    if tiles == 1 { "1 tile".to_owned() } else { format!("{} tiles", thousands(u64::from(tiles))) }
+}
+
+/// `bytes` in decimal megabytes to one place: `31.2 MB`.
+fn megabytes(bytes: u64) -> String {
+    // Exact to a byte below 2^53, far past the Pager's storage.
+    format!("{:.1} MB", bytes as f64 / 1_000_000.0)
+}
 
 /// The territories' line while a fetch runs.
 pub const TERRITORY_FETCHING: &str = "fetching territories";

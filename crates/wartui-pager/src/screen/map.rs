@@ -38,8 +38,10 @@
 //! characters, in the small font above the zoom ticks, whenever anything of them is on the
 //! screen: their data's license asks for it.
 //!
-//! **The territories' line is the bottom one**, centered between the scale bar and the zoom
-//! ticks on a black plate, and only when there is something to say. The top line keeps its own.
+//! **The bottom line is the territories', or a keep for offline's**, centered between the scale bar
+//! and the zoom ticks on a black plate, and only when there is something to say. A keep's line
+//! (`crate::ui::UiState::keep_line`) wins: it runs for minutes and says its progress, while the
+//! territories' line comes back with the next fetch. The top line keeps its own.
 
 use pagerctl::Color;
 use wartui_core::trail::Heat;
@@ -73,22 +75,22 @@ pub fn draw_map(
     streets: &Streets,
     fonts: &Fonts,
 ) -> Frame {
-    draw_map_with(map, trail, territories, streets, &mut StreetTrim::default(), fonts)
+    draw_map_with(map, trail, (territories, streets), (&mut StreetTrim::default(), None), fonts)
 }
 
 /// [`draw_map`], with the streets' trim the last frame left in `trim`, which keeps it while the
-/// view holds and plans it again when not (`super::streets`).
+/// view holds and plans it again when not (`super::streets`), and `keep_line`, a keep for
+/// offline's bottom line (`crate::ui::UiState::keep_line`).
 #[must_use]
 pub fn draw_map_with(
     map: &MapScreen,
     trail: &Projected,
-    territories: &Overlay,
-    streets: &Streets,
-    trim: &mut StreetTrim,
+    (territories, streets): (&Overlay, &Streets),
+    (trim, keep_line): (&mut StreetTrim, Option<&str>),
     fonts: &Fonts,
 ) -> Frame {
     let mut canvas = Canvas { fonts, items: Vec::new() };
-    items(&mut canvas, map, trail, territories, streets, trim);
+    items(&mut canvas, map, trail, (territories, streets), trim, keep_line);
     Frame { items: canvas.items }
 }
 
@@ -97,9 +99,9 @@ pub(super) fn items(
     canvas: &mut Canvas<'_>,
     map: &MapScreen,
     trail: &Projected,
-    territories: &Overlay,
-    streets: &Streets,
+    (territories, streets): (&Overlay, &Streets),
     trim: &mut StreetTrim,
+    keep_line: Option<&str>,
 ) {
     let drawn = streets::streets(&map.camera, &streets.shown(&map.camera), trim);
     let attributed = !drawn.is_empty();
@@ -133,8 +135,9 @@ pub(super) fn items(
     if attributed {
         attribution(canvas, ticks_top);
     }
-    if let Some(said) = territories.said(&map.camera) {
-        bottom_line(canvas, wording::territory_line(said), scale_right, ticks_left);
+    let said = territories.said(&map.camera).map(wording::territory_line);
+    if let Some(line) = keep_line.or(said) {
+        bottom_line(canvas, line, scale_right, ticks_left);
     }
     if let Some(line) = wording::map_line(map) {
         let w = canvas.fonts.width(line, Fonts::SMALL);
@@ -240,7 +243,7 @@ fn y_of(y: i64) -> i32 {
     y.clamp(-2, i64::from(HEIGHT) + 2) as i32
 }
 
-/// The territories' `line`, centered between the scale bar's plate, which ends at `from`, and the
+/// The bottom `line`, centered between the scale bar's plate, which ends at `from`, and the
 /// zoom ticks', which start at `to`, on a black plate.
 fn bottom_line(canvas: &mut Canvas<'_>, line: &str, from: i32, to: i32) {
     let (from, to) = (from + 4, to - 4);
