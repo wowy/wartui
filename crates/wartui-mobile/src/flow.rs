@@ -54,9 +54,11 @@
 //!
 //! **`ForgetPairings` goes to the device held between captures only**, from `Idle` or `Summary`.
 //! Over Bluetooth the clear ends this phone's link, which would end a capture's. When the device
-//! drops the link after it ([`Event::Forgot`]), the flow closes it rather than let the transport
-//! reconnect: the phone would try its key, which the device no longer holds, and wait on a stale
-//! pairing with nothing to tap. Android offers an app no public way to remove its own pairing, so
+//! has dropped this phone for its pairing ([`Event::Forgot`]), the flow closes the link rather than
+//! let the transport reconnect: the phone would try its key, which the device no longer holds, and
+//! wait on a stale pairing with nothing to tap. `crate::app` feeds it only on evidence that the
+//! clear landed, never on a drop alone, which may be range: closing then would strand a phone whose
+//! pairing the device still keeps, its window closed. Android offers an app no public way to remove its own pairing, so
 //! the operator forgets the device in Bluetooth settings, then connects and pairs inside the
 //! window the clear left open, which stays open until a phone or computer pairs.
 //!

@@ -86,11 +86,22 @@
 //! the device takes a new pairing only inside its pairing window, which its detail says. Neither
 //! closing the link nor a capture's stop touches it.
 //!
-//! **FORGET ALL PAIRINGS is heard to its end on the link it was sent over.** Over Bluetooth the
-//! device drops this phone, and the flow closes the link (`flow`'s `//!`), so the problem is set
-//! from the clear before the close: forget the device in Bluetooth settings, then pair again. Over
-//! USB or the simulator the link stays, and the first status with no bond says it is done. A
-//! close, an open or a stage that leaves `Idle` and `Summary` stops listening for either.
+//! **FORGET ALL PAIRINGS is heard to its end on the link it was sent over, from a status newer than
+//! the send** (`device::Forgetting`). A status is newer when the device's uptime in it passes the
+//! one read before the send, so a snapshot taken before the clear says nothing of it.
+//!
+//! - Over Bluetooth the link closes only on evidence that the device dropped this phone's pairing:
+//!   a drop after a newer status read none, or a reconnect that met the phone's stale pairing
+//!   (`LinkFaultKind::StaleBond`). A drop alone may be range, with the clear never landed, and
+//!   closing on it would send the operator to forget a device that still keeps every pairing, with
+//!   its window closed. So such a drop is the transport's to reconnect, and a link that comes back
+//!   keeps listening. On evidence the problem is set before the flow closes the link
+//!   (`flow`'s `//!`): forget the device in Bluetooth settings, then pair again.
+//! - Over USB or the simulator the link stays. The first newer status that reads no pairing says
+//!   every pairing went. One that reads a pairing left is believed only from the second, since
+//!   the first may answer a poll the device ran before the clear.
+//!
+//! A close, an open or a stage that leaves `Idle` and `Summary` stops listening.
 //!
 //! **`ConnectUsb` lists the phone's ports before it changes anything.** The model carries no "a
 //! device is plugged in": whether one is, and whether the operator granted it, is the phone's to
@@ -215,7 +226,8 @@ use crate::captures::{
     UploadWhich,
 };
 use crate::device::{
-    self, Cause, ConnectModel, DeviceIntent, Remedy, UpdateOutcome, UpdateRunning, UpdateShown,
+    self, Cause, ConnectModel, DeviceIntent, Forgetting, Forgot, Remedy, Seen, UpdateOutcome,
+    UpdateRunning, UpdateShown,
 };
 use crate::flow::{self, At, Effect, Event, Refusal, Stage};
 use crate::intent::Intent;
@@ -757,9 +769,9 @@ struct Core {
     connecting_to: Option<String>,
     /// The pairing window the device last reported, and when.
     pairing_anchor: Option<(PairingShown, Instant)>,
-    /// FORGET ALL PAIRINGS was sent over this link, and its end not yet heard: over Bluetooth the
-    /// device's drop, over USB or the simulator a status with no bond.
-    forgetting: Option<LinkOver>,
+    /// FORGET ALL PAIRINGS was sent over this link, and its end not yet heard (the module's
+    /// `//!`).
+    forgetting: Option<Forgetting>,
     /// Whether the receiver's sky is on screen.
     sky: bool,
     /// The capture running, or the last one.
@@ -1477,9 +1489,16 @@ impl Core {
         }
         let was_up = self.view.as_ref().map(|view| view.link.up);
         let (up, awaiting) = (view.link.up, view.awaiting_fix);
-        let bonds = view.bridge_status.map(|status| status.bonds);
+        let seen = Seen {
+            up,
+            dropped: was_up == Some(true) && !up,
+            status: view.bridge_status.map(|status| (status.uptime_ms, status.bonds)),
+            stale_bond: view.faults.iter().any(|fault| {
+                matches!(fault, Fault::LinkDown(LinkFault { kind: LinkFaultKind::StaleBond, .. }))
+            }),
+        };
         self.view = Some(view);
-        if self.forgot(was_up, up, bonds).await {
+        if self.forgot(seen).await {
             return;
         }
         match (was_up, up) {
@@ -1700,32 +1719,43 @@ impl Core {
                     self.say(TextLine::new(wording::ENGINE_BUSY, Tone::Warning));
                 } else {
                     tracing::info!(?over, "forgetting every pairing the device keeps");
-                    self.forgetting = Some(over);
+                    let status = self.view.as_ref().and_then(|view| view.bridge_status);
+                    let sent = Forgetting::sent(over, status.map(|status| status.uptime_ms));
+                    self.forgetting = Some(sent);
                 }
             }
             _ => self.say(TextLine::new(wording::LINK_DOWN, Tone::Warning)),
         }
     }
 
-    /// How FORGET ALL PAIRINGS ended, as `snapshot` reads it with the link `was_up` and `up` and
-    /// the device holding `bonds`. Over Bluetooth the device drops this phone, and the flow closes
-    /// the link, leaving the problem that says to forget the device (`flow`'s `//!`). Over USB or
-    /// the simulator the first status with no bond says it is done.
-    async fn forgot(&mut self, was_up: Option<bool>, up: bool, bonds: Option<u8>) -> bool {
-        match self.forgetting {
-            Some(LinkOver::Bluetooth) if was_up == Some(true) && !up => {
+    /// Follow FORGET ALL PAIRINGS on what a snapshot showed, `seen` (the module's `//!`). True
+    /// when the device dropped this phone for its pairing and the flow closed the link, leaving the
+    /// problem that says to forget the device.
+    async fn forgot(&mut self, seen: Seen) -> bool {
+        let Some(forgetting) = self.forgetting else { return false };
+        match forgetting.heard(seen) {
+            Forgot::Waiting(forgetting) => {
+                self.forgetting = Some(forgetting);
+                false
+            }
+            Forgot::Dropped => {
                 self.forgetting = None;
-                tracing::info!("the device dropped the link after forgetting every pairing");
+                tracing::info!("the device dropped this phone after forgetting every pairing");
                 self.connect.problem = self.problem(Cause::ForgotAll);
                 self.feed(Event::Forgot).await;
                 true
             }
-            Some(LinkOver::Usb | LinkOver::Simulated) if bonds == Some(0) => {
+            Forgot::Forgotten => {
                 self.forgetting = None;
                 self.say(TextLine::new(wording::FORGOTTEN_ALL, Tone::Ok));
                 false
             }
-            Some(_) | None => false,
+            Forgot::NotForgotten => {
+                self.forgetting = None;
+                tracing::warn!("the device still keeps a pairing after forgetting every pairing");
+                self.say(TextLine::new(wording::NOT_FORGOTTEN, Tone::Warning));
+                false
+            }
         }
     }
 

@@ -442,27 +442,89 @@ async fn app_says_every_pairing_forgotten_when_forget_pairings_runs_over_simulat
     app.shutdown().await;
 }
 
-#[tokio::test(start_paused = true)]
-async fn app_closes_link_and_offers_forget_in_settings_when_device_drops_after_forget() {
-    // Over Bluetooth the device drops this phone once its pairing is gone. The transport would
-    // reconnect on the phone's stale key, so the app ends the link and says what to do.
-    let dir = tempfile::tempdir().expect("temp dir");
-    let radio = Forgetting::new(2);
-    let app = App::start(Deps { radio: Some(radio.clone()), ..deps(dir.path(), None) });
+/// An app linked over Bluetooth through `radio`, idle.
+async fn linked(dir: &Path, radio: &Arc<Forgetting>) -> App {
+    let app = App::start(Deps { radio: Some(radio.clone()), ..deps(dir, None) });
     app.send(Intent::Device(DeviceIntent::Connect { bridge: None })).expect("the app takes it");
     until(&app, |model| model.stage == Stage::Idle && model.link.up).await;
+    app
+}
 
-    app.send(Intent::Device(DeviceIntent::ForgetPairings)).expect("the app takes it");
-    // The task takes the intent before the paused clock moves.
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    radio.drop_link();
-    let model = until(&app, |model| model.stage == Stage::NoBridge).await.value;
-    let problem = model.device.connect.problem.expect("a problem");
+/// Waits until the device behind `app` has reported its status. The simulated device reports no
+/// pairing, so a status still on its way when the clear is sent, with none read before it, would
+/// read as the clear's.
+async fn reported(app: &App) {
+    until(app, |model| {
+        model.device.bridge.as_ref().is_some_and(|card| card.uptime.text != wording::UPTIME_UNKNOWN)
+    })
+    .await;
+}
+
+/// Asserts `model` is at no device, with the problem a forget-all leaves.
+fn left_to_forget(model: &AppModel, radio: &Forgetting) {
+    assert_eq!(model.stage, Stage::NoBridge);
+    let problem = model.device.connect.problem.as_ref().expect("a problem");
     assert_eq!(problem.line, TextLine::new(wording::FORGOT, Tone::Fault));
     assert_eq!(problem.detail, [TextLine::new(wording::FORGOT_ALL_DETAIL, Tone::Hint)]);
     assert_eq!(problem.remedy, Remedy::ForgetInSystemSettings);
     assert_eq!(problem.bridge, Some(radio.key()));
     assert_eq!(problem.over, Some(LinkOver::Bluetooth));
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_closes_link_and_offers_forget_in_settings_when_device_drops_after_reporting_none() {
+    // The simulated device reports no pairing in the status behind the clear, then drops this
+    // phone. The transport would reconnect on the phone's stale key, so the app ends the link.
+    let dir = tempfile::tempdir().expect("temp dir");
+    let radio = Forgetting::new(2);
+    let app = linked(dir.path(), &radio).await;
+
+    app.send(Intent::Device(DeviceIntent::ForgetPairings)).expect("the app takes it");
+    // Past a status poll, so a status newer than the send has arrived.
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    radio.drop_link();
+    let model = until(&app, |model| model.stage == Stage::NoBridge).await.value;
+    left_to_forget(&model, &radio);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_keeps_watch_when_link_drops_before_device_reports_pairings_cleared() {
+    // Out of range: the clear never lands, and the link drops. Closing would send the operator to
+    // forget a device that still keeps every pairing, so the transport reconnects.
+    let dir = tempfile::tempdir().expect("temp dir");
+    let radio = Forgetting::new(2);
+    let app = linked(dir.path(), &radio).await;
+    reported(&app).await;
+
+    radio.deafen();
+    app.send(Intent::Device(DeviceIntent::ForgetPairings)).expect("the app takes it");
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    radio.drop_link();
+    until(&app, |model| !model.link.up).await;
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    let model = app.model().value;
+    assert_eq!(model.stage, Stage::Idle);
+    assert_eq!(model.device.connect.problem, None);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_closes_link_and_offers_forget_in_settings_when_reconnect_meets_stale_pairing() {
+    // No status said the clear landed before the drop, but the reconnect meets the phone's stale
+    // pairing: the device dropped it.
+    let dir = tempfile::tempdir().expect("temp dir");
+    let radio = Forgetting::new(2);
+    let app = linked(dir.path(), &radio).await;
+    reported(&app).await;
+
+    radio.deafen();
+    app.send(Intent::Device(DeviceIntent::ForgetPairings)).expect("the app takes it");
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    radio.peer_forgot();
+    radio.drop_link();
+    let model = until(&app, |model| model.stage == Stage::NoBridge).await.value;
+    left_to_forget(&model, &radio);
     app.shutdown().await;
 }
 
@@ -471,9 +533,7 @@ async fn app_keeps_watch_when_bluetooth_link_drops_with_no_forget_sent() {
     // A drop with no clear behind it is range's, and the transport reconnects.
     let dir = tempfile::tempdir().expect("temp dir");
     let radio = Forgetting::new(2);
-    let app = App::start(Deps { radio: Some(radio.clone()), ..deps(dir.path(), None) });
-    app.send(Intent::Device(DeviceIntent::Connect { bridge: None })).expect("the app takes it");
-    until(&app, |model| model.stage == Stage::Idle && model.link.up).await;
+    let app = linked(dir.path(), &radio).await;
 
     radio.drop_link();
     let model = until(&app, |model| !model.link.up).await.value;
