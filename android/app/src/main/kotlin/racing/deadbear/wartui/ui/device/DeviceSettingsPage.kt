@@ -1,15 +1,23 @@
 package racing.deadbear.wartui.ui.device
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -20,13 +28,14 @@ import racing.deadbear.wartui.core.SettingsRow
 import racing.deadbear.wartui.core.TextLine
 import racing.deadbear.wartui.core.Tone
 import racing.deadbear.wartui.ui.StatusLine
+import racing.deadbear.wartui.ui.kit.ActionBar
 import racing.deadbear.wartui.ui.kit.BlockButton
-import racing.deadbear.wartui.ui.kit.PreviewFrame
 import racing.deadbear.wartui.ui.kit.StatusLine
 import racing.deadbear.wartui.ui.kit.TitledBox
 import racing.deadbear.wartui.ui.settings.ModelRow
 import racing.deadbear.wartui.ui.settings.previewLine
 import racing.deadbear.wartui.ui.settings.sampleRow
+import racing.deadbear.wartui.ui.theme.WartuiTheme
 import racing.deadbear.wartui.ui.kit.Tone as KitTone
 
 /** What the device settings page's taps call, each the ViewModel's action. */
@@ -49,8 +58,10 @@ data class DeviceSettingsActions(
  * the device's rows, its SD card and pairing outgrow a sheet, and a page scrolls.
  *
  * The device's rows are staged: a step changes nothing on the device until APPLY sends them all
- * and saves them, and DISCARD drops them. Each row's lock is the
- * model's, so a row reads why it takes no tap, with the link down or while an update runs.
+ * and saves them, and DISCARD drops them. The two float over the page's bottom while a row is
+ * staged, and only then, so neither waits below the fold unseen; leaving the page discards, which
+ * the ViewModel does. Each row's lock is the model's, so a row reads why it takes no tap, with the
+ * link down or while an update runs.
  * FORMAT SD CARD asks first, and its confirmation is drawn over the page.
  *
  * Where the model does not offer pairing, a hint takes ALLOW A NEW PAIRING's place. Over Bluetooth
@@ -67,54 +78,53 @@ fun DeviceSettingsPage(
     actions: DeviceSettingsActions,
     modifier: Modifier = Modifier,
 ) {
-    Column(
-        modifier =
-            modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        TitledBox(title = stringResource(R.string.device_settings_title), modifier = Modifier.fillMaxWidth()) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                settings.rows.forEach { ModelRow(it, actions.onNudge, actions.onToggle) }
-                settings.sd?.let { StatusLine(it, maxLines = Int.MAX_VALUE) }
-                if (settings.canFormatSd) {
-                    BlockButton(
-                        text = stringResource(R.string.settings_format_sd),
-                        onClick = actions.onFormatSd,
-                        modifier = Modifier.padding(top = 8.dp),
-                        destructive = true,
-                    )
+    // The bar's height as last laid out, so the page's end scrolls clear of it.
+    var barHeight by remember { mutableIntStateOf(0) }
+    val clearance = if (settings.dirty) with(LocalDensity.current) { barHeight.toDp() } else 0.dp
+    Box(modifier = modifier.fillMaxSize()) {
+        Column(
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp)
+                    .padding(bottom = clearance),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            TitledBox(title = stringResource(R.string.device_settings_title), modifier = Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    settings.rows.forEach { ModelRow(it, actions.onNudge, actions.onToggle) }
+                    settings.sd?.let { StatusLine(it, maxLines = Int.MAX_VALUE) }
+                    if (settings.canFormatSd) {
+                        BlockButton(
+                            text = stringResource(R.string.settings_format_sd),
+                            onClick = actions.onFormatSd,
+                            modifier = Modifier.padding(top = 8.dp),
+                            destructive = true,
+                        )
+                    }
                 }
             }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            BlockButton(
-                text = stringResource(R.string.settings_apply),
-                onClick = actions.onApply,
-                modifier = Modifier.weight(1f),
-                enabled = settings.dirty,
-            )
-            BlockButton(
-                text = stringResource(R.string.settings_discard),
-                onClick = actions.onDiscard,
-                modifier = Modifier.weight(1f),
-                enabled = settings.dirty,
-            )
-        }
-        TitledBox(title = stringResource(R.string.device_pairing_title), modifier = Modifier.fillMaxWidth()) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                StatusLine(stringResource(R.string.device_bonds, settings.bonds.toInt(), settings.bondsMax.toInt()), KitTone.Text)
-                if (settings.pairingOffered) {
-                    PairingAction(settings, actions.onAllowPairing)
-                } else {
-                    StatusLine(stringResource(R.string.device_pairing_power_cycle), KitTone.Hint, maxLines = Int.MAX_VALUE)
+            TitledBox(title = stringResource(R.string.device_pairing_title), modifier = Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    StatusLine(stringResource(R.string.device_bonds, settings.bonds.toInt(), settings.bondsMax.toInt()), KitTone.Text)
+                    if (settings.pairingOffered) {
+                        PairingAction(settings, actions.onAllowPairing)
+                    } else {
+                        StatusLine(stringResource(R.string.device_pairing_power_cycle), KitTone.Hint, maxLines = Int.MAX_VALUE)
+                    }
+                    ForgetAction(settings.forgetLock, actions.onForgetPairings)
                 }
-                ForgetAction(settings.forgetLock, actions.onForgetPairings)
             }
+            BlockButton(text = stringResource(R.string.settings_back), onClick = actions.onBack)
         }
-        BlockButton(text = stringResource(R.string.settings_back), onClick = actions.onBack)
+        ActionBar(
+            visible = settings.dirty,
+            modifier = Modifier.align(Alignment.BottomCenter).onSizeChanged { barHeight = it.height },
+        ) {
+            BlockButton(text = stringResource(R.string.settings_apply), onClick = actions.onApply, modifier = Modifier.weight(1f))
+            BlockButton(text = stringResource(R.string.settings_discard), onClick = actions.onDiscard, modifier = Modifier.weight(1f))
+        }
     }
 }
 
@@ -210,9 +220,30 @@ internal val SamplePage =
         forgetLock = null,
     )
 
+/** The page edge to edge, as the tab draws it, so the bar spans the screen. */
 @Composable
 private fun PagePreview(settings: DeviceSettingsShown) {
-    PreviewFrame { DeviceSettingsPage(settings = settings, actions = NoPageActions) }
+    WartuiTheme {
+        DeviceSettingsPage(
+            settings = settings,
+            actions = NoPageActions,
+            modifier = Modifier.background(WartuiTheme.colors.ground),
+        )
+    }
+}
+
+/** Nothing staged, on a phone's screen: no bar. */
+@Preview(widthDp = 411, heightDp = 891)
+@Composable
+private fun DeviceSettingsPageCleanPreview() {
+    PagePreview(SamplePage.copy(dirty = false))
+}
+
+/** A row staged, on a phone's screen: APPLY and DISCARD float over the rows the page scrolls. */
+@Preview(widthDp = 411, heightDp = 891)
+@Composable
+private fun DeviceSettingsPageDirtyPhonePreview() {
+    PagePreview(SamplePage)
 }
 
 // Tall enough for the whole page, which scrolls on a phone.

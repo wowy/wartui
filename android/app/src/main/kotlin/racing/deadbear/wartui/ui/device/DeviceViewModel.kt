@@ -56,10 +56,14 @@ import racing.deadbear.wartui.platform.usb.UsbState
  * forbids. FORGET ALL PAIRINGS' confirmation is a sheet over the page, which stays open under it.
  *
  * The page's rows are the device's settings, which the core stages ([nudge], [toggle]) until
- * [applySettings] or [discardSettings]. A tap the model would refuse, a step on a locked row, past
- * the end of its range or on a phone's row, sends nothing. FORMAT SD CARD is the model's
- * confirmation, not this ViewModel's: [formatSd] asks the core, which holds the question and its
- * ticket, and [confirmFormat] reads the ticket at the moment of the yes.
+ * [applySettings] or [discardSettings]. Leaving the page with BACK or the phone's back gesture
+ * ([closeSettings]) discards them: the operator left without APPLY, and rows left staged would
+ * surprise them on the next visit, ready for an APPLY meant for another row. The page closing
+ * because the card went sends nothing, since the core drops the staged rows itself. A tap the
+ * model would refuse, a step on a locked row, past the end of its range or on a phone's row, sends
+ * nothing. FORMAT SD CARD is the model's confirmation, not this ViewModel's: [formatSd] asks the
+ * core, which holds the question and its ticket, and [confirmFormat] reads the ticket at the
+ * moment of the yes.
  *
  * Only an operator's action asks for a permission. FIND DEVICES, a tap on a device and a retry
  * ask for Bluetooth through [bluetooth] while it was never asked, after a message saying why, then
@@ -237,7 +241,9 @@ class DeviceViewModel(
         if (model.stage.linked() && model.device.bridge != null) local.update { it.copy(settingsOpen = true) }
     }
 
+    /** BACK, or the phone's back gesture: leaving the page discards what it staged. */
     fun closeSettings() {
+        if (core.models.value.settings.dirty) sendSettings(SettingsIntent.Discard)
         local.update { it.copy(settingsOpen = false) }
     }
 

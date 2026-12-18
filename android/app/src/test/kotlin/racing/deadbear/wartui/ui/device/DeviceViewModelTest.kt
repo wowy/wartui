@@ -173,7 +173,7 @@ class DeviceViewModelTest {
 
     private val fan = rowCard(SettingsRow.FAN)
 
-    private val formatAsked = Confirm(ticket = 7UL, line = TextLine("everything on the 29.7 GB card is erased", Tone.WARNING))
+    private val formatAsked = Confirm(ticket = 7UL, line = TextLine("erase everything on the 29.7 GB card?", Tone.WARNING))
 
     private fun DeviceViewModel.connectedState() = assertInstanceOf(DeviceUiState.Connected::class.java, uiState.value)
 
@@ -519,7 +519,7 @@ class DeviceViewModelTest {
         }
 
     @Test
-    fun `device view model sends nothing when settings open or close`() =
+    fun `device view model sends nothing when settings open or close with nothing staged`() =
         runTest(dispatcher) {
             val device = viewModel(connected(deviceModel(bridge = bridgeCard())))
 
@@ -527,6 +527,35 @@ class DeviceViewModelTest {
             device.closeSettings()
             advanceUntilIdle()
 
+            verify(core, never()).send(any())
+        }
+
+    @Test
+    fun `device view model discards and closes settings when back is tapped with rows staged`() =
+        runTest(dispatcher) {
+            val staged = settingsModel(rows = listOf(fan), dirty = true)
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard()), settings = staged))
+            settingsOf(device)
+
+            device.closeSettings()
+            advanceUntilIdle()
+
+            assertNull(device.connectedState().settings)
+            verify(core, times(1)).send(WartuiIntent.Settings(SettingsIntent.Discard))
+            verify(core, times(1)).send(any())
+        }
+
+    @Test
+    fun `device view model sends nothing when settings close because card goes with rows staged`() =
+        runTest(dispatcher) {
+            val staged = settingsModel(rows = listOf(fan), dirty = true)
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard()), settings = staged))
+            settingsOf(device)
+
+            models.value = connected(deviceModel(bridge = null), settings = staged)
+            advanceUntilIdle()
+
+            assertNull(device.connectedState().settings)
             verify(core, never()).send(any())
         }
 

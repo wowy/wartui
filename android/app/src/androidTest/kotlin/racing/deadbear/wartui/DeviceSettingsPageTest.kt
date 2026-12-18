@@ -1,12 +1,19 @@
 package racing.deadbear.wartui
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
 import androidx.test.espresso.Espresso
 import androidx.test.platform.app.InstrumentationRegistry
 import de.mannodermaus.junit5.compose.createComposeExtension
@@ -28,8 +35,9 @@ import racing.deadbear.wartui.ui.theme.WartuiTheme
 
 /**
  * The device settings page and the Settings tab on ART, each composed alone from a sample state:
- * the device's rows and its pairing on the page, BACK and the system back gesture leaving it, and
- * the Settings tab holding only the way there. The rows' values are sample text.
+ * the device's rows and its pairing on the page, APPLY and DISCARD floating over it only while a
+ * row is staged, BACK and the system back gesture leaving it, and the Settings tab holding only the
+ * way there. The rows' values are sample text.
  */
 @OptIn(ExperimentalTestApi::class)
 class DeviceSettingsPageTest {
@@ -55,11 +63,75 @@ class DeviceSettingsPageTest {
         }
 
     @Test
-    fun `device settings page calls back when back is tapped`() =
+    fun `device settings page shows no apply or discard when nothing is staged`() =
+        compose.use {
+            setContent { WartuiTheme { DeviceSettingsPage(settings = SamplePage.copy(dirty = false), actions = NoPageActions) } }
+
+            onAllNodesWithText(context.getString(R.string.settings_apply)).assertCountEquals(0)
+            onAllNodesWithText(context.getString(R.string.settings_discard)).assertCountEquals(0)
+        }
+
+    @Test
+    fun `device settings page shows apply and discard in view when a row is staged`() =
+        compose.use {
+            setContent { WartuiTheme { DeviceSettingsPage(settings = SamplePage, actions = NoPageActions) } }
+
+            // In view as the page opens, with no scroll: the bar floats over the page's bottom.
+            onNodeWithText(context.getString(R.string.settings_apply)).assertIsDisplayed()
+            onNodeWithText(context.getString(R.string.settings_discard)).assertIsDisplayed()
+        }
+
+    @Test
+    fun `device settings page hides apply and discard when staged rows are settled`() =
+        compose.use {
+            var page by mutableStateOf(SamplePage)
+            setContent { WartuiTheme { DeviceSettingsPage(settings = page, actions = NoPageActions) } }
+            onNodeWithText(context.getString(R.string.settings_apply)).assertIsDisplayed()
+
+            page = SamplePage.copy(dirty = false)
+
+            onAllNodesWithText(context.getString(R.string.settings_apply)).assertCountEquals(0)
+            onAllNodesWithText(context.getString(R.string.settings_discard)).assertCountEquals(0)
+        }
+
+    @Test
+    fun `device settings page calls apply and discard when tapped`() =
+        compose.use {
+            var applied = 0
+            var discarded = 0
+            val actions = NoPageActions.copy(onApply = { applied++ }, onDiscard = { discarded++ })
+            setContent { WartuiTheme { DeviceSettingsPage(settings = SamplePage, actions = actions) } }
+
+            onNodeWithText(context.getString(R.string.settings_apply)).performClick()
+            onNodeWithText(context.getString(R.string.settings_discard)).performClick()
+
+            runOnIdle { assertEquals(1 to 1, applied to discarded) }
+        }
+
+    @Test
+    fun `device settings page scrolls back clear of apply and discard when a row is staged`() =
         compose.use {
             var backs = 0
             setContent {
                 WartuiTheme { DeviceSettingsPage(settings = SamplePage, actions = NoPageActions.copy(onBack = { backs++ })) }
+            }
+
+            // The page's end pads past the bar, so a swipe to the end leaves BACK above it.
+            onNodeWithText(context.getString(R.string.settings_back)).performScrollTo()
+            onRoot().performTouchInput { swipeUp(startY = centerY, endY = top) }
+            onNodeWithText(context.getString(R.string.settings_back)).performClick()
+
+            runOnIdle { assertEquals(1, backs) }
+        }
+
+    @Test
+    fun `device settings page calls back when back is tapped`() =
+        compose.use {
+            var backs = 0
+            setContent {
+                WartuiTheme {
+                    DeviceSettingsPage(settings = SamplePage.copy(dirty = false), actions = NoPageActions.copy(onBack = { backs++ }))
+                }
             }
 
             onNodeWithText(context.getString(R.string.settings_back)).performScrollTo().performClick()

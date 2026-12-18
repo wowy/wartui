@@ -1129,7 +1129,7 @@ private fun DeviceSettingsOpenPreview() {
 private fun DeviceSettingsFormatConfirmPreview() {
     DevicePreview(
         SampleConnected.copy(
-            settings = SamplePage.copy(formatConfirm = line("everything on the 29.7 GB card is erased", CoreTone.WARNING)),
+            settings = SamplePage.copy(formatConfirm = line("erase everything on the 29.7 GB card?", CoreTone.WARNING)),
         ),
     )
 }

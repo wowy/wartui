@@ -102,6 +102,10 @@ fun Gallery(modifier: Modifier = Modifier) {
             )
             Wordmark(Mark.DeadBearRacing)
         }
+        ActionBar(visible = true) {
+            BlockButton(text = "Apply", onClick = {}, modifier = Modifier.weight(1f))
+            BlockButton(text = "Discard", onClick = {}, modifier = Modifier.weight(1f))
+        }
         TabBar(selected = tab, onSelect = { tab = it })
     }
 }
