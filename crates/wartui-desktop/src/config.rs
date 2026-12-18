@@ -396,6 +396,7 @@ mod tests {
             pager: Pager {
                 screen: Some(PagerScreen::AwakeDimmed),
                 territories: Some(false),
+                streets: Some(false),
                 wifi: Some(PagerWifiMode::SixGhzOnly),
             },
             api_keys: ApiKeys {

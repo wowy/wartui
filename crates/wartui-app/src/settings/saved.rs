@@ -102,6 +102,9 @@ pub struct SettingsEdit {
     /// Whether the Pager's map shows WDGWars territories, from the Pager app, or `None` to keep
     /// what is stored, as [`Self::pager_screen`].
     pub pager_territories: Option<bool>,
+    /// Whether the Pager's map draws streets, from the Pager app, or `None` to keep what is
+    /// stored, as [`Self::pager_screen`].
+    pub pager_streets: Option<bool>,
     /// What a capture takes from the Pager's own Wi-Fi radio, from the Pager app, or `None` to keep
     /// what is stored: no other front end has a row for it.
     pub pager_wifi: Option<PagerWifiMode>,
@@ -253,9 +256,9 @@ impl Settings {
         self.write(pending?)
     }
 
-    /// Save the Pager's `screen`, `territories` and `wifi` rows as `[pager]`, over the settings as
-    /// last saved. Nothing else changes. An unmoved key keeps its stored spelling, as an apply's
-    /// does.
+    /// Save the Pager's `screen`, `territories`, `streets` and `wifi` rows as `[pager]`, over the
+    /// settings as last saved. Nothing else changes. An unmoved key keeps its stored spelling, as
+    /// an apply's does.
     ///
     /// # Errors
     /// Why nothing was saved.
@@ -263,14 +266,16 @@ impl Settings {
         &self,
         screen: PagerScreen,
         territories: bool,
+        streets: bool,
         wifi: PagerWifiMode,
     ) -> Result<String, SaveError> {
         let _saving = self.saving();
         let pending = {
             let state = self.lock();
             let mut written = state.saved.clone();
-            let (screen, territories, wifi) = (Some(screen), Some(territories), Some(wifi));
-            written.pager = pager_written(&state.saved.pager, screen, territories, wifi);
+            let saved = &state.saved.pager;
+            let (screen, wifi) = (Some(screen), Some(wifi));
+            written.pager = pager_written(saved, screen, Some(territories), Some(streets), wifi);
             state.prepare(written)
         };
         self.write(pending?)
@@ -473,6 +478,7 @@ impl State {
                 &self.saved.pager,
                 edit.pager_screen,
                 edit.pager_territories,
+                edit.pager_streets,
                 edit.pager_wifi,
             ),
             api_keys: edit.api_keys.trimmed(),
@@ -524,12 +530,14 @@ const fn wait_for_fix_key(wait: bool) -> Option<bool> {
     if wait { None } else { Some(false) }
 }
 
-/// `[pager]` as written for `screen`, `territories` and `wifi` over `saved`: `None`, or a value
-/// equal to the saved one, keeps the saved key's spelling, and only a moved key is rewritten.
+/// `[pager]` as written for `screen`, `territories`, `streets` and `wifi` over `saved`: `None`, or
+/// a value equal to the saved one, keeps the saved key's spelling, and only a moved key is
+/// rewritten.
 fn pager_written(
     saved: &Pager,
     screen: Option<PagerScreen>,
     territories: Option<bool>,
+    streets: Option<bool>,
     wifi: Option<PagerWifiMode>,
 ) -> Pager {
     let screen = match screen {
@@ -537,14 +545,18 @@ fn pager_written(
         _ => saved.screen,
     };
     let territories = match territories {
-        Some(on) if on != saved.territories() => pager_territories_key(on),
+        Some(on) if on != saved.territories() => pager_on_key(on),
         _ => saved.territories,
+    };
+    let streets = match streets {
+        Some(on) if on != saved.streets() => pager_on_key(on),
+        _ => saved.streets,
     };
     let wifi = match wifi {
         Some(mode) if mode != saved.wifi() => pager_wifi_key(mode),
         _ => saved.wifi,
     };
-    Pager { screen, territories, wifi }
+    Pager { screen, territories, streets, wifi }
 }
 
 /// `[pager] screen` as written for `screen`: absent for the Pager's own behavior.
@@ -555,8 +567,8 @@ const fn pager_screen_key(screen: PagerScreen) -> Option<PagerScreen> {
     }
 }
 
-/// `[pager] territories` as written for `on`: absent for on, the default.
-const fn pager_territories_key(on: bool) -> Option<bool> {
+/// `[pager] territories` or `[pager] streets` as written for `on`: absent for on, the default.
+const fn pager_on_key(on: bool) -> Option<bool> {
     if on { None } else { Some(false) }
 }
 

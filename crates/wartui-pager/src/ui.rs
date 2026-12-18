@@ -64,12 +64,12 @@
 //! WiFi capture, below the link, so one A starts a capture.
 //!
 //! On Settings, up and down move between rows and left and right step the row, as
-//! `wartui_app::settings::form::Form::step` does. The first three rows, `screen`, `territories` and
-//! `Pager Wi-Fi`, are the Pager's alone and so are no rows of the shared form: the screen holds
-//! their edited values. [`UiState::pager_screen`] and [`UiState::pager_territories`] hold the ones
-//! in force, which `crate::steer` moves once an apply goes through; a Map reads `territories` as
-//! it opens. `Pager Wi-Fi` is in force from the next capture's start, which reads it from the saved
-//! settings.
+//! `wartui_app::settings::form::Form::step` does. The first four rows, `screen`, `territories`,
+//! `streets` and `Pager Wi-Fi`, are the Pager's alone and so are no rows of the shared form: the
+//! screen holds their edited values. [`UiState::pager_screen`], [`UiState::pager_territories`] and
+//! [`UiState::pager_streets`] hold the ones in force, which `crate::steer` moves once an apply goes
+//! through; a Map reads `territories` as it opens, and the loop follows `streets` at once.
+//! `Pager Wi-Fi` is in force from the next capture's start, which reads it from the saved settings.
 //!
 //! **A notice too long for Home's lines opens as a page of its own** ([`Screen::HomeNotice`]), so
 //! its remedy is read rather than cut with `...`. Home holds 8 items over Bluetooth, which leave a
@@ -81,9 +81,9 @@
 //!
 //! **Home's Settings opens only the Pager's own rows** ([`settings_rows`]), since every other row
 //! needs a connected device. Both screens step a row with the same code. A from Home asks the
-//! loop to save the three rows ([`Effect::SaveOwnSettings`]): with no device to tell,
-//! `crate::steer::save_own` saves them and puts `screen` and `territories` in force, by the rules
-//! an apply follows.
+//! loop to save the four rows ([`Effect::SaveOwnSettings`]): with no device to tell,
+//! `crate::steer::save_own` saves them and puts `screen`, `territories` and `streets` in force, by
+//! the rules an apply follows.
 //!
 //! The GPS screen asks the session for the receiver's sky as it opens and stops asking as it closes
 //! ([`Effect::ShowSky`]), as the terminal's GPS modal does.
@@ -215,6 +215,8 @@ pub enum Screen {
         screen: PagerScreen,
         /// The `territories` row: whether the map shows WDGWars territories once applied.
         territories: bool,
+        /// The `streets` row: whether the map draws streets once applied.
+        streets: bool,
         /// The `Pager Wi-Fi` row: what the next capture takes from the Pager's own Wi-Fi radio.
         wifi: PagerWifiMode,
         /// The rows every front end has, or `None` when opened from Home: then only the Pager's own
@@ -647,6 +649,8 @@ pub enum SettingsRow {
     Screen,
     /// Whether the Pager's map shows WDGWars territories, which no other front end has.
     Territories,
+    /// Whether the Pager's map draws streets, which no other front end has.
+    Streets,
     /// What the next capture takes from the Pager's own Wi-Fi radio, which no other front end has.
     Wifi,
     /// A row of the form every front end shares.
@@ -655,9 +659,10 @@ pub enum SettingsRow {
 
 /// The settings screen's rows, in order: the Pager's own first. The API keys and the excluded
 /// SSIDs are not shown: the form carries them through from its seed.
-pub const ROWS: [SettingsRow; 13] = [
+pub const ROWS: [SettingsRow; 14] = [
     SettingsRow::Screen,
     SettingsRow::Territories,
+    SettingsRow::Streets,
     SettingsRow::Wifi,
     SettingsRow::Shared(Row::Pool),
     SettingsRow::Shared(Row::Planner),
@@ -672,7 +677,7 @@ pub const ROWS: [SettingsRow; 13] = [
 ];
 
 /// How many of [`ROWS`] are the Pager's own, the first ones: all Home's Settings shows.
-pub const OWN_ROWS: usize = 3;
+pub const OWN_ROWS: usize = 4;
 
 /// The settings screen's rows: every one of [`ROWS`] with a `device` connected, else the Pager's
 /// own.
@@ -755,6 +760,8 @@ pub struct UiState {
     pub pager_screen: PagerScreen,
     /// Whether the map shows WDGWars territories now, while a WDGWars key is set.
     pub pager_territories: bool,
+    /// Whether the map draws streets now.
+    pub pager_streets: bool,
     /// The receiver's fix rate as of the last snapshot, for the GPS screen: read beside the view,
     /// which a phone's binding mirrors.
     pub rate: Option<RateShown>,
@@ -793,6 +800,7 @@ impl UiState {
             power_shown: None,
             pager_screen: PagerScreen::Normal,
             pager_territories: true,
+            pager_streets: true,
             rate: None,
             hold: None,
             followed: None,
@@ -1173,7 +1181,7 @@ impl UiState {
                 return redraw_if(changed);
             }
             (
-                Screen::Settings { screen, territories, wifi, form, cursor },
+                Screen::Settings { screen, territories, streets, wifi, form, cursor },
                 Buttons::LEFT | Buttons::RIGHT,
             ) => {
                 let next = button == Buttons::RIGHT;
@@ -1184,6 +1192,10 @@ impl UiState {
                     }
                     Some(SettingsRow::Territories) => {
                         *territories = !*territories;
+                        return Effect::Redraw;
+                    }
+                    Some(SettingsRow::Streets) => {
+                        *streets = !*streets;
                         return Effect::Redraw;
                     }
                     Some(SettingsRow::Wifi) => {

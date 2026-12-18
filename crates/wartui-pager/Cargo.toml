@@ -16,13 +16,18 @@ name = "wartui-pager"
 path = "src/main.rs"
 
 [dependencies]
+# The map's street tiles, kept gzipped on disk; the backend `wartui-app` builds, so the lockfile
+# holds one copy.
+flate2 = { version = "1.1.10", default-features = false, features = ["runtime_detection", "zlib-rs"] }
 jiff = { version = "1.1.1", default-features = false, features = ["std"] }
 pagerctl = "0.1.3"
-# The `pineapple` daemon's recon, read as JSON (`src/source.rs`).
+# The `pineapple` daemon's recon (`src/source.rs`) and the street tiles' TileJSON, read as JSON.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.151"
 tokio = { version = "1.53.1", features = ["macros", "rt-multi-thread", "sync", "time"] }
 tracing = "0.1.44"
+# The street tiles' requests, on `wartui_app::agent`, whose features `wartui-app` sets.
+ureq = { version = "3.4.2", default-features = false }
 wartui-app = { path = "../wartui-app" }
 wartui-bridge = { path = "../wartui-bridge" }
 wartui-central = { path = "../wartui-central" }
@@ -44,4 +49,7 @@ futures-util = "0.3.34"
 png = "0.18.1"
 tempfile = "3.27.0"
 tokio = { version = "1.53.1", features = ["test-util"] }
+# The street fetch's log line, read through the log file's own layer.
+tracing-log = "0.2"
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["registry"] }
 wartui-app = { path = "../wartui-app", features = ["testing"] }

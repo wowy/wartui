@@ -39,6 +39,8 @@ pub mod view;
 pub mod watch;
 pub mod zone;
 
+pub use http::agent;
+
 /// What every request wartui sends names itself as: the app and the release that built it,
 /// and nothing about the device, the operating system or the operator.
 pub(crate) const USER_AGENT: &str = concat!("wartui/", env!("CARGO_PKG_VERSION"));

@@ -13,10 +13,11 @@ use wartui_app::upload::testing::serve_sequence;
 use wartui_core::trail::TrailPoint;
 use wartui_pager::fonts::Fonts;
 use wartui_pager::map::{
-    Camera, OUTLINE_ZOOM, Pan, Projected, TERRITORY_ITEMS, World, ZOOMS, grids, outlines,
-    territory_cap,
+    Camera, DIM_FILL_PERCENT, DIM_FILL_ZOOM, FILL_PERCENT, OUTLINE_ZOOM, Pan, Projected,
+    TERRITORY_ITEMS, World, ZOOMS, fill_percent, grids, outlines, territory_cap,
 };
 use wartui_pager::screen::{self, Frame, HEIGHT, Item, WIDTH};
+use wartui_pager::streets::Streets;
 use wartui_pager::territory::{
     Cells, Fetch, FetchAsk, Overlay, Patch, ReadAsk, Said, fetch, key, read,
 };
@@ -59,7 +60,7 @@ fn cache(cells: &[(i32, i32, u32)]) -> (tempfile::TempDir, std::path::PathBuf) {
 /// `map` drawn over `overlay`, with no trail.
 fn drawn(map: &MapScreen, overlay: &Overlay) -> Frame {
     let fonts = Fonts::load().expect("the atlas");
-    screen::draw_map(map, &Projected::default(), overlay, &fonts)
+    screen::draw_map(map, &Projected::default(), overlay, &Streets::new(false), &fonts)
 }
 
 /// Each fill's color.
@@ -74,9 +75,9 @@ fn fill_colors(frame: &Frame) -> Vec<Color> {
         .collect()
 }
 
-/// `rgb` with each channel scaled by `tenths` tenths, as the map dims a gang's color.
-fn dimmed(rgb: u32, tenths: u32) -> Color {
-    let scale = |shift: u32| (((rgb >> shift) & 0xFF) * tenths / 10) as u8;
+/// `rgb` with each channel scaled by `percent` hundredths, as the map dims a gang's color.
+fn dimmed(rgb: u32, percent: u32) -> Color {
+    let scale = |shift: u32| (((rgb >> shift) & 0xFF) * percent / 100) as u8;
     Color::rgb(scale(16), scale(8), scale(0))
 }
 
@@ -273,7 +274,7 @@ fn territory_read_refuses_when_cells_pass_the_cap() {
     assert_eq!(overlay.said(&camera(9)), Some(Said::TooMany));
     // Nothing is drawn but the line.
     let frame = drawn(&live(9), &overlay);
-    let gang = dimmed(GANGS[0].1, 5);
+    let gang = dimmed(GANGS[0].1, fill_percent(9));
     assert!(!fill_colors(&frame).contains(&gang));
 }
 
@@ -321,8 +322,8 @@ fn territory_map_draws_fills_alone_when_zoom_is_9_or_10() {
         let frame = drawn(&live(zoom), &overlay);
         let colors = fill_colors(&frame);
         for (_, rgb) in GANGS {
-            assert!(colors.contains(&dimmed(rgb, 5)), "{zoom}: each gang's fill");
-            assert!(!colors.contains(&dimmed(rgb, 9)), "{zoom}: no outline");
+            assert!(colors.contains(&dimmed(rgb, fill_percent(zoom))), "{zoom}: each gang's fill");
+            assert!(!colors.contains(&dimmed(rgb, 90)), "{zoom}: no outline");
         }
         assert!(!colors.contains(&GRID), "{zoom}: no grid");
         assert!(frame.items.iter().all(inside), "{zoom}: every item on screen");
@@ -336,11 +337,32 @@ fn territory_map_draws_outlines_and_grid_when_zoom_is_11_or_closer() {
         let overlay = overlay_read(&path, &camera(zoom));
         let frame = drawn(&live(zoom), &overlay);
         let colors = fill_colors(&frame);
-        assert!(GANGS.iter().any(|&(_, rgb)| colors.contains(&dimmed(rgb, 5))), "{zoom}: fills");
-        assert!(GANGS.iter().any(|&(_, rgb)| colors.contains(&dimmed(rgb, 9))), "{zoom}: edges");
+        let fill = fill_percent(zoom);
+        assert!(GANGS.iter().any(|&(_, rgb)| colors.contains(&dimmed(rgb, fill))), "{zoom}: fills");
+        assert!(GANGS.iter().any(|&(_, rgb)| colors.contains(&dimmed(rgb, 90))), "{zoom}: edges");
         assert_eq!(colors.contains(&GRID), grids(zoom), "{zoom}: grid");
         assert!(frame.items.iter().all(inside), "{zoom}: every item on screen");
     }
+}
+
+#[test]
+fn territory_map_dims_fills_when_zoom_is_closest() {
+    let (_dir, path) = cache(&territory_cells());
+    for zoom in ZOOMS {
+        let overlay = overlay_read(&path, &camera(zoom));
+        let colors = fill_colors(&drawn(&live(zoom), &overlay));
+        let has =
+            |percent: u32| GANGS.iter().any(|&(_, rgb)| colors.contains(&dimmed(rgb, percent)));
+        // Half brightness out to zoom 12; dimmer where a cell fills most of the screen.
+        let (shown, not) = if zoom >= DIM_FILL_ZOOM {
+            (DIM_FILL_PERCENT, FILL_PERCENT)
+        } else {
+            (FILL_PERCENT, DIM_FILL_PERCENT)
+        };
+        assert!(has(shown), "{zoom}: fills at {shown}");
+        assert!(!has(not), "{zoom}: no fill at {not}");
+    }
+    assert_eq!((FILL_PERCENT, DIM_FILL_PERCENT, DIM_FILL_ZOOM), (50, 35, 13));
 }
 
 #[test]
@@ -351,7 +373,7 @@ fn territory_map_draws_under_the_position_when_both_show() {
     let colors = fill_colors(&frame);
     let last_cell = colors
         .iter()
-        .rposition(|color| GANGS.iter().any(|&(_, rgb)| *color == dimmed(rgb, 5)))
+        .rposition(|color| GANGS.iter().any(|&(_, rgb)| *color == dimmed(rgb, fill_percent(12))))
         .expect("a fill");
     let here = colors.iter().position(|&color| color == screen::palette::HERE).expect("here");
     assert!(last_cell < here);

@@ -6,28 +6,37 @@
 //! trail skips any step under a pixel, carried across the segments that join, and every line is
 //! clipped to the screen here: pagerctl walks
 //! each pixel of a line, those off the screen included. A segment is two lines a pixel apart, in
-//! its heat's color, as the phone colors it.
+//! its heat's color, as the phone colors it, over a black casing of a line each side, so it reads
+//! over white roads and a gang's fill. The whole trail's casing is drawn before any of its color,
+//! so one segment's casing never cuts the segment before it.
 //!
 //! **A trail that stays within a pixel still shows.** A capture taken at a desk, or a car parked,
 //! puts every point within a few meters, under a pixel even at the closest zoom, so no step draws
 //! a line. A run of joined segments that ends with no line drawn leaves one 2×2 block in its heat's
 //! color at its last point: one item per run, not per point.
 //!
-//! **The position is drawn after the trail**, a small disk with no ring, so the trail's end stays
-//! in sight under it. A finished capture's map marks where the drive ended the same way, in a color
+//! **The position is drawn after the trail**, a small disk on a black one a pixel wider, so the
+//! trail's end stays in sight under it and the dot reads on a white road. A finished capture's map marks where the drive ended the same way, in a color
 //! of its own ([`palette::END`]); its start needs no mark.
 //!
 //! **Map on Home draws no trail**, whatever `trail` holds: it runs with no capture, and the trail
 //! the loop keeps is the last map's.
 //!
-//! **WDGWars territories are drawn first, under the trail and the position**, from the overlay's
-//! last read at the camera's zoom (`crate::territory`). pagerctl has no alpha, so a held cell is a
-//! solid fill at half its gang's brightness, which the trail's colors stay readable over. From
-//! `map::OUTLINE_ZOOM` each cell takes a 1-px outline in its gang's color at 0.9, and from
-//! `map::GRID_ZOOM` each fetched tile a faint grid, under the fills, so it shows only around the
-//! unheld cells. A tile never fetched draws nothing, not even the grid. Every edge is a 1-px fill,
-//! which the canvas clamps, so nothing off the screen is painted. A patch off the screen is
-//! skipped before it becomes an item.
+//! **Streets and WDGWars territories are drawn under the trail and the position**, in layers,
+//! bottom to top: water (`super::streets`), the territories' grid and fills, waterways and roads,
+//! then the territories' outlines. pagerctl has no alpha, so a held cell is a solid fill at half its
+//! gang's brightness, dimmer at the closest zooms (`map::fill_percent`), which the roads' light
+//! grays and the trail's colors stay readable over, and the water under it is hidden. From `map::OUTLINE_ZOOM` each cell takes a 1-px outline in its
+//! gang's color at 0.9, over the roads so a cell's edge stays whole, and from `map::GRID_ZOOM` each
+//! fetched tile a faint grid, under the fills and the roads, so it shows only around the unheld
+//! cells and never cuts a road. The territories come from the overlay's last read at the camera's
+//! zoom (`crate::territory`); a tile never fetched draws nothing, not even the grid. Every edge is
+//! a 1-px fill, which the canvas clamps, so nothing off the screen is painted. A patch off the
+//! screen is skipped before it becomes an item.
+//!
+//! **Streets carry their attribution**, `© OpenStreetMap`, written `(c)` in the atlas's
+//! characters, in the small font above the zoom ticks, whenever anything of them is on the
+//! screen: their data's license asks for it.
 //!
 //! **The territories' line is the bottom one**, centered between the scale bar and the zoom
 //! ticks on a black plate, and only when there is something to say. The top line keeps its own.
@@ -35,9 +44,11 @@
 use pagerctl::Color;
 use wartui_core::trail::Heat;
 
-use super::{Canvas, Frame, HEIGHT, Item, WIDTH, palette};
+use super::streets::StreetTrim;
+use super::{Canvas, Frame, HEIGHT, Item, WIDTH, clamped_fill, palette, streets};
 use crate::fonts::Fonts;
-use crate::map::{Camera, Line, Projected, World, ZOOMS, grids, outlines};
+use crate::map::{Camera, Line, Projected, World, ZOOMS, fill_percent, grids, outlines};
+use crate::streets::Streets;
 use crate::territory::{Cells, Overlay};
 use crate::ui::{MapOf, MapScreen};
 use crate::wording;
@@ -52,11 +63,32 @@ const SCALE_MAX_PX: f64 = 100.0;
 const SCALE_M: [u32; 14] =
     [10, 20, 50, 100, 200, 500, 1_000, 2_000, 5_000, 10_000, 20_000, 50_000, 100_000, 200_000];
 
-/// The Map `map` shows, with `trail` over the `territories` the overlay last read.
+/// The Map `map` shows, with `trail` over the `territories` the overlay last read and the
+/// `streets` it holds, trimmed afresh if they pass their budget.
 #[must_use]
-pub fn draw_map(map: &MapScreen, trail: &Projected, territories: &Overlay, fonts: &Fonts) -> Frame {
+pub fn draw_map(
+    map: &MapScreen,
+    trail: &Projected,
+    territories: &Overlay,
+    streets: &Streets,
+    fonts: &Fonts,
+) -> Frame {
+    draw_map_with(map, trail, territories, streets, &mut StreetTrim::default(), fonts)
+}
+
+/// [`draw_map`], with the streets' trim the last frame left in `trim`, which keeps it while the
+/// view holds and plans it again when not (`super::streets`).
+#[must_use]
+pub fn draw_map_with(
+    map: &MapScreen,
+    trail: &Projected,
+    territories: &Overlay,
+    streets: &Streets,
+    trim: &mut StreetTrim,
+    fonts: &Fonts,
+) -> Frame {
     let mut canvas = Canvas { fonts, items: Vec::new() };
-    items(&mut canvas, map, trail, territories);
+    items(&mut canvas, map, trail, territories, streets, trim);
     Frame { items: canvas.items }
 }
 
@@ -66,26 +98,41 @@ pub(super) fn items(
     map: &MapScreen,
     trail: &Projected,
     territories: &Overlay,
+    streets: &Streets,
+    trim: &mut StreetTrim,
 ) {
-    cells(canvas, &map.camera, territories);
+    let drawn = streets::streets(&map.camera, &streets.shown(&map.camera), trim);
+    let attributed = !drawn.is_empty();
+    canvas.items.extend(drawn.water);
+    cell_fills(canvas, &map.camera, territories);
+    canvas.items.extend(drawn.lines);
+    cell_edges(canvas, &map.camera, territories);
     let home = matches!(map.of, MapOf::Home(_));
+    let mut drawn = Trail::default();
     let mut run = None;
     for line in trail.lines().filter(|_| !home) {
-        run = segment(canvas, map, line, run);
+        run = segment(&mut drawn, map, line, run);
     }
     if let Some(run) = run {
-        run.end(canvas);
+        run.end(&mut drawn);
     }
+    canvas.items.extend(drawn.casing);
+    canvas.items.extend(drawn.color);
     let mark = match map.of {
         MapOf::Live | MapOf::Home(_) => map.here.map(|here| (here, palette::HERE)),
         MapOf::Saved { .. } => trail.last().map(|end| (end, palette::END)),
     };
     if let Some((at, color)) = mark {
         let (x, y) = map.camera.screen(at);
-        disk(canvas, x.round() as i32, y.round() as i32, color);
+        let (x, y) = (x.round() as i32, y.round() as i32);
+        disk(canvas, x, y, HERE_RADIUS + 1, Color::BLACK);
+        disk(canvas, x, y, HERE_RADIUS, color);
     }
     let scale_right = scale_bar(canvas, map);
-    let ticks_left = zoom_ticks(canvas, map.camera.zoom);
+    let (ticks_left, ticks_top) = zoom_ticks(canvas, map.camera.zoom);
+    if attributed {
+        attribution(canvas, ticks_top);
+    }
     if let Some(said) = territories.said(&map.camera) {
         bottom_line(canvas, wording::territory_line(said), scale_right, ticks_left);
     }
@@ -99,15 +146,15 @@ pub(super) fn items(
 /// The color of the grid over a fetched tile's unheld cells.
 const GRID: Color = Color::rgb(0x2C, 0x2C, 0x2C);
 
-/// `rgb` with each channel scaled by `tenths` tenths.
-fn dimmed(rgb: u32, tenths: u32) -> Color {
-    let scale = |shift: u32| (((rgb >> shift) & 0xFF) * tenths / 10) as u8;
+/// `rgb` with each channel scaled by `percent` hundredths.
+fn dimmed(rgb: u32, percent: u32) -> Color {
+    let scale = |shift: u32| (((rgb >> shift) & 0xFF) * percent / 100) as u8;
     Color::rgb(scale(16), scale(8), scale(0))
 }
 
-/// The territories the overlay read at the camera's zoom: the grid, then each fill, then each
-/// outline at a zoom that draws them.
-fn cells(canvas: &mut Canvas<'_>, camera: &Camera, territories: &Overlay) {
+/// The territories the overlay read at the camera's zoom, under the roads: the grid, at a zoom
+/// that draws it, then each fill.
+fn cell_fills(canvas: &mut Canvas<'_>, camera: &Camera, territories: &Overlay) {
     let Some(layer) = territories.layer_at(camera.zoom) else { return };
     let Cells::Shown { patches, tiles } = &layer.cells else { return };
     if grids(camera.zoom) {
@@ -129,23 +176,46 @@ fn cells(canvas: &mut Canvas<'_>, camera: &Camera, territories: &Overlay) {
             }
         }
     }
-    let outlined = outlines(camera.zoom);
+    let percent = fill_percent(camera.zoom);
     for patch in patches {
         let Some((left, top, right, bottom)) = on_screen(camera, patch.min, patch.max) else {
             continue;
         };
-        canvas.fill(left, top, right - left, bottom - top, dimmed(patch.rgb, 5));
-        if outlined {
-            let edge = dimmed(patch.rgb, 9);
-            let (x0, y0) = camera.pixel(patch.min);
-            let (x1, y1) = camera.pixel(patch.max);
-            let (x0, y0, x1, y1) = (x_of(x0), y_of(y0), x_of(x1), y_of(y1));
-            canvas.fill(x0, y0, x1 - x0, 1, edge);
-            canvas.fill(x0, y1 - 1, x1 - x0, 1, edge);
-            canvas.fill(x0, y0 + 1, 1, y1 - y0 - 2, edge);
-            canvas.fill(x1 - 1, y0 + 1, 1, y1 - y0 - 2, edge);
-        }
+        canvas.fill(left, top, right - left, bottom - top, dimmed(patch.rgb, percent));
     }
+}
+
+/// Each held cell's outline, over the roads, at a zoom that draws them.
+fn cell_edges(canvas: &mut Canvas<'_>, camera: &Camera, territories: &Overlay) {
+    if !outlines(camera.zoom) {
+        return;
+    }
+    let Some(layer) = territories.layer_at(camera.zoom) else { return };
+    let Cells::Shown { patches, .. } = &layer.cells else { return };
+    for patch in patches {
+        if on_screen(camera, patch.min, patch.max).is_none() {
+            continue;
+        }
+        let edge = dimmed(patch.rgb, 90);
+        let (x0, y0) = camera.pixel(patch.min);
+        let (x1, y1) = camera.pixel(patch.max);
+        let (x0, y0, x1, y1) = (x_of(x0), y_of(y0), x_of(x1), y_of(y1));
+        canvas.fill(x0, y0, x1 - x0, 1, edge);
+        canvas.fill(x0, y1 - 1, x1 - x0, 1, edge);
+        canvas.fill(x0, y0 + 1, 1, y1 - y0 - 2, edge);
+        canvas.fill(x1 - 1, y0 + 1, 1, y1 - y0 - 2, edge);
+    }
+}
+
+/// The streets' attribution, right-aligned just above the zoom ticks' plate, whose top is `above`,
+/// on a black plate.
+fn attribution(canvas: &mut Canvas<'_>, above: i32) {
+    let text = wording::ascii(wording::MAP_ATTRIBUTION);
+    let h = canvas.fonts.line(Fonts::SMALL);
+    let w = canvas.fonts.width(&text, Fonts::SMALL);
+    let (x, y) = (WIDTH - 6 - w, above - h);
+    canvas.fill(x - 3, y - 1, w + 6, h + 1, Color::BLACK);
+    canvas.text(x, y, w + 1, &text, palette::HINT, Fonts::SMALL);
 }
 
 /// The box from `min` to `max` on screen, cut to it, as left, top, right and bottom with the right
@@ -182,6 +252,13 @@ fn bottom_line(canvas: &mut Canvas<'_>, line: &str, from: i32, to: i32) {
     canvas.text(x, y, w + 1, line, palette::TEXT, Fonts::SMALL);
 }
 
+/// The trail's items: its black casing, drawn first, and its heat colors over it.
+#[derive(Debug, Default)]
+struct Trail {
+    casing: Vec<Item>,
+    color: Vec<Item>,
+}
+
 /// A run of joined segments as drawn so far.
 #[derive(Debug, Clone, Copy)]
 struct Run {
@@ -198,26 +275,28 @@ struct Run {
 }
 
 impl Run {
-    /// The run is over: with no line drawn, a 2×2 block at its last point shows it.
-    fn end(self, canvas: &mut Canvas<'_>) {
+    /// The run is over: with no line drawn, a 2×2 block at its last point shows it, cased as a
+    /// line is.
+    fn end(self, trail: &mut Trail) {
         if !self.drew {
             let (x, y) = (self.last.0.round() as i32, self.last.1.round() as i32);
-            canvas.fill(x, y, 2, 2, self.color);
+            trail.casing.extend(clamped_fill(x - 1, y - 1, 4, 4, Color::BLACK));
+            trail.color.extend(clamped_fill(x, y, 2, 2, self.color));
         }
     }
 }
 
-/// A trail segment, two pixels wide in its heat's color. A segment that starts where `run` ended
+/// A trail segment, two pixels wide in its heat's color over a black pixel each side. A segment that starts where `run` ended
 /// runs on from it, so steps under a pixel add up across segments, which are each about 100 m.
 /// After a break `run` ends and a new one starts. Returns the run as this segment leaves it.
-fn segment(canvas: &mut Canvas<'_>, map: &MapScreen, line: &Line, run: Option<Run>) -> Option<Run> {
+fn segment(trail: &mut Trail, map: &MapScreen, line: &Line, run: Option<Run>) -> Option<Run> {
     let color = palette::HEAT[heat_index(line.heat)];
     let first = *line.points.first()?;
     let mut run = match run {
         Some(run) if run.end == first => Run { color, ..run },
         broken => {
             if let Some(broken) = broken {
-                broken.end(canvas);
+                broken.end(trail);
             }
             let at = map.camera.screen(first);
             Run { end: first, from: at, last: at, drew: false, color }
@@ -231,10 +310,17 @@ fn segment(canvas: &mut Canvas<'_>, map: &MapScreen, line: &Line, run: Option<Ru
         if dx.abs() < 1.0 && dy.abs() < 1.0 {
             continue;
         }
-        clipped(&mut canvas.items, from, at, color);
-        // The second pixel, across the line's run.
+        // Across the line's run: the color at 0 and 1, the casing at −1 and 2.
         let (ox, oy) = if dx.abs() >= dy.abs() { (0.0, 1.0) } else { (1.0, 0.0) };
-        clipped(&mut canvas.items, (from.0 + ox, from.1 + oy), (at.0 + ox, at.1 + oy), color);
+        let shifted = |k: f64| ((from.0 + ox * k, from.1 + oy * k), (at.0 + ox * k, at.1 + oy * k));
+        for k in [-1.0, 2.0] {
+            let (a, b) = shifted(k);
+            clipped(&mut trail.casing, a, b, Color::BLACK);
+        }
+        for k in [0.0, 1.0] {
+            let (a, b) = shifted(k);
+            clipped(&mut trail.color, a, b, color);
+        }
         run.from = at;
         run.drew = true;
     }
@@ -281,9 +367,9 @@ fn clipped(items: &mut Vec<Item>, a: (f64, f64), b: (f64, f64), color: Color) {
     items.push(Item::Line { x0, y0, x1, y1, color });
 }
 
-/// The position, or a finished trail's end: a filled disk at (`x`, `y`), a row at a time.
-fn disk(canvas: &mut Canvas<'_>, x: i32, y: i32, color: Color) {
-    let r = HERE_RADIUS;
+/// A filled disk of radius `r` at (`x`, `y`), a row at a time: the position, a finished trail's
+/// end, or the black ring under either.
+fn disk(canvas: &mut Canvas<'_>, x: i32, y: i32, r: i32, color: Color) {
     for dy in -r..=r {
         let half = f64::from(r * r - dy * dy).sqrt().floor() as i32;
         canvas.fill(x - half, y + dy, 2 * half + 1, 1, color);
@@ -314,8 +400,8 @@ fn scale_bar(canvas: &mut Canvas<'_>, map: &MapScreen) -> i32 {
 }
 
 /// A tick per step in [`ZOOMS`], bottom right, farthest first, each taller than the last, the
-/// camera's lit. Returns where the plate starts.
-fn zoom_ticks(canvas: &mut Canvas<'_>, zoom: u8) -> i32 {
+/// camera's lit. Returns where the plate starts, and its top.
+fn zoom_ticks(canvas: &mut Canvas<'_>, zoom: u8) -> (i32, i32) {
     let steps = ZOOMS.count() as i32;
     let (w, gap, base) = (3, 3, HEIGHT - 4);
     let tallest = 4 + 2 * (steps - 1);
@@ -333,5 +419,5 @@ fn zoom_ticks(canvas: &mut Canvas<'_>, zoom: u8) -> i32 {
         let color = if step == zoom { palette::TEXT } else { palette::DIM };
         canvas.fill(left + i * (w + gap), base - h, w, h, color);
     }
-    left - 3
+    (left - 3, base - tallest - 3)
 }

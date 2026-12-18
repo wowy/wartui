@@ -32,6 +32,7 @@ use wartui_proto::bus::BUSES;
 
 use crate::capture::Summary;
 use crate::fonts::Fonts;
+use crate::streets::Streets;
 use crate::territory::Overlay;
 use crate::ui::{
     ACTIONS, Borrow, CAPTURES_DELETE_BOTH, CAPTURES_DELETE_DBS, CAPTURES_DELETE_EXPORTS,
@@ -41,8 +42,10 @@ use crate::ui::{
 use crate::wording;
 
 mod map;
+mod streets;
 
-pub use map::draw_map;
+pub use map::{draw_map, draw_map_with};
+pub use streets::StreetTrim;
 
 /// The screen's width at the landscape rotation.
 pub const WIDTH: i32 = 480;
@@ -87,6 +90,26 @@ pub mod palette {
     pub const HERE: Color = WARNING;
     /// Where a finished capture's trail ends, on its map.
     pub const END: Color = Color::rgb(0x4D, 0xD0, 0xE1);
+    /// Water on the map: a deep, grayed blue, brighter than the phone's so it reads on black, and
+    /// darker and duller than a gang's fill at half brightness.
+    pub const WATER: Color = Color::rgb(0x12, 0x2A, 0x40);
+    /// A river or a stream on the map, brighter than water, so a 1-px line reads.
+    pub const WATERWAY: Color = Color::rgb(0x34, 0x6A, 0x9C);
+    /// A motorway on the map: white, which reads over a gang's fill.
+    pub const MOTORWAY: Color = Color::WHITE;
+    /// A trunk, primary, secondary or tertiary road on the map.
+    pub const MAJOR_ROAD: Color = Color::rgb(0xE0, 0xE0, 0xE0);
+    /// A minor road, a service road or a track on the map.
+    pub const MINOR_ROAD: Color = Color::rgb(0xB8, 0xB8, 0xB8);
+    /// A railway on the map.
+    pub const RAIL: Color = Color::rgb(0x90, 0x90, 0x90);
+}
+
+/// The fill of `w` by `h` at (`x`, `y`) cut to the screen, or `None` when none of it shows.
+fn clamped_fill(x: i32, y: i32, w: i32, h: i32, color: Color) -> Option<Item> {
+    let (x0, y0) = (x.max(0), y.max(0));
+    let (x1, y1) = ((x + w).min(WIDTH), (y + h).min(HEIGHT));
+    (x1 > x0 && y1 > y0).then_some(Item::Fill { x: x0, y: y0, w: x1 - x0, h: y1 - y0, color })
 }
 
 /// One screen's worth of drawing.
@@ -177,7 +200,8 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
         // The loop draws the trail with `draw_map`; with none, the map is bare.
         (Screen::Map(shown), _) => {
             let (trail, territories) = (crate::map::Projected::default(), Overlay::new());
-            map::items(&mut canvas, shown, &trail, &territories);
+            let none = &Streets::new(false);
+            map::items(&mut canvas, shown, &trail, &territories, none, &mut StreetTrim::default());
         }
         (Screen::Refused { why }, _) => {
             message(&mut canvas, "Capture not started", why, palette::FAULT, "B home");
@@ -242,8 +266,8 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
             page_screen(&mut canvas, page, *scroll, "exporting, please wait");
         }
         // Opened from Home: the Pager's own rows, which need no device.
-        (Screen::Settings { screen, territories, wifi, form: None, cursor }, _) => {
-            settings(&mut canvas, (*screen, *territories, *wifi), None, *cursor);
+        (Screen::Settings { screen, territories, streets, wifi, form: None, cursor }, _) => {
+            settings(&mut canvas, (*screen, *territories, *streets, *wifi), None, *cursor);
             bottom(&mut canvas, notice, 1);
         }
         (_, None) => {
@@ -272,8 +296,12 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
             gps(&mut canvas, view, ui.rate);
             bottom(&mut canvas, notice, 1);
         }
-        (Screen::Settings { screen, territories, wifi, form: Some(form), cursor }, Some(view)) => {
-            settings(&mut canvas, (*screen, *territories, *wifi), Some((form, view)), *cursor);
+        (
+            Screen::Settings { screen, territories, streets, wifi, form: Some(form), cursor },
+            Some(view),
+        ) => {
+            let own = (*screen, *territories, *streets, *wifi);
+            settings(&mut canvas, own, Some((form, view)), *cursor);
             bottom(&mut canvas, notice, 1);
         }
         (Screen::Faults { scroll }, Some(view)) => {
@@ -309,11 +337,7 @@ impl Canvas<'_> {
 
     /// A rectangle, clamped to the screen.
     fn fill(&mut self, x: i32, y: i32, w: i32, h: i32, color: Color) {
-        let (x0, y0) = (x.max(0), y.max(0));
-        let (x1, y1) = ((x + w).min(WIDTH), (y + h).min(HEIGHT));
-        if x1 > x0 && y1 > y0 {
-            self.items.push(Item::Fill { x: x0, y: y0, w: x1 - x0, h: y1 - y0, color });
-        }
+        self.items.extend(clamped_fill(x, y, w, h, color));
     }
 
     /// A `thick` outline inside the rectangle.
@@ -899,12 +923,12 @@ fn page_screen(canvas: &mut Canvas<'_>, page: &Page, scroll: usize, working: &st
 }
 
 /// Settings: a row each, the cursor's kept on screen, a locked row saying why. `own` is the Pager's
-/// own rows, `screen`, `territories` and `Pager Wi-Fi`. `device` is the form and the view now,
-/// which the SD rows' locks read, or `None` when opened from Home: then only the Pager's own rows
-/// show, and a note says where the device's are.
+/// own rows, `screen`, `territories`, `streets` and `Pager Wi-Fi`. `device` is the form and the
+/// view now, which the SD rows' locks read, or `None` when opened from Home: then only the Pager's
+/// own rows show, and a note says where the device's are.
 fn settings(
     canvas: &mut Canvas<'_>,
-    (screen, territories, wifi): (PagerScreen, bool, PagerWifiMode),
+    (screen, territories, streets, wifi): (PagerScreen, bool, bool, PagerWifiMode),
     device: Option<(&Form, &View)>,
     cursor: usize,
 ) {
@@ -928,6 +952,9 @@ fn settings(
             }
             SettingsRow::Territories => {
                 (wording::TERRITORIES_ROW, Ok(wording::territories(territories).to_owned()))
+            }
+            SettingsRow::Streets => {
+                (wording::STREETS_ROW, Ok(wording::streets(streets).to_owned()))
             }
             SettingsRow::Wifi => (wording::WIFI_ROW, Ok(wording::wifi_mode(wifi).to_owned())),
             SettingsRow::Shared(row) => {

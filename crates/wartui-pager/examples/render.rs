@@ -13,6 +13,7 @@ use std::fs::File;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 
+use common::streets::{real_middle, real_read, real_tiles, streets_read};
 use common::{
     DRIVE_END, POISON, TERRITORIES_FETCHED, all_alive, capture_rows, dense_cells, drive, fleet_of,
     longest_view, on_usb, over_bluetooth, overlay_read, parked, searching, territory_cells, view,
@@ -35,8 +36,9 @@ use wartui_pager::capture::Summary;
 use wartui_pager::captures::not_exported;
 use wartui_pager::device::paint;
 use wartui_pager::fonts::Fonts;
-use wartui_pager::map::{Camera, Pan, Projected, World};
-use wartui_pager::screen::{self, HEIGHT, WIDTH};
+use wartui_pager::map::{Camera, Pan, Projected, World, ZOOMS};
+use wartui_pager::screen::{self, HEIGHT, Item, WIDTH, palette};
+use wartui_pager::streets::Streets;
 use wartui_pager::territory::{Fetch, Overlay};
 use wartui_pager::ui::{
     ACTION_DELETE, ACTION_MAP, Back, Borrow, CAPTURES_DELETE_BOTH, CAPTURES_FIRST, Deleting,
@@ -110,6 +112,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         UiState::at(Screen::Settings {
             screen,
             territories: true,
+            streets: true,
             wifi,
             form: Some(Box::new(Form::open(&fleet, &Settings::default()))),
             cursor,
@@ -121,6 +124,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         UiState::at(Screen::Settings {
             screen: PagerScreen::AwakeDimmed,
             territories: true,
+            streets: true,
             wifi,
             form: None,
             cursor,
@@ -318,8 +322,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("home-settings-saved", own_saved(true), None),
         ("home-settings-unsaved", own_saved(false), None),
         ("own-settings", own_settings(PagerWifiMode::Off, 0), None),
-        ("own-settings-wifi-all-channels", own_settings(PagerWifiMode::AllChannels, 2), None),
-        ("own-settings-wifi-6ghz-only", own_settings(PagerWifiMode::SixGhzOnly, 2), None),
+        ("own-settings-wifi-all-channels", own_settings(PagerWifiMode::AllChannels, 3), None),
+        ("own-settings-wifi-6ghz-only", own_settings(PagerWifiMode::SixGhzOnly, 3), None),
         (
             "home-adapter-setting-left",
             bluetooth(home(HomeItem::Wifi), Some(wording::ADAPTER_SETTING_LEFT)),
@@ -383,12 +387,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("settings-next-row", settings(PagerScreen::AwakeDimmed, 1), Some(&fleet)),
         (
             "settings-wifi-all-channels",
-            settings_with(PagerScreen::Normal, PagerWifiMode::AllChannels, 2),
+            settings_with(PagerScreen::Normal, PagerWifiMode::AllChannels, 3),
             Some(&fleet),
         ),
         (
             "settings-wifi-6ghz-only",
-            settings_with(PagerScreen::Normal, PagerWifiMode::SixGhzOnly, 2),
+            settings_with(PagerScreen::Normal, PagerWifiMode::SixGhzOnly, 3),
             Some(&fleet),
         ),
         ("settings-scrolled", settings(PagerScreen::Normal, ROWS.len() - 1), Some(&fleet)),
@@ -537,7 +541,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("map-home", home_map, &trail),
     ];
     for (name, map, trail) in maps {
-        let frame = screen::draw_map(&map, trail, &Overlay::new(), &fonts);
+        let frame = screen::draw_map(&map, trail, &Overlay::new(), &Streets::new(false), &fonts);
         paint(&mut pager, &frame, &fonts);
         let path = out.join(format!("{name}.png"));
         write_png(&path, &pager.frame())?;
@@ -576,13 +580,90 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("map-territories-offline", offline(11)),
     ];
     for (name, (map, overlay)) in territory_maps {
-        let frame = screen::draw_map(&map, &trail, &overlay, &fonts);
+        let frame = screen::draw_map(&map, &trail, &overlay, &Streets::new(false), &fonts);
         paint(&mut pager, &frame, &fonts);
         let path = out.join(format!("{name}.png"));
         write_png(&path, &pager.frame())?;
         println!("{}", path.display());
     }
+    // The Map over synthetic street tiles, with the territories and without, and a dense city's
+    // tiles, at each zoom. Each prints its frame's item count.
+    let tiles = tempfile::tempdir()?;
+    let street_maps = ZOOMS.flat_map(|zoom| {
+        [("streets", true, false), ("streets-only", false, false), ("streets-dense", true, true)]
+            .map(|(name, territories, dense)| (zoom, name, territories, dense))
+    });
+    for (zoom, name, territories, dense) in street_maps {
+        let map = live(zoom, &[]);
+        let dir = tiles.path().join(format!("{name}-{zoom}"));
+        let streets = streets_read(&dir, &map.camera, dense);
+        let overlay = if territories { overlay_read(&held, &map.camera) } else { Overlay::new() };
+        let frame = screen::draw_map(&map, &trail, &overlay, &streets, &fonts);
+        paint(&mut pager, &frame, &fonts);
+        let path = out.join(format!("map-{name}-z{zoom}.png"));
+        write_png(&path, &pager.frame())?;
+        let counts = street_counts(&frame);
+        let streets: usize = counts.iter().map(|&(_, n)| n).sum();
+        println!("{} ({} items, {streets} of the streets)", path.display(), frame.items.len());
+    }
+    // The Map over real tiles a bench saved, when `WARTUI_REAL_TILES` or `WARTUI_CITY_TILES` names
+    // their directory: at each zoom whose tiles it holds, on the middle of its zoom-12 tiles. They
+    // stay outside the repository; see `common::streets::real_tiles`.
+    for (var, name) in [("WARTUI_REAL_TILES", "real"), ("WARTUI_CITY_TILES", "real-city")] {
+        let Some((source, held)) = real_tiles(var) else { continue };
+        for zoom in ZOOMS {
+            let z = wartui_pager::map::street_zoom(zoom);
+            let Some(center) = real_middle(&held, 12).or_else(|| real_middle(&held, z)) else {
+                continue;
+            };
+            let mut map = MapScreen::live(Some(center));
+            map.camera.zoom = zoom;
+            let copy = tiles.path().join(format!("{name}-{zoom}"));
+            let streets = real_read(&source, &copy, &map.camera);
+            let frame =
+                screen::draw_map(&map, &Projected::default(), &Overlay::new(), &streets, &fonts);
+            paint(&mut pager, &frame, &fonts);
+            let path = out.join(format!("{name}-z{zoom}.png"));
+            write_png(&path, &pager.frame())?;
+            let counts = street_counts(&frame);
+            let streets: usize = counts.iter().map(|&(_, n)| n).sum();
+            let each: Vec<String> = counts.iter().map(|(kind, n)| format!("{kind} {n}")).collect();
+            println!(
+                "{} ({} items, {streets} of the streets: {})",
+                path.display(),
+                frame.items.len(),
+                each.join(", ")
+            );
+        }
+    }
     Ok(())
+}
+
+/// The streets' items in `frame` by what they draw: the water's spans, then each line color's.
+/// White is the scale bar's too, which is fills alone.
+fn street_counts(frame: &screen::Frame) -> [(&'static str, usize); 6] {
+    let lines = [
+        ("waterway", palette::WATERWAY),
+        ("rail", palette::RAIL),
+        ("minor", palette::MINOR_ROAD),
+        ("major", palette::MAJOR_ROAD),
+        ("motorway", palette::MOTORWAY),
+    ];
+    let water = frame
+        .items
+        .iter()
+        .filter(|item| matches!(item, Item::Fill { color, .. } if *color == palette::WATER))
+        .count();
+    let mut counts = [("water", water); 6];
+    for (i, (kind, color)) in lines.into_iter().enumerate() {
+        let n = frame
+            .items
+            .iter()
+            .filter(|item| matches!(item, Item::Line { color: c, .. } if *c == color))
+            .count();
+        counts[i + 1] = (kind, n);
+    }
+    counts
 }
 
 /// `frame`, logical RGB565 row-major, as an 8-bit RGB PNG at `path`.

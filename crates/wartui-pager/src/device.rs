@@ -3,7 +3,9 @@
 //!
 //! **The paint thread owns the [`Pager`].** It takes [`Request`]s from a std channel: frames,
 //! status LED settings and vibrations. It paints only the newest frame queued, since a frame
-//! older than the next is never worth showing, and skips one equal to the last it showed. A
+//! older than the next is never worth showing, and skips one equal to the last it showed. Each
+//! frame logs its item count and how long it took to paint and show at `debug`, and nothing of
+//! what it draws: the map's frame budget is set from those lines. A
 //! [`Request::Stop`] ends it, and the `Pager`'s drop closes the input and gives the screen back
 //! (`UI_RELEASE`).
 //!
@@ -121,10 +123,18 @@ fn paint_loop<B: Backend>(mut pager: Pager<B>, fonts: &Fonts, queue: &mpsc::Rece
         if let Some(frame) = frame
             && shown.as_ref() != Some(&frame)
         {
+            let started = Instant::now();
             paint(&mut pager, &frame, fonts);
+            let painted = started.elapsed();
             if let Err(error) = pager.flip() {
                 tracing::warn!(%error, "showing a frame");
             }
+            tracing::debug!(
+                items = frame.items.len(),
+                paint_ms = painted.as_millis(),
+                shown_ms = started.elapsed().as_millis(),
+                "frame painted"
+            );
             shown = Some(frame);
         }
         if stop {

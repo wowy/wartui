@@ -29,6 +29,17 @@
 //! quarter of what it holds is on the screen at once. An outlined cell is five items, a fill and
 //! four edges; a fill or a run is one.
 //!
+//! **The streets' look by zoom sits beside [`ZOOMS`] too.** Their tiles are 512 px, as MapLibre
+//! draws them, so a view at zoom z draws tiles of zoom z − 1 ([`street_zoom`]), and the phone's
+//! style, written for those tiles, reads its zoom one lower than the view's. Motorways, trunk and
+//! primary roads draw at every step; secondary roads from [`SECONDARY_ZOOM`], tertiary from
+//! [`TERTIARY_ZOOM`], rail from [`RAIL_ZOOM`] and minor roads from [`MINOR_ZOOM`]. The steps out to
+//! zoom 10 hold each road four or sixteen times over on the screen, so they keep to the larger
+//! classes for the item count, as [`STREET_ITEMS`] caps what a frame draws. At the closest steps a
+//! road is a street's real width or less, so roads widen there ([`WIDE_ROAD_ZOOM`],
+//! [`WIDE_MINOR_ZOOM`]), and a cell fills most of the screen, so its fill dims
+//! ([`fill_percent`]) for the roads over it to read.
+//!
 //! **Following** keeps the camera on what A asked for: the position on the live map, the whole
 //! trail on a finished one. A pan turns it off. A zoom keeps the center, and turns off only a
 //! finished capture's fit, which would otherwise undo it.
@@ -54,6 +65,53 @@ pub const GRID_ZOOM: u8 = 11;
 
 /// The most items the territories may add to a frame, beside the trail and the plates.
 pub const TERRITORY_ITEMS: usize = 800;
+
+/// The farthest zoom that draws secondary roads.
+pub const SECONDARY_ZOOM: u8 = 10;
+
+/// The farthest zoom that draws tertiary roads.
+pub const TERTIARY_ZOOM: u8 = 11;
+
+/// The farthest zoom that draws rail: the phone's style's zoom 10.
+pub const RAIL_ZOOM: u8 = 11;
+
+/// The farthest zoom that draws minor roads, service roads and tracks: the phone's style's zoom 12.
+pub const MINOR_ZOOM: u8 = 13;
+
+/// The farthest zoom at which motorways and major roads are 3 px wide; further out, 2 px.
+pub const WIDE_ROAD_ZOOM: u8 = 13;
+
+/// The farthest zoom at which minor roads, service roads and tracks are 2 px wide; further out,
+/// 1 px.
+pub const WIDE_MINOR_ZOOM: u8 = 14;
+
+/// The most items the streets may add to a frame: 65 to 180 ms of painting on the Pager, by the
+/// bench's 3,000 items in 24 to 68 ms, where a dense city's view holds under half of it. Past it, a frame trims whole tiles, the farthest
+/// from the screen's center first, of their least important kinds. The paint thread logs each
+/// frame's items and time at `debug`, from which a bench sets it.
+pub const STREET_ITEMS: usize = 8_000;
+
+/// A held cell's fill, in hundredths of its gang's brightness, out from [`DIM_FILL_ZOOM`].
+pub const FILL_PERCENT: u32 = 50;
+
+/// The farthest zoom whose fills are dimmed further, to [`DIM_FILL_PERCENT`]: a cell fills most of
+/// the screen there, and the roads over it need the contrast.
+pub const DIM_FILL_ZOOM: u8 = 13;
+
+/// A held cell's fill from [`DIM_FILL_ZOOM`], in hundredths of its gang's brightness.
+pub const DIM_FILL_PERCENT: u32 = 35;
+
+/// A held cell's fill at `zoom`, in hundredths of its gang's brightness.
+#[must_use]
+pub const fn fill_percent(zoom: u8) -> u32 {
+    if zoom >= DIM_FILL_ZOOM { DIM_FILL_PERCENT } else { FILL_PERCENT }
+}
+
+/// The zoom of the street tiles a view at `zoom` draws: 512-px tiles, one zoom below.
+#[must_use]
+pub const fn street_zoom(zoom: u8) -> u8 {
+    zoom.saturating_sub(1)
+}
 
 /// The screens' area one territory read covers: the screen padded by half a screen each side.
 const READ_SCREENS: usize = 4;

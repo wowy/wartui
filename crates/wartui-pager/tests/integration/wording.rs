@@ -824,6 +824,22 @@ fn wording_is_plain_when_territories_row_is_shown() {
     }
 }
 
+#[test]
+fn wording_is_plain_when_streets_row_is_shown() {
+    assert_plain(wording::STREETS_ROW);
+    assert_eq!((wording::streets(true), wording::streets(false)), ("on", "off"));
+    for on in [true, false] {
+        assert_plain(wording::streets(on));
+    }
+}
+
+#[test]
+fn wording_draws_attribution_in_atlas_characters_when_streets_are_shown() {
+    // The atlas has no `©`.
+    assert_eq!(wording::ascii(wording::MAP_ATTRIBUTION), "(c) OpenStreetMap");
+    assert_plain(&wording::ascii(wording::MAP_ATTRIBUTION));
+}
+
 /// A fetch's failures, each carrying a stack's words where it carries any text.
 fn poisoned_fetches() -> Vec<(FetchError, &'static str)> {
     let site = |error: SiteError| FetchError::Site(error);

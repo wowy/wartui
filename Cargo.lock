@@ -4068,6 +4068,7 @@ version = "0.3.0"
 dependencies = [
  "bt-hci-transport",
  "embedded-io",
+ "flate2",
  "futures-util",
  "jiff",
  "pagerctl",
@@ -4077,6 +4078,9 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
+ "tracing-log",
+ "tracing-subscriber",
+ "ureq",
  "wartui-app",
  "wartui-bridge",
  "wartui-central",

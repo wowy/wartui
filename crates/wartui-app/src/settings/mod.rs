@@ -157,9 +157,9 @@ impl Gps {
 }
 
 /// The `[pager]` table: what `wartui-pager` does on the WiFi Pineapple Pager, and nothing any other
-/// front end reads. `screen` absent means [`PagerScreen::Normal`], `territories` absent means on,
-/// and `wifi` absent means [`PagerWifiMode::Off`]. It sits in the one schema so the terminal reads
-/// a file the Pager wrote, and a save from any
+/// front end reads. `screen` absent means [`PagerScreen::Normal`], `territories` and `streets`
+/// absent mean on, and `wifi` absent means [`PagerWifiMode::Off`]. It sits in the one schema so the
+/// terminal reads a file the Pager wrote, and a save from any
 /// front end keeps it.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
@@ -169,6 +169,9 @@ pub struct Pager {
     /// Whether the Pager's map shows WDGWars territories while a WDGWars key is set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub territories: Option<bool>,
+    /// Whether the Pager's map draws streets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub streets: Option<bool>,
     /// What a capture takes from the Pager's own Wi-Fi radio, from its next start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wifi: Option<PagerWifiMode>,
@@ -187,6 +190,12 @@ impl Pager {
         self.territories.unwrap_or(true)
     }
 
+    /// Whether the Pager's map draws streets: absent means it does.
+    #[must_use]
+    pub fn streets(&self) -> bool {
+        self.streets.unwrap_or(true)
+    }
+
     /// What a capture takes from the Pager's own Wi-Fi radio: absent means nothing.
     #[must_use]
     pub fn wifi(&self) -> PagerWifiMode {
@@ -195,7 +204,10 @@ impl Pager {
 
     /// Whether no key is set, so [`serialize`] writes no `[pager]` table at all.
     fn is_empty(&self) -> bool {
-        self.screen.is_none() && self.territories.is_none() && self.wifi.is_none()
+        self.screen.is_none()
+            && self.territories.is_none()
+            && self.streets.is_none()
+            && self.wifi.is_none()
     }
 }
 

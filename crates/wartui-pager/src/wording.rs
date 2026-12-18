@@ -89,6 +89,7 @@ pub fn ascii(text: &str) -> String {
             '±' => out.push_str("+/-"),
             'µ' => out.push('u'),
             '·' => out.push('-'),
+            '©' => out.push_str("(c)"),
             '‘' | '’' => out.push('\''),
             '“' | '”' => out.push('"'),
             c if c.is_control() => out.push(' '),
@@ -720,6 +721,15 @@ pub const fn territories(on: bool) -> &'static str {
     if on { "on" } else { "off" }
 }
 
+/// The `streets` row's label.
+pub const STREETS_ROW: &str = "streets";
+
+/// Whether the map draws streets, as the `streets` row and its notice say it.
+#[must_use]
+pub const fn streets(on: bool) -> &'static str {
+    if on { "on" } else { "off" }
+}
+
 /// What the Pager's screen does, as the `screen` row and its notice say it.
 #[must_use]
 pub const fn pager_screen(screen: PagerScreen) -> &'static str {
@@ -907,6 +917,10 @@ pub const MAP_PLUG_RECEIVER: &str = "plug a gps receiver into the USB-A port";
 pub const MAP_UNREADABLE: &str = "this capture is unreadable";
 /// The Map's top line on a finished capture with no positioned row.
 pub const MAP_NO_POSITIONS: &str = "no positions in this capture";
+
+/// The streets' attribution, which their data's license asks for wherever they are drawn. The
+/// atlas has no `©`, so it is drawn `(c)` ([`ascii`]).
+pub const MAP_ATTRIBUTION: &str = "© OpenStreetMap";
 
 /// The territories' line while a fetch runs.
 pub const TERRITORY_FETCHING: &str = "fetching territories";
