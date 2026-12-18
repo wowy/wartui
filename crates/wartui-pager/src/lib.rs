@@ -4,7 +4,7 @@
 //! It sits on the same core as the terminal view and the phone binding: a capture is a
 //! `wartui_app::session::Session`, and what it shows is decided once in `View`. This crate only
 //! words it ([`wording`]), lays it out ([`screen`]), moves between screens ([`ui`]), points the
-//! map's camera ([`map`]), carries out
+//! map's camera ([`map`]) and its WDGWars territories ([`territory`]), carries out
 //! what a button asks of the capture ([`steer`]), starts and stops it ([`capture`]), runs a
 //! capture's export on its own thread over `wartui_app::capture` ([`captures`]), uploads the
 //! loot's captures ([`upload`]), moves Hak5's `pineapd` off the device's port for its length
@@ -31,6 +31,7 @@ pub mod pineapd;
 pub mod screen;
 pub mod shell;
 pub mod steer;
+pub mod territory;
 pub mod ui;
 pub mod upload;
 pub mod wording;

@@ -892,13 +892,16 @@ fn ui_state_keeps_settings_open_with_edits_when_engine_is_busy() {
     // An engine that has stopped takes no command.
     drop(rx);
     let mut ui = settings_open(&snapshot, &controls);
-    // The screen, which is the Pager's own, then the channels, which go to the engine.
-    press(&mut ui, &[Buttons::RIGHT, Buttons::DOWN, Buttons::RIGHT], Some(&view(&snapshot)));
+    // The screen and the territories, which are the Pager's own, then the channels, which go to
+    // the engine.
+    let buttons = [Buttons::RIGHT, Buttons::DOWN, Buttons::RIGHT, Buttons::DOWN, Buttons::RIGHT];
+    press(&mut ui, &buttons, Some(&view(&snapshot)));
     let edited = ui.screen.clone();
     steer(&mut ui, Effect::Apply, &controls, &snapshot);
     assert_eq!(ui.screen, edited, "the edits stay for another A");
     assert_eq!(ui.notice(Some(snapshot.now_ms)), Some(wording::ENGINE_BUSY));
     assert_eq!(ui.pager_screen, PagerScreen::Normal, "not in force either");
+    assert!(ui.pager_territories, "not in force either");
 }
 
 #[test]
@@ -906,7 +909,8 @@ fn ui_state_cancels_settings_when_b_is_pressed() {
     let snapshot = unlocked();
     let (controls, mut rx) = controls(Settings::default());
     let mut ui = settings_open(&snapshot, &controls);
-    press(&mut ui, &[Buttons::RIGHT, Buttons::DOWN, Buttons::RIGHT], Some(&view(&snapshot)));
+    let buttons = [Buttons::RIGHT, Buttons::DOWN, Buttons::RIGHT, Buttons::DOWN, Buttons::RIGHT];
+    press(&mut ui, &buttons, Some(&view(&snapshot)));
     assert_eq!(ui.on_button(Buttons::B, Some(&view(&snapshot))), Effect::Redraw);
     assert_eq!(ui.screen, Screen::Menu { cursor: MENU_SETTINGS });
     assert!(sent(&mut rx).is_empty());
@@ -972,6 +976,56 @@ fn ui_state_puts_screen_in_force_and_saves_it_when_settings_are_applied() {
     assert_eq!(controls.settings().saved().pager.screen, None);
     let notice = ui.notice(Some(snapshot.now_ms)).expect("a notice");
     assert!(notice.contains("; screen normal"), "{notice}");
+}
+
+/// The `territories` row's value on the settings `ui` has up.
+fn territories_row(ui: &UiState) -> bool {
+    let Screen::Settings { territories, .. } = &ui.screen else { panic!("settings open") };
+    *territories
+}
+
+#[test]
+fn ui_state_toggles_territories_row_when_left_or_right_is_pressed() {
+    let snapshot = unlocked();
+    let (controls, _rx) = controls(Settings::default());
+    let mut ui = settings_open(&snapshot, &controls);
+    assert!(territories_row(&ui), "on by default");
+    ui.on_button(Buttons::DOWN, Some(&view(&snapshot)));
+    let mut seen = Vec::new();
+    for button in [Buttons::RIGHT, Buttons::RIGHT, Buttons::LEFT] {
+        assert_eq!(ui.on_button(button, Some(&view(&snapshot))), Effect::Redraw);
+        seen.push(territories_row(&ui));
+    }
+    assert_eq!(seen, [false, true, false]);
+    assert!(ui.pager_territories, "nothing in force until A");
+}
+
+#[test]
+fn ui_state_puts_territories_in_force_and_saves_them_when_settings_are_applied() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let snapshot = unlocked();
+    let (controls, mut rx) = controls(kept_in(&dir, "wartui.toml"));
+    let mut ui = settings_open(&snapshot, &controls);
+    press(&mut ui, &[Buttons::DOWN, Buttons::RIGHT], Some(&view(&snapshot)));
+    steer(&mut ui, Effect::Apply, &controls, &snapshot);
+
+    assert!(!ui.pager_territories);
+    assert_eq!(controls.settings().saved().pager.territories, Some(false));
+    let text = std::fs::read_to_string(dir.path().join("wartui.toml")).expect("the file");
+    assert!(text.contains("territories = false"), "{text}");
+    assert!(sent(&mut rx).is_empty(), "nothing goes to the engine");
+    let notice = ui.notice(Some(snapshot.now_ms)).expect("a notice");
+    assert!(notice.starts_with("settings applied; territories off; saved to "), "{notice}");
+
+    // Back on: the key drops out of the file.
+    let mut ui = reopened(ui, &snapshot, &controls);
+    assert!(!territories_row(&ui));
+    press(&mut ui, &[Buttons::DOWN, Buttons::LEFT], Some(&view(&snapshot)));
+    steer(&mut ui, Effect::Apply, &controls, &snapshot);
+    assert!(ui.pager_territories);
+    assert_eq!(controls.settings().saved().pager.territories, None);
+    let notice = ui.notice(Some(snapshot.now_ms)).expect("a notice");
+    assert!(notice.contains("; territories on"), "{notice}");
 }
 
 /// The settings opened again from the menu `ui` is on.

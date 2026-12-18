@@ -106,8 +106,9 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   by epoch and rev) and `territory` (WDGWars' territories near the map: one region of whole 1°
   tiles, at most 8 a side, fetched gzipped and imported into `wartui-core`'s territory database as
   the body arrives, never held whole, then the file trimmed to its cap beside the map view's
-  tiles; the pure plan of which tiles are due and which region a map view asks for next; and
-  `KeepPlan`, KEEP FOR OFFLINE's pure plan: the tiles meeting a circle, those due packed into
+  tiles; the pure plan of which tiles are due and which region a map view asks for next;
+  `territory::step`, one blocking step of a map view's fetch, plan then fetch, and the backoff and
+  refresh timings the phone and the Pager share; and `KeepPlan`, KEEP FOR OFFLINE's pure plan: the tiles meeting a circle, those due packed into
   regions nearest first, and the whole circle as every fetch's trim `keep`)
   and `http` (what the site clients share, the uploads' and the territories': the agent, the
   reading of an answer, WDGWars'
@@ -231,7 +232,11 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   `screen` lays out each screen as plain data and `ui` moves between them, both pure, the Map
   included: `ui` tells a tap from a hold by the input's own times, and `map` is its camera on Web
   Mercator, whole zoom steps in one range, and the trail projected once per publish of
-  `wartui_app::follow`, which the loop runs only while the Map is up; `steer` does
+  `wartui_app::follow`, which the loop runs only while the Map is up; `territory` draws WDGWars'
+  territories on every Map while a key is set and `[pager] territories` allows: its `Overlay`, pure,
+  says when the view asks for a read of the cache and for a fetch through `wartui_app::territory`,
+  one at a time on blocking threads that report to the loop, and a read projects the cells in
+  `map`'s pixels once, refusing past a cell cap the paint budget sets; `steer` does
   what a button asks of the capture through its `Controls`; `capture` starts and stops it, in
   `/root/loot/wartui`, and reads a GPS receiver on the USB-A port, for a capture or for Map on Home,
   which has none; `pineapd` moves Hak5's `pineapd` off that port for either, uncommitted; `adapter` borrows the Pager's Bluetooth adapter from

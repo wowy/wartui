@@ -393,7 +393,7 @@ mod tests {
                 link: Some(Link::Bluetooth),
             },
             gps: Gps { rate_hz: Some(2), wait_for_fix: Some(false) },
-            pager: Pager { screen: Some(PagerScreen::AwakeDimmed) },
+            pager: Pager { screen: Some(PagerScreen::AwakeDimmed), territories: Some(false) },
             api_keys: ApiKeys {
                 wdgwars: "abc123def456".to_owned(),
                 wigle_name: "AIDexamplename".to_owned(),

@@ -31,6 +31,7 @@ use wartui_proto::bus::BUSES;
 
 use crate::capture::Summary;
 use crate::fonts::Fonts;
+use crate::territory::Overlay;
 use crate::ui::{
     ACTIONS, CAPTURES_DELETE_BOTH, CAPTURES_DELETE_DBS, CAPTURES_DELETE_EXPORTS, CAPTURES_FIRST,
     Deleting, GRID_COLUMNS, HomeItem, MENU, Page, PageStage, PairPage, ROWS, Screen, SettingsRow,
@@ -164,7 +165,8 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
         (Screen::Pairing(page), _) => pairing(&mut canvas, page),
         // The loop draws the trail with `draw_map`; with none, the map is bare.
         (Screen::Map(shown), _) => {
-            map::items(&mut canvas, shown, &crate::map::Projected::default())
+            let (trail, territories) = (crate::map::Projected::default(), Overlay::new());
+            map::items(&mut canvas, shown, &trail, &territories);
         }
         (Screen::Refused { why }, _) => {
             message(&mut canvas, "Capture not started", why, palette::FAULT, "B home");
@@ -254,8 +256,8 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
             gps(&mut canvas, view, ui.rate);
             bottom(&mut canvas, notice, 1);
         }
-        (Screen::Settings { screen, form, cursor }, Some(view)) => {
-            settings(&mut canvas, *screen, form, *cursor, view);
+        (Screen::Settings { screen, territories, form, cursor }, Some(view)) => {
+            settings(&mut canvas, (*screen, *territories), form, *cursor, view);
             bottom(&mut canvas, notice, 1);
         }
         (Screen::Faults { scroll }, Some(view)) => {
@@ -829,9 +831,15 @@ fn page_screen(canvas: &mut Canvas<'_>, page: &Page, scroll: usize, working: &st
     });
 }
 
-/// Settings: a row each, the cursor's kept on screen, a locked row saying why. `screen` is the
-/// Pager's own row. `live` is the view now, which the SD rows' locks read.
-fn settings(canvas: &mut Canvas<'_>, screen: PagerScreen, form: &Form, cursor: usize, live: &View) {
+/// Settings: a row each, the cursor's kept on screen, a locked row saying why. `screen` and
+/// `territories` are the Pager's own rows. `live` is the view now, which the SD rows' locks read.
+fn settings(
+    canvas: &mut Canvas<'_>,
+    (screen, territories): (PagerScreen, bool),
+    form: &Form,
+    cursor: usize,
+    live: &View,
+) {
     let top = canvas.title("Settings") + 2;
     let place = format!("{} of {}", cursor + 1, ROWS.len());
     let w = canvas.fonts.width(&place, Fonts::SMALL);
@@ -848,6 +856,9 @@ fn settings(canvas: &mut Canvas<'_>, screen: PagerScreen, form: &Form, cursor: u
         let (label, value) = match row {
             SettingsRow::Screen => {
                 (wording::SCREEN_ROW, Ok(wording::pager_screen(screen).to_owned()))
+            }
+            SettingsRow::Territories => {
+                (wording::TERRITORIES_ROW, Ok(wording::territories(territories).to_owned()))
             }
             SettingsRow::Shared(row) => (
                 wording::row(row),

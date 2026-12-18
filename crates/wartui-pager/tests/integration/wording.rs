@@ -12,6 +12,8 @@ use wartui_app::follow::Outcome;
 use wartui_app::ops::{NotReady, PairFailure};
 use wartui_app::settings::form::{Lock, Row};
 use wartui_app::settings::{Applied, Link, PagerScreen, SaveError, SettingsEdit};
+use wartui_app::territory::{AnswerError, FetchError};
+use wartui_app::upload::SiteError;
 use wartui_app::view::{
     Fault, LinkFault, LinkFaultKind, NodeStatus, Note, Planning, RateShown, ReceiverPort,
     ReceiverStatus, ReceiverSummary, ReceiverView, View,
@@ -21,9 +23,11 @@ use wartui_bridge::reasons::{self, desktop_words_in, stack_words_in};
 use wartui_bridge::{DisconnectCause, TransportError};
 use wartui_core::engine::{NO_CARRIER, StopReason, WriteFailure, power_cycled_text};
 use wartui_core::space::{RESERVE, WARN};
+use wartui_core::territory::TerritoryError;
 use wartui_pager::fonts::Fonts;
 use wartui_pager::map::World;
 use wartui_pager::screen::{self, Item};
+use wartui_pager::territory::{Failure, Said};
 use wartui_pager::ui::{HomeItem, MapOf, MapScreen, PairPage, Screen, Seen, UiState, home_items};
 use wartui_pager::wording;
 use wartui_proto::bus::{NodeBoard, Slot};
@@ -316,7 +320,7 @@ fn wording_never_says_jargon_when_every_setting_is_applied() {
         let applied =
             Applied { remember: Some(on), wait_for_fix_moved: on, saved: Err(SaveError::Nowhere) };
         for screen in PagerScreen::ALL {
-            assert_plain(&wording::applied(&edit, Some(screen), &applied));
+            assert_plain(&wording::applied(&edit, Some(screen), Some(on), &applied));
         }
     }
 }
@@ -727,8 +731,80 @@ fn wording_says_could_not_save_alone_when_the_settings_store_fails() {
     let failed = || SaveError::Store(std::io::Error::other(POISON));
     assert_eq!(wording::unsaved(&failed()), "; could not save");
     let applied = Applied { remember: None, wait_for_fix_moved: false, saved: Err(failed()) };
-    let text = wording::applied(&SettingsEdit::default(), None, &applied);
+    let text = wording::applied(&SettingsEdit::default(), None, None, &applied);
     assert_eq!(text, "settings applied; could not save");
+}
+
+#[test]
+fn wording_names_territories_when_the_row_moves() {
+    let applied =
+        Applied { remember: None, wait_for_fix_moved: false, saved: Ok("wartui.toml".to_owned()) };
+    let edit = SettingsEdit::default();
+    assert_eq!(
+        wording::applied(&edit, None, Some(false), &applied),
+        "settings applied; territories off; saved to wartui.toml"
+    );
+    assert_eq!(
+        wording::applied(&edit, None, Some(true), &applied),
+        "settings applied; territories on; saved to wartui.toml"
+    );
+    assert_eq!(
+        wording::applied(&edit, None, None, &applied),
+        "settings applied; saved to wartui.toml"
+    );
+    assert_plain(wording::TERRITORIES_ROW);
+}
+
+/// A fetch's failures, each carrying a stack's words where it carries any text.
+fn poisoned_fetches() -> Vec<(FetchError, &'static str)> {
+    let site = |error: SiteError| FetchError::Site(error);
+    let unreached = wording::TERRITORY_UNREACHED;
+    let refused = wording::TERRITORY_KEY_REFUSED;
+    let failed = wording::TERRITORY_FAILED;
+    vec![
+        (
+            site(SiteError::Unreached { url: POISON.to_owned(), error: POISON.to_owned() }),
+            unreached,
+        ),
+        (site(SiteError::Unsent { url: POISON.to_owned(), error: POISON.to_owned() }), unreached),
+        (site(SiteError::CredentialsRejected { reason: Some(POISON.to_owned()) }), refused),
+        (site(SiteError::LoginRequired { location: POISON.to_owned() }), refused),
+        (site(SiteError::Status { code: 500, said: Some(POISON.to_owned()) }), failed),
+        (site(SiteError::Refused { reason: POISON.to_owned() }), failed),
+        (site(SiteError::NotJson { quoted: POISON.to_owned() }), failed),
+        (site(SiteError::Unread { error: POISON.to_owned() }), failed),
+        (FetchError::Answer(AnswerError::Malformed { line: 1, column: 2 }), failed),
+        (FetchError::Store(TerritoryError::Io(std::io::Error::other(POISON))), failed),
+        (FetchError::RegionTooLarge, failed),
+    ]
+}
+
+#[test]
+fn territory_line_words_failure_by_kind_when_fetch_fails_in_stack_words() {
+    for (error, line) in poisoned_fetches() {
+        let failure = Failure::of(&error).expect("a failure");
+        let said = wording::territory_line(failure.said());
+        assert_eq!(said, line, "{error}");
+        assert!(!said.contains(POISON), "{said}");
+        assert_plain(said);
+    }
+    assert_eq!(Failure::of(&FetchError::Canceled), None);
+}
+
+#[test]
+fn territory_line_says_each_state_plainly_when_said() {
+    let lines = [
+        (Said::KeyRefused, "WDGWars refused the key; check wartui.toml"),
+        (Said::TooMany, "too many territories to draw; zoom in"),
+        (Said::Fetching, "fetching territories"),
+        (Said::Unreached, "WDGWars not reached; showing saved"),
+        (Said::Failed, "territories not updated; showing saved"),
+        (Said::NoneHere, "no territories held here yet"),
+    ];
+    for (said, line) in lines {
+        assert_eq!(wording::territory_line(said), line);
+        assert_plain(line);
+    }
 }
 
 #[test]

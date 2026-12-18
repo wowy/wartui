@@ -23,7 +23,7 @@
 //! bridge's rows go only when they moved, and never reach the store: the bridge stores every pool,
 //! planner, duty, wardrive esp and log setting it is sent. A row left where the store put it keeps
 //! the store's spelling, a hand-written `true` included; only a moved row is rewritten. The `[pager]` table is the Pager app's alone, so an edit from any
-//! other front end carries `None` for it and the save keeps what is stored.
+//! other front end carries `None` for its rows and the save keeps what is stored.
 //! [`apply_excluded`] applies and saves only the excluded list, [`Settings::save_excluded`] saves
 //! it with no engine to tell, [`Settings::save_wait_for_fix`] saves only `[gps] wait-for-fix`, and
 //! [`Settings::save_link`] only `[device] link`: a front end that picks the link before a run saves
@@ -97,6 +97,9 @@ pub struct SettingsEdit {
     /// What the Pager's screen does, from the Pager app, or `None` to keep what is stored: no other
     /// front end has a row for it.
     pub pager_screen: Option<PagerScreen>,
+    /// Whether the Pager's map shows WDGWars territories, from the Pager app, or `None` to keep
+    /// what is stored, as [`Self::pager_screen`].
+    pub pager_territories: Option<bool>,
     /// The keys as typed, which are trimmed before they are saved.
     pub api_keys: ApiKeys,
     /// The list in force, which is saved and not sent.
@@ -433,6 +436,10 @@ impl State {
             Some(screen) if screen != self.saved.pager.screen() => pager_screen_key(screen),
             _ => self.saved.pager.screen,
         };
+        let territories = match edit.pager_territories {
+            Some(on) if on != self.saved.pager.territories() => pager_territories_key(on),
+            _ => self.saved.pager.territories,
+        };
         let written = Config {
             excluded_ssids: edit.excluded_ssids.clone(),
             bridge: Bridge {
@@ -442,7 +449,7 @@ impl State {
                 ..Bridge::default()
             },
             gps: Gps { rate_hz, wait_for_fix },
-            pager: Pager { screen },
+            pager: Pager { screen, territories },
             api_keys: edit.api_keys.trimmed(),
         };
         self.prepare(written)
@@ -498,6 +505,11 @@ const fn pager_screen_key(screen: PagerScreen) -> Option<PagerScreen> {
         PagerScreen::Normal => None,
         PagerScreen::AwakeDimmed | PagerScreen::AwakeFull => Some(screen),
     }
+}
+
+/// `[pager] territories` as written for `on`: absent for on, the default.
+const fn pager_territories_key(on: bool) -> Option<bool> {
+    if on { None } else { Some(false) }
 }
 
 /// What `[device] link` says once `link` is saved over `saved`: absent stays absent for USB,

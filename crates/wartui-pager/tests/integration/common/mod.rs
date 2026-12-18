@@ -635,3 +635,85 @@ pub fn parked(segments: usize) -> Vec<wartui_core::trail::TrailSegment> {
         })
         .collect()
 }
+
+/// The synthetic WDGWars gangs' ids and colors.
+pub const GANGS: [(u32, u32); 3] = [(1, 0xE6_194B), (2, 0x3C_B44B), (3, 0x43_63D8)];
+
+/// The synthetic territories' grid step, the site's: 0.02°, in micro-degrees.
+pub const TERRITORY_STEP: i32 = 20_000;
+
+/// When the synthetic territories were fetched, in Unix seconds.
+pub const TERRITORIES_FETCHED: i64 = 1_767_225_600;
+
+/// The synthetic territories' tiles: 49° to 52° N, 32° to 28° W, around [`DRIVE_END`].
+pub fn territory_region() -> wartui_core::territory::Region {
+    wartui_core::territory::Region::new(49, -32, 52, -28).expect("a region")
+}
+
+/// The synthetic cells: blocks of each gang around [`DRIVE_END`], 24 rows of 40, with gaps.
+pub fn territory_cells() -> Vec<(i32, i32, u32)> {
+    let (lat0, lng0) = (50_060_000, -29_940_000);
+    let mut cells = Vec::new();
+    for row in -12_i32..12 {
+        for col in -20_i32..20 {
+            let gang = match (row.div_euclid(4) * 7 + col.div_euclid(5) * 3).rem_euclid(5) {
+                2 => 1,
+                3 => 2,
+                4 => 3,
+                _ => continue,
+            };
+            cells.push((lat0 + row * TERRITORY_STEP, lng0 + col * TERRITORY_STEP, gang));
+        }
+    }
+    cells
+}
+
+/// Every cell of the tiles from 49° to 51° N and 32° to 29° W, the first gang's: more than a read
+/// at zoom 9 around [`DRIVE_END`] may hold.
+pub fn dense_cells() -> Vec<(i32, i32, u32)> {
+    let per = 1_000_000 / TERRITORY_STEP;
+    (0..2 * per)
+        .flat_map(|row| (0..3 * per).map(move |col| (row, col)))
+        .map(|(row, col)| {
+            (49_000_000 + row * TERRITORY_STEP, -32_000_000 + col * TERRITORY_STEP, 1)
+        })
+        .collect()
+}
+
+/// A territory cache at `path` holding `cells`, `(lat, lng, gang)` in micro-degrees, over
+/// [`territory_region`], every tile fetched at `fetched_at`.
+pub fn write_territories(path: &std::path::Path, cells: &[(i32, i32, u32)], fetched_at: i64) {
+    use wartui_core::territory::{Cell, Color, Gang, Grid, Territories};
+    let mut writer = Territories::open(path).expect("the cache opens");
+    let mut import = writer.import(territory_region()).expect("an import");
+    for (id, rgb) in GANGS {
+        let color = Color::from_hex(&format!("#{rgb:06x}")).expect("a color");
+        let gang = Gang { id, name: format!("Gang {id}"), color, logo: None };
+        import.gang(&gang).expect("a gang");
+    }
+    for &(lat, lng, gang) in cells {
+        let cell = Cell { lat, lng, gang, count: 3, users: 2, user_id: 7, relay: 1, towers: 0 };
+        assert!(import.cell(&cell).expect("a cell"), "the region owns it");
+    }
+    let grid = Grid {
+        through: "2026-01-01 00:00:00".to_owned(),
+        fetched_at,
+        lat_step: TERRITORY_STEP,
+        lng_step: TERRITORY_STEP,
+    };
+    import.finish(&grid).expect("the import commits");
+}
+
+/// The territories overlay on a Map that shows them, its first read of the cache at `path` done
+/// for `camera`.
+pub fn overlay_read(
+    path: &std::path::Path,
+    camera: &wartui_pager::map::Camera,
+) -> wartui_pager::territory::Overlay {
+    use wartui_pager::territory::{Overlay, read};
+    let mut overlay = Overlay::new();
+    overlay.open(true);
+    let ask = overlay.camera(camera, Instant::now()).expect("a read");
+    overlay.read(read(path, &ask));
+    overlay
+}

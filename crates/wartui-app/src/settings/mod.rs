@@ -157,13 +157,17 @@ impl Gps {
 }
 
 /// The `[pager]` table: what `wartui-pager` does on the WiFi Pineapple Pager, and nothing any other
-/// front end reads. `screen` absent means [`PagerScreen::Normal`]. It sits in the one schema so the
-/// terminal reads a file the Pager wrote, and a save from any front end keeps it.
+/// front end reads. `screen` absent means [`PagerScreen::Normal`], and `territories` absent means
+/// on. It sits in the one schema so the terminal reads a file the Pager wrote, and a save from any
+/// front end keeps it.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Pager {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screen: Option<PagerScreen>,
+    /// Whether the Pager's map shows WDGWars territories while a WDGWars key is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub territories: Option<bool>,
 }
 
 impl Pager {
@@ -173,9 +177,15 @@ impl Pager {
         self.screen.unwrap_or_default()
     }
 
+    /// Whether the Pager's map shows WDGWars territories: absent means it does.
+    #[must_use]
+    pub fn territories(&self) -> bool {
+        self.territories.unwrap_or(true)
+    }
+
     /// Whether no key is set, so [`serialize`] writes no `[pager]` table at all.
     fn is_empty(&self) -> bool {
-        self.screen.is_none()
+        self.screen.is_none() && self.territories.is_none()
     }
 }
 

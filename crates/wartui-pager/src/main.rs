@@ -85,6 +85,14 @@
 //! zooms on a timer the loop runs beside the buttons, due when `UiState::hold_due` says on the
 //! input's clock (`Device::instant_at`).
 //!
+//! **WDGWars territories show on every Map** while `wartui.toml` holds a WDGWars key and
+//! `[pager] territories` is not `false` (`wartui_pager::territory`). The key is read as a Map
+//! opens, as an upload reads it, and the cache is `territories.db` in the state directory. The
+//! overlay's reads and its one fetch run on blocking threads that report to the loop on a channel,
+//! and a timer the loop runs beside the buttons starts a fetch planned for later. The loop logs a
+//! fetch's failure as it is reported, without the query, which `wartui_app::territory` cuts from
+//! the error.
+//!
 //! **Map on Home runs with no capture**, on a GPS receiver on the USB-A port alone, and draws no
 //! trail. Opening it takes `pineapd` off the port and starts the search (`capture::HomeGps`), with
 //! the Map already up, and B lets go in a stop's order, as does the loop's end. While it is up the
@@ -119,6 +127,7 @@ use wartui_app::follow::{FIRST_EPOCH, Follow, Trail, follow};
 use wartui_app::ops::{self, NotReady};
 use wartui_app::session::Session;
 use wartui_app::settings::{self, Config, Link, PagerScreen, Settings, SettingsStore};
+use wartui_app::territory::Client;
 use wartui_app::upload::{CANCEL_WAIT, Endpoints, remove_leftovers};
 use wartui_app::view::View;
 use wartui_app::zone;
@@ -142,6 +151,7 @@ use wartui_pager::map::{Projected, World};
 use wartui_pager::pairing::{News, Pairing, Wanted};
 use wartui_pager::screen;
 use wartui_pager::steer::steer;
+use wartui_pager::territory::{self, Fetch, Overlay};
 use wartui_pager::ui::{Effect, Page, PageStage, PairPage, Screen, Target, Tone, UiState};
 use wartui_pager::upload::{Reported, Request as UploadRequest, Upload};
 use wartui_pager::wording;
@@ -310,16 +320,17 @@ fn with_pager(args: &Args) -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
-    let screen = match load_saved(args) {
-        Ok((saved, _)) => saved.pager.screen(),
+    let (screen, territories) = match load_saved(args) {
+        Ok((saved, _)) => (saved.pager.screen(), saved.pager.territories()),
         Err(error) => {
             tracing::warn!(error, "the screen stays the Pager's own");
-            PagerScreen::Normal
+            (PagerScreen::Normal, true)
         }
     };
     // Held after the runtime, so a panic's unwind gives the level back before it waits on anything.
     let awake = Awake::start(screen);
-    let clean = runtime.block_on(run(args, &fonts, &device, &awake, screen, buttons));
+    let pager = (screen, territories);
+    let clean = runtime.block_on(run(args, &fonts, &device, &awake, pager, buttons));
     awake.stop();
     device.stop();
     tracing::info!("the Pager's screen and buttons stopped");
@@ -428,14 +439,14 @@ impl Phase {
 }
 
 /// The loop: draw, then wait for a press, a new snapshot, the device or a stop signal. `screen` is
-/// what `awake` keeps the Pager's screen at as it starts. Returns whether every capture stopped
-/// cleanly.
+/// what `awake` keeps the Pager's screen at as it starts, and `territories` whether a Map shows
+/// WDGWars territories. Returns whether every capture stopped cleanly.
 async fn run(
     args: &Args,
     fonts: &Fonts,
     device: &Device,
     awake: &Awake,
-    screen: PagerScreen,
+    (screen, territories): (PagerScreen, bool),
     mut buttons: mpsc::Receiver<Event>,
 ) -> bool {
     // Built once, before the loop, so no signal falls between two streams (`Terminate`'s `//!`).
@@ -445,6 +456,7 @@ async fn run(
     let (exports_tx, mut exports) = mpsc::unbounded_channel();
     let mut ui = UiState::new();
     ui.pager_screen = screen;
+    ui.pager_territories = territories;
     let mut phase = Phase::Idle;
     let mut view: Option<View> = None;
     let mut lights = Lights::new();
@@ -466,6 +478,14 @@ async fn run(
         let _ = followed_tx.send(report);
     }));
     let mut projected = Projected::default();
+    // The Map's WDGWars territories (the module's `//!`).
+    let (news_tx, mut news) = mpsc::unbounded_channel();
+    let mut overlay = Overlay::new();
+    let mut territory = Territory {
+        path: wartui_desktop::config::state_dir().map(|dir| dir.join(territory::FILE)),
+        client: None,
+        news: news_tx,
+    };
     let mut home_gps = tokio::time::interval(HOME_GPS_EVERY);
     home_gps.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     // A link picked on Home that could not be saved.
@@ -489,6 +509,7 @@ async fn run(
             ui.hold_due().map(|ms| tokio::time::Instant::from_std(device.instant_at(ms)));
         let map_up = matches!(ui.screen, Screen::Map(_));
         let mapping = map_up && matches!(phase, Phase::Mapping(_));
+        let territory_due = overlay.wake_at().map(tokio::time::Instant::from_std);
         tokio::select! {
             event = buttons.recv(), if reading => {
                 let Some(event) = event else {
@@ -731,6 +752,18 @@ async fn run(
                     continue;
                 }
             }
+            Some(said) = news.recv() => match said {
+                territory::News::Fetching => overlay.fetching(),
+                territory::News::Fetched(fetch) => {
+                    if let Some(error) = overlay.fetched(fetch, std::time::Instant::now()) {
+                        // The error names the URL without its query (`wartui_app::territory`).
+                        tracing::warn!(%error, "fetching WDGWars territories");
+                    }
+                }
+                territory::News::Read(layer) => overlay.read(layer),
+                territory::News::Unread => overlay.unread(),
+            },
+            () = sleep_until(territory_due), if territory_due.is_some() => {}
             Some(report) = followed.recv() => {
                 if !ui.followed(report) {
                     continue;
@@ -764,6 +797,7 @@ async fn run(
                 ui.heard(gps.gps(), jiff::Timestamp::now().as_millisecond());
             }
         }
+        territory.steer(args, &ui, &mut overlay);
         // A run may have saved its link, and the file is the operator's to edit meanwhile.
         let home = matches!(ui.screen, Screen::Home { .. });
         if home && !at_home {
@@ -772,13 +806,15 @@ async fn run(
         at_home = home;
         match &ui.screen {
             Screen::Map(map) => {
-                device.send(Request::Frame(screen::draw_map(map, &projected, fonts)));
+                device.send(Request::Frame(screen::draw_map(map, &projected, &overlay, fonts)));
             }
             _ => draw(&ui, view.as_ref()),
         }
     }
     // Dropped, its request channel ends the follower, which drops any read under way.
     drop(asked_tx);
+    // A fetch under way commits nothing once canceled.
+    overlay.close();
     // First, and not waited for: the capture's commit can outlast a stop signal's second.
     awake.set(PagerScreen::Normal);
     match phase {
@@ -824,6 +860,81 @@ async fn run(
         tracing::error!(%error, "the map's trail follower ended");
     }
     clean
+}
+
+/// What the loop holds for the Map's WDGWars territories beside the overlay.
+struct Territory {
+    /// `territories.db`, or `None` with no state directory, which shows none.
+    path: Option<PathBuf>,
+    /// The site's client, with the key, while a Map that shows territories is up.
+    client: Option<Arc<Client>>,
+    /// Where the jobs report.
+    news: mpsc::UnboundedSender<territory::News>,
+}
+
+impl Territory {
+    /// Open the overlay as a Map comes up and close it as the Map goes, and run the read and the
+    /// fetch it asks for.
+    fn steer(&mut self, args: &Args, ui: &UiState, overlay: &mut Overlay) {
+        let Screen::Map(map) = &ui.screen else {
+            if overlay.is_up() {
+                overlay.close();
+                self.client = None;
+            }
+            return;
+        };
+        if !overlay.is_up() {
+            self.client = self.client(args, ui.pager_territories);
+            overlay.open(self.client.is_some());
+        }
+        let (Some(path), Some(client)) = (&self.path, &self.client) else { return };
+        let now = std::time::Instant::now();
+        if let Some(ask) = overlay.camera(&map.camera, now) {
+            let (path, news) = (path.clone(), self.news.clone());
+            let read = tokio::task::spawn_blocking(move || territory::read(&path, &ask));
+            tokio::spawn(async move {
+                let said = match read.await {
+                    Ok(layer) => territory::News::Read(layer),
+                    Err(error) => {
+                        tracing::error!(%error, "the territory read's thread ended");
+                        territory::News::Unread
+                    }
+                };
+                // Closed only as the loop ends, when no Map is left to tell.
+                let _ = news.send(said);
+            });
+        }
+        if let Some(ask) = overlay.due(now) {
+            let (path, client, news) = (path.clone(), Arc::clone(client), self.news.clone());
+            let fetching = self.news.clone();
+            let job = tokio::task::spawn_blocking(move || {
+                let now = jiff::Timestamp::now().as_second();
+                territory::fetch(&path, &client, &ask, now, move || {
+                    let _ = fetching.send(territory::News::Fetching);
+                })
+            });
+            tokio::spawn(async move {
+                let fetch = job.await.unwrap_or_else(|error| {
+                    tracing::error!(%error, "the territory fetch's thread ended");
+                    Fetch::Stopped
+                });
+                let _ = news.send(territory::News::Fetched(fetch));
+            });
+        }
+    }
+
+    /// The site's client, when the map shows territories: `on`, a state directory, and a WDGWars
+    /// key in the config file, read now as an upload reads it.
+    fn client(&self, args: &Args, on: bool) -> Option<Arc<Client>> {
+        if !on || self.path.is_none() {
+            return None;
+        }
+        // A config that does not load shows no territories; a start says why. Its error is not
+        // logged: a toml error quotes the line, which can hold a key.
+        let (saved, _) = load_saved(args).ok()?;
+        let key = territory::key(&saved.api_keys, on)?;
+        Some(Arc::new(Client::new(&Endpoints::live().wdgwars, key)))
+    }
 }
 
 /// Sleep until `due`, or forever with none: the select's branch is off then.

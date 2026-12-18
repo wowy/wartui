@@ -634,6 +634,15 @@ pub fn not_ready(why: &NotReady) -> String {
 /// The `screen` row's label.
 pub const SCREEN_ROW: &str = "screen";
 
+/// The `territories` row's label.
+pub const TERRITORIES_ROW: &str = "territories";
+
+/// Whether the map shows territories, as the `territories` row and its notice say it.
+#[must_use]
+pub const fn territories(on: bool) -> &'static str {
+    if on { "on" } else { "off" }
+}
+
 /// What the Pager's screen does, as the `screen` row and its notice say it.
 #[must_use]
 pub const fn pager_screen(screen: PagerScreen) -> &'static str {
@@ -694,9 +703,15 @@ pub const fn lock(lock: Lock) -> &'static str {
 }
 
 /// The notice once `edit` is in force: what went to the device, what the Pager's screen does now
-/// when `screen` says it moved, and where the file was saved or why it was not.
+/// when `screen` says it moved, whether the map shows territories when `territories` says it
+/// moved, and where the file was saved or why it was not.
 #[must_use]
-pub fn applied(edit: &SettingsEdit, screen: Option<PagerScreen>, applied: &Applied) -> String {
+pub fn applied(
+    edit: &SettingsEdit,
+    screen: Option<PagerScreen>,
+    territories: Option<bool>,
+    applied: &Applied,
+) -> String {
     let mut text = match edit.pool {
         Some(pool) => format!("channels {pool} sent to the device"),
         None => "settings applied".to_owned(),
@@ -731,6 +746,9 @@ pub fn applied(edit: &SettingsEdit, screen: Option<PagerScreen>, applied: &Appli
     }
     if let Some(screen) = screen {
         let _ = write!(text, "; screen {}", pager_screen(screen));
+    }
+    if let Some(on) = territories {
+        let _ = write!(text, "; territories {}", self::territories(on));
     }
     match applied.remember {
         Some(true) => text.push_str("; device remembered"),
@@ -869,6 +887,34 @@ pub const MAP_PLUG_RECEIVER: &str = "plug a gps receiver into the USB-A port";
 pub const MAP_UNREADABLE: &str = "this capture is unreadable";
 /// The Map's top line on a finished capture with no positioned row.
 pub const MAP_NO_POSITIONS: &str = "no positions in this capture";
+
+/// The territories' line while a fetch runs.
+pub const TERRITORY_FETCHING: &str = "fetching territories";
+/// The territories' line once a fetch did not reach WDGWars: the cache is drawn.
+pub const TERRITORY_UNREACHED: &str = "WDGWars not reached; showing saved";
+/// The territories' line once a fetch failed otherwise: the cache is drawn.
+pub const TERRITORY_FAILED: &str = "territories not updated; showing saved";
+/// The territories' line when the view holds more cells than a frame paints.
+pub const TERRITORY_TOO_MANY: &str = "too many territories to draw; zoom in";
+/// The territories' line when the screen's fetched tiles hold no cell.
+pub const TERRITORY_NONE_HERE: &str = "no territories held here yet";
+/// The territories' line once WDGWars refused the key.
+pub const TERRITORY_KEY_REFUSED: &str = "WDGWars refused the key; check wartui.toml";
+
+/// The Map's bottom line for the territories. A failure is worded by its kind
+/// (`territory::Failure::of`); the loop logs the error's own words.
+#[must_use]
+pub const fn territory_line(said: crate::territory::Said) -> &'static str {
+    use crate::territory::Said;
+    match said {
+        Said::KeyRefused => TERRITORY_KEY_REFUSED,
+        Said::TooMany => TERRITORY_TOO_MANY,
+        Said::Fetching => TERRITORY_FETCHING,
+        Said::Unreached => TERRITORY_UNREACHED,
+        Said::Failed => TERRITORY_FAILED,
+        Said::NoneHere => TERRITORY_NONE_HERE,
+    }
+}
 
 /// The Map's top line: why it shows nothing, or what A does while the camera is off what it
 /// follows. `None` while it follows, with nothing to say.

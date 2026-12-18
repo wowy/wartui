@@ -72,7 +72,7 @@ fn full() -> Config {
             link: Some(Link::Bluetooth),
         },
         gps: Gps { rate_hz: Some(2), wait_for_fix: Some(false) },
-        pager: Pager { screen: Some(PagerScreen::AwakeDimmed) },
+        pager: Pager { screen: Some(PagerScreen::AwakeDimmed), territories: Some(false) },
         api_keys: ApiKeys {
             wdgwars: "abc123def456".to_owned(),
             wigle_name: "AIDexamplename".to_owned(),
@@ -232,7 +232,10 @@ fn settings_parse_refuses_pager_table_when_key_or_value_is_unknown() {
 #[test]
 fn settings_serialize_writes_pager_screen_that_reloads_when_set() {
     for screen in PagerScreen::ALL {
-        let config = Config { pager: Pager { screen: Some(screen) }, ..Config::default() };
+        let config = Config {
+            pager: Pager { screen: Some(screen), ..Pager::default() },
+            ..Config::default()
+        };
         assert_eq!(round_trip(&config), config);
     }
     let text = serialize(&full()).unwrap();
@@ -308,6 +311,54 @@ fn settings_save_writes_pager_screen_when_an_earlier_save_of_it_failed() {
     store.fail(false);
     settings.save(&edit, None).unwrap();
     assert_eq!(store.config().pager.screen, Some(PagerScreen::AwakeDimmed));
+}
+
+#[test]
+fn settings_serialize_writes_pager_territories_that_reloads_when_off() {
+    let config = Config {
+        pager: Pager { territories: Some(false), ..Pager::default() },
+        ..Config::default()
+    };
+    assert_eq!(round_trip(&config), config);
+    assert!(!round_trip(&config).pager.territories());
+    let text = serialize(&config).unwrap();
+    assert!(text.contains("[pager]\nterritories = false"), "{text}");
+}
+
+#[test]
+fn settings_parse_reads_pager_territories_on_when_absent() {
+    assert!(parse("").unwrap().pager.territories());
+    assert!(parse("[pager]\nterritories = true\n").unwrap().pager.territories());
+    assert!(!parse("[pager]\nterritories = false\n").unwrap().pager.territories());
+}
+
+#[test]
+fn settings_save_writes_pager_territories_when_edit_moves_it() {
+    let store = Fake::empty();
+    let settings = kept(&store, Config::default(), &BridgeMemory::default());
+    let edit =
+        |on| SettingsEdit { pager_territories: Some(on), ..unmoved(&Config::default(), true) };
+
+    settings.save(&edit(false), None).unwrap();
+    assert_eq!(store.config().pager.territories, Some(false));
+    let text = serialize(&store.config()).unwrap();
+    assert!(text.contains("territories = false"), "{text}");
+
+    settings.save(&edit(true), None).unwrap();
+    assert_eq!(store.config().pager.territories, None, "back on, the key drops out");
+}
+
+#[test]
+fn settings_save_keeps_pager_territories_when_edit_carries_none() {
+    let store = Fake::holding("[pager]\nterritories = false\n");
+    let saved = load(store.as_ref()).unwrap();
+    let settings = kept(&store, saved.clone(), &BridgeMemory::default());
+
+    // Another row moves, so the whole copy is rewritten.
+    let edit = SettingsEdit { wait_for_fix: false, ..unmoved(&saved, true) };
+    settings.save(&edit, None).unwrap();
+
+    assert_eq!(store.config().pager.territories, Some(false));
 }
 
 #[test]
