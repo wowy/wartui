@@ -201,9 +201,13 @@ class KeptStreets(
             withContext(NonCancellable) {
                 // MapLibre keeps up to 20 requests queued against the limit. Stop the download, then
                 // wait for MapLibre's cancels before raising it, so they never go at once, and every
-                // request of this keep is canceled before its end is told.
-                region.setActive(false)
-                regions.restoreRequests()
+                // request of this keep is canceled or finished before its end is told.
+                try {
+                    region.setActive(false)
+                } finally {
+                    // Restored whether or not the stop went through, or the limit stays narrow.
+                    regions.restoreRequests()
+                }
                 // A good end holds only once the region is marked done.
                 end =
                     when (val ended = end) {

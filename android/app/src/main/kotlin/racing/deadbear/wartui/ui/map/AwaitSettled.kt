@@ -19,3 +19,16 @@ internal suspend fun awaitSettled(
         while (!settled()) delay(every)
         true
     } ?: false
+
+/**
+ * Whether each call of [snapshot] is canceled or no longer among the calls [now]: a call that
+ * finished leaves the dispatcher. A call made after the snapshot does not count.
+ */
+internal fun <T> snapshotSettled(
+    snapshot: List<T>,
+    now: Collection<T>,
+    isCanceled: (T) -> Boolean,
+): Boolean {
+    val present = now.toSet()
+    return snapshot.all { isCanceled(it) || it !in present }
+}

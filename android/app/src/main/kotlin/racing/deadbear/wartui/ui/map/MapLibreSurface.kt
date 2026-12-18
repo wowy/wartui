@@ -694,17 +694,19 @@ internal object MapLibreSetup {
     }
 
     /**
-     * MapLibre's own limit again, once every request left in [dispatcher] is canceled, or after
-     * [SETTLE_WITHIN]. Any thread.
+     * MapLibre's own limit again, once each call in [dispatcher] as it is called is canceled or
+     * finished, or after [SETTLE_WITHIN]. Any thread. Called just after a keep's region is stopped.
      *
-     * Running calls count too: MapLibre cancels one call at a time, and each cancel frees a slot
-     * that a queued call not yet canceled takes, so a keep's call can still be live after its queue
-     * is all canceled. A finished call leaves both lists, so a map page's live calls drain under
+     * Running calls are in the snapshot too: MapLibre cancels one call at a time, and each cancel
+     * frees a slot that a queued call not yet canceled takes, so a keep's call can still be live
+     * after its queue is all canceled. It is a snapshot so that a map page's calls made meanwhile,
+     * as the operator pans, do not hold it; a map page's calls in the snapshot just finish under
      * the narrow limit.
      */
     suspend fun restoreRequests() {
+        val snapshot = dispatcher.queuedCalls() + dispatcher.runningCalls()
         awaitSettled(
-            { (dispatcher.queuedCalls() + dispatcher.runningCalls()).all { it.isCanceled() } },
+            { snapshotSettled(snapshot, dispatcher.queuedCalls() + dispatcher.runningCalls()) { it.isCanceled() } },
             SETTLE_EVERY,
             SETTLE_WITHIN,
         )
