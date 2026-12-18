@@ -35,6 +35,7 @@ use wartui_app::view::{RateShown, ReceiverStatus, ReceiverSummary, View};
 use wartui_bridge::{DisconnectCause, TransportError, reasons};
 use wartui_core::engine::StopReason;
 use wartui_core::store::{UploadRecord, UploadSite};
+use wartui_core::trail::TrailPoint;
 use wartui_pager::capture::Summary;
 use wartui_pager::captures::not_exported;
 use wartui_pager::device::paint;
@@ -46,8 +47,8 @@ use wartui_pager::streets::Streets;
 use wartui_pager::territory::{Fetch, Overlay};
 use wartui_pager::ui::{
     ACTION_DELETE, ACTION_MAP, Back, Borrow, CAPTURES_DELETE_BOTH, CAPTURES_FIRST, Deleting,
-    HomeItem, KeepPage, MENU_MAP, MENU_SETTINGS, MapOf, MapScreen, Page, PageStage, PairPage, ROWS,
-    Screen, Seen, Tone, UiState,
+    HomeItem, KeepPage, KeptAreasPage, MENU_MAP, MENU_SETTINGS, MapOf, MapScreen, Page, PageStage,
+    PairPage, ROWS, Screen, Seen, Tone, UiState,
 };
 use wartui_pager::wording;
 use wartui_proto::bus::{NodeBoard, Slot};
@@ -564,40 +565,62 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let center = map.camera.center;
         UiState::at(Screen::Keep(Box::new(KeepPage { map, center, survey })))
     };
-    let age = Duration::from_secs(3 * 86_400);
-    let kept = keep::KeptNow { tiles: 2_480, bytes: 31_200_000, age };
+    // Areas kept around synthetic places: one here, the others hundreds of kilometers off.
+    let at = live(12, &[]).camera.center;
+    let somewhere = |lat: f64, lon: f64| World::of(TrailPoint { lat, lon });
+    let area = |id: u64, center: World, days: u64, (tiles, bytes): (u32, u64)| {
+        let age = Duration::from_secs(days * 86_400);
+        let kept_unix = 1_800_000_000 - i64::try_from(age.as_secs()).unwrap_or(0);
+        keep::AreaNow { id, tiles, bytes, age, kept_unix, meters: 80_000, center }
+    };
+    let elsewhere = vec![area(1, somewhere(10.0, 20.0), 3, (2_480, 31_200_000))];
     let survey = keep::Survey {
         keyed: true,
         requests: Some(12),
-        kept: Some(kept),
+        areas: elsewhere,
+        free: None,
         fetch: Some(412),
         unkept: Some(412),
     };
-    let surveyed = Some(survey);
+    let three = vec![
+        area(2, at, 3, (2_475, 31_200_000)),
+        area(1, somewhere(10.0, 20.0), 10, (900, 12_000_000)),
+        area(3, somewhere(-20.0, 40.0), 20, (3_000, 50_000_000)),
+    ];
+    let five: Vec<keep::AreaNow> = (1..=5_u64)
+        .map(|id| {
+            let lat = 10.0 * f64::from(u8::try_from(id).unwrap_or(0));
+            area(id, somewhere(lat, 20.0), 10 + id, (2_000 + 100 * id as u32, 25_000_000))
+        })
+        .collect();
+    let surveyed = Some(survey.clone());
     let running = keep::Progress { part: keep::Part::Streets, on: 340, of: 2_480 };
-    let mut keep_running = keep_page(surveyed);
+    let mut keep_running = keep_page(surveyed.clone());
     keep_running.keep_progress(running);
-    let mut keep_ended = keep_page(surveyed);
+    let mut keep_ended = keep_page(surveyed.clone());
     keep_ended.keep_started(keep_ended_center(&keep_ended), running);
     keep_ended.keep_ended(keep::End::Kept { tiles: Some(816), territories: true }, 0);
     let mut keep_nothing = keep_page(Some(keep::Survey {
         keyed: false,
         requests: None,
-        kept: None,
+        areas: Vec::new(),
+        free: None,
         fetch: None,
         unkept: None,
     }));
     keep_nothing.pager_streets = false;
-    // Every line at its widest: 3,000 tiles, 50.0 MB, 99 days, the widest radius and a refusal.
-    let worst_kept = keep::KeptNow {
-        tiles: keep::TILE_CAP,
-        bytes: keep::BYTE_CAP,
-        age: Duration::from_secs(99 * 86_400),
-    };
+    // Every line at its widest: 5 full areas kept 999 days ago, the widest radius and a refusal.
+    let worst_areas: Vec<keep::AreaNow> = (1..=5_u64)
+        .map(|id| keep::AreaNow {
+            meters: 400_000,
+            ..area(id, somewhere(-40.0, 140.0), 999, (keep::TILE_CAP, keep::BYTE_CAP))
+        })
+        .collect();
     let worst_survey = keep::Survey {
         keyed: false,
         requests: None,
-        kept: Some(worst_kept),
+        areas: worst_areas.clone(),
+        free: None,
         fetch: Some(1_458),
         unkept: Some(1_458),
     };
@@ -605,14 +628,46 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     keep_worst.pager_keep_radius = PagerKeepRadius::Large;
     keep_worst.keep_started(keep_ended_center(&keep_worst), running);
     keep_worst.keep_ended(keep::End::Refused(keep::Site::Streets), 0);
-    let up_to_date = keep::Survey { requests: Some(0), fetch: Some(0), unkept: Some(0), ..survey };
+    let up_to_date = keep::Survey {
+        requests: Some(0),
+        areas: three.clone(),
+        fetch: Some(0),
+        unkept: Some(0),
+        ..survey.clone()
+    };
+    let near =
+        keep::Survey { areas: three.clone(), fetch: Some(12), unkept: Some(412), ..survey.clone() };
+    let oldest = keep::Survey { areas: five.clone(), ..survey.clone() };
+    let no_room = keep::Survey { free: Some(280_400_000), ..survey.clone() };
+    // Kept areas: none, three, five scrolled to the last, a removal's confirm, and a keep running.
+    let areas_page = |list: Vec<keep::AreaNow>, cursor: usize, confirming: bool| {
+        let page = keep_page(Some(keep::Survey { areas: list.clone(), ..survey.clone() }));
+        let Screen::Keep(keep) = page.screen else { unreachable!("a Keep page") };
+        UiState::at(Screen::KeptAreas(Box::new(KeptAreasPage {
+            keep: *keep,
+            list,
+            cursor,
+            confirming,
+        })))
+    };
+    let mut areas_keeping = areas_page(three.clone(), 0, false);
+    areas_keeping.keep_progress(running);
     let keeps = [
         ("keep-worst", keep_worst),
         ("keep-up-to-date", keep_page(Some(up_to_date))),
         ("keep-idle", keep_page(surveyed)),
+        ("keep-replaces-near", keep_page(Some(near))),
+        ("keep-replaces-oldest", keep_page(Some(oldest))),
+        ("keep-no-room", keep_page(Some(no_room))),
         ("keep-running", keep_running),
         ("keep-ended", keep_ended),
         ("keep-nothing", keep_nothing),
+        ("kept-areas-none", areas_page(Vec::new(), 0, false)),
+        ("kept-areas-three", areas_page(three.clone(), 1, false)),
+        ("kept-areas-five", areas_page(five, 4, false)),
+        ("kept-areas-worst", areas_page(worst_areas, 0, false)),
+        ("kept-areas-confirm", areas_page(three, 1, true)),
+        ("kept-areas-keeping", areas_keeping),
     ];
     for (name, ui) in keeps {
         paint(&mut pager, &screen::draw(&ui, None, &fonts), &fonts);

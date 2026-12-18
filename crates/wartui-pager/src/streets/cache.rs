@@ -18,7 +18,8 @@
 //!
 //! **The trim reads only the zooms' directories**, named by number, so the streets kept for
 //! offline use (`super::kept`), which live beside them under `kept`, are never trimmed: they are
-//! the operator's, and only a new keep or the streets turned off removes them.
+//! the operator's, and only a keep that replaces an area, a removal, or the streets turned off
+//! removes them.
 //!
 //! **No path reaches a log.** A tile's path says where the operator was, and `io::Error`'s own
 //! words name none, so callers log an error's kind alone.

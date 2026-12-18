@@ -1027,7 +1027,11 @@ impl Core {
                 self.loaded,
                 here,
                 self.overlay.model(Instant::now(), Timestamp::now().as_second(), units),
-                self.streets.model(here.map(|here| (here.lat, here.lon)), units),
+                self.streets.model(
+                    here.map(|here| (here.lat, here.lon)),
+                    units,
+                    Timestamp::now().as_second(),
+                ),
             ),
             captures: self.captures_model(),
             settings: settings::model(&self.tab, stage, self.view.as_ref(), self.controls_live()),
@@ -1172,7 +1176,7 @@ impl Core {
             None
         };
         let now = Instant::now();
-        self.streets.located(here, loss, now);
+        self.streets.located(here, loss, (now, Timestamp::now().as_second()));
         let job = self.overlay.located(here, loss, now);
         self.spawn_territory(job);
     }
@@ -2518,7 +2522,8 @@ impl Core {
             MapIntent::KeepStreets(radius) => {
                 let here = self.here().map(|here| (here.lat, here.lon));
                 let distance = self.tab.units().distance;
-                self.streets.keep(radius, here, distance, Instant::now());
+                let now = (Instant::now(), Timestamp::now().as_second());
+                self.streets.keep(radius, here, distance, now);
             }
             MapIntent::CancelKeepStreets => self.streets.cancel(),
             MapIntent::StreetsKeepShown(shown) => self.map.streets_keep_shown = shown,

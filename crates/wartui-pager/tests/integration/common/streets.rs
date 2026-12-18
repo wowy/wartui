@@ -434,13 +434,17 @@ pub fn tilejson(base: &str) -> Vec<u8> {
     .into_bytes()
 }
 
-/// How many files lie under `dir`.
+/// How many files lie under `dir`, a kept area's record aside: the tiles, and any leftover.
 pub fn walk(dir: &Path) -> usize {
     std::fs::read_dir(dir)
         .map(|entries| {
             entries
                 .flatten()
-                .map(|entry| if entry.path().is_dir() { walk(&entry.path()) } else { 1 })
+                .map(|entry| match entry.path() {
+                    path if path.is_dir() => walk(&path),
+                    _ if entry.file_name() == wartui_pager::streets::kept::RECORD => 0,
+                    _ => 1,
+                })
                 .sum()
         })
         .unwrap_or(0)

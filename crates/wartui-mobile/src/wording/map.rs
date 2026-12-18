@@ -1,14 +1,15 @@
 //! The Map tab's wording: the title of the trail shown, the heat legend's steps, the WDGWars
 //! territory overlay's state, age, failures, tapped cell, KEEP FOR OFFLINE and what is stored, and
-//! keeping the streets for offline use.
+//! keeping the streets for offline use, with the areas kept.
 
+use wartui_app::openfreemap::{Placement, Why, distance_m};
 use wartui_app::territory::FetchError;
 use wartui_core::feed::FeedLoss;
 use wartui_core::store::UploadSite;
 
 use super::captures::site_error;
 use super::{feed_loss, thousands};
-use crate::map::{KeepRadius, STREETS_BYTE_CAP, StreetsHeld};
+use crate::map::{KeepRadius, STREETS_AREAS, STREETS_BYTE_CAP, StreetsHeld};
 use crate::settings::Distance;
 
 /// The title while the capture shown runs.
@@ -199,20 +200,86 @@ pub fn streets_capped(kept: u32, of: u32) -> String {
     )
 }
 
-/// What the phone holds of the streets: `streets kept for offline: 2,475 tiles to zoom 13,
-/// 31.2 MB`, or with fewer than planned, `1,200 of 2,475 tiles`.
+/// The areas the phone holds, together: `3 of 5 areas kept for offline, 112.4 MB`.
 #[must_use]
-pub fn streets_held(held: StreetsHeld) -> String {
+pub fn streets_total(areas: usize, bytes: u64) -> String {
+    format!("{areas} of {STREETS_AREAS} areas kept for offline, {}", megabytes(bytes))
+}
+
+/// A keep around the phone adds an area.
+pub const STREETS_ADDS: &str = "a keep here adds an area";
+
+/// What a keep around the phone does to the areas `held`, as `placed` says, at `unix_now`: `a keep
+/// here adds an area`, `a keep here replaces the area kept 3 days ago`, or `5 areas kept; a keep
+/// here replaces the oldest, kept 12 days ago`.
+#[must_use]
+pub fn streets_next(placed: Placement, held: &[StreetsHeld], unix_now: i64) -> String {
+    let age_of = |id: u64| {
+        let area = held.iter().find(|held| held.id == id);
+        area.map_or_else(String::new, |area| kept_ago(unix_now - area.kept_unix))
+    };
+    match placed {
+        Placement::Add => STREETS_ADDS.to_owned(),
+        Placement::Replace { id, why: Why::Near } => {
+            format!("a keep here replaces the area {}", age_of(id))
+        }
+        Placement::Replace { id, why: Why::Oldest } => {
+            format!("{} areas kept; a keep here replaces the oldest, {}", held.len(), age_of(id))
+        }
+    }
+}
+
+/// One area the phone holds, at `unix_now`, measured from `here` in `distance`'s units: `kept 3
+/// days ago, 50 mi, 2,475 tiles to zoom 13, 31.2 MB, here`, with fewer than planned `1,200 of
+/// 2,475 tiles`, `..., 120 mi away` when a keep here would not replace it, and with no position no
+/// place at all. On screen only: the distance says where the area lies.
+#[must_use]
+pub fn streets_area(
+    held: &StreetsHeld,
+    here: Option<(f64, f64)>,
+    distance: Distance,
+    unix_now: i64,
+) -> String {
+    let (unit, per) = match distance {
+        Distance::Feet => ("mi", 1_609.344),
+        Distance::Meters => ("km", 1_000.0),
+    };
+    // Whole units: a radius of 50 mi is 80,467 m, and reads back as 50.
+    let whole = |meters: f64| format!("{} {unit}", thousands((meters / per).round() as u64));
     let tiles = if held.tiles >= held.of {
         tiles_worded(held.tiles)
     } else {
         format!("{} of {}", thousands(u64::from(held.tiles)), tiles_worded(held.of))
     };
-    format!(
-        "streets kept for offline: {tiles} to zoom {}, {}",
+    let mut line = format!(
+        "{}, {}, {tiles} to zoom {}, {}",
+        kept_ago(unix_now - held.kept_unix),
+        whole(held.meters),
         held.top_zoom,
         megabytes(held.bytes)
-    )
+    );
+    if let Some((lat, lon)) = here {
+        let away = distance_m(lat, lon, held.lat, held.lon);
+        if away <= held.meters / 4.0 {
+            line.push_str(", here");
+        } else {
+            line.push_str(&format!(", {} away", whole(away)));
+        }
+    }
+    line
+}
+
+/// How long ago an area was kept, `secs` before now: `kept under an hour ago`, `kept 5 hours ago`,
+/// `kept 3 days ago`. A negative age, from a clock that moved back, reads as under an hour.
+#[must_use]
+pub fn kept_ago(secs: i64) -> String {
+    let hours = secs.max(0) / 3_600;
+    match hours {
+        0 => "kept under an hour ago".to_owned(),
+        1 => "kept 1 hour ago".to_owned(),
+        2..48 => format!("kept {hours} hours ago"),
+        _ => format!("kept {} days ago", hours / 24),
+    }
 }
 
 /// `1 tile`, `2,475 tiles`.

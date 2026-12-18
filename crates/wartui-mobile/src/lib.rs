@@ -63,11 +63,11 @@ pub use flow::Stage;
 pub use intent::Intent;
 pub use map::{
     CELL_CAP, DRAW_ZOOM, EmptyWhy, GridStep, HeatStep, Here, KeepChoice, KeepProgress, KeepRadius,
-    MERGE_ZOOM, MapBounds, MapCamera, MapIntent, MapModel, MapPoint, RefreshAge, STREETS_BYTE_CAP,
-    STREETS_PARALLEL, STREETS_TILE_CAP, STREETS_TOP_ZOOM, SelectedCell, StoredTile, StreetsChoice,
-    StreetsEnd, StreetsFault, StreetsHeld, StreetsKeepModel, StreetsOrder, StreetsPlan, TAP_ZOOM,
-    TerritoryBand, TerritoryCells, TerritoryModel, TerritoryPrefs, TerritoryState, TerritoryView,
-    TrailDelta, TrailState,
+    MERGE_ZOOM, MapBounds, MapCamera, MapIntent, MapModel, MapPoint, RefreshAge, STREETS_AREAS,
+    STREETS_BYTE_CAP, STREETS_PARALLEL, STREETS_TILE_CAP, STREETS_TOP_ZOOM, SelectedCell,
+    StoredTile, StreetsArea, StreetsChoice, StreetsEnd, StreetsFault, StreetsHeld,
+    StreetsKeepModel, StreetsOrder, StreetsPlan, TAP_ZOOM, TerritoryBand, TerritoryCells,
+    TerritoryModel, TerritoryPrefs, TerritoryState, TerritoryView, TrailDelta, TrailState,
 };
 pub use model::{AppModel, LinkModel, LinkOver, Notice, Numbered, TextLine, Tone, Wants};
 pub use scan::{FixWaitModel, LocationRemedy, ScanIntent, ScanModel, SummaryModel};

@@ -100,15 +100,24 @@ with `streetsProgress(id, tiles, bytes)` and its end with `streetsEnded(id, end)
 `capped` at `maxBytes`, or `failed` for the `network` or `storage`. A `capped` keep is worded from
 the last progress reported, so report the tiles kept before the end. A report with any other `id` is
 ignored. CANCEL and the streets turned off take the order out of the model: stop the download then,
-and report nothing. Send `streetsHeld` with what the phone holds, or `None` for nothing. The order's
-box is never logged.
+and report nothing. The order's box and center are never logged.
+
+The phone keeps up to five areas, a region each. Store the order's `lat`, `lon`, `meters` and
+`keptUnix` with its region. Once a keep ends `kept` or `capped`, drop the region `replaces` names,
+if any, and no other; a keep that fails or is canceled drops none. Send `streetsHeld` with every
+region the phone holds, each a `StreetsHeld` with its region's `id` and what its order said, at
+start, after each keep's end and after each removal; an empty list for none. The core places each
+keep against that list. A removal is the phone's own: drop the region an `areas` row names, after
+the operator confirms, then send `streetsHeld` again.
 
 | Field | Value |
 |---|---|
 | `radii` | the three radii, each a `StreetsChoice`: its `label`, and the `estimate` around the phone now, `to zoom 13, 2,475 tiles, up to 50 MB` |
 | `progress` | while a keep waits or runs: `on` of `of` tiles, worded `waiting for a position`, with why the phone gives none, `starting` or `1,200 of 2,475 tiles, 18.3 MB`; show CANCEL then |
 | `told` | how the last keep ended: kept, stopped at the cap, canceled, failed and why, or no position within 2 minutes |
-| `held` | what the phone reports it holds: `streets kept for offline: 2,475 tiles to zoom 13, 31.2 MB` |
+| `total` | the areas held, together: `3 of 5 areas kept for offline, 112.4 MB`; none for none |
+| `areas` | each area held, newest first, a `StreetsArea`: its region's `id` and its `line`, `kept 3 days ago, 50 mi, 2,475 tiles to zoom 13, 31.2 MB, here` or `…, 120 mi away` |
+| `next` | what a keep around the phone does: `a keep here adds an area`, `a keep here replaces the area kept 3 days ago`, or `5 areas kept; a keep here replaces the oldest, kept 12 days ago`; none with no position or the streets off |
 | `order` | the download to run, while a keep runs |
 
 `WartuiApp.territoryCells(bounds, zoom)` reads what to draw: the held cells in view as `geojson`,

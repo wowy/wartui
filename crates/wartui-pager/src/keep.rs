@@ -10,7 +10,7 @@
 //! bytes, sent with wartui's User-Agent. So the keep runs one request at a time, beside the map's
 //! own fetch: two at most, under the terms' four. It stops before a tile that could pass the byte
 //! cap, by the largest tile so far, and a tile that would pass it all the same is dropped, not
-//! kept: the kept area never holds more. Nothing retries it, and a host that refuses is not asked
+//! kept: an area never holds more. Nothing retries it, and a host that refuses is not asked
 //! on:
 //!
 //! - A request that reaches no host ends the keep.
@@ -19,20 +19,31 @@
 //!   map's own fetch checks it, is skipped and counted. [`FAILED_IN_A_ROW`] in a row end the keep
 //!   refused: a captive portal answers every tile with its own page and a 200.
 //!
-//! Only a keep that ends kept or at the byte cap, with at least one tile kept, replaces the kept
-//! area; any other leaves the last keep's tiles as they were.
+//! **A keep adds an area or replaces one** (`wartui_app::openfreemap::place`, which says why):
+//! it replaces the area whose center lies within a quarter of its radius, else adds one while
+//! fewer than [`KEPT_AREAS`] are kept, else replaces the oldest. The Keep page reads the areas
+//! ([`survey`]) and says which before the press, and the keep carries the area's id and record
+//! ([`StreetsAsk`]). Only a keep that ends kept or at the byte cap, with at least one tile kept,
+//! takes the area's place (`crate::streets::kept::promote`); any other leaves every area as it was.
 //!
-//! **A tile the Pager holds fresh is not fetched again.** A copy in the kept area, else in the
-//! saved tiles, no older than the map's refresh age (`crate::streets::cache::REFRESH_AGE`),
-//! non-empty and readable, is linked into the keep's directory, else copied with its modified time,
-//! so its age carries over and it is refreshed when the map would refresh it. It is not decoded:
-//! both stores hold only tiles that decoded as they were saved. It goes through the same guard as
-//! a save, so streets turned off mid-keep still leave nothing. Its bytes count against the cap
-//! with the fetched ones, as the kept area holds both: a capped keep repeated stops at the same
-//! tile with no request. The Keep page counts the tiles to fetch ([`streets_to_fetch`]). Only a kept
-//! area that holds the whole plan fresh is up to date ([`streets_unkept`]): a saved tile is not
-//! kept until a keep links it in, since the cache's trim may take it. Up to date, with no
-//! territory request due, A has nothing to start (`crate::ui`).
+//! **A keep refuses to start without room for a capture beside it**: with the free space on the
+//! streets' disk known and under [`ROOM_NEEDED`], a capture's reserve (`wartui_core::space::RESERVE`)
+//! and one keep's [`BYTE_CAP`], it ends [`End::NoRoom`] before it writes, and the Keep page says
+//! so before the press. A keep then never takes the room a capture needs to start.
+//!
+//! **A tile the Pager holds fresh is not fetched again.** A copy in a kept area, the newest first,
+//! else in the saved tiles, no older than the map's refresh age
+//! (`crate::streets::cache::REFRESH_AGE`), non-empty and readable, is linked into the keep's
+//! directory, else copied with its modified time, so its age carries over and it is refreshed when
+//! the map would refresh it. So areas that overlap share their tiles' storage. A copy is not
+//! decoded: both stores hold only tiles that decoded as they were saved. It goes through the same
+//! guard as a save, so streets turned off mid-keep still leave nothing. Its bytes count against the
+//! cap with the fetched ones, as the area holds both: a capped keep repeated stops at the same tile
+//! with no request. The Keep page counts the tiles to fetch ([`streets_to_fetch`]). Only a keep
+//! that replaces the area near it can be up to date, when that area holds the whole plan fresh
+//! ([`streets_unkept`]): a saved tile is not kept until a keep links it in, since the cache's trim
+//! may take it, and a keep that adds an area or replaces the oldest has a new area to fill. Up to
+//! date, with no territory request due, A has nothing to start (`crate::ui`).
 //!
 //! **The plan holds the zooms the map draws** ([`ZOOMS`]: tile zooms 8 to 13, view zooms 9 to 14),
 //! over the circle's bounding box, clamped to Web Mercator's latitudes and never across the
@@ -50,13 +61,14 @@
 //! would fail too.
 //!
 //! **A keep runs whatever the screen**, until it ends or the app exits. A keep the app's exit cuts
-//! short leaves its tiles apart from the kept area, which the next keep removes
+//! short leaves its tiles apart from the kept areas, which the next keep removes
 //! (`crate::streets::kept`).
 //!
-//! **A keep logs one line as it starts and one as it ends**, with its counts and how it ended
-//! ([`started_line`], [`ended_line`]): never its center, a box or a tile. Each request logs the
-//! streets' and the territories' own lines, by kind and host. [`StreetsPlan`]'s and [`Survey`]'s
-//! `Debug` print counts alone, and [`Run`] and the jobs' asks have none.
+//! **A keep logs one line as it starts and one as it ends**, with its counts, what it does to the
+//! areas and how it ended ([`started_line`], [`ended_line`]): never its center, a box or a tile.
+//! Each request logs the streets' and the territories' own lines, by kind and host.
+//! [`StreetsPlan`]'s, [`Survey`]'s and [`AreaNow`]'s `Debug` print counts alone, and [`Run`] and the
+//! jobs' asks have none.
 
 use std::fmt;
 use std::fs::{self, File, FileTimes, OpenOptions};
@@ -67,15 +79,18 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
-use wartui_app::openfreemap::{TileBox, top_zoom};
+use wartui_app::disk::DiskSpace;
+use wartui_app::openfreemap::{KeptCenter, Placement, TileBox, distance_m, top_zoom};
 use wartui_app::territory::FetchError;
 use wartui_app::territory::step::{KeepAsk, KeepOutcome, KeepReport};
+use wartui_core::space::{FreeSpace, RESERVE};
 
-pub use wartui_app::openfreemap::{BYTE_CAP, TILE_CAP};
+pub use wartui_app::openfreemap::{BYTE_CAP, KEPT_AREAS, TILE_CAP};
 
 use crate::map::{World, street_zoom};
 use crate::streets::fetch::Failure as TileFailure;
 use crate::streets::fetch::{Request, Why};
+use crate::streets::kept::Record;
 use crate::streets::{Client, Guard, TileId, cache, decode, kept, mvt};
 use crate::territory::Failure;
 
@@ -95,6 +110,10 @@ pub const FAILED_IN_A_ROW: u32 = 3;
 /// How often a running keep's progress reaches the loop at most, so the map is not painted again
 /// for every tile.
 pub const PROGRESS_EVERY: Duration = Duration::from_secs(1);
+
+/// The free space a keep needs on the streets' disk to start: a capture's reserve, and one keep's
+/// [`BYTE_CAP`] beside it.
+pub const ROOM_NEEDED: u64 = RESERVE + BYTE_CAP;
 
 /// The street tiles one keep fetches, in the order it fetches them. Its `Debug` prints the zooms and
 /// the tile count alone.
@@ -168,39 +187,138 @@ fn sized(center: World, meters: f64) -> Option<(TileBox, u8, u32)> {
     Some((area, top, tiles))
 }
 
-/// What the Keep page reads before a keep: the WDGWars key, the territories' requests, and what the
-/// kept area holds. Its `Debug` prints counts alone.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What the Keep page reads before a keep: the WDGWars key, the territories' requests, the areas
+/// kept and the free space. Its `Debug` prints counts alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Survey {
     /// `wartui.toml` holds a WDGWars key.
     pub keyed: bool,
     /// The requests the territories take, when known: with a key, the row on and the file read.
     pub requests: Option<u32>,
-    /// What the kept area holds, or `None` with nothing kept.
-    pub kept: Option<KeptNow>,
+    /// The areas kept, newest first.
+    pub areas: Vec<AreaNow>,
+    /// The free bytes on the streets' disk, when known.
+    pub free: Option<u64>,
     /// The street tiles a keep fetches, those with no fresh copy, when known: the streets'
     /// directory and an area to plan.
     pub fetch: Option<u32>,
-    /// The street tiles the kept area itself lacks fresh ([`streets_unkept`]), when known: the
-    /// streets are up to date only with none.
+    /// The street tiles the area a keep would replace lacks fresh ([`streets_unkept`]), when known:
+    /// the streets are up to date only with none.
     pub unkept: Option<u32>,
 }
 
-/// What the kept area holds, as the Keep page words it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct KeptNow {
+impl Survey {
+    /// Whether a keep of the streets has room to start: the free space unknown, or at least
+    /// [`ROOM_NEEDED`].
+    #[must_use]
+    pub fn room(&self) -> bool {
+        self.free.is_none_or(|free| free >= ROOM_NEEDED)
+    }
+}
+
+/// One kept area, as the Keep page and the Kept areas page word it. Its `Debug` prints no center.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct AreaNow {
+    /// Its id (`crate::streets::kept`).
+    pub id: u64,
     /// Its tiles.
     pub tiles: u32,
     /// Their bytes.
     pub bytes: u64,
     /// How long ago the keep ran, as of the survey.
     pub age: Duration,
+    /// When the keep ran, in Unix seconds.
+    pub kept_unix: i64,
+    /// Its radius, in whole meters.
+    pub meters: u32,
+    /// Its center.
+    pub center: World,
+}
+
+impl fmt::Debug for AreaNow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AreaNow")
+            .field("id", &self.id)
+            .field("tiles", &self.tiles)
+            .field("bytes", &self.bytes)
+            .field("age", &self.age)
+            .field("meters", &self.meters)
+            .finish_non_exhaustive()
+    }
+}
+
+impl AreaNow {
+    /// `area` as of `now`.
+    #[must_use]
+    pub fn of(area: &kept::Area, now: SystemTime) -> Self {
+        let record = area.record;
+        let age = u64::try_from(unix(now).saturating_sub(record.kept_unix)).unwrap_or(0);
+        Self {
+            id: area.id,
+            tiles: area.tiles,
+            bytes: area.bytes,
+            age: Duration::from_secs(age),
+            kept_unix: record.kept_unix,
+            meters: record.meters,
+            center: record.center,
+        }
+    }
+
+    /// How far its center lies from `center`, in meters.
+    #[must_use]
+    pub fn distance_m(&self, center: World) -> f64 {
+        let (a, b) = (self.center.point(), center.point());
+        distance_m(a.lat, a.lon, b.lat, b.lon)
+    }
+
+    /// Whether `center` lies within a quarter of its radius: a keep there replaces it.
+    #[must_use]
+    pub fn near(&self, center: World) -> bool {
+        self.distance_m(center) <= f64::from(self.meters) / 4.0
+    }
+}
+
+/// What a keep around `center` does to `areas` (`wartui_app::openfreemap::place`).
+#[must_use]
+pub fn placement(areas: &[AreaNow], center: World) -> Placement {
+    let centers: Vec<KeptCenter> = areas
+        .iter()
+        .map(|area| {
+            let at = area.center.point();
+            KeptCenter {
+                id: area.id,
+                lat: at.lat,
+                lon: at.lon,
+                meters: f64::from(area.meters),
+                kept_unix: area.kept_unix,
+            }
+        })
+        .collect();
+    let at = center.point();
+    wartui_app::openfreemap::place(&centers, at.lat, at.lon)
+}
+
+/// The id of the area `placement` keeps into among `areas`: the one it replaces, or the smallest
+/// unused for an add.
+#[must_use]
+pub fn target(areas: &[AreaNow], placement: Placement) -> u64 {
+    match placement {
+        Placement::Replace { id, .. } => id,
+        Placement::Add => kept::free_id(areas.iter().map(|area| area.id)),
+    }
+}
+
+/// `now` in Unix seconds.
+#[must_use]
+pub fn unix(now: SystemTime) -> i64 {
+    let secs = now.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |since| since.as_secs());
+    i64::try_from(secs).unwrap_or(i64::MAX)
 }
 
 /// Read what the Keep page shows for the circle of `meters` around `center`, as of `now`:
-/// the territories' requests in the file at `territories` when `keyed`, and the kept area under the
-/// streets' directory `streets`. Blocking. A failure to read either is logged by its kind and reads
-/// as unknown.
+/// the territories' requests in the file at `territories` when `keyed`, and the areas kept under
+/// the streets' directory `streets` and the free space on its disk. Blocking. A failure to read
+/// either is logged by its kind and reads as unknown, or as no area.
 #[must_use]
 pub fn survey(
     streets: Option<&Path>,
@@ -211,25 +329,30 @@ pub fn survey(
 ) -> Survey {
     let requests = territories.filter(|_| keyed).and_then(|path| {
         let at = center.point();
-        let unix = now.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |since| since.as_secs());
-        let unix = i64::try_from(unix).unwrap_or(i64::MAX);
-        wartui_app::territory::keep_requests(path, at.lat, at.lon, meters, unix)
+        wartui_app::territory::keep_requests(path, at.lat, at.lon, meters, unix(now))
     });
-    let kept = streets.and_then(|root| match kept::held(root) {
-        Ok(held) => held.map(|held| KeptNow {
-            tiles: held.tiles,
-            bytes: held.bytes,
-            age: now.duration_since(held.fetched).unwrap_or_default(),
-        }),
-        Err(error) => {
-            tracing::warn!(kind = %error.kind(), "reading the streets kept for offline use");
-            None
-        }
-    });
+    let areas = streets.map_or_else(Vec::new, |root| areas_now(root, now));
+    // The streets' parent, the state directory, is on the same disk and is there before the first
+    // tile is.
+    let free = streets.and_then(|root| DiskSpace::holding(root).free_bytes());
     let plan = streets.and_then(|root| StreetsPlan::new(center, meters).map(|plan| (root, plan)));
     let fetch = plan.as_ref().map(|(root, plan)| streets_to_fetch(root, plan, now));
-    let unkept = plan.as_ref().map(|(root, plan)| streets_unkept(root, plan, now));
-    Survey { keyed, requests, kept, fetch, unkept }
+    let placed = placement(&areas, center);
+    let unkept = plan.as_ref().map(|(root, plan)| streets_unkept(root, plan, placed, now));
+    Survey { keyed, requests, areas, free, fetch, unkept }
+}
+
+/// The areas kept under the streets' directory `root` as of `now`, newest first. Blocking. A
+/// failure to list them is logged by its kind and reads as none.
+#[must_use]
+pub fn areas_now(root: &Path, now: SystemTime) -> Vec<AreaNow> {
+    match kept::areas(root) {
+        Ok(areas) => areas.iter().map(|area| AreaNow::of(area, now)).collect(),
+        Err(error) => {
+            tracing::warn!(kind = %error.kind(), "reading the streets kept for offline use");
+            Vec::new()
+        }
+    }
 }
 
 /// Which part of a keep runs.
@@ -281,6 +404,8 @@ pub enum End {
         /// The tiles planned.
         of: u32,
     },
+    /// The streets' disk has less free than [`ROOM_NEEDED`]: nothing was asked for.
+    NoRoom,
     /// A request reached no host: no network, or the host is down.
     Unreached,
     /// WDGWars refused the key.
@@ -296,7 +421,7 @@ pub enum End {
 }
 
 impl End {
-    /// Whether it replaced the kept streets: ended kept or capped with a tile kept.
+    /// Whether it put its area in place: ended kept or capped with a tile kept.
     #[must_use]
     pub const fn kept_streets(self) -> bool {
         matches!(self, Self::Kept { tiles: Some(1..), .. } | Self::Capped { tiles: 1.., .. })
@@ -320,25 +445,47 @@ pub fn territory_end(outcome: &KeepOutcome) -> Option<End> {
     }
 }
 
-/// What the streets' part asks for. No `Debug`: it holds the plan's tiles.
+/// What the streets' part asks for. No `Debug`: it holds the plan's tiles and the area's center.
 pub struct StreetsAsk {
     plan: StreetsPlan,
     guard: Guard,
     cancel: Arc<AtomicBool>,
+    /// The area it keeps into, and the record it writes there.
+    area: (u64, Record),
 }
 
 impl StreetsAsk {
-    /// A keep of `plan`, writing through `guard`, which reads `cancel` before each request.
+    /// A keep of `plan`, writing through `guard`, which reads `cancel` before each request, into
+    /// the area `area.0` ([`target`]) with the record `area.1`.
     #[must_use]
-    pub const fn new(plan: StreetsPlan, guard: Guard, cancel: Arc<AtomicBool>) -> Self {
-        Self { plan, guard, cancel }
+    pub const fn new(
+        plan: StreetsPlan,
+        guard: Guard,
+        cancel: Arc<AtomicBool>,
+        area: (u64, Record),
+    ) -> Self {
+        Self { plan, guard, cancel, area }
+    }
+}
+
+/// The record a keep of `plan` around `center`, of `meters`, started at `now`, writes for its
+/// area.
+#[must_use]
+pub fn record(plan: &StreetsPlan, (center, meters): (World, f64), now: SystemTime) -> Record {
+    Record {
+        center,
+        // Whole meters, as the Pager's radii are.
+        meters: meters.round().clamp(0.0, f64::from(u32::MAX)) as u32,
+        of: u32::try_from(plan.tiles.len()).unwrap_or(u32::MAX),
+        top_zoom: plan.top,
+        kept_unix: unix(now),
     }
 }
 
 /// How the streets' part ended, and what it took.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StreetsReport {
-    /// How it ended: [`End::Kept`] or [`End::Capped`] when the kept area was replaced.
+    /// How it ended: [`End::Kept`] or [`End::Capped`] when its area was put in place.
     pub end: End,
     /// The tiles kept, those reused among them.
     pub kept: u32,
@@ -351,11 +498,28 @@ pub struct StreetsReport {
 }
 
 /// A fresh copy of `tile` the Pager holds as of `now`, which a keep uses in place of a request:
-/// in the kept area under the streets' directory `root` first, then in the saved tiles. Fresh is
-/// no older than [`cache::REFRESH_AGE`], as the map reads it, non-empty and readable. Its path and
-/// size. Not decoded: both hold only tiles that decoded as they were saved.
-fn fresh_copy(root: &Path, tile: TileId, now: SystemTime) -> Option<(PathBuf, u64)> {
-    fresh_in(&kept::dir(root), tile, now).or_else(|| fresh_in(root, tile, now))
+/// in the kept areas' directories `areas` first, newest first, then in the saved tiles under the
+/// streets' directory `root`. Fresh is no older than [`cache::REFRESH_AGE`], as the map reads it,
+/// non-empty and readable. Its path and size. Not decoded: both hold only tiles that decoded as
+/// they were saved.
+fn fresh_copy(
+    (root, areas): (&Path, &[PathBuf]),
+    tile: TileId,
+    now: SystemTime,
+) -> Option<(PathBuf, u64)> {
+    areas.iter().find_map(|area| fresh_in(area, tile, now)).or_else(|| fresh_in(root, tile, now))
+}
+
+/// The kept areas' directories under the streets' directory `root`, newest first. A failure to
+/// list them is logged by its kind and reads as none.
+fn area_dirs(root: &Path) -> Vec<PathBuf> {
+    match kept::listed(root) {
+        Ok(listed) => listed.into_iter().map(|(id, _)| kept::area_dir(root, id)).collect(),
+        Err(error) => {
+            tracing::warn!(kind = %error.kind(), "listing the streets kept for offline use");
+            Vec::new()
+        }
+    }
 }
 
 /// A fresh copy of `tile` in the tiles under `dir` as of `now`, as [`fresh_copy`] reads one.
@@ -371,17 +535,24 @@ fn fresh_in(dir: &Path, tile: TileId, now: SystemTime) -> Option<(PathBuf, u64)>
 /// directory `root`. Blocking.
 #[must_use]
 pub fn streets_to_fetch(root: &Path, plan: &StreetsPlan, now: SystemTime) -> u32 {
-    let due = plan.tiles.iter().filter(|&&tile| fresh_copy(root, tile, now).is_none()).count();
-    u32::try_from(due).unwrap_or(u32::MAX)
+    let areas = area_dirs(root);
+    let due = plan.tiles.iter().filter(|&&tile| fresh_copy((root, &areas), tile, now).is_none());
+    u32::try_from(due.count()).unwrap_or(u32::MAX)
 }
 
-/// The tiles of `plan` the kept area under `root` lacks fresh as of `now`, a saved copy or not:
-/// with none, the kept area is up to date. The saved tiles do not count, since their trim may take
-/// them on a drive. Blocking.
+/// The tiles of `plan` the area a keep `placed` so would replace lacks fresh as of `now`, a saved
+/// copy or not: with none, that area is up to date. Only the area near the keep's center is read.
+/// A keep that adds an area, or replaces the oldest, lacks every tile. The saved tiles do not
+/// count, since their trim may take them on a drive. Blocking.
 #[must_use]
-pub fn streets_unkept(root: &Path, plan: &StreetsPlan, now: SystemTime) -> u32 {
-    let area = kept::dir(root);
-    let unkept = plan.tiles.iter().filter(|&&tile| fresh_in(&area, tile, now).is_none()).count();
+pub fn streets_unkept(root: &Path, plan: &StreetsPlan, placed: Placement, now: SystemTime) -> u32 {
+    let unkept = match placed {
+        Placement::Replace { id, why: wartui_app::openfreemap::Why::Near } => {
+            let area = kept::area_dir(root, id);
+            plan.tiles.iter().filter(|&&tile| fresh_in(&area, tile, now).is_none()).count()
+        }
+        Placement::Replace { .. } | Placement::Add => plan.tiles.len(),
+    };
     u32::try_from(unkept).unwrap_or(u32::MAX)
 }
 
@@ -404,20 +575,26 @@ fn place(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 /// The streets' part: keep `ask`'s tiles in order into a keep's own directory under the streets'
-/// directory `root`, as of `now`, and make them the kept area once all were asked for or the bytes
-/// reached `byte_cap` ([`BYTE_CAP`] but in a test). A tile with a fresh copy on the Pager is linked
-/// in from it ([`streets_to_fetch`]); any other is fetched through `client`, one at a time.
-/// Blocking. `progress` runs first with none of the tiles to fetch done, then after each tile with
-/// those done, kept or skipped, and the tiles to fetch. Logs counts and a failure's kind and host
-/// alone.
+/// directory `root`, as of `now`, and make them `ask`'s area once all were asked for or the bytes
+/// reached `byte_cap` ([`BYTE_CAP`] but in a test). With `free`, the free bytes on the streets'
+/// disk, known and under [`ROOM_NEEDED`], it ends [`End::NoRoom`] at once. A tile with a fresh
+/// copy on the Pager is linked in from it ([`streets_to_fetch`]); any other is fetched through
+/// `client`, one at a time. Blocking. `progress` runs first with none of the tiles to fetch done,
+/// then after each tile with those done, kept or skipped, and the tiles to fetch. Logs counts and a
+/// failure's kind and host alone.
 pub fn keep_streets(
     root: &Path,
     client: &Client,
     ask: &StreetsAsk,
-    (byte_cap, now): (u64, SystemTime),
+    (byte_cap, free, now): (u64, Option<u64>, SystemTime),
     mut progress: impl FnMut(u32, u32),
 ) -> StreetsReport {
     let mut report = StreetsReport { end: End::Canceled, kept: 0, reused: 0, skipped: 0, bytes: 0 };
+    if free.is_some_and(|free| free < ROOM_NEEDED) {
+        tracing::warn!(free, needed = ROOM_NEEDED, "no room to keep the streets for offline use");
+        report.end = End::NoRoom;
+        return report;
+    }
     let next = kept::next(root);
     let mut began = Ok(());
     if ask.cancel.load(Ordering::Relaxed) || !ask.guard.write(root, || began = kept::begin(root)) {
@@ -429,6 +606,7 @@ pub fn keep_streets(
         return report;
     }
     let of = u32::try_from(ask.plan.tiles.len()).unwrap_or(u32::MAX);
+    let areas = area_dirs(root);
     let due = streets_to_fetch(root, &ask.plan, now);
     progress(0, due);
     let mut largest = 0;
@@ -445,7 +623,7 @@ pub fn keep_streets(
             break;
         }
         let room = byte_cap - report.bytes;
-        if let Some((from, size)) = fresh_copy(root, tile, now) {
+        if let Some((from, size)) = fresh_copy((root, &areas), tile, now) {
             if size > room {
                 end = End::Capped { tiles: report.kept, of };
                 break;
@@ -484,7 +662,7 @@ pub fn keep_streets(
                             report.bytes += saved;
                             largest = largest.max(saved);
                         }
-                        // Dropped, not saved: the kept area stays within the cap.
+                        // Dropped, not saved: the area stays within the cap.
                         Save::Full => {
                             end = End::Capped { tiles: report.kept, of };
                             break;
@@ -549,8 +727,11 @@ pub fn keep_streets(
         other => other,
     };
     let mut done = Ok(());
+    let (id, record) = ask.area;
     let written = if report.end.kept_streets() {
-        ask.guard.write(root, || done = kept::promote(root))
+        ask.guard.write(root, || {
+            done = kept::write_record(root, &record).and_then(|()| kept::promote(root, id));
+        })
     } else {
         ask.guard.write(root, || done = kept::discard(root))
     };
@@ -815,12 +996,13 @@ pub struct Counts {
 }
 
 /// A keep's started line, for the log: `keep for offline started: streets zoom 9-14, 2480 tiles,
-/// 12 to fetch, territories 12 requests`, with `fetch` the tiles to fetch when the page read them.
-/// Counts alone.
+/// 12 to fetch, area 3 of 5, adds, territories 12 requests`, with `fetch` the tiles to fetch when
+/// the page read them, and `placed` what the keep does to the `kept` areas kept now. Counts and the
+/// kind alone.
 #[must_use]
 pub fn started_line(
     streets: Option<&StreetsPlan>,
-    fetch: Option<u32>,
+    (fetch, placed): (Option<u32>, (Placement, usize)),
     requests: Option<Option<u32>>,
 ) -> String {
     let streets = streets.map_or_else(
@@ -828,7 +1010,14 @@ pub fn started_line(
         |plan| {
             let (low, top) = (*ZOOMS.start() + 1, plan.top + 1);
             let fetch = fetch.map_or_else(String::new, |fetch| format!(", {fetch} to fetch"));
-            format!("streets zoom {low}-{top}, {} tiles{fetch}", plan.tiles.len())
+            let area = match placed {
+                (Placement::Add, kept) => format!("area {} of {KEPT_AREAS}, adds", kept + 1),
+                (Placement::Replace { why: wartui_app::openfreemap::Why::Near, .. }, _) => {
+                    "replaces the nearby area".to_owned()
+                }
+                (Placement::Replace { .. }, _) => "replaces the oldest".to_owned(),
+            };
+            format!("streets zoom {low}-{top}, {} tiles{fetch}, {area}", plan.tiles.len())
         },
     );
     let territories = match requests {
@@ -845,6 +1034,7 @@ pub fn ended_line(end: End, counts: Counts) -> String {
     let how = match end {
         End::Kept { .. } => "kept",
         End::Capped { .. } => "stopped at the byte cap",
+        End::NoRoom => "not enough space",
         End::Unreached => "no host reached",
         End::KeyRefused => "WDGWars refused the key",
         End::Refused(Site::Territories) => "WDGWars answered otherwise",

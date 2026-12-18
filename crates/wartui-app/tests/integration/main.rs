@@ -5,6 +5,7 @@
 mod common;
 
 mod capture;
+mod openfreemap;
 mod ops;
 mod pair;
 mod session;

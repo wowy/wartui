@@ -37,8 +37,8 @@ use crate::streets::Streets;
 use crate::territory::Overlay;
 use crate::ui::{
     ACTIONS, Borrow, CAPTURES_DELETE_BOTH, CAPTURES_DELETE_DBS, CAPTURES_DELETE_EXPORTS,
-    CAPTURES_FIRST, Deleting, GRID_COLUMNS, HomeItem, KeepPage, MENU, Page, PageStage, PairPage,
-    Screen, SettingsRow, Tone, UiState, home_items, present, settings_rows,
+    CAPTURES_FIRST, Deleting, GRID_COLUMNS, HomeItem, KeepPage, KeptAreasPage, MENU, Page,
+    PageStage, PairPage, Screen, SettingsRow, Tone, UiState, home_items, present, settings_rows,
 };
 use crate::wording;
 
@@ -286,6 +286,10 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
             bottom(&mut canvas, notice, 1);
         }
         (Screen::Keep(page), _) => keep(&mut canvas, ui, page),
+        (Screen::KeptAreas(page), _) => {
+            kept_areas(&mut canvas, ui, page);
+            above_hint(&mut canvas, notice, 1);
+        }
         (_, None) => {
             canvas.text(
                 MARGIN,
@@ -1023,25 +1027,30 @@ fn settings(
 type Own = (PagerScreen, bool, bool, PagerSavedStreets, PagerKeepRadius, PagerWifiMode);
 
 /// Keep for offline: the area, what a keep takes of the streets and the territories, what is kept
-/// now, and a running keep's progress or how the last ended.
+/// now, what a keep here does to the areas kept, and a running keep's progress or how the last
+/// ended.
 fn keep(canvas: &mut Canvas<'_>, ui: &UiState, page: &KeepPage) {
     let mut y = canvas.title(wording::KEEP_TITLE) + 4;
     let body = canvas.fonts.line(Fonts::BODY);
     let radius = ui.pager_keep_radius;
     let size = crate::keep::streets_size(page.center, radius.meters());
-    let due = page.survey.and_then(|survey| survey.fetch.zip(survey.unkept));
+    let survey = page.survey.as_ref();
+    let due = survey.and_then(|survey| survey.fetch.zip(survey.unkept));
     let lines = [
         wording::keep_area(radius),
         wording::keep_streets(ui.pager_streets, size, due),
-        wording::keep_territories(ui.pager_territories, page.survey),
-        page.survey.map_or_else(String::new, |survey| wording::keep_held(survey.kept)),
-        page.survey
-            .and_then(|survey| survey.kept)
-            .map_or_else(String::new, |kept| wording::keep_age(kept.age)),
+        wording::keep_territories(ui.pager_territories, page.survey.as_ref()),
+        survey.map_or_else(String::new, |survey| wording::keep_held(&survey.areas)),
     ];
     for line in lines.iter().filter(|line| !line.is_empty()) {
         canvas.text(MARGIN + 4, y, LINE_W, line, palette::TEXT, Fonts::BODY);
         y += body;
+    }
+    // What a keep here does to the areas, wrapped: the oldest's line takes two.
+    if let Some(survey) = survey.filter(|_| ui.keeps_streets(page)) {
+        let room = survey.room() || ui.keeping.is_some();
+        let color = if room { palette::TEXT } else { palette::WARNING };
+        y = paragraph(canvas, &wording::keep_next(survey, page.center), y, color);
     }
     let (said, color) = match (ui.keeping, ui.page_end(page)) {
         (Some(progress), _) => (Some(wording::keep_progress(progress)), palette::OK),
@@ -1052,16 +1061,65 @@ fn keep(canvas: &mut Canvas<'_>, ui: &UiState, page: &KeepPage) {
         (None, None) => (None, palette::TEXT),
     };
     if let Some(said) = said {
-        paragraph(canvas, &said, y + body / 2, color);
+        // Half a line apart, or less when the areas' line took two: the line still fits.
+        let bottom = HEIGHT - canvas.fonts.line(Fonts::SMALL) - 3;
+        paragraph(canvas, &said, y + (body / 2).min(bottom - body - y).max(0), color);
     }
+    let room = survey.is_some_and(|survey| !ui.keeps_streets(page) || survey.room());
     canvas.hint(match ui.keeping {
         Some(_) => wording::KEEP_CANCEL_HINT,
         // Until the page knows what a keep takes, A starts nothing.
         None if page.survey.is_none() => wording::KEEP_NOTHING_HINT,
         None if ui.keep_done(page) => wording::KEEP_OK_HINT,
-        None if ui.keeps_any(page) => wording::KEEP_HINT,
+        None if ui.keeps_any(page) && room => wording::KEEP_HINT,
         None => wording::KEEP_NOTHING_HINT,
     });
+}
+
+/// Kept areas: a row each, newest first, the pick's kept on screen, measured from the Keep page's
+/// center; or the confirm that asks to remove the pick.
+fn kept_areas(canvas: &mut Canvas<'_>, ui: &UiState, page: &KeptAreasPage) {
+    let from = page.keep.center;
+    if page.confirming
+        && let Some(area) = page.list.get(page.cursor)
+    {
+        let row = wording::area_row(area, from);
+        message(canvas, wording::AREA_REMOVE_TITLE, &row, palette::TEXT, wording::AREA_REMOVE_HINT);
+        return;
+    }
+    let top = canvas.title(wording::AREAS_TITLE) + 2;
+    if !page.list.is_empty() {
+        let place = format!("{} of {}", page.cursor + 1, page.list.len());
+        let w = canvas.fonts.width(&place, Fonts::SMALL);
+        canvas.text(WIDTH - MARGIN - w, MARGIN, w, &place, palette::HINT, Fonts::SMALL);
+    }
+    let (body, small) = (canvas.fonts.line(Fonts::BODY), canvas.fonts.line(Fonts::SMALL));
+    let bottom = HEIGHT - small - 3 - if ui.keeping.is_some() { small + 4 } else { 0 };
+    // A row in the body font's height, its text in the small one: the widest is 55 characters.
+    let room = usize::try_from((bottom - top) / (body + 2)).unwrap_or(1).max(1);
+    let first = page.cursor.saturating_sub(room - 1);
+    let indent = canvas.fonts.width("> ", Fonts::BODY);
+    let x = MARGIN + 4;
+    let mut y = top;
+    for (i, area) in page.list.iter().enumerate().skip(first).take(room) {
+        let color = if i == page.cursor { palette::TEXT } else { palette::HINT };
+        if i == page.cursor {
+            canvas.text(x, y, WIDTH, ">", palette::OK, Fonts::BODY);
+        }
+        let row = wording::area_row(area, from);
+        let at = y + (body - small) / 2;
+        canvas.text(x + indent, at, WIDTH - MARGIN - x - indent, &row, color, Fonts::SMALL);
+        y += body + 2;
+    }
+    if page.list.is_empty() {
+        canvas.text(x + indent, y, WIDTH, wording::AREAS_NONE, palette::HINT, Fonts::BODY);
+    }
+    if ui.keeping.is_some() {
+        let at = HEIGHT - small - 1 - 4 - small;
+        canvas.text(x, at, WIDTH, wording::AREAS_KEEP_RUNS, palette::HINT, Fonts::SMALL);
+    }
+    let removable = ui.keeping.is_none() && !page.list.is_empty();
+    canvas.hint(if removable { wording::AREAS_HINT } else { wording::AREAS_BACK_HINT });
 }
 
 /// The link's color: green while it is up, red while it is down.

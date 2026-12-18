@@ -1762,6 +1762,8 @@ mod tests {
 
     #[test]
     fn wording_never_says_jargon_when_wording_streets() {
+        use wartui_app::openfreemap::{Placement, Why};
+
         use crate::map::StreetsHeld;
 
         let mut texts: Vec<String> = [
@@ -1782,10 +1784,35 @@ mod tests {
                 texts.push(map::streets_kept(2_475, 13, &label));
             }
         }
-        for tiles in [1_200, 2_475] {
-            let held = StreetsHeld { tiles, of: 2_475, top_zoom: 13, bytes: 31_200_000 };
-            texts.push(map::streets_held(held));
+        // Synthetic places only: 0° N 0° E and 10° N 20° E.
+        let area = |id, tiles, (lat, lon)| StreetsHeld {
+            id,
+            tiles,
+            of: 2_475,
+            top_zoom: 13,
+            bytes: 31_200_000,
+            lat,
+            lon,
+            meters: 80_467.0,
+            kept_unix: 1_000_000 - 3 * 86_400,
+        };
+        let held = [area(1, 1_200, (0.0, 0.0)), area(2, 2_475, (10.0, 20.0))];
+        for distance in [crate::settings::Distance::Feet, crate::settings::Distance::Meters] {
+            for here in [None, Some((0.0, 0.0))] {
+                for held in &held {
+                    texts.push(map::streets_area(held, here, distance, 1_000_000));
+                }
+            }
         }
+        texts.extend([map::streets_total(1, 31_200_000), map::streets_total(5, 250_000_000)]);
+        for placed in [
+            Placement::Add,
+            Placement::Replace { id: 1, why: Why::Near },
+            Placement::Replace { id: 2, why: Why::Oldest },
+        ] {
+            texts.push(map::streets_next(placed, &held, 1_000_000));
+        }
+        texts.extend([0, 3_600, 7_200, 3 * 86_400].map(map::kept_ago));
         for text in texts {
             assert!(!text.is_empty());
             assert_eq!(jargon_in(&text), None, "{text}");

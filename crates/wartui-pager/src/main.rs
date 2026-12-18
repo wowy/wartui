@@ -109,7 +109,13 @@
 //! threads that report on a channel of their own, and hands their progress and end to the screen.
 //! The WDGWars key is read as the keep starts, as a Map reads it; the streets go through the Map's
 //! own client. Turning the streets off cancels a keep that keeps them, and the loop's end leaves a
-//! keep's jobs to the exit: their tiles stay apart from the kept area, which the next keep removes.
+//! keep's jobs to the exit: their tiles stay apart from the kept areas, which the next keep
+//! removes. The streets' job reads the free space on their disk as it starts, and refuses to
+//! keep without room for a capture beside it.
+//!
+//! **A kept area is removed from Kept areas** (`wartui_pager::ui`), only while no keep runs. The
+//! removal runs on a blocking thread through the streets' guard, as a keep's writes do, then the
+//! areas are read again for the page, and the Map's streets read their missing tiles again.
 //!
 //! **Map on Home runs with no capture**, on a GPS receiver on the USB-A port alone, and draws no
 //! trail. Opening it borrows `pineapd`'s GPS through the helper, as a USB start does, then puts
@@ -142,6 +148,7 @@ use std::time::Duration;
 
 use pagerctl::{Event, Pager};
 use tokio::sync::{mpsc, watch};
+use wartui_app::disk::DiskSpace;
 use wartui_app::follow::{FIRST_EPOCH, Follow, Trail, follow};
 use wartui_app::ops::{self, NotReady};
 use wartui_app::session::Session;
@@ -161,6 +168,7 @@ use wartui_bridge::sim::{SimConfig, SimTransport};
 use wartui_bridge::spec::BridgeSpec;
 use wartui_bridge::{BridgeInfo, LinkEvent, LinkHandle, TransportError};
 use wartui_core::engine::Snapshot;
+use wartui_core::space::FreeSpace;
 use wartui_desktop::Terminate;
 use wartui_desktop::config::ConfigFile;
 use wartui_pager::adapter::{self, Adapter, Keeper, Purpose, Ready, Taking};
@@ -561,6 +569,7 @@ async fn run(
     let (keep_news_tx, mut keep_news) = mpsc::unbounded_channel();
     let mut keeping = Keeping {
         run: None,
+        area: None,
         client: None,
         streets: street.dir.clone(),
         territories: territory.path.clone(),
@@ -739,6 +748,12 @@ async fn run(
                     Effect::OpenKeep => keeping.survey(args, &ui),
                     Effect::StartKeep => keeping.start(args, &mut ui, &mut overlay),
                     Effect::CancelKeep => keeping.cancel(),
+                    Effect::RemoveArea(id) => {
+                        // Refused while a keep runs, here as on the page.
+                        if keeping.run.is_none() {
+                            remove_area(street.dir.clone(), id, &mut ui, &mut street_overlay).await;
+                        }
+                    }
                     effect => {
                         if let Phase::Running(running) = &phase {
                             let snapshot = running.snapshots.borrow().clone();
@@ -856,6 +871,9 @@ async fn run(
                     ui.keep_ended(end, device.input_ms());
                     if matches!(ui.screen, Screen::Keep(_)) {
                         keeping.survey(args, &ui);
+                    }
+                    if matches!(ui.screen, Screen::KeptAreas(_)) {
+                        read_areas(street.dir.clone(), &mut ui).await;
                     }
                 }
             }
@@ -1166,6 +1184,9 @@ enum KeepNews {
 struct Keeping {
     /// The keep under way.
     run: Option<keep::Run>,
+    /// The area the keep under way keeps its streets into, and its record, until its streets' job
+    /// starts.
+    area: Option<(u64, streets::kept::Record)>,
     /// WDGWars' client, with the key read as the keep under way started, when it keeps territories.
     client: Option<Arc<Client>>,
     /// The streets' directory, or `None` with no state directory, which keeps none.
@@ -1223,10 +1244,21 @@ impl Keeping {
         let plan = (ui.keeps_streets(page) && self.streets.is_some())
             .then(|| keep::StreetsPlan::new(page.center, meters))
             .flatten();
-        let requests = keyed.then(|| page.survey.and_then(|survey| survey.requests));
+        let requests = keyed.then(|| page.survey.as_ref().and_then(|survey| survey.requests));
+        if plan.is_some() && page.survey.as_ref().is_some_and(|survey| !survey.room()) {
+            // The page offers no keep then; a press that came first starts none either.
+            return;
+        }
         let Some(run) = keep::Run::start(order, plan.clone()) else { return };
-        let fetch = page.survey.and_then(|survey| survey.fetch);
-        tracing::info!("{}", keep::started_line(plan.as_ref(), fetch, requests));
+        let areas = page.survey.as_ref().map_or(&[][..], |survey| &survey.areas[..]);
+        let placed = keep::placement(areas, center);
+        let now = std::time::SystemTime::now();
+        self.area = plan
+            .as_ref()
+            .map(|plan| (keep::target(areas, placed), keep::record(plan, (center, meters), now)));
+        let fetch = page.survey.as_ref().and_then(|survey| survey.fetch);
+        let line = keep::started_line(plan.as_ref(), (fetch, (placed, areas.len())), requests);
+        tracing::info!("{line}");
         if run.has_territories() {
             overlay.pause();
         }
@@ -1278,14 +1310,18 @@ impl Keeping {
             }
             keep::Next::Streets(plan, cancel) => {
                 let Some(root) = self.streets.clone() else { return Some(keep::End::Canceled) };
-                let ask = keep::StreetsAsk::new(plan, streets.guard(), cancel);
+                let Some(area) = self.area.take() else { return Some(keep::End::Canceled) };
+                let ask = keep::StreetsAsk::new(plan, streets.guard(), cancel, area);
                 let (client, progress, news) =
                     (Arc::clone(client), self.news.clone(), self.news.clone());
                 let job = tokio::task::spawn_blocking(move || {
                     // The first, which says how many it fetches, then at most once a period.
                     let mut told: Option<std::time::Instant> = None;
                     let now = std::time::SystemTime::now();
-                    keep::keep_streets(&root, &client, &ask, (keep::BYTE_CAP, now), |done, of| {
+                    // The streets' parent, the state directory, is on the same disk.
+                    let free = DiskSpace::holding(&root).free_bytes();
+                    let limits = (keep::BYTE_CAP, free, now);
+                    keep::keep_streets(&root, &client, &ask, limits, |done, of| {
                         if told.is_none_or(|at| at.elapsed() >= keep::PROGRESS_EVERY) {
                             told = Some(std::time::Instant::now());
                             let _ = progress.send(KeepNews::Tiles(done, of));
@@ -1364,6 +1400,7 @@ impl Keeping {
     /// The keep under way ended as `end`: log it, and let the map's own territory fetch go on.
     fn end(&mut self, end: keep::End, overlay: &mut Overlay) {
         self.client = None;
+        self.area = None;
         let Some(run) = self.run.take() else { return };
         tracing::info!("{}", keep::ended_line(end, run.counts()));
         overlay.resume(std::time::Instant::now());
@@ -1388,6 +1425,50 @@ fn territory_keep(
         |of| drop(planned.send(KeepNews::Planned(of))),
         || drop(committed.send(KeepNews::Committed)),
     )
+}
+
+/// Remove the area kept for offline `id` under the streets' directory `dir`, through the streets'
+/// guard, on a blocking thread; then Kept areas lists what is left, and the Map's streets read
+/// their missing tiles again. A failure is logged by its kind, and the page says so.
+async fn remove_area(dir: Option<PathBuf>, id: u64, ui: &mut UiState, streets: &mut Streets) {
+    let Some(root) = dir else { return };
+    let guard = streets.guard();
+    let removed = tokio::task::spawn_blocking(move || {
+        let mut done = Ok(());
+        // Streets turned off since: their clear took every area.
+        guard.write(&root, || done = streets::kept::remove(&root, id));
+        (done, keep::areas_now(&root, std::time::SystemTime::now()))
+    })
+    .await;
+    match removed {
+        Ok((done, list)) => {
+            match done {
+                Ok(()) => tracing::info!(id, "removed an area of streets kept for offline use"),
+                Err(error) => {
+                    tracing::warn!(kind = %error.kind(), "removing an area of streets kept");
+                    ui.say(wording::AREA_NOT_REMOVED.to_owned(), None);
+                }
+            }
+            ui.kept_areas(list);
+            streets.forget_missing();
+        }
+        Err(error) => {
+            tracing::error!(%error, "the area removal's thread ended");
+            ui.say(wording::AREA_REMOVE_STOPPED.to_owned(), None);
+        }
+    }
+}
+
+/// Read the areas kept for offline under the streets' directory `dir` on a blocking thread, for
+/// Kept areas.
+async fn read_areas(dir: Option<PathBuf>, ui: &mut UiState) {
+    let Some(root) = dir else { return };
+    let read =
+        tokio::task::spawn_blocking(move || keep::areas_now(&root, std::time::SystemTime::now()));
+    match read.await {
+        Ok(list) => ui.kept_areas(list),
+        Err(error) => tracing::error!(%error, "the kept areas' read's thread ended"),
+    }
 }
 
 /// Sleep until `due`, or forever with none: the select's branch is off then.

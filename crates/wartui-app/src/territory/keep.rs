@@ -25,10 +25,10 @@ use std::collections::{HashMap, HashSet};
 
 use wartui_core::territory::{Region, Tile};
 
-use super::{GRID_REBUILD, MAX_SIDE, due};
+pub use crate::openfreemap::EARTH_RADIUS_M;
+use crate::openfreemap::distance_m as haversine_m;
 
-/// The Earth's mean radius, in meters.
-pub const EARTH_RADIUS_M: f64 = 6_371_008.8;
+use super::{GRID_REBUILD, MAX_SIDE, due};
 
 /// The 1° tiles a circle meets, and the regions that hold them. No `Debug`: it holds the center.
 pub struct KeepPlan {
@@ -207,15 +207,6 @@ fn nearest_m(lat: f64, lon: f64, south: f64, west: f64, north: f64, east: f64) -
             nearest
         })
         .fold(f64::INFINITY, f64::min)
-}
-
-/// The great-circle distance, in meters, between two points in degrees.
-fn haversine_m(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
-    let (phi1, phi2) = (lat1.to_radians(), lat2.to_radians());
-    let half_dphi = (phi2 - phi1) / 2.0;
-    let half_dlambda = (lon2 - lon1).to_radians() / 2.0;
-    let a = half_dphi.sin().powi(2) + phi1.cos() * phi2.cos() * half_dlambda.sin().powi(2);
-    2.0 * EARTH_RADIUS_M * a.sqrt().min(1.0).asin()
 }
 
 /// `degrees` taken into `[−180°, 180°)`.
