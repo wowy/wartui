@@ -8,6 +8,7 @@ mod adapter;
 mod awake;
 mod captures;
 mod device;
+mod map;
 mod pairing;
 mod screen;
 mod session;

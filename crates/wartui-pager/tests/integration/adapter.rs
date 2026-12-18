@@ -541,6 +541,30 @@ async fn adapter_helper_gives_pineapd_back_when_a_usb_capture_in_6_ghz_alone_is_
     assert_eq!(fs::read_to_string(dir.path().join("journal")).expect("the journal"), "");
 }
 
+#[tokio::test]
+async fn adapter_helper_gives_pineapd_gps_alone_back_when_home_map_closes() {
+    let dir = scratch();
+    let keeper = keeper(dir.path(), |_| panic!("no adapter is opened"));
+    let lent = lent(keeper.take(Purpose::HOME_MAP).ready().await.expect("ready"));
+    let taken = [
+        "uci -q get pineapd.@pineapd[0].pineapgps",
+        "uci set pineapd.@pineapd[0].pineapgps=0",
+        "/etc/init.d/pineapd restart",
+    ];
+    assert_eq!(did(dir.path()), taken);
+    // Its GPS alone: the bands stay as they are.
+    assert_eq!(pineapd_in(dir.path()), ("0".to_owned(), BANDS.to_owned(), false));
+    assert!(dir.path().join("bound").exists(), "the adapter is untouched");
+
+    // As Map on Home closes: the same give-back as a USB capture's.
+    let borrowed = Some(Borrowed::Pineapd(Box::new(lent)));
+    assert_eq!(capture::let_go(None, borrowed, false).await, None);
+    let given_back = ["uci set pineapd.@pineapd[0].pineapgps=1", "/etc/init.d/pineapd restart"];
+    assert_eq!(did(dir.path()), [&taken[..], &given_back[..]].concat());
+    assert_eq!(pineapd_in(dir.path()), ("1".to_owned(), BANDS.to_owned(), false));
+    assert_eq!(fs::read_to_string(dir.path().join("journal")).expect("the journal"), "");
+}
+
 #[test]
 fn adapter_helper_gives_pineapd_back_when_a_stop_signal_ends_a_usb_capture() {
     // In an app process of its own, which exits: a helper left alive in this one would outlive

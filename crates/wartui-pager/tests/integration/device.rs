@@ -6,7 +6,7 @@ use std::sync::mpsc as std_mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use pagerctl::{Buttons, Color, Config, FakeBackend, Pager};
+use pagerctl::{Buttons, Color, Config, Event, EventKind, FakeBackend, Pager};
 use tokio::sync::mpsc;
 use wartui_app::settings::Link;
 use wartui_app::view::{Severity, View};
@@ -35,8 +35,8 @@ fn key(code: u16, value: i32) -> [u8; 16] {
 }
 
 /// A device on a kept fake backend reading buttons from a pipe: the backend, the device, the
-/// pipe's write end and the presses it forwards.
-fn device(config: Config) -> (FakeBackend, Device, PipeWriter, mpsc::Receiver<Buttons>) {
+/// pipe's write end and the presses and releases it forwards.
+fn device(config: Config) -> (FakeBackend, Device, PipeWriter, mpsc::Receiver<Event>) {
     let fake = FakeBackend::new();
     let (read, write) = std::io::pipe().expect("a pipe");
     fake.set_input(read);
@@ -71,18 +71,32 @@ fn device_shows_frame_when_one_is_sent() {
 }
 
 #[test]
-fn device_forwards_press_when_button_event_arrives() {
+fn device_forwards_press_and_release_when_button_events_arrive() {
     let (_fake, device, mut write, mut rx) = device(EXTERNAL);
     write.write_all(&[key(BTN_A, 1), key(BTN_A, 0)].concat()).unwrap();
-    let mut pressed = None;
+    let mut events = Vec::new();
     wait_until(|| {
-        pressed = rx.try_recv().ok();
-        pressed.is_some()
+        events.extend(rx.try_recv().ok());
+        events.len() == 2
     });
-    assert_eq!(pressed, Some(Buttons::A));
-    // A release is no press.
-    thread::sleep(Duration::from_millis(50));
-    assert!(rx.try_recv().is_err());
+    let kinds: Vec<_> = events.iter().map(|event| (event.button, event.kind)).collect();
+    assert_eq!(kinds, [(Buttons::A, EventKind::Press), (Buttons::A, EventKind::Release)]);
+    // Each on the input's clock, which the device reads too.
+    assert!(events[0].ms <= events[1].ms);
+    assert!(events[1].ms <= device.input_ms());
+    device.stop();
+}
+
+#[test]
+fn device_names_the_instant_of_an_input_time_when_asked() {
+    let (_fake, device, _write, _rx) = device(EXTERNAL);
+    let now = device.input_ms();
+    let at = device.instant_at(now + 1_000);
+    let ahead = at.saturating_duration_since(Instant::now());
+    assert!(
+        ahead > Duration::from_millis(900) && ahead <= Duration::from_millis(1_000),
+        "{ahead:?}"
+    );
     device.stop();
 }
 

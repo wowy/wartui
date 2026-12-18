@@ -30,14 +30,15 @@ tools/pager/package.sh target/mipsel-unknown-linux-musl/release/wartui-pager dis
 
 ## Invariants
 
-- **What a capture or a pairing borrows from the Pager is given back on every exit, by a process of
-  its own.** The MIPS build aborts on a panic and the firmware ends a payload with `SIGKILL`, so no
-  `Drop` or handler in the app can promise it. `wartui-pager --hold-adapter` makes every change and
-  undoes it when its standard input ends, which the kernel sees to however the app ends. So nothing
-  else changes `blue5`, btusb or `pineapd`'s config, nothing but `Held` keeps the pipe's write end,
-  and the helper stays in a process group the firmware's signals do not reach. Every capture but the
-  simulator's goes through it, USB ones included: `pineapd`'s GPS, its bands in 6 GHz only, and over
-  Bluetooth the adapter, `pineapd` changed last and given back last. A journal it locks covers its
+- **What a capture, a pairing or Map on Home borrows from the Pager is given back on every exit, by
+  a process of its own.** The MIPS build aborts on a panic and the firmware ends a payload with
+  `SIGKILL`, so no `Drop` or handler in the app can promise it. `wartui-pager --hold-adapter` makes
+  every change and undoes it when its standard input ends, which the kernel sees to however the app
+  ends. So nothing else changes `blue5`, btusb or `pineapd`'s config, nothing but `Held` keeps the
+  pipe's write end, and the helper stays in a process group the firmware's signals do not reach.
+  Every capture but the simulator's goes through it, USB ones included, and Map on Home too:
+  `pineapd`'s GPS, its bands in 6 GHz only, and over Bluetooth the adapter, `pineapd` changed last
+  and given back last. A journal it locks covers its
   own death, and a new helper gives back what one left before it takes. The changes to `blue5` and
   `pineapd` are left uncommitted, but someone else's `uci commit` can save them, and a reboot then
   keeps them. So the give-back reads each setting afterward, and corrects a saved one with the only

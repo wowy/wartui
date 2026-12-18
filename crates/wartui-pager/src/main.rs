@@ -87,6 +87,22 @@
 //! once. An upload that ends while its page is not up says how in a notice. A stopped capture drops
 //! an upload still preparing or asking, so a later one never shows its confirm.
 //!
+//! **The Map's trail is read only while the Map is up**, by `wartui_app::follow` on a task of its
+//! own: the running capture's on the live map, a finished capture's on its own. Its reports reach
+//! the loop on a channel, and the Map keeps the one for the trail it shows, so a capture that
+//! cannot be read, or holds no position, says so. Each publish is
+//! projected once ([`Projected`]), and after every event the loop hands the Map the position, the
+//! capture's fix or else the trail's last point, and the box the trail fills. A held up or down
+//! zooms on a timer the loop runs beside the buttons, due when `UiState::hold_due` says on the
+//! input's clock (`Device::instant_at`).
+//!
+//! **Map on Home runs with no capture**, on a GPS receiver on the USB-A port alone, and draws no
+//! trail. Opening it borrows `pineapd`'s GPS through the helper, as a USB start does, then puts
+//! the Map up and starts the search (`capture::HomeGps`). B gives it back in a stop's order, as
+//! does the loop's end. The take and the give-back each have the screen a USB capture's has. While
+//! the Map is up the loop reads the receiver every [`HOME_GPS_EVERY`] and hands the Map what it
+//! reports.
+//!
 //! **At launch the loop removes any `.upload` directory a killed upload left in the loot**
 //! (`upload::remove_leftovers`), after the first frame and before the first button is read, when
 //! no upload of this process has started. A directory whose pid is a live process other than this
@@ -109,8 +125,9 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use pagerctl::{Buttons, Pager};
+use pagerctl::{Event, Pager};
 use tokio::sync::{mpsc, watch};
+use wartui_app::follow::{FIRST_EPOCH, Follow, Trail, follow};
 use wartui_app::ops::{self, NotReady};
 use wartui_app::session::Session;
 use wartui_app::settings::{
@@ -130,17 +147,18 @@ use wartui_desktop::Terminate;
 use wartui_desktop::config::ConfigFile;
 use wartui_pager::adapter::{self, Adapter, Keeper, Purpose, Ready, Taking};
 use wartui_pager::awake::Awake;
-use wartui_pager::capture::{self, Borrowed, LOOT_DIR, NotStarted, Receiver, Summary};
+use wartui_pager::capture::{self, Borrowed, HomeGps, LOOT_DIR, NotStarted, Receiver, Summary};
 use wartui_pager::captures;
 use wartui_pager::device::{Device, Request};
 use wartui_pager::fonts::Fonts;
 use wartui_pager::lights::Lights;
+use wartui_pager::map::{Projected, World};
 use wartui_pager::pairing::{News, Pairing, Wanted};
 use wartui_pager::screen;
 use wartui_pager::source::PagerWifi;
 use wartui_pager::steer::{self, steer};
 use wartui_pager::ui::{
-    Borrow, Effect, HomeItem, Page, PageStage, PairPage, Screen, Target, Tone, UiState,
+    Borrow, Effect, HomeItem, MapScreen, Page, PageStage, PairPage, Screen, Target, Tone, UiState,
 };
 use wartui_pager::upload::{Reported, Request as UploadRequest, Upload};
 use wartui_pager::wording;
@@ -156,7 +174,10 @@ const BLUETOOTH_READY_WITHIN: Duration = Duration::from_secs(60);
 /// The longest the app goes on giving back through the helper once a stop signal interrupts it.
 const SIGNAL_REST_WITHIN: Duration = Duration::from_millis(500);
 
-/// Presses queued for the loop.
+/// How often Map on Home reads its receiver.
+const HOME_GPS_EVERY: Duration = Duration::from_secs(1);
+
+/// Presses and releases queued for the loop.
 const BUTTON_QUEUE: usize = 16;
 
 /// What the command line asked for.
@@ -360,6 +381,8 @@ enum Then {
     Capture { settings: Settings, saved: Config, memory: BridgeMemory, bluetooth: bool },
     /// A pairing with the device near, or with `preferred` when several are.
     Pair { preferred: Option<BridgeSpec> },
+    /// Map on Home, on a GPS receiver on the USB-A port.
+    Map,
 }
 
 /// A pairing, or its result, and the adapter it ran on.
@@ -372,7 +395,7 @@ struct Paired {
 enum Phase {
     /// No capture.
     Idle,
-    /// What a capture or a pairing borrows is being taken.
+    /// What a capture, a pairing or Map on Home borrows is being taken.
     Taking(Box<(Taking, Then)>),
     /// Pairing, or showing how it ended.
     Pairing(Box<Paired>),
@@ -382,6 +405,8 @@ enum Phase {
     Running(Box<Running>),
     /// The capture did not start: what it held, let go when Home comes back.
     Refused { link: Option<Box<LinkHandle>>, borrowed: Option<Borrowed> },
+    /// Map on Home is up, with no capture, on its receiver.
+    Mapping(Box<HomeGps>),
 }
 
 impl Phase {
@@ -391,6 +416,7 @@ impl Phase {
             Self::Idle => return None,
             Self::Taking(taking) => return Some(taking.1.borrows()),
             Self::Pairing(_) => return Some(Borrow::Bluetooth),
+            Self::Mapping(_) => return Some(Borrow::Settings),
             Self::Connecting(connecting) => &connecting.borrowed,
             Self::Running(running) => &running.borrowed,
             Self::Refused { borrowed, .. } => borrowed,
@@ -417,6 +443,7 @@ impl Phase {
             Self::Refused { link, borrowed } => {
                 capture::let_go(link.map(|link| *link), borrowed, signal).await
             }
+            Self::Mapping(gps) => gps.stop(signal).await,
         }
     }
 }
@@ -430,7 +457,7 @@ async fn run(
     device: &Device,
     awake: &Awake,
     screen: PagerScreen,
-    mut buttons: mpsc::Receiver<Buttons>,
+    mut buttons: mpsc::Receiver<Event>,
 ) -> bool {
     // Built once, before the loop, so no signal falls between two streams (`Terminate`'s `//!`).
     let mut terminate = Terminate::new();
@@ -447,36 +474,54 @@ async fn run(
     // capture.
     let mut reading = true;
     let mut signal = false;
-    let draw = |ui: &UiState, view: Option<&View>| {
+    // Each frame first puts a notice too long for Home's lines on a page of its own (`ui`'s `//!`).
+    let draw = |ui: &mut UiState, view: Option<&View>| {
+        let now = view.map(|view| view.now_ms);
+        ui.page_notice(now, |link, text, tone| screen::home_notice_page(fonts, link, text, tone));
         device.send(Request::Frame(screen::draw(ui, view, fonts)));
     };
     let keeper = Keeper::new(args.log_file.as_deref());
+    // The Map's trail, read by its own task only while the Map is up (the module's `//!`).
+    let (asked_tx, asked) = watch::channel(Follow::first());
+    let (trail_tx, mut trails) = watch::channel(Trail::empty(FIRST_EPOCH, 0));
+    let (followed_tx, mut followed) = mpsc::unbounded_channel();
+    let follower = tokio::spawn(follow(asked, trail_tx, move |report| {
+        // Closed only as the loop ends, when no Map is left to tell.
+        let _ = followed_tx.send(report);
+    }));
+    let mut projected = Projected::default();
+    let mut home_gps = tokio::time::interval(HOME_GPS_EVERY);
+    home_gps.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     // A link picked on Home that could not be saved.
     let mut unsaved = None;
     ui.link = shown_link(args, unsaved, ui.link);
     let mut at_home = true;
-    draw(&ui, None);
+    draw(&mut ui, None);
     remove_leftover_uploads().await;
     if keeper.abandoned() {
         tracing::warn!("an earlier run left something taken");
         ui.screen = Screen::Returning(Borrow::Settings);
-        draw(&ui, None);
+        draw(&mut ui, None);
         match returned(keeper.recover(), (&mut terminate, &mut buttons)).await {
             Some(recovered) => ui.home(recovered.err()),
             None => signal = true,
         }
-        draw(&ui, None);
+        draw(&mut ui, None);
     }
     while !signal {
+        let hold_due =
+            ui.hold_due().map(|ms| tokio::time::Instant::from_std(device.instant_at(ms)));
+        let map_up = matches!(ui.screen, Screen::Map(_));
+        let mapping = map_up && matches!(phase, Phase::Mapping(_));
         tokio::select! {
-            button = buttons.recv(), if reading => {
-                let Some(button) = button else {
+            event = buttons.recv(), if reading => {
+                let Some(event) = event else {
                     tracing::warn!("the Pager's buttons are not being read");
                     reading = false;
                     continue;
                 };
                 let before = ui.pager_screen;
-                match ui.on_button(button, view.as_ref()) {
+                match ui.on_input(event.button, event.kind, event.ms, view.as_ref()) {
                     Effect::None => continue,
                     Effect::Redraw => {}
                     Effect::Quit => break,
@@ -496,7 +541,7 @@ async fn run(
                         }
                     }
                     Effect::StartCapture { bluetooth } => {
-                        draw(&ui, None);
+                        draw(&mut ui, None);
                         phase = begin(args, &keeper, &mut ui, bluetooth);
                         if let Phase::Running(running) = &phase {
                             let snapshot = running.snapshots.borrow();
@@ -515,7 +560,7 @@ async fn run(
                     Effect::StopCapture => {
                         if let Phase::Running(running) = std::mem::replace(&mut phase, Phase::Idle)
                         {
-                            draw(&ui, None);
+                            draw(&mut ui, None);
                             upload.cancel();
                             let waits = (&mut terminate, &mut buttons);
                             let (summary, signalled) = stop(*running, &mut ui, &draw, waits).await;
@@ -528,6 +573,22 @@ async fn run(
                             }
                         }
                         view = None;
+                    }
+                    Effect::OpenHomeMap => {
+                        if matches!(phase, Phase::Idle) {
+                            phase = take(&keeper, Then::Map, &mut ui);
+                        } else {
+                            // Home is up only with nothing held: never left on Readying.
+                            ui.screen = Screen::Home { cursor: HomeItem::Map };
+                        }
+                    }
+                    Effect::CloseHomeMap => {
+                        if matches!(phase, Phase::Mapping(_)) {
+                            let held = std::mem::replace(&mut phase, Phase::Idle);
+                            let waits = (&mut terminate, &mut buttons);
+                            signal = go_home(held, None, &mut ui, &draw, waits).await;
+                            on_map_item(&mut ui);
+                        }
                     }
                     Effect::OpenCaptures { cursor } => {
                         if let Err(why) = reread(&mut ui, cursor).await {
@@ -624,7 +685,7 @@ async fn run(
                     };
                     upload.cancel();
                     ui.screen = Screen::Stopping;
-                    draw(&ui, None);
+                    draw(&mut ui, None);
                     let waits = (&mut terminate, &mut buttons);
                     let (summary, signalled) = stop(*running, &mut ui, &draw, waits).await;
                     signal = signalled;
@@ -677,9 +738,14 @@ async fn run(
                     };
                 }
                 Heard::Taken(Err(why)) => {
+                    let map =
+                        matches!(&phase, Phase::Taking(taking) if matches!(taking.1, Then::Map));
                     let held = std::mem::replace(&mut phase, Phase::Idle);
                     let waits = (&mut terminate, &mut buttons);
                     signal = go_home(held, Some(why), &mut ui, &draw, waits).await;
+                    if map {
+                        on_map_item(&mut ui);
+                    }
                 }
                 Heard::Pairing(News::Step(step)) => ui.pair_step(&step),
                 Heard::Pairing(News::Ended(ended)) => ui.pair_ended(&ended),
@@ -696,26 +762,71 @@ async fn run(
                 }
             }
             Some(page) = exports.recv() => ui.exported(page),
+            () = sleep_until(hold_due), if hold_due.is_some() => {
+                if ui.on_tick(device.input_ms()) == Effect::None {
+                    continue;
+                }
+            }
+            _ = home_gps.tick(), if mapping => {
+                let Phase::Mapping(gps) = &phase else { continue };
+                if !ui.heard(gps.gps(), jiff::Timestamp::now().as_millisecond()) {
+                    continue;
+                }
+            }
+            Some(report) = followed.recv() => {
+                if !ui.followed(report) {
+                    continue;
+                }
+            }
+            changed = trails.changed(), if map_up => {
+                if changed.is_err() {
+                    continue;
+                }
+                let trail = trails.borrow_and_update();
+                projected.update(trail.epoch(), trail.closed(), trail.open());
+            }
             () = terminate.recv() => {
                 tracing::info!("stop signal received");
                 signal = true;
                 break;
             }
         }
+        if follow_map(&ui, &phase, &asked_tx) {
+            // Another capture's trail: none until the follower publishes it.
+            projected = Projected::default();
+        }
+        if matches!(ui.screen, Screen::Map(_)) {
+            let asked = asked_tx.borrow().clone();
+            if asked.visible {
+                ui.reading(asked.epoch);
+            }
+            ui.locate(here(view.as_ref(), &projected));
+            ui.bound(projected.extent());
+            if let Phase::Mapping(gps) = &phase {
+                ui.heard(gps.gps(), jiff::Timestamp::now().as_millisecond());
+            }
+        }
         // A run may have saved its link, and the file is the operator's to edit meanwhile.
-        let home = matches!(ui.screen, Screen::Home { .. });
+        let home = matches!(ui.screen, Screen::Home { .. } | Screen::HomeNotice { .. });
         if home && !at_home {
             ui.link = shown_link(args, unsaved, ui.link);
         }
         at_home = home;
-        draw(&ui, view.as_ref());
+        match &ui.screen {
+            Screen::Map(map) => {
+                device.send(Request::Frame(screen::draw_map(map, &projected, fonts)));
+            }
+            _ => draw(&mut ui, view.as_ref()),
+        }
     }
+    // Dropped, its request channel ends the follower, which drops any read under way.
+    drop(asked_tx);
     // First, and not waited for: the capture's commit can outlast a stop signal's second.
     awake.set(PagerScreen::Normal);
     match phase {
         Phase::Running(running) => {
             ui.screen = Screen::Stopping;
-            draw(&ui, None);
+            draw(&mut ui, None);
             let Running { session, path, borrowed, receiver, wifi, .. } = *running;
             drop(receiver);
             let summary = capture::stop(session, &path, borrowed, signal).await;
@@ -729,7 +840,7 @@ async fn run(
     // Exit lets a prepare delete what it built; a signal has no time to (the module's `//!`).
     if !signal && upload.cancel_prepare() {
         ui.screen = Screen::StoppingUpload;
-        draw(&ui, None);
+        draw(&mut ui, None);
         let ended = async {
             while upload.prepare_lives() {
                 let Some(report) = reports.recv().await else { break };
@@ -752,7 +863,65 @@ async fn run(
     if !signal {
         device.send(lights.finish());
     }
+    if let Err(error) = follower.await {
+        tracing::error!(%error, "the map's trail follower ended");
+    }
     clean
+}
+
+/// Sleep until `due`, or forever with none: the select's branch is off then.
+async fn sleep_until(due: Option<tokio::time::Instant>) {
+    match due {
+        Some(due) => tokio::time::sleep_until(due).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Ask the follower for the trail the Map shows, or for nothing while it is not up: the running
+/// capture's on the live map, a finished capture's on its own. Another capture is another epoch,
+/// so its trail starts empty; the same one resumes from its last row. Returns whether the epoch
+/// moved.
+fn follow_map(ui: &UiState, phase: &Phase, asked: &watch::Sender<Follow>) -> bool {
+    let wanted = match &ui.screen {
+        Screen::Map(map) => match (map.saved_path(), phase) {
+            (Some(path), _) => Some((path.to_path_buf(), false)),
+            (None, Phase::Running(running)) => Some((running.path.clone(), true)),
+            (None, _) => None,
+        },
+        _ => None,
+    };
+    let mut moved = false;
+    asked.send_if_modified(|follow| {
+        let before = follow.clone();
+        match wanted {
+            Some((path, live)) => {
+                if follow.capture.as_ref() != Some(&path) {
+                    follow.epoch = follow.epoch.wrapping_add(1).max(FIRST_EPOCH);
+                    follow.capture = Some(path);
+                    moved = true;
+                }
+                follow.live = live;
+                if !follow.visible {
+                    follow.visible = true;
+                    follow.shows = follow.shows.wrapping_add(1);
+                }
+            }
+            None => follow.visible = false,
+        }
+        *follow != before
+    });
+    moved
+}
+
+/// Where the live map puts the position: the receiver's fix when the capture has one, else the
+/// trail's last point.
+fn here(view: Option<&View>, trail: &Projected) -> Option<World> {
+    let position = view.map(|view| &view.position);
+    let fix = position.and_then(|position| Some((position.lat?, position.lon?)));
+    match fix {
+        Some((lat, lon)) => Some(World::of(wartui_core::trail::TrailPoint { lat, lon })),
+        None => trail.last(),
+    }
 }
 
 /// Remove the upload directories a killed upload left in [`LOOT_DIR`], and log what went.
@@ -900,7 +1069,7 @@ async fn heard(phase: &mut Phase) -> Heard {
         }
         Phase::Taking(taking) => Heard::Taken(taking.0.ready().await.map(Box::new)),
         Phase::Pairing(paired) => Heard::Pairing(paired.pairing.news().await),
-        Phase::Idle | Phase::Refused { .. } => std::future::pending().await,
+        Phase::Idle | Phase::Refused { .. } | Phase::Mapping(_) => std::future::pending().await,
     }
 }
 
@@ -931,9 +1100,9 @@ async fn connect(link: &mut LinkHandle, over: Link) -> Result<Option<BridgeInfo>
     }
 }
 
-/// What a give-back through the helper is waited for beside: a stop signal, and the presses made
-/// meanwhile.
-type Waits<'a> = (&'a mut Terminate, &'a mut mpsc::Receiver<Buttons>);
+/// What a give-back through the helper is waited for beside: a stop signal, and the presses and
+/// releases made meanwhile.
+type Waits<'a> = (&'a mut Terminate, &'a mut mpsc::Receiver<Event>);
 
 /// The end of `work`, a give-back through the helper, or `None` when a stop signal came first.
 /// The work then gets [`SIGNAL_REST_WITHIN`] more and is dropped. Presses made meanwhile do
@@ -959,7 +1128,7 @@ async fn go_home(
     phase: Phase,
     why: Option<String>,
     ui: &mut UiState,
-    draw: &impl Fn(&UiState, Option<&View>),
+    draw: &impl Fn(&mut UiState, Option<&View>),
     waits: Waits<'_>,
 ) -> bool {
     let left = if let Some(borrow) = phase.borrows() {
@@ -982,7 +1151,7 @@ async fn go_home(
 async fn stop(
     running: Running,
     ui: &mut UiState,
-    draw: &impl Fn(&UiState, Option<&View>),
+    draw: &impl Fn(&mut UiState, Option<&View>),
     waits: Waits<'_>,
 ) -> (Summary, bool) {
     let Running { session, path, borrowed, receiver, wifi, .. } = running;
@@ -1060,6 +1229,7 @@ impl Then {
                 Purpose::capture(settings.link().unwrap_or_default(), six_ghz)
             }
             Self::Pair { .. } => Purpose::PAIRING,
+            Self::Map => Purpose::HOME_MAP,
         }
     }
 
@@ -1123,6 +1293,22 @@ fn proceed(ready: Ready, then: Then, ui: &mut UiState) -> Result<Phase, (Phase, 
             let borrowed = Some(Borrowed::Pineapd(Box::new(lent)));
             Err((Phase::Refused { link: None, borrowed }, wording::ADAPTER_NOT_TAKEN.to_owned()))
         }
+        (Then::Map, Ready::Lent(lent)) => {
+            ui.screen = Screen::Map(Box::new(MapScreen::home()));
+            Ok(Phase::Mapping(Box::new(HomeGps::start(lent))))
+        }
+        // Map on Home never asks for the adapter, and the helper answers with none.
+        (Then::Map, Ready::Adapter(adapter)) => {
+            let borrowed = Some(Borrowed::Adapter(Box::new(adapter)));
+            Err((Phase::Refused { link: None, borrowed }, wording::SETTINGS_NOT_READY.to_owned()))
+        }
+    }
+}
+
+/// Home, on its Map item, with what it says kept.
+fn on_map_item(ui: &mut UiState) {
+    if matches!(ui.screen, Screen::Home { .. }) {
+        ui.screen = Screen::Home { cursor: HomeItem::Map };
     }
 }
 

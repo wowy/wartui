@@ -59,21 +59,22 @@ pub const PINEAPD_LEFT: &str = "the Pager's own GPS may be off: a reboot restore
 pub const PINEAPD_BANDS_LEFT: &str = "the Pager's own Wi-Fi may stay on 6 GHz alone, even after \
     a reboot: wartui's Pager manual says how to restore it";
 
-/// The title of the screens that get the Pager ready for a USB capture and give its settings back.
+/// The title of the screens that get the Pager ready for a USB capture or Map on Home, and give
+/// its settings back.
 pub const SETTINGS_TITLE: &str = "Pager";
 
-/// While a USB capture's settings are being taken.
+/// While a USB capture's or Map on Home's settings are being taken.
 pub const SETTINGS_READYING: &str = "getting the Pager ready...";
 
-/// While a capture's settings with no Bluetooth are being given back, or whatever an earlier run
-/// left.
+/// While a capture's or Map on Home's settings with no Bluetooth are being given back, or whatever
+/// an earlier run left.
 pub const SETTINGS_RETURNING: &str = "giving the Pager's settings back...";
 
-/// Another wartui holds what a USB capture borrows.
+/// Another wartui holds what a USB capture or Map on Home borrows.
 pub const SETTINGS_BUSY: &str =
     "another wartui is changing the Pager's settings: try again once it has ended";
 
-/// What a USB capture borrows could not be taken. What was changed is undone.
+/// What a USB capture or Map on Home borrows could not be taken. What was changed is undone.
 pub const SETTINGS_NOT_READY: &str = "the Pager did not get ready: try again, or reboot the Pager";
 
 /// The settings are being given back still, past the time that takes.

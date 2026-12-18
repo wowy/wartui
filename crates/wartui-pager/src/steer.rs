@@ -104,6 +104,8 @@ pub fn steer(ui: &mut UiState, effect: Effect, controls: &Controls, snapshot: &S
         | Effect::OpenOwnSettings
         | Effect::SaveOwnSettings
         | Effect::StopCapture
+        | Effect::OpenHomeMap
+        | Effect::CloseHomeMap
         | Effect::Quit => {}
     }
 }

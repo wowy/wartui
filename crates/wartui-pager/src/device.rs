@@ -7,15 +7,20 @@
 //! [`Request::Stop`] ends it, and the `Pager`'s drop closes the input and gives the screen back
 //! (`UI_RELEASE`).
 //!
-//! **The input thread blocks on the `Pager`'s [`InputHandle`]** and forwards each press into a
-//! tokio channel. It ends when the handle closes, which the `Pager`'s drop does, or when no one
-//! reads the channel any more. [`Device::stop`] joins both, so the screen is released before the
-//! process exits.
+//! **The input thread blocks on the `Pager`'s [`InputHandle`]** and forwards each press and release
+//! into a tokio channel, with pagerctl's timestamp: the Map tells a tap from a hold by it. It ends
+//! when the handle closes, which the `Pager`'s drop does, or when no one reads the channel any
+//! more. [`Device::stop`] joins both, so the screen is released before the process exits.
+//!
+//! **pagerctl's milliseconds count from the `Pager`'s start**, which [`Device::spawn`] reads as it
+//! takes the `Pager`, so the loop turns a time on that clock into an [`Instant`] for a timer, and
+//! reads the time now on it ([`Device::input_ms`]).
 
 use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
-use pagerctl::{Backend, Buttons, Color, EventKind, InputHandle, Pager};
+use pagerctl::{Backend, Color, Event, InputHandle, Pager};
 
 use crate::fonts::Fonts;
 use crate::screen::{Frame, Item};
@@ -44,22 +49,38 @@ pub struct Device {
     requests: mpsc::Sender<Request>,
     paint: JoinHandle<()>,
     input: JoinHandle<()>,
+    /// When the `Pager` started: the zero of its input's milliseconds.
+    started: Instant,
 }
 
 impl Device {
-    /// Hand `pager` to the paint thread, drawing with `fonts`, and forward its presses into
-    /// `buttons`.
+    /// Hand `pager` to the paint thread, drawing with `fonts`, and forward its presses and releases
+    /// into `buttons`.
     #[must_use]
     pub fn spawn<B: Backend + Send + 'static>(
         pager: Pager<B>,
         fonts: Fonts,
-        buttons: tokio::sync::mpsc::Sender<Buttons>,
+        buttons: tokio::sync::mpsc::Sender<Event>,
     ) -> Self {
+        let now = Instant::now();
+        let started = now.checked_sub(Duration::from_millis(pager.get_ticks())).unwrap_or(now);
         let handle = pager.input();
         let (requests, queue) = mpsc::channel();
         let paint = thread::spawn(move || paint_loop(pager, &fonts, &queue));
         let input = thread::spawn(move || input_loop(&handle, &buttons));
-        Self { requests, paint, input }
+        Self { requests, paint, input, started }
+    }
+
+    /// The time now on the input's clock, in milliseconds.
+    #[must_use]
+    pub fn input_ms(&self) -> u64 {
+        u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    /// The moment `ms` on the input's clock names.
+    #[must_use]
+    pub fn instant_at(&self, ms: u64) -> Instant {
+        self.started + Duration::from_millis(ms)
     }
 
     /// Queue `request` for the paint thread. One sent after the thread has ended goes nowhere.
@@ -112,10 +133,11 @@ fn paint_loop<B: Backend>(mut pager: Pager<B>, fonts: &Fonts, queue: &mpsc::Rece
     }
 }
 
-/// Forward each press `handle` reads into `buttons`, until the handle closes or no one reads.
-fn input_loop(handle: &InputHandle, buttons: &tokio::sync::mpsc::Sender<Buttons>) {
+/// Forward each press and release `handle` reads into `buttons`, until the handle closes or no one
+/// reads.
+fn input_loop(handle: &InputHandle, buttons: &tokio::sync::mpsc::Sender<Event>) {
     while let Some(event) = handle.wait_event(None) {
-        if event.kind == EventKind::Press && buttons.blocking_send(event.button).is_err() {
+        if buttons.blocking_send(event).is_err() {
             break;
         }
         if handle.is_closed() {

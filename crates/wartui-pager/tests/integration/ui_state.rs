@@ -7,9 +7,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::common::{every_pair_failure, every_pair_step, fleet_of, paired, view};
-use pagerctl::Buttons;
+use pagerctl::{Buttons, EventKind};
 use tokio::sync::mpsc;
 use wartui_app::capture::{CaptureRow, Exports, Uploads, started};
+use wartui_app::follow::{Outcome, Report};
 use wartui_app::ops::PairFailure;
 use wartui_app::session::Controls;
 use wartui_app::settings::form::{Form, Row};
@@ -19,17 +20,20 @@ use wartui_app::settings::{
 use wartui_app::view::View;
 use wartui_bridge::remember::BridgeMemory;
 use wartui_core::engine::{Command, NO_CARRIER, PowerAnswer, Snapshot};
+use wartui_core::gps::{Gps, GpsStatus};
 use wartui_core::store::UploadSite;
 use wartui_desktop::config::ConfigFile;
 use wartui_pager::capture::Summary;
 use wartui_pager::fonts::Fonts;
+use wartui_pager::map::{Camera, LIVE_ZOOM, Projected, World, ZOOMS};
 use wartui_pager::screen::{self, Item};
 use wartui_pager::steer::{self, steer};
 use wartui_pager::ui::{
-    ACTION_DELETE, Back, Borrow, CAPTURES_DELETE_BOTH, CAPTURES_DELETE_DBS,
-    CAPTURES_DELETE_EXPORTS, CAPTURES_FIRST, Deleting, Effect, HomeItem, MENU_SETTINGS,
-    MENU_UPLOAD, NOTICE_MS, OWN_ROWS, Page, PageStage, PairPage, ROWS, Screen, SettingsRow, Target,
-    Tone, UiState, home_items, settings_rows,
+    ACTION_DELETE, ACTION_MAP, Back, Borrow, CAPTURES_DELETE_BOTH, CAPTURES_DELETE_DBS,
+    CAPTURES_DELETE_EXPORTS, CAPTURES_FIRST, Deleting, Effect, HOLD_MS, HomeItem, MENU_FAULTS,
+    MENU_MAP, MENU_SETTINGS, MENU_STOP, MENU_UPLOAD, MapOf, MapScreen, NOTICE_MS, OWN_ROWS, Page,
+    PageStage, PairPage, ROWS, Screen, Seen, SettingsRow, Target, Tone, UiState, ZOOM_REPEAT_MS,
+    home_items, settings_rows,
 };
 use wartui_pager::wording;
 use wartui_proto::bus::{NodeBoard, Slot};
@@ -80,7 +84,7 @@ fn ui_state_goes_home_and_cancels_when_b_is_pressed_on_connecting() {
 #[test]
 fn ui_state_quits_when_a_is_pressed_on_exit() {
     let mut ui = UiState::new();
-    press(&mut ui, &[Buttons::DOWN; 4], None);
+    press(&mut ui, &[Buttons::DOWN; 5], None);
     assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Exit });
     assert_eq!(ui.on_button(Buttons::A, None), Effect::Quit);
 }
@@ -110,9 +114,10 @@ fn pair_page(ui: &UiState) -> &PairPage {
 
 #[test]
 fn home_offers_pairing_only_when_the_link_is_bluetooth() {
-    use HomeItem::{Captures, Exit, Link as LinkRow, Pair, Settings, Wifi, WifiBluetooth};
-    assert_eq!(home_items(Link::Usb), [LinkRow, Wifi, WifiBluetooth, Captures, Settings, Exit]);
-    let bluetooth = [LinkRow, Pair, Wifi, WifiBluetooth, Captures, Settings, Exit];
+    use HomeItem::{Captures, Exit, Link as LinkRow, Map, Pair, Settings, Wifi, WifiBluetooth};
+    let usb = [LinkRow, Wifi, WifiBluetooth, Map, Captures, Settings, Exit];
+    assert_eq!(home_items(Link::Usb), usb);
+    let bluetooth = [LinkRow, Pair, Wifi, WifiBluetooth, Map, Captures, Settings, Exit];
     assert_eq!(home_items(Link::Bluetooth), bluetooth);
 }
 
@@ -259,6 +264,95 @@ fn ui_state_clears_home_notice_when_capture_starts_again() {
     assert_eq!(ui.notice(None), Some("the link closed"));
     ui.on_button(Buttons::A, None);
     assert_eq!(ui.notice(None), None);
+}
+
+/// Home over `link`, the cursor on `cursor`, saying `notice`, as the loop puts it up before a
+/// frame: on a page of its own when Home's lines do not hold it.
+fn home_saying(link: Link, cursor: HomeItem, notice: &str) -> UiState {
+    let fonts = Fonts::load().expect("the atlas");
+    let mut ui = UiState::at(Screen::Home { cursor });
+    ui.link = link;
+    ui.say(notice.to_owned(), None);
+    ui.page_notice(None, |link, text, tone| screen::home_notice_page(&fonts, link, text, tone));
+    ui
+}
+
+#[test]
+fn ui_state_keeps_notice_on_home_when_home_holds_it() {
+    for link in [Link::Usb, Link::Bluetooth] {
+        let ui = home_saying(link, HomeItem::Map, "the link closed");
+        assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Map }, "{link:?}");
+        assert_eq!(ui.notice(None), Some("the link closed"), "{link:?}");
+    }
+}
+
+#[test]
+fn ui_state_opens_notice_page_when_notice_is_too_long_for_home_over_bluetooth() {
+    let ui = home_saying(Link::Bluetooth, HomeItem::Map, wording::ADAPTER_SLOW);
+    let Screen::HomeNotice { page, scroll, cursor } = &ui.screen else {
+        panic!("{:?}", ui.screen);
+    };
+    assert_eq!((*scroll, *cursor), (0, HomeItem::Map));
+    assert_eq!(page.title, wording::HOME_TITLE);
+    assert_eq!(page.stage, PageStage::Ended);
+    // Every word, in the notice's tone: wrapped, never cut.
+    let lines: Vec<&str> = page.lines.iter().map(|(line, _)| line.as_str()).collect();
+    assert!(lines.len() > 1, "{lines:?}");
+    assert_eq!(lines.join(" "), wording::ascii(wording::ADAPTER_SLOW));
+    assert!(page.lines.iter().all(|(_, tone)| *tone == Tone::Fault), "{:?}", page.lines);
+    // The page took the notice.
+    assert_eq!(ui.notice(None), None);
+}
+
+#[test]
+fn ui_state_returns_home_with_notice_cleared_when_a_or_b_is_pressed_on_notice_page() {
+    for button in [Buttons::A, Buttons::B] {
+        let mut ui = home_saying(Link::Bluetooth, HomeItem::Captures, wording::ADAPTER_SLOW);
+        assert!(matches!(ui.screen, Screen::HomeNotice { .. }), "{:?}", ui.screen);
+        assert_eq!(ui.on_button(button, None), Effect::Redraw);
+        assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Captures });
+        assert_eq!(ui.notice(None), None);
+        // Nothing is said, so the next frame keeps Home.
+        let fonts = Fonts::load().expect("the atlas");
+        ui.page_notice(None, |link, text, tone| screen::home_notice_page(&fonts, link, text, tone));
+        assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Captures });
+    }
+}
+
+#[test]
+fn ui_state_scrolls_notice_page_by_a_line_when_up_or_down_is_pressed() {
+    let mut ui = home_saying(Link::Bluetooth, HomeItem::Wifi, &common::LONG_REASON.repeat(6));
+    let last = match &ui.screen {
+        Screen::HomeNotice { page, .. } => page.lines.len() - 1,
+        other => panic!("{other:?}"),
+    };
+    let scroll = |ui: &UiState| match ui.screen {
+        Screen::HomeNotice { scroll, .. } => scroll,
+        ref other => panic!("{other:?}"),
+    };
+    assert_eq!(ui.on_button(Buttons::UP, None), Effect::None);
+    assert_eq!(ui.on_button(Buttons::DOWN, None), Effect::Redraw);
+    assert_eq!(scroll(&ui), 1);
+    press(&mut ui, &vec![Buttons::DOWN; last + 3], None);
+    assert_eq!(scroll(&ui), last);
+    assert_eq!(ui.on_button(Buttons::UP, None), Effect::Redraw);
+    assert_eq!(scroll(&ui), last - 1);
+    // Left and right do nothing on the page.
+    assert_eq!(press(&mut ui, &[Buttons::LEFT, Buttons::RIGHT], None), Effect::None);
+}
+
+#[test]
+fn ui_state_keeps_notice_where_it_is_when_a_screen_other_than_home_is_up() {
+    let fonts = Fonts::load().expect("the atlas");
+    let long = common::LONG_REASON.repeat(3);
+    for up in [Screen::Connecting, Screen::Captures { list: Vec::new(), cursor: 0 }] {
+        let mut ui = UiState::at(up.clone());
+        ui.link = Link::Bluetooth;
+        ui.say(long.clone(), None);
+        ui.page_notice(None, |link, text, tone| screen::home_notice_page(&fonts, link, text, tone));
+        assert_eq!(ui.screen, up);
+        assert_eq!(ui.notice(None), Some(long.as_str()));
+    }
 }
 
 #[test]
@@ -409,11 +503,11 @@ fn ui_state_shows_sky_when_gps_is_picked_and_hides_it_when_b_is_pressed() {
 fn ui_state_opens_faults_when_picked_and_returns_to_menu_when_b_is_pressed() {
     let view = seven();
     let mut ui = UiState::at(Screen::Menu { cursor: 0 });
-    press(&mut ui, &[Buttons::DOWN; 3], Some(&view));
+    press(&mut ui, &[Buttons::DOWN; MENU_FAULTS], Some(&view));
     assert_eq!(ui.on_button(Buttons::A, Some(&view)), Effect::Redraw);
     assert_eq!(ui.screen, Screen::Faults { scroll: 0 });
     assert_eq!(ui.on_button(Buttons::B, Some(&view)), Effect::Redraw);
-    assert_eq!(ui.screen, Screen::Menu { cursor: 3 });
+    assert_eq!(ui.screen, Screen::Menu { cursor: MENU_FAULTS });
 }
 
 #[test]
@@ -454,8 +548,8 @@ fn ui_state_scrolls_faults_back_one_shown_entry_when_list_shrank() {
 fn ui_state_stops_capture_when_stop_is_picked_and_confirmed() {
     let view = seven();
     let mut ui = UiState::at(Screen::Menu { cursor: 0 });
-    press(&mut ui, &[Buttons::DOWN; 6], Some(&view));
-    assert_eq!(ui.screen, Screen::Menu { cursor: 4 });
+    press(&mut ui, &[Buttons::DOWN; MENU_STOP + 2], Some(&view));
+    assert_eq!(ui.screen, Screen::Menu { cursor: MENU_STOP });
     assert_eq!(ui.on_button(Buttons::A, Some(&view)), Effect::Redraw);
     assert_eq!(ui.screen, Screen::ConfirmStop);
     assert_eq!(ui.on_button(Buttons::A, Some(&view)), Effect::StopCapture);
@@ -467,7 +561,7 @@ fn ui_state_keeps_capture_when_stop_confirm_is_cancelled() {
     let view = seven();
     let mut ui = UiState::at(Screen::ConfirmStop);
     assert_eq!(ui.on_button(Buttons::B, Some(&view)), Effect::Redraw);
-    assert_eq!(ui.screen, Screen::Menu { cursor: 4 });
+    assert_eq!(ui.screen, Screen::Menu { cursor: MENU_STOP });
 }
 
 #[test]
@@ -486,7 +580,7 @@ fn ui_state_opens_captures_when_a_is_pressed_on_summary() {
 #[test]
 fn ui_state_opens_captures_when_picked_on_home() {
     let mut ui = UiState::new();
-    press(&mut ui, &[Buttons::DOWN; 2], None);
+    press(&mut ui, &[Buttons::DOWN; 3], None);
     assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Captures });
     assert_eq!(ui.on_button(Buttons::A, None), Effect::OpenCaptures { cursor: 0 });
     assert_eq!(ui.on_button(Buttons::B, None), Effect::None);
@@ -1542,4 +1636,399 @@ fn ui_state_clears_notice_when_a_or_b_is_pressed_on_actions() {
         ui.on_button(button, None);
         assert_eq!(ui.notice(None), None, "{button:?}");
     }
+}
+
+/// The Map up on the running capture, following `here`.
+fn live_map(here: Option<World>) -> UiState {
+    UiState::at(Screen::Map(Box::new(MapScreen::live(here))))
+}
+
+/// The Map's state, or a panic on any other screen.
+fn map_of(ui: &UiState) -> &MapScreen {
+    let Screen::Map(map) = &ui.screen else { panic!("{:?}", ui.screen) };
+    map
+}
+
+/// A place on the drive's fixture.
+fn somewhere() -> World {
+    World::of(common::DRIVE_END)
+}
+
+/// `button` pressed at `at_ms` on `ui`.
+fn press_at(ui: &mut UiState, button: Buttons, at_ms: u64) -> Effect {
+    ui.on_input(button, EventKind::Press, at_ms, None)
+}
+
+/// `button` released at `at_ms` on `ui`.
+fn release_at(ui: &mut UiState, button: Buttons, at_ms: u64) -> Effect {
+    ui.on_input(button, EventKind::Release, at_ms, None)
+}
+
+#[test]
+fn ui_state_opens_live_map_on_position_when_map_is_picked_and_b_returns_to_menu_on_map() {
+    let view = seven();
+    let mut ui = UiState::at(Screen::Menu { cursor: MENU_MAP });
+    assert_eq!(ui.on_input(Buttons::A, EventKind::Press, 0, Some(&view)), Effect::Redraw);
+    let map = map_of(&ui);
+    let here = World::of(wartui_core::trail::TrailPoint { lat: 37.7749, lon: -122.4194 });
+    assert_eq!((map.of.clone(), map.here, map.camera.center), (MapOf::Live, Some(here), here));
+    assert_eq!((map.camera.zoom, map.camera.following), (LIVE_ZOOM, true));
+    assert_eq!(press_at(&mut ui, Buttons::B, 10), Effect::Redraw);
+    assert_eq!(ui.screen, Screen::Menu { cursor: MENU_MAP });
+}
+
+#[test]
+fn ui_state_opens_capture_map_when_map_is_picked_and_b_returns_to_actions_on_map() {
+    let mut ui = UiState::at(Screen::CaptureActions { list: rows(), at: 1, cursor: ACTION_MAP });
+    assert_eq!(press_at(&mut ui, Buttons::A, 0), Effect::Redraw);
+    let map = map_of(&ui);
+    assert_eq!(map.of, MapOf::Saved { list: rows(), at: 1 });
+    assert_eq!(map.saved_path(), Some(rows()[1].path.as_path()));
+    assert_eq!(press_at(&mut ui, Buttons::B, 10), Effect::Redraw);
+    assert_eq!(ui.screen, Screen::CaptureActions { list: rows(), at: 1, cursor: ACTION_MAP });
+}
+
+#[test]
+fn ui_state_keeps_delete_last_when_actions_list_map() {
+    let mut ui = UiState::at(Screen::CaptureActions { list: rows(), at: 0, cursor: 0 });
+    press(&mut ui, &[Buttons::DOWN; 5], None);
+    assert_eq!(ui.screen, Screen::CaptureActions { list: rows(), at: 0, cursor: ACTION_DELETE });
+    assert_eq!(ACTION_DELETE, wartui_pager::ui::ACTIONS.len() - 1);
+}
+
+#[test]
+fn ui_state_pans_on_press_when_left_or_right_is_pressed_on_map() {
+    for (button, toward) in [(Buttons::LEFT, -1), (Buttons::RIGHT, 1)] {
+        let mut ui = live_map(Some(somewhere()));
+        assert_eq!(press_at(&mut ui, button, 0), Effect::Redraw);
+        let camera = map_of(&ui).camera;
+        assert_eq!((camera.center.x - somewhere().x).signum(), toward);
+        assert!(!camera.following);
+        assert_eq!(release_at(&mut ui, button, 50), Effect::None);
+        assert_eq!(map_of(&ui).camera, camera);
+    }
+}
+
+#[test]
+fn ui_state_pans_when_up_or_down_is_released_before_hold_time() {
+    for (button, toward) in [(Buttons::UP, -1), (Buttons::DOWN, 1)] {
+        let mut ui = live_map(Some(somewhere()));
+        assert_eq!(press_at(&mut ui, button, 1_000), Effect::None);
+        assert_eq!(ui.hold_due(), Some(1_000 + HOLD_MS));
+        assert_eq!(ui.on_tick(1_000 + HOLD_MS - 1), Effect::None);
+        assert_eq!(release_at(&mut ui, button, 1_000 + HOLD_MS - 1), Effect::Redraw);
+        let camera = map_of(&ui).camera;
+        assert_eq!((camera.center.y - somewhere().y).signum(), toward);
+        assert_eq!((camera.zoom, camera.following), (LIVE_ZOOM, false));
+        assert_eq!(ui.hold_due(), None);
+    }
+}
+
+#[test]
+fn ui_state_zooms_once_and_ignores_release_when_up_or_down_is_held_past_hold_time() {
+    for (button, zoom) in [(Buttons::UP, LIVE_ZOOM + 1), (Buttons::DOWN, LIVE_ZOOM - 1)] {
+        let mut ui = live_map(Some(somewhere()));
+        press_at(&mut ui, button, 0);
+        assert_eq!(ui.on_tick(HOLD_MS), Effect::Redraw);
+        let camera = map_of(&ui).camera;
+        // A zoom keeps the center, and the live map keeps following.
+        assert_eq!((camera.zoom, camera.center, camera.following), (zoom, somewhere(), true));
+        assert_eq!(release_at(&mut ui, button, HOLD_MS + 100), Effect::None);
+        assert_eq!(map_of(&ui).camera, camera);
+        assert_eq!(ui.hold_due(), None);
+    }
+}
+
+#[test]
+fn ui_state_zooms_again_every_repeat_when_up_stays_held() {
+    let mut ui = live_map(Some(somewhere()));
+    press_at(&mut ui, Buttons::UP, 0);
+    ui.on_tick(HOLD_MS);
+    assert_eq!(ui.hold_due(), Some(HOLD_MS + ZOOM_REPEAT_MS));
+    assert_eq!(ui.on_tick(HOLD_MS + ZOOM_REPEAT_MS - 1), Effect::None);
+    assert_eq!(map_of(&ui).camera.zoom, LIVE_ZOOM + 1);
+    assert_eq!(ui.on_tick(HOLD_MS + ZOOM_REPEAT_MS), Effect::Redraw);
+    assert_eq!(map_of(&ui).camera.zoom, LIVE_ZOOM + 2);
+}
+
+#[test]
+fn ui_state_stops_zoom_at_range_ends_when_held_past_them() {
+    for (button, end) in [(Buttons::UP, *ZOOMS.end()), (Buttons::DOWN, *ZOOMS.start())] {
+        let mut ui = live_map(Some(somewhere()));
+        press_at(&mut ui, button, 0);
+        let mut now = HOLD_MS;
+        for _ in 0..ZOOMS.len() + 2 {
+            ui.on_tick(now);
+            now += ZOOM_REPEAT_MS;
+        }
+        assert_eq!(map_of(&ui).camera.zoom, end);
+        // At the end a tick changes nothing.
+        assert_eq!(ui.on_tick(now), Effect::None);
+        assert_eq!(release_at(&mut ui, button, now), Effect::None);
+    }
+}
+
+#[test]
+fn ui_state_zooms_on_release_when_held_past_hold_time_and_no_tick_came() {
+    let mut ui = live_map(Some(somewhere()));
+    press_at(&mut ui, Buttons::DOWN, 0);
+    assert_eq!(release_at(&mut ui, Buttons::DOWN, HOLD_MS + 20), Effect::Redraw);
+    assert_eq!(map_of(&ui).camera.zoom, LIVE_ZOOM - 1);
+    assert_eq!(map_of(&ui).camera.center, somewhere());
+}
+
+#[test]
+fn ui_state_drops_hold_when_another_press_comes_before_its_release() {
+    // UP's release was lost: the next press ends its hold, and its late release does nothing.
+    let mut ui = live_map(Some(somewhere()));
+    press_at(&mut ui, Buttons::UP, 0);
+    assert_eq!(press_at(&mut ui, Buttons::RIGHT, 100), Effect::Redraw);
+    assert_eq!(ui.hold_due(), None);
+    assert_eq!(ui.on_tick(HOLD_MS), Effect::None);
+    let camera = map_of(&ui).camera;
+    assert_eq!(release_at(&mut ui, Buttons::UP, 2_000), Effect::None);
+    assert_eq!(map_of(&ui).camera, camera);
+    // The same button pressed again starts a hold of its own.
+    press_at(&mut ui, Buttons::DOWN, 3_000);
+    press_at(&mut ui, Buttons::DOWN, 3_100);
+    assert_eq!(ui.hold_due(), Some(3_100 + HOLD_MS));
+}
+
+#[test]
+fn ui_state_drops_hold_when_map_is_left() {
+    // By B.
+    let mut ui = live_map(Some(somewhere()));
+    press_at(&mut ui, Buttons::DOWN, 0);
+    press_at(&mut ui, Buttons::B, 100);
+    assert_eq!(ui.hold_due(), None);
+    assert_eq!(ui.on_tick(HOLD_MS), Effect::None);
+    // By the loop putting another screen up, as a capture's stop does.
+    let mut ui = live_map(Some(somewhere()));
+    press_at(&mut ui, Buttons::UP, 0);
+    ui.screen = Screen::Stopping;
+    assert_eq!(ui.hold_due(), None);
+    assert_eq!(ui.on_tick(HOLD_MS), Effect::None);
+    ui.screen = Screen::Map(Box::new(MapScreen::live(None)));
+    assert_eq!(ui.hold_due(), None);
+    assert_eq!(release_at(&mut ui, Buttons::UP, HOLD_MS + 10), Effect::None);
+    assert_eq!(map_of(&ui).camera.zoom, LIVE_ZOOM);
+}
+
+#[test]
+fn ui_state_ignores_releases_and_ticks_when_map_is_not_up() {
+    let mut ui = UiState::at(Screen::Menu { cursor: 0 });
+    assert_eq!(ui.on_input(Buttons::DOWN, EventKind::Release, 0, None), Effect::None);
+    assert_eq!(ui.on_tick(10_000), Effect::None);
+    assert_eq!(ui.screen, Screen::Menu { cursor: 0 });
+    assert_eq!(ui.on_input(Buttons::DOWN, EventKind::Press, 0, Some(&seven())), Effect::Redraw);
+    assert_eq!(ui.screen, Screen::Menu { cursor: 1 });
+}
+
+#[test]
+fn ui_state_follows_position_again_when_a_is_pressed_on_live_map() {
+    let mut ui = live_map(Some(somewhere()));
+    press_at(&mut ui, Buttons::LEFT, 0);
+    let moved = World { x: somewhere().x + 5_000_000, y: somewhere().y };
+    // Not following, the camera stays where the pan left it.
+    ui.locate(Some(moved));
+    assert_ne!(map_of(&ui).camera.center, moved);
+    assert_eq!(press_at(&mut ui, Buttons::A, 10), Effect::Redraw);
+    assert_eq!(map_of(&ui).camera.center, moved);
+    assert!(map_of(&ui).camera.following);
+    // Following, it moves with the position.
+    let later = World { x: moved.x, y: moved.y + 7_000_000 };
+    ui.locate(Some(later));
+    assert_eq!(map_of(&ui).camera.center, later);
+}
+
+#[test]
+fn ui_state_follows_with_no_position_until_one_arrives_when_live_map_opens_without_one() {
+    let mut ui = live_map(None);
+    assert_eq!(press_at(&mut ui, Buttons::A, 0), Effect::Redraw);
+    assert!(map_of(&ui).camera.following);
+    ui.locate(Some(somewhere()));
+    assert_eq!(map_of(&ui).camera.center, somewhere());
+}
+
+#[test]
+fn ui_state_fits_whole_trail_when_capture_map_reads_it_and_when_a_is_pressed() {
+    let mut ui = UiState::at(Screen::Map(Box::new(MapScreen::saved(rows(), 0))));
+    let extent = Projected::of(&common::drive(40), None).extent();
+    let fitted = Camera::fit(extent.expect("a drive"));
+    ui.bound(extent);
+    assert_eq!(map_of(&ui).camera, fitted);
+    // A zoom leaves the fit, and so does a pan; A fits again.
+    press_at(&mut ui, Buttons::UP, 0);
+    ui.on_tick(HOLD_MS);
+    release_at(&mut ui, Buttons::UP, HOLD_MS + 1);
+    press_at(&mut ui, Buttons::LEFT, 2_000);
+    assert!(!map_of(&ui).camera.following);
+    assert_eq!(press_at(&mut ui, Buttons::A, 3_000), Effect::Redraw);
+    assert_eq!(map_of(&ui).camera, fitted);
+}
+
+#[test]
+fn ui_state_keeps_no_position_when_capture_map_is_located() {
+    let mut ui = UiState::at(Screen::Map(Box::new(MapScreen::saved(rows(), 0))));
+    ui.locate(Some(somewhere()));
+    assert_eq!(map_of(&ui).here, None);
+}
+
+/// A receiver whose last fix, at `common::DRIVE_END`'s neighborhood, arrived at `at_ms`.
+fn fixed_at(at_ms: i64) -> Gps {
+    const GGA: &[u8] = b"$GPGGA,123519.00,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*69";
+    let gps = Gps::detached();
+    gps.set_status(GpsStatus::Fixed { satellites: Some(8) });
+    gps.feed(GGA, at_ms);
+    gps
+}
+
+/// Where [`fixed_at`]'s fix is.
+fn fixed_here() -> World {
+    World::of(wartui_core::trail::TrailPoint { lat: 48.1173, lon: 11.516_666_666_666_667 })
+}
+
+#[test]
+fn ui_state_readies_pager_when_home_map_is_picked() {
+    for link in [Link::Usb, Link::Bluetooth] {
+        let mut ui = UiState::new();
+        ui.link = link;
+        // From the first Start item, past the second.
+        press(&mut ui, &[Buttons::DOWN; 2], None);
+        assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Map }, "{link:?}");
+        // The Map is up only once `pineapd`'s GPS is taken: the loop puts it up.
+        assert_eq!(press_at(&mut ui, Buttons::A, 0), Effect::OpenHomeMap);
+        assert_eq!(ui.screen, Screen::Readying(Borrow::Settings));
+        assert_eq!(press_at(&mut ui, Buttons::B, 10), Effect::CancelConnect);
+    }
+}
+
+#[test]
+fn ui_state_returns_home_on_map_when_b_closes_home_map() {
+    let mut ui = UiState::at(Screen::Map(Box::new(MapScreen::home())));
+    let map = map_of(&ui);
+    assert_eq!((map.of.clone(), map.here), (MapOf::Home(Seen::Absent), None));
+    assert_eq!((map.camera.zoom, map.camera.following), (LIVE_ZOOM, true));
+    assert_eq!(map.saved_path(), None);
+    assert_eq!(press_at(&mut ui, Buttons::B, 10), Effect::CloseHomeMap);
+    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Map });
+}
+
+#[test]
+fn ui_state_follows_receiver_fix_when_home_map_hears_one() {
+    let mut ui = UiState::at(Screen::Map(Box::new(MapScreen::home())));
+    let gps = fixed_at(10_000);
+    assert!(ui.heard(&gps, 10_500));
+    let map = map_of(&ui);
+    assert_eq!(map.of, MapOf::Home(Seen::Found));
+    assert_eq!((map.here, map.camera.center), (Some(fixed_here()), fixed_here()));
+    assert!(!ui.heard(&gps, 10_600), "nothing changed");
+    // A pan leaves the position, and A follows it again.
+    assert_eq!(press_at(&mut ui, Buttons::LEFT, 0), Effect::Redraw);
+    assert_ne!(map_of(&ui).camera.center, fixed_here());
+    assert_eq!(press_at(&mut ui, Buttons::A, 10), Effect::Redraw);
+    assert_eq!(map_of(&ui).camera.center, fixed_here());
+    assert!(map_of(&ui).camera.following);
+    // Up released quickly pans, as on the live map.
+    press_at(&mut ui, Buttons::UP, 20);
+    assert_eq!(release_at(&mut ui, Buttons::UP, 30), Effect::Redraw);
+    assert!(map_of(&ui).camera.center.y < fixed_here().y);
+}
+
+#[test]
+fn ui_state_drops_position_when_home_map_receiver_loses_its_fix() {
+    let mut ui = UiState::at(Screen::Map(Box::new(MapScreen::home())));
+    let gps = fixed_at(10_000);
+    ui.heard(&gps, 10_500);
+    assert!(ui.heard(&gps, 60_000));
+    let map = map_of(&ui);
+    assert_eq!(map.here, None);
+    assert_eq!(map.camera.center, fixed_here(), "the camera stays where it was");
+}
+
+#[test]
+fn ui_state_tells_found_from_absent_when_home_map_hears_receiver_status() {
+    let statuses = [
+        (GpsStatus::Connecting, Seen::Absent),
+        (GpsStatus::Scanning { port: "/dev/ttyACM0".to_owned(), baud: 9_600 }, Seen::Absent),
+        (GpsStatus::NoReceiver, Seen::Absent),
+        (GpsStatus::Failed("/dev/ttyACM0 is no longer attached".to_owned()), Seen::Unreadable),
+        (GpsStatus::Searching, Seen::Found),
+        (GpsStatus::Fixed { satellites: None }, Seen::Found),
+    ];
+    for (status, seen) in statuses {
+        let mut ui = UiState::at(Screen::Map(Box::new(MapScreen::home())));
+        let gps = Gps::detached();
+        gps.set_status(status.clone());
+        ui.heard(&gps, 0);
+        assert_eq!(map_of(&ui).of, MapOf::Home(seen), "{status:?}");
+        assert_eq!(map_of(&ui).here, None);
+    }
+}
+
+#[test]
+fn ui_state_ignores_receiver_when_map_is_not_home() {
+    let gps = fixed_at(10_000);
+    let mut ui = live_map(None);
+    assert!(!ui.heard(&gps, 10_500));
+    assert_eq!(map_of(&ui).here, None);
+    let mut ui = UiState::new();
+    assert!(!ui.heard(&gps, 10_500));
+    // And Home's map takes no position from the capture's.
+    let mut ui = UiState::at(Screen::Map(Box::new(MapScreen::home())));
+    ui.locate(Some(somewhere()));
+    assert_eq!(map_of(&ui).here, None);
+}
+
+#[test]
+fn ui_state_keeps_following_when_home_map_zooms_but_not_when_capture_map_does() {
+    let mut ui = UiState::at(Screen::Map(Box::new(MapScreen::home())));
+    ui.heard(&fixed_at(10_000), 10_500);
+    press_at(&mut ui, Buttons::UP, 0);
+    assert_eq!(ui.on_tick(HOLD_MS), Effect::Redraw);
+    let camera = map_of(&ui).camera;
+    assert_eq!((camera.zoom, camera.center, camera.following), (LIVE_ZOOM + 1, fixed_here(), true));
+    // A finished capture's following is its fit, which a zoom leaves.
+    let mut ui = UiState::at(Screen::Map(Box::new(MapScreen::saved(rows(), 0))));
+    ui.bound(Projected::of(&common::drive(40), None).extent());
+    press_at(&mut ui, Buttons::DOWN, 0);
+    assert_eq!(ui.on_tick(HOLD_MS), Effect::Redraw);
+    assert!(!map_of(&ui).camera.following);
+}
+
+#[test]
+fn ui_state_keeps_outcome_of_shown_trail_when_follower_reports() {
+    let unreadable = Report { epoch: 3, outcome: Outcome::Unreadable };
+    let mut ui = UiState::at(Screen::Map(Box::new(MapScreen::saved(rows(), 0))));
+    ui.reading(3);
+    assert!(ui.followed(unreadable));
+    assert_eq!(map_of(&ui).read, Some(Outcome::Unreadable));
+    assert!(!ui.followed(unreadable), "nothing changed");
+    // Another trail's report is not this map's.
+    let other = Report { epoch: 4, outcome: Outcome::Read { total_aps: 9, positioned: true } };
+    assert!(!ui.followed(other));
+    assert_eq!(map_of(&ui).read, Some(Outcome::Unreadable));
+}
+
+#[test]
+fn ui_state_takes_last_report_when_map_opens_on_its_trail_later() {
+    let unplaced = Report { epoch: 3, outcome: Outcome::Read { total_aps: 9, positioned: false } };
+    // Reported while another screen was up: the follower does not report it again.
+    let mut ui = UiState::new();
+    assert!(!ui.followed(unplaced));
+    ui.screen = Screen::Map(Box::new(MapScreen::saved(rows(), 0)));
+    ui.reading(3);
+    assert_eq!(map_of(&ui).read, Some(unplaced.outcome));
+    // Another trail starts with nothing read.
+    ui.screen = Screen::Map(Box::new(MapScreen::saved(rows(), 1)));
+    ui.reading(4);
+    assert_eq!((map_of(&ui).epoch, map_of(&ui).read), (Some(4), None));
+}
+
+#[test]
+fn ui_state_ignores_follower_when_home_map_is_up() {
+    let mut ui = UiState::at(Screen::Map(Box::new(MapScreen::home())));
+    ui.reading(3);
+    assert!(!ui.followed(Report { epoch: 3, outcome: Outcome::Unreadable }));
+    assert_eq!((map_of(&ui).epoch, map_of(&ui).read), (None, None));
 }

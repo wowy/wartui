@@ -611,3 +611,59 @@ pub fn every_pair_failure() -> Vec<PairFailure> {
         unproved(LinkError::Incompatible(core)),
     ]
 }
+
+/// Where [`drive`] ends: open water off the coast at 50° N 30° W, a made-up place.
+pub const DRIVE_END: wartui_core::trail::TrailPoint =
+    wartui_core::trail::TrailPoint { lat: 50.06, lon: -29.94 };
+
+/// A drive of `segments` segments of three points each, about 70 m apart, winding east and north
+/// and ending at [`DRIVE_END`], every heat in turn, ten segments each. Each segment starts where the
+/// last ended.
+pub fn drive(segments: usize) -> Vec<wartui_core::trail::TrailSegment> {
+    use wartui_core::trail::{Heat, TrailPoint, TrailSegment};
+    const HEATS: [Heat; 5] = [Heat::Zero, Heat::Few, Heat::Several, Heat::Many, Heat::Dense];
+    let steps = segments * 2;
+    // About 70 m a step at 50° N, turning slowly so the line bends.
+    let point = |step: usize| {
+        let back = (steps - step) as f64;
+        // Zero at the end, so the drive ends on `DRIVE_END`.
+        let bend = (back / 9.0).sin();
+        TrailPoint {
+            lat: DRIVE_END.lat - back * 0.000_45 + bend * 0.002,
+            lon: DRIVE_END.lon - back * 0.000_7,
+        }
+    };
+    (0..segments)
+        .map(|n| TrailSegment {
+            seq: u32::try_from(n + 1).unwrap_or(u32::MAX),
+            points: (2 * n..=2 * n + 2).map(point).collect(),
+            heard_aps: u32::try_from(n).unwrap_or(0),
+            heat: HEATS[(n / 10) % HEATS.len()],
+            started_ms: EPOCH_MS + 1_000 * n as i64,
+            ended_ms: EPOCH_MS + 1_000 * n as i64 + 900,
+            joins_previous: n > 0,
+        })
+        .collect()
+}
+
+/// A parked capture: `segments` joined segments whose points all fall within 3 m of
+/// [`DRIVE_END`], each heard by a few networks.
+pub fn parked(segments: usize) -> Vec<wartui_core::trail::TrailSegment> {
+    use wartui_core::trail::{Heat, TrailPoint, TrailSegment};
+    // About a meter a step, wandering in a 2 m box.
+    let point = |n: usize| TrailPoint {
+        lat: DRIVE_END.lat + 0.000_01 * (n % 3) as f64,
+        lon: DRIVE_END.lon + 0.000_01 * (n % 2) as f64,
+    };
+    (0..segments)
+        .map(|n| TrailSegment {
+            seq: u32::try_from(n + 1).unwrap_or(u32::MAX),
+            points: (2 * n..=2 * n + 2).map(point).collect(),
+            heard_aps: 12,
+            heat: Heat::Several,
+            started_ms: EPOCH_MS + 30_000 * n as i64,
+            ended_ms: EPOCH_MS + 30_000 * n as i64 + 29_000,
+            joins_previous: n > 0,
+        })
+        .collect()
+}

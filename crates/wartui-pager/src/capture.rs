@@ -31,6 +31,12 @@
 //! `crate::adapter`): `pineapd`'s GPS, its bands in 6 GHz only, and over Bluetooth the Pager's
 //! adapter too. The helper outlives the app, so a killed capture over either link is given back.
 //!
+//! **Map on Home reads the same receiver with no capture** ([`HomeGps`]). It borrows `pineapd`'s
+//! GPS through the helper, as a USB capture does, and searches the port once that is taken. It lets
+//! go in a stop's order: the search first, then `pineapd` back through the helper ([`give_back`]).
+//! Both are in one value, so `pineapd` goes back once, as the Map closes or the loop ends, and a
+//! killed app's helper gives it back too.
+//!
 //! **[`stop`] runs the stop's steps in one of two orders.** A button stop stops the session, so
 //! the last batch commits; closes the link and every transport `wartui_bridge::close_all` waits
 //! for; names the ports still held; and gives back last, waiting for the helper, which takes some
@@ -117,6 +123,38 @@ impl Drop for Receiver {
 pub fn receiver() -> Receiver {
     let config = GpsConfig { max_age: GPS_MAX_AGE, ..GpsConfig::search().behind(USB_A) };
     Receiver(wartui_desktop::gps::spawn(config))
+}
+
+/// Map on Home's receiver: the search on the USB-A port, and `pineapd`'s GPS, lent for it by the
+/// helper (the module's `//!`). Dropped, it stops the search, and the helper gives `pineapd` back
+/// unwatched.
+#[derive(Debug)]
+pub struct HomeGps {
+    receiver: Receiver,
+    lent: Lent,
+}
+
+impl HomeGps {
+    /// Search the USB-A port, `pineapd`'s GPS `lent` off it.
+    #[must_use]
+    pub fn start(lent: Lent) -> Self {
+        Self { receiver: receiver(), lent }
+    }
+
+    /// What the search finds.
+    #[must_use]
+    pub const fn gps(&self) -> &Gps {
+        &self.receiver.0
+    }
+
+    /// Stop the search, then give `pineapd` back as a USB capture's stop does: through the helper,
+    /// waiting for it, or on a `signal` leaving it to the helper. Returns what may not be back, as
+    /// the operator reads it.
+    pub async fn stop(self, signal: bool) -> Option<String> {
+        let Self { receiver, lent } = self;
+        drop(receiver);
+        give_back(Some(Borrowed::Pineapd(Box::new(lent))), signal).await
+    }
 }
 
 /// A capture ready to start, and where it goes.

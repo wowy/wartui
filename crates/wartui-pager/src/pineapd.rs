@@ -1,5 +1,5 @@
-//! Hak5's `pineapd`, moved off the Pager's USB-A port for the length of a capture, and its 6 GHz
-//! radio held to 6 GHz when the capture asks.
+//! Hak5's `pineapd`, moved off the Pager's USB-A port for the length of a capture or of Map on
+//! Home, and its 6 GHz radio held to 6 GHz when a capture asks.
 //!
 //! **`pineapd` reads a GPS on the USB-A port by default**, and opens whatever is there. With the
 //! device plugged in it holds the device's tty, cycles its baud rate and takes a share of the

@@ -72,14 +72,20 @@ capture file that cannot be created shows Capture not started (`could not create
 file`), and so does a disk with under 256 MB free: `not enough space: 96 MB free, a capture needs
 256 MB to start`.
 
+Home's notice, above the hint, says why the last capture ended or did not start, or what a save
+did. Over Bluetooth Home's items leave it one line. A notice too long for its lines opens as a page
+of its own, titled `wartui`, so its remedy is read whole, and A or B there goes back to Home.
+
 Start WiFi + BT capture adds Bluetooth to the scan, on the node the device picks. The scan type
 holds until the capture stops: settings has no row for it, so to change it, stop and start again.
 The choice is not kept, since the device keeps no scan mode, so Home opens on Start WiFi capture.
 
 | Screen | D-pad | A | B |
 |---|---|---|---|
-| Home | up and down: move; left and right on Link: change it | pick: Link (change it), Pair device (over Bluetooth), Start WiFi capture, Start WiFi + BT capture, Captures, Settings or Exit | nothing |
+| Home | up and down: move; left and right on Link: change it | pick: Link (change it), Pair device (over Bluetooth), Start WiFi capture, Start WiFi + BT capture, Map, Captures, Settings or Exit | nothing |
+| Home's notice, too long for Home's lines | up and down: scroll | Home, on the same item, the notice gone | as A |
 | Bluetooth, getting ready | nothing | nothing | Home, once the Pager's Bluetooth is given back |
+| Pager, getting ready, for a USB capture or Map | nothing | nothing | Home, once the Pager's settings are given back |
 | Pair device, running | nothing | nothing | cancel, Home |
 | Pair device, ended | nothing | Home; or forget the pairing and pair again, when the screen offers it | Home |
 | Bluetooth, being given back | nothing | nothing | nothing |
@@ -88,15 +94,18 @@ The choice is not kept, since the device keeps no scan mode, so Home opens on St
 | Nodes | move between nodes | open the node | capture menu |
 | Nodes, waiting for a GPS fix | nothing | start without a fix | capture menu |
 | Node | up and down: the previous or next node | power-cycle it, after a confirm | nodes |
-| Capture menu | move | pick: GPS, Settings, Upload this capture, Faults and notes, Stop capture | nodes |
+| Capture menu | move | pick: GPS, Map, Settings, Upload this capture, Faults and notes, Stop capture | nodes |
 | GPS | nothing | nothing | capture menu |
+| Map, live | left and right: pan; up and down: tap to pan, hold to zoom ([below](#the-map)) | follow the position again | capture menu |
+| Map, a finished capture | as on the live map | fit the whole trail | the capture's actions |
+| Map, from Home | as on the live map | follow the position again | Home, on Map, once the Pager's settings are given back |
 | Settings | up and down: row; left and right: change | apply and save | capture menu, nothing applied |
 | Settings, from Home | up and down: row; left and right: change | apply and save, Home | Home, nothing applied |
 | Faults and notes | up and down: scroll | nothing | capture menu |
 | Stop confirm | nothing | stop | capture menu |
 | Summary | nothing | Captures | Home |
 | Captures | move | row 1: upload every capture's new rows; rows 2 to 4: a delete, after a confirm; else the capture's actions | Home |
-| Capture actions | move | Upload, Export, or Delete after a confirm | Captures, on the same row |
+| Capture actions | move | Upload, Export, Map, or Delete after a confirm | Captures, on the same row |
 | Delete confirm | up and down: the DB only, or with its export, when the capture has one | delete | back, saying `not deleted` |
 | Upload, preparing | up and down: scroll | nothing | cancel, back |
 | Upload, confirm | up and down: scroll | send | cancel, back, saying `not uploaded` |
@@ -142,6 +151,46 @@ it from its node screen` when the cycle did not cure it. The terminal's manual h
 
 POWER is the firmware's.
 
+## The map
+
+Map on the capture menu shows the running capture's trail; Map on a capture's actions shows a
+finished one's. Map on Home shows the position alone, with no capture, from a GPS receiver on the
+Pager's USB-A port ([§ "GPS"](#gps)). The trail is colored by the networks heard along it, as the phone colors it, over
+black. The live map shows the position as a yellow dot: the GPS
+fix, or the trail's last point while the capture has none. A finished capture's map marks where the
+drive ended with a cyan dot. A trail that never moved more than a few meters, such as a capture
+taken at a desk, shows as a small block where it stood.
+
+| Button | Does |
+|---|---|
+| left, right | pan a third of the screen |
+| up, down, tapped | pan a third of the screen |
+| up, down, held | after half a second, zoom one step in (up) or out (down), then another every 0.7 s while held |
+| A | live and from Home: follow the position again; finished: fit the whole trail |
+| B | back where the map was opened from |
+
+The map zooms in whole steps from 9, about 94 km across the screen, to 14, about 3 km; the ticks
+at the bottom right show which step is lit. The live map opens on the position at step 12, about
+12 km across, and follows it until a pan. A finished capture's map fits its whole trail at the
+closest step that holds it. Map on Home opens at step 12 and follows the receiver's fix as the live
+map does. A zoom keeps following the position; on a finished capture it leaves the fit.
+
+The top line is empty while the map follows. It says:
+
+| Line | When |
+|---|---|
+| `A: re-center` | after a pan, on the live map or Home's |
+| `A: whole trail` | after a pan or a zoom, on a finished capture |
+| `no position yet` | before the first position, on the live map or Home's |
+| `this capture is unreadable` | the capture cannot be read, as when another wartui build wrote it |
+| `no positions in this capture` | a finished capture has no row with a position |
+| `plug a gps receiver into the USB-A port` | from Home, until a receiver is found |
+| `the Pager's gps unreadable` | from Home, when one is found and cannot be read |
+
+The scale bar is at the bottom left.
+
+The trail is read only while the map is up, every two seconds on a running capture.
+
 ## GPS
 
 Two receivers can place rows, tried in this order for each one:
@@ -161,6 +210,9 @@ The simulator's captures read no receiver.
 
 It can be plugged in during a capture. Pulled out, its last fix places rows until it is 5 s old, and
 plugged back in, it is found again. Rows with no position are still written.
+
+Map on Home reads the same receiver with no capture, and needs no device. The search starts once
+`pineapd` is off the port ([§ "Hak5's `pineapd`"](#hak5s-pineapd)) and stops as B leaves the map.
 
 The screens say which receiver they show:
 
@@ -344,13 +396,14 @@ deleted`), since the upload reads its captures. After a delete the list is read 
 there, the device or a GPS receiver. A capture over either link turns its GPS off
 (`uci set pineapd.@pineapd[0].pineapgps=0`), and in `6 GHz only` holds its 6 GHz radio to 6 GHz
 ([§ "Pager Wi-Fi"](#pager-wi-fi)), with one restart before the link opens. When the capture ends
-it sets the values it read back and restarts `pineapd` again. Neither change is committed, so a
-reboot restores them. A pairing leaves `pineapd` alone.
+it sets the values it read back and restarts `pineapd` again. Map on Home turns its GPS off the same
+way as it opens, and back as it closes. Neither change is committed, so a reboot restores them. A
+pairing leaves `pineapd` alone.
 
 The process that borrows the Pager's Bluetooth (below) makes these changes for every capture, over
-USB too, so they come back however the app ends, a `SIGKILL` included. Over USB its screens read
-`getting the Pager ready...` and `giving the Pager's settings back...`. A capture started while an
-earlier one's are still being given back waits for them.
+USB too, and for Map on Home, so they come back however the app ends, a `SIGKILL` included. With no
+Bluetooth its screens read `getting the Pager ready...` and `giving the Pager's settings back...`.
+A capture or Map on Home started while an earlier one's are still being given back waits for them.
 
 **Saving a `pineapd` change during a `6 GHz only` capture saves the narrowed bands too**, from
 Hak5's web interface or with `uci commit` over SSH. Giving back puts the old value in its place and

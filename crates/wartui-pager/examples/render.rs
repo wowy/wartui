@@ -14,12 +14,13 @@ use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 
 use common::{
-    POISON, all_alive, capture_rows, fleet_of, longest_view, on_usb, over_bluetooth, searching,
-    view, with_each_fault, with_sky, with_sources,
+    DRIVE_END, POISON, all_alive, capture_rows, drive, fleet_of, longest_view, on_usb,
+    over_bluetooth, parked, searching, view, with_each_fault, with_sky, with_sources,
 };
 use pagerctl::{Config, FakeBackend, Pager};
 use wartui_app::capture::Deleted;
 use wartui_app::export::ExportError;
+use wartui_app::follow::Outcome;
 use wartui_app::ops::{self, NotReady, PairFailure, PairStep, Paired};
 use wartui_app::settings::form::Form;
 use wartui_app::settings::{Link, PagerScreen, PagerWifiMode, Settings};
@@ -32,10 +33,12 @@ use wartui_pager::capture::Summary;
 use wartui_pager::captures::not_exported;
 use wartui_pager::device::paint;
 use wartui_pager::fonts::Fonts;
+use wartui_pager::map::{Camera, Pan, Projected, World};
 use wartui_pager::screen::{self, HEIGHT, WIDTH};
 use wartui_pager::ui::{
-    ACTION_DELETE, Back, Borrow, CAPTURES_DELETE_BOTH, CAPTURES_FIRST, Deleting, HomeItem, Page,
-    PageStage, PairPage, ROWS, Screen, Tone, UiState,
+    ACTION_DELETE, ACTION_MAP, Back, Borrow, CAPTURES_DELETE_BOTH, CAPTURES_FIRST, Deleting,
+    HomeItem, MENU_MAP, MENU_SETTINGS, MapOf, MapScreen, Page, PageStage, PairPage, ROWS, Screen,
+    Seen, Tone, UiState,
 };
 use wartui_pager::wording;
 use wartui_proto::bus::{NodeBoard, Slot};
@@ -128,11 +131,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let confirm = UiState::at(Screen::PowerCycle { index: 2, slot, label: "N3".to_owned() });
     let mut noticed = UiState::at(Screen::Fleet { selected: 2 });
     noticed.say("power-cycling N3".to_owned(), Some(fleet.now_ms));
-    let mut applied = UiState::at(Screen::Menu { cursor: 1 });
+    let mut applied = UiState::at(Screen::Menu { cursor: MENU_SETTINGS });
     applied.say_in(wording::SETTINGS_SAVED.to_owned(), Some(fleet.now_ms), Tone::Ok);
-    let mut esp_applied = UiState::at(Screen::Menu { cursor: 1 });
+    let mut esp_applied = UiState::at(Screen::Menu { cursor: MENU_SETTINGS });
     esp_applied.say_in(wording::settings_notice(true, true), Some(fleet.now_ms), Tone::Ok);
-    let mut unsaved_applied = UiState::at(Screen::Menu { cursor: 1 });
+    let mut unsaved_applied = UiState::at(Screen::Menu { cursor: MENU_SETTINGS });
     let unsaved_said = wording::SETTINGS_NOT_SAVED.to_owned();
     unsaved_applied.say_in(unsaved_said, Some(fleet.now_ms), Tone::Warning);
     let mut busy = settings(PagerScreen::Normal, 0);
@@ -290,6 +293,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("home", UiState::new(), None),
         ("home-notice", home_notice, None),
         ("home-link", UiState::at(home(HomeItem::Link)), None),
+        ("home-map", UiState::at(home(HomeItem::Map)), None),
         ("home-bluetooth", bluetooth(home(HomeItem::Wifi), None), None),
         ("home-bluetooth-link", bluetooth(home(HomeItem::Link), None), None),
         ("home-bluetooth-notice", bluetooth(home(HomeItem::Wifi), Some(unsaved)), None),
@@ -311,7 +315,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             bluetooth(home(HomeItem::Wifi), Some(wording::ADAPTER_SETTING_LEFT)),
             None,
         ),
-        ("home-adapter-slow", bluetooth(home(HomeItem::Wifi), Some(wording::ADAPTER_SLOW)), None),
+        ("home-notice-page", bluetooth(home(HomeItem::Wifi), Some(wording::ADAPTER_SLOW)), None),
         ("home-pineapd-bands-left", bands_left, None),
         ("home-settings-slow", settings_slow, None),
         ("home-cannot-connect", home_said(wording::CANNOT_CONNECT), None),
@@ -357,6 +361,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("node-longest", UiState::at(Screen::Node { index: 0 }), Some(&longest)),
         ("power-cycle-confirm", confirm, Some(&fleet)),
         ("menu", UiState::at(Screen::Menu { cursor: 0 }), Some(&fleet)),
+        ("menu-map", UiState::at(Screen::Menu { cursor: MENU_MAP }), Some(&fleet)),
         ("menu-applied", applied, Some(&fleet)),
         ("menu-applied-wardrive-esp", esp_applied, Some(&fleet)),
         ("menu-unsaved", unsaved_applied, Some(&fleet)),
@@ -414,6 +419,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             UiState::at(Screen::CaptureActions { list: capture_rows(3), at: 1, cursor: 0 }),
             None,
         ),
+        (
+            "capture-actions-map",
+            UiState::at(Screen::CaptureActions {
+                list: capture_rows(3),
+                at: 1,
+                cursor: ACTION_MAP,
+            }),
+            None,
+        ),
         ("capture-actions-not-deleted", not_deleted, None),
         ("delete-one", confirm_delete(capture_rows(3), Deleting::One(1), 0), None),
         ("delete-one-exported", confirm_delete(exported_rows.clone(), Deleting::One(1), 0), None),
@@ -464,8 +478,56 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             None,
         ),
     ];
-    for (name, ui, view) in shots {
+    for (name, mut ui, view) in shots {
+        // As the loop does before every frame: a notice too long for Home's lines gets a page.
+        let now = view.map(|view| view.now_ms);
+        ui.page_notice(now, |link, text, tone| screen::home_notice_page(&fonts, link, text, tone));
         let frame = screen::draw(&ui, view, &fonts);
+        paint(&mut pager, &frame, &fonts);
+        let path = out.join(format!("{name}.png"));
+        write_png(&path, &pager.frame())?;
+        println!("{}", path.display());
+    }
+    // The Map, drawn with a trail of its own: live, following and moved off, and a finished
+    // capture fitted.
+    let trail = Projected::of(&drive(400), None);
+    let here = World::of(DRIVE_END);
+    let live = |zoom: u8, pans: &[Pan]| {
+        let mut map = MapScreen::live(Some(here));
+        map.camera.zoom = zoom;
+        for &pan in pans {
+            map.camera.pan(pan);
+        }
+        map
+    };
+    let shorter = Projected::of(&drive(150), None);
+    let mut saved = MapScreen::saved(capture_rows(3), 1);
+    saved.camera = Camera::fit(shorter.extent().ok_or("a drive")?);
+    let at_rest = Projected::of(&parked(20), None);
+    let mut saved_parked = MapScreen::saved(capture_rows(3), 1);
+    saved_parked.camera = Camera::fit(at_rest.extent().ok_or("a parked trail")?);
+    let none = Projected::default();
+    let mut unreadable = MapScreen::saved(capture_rows(3), 2);
+    unreadable.read = Some(Outcome::Unreadable);
+    let mut home_map = MapScreen::home();
+    home_map.of = MapOf::Home(Seen::Found);
+    home_map.here = Some(World::of(DRIVE_END));
+    home_map.camera.center = World::of(DRIVE_END);
+    let maps = [
+        ("map-live", live(12, &[]), &trail),
+        ("map-live-z9", live(9, &[]), &trail),
+        ("map-live-z14", live(14, &[]), &trail),
+        ("map-live-moved", live(12, &[Pan::Left, Pan::Up]), &trail),
+        ("map-no-position", MapScreen::live(None), &none),
+        ("map-capture", saved, &shorter),
+        ("map-capture-parked", saved_parked, &at_rest),
+        ("map-capture-unreadable", unreadable, &none),
+        // Home's map draws no trail, whatever the last map left.
+        ("map-home-no-receiver", MapScreen::home(), &trail),
+        ("map-home", home_map, &trail),
+    ];
+    for (name, map, trail) in maps {
+        let frame = screen::draw_map(&map, trail, &fonts);
         paint(&mut pager, &frame, &fonts);
         let path = out.join(format!("{name}.png"));
         write_png(&path, &pager.frame())?;

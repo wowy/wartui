@@ -14,7 +14,8 @@
 //! from prepare to each site's outcome ([`upload`]), WDGWars' territories near the map, fetched
 //! one region at a time into the territory database, and which region a map view asks for next
 //! ([`territory`]), a capture written out as a
-//! WiGLE CSV and what its reports call its nodes ([`export`]), the nodes and the bridge
+//! WiGLE CSV and what its reports call its nodes ([`export`]), a capture's trail read for a map
+//! while it is on screen ([`follow`]), the nodes and the bridge
 //! updated over the link, from images checked before they are sent ([`update`]), and the local
 //! time, by the system's newest zone rules ([`zone`]).
 //! It words nothing for the operator, so each front end says what happened in its own way.
@@ -25,6 +26,7 @@
 pub mod capture;
 pub mod disk;
 pub mod export;
+pub mod follow;
 pub(crate) mod http;
 pub mod ops;
 pub mod position;

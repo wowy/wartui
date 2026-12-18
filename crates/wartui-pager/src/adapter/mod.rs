@@ -1,6 +1,6 @@
-//! What a capture or a pairing borrows of the Pager, always given back: its Bluetooth adapter, for
-//! a pairing or a Bluetooth capture, and for every capture the GPS of Hak5's `pineapd`, and in
-//! 6 GHz only the bands of its 6 GHz radio.
+//! What a capture, a pairing or Map on Home borrows of the Pager, always given back: its Bluetooth
+//! adapter, for a pairing or a Bluetooth capture, for every capture and Map on Home the GPS of
+//! Hak5's `pineapd`, and in 6 GHz only the bands of its 6 GHz radio.
 //!
 //! Hak5's `blue5` scans on the adapter, and the kernel's btusb holds it and carries no data to a
 //! device (`docs/pager-findings.md` § "Bluetooth from the Pager"). So wartui moves `blue5` off it,
@@ -17,7 +17,8 @@
 //!
 //! **Every capture but the simulator's goes through it, over USB too.** A capture over either link
 //! turns `pineapd`'s GPS off, and one that did so itself would leave it off after a `SIGKILL`,
-//! until a reboot. A USB capture takes no adapter: it asks for `pineapd` alone.
+//! until a reboot. A USB capture takes no adapter: it asks for `pineapd` alone, and so does Map on
+//! Home, which reads a receiver on the USB-A port with no capture.
 //!
 //! **A journal covers the helper's own death.** [`hold`] locks [`JOURNAL`] for as long as it
 //! lives, and writes down what it is about to change before it changes it. The journal is emptied
@@ -40,8 +41,9 @@
 //! - **btusb is unbound from interface 0 alone.** That releases interface 1 too. Unbinding
 //!   interface 1 by itself hangs the kernel until the Pager reboots. [`Interface`] is the one
 //!   type written to btusb, and it names interface 0 and no other.
-//! - **For a capture, `pineapd`'s GPS is turned off** (`crate::pineapd`), so a GPS receiver on the
-//!   USB-A port is the app's to read. A pairing reads no GPS and leaves `pineapd` alone.
+//! - **For a capture or Map on Home, `pineapd`'s GPS is turned off** (`crate::pineapd`), so a GPS
+//!   receiver on the USB-A port is the app's to read. A pairing reads no GPS and leaves `pineapd`
+//!   alone.
 //! - **In 6 GHz only, the bands of `pineapd`'s 6 GHz radio are narrowed to `6`**
 //!   (`crate::pineapd`), so its 6 GHz channels come round in 12 s rather than 20. The interface on
 //!   the 2.4 GHz radio keeps its bands, and every band of the 6 GHz radio comes back with the rest.
@@ -79,10 +81,10 @@
 //!
 //! The helper says `free` once it holds the lock and nothing is left to give back. Only then does
 //! the app write `take` and what it borrows ([`Purpose`]): `adapter` for the Bluetooth adapter,
-//! `gps` for `pineapd`'s GPS, and `6ghz` for its bands. A pairing writes `take adapter`, a Bluetooth
-//! capture `take adapter gps` and a USB capture `take gps`, each capture with `6ghz` in 6 GHz only.
-//! So an app that gives up or dies before that never has anything taken. Later it closes the pipe.
-//! The helper says one line for each step:
+//! `gps` for `pineapd`'s GPS, and `6ghz` for its bands. A pairing writes `take adapter`, a
+//! Bluetooth capture `take adapter gps`, and a USB capture and Map on Home `take gps`, each capture
+//! with `6ghz` in 6 GHz only. So an app that gives up or dies before that never has anything
+//! taken. Later it closes the pipe. The helper says one line for each step:
 //!
 //! | Line | Meaning |
 //! |---|---|
@@ -288,6 +290,9 @@ pub struct Purpose {
 impl Purpose {
     /// A pairing's: the adapter alone.
     pub const PAIRING: Self = Self { adapter: true, gps: false, six_ghz: false };
+
+    /// Map on Home's: `pineapd`'s GPS alone, as a USB capture in all channels borrows.
+    pub const HOME_MAP: Self = Self { adapter: false, gps: true, six_ghz: false };
 
     /// A capture's `over` a link: the adapter over Bluetooth, `pineapd`'s GPS, and its bands when
     /// `six_ghz`.
