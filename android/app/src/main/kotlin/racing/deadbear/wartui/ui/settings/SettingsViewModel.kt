@@ -47,7 +47,8 @@ import racing.deadbear.wartui.source.ScanThrottle
  * moment it hears of them, so the tab has no APPLY. The device's rows, which the core stages, are
  * the device settings page's, on the Device tab ([racing.deadbear.wartui.ui.device.DeviceViewModel]).
  * This ViewModel keeps two things of its own: which key CLEAR's confirmation asks about, and which
- * kept streets area REMOVE's asks about, since the core holds no confirmation for either. A tap the model would refuse, a flip of a locked row or of a
+ * kept streets area REMOVE's asks about, since the core holds no confirmation for either, with
+ * whether that removal runs. A tap the model would refuse, a flip of a locked row or of a
  * device's row, CLEAR on a key not saved, sends nothing.
  *
  * A key's text passes through [setKey] to the core, which saves it at once, and is kept nowhere
@@ -257,9 +258,11 @@ class SettingsViewModel(
     /**
      * The streets' keep for offline REFRESH: keep the streets within the saved radius of the phone.
      * Before the saved preferences are read it sends nothing, since the radius shown is only the
-     * default.
+     * default. While a removal runs it sends nothing either: the core would place the keep against
+     * the areas as they stood before it.
      */
     fun refreshKeptStreets() {
+        if (mapPage.value.removing) return
         val radius = prefs.state.value?.streetsKeepRadius ?: return
         viewModelScope.launch { prompter.onAction() }
         core.send(WartuiIntent.Map(MapIntent.KeepStreets(radius)))
@@ -311,10 +314,11 @@ class SettingsViewModel(
 
     /**
      * A kept area's REMOVE: ask to confirm. Nothing is removed until [confirmRemove]. While a
-     * streets keep waits or runs it asks nothing, as the page offers no REMOVE then.
+     * streets keep waits or runs, or a removal runs, it asks nothing, as the page's REMOVE takes no
+     * tap then.
      */
     fun askRemove(area: StreetsArea) {
-        if (core.models.value.map.streets.progress != null) return
+        if (core.models.value.map.streets.progress != null || mapPage.value.removing) return
         mapPage.update { it.copy(removeConfirm = area) }
     }
 
@@ -322,12 +326,23 @@ class SettingsViewModel(
      * The operator's yes: remove the area the confirmation asks about. A keep started meanwhile
      * keeps every area: [keeper] refuses while one runs, and one that waits for a position sends
      * nothing here.
+     *
+     * Until [StreetsKeeper.remove] returns, REFRESH and every REMOVE take no tap. It reports what
+     * is left before it returns, and intents reach the core in the order sent, so a REFRESH after
+     * it is placed against the areas left.
      */
     fun confirmRemove() {
         val area = mapPage.value.removeConfirm ?: return
         mapPage.update { it.copy(removeConfirm = null) }
-        if (core.models.value.map.streets.progress != null) return
-        viewModelScope.launch { keeper.remove(area.id.toLong()) }
+        if (core.models.value.map.streets.progress != null || mapPage.value.removing) return
+        mapPage.update { it.copy(removing = true) }
+        viewModelScope.launch {
+            try {
+                keeper.remove(area.id.toLong())
+            } finally {
+                mapPage.update { it.copy(removing = false) }
+            }
+        }
     }
 
     /** No, the sheet swiped away, or the page left. */

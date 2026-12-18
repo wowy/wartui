@@ -76,6 +76,9 @@ class StreetsKeepTest {
     private val keeper = KeptStreets(regions, LogcatLog(MAP_LOG_TAG))
     private val orders = MutableStateFlow<StreetsOrder?>(null)
     private val reports = Channel<MapIntent>(Channel.UNLIMITED)
+
+    /** The areas told last before the end [ended] read; null when none were. */
+    private var heldAtEnd: List<StreetsHeld>? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     @BeforeEach
@@ -125,7 +128,7 @@ class StreetsKeepTest {
 
             assertEquals(StreetsEnd.Kept, ended(1u))
             assertEquals(5, host.tiles.size)
-            val held = held().single()
+            val held = told().single()
             val order = order(id = 1u, top = 4u)
             assertEquals(
                 StreetsHeld(
@@ -206,7 +209,7 @@ class StreetsKeepTest {
         runBlocking {
             orders.value = order(id = 9u, top = 4u)
             assertEquals(StreetsEnd.Kept, ended(9u))
-            val firstHeld = held()
+            val firstHeld = told()
             val first = regions.regions()?.map { it.id }
             assertEquals(1, first?.size)
             // Its metadata, read again from MapLibre, marks it finished.
@@ -226,8 +229,8 @@ class StreetsKeepTest {
             host.tileDelayMs = 0
             orders.value = order(id = 11u, top = 4u, replaces = named)
             assertEquals(StreetsEnd.Kept, ended(11u))
-            // The old area goes after the end is told, before what the phone holds is.
-            val lastHeld = held()
+            // The old area goes, and what the phone holds is told, before the end is.
+            val lastHeld = told()
             val last = regions.regions()?.map { it.id }
             assertEquals(1, last?.size)
             assertTrue(last != first, "the new keep's region, not the first's")
@@ -239,13 +242,13 @@ class StreetsKeepTest {
         runBlocking {
             orders.value = order(id = 12u, top = 4u)
             assertEquals(StreetsEnd.Kept, ended(12u))
-            val first = held().single()
+            val first = told().single()
 
             // A second keep elsewhere, with a later time, adds.
             orders.value = order(id = 13u, top = 4u, south = 10.1, west = 20.1, north = 10.11, east = 20.11, keptUnix = KEPT + 60)
             assertEquals(StreetsEnd.Kept, ended(13u))
 
-            val both = held()
+            val both = told()
             assertEquals(2, both.size)
             // Bytes aside: MapLibre may count a tile both regions share in each.
             assertTrue(both.any { it.id == first.id && it.tiles == first.tiles }, "the first area as it was, not $both")
@@ -258,16 +261,16 @@ class StreetsKeepTest {
         runBlocking {
             orders.value = order(id = 14u, top = 4u)
             assertEquals(StreetsEnd.Kept, ended(14u))
-            val first = held().single()
+            val first = told().single()
             orders.value = order(id = 15u, top = 4u, south = 10.1, west = 20.1, north = 10.11, east = 20.11)
             assertEquals(StreetsEnd.Kept, ended(15u))
-            val second = held().single { it.id != first.id }
+            val second = told().single { it.id != first.id }
 
             // A third keep, near the first's center, replaces the first alone.
             orders.value = order(id = 16u, top = 4u, replaces = first.id, keptUnix = KEPT + 120)
             assertEquals(StreetsEnd.Kept, ended(16u))
 
-            val left = held()
+            val left = told()
             assertEquals(2, left.size)
             assertTrue(left.any { it.id == second.id && it.tiles == second.tiles }, "the second area as it was, not $left")
             assertTrue(left.none { it.id == first.id }, "the first area gone, not $left")
@@ -325,15 +328,22 @@ class StreetsKeepTest {
     /** What the keeper has told and the test has not read. */
     private fun drained(): List<MapIntent> = generateSequence { reports.tryReceive().getOrNull() }.toList()
 
+    /** How keep [id] ends, waiting for it. It keeps the areas told before the end for [told]. */
     private suspend fun ended(id: ULong): StreetsEnd =
         withTimeout(DEADLINE) {
             var end: StreetsEnd? = null
+            var held: List<StreetsHeld>? = null
             while (end == null) {
                 val report = reports.receive()
+                if (report is MapIntent.StreetsHeld) held = report.v1
                 if (report is MapIntent.StreetsEnded && report.id == id) end = report.end
             }
+            heldAtEnd = held
             end
         }
+
+    /** The areas told before the last end [ended] read: a keep tells them first, so the core places the next against them. */
+    private fun told(): List<StreetsHeld> = checkNotNull(heldAtEnd) { "no areas told before the end" }
 
     private fun order(
         id: ULong,

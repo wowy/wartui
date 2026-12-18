@@ -65,7 +65,8 @@ enum class ThrottleScreen {
 
 /**
  * What the map page shows of its own: the saved streets, which the phone alone keeps, and the kept
- * area a removal's confirmation asks about, since the core holds no confirmation for one.
+ * area a removal's confirmation asks about and whether its removal runs, since the core holds no
+ * removal of its own.
  */
 @Immutable
 data class MapPageState(
@@ -75,6 +76,11 @@ data class MapPageState(
     val clearing: Boolean = false,
     /** The kept area REMOVE's confirmation asks about while it is up: its region's id and the core's line. */
     val removeConfirm: StreetsArea? = null,
+    /**
+     * A removal runs, so REFRESH and every REMOVE take no tap: the core places a keep against the
+     * areas the phone last reported, which the removal reports only as it ends.
+     */
+    val removing: Boolean = false,
 )
 
 /** [name]'s saved key, masked, or null when none is saved. */

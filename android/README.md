@@ -508,7 +508,8 @@ page holds the choices.
   how far it lies from the phone, `kept 3 days ago, 50 mi, 2,475 tiles to zoom 13, 31.2 MB, 120 mi
   away`, or `here` for an area a keep there would replace. The rows are on screen only: no log line
   says where an area is, and no place name is looked up. A row's REMOVE asks first, and removes
-  that area alone; it takes no tap while a keep waits or runs. The kept streets sit on top of
+  that area alone; it takes no tap while a keep waits or runs, and while a removal runs neither
+  REFRESH nor any REMOVE does. The kept streets sit on top of
   `saved streets`, up to 250 MB more, plus 50 MB while a keep runs, and no tile the map shows
   evicts them. MapLibre fetches each zoom row by row,
   lowest zoom first, so a keep stopped at 50 MB holds the lower zooms and only part of the top

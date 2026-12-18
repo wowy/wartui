@@ -73,10 +73,12 @@ internal const val KEEP_ROOM = 50_000_000L
  * none answered. Every way a download stalls is the network's: a fault of storage is one before
  * it, a region that cannot be listed or made. MapLibre's own tile count limit ends it at once.
  *
- * **What the core hears.** Progress at most twice a second and once at the end, so the last count
- * comes before how the keep ended, then [MapIntent.StreetsHeld], every done region: after each
- * keep, after each clear and removal, and at [refreshHeld], which MapLibre's setup for a map and
- * the Settings tab's `map` page call. Nothing is measured at start: reading a region sets MapLibre
+ * **What the core hears.** Progress at most twice a second, and [MapIntent.StreetsHeld], every done
+ * region: after each keep, after each clear and removal, and at [refreshHeld], which MapLibre's
+ * setup for a map and the Settings tab's `map` page call. A keep's end tells what is held first,
+ * then the last count, then how the keep ended: the core offers REFRESH again on the end and places
+ * the next keep against the areas it last heard, which by then hold the new one and lack the one it
+ * replaced. Nothing is measured at start: reading a region sets MapLibre
  * up, which loads its native library, and a start that never shows the map or its settings does
  * not pay for that. A region's metadata holds the tiles planned, the top zoom, the order's center,
  * radius and time, and whether its keep finished ([KeptPlan]), so the areas survive a restart.
@@ -234,13 +236,8 @@ class KeptStreets(
                         StreetsEnd.Kept, StreetsEnd.Capped -> if (region.markDone()) ended else StreetsEnd.Failed(StreetsFault.STORAGE)
                         is StreetsEnd.Failed, null -> ended
                     }
-                val last = latest.value
-                end?.let { end ->
-                    last?.let { report(progressOf(order, it)) }
-                    report(MapIntent.StreetsEnded(order.id, end))
-                }
-                val outcome = end?.let(::outcomeOf) ?: "stopped"
-                log.info("streets keep ended: $outcome, ${last?.tiles ?: 0} tiles, ${last?.bytes ?: 0} bytes")
+                // The core offers REFRESH again once it hears the end, and places the next keep
+                // against the areas it last heard, so they are told first.
                 database.withLock {
                     when (end) {
                         StreetsEnd.Kept, StreetsEnd.Capped -> old.filter { it.id.toULong() == order.replaces }.forEach { it.drop() }
@@ -250,6 +247,13 @@ class KeptStreets(
                     keeping = null
                     measure()
                 }
+                val last = latest.value
+                end?.let { end ->
+                    last?.let { report(progressOf(order, it)) }
+                    report(MapIntent.StreetsEnded(order.id, end))
+                }
+                val outcome = end?.let(::outcomeOf) ?: "stopped"
+                log.info("streets keep ended: $outcome, ${last?.tiles ?: 0} tiles, ${last?.bytes ?: 0} bytes")
             }
         }
     }
@@ -324,7 +328,8 @@ class KeptStreets(
      * Read what the phone holds, under [database]: set the cap by every region's bytes, and tell
      * the core every done region, oldest made first. The region a keep downloads is not held yet,
      * so it counts in neither: the keep's own room covers it. A region whose status cannot be read
-     * counts as [KEEP_ROOM] and is not told. Regions that cannot be listed change nothing: the cap
+     * counts as [KEEP_ROOM] and is told as holding nothing, so the core still counts it toward the
+     * five and can place a keep against it. Regions that cannot be listed change nothing: the cap
      * and the core keep what they had.
      */
     private suspend fun measure() {
@@ -390,18 +395,18 @@ class KeptStreets(
         /** What [order] plans, with its center, radius and time, so the core can read it back. */
         fun planOf(order: StreetsOrder) = KeptPlan(order.tiles, order.topZoom, order.lat, order.lon, order.meters, order.keptUnix)
 
+        /** None without a plan; no tiles or bytes without a [status], since the area is still held. */
         fun heldOf(
             region: KeptRegion,
             status: RegionStatus?,
         ): StreetsHeld? {
-            val plan = region.plan
-            if (plan == null || status == null) return null
+            val plan = region.plan ?: return null
             return StreetsHeld(
                 id = region.id.toULong(),
-                tiles = status.tiles.toUIntClamped(),
+                tiles = status?.tiles?.toUIntClamped() ?: 0u,
                 of = plan.tiles,
                 topZoom = plan.top,
-                bytes = status.bytes.coerceAtLeast(0).toULong(),
+                bytes = status?.bytes?.coerceAtLeast(0)?.toULong() ?: 0uL,
                 lat = plan.lat,
                 lon = plan.lon,
                 meters = plan.meters,

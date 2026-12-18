@@ -25,6 +25,7 @@ import org.mockito.Mock
 import org.mockito.junit.jupiter.MockitoExtension
 import org.mockito.kotlin.any
 import org.mockito.kotlin.inOrder
+import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
@@ -163,6 +164,9 @@ class KeptStreetsTest {
 
     private fun ended() = reports.filterIsInstance<MapIntent.StreetsEnded>()
 
+    /** The areas the core last heard of. */
+    private fun lastHeld() = reports.filterIsInstance<MapIntent.StreetsHeld>().last()
+
     @Test
     fun `kept streets read nothing and set nothing up at start`() =
         runTest {
@@ -272,7 +276,7 @@ class KeptStreetsTest {
         }
 
     @Test
-    fun `kept streets report kept with the last progress first when the region completes`() =
+    fun `kept streets report what is held then the last progress then kept when the region completes`() =
         runTest {
             newRegion()
             regionKept(status(2_475, 31_200_000, complete = true))
@@ -285,12 +289,36 @@ class KeptStreetsTest {
 
             assertEquals(
                 listOf(
+                    MapIntent.StreetsHeld(listOf(held(2u, donePlan, 2_475u, 31_200_000u))),
                     MapIntent.StreetsProgress(7u, 2_475u, 31_200_000u),
                     MapIntent.StreetsEnded(7u, StreetsEnd.Kept),
-                    MapIntent.StreetsHeld(listOf(held(2u, donePlan, 2_475u, 31_200_000u))),
                 ),
                 reports,
             )
+        }
+
+    @Test
+    fun `kept streets tell the core the new area without the one it replaces before the keep ends`() =
+        runTest {
+            newRegion()
+            whenever(old.id).thenReturn(1)
+            whenever { old.status() }.thenReturn(status(1_200, 18_300_000))
+            otherHolds()
+            regionKept(status(2_475, 31_200_000, complete = true))
+            whenever { regions.regions() }.thenReturn(listOf(old, other), listOf(other, region))
+            whenever { old.delete() }.thenReturn(true)
+            keeper()
+            orders.value = replacing
+            runCurrent()
+
+            events.send(RegionEvent.Status(status(2_475, 31_200_000, complete = true)))
+            runCurrent()
+
+            // A REFRESH the end makes way for is placed against these, not the areas as the keep started.
+            val told = reports.indexOf(MapIntent.StreetsHeld(listOf(held(2u, donePlan, 2_475u, 31_200_000u), otherHeld)))
+            val kept = reports.indexOf(MapIntent.StreetsEnded(7u, StreetsEnd.Kept))
+            assertTrue(told in 0..<kept, "held before the end, not $reports")
+            assertEquals(listOf(told), reports.indices.filter { reports[it] is MapIntent.StreetsHeld })
         }
 
     @Test
@@ -769,6 +797,28 @@ class KeptStreetsTest {
         }
 
     @Test
+    fun `kept streets tell the core a done area with no tiles or bytes when its status cannot be read`() =
+        runTest {
+            whenever { regions.exists() }.thenReturn(true)
+            val five =
+                (1L..5L).map { id ->
+                    mock<KeptRegion>().also { area ->
+                        whenever(area.id).thenReturn(id)
+                        whenever(area.plan).thenReturn(donePlan)
+                        whenever { area.status() }.thenReturn(if (id == 3L) null else status(2_475, 31_200_000))
+                    }
+                }
+            whenever { regions.regions() }.thenReturn(five)
+            val keeper = keeper()
+
+            keeper.refreshHeld()
+
+            // The core counts all five, so it never plans a sixth.
+            val told = (1uL..5uL).map { id -> if (id == 3uL) held(id, donePlan, 0u, 0u) else held(id, donePlan, 2_475u, 31_200_000u) }
+            assertEquals(listOf(MapIntent.StreetsHeld(told)), reports)
+        }
+
+    @Test
     fun `kept streets change nothing when the regions cannot be listed as they measure`() =
         runTest {
             whenever { regions.exists() }.thenReturn(true)
@@ -807,7 +857,7 @@ class KeptStreetsTest {
         runCurrent()
 
         assertEquals(kind, ended().single().end::class.simpleName)
-        assertEquals(MapIntent.StreetsHeld(listOf(held(2u, donePlan, 2_475u, bytes.toULong()), otherHeld)), reports.last())
+        assertEquals(MapIntent.StreetsHeld(listOf(held(2u, donePlan, 2_475u, bytes.toULong()), otherHeld)), lastHeld())
         inOrder(region, old) {
             verifyBlocking(region) { markDone() }
             verifyBlocking(old) { setActive(false) }
@@ -835,7 +885,7 @@ class KeptStreetsTest {
 
             assertEquals(listOf(MapIntent.StreetsEnded(7u, StreetsEnd.Kept)), ended())
             val added = held(2u, donePlan, 2_475u, 31_200_000u)
-            assertEquals(MapIntent.StreetsHeld(listOf(oldHeld, added, otherHeld)), reports.last())
+            assertEquals(MapIntent.StreetsHeld(listOf(oldHeld, added, otherHeld)), lastHeld())
             verifyBlocking(old, never()) { delete() }
             verifyBlocking(other, never()) { delete() }
         }
@@ -877,7 +927,7 @@ class KeptStreetsTest {
             runCurrent()
 
             assertEquals(listOf(MapIntent.StreetsEnded(7u, StreetsEnd.Failed(StreetsFault.NETWORK))), ended())
-            assertEquals(MapIntent.StreetsHeld(listOf(oldHeld, otherHeld)), reports.last())
+            assertEquals(MapIntent.StreetsHeld(listOf(oldHeld, otherHeld)), lastHeld())
             verifyBlocking(region) { delete() }
             verifyBlocking(old, never()) { delete() }
             verifyBlocking(other, never()) { delete() }
@@ -968,7 +1018,7 @@ class KeptStreetsTest {
             runCurrent()
 
             assertEquals(listOf(MapIntent.StreetsEnded(7u, StreetsEnd.Failed(StreetsFault.STORAGE))), ended())
-            assertEquals(MapIntent.StreetsHeld(listOf(oldHeld)), reports.last())
+            assertEquals(MapIntent.StreetsHeld(listOf(oldHeld)), lastHeld())
             verifyBlocking(region) { delete() }
             verifyBlocking(old, never()) { delete() }
         }

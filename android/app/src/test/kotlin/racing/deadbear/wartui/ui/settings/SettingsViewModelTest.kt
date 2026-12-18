@@ -793,6 +793,49 @@ class SettingsViewModelTest {
         }
 
     @Test
+    fun `settings view model sends no streets refresh and asks no removal while a removal runs`() =
+        runTest(dispatcher) {
+            whenever { keeper.remove(9L) } doSuspendableAnswer { delay(1_000) }
+            val settings = viewModel()
+            settings.askRemove(area)
+            settings.confirmRemove()
+            runCurrent()
+            assertTrue(settings.uiState.value.map.removing)
+
+            // The core would place this keep against the areas before the removal.
+            settings.refreshKeptStreets()
+            settings.askRemove(area)
+            settings.confirmRemove()
+            runCurrent()
+
+            verify(core, never()).send(any())
+            assertNull(settings.uiState.value.map.removeConfirm)
+            advanceUntilIdle()
+            assertFalse(settings.uiState.value.map.removing)
+            verifyBlocking(keeper, times(1)) { remove(any()) }
+        }
+
+    @Test
+    fun `settings view model sends keep streets after the removal when streets refresh is tapped once it ends`() =
+        runTest(dispatcher) {
+            locationReads(Grant.Granted)
+            val settings = viewModel()
+            settings.askRemove(area)
+            settings.confirmRemove()
+            advanceUntilIdle()
+            assertFalse(settings.uiState.value.map.removing)
+
+            settings.refreshKeptStreets()
+            advanceUntilIdle()
+
+            // The removal told the core what is left before it returned, so the keep is placed against that.
+            inOrder(keeper, core) {
+                verifyBlocking(keeper) { remove(9L) }
+                verify(core).send(WartuiIntent.Map(MapIntent.KeepStreets(KeepRadius.SMALL)))
+            }
+        }
+
+    @Test
     fun `settings view model removes nothing when the removal is dismissed`() =
         runTest(dispatcher) {
             val settings = viewModel()

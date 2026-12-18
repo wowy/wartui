@@ -95,7 +95,8 @@ data class MapPageActions(
  * phone, what a keep there takes and does to the areas kept, and REFRESH, which asks the core to
  * keep the streets there, or CANCEL while one waits or runs. Under them come the areas' total and
  * a row for each area with REMOVE, which asks first, as [MapPageState.removeConfirm] says, and
- * takes no tap while a keep waits or runs. Its distances, its estimates, its progress, how it
+ * takes no tap while a keep waits or runs. While a removal runs ([MapPageState.removing]) REFRESH
+ * and every REMOVE take none. Its distances, its estimates, its progress, how it
  * ended and each area's line are the core's words. It is apart from the territories' keep: another
  * site, other limits, and a radius of its own.
  *
@@ -176,7 +177,7 @@ private fun MapPageBody(
             )
         }
         BlockButton(text = stringResource(R.string.map_clear), onClick = actions.onClear, enabled = !page.clearing)
-        StreetsKeep(shown, loaded, streets, actions)
+        StreetsKeep(shown, loaded, page.removing, streets, actions)
         SwitchRow(
             label = stringResource(R.string.map_errors),
             on = shown.mapErrorsLogged,
@@ -263,6 +264,7 @@ private fun KeepForOffline(
 private fun StreetsKeep(
     prefs: PhonePrefsState,
     loaded: Boolean,
+    removing: Boolean,
     streets: StreetsKeepModel,
     actions: MapPageActions,
 ) {
@@ -283,7 +285,11 @@ private fun StreetsKeep(
     keep.next?.let { StatusLine(it, maxLines = Int.MAX_VALUE) }
     Summary(R.string.map_streets_keep_summary)
     if (keep.offersRefresh) {
-        BlockButton(text = stringResource(R.string.map_keep_refresh), onClick = actions.onRefreshStreets, enabled = loaded)
+        BlockButton(
+            text = stringResource(R.string.map_keep_refresh),
+            onClick = actions.onRefreshStreets,
+            enabled = loaded && !removing,
+        )
     }
     if (keep.offersCancel) {
         BlockButton(text = stringResource(R.string.map_territories_cancel), onClick = actions.onCancelStreets)
@@ -291,7 +297,7 @@ private fun StreetsKeep(
     keep.lines.forEach { StatusLine(it, maxLines = Int.MAX_VALUE) }
     keep.total?.let { StatusLine(it, maxLines = Int.MAX_VALUE) }
     keep.areas.forEach { area ->
-        key(area.id) { AreaRow(area, enabled = keep.offersRemove, onRemove = { actions.onRemoveArea(area) }) }
+        key(area.id) { AreaRow(area, enabled = keep.offersRemove && !removing, onRemove = { actions.onRemoveArea(area) }) }
     }
 }
 
@@ -820,4 +826,11 @@ private fun MapPageStreetsFiveAreasPreview() {
 @Composable
 private fun MapPageStreetsRemoveConfirmPreview() {
     StreetsPreview(sampleKept(3, ThreeKept), page = MapPageState(saved = 13_002_342, removeConfirm = SampleAreas[1]))
+}
+
+// A removal runs: REFRESH and every REMOVE take no tap until it ends.
+@Preview(widthDp = 411, heightDp = 1500)
+@Composable
+private fun MapPageStreetsRemovingPreview() {
+    StreetsPreview(sampleKept(3, ThreeKept), page = MapPageState(saved = 13_002_342, removing = true))
 }
