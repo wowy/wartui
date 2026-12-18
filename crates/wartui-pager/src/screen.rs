@@ -1077,19 +1077,20 @@ fn keep(canvas: &mut Canvas<'_>, ui: &UiState, page: &KeepPage) {
 }
 
 /// Kept areas: a row each, newest first, the pick's kept on screen, measured from the Keep page's
-/// center; or the confirm that asks to remove the pick.
+/// center; that it reads them, until they are read; or the confirm that asks to remove the pick.
 fn kept_areas(canvas: &mut Canvas<'_>, ui: &UiState, page: &KeptAreasPage) {
     let from = page.keep.center;
+    let list = page.list.as_deref().unwrap_or_default();
     if page.confirming
-        && let Some(area) = page.list.get(page.cursor)
+        && let Some(area) = list.get(page.cursor)
     {
         let row = wording::area_row(area, from);
         message(canvas, wording::AREA_REMOVE_TITLE, &row, palette::TEXT, wording::AREA_REMOVE_HINT);
         return;
     }
     let top = canvas.title(wording::AREAS_TITLE) + 2;
-    if !page.list.is_empty() {
-        let place = format!("{} of {}", page.cursor + 1, page.list.len());
+    if !list.is_empty() {
+        let place = format!("{} of {}", page.cursor + 1, list.len());
         let w = canvas.fonts.width(&place, Fonts::SMALL);
         canvas.text(WIDTH - MARGIN - w, MARGIN, w, &place, palette::HINT, Fonts::SMALL);
     }
@@ -1101,7 +1102,7 @@ fn kept_areas(canvas: &mut Canvas<'_>, ui: &UiState, page: &KeptAreasPage) {
     let indent = canvas.fonts.width("> ", Fonts::BODY);
     let x = MARGIN + 4;
     let mut y = top;
-    for (i, area) in page.list.iter().enumerate().skip(first).take(room) {
+    for (i, area) in list.iter().enumerate().skip(first).take(room) {
         let color = if i == page.cursor { palette::TEXT } else { palette::HINT };
         if i == page.cursor {
             canvas.text(x, y, WIDTH, ">", palette::OK, Fonts::BODY);
@@ -1111,14 +1112,15 @@ fn kept_areas(canvas: &mut Canvas<'_>, ui: &UiState, page: &KeptAreasPage) {
         canvas.text(x + indent, at, WIDTH - MARGIN - x - indent, &row, color, Fonts::SMALL);
         y += body + 2;
     }
-    if page.list.is_empty() {
-        canvas.text(x + indent, y, WIDTH, wording::AREAS_NONE, palette::HINT, Fonts::BODY);
+    if list.is_empty() {
+        let said = if page.list.is_some() { wording::AREAS_NONE } else { wording::AREAS_READING };
+        canvas.text(x + indent, y, WIDTH, said, palette::HINT, Fonts::BODY);
     }
     if ui.keeping.is_some() {
         let at = HEIGHT - small - 1 - 4 - small;
         canvas.text(x, at, WIDTH, wording::AREAS_KEEP_RUNS, palette::HINT, Fonts::SMALL);
     }
-    let removable = ui.keeping.is_none() && !page.list.is_empty();
+    let removable = ui.keeping.is_none() && !list.is_empty();
     canvas.hint(if removable { wording::AREAS_HINT } else { wording::AREAS_BACK_HINT });
 }
 

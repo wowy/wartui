@@ -106,8 +106,9 @@ The phone keeps up to five areas, a region each. Store the order's `lat`, `lon`,
 `keptUnix` with its region. Once a keep ends `kept` or `capped`, drop the region `replaces` names,
 if any, and no other; a keep that fails or is canceled drops none. Send `streetsHeld` with every
 region the phone holds, each a `StreetsHeld` with its region's `id` and what its order said, at
-start, after each keep's end and after each removal; an empty list for none. The core places each
-keep against that list. A removal is the phone's own: drop the region an `areas` row names, after
+start, at each keep's end and after each removal; an empty list for none. The core places each
+keep against that list, and offers REFRESH again as it hears a keep's end, so send the list with
+the replaced region dropped before `streetsEnded`. A removal is the phone's own: drop the region an `areas` row names, after
 the operator confirms, then send `streetsHeld` again.
 
 | Field | Value |

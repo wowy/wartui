@@ -140,6 +140,7 @@ pub fn steer(ui: &mut UiState, effect: Effect, controls: &Controls, snapshot: &S
         | Effect::OpenKeep
         | Effect::StartKeep
         | Effect::CancelKeep
+        | Effect::OpenKeptAreas
         | Effect::RemoveArea(_)
         | Effect::Quit => {}
     }

@@ -103,7 +103,7 @@ The choice is not kept, since the device keeps no scan mode, so Home opens on St
 | Map, a finished capture | as on the live map | tap: fit the whole trail; hold 1 s: Keep for offline | the capture's actions |
 | Map, from Home | as on the live map | tap: follow the position again; hold 1 s: Keep for offline | Home, on Map, once the Pager's settings are given back |
 | Keep for offline | right: Kept areas | keep, once the page has read what it takes; while a keep runs, cancel it; once it ended kept or at 50 MB, or with nothing due, `ok`: the Map, as it was | the Map, as it was |
-| Kept areas | up and down: pick an area | remove the pick, after a confirm; nothing while a keep runs | Keep for offline, read afresh |
+| Kept areas | up and down: pick an area | remove the pick, after a confirm; nothing while a keep runs or before the areas are read | Keep for offline, read afresh |
 | Settings | up and down: row; left and right: change | apply and save | capture menu, nothing applied |
 | Settings, from Home | up and down: row; left and right: change | apply and save, Home | Home, nothing applied |
 | Faults and notes | up and down: scroll | nothing | capture menu |
@@ -353,9 +353,11 @@ both up to date, its hint reads `A ok  > areas  B back`, and A goes back to the 
 keep would fetch nothing new. After any other end, A starts a new keep. Holding A on a map again
 opens the page afresh.
 
-Right on the page opens Kept areas: a row an area, newest first, measured from the page's center,
-such as `kept 3 days ago, 80 km, 31.2 MB, here` or `kept 10 days ago, 80 km, 12.0 MB, 120 km away`:
-its age, its radius, its size, and `here` when the center is near the area's own. A on an area asks
+Right on the page opens Kept areas, which reads the areas as it opens and says
+`reading the areas...` until they are in: a row an area, newest first, measured from the page's
+center, such as `kept 3 days ago, 80 km, 31.2 MB, here` or
+`kept 10 days ago, 80 km, 12.0 MB, 120 km away`: its age, its radius, its size, and `here` when the
+center is near the area's own. A on an area asks
 `Remove this area?`, and A again deletes its tiles; B backs out. While a keep runs, nothing is
 removed and the page says `an area can be removed once the keep ends`. B goes back to Keep for
 offline, which reads the areas afresh.

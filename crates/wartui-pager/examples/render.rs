@@ -639,9 +639,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         keep::Survey { areas: three.clone(), fetch: Some(12), unkept: Some(412), ..survey.clone() };
     let oldest = keep::Survey { areas: five.clone(), ..survey.clone() };
     let no_room = keep::Survey { free: Some(280_400_000), ..survey.clone() };
-    // Kept areas: none, three, five scrolled to the last, a removal's confirm, and a keep running.
-    let areas_page = |list: Vec<keep::AreaNow>, cursor: usize, confirming: bool| {
-        let page = keep_page(Some(keep::Survey { areas: list.clone(), ..survey.clone() }));
+    // Kept areas: reading, none, three, five scrolled to the last, a removal's confirm, and a keep
+    // running.
+    let areas_page = |list: Option<Vec<keep::AreaNow>>, cursor: usize, confirming: bool| {
+        let areas = list.clone().unwrap_or_default();
+        let page = keep_page(Some(keep::Survey { areas, ..survey.clone() }));
         let Screen::Keep(keep) = page.screen else { unreachable!("a Keep page") };
         UiState::at(Screen::KeptAreas(Box::new(KeptAreasPage {
             keep: *keep,
@@ -650,7 +652,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             confirming,
         })))
     };
-    let mut areas_keeping = areas_page(three.clone(), 0, false);
+    let mut areas_keeping = areas_page(Some(three.clone()), 0, false);
     areas_keeping.keep_progress(running);
     let keeps = [
         ("keep-worst", keep_worst),
@@ -662,11 +664,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("keep-running", keep_running),
         ("keep-ended", keep_ended),
         ("keep-nothing", keep_nothing),
-        ("kept-areas-none", areas_page(Vec::new(), 0, false)),
-        ("kept-areas-three", areas_page(three.clone(), 1, false)),
-        ("kept-areas-five", areas_page(five, 4, false)),
-        ("kept-areas-worst", areas_page(worst_areas, 0, false)),
-        ("kept-areas-confirm", areas_page(three, 1, true)),
+        ("kept-areas-reading", areas_page(None, 0, false)),
+        ("kept-areas-none", areas_page(Some(Vec::new()), 0, false)),
+        ("kept-areas-three", areas_page(Some(three.clone()), 1, false)),
+        ("kept-areas-five", areas_page(Some(five), 4, false)),
+        ("kept-areas-worst", areas_page(Some(worst_areas), 0, false)),
+        ("kept-areas-confirm", areas_page(Some(three), 1, true)),
         ("kept-areas-keeping", areas_keeping),
     ];
     for (name, ui) in keeps {

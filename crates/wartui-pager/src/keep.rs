@@ -22,9 +22,12 @@
 //! **A keep adds an area or replaces one** (`wartui_app::openfreemap::place`, which says why):
 //! it replaces the area whose center lies within a quarter of its radius, else adds one while
 //! fewer than [`KEPT_AREAS`] are kept, else replaces the oldest. The Keep page reads the areas
-//! ([`survey`]) and says which before the press, and the keep carries the area's id and record
-//! ([`StreetsAsk`]). Only a keep that ends kept or at the byte cap, with at least one tile kept,
-//! takes the area's place (`crate::streets::kept::promote`); any other leaves every area as it was.
+//! ([`survey`]) and says which before the press, and the keep carries the area it replaces, or that
+//! it adds one, and its record ([`StreetsAsk`]). An add's id is not read from the survey: the promote
+//! takes it from the areas' directory itself (`crate::streets::kept::Target`), so a survey that
+//! missed an area never lands a keep on it. Only a keep that ends kept or at the byte cap, with at
+//! least one tile kept, takes the area's place (`crate::streets::kept::promote`); any other leaves
+//! every area as it was.
 //!
 //! **A keep refuses to start without room for a capture beside it**: with the free space on the
 //! streets' disk known and under [`ROOM_NEEDED`], a capture's reserve (`wartui_core::space::RESERVE`)
@@ -90,7 +93,7 @@ pub use wartui_app::openfreemap::{BYTE_CAP, KEPT_AREAS, TILE_CAP};
 use crate::map::{World, street_zoom};
 use crate::streets::fetch::Failure as TileFailure;
 use crate::streets::fetch::{Request, Why};
-use crate::streets::kept::Record;
+use crate::streets::kept::{Record, Target};
 use crate::streets::{Client, Guard, TileId, cache, decode, kept, mvt};
 use crate::territory::Failure;
 
@@ -298,13 +301,13 @@ pub fn placement(areas: &[AreaNow], center: World) -> Placement {
     wartui_app::openfreemap::place(&centers, at.lat, at.lon)
 }
 
-/// The id of the area `placement` keeps into among `areas`: the one it replaces, or the smallest
-/// unused for an add.
+/// Where `placement` keeps: into the area it replaces, or a new one, whose id the promote reads
+/// from the areas' directory.
 #[must_use]
-pub fn target(areas: &[AreaNow], placement: Placement) -> u64 {
+pub const fn target(placement: Placement) -> Target {
     match placement {
-        Placement::Replace { id, .. } => id,
-        Placement::Add => kept::free_id(areas.iter().map(|area| area.id)),
+        Placement::Replace { id, .. } => Target::Replace(id),
+        Placement::Add => Target::Add,
     }
 }
 
@@ -451,7 +454,7 @@ pub struct StreetsAsk {
     guard: Guard,
     cancel: Arc<AtomicBool>,
     /// The area it keeps into, and the record it writes there.
-    area: (u64, Record),
+    area: (Target, Record),
 }
 
 impl StreetsAsk {
@@ -462,7 +465,7 @@ impl StreetsAsk {
         plan: StreetsPlan,
         guard: Guard,
         cancel: Arc<AtomicBool>,
-        area: (u64, Record),
+        area: (Target, Record),
     ) -> Self {
         Self { plan, guard, cancel, area }
     }
@@ -727,10 +730,10 @@ pub fn keep_streets(
         other => other,
     };
     let mut done = Ok(());
-    let (id, record) = ask.area;
+    let (target, record) = ask.area;
     let written = if report.end.kept_streets() {
         ask.guard.write(root, || {
-            done = kept::write_record(root, &record).and_then(|()| kept::promote(root, id));
+            done = kept::write_record(root, &record).and_then(|()| kept::promote(root, target));
         })
     } else {
         ask.guard.write(root, || done = kept::discard(root))

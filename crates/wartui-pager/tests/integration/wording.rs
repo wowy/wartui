@@ -895,6 +895,7 @@ fn wording_is_plain_when_keep_page_and_map_line_are_shown() {
         wording::KEEP_ADDS,
         wording::AREAS_TITLE,
         wording::AREAS_NONE,
+        wording::AREAS_READING,
         wording::AREAS_HINT,
         wording::AREAS_BACK_HINT,
         wording::AREAS_KEEP_RUNS,

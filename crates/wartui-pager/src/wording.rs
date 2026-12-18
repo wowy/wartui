@@ -969,9 +969,12 @@ pub const KEEP_ADDS: &str = "a keep here adds an area";
 pub const AREAS_TITLE: &str = "Kept areas";
 /// The Kept areas page with none kept.
 pub const AREAS_NONE: &str = "no areas kept";
+/// The Kept areas page until the loop has read the areas.
+pub const AREAS_READING: &str = "reading the areas...";
 /// The Kept areas page's hint with areas to remove.
 pub const AREAS_HINT: &str = "up/down move  A remove  B back";
-/// The Kept areas page's hint while a keep runs, or with none kept: nothing to remove.
+/// The Kept areas page's hint while a keep runs, with none kept, or before the areas are read:
+/// nothing to remove.
 pub const AREAS_BACK_HINT: &str = "B back";
 /// The Kept areas page's line while a keep runs: removal waits for its end.
 pub const AREAS_KEEP_RUNS: &str = "an area can be removed once the keep ends";

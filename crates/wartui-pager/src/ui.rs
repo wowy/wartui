@@ -120,11 +120,13 @@
 //! keep would fetch nothing new. A page opened afresh offers a keep again. With the free space
 //! known and short of a keep's (`crate::keep::ROOM_NEEDED`), A starts no keep of the streets.
 //!
-//! **Kept areas lists the areas the Keep page read, newest first**, from right on the d-pad
-//! ([`Screen::KeptAreas`]). A removal asks first, as a capture's delete does, and is refused while
-//! a keep runs: the keep may be filling or replacing the area. The loop removes it and reads the
-//! areas again ([`UiState::kept_areas`]), and B returns to a Keep page that reads afresh, so what
-//! it says a keep does counts the areas left.
+//! **Kept areas lists the areas, newest first**, from right on the d-pad ([`Screen::KeptAreas`]).
+//! It reads them as it opens, whatever the Keep page read, since that page's read may not be in
+//! yet: until the loop hands them over ([`UiState::kept_areas`]) it says it is reading, and A does
+//! nothing. The loop awaits that read before the next button, so no generation tags it. A removal
+//! asks first, as a capture's delete does, and is refused while a keep runs: the keep may be
+//! filling or replacing the area. The loop removes it and reads the areas again, and B returns to a
+//! Keep page that reads afresh, so what it says a keep does counts the areas left.
 //!
 //! A keep runs whatever the screen (`crate::keep`): the loop hands its start, its progress and its
 //! end to the state ([`UiState::keep_started`], [`UiState::keep_progress`],
@@ -436,8 +438,8 @@ impl std::fmt::Debug for KeepPage {
 pub struct KeptAreasPage {
     /// The Keep page B returns to.
     pub keep: KeepPage,
-    /// The areas, newest first.
-    pub list: Vec<AreaNow>,
+    /// The areas, newest first, once the loop has read them.
+    pub list: Option<Vec<AreaNow>>,
     /// The area picked, an index into `list`.
     pub cursor: usize,
     /// A asked to remove it: the next A removes it.
@@ -663,6 +665,8 @@ pub enum Effect {
     StartKeep,
     /// Cancel the keep for offline that runs.
     CancelKeep,
+    /// Kept areas is up: read the areas it lists.
+    OpenKeptAreas,
     /// Remove the area kept for offline with this id, then read the areas again.
     RemoveArea(u64),
     /// Exit.
@@ -1359,15 +1363,15 @@ impl UiState {
             }
             (Screen::Keep(page), Buttons::B) => back_from_keep(self.followed, page),
             (Screen::Keep(page), Buttons::RIGHT) => {
-                let list =
-                    page.survey.as_ref().map_or_else(Vec::new, |survey| survey.areas.clone());
+                // Read afresh: the Keep page's own read may not be in yet.
                 let keep = (**page).clone();
-                Screen::KeptAreas(Box::new(KeptAreasPage {
+                self.screen = Screen::KeptAreas(Box::new(KeptAreasPage {
                     keep,
-                    list,
+                    list: None,
                     cursor: 0,
                     confirming: false,
-                }))
+                }));
+                return Effect::OpenKeptAreas;
             }
             (Screen::Keep(_), Buttons::A) => {
                 if self.keeping.is_some() {
@@ -1393,10 +1397,11 @@ impl UiState {
                 if page.confirming {
                     return Effect::None;
                 }
+                let len = page.list.as_ref().map_or(0, Vec::len);
                 let moved = if button == Buttons::UP {
                     page.cursor.saturating_sub(1)
                 } else {
-                    (page.cursor + 1).min(page.list.len().saturating_sub(1))
+                    (page.cursor + 1).min(len.saturating_sub(1))
                 };
                 let changed = moved != page.cursor;
                 page.cursor = moved;
@@ -1404,9 +1409,10 @@ impl UiState {
             }
             (Screen::KeptAreas(page), Buttons::A) => {
                 self.notice = None;
-                // A keep may be filling or replacing an area: nothing goes while it runs.
-                let Some(area) = page.list.get(page.cursor).filter(|_| self.keeping.is_none())
-                else {
+                // A keep may be filling or replacing an area: nothing goes while it runs. Nothing
+                // goes before the areas are read either.
+                let picked = page.list.as_ref().and_then(|list| list.get(page.cursor));
+                let Some(area) = picked.filter(|_| self.keeping.is_none()) else {
                     return Effect::None;
                 };
                 if !page.confirming {
@@ -1653,12 +1659,12 @@ impl UiState {
         self.pager_territories && page.survey.as_ref().is_some_and(|survey| survey.keyed)
     }
 
-    /// The loop read the areas kept again, after a removal or a keep's end: Kept areas lists `list`,
-    /// the pick kept in it, and asks nothing. Nothing on any other screen.
+    /// The loop read the areas kept, as Kept areas opened, after a removal or at a keep's end: Kept
+    /// areas lists `list`, the pick kept in it, and asks nothing. Nothing on any other screen.
     pub fn kept_areas(&mut self, list: Vec<AreaNow>) {
         if let Screen::KeptAreas(page) = &mut self.screen {
             page.cursor = page.cursor.min(list.len().saturating_sub(1));
-            page.list = list;
+            page.list = Some(list);
             page.confirming = false;
         }
     }

@@ -24,6 +24,7 @@ use wartui_pager::keep::{
 };
 use wartui_pager::map::{Camera, Projected, WORLD_WIDTH, World, street_zoom};
 use wartui_pager::screen::{self, Item};
+use wartui_pager::streets::kept::Target;
 use wartui_pager::streets::{Client, Read, Streets, TileId, cache, cover, kept, mvt, read};
 use wartui_pager::territory::Overlay;
 use wartui_pager::ui::{
@@ -88,7 +89,7 @@ fn kept_area(root: &Path, id: u64, at: World, kept_unix: i64) {
     let plan = StreetsPlan::new(at, SMALL_RADIUS).expect("a plan");
     let when = SystemTime::UNIX_EPOCH + Duration::from_secs(kept_unix.unsigned_abs());
     kept::write_record(root, &record(&plan, (at, SMALL_RADIUS), when)).expect("a record");
-    kept::promote(root, id).expect("promoted");
+    kept::promote(root, Target::Replace(id)).expect("promoted");
 }
 
 /// A tile no keep here plans, in the area [`AREA`] under `root`, as an earlier keep left it.
@@ -113,7 +114,7 @@ fn root_in(dir: &tempfile::TempDir) -> PathBuf {
 
 /// A keep of `plan` around [`center`] into [`AREA`] through `streets`' guard, with its cancel.
 fn ask(plan: StreetsPlan, streets: &Streets) -> (StreetsAsk, Arc<AtomicBool>) {
-    ask_into(plan, streets, (AREA, center()), SystemTime::now())
+    ask_into(plan, streets, (Target::Replace(AREA), center()), SystemTime::now())
 }
 
 /// A keep of `plan` around `area.1` into the area `area.0`, started at `now`, through `streets`'
@@ -121,12 +122,12 @@ fn ask(plan: StreetsPlan, streets: &Streets) -> (StreetsAsk, Arc<AtomicBool>) {
 fn ask_into(
     plan: StreetsPlan,
     streets: &Streets,
-    (id, at): (u64, World),
+    (into, at): (Target, World),
     now: SystemTime,
 ) -> (StreetsAsk, Arc<AtomicBool>) {
     let cancel = Arc::new(AtomicBool::new(false));
     let record = record(&plan, (at, SMALL_RADIUS), now);
-    (StreetsAsk::new(plan, streets.guard(), Arc::clone(&cancel), (id, record)), cancel)
+    (StreetsAsk::new(plan, streets.guard(), Arc::clone(&cancel), (into, record)), cancel)
 }
 
 #[test]
@@ -1613,8 +1614,7 @@ fn keep_at(
     let (base, server) =
         serve(|base| if fetched == 0 { Vec::new() } else { answers(base, fetched) });
     let areas = areas_now(root, now);
-    let id = target(&areas, placement(&areas, at));
-    let (ask, _) = ask_into(plan, streets, (id, at), now);
+    let (ask, _) = ask_into(plan, streets, (target(placement(&areas, at)), at), now);
     let report = keep_streets(root, &Client::new(&base), &ask, (BYTE_CAP, free, now), |_, _| {});
     (report, server.join().unwrap())
 }
@@ -1712,10 +1712,10 @@ fn keep_streets_leaves_every_area_when_keep_fails_or_is_canceled_with_five_kept(
         let streets = Streets::new(true);
         let plan = small_plan();
         let areas = areas_now(&root, SystemTime::now());
-        let id = target(&areas, placement(&areas, center()));
+        let into = target(placement(&areas, center()));
         let (base, server) = serve(|base| answers(base, 1));
         let mut server = Some(server);
-        let (ask, canceled) = ask_into(plan, &streets, (id, center()), SystemTime::now());
+        let (ask, canceled) = ask_into(plan, &streets, (into, center()), SystemTime::now());
         let client = Client::new(&base);
         let report =
             keep_streets(&root, &client, &ask, (BYTE_CAP, None, SystemTime::now()), |on, _| {
@@ -1798,7 +1798,32 @@ fn kept_remove_leaves_other_areas_drawn_when_one_is_removed() {
     }
     // The next add takes the free id.
     let areas = areas_now(&root, now);
-    assert_eq!(target(&areas, placement(&areas, center())), 1);
+    assert_eq!(target(placement(&areas, center())), Target::Add);
+    keep_at(&root, &streets, center(), None);
+    assert_eq!(ids_at(&root), [(1, center()), (2, elsewhere())]);
+}
+
+#[test]
+fn keep_streets_adds_area_past_kept_one_when_add_is_planned_against_no_areas() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = root_in(&dir);
+    let old = old_keep(&root);
+    // A listing that failed reads as no area: the keep is planned as an add against none.
+    let into = target(placement(&[], elsewhere()));
+    assert_eq!(into, Target::Add);
+    let streets = Streets::new(true);
+    let now = SystemTime::now();
+    let plan = plan_at(elsewhere());
+    let due = streets_to_fetch(&root, &plan, now) as usize;
+    let (base, server) = serve(|base| answers(base, due));
+    let (ask, _) = ask_into(plan, &streets, (into, elsewhere()), now);
+    let report = keep_streets(&root, &Client::new(&base), &ask, (BYTE_CAP, None, now), |_, _| {});
+    server.join().unwrap();
+
+    assert!(matches!(report.end, End::Kept { .. }), "{:?}", report.end);
+    assert_eq!(ids_at(&root), [(AREA, center()), (2, elsewhere())]);
+    assert!(cache::path(&area(&root), old).exists(), "area 1 whole");
+    assert_eq!(held(&root).record.kept_unix, 1_000);
 }
 
 #[test]
@@ -1890,10 +1915,11 @@ fn ui_state_keeps_territories_alone_when_no_room_and_streets_are_off() {
     assert_eq!(ui.on_button(Buttons::A, None), Effect::StartKeep);
 }
 
-/// Kept areas, opened from the Keep page with `areas` surveyed.
+/// Kept areas, opened from the Keep page with `areas` surveyed, and `areas` read.
 fn kept_areas_page(areas: Vec<AreaNow>) -> UiState {
-    let mut ui = keep_page_with(surveyed_with(true, areas));
-    assert_eq!(ui.on_button(Buttons::RIGHT, None), Effect::Redraw);
+    let mut ui = keep_page_with(surveyed_with(true, areas.clone()));
+    assert_eq!(ui.on_button(Buttons::RIGHT, None), Effect::OpenKeptAreas);
+    ui.kept_areas(areas);
     ui
 }
 
@@ -1940,6 +1966,55 @@ fn screen_shows_kept_areas_whole_when_five_are_kept_at_widest() {
     }
 }
 
+/// Kept areas, opened from a Keep page whose survey is not in yet, the areas not read either.
+fn kept_areas_unread() -> UiState {
+    let mut ui = panned();
+    ui.on_input(Buttons::A, EventKind::Press, 0, None);
+    assert_eq!(ui.on_tick(KEEP_HOLD_MS), Effect::OpenKeep);
+    assert_eq!(page_of(&ui).survey, None);
+    assert_eq!(ui.on_button(Buttons::RIGHT, None), Effect::OpenKeptAreas);
+    ui
+}
+
+#[test]
+fn ui_state_reads_kept_areas_when_opened_before_keep_page_survey_is_in() {
+    let mut ui = kept_areas_unread();
+    assert_eq!(areas_of(&ui).list, None, "reading");
+    assert_eq!(ui.on_button(Buttons::A, None), Effect::None, "nothing to remove yet");
+    assert_eq!(ui.on_button(Buttons::DOWN, None), Effect::None);
+    assert!(!areas_of(&ui).confirming);
+    // The Keep page's survey, in late, is that page's alone.
+    ui.surveyed(ui.keep_generation(), surveyed_with(true, Vec::new()));
+    assert_eq!(areas_of(&ui).list, None);
+    ui.kept_areas(three_areas());
+    assert_eq!(areas_of(&ui).list, Some(three_areas()));
+    assert_eq!(ui.on_button(Buttons::A, None), Effect::Redraw, "asks to remove the pick");
+}
+
+#[test]
+fn ui_state_reads_kept_areas_afresh_when_keep_page_surveyed_none() {
+    // The Keep page's survey may be older than the areas: the page reads its own.
+    let mut ui = keep_page_with(surveyed_with(true, Vec::new()));
+    assert_eq!(ui.on_button(Buttons::RIGHT, None), Effect::OpenKeptAreas);
+    assert_eq!(areas_of(&ui).list, None);
+    ui.kept_areas(three_areas());
+    assert_eq!(areas_of(&ui).list.as_ref().map(Vec::len), Some(3));
+}
+
+#[test]
+fn screen_shows_reading_when_kept_areas_are_not_read() {
+    let mut ui = kept_areas_unread();
+    let shown = page_texts(&ui);
+    for line in [wording::AREAS_TITLE, wording::AREAS_READING, wording::AREAS_BACK_HINT] {
+        assert!(shown.iter().any(|text| text == line), "{line} in {shown:?}");
+    }
+    assert!(!shown.iter().any(|text| text == wording::AREAS_NONE), "{shown:?}");
+    ui.kept_areas(Vec::new());
+    let shown = page_texts(&ui);
+    assert!(shown.iter().any(|text| text == wording::AREAS_NONE), "{shown:?}");
+    assert!(!shown.iter().any(|text| text == wording::AREAS_READING), "{shown:?}");
+}
+
 #[test]
 fn screen_shows_no_areas_when_none_is_kept() {
     let mut ui = kept_areas_page(Vec::new());
@@ -1975,7 +2050,7 @@ fn ui_state_removes_picked_area_when_a_is_pressed_twice_on_kept_areas() {
     let mut left = three_areas();
     left.remove(1);
     ui.kept_areas(left.clone());
-    assert_eq!((areas_of(&ui).list.clone(), areas_of(&ui).cursor), (left, 1));
+    assert_eq!((areas_of(&ui).list.clone(), areas_of(&ui).cursor), (Some(left), 1));
     // The last removed: the pick steps back.
     ui.on_button(Buttons::A, None);
     assert_eq!(ui.on_button(Buttons::A, None), Effect::RemoveArea(3));
@@ -1996,7 +2071,8 @@ fn ui_state_reads_keep_page_afresh_when_b_is_pressed_on_kept_areas() {
 fn ui_state_refuses_removal_when_keep_runs() {
     let mut ui = keep_page_with(surveyed_with(true, three_areas()));
     start_keep(&mut ui, Progress { part: Part::Streets, on: 3, of: 10 });
-    assert_eq!(ui.on_button(Buttons::RIGHT, None), Effect::Redraw);
+    assert_eq!(ui.on_button(Buttons::RIGHT, None), Effect::OpenKeptAreas);
+    ui.kept_areas(three_areas());
     let shown = page_texts(&ui);
     for line in [wording::AREAS_KEEP_RUNS, wording::AREAS_BACK_HINT] {
         assert!(shown.iter().any(|text| text == line), "{line} in {shown:?}");

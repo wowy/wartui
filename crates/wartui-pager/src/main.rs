@@ -748,6 +748,11 @@ async fn run(
                     Effect::OpenKeep => keeping.survey(args, &ui),
                     Effect::StartKeep => keeping.start(args, &mut ui, &mut overlay),
                     Effect::CancelKeep => keeping.cancel(),
+                    Effect::OpenKeptAreas => {
+                        // The page says it reads them until they are in.
+                        draw(&mut ui, None);
+                        read_areas(street.dir.clone(), &mut ui).await;
+                    }
                     Effect::RemoveArea(id) => {
                         // Refused while a keep runs, here as on the page.
                         if keeping.run.is_none() {
@@ -1186,7 +1191,7 @@ struct Keeping {
     run: Option<keep::Run>,
     /// The area the keep under way keeps its streets into, and its record, until its streets' job
     /// starts.
-    area: Option<(u64, streets::kept::Record)>,
+    area: Option<(streets::kept::Target, streets::kept::Record)>,
     /// WDGWars' client, with the key read as the keep under way started, when it keeps territories.
     client: Option<Arc<Client>>,
     /// The streets' directory, or `None` with no state directory, which keeps none.
@@ -1255,7 +1260,7 @@ impl Keeping {
         let now = std::time::SystemTime::now();
         self.area = plan
             .as_ref()
-            .map(|plan| (keep::target(areas, placed), keep::record(plan, (center, meters), now)));
+            .map(|plan| (keep::target(placed), keep::record(plan, (center, meters), now)));
         let fetch = page.survey.as_ref().and_then(|survey| survey.fetch);
         let line = keep::started_line(plan.as_ref(), (fetch, (placed, areas.len())), requests);
         tracing::info!("{line}");
@@ -1460,9 +1465,12 @@ async fn remove_area(dir: Option<PathBuf>, id: u64, ui: &mut UiState, streets: &
 }
 
 /// Read the areas kept for offline under the streets' directory `dir` on a blocking thread, for
-/// Kept areas.
+/// Kept areas. With no streets' directory, none is kept.
 async fn read_areas(dir: Option<PathBuf>, ui: &mut UiState) {
-    let Some(root) = dir else { return };
+    let Some(root) = dir else {
+        ui.kept_areas(Vec::new());
+        return;
+    };
     let read =
         tokio::task::spawn_blocking(move || keep::areas_now(&root, std::time::SystemTime::now()));
     match read.await {
