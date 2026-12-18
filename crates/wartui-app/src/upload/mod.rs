@@ -61,11 +61,12 @@
 //!
 //! **Every ready site is sent to, whatever happened to the other.** A front end finishes each
 //! before starting the next, or runs them side by side, as [`batch`] does; WDGWars' jobs are
-//! followed to their end either way. [`Outcome::failed`] says whether a retry is called for: a
-//! part was not sent, or WDGWars reports a part's import failed. A WiGLE upload whose `queued`
-//! result cannot be written is none: its row is written, and is a cutoff. The retry is safe: a
-//! site that queued reads "nothing new". The exception is [`SendError::Unrecorded`]: the site
-//! holds the rows and the capture holds no cutoff, so a retry sends them again.
+//! followed to their end either way. [`batch`] starts a capture's sites once the capture before
+//! has handed over its data, its follows still running. [`Outcome::failed`] says whether a retry
+//! is called for: a part was not sent, or WDGWars reports a part's import failed. A WiGLE upload
+//! whose `queued` result cannot be written is none: its row is written, and is a cutoff. The retry
+//! is safe: a site that queued reads "nothing new". The exception is [`SendError::Unrecorded`]: the
+//! site holds the rows and the capture holds no cutoff, so a retry sends them again.
 //!
 //! **A capture of test data is refused for every site**, whatever the options say: invented
 //! networks or a fixed position would be published as real, WDGWars and WiGLE ban both, and an

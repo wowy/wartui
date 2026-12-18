@@ -2,8 +2,11 @@
 //! and a local HTTP server to send to, so no test reaches a real site.
 
 use std::io::{Read, Write};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use wartui_core::export::ExportSummary;
@@ -216,6 +219,13 @@ fn response(status: &str, headers: &str, body: &[u8]) -> Vec<u8> {
 /// Accept one connection, read its request whole, and write `response`.
 fn answer(listener: &TcpListener, response: &[u8]) -> Vec<u8> {
     let (mut stream, _) = listener.accept().unwrap();
+    let request = read_request(&mut stream);
+    stream.write_all(response).unwrap();
+    request
+}
+
+/// Read one request whole: its headers, then the body their `Content-Length` gives.
+fn read_request(stream: &mut TcpStream) -> Vec<u8> {
     let mut request = Vec::new();
     let mut buf = [0u8; 8192];
     let header_end = loop {
@@ -236,8 +246,78 @@ fn answer(listener: &TcpListener, response: &[u8]) -> Vec<u8> {
         assert!(n > 0, "the client hung up mid-body");
         request.extend_from_slice(&buf[..n]);
     }
-    stream.write_all(response).unwrap();
     request
+}
+
+/// A local listener [`serve_routed`] runs: its base, what releases its held answers when it
+/// drops, and each request line it read, in order.
+pub struct Routed {
+    /// The URL an [`super::Endpoints`] takes.
+    pub base: String,
+    /// Dropping it answers every held request, and holds no later one.
+    pub release: Sender<()>,
+    /// Each request line read, in the order read.
+    pub lines: Arc<Mutex<Vec<String>>>,
+}
+
+/// A local listener that answers each request on a thread of its own with what `answer` gives
+/// for its request line: a status, a body, and whether to hold the answer until [`Routed`]'s
+/// `release` drops. Requests that arrive in either order are answered alike, and a held one
+/// keeps no other waiting.
+///
+/// # Panics
+/// When no local port can be bound.
+#[must_use]
+pub fn serve_routed(
+    answer: impl Fn(&str) -> (&'static str, String, bool) + Send + Sync + 'static,
+) -> Routed {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (release, released) = channel::<()>();
+    let released = Arc::new(Mutex::new(released));
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let (answer, heard) = (Arc::new(answer), Arc::clone(&lines));
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let (answer, released, heard) =
+                (Arc::clone(&answer), Arc::clone(&released), Arc::clone(&heard));
+            std::thread::spawn(move || {
+                let mut stream = stream.unwrap();
+                let request = read_request(&mut stream);
+                let line =
+                    String::from_utf8_lossy(&request).lines().next().unwrap_or_default().to_owned();
+                let (status, body, held) = answer(&line);
+                heard.lock().unwrap().push(line);
+                if held {
+                    let _ = released.lock().unwrap().recv();
+                }
+                stream.write_all(&response(status, "", body.as_bytes())).unwrap();
+            });
+        }
+    });
+    Routed { base, release, lines }
+}
+
+/// WDGWars on [`serve_routed`]: each upload queued as the next job from 42, and each job's poll
+/// answered done with 2 imported, job `held`'s held.
+#[must_use]
+pub fn serve_wdgwars(held: Option<u64>) -> Routed {
+    let next = AtomicU64::new(42);
+    serve_routed(move |line| {
+        if line.starts_with("POST ") {
+            let job = next.fetch_add(1, Ordering::Relaxed);
+            return ("202 Accepted", format!(r#"{{"ok":true,"job_id":{job}}}"#), false);
+        }
+        let job: u64 = line
+            .split_whitespace()
+            .nth(1)
+            .and_then(|path| path.rsplit('/').next())
+            .and_then(|job| job.parse().ok())
+            .unwrap_or_else(|| panic!("not a job's poll: {line}"));
+        let done =
+            format!(r#"{{"ok":true,"job_id":{job},"status":"done","result":{{"imported":2}}}}"#);
+        ("200 OK", done, Some(job) == held)
+    })
 }
 
 /// Panic if another request arrives: a followed redirect would come back for one.

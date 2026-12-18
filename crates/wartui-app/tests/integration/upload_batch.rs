@@ -9,7 +9,9 @@ use wartui_app::settings::ApiKeys;
 use wartui_app::upload::batch::{
     Batch, Ended, PrepareJob, Report, Reported, Request, SendJob, SendState, Stage, all_new_summary,
 };
-use wartui_app::upload::testing::{EPOCH_MS, dated_capture, serve_once, serve_sequence, sighting};
+use wartui_app::upload::testing::{
+    EPOCH_MS, dated_capture, serve_once, serve_routed, serve_wdgwars, sighting,
+};
 use wartui_app::upload::{Endpoints, Prepare, Progress, Refusal};
 use wartui_core::record::Record;
 use wartui_core::store::{CaptureInfo, Store, StoreConfig, UploadSite};
@@ -228,42 +230,101 @@ fn upload_batch_ignores_report_when_generation_has_moved_on() {
     batch.cancel();
 }
 
+/// Whether the batch is sending and the site at `at` of its sends `matches`.
+fn sending_at(batch: &Batch, at: usize, matches: impl Fn(&SendState) -> bool) -> bool {
+    let Stage::Sending { sends, .. } = batch.stage() else { return false };
+    matches(&sends[at].state)
+}
+
+/// Whether a site has ended, and not failed.
+fn done(state: &SendState) -> bool {
+    matches!(state, SendState::Done(outcome) if !outcome.failed())
+}
+
 #[test]
-fn upload_batch_stops_before_next_capture_when_stopped() {
+fn upload_batch_sends_next_capture_when_earlier_capture_is_followed() {
     let tmp = tempfile::tempdir().unwrap();
-    let newer = dated_capture(tmp.path(), "2026-05-02-18-00-00", two_rows(), false);
-    let older = dated_capture(tmp.path(), "2026-05-01-18-00-00", two_rows(), false);
-    // Only the first capture's job; a send of the second would find nothing listening.
-    let (base, server) = serve_sequence(&[
-        ("202 Accepted", r#"{"ok":true,"job_id":42}"#),
-        ("200 OK", r#"{"ok":true,"job_id":42,"status":"done","result":{"imported":2}}"#),
-    ]);
-    let mut batch = batch(&base, NOWHERE);
+    let first = dated_capture(tmp.path(), "2026-05-01-18-00-00", two_rows(), false);
+    let second = dated_capture(tmp.path(), "2026-05-02-18-00-00", two_rows(), false);
+    // The first capture's job, 42, is followed until the test lets its poll answer.
+    let site = serve_wdgwars(Some(42));
+    let mut batch = batch(&site.base, NOWHERE);
     let (tx, rx) = channel();
-    let all_new = request(vec![newer, older.clone()], keys("secret", "", ""), true);
+    let all_new = request(vec![first.clone(), second.clone()], keys("secret", "", ""), true);
     run_prepare(batch.start(all_new).expect("a prepare"), &tx);
     pump_until(&mut batch, &tx, &rx, 10, confirming);
     run_send(batch.confirm(ticket(&batch)).expect("the confirm on show"), &tx);
 
-    // The first job is followed for two seconds before its first poll.
+    // The second capture is queued and followed to its end while the first's poll is held.
+    pump_until(&mut batch, &tx, &rx, 20, |batch| sending_at(batch, 1, done));
+    assert!(batch.sent(), "{:?}", batch.stage());
+    assert!(
+        sending_at(&batch, 0, |state| matches!(state, SendState::Going(_))),
+        "the first capture's follow ended while held: {:?}",
+        batch.stage()
+    );
+
+    drop(site.release);
+    let finished = pump_until(&mut batch, &tx, &rx, 20, ended);
+    assert_eq!(finished, Some(Reported::Finished { failed: Vec::new(), unsent: Vec::new() }));
+    let Stage::Ended(Ended::Sent { sends, died, .. }) = batch.stage() else {
+        panic!("not sent: {:?}", batch.stage());
+    };
+    assert!(!died);
+    assert!(sends.iter().all(|send| done(&send.state)), "{sends:?}");
+    let lines = site.lines.lock().unwrap().clone();
+    assert_eq!(lines.iter().filter(|line| line.starts_with("POST ")).count(), 2, "{lines:?}");
+
+    // Each capture recorded its upload, so neither has anything new.
+    let (tx, rx) = channel();
+    let again = request(vec![first, second], keys("secret", "", ""), true);
+    run_prepare(batch.start(again).expect("a prepare"), &tx);
+    pump_until(&mut batch, &tx, &rx, 10, ended);
+    let Stage::Ended(Ended::Nothing { found, .. }) = batch.stage() else {
+        panic!("a capture was offered again: {:?}", batch.stage());
+    };
+    assert_eq!(all_new_summary(found).up_to_date, 2, "{found:?}");
+    assert!(upload_dirs(tmp.path()).is_empty(), "{:?}", upload_dirs(tmp.path()));
+}
+
+#[test]
+fn upload_batch_stops_before_next_capture_when_stopped_before_every_site_is_sent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let first = dated_capture(tmp.path(), "2026-05-01-18-00-00", two_rows(), false);
+    let second = dated_capture(tmp.path(), "2026-05-02-18-00-00", two_rows(), false);
+    // The first capture's WDGWars job is followed at once; its WiGLE answer is held, so the
+    // second capture cannot start before the stop.
+    let wdgwars = serve_wdgwars(None);
+    let wigle = serve_routed(|_| ("200 OK", WIGLE_QUEUED.to_owned(), true));
+    let mut batch = batch(&wdgwars.base, &wigle.base);
+    let (tx, rx) = channel();
+    run_prepare(
+        batch.start(request(vec![first, second.clone()], both(), true)).expect("a prepare"),
+        &tx,
+    );
+    pump_until(&mut batch, &tx, &rx, 10, confirming);
+    run_send(batch.confirm(ticket(&batch)).expect("the confirm on show"), &tx);
+
     pump_until(&mut batch, &tx, &rx, 10, |batch| {
-        let Stage::Sending { sends, .. } = batch.stage() else { return false };
-        matches!(sends[0].state, SendState::Going(Progress::Queued { job: 42, .. }))
+        sending_at(batch, 0, |state| matches!(state, SendState::Going(Progress::Queued { .. })))
     });
+    assert!(!batch.sent(), "WiGLE has yet to answer: {:?}", batch.stage());
     batch.stop();
+    drop(wigle.release);
     let finished = pump_until(&mut batch, &tx, &rx, 20, ended);
 
-    let expected = Reported::Finished { failed: Vec::new(), unsent: vec![older.clone()] };
+    let expected = Reported::Finished { failed: Vec::new(), unsent: vec![second.clone()] };
     assert_eq!(finished, Some(expected));
     let Stage::Ended(Ended::Sent { sends, died, unsent, .. }) = batch.stage() else {
         panic!("not sent: {:?}", batch.stage());
     };
     assert!(!died, "an operator's stop read as a fault");
-    assert_eq!(unsent, &[older]);
-    assert!(matches!(&sends[0].state, SendState::Done(outcome) if !outcome.failed()), "{sends:?}");
-    assert!(matches!(sends[1].state, SendState::Stopped), "{sends:?}");
+    assert_eq!(unsent, &[second]);
+    assert!(sends[..2].iter().all(|send| done(&send.state)), "{sends:?}");
+    assert!(sends[2..].iter().all(|send| matches!(send.state, SendState::Stopped)), "{sends:?}");
+    assert_eq!(wdgwars.lines.lock().unwrap().len(), 2, "only the first capture's upload and poll");
+    assert_eq!(wigle.lines.lock().unwrap().len(), 1, "only the first capture's upload");
     assert!(upload_dirs(tmp.path()).is_empty(), "{:?}", upload_dirs(tmp.path()));
-    server.join().unwrap();
 }
 
 #[test]

@@ -9,14 +9,17 @@
 //!
 //! **A prepare takes each capture in turn**, since building its parts reads the whole capture. A
 //! send takes the captures in their order, one after another. For each, every ready site sends on
-//! a thread of its own, because a send takes as long as the uplink and the two end separately,
-//! and [`SendJob::run`] joins them before the next capture. One capture at a time keeps the uplink
-//! to two sends and a front end's lines in order. Each job reports its end however it ends, panic
-//! included, so a batch never stays on preparing or sending. A site that never said its outcome
-//! counts as failed ([`SendState::Died`]): its thread panicked, never started, or the send itself
-//! panicked before its capture began. A send that panicked before joining every site says so in
-//! [`Ended::Sent`]'s `died`. A site that said its outcome keeps it, joined or not, so no site is
-//! counted twice.
+//! a thread of its own, because a send takes as long as the uplink and the two end separately.
+//! The next capture starts once every site of this one has handed over its last part or ended,
+//! and [`SendJob::run`] joins every site after the last capture. A WDGWars job's follow runs on
+//! beside the later captures: it is the site's work on data it already holds, and no later
+//! capture's cutoff waits on it, since each capture records its own uploads in its own file. One
+//! capture sends at a time while earlier ones only poll, which keeps the uplink to two sends. Each
+//! job reports its end however it ends, panic included, so a batch never stays on preparing or
+//! sending. A site that never said its outcome counts as failed ([`SendState::Died`]): its thread
+//! panicked, never started, or the send itself panicked before its capture began. A send that
+//! panicked before joining every site says so in [`Ended::Sent`]'s `died`. A site that said its
+//! outcome keeps it, joined or not, so no site is counted twice.
 //!
 //! **Every report carries its batch's generation.** A start that is taken and a cancel that drops
 //! something move it on, so the report of an upload the operator left behind changes nothing,
@@ -39,15 +42,19 @@
 //! `confirm` and moved into the job, so no caller holds one it could reuse.
 //!
 //! **A cancel drops a prepare or the confirm; a stop ends a send before its next capture.** The
-//! capture under way finishes, since a site's queue cannot be taken back. The rest are dropped,
-//! their files deleted, their sites [`SendState::Stopped`] and the captures in [`Ended::Sent`]'s
-//! `unsent`. A stop is the operator's, so it sets no `died`.
+//! capture under way finishes, since a site's queue cannot be taken back, and so does every
+//! follow already running. The rest are dropped, their files deleted, their sites
+//! [`SendState::Stopped`] and the captures in [`Ended::Sent`]'s `unsent`. The next capture begins
+//! as soon as every site of the one before has its data, so a stop during that capture's follow
+//! leaves only the captures after the next. A stop is the operator's, so it sets no `died`.
 //!
 //! **Once every site has its data, the upload is sent** ([`Batch::sent`]): WiGLE's at its outcome,
 //! WDGWars' once it queues the last part. What follows is WDGWars' job follow, up to two minutes a
 //! part, with the data already at the site. A front end may then let the operator leave without
 //! stopping anything: the follow runs to its end, records its result and reports as usual. An
-//! earlier part's follow is not sent, since the next part has yet to go.
+//! earlier part's follow is not sent, since the next part has yet to go. With many captures the
+//! upload is sent once the last capture's sites have their data, the earlier captures' follows
+//! running beside it.
 //!
 //! **"All new" prepares every capture and asks once.** [`prepare`] decides what is new: a capture
 //! with nothing new is left off the confirm and counted ([`all_new_summary`]). Nothing filters on
@@ -63,6 +70,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::channel;
 use std::thread::ScopedJoinHandle;
 
 use wartui_core::store::UploadSite;
@@ -341,10 +349,12 @@ struct SiteSend {
 }
 
 impl SendJob {
-    /// Send each capture in turn, every ready site of one on a thread of its own, joined before
-    /// the next capture. Blocks until every send has ended. Reports each site's progress and
-    /// outcome through `report`, from those threads too, then a last report however it ends. Once
-    /// [`Batch::stop`] is called, the captures not yet started are dropped.
+    /// Send each capture in turn, every ready site of one on a thread of its own. The next capture
+    /// starts once every site of this one has queued its last part or ended; a WDGWars job's follow
+    /// runs on beside it. Blocks until every send has ended, joining each site after the last
+    /// capture. Reports each site's progress and outcome through `report`, from those threads too,
+    /// then a last report however it ends. Once [`Batch::stop`] is called, the captures not yet
+    /// started are dropped.
     pub fn run(self, report: impl Fn(Report) + Send + Sync) {
         let Self { plan, endpoints, stop, generation } = self;
         let say = |event| report(Report { generation, event });
@@ -364,6 +374,7 @@ impl SendJob {
             unsent: Vec::new(),
         };
         std::thread::scope(|scope| {
+            let mut threads = Vec::new();
             for CaptureSend { db, sites } in plan {
                 if stop.load(Ordering::Relaxed) {
                     for send in sites {
@@ -374,30 +385,39 @@ impl SendJob {
                     ended.unsent.push(db);
                     continue;
                 }
-                let threads: Vec<_> = sites
-                    .into_iter()
-                    .map(|SiteSend { at, site, prepared, consent }| {
-                        say(Event::Site { at, state: starting(&prepared) });
-                        let (db, endpoints, report) = (db.clone(), &endpoints, &report);
-                        let site_ended = &site_ended[at];
-                        let thread = scope.spawn(move || {
-                            let say = |event| report(Report { generation, event });
-                            let outcome = upload(prepared, consent, &db, endpoints, |progress| {
-                                say(Event::Site { at, state: SendState::Going(progress) });
-                            });
-                            if outcome.failed() {
-                                say(Event::Failed(site));
+                // Each site holds a sender until it has handed over all it will. Nothing is sent
+                // on it: `recv` returns once every sender has dropped, a panic's unwind included.
+                let (handing, handed) = channel::<()>();
+                for SiteSend { at, site, prepared, consent } in sites {
+                    say(Event::Site { at, state: starting(&prepared) });
+                    let (db, endpoints, report) = (db.clone(), &endpoints, &report);
+                    let site_ended = &site_ended[at];
+                    let handing = handing.clone();
+                    let thread = scope.spawn(move || {
+                        let mut handing = Some(handing);
+                        let say = |event| report(Report { generation, event });
+                        let outcome = upload(prepared, consent, &db, endpoints, |progress| {
+                            let last =
+                                matches!(progress, Progress::Queued { n, of, .. } if n == of);
+                            say(Event::Site { at, state: SendState::Going(progress) });
+                            if last {
+                                handing = None;
                             }
-                            say(Event::Site { at, state: SendState::Done(outcome) });
-                            site_ended.store(true, Ordering::Relaxed);
                         });
-                        (site, at, thread)
-                    })
-                    .collect();
-                for (site, at, thread) in threads {
-                    join_site(thread, site, at, &site_ended[at], &report, generation);
-                    ended.joined += 1;
+                        if outcome.failed() {
+                            say(Event::Failed(site));
+                        }
+                        say(Event::Site { at, state: SendState::Done(outcome) });
+                        site_ended.store(true, Ordering::Relaxed);
+                    });
+                    threads.push((site, at, thread));
                 }
+                drop(handing);
+                let _ = handed.recv();
+            }
+            for (site, at, thread) in threads {
+                join_site(thread, site, at, &site_ended[at], &report, generation);
+                ended.joined += 1;
             }
         });
     }
