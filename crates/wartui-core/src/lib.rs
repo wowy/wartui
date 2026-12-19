@@ -34,8 +34,11 @@ pub mod store;
 pub mod territory;
 pub mod trail;
 pub mod ubx;
+mod wifi_band;
 
-pub use engine::{ActionBatch, Command, Counters, Event, FleetEngine, NodeState, Now, Snapshot};
+pub use engine::{
+    ActionBatch, Command, Counters, Event, FleetEngine, NodeState, Now, Snapshot, WifiBandEstimates,
+};
 pub use feed::{FixFeed, LocationFix};
 pub use gps::{Gps, GpsStatus, GpsView};
 pub use position::{Fix, PositionChain, PositionSource, Provider, StandDown, Tier};

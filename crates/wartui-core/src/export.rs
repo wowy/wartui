@@ -102,6 +102,7 @@ use wartui_proto::mac::{self, Mac};
 
 use crate::record::{SourceId, SourceKind, SourceRadio, ssid_text};
 use crate::store::{UploadSite, kind_name, parse_kind};
+use crate::wifi_band::{WifiBand, wifi_band};
 
 /// The pre-header WiGLE reads for provenance, then the column header.
 const COLUMNS: &str = "MAC,SSID,AuthMode,FirstSeen,Channel,Frequency,RSSI,\
@@ -859,26 +860,6 @@ fn frequency_column(freq_mhz: Option<i64>, kind: RecordKind) -> String {
     freq_mhz.map_or_else(String::new, |mhz| mhz.to_string())
 }
 
-/// A Wi-Fi band, as [`Bands`] counts it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum WifiBand {
-    Ghz2_4,
-    Ghz5,
-    Ghz6,
-}
-
-/// The band `freq_mhz` lies in, or `None` with no frequency or one outside the three bands. The
-/// ranges are wide enough to hold every channel a regulator allows in each, and leave the gap
-/// between 5 and 6 GHz to neither.
-fn wifi_band(freq_mhz: Option<i64>) -> Option<WifiBand> {
-    match freq_mhz? {
-        2400..=2500 => Some(WifiBand::Ghz2_4),
-        4900..=5900 => Some(WifiBand::Ghz5),
-        5925..=7125 => Some(WifiBand::Ghz6),
-        _ => None,
-    }
-}
-
 /// A coordinate to seven decimals, for WiGLE's `CurrentLatitude` and `CurrentLongitude` columns.
 ///
 /// NMEA gives degrees and decimal minutes, and dividing the minutes by sixty prints with noise such
@@ -1093,21 +1074,5 @@ mod tests {
         assert_eq!(frequency_column(Some(2402), RecordKind::Ble), "");
         // A node's channel outside the scan table stores no frequency, and gets no guess.
         assert_eq!(frequency_column(None, RecordKind::Wifi), "");
-    }
-
-    #[test]
-    fn wifi_band_reads_band_from_frequency_when_in_a_known_range() {
-        assert_eq!(wifi_band(Some(2412)), Some(WifiBand::Ghz2_4));
-        assert_eq!(wifi_band(Some(2484)), Some(WifiBand::Ghz2_4));
-        assert_eq!(wifi_band(Some(5180)), Some(WifiBand::Ghz5));
-        assert_eq!(wifi_band(Some(5885)), Some(WifiBand::Ghz5));
-        // 6 GHz channel 2, below channel 1, and the band's last channel.
-        assert_eq!(wifi_band(Some(5935)), Some(WifiBand::Ghz6));
-        assert_eq!(wifi_band(Some(6135)), Some(WifiBand::Ghz6));
-        assert_eq!(wifi_band(Some(7115)), Some(WifiBand::Ghz6));
-        assert_eq!(wifi_band(None), None);
-        assert_eq!(wifi_band(Some(0)), None);
-        assert_eq!(wifi_band(Some(5910)), None);
-        assert_eq!(wifi_band(Some(60_480)), None);
     }
 }

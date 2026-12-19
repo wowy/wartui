@@ -140,7 +140,7 @@ The fleet's sightings pass through no host deduplication.
   carries the scan table's for the channel it reported, and NULL for channel 0 or a channel
   outside the table, which a reader takes as no known band. Every reader that asks the scan table about a row's channel asks by
   frequency instead: the export's `Channel` and `Frequency` columns and its bands, and the
-  engine's per-channel count.
+  engine's per-channel count and band estimates.
 - **`raw_body` is for a re-parse by wartui's own decoder**, so only a node's record goes there.
   Bytes in another format would be misread as one.
 - **`rx_at` is when the engine took the sighting**, for every source.

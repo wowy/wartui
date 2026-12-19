@@ -4,7 +4,7 @@
 //! variant, so the phone sees the app's shape: nothing renamed, reordered or flattened. A field or
 //! variant added on one side only fails to compile.
 
-use wartui_app::view::{ChannelBar, PairingShown};
+use wartui_app::view::{ChannelBar, PairingShown, WifiBandTotals};
 
 /// Whether a central that holds no bond may pair with the bridge.
 #[uniffi::remote(Enum)]
@@ -26,4 +26,15 @@ pub struct ChannelBar {
     pub sightings: u64,
     /// A band starts at it.
     pub starts_band: bool,
+}
+
+/// Approximate distinct Wi-Fi access points counted in each recognized band.
+#[uniffi::remote(Record)]
+pub struct WifiBandTotals {
+    /// 2.4 GHz.
+    pub ghz2_4: u64,
+    /// 5 GHz.
+    pub ghz5: u64,
+    /// 6 GHz.
+    pub ghz6: u64,
 }

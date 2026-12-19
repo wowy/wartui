@@ -16,7 +16,7 @@ use wartui_app::view::{
 use wartui_bridge::{BridgeCore, DisconnectCause, LinkEvent};
 use wartui_core::engine::{
     DeafCycle, EngineConfig, Event, FleetEngine, NodeView, Now, PowerAnswer, SdAnswer, Snapshot,
-    SourceView, StoreStats, WriteFailure,
+    SourceView, StoreStats, WifiBandEstimates, WriteFailure,
 };
 use wartui_core::feed::{FeedLoss, FixFeed};
 use wartui_core::gps::{Gps, GpsCounters, GpsStatus, GpsView};
@@ -572,6 +572,7 @@ fn view_carries_totals_when_capture_counts_them() {
     (c.heartbeats, c.batches_lost, c.duplicate_batches) = (90, 7, 3);
     snapshot.store.written = 799;
     (snapshot.unique_wifi_aps, snapshot.unique_ble_aps) = (32, 8);
+    snapshot.unique_wifi_aps_by_band = WifiBandEstimates { ghz2_4: 2, ghz5: 3, ghz6: u64::MAX };
     let t = usb(&snapshot).totals;
     assert_eq!(
         (t.frames, t.sightings, t.wifi_sightings, t.bluetooth_sightings),
@@ -579,6 +580,7 @@ fn view_carries_totals_when_capture_counts_them() {
     );
     assert_eq!((t.heartbeats, t.stored, t.batches_lost, t.duplicate_batches), (90, 799, 7, 3));
     assert_eq!((t.unique_wifi, t.unique_bluetooth), (32, 8));
+    assert_eq!((t.wifi_by_band.ghz2_4, t.wifi_by_band.ghz5, t.wifi_by_band.ghz6), (2, 3, u64::MAX));
 }
 
 /// The channel numbers the view charts under `pool`.

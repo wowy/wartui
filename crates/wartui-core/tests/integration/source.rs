@@ -84,6 +84,26 @@ fn six_ghz(bssid: Mac, ssid: &[u8], channel: u16, rssi: i16, heard_at_ms: i64) -
     }
 }
 
+/// A sighting of `bssid` on `channel` at `freq_mhz`, heard at `heard_at_ms`.
+fn wifi_at_frequency(
+    bssid: Mac,
+    ssid: &[u8],
+    channel: u16,
+    freq_mhz: u16,
+    heard_at_ms: i64,
+) -> Sighting {
+    Sighting::Wifi {
+        heard_at_ms,
+        bssid,
+        ssid: ssid.to_vec(),
+        security: Security::Wpa3Psk,
+        channel,
+        freq_mhz,
+        rssi: -60,
+        rcoi: None,
+    }
+}
+
 /// One drain of `id`'s feed, with nothing dropped or refused.
 fn drained(id: SourceId, sightings: Vec<Sighting>) -> Event {
     Event::Source { id, sightings, dropped: 0, refused: 0 }
@@ -212,6 +232,45 @@ fn engine_deduplicates_sighting_when_address_repeats_from_same_source_within_win
     assert!(observations(&again).is_empty());
     let shown = view(&engine, &clock, WIFI);
     assert_eq!((shown.recorded, shown.deduplicated), (1, 1));
+}
+
+#[test]
+fn engine_counts_wifi_band_when_host_sighting_is_recorded() {
+    // A band counts the sightings the overall estimate counts: recorded ones, after
+    // deduplication.
+    let clock = Clock::new();
+    let mut engine = running(&clock);
+
+    let first =
+        take(&mut engine, &clock, 1, wifi_at_frequency(AP, b"bands", 1, 2412, clock.at(1).unix_ms));
+    // The same AP from the same source within the window, on another band.
+    let deduplicated = take(
+        &mut engine,
+        &clock,
+        2,
+        wifi_at_frequency(AP, b"bands", 36, 5180, clock.at(2).unix_ms),
+    );
+    // Two sources never deduplicate each other, so the other one's sighting counts in its band.
+    let other_source = engine.handle(
+        drained(
+            WIFI_TOO,
+            vec![
+                wifi_at_frequency(AP, b"bands", 37, 6135, clock.at(3).unix_ms),
+                wifi_at_frequency(address(1), b"unknown", 0, 0, clock.at(3).unix_ms),
+            ],
+        ),
+        clock.at(3),
+    );
+
+    assert_eq!(observations(&first).len(), 1);
+    assert!(observations(&deduplicated).is_empty());
+    assert_eq!(observations(&other_source).len(), 2);
+    assert_eq!(view(&engine, &clock, WIFI).deduplicated, 1);
+    let snapshot = engine.snapshot(clock.at(3), StoreStats::default());
+    let bands = snapshot.unique_wifi_aps_by_band;
+    assert_eq!((bands.ghz2_4, bands.ghz5, bands.ghz6), (1, 0, 1));
+    assert_eq!(snapshot.unique_wifi_aps, 2, "the unknown-frequency AP counts only overall");
+    assert_eq!(snapshot.counters.wifi_observations, 3);
 }
 
 #[test]
@@ -380,6 +439,8 @@ fn engine_drops_source_sighting_when_ssid_is_excluded() {
     assert!(observations(&batch).is_empty());
     assert_eq!(engine.counters().observations, 0, "nor counted");
     assert_eq!(view(&engine, &clock, WIFI).excluded, 1);
+    let bands = engine.snapshot(clock.at(1), StoreStats::default()).unique_wifi_aps_by_band;
+    assert_eq!((bands.ghz2_4, bands.ghz5, bands.ghz6), (0, 0, 0));
 }
 
 #[test]
@@ -395,6 +456,8 @@ fn engine_orders_source_sighting_against_stop_scan() {
     assert_eq!(observations(&before).len(), 1);
     assert!(observations(&after).is_empty(), "nothing is recorded after the stop");
     assert!(!engine.source_scanning(WIFI));
+    let bands = engine.snapshot(clock.at(2), StoreStats::default()).unique_wifi_aps_by_band;
+    assert_eq!((bands.ghz2_4, bands.ghz5, bands.ghz6), (0, 0, 1));
 }
 
 #[test]
@@ -425,6 +488,8 @@ fn engine_refuses_source_sighting_when_older_than_limit_at_drain() {
     assert!(observations(&late).is_empty());
     assert_eq!(observations(&ahead).len(), 1);
     assert_eq!(view(&engine, &clock, WIFI).refused, 1);
+    let bands = engine.snapshot(clock.at(7), StoreStats::default()).unique_wifi_aps_by_band;
+    assert_eq!((bands.ghz2_4, bands.ghz5, bands.ghz6), (0, 0, 1));
 }
 
 #[test]

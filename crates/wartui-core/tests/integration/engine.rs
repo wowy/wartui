@@ -461,6 +461,8 @@ fn engine_drops_wifi_sighting_when_ssid_is_excluded() {
     let snapshot = engine.snapshot(clock.at(1), StoreStats::default());
     assert!(snapshot.tail.is_empty(), "nothing reaches the live stream");
     assert_eq!(snapshot.unique_wifi_aps, 0);
+    let bands = snapshot.unique_wifi_aps_by_band;
+    assert_eq!((bands.ghz2_4, bands.ghz5, bands.ghz6), (0, 0, 0));
     assert_eq!(snapshot.excluded_ssids, ["HomeNet"], "the modal sees what is in force");
 }
 
@@ -579,6 +581,33 @@ fn engine_counts_wifi_sightings_by_channel_when_batch_arrives() {
     assert_eq!(snapshot.wifi_by_channel, expected);
     assert_eq!(snapshot.counters.wifi_observations, 3);
     assert_eq!(snapshot.counters.ble_observations, 0);
+}
+
+#[test]
+fn engine_counts_wifi_address_once_per_band_when_heard_on_several_bands() {
+    let clock = Clock::new();
+    let mut fleet = engine(EngineConfig::default(), &clock);
+    introduce(&mut fleet, &clock, NODE);
+    let records = [
+        sighting_on(RecordKind::Wifi, 6, 1, b"example"),
+        sighting_on(RecordKind::Wifi, 36, 1, b"example"),
+        sighting_on(RecordKind::Wifi, 200, 2, b"unknown"),
+        sighting_on(RecordKind::Ble, 6, 3, b"tag"),
+    ];
+
+    fleet.handle(sightings(NODE, &batch(1, &records)), clock.at(1));
+
+    let snapshot = fleet.snapshot(clock.at(1), StoreStats::default());
+    let bands = snapshot.unique_wifi_aps_by_band;
+    assert_eq!((bands.ghz2_4, bands.ghz5, bands.ghz6), (1, 1, 0));
+    assert_eq!(snapshot.unique_wifi_aps, 2, "the unknown-frequency AP still counts overall");
+    assert_eq!(snapshot.counters.wifi_observations, 3);
+    assert_eq!(snapshot.counters.ble_observations, 1);
+
+    let next = engine(EngineConfig::default(), &clock);
+    let snapshot = next.snapshot(clock.at(2), StoreStats::default());
+    let bands = snapshot.unique_wifi_aps_by_band;
+    assert_eq!((bands.ghz2_4, bands.ghz5, bands.ghz6), (0, 0, 0));
 }
 
 #[test]

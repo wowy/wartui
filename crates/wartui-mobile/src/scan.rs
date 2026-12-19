@@ -7,7 +7,7 @@
 //! readable past its frozen core, and a node ready. [`ScanModel::can_start`] says which is missing,
 //! and the app refuses a Start it locks.
 
-use wartui_app::view::{ChannelBar, Fault, NodeStatus, ScanShown, View};
+use wartui_app::view::{ChannelBar, Fault, NodeStatus, ScanShown, View, WifiBandTotals};
 use wartui_core::feed::FeedLoss;
 
 use crate::flow::Stage;
@@ -32,6 +32,9 @@ pub struct ScanModel {
     pub elapsed_s: Option<u64>,
     /// Distinct Wi-Fi access points, estimated. The phone draws the `~`.
     pub unique_wifi: u64,
+    /// Distinct Wi-Fi access points per band, estimated; an AP heard on several bands counts in
+    /// each. The phone draws the `~`.
+    pub unique_wifi_by_band: WifiBandTotals,
     /// Distinct Bluetooth advertisers, estimated.
     pub unique_bluetooth: u64,
     /// Wi-Fi sightings recorded.
@@ -146,6 +149,7 @@ pub fn model(
             .is_some_and(|view| matches!(view.fleet.scan, ScanShown::WifiBluetooth { .. })),
         elapsed_s,
         unique_wifi: totals.unique_wifi,
+        unique_wifi_by_band: totals.wifi_by_band,
         unique_bluetooth: totals.unique_bluetooth,
         wifi_sightings: totals.wifi_sightings,
         bluetooth_sightings: totals.bluetooth_sightings,
@@ -532,5 +536,17 @@ mod tests {
         let shown = model(Stage::Scanning, Some(&view), None, Units::default());
         assert!(shown.sources.is_empty(), "{:?}", shown.sources);
         assert!(model(Stage::NoBridge, None, None, Units::default()).sources.is_empty());
+    }
+
+    #[test]
+    fn scan_model_carries_wifi_band_estimates_when_view_counts_them() {
+        let mut view = View::of(&snapshot(), Link::Bluetooth);
+        view.totals.unique_wifi = 9;
+        view.totals.wifi_by_band = WifiBandTotals { ghz2_4: 4, ghz5: 3, ghz6: u64::MAX };
+        let shown = model(Stage::Scanning, Some(&view), None, Units::default());
+        assert_eq!(shown.unique_wifi, 9);
+        assert_eq!(shown.unique_wifi_by_band, view.totals.wifi_by_band);
+        let none = model(Stage::NoBridge, None, None, Units::default());
+        assert_eq!(none.unique_wifi_by_band, WifiBandTotals::default());
     }
 }

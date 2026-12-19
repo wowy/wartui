@@ -12,6 +12,13 @@
 //! counting takes over: off by a handful at a few thousand, and by about the same 0.4% near the
 //! switch. It is for a person watching a capture. The store holds every sighting, and export
 //! counts networks exactly.
+//!
+//! The estimate is read on every snapshot, four times a second, for every estimator the view
+//! shows, and a pass over the 64 KiB on each read adds up on the Pager's CPU. So the estimator
+//! keeps the two figures the estimate needs, updated as a register rises: the registers still
+//! empty, and the sum of `2^-rank` over every register, held exact as an integer scaled by
+//! `2^MAX_RANK`. Reading the estimate costs no pass over the registers, and the two add a few
+//! bytes to the 64 KiB.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 
@@ -30,6 +37,11 @@ const MAX_RANK: u32 = u64::BITS - PRECISION + 1;
 #[derive(Debug, Clone)]
 pub struct Distinct {
     registers: Box<[u8]>,
+    /// Registers still at rank 0.
+    zeros: u32,
+    /// The sum of `2^(MAX_RANK - rank)` over every register: the estimate's `Σ 2^-rank`, scaled
+    /// by `2^MAX_RANK` so it is exact. One term is up to `2^49` and the total up to `2^65`.
+    sum: u128,
 }
 
 impl Default for Distinct {
@@ -42,7 +54,11 @@ impl Distinct {
     /// An estimator that has heard nothing.
     #[must_use]
     pub fn new() -> Self {
-        Self { registers: vec![0; REGISTERS].into_boxed_slice() }
+        Self {
+            registers: vec![0; REGISTERS].into_boxed_slice(),
+            zeros: REGISTERS as u32,
+            sum: (REGISTERS as u128) << MAX_RANK,
+        }
     }
 
     /// Note one address. Hearing it again changes nothing.
@@ -57,25 +73,25 @@ impl Distinct {
         // The run of zeros in what is left, plus one, capped at the bits there are.
         let rank = (rest.leading_zeros() + 1).min(MAX_RANK) as u8;
         let register = &mut self.registers[index];
-        *register = (*register).max(rank);
+        let old = *register;
+        if rank <= old {
+            return;
+        }
+        *register = rank;
+        self.sum -= term(old);
+        self.sum += term(rank);
+        if old == 0 {
+            self.zeros -= 1;
+        }
     }
 
     /// Roughly how many distinct addresses have been inserted.
     #[must_use]
     pub fn estimate(&self) -> u64 {
         let m = REGISTERS as f64;
-        // How many registers hold each rank, so the sum below is one term per rank rather than
-        // one per register.
-        let mut ranks = [0u32; MAX_RANK as usize + 1];
-        for &rank in &*self.registers {
-            ranks[usize::from(rank)] += 1;
-        }
-        let sum: f64 = ranks
-            .iter()
-            .zip(0i32..)
-            .map(|(&count, rank)| f64::from(count) * 2f64.powi(-rank))
-            .sum();
-        let zeros = ranks[0];
+        // Exact until here; one rounding into f64, then the scale taken back out.
+        let sum = self.sum as f64 / 2f64.powi(MAX_RANK as i32);
+        let zeros = self.zeros;
         let alpha = 0.7213 / (1.0 + 1.079 / m);
         let raw = alpha * m * m / sum;
         // Small counts leave registers empty, where the raw estimate runs high and counting empties
@@ -86,6 +102,11 @@ impl Distinct {
     }
 }
 
+/// One register's term in [`Distinct::sum`]: `2^-rank`, scaled by `2^MAX_RANK`.
+fn term(rank: u8) -> u128 {
+    1 << (MAX_RANK - u32::from(rank))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -94,6 +115,13 @@ mod tests {
     fn mac(n: u32) -> Mac {
         let [a, b, c, d] = n.to_be_bytes();
         [0x02, 0x00, a, b, c, d]
+    }
+
+    /// `zeros` and `sum` counted afresh from the registers, as [`Distinct`] keeps them.
+    fn recount(distinct: &Distinct) -> (u32, u128) {
+        let zeros = distinct.registers.iter().filter(|&&rank| rank == 0).count() as u32;
+        let sum = distinct.registers.iter().map(|&rank| term(rank)).sum();
+        (zeros, sum)
     }
 
     fn within(estimate: u64, truth: u64, fraction: f64) -> bool {
@@ -140,5 +168,31 @@ mod tests {
         let estimate = distinct.estimate();
         assert!(within(estimate, 2_000_000, 0.01), "{estimate} for 2 M");
         assert_eq!(distinct.registers.len(), REGISTERS);
+    }
+
+    #[test]
+    fn distinct_keeps_sum_and_zeros_equal_to_registers_when_addresses_inserted() {
+        // Checked empty, at one, well inside linear counting, and past its switch near 160 k,
+        // where the raw estimate reads the sum.
+        let mut distinct = Distinct::new();
+        assert_eq!((distinct.zeros, distinct.sum), recount(&distinct));
+        for n in 0..300_000 {
+            distinct.insert(&mac(n));
+            if matches!(n + 1, 1 | 1_000 | 300_000) {
+                assert_eq!((distinct.zeros, distinct.sum), recount(&distinct), "after {}", n + 1);
+            }
+        }
+        assert!(within(distinct.estimate(), 300_000, 0.01), "{}", distinct.estimate());
+    }
+
+    #[test]
+    fn distinct_keeps_sum_and_zeros_when_address_repeats() {
+        let mut distinct = Distinct::new();
+        distinct.insert(&mac(7));
+        let kept = (distinct.zeros, distinct.sum);
+        distinct.insert(&mac(7));
+        assert_eq!((distinct.zeros, distinct.sum), kept);
+        assert_eq!(kept, recount(&distinct));
+        assert_eq!(kept.0, REGISTERS as u32 - 1);
     }
 }
