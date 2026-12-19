@@ -45,7 +45,7 @@ changing the rule.
   node record that wartui's decoder can read again. → `docs/sources.md` § "In the store"
 - **A band is read from `freq_mhz`, never from a channel number alone.** A 6 GHz channel number
   is also a 2.4 or 5 GHz one. A NULL frequency is no known band. That binds the export's columns and bands and the engine's
-  per-channel count. → `docs/sources.md` § "In the store"
+  per-channel count and band estimates. → `docs/sources.md` § "In the store"
 - **A new kind of sighting gets a table and a feed variant of its own**, never columns on
   `observation` and never a `RecordKind` value, which is the node bus's.
   → `docs/sources.md` § "Kinds of sighting"

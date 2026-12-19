@@ -120,16 +120,22 @@ The choice is not kept, since the device keeps no scan mode, so Home opens on St
 | Exporting | nothing | nothing | nothing |
 | Exported | up and down: scroll | Captures, on the same row | Captures, on the same row |
 
-The nodes screen shows the unique AP and Bluetooth counts, a cell per slot in its node's color,
-and a line naming each node that is not ok, worst first. Its header shows the link, the GPS receiver
-and which one it is (["GPS"](#gps) below), `pos none` while rows get no position, the Pager's
+The capture's Nodes screen shows the unique AP and Bluetooth counts, smaller approximate AP counts
+for 2.4, 5 and 6 GHz at the right edge above the node cells, a cell per slot in its node's color,
+and a line naming each node that is not ok, worst first. The band estimates approximate distinct
+BSSIDs at the same precision as the overall AP count, using only sightings with recognized
+frequencies. An unknown frequency can count only in the overall AP total. Deduplication keys on the
+address alone, so a BSSID one source or node hears on a second band within 60 s usually counts only
+in the first. Heard by another source or node, or more than 60 s later, it counts in each band, so
+band estimates can overlap and need not sum to the overall total. Its header shows the link, the GPS
+receiver and which one it is (["GPS"](#gps) below), `pos none` while rows get no position, the Pager's
 temperature as its About menu shows it, and its battery charge, green above 30%, yellow down to 10%,
 red below. The capture menu shows the link, the scan, the planner and the sightings beside its
 items. Under them, a row for each of the Pager's own radios scanning beside the nodes, such as
 `Pager Wi-Fi 1,204`: its sightings in green while it records, or in yellow why it does not
 (`waiting`, `not answering`, `radio off`, `not allowed`, `no radio`), and `off` in gray when it is
-not turned on. Its sightings count in the unique counts too. With only the nodes
-scanning there is no such row.
+not turned on. Its sightings count in the unique counts and matching band estimate too. With only
+the nodes scanning there is no such row.
 
 The settings are the terminal's settings modal, less the API keys and excluded SSIDs, which are kept
 as the file has them, with the Pager's own rows first: `screen` ("The screen" below), `territories`

@@ -386,8 +386,21 @@ pub struct Totals {
     pub duplicate_batches: u64,
     /// Distinct Wi-Fi access points, estimated.
     pub unique_wifi: u64,
+    /// Distinct Wi-Fi access points by band, estimated.
+    pub wifi_by_band: WifiBandTotals,
     /// Distinct Bluetooth advertisers, estimated.
     pub unique_bluetooth: u64,
+}
+
+/// Approximate distinct Wi-Fi access points counted in each recognized band.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WifiBandTotals {
+    /// 2.4 GHz.
+    pub ghz2_4: u64,
+    /// 5 GHz.
+    pub ghz5: u64,
+    /// 6 GHz.
+    pub ghz6: u64,
 }
 
 /// One charted channel.
@@ -535,6 +548,11 @@ fn totals(snapshot: &Snapshot) -> Totals {
         batches_lost: c.batches_lost,
         duplicate_batches: c.duplicate_batches,
         unique_wifi: snapshot.unique_wifi_aps,
+        wifi_by_band: WifiBandTotals {
+            ghz2_4: snapshot.unique_wifi_aps_by_band.ghz2_4,
+            ghz5: snapshot.unique_wifi_aps_by_band.ghz5,
+            ghz6: snapshot.unique_wifi_aps_by_band.ghz6,
+        },
         unique_bluetooth: snapshot.unique_ble_aps,
     }
 }

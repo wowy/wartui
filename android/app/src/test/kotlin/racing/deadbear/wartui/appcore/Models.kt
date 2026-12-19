@@ -59,6 +59,7 @@ import racing.deadbear.wartui.core.UpdateOffer
 import racing.deadbear.wartui.core.UpdateOutcome
 import racing.deadbear.wartui.core.UpdateRunning
 import racing.deadbear.wartui.core.Wants
+import racing.deadbear.wartui.core.WifiBandTotals
 
 /**
  * Test data: an app core's model with nothing open, which a test changes only where its case
@@ -324,6 +325,7 @@ fun scanModel(): ScanModel =
         scansBluetooth = false,
         elapsedS = null,
         uniqueWifi = 0UL,
+        uniqueWifiByBand = WifiBandTotals(ghz24 = 0UL, ghz5 = 0UL, ghz6 = 0UL),
         uniqueBluetooth = 0UL,
         wifiSightings = 0UL,
         bluetoothSightings = 0UL,

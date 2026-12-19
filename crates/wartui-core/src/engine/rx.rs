@@ -468,6 +468,7 @@ impl FleetEngine {
             RecordKind::Wifi => {
                 self.counters.wifi_observations += 1;
                 self.unique_wifi.insert(&sighting.bssid);
+                self.note_wifi_band(&sighting.bssid, freq_mhz.map(i64::from));
                 // Counted by frequency, as a host source's is. One not in the table counts
                 // nowhere.
                 if let Some(i) = freq_mhz.and_then(scan_index) {

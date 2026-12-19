@@ -219,6 +219,7 @@ pub(super) fn busy() -> Snapshot {
             })
             .collect(),
         unique_wifi_aps: 32,
+        unique_wifi_aps_by_band: Default::default(),
         unique_ble_aps: 8,
         wifi_by_channel: {
             let mut by_channel = [0; NUM_SCAN_CHANNELS as usize];

@@ -129,6 +129,17 @@ pub struct TailEntry {
     pub kind: RecordKind,
 }
 
+/// Approximate distinct Wi-Fi BSSIDs, counted independently in each recognized band.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct WifiBandEstimates {
+    /// 2.4 GHz: 2400 to 2500 MHz.
+    pub ghz2_4: u64,
+    /// 5 GHz: 4900 to 5900 MHz.
+    pub ghz5: u64,
+    /// 6 GHz: 5925 to 7125 MHz.
+    pub ghz6: u64,
+}
+
 /// What the UI renders. Rebuilt on a tick, never streamed row by row.
 #[derive(Debug, Clone)]
 pub struct Snapshot {
@@ -185,6 +196,8 @@ pub struct Snapshot {
     /// Distinct Wi-Fi BSSIDs this session, estimated to about 0.4% standard error
     /// ([`crate::distinct`]).
     pub unique_wifi_aps: u64,
+    /// Distinct Wi-Fi BSSIDs by band, estimated at the same precision as [`Self::unique_wifi_aps`].
+    pub unique_wifi_aps_by_band: WifiBandEstimates,
     /// Distinct BLE addresses seen this session, estimated the same way.
     pub unique_ble_aps: u64,
     /// Wi-Fi sightings per entry of [`SCAN_CHANNELS`], indexed like the table. Index 13
@@ -489,6 +502,11 @@ impl FleetEngine {
             host_behind,
             tail: self.tail.iter().cloned().collect(),
             unique_wifi_aps: self.unique_wifi.estimate(),
+            unique_wifi_aps_by_band: WifiBandEstimates {
+                ghz2_4: self.unique_wifi_2_4.estimate(),
+                ghz5: self.unique_wifi_5.estimate(),
+                ghz6: self.unique_wifi_6.estimate(),
+            },
             unique_ble_aps: self.unique_ble.estimate(),
             wifi_by_channel: self.wifi_by_channel,
             counters: self.counters,
