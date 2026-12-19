@@ -1,8 +1,10 @@
 # cargo-about's configuration for the license notices of the crates `wartui-ffi` links into the
-# phone apps. `licenses.sh` reads it, and `build.sh` runs that.
+# phone apps, and of those `wartui-pager` links into the Pager's payload. `licenses.sh` reads it,
+# and `build.sh` and `tools/pager/package.sh` run that.
 
 # Both phones' targets, so one file serves both apps. The Android and iOS trees differ by a crate
-# or two, and a notice for a crate one phone does not link costs nothing.
+# or two, and a notice for a crate one phone does not link costs nothing. `licenses.sh --pager`
+# names the Pager's target in their place.
 targets = [
     "aarch64-linux-android",
     "x86_64-linux-android",

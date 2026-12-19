@@ -134,6 +134,7 @@ pub fn steer(ui: &mut UiState, effect: Effect, controls: &Controls, snapshot: &S
         | Effect::Delete { .. }
         | Effect::OpenOwnSettings
         | Effect::SaveOwnSettings
+        | Effect::OpenLicenses
         | Effect::StopCapture
         | Effect::OpenHomeMap
         | Effect::CloseHomeMap

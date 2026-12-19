@@ -47,8 +47,8 @@ use wartui_pager::streets::Streets;
 use wartui_pager::territory::{Fetch, Overlay};
 use wartui_pager::ui::{
     ACTION_DELETE, ACTION_MAP, Back, Borrow, CAPTURES_DELETE_BOTH, CAPTURES_FIRST, Deleting,
-    HomeItem, KeepPage, KeptAreasPage, MENU_MAP, MENU_SETTINGS, MapOf, MapScreen, Page, PageStage,
-    PairPage, ROWS, Screen, Seen, Tone, UiState,
+    HomeItem, KeepPage, KeptAreasPage, MENU_MAP, MENU_SETTINGS, MapOf, MapScreen, OWN_ROWS, Page,
+    PageStage, PairPage, ROWS, Screen, Seen, Tone, UiState,
 };
 use wartui_pager::wording;
 use wartui_proto::bus::{NodeBoard, Slot};
@@ -139,6 +139,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             cursor,
         })
     };
+    // The licenses page over the Settings it came from, as `UiState::licenses` puts it up: the
+    // hand-kept list, as the payload's file starts, from its top, scrolled, and unread.
+    let licenses = |page: Page, scroll: usize| {
+        let mut ui = own_settings(PagerWifiMode::Off, OWN_ROWS);
+        ui.licenses(page);
+        if let Screen::Licenses { scroll: shown, .. } = &mut ui.screen {
+            *shown = scroll;
+        }
+        ui
+    };
+    let kept = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/licenses.txt"))?;
+    let licenses_page = screen::licenses_page(&fonts, &kept);
     // Home after a save from its Settings, as `steer::save_own` says it.
     let own_saved = |saved: bool| {
         let mut ui = UiState::at(Screen::Home { cursor: HomeItem::Settings });
@@ -333,6 +345,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("own-settings-saved-streets", own_settings(PagerWifiMode::Off, 4), None),
         ("own-settings-wifi-all-channels", own_settings(PagerWifiMode::AllChannels, 5), None),
         ("own-settings-wifi-6ghz-only", own_settings(PagerWifiMode::SixGhzOnly, 5), None),
+        ("own-settings-licenses", own_settings(PagerWifiMode::Off, OWN_ROWS), None),
+        ("licenses", licenses(licenses_page.clone(), 0), None),
+        (
+            "licenses-map-data",
+            licenses(licenses_page.clone(), licenses_page.lines.len() - 14),
+            None,
+        ),
+        ("licenses-unread", licenses(screen::licenses_unread_page(), 0), None),
         (
             "home-adapter-setting-left",
             bluetooth(home(HomeItem::Wifi), Some(wording::ADAPTER_SETTING_LEFT)),

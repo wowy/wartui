@@ -28,6 +28,9 @@ cargo +nightly zigbuild --release -Z build-std=std,panic_abort \
 tools/pager/package.sh target/mipsel-unknown-linux-musl/release/wartui-pager dist
 ```
 
+Packaging writes the Rust crates' license notices into the payload's `licenses.txt`, so it needs
+cargo-about 0.9.3 (`cargo install --locked --features cli cargo-about@0.9.3`).
+
 ## Invariants
 
 - **What a capture, a pairing or Map on Home borrows from the Pager is given back on every exit, by

@@ -37,6 +37,8 @@
 //! | Kept areas, remove confirm | remove it, then the list read again | the list, nothing removed |
 //! | Settings | apply, then the menu | the menu, nothing applied |
 //! | Settings, from Home | save, then Home | Home, nothing applied |
+//! | Settings, from Home, on "Open-source licenses" | open the licenses page, once the loop has read it | Home, nothing applied |
+//! | Licenses | Settings, as edited, on the same row | as A |
 //! | Faults and notes | nothing | the capture menu |
 //! | Stop confirm | stop | the capture menu |
 //! | Stopping | nothing | nothing |
@@ -97,10 +99,19 @@
 //! scroll it a line at a time, as an upload's page does.
 //!
 //! **Home's Settings opens only the Pager's own rows** ([`settings_rows`]), since every other row
-//! needs a connected device. Both screens step a row with the same code. A from Home asks the
-//! loop to save the six rows ([`Effect::SaveOwnSettings`]): with no device to tell,
-//! `crate::steer::save_own` saves them and puts `screen`, `territories`, `streets`, `keep
-//! radius` and `saved streets` in force, by the rules an apply follows.
+//! needs a connected device, then a last row, "Open-source licenses", which a capture's Settings
+//! lacks. Both screens step a row with the same code. A from Home asks the loop to save the six
+//! rows ([`Effect::SaveOwnSettings`]): with no device to tell, `crate::steer::save_own` saves them
+//! and puts `screen`, `territories`, `streets`, `keep radius` and `saved streets` in force, by the
+//! rules an apply follows.
+//!
+//! **A on the licenses row asks the loop to read the payload's licenses file**
+//! ([`Effect::OpenLicenses`]) and leaves Settings up. The loop reads it at once and hands the page
+//! to [`UiState::licenses`], which puts [`Screen::Licenses`] up only while that Settings is, on
+//! that row: a page that arrives for a screen since left changes nothing, and no placeholder page
+//! is ever drawn. The page holds the Settings screen as edited, so A or B returns to it with no
+//! edit lost. Up and down scroll a line, as an upload's page does; left and right a screenful,
+//! [`PAGE_ROWS`] lines, since the file runs to thousands.
 //!
 //! The GPS screen asks the session for the receiver's sky as it opens and stops asking as it closes
 //! ([`Effect::ShowSky`]), as the terminal's GPS modal does.
@@ -282,6 +293,15 @@ pub enum Screen {
         form: Option<Box<Form>>,
         /// The row under the cursor, an index into [`settings_rows`].
         cursor: usize,
+    },
+    /// The open-source licenses, from Home's Settings.
+    Licenses {
+        /// The payload's licenses file, wrapped to the page's lines, or why it could not be read.
+        page: Page,
+        /// The first line shown, an index into the page's lines.
+        scroll: usize,
+        /// The Settings screen it was opened from, as edited, which A or B returns to.
+        back: Box<Screen>,
     },
     /// Every fault, then every note.
     Faults {
@@ -641,6 +661,8 @@ pub enum Effect {
     OpenOwnSettings,
     /// Save the Pager's own settings, opened from Home, and put `screen` in force.
     SaveOwnSettings,
+    /// Read the payload's licenses file and show it ([`UiState::licenses`]).
+    OpenLicenses,
     /// Power-cycle the node in `slot`, labeled `label`.
     PowerCycle {
         /// The node's slot.
@@ -782,6 +804,8 @@ pub enum SettingsRow {
     Wifi,
     /// A row of the form every front end shares.
     Shared(Row),
+    /// Opens the open-source licenses: on Home's Settings alone, and it holds no value.
+    Licenses,
 }
 
 /// The settings screen's rows, in order: the Pager's own first. The API keys and the excluded
@@ -805,15 +829,30 @@ pub const ROWS: [SettingsRow; 16] = [
     SettingsRow::Shared(Row::SdSpeed),
 ];
 
-/// How many of [`ROWS`] are the Pager's own, the first ones: all Home's Settings shows.
+/// How many of [`ROWS`] are the Pager's own, the first ones: the rows Home's Settings changes.
 pub const OWN_ROWS: usize = 6;
 
-/// The settings screen's rows: every one of [`ROWS`] with a `device` connected, else the Pager's
-/// own.
+/// Home's Settings' rows: the Pager's own, then the licenses.
+pub const HOME_ROWS: [SettingsRow; OWN_ROWS + 1] = [
+    SettingsRow::Screen,
+    SettingsRow::Territories,
+    SettingsRow::Streets,
+    SettingsRow::KeepRadius,
+    SettingsRow::SavedStreets,
+    SettingsRow::Wifi,
+    SettingsRow::Licenses,
+];
+
+/// The settings screen's rows: every one of [`ROWS`] with a `device` connected, else
+/// [`HOME_ROWS`].
 #[must_use]
-pub fn settings_rows(device: bool) -> &'static [SettingsRow] {
-    if device { &ROWS } else { &ROWS[..OWN_ROWS] }
+pub const fn settings_rows(device: bool) -> &'static [SettingsRow] {
+    if device { &ROWS } else { &HOME_ROWS }
 }
+
+/// How many lines a page screen shows when each takes one line, as a licenses page's do: what
+/// left and right move it by. `crate::screen`'s tests hold it to what the font draws.
+pub const PAGE_ROWS: usize = 8;
 
 /// How long a notice said on a capture screen stays up, by the view's clock.
 pub const NOTICE_MS: i64 = 10_000;
@@ -1170,6 +1209,18 @@ impl UiState {
         }
     }
 
+    /// The licenses page the loop read for [`Effect::OpenLicenses`]: put it up, from its top,
+    /// holding the Settings screen to return to. Nothing unless Home's Settings is up on its
+    /// licenses row, the screen A was pressed on.
+    pub fn licenses(&mut self, page: Page) {
+        let Screen::Settings { form: None, cursor, .. } = &self.screen else { return };
+        if HOME_ROWS.get(*cursor) != Some(&SettingsRow::Licenses) {
+            return;
+        }
+        let back = Box::new(std::mem::replace(&mut self.screen, HOME_START));
+        self.screen = Screen::Licenses { page, scroll: 0, back };
+    }
+
     /// Take the receiver's fix rate from `snapshot`, as each is shown.
     pub fn rate_of(&mut self, snapshot: &Snapshot) {
         self.rate = receiver_rate(snapshot);
@@ -1414,6 +1465,11 @@ impl UiState {
                 self.screen = Screen::Menu { cursor: MENU_GPS };
                 return Effect::ShowSky(false);
             }
+            (Screen::Settings { form: None, cursor, .. }, Buttons::A)
+                if HOME_ROWS.get(*cursor) == Some(&SettingsRow::Licenses) =>
+            {
+                return Effect::OpenLicenses;
+            }
             (Screen::Settings { form, .. }, Buttons::A) => {
                 return if form.is_some() { Effect::Apply } else { Effect::SaveOwnSettings };
             }
@@ -1473,6 +1529,7 @@ impl UiState {
                         *wifi = wifi.step(next);
                         return Effect::Redraw;
                     }
+                    Some(SettingsRow::Licenses) | None => return Effect::None,
                     Some(&SettingsRow::Shared(row)) => {
                         // Only a screen with a form lists a shared row.
                         let Some(form) = form else { return Effect::None };
@@ -1481,8 +1538,17 @@ impl UiState {
                         form.step(row, if next { 1 } else { -1 });
                         return redraw_if(before != *form);
                     }
-                    None => return Effect::None,
                 }
+            }
+            (Screen::Licenses { back, .. }, Buttons::A | Buttons::B) => {
+                self.screen = *std::mem::replace(back, Box::new(HOME_START));
+                return Effect::Redraw;
+            }
+            (Screen::Licenses { page, scroll, .. }, Buttons::UP | Buttons::DOWN) => {
+                return scroll_page(page, scroll, button == Buttons::UP);
+            }
+            (Screen::Licenses { page, scroll, .. }, Buttons::LEFT | Buttons::RIGHT) => {
+                return page_by(page, scroll, PAGE_ROWS, button == Buttons::LEFT);
             }
             (Screen::Keep(page), Buttons::B) => back_from_keep(self.followed, page),
             (Screen::Keep(page), Buttons::RIGHT) => {
@@ -2090,6 +2156,17 @@ fn step_pager_screen(screen: PagerScreen, next: bool) -> PagerScreen {
 fn scroll_page(page: &Page, scroll: &mut usize, up: bool) -> Effect {
     let last = page.lines.len().saturating_sub(1);
     let moved = if up { (*scroll).min(last).saturating_sub(1) } else { (*scroll + 1).min(last) };
+    let changed = moved != *scroll;
+    *scroll = moved;
+    redraw_if(changed)
+}
+
+/// Move `scroll` `rows` lines, a screenful, up or down `page`'s lines, kept within them as
+/// [`scroll_page`] keeps it: a redraw when it moved.
+fn page_by(page: &Page, scroll: &mut usize, rows: usize, up: bool) -> Effect {
+    let last = page.lines.len().saturating_sub(1);
+    let from = (*scroll).min(last);
+    let moved = if up { from.saturating_sub(rows) } else { (from + rows).min(last) };
     let changed = moved != *scroll;
     *scroll = moved;
     redraw_if(changed)

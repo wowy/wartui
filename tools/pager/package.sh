@@ -1,10 +1,15 @@
 #!/usr/bin/env bash
 # Package `wartui-pager` as a Pager payload: `<out-dir>/wartui-pager-payload-<version>.tar.gz`,
-# which unpacks to `wartui/`, holding `payload.sh` and the binary. The fonts are in the binary.
+# which unpacks to `wartui/`, holding `payload.sh`, the binary and `licenses.txt`. The fonts are in
+# the binary.
 #
 #   tools/pager/package.sh <binary> <out-dir>
 #
 # <binary> is the 32-bit MIPS build (`crates/wartui-pager/README.md` § "Installing").
+#
+# `licenses.txt` is `crates/wartui-pager/licenses.txt`, kept by hand, then the notices of the Rust
+# crates the binary links, which `crates/wartui-ffi/package/licenses.sh --pager` writes. So
+# packaging needs cargo-about 0.9.3, and fails when the notices cannot be written.
 #
 # The version is `WARTUI_RELEASE_TAG` when it is set and not empty, as `crates/wartui/build.rs`
 # reads it: `v1.2.3`. Otherwise it is `git describe`'s long form against the last final tag:
@@ -19,6 +24,7 @@ placeholder=@WARTUI_PAGER_VERSION@
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 root=$(cd "$here/../.." && pwd)
 payload=$root/crates/wartui-pager/payload/payload.sh
+licenses=$root/crates/wartui-pager/licenses.txt
 
 fail() {
   echo "$*" >&2
@@ -52,6 +58,13 @@ chmod 755 "$stage/wartui/payload.sh"
 if grep -q "$placeholder" "$stage/wartui/payload.sh"; then
   fail "the packaged payload.sh still holds $placeholder"
 fi
+
+# The app shows it from Settings on Home. Each step stands alone, so a failure stops the package.
+"$root/crates/wartui-ffi/package/licenses.sh" --pager "$stage/rust-crates.txt"
+cp "$licenses" "$stage/wartui/licenses.txt"
+echo >> "$stage/wartui/licenses.txt"
+cat "$stage/rust-crates.txt" >> "$stage/wartui/licenses.txt"
+chmod 644 "$stage/wartui/licenses.txt"
 
 mkdir -p "$out"
 tarball=$out/wartui-pager-payload-$version.tar.gz

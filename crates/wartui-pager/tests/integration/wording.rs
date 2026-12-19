@@ -795,6 +795,25 @@ fn pairing_wording_leaves_out_stack_words_when_the_pagers_bluetooth_fails() {
 }
 
 #[test]
+fn wording_is_plain_when_licenses_are_opened_from_home() {
+    for text in [
+        wording::LICENSES_ROW,
+        wording::LICENSES_ROW_HINT,
+        wording::LICENSES_TITLE,
+        wording::LICENSES_HINT,
+        wording::LICENSES_UNREAD,
+    ] {
+        assert_plain(text);
+        assert_eq!(wording::ascii(text), text, "the atlas's characters alone");
+    }
+    // What failed, then what to do; why goes to the log.
+    assert_eq!(
+        wording::LICENSES_UNREAD,
+        "The licenses file is missing from the payload. Install the payload again."
+    );
+}
+
+#[test]
 fn wording_is_plain_when_settings_are_opened_from_home_or_applied() {
     assert_plain(wording::DEVICE_SETTINGS_ELSEWHERE);
     for link in [Link::Usb, Link::Bluetooth] {

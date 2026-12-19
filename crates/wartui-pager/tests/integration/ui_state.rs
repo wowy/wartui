@@ -31,10 +31,10 @@ use wartui_pager::screen::{self, Item};
 use wartui_pager::steer::{self, steer};
 use wartui_pager::ui::{
     ACTION_DELETE, ACTION_MAP, Back, Borrow, CAPTURES_DELETE_BOTH, CAPTURES_DELETE_DBS,
-    CAPTURES_DELETE_EXPORTS, CAPTURES_FIRST, Deleting, Effect, HOLD_MS, HomeItem, MENU_FAULTS,
-    MENU_MAP, MENU_SETTINGS, MENU_STOP, MENU_UPLOAD, MapOf, MapScreen, NOTICE_MS, OWN_ROWS, Page,
-    PageStage, PairPage, ROWS, Screen, Seen, SettingsRow, Target, Tone, UiState, ZOOM_REPEAT_MS,
-    home_items, settings_rows,
+    CAPTURES_DELETE_EXPORTS, CAPTURES_FIRST, Deleting, Effect, HOLD_MS, HOME_ROWS, HomeItem,
+    MENU_FAULTS, MENU_MAP, MENU_SETTINGS, MENU_STOP, MENU_UPLOAD, MapOf, MapScreen, NOTICE_MS,
+    OWN_ROWS, PAGE_ROWS, Page, PageStage, PairPage, ROWS, Screen, Seen, SettingsRow, Target, Tone,
+    UiState, ZOOM_REPEAT_MS, home_items, settings_rows,
 };
 use wartui_pager::wording;
 use wartui_proto::bus::{NodeBoard, Slot};
@@ -1605,18 +1605,36 @@ fn ui_state_says_not_saved_alone_when_capture_settings_store_fails_in_stack_word
 }
 
 #[test]
-fn settings_rows_lists_only_pager_rows_when_no_device_is_connected() {
-    let own = [
+fn settings_rows_lists_only_pager_rows_and_licenses_when_no_device_is_connected() {
+    let home = [
         SettingsRow::Screen,
         SettingsRow::Territories,
         SettingsRow::Streets,
         SettingsRow::KeepRadius,
         SettingsRow::SavedStreets,
         SettingsRow::Wifi,
+        SettingsRow::Licenses,
     ];
-    assert_eq!(settings_rows(false), own);
-    assert_eq!(settings_rows(false), &ROWS[..OWN_ROWS], "the Pager's own come first");
+    assert_eq!(settings_rows(false), home);
+    assert_eq!(settings_rows(false)[..OWN_ROWS], ROWS[..OWN_ROWS], "the Pager's own come first");
     assert_eq!(settings_rows(true), ROWS);
+}
+
+#[test]
+fn settings_rows_lists_no_licenses_row_when_a_device_is_connected() {
+    assert!(!settings_rows(true).contains(&SettingsRow::Licenses));
+    // A capture's Settings applies on A on its last row, and stops there.
+    let snapshot = unlocked();
+    let (controls, _rx) = controls(Settings::new(None, Config::default(), BridgeMemory::default()));
+    let mut ui = settings_open(&snapshot, &controls);
+    let live = view(&snapshot);
+    press(&mut ui, &vec![Buttons::DOWN; ROWS.len() + 2], Some(&live));
+    assert!(matches!(ui.screen, Screen::Settings { cursor, .. } if cursor == ROWS.len() - 1));
+    assert_eq!(ui.on_button(Buttons::A, Some(&live)), Effect::Apply);
+    // A page read for it is not put up.
+    let before = ui.screen.clone();
+    ui.licenses(licenses(3));
+    assert_eq!(ui.screen, before);
 }
 
 #[test]
@@ -1669,15 +1687,141 @@ fn steer_opens_own_rows_from_saved_and_in_force_when_home_settings_is_picked() {
 }
 
 #[test]
-fn ui_state_stops_cursor_at_last_own_row_when_settings_are_open_from_home() {
+fn ui_state_stops_cursor_at_licenses_row_when_settings_are_open_from_home() {
     let mut ui = own_open(&Config::default(), PagerScreen::Normal);
-    for _ in 1..OWN_ROWS {
+    for _ in 0..OWN_ROWS {
         assert_eq!(ui.on_button(Buttons::DOWN, None), Effect::Redraw);
     }
     assert_eq!(ui.on_button(Buttons::DOWN, None), Effect::None);
-    assert!(matches!(ui.screen, Screen::Settings { cursor: 5, .. }), "{:?}", ui.screen);
+    assert!(matches!(ui.screen, Screen::Settings { cursor: 6, .. }), "{:?}", ui.screen);
     assert_eq!(ui.on_button(Buttons::UP, None), Effect::Redraw);
-    assert!(matches!(ui.screen, Screen::Settings { cursor: 4, .. }), "{:?}", ui.screen);
+    assert!(matches!(ui.screen, Screen::Settings { cursor: 5, .. }), "{:?}", ui.screen);
+}
+
+/// A licenses page of `n` one-line lines.
+fn licenses(n: usize) -> Page {
+    let lines = (0..n).map(|i| (format!("line {i}"), Tone::Text)).collect();
+    Page { title: wording::LICENSES_TITLE.to_owned(), lines, stage: PageStage::Ended }
+}
+
+/// Home's Settings with its `screen` row stepped, the cursor on its licenses row.
+fn on_licenses_row() -> UiState {
+    let mut ui = own_open(&Config::default(), PagerScreen::Normal);
+    assert_eq!(ui.on_button(Buttons::RIGHT, None), Effect::Redraw);
+    press(&mut ui, &[Buttons::DOWN; OWN_ROWS], None);
+    assert_eq!(HOME_ROWS[OWN_ROWS], SettingsRow::Licenses);
+    assert!(matches!(ui.screen, Screen::Settings { cursor: OWN_ROWS, .. }), "{:?}", ui.screen);
+    ui
+}
+
+/// `ui`'s licenses page's first line shown.
+fn licenses_scroll(ui: &UiState) -> usize {
+    match ui.screen {
+        Screen::Licenses { scroll, .. } => scroll,
+        ref other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn ui_state_opens_licenses_when_a_is_pressed_on_licenses_row_from_home() {
+    let mut ui = on_licenses_row();
+    let settings = ui.screen.clone();
+    assert_eq!(ui.on_button(Buttons::A, None), Effect::OpenLicenses);
+    assert_eq!(ui.screen, settings, "the loop puts the page up once it has read it");
+    ui.licenses(licenses(3));
+    let Screen::Licenses { page, scroll, back } = &ui.screen else { panic!("{:?}", ui.screen) };
+    assert_eq!((page, *scroll), (&licenses(3), 0));
+    assert_eq!(**back, settings, "the Settings as edited");
+}
+
+#[test]
+fn ui_state_changes_nothing_when_left_or_right_is_pressed_on_licenses_row() {
+    let mut ui = on_licenses_row();
+    let before = ui.screen.clone();
+    for button in [Buttons::LEFT, Buttons::RIGHT] {
+        assert_eq!(ui.on_button(button, None), Effect::None);
+        assert_eq!(ui.screen, before);
+    }
+}
+
+#[test]
+fn ui_state_returns_to_settings_with_edits_when_a_or_b_is_pressed_on_licenses() {
+    for button in [Buttons::A, Buttons::B] {
+        let mut ui = on_licenses_row();
+        let settings = ui.screen.clone();
+        ui.on_button(Buttons::A, None);
+        ui.licenses(licenses(40));
+        ui.on_button(Buttons::DOWN, None);
+        assert_eq!(ui.on_button(button, None), Effect::Redraw, "{button:?}");
+        assert_eq!(ui.screen, settings, "{button:?}");
+        assert_eq!(screen_row(&ui), PagerScreen::AwakeDimmed, "the edit is kept");
+        assert_eq!(ui.pager_screen, PagerScreen::Normal, "nothing in force");
+    }
+}
+
+#[test]
+fn ui_state_saves_own_settings_when_a_is_pressed_on_any_other_row_from_home() {
+    for row in 0..OWN_ROWS {
+        let mut ui = own_open(&Config::default(), PagerScreen::Normal);
+        press(&mut ui, &vec![Buttons::DOWN; row], None);
+        assert_eq!(ui.on_button(Buttons::A, None), Effect::SaveOwnSettings, "row {row}");
+        // A page read for another row is not put up.
+        let before = ui.screen.clone();
+        ui.licenses(licenses(3));
+        assert_eq!(ui.screen, before, "row {row}");
+    }
+}
+
+#[test]
+fn ui_state_scrolls_licenses_by_a_line_within_the_page_when_up_or_down_is_pressed() {
+    let mut ui = on_licenses_row();
+    ui.on_button(Buttons::A, None);
+    ui.licenses(licenses(5));
+    assert_eq!(ui.on_button(Buttons::UP, None), Effect::None);
+    assert_eq!(ui.on_button(Buttons::DOWN, None), Effect::Redraw);
+    assert_eq!(licenses_scroll(&ui), 1);
+    press(&mut ui, &[Buttons::DOWN; 10], None);
+    assert_eq!(licenses_scroll(&ui), 4, "the last line, at the top");
+    assert_eq!(ui.on_button(Buttons::DOWN, None), Effect::None);
+    assert_eq!(ui.on_button(Buttons::UP, None), Effect::Redraw);
+    assert_eq!(licenses_scroll(&ui), 3);
+}
+
+#[test]
+fn ui_state_pages_licenses_by_a_screenful_within_the_page_when_left_or_right_is_pressed() {
+    let mut ui = on_licenses_row();
+    ui.on_button(Buttons::A, None);
+    let lines = PAGE_ROWS * 2 + 3;
+    ui.licenses(licenses(lines));
+    assert_eq!(ui.on_button(Buttons::LEFT, None), Effect::None);
+    assert_eq!(ui.on_button(Buttons::RIGHT, None), Effect::Redraw);
+    assert_eq!(licenses_scroll(&ui), PAGE_ROWS);
+    assert_eq!(ui.on_button(Buttons::RIGHT, None), Effect::Redraw);
+    assert_eq!(licenses_scroll(&ui), PAGE_ROWS * 2);
+    assert_eq!(ui.on_button(Buttons::RIGHT, None), Effect::Redraw);
+    assert_eq!(licenses_scroll(&ui), lines - 1, "the last line, at the top");
+    assert_eq!(ui.on_button(Buttons::RIGHT, None), Effect::None);
+    assert_eq!(ui.on_button(Buttons::LEFT, None), Effect::Redraw);
+    assert_eq!(licenses_scroll(&ui), lines - 1 - PAGE_ROWS);
+    press(&mut ui, &[Buttons::LEFT; 4], None);
+    assert_eq!(licenses_scroll(&ui), 0);
+}
+
+#[test]
+fn ui_state_ignores_licenses_page_when_screen_has_moved_on() {
+    let mut ui = on_licenses_row();
+    ui.on_button(Buttons::A, None);
+    ui.on_button(Buttons::B, None);
+    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Settings });
+    ui.licenses(licenses(3));
+    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Settings });
+    // A second page for the page already up replaces nothing either.
+    let mut ui = on_licenses_row();
+    ui.on_button(Buttons::A, None);
+    ui.licenses(licenses(3));
+    let shown = ui.screen.clone();
+    ui.licenses(licenses(9));
+    assert_eq!(ui.screen, shown);
 }
 
 #[test]

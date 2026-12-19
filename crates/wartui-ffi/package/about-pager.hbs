@@ -1,0 +1,22 @@
+{{!--
+  The Pager payload's notices for the crates wartui-pager links, as plain text. `licenses.sh
+  --pager` renders it, and `tools/pager/package.sh` puts it after the Pager's hand-kept list.
+  Triple braces keep Handlebars from escaping `<`, `>` and `&` as HTML. Blank lines separate the
+  entries, as in `about.hbs`.
+--}}
+Rust crates in wartui-pager
+
+The Pager app is written in Rust, wartui-pager, built on the crates
+below. Each entry names one license text and the crates it covers,
+with where each crate's source is published.
+{{#each licenses}}
+
+========================================================================
+{{{name}}} ({{{id}}})
+{{#each used_by}}
+{{{crate.name}}} {{{crate.version}}}{{#if crate.repository}}, {{{crate.repository}}}{{else}}, https://crates.io/crates/{{{crate.name}}}/{{{crate.version}}}{{/if}}
+{{/each}}
+========================================================================
+
+{{{text}}}
+{{/each}}

@@ -272,6 +272,25 @@ fn hold_adapter(args: &Args) -> ExitCode {
     if given_back { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
 
+/// The payload's licenses file, beside this binary: `tools/pager/package.sh` writes it.
+const LICENSES_FILE: &str = "licenses.txt";
+
+/// The licenses page, from the payload's licenses file beside this binary, which `payload.sh` runs
+/// from the payload's directory. Read and wrapped on the loop, once per opening: the file is a few
+/// hundred KB, and the buttons and the other channels queue meanwhile. A file that cannot be read
+/// gives a page that says so, and why goes to the log alone.
+fn read_licenses(fonts: &Fonts) -> Page {
+    let path = std::env::current_exe().map(|exe| exe.with_file_name(LICENSES_FILE));
+    match path.and_then(std::fs::read) {
+        // Lossy, so a stray byte costs one character rather than the page.
+        Ok(bytes) => screen::licenses_page(fonts, &String::from_utf8_lossy(&bytes)),
+        Err(error) => {
+            tracing::warn!(%error, file = LICENSES_FILE, "the licenses file could not be read");
+            screen::licenses_unread_page()
+        }
+    }
+}
+
 /// Whether `SQLITE_TMPDIR` needs setting: it is unset or empty in the environment `lookup` reads.
 fn temp_dir_needed(lookup: impl Fn(&str) -> Option<OsString>) -> bool {
     lookup("SQLITE_TMPDIR").is_none_or(|value| value.is_empty())
@@ -749,6 +768,7 @@ async fn run(
                         // The screen stays open with its edits, for another A.
                         Err(error) => ui.say(error, None),
                     },
+                    Effect::OpenLicenses => ui.licenses(read_licenses(fonts)),
                     Effect::OpenKeep => keeping.survey(args, &ui),
                     Effect::StartKeep => keeping.start(args, &mut ui, &mut overlay),
                     Effect::CancelKeep => keeping.cancel(),

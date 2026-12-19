@@ -30,8 +30,8 @@ use wartui_pager::streets::Streets;
 use wartui_pager::territory::Overlay;
 use wartui_pager::ui::{
     Back, Borrow, CAPTURES_DELETE_BOTH, CAPTURES_DELETE_DBS, CAPTURES_DELETE_EXPORTS,
-    CAPTURES_FIRST, Deleting, HomeItem, MapScreen, OWN_ROWS, Page, PageStage, PairEnd, PairPage,
-    ROWS, Screen, SettingsRow, Tone, UiState, home_items,
+    CAPTURES_FIRST, Deleting, HomeItem, MapScreen, OWN_ROWS, PAGE_ROWS, Page, PageStage, PairEnd,
+    PairPage, ROWS, Screen, SettingsRow, Tone, UiState, home_items,
 };
 use wartui_pager::wording;
 use wartui_proto::bus::{NodeBoard, Slot};
@@ -136,6 +136,7 @@ fn label(row: SettingsRow) -> &'static str {
         SettingsRow::SavedStreets => wording::SAVED_STREETS_ROW,
         SettingsRow::Wifi => wording::WIFI_ROW,
         SettingsRow::Shared(row) => wording::row(row),
+        SettingsRow::Licenses => wording::LICENSES_ROW,
     }
 }
 
@@ -178,6 +179,19 @@ fn long_pairing(again: bool) -> PairPage {
         steps,
         end: Some(PairEnd { text, tone: Tone::Fault, again: again.then(common::heard) }),
     }
+}
+
+/// The Pager's hand-kept licenses file, which the payload's starts with.
+fn kept_licenses() -> String {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/licenses.txt");
+    std::fs::read_to_string(path).expect("the hand-kept licenses file")
+}
+
+/// The licenses page of the hand-kept file, from line `scroll`, over Home's Settings.
+fn licenses_at(scroll: usize) -> Screen {
+    let page = screen::licenses_page(&fonts(), &kept_licenses());
+    let back = Box::new(own_settings(PagerWifiMode::Off, OWN_ROWS));
+    Screen::Licenses { page, scroll, back }
 }
 
 /// Home's longest notice on its own page, from line `scroll`.
@@ -225,6 +239,15 @@ fn screens(view: &View) -> Vec<Screen> {
         own_settings(PagerWifiMode::Off, 0),
         own_settings(PagerWifiMode::AllChannels, OWN_ROWS - 1),
         own_settings(PagerWifiMode::SixGhzOnly, OWN_ROWS - 1),
+        own_settings(PagerWifiMode::Off, OWN_ROWS),
+        licenses_at(0),
+        licenses_at(60),
+        licenses_at(usize::MAX),
+        Screen::Licenses {
+            page: screen::licenses_unread_page(),
+            scroll: 0,
+            back: Box::new(own_settings(PagerWifiMode::Off, OWN_ROWS)),
+        },
         Screen::Faults { scroll: 0 },
         Screen::Faults { scroll: usize::MAX },
         Screen::ConfirmStop,
@@ -1708,7 +1731,8 @@ fn screen_shows_only_own_rows_and_note_when_settings_open_from_home() {
         "  100 MB",
         wording::WIFI_ROW,
         "  off",
-        "1 of 6",
+        wording::LICENSES_ROW,
+        "1 of 7",
         wording::DEVICE_SETTINGS_ELSEWHERE,
         "up/down row  left/right change  A apply  B cancel",
     ] {
@@ -1726,7 +1750,155 @@ fn screen_shows_only_own_rows_and_note_when_settings_open_from_home() {
     assert_eq!(note, Some(screen::palette::HINT));
     let last = UiState::at(own_settings(PagerWifiMode::SixGhzOnly, OWN_ROWS - 1));
     let last = texts(&screen::draw(&last, None, &fonts())).join("\n");
-    assert!(last.contains("Pager Wi-Fi\n< 6 GHz only >") && last.contains("6 of 6"), "{last}");
+    assert!(last.contains("Pager Wi-Fi\n< 6 GHz only >") && last.contains("6 of 7"), "{last}");
+}
+
+#[test]
+fn screen_shows_licenses_row_whole_with_its_hint_when_cursor_is_on_it() {
+    let ui = UiState::at(own_settings(PagerWifiMode::Off, OWN_ROWS));
+    let frame = screen::draw(&ui, None, &fonts());
+    let shown = joined(&frame);
+    assert!(shown.contains(&format!(">\n{}", wording::LICENSES_ROW)), "{shown}");
+    assert!(shown.contains("7 of 7") && shown.contains(wording::LICENSES_ROW_HINT), "{shown}");
+    // Every row still shows, and the note sits between the last row and the hint. Seven rows
+    // leave the note's box reaching a few pixels into the hint's leading, clear of its glyphs.
+    assert!(shown.contains(wording::SCREEN_ROW), "{shown}");
+    let note = text_boxes(&frame, wording::DEVICE_SETTINGS_ELSEWHERE);
+    let hint = text_boxes(&frame, wording::LICENSES_ROW_HINT);
+    let ([(_, note_y, _, note_h, ..)], [(_, hint_y, ..)]) = (&note[..], &hint[..]) else {
+        panic!("{note:?} {hint:?}");
+    };
+    assert!(note_y + note_h / 2 < *hint_y, "{note:?} {hint:?}");
+    let row = text_boxes(&frame, wording::LICENSES_ROW);
+    let row_y = row.first().map(|&(_, y, _, h, ..)| y + h).expect("the row");
+    assert!(row_y <= *note_y, "{row:?} {note:?}");
+    // On another row, the hint is the rows' own.
+    let ui = UiState::at(own_settings(PagerWifiMode::Off, 0));
+    let shown = joined(&screen::draw(&ui, None, &fonts()));
+    assert!(!shown.contains(wording::LICENSES_ROW_HINT), "{shown}");
+}
+
+#[test]
+fn screen_shows_no_licenses_row_when_settings_have_a_device() {
+    let view = view(&fleet_of(14, NodeBoard::Carrier14));
+    for cursor in [0, ROWS.len() - 1] {
+        let shown = joined(&drawn(settings(&view, cursor), &view));
+        assert!(!shown.contains(wording::LICENSES_ROW), "{shown}");
+    }
+}
+
+#[test]
+fn licenses_page_wraps_every_line_within_screen_width_when_given_the_payload_file() {
+    let fonts = fonts();
+    let text = kept_licenses();
+    let page = screen::licenses_page(&fonts, &text);
+    assert_eq!(page.title, wording::LICENSES_TITLE);
+    assert!(page.lines.len() > text.lines().count(), "the long lines wrap");
+    for (line, tone) in &page.lines {
+        assert_eq!(*tone, Tone::Text);
+        assert!(fonts.width(line, Fonts::SMALL) <= WIDTH - 12, "{line:?}");
+        assert!(line.chars().all(|c| matches!(c, ' '..='~' | '°')), "{line:?}");
+    }
+    let blanks = |lines: &mut dyn Iterator<Item = &str>| lines.filter(|l| l.is_empty()).count();
+    let kept = blanks(&mut page.lines.iter().map(|(line, _)| line.as_str()));
+    assert_eq!(kept, blanks(&mut text.lines().map(str::trim_end)), "each blank line kept");
+    assert!(
+        page.lines
+            .iter()
+            .any(|(line, _)| line
+                == "(c) OpenFreeMap (c) OpenMapTiles (c) OpenStreetMap contributors"),
+        "{:?}",
+        page.lines
+    );
+}
+
+#[test]
+fn licenses_page_fits_rule_lines_when_wider_than_the_page() {
+    let fonts = fonts();
+    let (equals, dashes) = ("=".repeat(72), "-".repeat(72));
+    let text = format!("{equals}\n{dashes}  \n===\n=-=\n");
+    let page = screen::licenses_page(&fonts, &text);
+    let lines: Vec<&str> = page.lines.iter().map(|(line, _)| line.as_str()).collect();
+    let [equals_fit, dashes_fit, short, mixed] = lines[..] else { panic!("{lines:?}") };
+    for (rule, mark) in [(equals_fit, '='), (dashes_fit, '-')] {
+        // As many as fit, with no ellipsis: one more would not.
+        assert!(rule.chars().all(|c| c == mark) && rule.len() < 72, "{rule:?}");
+        assert!(fonts.width(rule, Fonts::SMALL) <= WIDTH - 12, "{rule:?}");
+        let longer = format!("{rule}{mark}");
+        assert!(fonts.width(&longer, Fonts::SMALL) > WIDTH - 12, "{rule:?}");
+    }
+    assert_eq!(short, "===", "a rule that fits stays whole");
+    assert_eq!(mixed, "=-=", "a line of two marks is text");
+    // The payload's own rules fit the same way.
+    let page = screen::licenses_page(&fonts, &kept_licenses());
+    assert!(page.lines.iter().any(|(line, _)| line == equals_fit), "{:?}", page.lines);
+    assert!(page.lines.iter().all(|(line, _)| !line.ends_with("...")), "{:?}", page.lines);
+}
+
+#[test]
+fn licenses_page_keeps_blank_lines_when_text_has_them() {
+    let page = screen::licenses_page(&fonts(), "one\n\ntwo\n   \n\nthree\n");
+    let lines: Vec<(&str, Tone)> = page.lines.iter().map(|(l, t)| (l.as_str(), *t)).collect();
+    let text = Tone::Text;
+    assert_eq!(
+        lines,
+        [("one", text), ("", text), ("two", text), ("", text), ("", text), ("three", text)]
+    );
+    // A blank line takes a line on screen.
+    let back = Box::new(own_settings(PagerWifiMode::Off, OWN_ROWS));
+    let frame =
+        screen::draw(&UiState::at(Screen::Licenses { page, scroll: 0, back }), None, &fonts());
+    let y = |shown: &str| text_boxes(&frame, shown)[0].1;
+    assert_eq!(y("two") - y("one"), 2 * (y("three") - y("two")) / 3);
+}
+
+#[test]
+fn licenses_unread_page_shows_one_fault_line_when_the_file_cannot_be_read() {
+    let page = screen::licenses_unread_page();
+    assert_eq!(page.title, wording::LICENSES_TITLE);
+    assert_eq!(
+        page.lines,
+        [(
+            "The licenses file is missing from the payload. Install the payload again.".to_owned(),
+            Tone::Fault
+        )]
+    );
+    let back = Box::new(own_settings(PagerWifiMode::Off, OWN_ROWS));
+    let frame =
+        screen::draw(&UiState::at(Screen::Licenses { page, scroll: 0, back }), None, &fonts());
+    let said = in_color(&frame, palette::FAULT).join(" ");
+    assert_eq!(said, wording::LICENSES_UNREAD);
+}
+
+#[test]
+fn screen_draws_page_rows_lines_when_licenses_are_up() {
+    // Left and right move by `PAGE_ROWS`: exactly a screenful of one-line lines.
+    let lines = (0..PAGE_ROWS * 3).map(|i| (format!("line {i}"), Tone::Text)).collect();
+    let page = Page { title: wording::LICENSES_TITLE.to_owned(), lines, stage: PageStage::Ended };
+    let back = Box::new(own_settings(PagerWifiMode::Off, OWN_ROWS));
+    for scroll in [0, PAGE_ROWS] {
+        let ui = UiState::at(Screen::Licenses { page: page.clone(), scroll, back: back.clone() });
+        let frame = screen::draw(&ui, None, &fonts());
+        let shown: Vec<&str> =
+            texts(&frame).into_iter().filter(|text| text.starts_with("line ")).collect();
+        let expected: Vec<String> =
+            (scroll..scroll + PAGE_ROWS).map(|i| format!("line {i}")).collect();
+        assert_eq!(shown, expected);
+        let place = format!("{} of {}", scroll + 1, PAGE_ROWS * 3);
+        assert!(texts(&frame).contains(&place.as_str()), "{:?}", texts(&frame));
+        assert!(texts(&frame).contains(&wording::LICENSES_HINT), "{:?}", texts(&frame));
+    }
+}
+
+#[test]
+fn licenses_file_holds_font_license_and_map_credit_when_packaged() {
+    // The payload's file starts with this one: neither text may drift from its source.
+    let kept = kept_licenses();
+    let ofl = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/fonts/OFL.txt"))
+        .expect("the font's license");
+    assert!(kept.contains(&ofl), "fonts/OFL.txt, whole");
+    assert!(kept.contains("© OpenFreeMap © OpenMapTiles © OpenStreetMap contributors"));
+    assert!(kept.contains("https://opendatacommons.org/licenses/odbl/"));
 }
 
 #[test]
@@ -1736,7 +1908,7 @@ fn screen_shows_saved_streets_row_under_keep_radius_row_when_it_holds_each_value
         let ui = UiState::at(own_settings_sized(size, PagerWifiMode::Off, 4));
         let shown = texts(&screen::draw(&ui, None, &fonts())).join("\n");
         let expected = format!("keep radius\n  80 km (50 mi)\n>\nsaved streets\n< {value} >");
-        assert!(shown.contains(&expected) && shown.contains("5 of 6"), "{shown}");
+        assert!(shown.contains(&expected) && shown.contains("5 of 7"), "{shown}");
         // The note under the rows still shows, so the rows fit without scrolling.
         assert!(shown.contains(wording::DEVICE_SETTINGS_ELSEWHERE), "{shown}");
         assert!(shown.contains(wording::SCREEN_ROW), "{shown}");

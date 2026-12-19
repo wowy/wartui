@@ -390,11 +390,16 @@ each crate's packaged license files and no other host:
 cargo install --locked --features cli cargo-about@0.9.3
 ```
 
-`licenses.sh` refuses any other release. CI installs the same one in three places, which change
-with it: the `licenses` job in `.github/workflows/wartui.yml`, the `package-ios` job in
-`.github/workflows/bindings.yml`, and `.github/actions/android-binding`, which every Android build
-in CI goes through, the release's APK included. The `licenses` job runs on
+`licenses.sh` refuses any other release. CI installs the same one in five places, which change
+with it: the `licenses` and `mips` jobs in `.github/workflows/wartui.yml`, the `package-ios` job in
+`.github/workflows/bindings.yml`, `.github/actions/android-binding`, which every Android build
+in CI goes through, the release's APK included, and the `pager` job in
+`.github/workflows/release.yml`. The `licenses` job runs on
 every push and PR, so a dependency change fails it before the merge.
+
+`licenses.sh --pager OUT_FILE` writes the notices of the crates `wartui-pager` links, for its
+32-bit MIPS target, under the same `about.toml`, laid out by `package/about-pager.hbs`.
+`tools/pager/package.sh` ships them in the Pager's payload.
 
 `package/about.toml` lists the phones' targets, the accepted licenses in order of preference
 (of `MIT OR Apache-2.0`, the one listed first ships), and clarifications for crates whose
