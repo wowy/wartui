@@ -1,13 +1,18 @@
 name: Labeler
 
-# Labels each pull request by the paths it touches, from the rules in `.github/labeler.yml`.
-# `.github/release.yml` groups the generated release notes by those labels. Labels are only added,
-# never removed (`sync-labels` defaults to false), so a label fixed by hand stays.
+# Labels each pull request for the release notes, which `.github/release.yml` groups by label.
+# `actions/labeler` adds `documentation`, `tooling` and `bindings` by the paths a PR touches, from
+# the rules in `.github/labeler.yml`, and never removes one. `tools/ci/area.py` then gives the PR
+# its one area label, weighed by the lines each area changed, and removes any area label it no
+# longer earns. A PR labeled `area-manual` keeps the area set by hand.
 #
 # The workflow runs on `pull_request` because GitHub restricts `pull_request_target` on public
 # repositories by default. Under `pull_request`, a fork's or Dependabot's PR gets a read-only token
 # and the labeler would fail, so the job skips them. A Dependabot PR already carries
 # `dependencies`, which the notes group by, and a fork's PR is labeled by hand before a release.
+#
+# The area step runs the script from the PR's own checkout with the write token. That is safe
+# only because forks are skipped: the code is this repository's own.
 
 on:
   pull_request:
@@ -25,3 +30,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/labeler@v7
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: tools/ci
+      - name: Area
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: python3 -I tools/ci/area.py pr "$NUMBER"
