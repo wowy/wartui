@@ -15,7 +15,8 @@ name: Release
 # flash, and the app image `update-device` sends it over USB. The P4 loader's merged image is built
 # by `firmware/p4-c6-loader/build.sh`, with the C6 loader inside it. The host is built for x86_64
 # Linux, arm64 Linux (the Raspberry Pi 5 and CM5) and Apple Silicon macOS, one
-# `wartui-<target>.tar.gz` each. The Pager app ships as a payload,
+# `wartui-<platform>.tar.gz` each: `linux-x86_64`, `linux-aarch64` and `apple-aarch64`, named for
+# an operator to pick from, not by target triple. The Pager app ships as a payload,
 # `wartui-pager-payload-<tag>.tar.gz`, and the Android app as a debug APK,
 # `wartui-android-<tag>-debug.apk`, signed with the committed debug key
 # (`android/app/debug.keystore`), so it updates any other debug build in place. The Android app's
@@ -281,9 +282,9 @@ jobs:
     strategy:
       matrix:
         include:
-          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
-          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
-          - { os: macos-latest, target: aarch64-apple-darwin }
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, platform: linux-x86_64 }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, platform: linux-aarch64 }
+          - { os: macos-latest, target: aarch64-apple-darwin, platform: apple-aarch64 }
 
     runs-on: ${{matrix.os}}
 
@@ -304,11 +305,11 @@ jobs:
 
       - name: Package
         run: |
-          tar -C target/${{matrix.target}}/release -czf wartui-${{matrix.target}}.tar.gz wartui
+          tar -C target/${{matrix.target}}/release -czf wartui-${{matrix.platform}}.tar.gz wartui
 
       - uses: actions/upload-artifact@v7
         with:
-          path: wartui-${{matrix.target}}.tar.gz
+          path: wartui-${{matrix.platform}}.tar.gz
           archive: false
 
   pager:

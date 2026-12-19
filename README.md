@@ -27,12 +27,12 @@ The UI scales from something as big as a full laptop screen, to the 4" 720x720 d
 
 Install a release binary from [the releases page](https://github.com/wowy/wartui/releases):
 
-1. Download `SHA256SUMS` and the `wartui-<target>.tar.gz` for your platform:
-   `x86_64-unknown-linux-gnu` (x86_64 Linux), `aarch64-unknown-linux-gnu` (arm64 Linux, such as
-   the Raspberry Pi 5) or `aarch64-apple-darwin` (Apple Silicon macOS).
+1. Download `SHA256SUMS` and the `wartui-<platform>.tar.gz` for your computer:
+   `linux-x86_64` (x86_64 Linux), `linux-aarch64` (arm64 Linux, such as the Raspberry Pi 5) or
+   `apple-aarch64` (Apple Silicon macOS).
 2. Verify the download with `sha256sum -c --ignore-missing SHA256SUMS`, or on macOS
    `shasum -a 256 -c --ignore-missing SHA256SUMS`.
-3. Extract it with `tar -xzf wartui-<target>.tar.gz` and put `wartui` on your `PATH`.
+3. Extract it with `tar -xzf wartui-<platform>.tar.gz` and put `wartui` on your `PATH`.
 
 To build from source instead:
 
