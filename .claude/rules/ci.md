@@ -25,11 +25,12 @@ workflow's header lists its paths, and `gh workflow run <file> --ref <branch>` r
 app's job takes the generated binding from a cache keyed on what it is built from, so an app-only
 change compiles no Rust (`.github/actions/android-binding`). Each of its runs uploads the debug APK,
 `wartui-android-<version>-<commit>-debug.apk`, unzipped so it installs as downloaded, and the
-Compose previews (`wartui-app-previews`). The labeler's `bindings`, `android-app` and `ios-app`
-labels mark the same files, for the release notes. Each test job writes its suite's count to the
-run's summary from JUnit XML, and fails when the suite ran no tests. CI runs the host suite under
-cargo-nextest's `ci` profile (`.config/nextest.toml`); `cargo test --workspace` stays the local
-command.
+Compose previews (`wartui-app-previews`). The labeler's `bindings` label marks the binding's own
+code. Each PR's one area label, for the release notes, comes from `tools/ci/area.py`, which weighs
+the lines each area changed; the `CI scripts` job runs its tests. Each test job writes its suite's
+count to the run's summary from JUnit XML, and fails when the suite ran no tests. CI runs the host
+suite under cargo-nextest's `ci` profile (`.config/nextest.toml`); `cargo test --workspace` stays
+the local command.
 
 Every `setup-gradle` step sets `cache-cleanup: never`. With cleanup on, the dependency cache `main`
 saves alternates between a full copy and one without hundreds of POM and module files. A run that

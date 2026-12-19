@@ -1,13 +1,15 @@
-# Groups the release notes `gh release create --generate-notes` writes, by the area labels
+# Groups the release notes `gh release create --generate-notes` writes, by the labels
 # `.github/workflows/labeler.yml` applies. GitHub lists a PR once, under the first category it
-# matches, so the order below is precedence. A PR that touches both `crates/` and a firmware lists
-# under Terminal app; the release's hand-written Upgrade block names the firmware versions to
-# flash.
+# matches. `tools/ci/area.py` gives each PR at most one area label, so the areas never compete; a
+# PR with none falls through to Dependencies or Docs and tooling. The release's hand-written
+# Upgrade block names the firmware versions to flash.
 
 changelog:
   exclude:
     labels: [skip-changelog]
   categories:
+    - title: Shared (all apps)
+      labels: [shared-apps]
     - title: Terminal app
       labels: [terminal-app]
     - title: Mobile Apps (shared)

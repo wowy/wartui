@@ -22,10 +22,19 @@ AGENTS.md § "Releasing" says what a pushed `v*` tag builds. The steps:
 3. Push `vX.Y.Z`, review the draft and publish it.
 
 A final release's notes are generated from the PRs merged since the previous final release,
-grouped by the area labels `.github/workflows/labeler.yml` applies from `.github/labeler.yml`, in
-the order `.github/release.yml` sets. The release job generates them when it runs, so fix a PR's
-labels before pushing the tag. The labeler skips fork and Dependabot PRs, so label a fork PR's area
-by hand before the tag. The release PR itself carries `skip-changelog`.
+grouped by label into the categories `.github/release.yml` sets. Each PR has at most one area
+label, which `tools/ci/area.py` gives it from the lines each area changed
+(`.github/workflows/labeler.yml`). The release job generates the notes when it runs, so fix a PR's
+labels before pushing the tag:
+
+- `tools/ci/area.py since <previous tag>` prints the grouping the notes will get, and `--apply`
+  relabels any PR whose area is out of date, such as one merged before a rule changed.
+- To file a PR by hand, set its area label and add `area-manual`, which the script then leaves
+  alone.
+- The labeler skips fork and Dependabot PRs, so label a fork PR's area by hand. A PR with no area
+  and no `dependencies`, `documentation` or `tooling` label lands under Other changes.
+
+The release PR itself carries `skip-changelog`.
 
 The node and bridge versions are bumped by the PRs that change them, never at release time. The
 workflow's `verify` job fails a release when anything the node image builds from
