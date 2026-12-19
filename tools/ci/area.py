@@ -11,7 +11,8 @@
 #
 # - One area holding at least `MAJORITY` of the counted lines wins.
 # - Otherwise the lines outside the shared crates decide, since those crates serve whichever app
-#   or firmware the rest is for: one area holding `MAJORITY` of them wins.
+#   or firmware the rest is for: one area holding `MAJORITY` of them wins. A change that is
+#   `MAJORITY` shared stays shared: its few lines elsewhere are call sites, not what it is for.
 # - Otherwise a group does, when its members together hold that share of them: the Android and
 #   iOS apps with the code they share are `mobile-apps`, and the node with the rest of the device
 #   is `device-firmware`.
@@ -85,7 +86,11 @@ def area_of(path: str) -> str | tuple[str, ...] | None:
 
 
 def weigh(files: list[tuple[str, int]]) -> dict[str, float]:
-    """Changed lines per area, from (path, lines changed) pairs."""
+    """Changed lines per area, from (path, lines changed) pairs.
+
+    A file counts as at least one line: a binary file or a rename reports none, and would
+    otherwise leave its area weightless.
+    """
     weights: dict[str, float] = {}
     for path, lines in files:
         area = area_of(path)
@@ -93,7 +98,7 @@ def weigh(files: list[tuple[str, int]]) -> dict[str, float]:
             continue
         areas = area if isinstance(area, tuple) else (area,)
         for each in areas:
-            weights[each] = weights.get(each, 0) + lines / len(areas)
+            weights[each] = weights.get(each, 0) + max(lines, 1) / len(areas)
     return weights
 
 
@@ -113,8 +118,9 @@ def classify(files: list[tuple[str, int]]) -> str | None:
         return None
     if area := majority(weights):
         return area
-    # The shared crates serve whichever front end or firmware the rest of the change is for, so
-    # the rest decides: a Pager feature whose logic lives in `wartui-app` is the Pager's.
+    # Short of a shared majority, the shared crates serve whichever front end or firmware the rest
+    # of the change is for, so the rest decides: a Pager feature built half in `wartui-app` is the
+    # Pager's.
     rest = {area: lines for area, lines in weights.items() if area != SHARED}
     if area := majority(rest):
         return area

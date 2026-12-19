@@ -40,6 +40,13 @@ class Classify(unittest.TestCase):
         files = [("crates/wartui-core/src/store.rs", 60), ("crates/wartui-app/src/ops.rs", 40)]
         self.assertEqual(classify(files), "shared-apps")
 
+    def test_mostly_shared_change_stays_shared(self):
+        files = [("crates/wartui-app/src/upload.rs", 90), ("crates/wartui/src/cli.rs", 10)]
+        self.assertEqual(classify(files), "shared-apps")
+
+    def test_binary_file_counts_for_its_area(self):
+        self.assertEqual(classify([("android/app/src/main/res/icon.png", 0)]), "android-app")
+
     def test_wire_change_with_firmware_goes_to_firmware(self):
         files = [("crates/wartui-proto/src/bus.rs", 60), ("firmware/p4-bridge/src/main.rs", 40)]
         self.assertEqual(classify(files), "device-firmware")
