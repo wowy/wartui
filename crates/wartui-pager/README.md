@@ -109,6 +109,7 @@ The choice is not kept, since the device keeps no scan mode, so Home opens on St
 | Faults and notes | up and down: scroll | nothing | capture menu |
 | Stop confirm | nothing | stop | capture menu |
 | Summary | nothing | Captures | Home |
+| Reading the captures | nothing | nothing | Home |
 | Captures | move | row 1: upload every capture's new rows; rows 2 to 4: a delete, after a confirm; else the capture's actions | Home |
 | Capture actions | move | Upload, Export, Map, or Delete after a confirm | Captures, on the same row |
 | Delete confirm | up and down: the DB only, or with its export, when the capture has one | delete | back, saying `not deleted` |
@@ -552,9 +553,10 @@ after the app has gone.
 
 ## Uploading and exporting
 
-Captures is on Home, and on the Summary's A. Its first row uploads every capture's new rows; any
-other row opens that capture's actions, Upload and Export. The capture menu's Upload this capture
-sends the running capture.
+Captures is on Home, and on the Summary's A. It says `reading the captures...` while the loot is
+read, and B there goes Home. Its first row uploads every capture's new rows; any other row opens
+that capture's actions, Upload and Export. The capture menu's Upload this capture sends the running
+capture.
 
 The keys are read from the config file (`--config`) at each upload, so a change takes effect on
 the next one. They are not edited on the Pager. Put them under `[api-keys]`: `wdgwars`, and
@@ -571,6 +573,9 @@ sent. One that ends with its page closed says so on a notice: `upload finished`,
 A or B. Stopping a capture drops an upload still preparing or asking. A `--sim` capture holds test
 data and is never uploaded.
 
+An upload ends once each site has queued its file. WDGWars imports it later, so its line reads
+`WDGWars job 42 queued: import shows on wdgwars.pl`, and the import shows on the site.
+
 An upload builds each site's files in a directory of their own in `/root/loot/wartui`, beside the
 captures, as `wartui-2026-12-05-14-30-07.wigle.csv.gz`, and deletes each once it is sent or the
 upload is dropped, then the directory. Exit while an upload prepares stops it and waits up to
@@ -579,7 +584,7 @@ upload sends, leaves that directory, named `wartui-2026-12-05-14-30-07.<number>.
 payload's next launch deletes it, and names one it cannot delete in the log (`--log-file`).
 Past 20 MB of CSV a site's upload is split into several files, sent in turn: the confirm's `last:`
 line ends `, in 3 uploads`, and the sending line reads `WDGWars 2/3 sending 18 MB`. Once sent,
-each part gets a line naming its job or transaction (`1/3 WDGWars job 41: imported 1,200`), then
+each part gets a line naming its job or transaction (`1/3 WDGWars job 41 queued: …`), then
 `WDGWars 3/3 sent`.
 SQLite's temporary files for an export or an upload go there too, on the eMMC, not in the Pager's
 RAM-backed `/tmp`. A `SQLITE_TMPDIR` set in the payload's environment overrides that for SQLite.

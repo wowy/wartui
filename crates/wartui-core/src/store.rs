@@ -516,9 +516,8 @@ CREATE TABLE IF NOT EXISTS raw_frame (
 -- cutoff. `through_id` is the last observation id the upload covered; the next upload to that
 -- site sends only observations stored after it. Ids follow commit order, so the cutoff is exact
 -- even when one frame's sightings span two commits. `job` is the site's name for the upload:
--- WDGWars' job number, or WiGLE's transaction id. `result` is NULL until known, then 'done',
--- 'failed', 'unfollowed', or 'queued' (the site took the file and wartui does not follow its
--- import). An upload the site reported failed imported nothing and is no cutoff.
+-- WDGWars' job number, or WiGLE's transaction id. `result` is NULL until it is written, then
+-- 'queued' for either site: the site took the file, and wartui does not follow its import.
 CREATE TABLE IF NOT EXISTS upload (
   id INTEGER PRIMARY KEY,
   site TEXT NOT NULL,
@@ -1185,7 +1184,7 @@ pub fn record_upload(
     Ok(conn.last_insert_rowid())
 }
 
-/// Record how upload `id` ended: `done`, `failed`, `unfollowed` or `queued`.
+/// Record upload `id`'s result: `queued` once the site has taken the file.
 ///
 /// # Errors
 /// If the update fails.

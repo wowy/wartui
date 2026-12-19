@@ -251,10 +251,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "Upload finished",
         PageStage::Ended,
         &[
-            (
-                "WDGWars  job 42 queued, still processing; follow it with wartui upload",
-                Tone::Warning,
-            ),
+            ("WDGWars job 42 queued: import shows on wdgwars.pl", Tone::Ok),
             ("WiGLE  uploaded: transaction 20261205-00001", Tone::Ok),
             (
                 "WiGLE  the site refused the file and said something long enough to wrap",
@@ -301,6 +298,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .to_vec();
     let confirm_delete =
         |list, what, cursor| UiState::at(Screen::ConfirmDelete { list, what, cursor });
+    let reading = Screen::ReadingCaptures { cursor: 0, ticket: 1, said: None };
     let mut not_deleted =
         UiState::at(Screen::CaptureActions { list: capture_rows(3), at: 1, cursor: ACTION_DELETE });
     not_deleted.say(wording::NOT_DELETED.to_owned(), None);
@@ -421,6 +419,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("summary", summary, None),
         ("summary-space", summary_space, None),
         ("summary-left", summary_left, None),
+        ("captures-reading", UiState::at(reading), None),
         ("captures-empty", UiState::at(Screen::Captures { list: Vec::new(), cursor: 0 }), None),
         (
             "captures",

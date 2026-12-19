@@ -9,14 +9,14 @@
 //! cannot be taken back. One question covers every site. Without a terminal to ask on, that is
 //! known before any body is built, so it is refused first.
 //!
-//! Each ready site is sent to in turn, each finished before the next starts, so WDGWars' jobs are
-//! followed before WiGLE's send starts, which has no deadline. A split upload's parts each print
-//! their progress. A script that sees a non-zero exit retries, so the exit is non-zero only when
-//! some part of a site's upload was not sent, WDGWars reports an import failed, or how a job ended
-//! could not be recorded ([`Outcome::failed`]). The retry is safe: a site that queued reads
-//! "nothing new". Each site's parts are built in a private directory of its own in the system's
-//! temp directory, and removed once sent. A split upload ends with a line per part, so every job
-//! and transaction reaches the operator.
+//! Each ready site is sent to in turn, each finished before the next starts. A site's upload ends
+//! once the site has queued its last part: neither site's import is followed, and each shows on
+//! the site. A split upload's parts each print their progress. A script that sees a non-zero exit
+//! retries, so the exit is non-zero only when some part of a site's upload was not sent
+//! ([`Outcome::failed`]). The retry is safe: a site that queued reads "nothing new". Each site's
+//! parts are built in a private directory of its own in the system's temp directory, and removed
+//! once sent. A split upload ends with a line per part, so every job and transaction reaches the
+//! operator.
 
 pub(crate) mod text;
 
@@ -25,19 +25,16 @@ use std::path::Path;
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args as ClapArgs, ValueEnum};
-use wartui_app::upload::wdgwars::Waited;
 use wartui_app::upload::{
-    Consent, Endpoints, Options, Outcome, PartOutcome, Prepare, Progress, SiteError, prepare,
-    upload,
+    Consent, Endpoints, Options, Outcome, PartOutcome, Prepare, Progress, prepare, upload,
 };
 use wartui_core::export::ExportSummary;
 use wartui_core::store::UploadSite;
 
 use crate::export::{Selection, note_excluded, note_quality, note_unknown_kind, note_unpositioned};
 use text::{
-    Site, describe, end_unrecorded_text, import_failed_text, part_text, queued_unrecorded_text,
-    refusal_text, send_error_text, sent_text, site_error_text, site_refusal_text, size, state_name,
-    unfollowed_text, utc_minute,
+    Site, WDGWARS_IMPORT, describe, part_text, queued_unrecorded_text, refusal_text,
+    send_error_text, sent_text, site_refusal_text, size, utc_minute,
 };
 
 #[derive(ClapArgs, Debug)]
@@ -134,9 +131,8 @@ pub fn run(args: Args) -> Result<()> {
         return failures(&failed);
     }
 
-    // In `SITES` order, each finished before the next starts, so WDGWars' job is followed
-    // without waiting on WiGLE's send, which has no deadline. The operator has said yes, or
-    // passed `--yes`, to every one of them.
+    // In `SITES` order, each finished before the next starts. The operator has said yes, or passed
+    // `--yes`, to every one of them.
     let endpoints = Endpoints::live();
     for prepared in ready {
         let site = prepared.site();
@@ -150,9 +146,8 @@ pub fn run(args: Args) -> Result<()> {
     failures(&failed)
 }
 
-/// Print how the upload to `site` of `db` ended: a finished job's counts on standard output,
-/// everything else on standard error. A split upload gives a line per part attempted, each naming
-/// its job or transaction, then how many of its parts went.
+/// Print how the upload to `site` of `db` ended, on standard error. A split upload gives a line per
+/// part attempted, each naming its job or transaction, then how many of its parts went.
 fn report(site: UploadSite, outcome: &Outcome, db: &Path) {
     if outcome.parts == 1 {
         for part in &outcome.attempted {
@@ -161,12 +156,7 @@ fn report(site: UploadSite, outcome: &Outcome, db: &Path) {
         return;
     }
     for (n, part) in (1..).zip(&outcome.attempted) {
-        let line = part_text(site, n, outcome.parts, part, db);
-        if matches!(part, PartOutcome::Wdgwars { waited: Waited::Done(_), .. }) {
-            println!("{line}");
-        } else {
-            eprintln!("{line}");
-        }
+        eprintln!("{}", part_text(site, n, outcome.parts, part, db));
     }
     eprintln!("{}: {}", site.label(), sent_text(outcome));
 }
@@ -188,53 +178,23 @@ fn report_part(site: UploadSite, outcome: &PartOutcome, db: &Path) {
             }
             // WiGLE has the file and the row is a cutoff, so this is no failed upload.
             if let Some(error) = unrecorded {
-                eprintln!("{}", queued_unrecorded_text(&queued.trans_id, error, db));
+                eprintln!("{}", queued_unrecorded_text(site, &queued.trans_id, error, db));
             }
         }
-        PartOutcome::Wdgwars { job, url, waited, unrecorded } => {
-            match waited {
-                Waited::Done(counts) => print!("{}", text::outcome(counts)),
-                Waited::Unfollowed(reason) => eprintln!(
-                    "WDGWars accepted the upload as job {job}. Its import carries on; check {url} \
-                     or your profile on wdgwars.pl for the result. wartui stopped following it: \
-                     {}.",
-                    unfollowed_text(reason)
-                ),
-                Waited::Failed(message) => eprintln!("{}", import_failed_text(*job, message)),
-            }
+        PartOutcome::Wdgwars { job, unrecorded } => {
+            eprintln!("uploaded; WDGWars queued it as job {job}: {WDGWARS_IMPORT}.");
             if let Some(error) = unrecorded {
-                eprintln!("{}", end_unrecorded_text(*job, error, db));
+                eprintln!("{}", queued_unrecorded_text(site, &job.to_string(), error, db));
             }
         }
     }
 }
 
-/// A `say` for [`upload`] to `site` that prints each part of a split as it goes, the job WDGWars
-/// queued, each change of its state and each distinct poll error.
+/// A `say` for [`upload`] to `site` that prints each part of a split as it goes.
 fn on_stderr(site: UploadSite) -> impl FnMut(Progress) {
-    let mut said = None;
-    let mut last_error: Option<SiteError> = None;
-    move |progress| match progress {
-        Progress::Part { n, of, bytes } => {
-            if of > 1 {
-                eprintln!("{} upload {n} of {of}: sending {}", site.label(), size(bytes));
-            }
-            said = None;
-            last_error = None;
-        }
-        Progress::Queued { job } => eprintln!("uploaded; WDGWars queued it as job {job}"),
-        Progress::State { job, state } => {
-            if said != Some(state) {
-                eprintln!("job {job}: {}", state_name(state));
-                said = Some(state);
-            }
-        }
-        Progress::PollFailed { job, error } => {
-            if last_error.as_ref() != Some(&error) {
-                let message = site_error_text(UploadSite::Wdgwars, &error);
-                eprintln!("job {job}: asking after it failed ({message}); trying again");
-                last_error = Some(error);
-            }
+    move |Progress::Part { n, of, bytes }| {
+        if of > 1 {
+            eprintln!("{} upload {n} of {of}: sending {}", site.label(), size(bytes));
         }
     }
 }

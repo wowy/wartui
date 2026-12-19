@@ -2,8 +2,9 @@
 //! and a local HTTP server to send to, so no test reaches a real site.
 
 use std::io::{Read, Write};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
 use wartui_core::export::ExportSummary;
@@ -189,6 +190,44 @@ pub fn serve_sequence(answers: &[(&str, &str)]) -> (String, std::thread::JoinHan
     (base, handle)
 }
 
+/// A held answer of [`serve_sequence_held`]'s.
+pub struct Held {
+    /// Told once the held request has been read whole.
+    pub arrived: Receiver<()>,
+    /// Sent to or dropped, the held answer goes.
+    pub release: Sender<()>,
+}
+
+/// [`serve_sequence`], holding the answer at `held` once its request is read until
+/// [`Held::release`] is sent to or dropped: that send is in flight until then.
+#[must_use]
+pub fn serve_sequence_held(
+    answers: &[(&str, &str)],
+    held: usize,
+) -> (String, Held, std::thread::JoinHandle<Vec<Vec<u8>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let responses: Vec<Vec<u8>> =
+        answers.iter().map(|(status, body)| response(status, "", body.as_bytes())).collect();
+    let (release, released) = channel();
+    let (arrive, arrived) = channel();
+    let handle = std::thread::spawn(move || {
+        let mut requests = Vec::new();
+        for (at, response) in responses.iter().enumerate() {
+            let (mut stream, _) = listener.accept().unwrap();
+            requests.push(read_request(&mut stream));
+            if at == held {
+                let _ = arrive.send(());
+                let _ = released.recv();
+            }
+            stream.write_all(response).unwrap();
+        }
+        refuse_more(&listener);
+        requests
+    });
+    (base, Held { arrived, release }, handle)
+}
+
 /// Every value of header `name` in `request`, matched case-insensitively, as a listener read it.
 #[must_use]
 pub fn header_values<'a>(request: &'a str, name: &str) -> Vec<&'a str> {
@@ -216,6 +255,13 @@ fn response(status: &str, headers: &str, body: &[u8]) -> Vec<u8> {
 /// Accept one connection, read its request whole, and write `response`.
 fn answer(listener: &TcpListener, response: &[u8]) -> Vec<u8> {
     let (mut stream, _) = listener.accept().unwrap();
+    let request = read_request(&mut stream);
+    stream.write_all(response).unwrap();
+    request
+}
+
+/// Read one request whole from `stream`: its headers, then the body their `Content-Length` gives.
+fn read_request(stream: &mut TcpStream) -> Vec<u8> {
     let mut request = Vec::new();
     let mut buf = [0u8; 8192];
     let header_end = loop {
@@ -236,7 +282,6 @@ fn answer(listener: &TcpListener, response: &[u8]) -> Vec<u8> {
         assert!(n > 0, "the client hung up mid-body");
         request.extend_from_slice(&buf[..n]);
     }
-    stream.write_all(response).unwrap();
     request
 }
 

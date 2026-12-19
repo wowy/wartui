@@ -11,7 +11,7 @@ use tokio::time::timeout;
 use wartui_app::capture;
 use wartui_app::settings::ApiKeys;
 use wartui_app::upload::Endpoints;
-use wartui_app::upload::testing::{dated_capture, serve_once};
+use wartui_app::upload::testing::{dated_capture, serve_once, serve_sequence_held};
 
 use wartui_mobile::{
     App, AppModel, CapturesIntent, DeleteWhat, DeviceIntent, Intent, JobModel, ScanIntent, Seams,
@@ -228,6 +228,39 @@ async fn app_sends_nothing_when_upload_ticket_is_stale() {
     };
     assert_eq!(shown, ticket);
     assert!(!heard(&listener), "something was sent");
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn app_keeps_upload_sheet_when_dismissed_while_sending() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let _ = dated_capture(&captures_dir(dir.path()), STAMP, two_rows(), false);
+    // WiGLE's answer is held, so the send is under way.
+    let (wigle_base, held, wigle) = serve_sequence_held(&[("200 OK", WIGLE_QUEUED)], 0);
+    let app = App::start(deps_with(dir.path(), wigle_only(), endpoints(&wigle_base)));
+    loaded(&app, 1).await;
+    let ticket = confirm(&app, UploadWhich::One(NAME.to_owned())).await;
+    send(&app, CapturesIntent::ConfirmUpload { ticket });
+    job(&app, |job| matches!(job, JobModel::Uploading { .. })).await;
+
+    send(&app, CapturesIntent::DismissJob);
+    // Taken after the dismiss, and refused while the upload runs.
+    send(&app, CapturesIntent::Export { capture: NAME.to_owned() });
+    let model = told(&app, "an upload is running").await;
+    assert!(
+        matches!(model.captures.job, Some(JobModel::Uploading { .. })),
+        "the sheet closed while sending: {:?}",
+        model.captures.job
+    );
+
+    drop(held.release);
+    let model = until(&app, |model| matches!(model.captures.job, Some(JobModel::Uploaded { .. })))
+        .await
+        .value;
+    // The sheet shows how it ended, so no notice repeats it.
+    let notice = model.notice.map(|notice| notice.line.text);
+    assert_ne!(notice.as_deref(), Some(wording::captures::UPLOAD_FINISHED));
+    wigle.join().expect("the listener");
     app.shutdown().await;
 }
 

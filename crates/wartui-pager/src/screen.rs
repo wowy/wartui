@@ -229,6 +229,10 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
             );
         }
         (Screen::Summary(summary), _) => summary_screen(&mut canvas, summary),
+        (Screen::ReadingCaptures { .. }, _) => {
+            let (title, body) = (wording::CAPTURES_TITLE, wording::CAPTURES_READING);
+            message(&mut canvas, title, body, palette::TEXT, wording::CAPTURES_READING_HINT);
+        }
         (Screen::PowerCycle { label, .. }, _) => {
             message(
                 &mut canvas,
@@ -853,7 +857,7 @@ fn summary_screen(canvas: &mut Canvas<'_>, summary: &Summary) {
 /// Captures: "Upload all new" and the three deletes, then two lines a capture, the cursor's row
 /// kept on screen.
 fn captures(canvas: &mut Canvas<'_>, list: &[CaptureRow], cursor: usize) {
-    let top = canvas.title("Captures") + 2;
+    let top = canvas.title(wording::CAPTURES_TITLE) + 2;
     let place = format!("{} of {}", cursor + 1, list.len() + CAPTURES_FIRST);
     let w = canvas.fonts.width(&place, Fonts::SMALL);
     canvas.text(WIDTH - MARGIN - w, MARGIN, w, &place, palette::HINT, Fonts::SMALL);

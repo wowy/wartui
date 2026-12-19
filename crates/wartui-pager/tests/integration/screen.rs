@@ -176,7 +176,8 @@ fn home_notice(scroll: usize) -> Screen {
 
 /// Every screen `view` can put up: Home, its notice's page, the Bluetooth adapter's two, Pairing,
 /// Connecting, Refused, the fleet, each node, its confirm, the menu, GPS, settings, faults, the
-/// stop confirm, Stopping, Stopping the upload and Summary.
+/// stop confirm, Stopping, Stopping the upload, Summary, reading the captures, the captures and
+/// what they lead to.
 fn screens(view: &View) -> Vec<Screen> {
     let mut screens = vec![
         Screen::Home { cursor: HomeItem::WifiBluetooth },
@@ -216,6 +217,7 @@ fn screens(view: &View) -> Vec<Screen> {
         Screen::Stopping,
         Screen::StoppingUpload,
         Screen::Summary(long_summary()),
+        Screen::ReadingCaptures { cursor: 0, ticket: 1, said: Some(common::LONG_REASON.repeat(4)) },
         Screen::Captures { list: Vec::new(), cursor: 0 },
         Screen::Captures { list: capture_rows(20), cursor: 0 },
         Screen::Captures { list: capture_rows(20), cursor: CAPTURES_FIRST + 19 },
@@ -854,6 +856,13 @@ fn screen_says_what_it_waits_for_when_the_adapter_moves() {
     let returning = shown(Screen::Returning(Borrow::Bluetooth));
     assert!(returning.contains(wording::ADAPTER_RETURNING), "{returning}");
     assert!(!returning.contains("B "), "no button does anything: {returning}");
+}
+
+#[test]
+fn screen_says_the_captures_are_read_when_they_are_being_read() {
+    let ui = UiState::at(Screen::ReadingCaptures { cursor: 0, ticket: 1, said: None });
+    let frame = screen::draw(&ui, None, &fonts());
+    assert_eq!(texts(&frame), ["Captures", wording::CAPTURES_READING, "B back"]);
 }
 
 #[test]

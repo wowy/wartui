@@ -473,6 +473,7 @@ fn screens_never_say_jargon_when_drawn_with_their_hints() {
             Screen::Faults { scroll: 0 },
             Screen::ConfirmStop,
             Screen::Map(Box::new(MapScreen::live(None))),
+            Screen::ReadingCaptures { cursor: 0, ticket: 1, said: None },
         ];
         for screen in screens {
             for text in drawn_texts(screen, view, &fonts) {

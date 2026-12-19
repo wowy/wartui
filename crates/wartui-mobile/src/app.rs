@@ -2805,6 +2805,10 @@ impl Core {
                 }
                 if let Reported::Finished { failed, unsent } = reported {
                     tracing::info!(failed = failed.len(), unsent = unsent.len(), "upload ended");
+                    // With its sheet down, the end is a notice (`captures`' `//!`).
+                    if !matches!(self.job, Some(Job::Upload)) {
+                        self.say(words::upload_ended(&failed, &unsent));
+                    }
                     self.refresh();
                 }
             }

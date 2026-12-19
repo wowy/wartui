@@ -326,9 +326,9 @@ directory. Each site is sent the file under the capture's name, as
 **A large upload is split.** Past 20 MB of CSV, each site's upload goes as several files of at most
 20 MB each, `wartui-2026-09-18-14-30-07-1.csv.gz`, `-2`, and so on, under both sites' limits. Each
 part is a separate upload of the sightings after the one before it, so a network heard in two parts
-has a row in each. The parts go in order, each once the one before it stands: WDGWars' job ended
-or stopped being followed without failing, WiGLE's queued. The first part that fails ends that
-site's upload, and its later parts are not sent; a rerun sends what they held.
+has a row in each. The parts go in order, back to back, each once the site has queued the one
+before it. The first part that fails ends that site's upload, and its later parts are not sent; a
+rerun sends what they held.
 
 Paste the credentials in settings (`c`), or set them under `[api-keys]` in `wartui.toml`; see
 "Config file". WDGWars takes its API key (`wdgwars`). WiGLE takes the API Name and API Token its
@@ -360,10 +360,10 @@ any site; `export` warns about such a capture too. Sizes are printed in decimal 
 
 The sites differ in two ways:
 
-|                | WDGWars                                           | WiGLE                                                                |
-|----------------|---------------------------------------------------|----------------------------------------------------------------------|
-| Default window | 1 hour: it scores a network once an hour per user | No dedup: it places a network from every observation                 |
-| Once it queues | `upload` polls the job until the import ends      | `upload` records the transaction; wigle.net/uploads shows the result |
+|                | WDGWars                                               | WiGLE                                                                |
+|----------------|-------------------------------------------------------|----------------------------------------------------------------------|
+| Default window | 1 hour: it scores a network once an hour per user     | No dedup: it places a network from every observation                 |
+| Once it queues | `upload` records the job; wdgwars.pl shows the import | `upload` records the transaction; wigle.net/uploads shows the result |
 
 Each row sent to WiGLE carries only what its own sighting heard, so a hidden network's row can have
 a blank name. A sighting with no position is left out and counted.
@@ -371,47 +371,36 @@ a blank name. A sighting with no position is left out and counted.
 A repeat upload sends a site only the sightings stored since its own last upload. An upload to one
 site is no cutoff for the other. Each part of a split is an upload of its own. The cutoff is the
 last sighting that upload covered, in the order
-the capture stored them, so uploading a capture that is still running loses nothing. An upload the
-site reports failed does not count. The summary names the site's last upload (`previously`, with
+the capture stored them, so uploading a capture that is still running loses nothing. The summary
+names the site's last upload (`previously`, with
 its job or transaction), and `--resend` sends everything again, which a decoder fix needs. `upload`
 writes the capture to record each upload, and refuses before sending if it cannot. A network heard
 within an hour on both sides of the last upload to WDGWars gets a second row, which it skips when
 scoring. A sighting with no position counts as sent once an upload has covered it.
 
-Every site with something to send is sent to, WDGWars first, whatever happened to the other.
-WDGWars' jobs are followed before the WiGLE send starts. Each error is printed and names its site.
-A split upload prints each part as it goes (`WDGWars upload 2 of 3: sending 18 MB`). Once the site
-ends, it prints a line for each part attempted, naming its job or transaction
-(`WDGWars upload 1 of 3: job 41 done: imported 1,200, captured 17`), then how many went
+Every site with something to send is sent to, WDGWars first, whatever happened to the other. Each
+error is printed and names its site. A split upload prints each part as it goes
+(`WDGWars upload 2 of 3: sending 18 MB`). Once the site ends, it prints a line for each part
+attempted, naming its job or transaction
+(`WDGWars upload 1 of 3: job 41 queued: its import shows on wdgwars.pl`), then how many went
 (`WDGWars: 2 of 3 uploads sent`). `upload` exits non-zero when some part of a site's upload was not
-sent, WDGWars reports any part's import failed, or how any part ended could not be recorded, and
-the last line names each such site (`the upload to WiGLE failed`). A rerun is safe: a site that
-queued the upload reads as everything uploaded.
+sent, and the last line names each such site (`the upload to WiGLE failed`). A rerun is safe: a
+site that queued the upload reads as everything uploaded.
 
 #### WDGWars
 
-The site queues the file as a job and imports it later. `upload` prints
-`uploaded; WDGWars queued it as job 42`, polls until the import ends, saying each change of state,
-then prints the site's counts (`imported`, `captured`, `updated`, and any others). Once the site
-has queued the job, the upload has happened, so only a failed import makes the exit non-zero.
+The site queues the file as a job and imports it later, usually after longer than anyone waits, so
+`upload` does not follow the import. Once the site has queued the job, the upload has happened, the
+capture records the job as `queued`, and `upload` prints:
 
-| After queuing                                          | What `upload` does                                 |
-|--------------------------------------------------------|----------------------------------------------------|
-| The import fails                                       | Exits non-zero with the site's reason              |
-| A poll errors (network, timeout, 5xx)                  | Says so once per distinct error, and keeps polling |
-| A poll redirects to the login page, or answers 401/403 | Stops polling, prints the job's URL, exits zero    |
-| The wait runs out                                      | Stops polling, prints the job's URL, exits zero    |
+```text
+uploaded; WDGWars queued it as job 42: its import shows on wdgwars.pl.
+```
 
-The wait is 30 seconds plus 2 per thousand rows, at most two minutes: about 40 seconds for 5,000
-rows and 70 for 20,000. A larger file takes the site longer to import. When it stops early the
-import carries on; the job's URL or your profile on wdgwars.pl shows the result. The wait stays
-short because someone sits at the terminal for it and nothing needs the result to finish. A wait
-that runs out with no answer at all names the last poll's error, so a lost connection reads apart
-from a slow import. With `--log-file`, each poll error and how the wait ended (the job, its rows,
-the seconds waited, the result and its reason) are logged too, from `upload` and from `u` alike.
-Each poll gets 10 seconds; sending the file has no time limit. Before queuing, a refused
-key (with the site's reason), a file the site calls too large and any other error status are
-reported in plain words and exit non-zero. Redirects are not followed.
+Sending the file has no time limit. A refused key (with the site's reason), a file the site calls
+too large and any other error status are reported in plain words and exit non-zero. Redirects are
+not followed. With `--log-file`, each job the site queued is logged with its rows, from `upload`
+and from `u` alike.
 
 #### WiGLE
 
@@ -455,24 +444,26 @@ every site (`upload: preparing…`), then shows one box:
 key cancels. The capture keeps running throughout. The footer follows each site on a line of its
 own, WDGWars first, and each stays until the next `u`:
 
-| Footer line                                                          | What it means                                |
-|----------------------------------------------------------------------|----------------------------------------------|
-| `upload: WDGWars sending 1.2 MB`                                     | Sending the file                             |
-| `upload: WDGWars 2/3 sending 18 MB`                                  | Sending part 2 of a split upload's 3         |
-| `upload: WDGWars job 42 queued`, `… job 42 processing`               | Where the job stands                         |
-| `upload: WDGWars job 42 imported 1,204  captured 3`                  | The import ended, with the site's counts     |
-| `upload: WDGWars job 42 queued; check wdgwars.pl for the result (…)` | wartui stopped following the job             |
-| `upload: WDGWars job 42 failed: …`                                   | The import failed                            |
-| `upload: WiGLE sending 655 KB`                                       | Sending the file                             |
-| `upload: WiGLE queued as 20261122-00017; see wigle.net/uploads`      | Queued; `; WiGLE warns: …` follows a warning |
-| `upload: WiGLE failed: …`, `upload: WDGWars failed: …`               | Refused, or not queued                       |
+| Footer line                                                        | What it means                                |
+|--------------------------------------------------------------------|----------------------------------------------|
+| `upload: WDGWars sending 1.2 MB`                                   | Sending the file                             |
+| `upload: WDGWars 2/3 sending 18 MB`                                | Sending part 2 of a split upload's 3         |
+| `upload: WDGWars job 42 queued: its import shows on wdgwars.pl`    | Queued; wdgwars.pl shows the import          |
+| `upload: WiGLE sending 655 KB`                                     | Sending the file                             |
+| `upload: WiGLE queued as 20261122-00017; see wigle.net/uploads`    | Queued; `; WiGLE warns: …` follows a warning |
+| `upload: WiGLE failed: …`, `upload: WDGWars failed: …`             | Refused, or not queued                       |
 
 A split upload's last line says how its first part to fail ended, else its last, then how many
 parts went and every job or transaction, so none is lost:
-`upload: WDGWars job 43 imported 2; 3 of 3 uploads sent; jobs 41, 42, 43`. A second `u` while
-one is under way is refused. Quitting while `u` prepares stops the prepare and waits up to 10 s,
-on `upload: stopping…`, for it to delete its files. Quitting abandons an upload still being sent,
-and the site queues nothing; one a site already queued is recorded in the capture.
+
+```text
+upload: WDGWars job 43 queued: its import shows on wdgwars.pl; 3 of 3 uploads sent; jobs 41, 42, 43
+```
+
+A second `u` while one is under way is refused. Quitting while `u` prepares stops the prepare and
+waits up to 10 s, on `upload: stopping…`, for it to delete its files. Quitting abandons an upload
+still being sent, and the site queues nothing; one a site already queued is recorded in the
+capture.
 
 ### Config file
 

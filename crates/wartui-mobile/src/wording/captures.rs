@@ -18,7 +18,6 @@ use std::path::{Path, PathBuf};
 use jiff::civil::DateTime;
 use wartui_app::capture::{Deleted, ExportDone, started};
 use wartui_app::export::ExportError;
-use wartui_app::upload::wdgwars::{CountValue, JobState, Last, Unfollowed, Waited};
 use wartui_app::upload::{
     Missing, Outcome, PartOutcome, Prepare, Prepared, Progress, Refusal, SendError, SiteError,
     SiteRefusal,
@@ -52,6 +51,8 @@ pub const DELETE_WAITING: &str = "a delete is waiting for its answer";
 pub const UPLOAD_RUNNING: &str = "an upload is running";
 /// The notice for a delete refused while a canceled upload still deletes what it built.
 pub const UPLOAD_STOPPING: &str = "the upload is still stopping";
+/// An upload whose sheet was closed ended with no site failed and no capture left.
+pub const UPLOAD_FINISHED: &str = "upload finished";
 /// The notice for a job refused while a share is prepared.
 pub const SHARE_PREPARING: &str = "a share is being prepared";
 /// Why a capture of test data is not uploaded. On a phone only the simulator makes one.
@@ -297,28 +298,34 @@ pub fn unsent(captures: &[PathBuf]) -> String {
     }
 }
 
+/// How an upload ended once its sheet was closed, as a notice: the `failed` sites, each named
+/// once, and the `unsent` captures a stop left. Plain when it finished clean, else a warning.
+#[must_use]
+pub fn upload_ended(failed: &[UploadSite], unsent: &[PathBuf]) -> TextLine {
+    let mut sites: Vec<&str> = failed.iter().map(|&site| site_name(site)).collect();
+    sites.sort_unstable();
+    sites.dedup();
+    let sites = sites.join(" and ");
+    let text = match (sites.is_empty(), unsent.is_empty()) {
+        (true, true) => return TextLine::new(UPLOAD_FINISHED, Tone::Text),
+        (false, true) => format!("upload: {sites} failed"),
+        (true, false) => format!("upload stopped: {}", self::unsent(unsent)),
+        (false, false) => format!("upload: {sites} failed; {}", self::unsent(unsent)),
+    };
+    TextLine::new(text, Tone::Warning)
+}
+
 /// A site's line while an earlier capture is sent.
 #[must_use]
 pub fn waiting(site: UploadSite, bytes: u64) -> String {
     format!("{} waits to send {}", site_name(site), size(bytes))
 }
 
-/// `site`'s line while its upload goes: the part being sent, then a WDGWars job while it is
-/// followed.
+/// `site`'s line while its upload goes: the part being sent.
 #[must_use]
 pub fn progress(site: UploadSite, progress: &Progress) -> String {
     match progress {
         Progress::Part { n, of, bytes } => sending(site, *n, *of, *bytes),
-        Progress::Queued { job } => format!("WDGWars job {job} queued"),
-        Progress::State { job, state } => format!("WDGWars job {job} {}", state_name(*state)),
-        Progress::PollFailed { job, .. } => format!("WDGWars job {job}: poll failed, retrying"),
-    }
-}
-
-const fn state_name(state: JobState) -> &'static str {
-    match state {
-        JobState::Queued => "queued",
-        JobState::Processing => "processing",
     }
 }
 
@@ -336,7 +343,7 @@ pub fn site_error(site: UploadSite, error: &SiteError) -> String {
     let label = site_name(site);
     match error {
         // The answer may be what was lost, so the site may hold the file. A send's failure and a
-        // poll's read alike to the operator, and `wartui_app::upload` logs the client's words.
+        // fetch's read alike to the operator, and `wartui_app::upload` logs the client's words.
         SiteError::Unsent { .. } | SiteError::Unreached { .. } => {
             format!("{label} could not be reached: check the phone's connection")
         }
@@ -369,9 +376,6 @@ pub fn site_error(site: UploadSite, error: &SiteError) -> String {
             };
             format!("{label} named no {what}: {quoted}")
         }
-        SiteError::UnknownState { quoted } => {
-            format!("{label} sent an unknown job status: {quoted}")
-        }
     }
 }
 
@@ -393,25 +397,10 @@ pub fn send_error(site: UploadSite, error: &SendError) -> String {
     }
 }
 
-/// Why a WDGWars job was not followed to its end.
-fn unfollowed(unfollowed: &Unfollowed) -> String {
-    match unfollowed {
-        Unfollowed::Unreadable(error) => site_error(UploadSite::Wdgwars, error),
-        Unfollowed::TimedOut { secs, last: Some(Last::State(state)) } => {
-            format!("still {} after {secs} s", state_name(*state))
-        }
-        // The polls' failure reads apart from a slow import.
-        Unfollowed::TimedOut { secs, last: Some(Last::PollFailed(error)) } => {
-            format!("no answer in {secs} s: {}", site_error(UploadSite::Wdgwars, error))
-        }
-        Unfollowed::TimedOut { secs, last: None } => format!("no answer in {secs} s"),
-    }
-}
-
 /// A site's lines once its upload has ended, each with its tone: a retry is called for when it is
-/// a fault, and a warning stands for an upload that went with something left unknown. An unsplit
-/// upload has one line. A split one has a line per part attempted, `2/3 WDGWars job 42: ...`, so
-/// every job and transaction shows, then `WDGWars 2/3 sent`.
+/// a fault, and a warning stands for an upload that went with its result not recorded. An unsplit
+/// upload has one line. A split one has a line per part attempted,
+/// `2/3 WDGWars job 42 queued: ...`, so every job and transaction shows, then `WDGWars 2/3 sent`.
 #[must_use]
 pub fn outcome(site: UploadSite, outcome: &Outcome) -> Vec<TextLine> {
     let tone = |failed| if failed { Tone::Fault } else { Tone::Ok };
@@ -452,36 +441,15 @@ fn part_outcome(site: UploadSite, outcome: &PartOutcome, tone: Tone) -> TextLine
             }
             TextLine::new(line, tone)
         }
-        PartOutcome::Wdgwars { job, waited, unrecorded, .. } => {
-            let (mut line, tone) = match waited {
-                Waited::Done(counts) if counts.is_empty() => {
-                    (format!("WDGWars job {job}: done, no counts"), tone)
-                }
-                Waited::Done(counts) => {
-                    let counts: Vec<String> = counts
-                        .iter()
-                        .map(|count| format!("{} {}", count.name, count_value(&count.value)))
-                        .collect();
-                    (format!("WDGWars job {job}: {}", counts.join(" ")), tone)
-                }
-                Waited::Unfollowed(why) => (
-                    format!("WDGWars job {job} queued; see wdgwars.pl ({})", unfollowed(why)),
-                    if tone == Tone::Fault { tone } else { Tone::Warning },
-                ),
-                Waited::Failed(message) => (format!("WDGWars job {job} failed: {message}"), tone),
-            };
+        // wartui does not follow the import, so the line says where it shows.
+        PartOutcome::Wdgwars { job, unrecorded } => {
+            let mut line = format!("WDGWars job {job} queued: its import shows on wdgwars.pl");
             if unrecorded.is_some() {
-                line.push_str("; its end not recorded");
+                line.push_str("; result not recorded");
+                return TextLine::new(line, Tone::Warning);
             }
             TextLine::new(line, tone)
         }
-    }
-}
-
-fn count_value(value: &CountValue) -> String {
-    match value {
-        CountValue::Number(n) => thousands(*n),
-        CountValue::Text(text) => text.clone(),
     }
 }
 
@@ -597,7 +565,7 @@ mod tests {
     use wartui_app::upload::testing::{EPOCH_MS, part, prepared};
     use wartui_app::upload::{Missing, Outcome, PartOutcome, Prepare, SiteRefusal, wigle};
     use wartui_core::export::{ExportSummary, KindStats};
-    use wartui_core::store::{UploadRecord, UploadSite};
+    use wartui_core::store::{StoreError, UploadRecord, UploadSite};
 
     use super::*;
 
@@ -774,11 +742,59 @@ mod tests {
     }
 
     #[test]
+    fn upload_words_point_to_site_when_wdgwars_queued_each_part() {
+        let queued = |job| PartOutcome::Wdgwars { job, unrecorded: None };
+        let one = Outcome { parts: 1, attempted: vec![queued(42)] };
+        assert_eq!(
+            outcome(W, &one),
+            [TextLine::new("WDGWars job 42 queued: its import shows on wdgwars.pl", Tone::Ok)]
+        );
+        let unwritten = PartOutcome::Wdgwars { job: 41, unrecorded: Some(StoreError::NotACapture) };
+        let split = Outcome { parts: 2, attempted: vec![unwritten, queued(42)] };
+        assert_eq!(
+            outcome(W, &split),
+            [
+                TextLine::new(
+                    "1/2 WDGWars job 41 queued: its import shows on wdgwars.pl; result not \
+                     recorded",
+                    Tone::Warning
+                ),
+                TextLine::new(
+                    "2/2 WDGWars job 42 queued: its import shows on wdgwars.pl",
+                    Tone::Ok
+                ),
+                TextLine::new("WDGWars 2/2 sent", Tone::Ok),
+            ]
+        );
+    }
+
+    #[test]
     fn upload_words_name_unsent_captures_when_upload_was_stopped() {
         let one = [PathBuf::from("/data/captures/wartui-2026-12-05-14-30-07.db")];
         let two = [one[0].clone(), PathBuf::from("/data/captures/wartui-2026-12-04-09-00-00.db")];
         assert_eq!(unsent(&one), "2026-12-05 14:30 not sent");
         assert_eq!(unsent(&two), "2 captures not sent");
+    }
+
+    #[test]
+    fn upload_words_say_how_upload_ended_when_its_sheet_was_closed() {
+        let two = [
+            PathBuf::from("/data/captures/wartui-2026-12-05-14-30-07.db"),
+            PathBuf::from("/data/captures/wartui-2026-12-04-09-00-00.db"),
+        ];
+        assert_eq!(upload_ended(&[], &[]), TextLine::new("upload finished", Tone::Text));
+        assert_eq!(
+            upload_ended(&[G, G], &[]),
+            TextLine::new("upload: WiGLE failed", Tone::Warning)
+        );
+        assert_eq!(
+            upload_ended(&[], &two),
+            TextLine::new("upload stopped: 2 captures not sent", Tone::Warning)
+        );
+        assert_eq!(
+            upload_ended(&[G, W], &two),
+            TextLine::new("upload: WDGWars and WiGLE failed; 2 captures not sent", Tone::Warning)
+        );
     }
 
     #[test]

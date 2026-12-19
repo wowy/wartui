@@ -42,7 +42,6 @@ use ratatui::text::Line;
 use ratatui::widgets::{Block, Clear, Paragraph};
 use wartui_app::export::NodeNames;
 use wartui_app::settings::Settings;
-use wartui_app::upload::wdgwars::{Count, Waited};
 use wartui_app::upload::{
     Consent, Endpoints, Options, Outcome, PartOutcome, Prepare, Progress, Refusal, SendError,
     involved, prepare, upload, wigle,
@@ -52,9 +51,8 @@ use wartui_core::store::UploadSite;
 use super::centered_rect;
 use crate::config;
 use crate::upload::text::{
-    Site, brief, count_value, describe, end_unrecorded_text, names, queued_unrecorded_text,
-    refusal_text, send_error_text, sent_text, site_error_text, site_refusal_text, size, state_name,
-    unfollowed_text,
+    Site, WDGWARS_IMPORT, brief, describe, names, queued_unrecorded_text, refusal_text,
+    send_error_text, sent_text, site_refusal_text, size,
 };
 
 /// Where `u` uploads to: this run's capture, the sites, and where its parts are built.
@@ -392,8 +390,7 @@ fn nothing_to_send(outcomes: &[(UploadSite, Prepare)]) -> Option<String> {
     }
 }
 
-/// `site`'s footer line while its upload goes: the part being sent, then a WDGWars job while it
-/// is followed.
+/// `site`'s footer line while its upload goes: the part being sent.
 fn progress_line(site: UploadSite, progress: &Progress) -> String {
     match progress {
         Progress::Part { n, of, bytes } if *of > 1 => {
@@ -402,14 +399,6 @@ fn progress_line(site: UploadSite, progress: &Progress) -> String {
         Progress::Part { bytes, .. } => {
             format!("upload: {} sending {}", site.label(), size(*bytes))
         }
-        Progress::Queued { job } => format!("upload: WDGWars job {job} queued"),
-        Progress::State { job, state } => {
-            format!("upload: WDGWars job {job} {}", state_name(*state))
-        }
-        Progress::PollFailed { job, error } => format!(
-            "upload: WDGWars job {job}: asking after it failed ({}); trying again",
-            site_error_text(UploadSite::Wdgwars, error)
-        ),
     }
 }
 
@@ -454,22 +443,16 @@ fn part_line(site: UploadSite, outcome: &PartOutcome, db: &Path) -> String {
             if let Some(error) = unrecorded {
                 line.push_str(&format!(
                     "; {}",
-                    queued_unrecorded_text(&queued.trans_id, error, db)
+                    queued_unrecorded_text(site, &queued.trans_id, error, db)
                 ));
             }
             line
         }
-        PartOutcome::Wdgwars { job, waited, unrecorded, .. } => {
-            let mut line = match waited {
-                Waited::Done(counts) => done_line(*job, counts),
-                Waited::Unfollowed(reason) => format!(
-                    "upload: WDGWars job {job} queued; check wdgwars.pl for the result ({})",
-                    unfollowed_text(reason)
-                ),
-                Waited::Failed(message) => format!("upload: WDGWars job {job} failed: {message}"),
-            };
+        PartOutcome::Wdgwars { job, unrecorded } => {
+            let mut line = format!("upload: WDGWars job {job} queued: {WDGWARS_IMPORT}");
             if let Some(error) = unrecorded {
-                line.push_str(&format!("; {}", end_unrecorded_text(*job, error, db)));
+                let unrecorded = queued_unrecorded_text(site, &job.to_string(), error, db);
+                line.push_str(&format!("; {unrecorded}"));
             }
             line
         }
@@ -483,18 +466,6 @@ fn queued_line(queued: &wigle::Queued) -> String {
         line.push_str(&format!("; WiGLE warns: {warning}"));
     }
     line
-}
-
-/// A finished job's counts on one line.
-fn done_line(job: u64, counts: &[Count]) -> String {
-    let counts: Vec<String> = counts
-        .iter()
-        .map(|count| format!("{} {}", count.name, count_value(&count.value)))
-        .collect();
-    if counts.is_empty() {
-        return format!("upload: WDGWars job {job} done; WDGWars sent no counts");
-    }
-    format!("upload: WDGWars job {job} {}", counts.join("  "))
 }
 
 /// A confirm titled `title`, centered like settings and sized to its text: the upload's, the
@@ -720,27 +691,22 @@ mod tests {
     }
 
     #[test]
-    fn upload_footer_shows_job_result_when_import_done() {
+    fn upload_footer_shows_job_queued_when_wdgwars_takes_it() {
         let dir = tempfile::tempdir().unwrap();
-        let (base, server) = wartui_app::upload::testing::serve_sequence(&[
-            ("202 Accepted", r#"{"ok":true,"job_id":42}"#),
-            (
-                "200 OK",
-                r#"{"ok":true,"job_id":42,"status":"done","result":{"imported":1200,"captured":17}}"#,
-            ),
-        ]);
+        // A second request, such as a poll of the job, fails the join.
+        let (base, server) =
+            wartui_app::upload::testing::serve_once("202 Accepted", r#"{"ok":true,"job_id":42}"#);
         let snapshot = busy();
         let mut ui = uploading(two_rows(&dir), base);
         press_u(&mut ui, &snapshot);
         poll_until(&mut ui, &snapshot, 10, |ui| ui.upload().confirming());
         press_y(&mut ui, &snapshot);
         assert!(has_line(&ui, "upload: WDGWars sending "), "{:?}", ui.upload());
-        // Through `wait`'s first poll, two seconds in.
-        poll_until(&mut ui, &snapshot, 20, |ui| has_line(ui, "upload: WDGWars job 42 imported"));
+        poll_until(&mut ui, &snapshot, 10, |ui| has_line(ui, "upload: WDGWars job 42 queued"));
 
         let rendered = rendered(&mut ui, &snapshot, 200, 40);
         assert!(
-            rendered.contains("upload: WDGWars job 42 imported 1,200  captured 17"),
+            rendered.contains("upload: WDGWars job 42 queued: its import shows on wdgwars.pl"),
             "{rendered}"
         );
         server.join().unwrap();
@@ -749,10 +715,8 @@ mod tests {
     #[test]
     fn upload_footer_shows_line_per_site_when_both_sent() {
         let dir = tempfile::tempdir().unwrap();
-        let (wdgwars_base, wdgwars) = wartui_app::upload::testing::serve_sequence(&[
-            ("202 Accepted", r#"{"ok":true,"job_id":42}"#),
-            ("200 OK", r#"{"ok":true,"job_id":42,"status":"done","result":{"imported":2}}"#),
-        ]);
+        let (wdgwars_base, wdgwars) =
+            wartui_app::upload::testing::serve_once("202 Accepted", r#"{"ok":true,"job_id":42}"#);
         let (wigle_base, wigle) = wartui_app::upload::testing::serve_once(
             "200 OK",
             r#"{"success":true,"warning":"duplicate file",
@@ -766,13 +730,13 @@ mod tests {
         assert!(has_line(&ui, "upload: WDGWars sending "), "{:?}", ui.upload());
         assert!(has_line(&ui, "upload: WiGLE sending "), "{:?}", ui.upload());
         poll_until(&mut ui, &snapshot, 20, |ui| {
-            has_line(ui, "upload: WDGWars job 42 imported") && has_line(ui, "upload: WiGLE queued")
+            has_line(ui, "upload: WDGWars job 42 queued") && has_line(ui, "upload: WiGLE queued")
         });
 
         assert_eq!(
             ui.upload().status_lines(),
             [
-                "upload: WDGWars job 42 imported 2",
+                "upload: WDGWars job 42 queued: its import shows on wdgwars.pl",
                 "upload: WiGLE queued as 20261122-00017; see wigle.net/uploads; WiGLE warns: \
                  duplicate file",
             ]
@@ -822,7 +786,8 @@ mod tests {
         let snapshot = busy();
         let mut ui = idle();
         let upload = ui.upload_mut();
-        upload.wdgwars = Some("upload: WDGWars job 42 queued".to_owned());
+        upload.wdgwars =
+            Some("upload: WDGWars job 42 queued: its import shows on wdgwars.pl".to_owned());
         upload.wigle =
             Some("upload: WiGLE queued as 20261122-00017; see wigle.net/uploads".to_owned());
 
@@ -855,42 +820,21 @@ mod tests {
     #[test]
     fn upload_footer_names_every_job_when_split() {
         let db = Path::new("/tmp/a.db");
-        let done = |job: u64, counts: Vec<Count>| PartOutcome::Wdgwars {
-            job,
-            url: String::new(),
-            waited: Waited::Done(counts),
-            unrecorded: None,
-        };
-        let imported = || Count {
-            name: "imported".to_owned(),
-            value: wartui_app::upload::wdgwars::CountValue::Number(2),
-        };
-        let every = Outcome {
-            parts: 3,
-            attempted: vec![
-                done(41, vec![imported()]),
-                done(42, vec![]),
-                done(43, vec![imported()]),
-            ],
-        };
+        let queued = |job: u64| PartOutcome::Wdgwars { job, unrecorded: None };
+        let every = Outcome { parts: 3, attempted: vec![queued(41), queued(42), queued(43)] };
         assert_eq!(
             outcome_line(UploadSite::Wdgwars, &every, db),
-            "upload: WDGWars job 43 imported 2; 3 of 3 uploads sent; jobs 41, 42, 43"
+            "upload: WDGWars job 43 queued: its import shows on wdgwars.pl; 3 of 3 uploads sent; \
+             jobs 41, 42, 43"
         );
-        // The first part to call for a retry tells how it ended, though later parts went.
-        let unrecorded = PartOutcome::Wdgwars {
-            job: 41,
-            url: String::new(),
-            waited: Waited::Done(Vec::new()),
-            unrecorded: Some(wartui_core::store::StoreError::NotACapture),
-        };
-        let earlier =
-            Outcome { parts: 3, attempted: vec![unrecorded, done(42, vec![]), done(43, vec![])] };
-        let line = outcome_line(UploadSite::Wdgwars, &earlier, db);
+        // The first part to call for a retry tells how it ended, though an earlier part went.
+        let failed =
+            PartOutcome::SendFailed(SendError::Site(wartui_app::upload::SiteError::TooLarge));
+        let part_way = Outcome { parts: 3, attempted: vec![queued(41), failed] };
         assert_eq!(
-            line,
-            "upload: WDGWars job 41 done; WDGWars sent no counts; how job 41 ended could not be \
-             recorded; 3 of 3 uploads sent; jobs 41, 42, 43"
+            outcome_line(UploadSite::Wdgwars, &part_way, db),
+            "upload: WDGWars failed: WDGWars refused the upload as too large; 1 of 3 uploads \
+             sent; job 41"
         );
     }
 

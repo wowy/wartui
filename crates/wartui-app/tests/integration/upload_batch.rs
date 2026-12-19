@@ -9,8 +9,10 @@ use wartui_app::settings::ApiKeys;
 use wartui_app::upload::batch::{
     Batch, Ended, PrepareJob, Report, Reported, Request, SendJob, SendState, Stage, all_new_summary,
 };
-use wartui_app::upload::testing::{EPOCH_MS, dated_capture, serve_once, serve_sequence, sighting};
-use wartui_app::upload::{Endpoints, Prepare, Progress, Refusal};
+use wartui_app::upload::testing::{
+    EPOCH_MS, dated_capture, serve_once, serve_sequence_held, sighting,
+};
+use wartui_app::upload::{Endpoints, Prepare, Refusal};
 use wartui_core::record::Record;
 use wartui_core::store::{CaptureInfo, Store, StoreConfig, UploadSite};
 
@@ -233,11 +235,10 @@ fn upload_batch_stops_before_next_capture_when_stopped() {
     let tmp = tempfile::tempdir().unwrap();
     let newer = dated_capture(tmp.path(), "2026-05-02-18-00-00", two_rows(), false);
     let older = dated_capture(tmp.path(), "2026-05-01-18-00-00", two_rows(), false);
-    // Only the first capture's job; a send of the second would find nothing listening.
-    let (base, server) = serve_sequence(&[
-        ("202 Accepted", r#"{"ok":true,"job_id":42}"#),
-        ("200 OK", r#"{"ok":true,"job_id":42,"status":"done","result":{"imported":2}}"#),
-    ]);
+    // Only the first capture's job, its answer held until the stop; a send of the second would
+    // fail the join.
+    let (base, held, server) =
+        serve_sequence_held(&[("202 Accepted", r#"{"ok":true,"job_id":42}"#)], 0);
     let mut batch = batch(&base, NOWHERE);
     let (tx, rx) = channel();
     let all_new = request(vec![newer, older.clone()], keys("secret", "", ""), true);
@@ -245,12 +246,10 @@ fn upload_batch_stops_before_next_capture_when_stopped() {
     pump_until(&mut batch, &tx, &rx, 10, confirming);
     run_send(batch.confirm(ticket(&batch)).expect("the confirm on show"), &tx);
 
-    // The first job is followed for two seconds before its first poll.
-    pump_until(&mut batch, &tx, &rx, 10, |batch| {
-        let Stage::Sending { sends, .. } = batch.stage() else { return false };
-        matches!(sends[0].state, SendState::Going(Progress::Queued { job: 42 }))
-    });
+    // The first capture's part is at the site.
+    held.arrived.recv_timeout(Duration::from_secs(10)).unwrap();
     batch.stop();
+    drop(held.release);
     let finished = pump_until(&mut batch, &tx, &rx, 20, ended);
 
     let expected = Reported::Finished { failed: Vec::new(), unsent: vec![older.clone()] };

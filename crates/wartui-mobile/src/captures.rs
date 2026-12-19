@@ -16,6 +16,11 @@
 //! **An upload's model is worded from the batch's stage** ([`upload_job`]), as the Pager's upload
 //! page is (`crates/wartui-pager/src/upload.rs`): the stage machine is
 //! `wartui_app::upload::batch`'s, and this crate only says where it stands.
+//!
+//! **An upload's sheet stays up until the upload ends.** A send ends once each site has queued its
+//! last part, since neither site's import is followed, so the wait is the uplink's. Until the batch
+//! ends, other jobs and deletes stay refused, since the send writes each capture's upload record.
+//! An upload that ends with its sheet down says how it ended on a notice.
 
 use std::path::Path;
 
