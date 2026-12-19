@@ -116,7 +116,8 @@ pub use node::NodeState;
 pub use scan::{BLUETOOTH_RETAKE, BLUETOOTH_WAIT_LIMIT, FIX_WAIT};
 pub use snapshot::{
     BridgeStatus, Counters, NO_CARRIER, NodeView, PlatformView, PowerAnswer, SdAnswer, Snapshot,
-    SourceView, TailEntry, board_text, nodes_restarted_text, power_cycled_text, sd_formatted_text,
+    SourceView, TailEntry, WifiBandEstimates, board_text, nodes_restarted_text, power_cycled_text,
+    sd_formatted_text,
 };
 
 pub(crate) use node::supply_dropped_from;
@@ -131,6 +132,7 @@ use crate::record::{
 };
 use crate::space::RESERVE;
 use crate::ubx;
+use crate::wifi_band::{WifiBand, wifi_band};
 use rx::FromNode;
 use scan::{HandOver, Startup};
 use source::HostSource;
@@ -157,6 +159,9 @@ pub struct FleetEngine {
     counters: Counters,
     tail: VecDeque<TailEntry>,
     unique_wifi: Distinct,
+    unique_wifi_2_4: Distinct,
+    unique_wifi_5: Distinct,
+    unique_wifi_6: Distinct,
     unique_ble: Distinct,
     /// Wi-Fi sightings recorded per entry of [`SCAN_CHANNELS`], indexed like the table, for the
     /// view's channel histogram. Index 13 (channel 14) is never dealt, so it stays 0.
@@ -281,6 +286,9 @@ impl FleetEngine {
             counters: Counters::default(),
             tail: VecDeque::new(),
             unique_wifi: Distinct::new(),
+            unique_wifi_2_4: Distinct::new(),
+            unique_wifi_5: Distinct::new(),
+            unique_wifi_6: Distinct::new(),
             unique_ble: Distinct::new(),
             wifi_by_channel: [0; NUM_SCAN_CHANNELS as usize],
             bridge_status: None,
@@ -316,6 +324,15 @@ impl FleetEngine {
             sources: source::host_sources(&config.sources),
             hand_over: source::hand_over(&config),
             config,
+        }
+    }
+
+    fn note_wifi_band(&mut self, bssid: &Mac, freq_mhz: Option<i64>) {
+        match wifi_band(freq_mhz) {
+            Some(WifiBand::Ghz2_4) => self.unique_wifi_2_4.insert(bssid),
+            Some(WifiBand::Ghz5) => self.unique_wifi_5.insert(bssid),
+            Some(WifiBand::Ghz6) => self.unique_wifi_6.insert(bssid),
+            None => {}
         }
     }
 

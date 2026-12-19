@@ -50,8 +50,8 @@ use wartui_app::session::HostBuild;
 use wartui_app::settings::form::Row;
 use wartui_app::update::release::Releases;
 use wartui_app::upload::Endpoints;
-use wartui_app::view::ChannelBar;
 use wartui_app::view::PairingShown;
+use wartui_app::view::{ChannelBar, WifiBandTotals};
 use wartui_bridge::pipe;
 #[cfg(feature = "testing")]
 use wartui_bridge::sim::SimTransport;
@@ -836,6 +836,9 @@ pub struct ScanModel {
     pub elapsed_s: Option<u64>,
     /// Distinct Wi-Fi access points, estimated. The phone draws the `~`.
     pub unique_wifi: u64,
+    /// Distinct Wi-Fi access points per band, estimated; an AP heard on several bands counts in
+    /// each. The phone draws the `~`.
+    pub unique_wifi_by_band: WifiBandTotals,
     /// Distinct Bluetooth advertisers, estimated.
     pub unique_bluetooth: u64,
     /// Wi-Fi sightings recorded.

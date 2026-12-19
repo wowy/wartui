@@ -241,6 +241,7 @@ impl FleetEngine {
             Sighting::Wifi { bssid, ssid, security, channel, freq_mhz, rssi, rcoi, .. } => {
                 self.counters.wifi_observations += 1;
                 self.unique_wifi.insert(&bssid);
+                self.note_wifi_band(&bssid, Some(i64::from(freq_mhz)));
                 if let Some(i) = scan_index(freq_mhz) {
                     self.wifi_by_channel[i] += 1;
                 }

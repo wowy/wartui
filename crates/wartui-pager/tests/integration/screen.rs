@@ -16,7 +16,7 @@ use wartui_app::settings::{
 };
 use wartui_app::view::{
     Augmentation, FixShown, HostShown, HostView, LinkView, NodeStatus, Planning, RateShown,
-    ReceiverStatus, ReceiverSummary, ScanShown, Severity, View, approx,
+    ReceiverStatus, ReceiverSummary, ScanShown, Severity, View, WifiBandTotals, approx,
 };
 use wartui_core::engine::StopReason;
 use wartui_core::space::RESERVE;
@@ -52,6 +52,20 @@ fn texts(frame: &Frame) -> Vec<&str> {
         .iter()
         .filter_map(|item| match item {
             Item::Text { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Every text box whose text is `shown`, as (x, y, width, height, color, size).
+fn text_boxes(frame: &Frame, shown: &str) -> Vec<(i32, i32, i32, i32, Color, u8)> {
+    frame
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Text { x, y, w, h, text, color, size } if text == shown => {
+                Some((*x, *y, *w, *h, *color, *size))
+            }
             _ => None,
         })
         .collect()
@@ -334,6 +348,110 @@ fn screen_shows_unique_wifi_in_largest_size_when_fleet_is_up() {
             if let Item::Text { text, size, .. } = item {
                 assert!(*size < Fonts::BIG || *text == count, "{item:?}");
             }
+        }
+    }
+}
+
+#[test]
+fn screen_lists_wifi_band_estimates_in_band_order_when_counts_are_zero_or_typical() {
+    let mut view = view(&fleet_of(14, NodeBoard::Carrier14));
+    for (bands, counts) in [
+        (WifiBandTotals::default(), ["~0", "~0", "~0"]),
+        (WifiBandTotals { ghz2_4: 9_840, ghz5: 5_920, ghz6: 840 }, ["~9840", "~5920", "~840"]),
+    ] {
+        view.totals.wifi_by_band = bands;
+        let frame = drawn(Screen::Fleet { selected: 0 }, &view);
+        let labels: Vec<_> =
+            texts(&frame).into_iter().filter(|text| ["2.4G", "5G", "6G"].contains(text)).collect();
+        assert_eq!(labels, ["2.4G", "5G", "6G"]);
+        let mut previous_bottom = 0;
+        for (label, count) in [("2.4G", counts[0]), ("5G", counts[1]), ("6G", counts[2])] {
+            let label_box = text_boxes(&frame, label).into_iter().next().expect(label);
+            let count_box = text_boxes(&frame, count)
+                .into_iter()
+                .find(|(_, y, ..)| *y == label_box.1)
+                .expect(count);
+            assert_eq!(label_box.4, palette::WIFI_BAND);
+            assert_eq!(label_box.5, Fonts::SMALL);
+            assert_eq!(count_box.4, palette::TEXT);
+            assert_eq!(count_box.5, Fonts::SMALL);
+            assert_eq!(count_box.1, label_box.1);
+            assert!(label_box.0 + label_box.2 <= count_box.0, "{label_box:?} {count_box:?}");
+            assert!(label_box.1 >= previous_bottom, "{label_box:?} after {previous_bottom}");
+            previous_bottom = label_box.1 + label_box.3;
+        }
+        assert!(texts(&frame).contains(&"N14"), "the node strip remains visible");
+    }
+}
+
+#[test]
+fn screen_keeps_wifi_band_counts_clear_of_other_counters_when_counts_are_maximum() {
+    let view = longest_view();
+    let frame = drawn(Screen::Fleet { selected: 0 }, &view);
+    let maximum = format!("~{}", approx(u64::MAX));
+    let wifi_box = frame
+        .items
+        .iter()
+        .find_map(|item| match item {
+            Item::Text { x, y, w, h, text, color, size }
+                if text == &maximum && *size == Fonts::BIG && *color == palette::TEXT =>
+            {
+                Some((*x, *y, *w, *h))
+            }
+            _ => None,
+        })
+        .expect("the overall count stays large");
+    let ble_count = format!("~{} BLE", approx(u64::MAX));
+    let ble_box = frame
+        .items
+        .iter()
+        .find_map(|item| match item {
+            Item::Text { x, y, w, h, text, .. } if text == &ble_count => Some((*x, *y, *w, *h)),
+            _ => None,
+        })
+        .expect("the Bluetooth count remains visible");
+    let aps = text_boxes(&frame, "unique APs").into_iter().next().expect("the AP count's label");
+    let aps_box = (aps.0, aps.1, aps.2, aps.3);
+    let node_box = text_boxes(&frame, "N14").into_iter().next().expect("the node strip");
+    // The header's rule is the topmost line across the whole screen.
+    let header_rule = frame
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Line { x0: 0, y0, x1, y1, .. } if *x1 == WIDTH - 1 && y0 == y1 => Some(*y0),
+            _ => None,
+        })
+        .min()
+        .expect("the header's rule");
+    let mut band_boxes = Vec::new();
+    for (label, count) in ["2.4G", "5G", "6G"].into_iter().zip([maximum.as_str(); 3]) {
+        let label_box = text_boxes(&frame, label).into_iter().next().expect(label);
+        let count_box = text_boxes(&frame, count)
+            .into_iter()
+            .find(|(_, y, ..)| *y == label_box.1)
+            .expect(count);
+        assert!(label_box.0 + label_box.2 <= count_box.0, "{label_box:?} {count_box:?}");
+        assert!(label_box.0 >= 0 && count_box.0 + count_box.2 <= WIDTH);
+        assert!(label_box.1 + label_box.3 <= node_box.1, "band stack overlaps the node strip");
+        assert!(label_box.1 > header_rule, "band stack overlaps the header");
+        band_boxes.extend([label_box, count_box]);
+    }
+    let overlaps = |a: (i32, i32, i32, i32), b: (i32, i32, i32, i32)| {
+        a.0 < b.0 + b.2 && b.0 < a.0 + a.2 && a.1 < b.1 + b.3 && b.1 < a.1 + a.3
+    };
+    let existing = [wifi_box, aps_box, ble_box, (node_box.0, node_box.1, node_box.2, node_box.3)];
+    for (index, band_box) in band_boxes.iter().enumerate() {
+        for existing_box in existing {
+            assert!(!overlaps((band_box.0, band_box.1, band_box.2, band_box.3), existing_box,));
+        }
+        for other in band_boxes.iter().skip(index + 1) {
+            assert!(
+                !overlaps(
+                    (band_box.0, band_box.1, band_box.2, band_box.3),
+                    (other.0, other.1, other.2, other.3),
+                ),
+                "{band_box:?} overlaps {other:?}"
+            );
         }
     }
 }
@@ -1035,10 +1153,38 @@ fn screen_keeps_cursor_row_on_screen_when_settings_scroll() {
 fn screen_shows_fix_wait_box_when_scan_awaits_fix() {
     let view =
         View { awaiting_fix: true, ..view(&fleet_of(7, wartui_proto::bus::NodeBoard::Carrier14)) };
-    let shown = joined(&drawn(Screen::Fleet { selected: 0 }, &view));
+    let frame = drawn(Screen::Fleet { selected: 0 }, &view);
+    let shown = joined(&frame);
     assert!(shown.contains("waiting for a GPS fix"), "{shown}");
     assert!(shown.contains("gps: off"), "{shown}");
     assert!(shown.contains("A start without a fix  B menu"), "{shown}");
+    let band =
+        text_boxes(&frame, "2.4G").into_iter().next().expect("band labels under the overlay");
+    let band_at = frame
+        .items
+        .iter()
+        .position(|item| matches!(item, Item::Text { text, .. } if text == "2.4G"))
+        .expect("the band stack");
+    let node_at = frame
+        .items
+        .iter()
+        .position(|item| matches!(item, Item::Text { text, .. } if text == "N7"))
+        .expect("the node strip");
+    let overlay_at = frame
+        .items
+        .iter()
+        .position(|item| match item {
+            Item::Fill { x, y, w, h, color } => {
+                *color == Color::BLACK
+                    && *x <= band.0
+                    && *y <= band.1
+                    && band.0 + band.2 <= x + w
+                    && band.1 + band.3 <= y + h
+            }
+            _ => false,
+        })
+        .expect("the black GPS-wait overlay covers the band stack");
+    assert!(band_at < overlay_at && node_at < overlay_at);
 }
 
 #[test]

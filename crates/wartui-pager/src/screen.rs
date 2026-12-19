@@ -71,6 +71,8 @@ pub mod palette {
     pub const DIM: Color = Color::rgb(0x50, 0x50, 0x50);
     /// A cell's label.
     pub const ON_CELL: Color = Color::BLACK;
+    /// Wi-Fi band labels beside the unique AP count.
+    pub const WIFI_BAND: Color = Color::rgb(0x74, 0xD5, 0xCF);
     /// Nothing to do.
     pub const OK: Color = Color::rgb(0xA4, 0xF0, 0x9C);
     /// Worth knowing, needing nothing.
@@ -1262,8 +1264,9 @@ const BLE_DROP: i32 = 44;
 const STRIP_DROP: i32 = -9;
 
 /// The fleet: a header line, the link line on the left and the host's temperature and battery on
-/// the right; the unique AP count, big, and the Bluetooth count beside it; a strip of a cell per
-/// slot; the problem line; and the notice, or else the most urgent fault, or else the first note.
+/// the right; the unique AP count, big, and the Bluetooth count beside it; the Wi-Fi band
+/// estimates, small, at the right edge just above the strip; a strip of a cell per slot; the
+/// problem line; and the notice, or else the most urgent fault, or else the first note.
 /// While the scan waits for a fix, a box under the header says so. A host reading that is not
 /// known draws nothing.
 fn fleet(canvas: &mut Canvas<'_>, view: &View, selected: Option<u8>, notice: Option<&str>) {
@@ -1297,6 +1300,7 @@ fn fleet(canvas: &mut Canvas<'_>, view: &View, selected: Option<u8>, notice: Opt
     canvas.text(label_x, counts_y + BLE_DROP, room, &ble, palette::TEXT, Fonts::TITLE);
 
     let strip = counts_y + canvas.fonts.line(Fonts::BIG) + STRIP_DROP;
+    band_stack(canvas, view, strip);
     let left = (WIDTH - CELL_PITCH * i32::from(GRID_COLUMNS)) / 2;
     for slot in 0..BUSES * GRID_COLUMNS {
         let (row, col) = (i32::from(slot / GRID_COLUMNS), i32::from(slot % GRID_COLUMNS));
@@ -1323,6 +1327,33 @@ fn fleet(canvas: &mut Canvas<'_>, view: &View, selected: Option<u8>, notice: Opt
             canvas.text(MARGIN, y, WIDTH - 2 * MARGIN, notice, palette::NOTICE, Fonts::SMALL);
         }
         None => footer_line(canvas, view),
+    }
+}
+
+/// Three measured, right-aligned Wi-Fi band estimates above the node strip. They fill the room
+/// right of the Bluetooth count, so the big counts keep their place and size.
+fn band_stack(canvas: &mut Canvas<'_>, view: &View, strip: i32) {
+    let rows = [
+        ("2.4G", format!("~{}", approx(view.totals.wifi_by_band.ghz2_4))),
+        ("5G", format!("~{}", approx(view.totals.wifi_by_band.ghz5))),
+        ("6G", format!("~{}", approx(view.totals.wifi_by_band.ghz6))),
+    ];
+    let label_width =
+        rows.iter().map(|(label, _)| canvas.fonts.width(label, Fonts::SMALL)).max().unwrap_or(0);
+    let count_width =
+        rows.iter().map(|(_, count)| canvas.fonts.width(count, Fonts::SMALL)).max().unwrap_or(0);
+    let gap = canvas.fonts.width("  ", Fonts::SMALL);
+    let count_x = WIDTH - MARGIN - count_width;
+    let label_x = count_x - gap - label_width;
+    let small = canvas.fonts.line(Fonts::SMALL);
+    let row_gap = 2;
+    let row_height = small + row_gap;
+    let mut y = strip - 3 * small - 2 * row_gap;
+    for (label, count) in &rows {
+        canvas.text(label_x, y, label_width, label, palette::WIFI_BAND, Fonts::SMALL);
+        let width = canvas.fonts.width(count, Fonts::SMALL);
+        canvas.text(count_x + count_width - width, y, width, count, palette::TEXT, Fonts::SMALL);
+        y += row_height;
     }
 }
 

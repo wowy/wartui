@@ -15,7 +15,7 @@ use wartui_bridge::ble::Advertiser;
 use wartui_bridge::{BridgeCore, BridgeInfo, TransportError, reasons};
 use wartui_core::engine::{
     BridgeStatus, Counters, NodeState, NodeView, Now, Snapshot, SourceView, StoreStats,
-    WriteFailure,
+    WifiBandEstimates, WriteFailure,
 };
 use wartui_core::gps::{GpsCounters, GpsStatus, GpsView};
 use wartui_core::health::Health;
@@ -203,6 +203,7 @@ pub fn running(board: NodeBoard) -> Snapshot {
         host_behind: 0,
         tail: Vec::new(),
         unique_wifi_aps: 0,
+        unique_wifi_aps_by_band: WifiBandEstimates::default(),
         unique_ble_aps: 0,
         wifi_by_channel: [0; NUM_SCAN_CHANNELS as usize],
         counters: Counters::default(),
@@ -264,6 +265,11 @@ pub fn fleet_of(n: u8, board: NodeBoard) -> Snapshot {
         },
         store: StoreStats { written: sightings, ..StoreStats::default() },
         unique_wifi_aps: sightings / 7,
+        unique_wifi_aps_by_band: WifiBandEstimates {
+            ghz2_4: sightings / 12,
+            ghz5: sightings / 20,
+            ghz6: sightings / 138,
+        },
         unique_ble_aps: sightings / 20,
         nodes,
         ..running(board)
@@ -320,6 +326,11 @@ pub fn longest() -> Snapshot {
             failure: Some(WriteFailure::Full),
         },
         unique_wifi_aps: u64::MAX,
+        unique_wifi_aps_by_band: WifiBandEstimates {
+            ghz2_4: u64::MAX,
+            ghz5: u64::MAX,
+            ghz6: u64::MAX,
+        },
         unique_ble_aps: u64::MAX,
         unreachable: ChannelSet::from_run(IndexRun::new(0, 41)),
         scan: Some(ScanMode::WifiBluetooth),

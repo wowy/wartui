@@ -77,7 +77,9 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   running Bluetooth source the run's Bluetooth (`engine/scan.rs`). `engine/deaf.rs` judges each
   node's channels from its `Listen` records and asks once per run for the power-cycle of a node
   deaf on one; `store` keeps each verdict as a `deaf_pair` row and each power-cycle the bridge
-  answers as a `power_cycle` row.
+  answers as a `power_cycle` row. `wifi_band` shares export's frequency ranges; the engine keeps
+  fixed-memory approximate distinct-BSSID estimates per recognized band for each session, counting
+  the sightings the overall estimate counts.
 - **`crates/wartui-app`** — the headless app layer a phone binds to, and the TUI too: `settings`
   (the schema of `wartui.toml` and its rules, the `SettingsStore` seam, `Split`, which keeps the API
   keys in a `SecretStore`, `Settings`, the one path that saves them, with a capture running or none,
@@ -98,7 +100,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   snapshot, decided once as plain data: the faults and their order, an incompatible bridge first,
   the notes, a bridge a minor apart among them, each node's state, the planner, the receiver and a
   phone's location feed, each host source's state and counts by its kind and radio, never its
-  own name, the settings in force and the bridge's answers to a power-cycle and a
+  own name, the overall and per-band Wi-Fi estimates and the Bluetooth estimate, the settings in
+  force and the bridge's answers to a power-cycle and a
   format; beside it `receiver_rate`, the receiver's fix rate for the TUI's and the Pager's GPS
   screens) and `export` (a capture written as a
   WiGLE CSV, and what a report calls its nodes) and
