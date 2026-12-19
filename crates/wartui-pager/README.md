@@ -31,7 +31,13 @@ tools/pager/package.sh target/mipsel-unknown-linux-musl/release/wartui-pager dis
 ```
 
 `package.sh` names the tarball for `WARTUI_RELEASE_TAG` when it is set, else for `git describe`
-against the last release, so it needs the tags (`git fetch --tags`).
+against the last release, so it needs the tags (`git fetch --tags`). It writes the payload's
+`licenses.txt`: `licenses.txt` here, kept by hand, then the notices of the Rust crates the binary
+links, which cargo-about 0.9.3 generates. Packaging fails without it:
+
+```sh
+cargo install --locked --features cli cargo-about@0.9.3
+```
 
 ## Where things live
 
@@ -45,6 +51,7 @@ against the last release, so it needs the tags (`git fetch --tags`).
 | The WDGWars territories | `/root/.local/state/wartui/territories.db`, a cache ([§ "WDGWars territories"](#wdgwars-territories)) |
 | The saved streets | `/root/.local/state/wartui/streets/`, a cache ([§ "Streets"](#streets)) |
 | The streets kept for offline use | `/root/.local/state/wartui/streets/kept/<n>/`, an area each ([§ "Keep for offline"](#keep-for-offline)) |
+| The open-source licenses | `/root/payloads/user/reconnaissance/wartui/licenses.txt`, shown by Settings on Home's last row |
 
 ## Running it
 
@@ -106,6 +113,8 @@ The choice is not kept, since the device keeps no scan mode, so Home opens on St
 | Kept areas | up and down: pick an area | remove the pick, after a confirm; nothing while a keep runs or before the areas are read | Keep for offline, read afresh |
 | Settings | up and down: row; left and right: change | apply and save | capture menu, nothing applied |
 | Settings, from Home | up and down: row; left and right: change | apply and save, Home | Home, nothing applied |
+| Settings, from Home, on Open-source licenses | up and down: row | the licenses page | Home, nothing applied |
+| Open-source licenses | up and down: scroll a line; left and right: a page | Settings, as it was | as A |
 | Faults and notes | up and down: scroll | nothing | capture menu |
 | Stop confirm | nothing | stop | capture menu |
 | Summary | nothing | Captures | Home |
@@ -142,7 +151,9 @@ as the file has them, with the Pager's own rows first: `screen` ("The screen" be
 ("WDGWars territories" below), `streets` ("Streets" below), `keep radius` ("Keep for offline"
 below), `saved streets` ("Streets" below) and `Pager Wi-Fi` ("Pager Wi-Fi" below).
 A row with nothing to change says why, in the terminal's words. Home's Settings opens with no
-capture running, and holds only the Pager's own rows:
+capture running, and holds only the Pager's own rows, then Open-source licenses, a page of the
+payload's `licenses.txt`: the font's, the map data's and the Rust crates' licenses. A file missing
+from the payload says to install the payload again.
 
 | Rows | Changed on |
 |---|---|
@@ -270,7 +281,8 @@ street tiles, from OpenStreetMap's data.
   once until a request succeeds.
 - **Attribution**: while streets are on the screen, the map shows the short form above the zoom
   ticks, `(c) OpenStreetMap`. The full credit the data's license asks for is this one:
-  `© OpenFreeMap © OpenMapTiles © OpenStreetMap contributors`.
+  `© OpenFreeMap © OpenMapTiles © OpenStreetMap contributors`. The Pager's licenses page gives it
+  too, with the license (Settings from Home → Open-source licenses).
 
 | Zoom | Draws |
 |---|---|
@@ -791,5 +803,6 @@ It writes a PNG per screen, drawn from the test fixtures on pagerctl's fake back
 ## The font
 
 JetBrains Mono Bold, under the SIL Open Font License 1.1 (`fonts/OFL.txt`), embedded as a
-pagerctl atlas. `tools/pager/fonts.sh` downloads the pinned release, checks it and builds the
+pagerctl atlas. The Pager's licenses page gives the license in full (Settings from Home →
+Open-source licenses). `tools/pager/fonts.sh` downloads the pinned release, checks it and builds the
 atlas, which is committed, so a build needs neither the script nor FreeType.

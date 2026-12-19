@@ -582,6 +582,22 @@ pub const NOT_CONNECTED: &str = "the device is not connected, so it cannot switc
 pub const DEVICE_SETTINGS_ELSEWHERE: &str =
     "The device's settings are in a running capture's menu.";
 
+/// The last row of Settings opened from Home, which opens the licenses page.
+pub const LICENSES_ROW: &str = "Open-source licenses";
+
+/// Settings' hint with the cursor on the licenses row, which changes nothing.
+pub const LICENSES_ROW_HINT: &str = "up/down row  A open  B cancel";
+
+/// The licenses page's title.
+pub const LICENSES_TITLE: &str = "Open-source licenses";
+
+/// The licenses page's hint.
+pub const LICENSES_HINT: &str = "up/down line  left/right page  A or B back";
+
+/// The licenses page's line when the payload's licenses file cannot be read. Why goes to the log.
+pub const LICENSES_UNREAD: &str =
+    "The licenses file is missing from the payload. Install the payload again.";
+
 /// Either Settings' notice once its rows are applied and saved.
 pub const SETTINGS_SAVED: &str = "settings applied and saved";
 

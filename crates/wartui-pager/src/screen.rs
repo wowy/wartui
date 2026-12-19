@@ -291,6 +291,10 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
             settings(&mut canvas, own, None, *cursor);
             bottom(&mut canvas, notice, 1);
         }
+        (Screen::Licenses { page, scroll, .. }, _) => {
+            page_lines(&mut canvas, page, *scroll);
+            canvas.hint(wording::LICENSES_HINT);
+        }
         (Screen::Keep(page), _) => keep(&mut canvas, ui, page),
         (Screen::KeptAreas(page), _) => {
             kept_areas(&mut canvas, ui, page);
@@ -607,6 +611,51 @@ pub fn home_notice_page(fonts: &Fonts, link: Link, text: &str, tone: Tone) -> Op
     Some(Page { title, lines: lines.collect(), stage: PageStage::Ended })
 }
 
+/// The licenses page for `text`, the payload's licenses file: each of its lines wrapped to the
+/// page's lines in [`Tone::Text`], a blank line kept as one, for [`UiState::licenses`]. A rule,
+/// a line of `=` or `-` alone, is cut to the page's width without `...`: the file keeps the
+/// phone's 72 columns. Wrapped once here, so each frame draws a line as it is.
+#[must_use]
+pub fn licenses_page(fonts: &Fonts, text: &str) -> Page {
+    let mut lines = Vec::new();
+    for line in text.lines() {
+        if let Some(rule) = fitted_rule(fonts, line) {
+            lines.push((rule, Tone::Text));
+            continue;
+        }
+        let wrapped = wrap(fonts, &wording::ascii(line), LINE_W, Fonts::SMALL);
+        if wrapped.is_empty() {
+            lines.push((String::new(), Tone::Text));
+        }
+        lines.extend(wrapped.into_iter().map(|line| (line, Tone::Text)));
+    }
+    let title = wording::LICENSES_TITLE.to_owned();
+    Page { title, lines, stage: PageStage::Ended }
+}
+
+/// `line` as a rule of as many of its character as fit in [`LINE_W`], when it is one: a run of
+/// `=` or `-` alone, less trailing spaces.
+fn fitted_rule(fonts: &Fonts, line: &str) -> Option<String> {
+    let line = line.trim_end();
+    let mark = line.chars().next().filter(|&c| c == '=' || c == '-')?;
+    if !line.chars().all(|c| c == mark) {
+        return None;
+    }
+    let mut rule = line.to_owned();
+    while fonts.width(&rule, Fonts::SMALL) > LINE_W {
+        rule.pop();
+    }
+    Some(rule)
+}
+
+/// The licenses page when the payload's licenses file cannot be read: one fault line, which says
+/// to install the payload again. The loop logs why.
+#[must_use]
+pub fn licenses_unread_page() -> Page {
+    let lines = vec![(wording::LICENSES_UNREAD.to_owned(), Tone::Fault)];
+    Page { title: wording::LICENSES_TITLE.to_owned(), lines, stage: PageStage::Ended }
+}
+
 /// Where Home's items start: below its title.
 fn home_top(fonts: &Fonts) -> i32 {
     MARGIN + fonts.line(Fonts::TITLE) + 4 + 4
@@ -916,19 +965,37 @@ fn captures(canvas: &mut Canvas<'_>, list: &[CaptureRow], cursor: usize) {
 /// A page: its title, then its lines wrapped, from the line `scroll`, and a hint for its stage
 /// (`working` while it works).
 fn page_screen(canvas: &mut Canvas<'_>, page: &Page, scroll: usize, working: &str) {
+    page_lines(canvas, page, scroll);
+    canvas.hint(match page.stage {
+        PageStage::Working => working,
+        PageStage::Confirm => "A upload  B cancel",
+        PageStage::Sending => "B back, stop after this capture",
+        PageStage::Ended => "A or B back",
+    });
+}
+
+/// A page's title, then its lines wrapped, from the line `scroll`, with its place when they do
+/// not all fit. A blank line takes a line. Only the lines on screen, and the few the fit check
+/// reads before it knows they overflow, are wrapped, so a page of thousands draws as fast as a
+/// short one.
+fn page_lines(canvas: &mut Canvas<'_>, page: &Page, scroll: usize) {
     let top = canvas.title(&page.title);
     let small = canvas.fonts.line(Fonts::SMALL);
     let bottom = HEIGHT - small - 3;
     let scroll = scroll.min(page.lines.len().saturating_sub(1));
     let wrapped = |text: &str| {
-        wrap(canvas.fonts, &wording::ascii(text), WIDTH - 2 * MARGIN - 4, Fonts::SMALL).len()
+        wrap(canvas.fonts, &wording::ascii(text), WIDTH - 2 * MARGIN - 4, Fonts::SMALL)
     };
-    let needed: usize = page.lines.iter().map(|(text, _)| wrapped(text)).sum();
-    let gaps = page.lines.len();
-    let room = usize::try_from((bottom - top).max(0)).unwrap_or(0);
-    let used = needed * usize::try_from(small).unwrap_or(1) + gaps * 3;
+    // Each line takes its wrapped lines and a gap of 3. The sum stops once past the room.
+    let room = (bottom - top).max(0);
+    let mut used = 0;
+    let fits = page.lines.iter().all(|(text, _)| {
+        let lines = i32::try_from(wrapped(text).len().max(1)).unwrap_or(i32::MAX);
+        used = lines.saturating_mul(small).saturating_add(3).saturating_add(used);
+        used <= room
+    });
     // The place is shown only when the lines do not all fit.
-    if used > room {
+    if !fits {
         let place = format!("{} of {}", scroll + 1, page.lines.len());
         let w = canvas.fonts.width(&place, Fonts::SMALL);
         canvas.text(WIDTH - MARGIN - w, MARGIN, w, &place, palette::HINT, Fonts::SMALL);
@@ -936,8 +1003,14 @@ fn page_screen(canvas: &mut Canvas<'_>, page: &Page, scroll: usize, working: &st
     let mut y = top;
     'lines: for (text, tone) in page.lines.iter().skip(scroll) {
         let color = tone_color(*tone);
-        for line in wrap(canvas.fonts, &wording::ascii(text), WIDTH - 2 * MARGIN - 4, Fonts::SMALL)
-        {
+        let lines = wrapped(text);
+        if lines.is_empty() {
+            if y + small > bottom {
+                break;
+            }
+            y += small;
+        }
+        for line in lines {
             if y + small > bottom {
                 break 'lines;
             }
@@ -949,12 +1022,6 @@ fn page_screen(canvas: &mut Canvas<'_>, page: &Page, scroll: usize, working: &st
         }
         y += 3;
     }
-    canvas.hint(match page.stage {
-        PageStage::Working => working,
-        PageStage::Confirm => "A upload  B cancel",
-        PageStage::Sending => "B back, stop after this capture",
-        PageStage::Ended => "A or B back",
-    });
 }
 
 /// Settings: a row each, the cursor's kept on screen, a locked row saying why. `own` is the Pager's
@@ -998,6 +1065,23 @@ fn settings(
                 (wording::KEEP_RADIUS_ROW, Ok(wording::keep_radius(keep_radius).to_owned()))
             }
             SettingsRow::Wifi => (wording::WIFI_ROW, Ok(wording::wifi_mode(wifi).to_owned())),
+            // A row that opens a page, with no value: its label takes the width.
+            SettingsRow::Licenses => {
+                if i == cursor {
+                    canvas.text(x, y, WIDTH, ">", palette::OK, Fonts::BODY);
+                }
+                let label = wording::LICENSES_ROW;
+                canvas.text(
+                    x + indent,
+                    y,
+                    WIDTH - MARGIN - x - indent,
+                    label,
+                    palette::TEXT,
+                    Fonts::BODY,
+                );
+                y += body;
+                continue;
+            }
             SettingsRow::Shared(row) => {
                 // Only a screen with a device lists a shared row.
                 let Some((form, live)) = device else { continue };
@@ -1021,11 +1105,18 @@ fn settings(
         y += body;
     }
     if device.is_none() {
-        // The device's rows need a connected device, so they are a capture's.
+        // The device's rows need a connected device, so they are a capture's. Half a row below
+        // the rows, or nearer when that would reach the hint: seven rows leave it right under
+        // the last, its box in the hint's leading.
         let note = wording::DEVICE_SETTINGS_ELSEWHERE;
-        canvas.text(x, y + body / 2, LINE_W, note, palette::HINT, Fonts::SMALL);
+        let at = (y + body / 2).min(HEIGHT - 2 * small - 2).max(y);
+        canvas.text(x, at, LINE_W, note, palette::HINT, Fonts::SMALL);
     }
-    canvas.hint("up/down row  left/right change  A apply  B cancel");
+    canvas.hint(if rows.get(cursor) == Some(&SettingsRow::Licenses) {
+        wording::LICENSES_ROW_HINT
+    } else {
+        "up/down row  left/right change  A apply  B cancel"
+    });
 }
 
 /// The Pager's own Settings rows: `screen`, `territories`, `streets`, `keep radius`,

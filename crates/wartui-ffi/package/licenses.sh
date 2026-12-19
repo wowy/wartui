@@ -4,20 +4,29 @@
 # licenses count, and `about.hbs` lays the file out. `build.sh` runs it, and CI runs it on every
 # push and PR.
 #
-#   crates/wartui-ffi/package/licenses.sh OUT_FILE
+#   crates/wartui-ffi/package/licenses.sh [--pager] OUT_FILE
+#
+# `--pager` writes the notices of the crates `wartui-pager` links instead, for its 32-bit MIPS
+# target, laid out by `about-pager.hbs` under the same `about.toml`: the Pager links aws-lc-rs
+# through rustls too. `tools/pager/package.sh` runs it.
 #
 # It fails when a crate's license is not in `about.toml`'s `accepted`, cannot be determined, or no
 # longer matches its clarification. The same lockfile gives the same bytes. With
 # `GITHUB_STEP_SUMMARY` set, it adds each license and its number of crates to the run's summary.
 set -euo pipefail
 
-# The cargo-about release this is written for. CI installs the same one in `wartui.yml`,
-# `bindings.yml` and `.github/actions/android-binding`: change all four together.
+# The cargo-about release this is written for. CI installs the same one in `wartui.yml` (twice),
+# `bindings.yml`, `.github/actions/android-binding` and `release.yml`: change all six together.
 cargo_about_version=0.9.3
 install="cargo install --locked --features cli cargo-about@$cargo_about_version"
 
-if (($# != 1)); then
-  echo "usage: $0 OUT_FILE" >&2
+pager=false
+if (($# == 2)) && [[ $1 == --pager ]]; then
+  pager=true
+  shift
+fi
+if (($# != 1)) || [[ $1 == --pager ]]; then
+  echo "usage: $0 [--pager] OUT_FILE" >&2
   exit 2
 fi
 out=$1
@@ -25,6 +34,20 @@ out=$1
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 root=$(cd "$here/../../.." && pwd)
+
+# What the notices cover: the crate whose graph is read, any target that overrides `about.toml`'s,
+# the template, and how the run's summary names them.
+if $pager; then
+  manifest=crates/wartui-pager/Cargo.toml
+  target=(--target mipsel-unknown-linux-musl)
+  template=$here/about-pager.hbs
+  links='`wartui-pager` links \(.) crates on the Pager.'
+else
+  manifest=crates/wartui-ffi/Cargo.toml
+  target=()
+  template=$here/about.hbs
+  links='`wartui-ffi` links \(.) crates on the phones.'
+fi
 
 fail() {
   echo "$*" >&2
@@ -58,7 +81,7 @@ own_warning+="|^warning: config found for a crate not present in the graph"
 about() {
   local status=0
   cargo about generate --frozen --fail -c "$here/about.toml" \
-    -m crates/wartui-ffi/Cargo.toml "$@" 2> "$log" || status=$?
+    -m "$manifest" ${target[@]+"${target[@]}"} "$@" 2> "$log" || status=$?
   cat "$log" >&2
   ((status == 0)) || fail "cargo-about found a license it cannot ship (above)"
   if grep -Eq "$own_warning" "$log"; then
@@ -66,7 +89,7 @@ about() {
   fi
 }
 
-about "$here/about.hbs" -o "$rendered"
+about "$template" -o "$rendered"
 
 # Crates package their files with CRLF line ends, trailing spaces and runs of blank lines. They
 # are evened out here, so a blank line in the file is always one empty line: an app splits the
@@ -80,7 +103,7 @@ if [[ -n ${GITHUB_STEP_SUMMARY:-} ]]; then
     echo "### Rust crates' licenses"
     echo
     jq -r '[.licenses[].used_by[].crate | "\(.name) \(.version)"] | unique | length
-      | "`wartui-ffi` links \(.) crates on the phones."' <<< "$json"
+      | "'"$links"'"' <<< "$json"
     echo
     echo "| License | Crates |"
     echo "|---|---|"

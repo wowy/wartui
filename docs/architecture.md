@@ -310,7 +310,10 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   own words, which go to the log where the failure is reported; `captures` runs an export on its own thread and
   words its page, over `wartui_app::capture`, and `upload` sends the loot's captures to WDGWars and
   WiGLE: it runs `wartui_app::upload::batch`'s jobs on threads that report to the loop, and words
-  the batch's stage. Its font is an embedded atlas that `tools/pager/fonts.sh` builds. It names no `libc`, `ratatui`, `crossterm` or `clap`, which CI
+  the batch's stage. Its font is an embedded atlas that `tools/pager/fonts.sh` builds. Its
+  licenses page, from Settings on Home, shows the payload's `licenses.txt`, which
+  `tools/pager/package.sh` writes from `licenses.txt`, kept by hand, and the Rust crates' notices
+  (`crates/wartui-ffi/package/licenses.sh --pager`); the loop reads it as the page opens. It names no `libc`, `ratatui`, `crossterm` or `clap`, which CI
   checks for 32-bit MIPS (`.github/workflows/wartui.yml`).
 
 ## The phone app and the brand files
