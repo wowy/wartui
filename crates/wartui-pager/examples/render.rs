@@ -208,10 +208,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ui
     };
     let home = |cursor| Screen::Home { cursor };
-    let mut bands_left = UiState::at(home(HomeItem::Wifi));
+    let mut bands_left = UiState::at(home(HomeItem::Start));
     bands_left.say(wording::PINEAPD_BANDS_LEFT.to_owned(), None);
-    let mut settings_slow = UiState::at(home(HomeItem::Wifi));
+    let mut settings_slow = UiState::at(home(HomeItem::Start));
     settings_slow.say(wording::SETTINGS_SLOW.to_owned(), None);
+    let mut start_wifi_bt = UiState::new();
+    start_wifi_bt.scan_bluetooth = true;
     let unsaved = wording::LINK_UNSAVED;
     let none_near = TransportError::NotFound { bridge: None, secs: 12 };
     let none_near = wording::not_ready(&NotReady::Retried {
@@ -325,16 +327,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let shots: Vec<(&str, UiState, Option<&View>)> = vec![
         ("home", UiState::new(), None),
         ("home-notice", home_notice, None),
+        ("home-start-wifi-bt", start_wifi_bt, None),
         ("home-link", UiState::at(home(HomeItem::Link)), None),
         ("home-map", UiState::at(home(HomeItem::Map)), None),
-        ("home-bluetooth", bluetooth(home(HomeItem::Wifi), None), None),
+        ("home-bluetooth", bluetooth(home(HomeItem::Start), None), None),
         ("home-bluetooth-link", bluetooth(home(HomeItem::Link), None), None),
-        ("home-bluetooth-notice", bluetooth(home(HomeItem::Wifi), Some(unsaved)), None),
+        ("home-bluetooth-notice", bluetooth(home(HomeItem::Start), Some(unsaved)), None),
         ("home-settings", UiState::at(home(HomeItem::Settings)), None),
         ("home-bluetooth-settings", bluetooth(home(HomeItem::Settings), None), None),
         (
             "home-bluetooth-long-notice",
-            bluetooth(home(HomeItem::Wifi), Some(&common::LONG_REASON.repeat(3))),
+            bluetooth(home(HomeItem::Start), Some(&common::LONG_REASON.repeat(3))),
             None,
         ),
         ("home-long-notice", home_said(&common::LONG_REASON.repeat(3)), None),
@@ -355,10 +358,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("licenses-unread", licenses(screen::licenses_unread_page(), 0), None),
         (
             "home-adapter-setting-left",
-            bluetooth(home(HomeItem::Wifi), Some(wording::ADAPTER_SETTING_LEFT)),
+            bluetooth(home(HomeItem::Start), Some(wording::ADAPTER_SETTING_LEFT)),
             None,
         ),
-        ("home-notice-page", bluetooth(home(HomeItem::Wifi), Some(wording::ADAPTER_SLOW)), None),
+        ("home-adapter-slow", bluetooth(home(HomeItem::Start), Some(wording::ADAPTER_SLOW)), None),
         ("home-pineapd-bands-left", bands_left, None),
         ("home-settings-slow", settings_slow, None),
         ("home-cannot-connect", home_said(wording::CANNOT_CONNECT), None),

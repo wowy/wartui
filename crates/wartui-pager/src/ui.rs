@@ -11,7 +11,7 @@
 //! | Home | the item under the cursor | nothing: Exit is an item |
 //! | Home "Link" | the other link, as left and right do, saved at once | nothing |
 //! | Home "Pair device" | get the adapter ready, then pair | nothing |
-//! | Home "Start WiFi capture" or "Start WiFi + BT capture" | start, in that scan mode | nothing |
+//! | Home "Start" | start, in the scan mode it shows; left and right change the mode | nothing |
 //! | Home "Map" | get the Pager ready, then the map of the position, from a GPS receiver on the USB-A port | nothing |
 //! | Home "Captures" | open the captures, the cursor on the first row | nothing |
 //! | Home "Settings" | open the Pager's own settings, with no capture | nothing |
@@ -77,8 +77,13 @@
 //! reach Home if B leaves the reading screen first.
 //!
 //! **Home's rows depend on the link**: "Pair device" is there only over Bluetooth ([`home_items`]).
-//! The cursor is the item itself, so a row that appears above it moves nothing. It starts on Start
-//! WiFi capture, below the link, so one A starts a capture.
+//! The cursor is the item itself, so a row that appears above it moves nothing. It starts on Start,
+//! below the link, so one A starts a capture.
+//!
+//! **Start's scan mode is the app's alone** ([`UiState::scan_bluetooth`]). Left and right change
+//! it; A starts and never changes it, so one A from a fresh Home starts a WiFi capture. The device
+//! keeps no scan mode and `wartui.toml` holds none, so the mode holds while the app runs and each
+//! launch opens on WiFi.
 //!
 //! On Settings, up and down move between rows and left and right step the row, as
 //! `wartui_app::settings::form::Form::step` does. The first six rows, `screen`, `territories`,
@@ -91,9 +96,10 @@
 //! from the next capture's start, which reads it from the saved settings.
 //!
 //! **A notice too long for Home's lines opens as a page of its own** ([`Screen::HomeNotice`]), so
-//! its remedy is read rather than cut with `...`. Home holds 8 items over Bluetooth, which leave a
-//! notice one line. Whether it fits depends on the font's widths, which this module has none of,
-//! so the loop asks before every frame it draws: [`UiState::page_notice`] takes the page
+//! its remedy is read rather than cut with `...`. Home holds 7 items over Bluetooth, which leave a
+//! notice two lines, and 6 over USB, which leave it three. Whether it fits depends on the font's
+//! widths, which this module has none of, so the loop asks before every frame it draws:
+//! [`UiState::page_notice`] takes the page
 //! `crate::screen::home_notice_page` lays out, or none when Home's lines hold the notice. The page
 //! takes the notice, so A or B returns to a Home with none, on the item it was on. Up and down
 //! scroll it a line at a time, as an upload's page does.
@@ -723,10 +729,8 @@ pub enum HomeItem {
     Link,
     /// Pair with the device.
     Pair,
-    /// Start a capture scanning Wi-Fi.
-    Wifi,
-    /// Start a capture scanning Bluetooth beside Wi-Fi.
-    WifiBluetooth,
+    /// Start a capture in the scan mode Home shows ([`UiState::scan_bluetooth`]).
+    Start,
     /// The map of the position, with no capture.
     Map,
     /// Open the captures.
@@ -740,15 +744,15 @@ pub enum HomeItem {
 /// Home's items over `link`, in order. Only a Bluetooth link is paired.
 #[must_use]
 pub const fn home_items(link: Link) -> &'static [HomeItem] {
-    use HomeItem::{Captures, Exit, Link as LinkRow, Map, Pair, Settings, Wifi, WifiBluetooth};
+    use HomeItem::{Captures, Exit, Link as LinkRow, Map, Pair, Settings, Start};
     match link {
-        Link::Usb => &[LinkRow, Wifi, WifiBluetooth, Map, Captures, Settings, Exit],
-        Link::Bluetooth => &[LinkRow, Pair, Wifi, WifiBluetooth, Map, Captures, Settings, Exit],
+        Link::Usb => &[LinkRow, Start, Map, Captures, Settings, Exit],
+        Link::Bluetooth => &[LinkRow, Pair, Start, Map, Captures, Settings, Exit],
     }
 }
 
 /// The item Home opens on.
-const HOME_START: Screen = Screen::Home { cursor: HomeItem::Wifi };
+const HOME_START: Screen = Screen::Home { cursor: HomeItem::Start };
 
 /// The capture menu's items, in order.
 pub const MENU: [&str; 6] =
@@ -918,6 +922,9 @@ pub struct UiState {
     pub screen: Screen,
     /// The link Home shows, which the next capture runs over.
     pub link: Link,
+    /// The scan mode Home's Start shows: `true` scans Bluetooth beside Wi-Fi. Held while the app
+    /// runs and never saved.
+    pub scan_bluetooth: bool,
     /// The fleet's selection, kept while another screen is up.
     selected: u8,
     /// The last notice said.
@@ -965,7 +972,7 @@ impl Default for UiState {
 }
 
 impl UiState {
-    /// Home over USB, with the cursor on Start WiFi capture.
+    /// Home over USB, with the cursor on Start, in WiFi.
     #[must_use]
     pub const fn new() -> Self {
         Self::at(HOME_START)
@@ -982,6 +989,7 @@ impl UiState {
         Self {
             screen,
             link: Link::Usb,
+            scan_bluetooth: false,
             selected,
             notice: None,
             power_shown: None,
@@ -1960,7 +1968,8 @@ impl UiState {
         }
     }
 
-    /// Home: the cursor moves, left and right change the link on its row, and A picks.
+    /// Home: the cursor moves, left and right change the link or the scan mode on its row, and A
+    /// picks.
     fn on_home(&mut self, cursor: HomeItem, button: Buttons) -> Effect {
         let items = home_items(self.link);
         let at = items.iter().position(|&item| item == cursor).unwrap_or(0);
@@ -1969,6 +1978,11 @@ impl UiState {
             Buttons::DOWN => at + 1,
             Buttons::LEFT | Buttons::RIGHT if cursor == HomeItem::Link => {
                 return self.change_link();
+            }
+            Buttons::LEFT | Buttons::RIGHT if cursor == HomeItem::Start => {
+                // The screen stays as it is, so `go` would see no change.
+                self.scan_bluetooth = !self.scan_bluetooth;
+                return Effect::Redraw;
             }
             Buttons::A => return self.pick_home(cursor),
             _ => return Effect::None,
@@ -1981,9 +1995,8 @@ impl UiState {
         let (screen, effect) = match item {
             HomeItem::Link => return self.change_link(),
             HomeItem::Pair => (Screen::Readying(Borrow::Bluetooth), Effect::Pair),
-            HomeItem::Wifi | HomeItem::WifiBluetooth => {
-                let bluetooth = item == HomeItem::WifiBluetooth;
-                (Screen::Connecting, Effect::StartCapture { bluetooth })
+            HomeItem::Start => {
+                (Screen::Connecting, Effect::StartCapture { bluetooth: self.scan_bluetooth })
             }
             HomeItem::Map => (Screen::Readying(Borrow::Settings), Effect::OpenHomeMap),
             HomeItem::Captures => {

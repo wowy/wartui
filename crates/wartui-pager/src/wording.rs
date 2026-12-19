@@ -618,15 +618,16 @@ pub fn settings_notice(saved: bool, esp_opened: bool) -> String {
     line
 }
 
-/// A Home item, the link one showing `link`.
+/// A Home item, the link one showing `link` and Start the scan mode, `bluetooth` adding Bluetooth
+/// to WiFi.
 #[must_use]
-pub const fn home_item(item: HomeItem, link: Link) -> &'static str {
+pub const fn home_item(item: HomeItem, link: Link, bluetooth: bool) -> &'static str {
     match (item, link) {
         (HomeItem::Link, Link::Usb) => "Link  < USB >",
         (HomeItem::Link, Link::Bluetooth) => "Link  < Bluetooth >",
         (HomeItem::Pair, _) => "Pair device",
-        (HomeItem::Wifi, _) => "Start WiFi capture",
-        (HomeItem::WifiBluetooth, _) => "Start WiFi + BT capture",
+        (HomeItem::Start, _) if bluetooth => "Start  < WiFi + BT >",
+        (HomeItem::Start, _) => "Start  < WiFi >",
         (HomeItem::Map, _) => "Map",
         (HomeItem::Captures, _) => "Captures",
         (HomeItem::Settings, _) => "Settings",
@@ -640,6 +641,8 @@ pub const HOME_TITLE: &str = "wartui";
 pub const HOME_HINT: &str = "up/down move  A pick";
 /// Home's hint on the link's row.
 pub const HOME_LINK_HINT: &str = "up/down move  left/right or A change";
+/// Home's hint on Start's row.
+pub const HOME_START_HINT: &str = "up/down move  left/right mode  A start";
 
 /// The Connecting screen's line over USB while no device has answered.
 pub const CONNECTING: &str = "looking for the device on USB...";

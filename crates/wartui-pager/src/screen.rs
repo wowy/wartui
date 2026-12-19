@@ -180,7 +180,9 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
     let said = ui.notice_in(view.map(|view| view.now_ms));
     let notice = said.map(|(text, _)| text);
     match (&ui.screen, view) {
-        (Screen::Home { cursor }, _) => home(&mut canvas, (*cursor, ui.link), said),
+        (Screen::Home { cursor }, _) => {
+            home(&mut canvas, (*cursor, ui.link, ui.scan_bluetooth), said)
+        }
         (Screen::HomeNotice { page, scroll, .. }, _) => page_screen(&mut canvas, page, *scroll, ""),
         (Screen::Connecting, _) => connecting(&mut canvas, ui.link, notice),
         (Screen::Readying(Borrow::Bluetooth), _) => {
@@ -675,9 +677,15 @@ fn home_notice_most(fonts: &Fonts, link: Link) -> usize {
 /// what a save did. The notice takes lines above the hint, as many as [`home_notice_most`] gives,
 /// so lines share their leading and never their letters. A longer notice ends in `...`, though the
 /// loop puts one up as a page of its own ([`home_notice_page`]). The items close up to leave it.
-fn home(canvas: &mut Canvas<'_>, (cursor, link): (HomeItem, Link), notice: Option<(&str, Tone)>) {
+/// Start shows the scan mode, `bluetooth` adding Bluetooth to WiFi.
+fn home(
+    canvas: &mut Canvas<'_>,
+    (cursor, link, bluetooth): (HomeItem, Link, bool),
+    notice: Option<(&str, Tone)>,
+) {
     let items = home_items(link);
-    let labels: Vec<&str> = items.iter().map(|&item| wording::home_item(item, link)).collect();
+    let labels: Vec<&str> =
+        items.iter().map(|&item| wording::home_item(item, link, bluetooth)).collect();
     let at = items.iter().position(|&item| item == cursor).unwrap_or(0);
     canvas.title(wording::HOME_TITLE);
     let top = home_top(canvas.fonts);
@@ -694,8 +702,11 @@ fn home(canvas: &mut Canvas<'_>, (cursor, link): (HomeItem, Link), notice: Optio
     }
     let pitch = (body + 6).min((bottom - top) / rows);
     items_at(canvas, &labels, (at, WIDTH), top, pitch);
-    let on_link = cursor == HomeItem::Link;
-    canvas.hint(if on_link { wording::HOME_LINK_HINT } else { wording::HOME_HINT });
+    canvas.hint(match cursor {
+        HomeItem::Link => wording::HOME_LINK_HINT,
+        HomeItem::Start => wording::HOME_START_HINT,
+        _ => wording::HOME_HINT,
+    });
 }
 
 /// Pairing: what it did, then how it ended. The latest steps show when they do not all fit.
