@@ -199,7 +199,7 @@ fn home_notice(scroll: usize) -> Screen {
     let text = common::LONG_REASON.repeat(8);
     let page = screen::home_notice_page(&fonts(), Link::Bluetooth, &text, Tone::Fault)
         .expect("too long for Home");
-    Screen::HomeNotice { page, scroll, cursor: HomeItem::Wifi }
+    Screen::HomeNotice { page, scroll, cursor: HomeItem::Start }
 }
 
 /// Every screen `view` can put up: Home, its notice's page, the Bluetooth adapter's two, Pairing,
@@ -208,7 +208,7 @@ fn home_notice(scroll: usize) -> Screen {
 /// what they lead to.
 fn screens(view: &View) -> Vec<Screen> {
     let mut screens = vec![
-        Screen::Home { cursor: HomeItem::WifiBluetooth },
+        Screen::Home { cursor: HomeItem::Start },
         home_notice(0),
         home_notice(usize::MAX),
         Screen::Readying(Borrow::Bluetooth),
@@ -813,15 +813,34 @@ fn screen_shows_items_and_cursor_when_menu_is_up() {
 fn screen_shows_every_home_item_when_home_is_up() {
     let ui = UiState::new();
     let shown = joined(&screen::draw(&ui, None, &fonts()));
-    for item in ["Start WiFi capture", "Start WiFi + BT capture", "Captures", "Settings", "Exit"] {
+    for item in ["Start  < WiFi >", "Map", "Captures", "Settings", "Exit"] {
         assert!(shown.contains(item), "{item} in {shown}");
     }
 }
 
-/// Home with `link` picked, the cursor on `cursor`, saying `notice`.
+#[test]
+fn screen_shows_scan_mode_and_how_to_change_it_when_cursor_is_on_start() {
+    let wifi = joined(&home(Link::Usb, HomeItem::Start, None));
+    assert!(wifi.contains("Start  < WiFi >"), "{wifi}");
+    assert!(wifi.contains(wording::HOME_START_HINT), "{wifi}");
+    let both = joined(&home_in(Link::Usb, HomeItem::Start, None, true));
+    assert!(both.contains("Start  < WiFi + BT >"), "{both}");
+    assert!(both.contains(wording::HOME_START_HINT), "{both}");
+    let map = joined(&home(Link::Usb, HomeItem::Map, None));
+    assert!(map.contains(wording::HOME_HINT), "{map}");
+}
+
+/// Home with `link` picked, the cursor on `cursor`, saying `notice`, in WiFi.
 fn home(link: Link, cursor: HomeItem, notice: Option<&str>) -> Frame {
+    home_in(link, cursor, notice, false)
+}
+
+/// Home with `link` picked, the cursor on `cursor`, saying `notice`, Start in the scan mode
+/// `bluetooth` gives.
+fn home_in(link: Link, cursor: HomeItem, notice: Option<&str>, bluetooth: bool) -> Frame {
     let mut ui = UiState::at(Screen::Home { cursor });
     ui.link = link;
+    ui.scan_bluetooth = bluetooth;
     if let Some(notice) = notice {
         ui.say(notice.to_owned(), None);
     }
@@ -832,9 +851,13 @@ fn home(link: Link, cursor: HomeItem, notice: Option<&str>) -> Frame {
 fn screen_keeps_home_items_apart_and_on_screen_when_a_long_notice_is_said() {
     let long = common::LONG_REASON.repeat(3);
     let fonts = fonts();
-    for link in [Link::Usb, Link::Bluetooth] {
+    let modes = [false, true];
+    for (link, bluetooth) in [Link::Usb, Link::Bluetooth]
+        .into_iter()
+        .flat_map(|link| modes.into_iter().map(move |bluetooth| (link, bluetooth)))
+    {
         for notice in [None, Some("the link closed"), Some(long.as_str())] {
-            let frame = home(link, HomeItem::Link, notice);
+            let frame = home_in(link, HomeItem::Link, notice, bluetooth);
             let mut lines: Vec<_> = frame
                 .items
                 .iter()
@@ -856,7 +879,7 @@ fn screen_keeps_home_items_apart_and_on_screen_when_a_long_notice_is_said() {
             }
             assert!(bottom <= HEIGHT, "{bottom}");
             for &item in home_items(link) {
-                let label = wording::home_item(item, link);
+                let label = wording::home_item(item, link, bluetooth);
                 assert!(texts(&frame).iter().any(|text| text.ends_with(label)), "{label}");
             }
         }
@@ -878,10 +901,10 @@ fn in_color(frame: &Frame, color: Color) -> Vec<&str> {
 #[test]
 fn screen_cuts_home_notice_to_fewer_lines_when_more_items_leave_less_room() {
     let long = common::LONG_REASON.repeat(3);
-    // Eight items over Bluetooth leave room for one line, seven over USB for two.
-    for (link, lines) in [(Link::Bluetooth, 1), (Link::Usb, 2)] {
+    // Seven items over Bluetooth leave room for two lines, six over USB for three.
+    for (link, lines) in [(Link::Bluetooth, 2), (Link::Usb, 3)] {
         assert_eq!(home_items(link).len(), 9 - lines, "{link:?}");
-        let frame = home(link, HomeItem::Wifi, Some(&long));
+        let frame = home(link, HomeItem::Start, Some(&long));
         let notice = in_color(&frame, screen::palette::FAULT);
         assert_eq!(notice.len(), lines, "{notice:?}");
         assert!(notice[lines - 1].ends_with("..."), "{notice:?}");
@@ -906,7 +929,8 @@ fn notice_page(text: &str, scroll: usize) -> (Page, Frame) {
     let fonts = fonts();
     let page = screen::home_notice_page(&fonts, Link::Bluetooth, text, Tone::Warning)
         .expect("too long for Home");
-    let ui = UiState::at(Screen::HomeNotice { page: page.clone(), scroll, cursor: HomeItem::Wifi });
+    let ui =
+        UiState::at(Screen::HomeNotice { page: page.clone(), scroll, cursor: HomeItem::Start });
     (page, screen::draw(&ui, None, &fonts))
 }
 
@@ -918,7 +942,7 @@ fn screen_keeps_home_notice_on_home_only_when_its_lines_hold_it_whole() {
     for link in [Link::Usb, Link::Bluetooth] {
         for notice in notices {
             let page = screen::home_notice_page(&fonts, link, notice, Tone::Fault);
-            let frame = home(link, HomeItem::Wifi, Some(notice));
+            let frame = home(link, HomeItem::Start, Some(notice));
             let said = in_color(&frame, palette::FAULT).join(" ");
             // Home cuts exactly the notices that get a page.
             assert_eq!(page.is_some(), said.ends_with("..."), "{link:?}: {said}");
@@ -927,16 +951,18 @@ fn screen_keeps_home_notice_on_home_only_when_its_lines_hold_it_whole() {
             }
         }
     }
+    // The longest notice the Pager says alone fits Home's two lines over Bluetooth.
     assert!(
         screen::home_notice_page(&fonts, Link::Bluetooth, wording::ADAPTER_SLOW, Tone::Fault)
-            .is_some()
+            .is_none()
     );
+    assert!(screen::home_notice_page(&fonts, Link::Bluetooth, &long, Tone::Fault).is_some());
 }
 
 #[test]
 fn screen_draws_notice_page_whole_and_wrapped_when_home_notice_is_too_long() {
     let fonts = fonts();
-    for text in [wording::ADAPTER_SLOW, &common::LONG_REASON.repeat(3)] {
+    for text in [&common::LONG_REASON.repeat(2), &common::LONG_REASON.repeat(3)] {
         let (_, frame) = notice_page(text, 0);
         for item in &frame.items {
             assert!(inside(item), "{item:?}");
@@ -970,7 +996,7 @@ fn screen_shows_notice_page_from_its_scroll_when_text_is_longer_than_page() {
 
 #[test]
 fn screen_shows_the_link_and_how_to_change_it_when_home_is_up() {
-    let usb = joined(&home(Link::Usb, HomeItem::Wifi, None));
+    let usb = joined(&home(Link::Usb, HomeItem::Map, None));
     assert!(usb.contains("Link  < USB >") && !usb.contains("Pair device"), "{usb}");
     assert!(usb.contains(wording::HOME_HINT), "{usb}");
     let bluetooth = joined(&home(Link::Bluetooth, HomeItem::Link, None));

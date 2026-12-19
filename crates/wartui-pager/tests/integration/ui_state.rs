@@ -67,11 +67,39 @@ fn ui_state_starts_wifi_capture_when_a_is_pressed_on_first_item() {
 }
 
 #[test]
-fn ui_state_starts_wifi_bt_capture_when_a_is_pressed_on_second_item() {
+fn ui_state_starts_wifi_bt_capture_when_left_or_right_then_a_is_pressed_on_start() {
+    for button in [Buttons::LEFT, Buttons::RIGHT] {
+        let mut ui = UiState::new();
+        ui.say("the link closed".to_owned(), None);
+        assert_eq!(ui.on_button(button, None), Effect::Redraw, "{button:?}");
+        assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Start }, "{button:?}");
+        assert!(ui.scan_bluetooth, "{button:?}");
+        // The mode changes and nothing else does.
+        assert!(ui.notice.is_some(), "{button:?}");
+        assert_eq!(ui.on_button(Buttons::A, None), Effect::StartCapture { bluetooth: true });
+        assert_eq!(ui.screen, Screen::Connecting);
+        assert_eq!(ui.notice, None);
+    }
+}
+
+#[test]
+fn ui_state_returns_to_wifi_when_mode_is_changed_twice_on_start() {
     let mut ui = UiState::new();
-    assert_eq!(ui.on_button(Buttons::DOWN, None), Effect::Redraw);
+    press(&mut ui, &[Buttons::RIGHT, Buttons::RIGHT], None);
+    assert!(!ui.scan_bluetooth);
+    assert_eq!(ui.on_button(Buttons::A, None), Effect::StartCapture { bluetooth: false });
+}
+
+#[test]
+fn ui_state_keeps_scan_mode_when_home_returns_after_a_capture() {
+    let mut ui = UiState::new();
+    press(&mut ui, &[Buttons::RIGHT], None);
     assert_eq!(ui.on_button(Buttons::A, None), Effect::StartCapture { bluetooth: true });
-    assert_eq!(ui.screen, Screen::Connecting);
+    ui.started();
+    ui.home(Some("the link closed".to_owned()));
+    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Start });
+    assert!(ui.scan_bluetooth);
+    assert_eq!(ui.on_button(Buttons::A, None), Effect::StartCapture { bluetooth: true });
 }
 
 #[test]
@@ -79,13 +107,13 @@ fn ui_state_goes_home_and_cancels_when_b_is_pressed_on_connecting() {
     let mut ui = UiState::at(Screen::Connecting);
     assert_eq!(ui.on_button(Buttons::A, None), Effect::None);
     assert_eq!(ui.on_button(Buttons::B, None), Effect::CancelConnect);
-    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Wifi });
+    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Start });
 }
 
 #[test]
 fn ui_state_quits_when_a_is_pressed_on_exit() {
     let mut ui = UiState::new();
-    press(&mut ui, &[Buttons::DOWN; 5], None);
+    press(&mut ui, &[Buttons::DOWN; 4], None);
     assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Exit });
     assert_eq!(ui.on_button(Buttons::A, None), Effect::Quit);
 }
@@ -96,7 +124,7 @@ fn ui_state_keeps_home_cursor_in_menu_when_moved_past_either_end() {
     press(&mut ui, &[Buttons::UP; 2], None);
     assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Link });
     assert_eq!(ui.on_button(Buttons::UP, None), Effect::None);
-    press(&mut ui, &[Buttons::DOWN; 6], None);
+    press(&mut ui, &[Buttons::DOWN; 5], None);
     assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Exit });
 }
 
@@ -115,10 +143,10 @@ fn pair_page(ui: &UiState) -> &PairPage {
 
 #[test]
 fn home_offers_pairing_only_when_the_link_is_bluetooth() {
-    use HomeItem::{Captures, Exit, Link as LinkRow, Map, Pair, Settings, Wifi, WifiBluetooth};
-    let usb = [LinkRow, Wifi, WifiBluetooth, Map, Captures, Settings, Exit];
+    use HomeItem::{Captures, Exit, Link as LinkRow, Map, Pair, Settings, Start};
+    let usb = [LinkRow, Start, Map, Captures, Settings, Exit];
     assert_eq!(home_items(Link::Usb), usb);
-    let bluetooth = [LinkRow, Pair, Wifi, WifiBluetooth, Map, Captures, Settings, Exit];
+    let bluetooth = [LinkRow, Pair, Start, Map, Captures, Settings, Exit];
     assert_eq!(home_items(Link::Bluetooth), bluetooth);
 }
 
@@ -143,9 +171,12 @@ fn ui_state_keeps_link_when_left_or_right_is_pressed_on_another_item() {
     for &cursor in home_items(Link::Bluetooth).iter().filter(|item| **item != HomeItem::Link) {
         let mut ui = over_bluetooth();
         ui.screen = Screen::Home { cursor };
-        assert_eq!(ui.on_button(Buttons::LEFT, None), Effect::None);
-        assert_eq!(ui.on_button(Buttons::RIGHT, None), Effect::None);
+        // Start's scan mode changes, and nothing else does.
+        let changes = if cursor == HomeItem::Start { Effect::Redraw } else { Effect::None };
+        assert_eq!(ui.on_button(Buttons::LEFT, None), changes, "{cursor:?}");
+        assert_eq!(ui.on_button(Buttons::RIGHT, None), changes, "{cursor:?}");
         assert_eq!(ui.link, Link::Bluetooth);
+        assert_eq!(ui.screen, Screen::Home { cursor });
     }
 }
 
@@ -164,7 +195,7 @@ fn ui_state_readies_the_adapter_when_pair_device_is_picked() {
     assert_eq!(ui.screen, Screen::Readying(Borrow::Bluetooth));
     assert_eq!(ui.on_button(Buttons::A, None), Effect::None);
     assert_eq!(ui.on_button(Buttons::B, None), Effect::CancelConnect);
-    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Wifi });
+    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Start });
 }
 
 #[test]
@@ -176,7 +207,7 @@ fn ui_state_cancels_pairing_when_b_is_pressed_while_it_runs() {
     assert_eq!(pair_page(&ui).steps.len(), every_pair_step().len());
     assert_eq!(ui.on_button(Buttons::A, None), Effect::None);
     assert_eq!(ui.on_button(Buttons::B, None), Effect::CancelConnect);
-    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Wifi });
+    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Start });
 }
 
 #[test]
@@ -187,7 +218,7 @@ fn ui_state_goes_home_when_a_or_b_is_pressed_on_a_pairing_made() {
         let end = pair_page(&ui).end.as_ref().expect("ended");
         assert_eq!((end.text.as_str(), end.tone), ("paired with 9D:6C", Tone::Ok));
         assert_eq!(ui.on_button(button, None), Effect::Home);
-        assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Wifi });
+        assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Start });
     }
 }
 
@@ -205,7 +236,7 @@ fn ui_state_offers_to_forget_the_pairing_only_when_the_device_did_not_serve_it()
             assert_eq!(ui.screen, Screen::Pairing(PairPage::default()));
         } else {
             assert_eq!(ui.on_button(Buttons::A, None), Effect::Home);
-            assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Wifi });
+            assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Start });
         }
     }
 }
@@ -224,7 +255,7 @@ fn ui_state_ignores_pairing_news_when_its_screen_is_not_up() {
     let mut ui = over_bluetooth();
     ui.pair_step(&every_pair_step()[0]);
     ui.pair_ended(&Ok(paired(false)));
-    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Wifi });
+    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Start });
 }
 
 #[test]
@@ -244,7 +275,7 @@ fn ui_state_ignores_every_button_when_the_adapter_is_being_returned() {
 fn ui_state_ignores_b_when_home_is_up() {
     let mut ui = UiState::new();
     assert_eq!(ui.on_button(Buttons::B, None), Effect::None);
-    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Wifi });
+    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Start });
 }
 
 #[test]
@@ -255,7 +286,7 @@ fn ui_state_shows_refusal_and_goes_home_when_b_is_pressed() {
     assert_eq!(ui.screen, Screen::Refused { why: "the file exists".to_owned() });
     assert_eq!(ui.on_button(Buttons::A, None), Effect::None);
     assert_eq!(ui.on_button(Buttons::B, None), Effect::Home);
-    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Wifi });
+    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Start });
 }
 
 #[test]
@@ -289,7 +320,8 @@ fn ui_state_keeps_notice_on_home_when_home_holds_it() {
 
 #[test]
 fn ui_state_opens_notice_page_when_notice_is_too_long_for_home_over_bluetooth() {
-    let ui = home_saying(Link::Bluetooth, HomeItem::Map, wording::ADAPTER_SLOW);
+    let long = common::LONG_REASON.repeat(2);
+    let ui = home_saying(Link::Bluetooth, HomeItem::Map, &long);
     let Screen::HomeNotice { page, scroll, cursor } = &ui.screen else {
         panic!("{:?}", ui.screen);
     };
@@ -299,7 +331,7 @@ fn ui_state_opens_notice_page_when_notice_is_too_long_for_home_over_bluetooth() 
     // Every word, in the notice's tone: wrapped, never cut.
     let lines: Vec<&str> = page.lines.iter().map(|(line, _)| line.as_str()).collect();
     assert!(lines.len() > 1, "{lines:?}");
-    assert_eq!(lines.join(" "), wording::ascii(wording::ADAPTER_SLOW));
+    assert_eq!(lines.join(" "), wording::ascii(&long));
     assert!(page.lines.iter().all(|(_, tone)| *tone == Tone::Fault), "{:?}", page.lines);
     // The page took the notice.
     assert_eq!(ui.notice(None), None);
@@ -308,7 +340,8 @@ fn ui_state_opens_notice_page_when_notice_is_too_long_for_home_over_bluetooth() 
 #[test]
 fn ui_state_returns_home_with_notice_cleared_when_a_or_b_is_pressed_on_notice_page() {
     for button in [Buttons::A, Buttons::B] {
-        let mut ui = home_saying(Link::Bluetooth, HomeItem::Captures, wording::ADAPTER_SLOW);
+        let long = common::LONG_REASON.repeat(2);
+        let mut ui = home_saying(Link::Bluetooth, HomeItem::Captures, &long);
         assert!(matches!(ui.screen, Screen::HomeNotice { .. }), "{:?}", ui.screen);
         assert_eq!(ui.on_button(button, None), Effect::Redraw);
         assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Captures });
@@ -322,7 +355,7 @@ fn ui_state_returns_home_with_notice_cleared_when_a_or_b_is_pressed_on_notice_pa
 
 #[test]
 fn ui_state_scrolls_notice_page_by_a_line_when_up_or_down_is_pressed() {
-    let mut ui = home_saying(Link::Bluetooth, HomeItem::Wifi, &common::LONG_REASON.repeat(6));
+    let mut ui = home_saying(Link::Bluetooth, HomeItem::Start, &common::LONG_REASON.repeat(6));
     let last = match &ui.screen {
         Screen::HomeNotice { page, .. } => page.lines.len() - 1,
         other => panic!("{other:?}"),
@@ -368,7 +401,7 @@ fn ui_state_drops_notice_when_ten_seconds_pass_on_capture() {
 fn ui_state_ignores_power_when_any_screen_is_up() {
     let view = seven();
     for screen in [
-        Screen::Home { cursor: HomeItem::Wifi },
+        Screen::Home { cursor: HomeItem::Start },
         Screen::Fleet { selected: 0 },
         Screen::Node { index: 0 },
         Screen::Menu { cursor: 0 },
@@ -569,7 +602,7 @@ fn ui_state_keeps_capture_when_stop_confirm_is_cancelled() {
 fn ui_state_goes_home_when_b_is_pressed_on_summary() {
     let mut ui = UiState::at(Screen::Summary(Summary::default()));
     assert_eq!(ui.on_button(Buttons::B, None), Effect::Home);
-    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Wifi });
+    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Start });
 }
 
 #[test]
@@ -581,7 +614,7 @@ fn ui_state_opens_captures_when_a_is_pressed_on_summary() {
 #[test]
 fn ui_state_opens_captures_when_picked_on_home() {
     let mut ui = UiState::new();
-    press(&mut ui, &[Buttons::DOWN; 3], None);
+    press(&mut ui, &[Buttons::DOWN; 2], None);
     assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Captures });
     assert_eq!(ui.on_button(Buttons::A, None), Effect::OpenCaptures { cursor: 0 });
     assert_eq!(ui.on_button(Buttons::B, None), Effect::None);
@@ -647,10 +680,10 @@ fn ui_state_ignores_captures_read_when_b_left_the_reading_screen() {
     let mut ui = UiState::new();
     let ticket = ui.read_captures(0, None);
     assert_eq!(ui.on_button(Buttons::B, None), Effect::Home);
-    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Wifi });
+    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Start });
     assert!(!ui.captures_read(ticket, Ok(rows())));
     assert!(!ui.captures_read(ticket, Err(wording::CAPTURES_UNREAD.to_owned())));
-    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Wifi });
+    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Start });
     assert_eq!(ui.notice(None), None);
 }
 
@@ -673,7 +706,7 @@ fn ui_state_goes_home_with_reason_when_captures_cannot_be_read() {
     let mut ui = UiState::new();
     let ticket = ui.read_captures(0, None);
     assert!(ui.captures_read(ticket, Err(wording::CAPTURES_UNREAD.to_owned())));
-    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Wifi });
+    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Start });
     assert_eq!(ui.notice_in(None), Some((wording::CAPTURES_UNREAD, Tone::Fault)));
 }
 
@@ -683,7 +716,7 @@ fn ui_state_goes_home_with_delete_said_first_when_captures_cannot_be_read_after_
         UiState::at(Screen::ConfirmDelete { list: rows(), what: Deleting::Dbs, cursor: 0 });
     let ticket = ui.read_captures(CAPTURES_DELETE_DBS, Some("deleted 2 captures".to_owned()));
     assert!(ui.captures_read(ticket, Err(wording::CAPTURES_UNREAD.to_owned())));
-    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Wifi });
+    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Start });
     assert_eq!(ui.notice(None), Some("deleted 2 captures; could not read the captures"));
 }
 
@@ -693,7 +726,7 @@ fn ui_state_says_what_delete_did_on_home_when_b_leaves_the_reading_screen() {
         UiState::at(Screen::ConfirmDelete { list: rows(), what: Deleting::Dbs, cursor: 0 });
     let ticket = ui.read_captures(CAPTURES_DELETE_DBS, Some("deleted 2 captures".to_owned()));
     assert_eq!(ui.on_button(Buttons::B, None), Effect::Home);
-    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Wifi });
+    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Start });
     assert_eq!(ui.notice(None), Some("deleted 2 captures"));
     // The read lands after B, and changes nothing.
     assert!(!ui.captures_read(ticket, Ok(rows())));
@@ -714,7 +747,7 @@ fn ui_state_keeps_upload_end_beside_delete_said_when_upload_ends_while_reading()
 
 #[test]
 fn ui_state_keeps_upload_end_when_it_ends_while_captures_are_read() {
-    let mut ui = UiState::at(Screen::Home { cursor: HomeItem::Wifi });
+    let mut ui = UiState::at(Screen::Home { cursor: HomeItem::Start });
     ui.read_captures(0, None);
     ui.upload_ended(&[], &[], None);
     let ticket = ui.refresh_captures().expect("a fresh read");
@@ -816,7 +849,7 @@ fn ui_state_moves_cursor_within_captures_when_up_or_down_is_pressed() {
 fn ui_state_goes_home_when_b_is_pressed_on_captures() {
     let mut ui = UiState::at(Screen::Captures { list: rows(), cursor: 1 });
     assert_eq!(ui.on_button(Buttons::B, None), Effect::Home);
-    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Wifi });
+    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Start });
 }
 
 #[test]
@@ -897,10 +930,10 @@ fn ui_state_scrolls_exported_page_when_up_and_down_are_pressed() {
 
 #[test]
 fn ui_state_ignores_exported_result_when_the_screen_is_not_up() {
-    let mut ui = UiState::at(Screen::Home { cursor: HomeItem::Wifi });
+    let mut ui = UiState::at(Screen::Home { cursor: HomeItem::Start });
     let page = Page { title: "Exported".to_owned(), lines: Vec::new(), stage: PageStage::Ended };
     ui.exported(page);
-    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Wifi });
+    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Start });
 }
 
 #[test]
@@ -909,7 +942,7 @@ fn ui_state_says_how_upload_ended_when_its_page_is_not_up() {
     ui.upload_ended(&[UploadSite::Wigle], &[], Some(5_000));
     assert_eq!(ui.notice(Some(6_000)), Some("upload: WiGLE failed"));
     assert_eq!(ui.notice_in(Some(6_000)).map(|(_, tone)| tone), Some(Tone::Fault));
-    let mut ui = UiState::at(Screen::Home { cursor: HomeItem::Wifi });
+    let mut ui = UiState::at(Screen::Home { cursor: HomeItem::Start });
     ui.upload_ended(&[], &[], None);
     assert_eq!(ui.notice_in(None), Some(("upload finished", Tone::Ok)));
     let unsent = [PathBuf::from("/root/loot/wartui/wartui-2026-12-05-14-30-07.db")];
@@ -1020,7 +1053,7 @@ fn ui_state_ignores_upload_page_when_no_upload_is_up() {
     let mut ui = UiState::new();
     let page = Page { title: "Uploading".to_owned(), lines: Vec::new(), stage: PageStage::Sending };
     ui.upload_page(page);
-    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Wifi });
+    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Start });
 }
 
 /// Controls whose engine is `rx`, saving through `settings`.
@@ -1643,9 +1676,9 @@ fn ui_state_asks_for_own_settings_when_a_is_pressed_on_home_settings() {
         let mut ui = UiState::new();
         ui.link = link;
         ui.say("the link closed".to_owned(), None);
-        // From Start WiFi capture, down past Captures.
+        // From Start, down past Captures.
         let downs = home_items(link).iter().position(|&item| item == HomeItem::Settings).unwrap()
-            - home_items(link).iter().position(|&item| item == HomeItem::Wifi).unwrap();
+            - home_items(link).iter().position(|&item| item == HomeItem::Start).unwrap();
         press(&mut ui, &vec![Buttons::DOWN; downs], None);
         assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Settings }, "{link:?}");
         assert_eq!(ui.on_button(Buttons::A, None), Effect::OpenOwnSettings, "{link:?}");
@@ -2480,8 +2513,8 @@ fn ui_state_readies_pager_when_home_map_is_picked() {
     for link in [Link::Usb, Link::Bluetooth] {
         let mut ui = UiState::new();
         ui.link = link;
-        // From the first Start item, past the second.
-        press(&mut ui, &[Buttons::DOWN; 2], None);
+        // From Start, the row below.
+        press(&mut ui, &[Buttons::DOWN], None);
         assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Map }, "{link:?}");
         // The Map is up only once `pineapd`'s GPS is taken: the loop puts it up.
         assert_eq!(press_at(&mut ui, Buttons::A, 0), Effect::OpenHomeMap);

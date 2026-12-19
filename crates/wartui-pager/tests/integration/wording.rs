@@ -458,7 +458,7 @@ fn screens_never_say_jargon_when_drawn_with_their_hints() {
         let index = view.nodes.first().map_or(0, |node| node.slot.index);
         let slot = Slot::from_u8(index).expect("a slot");
         let screens = [
-            Screen::Home { cursor: HomeItem::Wifi },
+            Screen::Home { cursor: HomeItem::Start },
             Screen::Connecting,
             Screen::Readying(Borrow::Bluetooth),
             Screen::Readying(Borrow::Settings),
@@ -606,13 +606,14 @@ fn bluetooth_wording_never_says_jargon_when_it_is_any_fixed_text() {
         wording::HOME_TITLE,
         wording::HOME_HINT,
         wording::HOME_LINK_HINT,
+        wording::HOME_START_HINT,
     ];
     for text in fixed {
         assert_plain_bluetooth(text);
     }
-    for link in [Link::Usb, Link::Bluetooth] {
+    for (link, bluetooth) in home_modes() {
         for &item in home_items(link) {
-            assert_plain_bluetooth(wording::home_item(item, link));
+            assert_plain_bluetooth(wording::home_item(item, link, bluetooth));
         }
     }
     assert_eq!(wording::LINK_UNSAVED, "the link is kept for this run only: it could not be saved");
@@ -813,12 +814,17 @@ fn wording_is_plain_when_licenses_are_opened_from_home() {
     );
 }
 
+/// Each link with each of Start's scan modes, `true` adding Bluetooth.
+fn home_modes() -> impl Iterator<Item = (Link, bool)> {
+    [Link::Usb, Link::Bluetooth].into_iter().flat_map(|link| [(link, false), (link, true)])
+}
+
 #[test]
 fn wording_is_plain_when_settings_are_opened_from_home_or_applied() {
     assert_plain(wording::DEVICE_SETTINGS_ELSEWHERE);
-    for link in [Link::Usb, Link::Bluetooth] {
+    for (link, bluetooth) in home_modes() {
         for &item in home_items(link) {
-            assert_plain(wording::home_item(item, link));
+            assert_plain(wording::home_item(item, link, bluetooth));
         }
     }
     // Either Settings' notice. The save's error never reaches it: `steer` drops it, and the
