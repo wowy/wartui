@@ -203,7 +203,13 @@ at the bottom right show which step is lit. The live map opens on the position a
 closest step that holds it. Map on Home opens at step 12 and follows the receiver's fix as the live
 map does. A zoom keeps following the position; on a finished capture it leaves the fit.
 
-The top line is empty while the map follows. It says:
+The live map carries a black bar across the top with the drive's stats: `APs:` and the unique
+access points, then `BT:` and the unique Bluetooth devices while the capture scans Bluetooth, and at
+the right `GPS`, the Pager's temperature and its battery. `GPS` is green for a 3D fix at an HDOP of 2
+or less, yellow for a weaker fix (2D, a higher or unknown HDOP, or a receiver gone quiet) and red
+with no position or no fix. A finished capture's map and Map on Home have no bar.
+
+The top line is empty while the map follows. On the live map it sits under the stats bar. It says:
 
 | Line | When |
 |---|---|

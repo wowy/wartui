@@ -996,6 +996,7 @@ async fn run(
                 let line = ui.keep_line();
                 let frame = screen::draw_map_with(
                     map,
+                    view.as_ref(),
                     &projected,
                     (&overlay, &street_overlay),
                     (&mut street_trim, line.as_deref()),

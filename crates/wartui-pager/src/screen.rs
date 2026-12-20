@@ -203,11 +203,12 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
         }
         (Screen::Pairing(page), _) => pairing(&mut canvas, page),
         // The loop draws the trail with `draw_map`; with none, the map is bare.
-        (Screen::Map(shown), _) => {
+        (Screen::Map(shown), view) => {
             let (trail, territories) = (crate::map::Projected::default(), Overlay::new());
             let none = &Streets::new(false);
             let (trim, line) = (&mut StreetTrim::default(), ui.keep_line());
-            map::items(&mut canvas, shown, &trail, (&territories, none), trim, line.as_deref());
+            let layers = (&territories, none);
+            map::items(&mut canvas, shown, view, &trail, layers, trim, line.as_deref());
         }
         (Screen::Refused { why }, _) => {
             message(&mut canvas, "Capture not started", why, palette::FAULT, "B home");
@@ -1248,22 +1249,22 @@ const fn battery_color(pct: u8) -> Color {
     }
 }
 
-/// A battery icon whose nub ends at `right`, its top at `y`, with the charge inside, all in
-/// [`battery_color`]. The body fits `100%` whatever the charge, so the icon holds still as it
+/// A battery icon whose nub ends at `right`, its top at `y`, with the charge inside at `size`, all
+/// in [`battery_color`]. The body fits `100%` whatever the charge, so the icon holds still as it
 /// moves. Returns the icon's left edge.
-fn battery_gauge(canvas: &mut Canvas<'_>, right: i32, y: i32, pct: u8) -> i32 {
+fn battery_gauge(canvas: &mut Canvas<'_>, right: i32, y: i32, pct: u8, size: u8) -> i32 {
     const PAD: i32 = 2;
     const NUB_W: i32 = 2;
     let color = battery_color(pct);
-    let h = canvas.fonts.line(Fonts::SMALL);
-    let body_w = canvas.fonts.width("100%", Fonts::SMALL) + 2 * (PAD + 1);
+    let h = canvas.fonts.line(size);
+    let body_w = canvas.fonts.width("100%", size) + 2 * (PAD + 1);
     let body_x = right - NUB_W - body_w;
     canvas.outline(body_x, y, body_w, h, 1, color);
     let nub_h = h / 2;
     canvas.fill(right - NUB_W, y + (h - nub_h) / 2, NUB_W, nub_h, color);
     let text = wording::battery(pct);
-    let text_w = canvas.fonts.width(&text, Fonts::SMALL);
-    canvas.text(body_x + (body_w - text_w) / 2, y, text_w, &text, color, Fonts::SMALL);
+    let text_w = canvas.fonts.width(&text, size);
+    canvas.text(body_x + (body_w - text_w) / 2, y, text_w, &text, color, size);
     body_x
 }
 
@@ -1378,7 +1379,7 @@ fn fleet(canvas: &mut Canvas<'_>, view: &View, selected: Option<u8>, notice: Opt
     let gap = canvas.fonts.width("  ", Fonts::SMALL);
     let mut right = WIDTH - MARGIN;
     if let Some(pct) = view.host.battery_pct {
-        right = battery_gauge(canvas, right, 1, pct) - gap;
+        right = battery_gauge(canvas, right, 1, pct, Fonts::SMALL) - gap;
     }
     if let Some(mc) = view.host.temp_mc {
         let temp = wording::host_temp(mc);

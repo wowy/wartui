@@ -60,7 +60,7 @@ fn cache(cells: &[(i32, i32, u32)]) -> (tempfile::TempDir, std::path::PathBuf) {
 /// `map` drawn over `overlay`, with no trail.
 fn drawn(map: &MapScreen, overlay: &Overlay) -> Frame {
     let fonts = Fonts::load().expect("the atlas");
-    screen::draw_map(map, &Projected::default(), overlay, &Streets::new(false), &fonts)
+    screen::draw_map(map, None, &Projected::default(), overlay, &Streets::new(false), &fonts)
 }
 
 /// Each fill's color.
