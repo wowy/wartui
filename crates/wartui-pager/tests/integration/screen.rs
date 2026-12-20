@@ -2568,10 +2568,22 @@ fn screen_draws_counts_temperature_and_battery_in_bar_when_live_map_has_bluetoot
 fn screen_draws_ap_count_without_bluetooth_when_live_map_has_wifi_capture() {
     let mut view = drive_stats();
     view.fleet.scan = ScanShown::Wifi;
+    view.totals.unique_bluetooth = 0;
     let frame = live_with_stats(&live_map(12, &[]), &view);
     let texts = texts(&frame);
     assert!(texts.contains(&format!("APs: {}", approx(4_812)).as_str()), "{texts:?}");
     assert!(texts.iter().all(|text| !text.contains("BT:")), "{texts:?}");
+}
+
+#[test]
+fn screen_keeps_bluetooth_count_in_bar_when_bluetooth_capture_is_paused() {
+    for scan in [ScanShown::Stopped, ScanShown::Unknown] {
+        let mut view = drive_stats();
+        view.fleet.scan = scan.clone();
+        let frame = live_with_stats(&live_map(12, &[]), &view);
+        let counts = format!("APs: {} BT: {}", approx(4_812), approx(637));
+        assert!(texts(&frame).contains(&counts.as_str()), "{scan:?}: {:?}", texts(&frame));
+    }
 }
 
 #[test]

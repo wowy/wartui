@@ -1256,8 +1256,8 @@ pub fn map_line(map: &crate::ui::MapScreen) -> Option<&'static str> {
 /// The live map's stats bar's word for the GPS, colored by how far the position can be trusted.
 pub const MAP_GPS: &str = "GPS";
 
-/// The live map's stats bar's counts: `APs: 4812`, and `APs: 4812 BT: 637` while the capture
-/// scans Bluetooth, `bluetooth` its unique devices.
+/// The live map's stats bar's counts: `APs: 4812`, and `APs: 4812 BT: 637` when `bluetooth`, the
+/// unique Bluetooth devices, is given.
 #[must_use]
 pub fn map_counts(wifi: u64, bluetooth: Option<u64>) -> String {
     let mut line = format!("APs: {}", approx(wifi));

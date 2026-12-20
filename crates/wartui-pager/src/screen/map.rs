@@ -46,10 +46,11 @@
 //!
 //! **The live map carries the drive's stats**, a black bar across the top drawn after everything
 //! else, so a driver who keeps the Map up still reads the counts: the unique APs, the unique
-//! Bluetooth devices only while a node scans Bluetooth, then at the right `GPS`, the temperature
+//! Bluetooth devices while the capture scans Bluetooth or once it has counted any, then at the right `GPS`, the temperature
 //! and the battery. A finished capture's map and Map on Home have no drive to count. `GPS` is
 //! colored by how far the position can be trusted (`gps_grade`): green for a 3D fix at a low HDOP
-//! from a receiver still talking, red with no position or no receiver fix, and yellow between.
+//! from a receiver still talking (or a fix of no named dimension: the receiver sends `GSA` only
+//! while the GPS screen asks for its sky), red with no position or no receiver fix, and yellow between.
 //! The HDOP limit is a first guess ([`SOLID_HDOP_MAX`]).
 
 use pagerctl::Color;
@@ -198,8 +199,10 @@ fn stats_bar(canvas: &mut Canvas<'_>, view: &View) {
         canvas.text(right, 1, w, text, color, Fonts::BODY);
         right -= gap;
     }
-    let bluetooth = matches!(view.fleet.scan, ScanShown::WifiBluetooth { .. })
-        .then_some(view.totals.unique_bluetooth);
+    // Once counted, the Bluetooth devices stay through a pause and before the device reports.
+    let scanned = matches!(view.fleet.scan, ScanShown::WifiBluetooth { .. });
+    let bluetooth =
+        (scanned || view.totals.unique_bluetooth > 0).then_some(view.totals.unique_bluetooth);
     let counts = wording::map_counts(view.totals.unique_wifi, bluetooth);
     canvas.text(MARGIN, 1, right - MARGIN, &counts, palette::TEXT, Fonts::BODY);
 }
@@ -207,7 +210,7 @@ fn stats_bar(canvas: &mut Canvas<'_>, view: &View) {
 /// How far the map's position can be trusted, for `GPS`'s color on the stats bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GpsGrade {
-    /// A 3D fix at a low HDOP, from a receiver still talking.
+    /// A 3D fix, or one of no named dimension, at a low HDOP, from a receiver still talking.
     Solid,
     /// A position, from a fix short of solid.
     Weak,
@@ -233,14 +236,15 @@ fn gps_grade(located: bool, receiver: Option<&ReceiverView>) -> GpsGrade {
         return GpsGrade::Missing;
     };
     let hdop = receiver.sky.as_ref().and_then(|sky| sky.hdop);
+    // A fix that names no dimension is graded as a 3D one: outside the GPS screen the receiver
+    // is not asked for its `GSA`, so a sound fix names none, and `GGA`'s HDOP still says how
+    // good it is.
     match fix {
-        FixShown::ThreeD { .. }
+        FixShown::ThreeD { .. } | FixShown::Unspecified { .. }
             if silent_secs.is_none() && hdop.is_some_and(|hdop| hdop <= SOLID_HDOP_MAX) =>
         {
             GpsGrade::Solid
         }
-        // A fix that names no dimension, from a receiver that sends no `GSA`, still places the
-        // rows, but nothing says how well.
         FixShown::ThreeD { .. } | FixShown::TwoD { .. } | FixShown::Unspecified { .. } => {
             GpsGrade::Weak
         }
@@ -569,13 +573,17 @@ mod tests {
     }
 
     #[test]
-    fn gps_grade_is_weak_when_fix_is_two_d_or_unspecified() {
-        let two_d = FixShown::TwoD { augmented: Augmentation::None };
-        let unspecified = FixShown::Unspecified { augmented: Augmentation::None };
-        for fix in [two_d, unspecified] {
-            let receiver = reading(fix, Some(0.9), None);
-            assert_eq!(gps_grade(true, Some(&receiver)), GpsGrade::Weak, "{fix:?}");
-        }
+    fn gps_grade_is_weak_when_fix_is_two_d() {
+        let fix = FixShown::TwoD { augmented: Augmentation::None };
+        assert_eq!(gps_grade(true, Some(&reading(fix, Some(0.9), None))), GpsGrade::Weak);
+    }
+
+    #[test]
+    fn gps_grade_follows_hdop_when_fix_names_no_dimension() {
+        let fix = FixShown::Unspecified { augmented: Augmentation::None };
+        assert_eq!(gps_grade(true, Some(&reading(fix, Some(0.9), None))), GpsGrade::Solid);
+        let high = reading(fix, Some(SOLID_HDOP_MAX + 0.1), None);
+        assert_eq!(gps_grade(true, Some(&high)), GpsGrade::Weak);
     }
 
     #[test]
