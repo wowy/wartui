@@ -581,6 +581,7 @@ fn keep_map_draws_kept_tiles_when_no_network_is_reached() {
     map.camera = camera;
     let frame = screen::draw_map(
         &map,
+        None,
         &wartui_pager::map::Projected::default(),
         &Overlay::new(),
         &streets,

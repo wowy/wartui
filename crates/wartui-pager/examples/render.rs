@@ -574,7 +574,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("map-home", home_map, &trail),
     ];
     for (name, map, trail) in maps {
-        let frame = screen::draw_map(&map, trail, &Overlay::new(), &Streets::new(false), &fonts);
+        let frame =
+            screen::draw_map(&map, None, trail, &Overlay::new(), &Streets::new(false), &fonts);
         paint(&mut pager, &frame, &fonts);
         let path = out.join(format!("{name}.png"));
         write_png(&path, &pager.frame())?;
@@ -710,7 +711,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for (name, line) in lines {
         let layers = (&Overlay::new(), &Streets::new(false));
         let trim = (&mut StreetTrim::default(), Some(line.as_str()));
-        let frame = screen::draw_map_with(&live(12, &[]), &trail, layers, trim, &fonts);
+        let frame = screen::draw_map_with(&live(12, &[]), None, &trail, layers, trim, &fonts);
         paint(&mut pager, &frame, &fonts);
         let path = out.join(format!("{name}.png"));
         write_png(&path, &pager.frame())?;
@@ -749,7 +750,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("map-territories-offline", offline(11)),
     ];
     for (name, (map, overlay)) in territory_maps {
-        let frame = screen::draw_map(&map, &trail, &overlay, &Streets::new(false), &fonts);
+        let frame = screen::draw_map(&map, None, &trail, &overlay, &Streets::new(false), &fonts);
         paint(&mut pager, &frame, &fonts);
         let path = out.join(format!("{name}.png"));
         write_png(&path, &pager.frame())?;
@@ -767,13 +768,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let dir = tiles.path().join(format!("{name}-{zoom}"));
         let streets = streets_read(&dir, &map.camera, dense);
         let overlay = if territories { overlay_read(&held, &map.camera) } else { Overlay::new() };
-        let frame = screen::draw_map(&map, &trail, &overlay, &streets, &fonts);
+        let frame = screen::draw_map(&map, None, &trail, &overlay, &streets, &fonts);
         paint(&mut pager, &frame, &fonts);
         let path = out.join(format!("map-{name}-z{zoom}.png"));
         write_png(&path, &pager.frame())?;
         let counts = street_counts(&frame);
         let streets: usize = counts.iter().map(|&(_, n)| n).sum();
         println!("{} ({} items, {streets} of the streets)", path.display(), frame.items.len());
+    }
+    // The live map's stats bar: a Bluetooth capture with a solid fix over the streets and the
+    // territories, then a Wi-Fi capture with the camera moved, so the top line sits under it.
+    let mut stats = view(&with_sky(30));
+    stats.fleet.scan = wartui_app::view::ScanShown::WifiBluetooth { node: Some("N7".to_owned()) };
+    stats.totals.unique_wifi = 4_812;
+    stats.totals.unique_bluetooth = 637;
+    stats.host = wartui_app::view::HostView { battery_pct: Some(72), temp_mc: Some(41_000) };
+    let mut wifi_only = stats.clone();
+    wifi_only.fleet.scan = wartui_app::view::ScanShown::Wifi;
+    let stats_maps = [
+        ("map-live-stats", live(12, &[]), &stats, true),
+        ("map-live-stats-wifi-only-moved", live(12, &[Pan::Left, Pan::Up]), &wifi_only, false),
+    ];
+    for (name, map, shown, layers) in stats_maps {
+        let dir = tiles.path().join(name);
+        let streets =
+            if layers { streets_read(&dir, &map.camera, false) } else { Streets::new(false) };
+        let overlay = if layers { overlay_read(&held, &map.camera) } else { Overlay::new() };
+        let frame = screen::draw_map(&map, Some(shown), &trail, &overlay, &streets, &fonts);
+        paint(&mut pager, &frame, &fonts);
+        let path = out.join(format!("{name}.png"));
+        write_png(&path, &pager.frame())?;
+        println!("{}", path.display());
     }
     // The Map over real tiles a bench saved, when `WARTUI_REAL_TILES` or `WARTUI_CITY_TILES` names
     // their directory: at each zoom whose tiles it holds, on the middle of its zoom-12 tiles. They
@@ -789,8 +814,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             map.camera.zoom = zoom;
             let copy = tiles.path().join(format!("{name}-{zoom}"));
             let streets = real_read(&source, &copy, &map.camera);
-            let frame =
-                screen::draw_map(&map, &Projected::default(), &Overlay::new(), &streets, &fonts);
+            let frame = screen::draw_map(
+                &map,
+                None,
+                &Projected::default(),
+                &Overlay::new(),
+                &streets,
+                &fonts,
+            );
             paint(&mut pager, &frame, &fonts);
             let path = out.join(format!("{name}-z{zoom}.png"));
             write_png(&path, &pager.frame())?;

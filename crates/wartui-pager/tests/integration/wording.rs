@@ -1196,6 +1196,17 @@ fn map_wording_never_says_jargon_when_it_says_what_a_does_or_the_scale() {
 }
 
 #[test]
+fn map_counts_name_bluetooth_only_when_its_count_is_given() {
+    let wifi = wartui_app::view::approx(4_812);
+    assert_eq!(wording::map_counts(4_812, None), format!("APs: {wifi}"));
+    let bluetooth = wartui_app::view::approx(637);
+    assert_eq!(wording::map_counts(4_812, Some(637)), format!("APs: {wifi} BT: {bluetooth}"));
+    for line in [wording::map_counts(u64::MAX, Some(u64::MAX)), wording::MAP_GPS.to_owned()] {
+        assert_plain(&line);
+    }
+}
+
+#[test]
 fn map_wording_says_what_the_receiver_needs_when_home_map_has_no_position() {
     let line = |seen| wording::map_line(&MapScreen { of: MapOf::Home(seen), ..MapScreen::home() });
     assert_eq!(line(Seen::Absent), Some("plug a gps receiver into the USB-A port"));

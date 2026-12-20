@@ -258,7 +258,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
 - **`crates/wartui-pager`** — the front end for the WiFi Pineapple Pager: a library and the
   `wartui-pager` binary, which draws `wartui_app::view::View` on the Pager's 480×222 screen with
   `pagerctl` and is steered with its buttons, over USB or Bluetooth or against the simulator
-  (`--sim N`), and run on the device by `payload/payload.sh`.
+  (`--sim N`), and run on the device by `payload/payload.sh`. The live Map carries a bar of the
+  drive's stats.
   `screen` lays out each screen as plain data and `ui` moves between them, both pure, the Map
   included: `ui` tells a tap from a hold by the input's own times, and `map` is its camera on Web
   Mercator, whole zoom steps in one range, and the trail projected once per publish of

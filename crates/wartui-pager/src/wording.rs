@@ -41,7 +41,7 @@ use wartui_app::settings::{Link, PagerKeepRadius, PagerSavedStreets, PagerScreen
 use wartui_app::view::{
     Augmentation, Fault, FirmwareShown, FixShown, HostShown, NodeStatus, Note, Planning, RateShown,
     ReceiverPort, ReceiverStatus, ReceiverSummary, ReceiverView, RejectsFrom, ScanShown,
-    ShareShown, SourceRow, View, channel_numbers, listed_channels,
+    ShareShown, SourceRow, View, approx, channel_numbers, listed_channels,
 };
 use wartui_bridge::reasons::{self, ANSWERED, NOT_OPENED, PORT_FORBIDDEN};
 use wartui_bridge::{TransportError, USB_TOOK_DEVICE};
@@ -1251,6 +1251,20 @@ pub fn map_line(map: &crate::ui::MapScreen) -> Option<&'static str> {
         _ => return None,
     };
     Some(line)
+}
+
+/// The live map's stats bar's word for the GPS, colored by how far the position can be trusted.
+pub const MAP_GPS: &str = "GPS";
+
+/// The live map's stats bar's counts: `APs: 4812`, and `APs: 4812 BT: 637` when `bluetooth`, the
+/// unique Bluetooth devices, is given.
+#[must_use]
+pub fn map_counts(wifi: u64, bluetooth: Option<u64>) -> String {
+    let mut line = format!("APs: {}", approx(wifi));
+    if let Some(bluetooth) = bluetooth {
+        let _ = write!(line, " BT: {}", approx(bluetooth));
+    }
+    line
 }
 
 /// The scale bar's length, `meters`: `500 m`, `2 km`.

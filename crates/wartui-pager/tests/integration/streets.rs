@@ -1072,7 +1072,7 @@ fn drawn(dir: &Path, zoom: u8, pans: &[Pan], territories: Option<&Path>, dense: 
     let streets = streets_read(dir, &map.camera, dense);
     let overlay = territories.map_or_else(Overlay::new, |path| overlay_read(path, &map.camera));
     let trail = Projected::of(&crate::common::drive(60), None);
-    screen::draw_map(&map, &trail, &overlay, &streets, &fonts())
+    screen::draw_map(&map, None, &trail, &overlay, &streets, &fonts())
 }
 
 /// The street lines' colors. White is the scale bar's too, which is fills alone.
@@ -1199,8 +1199,14 @@ fn screen_draws_road_classes_by_zoom_when_streets_are_shown() {
     for zoom in ZOOMS {
         let dir = tempfile::tempdir().unwrap();
         let (map, streets) = centered(dir.path(), zoom, &every_class());
-        let frame =
-            screen::draw_map(&map, &Projected::default(), &Overlay::new(), &streets, &fonts());
+        let frame = screen::draw_map(
+            &map,
+            None,
+            &Projected::default(),
+            &Overlay::new(),
+            &streets,
+            &fonts(),
+        );
         let has = |wanted: Color| {
             frame
                 .items
@@ -1241,8 +1247,14 @@ fn screen_draws_roads_wider_when_zoom_is_closest() {
     for zoom in ZOOMS {
         let dir = tempfile::tempdir().unwrap();
         let (map, streets) = centered(dir.path(), zoom, &every_class());
-        let frame =
-            screen::draw_map(&map, &Projected::default(), &Overlay::new(), &streets, &fonts());
+        let frame = screen::draw_map(
+            &map,
+            None,
+            &Projected::default(),
+            &Overlay::new(),
+            &streets,
+            &fonts(),
+        );
         // Each road a run of rows as wide as its class draws at this zoom.
         let road = if zoom >= WIDE_ROAD_ZOOM { 3 } else { 2 };
         let minor = if zoom >= WIDE_MINOR_ZOOM { 2 } else { 1 };
@@ -1269,6 +1281,7 @@ fn screen_counts_each_line_of_a_wide_road_when_budget_is_kept() {
         let (map, streets) = centered(dir.path(), zoom, &body);
         street_items(&screen::draw_map(
             &map,
+            None,
             &Projected::default(),
             &Overlay::new(),
             &streets,
@@ -1313,7 +1326,8 @@ fn screen_fills_lake_around_its_island_when_water_is_drawn() {
     );
     let dir = tempfile::tempdir().unwrap();
     let (map, streets) = centered(dir.path(), 13, &body);
-    let frame = screen::draw_map(&map, &Projected::default(), &Overlay::new(), &streets, &fonts());
+    let frame =
+        screen::draw_map(&map, None, &Projected::default(), &Overlay::new(), &streets, &fonts());
     let row = HEIGHT / 2;
     let spans: Vec<(i32, i32)> = frame
         .items
@@ -1437,7 +1451,7 @@ fn stubbed(dir: &Path, map: &MapScreen, body: &[u8]) -> Streets {
 /// `map` over `streets`, with no trail, keeping the trim in `trim`.
 fn trimmed(map: &MapScreen, streets: &Streets, trim: &mut StreetTrim) -> Frame {
     let layers = (&Overlay::new(), streets);
-    screen::draw_map_with(map, &Projected::default(), layers, (trim, None), &fonts())
+    screen::draw_map_with(map, None, &Projected::default(), layers, (trim, None), &fonts())
 }
 
 #[test]
@@ -1562,6 +1576,7 @@ fn screen_draws_attribution_when_streets_are_on_screen() {
     // With no streets on screen, none.
     let bare = screen::draw_map(
         &live(12, &[]),
+        None,
         &Projected::default(),
         &Overlay::new(),
         &Streets::new(true),
@@ -1596,7 +1611,7 @@ fn assert_draws_alike(dir: &Path, camera: Camera, what: &str) -> Frame {
     let mut map = MapScreen::live(Some(camera.center));
     map.camera = camera;
     let draw = |streets: &Streets| {
-        screen::draw_map(&map, &Projected::default(), &Overlay::new(), streets, &fonts())
+        screen::draw_map(&map, None, &Projected::default(), &Overlay::new(), streets, &fonts())
     };
     let streets = held_in(dir, &map.camera, true);
     let first = draw(&streets);

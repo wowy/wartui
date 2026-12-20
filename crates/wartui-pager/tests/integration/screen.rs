@@ -2131,6 +2131,7 @@ fn screen_keeps_every_map_item_inside_screen_when_trail_runs_off_it() {
         for pans in pans {
             let frame = screen::draw_map(
                 &live_map(zoom, pans),
+                None,
                 &trail,
                 &Overlay::new(),
                 &Streets::new(false),
@@ -2148,6 +2149,7 @@ fn screen_draws_trail_then_position_and_scale_bar_when_live_map_is_up() {
     let trail = Projected::of(&common::drive(60), None);
     let frame = screen::draw_map(
         &live_map(14, &[]),
+        None,
         &trail,
         &Overlay::new(),
         &Streets::new(false),
@@ -2181,6 +2183,7 @@ fn screen_colors_trail_by_heat_when_map_is_drawn() {
     let trail = Projected::of(&common::drive(60), None);
     let frame = screen::draw_map(
         &live_map(11, &[]),
+        None,
         &trail,
         &Overlay::new(),
         &Streets::new(false),
@@ -2206,7 +2209,8 @@ fn screen_cases_trail_in_black_under_its_colors_when_map_is_drawn() {
     let trail = Projected::of(&common::drive(60), None);
     let mut map = MapScreen::saved(capture_rows(2), 0);
     map.camera = Camera::fit(trail.extent().expect("a trail"));
-    let frame = screen::draw_map(&map, &trail, &Overlay::new(), &Streets::new(false), &fonts());
+    let frame =
+        screen::draw_map(&map, None, &trail, &Overlay::new(), &Streets::new(false), &fonts());
     let line = |black: bool| {
         move |item: &Item| {
             matches!(item, Item::Line { color, .. }
@@ -2261,7 +2265,8 @@ fn screen_draws_black_ring_under_each_dot_when_map_is_drawn() {
     let mut saved = MapScreen::saved(capture_rows(2), 0);
     saved.camera = Camera::fit(trail.extent().expect("a trail"));
     for (map, color) in [(live_map(14, &[]), palette::HERE), (saved, palette::END)] {
-        let frame = screen::draw_map(&map, &trail, &Overlay::new(), &Streets::new(false), &fonts());
+        let frame =
+            screen::draw_map(&map, None, &trail, &Overlay::new(), &Streets::new(false), &fonts());
         let (ring, first) = ring_under(&frame, color);
         // A disk of radius 4 under the radius-3 dot: 9 rows, 9 px at its widest.
         assert_eq!(ring.len(), 9, "{ring:?}");
@@ -2288,6 +2293,7 @@ fn screen_lights_one_zoom_tick_per_step_when_map_is_drawn() {
     for zoom in ZOOMS {
         let frame = screen::draw_map(
             &live_map(zoom, &[]),
+            None,
             &trail,
             &Overlay::new(),
             &Streets::new(false),
@@ -2328,7 +2334,8 @@ fn screen_says_what_a_does_when_map_is_drawn_in_each_state() {
         (unfitted, Some(wording::MAP_WHOLE_TRAIL)),
     ];
     for (map, line) in cases {
-        let frame = screen::draw_map(&map, &trail, &Overlay::new(), &Streets::new(false), &fonts());
+        let frame =
+            screen::draw_map(&map, None, &trail, &Overlay::new(), &Streets::new(false), &fonts());
         let texts = texts(&frame);
         assert_eq!(texts.get(1).copied(), line, "{texts:?}");
         // With nothing to say, no plate covers the map's corner either.
@@ -2344,7 +2351,8 @@ fn screen_draws_position_alone_when_home_map_is_up() {
     // The trail the loop keeps is the last map's: Home's draws none of it.
     let trail = Projected::of(&common::drive(40), None);
     let mut map = MapScreen::home();
-    let frame = screen::draw_map(&map, &trail, &Overlay::new(), &Streets::new(false), &fonts());
+    let frame =
+        screen::draw_map(&map, None, &trail, &Overlay::new(), &Streets::new(false), &fonts());
     let line = texts(&frame)[1];
     assert_eq!(line, "plug a gps receiver into the USB-A port");
     assert!(fonts().width(line, Fonts::SMALL) + 6 <= WIDTH, "one line");
@@ -2358,7 +2366,8 @@ fn screen_draws_position_alone_when_home_map_is_up() {
     let here = World::of(common::DRIVE_END);
     map.here = Some(here);
     map.camera.center = here;
-    let frame = screen::draw_map(&map, &trail, &Overlay::new(), &Streets::new(false), &fonts());
+    let frame =
+        screen::draw_map(&map, None, &trail, &Overlay::new(), &Streets::new(false), &fonts());
     assert!(!heat(&frame));
     let marks: Vec<&Item> = frame
         .items
@@ -2389,6 +2398,7 @@ fn screen_skips_steps_under_a_pixel_but_draws_the_trail_when_zoomed_out() {
     let lines = |zoom| {
         let frame = screen::draw_map(
             &live_map(zoom, &[]),
+            None,
             &trail,
             &Overlay::new(),
             &Streets::new(false),
@@ -2408,7 +2418,8 @@ fn screen_draws_saved_map_fitted_without_position_when_capture_map_is_up() {
     let trail = Projected::of(&drive, None);
     let mut map = MapScreen::saved(capture_rows(2), 0);
     map.camera = Camera::fit(trail.extent().expect("a drive"));
-    let frame = screen::draw_map(&map, &trail, &Overlay::new(), &Streets::new(false), &fonts());
+    let frame =
+        screen::draw_map(&map, None, &trail, &Overlay::new(), &Streets::new(false), &fonts());
     assert!(frame.items.iter().any(|item| matches!(item, Item::Line { .. })));
     let dot = frame
         .items
@@ -2423,7 +2434,8 @@ fn screen_draws_trail_near_center_when_its_points_all_fall_within_three_meters()
     let mut map = MapScreen::saved(capture_rows(2), 0);
     map.camera = Camera::fit(trail.extent().expect("a parked trail"));
     assert_eq!(map.camera.zoom, *ZOOMS.end());
-    let frame = screen::draw_map(&map, &trail, &Overlay::new(), &Streets::new(false), &fonts());
+    let frame =
+        screen::draw_map(&map, None, &trail, &Overlay::new(), &Streets::new(false), &fonts());
     let shown: Vec<&Item> = frame
         .items
         .iter()
@@ -2457,6 +2469,7 @@ fn screen_draws_one_block_per_lineless_run_when_trail_breaks() {
     let trail = Projected::of(&segments, None);
     let frame = screen::draw_map(
         &live_map(12, &[]),
+        None,
         &trail,
         &Overlay::new(),
         &Streets::new(false),
@@ -2474,7 +2487,8 @@ fn screen_draws_one_block_per_lineless_run_when_trail_breaks() {
 #[test]
 fn screen_marks_trail_end_when_finished_map_is_drawn() {
     let end = |map: &MapScreen, trail: &Projected| {
-        let frame = screen::draw_map(map, trail, &Overlay::new(), &Streets::new(false), &fonts());
+        let frame =
+            screen::draw_map(map, None, trail, &Overlay::new(), &Streets::new(false), &fonts());
         frame
             .items
             .into_iter()
@@ -2499,4 +2513,155 @@ fn screen_marks_trail_end_when_finished_map_is_drawn() {
     }
     assert_ne!(palette::END, palette::HERE);
     assert!(!palette::HEAT.contains(&palette::END));
+}
+
+/// A Bluetooth capture's view with a solid fix: 4,812 APs and 637 Bluetooth devices, the battery
+/// at 72 % and the host at 41 °C.
+fn drive_stats() -> View {
+    let mut view = view(&with_sky(30));
+    view.fleet.scan = ScanShown::WifiBluetooth { node: Some("N7".to_owned()) };
+    view.totals.unique_wifi = 4_812;
+    view.totals.unique_bluetooth = 637;
+    view.host = HostView { battery_pct: Some(72), temp_mc: Some(41_000) };
+    view
+}
+
+/// The stats bar's height: a line of body text and a pixel above and below it.
+fn bar_height() -> i32 {
+    fonts().line(Fonts::BODY) + 2
+}
+
+/// The live map `map`, drawn under `view`'s stats bar.
+fn live_with_stats(map: &MapScreen, view: &View) -> Frame {
+    let trail = Projected::of(&common::drive(60), None);
+    screen::draw_map(map, Some(view), &trail, &Overlay::new(), &Streets::new(false), &fonts())
+}
+
+#[test]
+fn screen_draws_counts_temperature_and_battery_in_bar_when_live_map_has_bluetooth_capture() {
+    let frame = live_with_stats(&live_map(12, &[]), &drive_stats());
+    let bar = bar_height();
+    let counts = format!("APs: {} BT: {}", approx(4_812), approx(637));
+    let temp = wording::ascii(&wording::host_temp(41_000));
+    for shown in [counts.as_str(), temp.as_str(), "72%", wording::MAP_GPS] {
+        let boxes = text_boxes(&frame, shown);
+        assert_eq!(boxes.len(), 1, "{shown}: {:?}", texts(&frame));
+        let (_, y, _, h, _, size) = boxes[0];
+        assert!(y >= 0 && y + h <= bar, "{shown}: {y} + {h} past {bar}");
+        assert_eq!(size, Fonts::BODY, "{shown}");
+    }
+    assert_eq!(text_boxes(&frame, &counts)[0].0, 4);
+    // A full-width black strip, drawn after everything else on the map.
+    let strip = Item::Fill { x: 0, y: 0, w: WIDTH, h: bar, color: Color::BLACK };
+    let at = frame.items.iter().position(|item| *item == strip).expect("the bar");
+    let after = &frame.items[at + 1..];
+    assert!(after.iter().all(|item| match item {
+        Item::Text { y, h, .. } | Item::Fill { y, h, .. } => y + h <= bar,
+        Item::Line { .. } => false,
+    }));
+    for item in &frame.items {
+        assert!(inside(item), "{item:?}");
+    }
+}
+
+#[test]
+fn screen_draws_ap_count_without_bluetooth_when_live_map_has_wifi_capture() {
+    let mut view = drive_stats();
+    view.fleet.scan = ScanShown::Wifi;
+    view.totals.unique_bluetooth = 0;
+    let frame = live_with_stats(&live_map(12, &[]), &view);
+    let texts = texts(&frame);
+    assert!(texts.contains(&format!("APs: {}", approx(4_812)).as_str()), "{texts:?}");
+    assert!(texts.iter().all(|text| !text.contains("BT:")), "{texts:?}");
+}
+
+#[test]
+fn screen_keeps_bluetooth_count_in_bar_when_bluetooth_capture_is_paused() {
+    for scan in [ScanShown::Stopped, ScanShown::Unknown] {
+        let mut view = drive_stats();
+        view.fleet.scan = scan.clone();
+        let frame = live_with_stats(&live_map(12, &[]), &view);
+        let counts = format!("APs: {} BT: {}", approx(4_812), approx(637));
+        assert!(texts(&frame).contains(&counts.as_str()), "{scan:?}: {:?}", texts(&frame));
+    }
+}
+
+#[test]
+fn screen_draws_no_bar_when_map_is_saved_or_home() {
+    let view = drive_stats();
+    let trail = Projected::of(&common::drive(60), None);
+    let mut saved = MapScreen::saved(capture_rows(2), 0);
+    saved.camera = Camera::fit(trail.extent().expect("a trail"));
+    for map in [saved, MapScreen::home()] {
+        let frame = screen::draw_map(
+            &map,
+            Some(&view),
+            &trail,
+            &Overlay::new(),
+            &Streets::new(false),
+            &fonts(),
+        );
+        let texts = texts(&frame);
+        assert!(texts.iter().all(|text| !text.starts_with("APs:")), "{texts:?}");
+        let drawn = drawn(Screen::Map(Box::new(map)), &view);
+        assert!(self::texts(&drawn).iter().all(|text| !text.starts_with("APs:")));
+    }
+}
+
+#[test]
+fn screen_draws_counts_and_gps_in_bar_when_battery_and_temperature_are_unknown() {
+    let mut view = drive_stats();
+    view.host = HostView { battery_pct: None, temp_mc: None };
+    let frame = live_with_stats(&live_map(12, &[]), &view);
+    let texts = texts(&frame);
+    let counts = format!("APs: {} BT: {}", approx(4_812), approx(637));
+    assert!(texts.contains(&counts.as_str()), "{texts:?}");
+    let gps = text_boxes(&frame, wording::MAP_GPS);
+    assert_eq!(gps.len(), 1, "{texts:?}");
+    // With nothing to its right, `GPS` ends at the margin.
+    assert_eq!(gps[0].0 + gps[0].2, WIDTH - 4);
+    assert!(texts.iter().all(|text| !text.contains("°C") && !text.ends_with('%')), "{texts:?}");
+}
+
+#[test]
+fn screen_draws_gps_left_of_temperature_in_grade_color_when_live_map_is_up() {
+    let temp = wording::ascii(&wording::host_temp(41_000));
+    let searching_view = {
+        let mut view = view(&searching(with_sky(30)));
+        view.fleet.scan = ScanShown::WifiBluetooth { node: Some("N7".to_owned()) };
+        view.host = HostView { battery_pct: Some(72), temp_mc: Some(41_000) };
+        view
+    };
+    for (view, color) in [(drive_stats(), palette::OK), (searching_view, palette::FAULT)] {
+        let frame = live_with_stats(&live_map(12, &[]), &view);
+        let gps = text_boxes(&frame, wording::MAP_GPS);
+        let temp = text_boxes(&frame, &temp);
+        let ((gps_x, _, gps_w, _, gps_color, _), (temp_x, ..)) = (gps[0], temp[0]);
+        assert!(gps_x + gps_w < temp_x, "{gps:?} {temp:?}");
+        assert_eq!(gps_color, color);
+    }
+}
+
+#[test]
+fn screen_draws_top_line_under_bar_when_live_map_has_moved() {
+    let view = drive_stats();
+    let map = live_map(12, &[Pan::Left, Pan::Up]);
+    let bar = bar_height();
+    let from_loop = live_with_stats(&map, &view);
+    let bare = drawn(Screen::Map(Box::new(map)), &view);
+    for frame in [from_loop, bare] {
+        let line = text_boxes(&frame, wording::MAP_RECENTER);
+        assert_eq!(line.len(), 1, "{:?}", texts(&frame));
+        assert!(line[0].1 >= bar, "{line:?}");
+        // Its black plate starts at the bar's bottom too.
+        let plate = Item::Fill {
+            x: 0,
+            y: bar,
+            w: line[0].2 + 6,
+            h: fonts().line(Fonts::SMALL) + 2,
+            color: Color::BLACK,
+        };
+        assert!(frame.items.contains(&plate), "{:?}", frame.items);
+        assert!(texts(&frame).iter().any(|text| text.starts_with("APs:")));
+    }
 }

@@ -41,13 +41,26 @@
 //! **The bottom line is the territories', or a keep for offline's**, centered between the scale bar
 //! and the zoom ticks on a black plate, and only when there is something to say. A keep's line
 //! (`crate::ui::UiState::keep_line`) wins: it runs for minutes and says its progress, while the
-//! territories' line comes back with the next fetch. The top line keeps its own.
+//! territories' line comes back with the next fetch. The top line keeps its own, under the stats
+//! bar on the live map.
+//!
+//! **The live map carries the drive's stats**, a black bar across the top drawn after everything
+//! else, so a driver who keeps the Map up still reads the counts: the unique APs, the unique
+//! Bluetooth devices while the capture scans Bluetooth or once it has counted any, then at the right `GPS`, the temperature
+//! and the battery. A finished capture's map and Map on Home have no drive to count. `GPS` is
+//! colored by how far the position can be trusted (`gps_grade`): green for a 3D fix at a low HDOP
+//! from a receiver still talking (or a fix of no named dimension: the receiver sends `GSA` only
+//! while the GPS screen asks for its sky), red with no position or no receiver fix, and yellow between.
+//! The HDOP limit is a first guess ([`SOLID_HDOP_MAX`]).
 
 use pagerctl::Color;
+use wartui_app::view::{FixShown, ReceiverStatus, ReceiverView, ScanShown, View};
 use wartui_core::trail::Heat;
 
 use super::streets::StreetTrim;
-use super::{Canvas, Frame, HEIGHT, Item, WIDTH, clamped_fill, palette, streets};
+use super::{
+    Canvas, Frame, HEIGHT, Item, MARGIN, WIDTH, battery_gauge, clamped_fill, palette, streets,
+};
 use crate::fonts::Fonts;
 use crate::map::{Camera, Line, Projected, World, ZOOMS, fill_percent, grids, outlines};
 use crate::streets::Streets;
@@ -65,17 +78,23 @@ const SCALE_MAX_PX: f64 = 100.0;
 const SCALE_M: [u32; 14] =
     [10, 20, 50, 100, 200, 500, 1_000, 2_000, 5_000, 10_000, 20_000, 50_000, 100_000, 200_000];
 
+/// The highest HDOP a fix is drawn solid at. A first guess, which a real drive should check.
+const SOLID_HDOP_MAX: f64 = 2.0;
+
 /// The Map `map` shows, with `trail` over the `territories` the overlay last read and the
-/// `streets` it holds, trimmed afresh if they pass their budget.
+/// `streets` it holds, trimmed afresh if they pass their budget. On the live map, `view` gives
+/// the stats bar; with none, the bar is left out.
 #[must_use]
 pub fn draw_map(
     map: &MapScreen,
+    view: Option<&View>,
     trail: &Projected,
     territories: &Overlay,
     streets: &Streets,
     fonts: &Fonts,
 ) -> Frame {
-    draw_map_with(map, trail, (territories, streets), (&mut StreetTrim::default(), None), fonts)
+    let trim = (&mut StreetTrim::default(), None);
+    draw_map_with(map, view, trail, (territories, streets), trim, fonts)
 }
 
 /// [`draw_map`], with the streets' trim the last frame left in `trim`, which keeps it while the
@@ -84,20 +103,22 @@ pub fn draw_map(
 #[must_use]
 pub fn draw_map_with(
     map: &MapScreen,
+    view: Option<&View>,
     trail: &Projected,
     (territories, streets): (&Overlay, &Streets),
     (trim, keep_line): (&mut StreetTrim, Option<&str>),
     fonts: &Fonts,
 ) -> Frame {
     let mut canvas = Canvas { fonts, items: Vec::new() };
-    items(&mut canvas, map, trail, (territories, streets), trim, keep_line);
+    items(&mut canvas, map, view, trail, (territories, streets), trim, keep_line);
     Frame { items: canvas.items }
 }
 
-/// The Map's items, onto `canvas`.
+/// The Map's items, onto `canvas`, with the stats bar from `view` over the live map.
 pub(super) fn items(
     canvas: &mut Canvas<'_>,
     map: &MapScreen,
+    view: Option<&View>,
     trail: &Projected,
     (territories, streets): (&Overlay, &Streets),
     trim: &mut StreetTrim,
@@ -139,10 +160,95 @@ pub(super) fn items(
     if let Some(line) = keep_line.or(said) {
         bottom_line(canvas, line, scale_right, ticks_left);
     }
+    let bar = view.filter(|_| matches!(map.of, MapOf::Live));
+    let top = if bar.is_some() { bar_height(canvas.fonts) } else { 0 };
     if let Some(line) = wording::map_line(map) {
         let w = canvas.fonts.width(line, Fonts::SMALL);
-        canvas.fill(0, 0, w + 6, canvas.fonts.line(Fonts::SMALL) + 2, Color::BLACK);
-        canvas.text(3, 1, WIDTH, line, palette::TEXT, Fonts::SMALL);
+        canvas.fill(0, top, w + 6, canvas.fonts.line(Fonts::SMALL) + 2, Color::BLACK);
+        canvas.text(3, top + 1, WIDTH, line, palette::TEXT, Fonts::SMALL);
+    }
+    if let Some(view) = bar {
+        stats_bar(canvas, view);
+    }
+}
+
+/// The stats bar's height: a line of body text and a pixel above and below it.
+fn bar_height(fonts: &Fonts) -> i32 {
+    fonts.line(Fonts::BODY) + 2
+}
+
+/// The stats bar across the top, on black: the counts at the left, and from the right edge the
+/// battery, the temperature and `GPS` in its grade's color. A reading not known draws nothing.
+fn stats_bar(canvas: &mut Canvas<'_>, view: &View) {
+    canvas.fill(0, 0, WIDTH, bar_height(canvas.fonts), Color::BLACK);
+    let gap = canvas.fonts.width("  ", Fonts::BODY);
+    let mut right = WIDTH - MARGIN;
+    if let Some(pct) = view.host.battery_pct {
+        right = battery_gauge(canvas, right, 1, pct, Fonts::BODY) - gap;
+    }
+    let temp = view.host.temp_mc.map(wording::host_temp);
+    let grade = gps_grade(view.position.located, view.receiver.as_ref());
+    for (text, color) in temp
+        .as_deref()
+        .map(|temp| (temp, palette::TEXT))
+        .into_iter()
+        .chain([(wording::MAP_GPS, grade.color())])
+    {
+        let w = canvas.fonts.width(text, Fonts::BODY);
+        right -= w;
+        canvas.text(right, 1, w, text, color, Fonts::BODY);
+        right -= gap;
+    }
+    // Once counted, the Bluetooth devices stay through a pause and before the device reports.
+    let scanned = matches!(view.fleet.scan, ScanShown::WifiBluetooth { .. });
+    let bluetooth =
+        (scanned || view.totals.unique_bluetooth > 0).then_some(view.totals.unique_bluetooth);
+    let counts = wording::map_counts(view.totals.unique_wifi, bluetooth);
+    canvas.text(MARGIN, 1, right - MARGIN, &counts, palette::TEXT, Fonts::BODY);
+}
+
+/// How far the map's position can be trusted, for `GPS`'s color on the stats bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GpsGrade {
+    /// A 3D fix, or one of no named dimension, at a low HDOP, from a receiver still talking.
+    Solid,
+    /// A position, from a fix short of solid.
+    Weak,
+    /// No position, or no receiver with a fix.
+    Missing,
+}
+
+impl GpsGrade {
+    /// The grade's color: green, yellow or red.
+    const fn color(self) -> Color {
+        match self {
+            Self::Solid => palette::OK,
+            Self::Weak => palette::WARNING,
+            Self::Missing => palette::FAULT,
+        }
+    }
+}
+
+/// The grade of a position that is `located` or not, from what `receiver` reports.
+fn gps_grade(located: bool, receiver: Option<&ReceiverView>) -> GpsGrade {
+    let Some(receiver) = receiver.filter(|_| located) else { return GpsGrade::Missing };
+    let ReceiverStatus::Reading { fix, silent_secs } = &receiver.status else {
+        return GpsGrade::Missing;
+    };
+    let hdop = receiver.sky.as_ref().and_then(|sky| sky.hdop);
+    // A fix that names no dimension is graded as a 3D one: outside the GPS screen the receiver
+    // is not asked for its `GSA`, so a sound fix names none, and `GGA`'s HDOP still says how
+    // good it is.
+    match fix {
+        FixShown::ThreeD { .. } | FixShown::Unspecified { .. }
+            if silent_secs.is_none() && hdop.is_some_and(|hdop| hdop <= SOLID_HDOP_MAX) =>
+        {
+            GpsGrade::Solid
+        }
+        FixShown::ThreeD { .. } | FixShown::TwoD { .. } | FixShown::Unspecified { .. } => {
+            GpsGrade::Weak
+        }
+        FixShown::Searching | FixShown::WaitingForSentences => GpsGrade::Missing,
     }
 }
 
@@ -423,4 +529,94 @@ fn zoom_ticks(canvas: &mut Canvas<'_>, zoom: u8) -> (i32, i32) {
         canvas.fill(left + i * (w + gap), base - h, w, h, color);
     }
     (left - 3, base - tallest - 3)
+}
+
+#[cfg(test)]
+mod tests {
+    use wartui_app::view::{
+        Augmentation, FixShown, ReceiverPort, ReceiverStatus, ReceiverSummary, ReceiverView,
+        SkyView,
+    };
+
+    use super::{GpsGrade, SOLID_HDOP_MAX, gps_grade};
+
+    const THREE_D: FixShown = FixShown::ThreeD { augmented: Augmentation::None };
+
+    /// A receiver reading `fix` at `hdop`, silent for `silent_secs`.
+    fn reading(fix: FixShown, hdop: Option<f64>, silent_secs: Option<i64>) -> ReceiverView {
+        ReceiverView {
+            summary: ReceiverSummary::Positioning { satellites: Some(8) },
+            status: ReceiverStatus::Reading { fix, silent_secs },
+            port: ReceiverPort::Bridge,
+            sentences: 100,
+            rejected: 0,
+            sky: Some(SkyView {
+                used: Some(8),
+                date: None,
+                time_secs: None,
+                lat: None,
+                lon: None,
+                alt_m: None,
+                speed_kmh: None,
+                hdop,
+                accuracy_m: None,
+                satellites: Vec::new(),
+            }),
+        }
+    }
+
+    #[test]
+    fn gps_grade_is_solid_when_three_d_fix_has_low_hdop() {
+        assert_eq!(gps_grade(true, Some(&reading(THREE_D, Some(0.9), None))), GpsGrade::Solid);
+        let limit = reading(THREE_D, Some(SOLID_HDOP_MAX), None);
+        assert_eq!(gps_grade(true, Some(&limit)), GpsGrade::Solid);
+    }
+
+    #[test]
+    fn gps_grade_is_weak_when_fix_is_two_d() {
+        let fix = FixShown::TwoD { augmented: Augmentation::None };
+        assert_eq!(gps_grade(true, Some(&reading(fix, Some(0.9), None))), GpsGrade::Weak);
+    }
+
+    #[test]
+    fn gps_grade_follows_hdop_when_fix_names_no_dimension() {
+        let fix = FixShown::Unspecified { augmented: Augmentation::None };
+        assert_eq!(gps_grade(true, Some(&reading(fix, Some(0.9), None))), GpsGrade::Solid);
+        let high = reading(fix, Some(SOLID_HDOP_MAX + 0.1), None);
+        assert_eq!(gps_grade(true, Some(&high)), GpsGrade::Weak);
+    }
+
+    #[test]
+    fn gps_grade_is_weak_when_hdop_is_high_or_unknown() {
+        let high = reading(THREE_D, Some(SOLID_HDOP_MAX + 0.1), None);
+        assert_eq!(gps_grade(true, Some(&high)), GpsGrade::Weak);
+        assert_eq!(gps_grade(true, Some(&reading(THREE_D, None, None))), GpsGrade::Weak);
+    }
+
+    #[test]
+    fn gps_grade_is_weak_when_receiver_has_gone_quiet() {
+        assert_eq!(gps_grade(true, Some(&reading(THREE_D, Some(0.9), Some(12)))), GpsGrade::Weak);
+    }
+
+    #[test]
+    fn gps_grade_is_missing_when_not_located() {
+        let solid = reading(THREE_D, Some(0.9), None);
+        assert_eq!(gps_grade(false, Some(&solid)), GpsGrade::Missing);
+    }
+
+    #[test]
+    fn gps_grade_is_missing_when_no_receiver_is_read() {
+        assert_eq!(gps_grade(true, None), GpsGrade::Missing);
+        let mut connecting = reading(THREE_D, Some(0.9), None);
+        connecting.status = ReceiverStatus::Connecting;
+        assert_eq!(gps_grade(true, Some(&connecting)), GpsGrade::Missing);
+    }
+
+    #[test]
+    fn gps_grade_is_missing_when_receiver_has_no_fix() {
+        for fix in [FixShown::Searching, FixShown::WaitingForSentences] {
+            let receiver = reading(fix, Some(0.9), None);
+            assert_eq!(gps_grade(true, Some(&receiver)), GpsGrade::Missing, "{fix:?}");
+        }
+    }
 }
