@@ -98,7 +98,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use wartui_core::export::{DEFAULT_RECAPTURE_SECS, ExportError, ExportFilter, ExportSummary};
+use wartui_core::export::{
+    DEFAULT_RECAPTURE_SECS, ExportError, ExportFilter, ExportSummary, bounds,
+};
 use wartui_core::store::{
     Connection, StoreError, UploadRecord, UploadSite, is_simulated, last_upload, open_readonly,
     open_readwrite, record_upload, set_upload_result,
@@ -502,9 +504,10 @@ fn credentials(keys: &ApiKeys, site: UploadSite) -> Result<Credentials, Missing>
 
 /// Check the credentials, then build each site's parts from what came after its last upload, or
 /// from everything with [`Options::resend`], each site's in a new directory of its own in
-/// [`Options::parts_dir`]. One outcome per site, in [`SITES`] order. Contacts nothing, so every
-/// refusal here costs no request. When every site named lacks credentials, each is refused
-/// without opening the capture.
+/// [`Options::parts_dir`]. A site with no sighting stored after its cutoff makes no directory and
+/// no file. One outcome per site, in [`SITES`] order. Contacts nothing, so every refusal here costs
+/// no request. When every site named lacks credentials, each is refused without opening the
+/// capture.
 ///
 /// # Errors
 /// [`Refusal`] refuses the whole upload: no site has credentials, the capture holds test data or
@@ -598,7 +601,7 @@ fn interrupt_when_set(conn: &mut Connection, cancel: &Arc<AtomicBool>) -> Result
 }
 
 /// [`prepare`] for the site `credentials` signs in to, its files named for `stem` in a directory
-/// of their own.
+/// of their own. An empty id range returns before any file or directory is made.
 fn prepare_site(
     conn: &Connection,
     stem: &str,
@@ -617,6 +620,15 @@ fn prepare_site(
         Some(site) => last_upload(conn, site).map_err(|error| Refusal::Unread(error.into()))?,
         None => None,
     };
+    // An empty range walks no rows, so its summary is the default one.
+    let (after, end) = bounds(conn, &filter).map_err(Refusal::Export)?;
+    if after >= end {
+        let summary = ExportSummary::default();
+        return Ok(match previous {
+            Some(previous) => Prepare::NothingNew { previous, summary },
+            None => Prepare::NoRows(summary),
+        });
+    }
     let dir = PartsDir::create(&options.parts_dir, stem).map_err(Refusal::Write)?;
     let name = |n: Option<usize>| dir.path().join(part_file(stem, n, site));
     let scratch = dir.path().join(format!("{}.part", part_file(stem, None, site)));
@@ -1188,6 +1200,42 @@ mod tests {
         let none = outcome(outcomes_of(&keyed(), &unpositioned, &options), UploadSite::Wdgwars);
         assert!(matches!(none, Prepare::NoRows(_)), "{none:?}");
         assert!(entries(parts.path()).is_empty(), "{:?}", entries(parts.path()));
+    }
+
+    #[test]
+    fn upload_prepare_creates_no_parts_dir_when_nothing_new() {
+        let dir = tempfile::tempdir().unwrap();
+        let parts = tempfile::tempdir().unwrap();
+        let db = many(dir.path(), 2);
+        let conn = open_readwrite(&db).unwrap();
+        let id = record_upload(&conn, UploadSite::Wdgwars, 2, EPOCH_MS + 2_000, "7", 2).unwrap();
+        set_upload_result(&conn, id, "queued").unwrap();
+        let nothing =
+            outcome(outcomes_of(&keyed(), &db, &options_in(parts.path())), UploadSite::Wdgwars);
+        assert!(entries(parts.path()).is_empty(), "{:?}", entries(parts.path()));
+        let Prepare::NothingNew { summary, .. } = &nothing else { panic!("{nothing:?}") };
+        assert_eq!(*summary, ExportSummary::default());
+        // A parts directory that cannot be made in refuses any attempt to make one.
+        let absent = options_in(&parts.path().join("absent"));
+        let nothing = outcome(outcomes_of(&keyed(), &db, &absent), UploadSite::Wdgwars);
+        assert!(matches!(nothing, Prepare::NothingNew { .. }), "{nothing:?}");
+    }
+
+    #[test]
+    fn upload_prepare_creates_no_parts_dir_when_capture_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let parts = tempfile::tempdir().unwrap();
+        let db = capture(dir.path(), Vec::new());
+        for resend in [false, true] {
+            let options = Options { resend, ..options_in(parts.path()) };
+            let none = outcome(outcomes_of(&keyed(), &db, &options), UploadSite::Wdgwars);
+            assert!(entries(parts.path()).is_empty(), "{:?}", entries(parts.path()));
+            let Prepare::NoRows(summary) = &none else { panic!("{none:?}") };
+            assert_eq!(*summary, ExportSummary::default());
+        }
+        let absent = Options { resend: true, ..options_in(&parts.path().join("absent")) };
+        let none = outcome(outcomes_of(&keyed(), &db, &absent), UploadSite::Wdgwars);
+        assert!(matches!(none, Prepare::NoRows(_)), "{none:?}");
     }
 
     #[test]
