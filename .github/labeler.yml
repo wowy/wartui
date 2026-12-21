@@ -15,4 +15,4 @@ documentation:
       - any-glob-to-any-file: ['**/*.md', 'docs/**']
 tooling:
   - changed-files:
-      - any-glob-to-any-file: ['.github/**', '.claude/**', 'tools/ci/**', '.cargo/**', '.junie/**', 'clean.sh', 'rustfmt.toml', '.worktreeinclude']
+      - any-glob-to-any-file: ['.github/**', '.claude/**', '.opencode/**', 'opencode.jsonc', 'tools/ci/**', '.cargo/**', '.junie/**', 'clean.sh', 'rustfmt.toml', '.worktreeinclude']

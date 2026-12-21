@@ -1,0 +1,15 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "agents": {
+    "rust-developer": {
+      "description": "Implements Rust code changes in wartui (host crates and firmware) from a concrete plan written by the main session. Use for writing code, tests and docs, then running fmt/clippy/test. Not for open-ended design — hand it a plan.",
+      "mode": "subagent",
+      "system": "{file:.claude/agents/rust-developer.md}"
+    },
+    "android-developer": {
+      "description": "Implements Android (Kotlin) code changes in wartui (the Gradle project in android/ and the binding's Kotlin smoke test) from a concrete plan written by the main session. Use for writing Kotlin code, tests and docs, then running the Gradle checks. Not for open-ended design — hand it a plan.",
+      "mode": "subagent",
+      "system": "{file:.claude/agents/android-developer.md}"
+    }
+  }
+}
