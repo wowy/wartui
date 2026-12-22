@@ -275,7 +275,7 @@ fn upload_keeps_sending_and_summary_says_wait_when_a_is_pressed_on_summary() {
         assert!(upload.under_way());
         ui.upload_busy(upload.page());
         assert_eq!(ui.screen, Screen::Summary(summary.clone()));
-        let wait = "an upload is still sending: press A once it ends";
+        let wait = "another upload is still sending; press A once it ends";
         assert_eq!(ui.notice_in(None), Some((wait, Tone::Warning)));
         assert_eq!(upload.page().stage, PageStage::Sending);
     }
