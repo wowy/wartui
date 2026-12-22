@@ -58,6 +58,13 @@ fn show(app: &App, stamp: Option<&str>) {
     send(app, MapIntent::Show { capture: stamp.map(name) });
 }
 
+/// Wait for the captures read to list `stamp`'s, which a `Show` naming it needs, and show it.
+async fn pick(app: &App, stamp: &str) {
+    let capture = name(stamp);
+    until(app, |model| model.captures.rows.iter().any(|row| row.capture == capture)).await;
+    show(app, Some(stamp));
+}
+
 /// Wait for the map to show `stamp`'s capture in `state`.
 async fn shown(app: &App, stamp: &str, state: TrailState) -> AppModel {
     let capture = name(stamp);
@@ -82,21 +89,31 @@ fn push(feed: &FixFeed, point: TrailPoint) {
     assert_eq!(feed.push(fix, now_ms), Pushed::Taken);
 }
 
-/// An app over the simulated fleet, the map visible, scanning with the phone's feed `feed` and
-/// no wait for a fix.
-async fn scanning(dir: &Path, feed: &FixFeed) -> App {
+/// An app over the simulated fleet, idle, the map visible, with the phone's feed `feed`.
+async fn connected(dir: &Path, feed: &FixFeed) -> App {
     let app = App::start_with_simulator(deps(dir, Some(feed.clone())), |nodes| Ok(fleet(nodes)));
     app.send(Intent::Device(DeviceIntent::Simulate { nodes: 3 })).expect("the app takes it");
     until(&app, |model| model.stage == Stage::Idle && model.scan.nodes_ok == 3).await;
     send(&app, MapIntent::Visible(true));
+    app
+}
+
+/// Start a scan on `app`, with no wait for a fix.
+async fn scan(app: &App) {
     let start = ScanIntent::Start { bluetooth: false, utc_offset_s: 0 };
     app.send(Intent::Scan(start)).expect("the app takes it");
     let started =
-        until(&app, |model| matches!(model.stage, Stage::WaitingForFix | Stage::Scanning)).await;
+        until(app, |model| matches!(model.stage, Stage::WaitingForFix | Stage::Scanning)).await;
     if started.value.stage == Stage::WaitingForFix {
         app.send(Intent::Scan(ScanIntent::StartWithoutFix)).expect("the app takes it");
     }
-    until(&app, |model| model.stage == Stage::Scanning).await;
+    until(app, |model| model.stage == Stage::Scanning).await;
+}
+
+/// [`connected`], scanning.
+async fn scanning(dir: &Path, feed: &FixFeed) -> App {
+    let app = connected(dir, feed).await;
+    scan(&app).await;
     app
 }
 
@@ -208,6 +225,7 @@ async fn app_gives_every_missed_segment_when_reader_is_behind() {
     let dir = tempfile::tempdir().expect("temp dir");
     let db = trail_capture(&captures_dir(dir.path()), NEWER, 10, 0.0);
     let app = App::start(deps(dir.path(), None));
+    pick(&app, NEWER).await;
     // Hidden, the map reads nothing: the reader holds the empty trail.
     let loading = shown(&app, NEWER, TrailState::Loading).await;
     let mut held = Held::default();
@@ -243,6 +261,7 @@ async fn app_resets_trail_when_another_capture_is_shown() {
     let older = trail_capture(&captures, OLDER, 7, 1_000.0);
     let app = App::start(deps(dir.path(), None));
     send(&app, MapIntent::Visible(true));
+    pick(&app, NEWER).await;
     let first = shown(&app, NEWER, TrailState::Saved).await;
     let mut held = Held::default();
     let newer_trail = trail_of(&newer);
@@ -268,6 +287,7 @@ async fn app_gives_whole_trail_at_once_when_reader_holds_another_epoch() {
     let db = trail_capture(&captures_dir(dir.path()), NEWER, 10, 0.0);
     let app = App::start(deps(dir.path(), None));
     send(&app, MapIntent::Visible(true));
+    pick(&app, NEWER).await;
     let model = shown(&app, NEWER, TrailState::Saved).await;
     let epoch = model.map.epoch;
 
@@ -294,15 +314,15 @@ async fn app_returns_map_to_default_when_shown_capture_is_gone_at_a_refresh() {
     trail_capture(&captures, NEWER, 10, 0.0);
     let older = trail_capture(&captures, OLDER, 7, 1_000.0);
     let app = App::start(deps(dir.path(), None));
-    shown(&app, NEWER, TrailState::Loading).await;
-    show(&app, Some(OLDER));
+    pick(&app, OLDER).await;
     let pinned = until(&app, |model| model.map.pinned).await.value;
     assert_eq!(pinned.map.capture, Some(name(OLDER)));
 
     std::fs::remove_file(&older).expect("deleting the capture");
     app.send(Intent::Captures(CapturesIntent::Refresh)).expect("the app takes it");
-    let model = shown(&app, NEWER, TrailState::Loading).await;
+    let model = until(&app, |model| model.map.state == TrailState::Position).await.value;
 
+    assert_eq!((model.map.capture, model.map.title), (None, None));
     assert!(!model.map.pinned);
     assert!(model.map.epoch > pinned.map.epoch, "{} after {}", model.map.epoch, pinned.map.epoch);
     app.shutdown().await;
@@ -316,6 +336,7 @@ async fn app_resolves_a_waiting_trail_call_when_another_capture_is_shown() {
     trail_capture(&captures, OLDER, 7, 1_000.0);
     let app = App::start(deps(dir.path(), None));
     send(&app, MapIntent::Visible(true));
+    pick(&app, NEWER).await;
     shown(&app, NEWER, TrailState::Saved).await;
     let mut held = Held::default();
     let newer_trail = trail_of(&newer);
@@ -338,6 +359,7 @@ async fn app_keeps_a_trail_call_waiting_when_caller_holds_the_current_trail() {
     let db = trail_capture(&captures_dir(dir.path()), NEWER, 10, 0.0);
     let app = App::start(deps(dir.path(), None));
     send(&app, MapIntent::Visible(true));
+    pick(&app, NEWER).await;
     shown(&app, NEWER, TrailState::Saved).await;
     let mut held = Held::default();
     let trail = trail_of(&db);
@@ -383,8 +405,7 @@ async fn app_gives_the_open_segment_when_it_moved_between_two_calls() {
 async fn app_gives_an_empty_trail_when_no_capture_is_shown() {
     let dir = tempfile::tempdir().expect("temp dir");
     let app = App::start(deps(dir.path(), None));
-    let model =
-        until(&app, |model| model.map.state == TrailState::Empty(EmptyWhy::NoCapture)).await.value;
+    let model = until(&app, |model| model.map.state == TrailState::Position).await.value;
 
     let delta = timeout(WAIT, app.next_trail(0, 0, 0)).await.expect("at once").expect("running");
 
@@ -394,23 +415,6 @@ async fn app_gives_an_empty_trail_when_no_capture_is_shown() {
     assert_eq!(delta.epoch, model.map.epoch);
     assert!(delta.closed.is_empty());
     assert_eq!(delta.open, None);
-    app.shutdown().await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn map_model_skips_unreadable_capture_when_picking_the_default() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let captures = captures_dir(dir.path());
-    trail_capture(&captures, OLDER, 7, 0.0);
-    // Named as a capture, and not one.
-    std::fs::write(captures.join(name(NEWER)), b"not a capture").expect("writing the file");
-    let app = App::start(deps(dir.path(), None));
-    until(&app, |model| model.captures.loaded && model.captures.rows.len() == 2).await;
-
-    let model = shown(&app, OLDER, TrailState::Loading).await;
-
-    assert!(model.captures.rows[0].unreadable, "{:?}", model.captures.rows[0]);
-    assert!(!model.map.pinned);
     app.shutdown().await;
 }
 
@@ -504,51 +508,117 @@ async fn app_builds_same_trail_live_and_saved_when_capture_stops() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn default_live_is_true_while_a_scan_runs() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let feed = FixFeed::new(DEFAULT_MAX_AGE);
-    let app = scanning(dir.path(), &feed).await;
-
-    let model = until(&app, |model| model.map.state == TrailState::Live).await.value;
-
-    assert_eq!(model.stage, Stage::Scanning);
-    assert!(model.map.default_live);
-    app.shutdown().await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn default_live_is_false_when_no_scan_runs() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let feed = FixFeed::new(DEFAULT_MAX_AGE);
-    let app = scanning(dir.path(), &feed).await;
-    until(&app, |model| model.map.default_live).await;
-
-    app.send(Intent::Scan(ScanIntent::Stop)).expect("the app takes it");
-    let summary = until(&app, |model| model.stage == Stage::Summary).await.value;
-    app.send(Intent::Scan(ScanIntent::DismissSummary)).expect("the app takes it");
-    let idle = until(&app, |model| model.stage == Stage::Idle).await.value;
-
-    assert!(!summary.map.default_live);
-    assert!(!idle.map.default_live);
-    app.shutdown().await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn pinned_is_false_when_the_newest_capture_is_shown_by_name() {
+async fn map_model_shows_no_capture_when_idle_with_captures_listed() {
     let dir = tempfile::tempdir().expect("temp dir");
     let captures = captures_dir(dir.path());
     trail_capture(&captures, NEWER, 10, 0.0);
     trail_capture(&captures, OLDER, 7, 1_000.0);
     let app = App::start(deps(dir.path(), None));
-    shown(&app, NEWER, TrailState::Loading).await;
-    show(&app, Some(OLDER));
-    until(&app, |model| model.map.pinned).await;
+    let first = app.model().value;
 
-    show(&app, Some(NEWER));
+    send(&app, MapIntent::Visible(true));
+    let listed =
+        until(&app, |model| model.wants.location && model.captures.rows.len() == 2).await.value;
+
+    for model in [&first, &listed] {
+        assert_eq!(model.map.state, TrailState::Position);
+        assert_eq!((&model.map.capture, &model.map.title), (&None, &None));
+        assert!(!model.map.pinned);
+        assert_eq!(model.map.total_aps, 0);
+    }
+    assert_eq!(listed.map.epoch, first.map.epoch);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn map_model_keeps_stopped_capture_pinned_when_captures_are_read_after_the_stop() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let feed = FixFeed::new(DEFAULT_MAX_AGE);
+    let app = scanning(dir.path(), &feed).await;
+    let mut held = Held::default();
+    drive_to(&app, &feed, &mut held, north(0.0)).await;
+    drive_to(&app, &feed, &mut held, north(150.0)).await;
+    let live = until(&app, |model| model.map.state == TrailState::Live).await.value;
+    let running = live.map.capture.clone().expect("the running capture");
+    until(&app, |model| model.captures.rows.iter().any(|row| row.capture == running)).await;
+    // Listed only by the read the stop asks for, and newer than the capture that stops.
+    let later = "2099-01-01-00-00-00";
+    trail_capture(&captures_dir(dir.path()), later, 7, 1_000.0);
+
+    app.send(Intent::Scan(ScanIntent::Stop)).expect("the app takes it");
+    let stopped = until(&app, |model| {
+        model.map.state == TrailState::Saved
+            && model.captures.rows.iter().any(|row| row.capture == name(later))
+    })
+    .await
+    .value;
+
+    assert_eq!(stopped.map.capture, live.map.capture);
+    assert_eq!(stopped.map.epoch, live.map.epoch);
+    assert!(stopped.map.pinned);
+    show(&app, None);
+    let model = until(&app, |model| model.map.state == TrailState::Position).await.value;
+    assert_eq!(model.map.capture, None);
+    assert!(!model.map.pinned);
+    assert_eq!(model.map.total_aps, 0);
+    assert!(model.map.epoch > stopped.map.epoch);
+    held.until(&app, |held| held.epoch == model.map.epoch).await;
+    assert!(held.closed.is_empty() && held.open.is_none(), "{:?} {:?}", held.closed, held.open);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn map_model_returns_to_running_capture_when_none_is_named_during_a_scan() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    trail_capture(&captures_dir(dir.path()), OLDER, 7, 1_000.0);
+    let feed = FixFeed::new(DEFAULT_MAX_AGE);
+    let app = scanning(dir.path(), &feed).await;
+    let live = until(&app, |model| model.map.state == TrailState::Live).await.value;
+    pick(&app, OLDER).await;
+    let picked = shown(&app, OLDER, TrailState::Saved).await;
+    assert!(picked.map.pinned);
+
+    show(&app, None);
+    let model = until(&app, |model| model.map.state == TrailState::Live).await.value;
+
+    assert_eq!(model.stage, Stage::Scanning);
+    assert_eq!(model.map.capture, live.map.capture);
+    assert!(!model.map.pinned);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn map_model_shows_running_capture_when_scan_starts_with_another_picked() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    trail_capture(&captures_dir(dir.path()), OLDER, 7, 1_000.0);
+    let feed = FixFeed::new(DEFAULT_MAX_AGE);
+    let app = connected(dir.path(), &feed).await;
+    pick(&app, OLDER).await;
+    let picked = shown(&app, OLDER, TrailState::Saved).await;
+    assert!(picked.map.pinned);
+
+    scan(&app).await;
+    let model = until(&app, |model| model.map.state == TrailState::Live).await.value;
+
+    assert_ne!(model.map.capture, picked.map.capture);
+    assert_eq!(model.map.title, Some(TextLine::new("running", Tone::Ok)));
+    assert!(!model.map.pinned);
+    assert!(model.map.epoch > picked.map.epoch);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn pinned_is_true_when_the_newest_capture_is_shown_by_name() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let captures = captures_dir(dir.path());
+    trail_capture(&captures, NEWER, 10, 0.0);
+    trail_capture(&captures, OLDER, 7, 1_000.0);
+    let app = App::start(deps(dir.path(), None));
+
+    pick(&app, NEWER).await;
     let model = shown(&app, NEWER, TrailState::Loading).await;
 
-    // The default already: the button back to it would change nothing.
-    assert!(!model.map.pinned);
+    assert!(model.map.pinned);
     app.shutdown().await;
 }
 
@@ -559,9 +629,8 @@ async fn pinned_is_true_when_an_older_capture_is_shown_by_name() {
     trail_capture(&captures, NEWER, 10, 0.0);
     trail_capture(&captures, OLDER, 7, 1_000.0);
     let app = App::start(deps(dir.path(), None));
-    shown(&app, NEWER, TrailState::Loading).await;
 
-    show(&app, Some(OLDER));
+    pick(&app, OLDER).await;
     let model = shown(&app, OLDER, TrailState::Loading).await;
 
     assert!(model.map.pinned);
@@ -593,17 +662,16 @@ async fn pinned_is_false_when_the_running_capture_is_shown_by_name() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn pinned_turns_false_when_the_shown_capture_becomes_the_default() {
+async fn app_returns_map_to_default_when_shown_capture_is_deleted() {
     let dir = tempfile::tempdir().expect("temp dir");
     let captures = captures_dir(dir.path());
     trail_capture(&captures, NEWER, 10, 0.0);
     trail_capture(&captures, OLDER, 7, 1_000.0);
     let app = App::start(deps(dir.path(), None));
-    shown(&app, NEWER, TrailState::Loading).await;
-    show(&app, Some(OLDER));
+    pick(&app, OLDER).await;
     let pinned = until(&app, |model| model.map.pinned).await.value;
 
-    let delete = CapturesIntent::Delete { what: DeleteWhat::Capture(name(NEWER)) };
+    let delete = CapturesIntent::Delete { what: DeleteWhat::Capture(name(OLDER)) };
     app.send(Intent::Captures(delete)).expect("the app takes it");
     let confirm =
         until(&app, |model| matches!(model.captures.job, Some(JobModel::DeleteConfirm { .. })))
@@ -611,11 +679,12 @@ async fn pinned_turns_false_when_the_shown_capture_becomes_the_default() {
             .value;
     let Some(JobModel::DeleteConfirm { ticket, .. }) = confirm.captures.job else { unreachable!() };
     app.send(Intent::Captures(CapturesIntent::ConfirmDelete { ticket })).expect("the app takes it");
-    let model = until(&app, |model| !model.map.pinned).await.value;
+    let model = until(&app, |model| model.map.state == TrailState::Position).await.value;
 
-    // The pin still holds the capture, which is the default now.
-    assert_eq!(model.map.capture, Some(name(OLDER)));
-    assert_eq!(model.map.epoch, pinned.map.epoch);
+    // The newer capture is still there, and is not shown in its place.
+    assert_eq!(model.map.capture, None);
+    assert!(!model.map.pinned);
+    assert!(model.map.epoch > pinned.map.epoch, "{} after {}", model.map.epoch, pinned.map.epoch);
     app.shutdown().await;
 }
 
@@ -624,6 +693,7 @@ async fn app_pauses_trail_reads_when_map_is_not_visible() {
     let dir = tempfile::tempdir().expect("temp dir");
     let db = trail_capture(&captures_dir(dir.path()), NEWER, 10, 0.0);
     let app = App::start(deps(dir.path(), None));
+    pick(&app, NEWER).await;
     let loading = shown(&app, NEWER, TrailState::Loading).await;
     let mut held = Held::default();
     held.until(&app, |held| held.epoch == loading.map.epoch).await;
