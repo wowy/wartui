@@ -22,7 +22,6 @@ use std::collections::BTreeMap;
 
 use wartui_proto::bus::{RecordKind, Security};
 use wartui_proto::dedup::{DEDUP_RSSI_GAIN_BLE_DB, DEDUP_RSSI_GAIN_WIFI_DB};
-use wartui_proto::plan::{SCAN_CHANNELS, channel_info};
 
 use super::dedup::{HostDedup, Name};
 use super::scan::HandOver;
@@ -102,14 +101,6 @@ pub(super) fn hand_over(config: &EngineConfig) -> Option<HandOver> {
         return None;
     }
     config.start_bluetooth.then(|| HandOver::new(id))
-}
-
-/// Where `freq_mhz` sits in [`SCAN_CHANNELS`], for the per-channel count. A frequency outside the
-/// table, any 6 GHz one included, counts toward no channel: a channel number alone names no band.
-pub(super) fn scan_index(freq_mhz: u16) -> Option<usize> {
-    SCAN_CHANNELS
-        .iter()
-        .position(|&channel| channel_info(channel).is_some_and(|info| info.center_mhz == freq_mhz))
 }
 
 impl FleetEngine {
@@ -236,15 +227,8 @@ impl FleetEngine {
             return;
         }
         source.recorded += 1;
-        self.counters.observations += 1;
         let observation = match sighting {
             Sighting::Wifi { bssid, ssid, security, channel, freq_mhz, rssi, rcoi, .. } => {
-                self.counters.wifi_observations += 1;
-                self.unique_wifi.insert(&bssid);
-                self.note_wifi_band(&bssid, Some(i64::from(freq_mhz)));
-                if let Some(i) = scan_index(freq_mhz) {
-                    self.wifi_by_channel[i] += 1;
-                }
                 Observation {
                     rx_at_ms: now.unix_ms,
                     origin: Origin::Host(id),
@@ -262,8 +246,6 @@ impl FleetEngine {
                 }
             }
             Sighting::Bluetooth { address, name, rssi, mfgr_id, .. } => {
-                self.counters.ble_observations += 1;
-                self.unique_ble.insert(&address);
                 Observation {
                     rx_at_ms: now.unix_ms,
                     origin: Origin::Host(id),
@@ -282,6 +264,7 @@ impl FleetEngine {
                 }
             }
         };
+        self.count_sighting(observation.kind, &observation.bssid, observation.freq_mhz);
         batch.records.push(Record::Observation(observation));
     }
 

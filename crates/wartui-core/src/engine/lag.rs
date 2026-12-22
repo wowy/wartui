@@ -1,5 +1,9 @@
+use std::time::Instant;
+
 use wartui_proto::bus::Slot;
 
+#[cfg(doc)]
+use super::Event;
 use super::{FleetEngine, Now};
 use crate::record::HostLink;
 
@@ -68,16 +72,37 @@ fn bridge_step_us(last_rx_us: u32, rx_us: u32) -> Option<u64> {
     (step_us != 0 && step_us <= u32::MAX / 2).then_some(u64::from(step_us))
 }
 
+/// How far behind the bridge this host reads, and what it takes to tell. The default is caught up.
+#[derive(Debug, Default)]
+pub(super) struct Arrivals {
+    /// The previous frame's bridge stamp and the host instant it was handled, to tell live reading
+    /// from a backlog ([`FleetEngine::note_arrival`]). `None` until the first frame since start or
+    /// the last connect or disconnect.
+    last: Option<(u32, Instant)>,
+    /// How far behind the bridge this host is reading, in microseconds. Zero while the link is
+    /// read live, climbing while frames arrive faster than wall-clock time allows. Zero on start
+    /// and every connect or disconnect ([`FleetEngine::note_arrival`] has why).
+    backlog_lag_us: u64,
+    /// The largest [`Self::backlog_lag_us`] measured since the last [`Event::HostSample`], which
+    /// takes it. A connect or a disconnect keeps it ([`FleetEngine::reset_arrivals`]).
+    pub(super) lag_peak_us: u64,
+    /// When the current measured spell behind the bridge began. `None` while live. Bounds the log
+    /// lines of [`FleetEngine::note_arrival`].
+    behind_since: Option<Instant>,
+    /// The largest lag measured during the spell [`Self::behind_since`] opened.
+    behind_peak_us: u64,
+}
+
 impl FleetEngine {
     /// Track whether this host is reading the link in real time.
     ///
     /// A host that falls behind a busy fleet reads frames queued at the bridge, or in the pipe
     /// between, later than they were heard. Frames carry no age, but the bridge stamps each with
     /// its own clock, which ticks at the host's rate. Read live, the stamps keep pace with the
-    /// host. Draining a queue, they run ahead. The gap accumulates into [`Self::backlog_lag_us`],
-    /// and resets once the host waits longer for a frame than the bridge took to produce it, which
-    /// happens only with nothing queued. A frame stamped no later than the last is skipped: it says
-    /// nothing about the queue.
+    /// host. Draining a queue, they run ahead. The gap accumulates into
+    /// [`Arrivals::backlog_lag_us`], and resets once the host waits longer for a frame than the
+    /// bridge took to produce it, which happens only with nothing queued. A frame stamped no later
+    /// than the last is skipped: it says nothing about the queue.
     ///
     /// A connection starts caught up, and its first frame counts as live. Nothing older can reach
     /// it: the bridge queues nothing for an absent host and clears its queue when one connects, and
@@ -86,8 +111,8 @@ impl FleetEngine {
     ///
     /// This is an estimate, not clock synchronization. Its jobs:
     ///
-    /// - The "host fell behind the device" and "caught up" logs, and [`Self::lag_peak_us`] for
-    ///   the host status row.
+    /// - The "host fell behind the device" and "caught up" logs, and [`Arrivals::lag_peak_us`]
+    ///   for the host status row.
     /// - A heartbeat read behind is history (`on_heartbeat`): its epoch does not set what the node
     ///   holds, so the view does not show it adopting from one, and an epoch of 0 in it does not
     ///   read as a restart. A falling counter in it still reads as a restart.
@@ -96,20 +121,22 @@ impl FleetEngine {
     /// - The `live` flag each stored heartbeat carries.
     pub(super) fn note_arrival(&mut self, slot: Slot, rx_us: u32, now: Now) {
         // A first frame has nothing to be timed against, and the connection started caught up.
-        if let Some((last_rx_us, last_mono)) = self.last_arrival {
-            // A skipped frame leaves `last_arrival` alone, so the next is timed against the
-            // latest stamp and the instant it arrived.
+        if let Some((last_rx_us, last_mono)) = self.arrivals.last {
+            // A skipped frame leaves `last` alone, so the next is timed against the latest stamp
+            // and the instant it arrived.
             let Some(bridge_elapsed_us) = bridge_step_us(last_rx_us, rx_us) else { return };
             let host_elapsed_us = now.mono.saturating_duration_since(last_mono).as_micros() as u64;
 
-            self.backlog_lag_us =
-                calculate_updated_lag(self.backlog_lag_us, bridge_elapsed_us, host_elapsed_us);
-            self.lag_peak_us = self.lag_peak_us.max(self.backlog_lag_us);
-            let lag_us = self.backlog_lag_us;
-            match lag_transition(self.behind_since.is_some(), lag_us, behind_us(self.config.link)) {
+            let line_us = behind_us(self.config.link);
+            let arrivals = &mut self.arrivals;
+            let lag_us =
+                calculate_updated_lag(arrivals.backlog_lag_us, bridge_elapsed_us, host_elapsed_us);
+            arrivals.backlog_lag_us = lag_us;
+            arrivals.lag_peak_us = arrivals.lag_peak_us.max(lag_us);
+            match lag_transition(arrivals.behind_since.is_some(), lag_us, line_us) {
                 Some(LagTransition::FellBehind) => {
-                    self.behind_since = Some(now.mono);
-                    self.behind_peak_us = lag_us;
+                    arrivals.behind_since = Some(now.mono);
+                    arrivals.behind_peak_us = lag_us;
                     tracing::info!(
                         slot = %self.slot_label(slot),
                         last_rx_us,
@@ -121,16 +148,16 @@ impl FleetEngine {
                     );
                 }
                 Some(LagTransition::CaughtUp) => self.close_behind(now),
-                None => self.behind_peak_us = self.behind_peak_us.max(lag_us),
+                None => arrivals.behind_peak_us = arrivals.behind_peak_us.max(lag_us),
             }
         }
-        self.last_arrival = Some((rx_us, now.mono));
+        self.arrivals.last = Some((rx_us, now.mono));
     }
 
     /// End the spell behind the bridge that [`Self::note_arrival`] opened, and say so.
     fn close_behind(&mut self, now: Now) {
-        let Some(since) = self.behind_since.take() else { return };
-        let peak_us = std::mem::take(&mut self.behind_peak_us);
+        let Some(since) = self.arrivals.behind_since.take() else { return };
+        let peak_us = std::mem::take(&mut self.arrivals.behind_peak_us);
         let lasted_ms = now.mono.saturating_duration_since(since).as_millis() as u64;
         tracing::info!(peak_us, lasted_ms, "host caught up with the device");
     }
@@ -138,17 +165,18 @@ impl FleetEngine {
     /// Forget every arrival and assume the host is caught up, as on start: the link just came up
     /// or went down, and a connection starts with nothing stale in it ([`Self::note_arrival`]). An
     /// open spell ends unlogged, since no frame said the host caught up.
+    ///
+    /// [`Arrivals::lag_peak_us`] stays: it covers the time since the last host sample, so the next
+    /// row still tells of a lag measured before the link changed.
     pub(super) fn reset_arrivals(&mut self) {
-        self.last_arrival = None;
-        self.backlog_lag_us = 0;
-        self.behind_since = None;
-        self.behind_peak_us = 0;
+        let lag_peak_us = self.arrivals.lag_peak_us;
+        self.arrivals = Arrivals { lag_peak_us, ..Arrivals::default() };
     }
 
     /// Whether the host is reading the link live, so a record handled now says what holds now. A
     /// stale heartbeat still proves the node, but the epoch it reports is history.
     pub(super) fn reading_live(&self) -> bool {
-        self.backlog_lag_us < behind_us(self.config.link)
+        self.arrivals.backlog_lag_us < behind_us(self.config.link)
     }
 }
 
@@ -235,13 +263,13 @@ mod tests {
     fn engine_opens_no_spell_when_bluetooth_clump_lags_under_its_threshold() {
         let engine = clumped(Some(HostLink::Bluetooth));
         assert!(engine.reading_live());
-        assert!(engine.behind_since.is_none(), "no spell behind the device");
+        assert!(engine.arrivals.behind_since.is_none(), "no spell behind the device");
     }
 
     #[test]
     fn engine_opens_spell_when_usb_clump_lags_over_its_threshold() {
         let engine = clumped(Some(HostLink::Usb));
         assert!(!engine.reading_live());
-        assert!(engine.behind_since.is_some(), "a spell behind the device");
+        assert!(engine.arrivals.behind_since.is_some(), "a spell behind the device");
     }
 }

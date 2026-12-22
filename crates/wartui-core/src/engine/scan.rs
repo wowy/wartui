@@ -110,6 +110,21 @@ pub const BLUETOOTH_WAIT_LIMIT: Duration = Duration::from_secs(60);
 /// The design's default, which the issue that builds the first Bluetooth source benches.
 pub const BLUETOOTH_RETAKE: Duration = Duration::from_secs(60);
 
+/// A run's wait for a GPS fix, held while the gate is shut ([`FleetEngine::check_fix_wait`]).
+#[derive(Debug, Default)]
+pub(super) struct FixWait {
+    /// The first tick of the wait, which the log's wait times count from. `None` before it.
+    since: Option<Instant>,
+    /// When the wait last logged what the bridge's receiver sees ([`SEARCH_LOG_EVERY`]). `None`
+    /// until the first such line.
+    searched_at: Option<Instant>,
+    /// The receiver's run of fix reports the last tick saw ([`PositionChain::fix_run`]), and the
+    /// monotonic instant a tick first saw it. `None` while no receiver holds a fix.
+    ///
+    /// [`PositionChain::fix_run`]: crate::position::PositionChain::fix_run
+    fix_run: Option<(i64, Instant)>,
+}
+
 /// Who has the run's Bluetooth: the fleet, or the host source that may take it
 /// ([`EngineConfig::bluetooth_source`](super::EngineConfig::bluetooth_source)).
 #[derive(Debug)]
@@ -200,7 +215,7 @@ impl FleetEngine {
                 batch.bulk.push(HostToBridge::GetStatus);
             }
             Command::StartWithoutFix => {
-                if self.fix_wait {
+                if self.fix_wait.is_some() {
                     tracing::info!("operator starts the scan without a GPS fix");
                 }
                 self.open_fix_gate(now, batch);
@@ -215,42 +230,15 @@ impl FleetEngine {
                 self.write_gps_rate(now, batch);
             }
             Command::PowerCycle { slot } => batch.bulk.push(HostToBridge::PowerCycle { slot }),
-            Command::SetFanDuty { duty } => {
-                batch.bulk.push(HostToBridge::SetFan { duty });
-                batch.bulk.push(HostToBridge::GetStatus);
-            }
-            Command::SetWardriveEsp(on) => {
-                batch.bulk.push(HostToBridge::SetWardriveEsp { on });
-                batch.bulk.push(HostToBridge::GetStatus);
-            }
-            Command::FormatSd => {
-                batch.bulk.push(HostToBridge::FormatSd);
-                batch.bulk.push(HostToBridge::GetStatus);
-            }
-            Command::SetSdLog(on) => {
-                batch.bulk.push(HostToBridge::SetSdLog { on });
-                batch.bulk.push(HostToBridge::GetStatus);
-            }
-            Command::SetSdSpeed(speed) => {
-                batch.bulk.push(HostToBridge::SetSdSpeed { speed });
-                batch.bulk.push(HostToBridge::GetStatus);
-            }
-            Command::OpenPairing => {
-                batch.bulk.push(HostToBridge::OpenPairing);
-                batch.bulk.push(HostToBridge::GetStatus);
-            }
-            Command::ClearBonds => {
-                batch.bulk.push(HostToBridge::ClearBonds);
-                batch.bulk.push(HostToBridge::GetStatus);
-            }
-            Command::SetPool { pool } => {
-                batch.bulk.push(HostToBridge::SetPool { pool });
-                batch.bulk.push(HostToBridge::GetStatus);
-            }
-            Command::SetPlanner(planner) => {
-                batch.bulk.push(HostToBridge::SetPlanner { planner });
-                batch.bulk.push(HostToBridge::GetStatus);
-            }
+            Command::SetFanDuty { duty } => ask(HostToBridge::SetFan { duty }, batch),
+            Command::SetWardriveEsp(on) => ask(HostToBridge::SetWardriveEsp { on }, batch),
+            Command::FormatSd => ask(HostToBridge::FormatSd, batch),
+            Command::SetSdLog(on) => ask(HostToBridge::SetSdLog { on }, batch),
+            Command::SetSdSpeed(speed) => ask(HostToBridge::SetSdSpeed { speed }, batch),
+            Command::OpenPairing => ask(HostToBridge::OpenPairing, batch),
+            Command::ClearBonds => ask(HostToBridge::ClearBonds, batch),
+            Command::SetPool { pool } => ask(HostToBridge::SetPool { pool }, batch),
+            Command::SetPlanner(planner) => ask(HostToBridge::SetPlanner { planner }, batch),
         }
     }
 
@@ -261,20 +249,18 @@ impl FleetEngine {
     /// on a host with no real-time clock neither stalls nor hurries the gate. The count starts
     /// at that tick rather than at the first report, which costs at most one tick.
     pub(super) fn check_fix_wait(&mut self, now: Now, batch: &mut ActionBatch) {
-        if !self.fix_wait {
-            return;
-        }
-        let since = *self.fix_wait_since.get_or_insert(now.mono);
+        let Some(wait) = self.fix_wait.as_mut() else { return };
+        let since = *wait.since.get_or_insert(now.mono);
         let held = match self.config.position.fix_run(now.unix_ms) {
             None => {
-                self.fix_run = None;
+                wait.fix_run = None;
                 false
             }
             Some(run) => {
-                let first_seen = match self.fix_run {
+                let first_seen = match wait.fix_run {
                     Some((seen, first_seen)) if seen == run => first_seen,
                     _ => {
-                        self.fix_run = Some((run, now.mono));
+                        wait.fix_run = Some((run, now.mono));
                         now.mono
                     }
                 };
@@ -298,6 +284,7 @@ impl FleetEngine {
     /// state.
     fn log_search(&mut self, since: Instant, now: Now, waited_s: u64, bridge_up_s: Option<u64>) {
         let connected = self.bridge_connected();
+        let Some(wait) = self.fix_wait.as_mut() else { return };
         let position = &self.config.position;
         let feed = position.feed();
         let bridge = position
@@ -306,11 +293,11 @@ impl FleetEngine {
         if bridge.is_none() && feed.is_none() {
             return;
         }
-        let last = self.searched_at.unwrap_or(since);
+        let last = wait.searched_at.unwrap_or(since);
         if now.mono.duration_since(last) < SEARCH_LOG_EVERY {
             return;
         }
-        self.searched_at = Some(now.mono);
+        wait.searched_at = Some(now.mono);
         if let Some(gps) = bridge {
             let SkyCounts { in_view, tracked, used, best_snr, strong } =
                 SkyCounts::of(&gps.view().sky);
@@ -358,11 +345,7 @@ impl FleetEngine {
     /// Stop waiting for a GPS fix and forget the wait's timing. A wait that was running writes the
     /// receiver's sky back to following the view alone, in the batch that ends it.
     fn end_fix_wait(&mut self, now: Now, batch: &mut ActionBatch) {
-        let waited = std::mem::replace(&mut self.fix_wait, false);
-        self.fix_run = None;
-        self.fix_wait_since = None;
-        self.searched_at = None;
-        if waited {
+        if self.fix_wait.take().is_some() {
             self.write_gps_rate(now, batch);
         }
     }
@@ -370,7 +353,7 @@ impl FleetEngine {
     /// Start the run's first scan in the run's scan type, or hold it for a GPS fix
     /// ([`Startup::AwaitingFix`]).
     fn start_or_await_fix(&mut self, batch: &mut ActionBatch) {
-        if self.fix_wait {
+        if self.fix_wait.is_some() {
             tracing::info!("device stopped; waiting for a GPS fix to start the scan");
             self.startup = Startup::AwaitingFix;
         } else {
@@ -500,7 +483,7 @@ impl FleetEngine {
             // The gate opened while the link was down. Like the first start, this one waits for a
             // `Status`.
             (Startup::AwaitingFix, ScanMode::Stopped) if from_status => {
-                if !self.fix_wait {
+                if self.fix_wait.is_none() {
                     self.startup = Startup::Done;
                     self.start(self.fleet_bluetooth(), batch);
                 }
@@ -570,6 +553,12 @@ impl FleetEngine {
     pub(super) fn share_at(&self, slot: Slot) -> Option<Share> {
         self.fleet.as_ref()?.shares.iter().find(|share| share.slot == slot).copied()
     }
+}
+
+/// Send `request`, then ask for the `Status` that shows what it changed.
+fn ask(request: HostToBridge, batch: &mut ActionBatch) {
+    batch.bulk.push(request);
+    batch.bulk.push(HostToBridge::GetStatus);
 }
 
 /// Ask the P4 to stop, then for the `Status` that shows it.

@@ -79,6 +79,7 @@ mod config;
 mod deaf;
 mod dedup;
 mod event;
+mod heard;
 mod lag;
 mod node;
 mod rx;
@@ -96,7 +97,7 @@ use wartui_proto::link::{
     BridgeToHost, GPS_BUS_REFUSED, GPS_RECEIVER_ANSWERED, HostToBridge, NO_GPS_RECEIVER,
 };
 use wartui_proto::mac::{self, Mac};
-use wartui_proto::plan::{ChannelPool, NUM_SCAN_CHANNELS, PlanSettings};
+use wartui_proto::plan::{ChannelPool, PlanSettings};
 
 pub use aid::{
     ACK_WAIT, AidAction, AidEvent, DUMP_AFTER_FIX, DUMP_EVERY, DUMP_GIVE_UP, DUMP_QUIET, PACK_MAX,
@@ -124,7 +125,6 @@ pub(crate) use node::supply_dropped_from;
 pub(crate) use rx::advance_since_boot;
 
 use crate::aid::AidFiles;
-use crate::distinct::Distinct;
 use crate::health::Health;
 use crate::position::PositionChain;
 use crate::record::{
@@ -132,9 +132,10 @@ use crate::record::{
 };
 use crate::space::RESERVE;
 use crate::ubx;
-use crate::wifi_band::{WifiBand, wifi_band};
+use heard::Heard;
+use lag::Arrivals;
 use rx::FromNode;
-use scan::{HandOver, Startup};
+use scan::{FixWait, HandOver, Startup};
 use source::HostSource;
 
 /// The fleet's state and the rules that advance it.
@@ -158,16 +159,8 @@ pub struct FleetEngine {
     link_cause: Option<DisconnectCause>,
     counters: Counters,
     tail: VecDeque<TailEntry>,
-    unique_wifi: Distinct,
-    unique_wifi_2_4: Distinct,
-    unique_wifi_5: Distinct,
-    unique_wifi_6: Distinct,
-    unique_ble: Distinct,
-    /// Wi-Fi sightings recorded per entry of [`SCAN_CHANNELS`], indexed like the table, for the
-    /// view's channel histogram. Index 13 (channel 14) is never dealt, so it stays 0.
-    ///
-    /// [`SCAN_CHANNELS`]: wartui_proto::plan::SCAN_CHANNELS
-    wifi_by_channel: [u64; NUM_SCAN_CHANNELS as usize],
+    /// The distinct addresses and the per-channel sightings of the session (`heard.rs`).
+    heard: Heard,
     bridge_status: Option<BridgeStatus>,
     /// The bridge's drop count when this host attached, subtracted from later readings.
     dropped_baseline: Option<u32>,
@@ -200,34 +193,12 @@ pub struct FleetEngine {
     /// A `Status` has arrived on this connection, cleared on each connect. The first after a
     /// reconnect sets [`Self::wanted`] from the P4's mode rather than asking for it again.
     status_seen: bool,
-    /// The run holds its first start for a GPS fix ([`EngineConfig::wait_for_fix`]). Cleared once
-    /// a receiver has held one for [`FIX_WAIT`], on [`Command::StartWithoutFix`], and on
-    /// [`Command::StopScan`].
-    fix_wait: bool,
-    /// The first tick of the wait for a GPS fix, which the log's wait times count from. `None`
-    /// before it and once the gate opens.
-    fix_wait_since: Option<Instant>,
-    /// When the wait last logged what the bridge's receiver sees ([`scan::SEARCH_LOG_EVERY`]).
-    /// `None` until the first such line.
-    searched_at: Option<Instant>,
-    /// The receiver's run of fix reports the last tick saw ([`PositionChain::fix_run`]), and the
-    /// monotonic instant a tick first saw it. `None` while no receiver holds a fix.
-    fix_run: Option<(i64, Instant)>,
-    /// The previous frame's bridge stamp and the host instant it was handled, to tell live reading
-    /// from a backlog ([`Self::note_arrival`]). `None` until the first frame since start or the
-    /// last connect or disconnect.
-    last_arrival: Option<(u32, Instant)>,
-    /// How far behind the bridge this host is reading, in microseconds. Zero while the link is
-    /// read live, climbing while frames arrive faster than wall-clock time allows. Zero on start
-    /// and every connect or disconnect ([`Self::note_arrival`] has why).
-    backlog_lag_us: u64,
-    /// The largest [`Self::backlog_lag_us`] measured since the last [`Event::HostSample`].
-    lag_peak_us: u64,
-    /// When the current measured spell behind the bridge began. `None` while live. Bounds the log
-    /// lines of [`Self::note_arrival`].
-    behind_since: Option<Instant>,
-    /// The largest lag measured during the spell [`Self::behind_since`] opened.
-    behind_peak_us: u64,
+    /// The run's wait for a GPS fix, which holds its first start
+    /// ([`EngineConfig::wait_for_fix`]). `None` once a receiver has held one for [`FIX_WAIT`], on
+    /// [`Command::StartWithoutFix`], on [`Command::StopScan`], and in a run that waits for none.
+    fix_wait: Option<FixWait>,
+    /// How far behind the bridge this host reads (`lag.rs`).
+    arrivals: Arrivals,
     /// The bridge's last answer to a power-cycle.
     power_answer: Option<PowerAnswer>,
     /// The bridge's last answer to a format of its microSD card.
@@ -285,12 +256,7 @@ impl FleetEngine {
             link_cause: None,
             counters: Counters::default(),
             tail: VecDeque::new(),
-            unique_wifi: Distinct::new(),
-            unique_wifi_2_4: Distinct::new(),
-            unique_wifi_5: Distinct::new(),
-            unique_wifi_6: Distinct::new(),
-            unique_ble: Distinct::new(),
-            wifi_by_channel: [0; NUM_SCAN_CHANNELS as usize],
+            heard: Heard::new(),
             bridge_status: None,
             dropped_baseline: None,
             last_status_poll: None,
@@ -304,16 +270,9 @@ impl FleetEngine {
             startup: if config.auto_start { Startup::AwaitingStatus } else { Startup::Done },
             wanted: None,
             status_seen: false,
-            fix_wait: config.auto_start && config.wait_for_fix,
-            fix_wait_since: None,
-            searched_at: None,
-            fix_run: None,
-            last_arrival: None,
+            fix_wait: (config.auto_start && config.wait_for_fix).then(FixWait::default),
             // Caught up, as on `Connected`.
-            backlog_lag_us: 0,
-            lag_peak_us: 0,
-            behind_since: None,
-            behind_peak_us: 0,
+            arrivals: Arrivals::default(),
             power_answer: None,
             sd_answer: None,
             host: Health::default(),
@@ -324,15 +283,6 @@ impl FleetEngine {
             sources: source::host_sources(&config.sources),
             hand_over: source::hand_over(&config),
             config,
-        }
-    }
-
-    fn note_wifi_band(&mut self, bssid: &Mac, freq_mhz: Option<i64>) {
-        match wifi_band(freq_mhz) {
-            Some(WifiBand::Ghz2_4) => self.unique_wifi_2_4.insert(bssid),
-            Some(WifiBand::Ghz5) => self.unique_wifi_5.insert(bssid),
-            Some(WifiBand::Ghz6) => self.unique_wifi_6.insert(bssid),
-            None => {}
         }
     }
 
@@ -375,22 +325,10 @@ impl FleetEngine {
                     capabilities: info.fw_version.clone(),
                     at_ms: now.unix_ms,
                 }));
+                self.reset_link();
                 self.bridge = Some(info);
-                self.incompatible = None;
-                // A new life. The P4 repeats its GPS fault right after `Ready`.
-                self.bridge_lacks_gps = false;
                 self.link_up = true;
                 self.link_up_since = Some(now.mono);
-                self.link_error = None;
-                self.link_cause = None;
-                self.forget_bus();
-                self.aid.on_link_change();
-                self.lose_deaf_answers();
-                // Start caught up. Every record from here on was produced after this connection
-                // began: the bridge queues nothing for an absent host and clears its queue when one
-                // connects, and the transport drops what was already past that queue, which
-                // decodes ahead of `Ready` (`wartui_bridge`'s `gate`).
-                self.reset_arrivals();
                 // A new connection means a new baseline, whether or not the bridge rebooted.
                 self.dropped_baseline = None;
                 self.on_connected_scan(&mut batch);
@@ -399,20 +337,14 @@ impl FleetEngine {
                 self.poll_bridge(now, &mut batch);
             }
             Event::Link(LinkEvent::Disconnected { reason, cause }) => {
-                self.incompatible = None;
-                self.link_up = false;
-                self.bridge_lacks_gps = false;
-                self.link_up_since = None;
+                self.reset_link();
                 self.link_error = Some(reason);
                 self.link_cause = Some(cause);
-                self.forget_bus();
-                self.aid.on_link_change();
-                self.lose_deaf_answers();
-                self.reset_arrivals();
             }
             // Reached, and not usable for a capture: no `BridgeInfo`, and the link stays down for
             // everything that gates on it.
             Event::Link(LinkEvent::Incompatible { core, .. }) => {
+                // Once per spell, so read before the reset clears it.
                 if self.incompatible.is_none() {
                     tracing::warn!(
                         mac = %mac::full(&core.mac),
@@ -421,17 +353,9 @@ impl FleetEngine {
                         "the device shares only the frozen core with this host"
                     );
                 }
+                self.reset_link();
                 self.incompatible = Some(core);
                 self.bridge = None;
-                self.bridge_lacks_gps = false;
-                self.link_up = false;
-                self.link_up_since = None;
-                self.link_error = None;
-                self.link_cause = None;
-                self.forget_bus();
-                self.aid.on_link_change();
-                self.lose_deaf_answers();
-                self.reset_arrivals();
             }
             // Counted only while the link is up. Ahead of a connection's first `Ready`, or after
             // an unread one, the bytes are leftovers from before the connection: in the CH343's or
@@ -461,6 +385,28 @@ impl FleetEngine {
         batch
     }
 
+    /// Forget what held for the last link, at every connect, disconnect and unread `Ready`. The
+    /// link is down after it, and the caller sets what the event brings.
+    ///
+    /// It keeps [`Self::bridge`] and [`Self::dropped_baseline`], which outlive a disconnect.
+    fn reset_link(&mut self) {
+        self.incompatible = None;
+        self.link_up = false;
+        self.link_up_since = None;
+        self.link_error = None;
+        self.link_cause = None;
+        // The last life's. The P4 repeats its GPS fault right after `Ready`.
+        self.bridge_lacks_gps = false;
+        self.forget_bus();
+        self.aid.on_link_change();
+        self.lose_deaf_answers();
+        // A connection starts caught up. Every record on it was produced after it began: the
+        // bridge queues nothing for an absent host and clears its queue when one connects, and the
+        // transport drops what was already past that queue, which decodes ahead of `Ready`
+        // (`wartui_bridge`'s `gate`).
+        self.reset_arrivals();
+    }
+
     /// Record the runtime's sample, this engine's counters and the lag peak, which then resets.
     fn on_host_sample(&mut self, sample: HostSample, now: Now, batch: &mut ActionBatch) {
         let health = Health {
@@ -478,7 +424,7 @@ impl FleetEngine {
             garbled: c.garbled,
             undecodable: c.undecodable,
             incompatible: c.incompatible,
-            lag_peak_us: std::mem::take(&mut self.lag_peak_us),
+            lag_peak_us: std::mem::take(&mut self.arrivals.lag_peak_us),
             store_written: sample.store.written,
             store_dropped: sample.store.lost(),
             store_queue_peak: sample.peaks.queue,
@@ -617,7 +563,7 @@ impl FleetEngine {
     /// build the bridge receiver's sky lists.
     #[must_use]
     pub fn gps_sky(&self) -> bool {
-        self.config.gps_sky || self.fix_wait
+        self.config.gps_sky || self.fix_wait.is_some()
     }
 
     /// The fix rate the bridge's receiver is set to, in hertz, as the settings last said. The

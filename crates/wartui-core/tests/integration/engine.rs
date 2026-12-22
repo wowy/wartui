@@ -3702,6 +3702,33 @@ fn engine_reports_lag_peak_once_when_backlog_drains() {
 }
 
 #[test]
+fn engine_reports_lag_peak_from_before_reconnect_when_no_sample_came_between() {
+    // The peak is the sample interval's, not the connection's: a link that drops while the host
+    // is behind still leaves its lag in the next row.
+    let clock = Clock::new();
+    let mut engine = engine(EngineConfig::default(), &clock);
+    caught_up(&mut engine, &clock);
+    engine.handle(
+        beat_at(NODE, 1, 0, Capabilities::here(Board::Esp32c5), 1_000_000),
+        clock.at_ms(1_000),
+    );
+    // Three seconds of bridge time inside a millisecond of host time.
+    engine.handle(
+        beat_at(NODE, 2, 0, Capabilities::here(Board::Esp32c5), 4_000_000),
+        clock.at_ms(1_001),
+    );
+
+    engine.handle(disconnected("unplugged"), clock.at(2));
+    engine.handle(connected(), clock.at(3));
+
+    let sample = || Event::HostSample(HostSample::default());
+    let first = host_status(&engine.handle(sample(), clock.at(4)));
+    assert_eq!(first.lag_peak_us, 3_000_000 - 1_000, "three seconds ahead, less 1 ms waited");
+    let second = host_status(&engine.handle(sample(), clock.at(9)));
+    assert_eq!(second.lag_peak_us, 0, "the new connection starts caught up");
+}
+
+#[test]
 fn engine_reports_no_lag_peak_when_only_connected() {
     // A connection starts caught up, and nothing measured since says otherwise.
     let clock = Clock::new();
@@ -6070,6 +6097,35 @@ fn engine_counts_incompatible_when_listen_comes_from_another_minor() {
 
     assert!(listens(&batch).is_empty());
     assert_eq!((counters(&engine).incompatible, counters(&engine).undecodable), (1, 0));
+}
+
+#[test]
+fn engine_ignores_update_status_when_node_runs_another_minor() {
+    // An outdated node is the one an update goes to, so its status is no fault of its layout.
+    let clock = Clock::new();
+    let mut engine = engine(EngineConfig::default(), &clock);
+    engine.handle(beat_at(NODE, 1, 0, outdated_capabilities(), 1_000), clock.at(0));
+    let before = engine.counters();
+
+    engine.handle(from_slot(slot_of(NODE), UpType::UpdateStatus as u8, &[0], 2_000), clock.at(1));
+
+    let after = engine.counters();
+    assert_eq!(after.incompatible, before.incompatible);
+    assert_eq!(after.undecodable, before.undecodable);
+}
+
+#[test]
+fn engine_counts_undecodable_when_unknown_record_comes_from_another_minor() {
+    let clock = Clock::new();
+    let mut engine = engine(EngineConfig::default(), &clock);
+    engine.handle(beat_at(NODE, 1, 0, outdated_capabilities(), 1_000), clock.at(0));
+    let before = engine.counters();
+
+    engine.handle(from_slot(slot_of(NODE), 0xEE, &[0], 2_000), clock.at(1));
+
+    let after = engine.counters();
+    assert_eq!(after.incompatible, before.incompatible);
+    assert_eq!(after.undecodable, before.undecodable + 1);
 }
 
 #[test]
