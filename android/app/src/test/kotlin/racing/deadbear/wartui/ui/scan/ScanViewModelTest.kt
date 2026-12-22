@@ -32,19 +32,26 @@ import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.whenever
 import racing.deadbear.wartui.appcore.AppCore
+import racing.deadbear.wartui.appcore.allowed
 import racing.deadbear.wartui.appcore.appModel
+import racing.deadbear.wartui.appcore.captureCard
+import racing.deadbear.wartui.appcore.capturesModel
 import racing.deadbear.wartui.appcore.scanModel
 import racing.deadbear.wartui.core.AppModel
+import racing.deadbear.wartui.core.BluetoothTotals
+import racing.deadbear.wartui.core.CaptureCard
 import racing.deadbear.wartui.core.FixWaitModel
 import racing.deadbear.wartui.core.LinkModel
 import racing.deadbear.wartui.core.LinkOver
 import racing.deadbear.wartui.core.LocationRemedy
 import racing.deadbear.wartui.core.ScanIntent
+import racing.deadbear.wartui.core.SourceTotal
 import racing.deadbear.wartui.core.Stage
 import racing.deadbear.wartui.core.SummaryModel
 import racing.deadbear.wartui.core.TextLine
 import racing.deadbear.wartui.core.Tone
 import racing.deadbear.wartui.core.WartuiIntent
+import racing.deadbear.wartui.core.WifiBandTotals
 import racing.deadbear.wartui.platform.permissions.AppPermission
 import racing.deadbear.wartui.platform.permissions.Grant
 import racing.deadbear.wartui.platform.permissions.LocationPrompter
@@ -648,29 +655,134 @@ class ScanViewModelTest {
         }
 
     @Test
-    fun `scan view model shows summary without reason when operator stopped`() =
+    fun `scan view model shows bluetooth count at zero when capture scans bluetooth`() =
         runTest(dispatcher) {
-            val summary = SummaryModel(file = "capture.db", written = 120UL, dropped = 3UL, reason = null)
-            val scan = scanModel().copy(summary = summary)
-            val model = viewModel(appModel(stage = Stage.SUMMARY, scan = scan))
+            val scan = scanModel().copy(scansBluetooth = true, uniqueBluetooth = 0UL)
+            val model = viewModel(appModel(stage = Stage.SCANNING, scan = scan))
             advanceUntilIdle()
 
-            assertEquals(ScanUiState.Summary("capture.db", 120UL, 3UL, reason = null), model.uiState.value)
+            assertEquals(0UL, assertInstanceOf(ScanUiState.Scanning::class.java, model.uiState.value).uniqueBluetooth)
         }
 
     @Test
-    fun `scan view model shows summary reason when capture stopped itself`() =
+    fun `scan view model shows no bluetooth count when capture scans wifi only`() =
         runTest(dispatcher) {
-            val reason = TextLine("stopped: storage full", Tone.WARNING)
-            val summary = SummaryModel(file = "capture.db", written = 120UL, dropped = 3UL, reason = reason)
-            val scan = scanModel().copy(summary = summary)
-            val model = viewModel(appModel(stage = Stage.SUMMARY, scan = scan))
+            val scan = scanModel().copy(scansBluetooth = false, uniqueBluetooth = 0UL)
+            val model = viewModel(appModel(stage = Stage.SCANNING, scan = scan))
             advanceUntilIdle()
 
-            assertEquals(ScanUiState.Summary("capture.db", 120UL, 3UL, reason), model.uiState.value)
+            assertNull(assertInstanceOf(ScanUiState.Scanning::class.java, model.uiState.value).uniqueBluetooth)
         }
+
+    @Test
+    fun `scan view model shows stats without reason when operator stopped`() =
+        runTest(dispatcher) {
+            val summary = summaryModel(sources = listOf(SourceTotal("phone Wi-Fi", TextLine("1,204 sightings", Tone.TEXT))))
+            val model = viewModel(stopped(summary))
+            advanceUntilIdle()
+
+            val shown = model.report()
+            assertEquals(summary, shown.capture)
+            assertNull(shown.capture.reason)
+        }
+
+    @Test
+    fun `scan view model shows stats and reason when capture stopped itself`() =
+        runTest(dispatcher) {
+            val summary = summaryModel(reason = TextLine("stopped: storage full", Tone.WARNING))
+            val model = viewModel(stopped(summary))
+            advanceUntilIdle()
+
+            assertEquals(summary, model.report().capture)
+        }
+
+    @Test
+    fun `scan view model shows no bluetooth or sources in summary when nodes scanned wifi only`() =
+        runTest(dispatcher) {
+            val model = viewModel(stopped(summaryModel(bluetooth = null, sources = emptyList())))
+            advanceUntilIdle()
+
+            val shown = model.report().capture
+            assertNull(shown.bluetooth)
+            assertEquals(emptyList<SourceTotal>(), shown.sources)
+        }
+
+    @Test
+    fun `scan view model shows bluetooth at zero in summary when capture scanned it and heard none`() =
+        runTest(dispatcher) {
+            val none = BluetoothTotals(unique = 0UL, sightings = 0UL)
+            val model = viewModel(stopped(summaryModel(bluetooth = none)))
+            advanceUntilIdle()
+
+            assertEquals(none, model.report().capture.bluetooth)
+        }
+
+    @Test
+    fun `scan view model shows no report or upload when model carries no summary`() =
+        runTest(dispatcher) {
+            val model = viewModel(stopped(summary = null))
+            advanceUntilIdle()
+
+            assertEquals(ScanUiState.Summary(report = null), model.uiState.value)
+        }
+
+    @Test
+    fun `scan view model opens upload once the stopped capture is listed`() =
+        runTest(dispatcher) {
+            // Another capture's lock is not this one's.
+            val other = captureCard("other.db", can = allowed(upload = TextLine("unreadable", Tone.HINT)))
+            val models = MutableStateFlow(stopped(summaryModel(), other))
+            val model = viewModel(models)
+            advanceUntilIdle()
+            assertEquals(SummaryUpload.Unlisted, model.report().upload)
+
+            models.value = stopped(summaryModel(), captureCard(CAPTURE), other)
+            advanceUntilIdle()
+
+            assertEquals(SummaryUpload.Open, model.report().upload)
+        }
+
+    @Test
+    fun `scan view model locks upload with reason when capture card locks it`() =
+        runTest(dispatcher) {
+            val testData = TextLine("test data", Tone.HINT)
+            val model = viewModel(stopped(summaryModel(), captureCard(CAPTURE, can = allowed(upload = testData))))
+            advanceUntilIdle()
+
+            assertEquals(SummaryUpload.Locked(testData), model.report().upload)
+        }
+
+    private fun stopped(
+        summary: SummaryModel?,
+        vararg cards: CaptureCard,
+    ) = appModel(
+        stage = Stage.SUMMARY,
+        scan = scanModel().copy(summary = summary),
+        captures = capturesModel(rows = cards.toList()),
+    )
+
+    private fun summaryModel(
+        reason: TextLine? = null,
+        bluetooth: BluetoothTotals? = BluetoothTotals(unique = 312UL, sightings = 4521UL),
+        sources: List<SourceTotal> = emptyList(),
+    ) = SummaryModel(
+        file = CAPTURE,
+        written = 120UL,
+        dropped = 3UL,
+        reason = reason,
+        elapsedS = 3723UL,
+        uniqueWifi = 1204UL,
+        uniqueWifiByBand = WifiBandTotals(ghz24 = 707UL, ghz5 = 582UL, ghz6 = 0UL),
+        wifiSightings = 8123UL,
+        bluetooth = bluetooth,
+        sources = sources,
+    )
+
+    private fun ScanViewModel.report(): SummaryReport =
+        requireNotNull(assertInstanceOf(ScanUiState.Summary::class.java, uiState.value).report)
 
     private companion object {
         const val OFFSET_S = 3600
+        const val CAPTURE = "capture.db"
     }
 }

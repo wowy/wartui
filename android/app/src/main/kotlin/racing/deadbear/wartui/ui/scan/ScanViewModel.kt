@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import racing.deadbear.wartui.appcore.AppCore
 import racing.deadbear.wartui.core.AppModel
+import racing.deadbear.wartui.core.CaptureCard
 import racing.deadbear.wartui.core.LocationRemedy
 import racing.deadbear.wartui.core.ScanIntent
 import racing.deadbear.wartui.core.Stage
@@ -50,6 +51,9 @@ import racing.deadbear.wartui.core.ChannelBar as CoreChannelBar
  *
  * The tab says the scan runs only in the foreground when no grant and no USB link lets the
  * capture's service run, or when [serviceRefused] says Android refused it.
+ *
+ * The summary's UPLOAD is locked as the capture's own card locks it. This ViewModel sends no upload:
+ * the Captures tab's asks for it, and its sheet takes the operator's yes.
  *
  * [utcOffsetS] reads the phone's offset from UTC at the tap, which names the capture for its local
  * second; it is injected so the ViewModel needs no clock or `Context` of its own.
@@ -213,7 +217,7 @@ private fun scanUiState(
                 headline = scan.headline,
                 elapsedS = scan.elapsedS,
                 uniqueWifi = scan.uniqueWifi,
-                uniqueBluetooth = scan.uniqueBluetooth,
+                uniqueBluetooth = scan.uniqueBluetooth.takeIf { scan.scansBluetooth },
                 bars = bars(scan.chart),
                 nodesLine = scan.nodesLine,
                 sources = scan.sources,
@@ -229,10 +233,18 @@ private fun scanUiState(
         }
 
         Stage.SUMMARY -> {
-            val summary = scan.summary
-            ScanUiState.Summary(summary?.file, summary?.written, summary?.dropped, summary?.reason)
+            ScanUiState.Summary(scan.summary?.let { SummaryReport(it, upload(it.file, model.captures.rows)) })
         }
     }
+}
+
+/** Whether [capture] can be uploaded, from its own card among [cards]. */
+private fun upload(
+    capture: String,
+    cards: List<CaptureCard>,
+): SummaryUpload {
+    val card = cards.firstOrNull { it.capture == capture } ?: return SummaryUpload.Unlisted
+    return card.can.upload?.let { SummaryUpload.Locked(it) } ?: SummaryUpload.Open
 }
 
 /** The chart's bars, each as high as its share of the busiest channel's sightings. */

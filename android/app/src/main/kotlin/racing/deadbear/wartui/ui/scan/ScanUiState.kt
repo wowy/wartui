@@ -2,6 +2,7 @@ package racing.deadbear.wartui.ui.scan
 
 import androidx.compose.runtime.Immutable
 import racing.deadbear.wartui.core.LocationRemedy
+import racing.deadbear.wartui.core.SummaryModel
 import racing.deadbear.wartui.core.TextLine
 import racing.deadbear.wartui.ui.kit.ChannelBar
 
@@ -43,14 +44,15 @@ sealed interface ScanUiState {
     /**
      * A capture running. [sources] holds a line per receiver beside the nodes, such as the phone's
      * Wi-Fi, and is empty when only the nodes scan. [first] is the most urgent fault, or else the
-     * first note, and [more] the rest of them in the same order, behind a "+N". [foregroundOnly] is
-     * as [FixWait]'s.
+     * first note, and [more] the rest of them in the same order, behind a "+N". [uniqueBluetooth] is
+     * null when the capture scans Wi-Fi only, so no count stands at zero for a scan nobody asked
+     * for. [foregroundOnly] is as [FixWait]'s.
      */
     data class Scanning(
         val headline: TextLine,
         val elapsedS: ULong?,
         val uniqueWifi: ULong,
-        val uniqueBluetooth: ULong,
+        val uniqueBluetooth: ULong?,
         val bars: List<ChannelBar>,
         val nodesLine: TextLine,
         val sources: List<TextLine>,
@@ -64,15 +66,32 @@ sealed interface ScanUiState {
     data object Stopping : ScanUiState
 
     /**
-     * The stopped capture's report, absent while the model carries none. [reason] says why the
-     * capture stopped itself, and is null when the operator stopped the scan.
+     * The stopped capture's [report]: what it heard, its file, and why it stopped itself when it
+     * did. Null while the model carries none, and then there is no capture to upload.
      */
     data class Summary(
-        val file: String?,
-        val written: ULong?,
-        val dropped: ULong?,
-        val reason: TextLine?,
+        val report: SummaryReport?,
     ) : ScanUiState
+}
+
+/** A stopped capture as the core reports it, and whether its UPLOAD takes a tap. */
+@Immutable
+data class SummaryReport(
+    val capture: SummaryModel,
+    val upload: SummaryUpload,
+)
+
+/** The summary's UPLOAD, as the capture's own card on the Captures tab has it. */
+sealed interface SummaryUpload {
+    data object Open : SummaryUpload
+
+    /** The captures are read again after a stop, and until then no card says whether this one uploads. */
+    data object Unlisted : SummaryUpload
+
+    /** The card locks it, for [reason]. */
+    data class Locked(
+        val reason: TextLine,
+    ) : SummaryUpload
 }
 
 /** Why a capture runs only in the foreground: the Scan tab words each case differently. */
