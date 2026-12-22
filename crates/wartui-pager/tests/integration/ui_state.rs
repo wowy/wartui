@@ -1534,6 +1534,21 @@ fn ui_state_keeps_scroll_when_upload_page_is_replaced() {
 }
 
 #[test]
+fn ui_state_says_whether_anything_changed_when_upload_page_is_replaced() {
+    let mut ui = upload_at(PageStage::Sending { left: 2 }, Back::Menu);
+    assert!(ui.upload_page(sending_with(2)));
+    assert!(!ui.upload_page(sending_with(2)), "it reads the same");
+    assert!(ui.upload_page(sending_with(1)));
+
+    let mut ui = UiState::at(Screen::ConfirmExit { left: 1 });
+    assert!(!ui.upload_page(sending_with(1)));
+    assert!(ui.upload_page(sending_with(0)));
+    let ended = Page { stage: PageStage::Ended, ..sending_page() };
+    assert!(ui.upload_page(ended.clone()));
+    assert!(!ui.upload_page(ended), "no upload is up");
+}
+
+#[test]
 fn ui_state_ignores_upload_page_when_no_upload_is_up() {
     let mut ui = UiState::new();
     let page = Page {

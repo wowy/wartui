@@ -248,11 +248,11 @@ fn upload_holds_next_capture_when_earlier_one_is_sending() {
     upload.start(all_new(vec![newer, older], keys("secret", "", "")));
     pump_until(&mut upload, &mut rx, 10, at(PageStage::Confirm));
     upload.send();
-    assert!(has(&upload.page(), "WDGWars waits to send"), "{:?}", upload.page());
+    assert!(has(&upload.page(), "WDGWars waiting ("), "{:?}", upload.page());
 
     held.arrived.recv_timeout(Duration::from_secs(10)).unwrap();
-    pump_until(&mut upload, &mut rx, 10, |upload| has(&upload.page(), "WDGWars sending"));
-    assert!(has(&upload.page(), "WDGWars waits to send"), "{:?}", upload.page());
+    pump_until(&mut upload, &mut rx, 10, |upload| has(&upload.page(), "waiting for an answer"));
+    assert!(has(&upload.page(), "WDGWars waiting ("), "{:?}", upload.page());
     drop(held.release);
     pump_until(&mut upload, &mut rx, 10, at(PageStage::Ended));
     let ended = upload.page();
@@ -375,6 +375,25 @@ fn upload_leaves_menu_saying_so_when_another_capture_or_all_new_is_sending() {
             assert_eq!(ui.notice_in(None), Some((wording::UPLOAD_BUSY, Tone::Warning)));
         });
     }
+}
+
+#[test]
+fn upload_page_counts_bytes_then_waits_for_an_answer_when_sending() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = dated_capture(tmp.path(), "2026-05-02-18-00-00", two_rows(), false);
+    let (base, held, server) = serve_sequence_held(&[("202 Accepted", r#"{"job_id":42}"#)], 0);
+    let (mut upload, mut rx) = upload(&base, NOWHERE);
+    upload.start(all_new(vec![db], keys("secret", "", "")));
+    pump_until(&mut upload, &mut rx, 10, at(PageStage::Confirm));
+    upload.send();
+    assert!(has(&upload.page(), "WDGWars sending 0 / 1 kB"), "{:?}", upload.page());
+    let answer = "WDGWars sent 1 kB, waiting for an answer";
+    pump_until(&mut upload, &mut rx, 10, |upload| has(&upload.page(), answer));
+    assert_eq!(upload.page().stage, PageStage::Sending { left: 0 });
+    drop(held.release);
+    pump_until(&mut upload, &mut rx, 10, at(PageStage::Ended));
+    assert!(has(&upload.page(), "WDGWars job 42 queued"), "{:?}", upload.page());
+    server.join().unwrap();
 }
 
 /// Press `button` and do what the loop does with it, for an upload.

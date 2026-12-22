@@ -320,11 +320,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         title: wording::SENDING_TITLE.to_owned(),
         lines: vec![
             ("2026-12-05 14:30:07".to_owned(), Tone::Text),
-            (wording::sending(UploadSite::Wdgwars, 2, 3, 18_400_000), Tone::Text),
-            (wording::sending(UploadSite::Wigle, 1, 1, 9_200_000), Tone::Text),
+            (wording::sending(UploadSite::Wdgwars, (2, 3), 9_200_000, 18_400_000), Tone::Text),
+            (wording::sending(UploadSite::Wigle, (1, 1), 4_700_000, 9_200_000), Tone::Text),
         ],
         stage: PageStage::Sending { left: 0 },
     };
+    // One capture partway to one site, and one whose sites have yet to answer.
+    let one_page = |lines: &[(UploadSite, (usize, usize), u64, u64)]| {
+        let mut page = sending_page.clone();
+        page.lines.truncate(1);
+        for &(site, part, sent, bytes) in lines {
+            page.lines.push((wording::sending(site, part, sent, bytes), Tone::Text));
+        }
+        page
+    };
+    let single_page = one_page(&[(UploadSite::Wdgwars, (1, 1), 9_200_000, 18_400_000)]);
+    let answer_page = one_page(&[
+        (UploadSite::Wdgwars, (2, 3), 18_400_000, 18_400_000),
+        (UploadSite::Wigle, (1, 1), 9_200_000, 9_200_000),
+    ]);
     // An "Upload all new" with three captures after that one, then with a stop asked.
     let mut remaining_page = sending_page.clone();
     remaining_page.stage = PageStage::Sending { left: 3 };
@@ -590,6 +604,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ),
         ("upload-confirm", upload(confirm_page), None),
         ("upload-sending", upload(sending_page), None),
+        ("upload-sending-single", upload(single_page), None),
+        ("upload-sending-answer", upload(answer_page), None),
         ("upload-sending-remaining", upload(remaining_page), None),
         ("upload-stop-confirm", stop_confirm, None),
         ("upload-stop-confirm-one", stop_confirm_one, None),

@@ -287,7 +287,9 @@ impl Upload {
                 };
                 let outcome =
                     upload(prepared, consent, &target.db, &target.endpoints, |progress| {
-                        say(progress_line(site, &progress));
+                        if let Some(line) = progress_line(site, &progress) {
+                            say(line);
+                        }
                     });
                 say(outcome_line(site, &outcome, &target.db));
             });
@@ -391,15 +393,17 @@ fn nothing_to_send(outcomes: &[(UploadSite, Prepare)]) -> Option<String> {
     }
 }
 
-/// `site`'s footer line while its upload goes: the part being sent.
-fn progress_line(site: UploadSite, progress: &Progress) -> String {
+/// `site`'s new footer line as its upload goes: the part that starts. The line holds until the
+/// next part or the end, so the bytes sent make none.
+fn progress_line(site: UploadSite, progress: &Progress) -> Option<String> {
     match progress {
         Progress::Part { n, of, bytes } if *of > 1 => {
-            format!("upload: {} {n}/{of} sending {}", site.label(), size(*bytes))
+            Some(format!("upload: {} {n}/{of} sending {}", site.label(), size(*bytes)))
         }
         Progress::Part { bytes, .. } => {
-            format!("upload: {} sending {}", site.label(), size(*bytes))
+            Some(format!("upload: {} sending {}", site.label(), size(*bytes)))
         }
+        Progress::Sent { .. } => None,
     }
 }
 
@@ -503,6 +507,17 @@ mod tests {
 
     /// A local server for a site the test should never reach.
     const NOWHERE: &str = "http://127.0.0.1:9";
+
+    #[test]
+    fn progress_line_says_the_part_alone_when_its_bytes_are_counted() {
+        let line = |of| {
+            progress_line(UploadSite::Wdgwars, &Progress::Part { n: 1, of, bytes: 18_000_000 })
+        };
+        assert_eq!(line(1).as_deref(), Some("upload: WDGWars sending 18.0 MB"));
+        assert_eq!(line(3).as_deref(), Some("upload: WDGWars 1/3 sending 18.0 MB"));
+        let sent = Progress::Sent { n: 1, of: 3, sent: 9_000_000, bytes: 18_000_000 };
+        assert_eq!(progress_line(UploadSite::Wdgwars, &sent), None);
+    }
 
     /// A view whose `u` uploads `db` with `saved`'s credentials to local servers.
     fn view(db: PathBuf, saved: config::Config, wdgwars_base: &str, wigle_base: &str) -> Ui {

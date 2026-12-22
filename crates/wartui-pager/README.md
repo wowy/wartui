@@ -609,6 +609,10 @@ says `another upload is in progress; press A again to see it`, and A while that 
 page. The capture menu's Upload this capture opens the running capture's own upload at once. The
 page gives the date of each capture it sends.
 
+Under the date, each site's line counts what has been sent, `WDGWars sending 9.2 / 18.4 MB`. Once
+the whole file has gone it reads `WDGWars sent 18.4 MB, waiting for an answer`, for up to a minute.
+A later capture's sites read `WDGWars waiting (9.2 MB)`.
+
 **Exit ends an upload that is still sending**, so it asks first, `Exit now?`, with how many more
 captures won't be sent. B goes back to Home and the upload goes on. If the upload ends while it
 asks, Home comes back with its notice and nothing exits. After an exit, upload again to send the
@@ -644,9 +648,9 @@ upload is dropped, then the directory. Exit while an upload prepares stops it an
 upload sends, leaves that directory, named `wartui-2026-12-05-14-30-07.<number>.upload`. The
 payload's next launch deletes it, and names one it cannot delete in the log (`--log-file`).
 Past 20 MB of CSV a site's upload is split into several files, sent in turn: the confirm's `last:`
-line ends `, in 3 uploads`, and the sending line reads `WDGWars 2/3 sending 18 MB`. Once sent,
-each part gets a line naming its job or transaction (`1/3 WDGWars job 41 queued: …`), then
-`WDGWars 3/3 sent`.
+line ends `, in 3 uploads`, and a site's sending line names the part,
+`WDGWars 2/3 sending 9.2 / 18.4 MB`. Once the site has ended, each part gets a line naming
+its job or transaction (`1/3 WDGWars job 41 queued: …`), then `WDGWars 3/3 sent`.
 SQLite's temporary files for an export or an upload go there too, on the eMMC, not in the Pager's
 RAM-backed `/tmp`. A `SQLITE_TMPDIR` set in the payload's environment overrides that for SQLite.
 `crates/wartui/README.md` § "Uploading" has each site's rules and what its replies mean.

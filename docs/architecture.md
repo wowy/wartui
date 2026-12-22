@@ -132,8 +132,9 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   zoom that fits the tile cap; and the kept areas' rule both front ends follow, at most
   `KEPT_AREAS`, `place` saying whether a keep adds an area or replaces the near one or the oldest)
   and `http` (what the site clients share, the uploads' and the territories': the agent, which
-  the Pager's street tiles use too as `wartui_app::agent`, the reading of an answer, WDGWars'
-  statuses and `SiteError`) and `update` (the nodes and the bridge updated over the link: the app-only
+  the Pager's street tiles use too as `wartui_app::agent`, the sending of a file, which counts its
+  bytes as they go, the reading of an answer, WDGWars' statuses and `SiteError`) and `update` (the
+  nodes and the bridge updated over the link: the app-only
   images and their checks, a release's image fetched against its `SHA256SUMS` and the release
   cache pruned to the build's own tag, the offer of what one UPDATE brings up to date, the device
   first, the node plan and its fleets, the nodes restarted in turn after them, and the bridge's update, stopped with `Abort` while it sends and read from `Ready`

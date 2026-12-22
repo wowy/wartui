@@ -241,6 +241,17 @@ pub fn header_values<'a>(request: &'a str, name: &str) -> Vec<&'a str> {
         .collect()
 }
 
+/// `request` as text, as a listener read it, its multipart boundary, random each time, as
+/// `BOUNDARY`, and its host as `HOST`.
+#[must_use]
+pub fn wire_text(request: &[u8]) -> String {
+    let request = String::from_utf8_lossy(request);
+    let from = request.find("boundary=").expect("a multipart request") + "boundary=".len();
+    let boundary = request[from..].lines().next().unwrap();
+    let host = header_values(&request, "host")[0];
+    request.replace(boundary, "BOUNDARY").replace(host, "HOST")
+}
+
 fn response(status: &str, headers: &str, body: &[u8]) -> Vec<u8> {
     let mut response = format!(
         "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{headers}\

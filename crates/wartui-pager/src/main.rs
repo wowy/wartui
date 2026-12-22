@@ -886,7 +886,11 @@ async fn run(
             Some(report) = reports.recv() => {
                 match upload.on_report(report) {
                     Reported::Ignored => {}
-                    Reported::Changed => ui.upload_page(upload.page()),
+                    Reported::Changed => {
+                        if !ui.upload_page(upload.page()) {
+                            continue;
+                        }
+                    }
                     Reported::Finished { failed, unsent } => {
                         ui.upload_page(upload.page());
                         let now_ms = view.as_ref().map(|view| view.now_ms);

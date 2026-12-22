@@ -321,11 +321,13 @@ pub fn waiting(site: UploadSite, bytes: u64) -> String {
     format!("{} waits to send {}", site_name(site), size(bytes))
 }
 
-/// `site`'s line while its upload goes: the part being sent.
+/// `site`'s line while its upload goes: the part being sent, the same however much of it is.
 #[must_use]
 pub fn progress(site: UploadSite, progress: &Progress) -> String {
     match progress {
-        Progress::Part { n, of, bytes } => sending(site, *n, *of, *bytes),
+        Progress::Part { n, of, bytes } | Progress::Sent { n, of, bytes, .. } => {
+            sending(site, *n, *of, *bytes)
+        }
     }
 }
 
@@ -594,6 +596,16 @@ mod tests {
             })
             .collect();
         Deleted { captures, exports, failures }
+    }
+
+    #[test]
+    fn progress_reads_the_same_when_bytes_are_counted() {
+        let part = Progress::Part { n: 2, of: 3, bytes: 18_000_000 };
+        assert_eq!(progress(UploadSite::Wdgwars, &part), "WDGWars 2/3 sending 18 MB");
+        for sent in [9_000_000, 18_000_000] {
+            let sent = Progress::Sent { n: 2, of: 3, sent, bytes: 18_000_000 };
+            assert_eq!(progress(UploadSite::Wdgwars, &sent), progress(UploadSite::Wdgwars, &part));
+        }
     }
 
     #[test]

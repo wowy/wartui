@@ -316,7 +316,7 @@ fn site_sending(send: &SiteSending) -> Vec<(String, Tone)> {
     match &send.state {
         SendState::Waiting { bytes } => line(wording::waiting(site, *bytes), Tone::Text),
         SendState::Starting { parts, bytes } => {
-            line(wording::sending(site, 1, *parts, *bytes), Tone::Text)
+            line(wording::sending(site, (1, *parts), 0, *bytes), Tone::Text)
         }
         SendState::Going(progress) => line(wording::progress(site, progress), Tone::Text),
         SendState::Done(outcome) => wording::outcome(site, outcome),

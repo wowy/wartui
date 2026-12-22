@@ -149,13 +149,17 @@ pub fn upload_name(site: UploadSite, job: &str) -> String {
 #[must_use]
 pub fn size(bytes: u64) -> String {
     const MB: u64 = 1_000_000;
-    // kB round up, so anything over 999 kB would read `1000 kB`.
-    let kb = bytes.div_ceil(1_000);
-    if kb < 1_000 {
-        return format!("{kb} kB");
+    if in_kb(bytes) {
+        return format!("{} kB", bytes.div_ceil(1_000));
     }
     let mb = format!("{:.1}", bytes as f64 / MB as f64);
     format!("{} MB", mb.strip_suffix(".0").unwrap_or(&mb))
+}
+
+/// Whether [`size`] gives `bytes` in kB. They round up, so anything over 999 kB would read
+/// `1000 kB`.
+fn in_kb(bytes: u64) -> bool {
+    bytes.div_ceil(1_000) < 1_000
 }
 
 /// Unix milliseconds as the Pager's local time to the minute, `12-01 14:30`.
@@ -340,14 +344,34 @@ pub fn previous(site: UploadSite, previous: Option<&UploadRecord>, parts: usize)
     line
 }
 
-/// A site's line while part `n` of `of`, a file of `bytes`, goes up: `WDGWars 2/3 sending 18 MB`,
-/// or `WDGWars sending 18 MB` when it is the only one.
+/// A site's line while part `n` of `of`, a file of `bytes`, goes up, `sent` of it gone:
+/// `WDGWars 2/3 sending 9.2 / 18.4 MB`, or `WDGWars sending 9.2 / 18.4 MB` when it is the only one.
+/// With all of it gone the site has yet to answer, which can take a minute, so the line says that
+/// rather than hold a full count.
 #[must_use]
-pub fn sending(site: UploadSite, n: usize, of: usize, bytes: u64) -> String {
+pub fn sending(site: UploadSite, (n, of): (usize, usize), sent: u64, bytes: u64) -> String {
+    let mut line = site_name(site).to_owned();
     if of > 1 {
-        format!("{} {n}/{of} sending {}", site_name(site), size(bytes))
+        let _ = write!(line, " {n}/{of}");
+    }
+    let _ = if sent < bytes {
+        write!(line, " sending {} / {}", sent_of(sent, bytes), size(bytes))
     } else {
-        format!("{} sending {}", site_name(site), size(bytes))
+        write!(line, " sent {}, waiting for an answer", size(bytes))
+    };
+    line
+}
+
+/// `sent` as a bare figure in the unit [`size`] gives `bytes`, rounded down so it does not read
+/// ahead of what has gone.
+fn sent_of(sent: u64, bytes: u64) -> String {
+    if in_kb(bytes) {
+        return (sent / 1_000).to_string();
+    }
+    let tenths = sent / 100_000;
+    match tenths % 10 {
+        0 => (tenths / 10).to_string(),
+        tenth => format!("{}.{tenth}", tenths / 10),
     }
 }
 
@@ -382,14 +406,15 @@ pub fn unsent(captures: &[PathBuf]) -> String {
 /// A site's line while an earlier capture is sent.
 #[must_use]
 pub fn waiting(site: UploadSite, bytes: u64) -> String {
-    format!("{} waits to send {}", site_name(site), size(bytes))
+    format!("{} waiting ({})", site_name(site), size(bytes))
 }
 
 /// `site`'s line while its upload goes: the part being sent.
 #[must_use]
 pub fn progress(site: UploadSite, progress: &Progress) -> String {
     match progress {
-        Progress::Part { n, of, bytes } => sending(site, *n, *of, *bytes),
+        Progress::Part { n, of, bytes } => sending(site, (*n, *of), 0, *bytes),
+        Progress::Sent { n, of, sent, bytes } => sending(site, (*n, *of), *sent, *bytes),
     }
 }
 
@@ -800,9 +825,14 @@ mod tests {
         let last = previous(W, Some(&record("42")), 3);
         assert!(last.starts_with("  last: job 42 ") && last.ends_with(", in 3 uploads"), "{last}");
         assert_eq!(previous(G, None, 2), "  first upload, in 2 uploads");
-        assert_eq!(sending(W, 2, 3, 18_000_000), "WDGWars 2/3 sending 18 MB");
         let part = Progress::Part { n: 1, of: 2, bytes: 18_000_000 };
-        assert_eq!(progress(G, &part), "WiGLE 1/2 sending 18 MB");
+        assert_eq!(progress(G, &part), "WiGLE 1/2 sending 0 / 18 MB");
+        let part = |sent| Progress::Sent { n: 2, of: 3, sent, bytes: 18_400_000 };
+        assert_eq!(progress(W, &part(9_200_000)), "WDGWars 2/3 sending 9.2 / 18.4 MB");
+        assert_eq!(
+            progress(W, &part(18_400_000)),
+            "WDGWars 2/3 sent 18.4 MB, waiting for an answer"
+        );
     }
 
     #[test]
@@ -848,10 +878,27 @@ mod tests {
 
     #[test]
     fn upload_words_name_part_when_site_is_sent_to() {
-        assert_eq!(sending(W, 1, 1, 55_001), "WDGWars sending 56 kB");
-        assert_eq!(waiting(G, 55_001), "WiGLE waits to send 56 kB");
+        assert_eq!(waiting(G, 55_001), "WiGLE waiting (56 kB)");
         let part = Progress::Part { n: 1, of: 1, bytes: 55_001 };
-        assert_eq!(progress(W, &part), "WDGWars sending 56 kB");
+        assert_eq!(progress(W, &part), "WDGWars sending 0 / 56 kB");
+    }
+
+    #[test]
+    fn upload_words_count_bytes_in_the_total_unit_when_sending() {
+        for (sent, bytes, line) in [
+            (0, 18_400_000, "WDGWars sending 0 / 18.4 MB"),
+            (99_999, 18_400_000, "WDGWars sending 0 / 18.4 MB"),
+            (400_000, 18_400_000, "WDGWars sending 0.4 / 18.4 MB"),
+            (9_000_000, 18_400_000, "WDGWars sending 9 / 18.4 MB"),
+            // Rounded down: a full count is not shown before it is one.
+            (18_399_999, 18_400_000, "WDGWars sending 18.3 / 18.4 MB"),
+            (18_400_000, 18_400_000, "WDGWars sent 18.4 MB, waiting for an answer"),
+            (999, 55_001, "WDGWars sending 0 / 56 kB"),
+            (55_000, 55_001, "WDGWars sending 55 / 56 kB"),
+            (55_001, 55_001, "WDGWars sent 56 kB, waiting for an answer"),
+        ] {
+            assert_eq!(sending(W, (1, 1), sent, bytes), line);
+        }
     }
 
     #[test]

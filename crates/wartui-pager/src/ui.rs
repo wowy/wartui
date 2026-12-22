@@ -1315,22 +1315,26 @@ impl UiState {
 
     /// Replace the page of the upload that is up, keeping the scroll. A stop confirm stays up over
     /// it only while a stop would leave something. The exit's confirm follows it too, and gives way
-    /// to Home once nothing is sending. Nothing when neither is up.
-    pub fn upload_page(&mut self, page: Page) {
+    /// to Home once nothing is sending. Nothing when neither is up. Returns whether what is shown
+    /// changed: a send reports its bytes as it goes, and most reports read as the page does.
+    pub fn upload_page(&mut self, page: Page) -> bool {
         if let Screen::ConfirmExit { left: shown } = &mut self.screen {
             match page.stage {
-                PageStage::Sending { left } => *shown = left,
+                PageStage::Sending { left } => return std::mem::replace(shown, left) != left,
                 _ => self.screen = HOME_EXIT,
             }
-            return;
+            return true;
         }
         if let Screen::Upload { page: shown, stop, .. } = &mut self.screen {
             let stops = matches!(page.stage, PageStage::Sending { left: 1.. });
             if *stop == StopConfirm::Open && !stops {
                 *stop = StopConfirm::Overtaken;
             }
+            let changed = *shown != page;
             *shown = page;
+            return changed;
         }
+        false
     }
 
     /// An upload was asked, at `now_ms` by the view's clock or with no view, while one is under
@@ -1340,10 +1344,12 @@ impl UiState {
     pub fn upload_busy(&mut self, page: Page, own: bool, now_ms: Option<i64>) {
         if std::mem::take(&mut self.sees_upload) {
             self.notice = None;
-            return self.upload_page(page);
+            self.upload_page(page);
+            return;
         }
         if own {
-            return self.upload_page(page);
+            self.upload_page(page);
+            return;
         }
         let Screen::Upload { back, .. } = &mut self.screen else { return };
         match back {
