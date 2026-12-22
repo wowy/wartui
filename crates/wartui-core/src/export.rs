@@ -400,12 +400,12 @@ pub fn wigle_csv<W: Write>(
                 }
                 if !names_access_point(&candidate.bssid) {
                     tally.summary.invalid_address += 1;
-                    tally.summary.last_id = Some(tally.summary.last_id.map_or(id, |t| t.max(id)));
+                    tally.walked(id);
                     continue;
                 }
                 if filter.excluded_ssids.contains(candidate.ssid.as_deref().unwrap_or_default()) {
                     tally.summary.excluded_ssid += 1;
-                    tally.summary.last_id = Some(tally.summary.last_id.map_or(id, |t| t.max(id)));
+                    tally.walked(id);
                     continue;
                 }
             }
@@ -558,15 +558,19 @@ impl Tally {
         }
         summary.first_rx = Some(summary.first_rx.map_or(c.rx_at, |t| t.min(c.rx_at)));
         summary.last_rx = Some(summary.last_rx.map_or(c.rx_at, |t| t.max(c.rx_at)));
-        summary.last_id = Some(summary.last_id.map_or(id, |t| t.max(id)));
+        self.walked(id);
     }
 
     /// Count a sighting stored as `id` whose kind did not parse. It still moves
     /// [`ExportSummary::last_id`], so an upload's cutoff covers it rather than walking it again.
     fn skip(&mut self, id: i64) {
-        let summary = &mut self.summary;
-        summary.unknown_kind += 1;
-        summary.last_id = Some(summary.last_id.map_or(id, |t| t.max(id)));
+        self.summary.unknown_kind += 1;
+        self.walked(id);
+    }
+
+    /// Move [`ExportSummary::last_id`] up to a sighting stored as `id`, counted or left out.
+    fn walked(&mut self, id: i64) {
+        self.summary.last_id = self.summary.last_id.max(Some(id));
     }
 
     /// The summary, with a [`NodeStats`] for each slot that reported, in slot order, and a
@@ -639,6 +643,7 @@ fn close(
 /// The id a filter's walk starts after: `?1`, else the highest id a non-failed upload to the site
 /// named `?3` covered, else 0, below every stored id. The cutoff is an uncorrelated scalar
 /// evaluated once, not per sighting. A macro, so [`SELECT_SIGHTINGS`] and [`BOUNDS`] share it.
+/// [`last_upload`](crate::store::last_upload) says where a `failed` upload comes from.
 macro_rules! after {
     () => {
         "COALESCE(?1, (SELECT MAX(through_id) FROM upload \
