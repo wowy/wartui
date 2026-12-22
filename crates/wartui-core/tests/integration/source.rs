@@ -154,7 +154,7 @@ fn engine_records_observation_when_source_sighting_arrives() {
     assert_eq!(row.rx_at_ms, clock.at(3).unix_ms, "the moment the engine took it");
     assert_eq!(row.bssid, AP);
     assert_eq!(row.ssid, b"six");
-    assert_eq!(row.security, "[WPA3_PSK]", "the node's token");
+    assert_eq!(row.security, Security::Wpa3Psk);
     assert_eq!((row.channel, row.freq_mhz), (5, Some(5975)));
     assert_eq!(row.kind, RecordKind::Wifi);
     assert_eq!(row.raw_body, None);
@@ -187,7 +187,7 @@ fn engine_records_observation_when_source_sighting_arrives() {
     let row = rows[0];
     assert_eq!(row.origin, Origin::Host(BT));
     assert_eq!((row.kind, row.channel, row.freq_mhz), (RecordKind::Ble, 0, None));
-    assert_eq!((row.security.as_str(), row.mfgr_id), ("[BLE]", Some(76)));
+    assert_eq!((row.security, row.mfgr_id), (Security::Ble, Some(76)));
 }
 
 /// The `source` rows `batch` sends.

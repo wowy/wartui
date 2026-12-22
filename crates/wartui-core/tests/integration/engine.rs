@@ -370,7 +370,7 @@ fn engine_records_observation_when_sighting_arrives() {
     let Record::Observation(obs) = &batch.records[0] else { panic!("expected an observation") };
     assert_eq!(obs.bssid, [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF]);
     assert_eq!(obs.rssi, -60);
-    assert_eq!(obs.security, "[WPA2_PSK]");
+    assert_eq!(obs.security, Security::Wpa2Psk);
     assert_eq!(obs.rx_at_ms, EPOCH_MS + 1000);
     assert_eq!(obs.origin, Origin::Node(slot_of(NODE)), "filed under the slot it came from");
     assert_eq!(counters(&engine).observations, 1);
@@ -436,6 +436,8 @@ fn excluding_home(clock: &Clock) -> FleetEngine {
     engine(
         EngineConfig {
             excluded_ssids: IndexSet::from([b"HomeNet".to_vec()]),
+            // On, so a test sees whether a dropped sighting reaches it.
+            tail_len: 4,
             ..Default::default()
         },
         clock,
@@ -459,7 +461,7 @@ fn engine_drops_wifi_sighting_when_ssid_is_excluded() {
     assert_eq!(node_at(&engine, NODE).last_seen_ms, clock.at(1).unix_ms, "the node is still heard");
     assert_eq!(counters(&engine).observations, 0);
     let snapshot = engine.snapshot(clock.at(1), StoreStats::default());
-    assert!(snapshot.tail.is_empty(), "nothing reaches the live stream");
+    assert!(snapshot.tail.is_empty(), "nothing reaches the tail");
     assert_eq!(snapshot.unique_wifi_aps, 0);
     let bands = snapshot.unique_wifi_aps_by_band;
     assert_eq!((bands.ghz2_4, bands.ghz5, bands.ghz6), (0, 0, 0));
@@ -1158,9 +1160,9 @@ fn engine_resets_seq_baseline_when_node_reboots() {
 
 #[test]
 fn engine_records_batch_when_it_repeats_after_reboot() {
-    // The reboot arm clears the stored batch bytes along with last_seq, so a
-    // batch that happens to repeat the pre-reboot seq and bytes is a fresh
-    // observation rather than a retransmission of what came before the boot.
+    // A reboot clears last_seq, so a batch that happens to repeat the
+    // pre-reboot seq and bytes is a fresh observation rather than a
+    // retransmission of what came before the boot.
     let clock = Clock::new();
     let mut engine = engine(EngineConfig::default(), &clock);
 
@@ -1747,6 +1749,32 @@ fn engine_starts_slot_afresh_when_heartbeat_names_another_mac() {
         (2, 1, 0),
         "engine-wide counts stand"
     );
+}
+
+#[test]
+fn engine_records_batch_when_another_board_in_slot_repeats_it() {
+    // Another board's batch is no resend of the last board's, though its `seq` and bytes match and
+    // it comes inside the duplicate window.
+    let clock = Clock::new();
+    let mut engine = engine(EngineConfig::default(), &clock);
+    let frame = seq_batch(3, 1);
+    engine.handle(heartbeat(NODE, 1), clock.at(1));
+    engine.handle(sightings_at(NODE, &frame, 0), clock.at(1));
+
+    let swapped = beat_msg(OTHER, 1).encode();
+    engine.handle(from_slot(slot_of(NODE), UpType::Heartbeat.as_u8(), &swapped, 0), clock.at(2));
+    engine.handle(sightings_at(NODE, &frame, 1_000_000), clock.at(2));
+
+    let node = node_at(&engine, NODE);
+    assert_eq!(node.mac, Some(OTHER));
+    assert_eq!((node.observations, node.duplicate_batches), (1, 0));
+    assert_eq!(counters(&engine).duplicate_batches, 0);
+    assert_eq!(counters(&engine).observations, 2, "both batches are recorded");
+
+    // The new board's own resend is still one.
+    engine.handle(sightings_at(NODE, &frame, 1_500_000), clock.at(2));
+    assert_eq!(counters(&engine).duplicate_batches, 1);
+    assert_eq!(counters(&engine).observations, 2);
 }
 
 #[test]
@@ -2948,7 +2976,7 @@ fn engine_renders_tail_ssid_as_text_when_ssid_cloaked_or_has_nul() {
     // An interior NUL is not padding: it survives the trim, and a terminal handed
     // one silently shows a shorter name than the one on the air.
     let clock = Clock::new();
-    let mut engine = engine(EngineConfig::default(), &clock);
+    let mut engine = engine(EngineConfig { tail_len: 4, ..Default::default() }, &clock);
     introduce(&mut engine, &clock, NODE);
 
     engine.handle(named_observation(NODE, "AA:BB:CC:DD:EE:01", -60, &[0u8; 8]), clock.at(1));
@@ -2957,6 +2985,19 @@ fn engine_renders_tail_ssid_as_text_when_ssid_cloaked_or_has_nul() {
     let snapshot = engine.snapshot(clock.at(3), StoreStats::default());
     assert_eq!(snapshot.tail[0].ssid, "", "nothing but padding is a hidden network");
     assert_eq!(snapshot.tail[1].ssid, "a\u{FFFD}b");
+}
+
+#[test]
+fn engine_keeps_no_tail_when_tail_len_is_default() {
+    let clock = Clock::new();
+    let mut engine = engine(EngineConfig::default(), &clock);
+    introduce(&mut engine, &clock, NODE);
+
+    engine.handle(observation(NODE, "AA:BB:CC:DD:EE:FF", -60), clock.at(1));
+
+    assert_eq!(counters(&engine).observations, 1, "recorded all the same");
+    let snapshot = engine.snapshot(clock.at(1), StoreStats::default());
+    assert!(snapshot.tail.is_empty());
 }
 
 #[test]

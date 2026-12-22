@@ -35,6 +35,16 @@ macro_rules! by_reset {
 /// is huge and the batch is recorded: the safe direction.
 pub(super) const DUPLICATE_BATCH_WINDOW_US: u64 = 2 * ACK_TIMEOUT_MS * 1_000;
 
+/// A slot's latest sighting batch, kept to recognize a resend of it
+/// ([`FleetEngine::is_duplicate_batch`]).
+#[derive(Debug, Default)]
+pub(super) struct LastBatch {
+    /// The record's body.
+    bytes: Vec<u8>,
+    /// The bridge's stamp of its latest copy.
+    rx_us: u32,
+}
+
 /// The smallest `seq` gap not counted as loss: one this large is read as a wrap or reordering
 /// ([`FleetEngine::note_batch_seq`]).
 const UNCOUNTED_GAP: u16 = 1024;
@@ -252,8 +262,6 @@ impl FleetEngine {
             // identical batch after a reboot is new, not a retransmission.
             node.last_seq = None;
             node.last_seq_live = false;
-            node.last_batch = None;
-            node.last_batch_rx_us = None;
             // The epoch reset too, so what it holds is unknown.
             node.held_epoch = None;
             // A deaf channel lasts one power-on, so the new life is judged afresh.
@@ -476,7 +484,7 @@ impl FleetEngine {
             origin: Origin::Node(slot),
             bssid: sighting.bssid,
             ssid: sighting.ssid.to_vec(),
-            security: sighting.security.to_string(),
+            security: sighting.security,
             channel: u16::from(sighting.channel),
             freq_mhz,
             rssi: i16::from(sighting.rssi),
@@ -535,22 +543,24 @@ impl FleetEngine {
     /// Whether `payload` at `rx_us` retransmits the latest batch from `slot`: same `seq`, same
     /// bytes, inside [`DUPLICATE_BATCH_WINDOW_US`]. A same-`seq` batch with different bytes is
     /// [`Self::note_batch_seq`]'s business.
+    ///
+    /// A batch from before a restart, or from another board in the slot, never matches. Each sets
+    /// [`NodeState::last_seq`] to `None`, and only [`Self::on_sightings`] sets it again,
+    /// remembering that batch in the same call. So nothing clears a [`LastBatch`].
     fn is_duplicate_batch(&self, slot: Slot, seq: u16, payload: &[u8], rx_us: u32) -> bool {
-        self.nodes.get(&slot).is_some_and(|node| {
-            node.last_seq == Some(seq)
-                && node.last_batch.as_deref() == Some(payload)
-                && node.last_batch_rx_us.is_some_and(|last_rx_us| {
-                    u64::from(rx_us.wrapping_sub(last_rx_us)) < DUPLICATE_BATCH_WINDOW_US
-                })
-        })
+        self.nodes.get(&slot).is_some_and(|node| node.last_seq == Some(seq))
+            && self.last_batches.get(&slot).is_some_and(|last| {
+                last.bytes == payload
+                    && u64::from(rx_us.wrapping_sub(last.rx_us)) < DUPLICATE_BATCH_WINDOW_US
+            })
     }
 
-    /// Remember this batch for the next [`Self::is_duplicate_batch`]. Runs for every batch,
-    /// duplicate or not.
+    /// Remember this batch for the next [`Self::is_duplicate_batch`], in the slot's own buffer.
+    /// Runs for every batch, duplicate or not.
     fn remember_batch(&mut self, slot: Slot, payload: &[u8], rx_us: u32) {
-        if let Some(node) = self.nodes.get_mut(&slot) {
-            node.last_batch = Some(payload.to_vec());
-            node.last_batch_rx_us = Some(rx_us);
-        }
+        let last = self.last_batches.entry(slot).or_default();
+        last.bytes.clear();
+        last.bytes.extend_from_slice(payload);
+        last.rx_us = rx_us;
     }
 }

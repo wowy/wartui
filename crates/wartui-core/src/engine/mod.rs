@@ -134,7 +134,7 @@ use crate::space::RESERVE;
 use crate::ubx;
 use heard::Heard;
 use lag::Arrivals;
-use rx::FromNode;
+use rx::{FromNode, LastBatch};
 use scan::{FixWait, HandOver, Startup};
 use source::HostSource;
 
@@ -143,6 +143,8 @@ use source::HostSource;
 pub struct FleetEngine {
     config: EngineConfig,
     nodes: BTreeMap<Slot, NodeState>,
+    /// Each slot's latest sighting batch, held here since a snapshot clones every [`NodeState`].
+    last_batches: BTreeMap<Slot, LastBatch>,
     bridge: Option<BridgeInfo>,
     /// Whether this bridge life last said no GPS receiver answers on its port
     /// ([`NO_GPS_RECEIVER`], or [`GPS_BUS_REFUSED`]). Cleared when it says the receiver answered
@@ -247,6 +249,7 @@ impl FleetEngine {
     pub fn new(config: EngineConfig, now: Now) -> Self {
         Self {
             nodes: BTreeMap::new(),
+            last_batches: BTreeMap::new(),
             bridge: None,
             bridge_lacks_gps: false,
             incompatible: None,

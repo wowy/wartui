@@ -234,7 +234,7 @@ impl FleetEngine {
                     origin: Origin::Host(id),
                     bssid,
                     ssid,
-                    security: security.to_string(),
+                    security,
                     channel,
                     freq_mhz: Some(freq_mhz),
                     rssi,
@@ -251,8 +251,8 @@ impl FleetEngine {
                     origin: Origin::Host(id),
                     bssid: address,
                     ssid: name,
-                    // The node's token for every advertiser.
-                    security: Security::Ble.to_string(),
+                    // What a node reports for every advertiser.
+                    security: Security::Ble,
                     channel: 0,
                     freq_mhz: None,
                     rssi,

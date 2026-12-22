@@ -1,5 +1,5 @@
 use wartui_bridge::{BridgeCore, BridgeInfo, DisconnectCause};
-use wartui_proto::bus::{Compat, NodeBoard, RecordKind, Slot};
+use wartui_proto::bus::{Compat, NodeBoard, RecordKind, Security, Slot};
 use wartui_proto::fan::FanStats;
 use wartui_proto::fleet::{ScanMode, Share};
 use wartui_proto::link::{BluetoothStatus, BridgeHealth, PowerOutcome, SdFormatOutcome, SdStatus};
@@ -107,7 +107,7 @@ pub struct SourceView {
     pub has_bluetooth: bool,
 }
 
-/// One row of the UI's observation stream.
+/// One node sighting in [`Snapshot::tail`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct TailEntry {
     /// The slot it reported from.
@@ -117,10 +117,10 @@ pub struct TailEntry {
     /// The observed BSSID.
     pub bssid: [u8; 6],
     /// SSID as [`ssid_text`] renders it, for human eyes. The store keeps the bytes. Empty means
-    /// hidden, which the view shows, so padding must be gone by here.
+    /// hidden, so padding must be gone by here.
     pub ssid: String,
-    /// The `AuthMode` token.
-    pub security: String,
+    /// What its security amounts to.
+    pub security: Security,
     /// Channel, or 0 for BLE.
     pub channel: u16,
     /// Signal strength as the node measured it.
@@ -191,7 +191,8 @@ pub struct Snapshot {
     pub needs_update: usize,
     /// The same for a newer major or minor: the host is the one to update.
     pub host_behind: usize,
-    /// The most recent observations, newest last.
+    /// The most recent node sightings, newest last: at most
+    /// [`EngineConfig::tail_len`](super::EngineConfig::tail_len), so none by default.
     pub tail: Vec<TailEntry>,
     /// Distinct Wi-Fi BSSIDs this session, estimated to about 0.4% standard error
     /// ([`crate::distinct`]).
@@ -555,7 +556,7 @@ impl FleetEngine {
             .collect()
     }
 
-    /// Add a node's sighting, heard from `slot`, to the UI's stream.
+    /// Add a node's sighting, heard from `slot`, to [`Snapshot::tail`].
     pub(super) fn push_tail(&mut self, slot: Slot, observation: &Observation) {
         if self.config.tail_len == 0 {
             return;
@@ -568,7 +569,7 @@ impl FleetEngine {
             rx_at_ms: observation.rx_at_ms,
             bssid: observation.bssid,
             ssid: ssid_text(&observation.ssid),
-            security: observation.security.clone(),
+            security: observation.security,
             channel: observation.channel,
             rssi: observation.rssi,
             kind: observation.kind,
