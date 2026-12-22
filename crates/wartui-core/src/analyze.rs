@@ -157,6 +157,26 @@ pub struct BridgeLoss {
     pub bluetooth: BluetoothLoss,
 }
 
+impl BridgeLoss {
+    /// Adds what one status row's own counters advanced from `before` to `now`. The uptime is the
+    /// C6's, so its fall restarts only the counts that restart with the C6.
+    fn advance(&mut self, now: &StatusRow, before: &StatusRow) {
+        let restarted = now.uptime_ms < before.uptime_ms;
+        let c6 = |now, before| advance_since_boot(now, Some(before), restarted);
+        self.reboots += u64::from(restarted);
+        self.received += c6(now.received, before.received);
+        self.dropped += c6(now.dropped_tx, before.dropped_tx);
+        self.oversize += c6(now.oversize, before.oversize);
+        // The host's count runs from the engine's start, so it survives a bridge restart.
+        self.host_read += now.host_frames.saturating_sub(before.host_frames);
+        // The P4's count, which runs on through a C6 restart.
+        self.host_uart_errors +=
+            advance_since_boot(now.host_uart_errors, Some(before.host_uart_errors), false);
+        self.radio_link.advance(&now.radio_link, &before.radio_link, restarted);
+        self.bluetooth.advance(&now.bluetooth, &before.bluetooth, restarted);
+    }
+}
+
 /// The C6's Bluetooth host link faults over the capture. Named as
 /// [`BleCounters`](wartui_proto::radio_link::BleCounters) names them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -529,6 +549,55 @@ fn count(value: i64) -> u64 {
     u64::try_from(value).unwrap_or(0)
 }
 
+/// One `bridge_status` row's own counters, its queues aside, as [`bridge`] reads them.
+struct StatusRow {
+    received: u64,
+    dropped_tx: u64,
+    uptime_ms: u64,
+    host_frames: u64,
+    oversize: u64,
+    host_uart_errors: u64,
+    radio_link: RadioLinkLoss,
+    bluetooth: BluetoothLoss,
+}
+
+impl StatusRow {
+    /// Read a row of [`bridge`]'s query.
+    fn read(row: &Row<'_>) -> rusqlite::Result<Self> {
+        let get = |name: &str| row.get::<_, i64>(name).map(count);
+        Ok(Self {
+            received: get("rx_count")?,
+            dropped_tx: get("dropped_tx")?,
+            uptime_ms: get("uptime_ms")?,
+            host_frames: get("host_frames")?,
+            oversize: get("rx_oversize")?,
+            host_uart_errors: get("host_uart_errors")?,
+            radio_link: RadioLinkLoss::read(row)?,
+            bluetooth: BluetoothLoss::read(row)?,
+        })
+    }
+}
+
+/// One queue's figures so far, and where its drop count stood at the last row that named it.
+///
+/// A status row can leave a queue out, so a C6 restart may fall between two rows that name it. The
+/// restarts seen by the earlier one tell, even when the count has regrown past its last value.
+struct QueueWalk {
+    loss: QueueLoss,
+    dropped: u64,
+    restarts: u64,
+}
+
+impl QueueWalk {
+    /// Adds what the queue dropped since the last row that named it. `restarts` is the C6's so far,
+    /// which a P4 queue runs on through.
+    fn advance(&mut self, dropped: u64, restarts: u64) {
+        let restarted = !self.loss.queue.on_p4() && restarts != self.restarts;
+        self.loss.dropped += advance_since_boot(dropped, Some(self.dropped), restarted);
+        (self.dropped, self.restarts) = (dropped, restarts);
+    }
+}
+
 fn bridge(conn: &Connection) -> rusqlite::Result<Option<BridgeLoss>> {
     // One row per queue a reply reported, or one with NULL queue columns for a reply with none.
     let mut stmt = conn.prepare(
@@ -544,57 +613,22 @@ fn bridge(conn: &Connection) -> rusqlite::Result<Option<BridgeLoss>> {
          ORDER BY s.id, q.rowid",
     )?;
     let mut rows = stmt.query([])?;
-    let mut loss: Option<BridgeLoss> = None;
+    let mut loss = BridgeLoss::default();
+    // In the order the bridge first reported them.
+    let mut queues: Vec<QueueWalk> = Vec::new();
     // The status row the walk is on: its own counters are read once, on its first joined row.
     let mut status_id: Option<i64> = None;
-    // The previous status row's figures. The first row is only a baseline.
-    let mut prev: Option<(u64, u64, u64, u64, u64)> = None;
-    // The previous status row's host UART errors, a P4 count that runs on through a C6 restart.
-    let mut prev_host_uart: Option<u64> = None;
-    // The previous status row's radio link counters, and the restarts seen by then.
-    let mut prev_radio_link: Option<(RadioLinkLoss, u64)> = None;
-    // The previous Bluetooth counters, and the restarts seen by then.
-    let mut prev_bluetooth: Option<(BluetoothLoss, u64)> = None;
-    // Beside each queue, its previous row's drops and the restarts seen by then.
-    let mut prev_queue: Vec<(u64, u64)> = Vec::new();
+    let mut prev: Option<StatusRow> = None;
     while let Some(row) = rows.next()? {
-        let loss = loss.get_or_insert_default();
         let id: i64 = row.get("id")?;
         if status_id != Some(id) {
             status_id = Some(id);
-            let (received, dropped, uptime, host_frames, oversize) = (
-                count(row.get("rx_count")?),
-                count(row.get("dropped_tx")?),
-                count(row.get("uptime_ms")?),
-                count(row.get("host_frames")?),
-                count(row.get("rx_oversize")?),
-            );
-            if let Some((prev_received, prev_dropped, prev_uptime, prev_host, prev_oversize)) = prev
-            {
-                let restarted = uptime < prev_uptime;
-                loss.reboots += u64::from(restarted);
-                loss.received += advance_since_boot(received, Some(prev_received), restarted);
-                loss.dropped += advance_since_boot(dropped, Some(prev_dropped), restarted);
-                loss.oversize += advance_since_boot(oversize, Some(prev_oversize), restarted);
-                // The host's count runs from the engine's start, so it survives a bridge restart.
-                loss.host_read += host_frames.saturating_sub(prev_host);
+            let now = StatusRow::read(row)?;
+            // The first row is only a baseline.
+            if let Some(before) = &prev {
+                loss.advance(&now, before);
             }
-            prev = Some((received, dropped, uptime, host_frames, oversize));
-            let host_uart = count(row.get("host_uart_errors")?);
-            loss.host_uart_errors += advance_since_boot(host_uart, prev_host_uart, false);
-            prev_host_uart = Some(host_uart);
-
-            let now = RadioLinkLoss::read(row)?;
-            if let Some((before, life)) = &prev_radio_link {
-                loss.radio_link.advance(&now, before, *life != loss.reboots);
-            }
-            prev_radio_link = Some((now, loss.reboots));
-
-            let now = BluetoothLoss::read(row)?;
-            if let Some((before, life)) = &prev_bluetooth {
-                loss.bluetooth.advance(&now, before, *life != loss.reboots);
-            }
-            prev_bluetooth = Some((now, loss.reboots));
+            prev = Some(now);
         }
 
         let Some(name) = row.get::<_, Option<String>>("queue")? else { continue };
@@ -605,21 +639,20 @@ fn bridge(conn: &Connection) -> rusqlite::Result<Option<BridgeLoss>> {
             count(row.get("high_water")?),
             count(row.get("queue_dropped")?),
         );
-        let life = loss.reboots;
-        let Some(index) = loss.queues.iter().position(|q| q.queue == queue) else {
-            // The first row is only a baseline.
-            loss.queues.push(QueueLoss { queue, capacity, peak: high_water, dropped: 0 });
-            prev_queue.push((dropped, life));
-            continue;
-        };
-        let (q, (before, before_life)) = (&mut loss.queues[index], &mut prev_queue[index]);
-        q.capacity = capacity;
-        q.peak = q.peak.max(high_water);
-        let restarted = !queue.on_p4() && life != *before_life;
-        q.dropped += advance_since_boot(dropped, Some(*before), restarted);
-        (*before, *before_life) = (dropped, life);
+        if let Some(walk) = queues.iter_mut().find(|walk| walk.loss.queue == queue) {
+            walk.loss.capacity = capacity;
+            walk.loss.peak = walk.loss.peak.max(high_water);
+            walk.advance(dropped, loss.reboots);
+        } else {
+            // The first row to name a queue is only a baseline.
+            let first = QueueLoss { queue, capacity, peak: high_water, dropped: 0 };
+            queues.push(QueueWalk { loss: first, dropped, restarts: loss.reboots });
+        }
     }
-    let Some(mut loss) = loss else { return Ok(None) };
+    if prev.is_none() {
+        return Ok(None);
+    }
+    loss.queues = queues.into_iter().map(|walk| walk.loss).collect();
     let in_dropped_tx = loss.queues.iter().filter(|q| q.queue.in_dropped_tx());
     if let Some(dropped) = in_dropped_tx.map(|q| q.dropped).reduce(|sum, dropped| sum + dropped) {
         loss.dropped = dropped;
