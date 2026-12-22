@@ -91,7 +91,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   and `settings::form`, the settings screen's rules, its seeds, steps, locks and edit, which every
   screen drawn in Rust shares) and `session` (assembles and runs a capture for `run`, `bench` and a
   phone alike, follows it, saving the bridge and the link and asking for the bridge receiver's sky
-  lists whether or not a view draws, and gives the link back, open, when it stops; its `Controls`
+  lists whether or not a view draws, and gives the link back, open, with what the capture counted
+  (`view::CaptureStats`), when it stops; its `Controls`
   hold the capture's receivers on a host port, and set their rate and sky) and `watch` (a
   session with no capture: a bridge and its nodes shown before a scan starts, with no file created,
   a scan found running stopped once per connection, and the link given back, open) and `ops` (what a
@@ -105,7 +106,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   snapshot, decided once as plain data: the faults and their order, an incompatible bridge first,
   the notes, a bridge a minor apart among them, each node's state, the planner, the receiver and a
   phone's location feed, each host source's state and counts by its kind and radio, never its
-  own name, the overall and per-band Wi-Fi estimates and the Bluetooth estimate, the settings in
+  own name, whether the run was started with Bluetooth, the overall and per-band Wi-Fi estimates
+  and the Bluetooth estimate, the settings in
   force and the bridge's answers to a power-cycle and a
   format; beside it `receiver_rate`, the receiver's fix rate for the TUI's and the Pager's GPS
   screens) and `export` (a capture written as a
@@ -170,8 +172,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   `wartui_app::openfreemap::place`, and its progress, how it ended, and the areas the phone holds,
   their total and what a keep here does to them, worded; and `map::locate`, the wait for a position both keeps share), `scan`
   (the Scan tab's model, built purely from the stage and the `View`, a line per host source among
-  it), `source` (`PhoneWifi`, the phone's Wi-Fi scanner as a capture's source: a handle the phone's
-  adapter pushes into for the app's life, which installs a fresh `SightingFeed` as each capture
+  it, and the stopped capture's summary, from its `CaptureStats`), `source` (`PhoneWifi`, the
+  phone's Wi-Fi scanner as a capture's source: a handle the phone's adapter pushes into for the app's life, which installs a fresh `SightingFeed` as each capture
   started with `SettingsIntent::SetPhoneWifi` on starts and clears it as the capture ends, checks
   each result's BSSID and band and reads its channel from its frequency with
   `wartui_core::source::channel`), `device` (the Device tab's

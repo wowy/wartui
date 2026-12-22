@@ -21,6 +21,7 @@ import org.junit.jupiter.api.extension.ExtendWith
 import org.mockito.Mock
 import org.mockito.junit.jupiter.MockitoExtension
 import org.mockito.kotlin.any
+import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
@@ -277,6 +278,33 @@ class CapturesViewModelTest {
 
             sent(CapturesIntent.PrepareUpload(UploadWhich.One(first.capture)))
             sent(CapturesIntent.ConfirmUpload(4UL))
+        }
+
+    @Test
+    fun `captures view model only prepares and says so when upload is open`() =
+        runTest(dispatcher) {
+            val captures = viewModel()
+
+            assertTrue(captures.upload(first.capture))
+
+            val sent = argumentCaptor<WartuiIntent>()
+            verify(core).send(sent.capture())
+            assertEquals(listOf(WartuiIntent.Captures(CapturesIntent.PrepareUpload(UploadWhich.One(first.capture)))), sent.allValues)
+        }
+
+    @Test
+    fun `captures view model sends nothing and says so when upload is locked or unlisted`() =
+        runTest(dispatcher) {
+            val testData = TextLine("test data", Tone.HINT)
+            val locked = first.copy(testData = true, can = allowed(upload = testData))
+            val captures = viewModel(listed(listOf(locked, second)))
+
+            assertFalse(captures.upload(locked.capture))
+            advanceUntilIdle()
+            assertEquals(testData, captures.loaded().rows[0].lock)
+            assertFalse(captures.upload("gone.db"))
+
+            verify(core, never()).send(any())
         }
 
     @Test

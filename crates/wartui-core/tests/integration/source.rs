@@ -659,6 +659,81 @@ fn engine_gives_bluetooth_back_when_source_stops() {
 }
 
 #[test]
+fn engine_shows_source_off_when_it_turns_off_during_a_run() {
+    let clock = Clock::new();
+    let mut engine = running(&clock);
+    engine.handle(state(WIFI, SourceState::Refused), clock.at(1));
+
+    engine.handle(state(WIFI, SourceState::Off), clock.at(2));
+
+    assert_eq!(view(&engine, &clock, WIFI).state, SourceState::Off);
+}
+
+#[test]
+fn engine_keeps_the_state_a_source_ended_in_when_the_end_turns_it_off() {
+    for ended_in in [
+        SourceState::Running,
+        SourceState::Refused,
+        SourceState::RadioOff,
+        SourceState::Absent,
+        SourceState::Silent,
+    ] {
+        let clock = Clock::new();
+        let mut engine = running(&clock);
+        engine.handle(state(WIFI, ended_in), clock.at(1));
+        engine.end();
+
+        engine.handle(state(WIFI, SourceState::Off), clock.at(2));
+
+        assert_eq!(view(&engine, &clock, WIFI).state, ended_in);
+    }
+
+    // Any other state after the end is news.
+    let clock = Clock::new();
+    let mut engine = running(&clock);
+    engine.handle(state(WIFI, SourceState::Running), clock.at(1));
+    engine.end();
+    engine.handle(state(WIFI, SourceState::Refused), clock.at(2));
+    assert_eq!(view(&engine, &clock, WIFI).state, SourceState::Refused);
+}
+
+#[test]
+fn engine_takes_bluetooth_from_source_when_the_end_turns_it_off() {
+    let clock = Clock::new();
+    let mut engine = bluetooth_run(&clock);
+    engine.handle(state(BT, SourceState::Running), clock.at(1));
+    assert!(view(&engine, &clock, BT).has_bluetooth);
+    engine.end();
+
+    engine.handle(state(BT, SourceState::Off), clock.at(2));
+
+    // The hand-over hears the `Off` the view does not show.
+    let shown = view(&engine, &clock, BT);
+    assert_eq!((shown.state, shown.has_bluetooth), (SourceState::Running, false));
+}
+
+#[test]
+fn engine_says_run_scans_bluetooth_when_started_with_it() {
+    let clock = Clock::new();
+    let scans = |engine: &FleetEngine| {
+        let snapshot = engine.snapshot(clock.at(0), StoreStats::default());
+        (snapshot.scans_bluetooth, snapshot.scan)
+    };
+    let engine = running(&clock);
+    assert!(!scans(&engine).0);
+
+    // The planner's mode says otherwise while a host source has the job, and at the end.
+    let mut engine = bluetooth_run(&clock);
+    engine.handle(state(BT, SourceState::Running), clock.at(1));
+    engine.handle(scan_status(ScanMode::Wifi), clock.at(1));
+    assert_eq!(scans(&engine), (true, Some(ScanMode::Wifi)));
+    engine.end();
+    engine.handle(Event::Command(Command::StopScan), clock.at(2));
+    engine.handle(scan_status(ScanMode::Stopped), clock.at(2));
+    assert_eq!(scans(&engine), (true, Some(ScanMode::Stopped)));
+}
+
+#[test]
 fn engine_gives_bluetooth_back_when_source_goes_silent() {
     let clock = Clock::new();
     let mut engine = bluetooth_run(&clock);
@@ -804,6 +879,8 @@ async fn drive_stores_6_ghz_rows_when_sim_sources_attached() {
     stop_tx.send(()).expect("the capture is still running");
     capture.await.expect("the capture task should not panic");
     assert!(!*sim.wifi.scanning().borrow(), "the sources stop with the capture");
+    let ended_in: Vec<_> = snapshot_rx.borrow().sources.iter().map(|source| source.state).collect();
+    assert_eq!(ended_in, [SourceState::Running; 2], "the last snapshot says how they fared");
 
     let conn = open_readonly(&dir.path().join("wartui.db")).expect("reopening the capture");
     let (rows, lowest, highest, slotted): (i64, i64, i64, i64) = conn

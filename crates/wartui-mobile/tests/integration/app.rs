@@ -149,6 +149,22 @@ async fn app_starts_bluetooth_scan_when_start_asks_for_it() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn app_summarizes_bluetooth_when_capture_was_started_with_it() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let app = idle(dir.path(), 3, None).await;
+    app.send(start(true, 0)).expect("the app takes it");
+    until(&app, |model| model.scan.bluetooth_sightings > 0).await;
+
+    app.send(Intent::Scan(ScanIntent::Stop)).expect("the app takes it");
+    let model = until(&app, |model| model.stage == Stage::Summary).await.value;
+
+    let summary = model.scan.summary.expect("the summary is shown");
+    let bluetooth = summary.bluetooth.expect("the capture was started with Bluetooth");
+    assert!(bluetooth.unique > 0 && bluetooth.sightings > 0, "{bluetooth:?}");
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn app_waits_for_fix_when_setting_asks_and_feed_has_none() {
     let dir = tempfile::tempdir().expect("temp dir");
     // The saved settings wait for a fix, and the phone's feed is the source that can give one.
@@ -183,6 +199,11 @@ async fn app_returns_to_watch_when_capture_stops() {
     assert_eq!(captures(&dir.path().join("captures")), vec![summary.file.clone()]);
     assert!(summary.written > 0, "{summary:?}");
     assert_eq!(summary.reason, None, "the operator stopped it");
+    assert!(summary.unique_wifi > 0 && summary.wifi_sightings > 0, "{summary:?}");
+    let bands = summary.unique_wifi_by_band;
+    assert!(bands.ghz2_4 + bands.ghz5 > 0, "{summary:?}");
+    assert_eq!(summary.bluetooth, None, "the capture was started on Wi-Fi alone");
+    assert!(summary.sources.is_empty(), "only the nodes scanned: {summary:?}");
     assert!(!model.wants.keep_alive);
     // The watch runs again on the link the capture gave back.
     until(&app, |model| model.link.up && model.scan.nodes_ok == 3).await;
@@ -221,6 +242,7 @@ async fn app_reaches_summary_with_link_kept_when_capture_stops_itself() {
     assert!(summary.written > 0, "{summary:?}");
     let why = TextLine::new("stopped: storage nearly full, 255 MB free", Tone::Warning);
     assert_eq!(summary.reason, Some(why));
+    assert!(summary.unique_wifi > 0 && summary.wifi_sightings > 0, "{summary:?}");
     assert_eq!(model.notice, None, "the link did not close");
     assert!(!model.wants.keep_alive);
     let conn = open_readonly(&dir.path().join("captures").join(&summary.file)).expect("reopening");

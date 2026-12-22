@@ -70,7 +70,9 @@ pub use map::{
     TerritoryModel, TerritoryPrefs, TerritoryState, TerritoryView, TrailDelta, TrailState,
 };
 pub use model::{AppModel, LinkModel, LinkOver, Notice, Numbered, TextLine, Tone, Wants};
-pub use scan::{FixWaitModel, LocationRemedy, ScanIntent, ScanModel, SummaryModel};
+pub use scan::{
+    BluetoothTotals, FixWaitModel, LocationRemedy, ScanIntent, ScanModel, SourceTotal, SummaryModel,
+};
 pub use settings::{
     Confirm, Distance, Group, KeyName, KeysShown, RowCard, RowKind, SettingsIntent, SettingsModel,
     Temperature, Units,

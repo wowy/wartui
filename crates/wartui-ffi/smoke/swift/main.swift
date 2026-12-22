@@ -284,6 +284,13 @@ func app(_ dir: URL) async throws {
         guard let summary = stopped.scan.summary, summary.written > 0 else {
             fail("the summary: \(String(describing: stopped.scan.summary))")
         }
+        let bands = summary.uniqueWifiByBand
+        guard summary.uniqueWifi > 0, summary.wifiSightings > 0, bands.ghz24 + bands.ghz5 > 0,
+            summary.elapsedS < 600
+        else { fail("the summary's Wi-Fi: \(summary)") }
+        // Started with Bluetooth, so its totals are there whatever was heard.
+        guard summary.bluetooth != nil else { fail("no Bluetooth totals: \(summary)") }
+        guard summary.sources.isEmpty else { fail("only the nodes scanned: \(summary)") }
         let name = summary.file
         guard FileManager.default.fileExists(atPath: captures.appendingPathComponent(name).path)
         else { fail("no capture named \(name)") }

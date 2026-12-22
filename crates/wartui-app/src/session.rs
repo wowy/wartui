@@ -22,7 +22,9 @@
 //! so a stopped capture is a complete database. It then gives the link back, open, with the bridge
 //! it still had announced, so a phone can go on to update or start another capture over the one
 //! connection: the transport announces a bridge once per life, so the next capture is handed the
-//! announcement rather than waiting for one. A start that is refused gives the link back too.
+//! announcement rather than waiting for one. A start that is refused gives the link back too. The
+//! stop also gives what the capture counted ([`SessionEnd::stats`]), read from its last snapshot,
+//! so no front end has to keep one of its own.
 //!
 //! **A link heard as incompatible is refused before the store exists.** A bridge whose last `Ready`
 //! this host read only for its frozen core takes no capture, so a front end that waited on it is
@@ -59,6 +61,7 @@ use wartui_core::store::{
 use crate::settings::{
     self, Applied, Busy, SaveError, Settings, SettingsEdit, excluded_ssid_bytes,
 };
+use crate::view::CaptureStats;
 
 /// The build a capture records as its provenance.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -140,6 +143,8 @@ pub struct SessionEnd {
     pub bridge: Option<BridgeInfo>,
     /// Why the capture ended itself, or `None` when it was stopped or its link closed.
     pub reason: Option<StopReason>,
+    /// What the capture counted, as of its last snapshot, however it ended.
+    pub stats: CaptureStats,
 }
 
 /// A capture that did not start, and the link it would have run over, still open.
@@ -309,7 +314,8 @@ impl Session {
         // The capture's last snapshot, which it publishes on the way out.
         let last = self.snapshots.borrow().clone();
         let bridge = last.bridge.clone().filter(|_| last.link_up);
-        Ok(SessionEnd { report, link, bridge, reason })
+        let stats = CaptureStats::of(&last);
+        Ok(SessionEnd { report, link, bridge, reason, stats })
     }
 }
 

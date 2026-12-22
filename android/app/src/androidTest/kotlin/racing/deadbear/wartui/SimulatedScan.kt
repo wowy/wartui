@@ -11,6 +11,7 @@ import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import de.mannodermaus.junit5.compose.ComposeContext
 import racing.deadbear.wartui.ui.scan.ScanTags
 
@@ -33,7 +34,8 @@ internal fun ComposeContext.startSimulatedScan(context: Context) {
         onNode(simulate).performClick()
         onNodeWithText(context.getString(R.string.tab_scan)).performClick()
     }
-    if (exists(hasTestTag(ScanTags.DONE))) onNodeWithTag(ScanTags.DONE).performClick()
+    // On a small screen the summary is taller than the page, and a tap below the fold misses.
+    if (exists(hasTestTag(ScanTags.DONE))) onNodeWithTag(ScanTags.DONE).performScrollTo().performClick()
     waitUntil(DEADLINE_MS) { exists(hasTestTag(ScanTags.START_WIFI_BT) and isEnabled()) }
 
     onNodeWithTag(ScanTags.START_WIFI_BT).performClick()
@@ -50,7 +52,8 @@ internal fun ComposeContext.startSimulatedScan(context: Context) {
 /** Stops the scan running, by touch, and returns its capture's file name from the summary. */
 @OptIn(ExperimentalTestApi::class)
 internal fun ComposeContext.stopScan(context: Context): String {
-    onNodeWithTag(ScanTags.STOP).performClick()
+    // A running scan's page can outgrow a small screen too.
+    onNodeWithTag(ScanTags.STOP).performScrollTo().performClick()
     onNodeWithText(context.getString(R.string.confirm_yes)).performClick()
     waitUntil(DEADLINE_MS) { exists(hasTestTag(ScanTags.SUMMARY_FILE)) }
     return onNodeWithTag(ScanTags.SUMMARY_FILE)

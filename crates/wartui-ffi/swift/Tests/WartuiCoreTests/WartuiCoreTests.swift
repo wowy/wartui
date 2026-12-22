@@ -123,6 +123,9 @@ func scannedAndStopped(_ app: WartuiApp) async throws -> String {
     let stopped = try await until(app, "the summary") { $0.stage == .summary }
     let summary = try #require(stopped.scan.summary)
     #expect(summary.written > 0)
+    #expect(summary.uniqueWifi > 0 && summary.wifiSightings > 0)
+    #expect(summary.bluetooth == nil, "the capture was started on Wi-Fi alone")
+    #expect(summary.sources.isEmpty)
     return summary.file
 }
 
@@ -274,6 +277,9 @@ func freshDirectory() throws -> URL {
         let stopped = try await until(app, "the summary") { $0.stage == .summary }
         let summary = try #require(stopped.scan.summary)
         #expect(summary.written > 0)
+        #expect(summary.uniqueWifi > 0 && summary.wifiSightings > 0)
+        #expect(summary.bluetooth != nil, "the capture was started with Bluetooth")
+        #expect(summary.sources.isEmpty)
         let file = captures.appendingPathComponent(summary.file)
         #expect(FileManager.default.fileExists(atPath: file.path))
     } catch {
