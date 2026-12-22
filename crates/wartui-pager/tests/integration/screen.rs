@@ -21,7 +21,6 @@ use wartui_app::view::{
 use wartui_core::engine::StopReason;
 use wartui_core::source::SourceState;
 use wartui_core::space::RESERVE;
-use wartui_core::store::{UploadRecord, UploadSite};
 use wartui_pager::capture::Summary;
 use wartui_pager::fonts::Fonts;
 use wartui_pager::map::{Camera, Pan, Projected, World, ZOOMS};
@@ -31,7 +30,7 @@ use wartui_pager::streets::Streets;
 use wartui_pager::territory::Overlay;
 use wartui_pager::ui::{
     Back, Borrow, CAPTURES_DELETE_BOTH, CAPTURES_DELETE_DBS, CAPTURES_DELETE_EXPORTS,
-    CAPTURES_FIRST, Deleting, HomeItem, MENU_UPLOAD, MapScreen, OWN_ROWS, PAGE_ROWS, Page,
+    CAPTURES_FIRST, Deleting, HomeItem, MENU, MENU_STOP, MapScreen, OWN_ROWS, PAGE_ROWS, Page,
     PageStage, PairEnd, PairPage, ROWS, Screen, SettingsRow, StopConfirm, Tone, UiState,
     home_items,
 };
@@ -907,7 +906,7 @@ fn screen_shows_items_and_cursor_when_menu_is_up() {
         for n in SIZES {
             let frame = drawn(Screen::Menu { cursor: 1 }, &view(&fleet_of(n, board)));
             let shown = texts(&frame);
-            for item in ["Capture", "GPS", "Settings", "Faults and notes", "Stop capture", ">"] {
+            for item in MENU.into_iter().chain(["Capture", ">"]) {
                 assert!(shown.contains(&item), "{item} in {shown:?}");
             }
         }
@@ -917,15 +916,15 @@ fn screen_shows_items_and_cursor_when_menu_is_up() {
 #[test]
 fn screen_keeps_every_menu_item_and_figure_when_one_line_notice_is_up() {
     for view in [view(&fleet_of(14, NodeBoard::Carrier14)), view(&with_sources())] {
-        let menu = Screen::Menu { cursor: MENU_UPLOAD };
+        let menu = Screen::Menu { cursor: MENU_STOP };
         let without = drawn(menu.clone(), &view);
         let mut ui = UiState::at(menu);
-        ui.say(wording::UPLOAD_BUSY.to_owned(), Some(view.now_ms));
+        ui.upload_ended(&[], &[], Some(view.now_ms));
         let with = screen::draw(&ui, Some(&view), &fonts());
         // Only the hint gives way.
         let mut expected = texts(&without);
         expected.retain(|text| *text != "B back to nodes");
-        expected.push(wording::UPLOAD_BUSY);
+        expected.push(wording::UPLOAD_FINISHED);
         assert_eq!(texts(&with), expected);
     }
 }
@@ -1936,7 +1935,7 @@ fn upload_page(stage: PageStage) -> Frame {
     let ui = UiState::at(Screen::Upload {
         page,
         scroll: 0,
-        back: Back::Menu,
+        back: Back::Summary(Box::default()),
         stop: StopConfirm::Closed,
     });
     screen::draw(&ui, None, &fonts())
@@ -1962,7 +1961,7 @@ fn screen_asks_over_sending_page_when_stop_confirm_is_open() {
     let drawn = |stage, stop| {
         let lines = vec![("WDGWars 12 rows".to_owned(), Tone::Ok)];
         let page = Page { title: "Uploading".to_owned(), lines, stage };
-        let up = Screen::Upload { page, scroll: 0, back: Back::Menu, stop };
+        let up = Screen::Upload { page, scroll: 0, back: Back::Summary(Box::default()), stop };
         screen::draw(&UiState::at(up), None, &fonts())
     };
     for (left, unsent) in [(1, "1 capture won't be sent."), (3, "3 captures won't be sent.")] {
@@ -2012,7 +2011,7 @@ fn screen_wraps_long_page_line_when_it_is_wider_than_screen() {
     let ui = UiState::at(Screen::Upload {
         page,
         scroll: 0,
-        back: Back::Menu,
+        back: Back::Summary(Box::default()),
         stop: StopConfirm::Closed,
     });
     let shown = texts(&screen::draw(&ui, None, &fonts())).join(" ");
@@ -2029,7 +2028,7 @@ fn screen_shows_lines_from_scroll_when_page_is_scrolled() {
     let ui = UiState::at(Screen::Upload {
         page,
         scroll: 1,
-        back: Back::Menu,
+        back: Back::Summary(Box::default()),
         stop: StopConfirm::Closed,
     });
     let frame = screen::draw(&ui, None, &fonts());
@@ -2285,20 +2284,19 @@ fn screen_keeps_captures_hint_when_notice_is_shown() {
 }
 
 #[test]
-fn screen_indents_last_upload_under_its_site_when_confirm_is_up() {
-    let record = UploadRecord { job: "41".to_owned(), uploaded_at_ms: common::EPOCH_MS, rows: 9 };
+fn screen_indents_upload_count_under_its_site_when_confirm_is_up() {
     let page = Page {
         title: "Upload?".to_owned(),
         lines: vec![
             ("WDGWars  40 sightings  12 deduped".to_owned(), Tone::Text),
-            (wording::previous(UploadSite::Wdgwars, Some(&record), 1), Tone::Hint),
+            (wording::uploads(3).expect("split"), Tone::Hint),
         ],
         stage: PageStage::Confirm,
     };
     let ui = UiState::at(Screen::Upload {
         page,
         scroll: 0,
-        back: Back::Menu,
+        back: Back::Summary(Box::default()),
         stop: StopConfirm::Closed,
     });
     let frame = screen::draw(&ui, None, &fonts());
@@ -2308,8 +2306,8 @@ fn screen_indents_last_upload_under_its_site_when_confirm_is_up() {
             _ => None,
         })
     };
-    let (site, last) = (x_of("WDGWars").unwrap(), x_of("last: job 41").unwrap());
-    assert!(last > site, "{last} not right of {site}");
+    let (site, count) = (x_of("WDGWars").unwrap(), x_of("in 3 uploads").unwrap());
+    assert!(count > site, "{count} not right of {site}");
 }
 
 #[test]
@@ -2321,7 +2319,7 @@ fn screen_shows_place_only_when_page_lines_overflow() {
     let ui = UiState::at(Screen::Upload {
         page,
         scroll: 0,
-        back: Back::Menu,
+        back: Back::Summary(Box::default()),
         stop: StopConfirm::Closed,
     });
     let over = texts(&screen::draw(&ui, None, &fonts())).join(" ");

@@ -4,10 +4,7 @@
 //! with the reason behind it, so the box holds it until they have read it. It takes only the keys
 //! that quit: one pressed for something else as the box appears does not dismiss it.
 //!
-//! **It takes the place of every pop-up but an upload's confirm.** The others steer a capture that
-//! is over. An upload is between the file and the sites, so it can still go, and its confirm is
-//! drawn in the box's place and answers first. Behind the box nothing would show that it waits, and
-//! no key would reach it.
+//! **It takes the place of every pop-up.** They steer a capture that is over.
 //!
 //! **The box stops the session too.** The capture has ended by then, and [`Stop`] waits for its last
 //! batch and lets the link go, so the device is free while the box is still being read. The same
@@ -23,7 +20,7 @@ use wartui_app::session::{Panicked, Session};
 use wartui_core::engine::StopReason;
 use wartui_core::store::StoreReport;
 
-use super::upload::draw_confirm_modal;
+use super::confirm::draw_confirm_modal;
 use crate::text::{rows_not_saved, stop_text, thousands};
 
 /// How a capture ended, once its session has stopped and its link has closed.

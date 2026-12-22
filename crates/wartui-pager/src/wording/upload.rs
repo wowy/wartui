@@ -44,7 +44,7 @@ pub const CANNOT_UPLOAD_TITLE: &str = "Cannot upload";
 pub const NOTHING_TITLE: &str = "Nothing to upload";
 /// The confirm's title for one capture.
 pub const CONFIRM_TITLE: &str = "Upload?";
-/// The confirm's title for every capture's new rows.
+/// The confirm's title for every capture not yet uploaded.
 pub const CONFIRM_ALL_NEW_TITLE: &str = "Upload all new?";
 /// The title while the upload is sent.
 pub const SENDING_TITLE: &str = "Uploading";
@@ -92,16 +92,17 @@ pub const UPLOAD_FINISHED: &str = "upload finished";
 /// The notice when B leaves an upload's confirm.
 pub const NOT_UPLOADED: &str = "not uploaded";
 /// The notice when an upload is asked while one is under way, which can be an earlier one of the
-/// same capture. A while it is up shows that one. The capture menu shows the running capture's own
-/// at once.
+/// same capture. A while it is up shows that one.
 pub const UPLOAD_BUSY: &str = "another upload is in progress; press A again to see it";
 /// The line when the thread preparing an upload ended without a result.
 pub const PREPARE_STOPPED: &str = "preparing stopped unexpectedly";
 /// The line when the thread sending an upload ended before every site said its outcome.
 pub const UPLOAD_STOPPED: &str = "the upload stopped unexpectedly";
-/// The line when "Upload this capture" finds no capture running.
-pub const NO_CAPTURE_RUNNING: &str = "no capture is running";
 
+/// Why an upload did not go: the capture has not ended. One cut off by a power loss reads so for
+/// 10 seconds.
+pub const CAPTURE_RUNNING: &str =
+    "still running: stop it first. If it was just cut off, try again in 10 seconds";
 /// Why an upload or an export did not go: the capture could not be opened.
 pub const CAPTURE_UNOPENED: &str = "the capture could not be opened";
 /// Why an upload or an export did not go: the capture could not be read.
@@ -136,12 +137,13 @@ const fn possessive(site: UploadSite) -> &'static str {
     }
 }
 
-/// What a site called an upload it queued: `job 42` for WDGWars, WiGLE's transaction id as it is.
-#[must_use]
-pub fn upload_name(site: UploadSite, job: &str) -> String {
+/// What a site called an upload it queued, `jobs` as `UploadRecord` joins them: `job 42` or
+/// `jobs 41, 42` for WDGWars, WiGLE's transaction ids as they are.
+fn upload_name(site: UploadSite, jobs: &str) -> String {
     match site {
-        UploadSite::Wdgwars => format!("job {job}"),
-        UploadSite::Wigle => job.to_owned(),
+        UploadSite::Wdgwars if jobs.contains(',') => format!("jobs {jobs}"),
+        UploadSite::Wdgwars => format!("job {jobs}"),
+        UploadSite::Wigle => jobs.to_owned(),
     }
 }
 
@@ -253,14 +255,10 @@ pub fn test_captures(n: usize) -> String {
     }
 }
 
-/// `n` captures with nothing new, which "Upload all new" leaves off.
+/// `n` captures "Upload all new" leaves off, each uploaded before or with no row to send.
 #[must_use]
-pub fn nothing_new(n: usize) -> String {
-    if n == 1 {
-        "1 capture with nothing new".to_owned()
-    } else {
-        format!("{n} captures with nothing new")
-    }
+pub fn up_to_date(n: usize) -> String {
+    format!("{}: already uploaded, or no positions", super::counted(n, "capture"))
 }
 
 /// Why the whole upload of a capture is refused: the step that failed.
@@ -270,6 +268,7 @@ pub fn refusal(refusal: &Refusal) -> String {
         Refusal::TestData => TEST_DATA.to_owned(),
         // Their own words, which carry no source.
         Refusal::NoCredentials | Refusal::Canceled => refusal.to_string(),
+        Refusal::Running => CAPTURE_RUNNING.to_owned(),
         Refusal::Unopened(_) => CAPTURE_UNOPENED.to_owned(),
         Refusal::Unread(_) | Refusal::Export(CoreExportError::Sqlite(_)) => {
             CAPTURE_UNREAD.to_owned()
@@ -303,10 +302,12 @@ pub fn not_sent(site: UploadSite, outcome: &Prepare) -> Option<String> {
     let label = site_name(site);
     match outcome {
         Prepare::Ready(_) => None,
-        Prepare::NothingNew { previous, .. } => {
-            Some(format!("{label} nothing new since {}", upload_name(site, &previous.job)))
-        }
-        Prepare::NoRows(_) => Some(format!("{label} no positioned rows yet")),
+        Prepare::AlreadySent(sent) => Some(format!(
+            "{label} already uploaded {} ({})",
+            local_minute(sent.uploaded_at_ms),
+            upload_name(site, &sent.jobs)
+        )),
+        Prepare::NoRows(_) => Some(format!("{label} no positioned rows")),
         Prepare::Refused(refusal) => Some(site_refusal(refusal)),
     }
 }
@@ -326,22 +327,10 @@ pub fn ready(prepared: &Prepared) -> String {
     }
 }
 
-/// The upload a ready site's follows on from, `  last: job 42 12-01 14:30` or `  first upload`,
-/// then `, in 3 uploads` when it goes in `parts` files.
+/// How many uploads a ready site's rows go in, `  in 3 uploads`, or `None` when it is one.
 #[must_use]
-pub fn previous(site: UploadSite, previous: Option<&UploadRecord>, parts: usize) -> String {
-    let mut line = match previous {
-        Some(record) => format!(
-            "  last: {} {}",
-            upload_name(site, &record.job),
-            local_minute(record.uploaded_at_ms)
-        ),
-        None => "  first upload".to_owned(),
-    };
-    if parts > 1 {
-        let _ = write!(line, ", in {parts} uploads");
-    }
-    line
+pub fn uploads(parts: usize) -> Option<String> {
+    (parts > 1).then(|| format!("  in {parts} uploads"))
 }
 
 /// A site's line while part `n` of `of`, a file of `bytes`, goes up, `sent` of it gone:
@@ -468,7 +457,7 @@ pub fn site_error(site: UploadSite, error: &SiteError) -> String {
     }
 }
 
-/// Why the upload to `site` did not end recorded. Each names its site.
+/// Why `site` did not queue a part. Each names its site.
 #[must_use]
 pub fn send_error(site: UploadSite, error: &SendError) -> String {
     let label = site_name(site);
@@ -476,68 +465,51 @@ pub fn send_error(site: UploadSite, error: &SendError) -> String {
         SendError::NoConsent => format!("{label} not sent: the yes was for another upload"),
         SendError::Capture(_) => format!("{label} not sent: {CAPTURE_UNOPENED}"),
         SendError::Site(error) => site_error(site, error),
-        // The site holds the rows and the capture no cutoff.
-        SendError::Unrecorded { job, .. } => {
-            format!(
-                "{label} sent as {}, not recorded: a retry sends it again",
-                upload_name(site, job)
-            )
-        }
     }
 }
 
-/// A site's lines once its upload has ended, each with its tone: a retry is called for when it is
-/// a fault, and a warning stands for an upload that went with its result not recorded. An unsplit
-/// upload has one line. A split one has a line per part attempted,
+/// A site's lines once its upload has ended, each with its tone, a fault calling for a retry. An
+/// unsplit upload has one line. A split one has a line per part attempted,
 /// `2/3 WDGWars job 42 queued: ...`, so every job and transaction shows, then `WDGWars 2/3 sent`.
+/// One that went and could not be recorded ends with a warning saying so.
 #[must_use]
 pub fn outcome(site: UploadSite, outcome: &Outcome) -> Vec<(String, Tone)> {
     let tone = |failed| if failed { Tone::Fault } else { Tone::Ok };
     let of = outcome.parts;
-    if of == 1 {
-        let failed = outcome.failed();
-        return outcome
-            .attempted
-            .iter()
-            .map(|part| part_outcome(site, part, tone(failed)))
-            .collect();
-    }
     let mut lines: Vec<(String, Tone)> = (1..)
         .zip(&outcome.attempted)
         .map(|(n, part)| {
-            let (line, tone) = part_outcome(site, part, tone(part.failed()));
-            (format!("{n}/{of} {line}"), tone)
+            let line = part_outcome(site, part);
+            let line = if of == 1 { line } else { format!("{n}/{of} {line}") };
+            (line, tone(part.failed()))
         })
         .collect();
-    let sent = format!("{} {}/{of} sent", site_name(site), outcome.sent());
-    lines.push((sent, tone(outcome.failed())));
+    if of > 1 {
+        let sent = outcome.sent();
+        lines.push((format!("{} {sent}/{of} sent", site_name(site)), tone(sent < of)));
+    }
+    if outcome.unrecorded.is_some() {
+        let label = site_name(site);
+        let line = format!("{label} sent, but not recorded: the next upload sends it again");
+        lines.push((line, Tone::Warning));
+    }
     lines
 }
 
-/// How one part sent to `site` ended, as [`outcome`] words it, `tone` being Ok or a fault as a
-/// retry is called for.
-fn part_outcome(site: UploadSite, outcome: &PartOutcome, tone: Tone) -> (String, Tone) {
+/// How one part sent to `site` ended, as [`outcome`] words it.
+fn part_outcome(site: UploadSite, outcome: &PartOutcome) -> String {
     match outcome {
-        PartOutcome::SendFailed(error) => (send_error(site, error), Tone::Fault),
-        PartOutcome::Wigle { queued, unrecorded } => {
+        PartOutcome::SendFailed(error) => send_error(site, error),
+        PartOutcome::Wigle { queued } => {
             let mut line = format!("WiGLE queued {}", queued.trans_id);
             if let Some(warning) = &queued.warning {
                 let _ = write!(line, "; warns: {warning}");
             }
-            if unrecorded.is_some() {
-                line.push_str("; result not recorded");
-                return (line, Tone::Warning);
-            }
-            (line, tone)
+            line
         }
         // wartui does not follow the import, so the line says where it shows.
-        PartOutcome::Wdgwars { job, unrecorded } => {
-            let mut line = format!("WDGWars job {job} queued: import shows on wdgwars.pl");
-            if unrecorded.is_some() {
-                line.push_str("; result not recorded");
-                return (line, Tone::Warning);
-            }
-            (line, tone)
+        PartOutcome::Wdgwars { job } => {
+            format!("WDGWars job {job} queued: import shows on wdgwars.pl")
         }
     }
 }
@@ -612,7 +584,7 @@ mod tests {
     const G: UploadSite = UploadSite::Wigle;
 
     fn record(job: &str) -> UploadRecord {
-        UploadRecord { job: job.to_owned(), uploaded_at_ms: EPOCH_MS, rows: 1 }
+        UploadRecord { jobs: job.to_owned(), uploaded_at_ms: EPOCH_MS, rows: 1 }
     }
 
     fn rows(n: u64) -> ExportSummary {
@@ -631,7 +603,7 @@ mod tests {
 
     /// A one-part upload that ended as `last`.
     fn one(last: PartOutcome) -> Outcome {
-        Outcome { parts: 1, attempted: vec![last] }
+        Outcome { parts: 1, attempted: vec![last], unrecorded: None }
     }
 
     /// The one line [`outcome`] gives an unsplit upload.
@@ -641,16 +613,12 @@ mod tests {
         line.clone()
     }
 
-    fn wdgwars_queued(unrecorded: Option<StoreError>) -> Outcome {
-        one(PartOutcome::Wdgwars { job: 42, unrecorded })
-    }
-
-    fn wigle_queued(warning: Option<&str>, unrecorded: Option<StoreError>) -> Outcome {
+    fn wigle_queued(warning: Option<&str>) -> Outcome {
         let queued = wigle::Queued {
             trans_id: "20261122-00017".to_owned(),
             warning: warning.map(str::to_owned),
         };
-        one(PartOutcome::Wigle { queued, unrecorded })
+        one(PartOutcome::Wigle { queued })
     }
 
     #[test]
@@ -712,8 +680,12 @@ mod tests {
     fn upload_words_fold_test_captures_when_counted() {
         assert_eq!(test_captures(1), "1 test capture, never uploaded");
         assert_eq!(test_captures(3), "3 test captures, never uploaded");
-        assert_eq!(nothing_new(1), "1 capture with nothing new");
-        assert_eq!(nothing_new(2), "2 captures with nothing new");
+    }
+
+    #[test]
+    fn upload_words_count_captures_left_off_when_all_new_has_nothing_for_them() {
+        assert_eq!(up_to_date(1), "1 capture: already uploaded, or no positions");
+        assert_eq!(up_to_date(2), "2 captures: already uploaded, or no positions");
     }
 
     /// A stack's words, which no line shows.
@@ -722,6 +694,7 @@ mod tests {
     #[test]
     fn upload_words_name_failed_step_when_capture_cannot_be_read() {
         assert_eq!(refusal(&Refusal::TestData), TEST_DATA);
+        assert_eq!(refusal(&Refusal::Running), CAPTURE_RUNNING);
         let poison = || std::io::Error::other(POISON);
         for (refused, said) in [
             (Refusal::Unopened(StoreError::NotACapture), CAPTURE_UNOPENED),
@@ -789,26 +762,29 @@ mod tests {
 
     #[test]
     fn upload_words_say_why_not_sent_when_site_is_not_ready() {
-        let nothing = Prepare::NothingNew { previous: record("42"), summary: rows(0) };
-        assert_eq!(not_sent(W, &nothing).unwrap(), "WDGWars nothing new since job 42");
-        let nothing = Prepare::NothingNew { previous: record("20261122-00017"), summary: rows(0) };
-        assert_eq!(not_sent(G, &nothing).unwrap(), "WiGLE nothing new since 20261122-00017");
-        assert_eq!(not_sent(G, &Prepare::NoRows(rows(0))).unwrap(), "WiGLE no positioned rows yet");
+        // The local time to the minute, whatever the zone.
+        let at = local_minute(EPOCH_MS);
+        for (site, jobs, said) in [
+            (W, "42", "job 42"),
+            (W, "41, 42", "jobs 41, 42"),
+            (G, "20261122-00017", "20261122-00017"),
+        ] {
+            assert_eq!(
+                not_sent(site, &Prepare::AlreadySent(record(jobs))).unwrap(),
+                format!("{} already uploaded {at} ({said})", site_name(site))
+            );
+        }
+        assert_eq!(not_sent(G, &Prepare::NoRows(rows(0))).unwrap(), "WiGLE no positioned rows");
         let missing = Prepare::Refused(SiteRefusal::Missing(Missing::WigleToken));
         assert_eq!(not_sent(G, &missing).unwrap(), refused(Missing::WigleToken));
-        let ready = Prepare::Ready(prepared(W, vec![part(10, 10, rows(1))], None));
+        let ready = Prepare::Ready(prepared(W, vec![part(10, 10, rows(1))]));
         assert_eq!(not_sent(W, &ready), None);
     }
 
     #[test]
     fn upload_words_give_sightings_and_rows_when_site_is_ready() {
-        let ready = prepared(W, vec![part(412_345, 55_001, folded(81_234))], None);
+        let ready = prepared(W, vec![part(412_345, 55_001, folded(81_234))]);
         assert_eq!(super::super::ready(&ready), "WDGWars  812,340 sightings  81,234 deduped");
-        assert_eq!(previous(W, None, 1), "  first upload");
-        let last = previous(W, Some(&record("42")), 1);
-        assert!(last.starts_with("  last: job 42 "), "{last}");
-        // The local time to the minute, whatever the zone.
-        assert_eq!(last.len(), "  last: job 42 05-01 13:34".len(), "{last}");
     }
 
     #[test]
@@ -816,15 +792,14 @@ mod tests {
         // One more was heard and left out, having no position: the count is what is sent.
         let wifi = KindStats { networks: 2, sightings: 143_790, rows: 143_789 };
         let sent = ExportSummary { rows: 143_789, unpositioned: 1, wifi, ..Default::default() };
-        let ready = prepared(G, vec![part(412_345, 55_001, sent)], None);
+        let ready = prepared(G, vec![part(412_345, 55_001, sent)]);
         assert_eq!(super::super::ready(&ready), "WiGLE  143,789 sightings  no dedup");
     }
 
     #[test]
     fn upload_words_count_uploads_when_split() {
-        let last = previous(W, Some(&record("42")), 3);
-        assert!(last.starts_with("  last: job 42 ") && last.ends_with(", in 3 uploads"), "{last}");
-        assert_eq!(previous(G, None, 2), "  first upload, in 2 uploads");
+        assert_eq!(uploads(1), None);
+        assert_eq!(uploads(3).as_deref(), Some("  in 3 uploads"));
         let part = Progress::Part { n: 1, of: 2, bytes: 18_000_000 };
         assert_eq!(progress(G, &part), "WiGLE 1/2 sending 0 / 18 MB");
         let part = |sent| Progress::Sent { n: 2, of: 3, sent, bytes: 18_400_000 };
@@ -839,10 +814,10 @@ mod tests {
     fn upload_words_name_each_part_transaction_when_split() {
         let queued = |trans_id: &str| PartOutcome::Wigle {
             queued: wigle::Queued { trans_id: trans_id.to_owned(), warning: None },
-            unrecorded: None,
         };
         let failed = PartOutcome::SendFailed(SendError::Site(SiteError::TooLarge));
-        let ended = Outcome { parts: 3, attempted: vec![queued("20261122-00017"), failed] };
+        let attempted = vec![queued("20261122-00017"), failed];
+        let ended = Outcome { parts: 3, attempted, unrecorded: None };
         assert_eq!(
             outcome(G, &ended),
             [
@@ -855,25 +830,31 @@ mod tests {
 
     #[test]
     fn upload_words_name_each_part_job_when_split() {
-        let job =
-            |job: u64, unrecorded: Option<StoreError>| PartOutcome::Wdgwars { job, unrecorded };
-        let ended = Outcome {
-            parts: 2,
-            attempted: vec![job(41, Some(StoreError::NotACapture)), job(42, None)],
-        };
-        let lines = outcome(W, &ended);
+        let attempted = vec![PartOutcome::Wdgwars { job: 41 }, PartOutcome::Wdgwars { job: 42 }];
+        let ended = Outcome { parts: 2, attempted, unrecorded: None };
         assert_eq!(
-            lines,
+            outcome(W, &ended),
             [
-                (
-                    "1/2 WDGWars job 41 queued: import shows on wdgwars.pl; result not recorded"
-                        .to_owned(),
-                    Tone::Warning
-                ),
+                ("1/2 WDGWars job 41 queued: import shows on wdgwars.pl".to_owned(), Tone::Ok),
                 ("2/2 WDGWars job 42 queued: import shows on wdgwars.pl".to_owned(), Tone::Ok),
                 ("WDGWars 2/2 sent".to_owned(), Tone::Ok),
             ]
         );
+    }
+
+    #[test]
+    fn upload_words_warn_once_when_upload_could_not_be_recorded() {
+        let job = |job| PartOutcome::Wdgwars { job };
+        for attempted in [vec![job(42)], vec![job(41), job(42)]] {
+            // Its words go to the log.
+            let error = StoreError::Create(std::io::Error::other(POISON));
+            let ended = Outcome { parts: attempted.len(), attempted, unrecorded: Some(error) };
+            let mut lines = outcome(W, &ended);
+            let last = lines.pop().expect("a line");
+            let said = "WDGWars sent, but not recorded: the next upload sends it again";
+            assert_eq!(last, (said.to_owned(), Tone::Warning));
+            assert!(lines.iter().all(|(_, tone)| *tone == Tone::Ok), "it went: {lines:?}");
+        }
     }
 
     #[test]
@@ -959,7 +940,7 @@ mod tests {
     }
 
     #[test]
-    fn upload_words_word_each_send_error_when_upload_did_not_end_recorded() {
+    fn upload_words_word_each_send_error_when_part_was_not_queued() {
         assert_eq!(
             send_error(W, &SendError::NoConsent),
             "WDGWars not sent: the yes was for another upload"
@@ -968,52 +949,25 @@ mod tests {
         assert_eq!(send_error(G, &capture), "WiGLE not sent: the capture could not be opened");
         let site = SendError::Site(SiteError::TooLarge);
         assert_eq!(send_error(W, &site), "WDGWars refused it as too large");
-        let unrecorded =
-            SendError::Unrecorded { job: "42".to_owned(), error: StoreError::NotACapture };
-        assert_eq!(
-            send_error(W, &unrecorded),
-            "WDGWars sent as job 42, not recorded: a retry sends it again"
-        );
-        let unrecorded = SendError::Unrecorded {
-            job: "20261122-00017".to_owned(),
-            error: StoreError::NotACapture,
-        };
-        assert_eq!(
-            send_error(G, &unrecorded),
-            "WiGLE sent as 20261122-00017, not recorded: a retry sends it again"
-        );
     }
 
     #[test]
     fn upload_words_point_to_site_when_wdgwars_queued() {
         assert_eq!(
-            single(W, &wdgwars_queued(None)),
+            single(W, &one(PartOutcome::Wdgwars { job: 42 })),
             ("WDGWars job 42 queued: import shows on wdgwars.pl".to_owned(), Tone::Ok)
-        );
-        // The row is written, so it is still a cutoff.
-        assert_eq!(
-            single(W, &wdgwars_queued(Some(StoreError::NotACapture))),
-            (
-                "WDGWars job 42 queued: import shows on wdgwars.pl; result not recorded".to_owned(),
-                Tone::Warning
-            )
         );
     }
 
     #[test]
     fn upload_words_name_transaction_when_wigle_queued() {
         assert_eq!(
-            single(G, &wigle_queued(None, None)),
+            single(G, &wigle_queued(None)),
             ("WiGLE queued 20261122-00017".to_owned(), Tone::Ok)
         );
         assert_eq!(
-            single(G, &wigle_queued(Some("duplicate file"), None)),
+            single(G, &wigle_queued(Some("duplicate file"))),
             ("WiGLE queued 20261122-00017; warns: duplicate file".to_owned(), Tone::Ok)
-        );
-        // The row is written, so it is still a cutoff.
-        assert_eq!(
-            single(G, &wigle_queued(None, Some(StoreError::NotACapture))),
-            ("WiGLE queued 20261122-00017; result not recorded".to_owned(), Tone::Warning)
         );
     }
 

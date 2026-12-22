@@ -191,17 +191,22 @@ them, and `Step` on a phone row, `SetKey`, `AddExcluded` and `RemoveExcluded` sa
 
 ## Uploads
 
-`CapturesIntent.PrepareUpload` reads a capture, or every capture's new rows, and builds each site's
-upload with the API keys the settings hold and without the networks they exclude, and contacts
-nothing. The Captures tab's job then shows `UploadConfirm`, each site's rows and the `ticket` the
-yes takes, or `UploadRefused` and why. A capture of test data, simulated or placed by a typed-in
-position, is refused for every site.
+`CapturesIntent.PrepareUpload` reads a capture, or every capture not yet uploaded, and builds each
+site's upload with the API keys the settings hold and without the networks they exclude, and
+contacts nothing. The Captures tab's job then shows `UploadConfirm`, each site's rows and the
+`ticket` the yes takes, or `UploadRefused` and why. A capture of test data, simulated or placed by a
+typed-in position, is refused for every site.
+
+A capture is uploaded after it ends. The running one's card has `can.upload` locked, `PrepareUpload`
+of it is refused with a notice, and `AllNew` leaves it out.
 
 - **`ConfirmUpload` with its ticket is the operator's yes.** An upload publishes to the operator's
   profile and cannot be taken back, so send it only from the operator's confirmation of what
   `UploadConfirm` showed. A ticket the confirm on show does not carry sends nothing.
 - **A lost answer reads as a failed send.** The site may have taken the file all the same, so a
   retry may send the rows again.
+- **A site is recorded once it has queued the whole capture.** One recorded is not sent it again,
+  and one that failed partway is sent it whole.
 
 ## Firmware updates
 

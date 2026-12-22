@@ -23,7 +23,7 @@
 //! another build never blocks the list: any open or query failure marks that row
 //! [`Uploads::Unreadable`] and leaves the rest. The export ([`export`]) is
 //! [`wigle_csv`] under the front end's own name (`OutName::Chosen`): gzip, beside the capture,
-//! split past 20 MB of CSV. An export already there is refused rather than replaced, and the files
+//! split past 35 MB of CSV. An export already there is refused rather than replaced, and the files
 //! take their names only once every one is whole. It keeps the whole capture, folded into the
 //! default recapture window, less the operator's excluded SSIDs.
 //!
@@ -150,7 +150,7 @@ pub struct CaptureRow {
     /// When it started, read from its name ([`started`]). Every row has one: [`rows`] lists only
     /// what [`list`] finds, and [`list`] admits only names [`dated_path`] could have written.
     pub started: DateTime,
-    /// What each site was last sent of it.
+    /// When each site was last sent it.
     pub uploads: Uploads,
     /// Its export's files, as the list was read: none when it was never exported.
     pub exports: Vec<PathBuf>,
@@ -164,7 +164,7 @@ pub struct CaptureRow {
 pub enum Uploads {
     /// The capture could not be opened or queried: another build's schema, or a damaged file.
     Unreadable,
-    /// The newest upload each site did not report failed.
+    /// The newest upload to each site.
     Read {
         /// WDGWars'.
         wdgwars: Option<UploadRecord>,
@@ -323,7 +323,6 @@ pub fn export(
     let out = export_path(db);
     let filter = ExportFilter {
         recapture_secs: Some(DEFAULT_RECAPTURE_SECS),
-        after_uploads: None,
         after: None,
         through: None,
         excluded_ssids: excluded_ssid_bytes(excluded_ssids).collect(),

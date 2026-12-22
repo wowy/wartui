@@ -25,8 +25,9 @@
 //! the measurements behind the batching, the checkpoint and the lack of any index on sightings.
 //!
 //! A file holds one run. [`Store::create`] refuses a path that exists, so every export, analysis
-//! and upload cutoff is about one file, with no run to pick. Each upload site keeps its own cutoff
-//! ([`UploadSite`]), since what one site holds says nothing about the other.
+//! and upload is about one file, with no run to pick. Each upload site has its own records
+//! ([`UploadSite`]), since what one site holds says nothing about the other. An upload sends a
+//! whole capture that has ended ([`is_running`]).
 //!
 //! Each status reply's Bluetooth host link is a `bridge_bluetooth` row beside its `bridge_status`
 //! row, as its queues are `bridge_queue` rows: its counters are the C6's, which restart with the C6
@@ -73,7 +74,7 @@ use rows::settings_text;
 pub(crate) use rows::{kind_name, parse_kind};
 pub use schema::SCHEMA_VERSION;
 use schema::{SCHEMA, check_version};
-pub use uploads::{UploadRecord, UploadSite, last_upload, mark_upload_queued, record_upload};
+pub use uploads::{UploadRecord, UploadSite, last_upload, record_upload};
 use writer::writer;
 
 /// The `kv` key holding the count of rows lost to failed writes. Written at the close, and only
@@ -628,7 +629,7 @@ pub fn open_readonly(path: &Path) -> Result<Connection, StoreError> {
 }
 
 /// Open a second connection that may write, as recording an upload does. Never creates the file.
-/// WAL and the busy timeout let it write beside a running capture.
+/// WAL and the busy timeout let it write beside another reader or writer.
 ///
 /// # Errors
 /// [`StoreError`] if the file cannot be opened or written, carries another schema version, or is
@@ -659,6 +660,42 @@ fn open_writable(path: &Path) -> Result<Connection, StoreError> {
 /// If the query fails.
 pub fn is_simulated(conn: &Connection) -> rusqlite::Result<bool> {
     conn.query_row("SELECT simulated FROM capture WHERE id = 1", [], |row| row.get(0))
+}
+
+/// How near the present a capture with no end last wrote for [`is_running`] to read it as still
+/// being written. A run writes a `host_status` row every
+/// [`HOST_SAMPLE`](crate::runtime::HOST_SAMPLE), 5 s, so this is two of them: enough
+/// that a run between two samples reads as running, and little enough that a capture just cut off
+/// can soon be uploaded.
+const RUNNING_WITHIN: Duration = Duration::from_secs(10);
+
+/// Whether this capture is still being written, as of `now_ms`, the wall clock in unix
+/// milliseconds.
+///
+/// A simple guard against uploading a capture mid-run, not a lock: a run whose rows are slow to
+/// commit can read as ended. A front end that knows which capture it is recording goes by that.
+///
+/// `capture.ended_at` alone does not say. A crash or a power loss leaves a capture without one, and
+/// it must read as ended, since nothing will ever write its end. So a capture with no end is
+/// running only while its newest `host_status` row is recent: a live run writes one every 5 s, the
+/// first at once. Its `started_at` stands in for a row not yet written. The gap counts
+/// in either direction, so a clock stepped back a little still reads the capture as running.
+///
+/// # Errors
+/// If a query fails.
+pub fn is_running(conn: &Connection, now_ms: i64) -> rusqlite::Result<bool> {
+    let (started_at, ended_at): (i64, Option<i64>) =
+        conn.query_row("SELECT started_at, ended_at FROM capture WHERE id = 1", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
+    if ended_at.is_some() {
+        return Ok(false);
+    }
+    let sampled: Option<i64> = conn
+        .query_row("SELECT at FROM host_status ORDER BY id DESC LIMIT 1", [], |row| row.get(0))
+        .optional()?;
+    let last = sampled.unwrap_or(started_at);
+    Ok(u128::from(last.abs_diff(now_ms)) <= RUNNING_WITHIN.as_millis())
 }
 
 fn prepare(conn: &Connection, config: &StoreConfig) -> Result<(), rusqlite::Error> {

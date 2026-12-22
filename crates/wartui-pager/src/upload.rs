@@ -1,13 +1,14 @@
-//! Uploading captures from the Pager: one capture, or every capture's new rows ("Upload all new").
+//! Uploading captures from the Pager: one capture, or every capture not yet uploaded ("Upload all
+//! new"). It is asked only from the Summary and Captures, so no capture runs while one is prepared
+//! or confirmed. A send goes on when a new capture starts.
 //!
 //! The batch is [`wartui_app::upload::batch`], whose `//!` holds its rules: one prepare at a time,
 //! the generations, the ticketed confirm, cancel and stop. This wraps it for the Pager's loop. Each
-//! job runs on a thread of its own, as the terminal view's `u` runs its upload
-//! (`crates/wartui/src/tui/upload.rs`), so the loop keeps drawing, and reports over the loop's
+//! job runs on a thread of its own, so the loop keeps drawing, and reports over the loop's
 //! unbounded channel, whose `send` needs no runtime. [`Upload::page`] words the batch's stage.
 //!
 //! **The parts go in the loot directory** ([`Request::parts_dir`]), on the eMMC beside the
-//! captures, never in RAM: a capture's upload can pass 20 MB of CSV and is then split. Each site's
+//! captures, never in RAM: a capture's upload can pass 35 MB of CSV and is then split. Each site's
 //! go in a directory of their own there, named for the capture, and are deleted with it once sent
 //! or when the upload is dropped. Exit during a prepare cancels it and waits up to
 //! [`CANCEL_WAIT`](wartui_app::upload::CANCEL_WAIT) for it to delete what it built. A stop signal,
@@ -24,10 +25,9 @@
 //! while some capture remains ([`PageStage::Sending`]'s `left`). The captures it left are named on
 //! the ended page and its notice.
 //!
-//! **The app's end cuts a send off**, whatever part is in flight. The parts whose answer had come
-//! are recorded in the capture, and a later upload starts after them. The one in flight is not
-//! recorded, and the site may still queue it, so a later upload may send its rows again. Exit asks
-//! first for that reason ([`UiState::exits`](crate::ui::UiState::exits)).
+//! **The app's end cuts a send off**, whatever part is in flight. The capture then holds no
+//! record of the upload, so a later one sends it whole again, the parts the site had already queued
+//! included. Exit asks first for that reason ([`UiState::exits`](crate::ui::UiState::exits)).
 //!
 //! **"Upload all new" asks once for every capture.** Captures of test data, which a `--sim` run
 //! leaves in the loot, fold into one line rather than refuse the batch, a capture that cannot be
@@ -59,7 +59,7 @@ pub struct Request {
     /// The config file the keys were read from, which the no-keys page names; `wartui.toml` when
     /// `None`.
     pub config: Option<PathBuf>,
-    /// "Upload all new": every capture's new rows, under one confirm.
+    /// "Upload all new": every capture not yet uploaded, under one confirm.
     pub all_new: bool,
     /// Where the parts are built: the loot directory.
     pub parts_dir: PathBuf,
@@ -91,18 +91,6 @@ impl Upload {
     #[must_use]
     pub fn under_way(&self) -> bool {
         self.batch.under_way()
-    }
-
-    /// Whether the upload that is sending is of `capture` alone: not another capture's, nor an
-    /// "Upload all new". Only a send outlives the page it was asked from, so one preparing or
-    /// asking is not either.
-    #[must_use]
-    pub fn is_of(&self, capture: &Path) -> bool {
-        matches!(
-            self.batch.stage(),
-            Stage::Sending { all_new: false, sends, .. }
-                if sends.iter().all(|send| send.capture == capture)
-        )
     }
 
     /// Start preparing `request`, leaving any upload not yet sent. While one is sending this does
@@ -186,8 +174,8 @@ impl Upload {
         self.batch.stop();
     }
 
-    /// B while preparing or on the confirm, or the capture stopping: drop the upload, sending
-    /// nothing. Anywhere else, does nothing.
+    /// B while preparing or on the confirm: drop the upload, sending nothing. Anywhere else, does
+    /// nothing.
     pub fn cancel(&mut self) {
         self.batch.cancel();
     }
@@ -252,7 +240,7 @@ fn nothing(all_new: bool, found: &[Found], config: Option<&Path>) -> Page {
         let mut lines = vec![(headline.to_owned(), Tone::Text)];
         let up_to_date = all_new_summary(found).up_to_date;
         if up_to_date > 0 {
-            lines.push((wording::nothing_new(up_to_date), Tone::Text));
+            lines.push((wording::up_to_date(up_to_date), Tone::Text));
         }
         lines.extend(all_new_lines(found));
         return ended(wording::NOTHING_TITLE, lines);
@@ -325,7 +313,8 @@ fn site_sending(send: &SiteSending) -> Vec<(String, Tone)> {
     }
 }
 
-/// A capture's sites: a ready one's rows, size and last upload, else why it is not sent.
+/// A capture's sites: a ready one's rows and how many uploads a split takes, else why it is not
+/// sent.
 fn site_lines(outcomes: &[(UploadSite, Prepare)]) -> Vec<(String, Tone)> {
     let mut lines = Vec::new();
     for (site, outcome) in outcomes {
@@ -338,10 +327,9 @@ fn push_site(lines: &mut Vec<(String, Tone)>, site: UploadSite, outcome: &Prepar
     match outcome {
         Prepare::Ready(prepared) => {
             lines.push((wording::ready(prepared), Tone::Text));
-            lines.push((
-                wording::previous(site, prepared.previous(), prepared.parts().len()),
-                Tone::Hint,
-            ));
+            if let Some(uploads) = wording::uploads(prepared.parts().len()) {
+                lines.push((uploads, Tone::Hint));
+            }
         }
         not_ready => {
             if let Some(why) = wording::not_sent(site, not_ready) {
@@ -389,10 +377,10 @@ mod tests {
 
         let rows = ExportSummary { rows: 2, ..Default::default() };
         let parts = vec![part(19_000_000, 2_000_000, rows.clone()), part(9, 9, rows)];
-        let ready = Prepare::Ready(prepared(UploadSite::Wdgwars, parts, None));
+        let ready = Prepare::Ready(prepared(UploadSite::Wdgwars, parts));
         let lines = site_lines(&[(UploadSite::Wdgwars, ready)]);
         assert_eq!(lines[0], ("WDGWars  0 sightings  4 deduped".to_owned(), Tone::Text));
-        assert_eq!(lines[1], ("  first upload, in 2 uploads".to_owned(), Tone::Hint));
+        assert_eq!(lines[1], ("  in 2 uploads".to_owned(), Tone::Hint));
     }
 
     fn site(site: UploadSite, state: SendState) -> SiteSending {
@@ -445,18 +433,17 @@ mod tests {
 
         let mut attempted: Vec<_> = (0..9)
             .map(|part| match site {
-                UploadSite::Wdgwars => PartOutcome::Wdgwars { job: 40 + part, unrecorded: None },
+                UploadSite::Wdgwars => PartOutcome::Wdgwars { job: 40 + part },
                 UploadSite::Wigle => PartOutcome::Wigle {
                     queued: wigle::Queued {
                         trans_id: format!("20261205-0000{part}"),
                         warning: None,
                     },
-                    unrecorded: None,
                 },
             })
             .collect();
         attempted.push(PartOutcome::SendFailed(SendError::Site(SiteError::TooLarge)));
-        let state = SendState::Done(Outcome { parts: 10, attempted });
+        let state = SendState::Done(Outcome { parts: 10, attempted, unrecorded: None });
         SiteSending { capture: PathBuf::from("/root/loot/wartui").join(capture), site, state }
     }
 
@@ -528,7 +515,7 @@ mod tests {
             let up = Screen::Upload {
                 page: page.clone(),
                 scroll,
-                back: Back::Menu,
+                back: Back::Summary(Box::default()),
                 stop: StopConfirm::Closed,
             };
             let frame = screen::draw(&UiState::at(up), None, &fonts);

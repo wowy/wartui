@@ -71,15 +71,15 @@ different carrier, means the drives were not dealt alike.
 Then look at what the capture produced for the user, which the survey does not open:
 
 - **The export.** Run `wartui export --db <db> -o <scratch dir>/export.csv`, which writes
-  `export.csv.gz`, or `export-1.csv.gz`, `-2` and so on past 20 MB of CSV; read it with `zcat`.
+  `export.csv.gz`, or `export-1.csv.gz`, `-2` and so on past 35 MB of CSV; read it with `zcat`.
   Always pass `-o`: without it the export is written beside the capture, which puts it in the repo.
   Read a few dozen rows. Check the formatting of each column (precision, empty fields, channel and
   frequency, odd SSIDs), and that the row count matches `analyze`. A capture is only useful once
   exported, so a defect here reaches WiGLE and WDGWars.
-- **Uploads.** The survey lists the `upload` rows per site, WDGWars and WiGLE. When a site's
-  uploaded row count differs from today's export, explain the difference, because the build that
-  uploaded may have exported differently. Report and leave it: never upload, retry or query
-  either site.
+- **Uploads.** The survey lists the `upload` rows per site, WDGWars and WiGLE. Each is the whole
+  capture, sent after it ended. When a site's uploaded row count differs from today's export,
+  explain the difference, because the build that uploaded may have exported differently. Report and
+  leave it: never upload, retry or query either site.
 - **Code paths behind a finding.** When a finding points at a function, read it. A discarded
   return value, an unchecked status field or a column that is never written is often the real
   finding.

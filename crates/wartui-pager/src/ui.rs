@@ -47,13 +47,12 @@
 //! | Stopping the upload | nothing | nothing |
 //! | Summary | upload this capture; with an upload in progress, say so, then show it | Home |
 //! | Reading the captures | nothing | Home, the read dropped |
-//! | Captures | row 0: upload every capture's new rows, or with an upload in progress, say so, then show it; rows 1 to 3: a delete; else the capture's actions | Home |
+//! | Captures | row 0: upload every capture not yet uploaded, or with an upload in progress, say so, then show it; rows 1 to 3: a delete; else the capture's actions | Home |
 //! | Captures "Delete DBs" | ask to delete every capture; with none, say so | Home |
 //! | Captures "Delete exports", "Delete all DBs + exports" | ask to delete | Home |
 //! | Capture actions | Upload, Export, Map, or ask to Delete; Upload with an upload in progress, say so, then show it | the captures, on the same row |
 //! | Delete confirm | delete, then the captures reread | where it was asked from, saying `not deleted` |
 //! | Delete confirm, a capture with an export | as the item says: the DB only, or the DB and its export | the capture's actions, saying `not deleted` |
-//! | Capture menu "Upload this capture" | upload the running capture; with its own upload in progress, show it; with another, say so, then show it | nothing |
 //! | Upload, working | nothing | cancel it, and back |
 //! | Upload, confirm | send | cancel it, back, saying `not uploaded` |
 //! | Upload, sending | ask to stop it, while a capture remains after the one being sent | back; the upload goes on |
@@ -62,18 +61,17 @@
 //! | Exporting | nothing | nothing |
 //! | Exported | the captures, on the same row | the captures, on the same row |
 //!
-//! "Back" is where the upload was asked from: the captures list, the capture menu's upload item, or
-//! the Summary, as it was ([`Back`]). A press that asks the loop for work ([`Effect::Upload`],
+//! "Back" is where the upload was asked from: the captures list or the Summary, as it
+//! was ([`Back`]). A press that asks the loop for work ([`Effect::Upload`],
 //! [`Effect::Export`], [`Effect::OpenCaptures`], [`Effect::Delete`]) leaves the screen for the loop
 //! to fill: [`UiState::read_captures`], [`UiState::upload_page`] and [`UiState::exported`]. An
 //! upload's screen is up from the press, so the loop only replaces its page.
 //!
 //! **An upload can run with its page closed**: B on the sending page only leaves it, and a
-//! capture that stops by itself takes the screen to the Summary. Nothing else starts meanwhile
+//! capture can start meanwhile. No other upload does
 //! ([`UiState::upload_busy`]). A on an upload item brings its screen back, saying another is in
 //! progress, since its page put up at once would read as the one picked being sent. A while that
-//! notice is up ([`NoticeKind::UploadBusy`]) answers it and shows the page. The capture menu shows
-//! the running capture's own at once.
+//! notice is up ([`NoticeKind::UploadBusy`]) answers it and shows the page.
 //!
 //! **Only the stop confirm stops an upload** ([`StopConfirm`]). It is a state of the upload's
 //! screen, so each new page reaches it: its count follows, and once no capture remains the page
@@ -629,8 +627,6 @@ pub enum Back {
         /// The row.
         cursor: usize,
     },
-    /// The capture menu, on its upload item.
-    Menu,
     /// The stopped capture's Summary, whose capture it uploads.
     Summary(Box<Summary>),
 }
@@ -640,7 +636,6 @@ impl Back {
     fn screen(self) -> Screen {
         match self {
             Self::Captures { list, cursor } => Screen::Captures { list, cursor },
-            Self::Menu => Screen::Menu { cursor: MENU_UPLOAD },
             Self::Summary(summary) => Screen::Summary(*summary),
         }
     }
@@ -676,10 +671,8 @@ pub enum Deleting {
 pub enum Target {
     /// One capture.
     Capture(PathBuf),
-    /// Every capture's new rows.
+    /// Every capture not yet uploaded.
     AllNew(Vec<PathBuf>),
-    /// The capture that is running.
-    Running,
 }
 
 /// What the loop does after a button.
@@ -807,8 +800,7 @@ const HOME_START: Screen = Screen::Home { cursor: HomeItem::Start };
 const HOME_EXIT: Screen = Screen::Home { cursor: HomeItem::Exit };
 
 /// The capture menu's items, in order.
-pub const MENU: [&str; 6] =
-    ["GPS", "Map", "Settings", "Upload this capture", "Faults and notes", "Stop capture"];
+pub const MENU: [&str; 5] = ["GPS", "Map", "Settings", "Faults and notes", "Stop capture"];
 
 /// A capture's actions, in order: Delete last.
 pub const ACTIONS: [&str; 4] = ["Upload", "Export", "Map", "Delete"];
@@ -835,12 +827,10 @@ pub const MENU_GPS: usize = 0;
 pub const MENU_MAP: usize = 1;
 /// [`MENU`]'s settings item.
 pub const MENU_SETTINGS: usize = 2;
-/// [`MENU`]'s upload item.
-pub const MENU_UPLOAD: usize = 3;
 /// [`MENU`]'s faults item.
-pub const MENU_FAULTS: usize = 4;
+pub const MENU_FAULTS: usize = 3;
 /// [`MENU`]'s stop item.
-pub const MENU_STOP: usize = 5;
+pub const MENU_STOP: usize = 4;
 
 /// A row of the settings screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1337,17 +1327,12 @@ impl UiState {
         false
     }
 
-    /// An upload was asked, at `now_ms` by the view's clock or with no view, while one is under
-    /// way, whose page is `page`. Show that page when it is the asked capture's `own`, or when A
+    /// An upload was asked while one is under way, whose page is `page`. Show that page when A
     /// answered the notice that says one is in progress. Else return to the screen it was asked
     /// from with that notice (the module's `//!`).
-    pub fn upload_busy(&mut self, page: Page, own: bool, now_ms: Option<i64>) {
+    pub fn upload_busy(&mut self, page: Page) {
         if std::mem::take(&mut self.sees_upload) {
             self.notice = None;
-            self.upload_page(page);
-            return;
-        }
-        if own {
             self.upload_page(page);
             return;
         }
@@ -1358,12 +1343,12 @@ impl UiState {
                 let (list, at) = (std::mem::take(list), *cursor - CAPTURES_FIRST);
                 self.screen = Screen::CaptureActions { list, at, cursor: 0 };
             }
-            Back::Captures { .. } | Back::Menu | Back::Summary(_) => {
+            Back::Captures { .. } | Back::Summary(_) => {
                 self.leave_upload(Effect::Redraw);
             }
         }
         let text = wording::UPLOAD_BUSY.to_owned();
-        self.say_as(text, now_ms, Tone::Warning, NoticeKind::UploadBusy);
+        self.say_as(text, None, Tone::Warning, NoticeKind::UploadBusy);
     }
 
     /// Whether to exit now, [`Effect::Quit`] asked with the upload at `stage`. An upload that is
@@ -1667,10 +1652,6 @@ impl UiState {
                     Screen::Map(Box::new(MapScreen::live(here)))
                 }
                 MENU_SETTINGS => return Effect::OpenSettings,
-                MENU_UPLOAD => {
-                    self.screen = upload_screen(Back::Menu);
-                    return Effect::Upload(Target::Running);
-                }
                 MENU_FAULTS => Screen::Faults { scroll: 0 },
                 _ => Screen::ConfirmStop,
             },
@@ -2299,7 +2280,8 @@ impl UiState {
     /// Return from the upload's page to where it was asked from, and answer `effect`.
     fn leave_upload(&mut self, effect: Effect) -> Effect {
         if let Screen::Upload { back, .. } = &mut self.screen {
-            self.screen = std::mem::replace(back, Back::Menu).screen();
+            let nowhere = Back::Captures { list: Vec::new(), cursor: 0 };
+            self.screen = std::mem::replace(back, nowhere).screen();
         }
         effect
     }

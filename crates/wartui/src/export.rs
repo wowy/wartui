@@ -11,7 +11,7 @@
 //! the reader did not pick it, and the file it would replace may be the one already
 //! uploaded — so `--out` is how to say another name, or the same one again and mean it.
 //!
-//! Every export is a file, gzipped and split past 20 MB of CSV, because those are the files
+//! Every export is a file, gzipped and split past 35 MB of CSV, because those are the files
 //! WDGWars and WiGLE take by hand.
 //!
 //! A capture of test data — made with `--sim` or `--lat`/`--lon` — still exports, since
@@ -90,7 +90,6 @@ impl Selection {
     pub(crate) fn filter(&self, config: &Config) -> ExportFilter {
         ExportFilter {
             recapture_secs: Some(self.recapture.unwrap_or(DEFAULT_RECAPTURE_SECS)),
-            after_uploads: None,
             after: None,
             through: None,
             excluded_ssids: config::excluded_ssid_bytes(&config.excluded_ssids).collect(),
@@ -115,7 +114,7 @@ pub struct Args {
 
     /// Where to write the WiGLE CSV, gzipped. The capture's own name with
     /// `.csv.gz` by default, beside the capture itself. `.gz` is added to a
-    /// name that lacks it, and an export past 20 MB of CSV splits into `-1`,
+    /// name that lacks it, and an export past 35 MB of CSV splits into `-1`,
     /// `-2` files. A name chosen by default is not written over, so say it
     /// here to mean it.
     #[arg(long, short = 'o', value_name = "PATH")]

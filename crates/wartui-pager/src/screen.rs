@@ -1847,9 +1847,9 @@ mod tests {
     #[test]
     fn wrap_keeps_leading_spaces_when_first_line_is_indented() {
         let fonts = Fonts::load().unwrap();
-        assert_eq!(wrap(&fonts, "  first upload", 480, Fonts::SMALL), ["  first upload"]);
-        let room = fonts.width("  last:", Fonts::SMALL);
-        assert_eq!(wrap(&fonts, "  last: job", room, Fonts::SMALL), ["  last:", "job"]);
+        assert_eq!(wrap(&fonts, "  in 3 uploads", 480, Fonts::SMALL), ["  in 3 uploads"]);
+        let room = fonts.width("  uploads:", Fonts::SMALL);
+        assert_eq!(wrap(&fonts, "  uploads: 3", room, Fonts::SMALL), ["  uploads:", "3"]);
     }
 
     #[test]

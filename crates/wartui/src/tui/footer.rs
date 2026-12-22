@@ -42,7 +42,7 @@ pub(super) fn draw_footer(
     let mut lines = Vec::new();
 
     // A notice replaces the key help and totals for a few seconds. It says what just
-    // happened, a refused key or an upload's progress, and the totals will still be
+    // happened, such as a refused key, and the totals will still be
     // there next frame.
     if let Some(notice) = ui.notice(view.now_ms) {
         lines.push(Line::from(Span::styled(
@@ -51,7 +51,7 @@ pub(super) fn draw_footer(
         )));
     } else {
         let mut spans = vec![Span::styled(
-            " q quit  ↑↓←→ select  c settings  g gps  u upload ",
+            " q quit  ↑↓←→ select  c settings  g gps ",
             Style::new().fg(Color::Black).bg(Color::Gray).add_modifier(Modifier::BOLD),
         )];
         spans.push(Span::raw(format!(
@@ -74,12 +74,6 @@ pub(super) fn draw_footer(
     // Each on its own line, plain, so a notice never hides it and nothing reads it as a fault.
     for note in &view.notes {
         lines.push(Line::from(note_line(note)));
-    }
-
-    // A line per site for the same reason, since the two uploads end separately. Each stays
-    // after its upload ends, until the next `u`.
-    for status in ui.upload().status_lines() {
-        lines.push(Line::from(format!("  {status}")));
     }
 
     // Already fitted by `fault_lines`, so nothing here is clipped.

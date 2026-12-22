@@ -1,27 +1,26 @@
 //! `wartui upload` — send a capture to WDGWars and WiGLE.
 //!
-//! What is uploaded, the per-site bodies and cutoffs, the record each upload leaves in the
-//! capture and the refusal of test data are [`wartui_app::upload`]'s. This command adds the
-//! question, the terminal check and the exit code. [`text`] words an upload for this command and
-//! the fleet view's `u` alike.
+//! What is uploaded, the per-site bodies, the record an upload leaves in the capture and the
+//! refusals are [`wartui_app::upload`]'s. This command adds the question, the terminal check and
+//! the exit code, and [`text`] its words.
 //!
 //! Nothing is sent without the operator seeing what will go and saying yes, because an upload
 //! cannot be taken back. One question covers every site. Without a terminal to ask on, that is
 //! known before any body is built, so it is refused first.
 //!
 //! Each ready site is sent to in turn, each finished before the next starts. A site's upload ends
-//! once the site has queued its last part: neither site's import is followed, and each shows on
-//! the site. A split upload's parts each print their progress. A script that sees a non-zero exit
-//! retries, so the exit is non-zero only when some part of a site's upload was not sent
-//! ([`Outcome::failed`]). The retry is safe: a site that queued reads "nothing new". Each site's
-//! parts are built in a private directory of its own in the system's temp directory, and removed
-//! once sent. A split upload ends with a line per part, so every job and transaction reaches the
-//! operator.
+//! once the site has queued its last part: neither site's import is followed, and each shows on the
+//! site. A split upload's parts each print their progress. A script that sees a non-zero exit
+//! retries, so the exit is non-zero only when a site's upload did not go whole, or went and could
+//! not be recorded ([`Outcome::failed`]). A retry leaves alone a site that has its record, and
+//! sends the other the whole capture again, the parts of a split it had already queued included.
+//! Each site's parts are built in a private directory of its own in the system's temp directory,
+//! and removed once sent. A split upload ends with a line per part, so every job and transaction
+//! reaches the operator.
 
 pub(crate) mod text;
 
 use std::io::{BufRead, IsTerminal, Write};
-use std::path::Path;
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args as ClapArgs, ValueEnum};
@@ -33,8 +32,8 @@ use wartui_core::store::UploadSite;
 
 use crate::export::{Selection, note_excluded, note_quality, note_unknown_kind, note_unpositioned};
 use text::{
-    Site, WDGWARS_IMPORT, describe, part_text, queued_unrecorded_text, refusal_text,
-    send_error_text, sent_text, site_refusal_text, size, utc_minute,
+    Site, WDGWARS_IMPORT, already_sent_text, describe, part_text, refusal_text, send_error_text,
+    sent_text, site_refusal_text, size, unrecorded_text,
 };
 
 #[derive(ClapArgs, Debug)]
@@ -50,7 +49,7 @@ pub struct Args {
     #[arg(long, short = 'y')]
     yes: bool,
 
-    /// Send everything the selection covers, ignoring what earlier uploads sent.
+    /// Send the whole capture again to a site it was already uploaded to.
     #[arg(long)]
     resend: bool,
 }
@@ -101,16 +100,7 @@ pub fn run(args: Args) -> Result<()> {
                 notes(prepared.summary());
                 ready.push(prepared);
             }
-            Prepare::NothingNew { previous, summary } => {
-                eprintln!(
-                    "{label}: everything in {} was uploaded ({} {}, {}); --resend sends it again",
-                    db.display(),
-                    site.job(),
-                    previous.job,
-                    utc_minute(previous.uploaded_at_ms)
-                );
-                notes(&summary);
-            }
+            Prepare::AlreadySent(sent) => eprintln!("{}", already_sent_text(site, &db, &sent)),
             Prepare::NoRows(summary) => {
                 eprintln!("{label}: {} has no rows to upload", db.display());
                 notes(&summary);
@@ -138,7 +128,7 @@ pub fn run(args: Args) -> Result<()> {
         let site = prepared.site();
         let consent = Consent::to(&prepared);
         let outcome = upload(prepared, consent, &db, &endpoints, on_stderr(site));
-        report(site, &outcome, &db);
+        report(site, &outcome);
         if outcome.failed() {
             failed.push(site);
         }
@@ -146,28 +136,32 @@ pub fn run(args: Args) -> Result<()> {
     failures(&failed)
 }
 
-/// Print how the upload to `site` of `db` ended, on standard error. A split upload gives a line per
-/// part attempted, each naming its job or transaction, then how many of its parts went.
-fn report(site: UploadSite, outcome: &Outcome, db: &Path) {
+/// Print how the upload to `site` ended, on standard error. A split upload gives a line per part
+/// attempted, each naming its job or transaction, then how many of its parts went. Then whether
+/// the capture could not record it.
+fn report(site: UploadSite, outcome: &Outcome) {
     if outcome.parts == 1 {
         for part in &outcome.attempted {
-            report_part(site, part, db);
+            report_part(site, part);
         }
-        return;
+    } else {
+        for (n, part) in (1..).zip(&outcome.attempted) {
+            eprintln!("{}", part_text(site, n, outcome.parts, part));
+        }
+        eprintln!("{}: {}", site.label(), sent_text(outcome));
     }
-    for (n, part) in (1..).zip(&outcome.attempted) {
-        eprintln!("{}", part_text(site, n, outcome.parts, part, db));
+    if let Some(line) = unrecorded_text(site, outcome) {
+        eprintln!("{line}");
     }
-    eprintln!("{}: {}", site.label(), sent_text(outcome));
 }
 
 /// Print how the one part of an unsplit upload to `site` ended, as [`report`] does.
-fn report_part(site: UploadSite, outcome: &PartOutcome, db: &Path) {
+fn report_part(site: UploadSite, outcome: &PartOutcome) {
     match outcome {
         PartOutcome::SendFailed(error) => {
-            eprintln!("{} upload failed: {}", site.label(), send_error_text(site, error, db));
+            eprintln!("{} upload failed: {}", site.label(), send_error_text(site, error));
         }
-        PartOutcome::Wigle { queued, unrecorded } => {
+        PartOutcome::Wigle { queued } => {
             eprintln!(
                 "uploaded; WiGLE queued it as transaction {}. Its import carries on; check \
                  https://wigle.net/uploads for the result.",
@@ -176,16 +170,9 @@ fn report_part(site: UploadSite, outcome: &PartOutcome, db: &Path) {
             if let Some(warning) = &queued.warning {
                 eprintln!("WiGLE warns: {warning}");
             }
-            // WiGLE has the file and the row is a cutoff, so this is no failed upload.
-            if let Some(error) = unrecorded {
-                eprintln!("{}", queued_unrecorded_text(site, &queued.trans_id, error, db));
-            }
         }
-        PartOutcome::Wdgwars { job, unrecorded } => {
+        PartOutcome::Wdgwars { job } => {
             eprintln!("uploaded; WDGWars queued it as job {job}: {WDGWARS_IMPORT}.");
-            if let Some(error) = unrecorded {
-                eprintln!("{}", queued_unrecorded_text(site, &job.to_string(), error, db));
-            }
         }
     }
 }

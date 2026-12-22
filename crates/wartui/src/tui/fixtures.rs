@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -51,10 +51,13 @@ pub(super) fn saving_to(path: &Path) -> Settings {
     saving(path, Config::default())
 }
 
+/// The capture every fixture's view is of.
+pub(super) const CAPTURE: &str = "wartui-2026-12-14-09-30-00.db";
+
 /// A view steering a capture through `tx`, the test's end of whose queue it reads, saving through
 /// `settings`.
 pub(super) fn steering(tx: &mpsc::Sender<Command>, settings: Settings) -> Ui {
-    Ui::new(Controls::new(tx.clone(), settings, Vec::new()))
+    Ui::new(Controls::new(tx.clone(), settings, Vec::new()), PathBuf::from(CAPTURE))
 }
 
 /// A view saving through `settings`, for a test that reads none of its commands. Its queue's other

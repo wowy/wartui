@@ -10,7 +10,7 @@
 //! outside a capture: its status, a setting, a Bluetooth pairing, a power-cycle ([`ops`]),
 //! where its rows are placed, the position chain's order and the wait for a fix ([`position`]),
 //! what a fleet view shows of a capture's snapshot, as plain data ([`view`]), a capture sent
-//! to WDGWars and WiGLE once the operator has said yes, alone or with every capture's new rows,
+//! to WDGWars and WiGLE once the operator has said yes, alone or with every capture not yet sent,
 //! from prepare to each site's outcome ([`upload`]), WDGWars' territories near the map, fetched
 //! one region at a time into the territory database, and which region a map view asks for next
 //! ([`territory`]), a capture written out as a

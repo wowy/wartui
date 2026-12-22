@@ -107,7 +107,7 @@ while the app runs and is not saved, so the app opens on WiFi.
 | Nodes | move between nodes | open the node | capture menu |
 | Nodes, waiting for a GPS fix | nothing | start without a fix | capture menu |
 | Node | up and down: the previous or next node | power-cycle it, after a confirm | nodes |
-| Capture menu | move | pick: GPS, Map, Settings, Upload this capture, Faults and notes, Stop capture | nodes |
+| Capture menu | move | pick: GPS, Map, Settings, Faults and notes, Stop capture | nodes |
 | GPS | nothing | nothing | capture menu |
 | Map, live | left and right: pan; up and down: tap to pan, hold to zoom ([below](#the-map)) | tap: follow the position again; hold 1 s: Keep for offline ([below](#keep-for-offline)) | capture menu |
 | Map, a finished capture | as on the live map | tap: fit the whole trail; hold 1 s: Keep for offline | the capture's actions |
@@ -122,7 +122,7 @@ while the app runs and is not saved, so the app opens on WiFi.
 | Stop confirm | nothing | stop | capture menu |
 | Summary | nothing | upload this capture, after a confirm; with another upload in progress, say so, and again: show it | Home |
 | Reading the captures | nothing | nothing | Home |
-| Captures | move | row 1: upload every capture's new rows, or as on the Summary with another upload in progress; rows 2 to 4: a delete, after a confirm; else the capture's actions | Home |
+| Captures | move | row 1: upload every capture not yet uploaded, or as on the Summary with another upload in progress; rows 2 to 4: a delete, after a confirm; else the capture's actions | Home |
 | Capture actions | move | Upload, Export, Map, or Delete after a confirm; Upload as on the Summary with another upload in progress | Captures, on the same row |
 | Delete confirm | up and down: the DB only, or with its export, when the capture has one | delete | back, saying `not deleted` |
 | Upload, preparing | up and down: scroll | nothing | cancel, back |
@@ -599,15 +599,17 @@ after the app has gone.
 
 The Summary's A uploads the capture that just stopped, and its upload pages return to the Summary. B
 on the confirm says `not uploaded` there. Captures, on Home, holds every capture. It says `reading
-the captures...` while the loot is read, and B there goes Home. Its first row uploads every
-capture's new rows; any other row opens that capture's actions, Upload and Export. The capture
-menu's Upload this capture sends the running capture.
+the captures...` while the loot is read, and B there goes Home. Its first row uploads every capture
+not yet uploaded; any other row opens that capture's actions, Upload and Export.
 
-An upload goes on with its page closed: after B while it sends, and after a capture stops by itself
-with that page up, which opens the Summary. No other upload starts meanwhile. A on an upload item
-says `another upload is in progress; press A again to see it`, and A while that shows opens its
-page. The capture menu's Upload this capture opens the running capture's own upload at once. The
-page gives the date of each capture it sends.
+**A capture is uploaded after it ends**, so the capture menu has no upload. One cut off by a crash
+or a power loss can be uploaded too. Each site is sent a capture once: a capture both sites have reads
+`WDGWars already uploaded 12-05 15:02 (job 42)`, and "Upload all new" leaves it out.
+
+An upload goes on with its page closed, after B while it sends, and while a new capture runs. No
+other upload starts meanwhile. A on an upload item says `another upload is in progress; press A
+again to see it`, and A while that shows opens its page. The page gives the date of each capture it
+sends.
 
 Under the date, each site's line counts what has been sent, `WDGWars sending 9.2 / 18.4 MB`. Once
 the whole file has gone it reads `WDGWars sent 18.4 MB, waiting for confirmation`, for up to a
@@ -615,9 +617,9 @@ minute. A later capture's sites read `WDGWars waiting (9.2 MB)`.
 
 **Exit ends an upload that is still sending**, so it asks first, `Exit now?`, with how many more
 captures won't be sent. B goes back to Home and the upload goes on. If the upload ends while it
-asks, Home comes back with its notice and nothing exits. After an exit, upload again to send the
-rest. The file being sent as the app ended may have reached the site with no record in the capture,
-so its sightings may be sent twice. A stop signal ends an upload too, and does not ask.
+asks, Home comes back with its notice and nothing exits. The capture being sent as the app ended has
+no record of it, so uploading it again sends it whole, whatever the site had already taken. A stop
+signal ends an upload too, and does not ask.
 
 A on the sending page stops an "Upload all new" while captures remain after the one being sent. It
 asks first, `Stop uploading?`, with how many captures won't be sent. The capture being sent
@@ -635,28 +637,29 @@ WiGLE is sent every sighting with a position (`WiGLE  143,789 sightings  no dedu
 new" asks once for every capture. Nothing is sent before A. B on the confirm drops the upload. One
 that ends with its page closed says so on a notice: `upload finished`, `upload: WiGLE failed`, or
 `upload stopped: 2 captures not sent`. Captures then shows each site's new last upload, at once or
-when you return to it. On Captures and the Summary, a notice stays until A or B. Stopping a capture
-drops an upload still preparing or asking. A `--sim` capture holds test data and is never uploaded.
+when you return to it. On Captures and the Summary, a notice stays until A or B. A `--sim` capture
+holds test data and is never uploaded.
 
 An upload ends once each site has queued its file. WDGWars imports it later, so its line reads
 `WDGWars job 42 queued: import shows on wdgwars.pl`, and the import shows on the site.
 
 An upload builds each site's files in a directory of their own in `/root/loot/wartui`, beside the
 captures, as `wartui-2026-12-05-14-30-07.wigle.csv.gz`, and deletes each once it is sent or the
-upload is dropped, then the directory. Exit while an upload prepares stops it and waits up to
-10 s, on `stopping the upload...`, for it to delete its files. A stop signal, or an exit while an
-upload sends, leaves that directory, named `wartui-2026-12-05-14-30-07.<number>.upload`. The
-payload's next launch deletes it, and names one it cannot delete in the log (`--log-file`).
-Past 20 MB of CSV a site's upload is split into several files, sent in turn: the confirm's `last:`
-line ends `, in 3 uploads`, and a site's sending line names the part,
-`WDGWars 2/3 sending 9.2 / 18.4 MB`. Once the site has ended, each part gets a line naming
-its job or transaction (`1/3 WDGWars job 41 queued: …`), then `WDGWars 3/3 sent`.
-SQLite's temporary files for an export or an upload go there too, on the eMMC, not in the Pager's
-RAM-backed `/tmp`. A `SQLITE_TMPDIR` set in the payload's environment overrides that for SQLite.
-`crates/wartui/README.md` § "Uploading" has each site's rules and what its replies mean.
+upload is dropped, then the directory. Exit while an upload prepares stops it and waits up to 10 s,
+on `stopping the upload...`, for it to delete its files. A stop signal, or an exit while an upload
+sends, leaves that directory, named `wartui-2026-12-05-14-30-07.<number>.upload`. The payload's next
+launch deletes it, and names one it cannot delete in the log (`--log-file`). Past 35 MB of CSV a
+site's upload is split into several files, sent in turn: the confirm says `in 3 uploads` under the
+site, and a site's sending line names the part, `WDGWars 2/3 sending 9.2 / 18.4 MB`. Once the site
+has ended, each part gets a line naming its job or transaction (`1/3 WDGWars job 41 queued: …`),
+then `WDGWars 3/3 sent`. A part that fails ends that site's upload with nothing recorded, so a retry
+sends every part again. SQLite's temporary files for an export or an upload go there too, on the
+eMMC, not in the Pager's RAM-backed `/tmp`. A `SQLITE_TMPDIR` set in the payload's environment
+overrides that for SQLite. `crates/wartui/README.md` § "Uploading" has each site's rules and what
+its replies mean.
 
 Export writes the capture's WiGLE CSV beside it, gzipped, as
-`wartui-2026-12-05-14-30-07.csv.gz`, leaving out the excluded SSIDs. Past 20 MB of CSV it is split
+`wartui-2026-12-05-14-30-07.csv.gz`, leaving out the excluded SSIDs. Past 35 MB of CSV it is split
 into `-1`, `-2` files, as an upload is. The page shows the sightings and the rows they fold into,
 then each file's path to copy off with `scp`. It refuses to write over an export that is there:
 `already exported`. It refuses, too, when the first split name is there, even for an export that
@@ -804,6 +807,7 @@ Elsewhere:
 | `settings applied, not saved` | either Settings, after A: the rows are applied, and `wartui.toml` could not be written |
 | `the Pager's gps unreadable` · `failed` · `gps: failed` | the nodes header, the faults and the GPS screen's title · the GPS screen's status · the wait for a fix |
 | `WiGLE could not be reached: check the Pager's connection` · `WiGLE sent an answer wartui could not read` | an upload |
+| `still running: stop it first. If it was just cut off, try again in 10 seconds` | an upload of a capture that has not ended |
 | `the capture could not be opened` · `the capture could not be read` · `the upload's file could not be written` · `the export's file could not be created` | an upload or an export |
 
 - **No device found.** Check that the cable goes to the device's DATA port.

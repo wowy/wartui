@@ -2842,6 +2842,13 @@ impl Core {
         }
     }
 
+    /// Every capture last read but the one running.
+    fn ended_captures(&self) -> Vec<PathBuf> {
+        let running = self.running();
+        let paths = self.rows.iter().map(|row| &row.path);
+        paths.filter(|path| Some(path.as_path()) != running).cloned().collect()
+    }
+
     /// What `row` allows now.
     fn allowed(&self, row: &CaptureRow) -> captures::Allowed {
         captures::allowed(row, self.running() == Some(row.path.as_path()))
@@ -2970,15 +2977,10 @@ impl Core {
                 DeletePlan { captures: Vec::new(), exports: Exports::All, files, line }
             }
             (DeleteWhat::Everything, _) => {
-                let running = self.running();
-                let captures: Vec<PathBuf> = self
-                    .rows
-                    .iter()
-                    .filter(|row| Some(row.path.as_path()) != running)
-                    .map(|row| row.path.clone())
-                    .collect();
+                let captures = self.ended_captures();
                 let exports: usize = self.rows.iter().map(|row| row.exports.len()).sum();
-                let line = words::delete_everything(captures.len(), exports, running.is_some());
+                let line =
+                    words::delete_everything(captures.len(), exports, self.running().is_some());
                 DeletePlan {
                     files: captures.len() + exports,
                     captures,
@@ -3033,12 +3035,17 @@ impl Core {
         self.refresh();
     }
 
-    /// Prepare an upload of `which`, with the keys and excluded SSIDs saved now. A card's upload
-    /// lock is not checked: the batch refuses the same captures and words why.
+    /// Prepare an upload of `which`, with the keys and excluded SSIDs saved now. The capture
+    /// running is refused, and "all new" leaves it out. The other upload locks are not checked: the
+    /// batch refuses the same captures and words why.
     fn prepare_upload(&mut self, which: UploadWhich) {
         let (captures, all_new) = match which {
             UploadWhich::One(name) => {
                 let Some(row) = self.row(&name) else { return };
+                if self.running() == Some(row.path.as_path()) {
+                    self.refuse(words::CAPTURE_RUNNING);
+                    return;
+                }
                 (vec![row.path], false)
             }
             UploadWhich::AllNew => {
@@ -3046,8 +3053,13 @@ impl Core {
                     self.refuse(why);
                     return;
                 }
+                let captures = self.ended_captures();
+                if captures.is_empty() && self.running().is_some() {
+                    self.refuse(words::CAPTURE_RUNNING);
+                    return;
+                }
                 // Test data goes too, so the confirm notes it.
-                (self.rows.iter().map(|row| row.path.clone()).collect(), true)
+                (captures, true)
             }
         };
         if let Some(busy) = self.busy() {

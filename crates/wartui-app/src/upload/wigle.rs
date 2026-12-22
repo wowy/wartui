@@ -14,7 +14,7 @@
 //!
 //! Nothing is polled. The upload's answer is the last word wartui reads: the API names no
 //! states for a transaction's import, so there is nothing to tell the operator but where to
-//! look. The upload is recorded `queued` as soon as WiGLE names the transaction.
+//! look. The part is queued as soon as WiGLE names the transaction.
 //!
 //! WiGLE places a network from every observation it is sent, rather than scoring one per
 //! cooldown as WDGWars does. So every positioned sighting is a row of its own: a fold would only

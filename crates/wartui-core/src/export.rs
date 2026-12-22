@@ -61,22 +61,15 @@
 //! centimeters, because values derived from NMEA minutes and HDOP, and a phone's altitude, would
 //! otherwise print float noise.
 //!
-//! [`ExportFilter::after_uploads`] leaves out everything the newest non-failed upload to one site
-//! covered, so a repeat upload to that site sends only what came after. The cutoff is the last
-//! sighting that upload walked, in stored order. Ids follow commit order, so a frame split across
-//! two commits is cut exactly, and a capture still being written loses nothing. The fold restarts
-//! at the cutoff, so a network heard on both sides within the recapture width gets a second row,
-//! which WDGWars skips when scoring. An unpositioned sighting before the cutoff counts as sent, so
-//! a later fix does not bring it back.
-//!
 //! [`ExportFilter::after`] and [`ExportFilter::through`] narrow the walk to an id range, which is how
-//! an export too large for one file splits: part `n` covers `(c[n-1], c[n]]`, and holds what a
-//! separate upload through `c[n]` would. [`bounds`] reads the range a filter covers in one snapshot,
-//! so a capture still being written splits at fixed ends.
+//! an export too large for one file splits: part `n` covers `(c[n-1], c[n]]`. The fold restarts at
+//! each cut, so a network heard on both sides of one within the recapture width gets a row in each
+//! part, and WDGWars skips the second when scoring. [`bounds`] reads the range a filter covers in
+//! one snapshot, so a capture still being written splits at fixed ends.
 //!
 //! [`ExportFilter::excluded_ssids`] leaves out every Wi-Fi sighting of an excluded SSID, including
-//! what a network sent before it was excluded mid-run; removing the exclusion brings them back to
-//! `export`, and to an upload only with `--resend`, because they sit behind the cutoff.
+//! what a network sent before it was excluded mid-run. The rows stay in the store, so removing the
+//! exclusion brings them back to the next export.
 //!
 //! `Channel` is the stored channel number within its band, and `Frequency` the stored `freq_mhz`,
 //! as WiGLE's v1.6 format defines them ("Integer channel value for the observed signal", "Integer
@@ -101,7 +94,7 @@ use wartui_proto::bus::{MAX_SLOTS, RecordKind, Slot};
 use wartui_proto::mac::{self, Mac};
 
 use crate::record::{SourceId, SourceKind, SourceRadio, ssid_text};
-use crate::store::{UploadSite, kind_name, parse_kind};
+use crate::store::{kind_name, parse_kind};
 use crate::wifi_band::{WifiBand, wifi_band};
 
 /// The pre-header WiGLE reads for provenance, then the column header.
@@ -136,10 +129,7 @@ pub struct ExportFilter {
     /// How long after a window opened a sighting still belongs to it, in seconds. `Some(0)` folds a
     /// network's whole capture into one row. `None` folds nothing: a row per positioned sighting.
     pub recapture_secs: Option<u64>,
-    /// Leave out sightings covered by the newest non-failed upload to this site. `None` by default,
-    /// so `export` and `analyze` read the whole capture.
-    pub after_uploads: Option<UploadSite>,
-    /// Leave out sightings stored at or before this id. Given, it overrides [`Self::after_uploads`].
+    /// Leave out sightings stored at or before this id.
     pub after: Option<i64>,
     /// Leave out sightings stored after this id.
     pub through: Option<i64>,
@@ -153,7 +143,6 @@ impl Default for ExportFilter {
     fn default() -> Self {
         Self {
             recapture_secs: Some(DEFAULT_RECAPTURE_SECS),
-            after_uploads: None,
             after: None,
             through: None,
             excluded_ssids: HashSet::new(),
@@ -207,7 +196,7 @@ pub struct ExportSummary {
     pub first_rx: Option<i64>,
     /// The latest sighting's receive time, in unix milliseconds.
     pub last_rx: Option<i64>,
-    /// The highest observation id walked, which is what an upload records as its cutoff.
+    /// The highest observation id walked, whether or not it reached a row.
     pub last_id: Option<i64>,
 }
 
@@ -381,11 +370,7 @@ pub fn wigle_csv<W: Write>(
     {
         let mut insert = tx.prepare(INSERT_EXPORT_ROW)?;
         let mut stmt = tx.prepare(SELECT_SIGHTINGS)?;
-        let mut rows = stmt.query(rusqlite::params![
-            filter.after,
-            filter.through,
-            filter.after_uploads.map(UploadSite::name)
-        ])?;
+        let mut rows = stmt.query(rusqlite::params![filter.after, filter.through])?;
         let mut window: Option<Window> = None;
 
         while let Some(row) = rows.next()? {
@@ -562,7 +547,7 @@ impl Tally {
     }
 
     /// Count a sighting stored as `id` whose kind did not parse. It still moves
-    /// [`ExportSummary::last_id`], so an upload's cutoff covers it rather than walking it again.
+    /// [`ExportSummary::last_id`], which says how far the walk went.
     fn skip(&mut self, id: i64) {
         self.summary.unknown_kind += 1;
         self.walked(id);
@@ -640,17 +625,6 @@ fn close(
     Ok(())
 }
 
-/// The id a filter's walk starts after: `?1`, else the highest id a non-failed upload to the site
-/// named `?3` covered, else 0, below every stored id. The cutoff is an uncorrelated scalar
-/// evaluated once, not per sighting. A macro, so [`SELECT_SIGHTINGS`] and [`BOUNDS`] share it.
-/// [`last_upload`](crate::store::last_upload) says where a `failed` upload comes from.
-macro_rules! after {
-    () => {
-        "COALESCE(?1, (SELECT MAX(through_id) FROM upload \
-         WHERE site = ?3 AND result IS NOT 'failed'), 0)"
-    };
-}
-
 /// Every sighting in the filter, in fold order: address, kind, then time, with `id` breaking ties
 /// so the submitted sighting is deterministic. Columns 0 to 13 are a [`Candidate`], and the last
 /// four feed only the [`Tally`]. The position source arrives as `0` for `gps`, `1` for `static`,
@@ -659,12 +633,10 @@ macro_rules! after {
 /// source columns cost the export, with the node a six-byte address. The slot column is its
 /// two-character text, left unconverted, and the source its row's integer id.
 ///
-/// `?1` and `?2` are [`ExportFilter::after`] and [`ExportFilter::through`], or NULL for none. `?3`
-/// is the name of [`ExportFilter::after_uploads`]'s site, or NULL for none, read only when `?1` is
-/// NULL (`after!`). No index on purpose: a scan and a sort beat one random lookup per sighting
+/// `?1` and `?2` are [`ExportFilter::after`] and [`ExportFilter::through`], or NULL for none. Every
+/// stored id is above 0. No index on purpose: a scan and a sort beat one random lookup per sighting
 /// (`docs/store-io-findings.md`).
-const SELECT_SIGHTINGS: &str = concat!(
-    r"
+const SELECT_SIGHTINGS: &str = r"
 SELECT bssid, ssid, security, channel, freq_mhz, rssi, lat, lon, alt, accuracy, kind, rcoi,
        mfgr_id, rx_at,
        o.slot,
@@ -672,17 +644,13 @@ SELECT bssid, ssid, security, channel, freq_mhz, rssi, lat, lon, alt, accuracy, 
        o.source,
        o.id
 FROM observation o
-WHERE o.id > ",
-    after!(),
-    r"
+WHERE o.id > COALESCE(?1, 0)
   AND (?2 IS NULL OR o.id <= ?2)
 ORDER BY o.bssid, o.kind, o.rx_at, o.id
-"
-);
+";
 
 /// [`bounds`]' query: the walk's start, then its end, `?2` else the highest stored id.
-const BOUNDS: &str =
-    concat!("SELECT ", after!(), ", COALESCE(?2, (SELECT MAX(id) FROM observation), 0)");
+const BOUNDS: &str = "SELECT COALESCE(?1, 0), COALESCE(?2, (SELECT MAX(id) FROM observation), 0)";
 
 /// The id range `filter` covers, `(after, through]`, read in one snapshot. `through` is
 /// [`ExportFilter::through`] when given, else the highest id stored now, so a capture still being
@@ -691,8 +659,7 @@ const BOUNDS: &str =
 /// # Errors
 /// [`ExportError::Sqlite`] when the query fails.
 pub fn bounds(conn: &Connection, filter: &ExportFilter) -> Result<(i64, i64), ExportError> {
-    let params =
-        rusqlite::params![filter.after, filter.through, filter.after_uploads.map(UploadSite::name)];
+    let params = rusqlite::params![filter.after, filter.through];
     Ok(conn.query_row(BOUNDS, params, |row| Ok((row.get(0)?, row.get(1)?)))?)
 }
 

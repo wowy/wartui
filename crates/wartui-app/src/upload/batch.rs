@@ -1,5 +1,5 @@
-//! One capture, or every capture's new rows ("all new"), taken from prepare to each site's
-//! outcome: the stage machine a front end drives and words.
+//! One capture, or every capture not yet sent to a site ("all new"), taken from prepare to each
+//! site's outcome: the stage machine a front end drives and words.
 //!
 //! **The machine spawns nothing and owns no channel.** [`Batch::start`] hands back a
 //! [`PrepareJob`] and [`Batch::confirm`] a [`SendJob`]. Each blocks in its `run` and reports
@@ -43,13 +43,10 @@
 //! their files deleted, their sites [`SendState::Stopped`] and the captures in [`Ended::Sent`]'s
 //! `unsent`. A stop is the operator's, so it sets no `died`.
 //!
-//! **"All new" prepares every capture and asks once.** [`prepare`] decides what is new: a capture
-//! with nothing new is left off the confirm and counted ([`all_new_summary`]). Nothing filters on
-//! a capture's upload record first, so a capture uploaded once and grown since still goes. A
-//! capture of test data, or one that cannot be read, is refused alone, and the rest go.
-//!
-//! Nothing here reaches a capture's engine. The store's WAL gives the read its snapshot, so a
-//! running capture uploads as a finished one does.
+//! **"All new" prepares every capture and asks once.** [`prepare`] decides which are new, per site:
+//! a capture every site with keys has been sent is left off the confirm and counted up to date
+//! ([`all_new_summary`]), at the cost of a query each. A capture of test data, one still running,
+//! or one that cannot be read is refused alone, and the rest go.
 //!
 //! [`Batch`], [`Report`], [`Found`] and the jobs write `Debug` by hand, so no key and nothing of a
 //! prepared upload is printed.
@@ -76,7 +73,7 @@ pub struct Request {
     pub keys: ApiKeys,
     /// The Wi-Fi SSIDs left out.
     pub excluded_ssids: Vec<String>,
-    /// "All new": every capture's new rows, under one confirm.
+    /// "All new": every capture not yet sent to a site, under one confirm.
     pub all_new: bool,
     /// Where the parts are built ([`Options::parts_dir`]).
     pub parts_dir: PathBuf,
@@ -726,8 +723,8 @@ fn any_ready(outcomes: &[(UploadSite, Prepare)]) -> bool {
 pub struct AllNew<'a> {
     /// The captures with a site ready, in order.
     pub ready: Vec<&'a Found>,
-    /// The captures left off for having nothing new: no site ready, and some site with nothing
-    /// new or no rows.
+    /// The captures left off for having nothing to send: no site ready, and some site already sent
+    /// the capture, or with no rows to take.
     pub up_to_date: usize,
     /// The captures of test data, which a front end folds into one line.
     pub test_data: usize,
@@ -770,7 +767,7 @@ pub fn all_new_summary(found: &[Found]) -> AllNew<'_> {
             summary.ready.push(each);
         } else if outcomes
             .iter()
-            .any(|(_, outcome)| matches!(outcome, Prepare::NothingNew { .. } | Prepare::NoRows(_)))
+            .any(|(_, outcome)| matches!(outcome, Prepare::AlreadySent(_) | Prepare::NoRows(_)))
         {
             summary.up_to_date += 1;
         }
@@ -1029,7 +1026,7 @@ mod tests {
         let (tx, rx) = channel();
         let rows = ExportSummary { rows: 2, last_id: Some(2), ..ExportSummary::default() };
         let ready = |site| {
-            let prepared = prepared(site, vec![part(9, 9, rows.clone())], None);
+            let prepared = prepared(site, vec![part(9, 9, rows.clone())]);
             Ok(vec![(site, Prepare::Ready(prepared))])
         };
         let (first, second) = (PathBuf::from("first.db"), PathBuf::from("second.db"));

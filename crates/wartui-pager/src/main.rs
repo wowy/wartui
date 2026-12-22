@@ -84,8 +84,7 @@
 //! each upload starts, and an export reads the excluded SSIDs the same way. An export's screen is
 //! up from the press, and the export runs on a thread that sends its page on a channel the loop
 //! reads beside the buttons, so a stop signal during an export exits at once. An upload that ends
-//! while its page is not up says how in a notice. A stopped capture drops an upload still preparing
-//! or asking, so a later one never shows its confirm.
+//! while its page is not up says how in a notice.
 //!
 //! **The Map's trail is read only while the Map is up**, by `wartui_app::follow` on a task of its
 //! own: the running capture's on the live map, a finished capture's on its own. Its reports reach
@@ -679,7 +678,6 @@ async fn run(
                         if let Phase::Running(running) = std::mem::replace(&mut phase, Phase::Idle)
                         {
                             draw(&mut ui, None);
-                            upload.cancel();
                             let waits = (&mut terminate, &mut buttons);
                             let (summary, signalled) = stop(*running, &mut ui, &draw, waits).await;
                             signal = signalled;
@@ -743,8 +741,7 @@ async fn run(
                         captures::spawn_read(PathBuf::from(LOOT_DIR), ticket, reads_tx.clone());
                     }
                     Effect::Upload(target) => {
-                        let now_ms = view.as_ref().map(|view| view.now_ms);
-                        begin_upload(target, args, &phase, &mut upload, &mut ui, now_ms);
+                        begin_upload(target, args, &mut upload, &mut ui);
                     }
                     Effect::SendUpload => {
                         upload.send();
@@ -816,7 +813,6 @@ async fn run(
                     else {
                         continue;
                     };
-                    upload.cancel();
                     ui.screen = Screen::Stopping;
                     draw(&mut ui, None);
                     let waits = (&mut terminate, &mut buttons);
@@ -1598,22 +1594,11 @@ async fn remove_leftover_uploads() {
     }
 }
 
-/// Put the upload of `target` up, asked at `now_ms` by the view's clock: a new one from the config
-/// file's keys. With one under way, start nothing: [`UiState::upload_busy`] says so, or shows it.
-fn begin_upload(
-    target: Target,
-    args: &Args,
-    phase: &Phase,
-    upload: &mut Upload,
-    ui: &mut UiState,
-    now_ms: Option<i64>,
-) {
+/// Put the upload of `target` up: a new one from the config file's keys. With one under way, start
+/// nothing: [`UiState::upload_busy`] says so, or shows it.
+fn begin_upload(target: Target, args: &Args, upload: &mut Upload, ui: &mut UiState) {
     if upload.under_way() {
-        let own = match (&target, phase) {
-            (Target::Running, Phase::Running(running)) => upload.is_of(&running.path),
-            _ => false,
-        };
-        ui.upload_busy(upload.page(), own, now_ms);
+        ui.upload_busy(upload.page());
         return;
     }
     let (config, file) = match load_saved(args) {
@@ -1630,17 +1615,6 @@ fn begin_upload(
     let (captures, all_new) = match target {
         Target::Capture(path) => (vec![path], false),
         Target::AllNew(paths) => (paths, true),
-        Target::Running => match phase {
-            Phase::Running(running) => (vec![running.path.clone()], false),
-            _ => {
-                ui.upload_page(Page {
-                    title: wording::CANNOT_UPLOAD_TITLE.to_owned(),
-                    lines: vec![(wording::NO_CAPTURE_RUNNING.to_owned(), Tone::Warning)],
-                    stage: PageStage::Ended,
-                });
-                return;
-            }
-        },
     };
     upload.start(UploadRequest {
         captures,

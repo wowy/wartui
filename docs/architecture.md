@@ -112,10 +112,10 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   format; beside it `receiver_rate`, the receiver's fix rate for the TUI's and the Pager's GPS
   screens) and `export` (a capture written as a
   WiGLE CSV, and what a report calls its nodes) and
-  `upload` (a capture sent to WDGWars and WiGLE: each site's body and cutoff, the operator's
+  `upload` (a capture sent to WDGWars and WiGLE: each site's body and its record, the operator's
   consent, the send, which ends once the site queues each part, and `upload::batch`, one capture
-  or every capture's new rows taken from prepare to each site's outcome: one prepare at a time,
-  the ticketed confirm, cancel and stop) and `follow` (a capture's trail for a map, the phone's and the Pager's: one
+  or every capture not yet uploaded taken from prepare to each site's outcome: one prepare at a
+  time, the ticketed confirm, cancel and stop) and `follow` (a capture's trail for a map, the phone's and the Pager's: one
   task reads it through `wartui_core::trail` while the map is visible, a connection per read, the
   running capture every two seconds and once more at the stop, and publishes it on a watch channel
   by epoch and rev) and `territory` (WDGWars' territories near the map: one region of whole 1°

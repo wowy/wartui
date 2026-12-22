@@ -38,7 +38,7 @@ NOT_FAULTS = ("power_on", "external")
 
 # Mirrors store::SCHEMA_VERSION in crates/wartui-core/src/store/schema.rs. The survey reads this
 # shape only, as the store does.
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 16
 
 # Mirrors plan::MAX_NODES in crates/wartui-proto/src/plan/mod.rs.
 MAX_NODES = 14
@@ -2037,38 +2037,17 @@ def floor(db, ctx):
 
 def uploads(db, ctx):
     section("uploads")
-    rows = db.q("SELECT site, uploaded_at, job, rows, through_id, result FROM upload ORDER BY id")
+    rows = db.q("SELECT site, uploaded_at, jobs, rows FROM upload ORDER BY id")
     if not rows:
         print("  none")
         return
-    total = db.one("SELECT MAX(id) FROM observation")
-    cutoffs = {}
-    for site, at, job, n, through, result in rows:
-        print(f"  {site} job {job}  {utc(at)} ({rel(at)})  {n} rows  through observation "
-              f"{through} of {total}  result {result}")
-        if result == "failed":
-            flag("WARN", "upload",
-                 f"{site} upload job {job} failed: the site imported nothing, so it is no cutoff "
-                 f"and its {n} rows are still unsent to {site}",
-                 "SELECT * FROM upload")
-            continue
-        cutoffs[site] = max(cutoffs.get(site, 0), through)
-        # `queued` is the normal result: the site took the file, and wartui does not follow its
-        # import. Any other value is printed above and read as a cutoff.
-        if result is None:
-            flag("INFO", "upload",
-                 f"{site} upload job {job} has no result: the site queued it and the capture "
-                 "could not record that (check the job on the site; never re-upload without "
-                 "asking)",
-                 "SELECT * FROM upload")
-    if not cutoffs:
-        return
+    for site, at, jobs, n in rows:
+        print(f"  {site} {jobs}  {utc(at)} ({rel(at)})  {n} rows")
     junk = db.one(
-        "SELECT COUNT(DISTINCT bssid) FROM observation WHERE kind='wifi' AND id <= ? AND "
-        "(bssid = zeroblob(6) OR instr('13579BDF', substr(hex(bssid), 2, 1)) > 0)",
-        (max(cutoffs.values()),))
+        "SELECT COUNT(DISTINCT bssid) FROM observation WHERE kind='wifi' AND "
+        "(bssid = zeroblob(6) OR instr('13579BDF', substr(hex(bssid), 2, 1)) > 0)")
     if junk:
-        print(f"  {junk} zero/group BSSIDs lie inside the uploaded range; the current export "
+        print(f"  {junk} zero/group BSSIDs lie in the uploaded capture; the current export "
               "drops them, but compare the uploaded row count with `wartui export` to see whether "
               "the build that uploaded did")
 

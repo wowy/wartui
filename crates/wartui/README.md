@@ -113,12 +113,10 @@ its summary. `run` checks the free space every 5 s:
 | A write finds none left | The capture stops itself within 5 s and says `stopped: disk full`, whatever is free by then |
 
 A capture that stops itself leaves the view up. A ` capture stopped ` box opens over it, in place of
-any pop-up but an upload's, and says why: `stopped: disk nearly full, 254 MB free`. It reads
-`saving…` until the last batch is written, then gives the rows written, any rows not saved and the
-file. The device is free from then on. `q`, `Esc` and `ctrl-c` leave, and other keys do nothing. An
-upload under way goes on: its box still opens, in place of this one until it is answered, and its
-progress shows in the footer. Leaving treats it as quitting does. The terminal then prints
-`Stopped: disk nearly full, 254 MB free` above the lines every run ends with.
+any pop-up, and says why: `stopped: disk nearly full, 254 MB free`. It reads `saving…` until the
+last batch is written, then gives the rows written, any rows not saved and the file. The device is
+free from then on. `q`, `Esc` and `ctrl-c` leave, and other keys do nothing. The terminal then
+prints `Stopped: disk nearly full, 254 MB free` above the lines every run ends with.
 
 The check comes every 5 s, so another program that fills the disk faster than that can still cost
 the capture its last rows and its end time. Where the free space cannot be read, only a failed write
@@ -132,9 +130,12 @@ the order they were made and `export` can pick the newest. `run` refuses a `--db
 than adding to it, so every export, analysis and upload covers exactly one run.
 
 When a run ends it prints `Capture written to PATH`. If any row was lost, the next line counts them,
-`1,204 rows not saved`, with `: the disk filled up` when the disk did. The count adds the
-footer's two, the failed writes and the full write queue. A capture that stopped itself says why
-first; see "When the disk runs short".
+`1,204 rows not saved`, with `: the disk filled up` when the disk did. The count adds the footer's
+two, the failed writes and the full write queue. A capture that stopped itself says why first; see
+"When the disk runs short". The last lines give the commands to run next:
+`Export it with: wartui export`, and `Upload it with: wartui upload` when the capture holds a GPS fix
+and is no test data. Both repeat the run's `--db` and `--config` when it was given them,
+quoting a path with a space.
 
 `export` writes the [WiGLE v1.6 format](https://api.wigle.net/csvFormat.html), gzipped:
 
@@ -153,8 +154,8 @@ export, even one that would not split. `--out tonight.csv` writes `tonight.csv.g
 export writes is ever the capture itself, under `--out` or not. The export is a view over the
 capture, so it can be re-run after a decoder fix, for last week's run, or during a capture.
 
-**A large export is split**, as an upload is: past 20 MB of CSV it goes in several files of at most
-20 MB each, `wartui-2026-09-18-14-30-07-1.csv.gz`, `-2`, and so on, so each file fits both sites'
+**A large export is split**, as an upload is: past 35 MB of CSV it goes in several files of at most
+35 MB each, `wartui-2026-09-18-14-30-07-1.csv.gz`, `-2`, and so on, so each file fits both sites'
 limits for an upload by hand. Each file holds the sightings after the one before it, so a network
 heard in two files has a row in each. The files appear together once all are written, or none do. An
 export under `--out` that replaces one split differently leaves the earlier export's other files in
@@ -185,15 +186,15 @@ it, and a network only a phone heard is exported like any other. A 6 GHz row's `
 channel number and its `Frequency` its center, `37` and `6135`, as WiGLE's format defines them.
 
 A capture made with `--sim` or `--lat`/`--lon` still exports, with a warning not to submit the
-export anywhere. A sighting whose stored kind is neither Wi-Fi nor BLE is left out,
-and a note says how many. Wi-Fi sightings with zero, broadcast or multicast addresses are also left
-out and counted in a warning. They remain in the capture and count towards the upload cutoff, but not
-the totals above. Locally administered unicast Wi-Fi and BLE random addresses remain exportable.
-`export`, `analyze` and `upload` also warn about channel-zero Wi-Fi sightings, including those with
-invalid addresses: the warning counts can overlap and count sightings, not networks or rows. Channel
-zero alone does not exclude a sighting, and BLE channel zero is not counted. Advertised channels
-outside the device's channels remain exportable. Wi-Fi sightings of an `excluded-ssids` entry are left out
-too, and a note says how many; see "Config file".
+export anywhere. A sighting whose stored kind is neither Wi-Fi nor BLE is left out, and a note says
+how many. Wi-Fi sightings with zero, broadcast or multicast addresses are also left out and counted
+in a warning. They remain in the capture, but are not in the totals above. Locally administered
+unicast Wi-Fi and BLE random addresses remain exportable. `export`, `analyze` and `upload` also warn
+about channel-zero Wi-Fi sightings, including those with invalid addresses: the warning counts can
+overlap and count sightings, not networks or rows. Channel zero alone does not exclude a sighting,
+and BLE channel zero is not counted. Advertised channels outside the device's channels remain
+exportable. Wi-Fi sightings of an `excluded-ssids` entry are left out too, and a note says how many;
+see "Config file".
 
 `RCOIs` holds a Passpoint access point's roaming consortium identifiers and `MfgrId` a BLE
 advertiser's manufacturer identifier, both blank (NULL in the capture) when none was offered. A BLE
@@ -316,19 +317,22 @@ range or more, which resets the `buffer full` baseline.
 ### Uploading
 
 `upload` sends a capture to every site it has credentials for: the [WDGWars](https://wdgwars.pl)
-leaderboard and [WiGLE](https://wigle.net). `--to` names one site. It builds a CSV as `export`
-does, gzipped, into a file per site, each site's in a directory of its own in the system's temp
-directory, readable only by you. It deletes each file once it is sent or the upload ends, then the
-directory. Each site is sent the file under the capture's name, as
+leaderboard and [WiGLE](https://wigle.net). `--to` names one site. A capture is uploaded after it
+ends. One cut off by a crash or a power loss can be uploaded too.
+
+`upload` builds a CSV as `export` does, gzipped, into a file per site, each site's in a directory of
+its own in the system's temp directory, readable only by you. It deletes each file once it is sent
+or the upload ends, then the directory. Each site is sent the file under the capture's name, as
 `wartui-2026-09-18-14-30-07.csv.gz`. An upload that is killed leaves its directory,
 `wartui-2026-09-18-14-30-07.<number>.upload`, for you to remove.
 
-**A large upload is split.** Past 20 MB of CSV, each site's upload goes as several files of at most
-20 MB each, `wartui-2026-09-18-14-30-07-1.csv.gz`, `-2`, and so on, under both sites' limits. Each
+**A large upload is split.** Past 35 MB of CSV, each site's upload goes as several files of at most
+35 MB each, `wartui-2026-09-18-14-30-07-1.csv.gz`, `-2`, and so on, under both sites' limits. Each
 part is a separate upload of the sightings after the one before it, so a network heard in two parts
 has a row in each. The parts go in order, back to back, each once the site has queued the one
-before it. The first part that fails ends that site's upload, and its later parts are not sent; a
-rerun sends what they held.
+before it. The first part that fails ends that site's upload, and its later parts are not sent. The
+capture then records nothing for that site, so a rerun sends every part again, those it had queued
+included.
 
 Paste the credentials in settings (`c`), or set them under `[api-keys]` in `wartui.toml`; see
 "Config file". WDGWars takes its API key (`wdgwars`). WiGLE takes the API Name and API Token its
@@ -347,7 +351,7 @@ wartui upload --db tonight.db -y  # another capture, without asking
 | `--recapture SECONDS` | `3600`; no dedup for WiGLE  | How wide each row's window is; given, it is every site's |
 | `--config PATH`       | per-OS path                 | Where to read the settings                               |
 | `--yes`, `-y`         | off                         | Upload without asking                                    |
-| `--resend`            | off                         | Send everything, not just new                            |
+| `--resend`            | off                         | Send again to a site that was sent this capture          |
 
 It prints each site's summary under the site's name, led by the sightings and the rows they fold
 into, `812,345 sightings, 81,234 rows (deduped)`. WiGLE's reads `143,789 sightings (no dedup)`, the
@@ -368,30 +372,31 @@ The sites differ in two ways:
 Each row sent to WiGLE carries only what its own sighting heard, so a hidden network's row can have
 a blank name. A sighting with no position is left out and counted.
 
-A repeat upload sends a site only the sightings stored since its own last upload. An upload to one
-site is no cutoff for the other. Each part of a split is an upload of its own. The cutoff is the
-last sighting that upload covered, in the order
-the capture stored them, so uploading a capture that is still running loses nothing. The summary
-names the site's last upload (`previously`, with
-its job or transaction), and `--resend` sends everything again, which a decoder fix needs. `upload`
-writes the capture to record each upload, and refuses before sending if it cannot. A network heard
-within an hour on both sides of the last upload to WDGWars gets a second row, which it skips when
-scoring. A sighting with no position counts as sent once an upload has covered it.
+**Each site is sent a capture once.** Once a site has queued every part, the capture records the
+upload with its jobs or transactions, and a later `upload` skips that site:
+
+```text
+WDGWars: tonight.db was already uploaded (job 42, 2026-05-01 13:34 UTC); --resend sends it again
+```
+
+Each site has its own record, so a capture sent to one still goes to the other. `--resend` sends the
+whole capture again, which a decoder fix needs. `upload` writes the capture to record the upload, and
+refuses before sending if it cannot. An upload that is cut off or fails partway is not recorded, so
+the next one sends the whole capture.
 
 Every site with something to send is sent to, WDGWars first, whatever happened to the other. Each
-error is printed and names its site. A split upload prints each part as it goes
-(`WDGWars upload 2 of 3: sending 18 MB`). Once the site ends, it prints a line for each part
-attempted, naming its job or transaction
-(`WDGWars upload 1 of 3: job 41 queued: its import shows on wdgwars.pl`), then how many went
-(`WDGWars: 2 of 3 uploads sent`). `upload` exits non-zero when some part of a site's upload was not
-sent, and the last line names each such site (`the upload to WiGLE failed`). A rerun is safe: a
-site that queued the upload reads as everything uploaded.
+error is printed and names its site. A split upload prints each part as it goes (`WDGWars upload 2
+of 3: sending 18 MB`). Once the site ends, it prints a line for each part attempted, naming its job
+or transaction (`WDGWars upload 1 of 3: job 41 queued: its import shows on wdgwars.pl`), then how
+many went (`WDGWars: 2 of 3 uploads sent`). `upload` exits non-zero when some part of a site's
+upload was not sent, or the capture could not record it, and the last line names each such site
+(`the upload to WiGLE failed`). A rerun skips each site whose upload is recorded.
 
 #### WDGWars
 
 The site queues the file as a job and imports it later, usually after longer than anyone waits, so
 `upload` does not follow the import. Once the site has queued the job, the upload has happened, the
-capture records the job as `queued`, and `upload` prints:
+capture records the job, and `upload` prints:
 
 ```text
 uploaded; WDGWars queued it as job 42: its import shows on wdgwars.pl.
@@ -399,8 +404,7 @@ uploaded; WDGWars queued it as job 42: its import shows on wdgwars.pl.
 
 Sending the file has no time limit. A refused key (with the site's reason), a file the site calls
 too large and any other error status are reported in plain words and exit non-zero. Redirects are
-not followed. With `--log-file`, each job the site queued is logged with its rows, from `upload`
-and from `u` alike.
+not followed. With `--log-file`, each job the site queued is logged with its rows.
 
 #### WiGLE
 
@@ -414,9 +418,9 @@ uploaded; WiGLE queued it as transaction 20261122-00017. Its import carries on; 
 ```
 
 WiGLE's API names no states for an import, so `upload` does not follow it, and the capture records
-the transaction as `queued`. A warning in WiGLE's answer is printed as `WiGLE warns: …`. Sending
-the file has no time limit, and redirects are not followed. With `--log-file`, a send either site
-did not queue is logged with the site, the status and the URL.
+the transaction. A warning in WiGLE's answer is printed as `WiGLE warns: …`. Sending the file has no
+time limit, and redirects are not followed. With `--log-file`, a send either site did not queue is
+logged with the site, the status and the URL.
 
 | WiGLE answers      | What `upload` says                                                             |
 |--------------------|--------------------------------------------------------------------------------|
@@ -428,42 +432,6 @@ did not queue is logged with the site, the status and the URL.
 
 A WiGLE name without a token, or a token without a name, is refused by name
 (`WiGLE needs both an API name and an API token; …`), and WDGWars still goes.
-
-#### From the view
-
-`u` uploads the capture `run` is writing to every site with credentials in settings when `u` is
-pressed. With none, it shows `no upload credentials; paste a key in settings (c)`. It prepares
-every site (`upload: preparing…`), then shows one box:
-
-- With one site, the box is that site's summary, titled ` upload to WDGWars ` or ` upload to WiGLE `.
-- With two, it is titled ` upload `, with a compact section per site under the site's name:
-  sightings and rows, sizes and the last upload. A site with nothing new or no positioned rows gets one line saying so.
-  A site that cannot upload gets `cannot upload; see the footer`, and its reason is on the footer.
-
-`y` sends to every site with something to send (`y upload both` when there are two) and any other
-key cancels. The capture keeps running throughout. The footer follows each site on a line of its
-own, WDGWars first, and each stays until the next `u`:
-
-| Footer line                                                        | What it means                                |
-|--------------------------------------------------------------------|----------------------------------------------|
-| `upload: WDGWars sending 1.2 MB`                                   | Sending the file                             |
-| `upload: WDGWars 2/3 sending 18 MB`                                | Sending part 2 of a split upload's 3         |
-| `upload: WDGWars job 42 queued: its import shows on wdgwars.pl`    | Queued; wdgwars.pl shows the import          |
-| `upload: WiGLE sending 655 KB`                                     | Sending the file                             |
-| `upload: WiGLE queued as 20261122-00017; see wigle.net/uploads`    | Queued; `; WiGLE warns: …` follows a warning |
-| `upload: WiGLE failed: …`, `upload: WDGWars failed: …`             | Refused, or not queued                       |
-
-A split upload's last line says how its first part to fail ended, else its last, then how many
-parts went and every job or transaction, so none is lost:
-
-```text
-upload: WDGWars job 43 queued: its import shows on wdgwars.pl; 3 of 3 uploads sent; jobs 41, 42, 43
-```
-
-A second `u` while one is under way is refused. Quitting while `u` prepares stops the prepare and
-waits up to 10 s, on `upload: stopping…`, for it to delete its files. Quitting cuts off an
-upload still being sent. One a site already queued is recorded in the capture. The file being sent
-may have reached the site with no record in the capture, so its sightings may be sent twice.
 
 ### Config file
 
@@ -1338,7 +1306,6 @@ until the run ends: to change it, quit and start again.
 | `c`                    | Open config (settings)                                                       |
 | `g`                    | Show GPS diagnostics: fix and satellites                                     |
 | `p`                    | Power-cycle the selected node, after asking                                  |
-| `u`                    | Upload this capture to WDGWars and WiGLE, after asking                       |
 | `q` / `Esc` / `ctrl-c` | Quit: stop the device's scan and commit the last batch                       |
 
 ### Picking the scan
@@ -1373,9 +1340,6 @@ gps` in settings turns it back on.
 Only `c`, `p`, the waiting-for-GPS pop-up's `Enter` and opening or closing `g` reach the engine,
 and no key sets channels; the device authors every share. The scan pop-up's pick reaches no
 engine: none runs yet, and the pick is what the capture starts in.
-
-`u` asks before it sends, sends each site only what is new since its last upload, and leaves the
-capture running; see "Uploading".
 
 `p` asks before it power-cycles the selected node, and works on a node that has stopped
 heartbeating or never has. A device with no node slots refuses it, and so does

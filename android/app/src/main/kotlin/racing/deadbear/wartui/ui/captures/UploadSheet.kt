@@ -156,7 +156,7 @@ internal val NoUploadActions =
 private fun uploadPreview(stage: UploadStage) = SampleList.copy(sheet = CapturesSheet.Upload(stage))
 
 private val Dec06 = previewLine("2026-12-06 09:14")
-private val Dec07 = previewLine("2026-12-07 18:02")
+private val Dec05 = previewLine("2026-12-05 17:20")
 
 @Preview(widthDp = 360, heightDp = 800)
 @Composable
@@ -173,12 +173,25 @@ private fun UploadConfirmAllNewPreview() {
                 ticket = 4UL,
                 sites =
                     listOf(
-                        SiteSummary(Dec06, previewLine("WDGWars"), listOf(previewLine("1,204 new rows"), sent("never")), true),
-                        SiteSummary(Dec06, previewLine("WiGLE"), listOf(previewLine("1,204 new rows"), sent("never")), true),
                         SiteSummary(
-                            Dec07,
+                            Dec06,
                             previewLine("WDGWars"),
-                            listOf(previewLine("nothing new since 2026-12-07", CoreTone.WARNING)),
+                            listOf(previewLine("812,345 sightings  81,234 deduped")),
+                            true,
+                        ),
+                        SiteSummary(
+                            Dec06,
+                            previewLine("WiGLE"),
+                            listOf(
+                                previewLine("143,789 sightings  no dedup"),
+                                previewLine("in 2 uploads", CoreTone.HINT),
+                            ),
+                            true,
+                        ),
+                        SiteSummary(
+                            Dec05,
+                            previewLine("WDGWars"),
+                            listOf(previewLine("already uploaded 2026-12-07 18:40 (job 42)", CoreTone.WARNING)),
                             false,
                         ),
                     ),
@@ -191,8 +204,6 @@ private fun UploadConfirmAllNewPreview() {
         ),
     )
 }
-
-private fun sent(text: String) = previewLine("last sent $text", CoreTone.HINT)
 
 @Preview(widthDp = 360, heightDp = 800)
 @Composable
@@ -220,7 +231,7 @@ private fun UploadingPreview() {
                         previewLine("2/3 sent 18.4 MB, waiting for confirmation"),
                     ),
                     SiteProgress(Dec06, previewLine("WiGLE"), previewLine("1/2 sending 9.2 / 18.4 MB")),
-                    SiteProgress(Dec07, previewLine("WDGWars"), previewLine("waiting (9.2 MB)")),
+                    SiteProgress(Dec05, previewLine("WDGWars"), previewLine("waiting (9.2 MB)")),
                 ),
             ),
         ),
