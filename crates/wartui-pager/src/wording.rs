@@ -287,6 +287,13 @@ pub const fn source_name(kind: SourceKind, radio: SourceRadio) -> &'static str {
     }
 }
 
+/// A source whose radio is switched off.
+const SOURCE_RADIO_OFF: &str = "radio off";
+/// A source that was denied.
+const SOURCE_REFUSED: &str = "not allowed";
+/// A source on a host with no such radio.
+const SOURCE_NO_RADIO: &str = "no radio";
+
 /// A source beside the nodes: its name, then its sightings while it runs, else why it has none:
 /// `Pager Wi-Fi 1,204`, `Pager Bluetooth not allowed`.
 #[must_use]
@@ -296,12 +303,37 @@ pub fn source_line(source: &SourceRow) -> String {
         SourceState::Running => thousands(source.recorded),
         SourceState::Waiting => "waiting".to_owned(),
         SourceState::Silent => "not answering".to_owned(),
-        SourceState::RadioOff => "radio off".to_owned(),
-        SourceState::Refused => "not allowed".to_owned(),
-        SourceState::Absent => "no radio".to_owned(),
+        SourceState::RadioOff => SOURCE_RADIO_OFF.to_owned(),
+        SourceState::Refused => SOURCE_REFUSED.to_owned(),
+        SourceState::Absent => SOURCE_NO_RADIO.to_owned(),
         SourceState::Off => "off".to_owned(),
     };
     format!("{name} {state}")
+}
+
+/// What a source beside the nodes recorded in a capture that has stopped, and whether the capture
+/// ended with it kept from scanning, which the line then says: `Pager Wi-Fi 1,204 sightings`,
+/// `Pager Wi-Fi 0 sightings, not allowed`.
+#[must_use]
+pub fn source_total(source: &SourceRow) -> (String, bool) {
+    let plural = if source.recorded == 1 { "" } else { "s" };
+    let name = source_name(source.kind, source.radio);
+    let count = format!("{name} {} sighting{plural}", thousands(source.recorded));
+    let why = match source.state {
+        SourceState::RadioOff => SOURCE_RADIO_OFF,
+        SourceState::Refused => SOURCE_REFUSED,
+        SourceState::Absent => SOURCE_NO_RADIO,
+        SourceState::Running | SourceState::Waiting | SourceState::Silent | SourceState::Off => {
+            return (count, false);
+        }
+    };
+    (format!("{count}, {why}"), true)
+}
+
+/// How long a capture ran, `seconds`, as `h:mm:ss`: `0:42:17`, `100:00:00`.
+#[must_use]
+pub fn elapsed(seconds: u64) -> String {
+    format!("{}:{:02}:{:02}", seconds / 3_600, seconds / 60 % 60, seconds % 60)
 }
 
 /// Which receiver it is, after what it does: ` on device`, ` on /dev/ttyUSB0`, or nothing before a
@@ -861,6 +893,12 @@ pub const fn lock(lock: Lock) -> &'static str {
         Lock::NoSlot => "no slot",
     }
 }
+
+/// The Summary screen's title.
+pub const SUMMARY_TITLE: &str = "Capture stopped";
+
+/// The Summary screen's hint.
+pub const SUMMARY_HINT: &str = "A upload  B home";
 
 /// The Summary screen's line for a port still held after the stop.
 #[must_use]

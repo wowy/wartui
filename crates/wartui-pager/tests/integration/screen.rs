@@ -5,8 +5,8 @@ use crate::common;
 
 use crate::common::{
     BOARDS, SIZES, all_alive, capture_rows, every_pair_failure, every_pair_step, fleet_of,
-    longest_view, on_usb, over_bluetooth, paired, searching, view, with_each_fault, with_sky,
-    with_sources,
+    longest_stats, longest_view, on_usb, over_bluetooth, paired, searching, stopped_stats, view,
+    with_each_fault, with_sky, with_sources,
 };
 use pagerctl::Color;
 use wartui_app::capture::CaptureRow;
@@ -16,9 +16,10 @@ use wartui_app::settings::{
 };
 use wartui_app::view::{
     Augmentation, FixShown, HostShown, HostView, LinkView, NodeStatus, Planning, RateShown,
-    ReceiverStatus, ReceiverSummary, ScanShown, Severity, View, WifiBandTotals, approx,
+    ReceiverStatus, ReceiverSummary, ScanShown, Severity, SourceRow, View, WifiBandTotals, approx,
 };
 use wartui_core::engine::StopReason;
+use wartui_core::source::SourceState;
 use wartui_core::space::RESERVE;
 use wartui_core::store::{UploadRecord, UploadSite};
 use wartui_pager::capture::Summary;
@@ -140,17 +141,60 @@ fn label(row: SettingsRow) -> &'static str {
     }
 }
 
+/// A clean stop's summary, of a capture started with Bluetooth when `bluetooth`.
+fn stopped(bluetooth: bool) -> Summary {
+    let file = "wartui-2026-12-05-09-20-00.db";
+    Summary {
+        file: file.to_owned(),
+        path: std::path::Path::new("/root/loot/wartui").join(file),
+        stats: Some(stopped_stats(bluetooth)),
+        written: 12_345,
+        ..Summary::default()
+    }
+}
+
+/// `summary`'s screen, with no view, as the loop draws it.
+fn summarized(summary: Summary) -> Frame {
+    screen::draw(&UiState::at(Screen::Summary(summary)), None, &fonts())
+}
+
 /// A summary with every line it can show, at their longest.
 fn long_summary() -> Summary {
     Summary {
-        file: "wartui-2026-12-05-09-20-00.db".to_owned(),
+        stats: Some(longest_stats()),
         reason: Some(StopReason::LowSpace { free: RESERVE - 1 }),
         written: u64::MAX,
         dropped: u64::MAX,
         held: vec!["/dev/serial/by-path/platform-1e1c0000.xhci-usb-0:1.1:1.0".to_owned(); 3],
         failed: true,
-        left: Some(wording::ADAPTER_LEFT.to_owned()),
+        left: Some(wording::PINEAPD_BANDS_LEFT.to_owned()),
+        ..stopped(true)
     }
+}
+
+/// Summaries of every kind: clean, with each source, with every warning a stop can leave, with more
+/// than that, and with no stats.
+fn summaries() -> Vec<Summary> {
+    let with_stats = Summary { stats: Some(longest_stats()), ..stopped(true) };
+    let warned = Summary {
+        reason: Some(StopReason::LowSpace { free: RESERVE - 1 }),
+        dropped: 1_204,
+        left: Some(wording::PINEAPD_BANDS_LEFT.to_owned()),
+        held: vec!["/dev/ttyACM0".to_owned()],
+        ..with_stats.clone()
+    };
+    let longest = long_summary();
+    let bare = |summary: &Summary| Summary { stats: None, ..summary.clone() };
+    vec![
+        stopped(false),
+        stopped(true),
+        bare(&stopped(true)),
+        with_stats,
+        bare(&warned),
+        warned,
+        bare(&longest),
+        longest,
+    ]
 }
 
 /// A page of every tone, at its longest: a long line, a path with no spaces, and many lines.
@@ -253,7 +297,6 @@ fn screens(view: &View) -> Vec<Screen> {
         Screen::ConfirmStop,
         Screen::Stopping,
         Screen::StoppingUpload,
-        Screen::Summary(long_summary()),
         Screen::ReadingCaptures { cursor: 0, ticket: 1, said: Some(common::LONG_REASON.repeat(4)) },
         Screen::Captures { list: Vec::new(), cursor: 0 },
         Screen::Captures { list: capture_rows(20), cursor: 0 },
@@ -273,6 +316,7 @@ fn screens(view: &View) -> Vec<Screen> {
             at: 0,
         },
     ];
+    screens.extend(summaries().into_iter().map(Screen::Summary));
     for stage in STAGES {
         for scroll in [0, 3, usize::MAX] {
             let back = Back::Captures { list: capture_rows(2), cursor: 1 };
@@ -606,11 +650,62 @@ fn screen_shows_scan_planner_and_sightings_when_menu_is_up() {
                 wording::scan(&view.fleet.scan),
                 wording::planning(view.fleet.planning),
                 format!("wifi {} sightings", wording::thousands(view.totals.wifi_sightings)),
-                format!("ble {} sightings", wording::thousands(view.totals.bluetooth_sightings)),
             ] {
                 assert!(shown.contains(&expected.as_str()), "{board} {n}: {expected} in {shown:?}");
             }
+            let ble =
+                format!("ble {} sightings", wording::thousands(view.totals.bluetooth_sightings));
+            let shows = shown.contains(&ble.as_str());
+            assert_eq!(shows, view.scans_bluetooth, "{board} {n}: {ble} in {shown:?}");
         }
+    }
+}
+
+/// Every text with a Bluetooth count: `~637 BLE`, `ble 9 sightings` or the live map's `BT: 637`.
+fn ble_counts(frame: &Frame) -> Vec<&str> {
+    let counts =
+        |text: &&str| text.contains("BLE") || text.starts_with("ble ") || text.contains("BT:");
+    texts(frame).into_iter().filter(counts).collect()
+}
+
+#[test]
+fn screen_shows_no_bluetooth_count_when_capture_was_started_on_wifi_alone() {
+    let mut view = view(&fleet_of(14, NodeBoard::Carrier14));
+    view.scans_bluetooth = false;
+    let mut screens = vec![Screen::Fleet { selected: 0 }, Screen::Menu { cursor: 0 }];
+    screens.push(Screen::Map(Box::new(MapScreen::live(None))));
+    screens.push(Screen::Summary(stopped(false)));
+    // The flag alone decides: not the scan mode, and not what was counted.
+    for scan in [ScanShown::Wifi, ScanShown::WifiBluetooth { node: None }] {
+        view.fleet.scan = scan;
+        assert!(view.totals.unique_bluetooth > 0 && view.totals.bluetooth_sightings > 0);
+        for screen in &screens {
+            let frame = drawn(screen.clone(), &view);
+            assert_eq!(ble_counts(&frame), Vec::<&str>::new(), "{screen:?}");
+        }
+    }
+}
+
+#[test]
+fn screen_shows_zero_bluetooth_when_capture_scans_it_and_heard_none() {
+    let mut view = view(&fleet_of(14, NodeBoard::Carrier14));
+    view.totals.unique_bluetooth = 0;
+    view.totals.bluetooth_sightings = 0;
+    let mut summary = stopped(true);
+    summary.stats.as_mut().expect("stats").totals = view.totals;
+    let map = Screen::Map(Box::new(MapScreen::live(None)));
+    // Whatever the planner scans now, a pause included.
+    for scan in [ScanShown::Wifi, ScanShown::Stopped, ScanShown::WifiBluetooth { node: None }] {
+        view.fleet.scan = scan;
+        let counts = |screen: Screen| {
+            let frame = drawn(screen, &view);
+            ble_counts(&frame).into_iter().map(str::to_owned).collect::<Vec<_>>()
+        };
+        assert_eq!(counts(Screen::Fleet { selected: 0 }), ["~0 BLE"]);
+        assert_eq!(counts(Screen::Menu { cursor: 0 }), ["ble 0 sightings"]);
+        let bar = wording::map_counts(view.totals.unique_wifi, Some(0));
+        assert_eq!(counts(map.clone()), [bar]);
+        assert_eq!(counts(Screen::Summary(summary.clone())), ["~0 BLE", "ble 0 sightings"]);
     }
 }
 
@@ -1294,39 +1389,190 @@ fn screen_keeps_confirm_hint_when_notice_is_shown() {
     }
 }
 
+/// `text` as the Summary wraps it, each line.
+fn wrapped(text: &str) -> Vec<String> {
+    screen::wrap(&fonts(), &wording::ascii(text), WIDTH - 8, Fonts::SMALL)
+}
+
+/// The Summary's warnings, wrapped, in order.
+fn warnings(summary: &Summary) -> Vec<String> {
+    let mut said: Vec<String> = summary.reason.map(wording::capture_stopped).into_iter().collect();
+    if summary.failed {
+        said.push("a session task panicked: the capture may not have closed out".to_owned());
+    }
+    said.extend(summary.left.clone());
+    said.extend(summary.held.iter().map(|path| wording::held_port(path)));
+    said.iter().flat_map(|text| wrapped(text)).collect()
+}
+
 #[test]
 fn screen_shows_why_when_summary_is_of_a_capture_that_stopped_itself() {
-    // Whole, with everything else the Summary can say at its longest.
-    let shown =
-        joined(&screen::draw(&UiState::at(Screen::Summary(long_summary())), None, &fonts()));
-    assert!(shown.contains("stopped: disk nearly full, 255 MB free"), "{shown}");
+    // Whole, with everything else the Summary can say at its longest, a notice included.
+    let mut ui = UiState::at(Screen::Summary(long_summary()));
+    ui.say(common::LONG_REASON.repeat(3), None);
+    let why = "stopped: disk nearly full, 255 MB free";
+    for frame in [summarized(long_summary()), screen::draw(&ui, None, &fonts())] {
+        assert!(texts(&frame).contains(&why), "{:?}", texts(&frame));
+    }
     let full = Summary { reason: Some(StopReason::DiskFull), ..Summary::default() };
-    let shown = joined(&screen::draw(&UiState::at(Screen::Summary(full)), None, &fonts()));
+    let shown = joined(&summarized(full));
     assert!(shown.contains("stopped: disk full"), "{shown}");
 }
 
 #[test]
-fn screen_shows_counts_and_held_port_when_summary_is_up() {
-    let summary = Summary {
-        file: "wartui-2026-12-05-09-20-00.db".to_owned(),
-        reason: None,
-        written: 12_345,
-        dropped: 0,
-        held: vec!["/dev/ttyACM0".to_owned()],
-        failed: false,
-        left: Some(wording::ADAPTER_LEFT.to_owned()),
-    };
-    let shown = joined(&screen::draw(&UiState::at(Screen::Summary(summary)), None, &fonts()));
+fn screen_shows_stats_as_the_fleet_does_when_summary_is_up() {
+    let view = view(&fleet_of(14, NodeBoard::Carrier14));
+    let stats = stopped_stats(true);
+    assert_eq!(stats.totals, view.totals);
+    let fleet = drawn(Screen::Fleet { selected: 0 }, &view);
+    let frame = summarized(stopped(true));
+    let aps = format!("~{}", approx(stats.totals.unique_wifi));
+    let ble = format!("~{} BLE", approx(stats.totals.unique_bluetooth));
+    assert_eq!(text_boxes(&frame, &aps)[0].5, Fonts::BIG);
+    assert_eq!(text_boxes(&frame, &ble)[0].5, Fonts::TITLE);
+    for shown in [aps.as_str(), ble.as_str(), "unique APs", "2.4G", "5G", "6G"] {
+        assert_eq!(text_boxes(&frame, shown), text_boxes(&fleet, shown), "{shown}");
+    }
+    let totals = &stats.totals;
+    let wifi = format!("wifi {} sightings", wording::thousands(totals.wifi_sightings));
+    let ble = format!("ble {} sightings", wording::thousands(totals.bluetooth_sightings));
+    let shown = colored(&frame);
     for expected in [
         "Capture stopped",
-        "wartui-2026-12-05-09-20-00.db",
+        "time 0:42:17",
+        &wifi,
+        &ble,
         "written 12,345",
         "dropped 0",
-        "/dev/ttyACM0 has not closed",
-        wording::ADAPTER_LEFT,
-        "A captures  B home",
+        "wartui-2026-12-05-09-20-00.db",
     ] {
+        assert!(shown.contains(&(expected, palette::TEXT)), "{expected} in {shown:?}");
+        assert_eq!(text_boxes(&frame, expected)[0].5, Fonts::SMALL, "{expected}");
+    }
+    assert!(shown.contains(&("A upload  B home", palette::HINT)), "{shown:?}");
+}
+
+#[test]
+fn screen_shows_dropped_rows_as_warning_when_summary_has_some() {
+    let frame = summarized(Summary { dropped: 12, ..stopped(true) });
+    let shown = colored(&frame);
+    assert!(shown.contains(&("dropped 12", palette::WARNING)), "{shown:?}");
+}
+
+#[test]
+fn screen_shows_source_totals_when_summary_capture_had_sources() {
+    for (state, recorded, line, color) in [
+        (SourceState::Running, 1_204, "Pager Wi-Fi 1,204 sightings", palette::TEXT),
+        (SourceState::Refused, 0, "Pager Wi-Fi 0 sightings, not allowed", palette::WARNING),
+        (SourceState::RadioOff, 7, "Pager Wi-Fi 7 sightings, radio off", palette::WARNING),
+        (SourceState::Absent, 0, "Pager Wi-Fi 0 sightings, no radio", palette::WARNING),
+    ] {
+        let mut summary = stopped(false);
+        let wifi = view(&with_sources()).sources[0];
+        let stats = summary.stats.as_mut().expect("stats");
+        stats.sources = vec![SourceRow { state, recorded, ..wifi }];
+        let frame = summarized(summary);
+        assert!(colored(&frame).contains(&(line, color)), "{line} in {:?}", texts(&frame));
+    }
+}
+
+#[test]
+fn screen_shows_every_warning_under_big_count_when_stop_leaves_the_most() {
+    // Everything a stop leaves at once: what it could not give back, and the one port it held.
+    let summary = Summary {
+        reason: Some(StopReason::LowSpace { free: RESERVE - 1 }),
+        dropped: 1_204,
+        held: vec!["/dev/ttyACM0".to_owned()],
+        left: Some(wording::PINEAPD_BANDS_LEFT.to_owned()),
+        ..stopped(true)
+    };
+    let frame = summarized(summary.clone());
+    let shown = texts(&frame);
+    for line in warnings(&summary) {
+        assert!(shown.contains(&line.as_str()), "{line} in {shown:?}");
+    }
+    let aps = format!("~{}", approx(stopped_stats(true).totals.unique_wifi));
+    assert_eq!(text_boxes(&frame, &aps)[0].5, Fonts::BIG);
+    // The figures give up their lines from the last: a loss is the last to go.
+    assert!(shown.contains(&"dropped 1,204"), "{shown:?}");
+    assert!(!shown.contains(&summary.file.as_str()), "{shown:?}");
+}
+
+#[test]
+fn screen_moves_counts_into_title_when_summary_warnings_need_their_room() {
+    let summary = long_summary();
+    let frame = summarized(summary.clone());
+    let shown = texts(&frame);
+    for line in warnings(&summary) {
+        assert!(shown.contains(&line.as_str()), "{line} in {shown:?}");
+    }
+    let title = text_boxes(&frame, "Capture stopped")[0];
+    let most = approx(u64::MAX);
+    for count in [format!("~{most} unique APs"), format!("~{most} BLE")] {
+        let at = text_boxes(&frame, &count);
+        assert_eq!((at.len(), at[0].1, at[0].5), (1, title.1, Fonts::SMALL), "{shown:?}");
+    }
+    assert!(!shown.contains(&"2.4G"), "the bands go with the big count: {shown:?}");
+}
+
+#[test]
+fn screen_shows_file_and_rows_when_summary_has_no_stats() {
+    let summary = Summary {
+        stats: None,
+        failed: true,
+        held: vec!["/dev/ttyACM0".to_owned()],
+        left: Some(wording::ADAPTER_LEFT.to_owned()),
+        ..stopped(true)
+    };
+    let shown = joined(&summarized(summary.clone()));
+    for expected in ["Capture stopped", &summary.file, "written 12,345", "dropped 0"] {
         assert!(shown.contains(expected), "{expected} in {shown}");
+    }
+    for line in warnings(&summary) {
+        assert!(shown.contains(&line), "{line} in {shown}");
+    }
+    for unknown in ["~", "unique APs", "time ", "sightings", "2.4G"] {
+        assert!(!shown.contains(unknown), "{unknown} in {shown}");
+    }
+}
+
+#[test]
+fn screen_keeps_summary_lines_apart_when_any_summary_is_up() {
+    for summary in summaries() {
+        for notice in [None, Some(wording::NOT_UPLOADED), Some(wording::UPLOAD_BUSY)] {
+            let mut ui = UiState::at(Screen::Summary(summary.clone()));
+            if let Some(notice) = notice {
+                ui.say(notice.to_owned(), None);
+            }
+            let frame = screen::draw(&ui, None, &fonts());
+            let shown = texts(&frame);
+            assert!(shown.contains(&"A upload  B home"), "{shown:?}");
+            assert!(notice.is_none_or(|notice| shown.contains(&notice)), "{shown:?}");
+            let boxes: Vec<_> = frame
+                .items
+                .iter()
+                .filter_map(|item| match item {
+                    // The big digits fill part of their line, which is blank above and below.
+                    Item::Text { x, y, w, h, size, .. } if *size == Fonts::BIG => {
+                        Some((*x, *y + 16, *w, *h - 25))
+                    }
+                    Item::Text { x, y, w, h, .. } => Some((*x, *y, *w, *h)),
+                    _ => None,
+                })
+                .collect();
+            for (i, a) in boxes.iter().enumerate() {
+                for b in &boxes[i + 1..] {
+                    let apart = a.0 + a.2 <= b.0
+                        || b.0 + b.2 <= a.0
+                        || a.1 + a.3 <= b.1
+                        || b.1 + b.3 <= a.1;
+                    assert!(apart, "{a:?} over {b:?} in {shown:?}");
+                }
+            }
+            for item in &frame.items {
+                assert!(inside(item), "{item:?}");
+            }
+        }
     }
 }
 
@@ -2568,7 +2814,7 @@ fn screen_draws_counts_temperature_and_battery_in_bar_when_live_map_has_bluetoot
 fn screen_draws_ap_count_without_bluetooth_when_live_map_has_wifi_capture() {
     let mut view = drive_stats();
     view.fleet.scan = ScanShown::Wifi;
-    view.totals.unique_bluetooth = 0;
+    view.scans_bluetooth = false;
     let frame = live_with_stats(&live_map(12, &[]), &view);
     let texts = texts(&frame);
     assert!(texts.contains(&format!("APs: {}", approx(4_812)).as_str()), "{texts:?}");

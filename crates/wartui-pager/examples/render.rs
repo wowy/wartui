@@ -17,8 +17,9 @@ use std::time::Duration;
 use common::streets::{real_middle, real_read, real_tiles, streets_read};
 use common::{
     DRIVE_END, POISON, TERRITORIES_FETCHED, all_alive, capture_rows, dense_cells, drive, fleet_of,
-    longest_view, on_usb, over_bluetooth, overlay_read, parked, searching, territory_cells, view,
-    with_each_fault, with_sky, with_sources, write_territories,
+    longest_stats, longest_view, on_usb, over_bluetooth, overlay_read, parked, searching,
+    stopped_stats, territory_cells, view, with_each_fault, with_sky, with_sources,
+    write_territories,
 };
 use pagerctl::{Config, FakeBackend, Pager};
 use wartui_app::capture::Deleted;
@@ -31,9 +32,10 @@ use wartui_app::settings::{
 };
 use wartui_app::territory::FetchError;
 use wartui_app::upload::{SendError, SiteError};
-use wartui_app::view::{RateShown, ReceiverStatus, ReceiverSummary, View};
+use wartui_app::view::{CaptureStats, RateShown, ReceiverStatus, ReceiverSummary, SourceRow, View};
 use wartui_bridge::{DisconnectCause, TransportError, reasons};
 use wartui_core::engine::StopReason;
+use wartui_core::source::SourceState;
 use wartui_core::store::{UploadRecord, UploadSite};
 use wartui_core::trail::TrailPoint;
 use wartui_pager::capture::Summary;
@@ -67,6 +69,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let all_ok = view(&all_alive(14, NodeBoard::Carrier14));
     let mut stopped = all_ok.clone();
     stopped.fleet.scan = wartui_app::view::ScanShown::Stopped;
+    // The fleet's counts on a capture started without Bluetooth, and with it before any is heard.
+    let mut wifi_fleet = fleet_of(14, NodeBoard::Carrier14);
+    wifi_fleet.scans_bluetooth = false;
+    wifi_fleet.scan = Some(wartui_proto::fleet::ScanMode::Wifi);
+    let wifi_fleet = view(&wifi_fleet);
+    let mut none_heard = fleet.clone();
+    none_heard.totals.unique_bluetooth = 0;
+    none_heard.totals.bluetooth_sightings = 0;
     let bare = view(&fleet_of(7, NodeBoard::NoCarrier));
     let one = view(&fleet_of(1, NodeBoard::Carrier14));
     let empty = view(&fleet_of(0, NodeBoard::Carrier14));
@@ -175,30 +185,60 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     unsaved_applied.say_in(unsaved_said, Some(fleet.now_ms), Tone::Warning);
     let mut busy = settings(PagerScreen::Normal, 0);
     busy.say(wording::ENGINE_BUSY.to_owned(), Some(fleet.now_ms));
-    let summary = UiState::at(Screen::Summary(Summary {
-        file: "wartui-2026-12-05-09-20-00.db".to_owned(),
-        reason: None,
+    let file = "wartui-2026-12-05-09-20-00.db";
+    let summed = |bluetooth| Summary {
+        file: file.to_owned(),
+        path: PathBuf::from("/root/loot/wartui").join(file),
+        stats: Some(stopped_stats(bluetooth)),
         written: 123_456,
-        dropped: 12,
-        held: vec!["/dev/ttyACM0".to_owned()],
-        failed: false,
-        left: None,
-    }));
-    // Every line the Summary can show beside the reason but a panic's, which comes without one.
-    let summary_space = UiState::at(Screen::Summary(Summary {
-        file: "wartui-2026-12-05-09-20-00.db".to_owned(),
+        ..Summary::default()
+    };
+    let at_summary = |summary| UiState::at(Screen::Summary(summary));
+    // With the Pager's Wi-Fi beside the nodes, recording, then not allowed.
+    let mut with_wifi = summed(true);
+    let mut refused_wifi = summed(false);
+    for (summary, state, recorded) in [
+        (&mut with_wifi, SourceState::Running, 1_204),
+        (&mut refused_wifi, SourceState::Refused, 0),
+    ] {
+        let wifi = SourceRow { state, recorded, ..sources.sources[0] };
+        summary.stats = summary.stats.take().map(|s| CaptureStats { sources: vec![wifi], ..s });
+    }
+    let mut none_summed = summed(true);
+    if let Some(stats) = &mut none_summed.stats {
+        stats.totals.unique_bluetooth = 0;
+        stats.totals.bluetooth_sightings = 0;
+    }
+    // Every line a stop can leave beside the figures, at its longest.
+    let summary_space = Summary {
         reason: Some(StopReason::LowSpace { free: 254 << 20 }),
-        written: 123_456,
         dropped: 1_204,
+        left: Some(wording::PINEAPD_BANDS_LEFT.to_owned()),
         held: vec!["/dev/ttyACM0".to_owned()],
-        ..Summary::default()
-    }));
-    let summary_left = UiState::at(Screen::Summary(Summary {
-        file: "wartui-2026-12-05-09-20-00.db".to_owned(),
-        written: 123_456,
-        left: Some(wording::ADAPTER_LEFT.to_owned()),
-        ..Summary::default()
-    }));
+        ..with_wifi.clone()
+    };
+    // More than a stop leaves: the counts give the warnings their room.
+    let summary_longest = Summary {
+        failed: true,
+        written: u64::MAX,
+        dropped: u64::MAX,
+        stats: Some(longest_stats()),
+        held: vec!["/dev/serial/by-path/platform-1e1c0000.xhci-usb-0:1.1:1.0".to_owned(); 3],
+        ..summary_space.clone()
+    };
+    let summary_left =
+        Summary { left: Some(wording::ADAPTER_LEFT.to_owned()), dropped: 12, ..summed(true) };
+    let summary_panicked = Summary {
+        failed: true,
+        stats: None,
+        written: 0,
+        held: vec!["/dev/ttyACM0".to_owned()],
+        ..summed(true)
+    };
+    let mut summary_not_uploaded = at_summary(with_wifi.clone());
+    summary_not_uploaded.say(wording::NOT_UPLOADED.to_owned(), None);
+    let mut summary_upload_busy = at_summary(with_wifi.clone());
+    summary_upload_busy.say_in(wording::UPLOAD_BUSY.to_owned(), None, Tone::Warning);
     let bluetooth = |screen, notice: Option<&str>| {
         let mut ui = UiState::at(screen);
         ui.link = Link::Bluetooth;
@@ -401,6 +441,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("fleet-gps-usb-searching", UiState::at(Screen::Fleet { selected: 0 }), Some(&usb_looks)),
         ("fleet-gps-failed", UiState::at(Screen::Fleet { selected: 0 }), Some(&gps_failed)),
         ("fleet-notice", noticed, Some(&fleet)),
+        ("fleet-wifi-only", UiState::at(Screen::Fleet { selected: 0 }), Some(&wifi_fleet)),
+        ("fleet-no-ble-heard", UiState::at(Screen::Fleet { selected: 0 }), Some(&none_heard)),
         ("node-rebooted", UiState::at(Screen::Node { index: 2 }), Some(&fleet)),
         ("node-pending", UiState::at(Screen::Node { index: 1 }), Some(&fleet)),
         ("node-needs-update", UiState::at(Screen::Node { index: 9 }), Some(&fleet)),
@@ -411,6 +453,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("menu-applied", applied, Some(&fleet)),
         ("menu-applied-wardrive-esp", esp_applied, Some(&fleet)),
         ("menu-unsaved", unsaved_applied, Some(&fleet)),
+        ("menu-wifi-only", UiState::at(Screen::Menu { cursor: 0 }), Some(&wifi_fleet)),
         ("menu-sources", UiState::at(Screen::Menu { cursor: 0 }), Some(&sources)),
         ("menu-sources-longest", UiState::at(Screen::Menu { cursor: 0 }), Some(&sources_longest)),
         ("settings", settings(PagerScreen::Normal, 0), Some(&fleet)),
@@ -439,9 +482,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("stop-confirm", UiState::at(Screen::ConfirmStop), Some(&fleet)),
         ("stopping", UiState::at(Screen::Stopping), Some(&fleet)),
         ("stopping-upload", UiState::at(Screen::StoppingUpload), None),
-        ("summary", summary, None),
-        ("summary-space", summary_space, None),
-        ("summary-left", summary_left, None),
+        ("summary", at_summary(summed(true)), None),
+        ("summary-wifi-only", at_summary(summed(false)), None),
+        ("summary-no-ble-heard", at_summary(none_summed), None),
+        ("summary-source", at_summary(with_wifi), None),
+        ("summary-source-refused", at_summary(refused_wifi), None),
+        ("summary-space", at_summary(summary_space), None),
+        ("summary-left", at_summary(summary_left), None),
+        ("summary-longest", at_summary(summary_longest), None),
+        ("summary-panicked", at_summary(summary_panicked), None),
+        ("summary-not-uploaded", summary_not_uploaded, None),
+        ("summary-upload-busy", summary_upload_busy, None),
         ("captures-reading", UiState::at(reading), None),
         ("captures-empty", UiState::at(Screen::Captures { list: Vec::new(), cursor: 0 }), None),
         (
@@ -785,8 +836,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     stats.host = wartui_app::view::HostView { battery_pct: Some(72), temp_mc: Some(41_000) };
     let mut wifi_only = stats.clone();
     wifi_only.fleet.scan = wartui_app::view::ScanShown::Wifi;
+    wifi_only.scans_bluetooth = false;
     let stats_maps = [
         ("map-live-stats", live(12, &[]), &stats, true),
+        ("map-live-stats-wifi-only", live(12, &[]), &wifi_only, true),
         ("map-live-stats-wifi-only-moved", live(12, &[Pan::Left, Pan::Up]), &wifi_only, false),
     ];
     for (name, map, shown, layers) in stats_maps {

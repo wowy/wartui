@@ -187,7 +187,8 @@ pub(super) fn busy() -> Snapshot {
         // What a device with none stored reports.
         planner: Some(PlanSettings::DEFAULT),
         scan: Some(ScanMode::Wifi),
-        scans_bluetooth: false,
+        // Started with Bluetooth, so its Bluetooth totals show.
+        scans_bluetooth: true,
         ble_slot: None,
         wardrive_esp: Some(false),
         // What a device with none stored reports.

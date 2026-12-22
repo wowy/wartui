@@ -5,6 +5,7 @@ use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use pagerctl::Buttons;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use wartui_app::settings::ApiKeys;
 use wartui_app::upload::Endpoints;
@@ -13,7 +14,8 @@ use wartui_app::upload::testing::{
 };
 use wartui_core::record::Record;
 use wartui_core::store::{Connection, UploadSite};
-use wartui_pager::ui::{Page, PageStage, Tone};
+use wartui_pager::capture::Summary;
+use wartui_pager::ui::{Effect, Page, PageStage, Screen, Target, Tone, UiState};
 use wartui_pager::upload::{Report, Reported, Request, Upload};
 
 /// A local server for a site the test should never reach.
@@ -248,6 +250,49 @@ fn upload_holds_next_capture_when_earlier_one_is_sending() {
     assert!(has(&ended, "WDGWars job 42 queued"), "{ended:?}");
     assert!(has(&ended, "WDGWars job 43 queued"), "{ended:?}");
     server.join().unwrap();
+}
+
+#[test]
+fn upload_keeps_sending_and_summary_says_wait_when_a_is_pressed_on_summary() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = dated_capture(tmp.path(), "2026-05-01-18-00-00", two_rows(), false);
+    // The running capture's own upload, prepared before it stopped, its answer held.
+    let (base, held, server) =
+        serve_sequence_held(&[("202 Accepted", r#"{"ok":true,"job_id":42}"#)], 0);
+    let (mut upload, mut rx) = upload(&base, NOWHERE);
+    upload.start(single(db.clone(), keys("secret", "", "")));
+    pump_until(&mut upload, &mut rx, 10, at(PageStage::Confirm));
+    upload.send();
+    held.arrived.recv_timeout(Duration::from_secs(10)).unwrap();
+
+    // The capture stops, which drops an upload only when it is not sending yet.
+    upload.cancel();
+    let summary = Summary { path: db.clone(), written: 2, ..Summary::default() };
+    let mut ui = UiState::at(Screen::Summary(summary.clone()));
+    // However often A is pressed, the Summary stays, and the send goes on.
+    for _ in 0..2 {
+        assert_eq!(ui.on_button(Buttons::A, None), Effect::Upload(Target::Capture(db.clone())));
+        assert!(upload.under_way());
+        ui.upload_busy(upload.page());
+        assert_eq!(ui.screen, Screen::Summary(summary.clone()));
+        let wait = "another upload is still sending; press A once it ends";
+        assert_eq!(ui.notice_in(None), Some((wait, Tone::Warning)));
+        assert_eq!(upload.page().stage, PageStage::Sending);
+    }
+
+    drop(held.release);
+    let finished = pump_until(&mut upload, &mut rx, 10, at(PageStage::Ended));
+    let Some(Reported::Finished { failed, unsent }) = finished else { panic!("{finished:?}") };
+    assert!(unsent.is_empty(), "nothing stopped it: {unsent:?}");
+    ui.upload_ended(&failed, &unsent, None);
+    assert_eq!(ui.screen, Screen::Summary(summary));
+    assert_eq!(ui.notice(None), Some("upload finished"));
+    server.join().unwrap();
+
+    // A now asks for the Summary's capture, with nothing in its way.
+    assert_eq!(ui.on_button(Buttons::A, None), Effect::Upload(Target::Capture(db)));
+    assert!(!upload.under_way());
+    assert!(matches!(ui.screen, Screen::Upload { .. }), "{:?}", ui.screen);
 }
 
 #[test]

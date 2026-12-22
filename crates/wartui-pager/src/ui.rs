@@ -43,7 +43,7 @@
 //! | Stop confirm | stop | the capture menu |
 //! | Stopping | nothing | nothing |
 //! | Stopping the upload | nothing | nothing |
-//! | Summary | open the captures | Home |
+//! | Summary | upload this capture; with an upload still sending, say so | Home |
 //! | Reading the captures | nothing | Home, the read dropped |
 //! | Captures | row 0: upload every capture's new rows; rows 1 to 3: a delete; else the capture's actions | Home |
 //! | Captures "Delete DBs" | ask to delete every capture; with none, say so | Home |
@@ -55,15 +55,18 @@
 //! | Upload, working | nothing | cancel it, and back |
 //! | Upload, confirm | send | cancel it, back, saying `not uploaded` |
 //! | Upload, sending | nothing | back; the upload stops after the capture it is on |
-//! | Upload, ended | back, the captures reread | back, the captures reread |
+//! | Upload, ended | back, the captures reread when it was asked from them | as A |
 //! | Exporting | nothing | nothing |
 //! | Exported | the captures, on the same row | the captures, on the same row |
 //!
-//! "Back" is where the upload was asked from: the captures list, or the capture menu's
-//! upload item. A press that asks the loop for work ([`Effect::Upload`], [`Effect::Export`],
-//! [`Effect::OpenCaptures`], [`Effect::Delete`]) leaves the screen for the loop to fill:
-//! [`UiState::read_captures`], [`UiState::upload_page`] and [`UiState::exported`]. An upload's
-//! screen is up from the press, so the loop only replaces its page.
+//! "Back" is where the upload was asked from: the captures list, the capture menu's upload item, or
+//! the Summary, as it was ([`Back`]). A press that asks the loop for work ([`Effect::Upload`],
+//! [`Effect::Export`], [`Effect::OpenCaptures`], [`Effect::Delete`]) leaves the screen for the loop
+//! to fill: [`UiState::read_captures`], [`UiState::upload_page`] and [`UiState::exported`]. An
+//! upload's screen is up from the press, so the loop only replaces its page. With an upload already
+//! under way that page is the other upload's, except from the Summary, which comes back saying to
+//! wait ([`UiState::upload_busy`]): an upload prepared before the capture stopped lacks its last
+//! rows, and its page would read as the whole capture sent.
 //!
 //! **The captures are read off the loop** (`crate::captures::spawn_read`). Opening them, and a
 //! delete once done, puts the reading screen up at once ([`Screen::ReadingCaptures`]), and the list
@@ -176,9 +179,11 @@
 //!
 //! **A notice is said once and fades.** It takes a capture screen's bottom line for
 //! [`NOTICE_MS`] by the view's clock, or until another replaces it. One said with no view, on Home
-//! or Connecting, stays until replaced. On Captures and a capture's actions, A or B clears it,
-//! since either leaves the screen; moving the cursor does not, so `upload: WiGLE failed` stays to
-//! be read.
+//! or Connecting, stays until replaced. A capture's stop drops what the capture screens said
+//! ([`UiState::stopped`]), so a notice on the Summary is an upload's, `not uploaded`, one
+//! still sending or how one ended, and A or B clears it. On Captures and a capture's actions, A or
+//! B clears it, since either leaves the screen; moving the cursor does not, so `upload: WiGLE
+//! failed` stays to be read.
 //!
 //! **A delete asks first, and its cursor starts on the lesser delete.** A capture with an export
 //! asks whether the export goes too, on "Delete DB only", so a quick A never takes it. The two
@@ -321,7 +326,7 @@ pub enum Screen {
     /// Exit waits for a canceled prepare to delete what it built: the loop no longer reads the
     /// buttons.
     StoppingUpload,
-    /// What the stopped capture wrote.
+    /// What the stopped capture counted and wrote.
     Summary(Summary),
     /// The captures are being read, to show them ([`UiState::read_captures`]).
     ReadingCaptures {
@@ -597,6 +602,8 @@ pub enum Back {
     },
     /// The capture menu, on its upload item.
     Menu,
+    /// The stopped capture's Summary, whose capture it uploads.
+    Summary(Box<Summary>),
 }
 
 impl Back {
@@ -605,6 +612,7 @@ impl Back {
         match self {
             Self::Captures { list, cursor } => Screen::Captures { list, cursor },
             Self::Menu => Screen::Menu { cursor: MENU_UPLOAD },
+            Self::Summary(summary) => Screen::Summary(*summary),
         }
     }
 }
@@ -1060,6 +1068,13 @@ impl UiState {
         self.screen = Screen::Fleet { selected: 0 };
     }
 
+    /// The capture stopped: its Summary, with nothing said, since a notice said on a capture
+    /// screen is over with the capture.
+    pub fn stopped(&mut self, summary: Summary) {
+        self.notice = None;
+        self.screen = Screen::Summary(summary);
+    }
+
     /// The capture did not start, and why.
     pub fn refused(&mut self, why: String) {
         self.screen = Screen::Refused { why };
@@ -1208,6 +1223,18 @@ impl UiState {
         }
     }
 
+    /// An upload was asked while another is under way, whose page is `page`: show that page, or
+    /// from the Summary, return there saying to wait (the module's `//!`).
+    pub fn upload_busy(&mut self, page: Page) {
+        if matches!(self.screen, Screen::Upload { back: Back::Summary(_), .. }) {
+            self.leave_upload(Effect::Redraw);
+            // The Summary has no view, so no clock.
+            self.say_in(wording::UPLOAD_BUSY.to_owned(), None, Tone::Warning);
+        } else {
+            self.upload_page(page);
+        }
+    }
+
     /// The export of the capture on the Exported screen has ended: show `page`, from its top.
     /// Nothing when that screen is not up.
     pub fn exported(&mut self, page: Page) {
@@ -1287,7 +1314,13 @@ impl UiState {
                 self.home(None);
                 return Effect::Home;
             }
-            (Screen::Summary(_), Buttons::A) => return Effect::OpenCaptures { cursor: 0 },
+            (Screen::Summary(summary), Buttons::A) => {
+                let path = summary.path.clone();
+                let back = Back::Summary(Box::new(std::mem::take(summary)));
+                self.notice = None;
+                self.screen = upload_screen(back);
+                return Effect::Upload(Target::Capture(path));
+            }
             // What a delete did, or an upload's end, still reaches Home.
             (Screen::ReadingCaptures { said, .. }, Buttons::B) => {
                 let said = said.take();

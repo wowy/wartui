@@ -19,13 +19,27 @@
 //! are ok and names each that is not, worst first, in the TUI's words, after a stopped scan or a
 //! stalled planner. The figures a glance does not need, the scan and the planner while they run,
 //! and the sightings, are on the capture menu.
+//!
+//! **A capture started without Bluetooth shows no Bluetooth count**, on any screen, and one started
+//! with it shows a zero when it has heard nothing. `View::scans_bluetooth` and
+//! `CaptureStats::scans_bluetooth` say which, never the scan mode, which reads stopped during a
+//! pause and Wi-Fi alone while a source on the Pager has the Bluetooth.
+//!
+//! **The Summary keeps the count big and never cuts a warning for a figure.** It has the fleet
+//! screen's counts, then the warnings, then the figures, the one missed most first: the rows
+//! written and dropped, since a dropped row is a loss, the time and the sightings, each source, the
+//! file. The warnings are laid out first and the figures take the lines left, the last going first.
+//! Warnings that do not fit under the big count take its room, the bands' with it, since they share
+//! its rows, and the counts move up into the title line. Why the capture stopped itself is the
+//! first warning, so it always shows whole.
 
 use pagerctl::Color;
 use wartui_app::capture::CaptureRow;
 use wartui_app::settings::form::Form;
 use wartui_app::settings::{Link, PagerKeepRadius, PagerSavedStreets, PagerScreen, PagerWifiMode};
 use wartui_app::view::{
-    NodeRow, Planning, RateShown, ReceiverSummary, ScanShown, Severity, ShareShown, View, approx,
+    CaptureStats, NodeRow, Planning, RateShown, ReceiverSummary, ScanShown, Severity, ShareShown,
+    Totals, View, WifiBandTotals, approx,
 };
 use wartui_core::source::SourceState;
 use wartui_proto::bus::BUSES;
@@ -233,7 +247,7 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
                 Fonts::BODY,
             );
         }
-        (Screen::Summary(summary), _) => summary_screen(&mut canvas, summary),
+        (Screen::Summary(summary), _) => summary_screen(&mut canvas, summary, notice),
         (Screen::ReadingCaptures { .. }, _) => {
             let (title, body) = (wording::CAPTURES_TITLE, wording::CAPTURES_READING);
             message(&mut canvas, title, body, palette::TEXT, wording::CAPTURES_READING_HINT);
@@ -565,6 +579,14 @@ fn items_at(
     }
 }
 
+/// `totals`' sightings, a line each: Wi-Fi's, then Bluetooth's on a capture that scans `bluetooth`.
+fn sightings(totals: &Totals, bluetooth: bool) -> impl Iterator<Item = String> {
+    let line = |radio: &str, n: u64| format!("{radio} {} sightings", wording::thousands(n));
+    let wifi = line("wifi", totals.wifi_sightings);
+    let ble = bluetooth.then(|| line("ble", totals.bluetooth_sightings));
+    std::iter::once(wifi).chain(ble)
+}
+
 /// Where the capture menu's right-hand column starts.
 const FIGURES_X: i32 = WIDTH / 2;
 
@@ -577,15 +599,8 @@ fn figures(canvas: &mut Canvas<'_>, view: &View) {
         (wording::link(view), link_color(view)),
         (wording::scan(&view.fleet.scan), scan_color(&view.fleet.scan)),
         (wording::planning(view.fleet.planning), planning_color(view.fleet.planning)),
-        (
-            format!("wifi {} sightings", wording::thousands(view.totals.wifi_sightings)),
-            palette::TEXT,
-        ),
-        (
-            format!("ble {} sightings", wording::thousands(view.totals.bluetooth_sightings)),
-            palette::TEXT,
-        ),
     ];
+    rows.extend(sightings(&view.totals, view.scans_bluetooth).map(|text| (text, palette::TEXT)));
     rows.extend(
         view.sources
             .iter()
@@ -877,44 +892,94 @@ fn connecting(canvas: &mut Canvas<'_>, link: Link, notice: Option<&str>) {
     canvas.hint("B cancel");
 }
 
-/// Summary: the file, what it holds, why the capture ended itself, and anything left to do.
-fn summary_screen(canvas: &mut Canvas<'_>, summary: &Summary) {
-    let mut y = canvas.title("Capture stopped") + 4;
-    let body = canvas.fonts.line(Fonts::BODY);
-    let dropped = if summary.dropped > 0 { palette::WARNING } else { palette::TEXT };
-    let rows = [
-        (summary.file.clone(), palette::TEXT),
-        (format!("written {}", wording::thousands(summary.written)), palette::TEXT),
-        (format!("dropped {}", wording::thousands(summary.dropped)), dropped),
-    ];
-    for (text, color) in &rows {
-        canvas.text(MARGIN + 4, y, WIDTH - 2 * MARGIN - 4, text, *color, Fonts::BODY);
-        y += body;
+/// Summary: what the capture counted, as the fleet screen shows it, anything the operator should
+/// know, then its other figures, as many as fit (the module's `//!`). With no stats, a panic's,
+/// the figures are the rows and the file alone.
+fn summary_screen(canvas: &mut Canvas<'_>, summary: &Summary, notice: Option<&str>) {
+    let small = canvas.fonts.line(Fonts::SMALL);
+    // The notice takes the line above the hint, and `above_hint` its gap.
+    let floor = HEIGHT - small - if notice.is_some() { small + 5 } else { 3 };
+    let warnings = summary_warnings(canvas.fonts, summary);
+    let warned = small * i32::try_from(warnings.len()).unwrap_or(i32::MAX / small);
+    let rule = 2 + small;
+    let mut title = vec![(wording::SUMMARY_TITLE.to_owned(), palette::TEXT)];
+    let mut y = rule + 3;
+    if let Some(stats) = &summary.stats {
+        let under = counts_bottom(canvas.fonts, rule) + 3;
+        if under + warned <= floor {
+            unique_counts(canvas, &stats.totals, stats.scans_bluetooth, rule);
+            y = under;
+        } else {
+            let aps = format!("~{} {UNIQUE_APS}", approx(stats.totals.unique_wifi));
+            title.push((aps, palette::TEXT));
+            title.extend(stats.scans_bluetooth.then(|| (ble_count(&stats.totals), palette::TEXT)));
+        }
     }
-    let mut after: Vec<(String, Color)> = Vec::new();
+    canvas.row(1, WIDTH - MARGIN, &title, Fonts::SMALL);
+    canvas.rule(rule);
+    for (text, color) in &warnings {
+        if y + small > floor {
+            break;
+        }
+        canvas.text(MARGIN, y, WIDTH - 2 * MARGIN, text, *color, Fonts::SMALL);
+        y += small;
+    }
+    // With no counts to draw there is room for the figures at body size.
+    let size = if summary.stats.is_some() { Fonts::SMALL } else { Fonts::BODY };
+    let line = canvas.fonts.line(size);
+    for figures in summary_figures(summary) {
+        if y + line > floor {
+            break;
+        }
+        canvas.row(y, WIDTH - MARGIN, &figures, size);
+        y += line;
+    }
+    canvas.hint(wording::SUMMARY_HINT);
+    above_hint(canvas, notice, 1);
+}
+
+/// The Summary's warnings, wrapped in small lines: why the capture stopped itself, a panic, what
+/// may not be back, and each port still held.
+fn summary_warnings(fonts: &Fonts, summary: &Summary) -> Vec<(String, Color)> {
+    let mut said: Vec<(String, Color)> = Vec::new();
     // First, since the last lines are the ones a full screen leaves out.
-    after.extend(summary.reason.map(|reason| (wording::capture_stopped(reason), palette::WARNING)));
+    said.extend(summary.reason.map(|reason| (wording::capture_stopped(reason), palette::WARNING)));
     if summary.failed {
-        after.push((
+        said.push((
             "a session task panicked: the capture may not have closed out".to_owned(),
             palette::FAULT,
         ));
     }
-    after.extend(summary.left.iter().map(|left| (left.clone(), palette::WARNING)));
-    after.extend(summary.held.iter().map(|path| (wording::held_port(path), palette::WARNING)));
-    let small = canvas.fonts.line(Fonts::SMALL);
-    let bottom = HEIGHT - small - 3;
-    y += 4;
-    'lines: for (text, color) in &after {
-        for line in wrap(canvas.fonts, text, WIDTH - 2 * MARGIN - 4, Fonts::SMALL) {
-            if y + small > bottom {
-                break 'lines;
-            }
-            canvas.text(MARGIN + 4, y, WIDTH, &line, *color, Fonts::SMALL);
-            y += small;
-        }
+    said.extend(summary.left.iter().map(|left| (left.clone(), palette::WARNING)));
+    said.extend(summary.held.iter().map(|path| (wording::held_port(path), palette::WARNING)));
+    said.iter()
+        .flat_map(|(text, color)| {
+            let lines = wrap(fonts, &wording::ascii(text), WIDTH - 2 * MARGIN, Fonts::SMALL);
+            lines.into_iter().map(|line| (line, *color))
+        })
+        .collect()
+}
+
+/// The Summary's figures, a row each, the first the last to go when room runs out (the module's
+/// `//!`).
+fn summary_figures(summary: &Summary) -> Vec<Vec<(String, Color)>> {
+    let dropped = if summary.dropped > 0 { palette::WARNING } else { palette::TEXT };
+    let mut rows = vec![vec![
+        (format!("written {}", wording::thousands(summary.written)), palette::TEXT),
+        (format!("dropped {}", wording::thousands(summary.dropped)), dropped),
+    ]];
+    if let Some(stats) = &summary.stats {
+        let CaptureStats { elapsed_s, totals, scans_bluetooth, .. } = stats;
+        let time = format!("time {}", wording::elapsed(*elapsed_s));
+        let figures = std::iter::once(time).chain(sightings(totals, *scans_bluetooth));
+        rows.push(figures.map(|text| (text, palette::TEXT)).collect());
     }
-    canvas.hint("A captures  B home");
+    rows.extend(summary.stats.iter().flat_map(|stats| &stats.sources).map(|source| {
+        let (line, kept_out) = wording::source_total(source);
+        vec![(line, if kept_out { palette::WARNING } else { palette::TEXT })]
+    }));
+    rows.push(vec![(summary.file.clone(), palette::TEXT)]);
+    rows
 }
 
 /// Captures: "Upload all new" and the three deletes, then two lines a capture, the cursor's row
@@ -1366,12 +1431,40 @@ const BLE_DROP: i32 = 44;
 /// Where the strip starts, from the end of the big count's line, which is blank below the digits.
 const STRIP_DROP: i32 = -9;
 
+/// Where the big counts drawn under the header's `rule` end.
+fn counts_bottom(fonts: &Fonts, rule: i32) -> i32 {
+    rule + COUNTS_DROP + fonts.line(Fonts::BIG) + STRIP_DROP
+}
+
+/// `totals`' unique AP count, big, under the header's `rule`, the Bluetooth count beside it on a
+/// capture that scans `bluetooth`, and the Wi-Fi band estimates at the right edge, all above
+/// [`counts_bottom`]. The fleet's and the Summary's.
+fn unique_counts(canvas: &mut Canvas<'_>, totals: &Totals, bluetooth: bool, rule: i32) {
+    let y = rule + COUNTS_DROP;
+    let wifi = format!("~{}", approx(totals.unique_wifi));
+    let wifi_w = canvas.text(MARGIN, y, WIDTH - 2 * MARGIN, &wifi, palette::TEXT, Fonts::BIG);
+    let label_x = MARGIN + wifi_w + canvas.fonts.width("  ", Fonts::SMALL);
+    let room = WIDTH - MARGIN - label_x;
+    canvas.text(label_x, y + APS_DROP, room, UNIQUE_APS, palette::HINT, Fonts::SMALL);
+    if bluetooth {
+        let ble = ble_count(totals);
+        canvas.text(label_x, y + BLE_DROP, room, &ble, palette::TEXT, Fonts::TITLE);
+    }
+    band_stack(canvas, &totals.wifi_by_band, counts_bottom(canvas.fonts, rule));
+}
+
+/// The unique AP count's label.
+const UNIQUE_APS: &str = "unique APs";
+
+/// The unique Bluetooth count: `~637 BLE`.
+fn ble_count(totals: &Totals) -> String {
+    format!("~{} BLE", approx(totals.unique_bluetooth))
+}
+
 /// The fleet: a header line, the link line on the left and the host's temperature and battery on
-/// the right; the unique AP count, big, and the Bluetooth count beside it; the Wi-Fi band
-/// estimates, small, at the right edge just above the strip; a strip of a cell per slot; the
-/// problem line; and the notice, or else the most urgent fault, or else the first note.
-/// While the scan waits for a fix, a box under the header says so. A host reading that is not
-/// known draws nothing.
+/// the right; the unique counts ([`unique_counts`]); a strip of a cell per slot; the problem line;
+/// and the notice, or else the most urgent fault, or else the first note. While the scan waits for a
+/// fix, a box under the header says so. A host reading that is not known draws nothing.
 fn fleet(canvas: &mut Canvas<'_>, view: &View, selected: Option<u8>, notice: Option<&str>) {
     let (small, body) = (canvas.fonts.line(Fonts::SMALL), canvas.fonts.line(Fonts::BODY));
 
@@ -1392,18 +1485,8 @@ fn fleet(canvas: &mut Canvas<'_>, view: &View, selected: Option<u8>, notice: Opt
     let rule = 2 + small;
     canvas.rule(rule);
 
-    let counts_y = rule + COUNTS_DROP;
-    let wifi = format!("~{}", approx(view.totals.unique_wifi));
-    let wifi_w =
-        canvas.text(MARGIN, counts_y, WIDTH - 2 * MARGIN, &wifi, palette::TEXT, Fonts::BIG);
-    let label_x = MARGIN + wifi_w + canvas.fonts.width("  ", Fonts::SMALL);
-    let room = WIDTH - MARGIN - label_x;
-    canvas.text(label_x, counts_y + APS_DROP, room, "unique APs", palette::HINT, Fonts::SMALL);
-    let ble = format!("~{} BLE", approx(view.totals.unique_bluetooth));
-    canvas.text(label_x, counts_y + BLE_DROP, room, &ble, palette::TEXT, Fonts::TITLE);
-
-    let strip = counts_y + canvas.fonts.line(Fonts::BIG) + STRIP_DROP;
-    band_stack(canvas, view, strip);
+    let strip = counts_bottom(canvas.fonts, rule);
+    unique_counts(canvas, &view.totals, view.scans_bluetooth, rule);
     let left = (WIDTH - CELL_PITCH * i32::from(GRID_COLUMNS)) / 2;
     for slot in 0..BUSES * GRID_COLUMNS {
         let (row, col) = (i32::from(slot / GRID_COLUMNS), i32::from(slot % GRID_COLUMNS));
@@ -1433,13 +1516,13 @@ fn fleet(canvas: &mut Canvas<'_>, view: &View, selected: Option<u8>, notice: Opt
     }
 }
 
-/// Three measured, right-aligned Wi-Fi band estimates above the node strip. They fill the room
+/// Three measured, right-aligned Wi-Fi band estimates that end at `bottom`. They fill the room
 /// right of the Bluetooth count, so the big counts keep their place and size.
-fn band_stack(canvas: &mut Canvas<'_>, view: &View, strip: i32) {
+fn band_stack(canvas: &mut Canvas<'_>, bands: &WifiBandTotals, bottom: i32) {
     let rows = [
-        ("2.4G", format!("~{}", approx(view.totals.wifi_by_band.ghz2_4))),
-        ("5G", format!("~{}", approx(view.totals.wifi_by_band.ghz5))),
-        ("6G", format!("~{}", approx(view.totals.wifi_by_band.ghz6))),
+        ("2.4G", format!("~{}", approx(bands.ghz2_4))),
+        ("5G", format!("~{}", approx(bands.ghz5))),
+        ("6G", format!("~{}", approx(bands.ghz6))),
     ];
     let label_width =
         rows.iter().map(|(label, _)| canvas.fonts.width(label, Fonts::SMALL)).max().unwrap_or(0);
@@ -1451,7 +1534,7 @@ fn band_stack(canvas: &mut Canvas<'_>, view: &View, strip: i32) {
     let small = canvas.fonts.line(Fonts::SMALL);
     let row_gap = 2;
     let row_height = small + row_gap;
-    let mut y = strip - 3 * small - 2 * row_gap;
+    let mut y = bottom - 3 * small - 2 * row_gap;
     for (label, count) in &rows {
         canvas.text(label_x, y, label_width, label, palette::WIFI_BAND, Fonts::SMALL);
         let width = canvas.fonts.width(count, Fonts::SMALL);

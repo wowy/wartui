@@ -402,9 +402,11 @@ fn wording_never_says_jargon_when_given_any_source_in_any_state() {
     for kind in kinds {
         for radio in [SourceRadio::Wifi, SourceRadio::Bluetooth] {
             for state in states {
-                let line = wording::source_line(&row(kind, radio, state));
-                assert_plain(&line);
-                assert_eq!(wording::ascii(&line), line, "the atlas has every character");
+                let row = row(kind, radio, state);
+                for line in [wording::source_line(&row), wording::source_total(&row).0] {
+                    assert_plain(&line);
+                    assert_eq!(wording::ascii(&line), line, "the atlas has every character");
+                }
             }
         }
     }
@@ -413,6 +415,33 @@ fn wording_never_says_jargon_when_given_any_source_in_any_state() {
     assert_eq!(line(SourceRadio::Bluetooth, SourceState::Refused), "Pager Bluetooth not allowed");
     // The radio is named once.
     assert_eq!(line(SourceRadio::Bluetooth, SourceState::RadioOff), "Pager Bluetooth radio off");
+
+    // A stopped capture's: the count always, and why no more when it ended kept from scanning.
+    let total = |state, recorded| {
+        let row = SourceRow { recorded, ..row(SourceKind::Pager, SourceRadio::Wifi, state) };
+        wording::source_total(&row)
+    };
+    for state in [SourceState::Running, SourceState::Waiting, SourceState::Silent, SourceState::Off]
+    {
+        assert_eq!(total(state, 1_204), ("Pager Wi-Fi 1,204 sightings".to_owned(), false));
+    }
+    assert_eq!(total(SourceState::Running, 1).0, "Pager Wi-Fi 1 sighting");
+    for (state, why) in [
+        (SourceState::Refused, "not allowed"),
+        (SourceState::RadioOff, "radio off"),
+        (SourceState::Absent, "no radio"),
+    ] {
+        assert_eq!(total(state, 0), (format!("Pager Wi-Fi 0 sightings, {why}"), true));
+    }
+}
+
+#[test]
+fn wording_gives_hours_minutes_and_seconds_when_a_capture_has_run() {
+    for (seconds, shown) in
+        [(0, "0:00:00"), (59, "0:00:59"), (2_537, "0:42:17"), (360_000, "100:00:00")]
+    {
+        assert_eq!(wording::elapsed(seconds), shown);
+    }
 }
 
 #[test]
@@ -1151,6 +1180,13 @@ fn receiver_wording_says_unreadable_alone_when_the_receiver_fails_in_os_words() 
     assert_eq!(wording::receiver_status(Some(&failed)), "failed");
     let fault = wording::fault(&Fault::GpsUnreadable { reason: POISON.to_owned() });
     assert_eq!(fault, "the Pager's gps unreadable");
+}
+
+#[test]
+fn upload_wording_is_plain_when_it_is_a_notice() {
+    for line in [wording::UPLOAD_FINISHED, wording::NOT_UPLOADED, wording::UPLOAD_BUSY] {
+        assert_plain(line);
+    }
 }
 
 #[test]
