@@ -121,30 +121,13 @@ const CFG_NAVSPG_ACKAIDING: u32 = 0x1011_0025;
 /// goes again with every status poll. The M10 and the M9 both take it.
 #[must_use]
 pub fn valset_rate(rate_hz: u8, sky: bool) -> Vec<u8> {
-    let rate = clamp_rate(rate_hz);
-    let sky_every = if sky { rate } else { 0 };
-    let mut payload = vec![0x00, LAYER_RAM, 0x00, 0x00];
-    let mut u2 = |key: u32, value: u16| {
-        payload.extend_from_slice(&key.to_le_bytes());
-        payload.extend_from_slice(&value.to_le_bytes());
-    };
-    u2(CFG_RATE_MEAS, 1000 / u16::from(rate));
-    u2(CFG_RATE_NAV, 1);
-    for (key, every) in [
-        (CFG_MSGOUT_NMEA_GGA_I2C, 1),
-        (CFG_MSGOUT_NMEA_RMC_I2C, 1),
-        (CFG_MSGOUT_NMEA_GSA_I2C, sky_every),
-        (CFG_MSGOUT_NMEA_GSV_I2C, sky_every),
-        (CFG_MSGOUT_NMEA_GLL_I2C, 0),
-        (CFG_MSGOUT_NMEA_VTG_I2C, 0),
-        (CFG_UART1OUTPROT_UBX, 0),
-        (CFG_UART1OUTPROT_NMEA, 0),
-        (CFG_NAVSPG_ACKAIDING, 1),
-    ] {
-        payload.extend_from_slice(&key.to_le_bytes());
-        payload.push(every);
+    let mut valset = Valset::new();
+    valset.u2(CFG_RATE_MEAS, period_ms(rate_hz)).u2(CFG_RATE_NAV, 1);
+    for sentence in Sentence::ALL {
+        valset.u1(sentence.i2c_key(), sentence.every(rate_hz, sky));
     }
-    encode(CLASS_CFG, ID_CFG_VALSET, &payload)
+    valset.u1(CFG_UART1OUTPROT_UBX, 0).u1(CFG_UART1OUTPROT_NMEA, 0).u1(CFG_NAVSPG_ACKAIDING, 1);
+    valset.frame()
 }
 
 /// One `UBX-CFG-VALSET` that has the receiver answer each aiding message with an `MGA-ACK`, and
@@ -152,10 +135,9 @@ pub fn valset_rate(rate_hz: u8, sky: bool) -> Vec<u8> {
 /// this one alone to see whether the receiver takes it.
 #[must_use]
 pub fn valset_ack_aiding() -> Vec<u8> {
-    let mut payload = vec![0x00, LAYER_RAM, 0x00, 0x00];
-    payload.extend_from_slice(&CFG_NAVSPG_ACKAIDING.to_le_bytes());
-    payload.push(1);
-    encode(CLASS_CFG, ID_CFG_VALSET, &payload)
+    let mut valset = Valset::new();
+    valset.u1(CFG_NAVSPG_ACKAIDING, 1);
+    valset.frame()
 }
 
 /// The NMEA sentences a host receiver is told about, in the order every dialect's frames name them.
@@ -203,6 +185,18 @@ impl Sentence {
         }
     }
 
+    /// Its `CFG-MSGOUT` key for I2C.
+    const fn i2c_key(self) -> u32 {
+        match self {
+            Self::Gga => CFG_MSGOUT_NMEA_GGA_I2C,
+            Self::Rmc => CFG_MSGOUT_NMEA_RMC_I2C,
+            Self::Gsa => CFG_MSGOUT_NMEA_GSA_I2C,
+            Self::Gsv => CFG_MSGOUT_NMEA_GSV_I2C,
+            Self::Gll => CFG_MSGOUT_NMEA_GLL_I2C,
+            Self::Vtg => CFG_MSGOUT_NMEA_VTG_I2C,
+        }
+    }
+
     /// Its `CFG-MSGOUT` key for UART1.
     const fn uart1_key(self) -> u32 {
         match self {
@@ -235,7 +229,7 @@ pub fn clamp_rate(rate_hz: u8) -> u8 {
 }
 
 /// The measurement period at `rate_hz` (clamped to [`RATE_HZ`]), in milliseconds.
-fn period_ms(rate_hz: u8) -> u16 {
+pub(crate) fn period_ms(rate_hz: u8) -> u16 {
     1000 / u16::from(clamp_rate(rate_hz))
 }
 
@@ -249,18 +243,13 @@ fn period_ms(rate_hz: u8) -> u16 {
 /// shares. SPI is left alone: a receiver without it would refuse the whole frame.
 #[must_use]
 pub fn valset_host_rate(rate_hz: u8, sky: bool, read: bool) -> Vec<u8> {
-    let mut payload = vec![0x00, LAYER_RAM, 0x00, 0x00];
-    payload.extend_from_slice(&CFG_RATE_MEAS.to_le_bytes());
-    payload.extend_from_slice(&period_ms(rate_hz).to_le_bytes());
-    payload.extend_from_slice(&CFG_RATE_NAV.to_le_bytes());
-    payload.extend_from_slice(&1u16.to_le_bytes());
+    let mut valset = Valset::new();
+    valset.u2(CFG_RATE_MEAS, period_ms(rate_hz)).u2(CFG_RATE_NAV, 1);
     for sentence in Sentence::ALL {
-        payload.extend_from_slice(&sentence.uart1_key().to_le_bytes());
-        payload.push(if read { sentence.every(rate_hz, sky) } else { 0 });
+        valset.u1(sentence.uart1_key(), if read { sentence.every(rate_hz, sky) } else { 0 });
     }
-    payload.extend_from_slice(&CFG_I2COUTPROT_NMEA.to_le_bytes());
-    payload.push(0);
-    encode(CLASS_CFG, ID_CFG_VALSET, &payload)
+    valset.u1(CFG_I2COUTPROT_NMEA, 0);
+    valset.frame()
 }
 
 /// One `UBX-CFG-VALSET`, layer RAM, of the NMEA set [`Sentence::every`] gives on USB while `read`,
@@ -268,12 +257,11 @@ pub fn valset_host_rate(rate_hz: u8, sky: bool, read: bool) -> Vec<u8> {
 /// `VALSET` that names a key it lacks, and an M10 has no USB.
 #[must_use]
 pub fn valset_host_usb(rate_hz: u8, sky: bool, read: bool) -> Vec<u8> {
-    let mut payload = vec![0x00, LAYER_RAM, 0x00, 0x00];
+    let mut valset = Valset::new();
     for sentence in Sentence::ALL {
-        payload.extend_from_slice(&sentence.usb_key().to_le_bytes());
-        payload.push(if read { sentence.every(rate_hz, sky) } else { 0 });
+        valset.u1(sentence.usb_key(), if read { sentence.every(rate_hz, sky) } else { 0 });
     }
-    encode(CLASS_CFG, ID_CFG_VALSET, &payload)
+    valset.frame()
 }
 
 /// The legacy `UBX-CFG-MSG` of u-blox 6, 7 and M8: `sentence` every `uart1` solutions on UART1 and
@@ -350,6 +338,35 @@ pub fn mga_ini_pos_llh(lat_deg: f64, lon_deg: f64, alt_m: f64, acc_m: u32) -> Ve
 #[must_use]
 pub fn cfg_rst_cold() -> Vec<u8> {
     encode(CLASS_CFG, ID_CFG_RST, &[0xFF, 0xFF, 0x02, 0x00])
+}
+
+/// A `UBX-CFG-VALSET` for layer RAM, built a key at a time.
+struct Valset(Vec<u8>);
+
+impl Valset {
+    /// One that sets nothing yet: version 0, the layer and two reserved bytes.
+    fn new() -> Self {
+        Self(vec![0x00, LAYER_RAM, 0x00, 0x00])
+    }
+
+    /// Set a key that takes one byte.
+    fn u1(&mut self, key: u32, value: u8) -> &mut Self {
+        self.0.extend_from_slice(&key.to_le_bytes());
+        self.0.push(value);
+        self
+    }
+
+    /// Set a key that takes two bytes.
+    fn u2(&mut self, key: u32, value: u16) -> &mut Self {
+        self.0.extend_from_slice(&key.to_le_bytes());
+        self.0.extend_from_slice(&value.to_le_bytes());
+        self
+    }
+
+    /// The whole frame.
+    fn frame(&self) -> Vec<u8> {
+        encode(CLASS_CFG, ID_CFG_VALSET, &self.0)
+    }
 }
 
 /// A UBX frame: sync, class, id, little-endian length, payload and checksum.

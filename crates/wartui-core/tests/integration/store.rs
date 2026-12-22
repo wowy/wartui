@@ -23,7 +23,7 @@ use wartui_core::record::{
 use wartui_core::store::{
     CaptureInfo, CaptureProvenance, Checkpoint, EndedBy, RECOVER_DEAF, SCHEMA_VERSION, Store,
     StoreConfig, StoreError, UploadSite, WriteFailure, capture_link, ended_by, fold_wal,
-    is_simulated, last_upload, open_readonly, open_readwrite, record_upload, set_upload_result,
+    is_simulated, last_upload, mark_upload_queued, open_readonly, open_readwrite, record_upload,
 };
 use wartui_proto::bus::{
     BUS_VERSION, DieTemp, ListenChannel, NodeBoard, NodeBus, RecordKind, Slot, UpType, Vdd,
@@ -3800,7 +3800,7 @@ fn macs(csv: &str) -> Vec<&str> {
     csv.lines().skip(2).filter_map(|line| line.split(',').next()).collect()
 }
 
-/// The filter an upload to `site` exports with: everything after its newest non-failed upload.
+/// The filter an upload to `site` exports with: everything after its newest upload.
 fn after_uploads(site: UploadSite) -> ExportFilter {
     ExportFilter { after_uploads: Some(site), ..ExportFilter::default() }
 }
@@ -3891,7 +3891,7 @@ fn wigle_csv_skips_sightings_through_cutoff_when_after_uploads() {
     // The cutoff is the second sighting itself: it was sent, so it is not sent again.
     let id =
         record_upload(&rw, UploadSite::Wdgwars, 2, EPOCH_MS + 90_000, "7", 2).expect("recording");
-    set_upload_result(&rw, id, "done").expect("setting the result");
+    mark_upload_queued(&rw, id).expect("setting the result");
 
     let (csv, summary) = export_with(&conn, &after_uploads(UploadSite::Wdgwars));
     assert_eq!(macs(&csv), ["A4:A4:A4:A4:A4:A4"], "{csv}");
@@ -3899,19 +3899,16 @@ fn wigle_csv_skips_sightings_through_cutoff_when_after_uploads() {
 }
 
 #[test]
-fn wigle_csv_ignores_upload_for_cutoff_when_it_failed() {
+fn wigle_csv_cuts_off_at_newest_upload_when_site_has_several() {
     let dir = tempfile::tempdir().expect("temp dir");
     let conn = write(&dir, three_sightings());
     let rw = open_readwrite(&dir.path().join("wartui.db")).expect("opening read-write");
     record_upload(&rw, UploadSite::Wdgwars, 1, EPOCH_MS + 30_000, "7", 1).expect("recording");
-    // A later job the site reported failed imported nothing, so the cutoff stays at job 7.
-    let failed =
-        record_upload(&rw, UploadSite::Wdgwars, 2, EPOCH_MS + 90_000, "8", 1).expect("recording");
-    set_upload_result(&rw, failed, "failed").expect("setting the result");
+    record_upload(&rw, UploadSite::Wdgwars, 2, EPOCH_MS + 90_000, "8", 1).expect("recording");
 
     let (csv, summary) = export_with(&conn, &after_uploads(UploadSite::Wdgwars));
-    assert_eq!(macs(&csv), ["A2:A2:A2:A2:A2:A2", "A4:A4:A4:A4:A4:A4"], "{csv}");
-    assert_eq!(summary.rows, 2);
+    assert_eq!(macs(&csv), ["A4:A4:A4:A4:A4:A4"], "{csv}");
+    assert_eq!(summary.rows, 1);
 }
 
 #[test]
@@ -3952,7 +3949,7 @@ fn wigle_csv_keeps_rows_another_site_was_sent_when_after_uploads_names_a_site() 
     let rw = open_readwrite(&dir.path().join("wartui.db")).expect("opening read-write");
     let id =
         record_upload(&rw, UploadSite::Wdgwars, 2, EPOCH_MS + 90_000, "7", 2).expect("recording");
-    set_upload_result(&rw, id, "done").expect("setting the result");
+    mark_upload_queued(&rw, id).expect("setting the result");
 
     // WDGWars' cutoff is not WiGLE's: WiGLE has been sent nothing yet.
     let (csv, _) = export_with(&conn, &after_uploads(UploadSite::Wigle));
@@ -3983,24 +3980,18 @@ fn store_reads_last_upload_for_its_site_when_another_site_uploaded_later() {
 }
 
 #[test]
-fn store_reads_earlier_upload_for_site_when_its_latest_failed() {
+fn store_reads_newest_upload_for_site_when_it_has_several() {
     let dir = tempfile::tempdir().expect("temp dir");
     write(&dir, three_sightings());
     let rw = open_readwrite(&dir.path().join("wartui.db")).expect("opening read-write");
     record_upload(&rw, UploadSite::Wdgwars, 1, EPOCH_MS + 30_000, "7", 1).expect("recording");
-    let failed =
-        record_upload(&rw, UploadSite::Wdgwars, 2, EPOCH_MS + 90_000, "8", 1).expect("recording");
-    set_upload_result(&rw, failed, "failed").expect("setting the result");
-    let failed = record_upload(&rw, UploadSite::Wigle, 3, EPOCH_MS + 150_000, "20261122-00042", 3)
-        .expect("recording");
-    set_upload_result(&rw, failed, "failed").expect("setting the result");
+    record_upload(&rw, UploadSite::Wdgwars, 2, EPOCH_MS + 90_000, "8", 1).expect("recording");
 
-    // A failed upload imported nothing, so it is no cutoff for its own site.
-    let wdgwars = last_upload(&rw, UploadSite::Wdgwars).expect("reading").expect("a record");
-    assert_eq!(wdgwars.job, "7");
-    assert_eq!(last_upload(&rw, UploadSite::Wigle).expect("reading"), None);
-    let (csv, _) = export_with(&rw, &after_uploads(UploadSite::Wigle));
-    assert_eq!(macs(&csv).len(), 3, "{csv}");
+    let newest = last_upload(&rw, UploadSite::Wdgwars).expect("reading").expect("a record");
+    assert_eq!(
+        (newest.job.as_str(), newest.uploaded_at_ms, newest.rows),
+        ("8", EPOCH_MS + 90_000, 1)
+    );
 }
 
 /// Sightings `fold_wal`'s fixture writes.

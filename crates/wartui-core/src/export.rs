@@ -61,7 +61,7 @@
 //! centimeters, because values derived from NMEA minutes and HDOP, and a phone's altitude, would
 //! otherwise print float noise.
 //!
-//! [`ExportFilter::after_uploads`] leaves out everything the newest non-failed upload to one site
+//! [`ExportFilter::after_uploads`] leaves out everything the newest upload to one site
 //! covered, so a repeat upload to that site sends only what came after. The cutoff is the last
 //! sighting that upload walked, in stored order. Ids follow commit order, so a frame split across
 //! two commits is cut exactly, and a capture still being written loses nothing. The fold restarts
@@ -136,8 +136,8 @@ pub struct ExportFilter {
     /// How long after a window opened a sighting still belongs to it, in seconds. `Some(0)` folds a
     /// network's whole capture into one row. `None` folds nothing: a row per positioned sighting.
     pub recapture_secs: Option<u64>,
-    /// Leave out sightings covered by the newest non-failed upload to this site. `None` by default,
-    /// so `export` and `analyze` read the whole capture.
+    /// Leave out sightings covered by the newest upload to this site. `None` by default, so
+    /// `export` and `analyze` read the whole capture.
     pub after_uploads: Option<UploadSite>,
     /// Leave out sightings stored at or before this id. Given, it overrides [`Self::after_uploads`].
     pub after: Option<i64>,
@@ -400,12 +400,12 @@ pub fn wigle_csv<W: Write>(
                 }
                 if !names_access_point(&candidate.bssid) {
                     tally.summary.invalid_address += 1;
-                    tally.summary.last_id = Some(tally.summary.last_id.map_or(id, |t| t.max(id)));
+                    tally.walked(id);
                     continue;
                 }
                 if filter.excluded_ssids.contains(candidate.ssid.as_deref().unwrap_or_default()) {
                     tally.summary.excluded_ssid += 1;
-                    tally.summary.last_id = Some(tally.summary.last_id.map_or(id, |t| t.max(id)));
+                    tally.walked(id);
                     continue;
                 }
             }
@@ -558,15 +558,19 @@ impl Tally {
         }
         summary.first_rx = Some(summary.first_rx.map_or(c.rx_at, |t| t.min(c.rx_at)));
         summary.last_rx = Some(summary.last_rx.map_or(c.rx_at, |t| t.max(c.rx_at)));
-        summary.last_id = Some(summary.last_id.map_or(id, |t| t.max(id)));
+        self.walked(id);
     }
 
     /// Count a sighting stored as `id` whose kind did not parse. It still moves
     /// [`ExportSummary::last_id`], so an upload's cutoff covers it rather than walking it again.
     fn skip(&mut self, id: i64) {
-        let summary = &mut self.summary;
-        summary.unknown_kind += 1;
-        summary.last_id = Some(summary.last_id.map_or(id, |t| t.max(id)));
+        self.summary.unknown_kind += 1;
+        self.walked(id);
+    }
+
+    /// Move [`ExportSummary::last_id`] up to a sighting stored as `id`, counted or left out.
+    fn walked(&mut self, id: i64) {
+        self.summary.last_id = self.summary.last_id.max(Some(id));
     }
 
     /// The summary, with a [`NodeStats`] for each slot that reported, in slot order, and a
@@ -636,13 +640,12 @@ fn close(
     Ok(())
 }
 
-/// The id a filter's walk starts after: `?1`, else the highest id a non-failed upload to the site
-/// named `?3` covered, else 0, below every stored id. The cutoff is an uncorrelated scalar
+/// The id a filter's walk starts after: `?1`, else the highest id an upload to the site named
+/// `?3` covered, else 0, below every stored id. The cutoff is an uncorrelated scalar
 /// evaluated once, not per sighting. A macro, so [`SELECT_SIGHTINGS`] and [`BOUNDS`] share it.
 macro_rules! after {
     () => {
-        "COALESCE(?1, (SELECT MAX(through_id) FROM upload \
-         WHERE site = ?3 AND result IS NOT 'failed'), 0)"
+        "COALESCE(?1, (SELECT MAX(through_id) FROM upload WHERE site = ?3), 0)"
     };
 }
 

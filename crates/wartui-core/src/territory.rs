@@ -149,6 +149,16 @@ pub fn micro_degrees(degrees: f64) -> Option<i32> {
     Some((degrees * 1_000_000.0).round() as i32)
 }
 
+/// The point at `lat`, `lon` in degrees, in micro-degrees, with longitude 180° as −180°. `None`
+/// when either is not finite or the point is off the globe.
+fn micro_point(lat: f64, lon: f64) -> Option<(i32, i32)> {
+    let (lat, lng) = (micro_degrees(lat)?, micro_degrees(lon)?);
+    if lat.abs() > MAX_LAT {
+        return None;
+    }
+    Some((lat, if lng == MAX_LNG { -MAX_LNG } else { lng }))
+}
+
 /// A gang's color, `0xRRGGBB`. [`Display`](fmt::Display) writes `#rrggbb`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Color(u32);
@@ -822,13 +832,9 @@ impl Held {
     /// and longitude 180° is −180°. A point off the globe is in no cell.
     #[must_use]
     pub fn contains(&self, lat: f64, lon: f64) -> bool {
-        let (Some(lat), Some(lng)) = (micro_degrees(lat), micro_degrees(lon)) else {
+        let Some((lat, lng)) = micro_point(lat, lon) else {
             return false;
         };
-        if lat.abs() > MAX_LAT {
-            return false;
-        }
-        let lng = if lng == MAX_LNG { -MAX_LNG } else { lng };
         let within = |v: i32, start: i32, step: i32| {
             let (v, start) = (i64::from(v), i64::from(start));
             (start..start + i64::from(step)).contains(&v)
@@ -851,11 +857,7 @@ impl Reader {
     /// [`TerritoryError::NotTerritories`] for any other file SQLite opens, otherwise
     /// [`TerritoryError::Sqlite`], a missing file included.
     pub fn open(path: &Path) -> Result<Self, TerritoryError> {
-        let conn = Connection::open_with_flags(
-            path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
-        )?;
-        conn.busy_timeout(BUSY_TIMEOUT)?;
+        let conn = open_readonly(path)?;
         match markers(&conn, path)? {
             Found::Ours => Ok(Self { conn }),
             Found::OtherVersion(found) => {
@@ -955,13 +957,9 @@ impl Reader {
     /// [`TerritoryError::Sqlite`] if a read fails, and [`TerritoryError::BadStep`] if the stored
     /// step is not positive.
     pub fn cell_at(&self, lat: f64, lon: f64) -> Result<Option<Held>, TerritoryError> {
-        let (Some(lat), Some(lng)) = (micro_degrees(lat), micro_degrees(lon)) else {
+        let Some((lat, lng)) = micro_point(lat, lon) else {
             return Ok(None);
         };
-        if lat.abs() > MAX_LAT {
-            return Ok(None);
-        }
-        let lng = if lng == MAX_LNG { -MAX_LNG } else { lng };
 
         // One read transaction, so the step and the cell belong to one import.
         let tx = self.conn.unchecked_transaction()?;
@@ -1018,12 +1016,17 @@ enum Found {
 /// written to. A read-write connection to a file SQLite cannot read as a database deletes the
 /// `-wal` beside it as it closes.
 fn probe(path: &Path) -> Result<Found, TerritoryError> {
+    markers(&open_readonly(path)?, path)
+}
+
+/// A read-only connection to the file at `path`, which must exist.
+fn open_readonly(path: &Path) -> Result<Connection, rusqlite::Error> {
     let conn = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
     )?;
     conn.busy_timeout(BUSY_TIMEOUT)?;
-    markers(&conn, path)
+    Ok(conn)
 }
 
 /// What `conn`'s markers say the file at `path` is.

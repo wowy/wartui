@@ -35,7 +35,7 @@ use std::str::from_utf8;
 use jiff::civil::{Date, Time};
 use jiff::tz::Offset;
 
-use crate::ubx::Sentence;
+use crate::ubx::{Sentence, period_ms};
 
 /// Why a line was not a usable sentence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -659,8 +659,7 @@ pub fn pmtk314(rate_hz: u8, sky: bool) -> Vec<u8> {
 /// MediaTek's `$PMTK220`: a fix every period at `rate_hz` (clamped to [`crate::ubx::RATE_HZ`]).
 #[must_use]
 pub fn pmtk220(rate_hz: u8) -> Vec<u8> {
-    let rate = rate_hz.clamp(*crate::ubx::RATE_HZ.start(), *crate::ubx::RATE_HZ.end());
-    sentence(&format!("PMTK220,{}", 1000 / u16::from(rate)))
+    sentence(&format!("PMTK220,{}", period_ms(rate_hz)))
 }
 
 /// Airoha's `$PAIR062`: `sentence` once every `every` fixes, 0 for off.
@@ -672,8 +671,7 @@ pub fn pair062(sentence: Sentence, every: u8) -> Vec<u8> {
 /// Airoha's `$PAIR050`: a fix every period at `rate_hz` (clamped to [`crate::ubx::RATE_HZ`]).
 #[must_use]
 pub fn pair050(rate_hz: u8) -> Vec<u8> {
-    let rate = rate_hz.clamp(*crate::ubx::RATE_HZ.start(), *crate::ubx::RATE_HZ.end());
-    sentence(&format!("PAIR050,{}", 1000 / u16::from(rate)))
+    sentence(&format!("PAIR050,{}", period_ms(rate_hz)))
 }
 
 /// Its type in Airoha's `$PAIR062`.

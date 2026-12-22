@@ -1164,7 +1164,7 @@ pub struct UploadRecord {
 }
 
 /// Record an upload `site` queued as `job`, covering observations through id `through_id`.
-/// Returns the row's id, for [`set_upload_result`].
+/// Returns the row's id, for [`mark_upload_queued`].
 ///
 /// # Errors
 /// If the insert fails.
@@ -1184,12 +1184,12 @@ pub fn record_upload(
     Ok(conn.last_insert_rowid())
 }
 
-/// Record upload `id`'s result: `queued` once the site has taken the file.
+/// Record upload `id`'s result as `queued`: the site has taken the file.
 ///
 /// # Errors
 /// If the update fails.
-pub fn set_upload_result(conn: &Connection, id: i64, result: &str) -> rusqlite::Result<()> {
-    conn.execute("UPDATE upload SET result = ?1 WHERE id = ?2", params![result, id])?;
+pub fn mark_upload_queued(conn: &Connection, id: i64) -> rusqlite::Result<()> {
+    conn.execute("UPDATE upload SET result = 'queued' WHERE id = ?1", [id])?;
     Ok(())
 }
 
@@ -1201,14 +1201,13 @@ pub fn is_simulated(conn: &Connection) -> rusqlite::Result<bool> {
     conn.query_row("SELECT simulated FROM capture WHERE id = 1", [], |row| row.get(0))
 }
 
-/// The newest upload to `site` that it did not report failed, if any.
+/// The newest upload to `site`, if any.
 ///
 /// # Errors
 /// If the query fails.
 pub fn last_upload(conn: &Connection, site: UploadSite) -> rusqlite::Result<Option<UploadRecord>> {
     conn.query_row(
-        "SELECT job, uploaded_at, rows FROM upload WHERE site = ?1 AND result IS NOT 'failed' \
-         ORDER BY id DESC LIMIT 1",
+        "SELECT job, uploaded_at, rows FROM upload WHERE site = ?1 ORDER BY id DESC LIMIT 1",
         [site.name()],
         |row| {
             Ok(UploadRecord {

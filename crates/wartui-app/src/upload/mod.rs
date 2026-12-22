@@ -102,8 +102,8 @@ use wartui_core::export::{
     DEFAULT_RECAPTURE_SECS, ExportError, ExportFilter, ExportSummary, bounds,
 };
 use wartui_core::store::{
-    Connection, StoreError, UploadRecord, UploadSite, is_simulated, last_upload, open_readonly,
-    open_readwrite, record_upload, set_upload_result,
+    Connection, StoreError, UploadRecord, UploadSite, is_simulated, last_upload,
+    mark_upload_queued, open_readonly, open_readwrite, record_upload,
 };
 
 pub use crate::http::SiteError;
@@ -749,7 +749,7 @@ fn send(
             let job = id.to_string();
             let record = record_upload(conn, site, through, now, &job, rows)
                 .map_err(|error| SendError::Unrecorded { job, error: error.into() })?;
-            let unrecorded = set_upload_result(conn, record, "queued").err().map(StoreError::from);
+            let unrecorded = mark_upload_queued(conn, record).err().map(StoreError::from);
             tracing::info!(site = site.name(), job = id, rows, "upload queued");
             Ok(PartOutcome::Wdgwars { job: id, unrecorded })
         }
@@ -762,7 +762,7 @@ fn send(
             let id = &queued.trans_id;
             let record = record_upload(conn, site, through, now, id, rows)
                 .map_err(|error| SendError::Unrecorded { job: id.clone(), error: error.into() })?;
-            let unrecorded = set_upload_result(conn, record, "queued").err().map(StoreError::from);
+            let unrecorded = mark_upload_queued(conn, record).err().map(StoreError::from);
             tracing::info!(site = site.name(), job = id.as_str(), rows, "upload queued");
             Ok(PartOutcome::Wigle { queued, unrecorded })
         }
@@ -919,8 +919,8 @@ mod tests {
     use wartui_core::export::{ExportFilter, ExportSummary, wigle_csv};
     use wartui_core::record::{SourceId, SourceKind, SourceRadio};
     use wartui_core::store::{
-        StoreError, UploadSite, last_upload, open_readonly, open_readwrite, record_upload,
-        set_upload_result,
+        StoreError, UploadSite, last_upload, mark_upload_queued, open_readonly, open_readwrite,
+        record_upload,
     };
 
     use super::testing::{
@@ -1189,7 +1189,7 @@ mod tests {
         let db = uploaded_through_second(dir.path());
         let conn = open_readwrite(&db).unwrap();
         let id = record_upload(&conn, UploadSite::Wdgwars, 3, EPOCH_MS + 150_000, "8", 1).unwrap();
-        set_upload_result(&conn, id, "queued").unwrap();
+        mark_upload_queued(&conn, id).unwrap();
         let other = tempfile::tempdir().unwrap();
         let unpositioned =
             capture(other.path(), vec![sighting([0x02, 0, 0, 0, 0, 1], EPOCH_MS, None)]);
@@ -1209,7 +1209,7 @@ mod tests {
         let db = many(dir.path(), 2);
         let conn = open_readwrite(&db).unwrap();
         let id = record_upload(&conn, UploadSite::Wdgwars, 2, EPOCH_MS + 2_000, "7", 2).unwrap();
-        set_upload_result(&conn, id, "queued").unwrap();
+        mark_upload_queued(&conn, id).unwrap();
         let nothing =
             outcome(outcomes_of(&keyed(), &db, &options_in(parts.path())), UploadSite::Wdgwars);
         assert!(entries(parts.path()).is_empty(), "{:?}", entries(parts.path()));
@@ -1730,7 +1730,7 @@ mod tests {
         );
         let conn = open_readwrite(&db).unwrap();
         let id = record_upload(&conn, UploadSite::Wdgwars, 2, EPOCH_MS + 90_000, "7", 2).unwrap();
-        set_upload_result(&conn, id, "queued").unwrap();
+        mark_upload_queued(&conn, id).unwrap();
         db
     }
 

@@ -371,8 +371,8 @@ pub struct NodePeak {
     pub peak: Peak,
 }
 
-/// What the capture lost. Missed heartbeats follow the module's modulo assumptions;
-/// the bridge's `link_lost` is approximate.
+/// What the capture lost. A lost heartbeat is not counted, since a heartbeat carries no sequence to
+/// miss it by, and the bridge's `link_lost` is approximate.
 pub fn losses(conn: &Connection) -> rusqlite::Result<LossSummary> {
     let link = capture_link(conn)?;
     let bridge = bridge(conn)?;
