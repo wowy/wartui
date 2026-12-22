@@ -43,15 +43,15 @@
 //! | Stop confirm | stop | the capture menu |
 //! | Stopping | nothing | nothing |
 //! | Stopping the upload | nothing | nothing |
-//! | Summary | upload this capture; with an upload still sending, say so | Home |
+//! | Summary | upload this capture; with an upload in progress, say so, then show it | Home |
 //! | Reading the captures | nothing | Home, the read dropped |
-//! | Captures | row 0: upload every capture's new rows, or with an upload still sending, say so; rows 1 to 3: a delete; else the capture's actions | Home |
+//! | Captures | row 0: upload every capture's new rows, or with an upload in progress, say so, then show it; rows 1 to 3: a delete; else the capture's actions | Home |
 //! | Captures "Delete DBs" | ask to delete every capture; with none, say so | Home |
 //! | Captures "Delete exports", "Delete all DBs + exports" | ask to delete | Home |
-//! | Capture actions | Upload, Export, Map, or ask to Delete; Upload with an upload still sending, say so | the captures, on the same row |
+//! | Capture actions | Upload, Export, Map, or ask to Delete; Upload with an upload in progress, say so, then show it | the captures, on the same row |
 //! | Delete confirm | delete, then the captures reread | where it was asked from, saying `not deleted` |
 //! | Delete confirm, a capture with an export | as the item says: the DB only, or the DB and its export | the capture's actions, saying `not deleted` |
-//! | Capture menu "Upload this capture" | upload the running capture; with another upload still sending, say so | nothing |
+//! | Capture menu "Upload this capture" | upload the running capture; with its own upload in progress, show it; with another, say so, then show it | nothing |
 //! | Upload, working | nothing | cancel it, and back |
 //! | Upload, confirm | send | cancel it, back, saying `not uploaded` |
 //! | Upload, sending | nothing | back; the upload stops after the capture it is on |
@@ -63,22 +63,27 @@
 //! the Summary, as it was ([`Back`]). A press that asks the loop for work ([`Effect::Upload`],
 //! [`Effect::Export`], [`Effect::OpenCaptures`], [`Effect::Delete`]) leaves the screen for the loop
 //! to fill: [`UiState::read_captures`], [`UiState::upload_page`] and [`UiState::exported`]. An
-//! upload's screen is up from the press, so the loop only replaces its page. With an upload already
-//! under way nothing starts, and the screen A was pressed on comes back saying to wait
-//! ([`UiState::upload_busy`]): the other upload's page need not name its capture, so its end would
-//! read as the one picked sent, or as a stopped capture sent whole. The capture menu shows the
-//! page when the upload is the running capture's own.
+//! upload's screen is up from the press, so the loop only replaces its page.
+//!
+//! **An upload can run with its page closed**: B on the sending page leaves the capture it is on
+//! going, and a capture that stops by itself takes the screen to the Summary. Nothing else starts
+//! meanwhile ([`UiState::upload_busy`]). A on an upload item brings its screen back, saying another
+//! is in progress, since its page put up at once would read as the one picked being sent. A while
+//! that notice is up ([`NoticeKind::UploadBusy`]) answers it and shows the page. The capture menu
+//! shows the running capture's own at once.
 //!
 //! **The captures are read off the loop** (`crate::captures::spawn_read`). Opening them, and a
 //! delete once done, puts the reading screen up at once ([`Screen::ReadingCaptures`]), and the list
 //! replaces it when [`UiState::captures_read`] gets the read. Each read takes the next ticket and
 //! the state keeps the latest, so a read overtaken by another, or for a screen the operator has
-//! left with B, changes nothing. An upload that ends while Captures is up reads them
-//! again with no reading screen ([`UiState::refresh_captures`]), for each site's new last upload:
-//! the list, its cursor and the notice stay until the read is in, and stay as they are if it fails.
-//! One that ends on the reading screen asks for another read, since the one under way may have
-//! missed it. A delete's line and an upload's end said while reading are both kept, joined, and
-//! reach Home if B leaves the reading screen first.
+//! left with B, changes nothing. An upload's end makes every list read before it
+//! stale, for each site's new last upload. The loop asks after each event whether to read again
+//! ([`UiState::refresh_captures`]), which is once Captures is up: at once, or on the way back from a
+//! screen that holds the list, such as a capture's actions, a delete's confirm or its map. It shows
+//! no reading screen: the list, its cursor and the notice stay until the read is in, and stay as
+//! they are if it fails. An end on the reading screen asks for another read, since the one under way
+//! may have missed it. A delete's line and an upload's end said while reading are both kept, joined,
+//! and reach Home if B leaves the reading screen first.
 //!
 //! **Home's rows depend on the link**: "Pair device" is there only over Bluetooth ([`home_items`]).
 //! The cursor is the item itself, so a row that appears above it moves nothing. It starts on Start,
@@ -182,9 +187,10 @@
 //! [`NOTICE_MS`] by the view's clock, or until another replaces it. One said with no view, on Home
 //! or Connecting, stays until replaced. A capture's stop drops what the capture screens said
 //! ([`UiState::stopped`]), so a notice on the Summary is an upload's, `not uploaded`, one
-//! still sending or how one ended, and A or B clears it. On Captures and a capture's actions, A or
+//! in progress or how one ended, and A or B clears it. On Captures and a capture's actions, A or
 //! B clears it, since either leaves the screen; moving the cursor does not, so `upload: WiGLE
-//! failed` stays to be read.
+//! failed` stays to be read. How an upload ended also goes along on the way back to Captures, from
+//! a capture's actions, a delete's confirm or an export's page, which shows no notice of its own.
 //!
 //! **A delete asks first, and its cursor starts on the lesser delete.** A capture with an export
 //! asks whether the export goes too, on "Delete DB only", so a quick A never takes it. The two
@@ -883,6 +889,19 @@ pub struct Notice {
     pub at_ms: Option<i64>,
     /// How Home draws it. A capture screen draws every notice alike.
     pub tone: Tone,
+    /// Which it is.
+    pub kind: NoticeKind,
+}
+
+/// The notices a button treats apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoticeKind {
+    /// Any other.
+    Plain,
+    /// An upload was asked with one in progress: A on an upload item shows that one.
+    UploadBusy,
+    /// How an upload ended: it goes along on the way back to Captures.
+    UploadEnded,
 }
 
 /// A page of lines under a title: what an upload or an export shows.
@@ -972,6 +991,12 @@ pub struct UiState {
     /// The latest read of the captures asked for: an earlier one's result is dropped
     /// ([`Self::captures_read`]).
     read_ticket: u64,
+    /// An upload has ended since the captures were last read, so a list held by any screen shows
+    /// old last uploads ([`Self::refresh_captures`]).
+    captures_stale: bool,
+    /// The last button was A with [`NoticeKind::UploadBusy`] up: the upload in progress is asked
+    /// for. Kept here since A clears the notice before the loop answers.
+    sees_upload: bool,
 }
 
 impl Default for UiState {
@@ -1016,12 +1041,15 @@ impl UiState {
             hold: None,
             followed: None,
             read_ticket: 0,
+            captures_stale: false,
+            sees_upload: false,
         }
     }
 
     /// An upload ended with these `failed` sites and `unsent` captures, at `now_ms`: when its
-    /// page is not up, say how.
+    /// page is not up, say how. The captures read before are stale.
     pub fn upload_ended(&mut self, failed: &[UploadSite], unsent: &[PathBuf], now_ms: Option<i64>) {
+        self.captures_stale = true;
         if !matches!(self.screen, Screen::Upload { .. }) {
             // An upload left while sending may still end clean, which is no fault.
             let tone = match (failed.is_empty(), unsent.is_empty()) {
@@ -1029,7 +1057,8 @@ impl UiState {
                 (true, false) => Tone::Warning,
                 (false, _) => Tone::Fault,
             };
-            self.say_in(wording::upload_ended(failed, unsent), now_ms, tone);
+            let text = wording::upload_ended(failed, unsent);
+            self.say_as(text, now_ms, tone, NoticeKind::UploadEnded);
         }
     }
 
@@ -1041,7 +1070,17 @@ impl UiState {
 
     /// Say `text`, at `now_ms` by the view's clock, or with no view, in `tone`.
     pub fn say_in(&mut self, text: String, now_ms: Option<i64>, tone: Tone) {
-        self.notice = Some(Notice { text, at_ms: now_ms, tone });
+        self.say_as(text, now_ms, tone, NoticeKind::Plain);
+    }
+
+    /// [`Self::say_in`], as `kind`.
+    fn say_as(&mut self, text: String, now_ms: Option<i64>, tone: Tone, kind: NoticeKind) {
+        self.notice = Some(Notice { text, at_ms: now_ms, tone, kind });
+    }
+
+    /// Whether the notice up at `now_ms` is a `kind`.
+    fn says(&self, kind: NoticeKind, now_ms: Option<i64>) -> bool {
+        self.notice(now_ms).is_some() && self.notice.as_ref().is_some_and(|said| said.kind == kind)
     }
 
     /// The notice while it is up at `now_ms`, the view's clock, or `None` with no view.
@@ -1084,7 +1123,10 @@ impl UiState {
     /// Back to Home, saying `why`.
     pub fn home(&mut self, why: Option<String>) {
         self.screen = HOME_START;
-        self.notice = why.map(|text| Notice { text, at_ms: None, tone: Tone::Fault });
+        self.notice = None;
+        if let Some(why) = why {
+            self.say(why, None);
+        }
     }
 
     /// Home is up saying a notice at `now_ms`, the view's clock, or with no view: when `page` lays
@@ -1139,10 +1181,15 @@ impl UiState {
     /// `said`, a delete's line. Returns the read's ticket, which the loop sends its result under.
     pub fn read_captures(&mut self, cursor: usize, said: Option<String>) -> u64 {
         let ticket = self.next_read();
+        // A notice from before belongs to the screen left, but for an upload's end said on a
+        // delete's confirm or an export's page, which shows none. That one, and one said while
+        // reading, is kept with `said` ([`Self::reading_notice`]).
+        let kept = matches!(self.screen, Screen::ConfirmDelete { .. } | Screen::Exported { .. })
+            && self.says(NoticeKind::UploadEnded, None);
+        if !kept {
+            self.notice = None;
+        }
         self.screen = Screen::ReadingCaptures { cursor, ticket, said };
-        // A notice from before belongs to the screen left; one said while reading, such as an
-        // upload's end, is kept with `said` ([`Self::reading_notice`]).
-        self.notice = None;
         ticket
     }
 
@@ -1158,10 +1205,12 @@ impl UiState {
         }
     }
 
-    /// The captures may have changed under the list, as an upload ends: the ticket of a read to
-    /// show them again, while Captures is up or being read. `None` on any other screen.
+    /// The ticket of a read to show the captures again, once Captures is up or being read with an
+    /// upload ended since the last read began. `None` otherwise: a list held by another screen is
+    /// read again on the way back.
     pub fn refresh_captures(&mut self) -> Option<u64> {
-        if !matches!(self.screen, Screen::Captures { .. } | Screen::ReadingCaptures { .. }) {
+        let up = matches!(self.screen, Screen::Captures { .. } | Screen::ReadingCaptures { .. });
+        if !(up && self.captures_stale) {
             return None;
         }
         let next = self.next_read();
@@ -1174,8 +1223,9 @@ impl UiState {
 
     /// The read of `ticket` came to `read`, a list or why it could not be read. On the reading
     /// screen waiting for it: the list, saying a delete's line, or Home saying why. On Captures:
-    /// the list, the cursor and the notice kept, and nothing on an error. A read since overtaken,
-    /// or for a screen since left, changes nothing. Returns whether the screen changed.
+    /// the list, the cursor and the notice kept, and nothing on an error. A read since overtaken
+    /// changes nothing. One for a screen since left changes nothing either, and Captures reads
+    /// again once it is up. Returns whether the screen changed.
     pub fn captures_read(&mut self, ticket: u64, read: Result<Vec<CaptureRow>, String>) -> bool {
         if ticket != self.read_ticket {
             return false;
@@ -1207,12 +1257,17 @@ impl UiState {
                 self.captures(list, cursor);
                 true
             }
-            _ => false,
+            // The list a capture's actions hold is still the one from before this read.
+            _ => {
+                self.captures_stale = true;
+                false
+            }
         }
     }
 
-    /// The next read's ticket, now the latest.
+    /// The next read's ticket, now the latest. It begins now, so it misses no upload ended so far.
     fn next_read(&mut self) -> u64 {
+        self.captures_stale = false;
         self.read_ticket = self.read_ticket.wrapping_add(1);
         self.read_ticket
     }
@@ -1225,10 +1280,15 @@ impl UiState {
     }
 
     /// An upload was asked, at `now_ms` by the view's clock or with no view, while one is under
-    /// way. `own` is that one's page when it is the running capture's and so was the ask: show it.
-    /// Else return to the screen it was asked from, saying to wait (the module's `//!`).
-    pub fn upload_busy(&mut self, own: Option<Page>, now_ms: Option<i64>) {
-        if let Some(page) = own {
+    /// way, whose page is `page`. Show that page when it is the asked capture's `own`, or when A
+    /// answered the notice that says one is in progress. Else return to the screen it was asked
+    /// from with that notice (the module's `//!`).
+    pub fn upload_busy(&mut self, page: Page, own: bool, now_ms: Option<i64>) {
+        if std::mem::take(&mut self.sees_upload) {
+            self.notice = None;
+            return self.upload_page(page);
+        }
+        if own {
             return self.upload_page(page);
         }
         let Screen::Upload { back, .. } = &mut self.screen else { return };
@@ -1242,7 +1302,8 @@ impl UiState {
                 self.leave_upload(Effect::Redraw);
             }
         }
-        self.say_in(wording::UPLOAD_BUSY.to_owned(), now_ms, Tone::Warning);
+        let text = wording::UPLOAD_BUSY.to_owned();
+        self.say_as(text, now_ms, Tone::Warning, NoticeKind::UploadBusy);
     }
 
     /// The export of the capture on the Exported screen has ended: show `page`, from its top.
@@ -1285,10 +1346,18 @@ impl UiState {
     /// What `button` does on the screen that is up, reading the nodes and faults from `view`.
     pub fn on_button(&mut self, button: Buttons, view: Option<&View>) -> Effect {
         let now = view.map(|view| view.now_ms);
-        // A notice on the captures, such as `not uploaded`, goes with the screen.
-        if matches!(self.screen, Screen::Captures { .. } | Screen::CaptureActions { .. })
-            && matches!(button, Buttons::A | Buttons::B)
-        {
+        self.sees_upload = button == Buttons::A && self.says(NoticeKind::UploadBusy, now);
+        // A notice on the captures, such as `not uploaded`, goes with the screen, but an upload's
+        // end goes along from a capture's actions to Captures.
+        let goes = match self.screen {
+            Screen::Captures { .. } => matches!(button, Buttons::A | Buttons::B),
+            Screen::CaptureActions { .. } => {
+                button == Buttons::A
+                    || (button == Buttons::B && !self.says(NoticeKind::UploadEnded, now))
+            }
+            _ => false,
+        };
+        if goes {
             self.notice = None;
         }
         let next = match (&mut self.screen, button) {
@@ -1402,7 +1471,7 @@ impl UiState {
             }
             (Screen::ConfirmDelete { list, what, .. }, Buttons::B) => {
                 let (list, what) = (std::mem::take(list), *what);
-                self.say(wording::NOT_DELETED.to_owned(), now);
+                self.say_not_deleted(now);
                 match what {
                     Deleting::One(at) => Screen::CaptureActions { list, at, cursor: ACTION_DELETE },
                     Deleting::Dbs => Screen::Captures { list, cursor: CAPTURES_DELETE_DBS },
@@ -2053,6 +2122,18 @@ impl UiState {
         self.notice = None;
         self.screen = screen;
         effect
+    }
+
+    /// Say `not deleted`, then how an upload ended when the confirm showed that.
+    fn say_not_deleted(&mut self, now: Option<i64>) {
+        let ended = self.says(NoticeKind::UploadEnded, now).then(|| self.notice.take()).flatten();
+        match ended {
+            Some(ended) => {
+                let text = format!("{}; {}", wording::NOT_DELETED, ended.text);
+                self.say_as(text, now, Tone::Fault, NoticeKind::UploadEnded);
+            }
+            None => self.say(wording::NOT_DELETED.to_owned(), now),
+        }
     }
 
     /// The other link, there being two.

@@ -165,10 +165,13 @@ fn upload_sends_to_both_sites_when_confirmed() {
     upload.send();
     let sending = upload.page();
     assert_eq!(sending.stage, PageStage::Sending);
+    let date = ("2026-05-01 18:00:00".to_owned(), Tone::Text);
+    assert_eq!(sending.lines[0], date);
     assert!(has(&sending, "WDGWars sending"), "{sending:?}");
     pump_until(&mut upload, &mut rx, 10, at(PageStage::Ended));
 
     let ended = upload.page();
+    assert_eq!(ended.lines[0], date);
     let queued = "WDGWars job 42 queued: import shows on wdgwars.pl";
     assert!(has(&ended, queued), "{ended:?}");
     assert_eq!(tone_of(&ended, queued), Some(Tone::Ok));
@@ -257,7 +260,7 @@ fn upload_holds_next_capture_when_earlier_one_is_sending() {
 }
 
 #[test]
-fn upload_keeps_sending_and_summary_says_wait_when_a_is_pressed_on_summary() {
+fn upload_keeps_sending_and_shows_its_page_when_a_is_pressed_twice_on_summary() {
     let tmp = tempfile::tempdir().unwrap();
     let db = dated_capture(tmp.path(), "2026-05-01-18-00-00", two_rows(), false);
     // The running capture's own upload, prepared before it stopped, its answer held.
@@ -273,16 +276,24 @@ fn upload_keeps_sending_and_summary_says_wait_when_a_is_pressed_on_summary() {
     upload.cancel();
     let summary = Summary { path: db.clone(), written: 2, ..Summary::default() };
     let mut ui = UiState::at(Screen::Summary(summary.clone()));
-    // However often A is pressed, the Summary stays, and the send goes on.
-    for _ in 0..2 {
+    let ask = |ui: &mut UiState| {
         assert_eq!(ui.on_button(Buttons::A, None), Effect::Upload(Target::Capture(db.clone())));
         assert!(upload.under_way());
-        ui.upload_busy(None, None);
-        assert_eq!(ui.screen, Screen::Summary(summary.clone()));
-        let wait = "another upload is still sending; press A once it ends";
-        assert_eq!(ui.notice_in(None), Some((wait, Tone::Warning)));
-        assert_eq!(upload.page().stage, PageStage::Sending);
-    }
+        ui.upload_busy(upload.page(), false, None);
+    };
+    ask(&mut ui);
+    assert_eq!(ui.screen, Screen::Summary(summary.clone()));
+    let busy = "another upload is in progress; press A again to see it";
+    assert_eq!(ui.notice_in(None), Some((busy, Tone::Warning)));
+    ask(&mut ui);
+    let Screen::Upload { page, .. } = &ui.screen else { panic!("{:?}", ui.screen) };
+    assert_eq!((page, page.stage), (&upload.page(), PageStage::Sending));
+    assert_eq!(page.lines[0], ("2026-05-01 18:00:00".to_owned(), Tone::Text));
+    // B, which stops nothing of a lone capture's send, then the first A again.
+    assert_eq!(ui.on_button(Buttons::B, None), Effect::StopUpload);
+    upload.stop();
+    ask(&mut ui);
+    assert_eq!((&ui.screen, ui.notice(None)), (&Screen::Summary(summary.clone()), Some(busy)));
 
     drop(held.release);
     let finished = pump_until(&mut upload, &mut rx, 10, at(PageStage::Ended));
@@ -315,7 +326,7 @@ fn menu_asks_while_sending(request: Request, running: &Path, check: impl Fn(&UiS
 
     let mut ui = UiState::at(Screen::Menu { cursor: MENU_UPLOAD });
     assert_eq!(ui.on_button(Buttons::A, Some(&shown)), Effect::Upload(Target::Running));
-    ui.upload_busy(upload.page_of(running), now);
+    ui.upload_busy(upload.page(), upload.is_of(running), now);
     assert_eq!(upload.page().stage, PageStage::Sending, "it carries on");
     check(&ui, &upload);
 
@@ -347,7 +358,7 @@ fn upload_shows_its_page_on_menu_when_running_capture_is_sending() {
 }
 
 #[test]
-fn upload_leaves_menu_saying_wait_when_another_capture_or_all_new_is_sending() {
+fn upload_leaves_menu_saying_so_when_another_capture_or_all_new_is_sending() {
     let tmp = tempfile::tempdir().unwrap();
     let running = dated_capture(tmp.path(), "2026-05-03-18-00-00", two_rows(), false);
     let one = dated_capture(tmp.path(), "2026-05-02-18-00-00", two_rows(), false);

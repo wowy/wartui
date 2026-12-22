@@ -884,11 +884,6 @@ async fn run(
                         ui.upload_page(upload.page());
                         let now_ms = view.as_ref().map(|view| view.now_ms);
                         ui.upload_ended(&failed, &unsent, now_ms);
-                        // Left while sending, Captures may be up: each site's last upload is new.
-                        if let Some(ticket) = ui.refresh_captures() {
-                            let dir = PathBuf::from(LOOT_DIR);
-                            captures::spawn_read(dir, ticket, reads_tx.clone());
-                        }
                     }
                 }
             }
@@ -964,6 +959,10 @@ async fn run(
                 signal = true;
                 break;
             }
+        }
+        // An upload ended: Captures, up now or again, reads each site's new last upload.
+        if let Some(ticket) = ui.refresh_captures() {
+            captures::spawn_read(PathBuf::from(LOOT_DIR), ticket, reads_tx.clone());
         }
         if follow_map(&ui, &phase, &asked_tx) {
             // Another capture's trail: none until the follower publishes it.
@@ -1589,8 +1588,7 @@ async fn remove_leftover_uploads() {
 }
 
 /// Put the upload of `target` up, asked at `now_ms` by the view's clock: a new one from the config
-/// file's keys. With one under way, start nothing: [`UiState::upload_busy`] shows the running
-/// capture's own page, or says to wait.
+/// file's keys. With one under way, start nothing: [`UiState::upload_busy`] says so, or shows it.
 fn begin_upload(
     target: Target,
     args: &Args,
@@ -1601,10 +1599,10 @@ fn begin_upload(
 ) {
     if upload.under_way() {
         let own = match (&target, phase) {
-            (Target::Running, Phase::Running(running)) => upload.page_of(&running.path),
-            _ => None,
+            (Target::Running, Phase::Running(running)) => upload.is_of(&running.path),
+            _ => false,
         };
-        ui.upload_busy(own, now_ms);
+        ui.upload_busy(upload.page(), own, now_ms);
         return;
     }
     let (config, file) = match load_saved(args) {

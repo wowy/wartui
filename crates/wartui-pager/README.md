@@ -119,10 +119,10 @@ while the app runs and is not saved, so the app opens on WiFi.
 | Open-source licenses | up and down: scroll a line; left and right: a page | Settings, as it was | as A |
 | Faults and notes | up and down: scroll | nothing | capture menu |
 | Stop confirm | nothing | stop | capture menu |
-| Summary | nothing | upload this capture, after a confirm | Home |
+| Summary | nothing | upload this capture, after a confirm; with another upload in progress, say so, and again: show it | Home |
 | Reading the captures | nothing | nothing | Home |
-| Captures | move | row 1: upload every capture's new rows; rows 2 to 4: a delete, after a confirm; else the capture's actions | Home |
-| Capture actions | move | Upload, Export, Map, or Delete after a confirm | Captures, on the same row |
+| Captures | move | row 1: upload every capture's new rows, or as on the Summary with another upload in progress; rows 2 to 4: a delete, after a confirm; else the capture's actions | Home |
+| Capture actions | move | Upload, Export, Map, or Delete after a confirm; Upload as on the Summary with another upload in progress | Captures, on the same row |
 | Delete confirm | up and down: the DB only, or with its export, when the capture has one | delete | back, saying `not deleted` |
 | Upload, preparing | up and down: scroll | nothing | cancel, back |
 | Upload, confirm | up and down: scroll | send | cancel, back, saying `not uploaded` |
@@ -601,9 +601,12 @@ the captures...` while the loot is read, and B there goes Home. Its first row up
 capture's new rows; any other row opens that capture's actions, Upload and Export. The capture
 menu's Upload this capture sends the running capture.
 
-While an upload is still sending, no other starts. The screen it was asked on stays and says
-`another upload is still sending; press A once it ends`. When the one sending is the running
-capture's own, the capture menu's Upload this capture shows its page instead.
+An upload can go on with its page closed: after B while it sends, until the capture it is on is
+sent, and after a capture stops by itself with that page up, which opens the Summary. No other
+upload starts meanwhile. A on an upload item says `another upload is in progress; press A again to
+see it`, and A while that shows opens its page. The capture menu's Upload this capture opens the
+running capture's own upload at once. The page gives the date of each capture it sends. B there
+stops the upload after the capture it is on.
 
 The keys are read from the config file (`--config`) at each upload, so a change takes effect on
 the next one. They are not edited on the Pager. Put them under `[api-keys]`: `wdgwars`, and
@@ -616,9 +619,10 @@ WiGLE is sent every sighting with a position (`WiGLE  143,789 sightings  no dedu
 new" asks once for every capture. Nothing is sent before A. B on the confirm drops the upload. B
 while it sends leaves the page and stops the upload after the capture it is on; the rest are not
 sent. One that ends with its page closed says so on a notice: `upload finished`, `upload: WiGLE
-failed`, or `upload stopped: 2 captures not sent`. On Captures and the Summary, a notice stays until
-A or B. Stopping a capture drops an upload still preparing or asking. A `--sim` capture holds test
-data and is never uploaded.
+failed`, or `upload stopped: 2 captures not sent`. Captures then shows each site's new last upload,
+at once or when you return to it. On Captures and the Summary, a notice stays until A or B. Stopping
+a capture drops an upload still preparing or asking. A `--sim` capture holds test data and is never
+uploaded.
 
 An upload ends once each site has queued its file. WDGWars imports it later, so its line reads
 `WDGWars job 42 queued: import shows on wdgwars.pl`, and the import shows on the site.

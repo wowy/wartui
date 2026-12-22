@@ -69,8 +69,9 @@ pub const UPLOAD_FINISHED: &str = "upload finished";
 /// The notice when B leaves an upload's confirm.
 pub const NOT_UPLOADED: &str = "not uploaded";
 /// The notice when an upload is asked while one is under way, which can be an earlier one of the
-/// same capture. The capture menu shows the running capture's own instead.
-pub const UPLOAD_BUSY: &str = "another upload is still sending; press A once it ends";
+/// same capture. A while it is up shows that one. The capture menu shows the running capture's own
+/// at once.
+pub const UPLOAD_BUSY: &str = "another upload is in progress; press A again to see it";
 /// The line when the thread preparing an upload ended without a result.
 pub const PREPARE_STOPPED: &str = "preparing stopped unexpectedly";
 /// The line when the thread sending an upload ended before every site said its outcome.

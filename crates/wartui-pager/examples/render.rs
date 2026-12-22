@@ -305,6 +305,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "Upload finished",
         PageStage::Ended,
         &[
+            ("2026-12-05 14:30:07", Tone::Text),
             ("WDGWars job 42 queued: import shows on wdgwars.pl", Tone::Ok),
             ("WiGLE  uploaded: transaction 20261205-00001", Tone::Ok),
             (
@@ -313,6 +314,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ),
         ],
     );
+    let sending_page = Page {
+        title: wording::SENDING_TITLE.to_owned(),
+        lines: vec![
+            ("2026-12-05 14:30:07".to_owned(), Tone::Text),
+            (wording::sending(UploadSite::Wdgwars, 2, 3, 18_400_000), Tone::Text),
+            (wording::sending(UploadSite::Wigle, 1, 1, 9_200_000), Tone::Text),
+        ],
+        stage: PageStage::Sending,
+    };
     let poison = || std::io::Error::other(POISON);
     let unreached = SiteError::Unreached { url: String::new(), error: POISON.to_owned() };
     let failed_page = Page {
@@ -556,6 +566,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             None,
         ),
         ("upload-confirm", upload(confirm_page), None),
+        ("upload-sending", upload(sending_page), None),
         ("upload-ended", upload(ended_page), None),
         ("upload-failed", upload(failed_page), None),
         (

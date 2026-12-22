@@ -13,6 +13,9 @@
 //! [`CANCEL_WAIT`](wartui_app::upload::CANCEL_WAIT) for it to delete what it built. A stop signal,
 //! a kill, or an exit mid-send leaves that directory in the loot, and the next launch removes it.
 //!
+//! **The sending and ended pages give each capture's date over its sites**, one capture's too: an
+//! upload can run with its page closed and be seen again from another capture's screen.
+//!
 //! **A split upload's page gives a line per part attempted**, each naming its job or transaction,
 //! then how many parts went, so the operator can look up every one.
 //!
@@ -84,19 +87,16 @@ impl Upload {
         self.batch.under_way()
     }
 
-    /// The page of the upload that is sending, when it is of `capture` alone. `None` for another
-    /// capture's and for an "Upload all new", whose pages would read as `capture`'s. Only a send
-    /// outlives the page it was asked from, so one preparing or asking is `None` too.
+    /// Whether the upload that is sending is of `capture` alone: not another capture's, nor an
+    /// "Upload all new". Only a send outlives the page it was asked from, so one preparing or
+    /// asking is not either.
     #[must_use]
-    pub fn page_of(&self, capture: &Path) -> Option<Page> {
-        match self.batch.stage() {
+    pub fn is_of(&self, capture: &Path) -> bool {
+        matches!(
+            self.batch.stage(),
             Stage::Sending { all_new: false, sends, .. }
-                if sends.iter().all(|send| send.capture == capture) =>
-            {
-                Some(self.page())
-            }
-            _ => None,
-        }
+                if sends.iter().all(|send| send.capture == capture)
+        )
     }
 
     /// Start preparing `request`, leaving any upload not yet sent. While one is sending this does
@@ -205,9 +205,9 @@ fn page(stage: &Stage, config: Option<&Path>) -> Page {
             stage: PageStage::Working,
         },
         Stage::Confirming { all_new, found, .. } => confirm(*all_new, found),
-        Stage::Sending { all_new, sends, .. } => Page {
+        Stage::Sending { sends, .. } => Page {
             title: wording::SENDING_TITLE.to_owned(),
-            lines: sending_lines(*all_new, sends),
+            lines: sending_lines(sends),
             stage: PageStage::Sending,
         },
         Stage::Ended(Ended::NoKeys) => ended(wording::NO_KEYS_TITLE, wording::no_keys(config)),
@@ -216,8 +216,8 @@ fn page(stage: &Stage, config: Option<&Path>) -> Page {
             vec![(wording::PREPARE_STOPPED.to_owned(), Tone::Fault)],
         ),
         Stage::Ended(Ended::Nothing { all_new, found }) => nothing(*all_new, found, config),
-        Stage::Ended(Ended::Sent { all_new, sends, died, unsent, .. }) => {
-            let mut lines = sending_lines(*all_new, sends);
+        Stage::Ended(Ended::Sent { sends, died, unsent, .. }) => {
+            let mut lines = sending_lines(sends);
             if *died {
                 lines.push((wording::UPLOAD_STOPPED.to_owned(), Tone::Fault));
             }
@@ -275,13 +275,12 @@ fn confirm(all_new: bool, found: &[Found]) -> Page {
     Page { title: title.to_owned(), lines, stage: PageStage::Confirm }
 }
 
-/// The sending page's lines, and the ended page's: each site's, under its capture's date when
-/// `all_new`.
-fn sending_lines(all_new: bool, sends: &[SiteSending]) -> Vec<(String, Tone)> {
+/// The sending page's lines, and the ended page's: each site's, under its capture's date.
+fn sending_lines(sends: &[SiteSending]) -> Vec<(String, Tone)> {
     let mut lines = Vec::new();
     let mut capture: Option<&Path> = None;
     for send in sends {
-        if all_new && capture != Some(send.capture.as_path()) {
+        if capture != Some(send.capture.as_path()) {
             lines.push((wording::capture_date(&send.capture), Tone::Text));
         }
         capture = Some(&send.capture);
@@ -403,8 +402,8 @@ mod tests {
         };
         let page = page(&Stage::Ended(ended), None);
         assert_eq!(page.title, wording::SENT_TITLE);
-        assert_eq!(page.lines.len(), 3, "{page:?}");
-        assert_eq!(page.lines[2], (wording::UPLOAD_STOPPED.to_owned(), Tone::Fault));
+        assert_eq!(page.lines.len(), 4, "{page:?}");
+        assert_eq!(page.lines[3], (wording::UPLOAD_STOPPED.to_owned(), Tone::Fault));
     }
 
     #[test]
@@ -413,6 +412,87 @@ mod tests {
         let stage = Stage::Sending { all_new: false, sends, failed: vec![UploadSite::Wigle] };
         let page = page(&stage, None);
         assert_eq!(page.stage, PageStage::Sending);
-        assert_eq!(page.lines, [(wording::site_stopped(UploadSite::Wigle), Tone::Fault)]);
+        let expected = [
+            ("absent.db".to_owned(), Tone::Text),
+            (wording::site_stopped(UploadSite::Wigle), Tone::Fault),
+        ];
+        assert_eq!(page.lines, expected);
+    }
+
+    /// A send of `capture` to `site` in ten parts: nine queued, the last failed.
+    fn split(capture: &str, site: UploadSite) -> SiteSending {
+        use wartui_app::upload::{Outcome, PartOutcome, SendError, SiteError, wigle};
+
+        let mut attempted: Vec<_> = (0..9)
+            .map(|part| match site {
+                UploadSite::Wdgwars => PartOutcome::Wdgwars { job: 40 + part, unrecorded: None },
+                UploadSite::Wigle => PartOutcome::Wigle {
+                    queued: wigle::Queued {
+                        trans_id: format!("20261205-0000{part}"),
+                        warning: None,
+                    },
+                    unrecorded: None,
+                },
+            })
+            .collect();
+        attempted.push(PartOutcome::SendFailed(SendError::Site(SiteError::TooLarge)));
+        let state = SendState::Done(Outcome { parts: 10, attempted });
+        SiteSending { capture: PathBuf::from("/root/loot/wartui").join(capture), site, state }
+    }
+
+    #[test]
+    fn upload_page_heads_each_capture_with_its_date_when_sending_or_ended() {
+        let (one, two) = ("wartui-2026-12-05-14-30-07.db", "wartui-2026-12-04-09-00-00.db");
+        let (one_date, two_date) = ("2026-12-05 14:30:07", "2026-12-04 09:00:00");
+        for (all_new, captures, dates) in
+            [(false, vec![one], vec![one_date]), (true, vec![one, two], vec![one_date, two_date])]
+        {
+            let sends = || {
+                let both =
+                    |capture| [UploadSite::Wdgwars, UploadSite::Wigle].map(|s| split(capture, s));
+                captures.iter().copied().flat_map(both).collect::<Vec<_>>()
+            };
+            let sending = Stage::Sending { all_new, sends: sends(), failed: Vec::new() };
+            let (failed, unsent) = (Vec::new(), Vec::new());
+            let ended = Ended::Sent { all_new, sends: sends(), failed, died: false, unsent };
+            for stage in [sending, Stage::Ended(ended)] {
+                let page = page(&stage, None);
+                assert_eq!(page.lines[0], (dates[0].to_owned(), Tone::Text));
+                let shown: Vec<_> = page
+                    .lines
+                    .iter()
+                    .map(|(line, _)| line)
+                    .filter(|line| dates.contains(&line.as_str()))
+                    .collect();
+                assert_eq!(shown, dates, "once each, in order: {page:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn upload_page_shows_every_line_whole_when_longest_page_is_scrolled() {
+        use crate::fonts::Fonts;
+        use crate::screen::{self, HEIGHT, Item, WIDTH};
+        use crate::ui::{Back, Screen, UiState};
+
+        let sends = [UploadSite::Wdgwars, UploadSite::Wigle]
+            .map(|site| split("wartui-2026-12-05-14-30-07.db", site));
+        let (failed, unsent) = (Vec::new(), Vec::new());
+        let ended = Ended::Sent { all_new: false, sends: sends.into(), failed, died: true, unsent };
+        let page = page(&Stage::Ended(ended), None);
+        let fonts = Fonts::load().expect("the atlas");
+        for (scroll, (line, _)) in page.lines.iter().enumerate() {
+            let up = Screen::Upload { page: page.clone(), scroll, back: Back::Menu };
+            let frame = screen::draw(&UiState::at(up), None, &fonts);
+            let mut shown = Vec::new();
+            for item in &frame.items {
+                if let Item::Text { x, y, w, h, text, .. } = item {
+                    assert!(*x >= 0 && *y >= 0 && x + w <= WIDTH && y + h <= HEIGHT, "{item:?}");
+                    shown.push(text.as_str());
+                }
+            }
+            // A wrapped line is drawn in pieces.
+            assert!(shown.join(" ").contains(wording::ascii(line).trim()), "{line} in {shown:?}");
+        }
     }
 }
