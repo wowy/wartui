@@ -89,9 +89,12 @@ class CapturesViewModel(
      */
     fun map(capture: String): Boolean = guarded(capture, Allowed::map) { core.send(WartuiIntent.Map(MapIntent.Show(capture))) }
 
-    fun upload(capture: String) {
+    /**
+     * Prepare [capture]'s upload, which the upload sheet then asks about. True when it was sent, so
+     * the Scan tab's summary can show this tab; false when the card locks it, or there is none.
+     */
+    fun upload(capture: String): Boolean =
         guarded(capture, Allowed::upload) { send(CapturesIntent.PrepareUpload(UploadWhich.One(capture))) }
-    }
 
     fun export(capture: String) {
         guarded(capture, Allowed::export) { send(CapturesIntent.Export(capture)) }

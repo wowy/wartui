@@ -47,6 +47,7 @@ import racing.deadbear.wartui.ui.map.MapActions
 import racing.deadbear.wartui.ui.map.MapScreen
 import racing.deadbear.wartui.ui.map.MapViewModel
 import racing.deadbear.wartui.ui.scan.ScanScreen
+import racing.deadbear.wartui.ui.scan.ScanUiState
 import racing.deadbear.wartui.ui.scan.ScanViewModel
 import racing.deadbear.wartui.ui.settings.ApiKeysPage
 import racing.deadbear.wartui.ui.settings.ExcludedPage
@@ -125,7 +126,14 @@ fun Shell(
                 modifier = Modifier.padding(padding),
             ) {
                 composable(Tab.Device.name) { DeviceRoute(device, onReturnToSettings = { open(Tab.Settings) }) }
-                composable(Tab.Scan.name) { ScanRoute(scan, onOpenDevice = { open(Tab.Device) }) }
+                composable(Tab.Scan.name) {
+                    ScanRoute(
+                        scan,
+                        onOpenDevice = { open(Tab.Device) },
+                        // The Captures tab prepares it and asks: nothing is sent to a site from here.
+                        onUpload = { capture -> if (captures.upload(capture)) open(Tab.Captures) },
+                    )
+                }
                 composable(Tab.Map.name) {
                     MapRoute(
                         map,
@@ -266,10 +274,12 @@ private fun Header(state: ShellUiState) {
     }
 }
 
+/** UPLOAD acts once, so a double tap asks for one upload. */
 @Composable
 private fun ScanRoute(
     scan: ScanViewModel,
     onOpenDevice: () -> Unit,
+    onUpload: (capture: String) -> Unit,
 ) {
     val state by scan.uiState.collectAsStateWithLifecycle()
     ScanScreen(
@@ -281,6 +291,7 @@ private fun ScanRoute(
         onStop = scan::stop,
         onConfirmStop = scan::confirmStop,
         onCancelStop = scan::cancelStop,
+        onUpload = dropUnlessResumed { (state as? ScanUiState.Summary)?.report?.let { onUpload(it.capture.file) } },
         onDone = scan::done,
         onOpenDevice = onOpenDevice,
     )

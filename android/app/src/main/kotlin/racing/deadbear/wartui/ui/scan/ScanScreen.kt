@@ -4,6 +4,7 @@ import androidx.annotation.StringRes
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -25,8 +26,12 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import racing.deadbear.wartui.R
+import racing.deadbear.wartui.core.BluetoothTotals
 import racing.deadbear.wartui.core.LocationRemedy
+import racing.deadbear.wartui.core.SourceTotal
+import racing.deadbear.wartui.core.SummaryModel
 import racing.deadbear.wartui.core.TextLine
+import racing.deadbear.wartui.core.WifiBandTotals
 import racing.deadbear.wartui.ui.StatusLine
 import racing.deadbear.wartui.ui.kit.BigCount
 import racing.deadbear.wartui.ui.kit.BlockButton
@@ -37,6 +42,7 @@ import racing.deadbear.wartui.ui.kit.ConfirmSheetContent
 import racing.deadbear.wartui.ui.kit.PreviewFrame
 import racing.deadbear.wartui.ui.kit.StatusLine
 import racing.deadbear.wartui.ui.theme.WartuiTheme
+import racing.deadbear.wartui.ui.toKit
 import java.util.Locale
 import racing.deadbear.wartui.core.Tone as CoreTone
 import racing.deadbear.wartui.ui.kit.Tone as KitTone
@@ -44,11 +50,17 @@ import racing.deadbear.wartui.ui.kit.Tone as KitTone
 /** The tags the emulator test finds the Scan tab's nodes by. */
 object ScanTags {
     const val COUNT_WIFI = "scan_count_wifi"
+    const val COUNT_BLUETOOTH = "scan_count_bluetooth"
     const val START_WIFI_BT = "scan_start_wifi_bt"
     const val START_WITHOUT_FIX = "scan_start_without_fix"
     const val STOP = "scan_stop"
     const val SUMMARY_REASON = "scan_summary_reason"
     const val SUMMARY_FILE = "scan_summary_file"
+    const val SUMMARY_BANDS = "scan_summary_bands"
+    const val SUMMARY_WIFI_SIGHTINGS = "scan_summary_wifi_sightings"
+    const val SUMMARY_BLUETOOTH_SIGHTINGS = "scan_summary_bluetooth_sightings"
+    const val UPLOAD = "scan_upload"
+    const val UPLOAD_LOCK = "scan_upload_lock"
     const val DONE = "scan_done"
     const val FOREGROUND_ONLY = "scan_foreground_only"
 }
@@ -67,6 +79,7 @@ fun ScanScreen(
     onStop: () -> Unit,
     onConfirmStop: () -> Unit,
     onCancelStop: () -> Unit,
+    onUpload: () -> Unit,
     onDone: () -> Unit,
     onOpenDevice: () -> Unit,
     modifier: Modifier = Modifier,
@@ -132,14 +145,10 @@ fun ScanScreen(
             }
 
             is ScanUiState.Summary -> {
-                state.reason?.let {
-                    StatusLine(it, Modifier.testTag(ScanTags.SUMMARY_REASON), maxLines = Int.MAX_VALUE)
+                state.report?.let {
+                    Report(it.capture)
+                    Upload(it.upload, onUpload)
                 }
-                state.file?.let {
-                    SummaryRow(R.string.scan_summary_file, it, Modifier.testTag(ScanTags.SUMMARY_FILE))
-                }
-                state.written?.let { SummaryRow(R.string.scan_summary_written, number(it)) }
-                state.dropped?.let { SummaryRow(R.string.scan_summary_dropped, number(it)) }
                 BlockButton(
                     text = stringResource(R.string.scan_done),
                     onClick = onDone,
@@ -160,21 +169,98 @@ private fun Scanning(state: ScanUiState.Scanning) {
         StatusLine(state.headline, Modifier.weight(1f))
         state.elapsedS?.let { StatusLine(clock(it), KitTone.Text) }
     }
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-        BigCount(
-            value = stringResource(R.string.scan_count, state.uniqueWifi.toLong()),
-            caption = stringResource(R.string.scan_count_wifi),
-            modifier = Modifier.testTag(ScanTags.COUNT_WIFI),
-        )
-        BigCount(
-            value = stringResource(R.string.scan_count, state.uniqueBluetooth.toLong()),
-            caption = stringResource(R.string.scan_count_bluetooth),
-        )
-    }
+    Counts(state.uniqueWifi, state.uniqueBluetooth)
     ChannelBars(state.bars)
     StatusLine(state.nodesLine)
     state.sources.forEach { StatusLine(it) }
     state.first?.let { first -> Told(first, state.more) }
+}
+
+/** The unique counts. A null [bluetooth] draws no count. On a narrow screen the second wraps under, never cut. */
+@Composable
+private fun Counts(
+    wifi: ULong,
+    bluetooth: ULong?,
+) {
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(24.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        BigCount(
+            value = stringResource(R.string.scan_count, wifi.toLong()),
+            caption = stringResource(R.string.scan_count_wifi),
+            modifier = Modifier.testTag(ScanTags.COUNT_WIFI),
+        )
+        bluetooth?.let {
+            BigCount(
+                value = stringResource(R.string.scan_count, it.toLong()),
+                caption = stringResource(R.string.scan_count_bluetooth),
+                modifier = Modifier.testTag(ScanTags.COUNT_BLUETOOTH),
+            )
+        }
+    }
+}
+
+/** What a stopped capture heard, then its file and rows. Without Bluetooth, no Bluetooth line shows. */
+@Composable
+private fun Report(capture: SummaryModel) {
+    capture.reason?.let {
+        StatusLine(it, Modifier.testTag(ScanTags.SUMMARY_REASON), maxLines = Int.MAX_VALUE)
+    }
+    Counts(capture.uniqueWifi, capture.bluetooth?.unique)
+    Bands(capture.uniqueWifiByBand)
+    SummaryRow(R.string.scan_summary_time, clock(capture.elapsedS))
+    SummaryRow(
+        R.string.scan_summary_wifi_sightings,
+        number(capture.wifiSightings),
+        Modifier.testTag(ScanTags.SUMMARY_WIFI_SIGHTINGS),
+    )
+    capture.bluetooth?.let {
+        SummaryRow(
+            R.string.scan_summary_bluetooth_sightings,
+            number(it.sightings),
+            Modifier.testTag(ScanTags.SUMMARY_BLUETOOTH_SIGHTINGS),
+        )
+    }
+    capture.sources.forEach { SummaryRow(it.name, it.line.text, tone = it.line.tone.toKit()) }
+    SummaryRow(R.string.scan_summary_file, capture.file, Modifier.testTag(ScanTags.SUMMARY_FILE))
+    SummaryRow(R.string.scan_summary_written, number(capture.written))
+    SummaryRow(R.string.scan_summary_dropped, number(capture.dropped))
+}
+
+/** The unique APs per band, a band with none included. A band that does not fit wraps whole. */
+@Composable
+private fun Bands(bands: WifiBandTotals) {
+    FlowRow(
+        modifier = Modifier.fillMaxWidth().testTag(ScanTags.SUMMARY_BANDS),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        StatusLine(stringResource(R.string.scan_band_24, bands.ghz24.toLong()), KitTone.Text)
+        StatusLine(stringResource(R.string.scan_band_5, bands.ghz5.toLong()), KitTone.Text)
+        StatusLine(stringResource(R.string.scan_band_6, bands.ghz6.toLong()), KitTone.Text)
+    }
+}
+
+/** The way to the Captures tab's upload sheet, with why it is locked under it. */
+@Composable
+private fun Upload(
+    upload: SummaryUpload,
+    onUpload: () -> Unit,
+) {
+    BlockButton(
+        text = stringResource(R.string.scan_upload),
+        onClick = onUpload,
+        modifier = Modifier.testTag(ScanTags.UPLOAD),
+        enabled = upload == SummaryUpload.Open,
+    )
+    when (upload) {
+        SummaryUpload.Open, SummaryUpload.Unlisted -> {}
+
+        is SummaryUpload.Locked -> {
+            StatusLine(upload.reason, Modifier.testTag(ScanTags.UPLOAD_LOCK), maxLines = Int.MAX_VALUE)
+        }
+    }
 }
 
 /** The first fault or note, and the rest behind a "+N" that opens them. */
@@ -267,10 +353,19 @@ private fun SummaryRow(
     @StringRes label: Int,
     value: String,
     modifier: Modifier = Modifier,
+) = SummaryRow(stringResource(label), value, modifier)
+
+/** A value beside its label, or under it where the two do not fit on a line. */
+@Composable
+private fun SummaryRow(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+    tone: KitTone = KitTone.Text,
 ) {
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        StatusLine(stringResource(label), KitTone.Hint)
-        StatusLine(value, KitTone.Text, modifier)
+    FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        StatusLine(label, KitTone.Hint)
+        StatusLine(value, tone, modifier, maxLines = Int.MAX_VALUE)
     }
 }
 
@@ -307,6 +402,34 @@ private val SampleScanning =
         foregroundOnly = null,
     )
 
+private val SampleReport =
+    SummaryModel(
+        file = "wartui-2026-12-08-14-22-33.db",
+        written = 857522UL,
+        dropped = 0UL,
+        reason = null,
+        elapsedS = 3723UL,
+        uniqueWifi = 16612UL,
+        uniqueWifiByBand = WifiBandTotals(ghz24 = 9707UL, ghz5 = 5824UL, ghz6 = 844UL),
+        wifiSightings = 812345UL,
+        bluetooth = BluetoothTotals(unique = 5824UL, sightings = 45210UL),
+        sources = listOf(SourceTotal("phone Wi-Fi", line("1,204 sightings"))),
+    )
+
+private val SampleWifiReport =
+    SampleReport.copy(
+        written = 812345UL,
+        uniqueWifiByBand = SampleReport.uniqueWifiByBand.copy(ghz6 = 0UL),
+        bluetooth = null,
+        sources = emptyList(),
+    )
+
+@Composable
+private fun SummaryPreview(
+    capture: SummaryModel,
+    upload: SummaryUpload = SummaryUpload.Open,
+) = ScanPreview(ScanUiState.Summary(SummaryReport(capture, upload)))
+
 @Composable
 private fun ScanPreview(state: ScanUiState) {
     PreviewFrame {
@@ -319,6 +442,7 @@ private fun ScanPreview(state: ScanUiState) {
             onStop = {},
             onConfirmStop = {},
             onCancelStop = {},
+            onUpload = {},
             onDone = {},
             onOpenDevice = {},
         )
@@ -459,6 +583,12 @@ private fun ScanScanningSourcesPreview() {
     )
 }
 
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun ScanScanningWifiPreview() {
+    ScanPreview(SampleScanning.copy(headline = line("scan wifi", CoreTone.OK), uniqueBluetooth = null))
+}
+
 @Preview(widthDp = 411, heightDp = 1100)
 @Composable
 private fun ScanScanningStopPreview() {
@@ -471,23 +601,55 @@ private fun ScanStoppingPreview() {
     ScanPreview(ScanUiState.Stopping)
 }
 
+/** Every line a summary can hold but a reason: both radios, and a receiver on the phone. */
 @Preview(widthDp = 411, heightDp = 860)
 @Composable
 private fun ScanSummaryPreview() {
-    ScanPreview(
-        ScanUiState.Summary(file = "wartui-2026-12-08-142233.db", written = 48211UL, dropped = 0UL, reason = null),
-    )
+    SummaryPreview(SampleReport)
+}
+
+/** At 360 dp and a large font, the counts, the bands and the longest rows wrap rather than cut off. */
+@Preview(widthDp = 360, heightDp = 1200, fontScale = 1.3f)
+@Composable
+private fun ScanSummaryLargeFontPreview() {
+    SummaryPreview(SampleReport)
+}
+
+/** At 360 dp and the usual font. */
+@Preview(widthDp = 360, heightDp = 860)
+@Composable
+private fun ScanSummaryNarrowPreview() {
+    SummaryPreview(SampleReport)
+}
+
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun ScanSummaryWifiPreview() {
+    SummaryPreview(SampleWifiReport)
 }
 
 @Preview(widthDp = 411, heightDp = 860)
 @Composable
 private fun ScanSummaryReasonPreview() {
-    ScanPreview(
-        ScanUiState.Summary(
-            file = "wartui-2026-12-08-142233.db",
-            written = 48211UL,
-            dropped = 0UL,
-            reason = line("stopped: storage nearly full, 254 MB free", CoreTone.WARNING),
-        ),
-    )
+    SummaryPreview(SampleReport.copy(reason = line("stopped: storage nearly full, 254 MB free", CoreTone.WARNING)))
+}
+
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun ScanSummaryLockedPreview() {
+    SummaryPreview(SampleReport, SummaryUpload.Locked(line("test data", CoreTone.HINT)))
+}
+
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun ScanSummarySourceWarningPreview() {
+    val refused = SourceTotal("phone Wi-Fi", line("1,204 sightings, not allowed", CoreTone.WARNING))
+    SummaryPreview(SampleReport.copy(sources = listOf(refused)))
+}
+
+/** The model carries no report: there is nothing to show or upload. */
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun ScanSummaryNoReportPreview() {
+    ScanPreview(ScanUiState.Summary(report = null))
 }

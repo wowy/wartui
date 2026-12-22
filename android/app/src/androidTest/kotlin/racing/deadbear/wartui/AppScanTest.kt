@@ -3,8 +3,13 @@ package racing.deadbear.wartui
 import android.Manifest
 import android.app.NotificationManager
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.platform.app.InstrumentationRegistry
 import de.mannodermaus.junit5.compose.createAndroidComposeExtension
 import org.junit.jupiter.api.BeforeAll
@@ -54,7 +59,21 @@ class AppScanTest {
             waitUntil(DEADLINE_MS) { captureNotified() }
 
             stopScan(context)
-            onNodeWithTag(ScanTags.SUMMARY_FILE).assertIsDisplayed()
+            // Started with Bluetooth, so its figures show whatever it heard.
+            onNodeWithTag(ScanTags.COUNT_WIFI).performScrollTo().assertIsDisplayed()
+            onNodeWithTag(ScanTags.COUNT_WIFI).assert(hasNoText("~0"))
+            onNodeWithTag(ScanTags.COUNT_BLUETOOTH).performScrollTo().assertIsDisplayed()
+            onNodeWithTag(ScanTags.SUMMARY_BANDS).performScrollTo().assertIsDisplayed()
+            onNodeWithTag(ScanTags.SUMMARY_WIFI_SIGHTINGS).assert(hasNoText("0"))
+            onNodeWithTag(ScanTags.SUMMARY_BLUETOOTH_SIGHTINGS).performScrollTo().assertIsDisplayed()
+            onNodeWithTag(ScanTags.SUMMARY_FILE).performScrollTo().assertIsDisplayed()
+            // The simulator's capture is test data, which no site takes: UPLOAD is locked, and says why.
+            waitUntil(DEADLINE_MS) { exists(hasTestTag(ScanTags.UPLOAD_LOCK)) }
+            onNodeWithTag(ScanTags.UPLOAD_LOCK)
+                .performScrollTo()
+                .assertIsDisplayed()
+                .assertTextEquals(context.getString(R.string.captures_test_data))
+            onNodeWithTag(ScanTags.UPLOAD).assertIsNotEnabled()
             // The operator stopped it, so the summary gives no reason.
             onNodeWithTag(ScanTags.SUMMARY_REASON).assertDoesNotExist()
             waitUntil(DEADLINE_MS) { !captureNotified() }
