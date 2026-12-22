@@ -6,7 +6,7 @@ it. It interprets nothing beyond thresholds: the reviewer reads the source to sa
 
 The file is opened read-only (`mode=ro`), so a capture that is still being written is safe to
 survey. It reads the tables and columns this build writes (`SCHEMA` in
-crates/wartui-core/src/store.rs), and nothing else.
+crates/wartui-core/src/store/schema.rs), and nothing else.
 
 A node is its node-bus slot, and prints as the operator reads it: by the slot's label (`N7`), or
 by its bus name (`A7`) with no carrier. A sighting from any other source has no slot, so per-node
@@ -36,8 +36,8 @@ FLAGS = []  # (severity, area, text, sql)
 # Mirrors `ResetCause::is_fault` in crates/wartui-proto/src/reset.rs.
 NOT_FAULTS = ("power_on", "external")
 
-# Mirrors store::SCHEMA_VERSION in crates/wartui-core/src/store.rs. The survey reads this shape
-# only, as the store does.
+# Mirrors store::SCHEMA_VERSION in crates/wartui-core/src/store/schema.rs. The survey reads this
+# shape only, as the store does.
 SCHEMA_VERSION = 15
 
 # Mirrors plan::MAX_NODES in crates/wartui-proto/src/plan/mod.rs.

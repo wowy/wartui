@@ -6,10 +6,10 @@ description: Review a finished (or still-running) wartui capture database, optio
 # Capture review
 
 A capture is one run of `wartui run`: a SQLite file the store wrote (schema in
-`crates/wartui-core/src/store.rs`, `SCHEMA`), and sometimes a `--log-file` from the same run. The
-review turns those into a short list of findings, each backed by numbers from the capture and a
-cause traced to the code. The user drives these runs to improve the fleet, so the value is in
-findings they can act on: a bug to fix, a firmware change worth a reflash, instrumentation the
+`crates/wartui-core/src/store/schema.rs`, `SCHEMA`), and sometimes a `--log-file` from the same
+run. The review turns those into a short list of findings, each backed by numbers from the capture
+and a cause traced to the code. The user drives these runs to improve the fleet, so the value is
+in findings they can act on: a bug to fix, a firmware change worth a reflash, instrumentation the
 next capture needs, or a reason to stop worrying about something.
 
 ## 1. Inputs

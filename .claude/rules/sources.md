@@ -7,6 +7,7 @@ paths:
   - "crates/wartui-core/src/engine/**"
   - "crates/wartui-core/src/runtime.rs"
   - "crates/wartui-core/src/store.rs"
+  - "crates/wartui-core/src/store/**"
   - "crates/wartui-core/src/record.rs"
   - "crates/wartui-core/src/export.rs"
   - "crates/wartui-bridge/src/sim/**"
