@@ -248,9 +248,12 @@ fn upload_batch_stops_before_next_capture_when_stopped() {
 
     // The first capture's part is at the site.
     held.arrived.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(!batch.stopping());
     batch.stop();
+    assert!(batch.stopping());
     drop(held.release);
     let finished = pump_until(&mut batch, &tx, &rx, 20, ended);
+    assert!(!batch.stopping(), "none is under way");
 
     let expected = Reported::Finished { failed: Vec::new(), unsent: vec![older.clone()] };
     assert_eq!(finished, Some(expected));

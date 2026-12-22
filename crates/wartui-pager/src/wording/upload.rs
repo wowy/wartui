@@ -48,6 +48,16 @@ pub const CONFIRM_TITLE: &str = "Upload?";
 pub const CONFIRM_ALL_NEW_TITLE: &str = "Upload all new?";
 /// The title while the upload is sent.
 pub const SENDING_TITLE: &str = "Uploading";
+/// The sending page's first line once a stop is asked.
+pub const STOPPING: &str = "stopping after this capture";
+/// The sending page's hint, and its stop confirm's, while A stops the upload.
+pub const STOP_HINT: &str = "A stop  B back";
+/// An upload page's hint while A does nothing.
+pub const BACK_HINT: &str = "B back";
+/// The stop confirm's title.
+pub const STOP_TITLE: &str = "Stop uploading?";
+/// The stop confirm's first line. A site's queue cannot be taken back, so that capture finishes.
+pub const STOP_FINISHES: &str = "The capture being sent will finish.";
 /// The title once every send has ended, however it ended.
 pub const SENT_TITLE: &str = "Upload finished";
 /// "Upload all new" with no capture in the loot.
@@ -328,13 +338,19 @@ pub fn sending(site: UploadSite, n: usize, of: usize, bytes: u64) -> String {
     }
 }
 
-/// A site's line for a capture B stopped before it went.
+/// The stop confirm's second line: the `left` captures a stop leaves unsent.
+#[must_use]
+pub fn stop_leaves(left: usize) -> String {
+    format!("{} won't be sent.", super::counted(left, "capture"))
+}
+
+/// A site's line for a capture a stop left unsent.
 #[must_use]
 pub fn stopped(site: UploadSite) -> String {
     format!("{} not sent: stopped", site_name(site))
 }
 
-/// The captures B stopped before they went: one by its date, more by their count.
+/// The captures a stop left unsent: one by its date, more by their count.
 #[must_use]
 pub fn unsent(captures: &[PathBuf]) -> String {
     match captures {
@@ -482,7 +498,7 @@ fn part_outcome(site: UploadSite, outcome: &PartOutcome, tone: Tone) -> (String,
 }
 
 /// The notice for an upload that ended while its page was not up: `failed` are the sites whose
-/// upload needs a retry, and `unsent` the captures B stopped before.
+/// upload needs a retry, and `unsent` the captures a stop left.
 #[must_use]
 pub fn upload_ended(failed: &[UploadSite], unsent: &[PathBuf]) -> String {
     let mut sites: Vec<&str> = failed.iter().map(|&site| site_name(site)).collect();

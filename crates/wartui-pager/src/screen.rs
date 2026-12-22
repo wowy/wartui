@@ -52,7 +52,8 @@ use crate::territory::Overlay;
 use crate::ui::{
     ACTIONS, Borrow, CAPTURES_DELETE_BOTH, CAPTURES_DELETE_DBS, CAPTURES_DELETE_EXPORTS,
     CAPTURES_FIRST, Deleting, GRID_COLUMNS, HomeItem, KeepPage, KeptAreasPage, MENU, Page,
-    PageStage, PairPage, Screen, SettingsRow, Tone, UiState, home_items, present, settings_rows,
+    PageStage, PairPage, Screen, SettingsRow, StopConfirm, Tone, UiState, home_items, present,
+    settings_rows,
 };
 use crate::wording;
 
@@ -284,9 +285,19 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
             confirm_delete(&mut canvas, list, *what, *cursor);
             above_hint(&mut canvas, notice, 1);
         }
-        (Screen::Upload { page, scroll, .. }, _) => {
-            page_screen(&mut canvas, page, *scroll, "B cancel")
-        }
+        (Screen::Upload { page, scroll, stop, .. }, _) => match (stop, page.stage) {
+            (StopConfirm::Open, PageStage::Sending { left }) => {
+                let y = canvas.title(wording::STOP_TITLE) + 4;
+                let y = paragraph(&mut canvas, wording::STOP_FINISHES, y, palette::TEXT);
+                paragraph(&mut canvas, &wording::stop_leaves(left), y, palette::TEXT);
+                canvas.hint(wording::STOP_HINT);
+            }
+            (StopConfirm::Overtaken, PageStage::Ended) => {
+                page_lines(&mut canvas, page, *scroll);
+                canvas.hint(wording::BACK_HINT);
+            }
+            _ => page_screen(&mut canvas, page, *scroll, "B cancel"),
+        },
         (Screen::Exported { page, scroll, .. }, _) => {
             page_screen(&mut canvas, page, *scroll, "exporting, please wait");
         }
@@ -1049,7 +1060,8 @@ fn page_screen(canvas: &mut Canvas<'_>, page: &Page, scroll: usize, working: &st
     canvas.hint(match page.stage {
         PageStage::Working => working,
         PageStage::Confirm => "A upload  B cancel",
-        PageStage::Sending => "B back, stop after this capture",
+        PageStage::Sending { left: 0 } => wording::BACK_HINT,
+        PageStage::Sending { .. } => wording::STOP_HINT,
         PageStage::Ended => "A or B back",
     });
 }

@@ -126,8 +126,9 @@ while the app runs and is not saved, so the app opens on WiFi.
 | Delete confirm | up and down: the DB only, or with its export, when the capture has one | delete | back, saying `not deleted` |
 | Upload, preparing | up and down: scroll | nothing | cancel, back |
 | Upload, confirm | up and down: scroll | send | cancel, back, saying `not uploaded` |
-| Upload, sending | up and down: scroll | nothing | back; the upload stops after the capture it is on |
-| Upload, ended | up and down: scroll | back | back |
+| Upload, sending | up and down: scroll | stop it, after a confirm, while captures remain after the one being sent; else nothing | back; the upload goes on |
+| Upload, stop confirm | nothing | stop the upload after the capture being sent | the sending page, nothing stopped |
+| Upload, ended | up and down: scroll | back; nothing when the upload ended with the stop confirm up | back |
 | Exporting | nothing | nothing | nothing |
 | Exported | up and down: scroll | Captures, on the same row | Captures, on the same row |
 
@@ -601,12 +602,16 @@ the captures...` while the loot is read, and B there goes Home. Its first row up
 capture's new rows; any other row opens that capture's actions, Upload and Export. The capture
 menu's Upload this capture sends the running capture.
 
-An upload can go on with its page closed: after B while it sends, until the capture it is on is
-sent, and after a capture stops by itself with that page up, which opens the Summary. No other
-upload starts meanwhile. A on an upload item says `another upload is in progress; press A again to
-see it`, and A while that shows opens its page. The capture menu's Upload this capture opens the
-running capture's own upload at once. The page gives the date of each capture it sends. B there
-stops the upload after the capture it is on.
+An upload goes on with its page closed: after B while it sends, and after a capture stops by itself
+with that page up, which opens the Summary. No other upload starts meanwhile. A on an upload item
+says `another upload is in progress; press A again to see it`, and A while that shows opens its
+page. The capture menu's Upload this capture opens the running capture's own upload at once. The
+page gives the date of each capture it sends.
+
+A on the sending page stops an "Upload all new" while captures remain after the one being sent. It
+asks first, `Stop uploading?`, with how many captures won't be sent. The capture being sent
+finishes, and the page says `stopping after this capture` until then. If the last capture starts
+or the upload ends while it asks, the upload's page comes back and nothing stops.
 
 The keys are read from the config file (`--config`) at each upload, so a change takes effect on
 the next one. They are not edited on the Pager. Put them under `[api-keys]`: `wdgwars`, and
@@ -616,13 +621,11 @@ to add them, naming the file read: `--config`'s, else the default `wartui.toml`.
 An upload asks once, on a confirm that shows what each site would take, and sends on A. For WDGWars
 that is the sightings and the rows they fold into (`WDGWars  812,345 sightings  81,234 deduped`).
 WiGLE is sent every sighting with a position (`WiGLE  143,789 sightings  no dedup`). "Upload all
-new" asks once for every capture. Nothing is sent before A. B on the confirm drops the upload. B
-while it sends leaves the page and stops the upload after the capture it is on; the rest are not
-sent. One that ends with its page closed says so on a notice: `upload finished`, `upload: WiGLE
-failed`, or `upload stopped: 2 captures not sent`. Captures then shows each site's new last upload,
-at once or when you return to it. On Captures and the Summary, a notice stays until A or B. Stopping
-a capture drops an upload still preparing or asking. A `--sim` capture holds test data and is never
-uploaded.
+new" asks once for every capture. Nothing is sent before A. B on the confirm drops the upload. One
+that ends with its page closed says so on a notice: `upload finished`, `upload: WiGLE failed`, or
+`upload stopped: 2 captures not sent`. Captures then shows each site's new last upload, at once or
+when you return to it. On Captures and the Summary, a notice stays until A or B. Stopping a capture
+drops an upload still preparing or asking. A `--sim` capture holds test data and is never uploaded.
 
 An upload ends once each site has queued its file. WDGWars imports it later, so its line reads
 `WDGWars job 42 queued: import shows on wdgwars.pl`, and the import shows on the site.

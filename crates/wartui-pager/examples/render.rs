@@ -50,7 +50,7 @@ use wartui_pager::territory::{Fetch, Overlay};
 use wartui_pager::ui::{
     ACTION_DELETE, ACTION_MAP, Back, Borrow, CAPTURES_DELETE_BOTH, CAPTURES_FIRST, Deleting,
     HomeItem, KeepPage, KeptAreasPage, MENU_MAP, MENU_SETTINGS, MENU_UPLOAD, MapOf, MapScreen,
-    OWN_ROWS, Page, PageStage, PairPage, ROWS, Screen, Seen, Tone, UiState,
+    OWN_ROWS, Page, PageStage, PairPage, ROWS, Screen, Seen, StopConfirm, Tone, UiState,
 };
 use wartui_pager::wording;
 use wartui_proto::bus::{NodeBoard, Slot};
@@ -288,7 +288,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         lines: lines.iter().map(|(text, tone)| ((*text).to_owned(), *tone)).collect(),
         stage,
     };
-    let upload = |page| UiState::at(Screen::Upload { page, scroll: 0, back: Back::Menu });
+    let upload = |page| {
+        UiState::at(Screen::Upload { page, scroll: 0, back: Back::Menu, stop: StopConfirm::Closed })
+    };
     // As `upload.rs` builds it: each ready site, then its last upload.
     let last = UploadRecord { job: "41".to_owned(), uploaded_at_ms: common::EPOCH_MS, rows: 9 };
     let confirm_page = Page {
@@ -321,8 +323,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             (wording::sending(UploadSite::Wdgwars, 2, 3, 18_400_000), Tone::Text),
             (wording::sending(UploadSite::Wigle, 1, 1, 9_200_000), Tone::Text),
         ],
-        stage: PageStage::Sending,
+        stage: PageStage::Sending { left: 0 },
     };
+    // An "Upload all new" with three captures after that one, then with a stop asked.
+    let mut remaining_page = sending_page.clone();
+    remaining_page.stage = PageStage::Sending { left: 3 };
+    for date in ["2026-12-04 09:00:00", "2026-12-03 18:12:40", "2026-12-02 07:45:11"] {
+        remaining_page.lines.push((date.to_owned(), Tone::Text));
+        for site in [UploadSite::Wdgwars, UploadSite::Wigle] {
+            remaining_page.lines.push((wording::waiting(site, 9_200_000), Tone::Text));
+        }
+    }
+    let mut stopping_page = remaining_page.clone();
+    stopping_page.stage = PageStage::Sending { left: 0 };
+    stopping_page.lines.insert(0, (wording::STOPPING.to_owned(), Tone::Warning));
+    let stop_confirm = |left| {
+        let page = Page { stage: PageStage::Sending { left }, ..remaining_page.clone() };
+        let stop = StopConfirm::Open;
+        UiState::at(Screen::Upload { page, scroll: 0, back: Back::Menu, stop })
+    };
+    let (stop_confirm, stop_confirm_one) = (stop_confirm(3), stop_confirm(1));
     let poison = || std::io::Error::other(POISON);
     let unreached = SiteError::Unreached { url: String::new(), error: POISON.to_owned() };
     let failed_page = Page {
@@ -567,6 +587,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ),
         ("upload-confirm", upload(confirm_page), None),
         ("upload-sending", upload(sending_page), None),
+        ("upload-sending-remaining", upload(remaining_page), None),
+        ("upload-stop-confirm", stop_confirm, None),
+        ("upload-stop-confirm-one", stop_confirm_one, None),
+        ("upload-stopping", upload(stopping_page), None),
         ("upload-ended", upload(ended_page), None),
         ("upload-failed", upload(failed_page), None),
         (

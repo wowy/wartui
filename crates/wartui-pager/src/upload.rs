@@ -19,9 +19,11 @@
 //! **A split upload's page gives a line per part attempted**, each naming its job or transaction,
 //! then how many parts went, so the operator can look up every one.
 //!
-//! **A on the confirm sends; B there drops what was prepared.** B while sending ([`Upload::stop`])
-//! stops the upload before its next capture, and the captures it left are named on the ended page
-//! and its notice. A send abandoned at exit leaves nothing queued, as the terminal's does.
+//! **A on the confirm sends; B there drops what was prepared.** B while sending only
+//! leaves the page. A there asks, then stops the upload before its next capture ([`Upload::stop`]),
+//! while some capture remains ([`PageStage::Sending`]'s `left`). The captures it left are named on
+//! the ended page and its notice. A send abandoned at exit leaves nothing queued, as the terminal's
+//! does.
 //!
 //! **"Upload all new" asks once for every capture.** Captures of test data, which a `--sim` run
 //! leaves in the loot, fold into one line rather than refuse the batch, a capture that cannot be
@@ -174,7 +176,7 @@ impl Upload {
         }
     }
 
-    /// B while sending: stop before the next capture, dropping the rest. Anywhere else, does
+    /// A on the stop confirm: stop before the next capture, dropping the rest. Anywhere else, does
     /// nothing.
     pub fn stop(&self) {
         self.batch.stop();
@@ -189,12 +191,13 @@ impl Upload {
     /// What the upload shows now. With none started or after a cancel, an empty ended page.
     #[must_use]
     pub fn page(&self) -> Page {
-        page(self.batch.stage(), self.config.as_deref())
+        page(self.batch.stage(), self.batch.stopping(), self.config.as_deref())
     }
 }
 
-/// `stage`'s page. `config` is the config file the no-keys page names.
-fn page(stage: &Stage, config: Option<&Path>) -> Page {
+/// `stage`'s page, a send's saying when it is `stopping`. `config` is the config file the no-keys
+/// page names.
+fn page(stage: &Stage, stopping: bool, config: Option<&Path>) -> Page {
     let ended =
         |title: &str, lines| Page { title: title.to_owned(), lines, stage: PageStage::Ended };
     match stage {
@@ -205,11 +208,16 @@ fn page(stage: &Stage, config: Option<&Path>) -> Page {
             stage: PageStage::Working,
         },
         Stage::Confirming { all_new, found, .. } => confirm(*all_new, found),
-        Stage::Sending { sends, .. } => Page {
-            title: wording::SENDING_TITLE.to_owned(),
-            lines: sending_lines(sends),
-            stage: PageStage::Sending,
-        },
+        Stage::Sending { sends, .. } => {
+            let mut lines = sending_lines(sends);
+            if stopping {
+                lines.insert(0, (wording::STOPPING.to_owned(), Tone::Warning));
+            }
+            // A stop is asked once: a second would leave nothing more.
+            let left = if stopping { 0 } else { left(sends) };
+            let title = wording::SENDING_TITLE.to_owned();
+            Page { title, lines, stage: PageStage::Sending { left } }
+        }
         Stage::Ended(Ended::NoKeys) => ended(wording::NO_KEYS_TITLE, wording::no_keys(config)),
         Stage::Ended(Ended::PrepareDied) => ended(
             wording::CANNOT_UPLOAD_TITLE,
@@ -273,6 +281,14 @@ fn confirm(all_new: bool, found: &[Found]) -> Page {
         (wording::CONFIRM_TITLE, lines)
     };
     Page { title: title.to_owned(), lines, stage: PageStage::Confirm }
+}
+
+/// How many captures a stop would leave unsent: those with no site begun.
+fn left(sends: &[SiteSending]) -> usize {
+    sends
+        .chunk_by(|a, b| a.capture == b.capture)
+        .filter(|sites| sites.iter().all(|send| matches!(send.state, SendState::Waiting { .. })))
+        .count()
 }
 
 /// The sending page's lines, and the ended page's: each site's, under its capture's date.
@@ -381,7 +397,7 @@ mod tests {
 
     #[test]
     fn upload_page_shows_fault_when_prepare_died() {
-        let page = page(&Stage::Ended(Ended::PrepareDied), None);
+        let page = page(&Stage::Ended(Ended::PrepareDied), false, None);
         assert_eq!(page.title, wording::CANNOT_UPLOAD_TITLE);
         assert_eq!(page.lines, [(wording::PREPARE_STOPPED.to_owned(), Tone::Fault)]);
     }
@@ -400,7 +416,7 @@ mod tests {
             died: true,
             unsent: Vec::new(),
         };
-        let page = page(&Stage::Ended(ended), None);
+        let page = page(&Stage::Ended(ended), false, None);
         assert_eq!(page.title, wording::SENT_TITLE);
         assert_eq!(page.lines.len(), 4, "{page:?}");
         assert_eq!(page.lines[3], (wording::UPLOAD_STOPPED.to_owned(), Tone::Fault));
@@ -410,8 +426,8 @@ mod tests {
     fn upload_page_shows_site_stopped_when_its_thread_died() {
         let sends = vec![site(UploadSite::Wigle, SendState::Died)];
         let stage = Stage::Sending { all_new: false, sends, failed: vec![UploadSite::Wigle] };
-        let page = page(&stage, None);
-        assert_eq!(page.stage, PageStage::Sending);
+        let page = page(&stage, false, None);
+        assert_eq!(page.stage, PageStage::Sending { left: 0 });
         let expected = [
             ("absent.db".to_owned(), Tone::Text),
             (wording::site_stopped(UploadSite::Wigle), Tone::Fault),
@@ -456,7 +472,7 @@ mod tests {
             let (failed, unsent) = (Vec::new(), Vec::new());
             let ended = Ended::Sent { all_new, sends: sends(), failed, died: false, unsent };
             for stage in [sending, Stage::Ended(ended)] {
-                let page = page(&stage, None);
+                let page = page(&stage, false, None);
                 assert_eq!(page.lines[0], (dates[0].to_owned(), Tone::Text));
                 let shown: Vec<_> = page
                     .lines
@@ -470,19 +486,47 @@ mod tests {
     }
 
     #[test]
+    fn upload_page_counts_captures_with_no_site_begun_when_sending() {
+        let send =
+            |capture: &str, site, state| SiteSending { capture: capture.into(), site, state };
+        let waiting = || SendState::Waiting { bytes: 9 };
+        let starting = || SendState::Starting { parts: 1, bytes: 9 };
+        let (w, g) = (UploadSite::Wdgwars, UploadSite::Wigle);
+        // The second has one site begun and one whose report is still to come.
+        let sends = vec![
+            send("a.db", w, SendState::Died),
+            send("b.db", w, starting()),
+            send("b.db", g, waiting()),
+            send("c.db", w, waiting()),
+            send("c.db", g, waiting()),
+            send("d.db", g, waiting()),
+        ];
+        let stage = Stage::Sending { all_new: true, sends, failed: Vec::new() };
+        assert_eq!(page(&stage, false, None).stage, PageStage::Sending { left: 2 });
+        let stopping = page(&stage, true, None);
+        assert_eq!(stopping.stage, PageStage::Sending { left: 0 });
+        assert_eq!(stopping.lines[0], (wording::STOPPING.to_owned(), Tone::Warning));
+    }
+
+    #[test]
     fn upload_page_shows_every_line_whole_when_longest_page_is_scrolled() {
         use crate::fonts::Fonts;
         use crate::screen::{self, HEIGHT, Item, WIDTH};
-        use crate::ui::{Back, Screen, UiState};
+        use crate::ui::{Back, Screen, StopConfirm, UiState};
 
         let sends = [UploadSite::Wdgwars, UploadSite::Wigle]
             .map(|site| split("wartui-2026-12-05-14-30-07.db", site));
         let (failed, unsent) = (Vec::new(), Vec::new());
         let ended = Ended::Sent { all_new: false, sends: sends.into(), failed, died: true, unsent };
-        let page = page(&Stage::Ended(ended), None);
+        let page = page(&Stage::Ended(ended), false, None);
         let fonts = Fonts::load().expect("the atlas");
         for (scroll, (line, _)) in page.lines.iter().enumerate() {
-            let up = Screen::Upload { page: page.clone(), scroll, back: Back::Menu };
+            let up = Screen::Upload {
+                page: page.clone(),
+                scroll,
+                back: Back::Menu,
+                stop: StopConfirm::Closed,
+            };
             let frame = screen::draw(&UiState::at(up), None, &fonts);
             let mut shown = Vec::new();
             for item in &frame.items {

@@ -15,7 +15,9 @@ use wartui_app::upload::testing::{
 use wartui_core::record::Record;
 use wartui_core::store::{Connection, UploadSite};
 use wartui_pager::capture::Summary;
-use wartui_pager::ui::{Effect, MENU_UPLOAD, Page, PageStage, Screen, Target, Tone, UiState};
+use wartui_pager::ui::{
+    Effect, MENU_UPLOAD, Page, PageStage, Screen, StopConfirm, Target, Tone, UiState,
+};
 use wartui_pager::upload::{Report, Reported, Request, Upload};
 use wartui_pager::wording;
 use wartui_proto::bus::NodeBoard;
@@ -164,7 +166,7 @@ fn upload_sends_to_both_sites_when_confirmed() {
 
     upload.send();
     let sending = upload.page();
-    assert_eq!(sending.stage, PageStage::Sending);
+    assert_eq!(sending.stage, PageStage::Sending { left: 0 });
     let date = ("2026-05-01 18:00:00".to_owned(), Tone::Text);
     assert_eq!(sending.lines[0], date);
     assert!(has(&sending, "WDGWars sending"), "{sending:?}");
@@ -287,11 +289,11 @@ fn upload_keeps_sending_and_shows_its_page_when_a_is_pressed_twice_on_summary() 
     assert_eq!(ui.notice_in(None), Some((busy, Tone::Warning)));
     ask(&mut ui);
     let Screen::Upload { page, .. } = &ui.screen else { panic!("{:?}", ui.screen) };
-    assert_eq!((page, page.stage), (&upload.page(), PageStage::Sending));
+    assert_eq!((page, page.stage), (&upload.page(), PageStage::Sending { left: 0 }));
     assert_eq!(page.lines[0], ("2026-05-01 18:00:00".to_owned(), Tone::Text));
-    // B, which stops nothing of a lone capture's send, then the first A again.
-    assert_eq!(ui.on_button(Buttons::B, None), Effect::StopUpload);
-    upload.stop();
+    // A lone capture has nothing to stop before. B leaves the page, and the first A says it again.
+    assert_eq!(ui.on_button(Buttons::A, None), Effect::None);
+    assert_eq!(ui.on_button(Buttons::B, None), Effect::Redraw);
     ask(&mut ui);
     assert_eq!((&ui.screen, ui.notice(None)), (&Screen::Summary(summary.clone()), Some(busy)));
 
@@ -327,7 +329,7 @@ fn menu_asks_while_sending(request: Request, running: &Path, check: impl Fn(&UiS
     let mut ui = UiState::at(Screen::Menu { cursor: MENU_UPLOAD });
     assert_eq!(ui.on_button(Buttons::A, Some(&shown)), Effect::Upload(Target::Running));
     ui.upload_busy(upload.page(), upload.is_of(running), now);
-    assert_eq!(upload.page().stage, PageStage::Sending, "it carries on");
+    assert_eq!(upload.page().stage, PageStage::Sending { left: 0 }, "it carries on");
     check(&ui, &upload);
 
     drop(held.release);
@@ -352,7 +354,7 @@ fn upload_shows_its_page_on_menu_when_running_capture_is_sending() {
     let request = single(running.clone(), keys("secret", "", ""));
     menu_asks_while_sending(request, &running, |ui, upload| {
         let Screen::Upload { page, .. } = &ui.screen else { panic!("{:?}", ui.screen) };
-        assert_eq!((page, page.stage), (&upload.page(), PageStage::Sending));
+        assert_eq!((page, page.stage), (&upload.page(), PageStage::Sending { left: 0 }));
         assert_eq!(ui.notice(None), None);
     });
 }
@@ -375,35 +377,180 @@ fn upload_leaves_menu_saying_so_when_another_capture_or_all_new_is_sending() {
     }
 }
 
+/// Press `button` and do what the loop does with it, for an upload.
+fn press(ui: &mut UiState, upload: &mut Upload, button: Buttons) {
+    match ui.on_button(button, None) {
+        Effect::SendUpload => {
+            upload.send();
+            ui.upload_page(upload.page());
+        }
+        Effect::StopUpload => {
+            upload.stop();
+            ui.upload_page(upload.page());
+        }
+        Effect::Upload(_) if upload.under_way() => ui.upload_busy(upload.page(), false, None),
+        Effect::Redraw | Effect::None => {}
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Feed the threads' reports in one at a time, showing the ui each page as the loop does, until
+/// `done` holds. Gives the finish, once the upload has finished.
+fn show_until(
+    ui: &mut UiState,
+    upload: &mut Upload,
+    rx: &mut UnboundedReceiver<Report>,
+    done: impl Fn(PageStage) -> bool,
+) -> Option<Reported> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let stage = upload.page().stage;
+        if done(stage) {
+            return None;
+        }
+        assert!(Instant::now() < deadline, "timed out: {:?}", upload.page());
+        let Ok(report) = rx.try_recv() else {
+            std::thread::sleep(Duration::from_millis(20));
+            continue;
+        };
+        let reported = upload.on_report(report);
+        if reported != Reported::Ignored {
+            ui.upload_page(upload.page());
+        }
+        if let Reported::Finished { failed, unsent } = &reported {
+            ui.upload_ended(failed, unsent, None);
+            return Some(reported);
+        }
+    }
+}
+
+/// "Upload all new" of `captures`, asked on Captures and up to its confirm.
+fn all_new_asked(
+    base: &str,
+    captures: Vec<PathBuf>,
+) -> (UiState, Upload, UnboundedReceiver<Report>) {
+    let mut ui = UiState::at(Screen::Captures { list: Vec::new(), cursor: 0 });
+    let (mut upload, mut rx) = upload(base, NOWHERE);
+    assert!(matches!(ui.on_button(Buttons::A, None), Effect::Upload(Target::AllNew(_))));
+    upload.start(all_new(captures, keys("secret", "", "")));
+    show_until(&mut ui, &mut upload, &mut rx, |stage| stage == PageStage::Confirm);
+    (ui, upload, rx)
+}
+
+/// Whether the ui's stop confirm is up, and the page under it.
+fn stop_and_page(ui: &UiState) -> (StopConfirm, &Page) {
+    let Screen::Upload { stop, page, .. } = &ui.screen else { panic!("{:?}", ui.screen) };
+    (*stop, page)
+}
+
+const JOB_42: (&str, &str) = ("202 Accepted", r#"{"ok":true,"job_id":42}"#);
+const JOB_43: (&str, &str) = ("202 Accepted", r#"{"ok":true,"job_id":43}"#);
+const JOB_44: (&str, &str) = ("202 Accepted", r#"{"ok":true,"job_id":44}"#);
+
 #[test]
-fn upload_stops_before_next_capture_and_leaves_no_files_when_b_is_pressed_while_sending() {
+fn upload_stops_before_next_capture_and_leaves_no_files_when_stop_is_confirmed() {
     let tmp = tempfile::tempdir().unwrap();
     let newer = dated_capture(tmp.path(), "2026-05-02-18-00-00", two_rows(), false);
     let older = dated_capture(tmp.path(), "2026-05-01-18-00-00", two_rows(), false);
     // Only the first capture's job, its answer held until the stop; a send of the second would
     // fail the join.
-    let (base, held, server) =
-        serve_sequence_held(&[("202 Accepted", r#"{"ok":true,"job_id":42}"#)], 0);
-    let (mut upload, mut rx) = upload(&base, NOWHERE);
-    upload.start(all_new(vec![newer, older.clone()], keys("secret", "", "")));
-    pump_until(&mut upload, &mut rx, 10, at(PageStage::Confirm));
+    let (base, held, server) = serve_sequence_held(&[JOB_42], 0);
+    let (mut ui, mut upload, mut rx) = all_new_asked(&base, vec![newer, older.clone()]);
     assert_eq!(part_files(tmp.path()).len(), 2);
-    upload.send();
-
+    // A sends, A asks, A stops.
+    press(&mut ui, &mut upload, Buttons::A);
     // The first capture's part is at the site.
     held.arrived.recv_timeout(Duration::from_secs(10)).unwrap();
-    upload.stop();
-    drop(held.release);
-    let finished = pump_until(&mut upload, &mut rx, 10, at(PageStage::Ended));
+    press(&mut ui, &mut upload, Buttons::A);
+    assert_eq!(stop_and_page(&ui).0, StopConfirm::Open);
+    press(&mut ui, &mut upload, Buttons::A);
 
+    let says_stopping = |ui: &UiState| {
+        let (stop, page) = stop_and_page(ui);
+        assert_eq!((stop, page.stage), (StopConfirm::Closed, PageStage::Sending { left: 0 }));
+        assert_eq!(page.lines[0], ("stopping after this capture".to_owned(), Tone::Warning));
+    };
+    says_stopping(&ui);
+    // A does nothing more, and the page says so still when it is left and opened again.
+    press(&mut ui, &mut upload, Buttons::A);
+    says_stopping(&ui);
+    press(&mut ui, &mut upload, Buttons::B);
+    assert!(matches!(ui.screen, Screen::Captures { cursor: 0, .. }), "{:?}", ui.screen);
+    press(&mut ui, &mut upload, Buttons::A);
+    press(&mut ui, &mut upload, Buttons::A);
+    says_stopping(&ui);
+
+    drop(held.release);
+    let finished = show_until(&mut ui, &mut upload, &mut rx, |_| false);
     let expected = Reported::Finished { failed: Vec::new(), unsent: vec![older] };
     assert_eq!(finished, Some(expected));
-    let ended = upload.page();
-    assert!(has(&ended, "WDGWars job 42 queued"), "{ended:?}");
-    assert_eq!(tone_of(&ended, "WDGWars not sent: stopped"), Some(Tone::Warning), "{ended:?}");
-    assert_eq!(tone_of(&ended, "2026-05-01 18:00:00 not sent"), Some(Tone::Warning), "{ended:?}");
+    let (_, ended) = stop_and_page(&ui);
+    assert_eq!(ended.stage, PageStage::Ended);
+    assert!(!has(ended, "stopping"), "{ended:?}");
+    assert!(has(ended, "WDGWars job 42 queued"), "{ended:?}");
+    assert_eq!(tone_of(ended, "WDGWars not sent: stopped"), Some(Tone::Warning), "{ended:?}");
+    assert_eq!(tone_of(ended, "2026-05-01 18:00:00 not sent"), Some(Tone::Warning), "{ended:?}");
     assert!(upload_dirs(tmp.path()).is_empty(), "{:?}", names(tmp.path()));
     server.join().unwrap();
+}
+
+#[test]
+fn upload_sends_every_capture_when_b_is_pressed_on_its_page_or_its_stop_confirm() {
+    // A twice on the upload's confirm, a double press, sends and asks: B there stops nothing.
+    for buttons in
+        [&[Buttons::A, Buttons::B][..], &[Buttons::A, Buttons::A, Buttons::B, Buttons::B]]
+    {
+        let tmp = tempfile::tempdir().unwrap();
+        let newer = dated_capture(tmp.path(), "2026-05-02-18-00-00", two_rows(), false);
+        let older = dated_capture(tmp.path(), "2026-05-01-18-00-00", two_rows(), false);
+        let (base, held, server) = serve_sequence_held(&[JOB_42, JOB_43], 0);
+        let (mut ui, mut upload, mut rx) = all_new_asked(&base, vec![newer, older]);
+        for &button in buttons {
+            press(&mut ui, &mut upload, button);
+        }
+        assert!(matches!(ui.screen, Screen::Captures { cursor: 0, .. }), "{:?}", ui.screen);
+        drop(held.release);
+        let finished = show_until(&mut ui, &mut upload, &mut rx, |_| false);
+        assert_eq!(finished, Some(Reported::Finished { failed: Vec::new(), unsent: Vec::new() }));
+        assert_eq!(ui.notice(None), Some("upload finished"));
+        assert!(ui.refresh_captures().is_some(), "each site's last upload is new");
+        assert!(has(&upload.page(), "WDGWars job 43 queued"), "{:?}", upload.page());
+        assert_eq!(server.join().unwrap().len(), 2);
+    }
+}
+
+#[test]
+fn upload_moves_stop_confirm_on_when_later_captures_start() {
+    let tmp = tempfile::tempdir().unwrap();
+    let captures = ["2026-05-03-18-00-00", "2026-05-02-18-00-00", "2026-05-01-18-00-00"]
+        .map(|date| dated_capture(tmp.path(), date, two_rows(), false));
+    // The second capture's answer is held, so the last waits.
+    let (base, held, server) = serve_sequence_held(&[JOB_42, JOB_43, JOB_44], 1);
+    let (mut ui, mut upload, mut rx) = all_new_asked(&base, captures.to_vec());
+    press(&mut ui, &mut upload, Buttons::A);
+    press(&mut ui, &mut upload, Buttons::A);
+    let (stop, page) = stop_and_page(&ui);
+    assert_eq!((stop, page.stage), (StopConfirm::Open, PageStage::Sending { left: 2 }));
+
+    held.arrived.recv_timeout(Duration::from_secs(10)).unwrap();
+    let one = PageStage::Sending { left: 1 };
+    show_until(&mut ui, &mut upload, &mut rx, |stage| stage == one);
+    let (stop, page) = stop_and_page(&ui);
+    assert_eq!((stop, page.stage), (StopConfirm::Open, one));
+
+    drop(held.release);
+    let none = PageStage::Sending { left: 0 };
+    show_until(&mut ui, &mut upload, &mut rx, |stage| stage == none);
+    let (stop, page) = stop_and_page(&ui);
+    assert_eq!((stop, page.stage), (StopConfirm::Overtaken, none));
+    press(&mut ui, &mut upload, Buttons::A);
+    let finished = show_until(&mut ui, &mut upload, &mut rx, |_| false);
+    assert_eq!(finished, Some(Reported::Finished { failed: Vec::new(), unsent: Vec::new() }));
+    // The A meant for the confirm leaves the outcome up.
+    press(&mut ui, &mut upload, Buttons::A);
+    let (_, ended) = stop_and_page(&ui);
+    assert!(has(ended, "WDGWars job 44 queued"), "{ended:?}");
+    assert_eq!(server.join().unwrap().len(), 3);
 }
 
 #[test]

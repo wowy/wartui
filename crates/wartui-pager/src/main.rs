@@ -750,7 +750,10 @@ async fn run(
                         upload.cancel();
                         ui.upload_page(upload.page());
                     }
-                    Effect::StopUpload => upload.stop(),
+                    Effect::StopUpload => {
+                        upload.stop();
+                        ui.upload_page(upload.page());
+                    }
                     Effect::Export(path) => match load_saved(args) {
                         Ok((config, _)) => {
                             captures::spawn_export(path, config.excluded_ssids, exports_tx.clone());

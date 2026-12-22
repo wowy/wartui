@@ -1190,6 +1190,23 @@ fn upload_wording_is_plain_when_it_is_a_notice() {
 }
 
 #[test]
+fn upload_wording_is_plain_when_it_asks_to_stop() {
+    for line in [
+        wording::STOPPING,
+        wording::STOP_HINT,
+        wording::BACK_HINT,
+        wording::STOP_TITLE,
+        wording::STOP_FINISHES,
+    ] {
+        assert_plain(line);
+    }
+    for (left, line) in [(1, "1 capture won't be sent."), (3, "3 captures won't be sent.")] {
+        assert_eq!(wording::stop_leaves(left), line);
+        assert_plain(line);
+    }
+}
+
+#[test]
 fn upload_wording_names_the_failed_step_when_a_capture_fails_in_stack_words() {
     use wartui_app::export::ExportError;
     use wartui_app::upload::{Refusal, SendError, SiteError};
