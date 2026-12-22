@@ -440,13 +440,24 @@ pub async fn run(args: Args) -> Result<()> {
 /// run's `--config`, given back because both commands leave out the SSIDs that file excludes: the
 /// default file would let them through, and an upload would publish them.
 fn next_steps(named: Option<&Path>, config: Option<&Path>, uploadable: bool) -> Vec<String> {
-    let db = named.map(|db| format!(" --db {}", db.display())).unwrap_or_default();
-    let config = config.map(|path| format!(" --config {}", path.display())).unwrap_or_default();
+    let db = named.map(|db| format!(" --db {}", shell_path(db))).unwrap_or_default();
+    let config = config.map(|path| format!(" --config {}", shell_path(path))).unwrap_or_default();
     let mut lines = vec![format!("Export it with: wartui export{db}{config}")];
     if uploadable {
         lines.push(format!("Upload it with: wartui upload{db}{config}"));
     }
     lines
+}
+
+/// `path` as typed in a shell: in single quotes when it holds whitespace, so the command pastes
+/// whole, and bare otherwise.
+fn shell_path(path: &Path) -> String {
+    let text = path.display().to_string();
+    if text.contains(char::is_whitespace) {
+        format!("'{}'", text.replace('\'', r"'\''"))
+    } else {
+        text
+    }
 }
 
 /// Why the capture ended itself, as a line of its own: `Stopped: disk nearly full, 254 MB free`.
@@ -473,7 +484,7 @@ mod tests {
 
     use super::{
         GpsChoice, StopReason, StoreReport, WriteFailure, gps_choice, loss_line, next_steps,
-        stop_line, test_data,
+        shell_path, stop_line, test_data,
     };
 
     #[test]
@@ -508,6 +519,31 @@ mod tests {
                 "Upload it with: wartui upload --db tonight.db --config home.toml"
             ]
         );
+    }
+
+    #[test]
+    fn run_cmd_quotes_paths_when_they_hold_spaces() {
+        let db = Path::new("night drives/tonight.db");
+        let config = Path::new("/Users/op/Library/Application Support/wartui/home.toml");
+        assert_eq!(
+            next_steps(Some(db), Some(config), true),
+            [
+                "Export it with: wartui export --db 'night drives/tonight.db' \
+                 --config '/Users/op/Library/Application Support/wartui/home.toml'",
+                "Upload it with: wartui upload --db 'night drives/tonight.db' \
+                 --config '/Users/op/Library/Application Support/wartui/home.toml'"
+            ]
+        );
+    }
+
+    #[test]
+    fn shell_path_escapes_apostrophe_when_path_holds_a_space() {
+        assert_eq!(shell_path(Path::new("Sam's rig/w.toml")), r"'Sam'\''s rig/w.toml'");
+    }
+
+    #[test]
+    fn shell_path_stays_bare_when_path_holds_no_space() {
+        assert_eq!(shell_path(Path::new("rigs/w.toml")), "rigs/w.toml");
     }
 
     #[test]

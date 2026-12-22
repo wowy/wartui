@@ -134,7 +134,8 @@ When a run ends it prints `Capture written to PATH`. If any row was lost, the ne
 two, the failed writes and the full write queue. A capture that stopped itself says why first; see
 "When the disk runs short". The last lines give the commands to run next:
 `Export it with: wartui export`, and `Upload it with: wartui upload` when the capture holds a GPS fix
-and is no test data. Both repeat the run's `--db` and `--config` when it was given them.
+and is no test data. Both repeat the run's `--db` and `--config` when it was given them,
+quoting a path with a space.
 
 `export` writes the [WiGLE v1.6 format](https://api.wigle.net/csvFormat.html), gzipped:
 
