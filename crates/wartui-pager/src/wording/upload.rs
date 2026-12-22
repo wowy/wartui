@@ -357,7 +357,7 @@ pub fn sending(site: UploadSite, (n, of): (usize, usize), sent: u64, bytes: u64)
     let _ = if sent < bytes {
         write!(line, " sending {} / {}", sent_of(sent, bytes), size(bytes))
     } else {
-        write!(line, " sent {}, waiting for an answer", size(bytes))
+        write!(line, " sent {}, waiting for confirmation", size(bytes))
     };
     line
 }
@@ -831,7 +831,7 @@ mod tests {
         assert_eq!(progress(W, &part(9_200_000)), "WDGWars 2/3 sending 9.2 / 18.4 MB");
         assert_eq!(
             progress(W, &part(18_400_000)),
-            "WDGWars 2/3 sent 18.4 MB, waiting for an answer"
+            "WDGWars 2/3 sent 18.4 MB, waiting for confirmation"
         );
     }
 
@@ -892,10 +892,10 @@ mod tests {
             (9_000_000, 18_400_000, "WDGWars sending 9 / 18.4 MB"),
             // Rounded down: a full count is not shown before it is one.
             (18_399_999, 18_400_000, "WDGWars sending 18.3 / 18.4 MB"),
-            (18_400_000, 18_400_000, "WDGWars sent 18.4 MB, waiting for an answer"),
+            (18_400_000, 18_400_000, "WDGWars sent 18.4 MB, waiting for confirmation"),
             (999, 55_001, "WDGWars sending 0 / 56 kB"),
             (55_000, 55_001, "WDGWars sending 55 / 56 kB"),
-            (55_001, 55_001, "WDGWars sent 56 kB, waiting for an answer"),
+            (55_001, 55_001, "WDGWars sent 56 kB, waiting for confirmation"),
         ] {
             assert_eq!(sending(W, (1, 1), sent, bytes), line);
         }

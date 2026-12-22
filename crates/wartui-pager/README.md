@@ -610,8 +610,8 @@ page. The capture menu's Upload this capture opens the running capture's own upl
 page gives the date of each capture it sends.
 
 Under the date, each site's line counts what has been sent, `WDGWars sending 9.2 / 18.4 MB`. Once
-the whole file has gone it reads `WDGWars sent 18.4 MB, waiting for an answer`, for up to a minute.
-A later capture's sites read `WDGWars waiting (9.2 MB)`.
+the whole file has gone it reads `WDGWars sent 18.4 MB, waiting for confirmation`, for up to a
+minute. A later capture's sites read `WDGWars waiting (9.2 MB)`.
 
 **Exit ends an upload that is still sending**, so it asks first, `Exit now?`, with how many more
 captures won't be sent. B goes back to Home and the upload goes on. If the upload ends while it

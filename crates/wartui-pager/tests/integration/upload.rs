@@ -251,7 +251,7 @@ fn upload_holds_next_capture_when_earlier_one_is_sending() {
     assert!(has(&upload.page(), "WDGWars waiting ("), "{:?}", upload.page());
 
     held.arrived.recv_timeout(Duration::from_secs(10)).unwrap();
-    pump_until(&mut upload, &mut rx, 10, |upload| has(&upload.page(), "waiting for an answer"));
+    pump_until(&mut upload, &mut rx, 10, |upload| has(&upload.page(), "waiting for confirmation"));
     assert!(has(&upload.page(), "WDGWars waiting ("), "{:?}", upload.page());
     drop(held.release);
     pump_until(&mut upload, &mut rx, 10, at(PageStage::Ended));
@@ -387,7 +387,7 @@ fn upload_page_counts_bytes_then_waits_for_an_answer_when_sending() {
     pump_until(&mut upload, &mut rx, 10, at(PageStage::Confirm));
     upload.send();
     assert!(has(&upload.page(), "WDGWars sending 0 / 1 kB"), "{:?}", upload.page());
-    let answer = "WDGWars sent 1 kB, waiting for an answer";
+    let answer = "WDGWars sent 1 kB, waiting for confirmation";
     pump_until(&mut upload, &mut rx, 10, |upload| has(&upload.page(), answer));
     assert_eq!(upload.page().stage, PageStage::Sending { left: 0 });
     drop(held.release);
