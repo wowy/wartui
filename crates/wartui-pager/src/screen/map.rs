@@ -46,15 +46,16 @@
 //!
 //! **The live map carries the drive's stats**, a black bar across the top drawn after everything
 //! else, so a driver who keeps the Map up still reads the counts: the unique APs, the unique
-//! Bluetooth devices while the capture scans Bluetooth or once it has counted any, then at the right `GPS`, the temperature
-//! and the battery. A finished capture's map and Map on Home have no drive to count. `GPS` is
-//! colored by how far the position can be trusted (`gps_grade`): green for a 3D fix at a low HDOP
-//! from a receiver still talking (or a fix of no named dimension: the receiver sends `GSA` only
-//! while the GPS screen asks for its sky), red with no position or no receiver fix, and yellow between.
-//! The HDOP limit is a first guess ([`SOLID_HDOP_MAX`]).
+//! Bluetooth devices on a capture started with Bluetooth, a zero included, then at the right `GPS`,
+//! the temperature and the battery. How the capture was started decides, not what the device scans
+//! now, so the count holds through a pause. A finished capture's map and Map on Home have no drive
+//! to count. `GPS` is colored by how far the position can be trusted (`gps_grade`): green for a 3D
+//! fix at a low HDOP from a receiver still talking (or a fix of no named dimension: the receiver
+//! sends `GSA` only while the GPS screen asks for its sky), red with no position or no receiver
+//! fix, and yellow between. The HDOP limit is a first guess ([`SOLID_HDOP_MAX`]).
 
 use pagerctl::Color;
-use wartui_app::view::{FixShown, ReceiverStatus, ReceiverView, ScanShown, View};
+use wartui_app::view::{FixShown, ReceiverStatus, ReceiverView, View};
 use wartui_core::trail::Heat;
 
 use super::streets::StreetTrim;
@@ -199,10 +200,7 @@ fn stats_bar(canvas: &mut Canvas<'_>, view: &View) {
         canvas.text(right, 1, w, text, color, Fonts::BODY);
         right -= gap;
     }
-    // Once counted, the Bluetooth devices stay through a pause and before the device reports.
-    let scanned = matches!(view.fleet.scan, ScanShown::WifiBluetooth { .. });
-    let bluetooth =
-        (scanned || view.totals.unique_bluetooth > 0).then_some(view.totals.unique_bluetooth);
+    let bluetooth = view.scans_bluetooth.then_some(view.totals.unique_bluetooth);
     let counts = wording::map_counts(view.totals.unique_wifi, bluetooth);
     canvas.text(MARGIN, 1, right - MARGIN, &counts, palette::TEXT, Fonts::BODY);
 }

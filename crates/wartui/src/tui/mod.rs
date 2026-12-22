@@ -328,7 +328,7 @@ fn draw(frame: &mut Frame<'_>, snapshot: &Snapshot, ui: &mut Ui) {
     let area = frame.area();
     let body = Rect { height: area.height.saturating_sub(HEADER_H + footer_height), ..area };
     let wide = body.width >= WIDE_AT;
-    let counts = counts::Counts::new(&view.totals);
+    let counts = counts::Counts::new(&view);
     let strip_min = strip_min(&counts, body.width, wide);
     let grid_height =
         blocks::wanted_height(&view, body.width, wide).min(body.height.saturating_sub(strip_min));
@@ -382,9 +382,9 @@ const HEADER_H: u16 = 4;
 /// The body width from which blocks carry labeled lines and the counts stack beside the chart.
 const WIDE_AT: u16 = 100;
 
-/// The strip's least height: its borders, then two stacked count groups in the wide layout, or
-/// in the narrow one a counts band over three bar rows and a label row. A narrow band that
-/// stacks the counts grows the strip by their height.
+/// The strip's least height: its borders, then in the wide layout the rows of two stacked count
+/// groups, which the chart uses on a run with one, or in the narrow one a counts band over three
+/// bar rows and a label row. A narrow band that stacks the counts grows the strip by their height.
 fn strip_min(counts: &counts::Counts, width: u16, wide: bool) -> u16 {
     if wide { 10 } else { 2 + counts.band_height(width.saturating_sub(2)).max(4) + 4 }
 }

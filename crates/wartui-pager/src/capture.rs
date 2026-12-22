@@ -59,6 +59,7 @@ use wartui_app::disk::DiskSpace;
 use wartui_app::position::Sources;
 use wartui_app::session::{HostBuild, Refusal, Refused, Session, SessionConfig};
 use wartui_app::settings::{Config, Link, Settings};
+use wartui_app::view::CaptureStats;
 use wartui_bridge::{BridgeInfo, LinkHandle};
 use wartui_core::engine::StopReason;
 use wartui_core::gps::Gps;
@@ -175,11 +176,15 @@ pub struct NotStarted {
     pub link: Box<LinkHandle>,
 }
 
-/// What a stopped capture wrote, for the Summary screen.
+/// What a stopped capture counted and wrote, for the Summary screen.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Summary {
     /// The capture file's name.
     pub file: String,
+    /// The capture file, for the Summary's upload.
+    pub path: PathBuf,
+    /// What the capture counted, or `None` when a session task panicked.
+    pub stats: Option<CaptureStats>,
     /// Why the capture ended itself, if it did.
     pub reason: Option<StopReason>,
     /// Rows written.
@@ -307,6 +312,7 @@ pub async fn commit(session: Session, file: &Path) -> (Summary, Option<LinkHandl
         file: file
             .file_name()
             .map_or_else(|| file.display().to_string(), |name| name.to_string_lossy().into_owned()),
+        path: file.to_owned(),
         ..Summary::default()
     };
     match session.stop().await {
@@ -320,6 +326,7 @@ pub async fn commit(session: Session, file: &Path) -> (Summary, Option<LinkHandl
             summary.reason = end.reason;
             summary.written = end.report.written;
             summary.dropped = end.report.lost();
+            summary.stats = Some(end.stats);
             (summary, Some(end.link))
         }
         Err(error) => {

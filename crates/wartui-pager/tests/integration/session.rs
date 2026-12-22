@@ -83,6 +83,7 @@ async fn session_records_and_stops_capture_when_steered_from_buttons() {
         timeout(WAIT, capture::stop(session, &path, None, false)).await.expect("stopped in time");
     assert!(!summary.failed);
     assert_eq!(summary.file, "wartui-2026-12-05-09-20-00.db");
+    assert_eq!(summary.path, path, "the Summary's upload sends this capture");
     assert!(summary.written > 0, "rows reached the store: {summary:?}");
     assert!(summary.held.is_empty(), "the simulator holds no port");
     let conn = open_readonly(&path).expect("reopening the capture");
@@ -109,6 +110,8 @@ async fn starts_in(dir: &std::path::Path, bluetooth: bool, mode: ScanMode) {
     let summary =
         timeout(WAIT, capture::stop(session, &path, None, false)).await.expect("stopped in time");
     assert!(!summary.failed);
+    let stats = summary.stats.expect("a clean stop has its stats");
+    assert_eq!(stats.scans_bluetooth, bluetooth);
 }
 
 #[tokio::test(start_paused = true)]

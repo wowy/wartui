@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use jiff::civil::{date, time};
 use wartui_app::ops::{LinkError, PairFailure, PairStep, Paired, Refusal};
 use wartui_app::settings::Link;
-use wartui_app::view::{Fault, LinkFault, LinkFaultKind, Note, RejectsFrom, View};
+use wartui_app::view::{CaptureStats, Fault, LinkFault, LinkFaultKind, Note, RejectsFrom, View};
 use wartui_bridge::ble::Advertiser;
 use wartui_bridge::{BridgeCore, BridgeInfo, TransportError, reasons};
 use wartui_core::engine::{
@@ -278,7 +278,8 @@ pub fn fleet_of(n: u8, board: NodeBoard) -> Snapshot {
     }
 }
 
-/// [`running`] with `n` nodes from slot A1 up, every one alive and holding its channels.
+/// [`running`] with `n` nodes from slot A1 up, every one alive and holding its channels, on Wi-Fi
+/// alone.
 pub fn all_alive(n: u8, board: NodeBoard) -> Snapshot {
     let nodes: Vec<NodeView> =
         (0..n).map(|slot| node(slot, Kind::Alive, 300 + u64::from(slot) * 1_234)).collect();
@@ -286,6 +287,7 @@ pub fn all_alive(n: u8, board: NodeBoard) -> Snapshot {
         alive: nodes.len(),
         assignable: nodes.len(),
         scan: Some(ScanMode::Wifi),
+        scans_bluetooth: false,
         ble_slot: None,
         nodes,
         ..fleet_of(n, board)
@@ -452,6 +454,26 @@ pub fn with_sources() -> Snapshot {
         ],
         ..fleet_of(14, NodeBoard::Carrier14)
     }
+}
+
+/// What a capture over [`fleet_of`] fourteen nodes counted, started with Bluetooth when
+/// `bluetooth`. Without it no Bluetooth is counted.
+pub fn stopped_stats(bluetooth: bool) -> CaptureStats {
+    let mut snapshot = fleet_of(14, NodeBoard::Carrier14);
+    snapshot.scans_bluetooth = bluetooth;
+    if !bluetooth {
+        snapshot.unique_ble_aps = 0;
+        snapshot.counters.ble_observations = 0;
+    }
+    CaptureStats::of(&snapshot)
+}
+
+/// Everything a stopped capture counts at its longest: [`longest`]'s totals and time, and
+/// [`with_sources`]' radios, both kept from scanning.
+pub fn longest_stats() -> CaptureStats {
+    let mut sources = view(&with_sources()).sources;
+    sources[0].state = SourceState::RadioOff;
+    CaptureStats { sources, ..CaptureStats::of(&longest()) }
 }
 
 /// A seven-node fleet with the device's receiver holding a 3D DGPS fix, `in_view` GPS satellites,

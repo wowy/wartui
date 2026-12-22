@@ -8,7 +8,8 @@
 //!
 //! **Behind it is the fleet view an engine draws before its first report**, so the header and the
 //! big unique counts stand where the capture will put them. That engine has the run's position
-//! chain and link, so the header's position reads as the capture's will. Nothing reads its
+//! chain and link, so the header's position reads as the capture's will. Its Bluetooth count shows
+//! while the cursor is on the type that scans Bluetooth, as that capture's will. Nothing reads its
 //! commands.
 //!
 //! The cursor starts on Wi-Fi alone, the default of the Pager's Home and of `wartui scan start`,
@@ -91,7 +92,8 @@ pub(super) fn behind(config: EngineConfig, settings: &Settings) -> (Arc<Snapshot
 
 /// Draw the fleet view behind the pop-up, then the pop-up.
 pub(super) fn draw_pick(frame: &mut Frame<'_>, snapshot: &Snapshot, ui: &mut Ui, pick: &Pick) {
-    super::draw(frame, snapshot, ui);
+    let snapshot = Snapshot { scans_bluetooth: pick.bluetooth, ..snapshot.clone() };
+    super::draw(frame, &snapshot, ui);
     draw_confirm_modal(frame, TITLE, &pick.lines());
 }
 
@@ -199,6 +201,9 @@ mod tests {
                 assert!(screen.contains(text), "{width}x{height}: {text:?} in {screen}");
             }
             // The glance values stay on screen around the pop-up.
+            assert!(screen.contains("unique APs"), "{width}x{height}: {screen}");
+            assert!(!screen.contains("unique BLE"), "{width}x{height}: {screen}");
+            let screen = drawn(&Pick { bluetooth: true }, width, height);
             assert!(screen.contains("unique APs"), "{width}x{height}: {screen}");
             assert!(screen.contains("unique BLE"), "{width}x{height}: {screen}");
         }

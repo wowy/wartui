@@ -680,7 +680,7 @@ async fn run(
                             let (summary, signalled) = stop(*running, &mut ui, &draw, waits).await;
                             signal = signalled;
                             clean &= !summary.failed;
-                            ui.screen = Screen::Summary(summary);
+                            ui.stopped(summary);
                             // A signal leaves the LED to whoever sent it (the module's `//!`).
                             if !signal {
                                 device.send(lights.finish());
@@ -815,7 +815,7 @@ async fn run(
                     let (summary, signalled) = stop(*running, &mut ui, &draw, waits).await;
                     signal = signalled;
                     clean &= !summary.failed;
-                    ui.screen = Screen::Summary(summary);
+                    ui.stopped(summary);
                     if !signal {
                         device.send(lights.finish());
                     }

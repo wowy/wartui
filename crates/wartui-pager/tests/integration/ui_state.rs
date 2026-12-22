@@ -6,7 +6,7 @@ use crate::common;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::common::{every_pair_failure, every_pair_step, fleet_of, paired, view};
+use crate::common::{every_pair_failure, every_pair_step, fleet_of, paired, stopped_stats, view};
 use pagerctl::{Buttons, EventKind};
 use tokio::sync::mpsc;
 use wartui_app::capture::{CaptureRow, Exports, Uploads, started};
@@ -605,10 +605,80 @@ fn ui_state_goes_home_when_b_is_pressed_on_summary() {
     assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Start });
 }
 
+/// A stopped capture's summary.
+fn stopped() -> Summary {
+    let file = "wartui-2026-12-05-14-30-07.db";
+    Summary {
+        file: file.to_owned(),
+        path: PathBuf::from("/root/loot/wartui").join(file),
+        stats: Some(stopped_stats(true)),
+        written: 1_234,
+        ..Summary::default()
+    }
+}
+
 #[test]
-fn ui_state_opens_captures_when_a_is_pressed_on_summary() {
-    let mut ui = UiState::at(Screen::Summary(Summary::default()));
-    assert_eq!(ui.on_button(Buttons::A, None), Effect::OpenCaptures { cursor: 0 });
+fn ui_state_asks_upload_of_its_capture_when_a_is_pressed_on_summary() {
+    let mut ui = UiState::at(Screen::Summary(stopped()));
+    ui.say(wording::NOT_UPLOADED.to_owned(), None);
+    assert_eq!(ui.on_button(Buttons::A, None), Effect::Upload(Target::Capture(stopped().path)));
+    let Screen::Upload { page, back, .. } = &ui.screen else { panic!("{:?}", ui.screen) };
+    assert_eq!(page.stage, PageStage::Working);
+    assert_eq!(*back, Back::Summary(Box::new(stopped())));
+    assert_eq!(ui.notice(None), None, "the last upload's word goes");
+}
+
+#[test]
+fn ui_state_returns_to_summary_from_every_stage_when_upload_was_asked_there() {
+    for (stage, button, effect, said) in [
+        (PageStage::Working, Buttons::B, Effect::CancelUpload, None),
+        (PageStage::Confirm, Buttons::B, Effect::CancelUpload, Some("not uploaded")),
+        (PageStage::Sending, Buttons::B, Effect::StopUpload, None),
+        (PageStage::Ended, Buttons::A, Effect::Redraw, None),
+        (PageStage::Ended, Buttons::B, Effect::Redraw, None),
+    ] {
+        let mut ui = UiState::at(Screen::Summary(stopped()));
+        ui.on_button(Buttons::A, None);
+        ui.upload_page(Page { title: "Upload".to_owned(), lines: Vec::new(), stage });
+        assert_eq!(ui.on_button(button, None), effect, "{stage:?}");
+        assert_eq!(ui.screen, Screen::Summary(stopped()), "{stage:?}");
+        assert_eq!(ui.notice(None), said, "{stage:?}");
+        // The notice is the Summary's: B goes Home without it.
+        assert_eq!(ui.on_button(Buttons::B, None), Effect::Home);
+        assert_eq!(
+            (&ui.screen, ui.notice(None)),
+            (&Screen::Home { cursor: HomeItem::Start }, None)
+        );
+    }
+}
+
+#[test]
+fn ui_state_never_sends_when_summary_upload_is_not_confirmed() {
+    // A sends on the confirm alone, however often it is pressed elsewhere.
+    for stage in [PageStage::Working, PageStage::Sending, PageStage::Ended] {
+        let mut ui = UiState::at(Screen::Summary(stopped()));
+        assert_ne!(ui.on_button(Buttons::A, None), Effect::SendUpload);
+        assert_eq!(ui.on_button(Buttons::A, None), Effect::None, "still preparing");
+        ui.upload_page(Page { title: "Upload".to_owned(), lines: Vec::new(), stage });
+        assert_ne!(ui.on_button(Buttons::A, None), Effect::SendUpload, "{stage:?}");
+    }
+    let mut ui = UiState::at(Screen::Summary(stopped()));
+    ui.on_button(Buttons::A, None);
+    let page = Page { title: "Upload".to_owned(), lines: Vec::new(), stage: PageStage::Confirm };
+    ui.upload_page(page);
+    assert_eq!(ui.on_button(Buttons::A, None), Effect::SendUpload);
+}
+
+#[test]
+fn ui_state_drops_capture_notice_when_capture_has_stopped() {
+    let view = seven();
+    let mut ui = UiState::at(Screen::Stopping);
+    ui.say("power-cycling N3".to_owned(), Some(view.now_ms));
+    ui.stopped(stopped());
+    assert_eq!((&ui.screen, ui.notice(None)), (&Screen::Summary(stopped()), None));
+    // An upload left sending, which ends on the Summary, says so there.
+    ui.upload_ended(&[UploadSite::Wigle], &[], None);
+    assert_eq!(ui.notice(None), Some("upload: WiGLE failed"));
 }
 
 #[test]

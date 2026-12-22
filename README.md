@@ -52,8 +52,8 @@ For a 32-bit MIPS device, cross-build it instead
 3. **Run `wartui run` and read the screen.** A pop-up asks for the scan type first: `wifi`, or
    `wifi + bt`, where one node scans Bluetooth (`--scan wifi` or `--scan wifi-bt` skips it). The
    scan starts once a GPS receiver holds a fix; `Enter` starts it without one. The big numbers are
-   the unique access points and Bluetooth devices. Each block is a node, titled by its slot label
-   (`N4`): green is fine, and the footer names any fault
+   the unique access points and, with `wifi + bt`, the Bluetooth devices. Each block is a node,
+   titled by its slot label (`N4`): green is fine, and the footer names any fault
    ([§ "Reading the node blocks"](crates/wartui/README.md#reading-the-node-blocks)). `q` stops
    the capture.
 4. **Run `wartui export` or `wartui upload`.**

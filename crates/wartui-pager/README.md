@@ -119,7 +119,7 @@ while the app runs and is not saved, so the app opens on WiFi.
 | Open-source licenses | up and down: scroll a line; left and right: a page | Settings, as it was | as A |
 | Faults and notes | up and down: scroll | nothing | capture menu |
 | Stop confirm | nothing | stop | capture menu |
-| Summary | nothing | Captures | Home |
+| Summary | nothing | upload this capture, after a confirm | Home |
 | Reading the captures | nothing | nothing | Home |
 | Captures | move | row 1: upload every capture's new rows; rows 2 to 4: a delete, after a confirm; else the capture's actions | Home |
 | Capture actions | move | Upload, Export, Map, or Delete after a confirm | Captures, on the same row |
@@ -131,22 +131,25 @@ while the app runs and is not saved, so the app opens on WiFi.
 | Exporting | nothing | nothing | nothing |
 | Exported | up and down: scroll | Captures, on the same row | Captures, on the same row |
 
-The capture's Nodes screen shows the unique AP and Bluetooth counts, smaller approximate AP counts
-for 2.4, 5 and 6 GHz at the right edge above the node cells, a cell per slot in its node's color,
-and a line naming each node that is not ok, worst first. The band estimates approximate distinct
-BSSIDs at the same precision as the overall AP count, using only sightings with recognized
-frequencies. An unknown frequency can count only in the overall AP total. Deduplication keys on the
-address alone, so a BSSID one source or node hears on a second band within 60 s usually counts only
-in the first. Heard by another source or node, or more than 60 s later, it counts in each band, so
-band estimates can overlap and need not sum to the overall total. Its header shows the link, the GPS
-receiver and which one it is (["GPS"](#gps) below), `pos none` while rows get no position, the Pager's
-temperature as its About menu shows it, and its battery charge, green above 30%, yellow down to 10%,
-red below. The capture menu shows the link, the scan, the planner and the sightings beside its
-items. Under them, a row for each of the Pager's own radios scanning beside the nodes, such as
-`Pager Wi-Fi 1,204`: its sightings in green while it records, or in yellow why it does not
-(`waiting`, `not answering`, `radio off`, `not allowed`, `no radio`), and `off` in gray when it is
-not turned on. Its sightings count in the unique counts and matching band estimate too. With only
-the nodes scanning there is no such row.
+The capture's Nodes screen shows the unique AP count, the Bluetooth count beside it on a WiFi + BT
+capture, smaller approximate AP counts for 2.4, 5 and 6 GHz at the right edge above the node cells,
+a cell per slot in its node's color, and a line naming each node that is not ok, worst first. The
+band estimates approximate distinct BSSIDs at the same precision as the overall AP count, using only
+sightings with recognized frequencies. An unknown frequency can count only in the overall AP total.
+Deduplication keys on the address alone, so a BSSID one source or node hears on a second band within
+60 s usually counts only in the first. Heard by another source or node, or more than 60 s later, it
+counts in each band, so band estimates can overlap and need not sum to the overall total. Its header
+shows the link, the GPS receiver and which one it is (["GPS"](#gps) below), `pos none` while rows
+get no position, the Pager's temperature as its About menu shows it, and its battery charge, green
+above 30%, yellow down to 10%, red below. The capture menu shows the link, the scan, the planner and
+the sightings beside its items. Under them, a row for each of the Pager's own radios scanning beside
+the nodes, such as `Pager Wi-Fi 1,204`: its sightings in green while it records, or in yellow why it
+does not (`waiting`, `not answering`, `radio off`, `not allowed`, `no radio`), and `off` in gray
+when it is not turned on. Its sightings count in the unique counts and matching band estimate too.
+With only the nodes scanning there is no such row.
+
+A capture started in WiFi shows no Bluetooth count or sightings on any screen. One started in
+WiFi + BT shows 0 until it hears some.
 
 The settings are the terminal's settings modal, less the API keys and excluded SSIDs, which are kept
 as the file has them, with the Pager's own rows first: `screen` ("The screen" below), `territories`
@@ -162,9 +165,22 @@ from the payload says to install the payload again.
 | `screen`, `territories`, `streets`, `keep radius`, `saved streets`, `Pager Wi-Fi` | Home's Settings, or a capture's |
 | every other row | a capture's Settings only, since it needs the device connected |
 
-Each press that does something says so on the bottom line for 10 s. The Summary gives the capture's
-file name, the rows written and dropped, why the capture stopped itself if it did, any port that has
-not closed, and whether the Pager's own Bluetooth or GPS may be off, or its Wi-Fi on 6 GHz alone.
+Each press that does something says so on the bottom line for 10 s.
+
+A stopped capture opens its Summary. It shows the counts as the Nodes screen does, then what needs
+your attention, in yellow: why the capture stopped itself if it did, any port that has not closed,
+and whether the Pager's own Bluetooth or GPS may be off, or its Wi-Fi on 6 GHz alone. Under those, in
+this order:
+
+- the rows written, and the rows dropped, in yellow when there are any;
+- the time it ran, as `time 0:42:17`, and its sightings;
+- a line for each of the Pager's own radios it used, such as `Pager Wi-Fi 1,204 sightings`, in yellow
+  with why when it ended `not allowed`, `radio off` or `no radio`;
+- the file's name.
+
+When the warnings need the room, those lines go first, from the last, then the big counts move up
+into the title line. A capture that did not close out cleanly has no counts to show. A uploads the
+capture ([§ "Uploading and exporting"](#uploading-and-exporting)), and B goes Home.
 
 With under 1 GB free, the nodes screen says `disk 812 MB free: the capture stops at 256 MB`. Under
 256 MB the capture stops itself and opens the Summary: `stopped: disk nearly full, 254 MB free`, or
@@ -203,11 +219,11 @@ at the bottom right show which step is lit. The live map opens on the position a
 closest step that holds it. Map on Home opens at step 12 and follows the receiver's fix as the live
 map does. A zoom keeps following the position; on a finished capture it leaves the fit.
 
-The live map carries a black bar across the top with the drive's stats: `APs:` and the unique
-access points, then `BT:` and the unique Bluetooth devices while the capture scans Bluetooth or once
-it has counted any, a pause included, and at the right `GPS`, the Pager's temperature and its
-battery. `GPS` is green for a fix at an HDOP of 2 or less, yellow for a weaker fix (2D, a higher or
-unknown HDOP, or a receiver gone quiet) and red with no position or no fix. A finished capture's map and Map on Home have no bar.
+The live map carries a black bar across the top with the drive's stats: `APs:` and the unique access
+points, then `BT:` and the unique Bluetooth devices on a capture started in WiFi + BT, a pause
+included, and at the right `GPS`, the Pager's temperature and its battery. `GPS` is green for a fix
+at an HDOP of 2 or less, yellow for a weaker fix (2D, a higher or unknown HDOP, or a receiver gone
+quiet) and red with no position or no fix. A finished capture's map and Map on Home have no bar.
 
 The top line is empty while the map follows. On the live map it sits under the stats bar. It says:
 
@@ -579,10 +595,11 @@ after the app has gone.
 
 ## Uploading and exporting
 
-Captures is on Home, and on the Summary's A. It says `reading the captures...` while the loot is
-read, and B there goes Home. Its first row uploads every capture's new rows; any other row opens
-that capture's actions, Upload and Export. The capture menu's Upload this capture sends the running
-capture.
+The Summary's A uploads the capture that just stopped, and its upload pages return to the Summary. B
+on the confirm says `not uploaded` there. Captures, on Home, holds every capture. It says `reading
+the captures...` while the loot is read, and B there goes Home. Its first row uploads every
+capture's new rows; any other row opens that capture's actions, Upload and Export. The capture
+menu's Upload this capture sends the running capture.
 
 The keys are read from the config file (`--config`) at each upload, so a change takes effect on
 the next one. They are not edited on the Pager. Put them under `[api-keys]`: `wdgwars`, and
@@ -594,8 +611,8 @@ that is the sightings and the rows they fold into (`WDGWars  812,345 sightings  
 WiGLE is sent every sighting with a position (`WiGLE  143,789 sightings  no dedup`). "Upload all
 new" asks once for every capture. Nothing is sent before A. B on the confirm drops the upload. B
 while it sends leaves the page and stops the upload after the capture it is on; the rest are not
-sent. One that ends with its page closed says so on a notice: `upload finished`,
-`upload: WiGLE failed`, or `upload stopped: 2 captures not sent`. On Captures, a notice stays until
+sent. One that ends with its page closed says so on a notice: `upload finished`, `upload: WiGLE
+failed`, or `upload stopped: 2 captures not sent`. On Captures and the Summary, a notice stays until
 A or B. Stopping a capture drops an upload still preparing or asking. A `--sim` capture holds test
 data and is never uploaded.
 

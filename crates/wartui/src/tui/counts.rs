@@ -2,6 +2,10 @@
 //! at. The wide layout stacks them at the left of the strip; the narrow one puts them side by
 //! side above the chart, and stacks them too when both do not fit beside each other. Only a strip
 //! too small for one big glyph reduces them to a line of text.
+//!
+//! A run started without Bluetooth has no Bluetooth count, in any layout, and one started with it
+//! shows a zero until it hears something. `View::scans_bluetooth` says which. The scan mode cannot:
+//! it reads stopped during a pause, and Wi-Fi alone while a receiver on the host has the Bluetooth.
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -9,7 +13,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use tui_big_text::{BigText, PixelSize};
-use wartui_app::view::{Totals, approx};
+use wartui_app::view::{Totals, View, approx};
 
 use crate::text::thousands;
 
@@ -36,26 +40,25 @@ struct Group {
 }
 
 impl Group {
-    /// The Wi-Fi and Bluetooth groups.
-    fn both(totals: &Totals) -> [Self; 2] {
-        [
-            Self {
-                digits: approx(totals.unique_wifi),
-                style: Style::new().fg(Color::Green),
-                labels: [
-                    "unique APs".to_owned(),
-                    format!("{} wifi", thousands(totals.wifi_sightings)),
-                ],
-            },
-            Self {
-                digits: approx(totals.unique_bluetooth),
-                style: Style::new().fg(Color::Blue),
-                labels: [
-                    "unique BLE".to_owned(),
-                    format!("{} bt", thousands(totals.bluetooth_sightings)),
-                ],
-            },
-        ]
+    /// The Wi-Fi group.
+    fn wifi(totals: &Totals) -> Self {
+        Self {
+            digits: approx(totals.unique_wifi),
+            style: Style::new().fg(Color::Green),
+            labels: ["unique APs".to_owned(), format!("{} wifi", thousands(totals.wifi_sightings))],
+        }
+    }
+
+    /// The Bluetooth group.
+    fn ble(totals: &Totals) -> Self {
+        Self {
+            digits: approx(totals.unique_bluetooth),
+            style: Style::new().fg(Color::Blue),
+            labels: [
+                "unique BLE".to_owned(),
+                format!("{} bt", thousands(totals.bluetooth_sightings)),
+            ],
+        }
     }
 
     /// Where the labels start, from the group's left.
@@ -88,65 +91,73 @@ impl Group {
     }
 }
 
-/// The two groups, built once a frame for the layout and the drawing.
+/// The groups, built once a frame for the layout and the drawing.
 pub(super) struct Counts {
-    groups: [Group; 2],
+    wifi: Group,
+    /// `None` on a run started without Bluetooth.
+    ble: Option<Group>,
 }
 
 impl Counts {
-    pub(super) fn new(totals: &Totals) -> Self {
-        Self { groups: Group::both(totals) }
+    pub(super) fn new(view: &View) -> Self {
+        let ble = view.scans_bluetooth.then(|| Group::ble(&view.totals));
+        Self { wifi: Group::wifi(&view.totals), ble }
     }
 
     /// The width the wide layout's counts column takes: [`WIDE_W`], or more when a group needs it.
     pub(super) fn wide_width(&self) -> u16 {
-        self.groups.iter().map(Group::width).fold(WIDE_W, u16::max)
+        let ble = self.ble.as_ref().map_or(0, Group::width);
+        WIDE_W.max(self.wifi.width()).max(ble)
     }
 
     /// Where the second group starts beside the first, clear of it.
     fn second_at(&self) -> u16 {
-        SECOND_AT.max(self.groups[0].width().saturating_add(2))
+        SECOND_AT.max(self.wifi.width().saturating_add(2))
     }
 
-    /// Whether both groups fit side by side in `width`.
-    fn side_by_side_fits(&self, width: u16) -> bool {
-        width >= self.second_at().saturating_add(self.groups[1].width())
+    /// Whether the groups take one group's height in `width`: both fit side by side, or there is
+    /// only one.
+    fn one_row_fits(&self, width: u16) -> bool {
+        let Some(ble) = &self.ble else { return true };
+        width >= self.second_at().saturating_add(ble.width())
     }
 
-    /// The rows the narrow layout's counts band takes at `width`: one group's height when both
-    /// fit side by side, two when they stack.
+    /// The rows the narrow layout's counts band takes at `width`: one group's height for one
+    /// group or two side by side, two when they stack.
     pub(super) fn band_height(&self, width: u16) -> u16 {
         if width < MIN_W {
             return 1;
         }
-        if self.side_by_side_fits(width) { GROUP_H } else { 2 * GROUP_H }
+        if self.one_row_fits(width) { GROUP_H } else { 2 * GROUP_H }
     }
 
-    /// Draw the counts into `area`: stacked when `stacked` and the rows allow, side by side when
-    /// the columns allow, and as text when neither does.
+    /// Draw the counts into `area`: two stacked when `stacked` and the rows allow, side by side
+    /// when the columns allow, and as text when the big glyphs do not fit.
     pub(super) fn draw(&self, frame: &mut Frame<'_>, area: Rect, stacked: bool) {
-        let [wifi, ble] = &self.groups;
         let tall = area.height >= 2 * GROUP_H;
-        let beside = area.height >= GROUP_H && self.side_by_side_fits(area.width);
-        if area.height < GROUP_H || area.width < MIN_W || !(tall || beside) {
+        let one_row = area.height >= GROUP_H && self.one_row_fits(area.width);
+        if area.width < MIN_W || !(tall || one_row) {
             frame.render_widget(Paragraph::new(self.text_line()), area);
-        } else if beside && !(stacked && tall) {
-            wifi.draw(frame, area.x, area.y, area);
+            return;
+        }
+        self.wifi.draw(frame, area.x, area.y, area);
+        let Some(ble) = &self.ble else { return };
+        if one_row && !(stacked && tall) {
             ble.draw(frame, area.x.saturating_add(self.second_at()), area.y, area);
         } else {
-            wifi.draw(frame, area.x, area.y, area);
             ble.draw(frame, area.x, area.y.saturating_add(GROUP_H), area);
         }
     }
 
     /// The counts as one line, for a strip too small for big glyphs: ` ~95 APs  ~20 BLE`.
     fn text_line(&self) -> Line<'static> {
-        let [wifi, ble] = &self.groups;
         let bold = |color| Style::new().fg(color).add_modifier(Modifier::BOLD);
-        Line::from(vec![
-            Span::styled(format!(" ~{} APs", wifi.digits), bold(Color::Green)),
-            Span::styled(format!("  ~{} BLE", ble.digits), bold(Color::Blue)),
-        ])
+        let mut spans =
+            vec![Span::styled(format!(" ~{} APs", self.wifi.digits), bold(Color::Green))];
+        if let Some(ble) = &self.ble {
+            spans.push(Span::styled(format!("  ~{} BLE", ble.digits), bold(Color::Blue)));
+        }
+        Line::from(spans)
     }
 }
 
@@ -256,10 +267,86 @@ mod tests {
     #[test]
     fn counts_fall_back_to_text_when_strip_is_under_four_rows() {
         let mut terminal = Terminal::new(TestBackend::new(60, 3)).expect("test backend");
-        let counts = Counts::new(&view(&busy()).totals);
+        let counts = Counts::new(&view(&busy()));
         terminal.draw(|frame| counts.draw(frame, frame.area(), false)).expect("drawing");
         let rendered = terminal.backend().to_string();
         assert!(rendered.contains("~32 APs  ~8 BLE"), "{rendered}");
         assert!(!rendered.contains("unique APs"), "{rendered}");
+    }
+
+    /// [`busy`] started on Wi-Fi alone. Its Bluetooth totals stay, so the flag alone hides them.
+    fn wifi_only() -> Snapshot {
+        Snapshot { scans_bluetooth: false, ..busy() }
+    }
+
+    /// `counts` drawn alone in `width` by `height`, stacked when `stacked`.
+    fn alone(snapshot: &Snapshot, width: u16, height: u16, stacked: bool) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test backend");
+        let counts = Counts::new(&view(snapshot));
+        terminal.draw(|frame| counts.draw(frame, frame.area(), stacked)).expect("drawing");
+        terminal.backend().to_string()
+    }
+
+    #[test]
+    fn counts_leave_bluetooth_out_when_run_was_started_on_wifi_alone() {
+        for (width, height) in [(58, 26), (120, 30), (120, 38)] {
+            let rendered = screen(&wifi_only(), width, height);
+            let lines: Vec<&str> = rendered.lines().collect();
+            assert!(!rendered.contains("unique BLE"), "{width}x{height}: {rendered}");
+            assert!(!rendered.contains("160 bt"), "{width}x{height}: {rendered}");
+            // The AP digits stay big.
+            let ap = lines.iter().position(|l| l.contains("unique APs")).expect("the AP label");
+            for (i, glyphs) in big("32").iter().enumerate() {
+                assert!(lines[ap + i].contains(glyphs.trim_end()), "{glyphs:?} in\n{rendered}");
+            }
+        }
+        // Stacked, side by side, one group high, and as text.
+        for (width, height, stacked) in
+            [(29, 8, true), (56, 8, false), (56, 4, false), (24, 4, false), (60, 3, false)]
+        {
+            let rendered = alone(&wifi_only(), width, height, stacked);
+            assert!(rendered.contains("APs"), "{width}x{height}: {rendered}");
+            for bluetooth in ["BLE", " bt", "~8"] {
+                assert!(
+                    !rendered.contains(bluetooth),
+                    "{bluetooth} at {width}x{height}: {rendered}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn counts_show_zero_bluetooth_when_run_scans_it_and_heard_none() {
+        let mut snapshot = busy();
+        snapshot.unique_ble_aps = 0;
+        snapshot.counters.ble_observations = 0;
+        for (width, height) in [(58, 26), (120, 38)] {
+            let rendered = screen(&snapshot, width, height);
+            let lines: Vec<&str> = rendered.lines().collect();
+            let ble = lines.iter().position(|l| l.contains("unique BLE")).expect("the BLE label");
+            assert!(lines[ble + 2].contains("0 bt"), "{rendered}");
+            for (i, glyphs) in big("0").iter().enumerate() {
+                assert!(lines[ble + i].contains(glyphs.trim_end()), "{glyphs:?} in\n{rendered}");
+            }
+        }
+        assert!(alone(&snapshot, 60, 3, false).contains("~32 APs  ~0 BLE"));
+    }
+
+    #[test]
+    fn counts_take_one_group_of_room_when_run_was_started_on_wifi_alone() {
+        // Figures whose pair stacks in a narrow band.
+        let mut snapshot = busy();
+        snapshot.unique_wifi_aps = 1_230_000;
+        snapshot.unique_ble_aps = 12_345;
+        assert_eq!(Counts::new(&view(&snapshot)).band_height(56), 2 * GROUP_H);
+        snapshot.scans_bluetooth = false;
+        let counts = Counts::new(&view(&snapshot));
+        assert_eq!(counts.band_height(56), GROUP_H);
+        assert_eq!(counts.wide_width(), counts.wifi.width().max(WIDE_W));
+        // A long Bluetooth label widens the column only when it is shown.
+        snapshot.counters.ble_observations = u64::MAX;
+        assert_eq!(Counts::new(&view(&snapshot)).wide_width(), counts.wide_width());
+        snapshot.scans_bluetooth = true;
+        assert!(Counts::new(&view(&snapshot)).wide_width() > counts.wide_width());
     }
 }
