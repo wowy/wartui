@@ -75,12 +75,6 @@ pub struct NodeState {
     /// Whether the batch that set `last_seq` arrived live. A gap after a replayed batch is not
     /// counted ([`FleetEngine::note_batch_seq`]).
     pub(super) last_seq_live: bool,
-    /// Bytes of this node's latest sighting batch, kept to recognize a resend of it. Reset with
-    /// `last_seq` on reboot.
-    pub(super) last_batch: Option<Vec<u8>>,
-    /// Bridge-local stamp of [`Self::last_batch`], the near end of
-    /// [`FleetEngine::is_duplicate_batch`]'s window. Reset with it on reboot.
-    pub(super) last_batch_rx_us: Option<u32>,
     /// Batches lost between this node and the host, from `seq` gaps after a live batch. Each is a
     /// whole dwell's or Bluetooth scan's output, hidden until the node's dedup ring refreshes it.
     pub batches_lost: u64,
@@ -143,8 +137,6 @@ impl NodeState {
             reset_cause: None,
             last_seq: None,
             last_seq_live: false,
-            last_batch: None,
-            last_batch_rx_us: None,
             batches_lost: 0,
             duplicate_batches: 0,
             last_wifi_refused: None,

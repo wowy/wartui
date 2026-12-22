@@ -76,7 +76,8 @@ async fn drive_partitions_us_pool_when_fleet_joins() {
     let info = CaptureInfo::default();
     let store = Store::create(&StoreConfig::new(&path), &info, started.unix_ms)
         .expect("creating the store");
-    let config = EngineConfig { auto_start: true, ..EngineConfig::default() };
+    // The tail is what the wait for sightings below reads.
+    let config = EngineConfig { auto_start: true, tail_len: 200, ..EngineConfig::default() };
     let engine = FleetEngine::new(config, started);
 
     let (snapshot_tx, snapshot_rx) =

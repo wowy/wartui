@@ -8,7 +8,7 @@
 use std::time::Duration;
 
 use wartui_proto::beacon::visible_ssid;
-use wartui_proto::bus::{ListenChannel, NodeBoard, NodeBus, RecordKind, Slot};
+use wartui_proto::bus::{ListenChannel, NodeBoard, NodeBus, RecordKind, Security, Slot};
 use wartui_proto::fan::FanStats;
 use wartui_proto::fleet::ScanMode;
 use wartui_proto::link::{
@@ -23,7 +23,7 @@ use crate::position::Fix;
 
 /// Raw SSID bytes as text, for showing to a person or writing into a column parsed as text.
 ///
-/// One rule for the view and the export. [`visible_ssid`] strips a cloaked access point's padding
+/// One rule for the tail and the export. [`visible_ssid`] strips a cloaked access point's padding
 /// here as well as in the parser, so every path from bytes to text gets it. Each control character
 /// left, NUL included, becomes U+FFFD, the character `from_utf8_lossy` gives invalid bytes. A
 /// terminal and WiGLE's parser have no use for one, and an escape drives the terminal. The store
@@ -426,8 +426,8 @@ pub struct Observation {
     /// Raw SSID bytes, or a BLE advertiser's name, empty when it sent none. Either is whatever was
     /// on the air, so UTF-8 here would lose the original. [`ssid_text`] turns it into text.
     pub ssid: Vec<u8>,
-    /// The `AuthMode` token exactly as the node wrote it.
-    pub security: String,
+    /// What its security amounts to. The store writes the `AuthMode` token its `Display` gives.
+    pub security: Security,
     /// Channel number, or 0 for BLE.
     pub channel: u16,
     /// The center frequency a Wi-Fi sighting was heard on, in MHz. `None` for BLE, and for a node

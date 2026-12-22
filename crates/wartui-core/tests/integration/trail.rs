@@ -11,7 +11,7 @@ use wartui_core::position::{Fix, PositionSource};
 use wartui_core::record::{Observation, Origin, Record};
 use wartui_core::store::{CaptureInfo, Store, StoreConfig, open_readonly};
 use wartui_core::trail::{self, Heat, TrailBuilder, TrailPoint, TrailRules, TrailSegment};
-use wartui_proto::bus::{RecordKind, Slot};
+use wartui_proto::bus::{RecordKind, Security, Slot};
 use wartui_proto::mac::Mac;
 
 const EPOCH_MS: i64 = 1_777_642_477_000;
@@ -38,7 +38,7 @@ fn sighting(kind: RecordKind, bssid: Mac, at_ms: i64, fix: Fix) -> Record {
         origin: Origin::Node(SLOT),
         bssid,
         ssid: b"example".to_vec(),
-        security: "[WPA2_PSK]".to_owned(),
+        security: Security::Wpa2Psk,
         channel: if kind == RecordKind::Wifi { 6 } else { 0 },
         freq_mhz: (kind == RecordKind::Wifi).then_some(2437),
         rssi: -60,

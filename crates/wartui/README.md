@@ -527,7 +527,7 @@ see "Updating the device". When the file is missing, `run` creates it holding on
 empty `[api-keys]` keys, except under `--sim`. A new file is readable only by its owner.
 
 A Wi-Fi sighting whose SSID equals an `excluded-ssids` entry is dropped before wartui counts or
-records it, so it never reaches the capture, the live stream, an export, or an upload. An SSID
+records it, so it never reaches the capture, an export, or an upload. An SSID
 excluded mid-run is dropped from its next sighting on. Sightings recorded before then stay in the
 capture, but `export`, `analyze` and `upload` leave out every sighting of an SSID excluded when they
 run. The match is exact and case-sensitive: `homenet` does not exclude `HomeNet`. Bluetooth names

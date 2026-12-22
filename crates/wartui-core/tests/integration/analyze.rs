@@ -14,7 +14,7 @@ use wartui_core::record::{
     Origin, Record,
 };
 use wartui_core::store::{CaptureInfo, Store, StoreConfig, open_readonly, open_readwrite};
-use wartui_proto::bus::{NodeBoard, NodeBus, RecordKind, Slot};
+use wartui_proto::bus::{NodeBoard, NodeBus, RecordKind, Security, Slot};
 use wartui_proto::link::{BluetoothStatus, QueueId, QueueStat, QueueStats, RadioLinkStats};
 use wartui_proto::mac::Mac;
 use wartui_proto::radio_link::BleCounters;
@@ -172,7 +172,7 @@ fn sighting(slot: Slot, kind: RecordKind, at_ms: i64) -> Record {
         origin: Origin::Node(slot),
         bssid: [0xAA; 6],
         ssid: b"example".to_vec(),
-        security: "[WPA2_PSK]".to_owned(),
+        security: Security::Wpa2Psk,
         channel: if kind == RecordKind::Wifi { 6 } else { 0 },
         freq_mhz: (kind == RecordKind::Wifi).then_some(2437),
         rssi: -60,

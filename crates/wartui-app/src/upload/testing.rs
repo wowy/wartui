@@ -13,7 +13,7 @@ use wartui_core::record::{
     Observation, Origin, Record, SourceId, SourceKind, SourceRadio, SourceSeen,
 };
 use wartui_core::store::{CaptureInfo, Store, StoreConfig, UploadRecord, UploadSite};
-use wartui_proto::bus::{RecordKind, Slot};
+use wartui_proto::bus::{RecordKind, Security, Slot};
 
 use super::{Credentials, PartsDir, Prepare, Prepared, recapture_secs};
 use crate::export::parts::Built;
@@ -29,7 +29,7 @@ pub fn sighting(bssid: [u8; 6], at_ms: i64, lat: Option<f64>) -> Record {
         origin: Origin::Node(Slot::new(0, 0).expect("A1")),
         bssid,
         ssid: b"example".to_vec(),
-        security: "[WPA2_PSK]".to_owned(),
+        security: Security::Wpa2Psk,
         channel: 6,
         freq_mhz: Some(2437),
         rssi: -60,

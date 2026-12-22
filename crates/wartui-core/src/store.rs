@@ -45,6 +45,7 @@
 //! other marker, because queries against another shape fail or misread. There is no migration to
 //! offer, so the fix for a refused file is a new `--db` path.
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::sync::{Arc, OnceLock};
@@ -54,7 +55,7 @@ use std::time::{Duration, Instant};
 use portable_atomic::{AtomicU8, AtomicU64, Ordering};
 pub use rusqlite::Connection;
 use rusqlite::{ErrorCode, OpenFlags, OptionalExtension, params};
-use wartui_proto::bus::{BUS_VERSION, RecordKind};
+use wartui_proto::bus::{BUS_VERSION, RecordKind, Security};
 use wartui_proto::fleet::ScanMode;
 use wartui_proto::link::{PairWindow, PowerOutcome};
 use wartui_proto::plan::{ChannelPool, PlanSettings, Planner};
@@ -1429,6 +1430,12 @@ const fn window_columns(window: PairWindow) -> (&'static str, Option<u16>) {
     }
 }
 
+/// The `security` column's text for `security`: what its `Display` writes. Only
+/// [`Security::Unknown`] allocates.
+fn security_text(security: Security) -> Cow<'static, str> {
+    security.token().map_or_else(|| Cow::Owned(security.to_string()), Cow::Borrowed)
+}
+
 /// The `kind` column's token for `kind`.
 pub(crate) const fn kind_name(kind: RecordKind) -> &'static str {
     match kind {
@@ -1661,7 +1668,7 @@ fn write_batch(conn: &mut Connection, pending: &[Record]) -> Result<Duration, ru
                     obs.origin.slot().map(|slot| slot.to_string()),
                     &obs.bssid[..],
                     obs.ssid,
-                    obs.security,
+                    security_text(obs.security),
                     obs.channel,
                     obs.freq_mhz,
                     obs.rssi,

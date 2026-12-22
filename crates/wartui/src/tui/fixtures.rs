@@ -22,7 +22,7 @@ use wartui_core::record::{SourceId, SourceKind, SourceRadio};
 use wartui_core::source::SourceState;
 use wartui_desktop::config::ConfigFile;
 use wartui_proto::bus::{
-    Board, Capabilities, MAX_SLOTS, NODE_VERSION, NodeBoard, RecordKind, Slot, Version,
+    Board, Capabilities, MAX_SLOTS, NODE_VERSION, NodeBoard, RecordKind, Security, Slot, Version,
 };
 use wartui_proto::fleet::{ScanMode, Share};
 use wartui_proto::link::{
@@ -212,7 +212,7 @@ pub(super) fn busy() -> Snapshot {
                 rx_at_ms: EPOCH_MS + i64::from(n) * 1000,
                 bssid: [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, n],
                 ssid: if n % 3 == 0 { String::new() } else { format!("network {n}") },
-                security: "[WPA2_PSK]".to_owned(),
+                security: Security::Wpa2Psk,
                 channel: if n % 5 == 0 { 0 } else { 6 },
                 rssi: -60,
                 kind: if n % 5 == 0 { RecordKind::Ble } else { RecordKind::Wifi },

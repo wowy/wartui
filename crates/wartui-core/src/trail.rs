@@ -460,7 +460,7 @@ mod tests {
     fn trail_reads_every_row_when_the_capture_spans_several_batches() {
         use std::time::Duration;
 
-        use wartui_proto::bus::Slot;
+        use wartui_proto::bus::{Security, Slot};
 
         use crate::position::{Fix, PositionSource};
         use crate::record::{Observation, Origin, Record};
@@ -483,7 +483,7 @@ mod tests {
                     origin: Origin::Node(Slot::new(0, 0).expect("a slot")),
                     bssid: [0x02, 0, 0, 0, 0, i],
                     ssid: b"example".to_vec(),
-                    security: "[WPA2_PSK]".to_owned(),
+                    security: Security::Wpa2Psk,
                     channel: 6,
                     freq_mhz: Some(2437),
                     rssi: -60,

@@ -34,7 +34,7 @@ use wartui_core::space::WARN;
 use wartui_core::store::{CaptureInfo, Checkpoint, Store, StoreConfig, open_readonly};
 use wartui_core::trail::{self, TrailBuilder, TrailPoint, TrailRules, TrailSegment};
 use wartui_mobile::{App, AppModel, Deps, Dirs, Numbered, SpaceOf, TrailDelta};
-use wartui_proto::bus::{RecordKind, Slot};
+use wartui_proto::bus::{RecordKind, Security, Slot};
 use wartui_proto::link::HostToBridge;
 
 /// The longest any wait below may take, on the paused clock, before the test fails rather than
@@ -418,7 +418,7 @@ pub fn trail_rows(n: u8, from_m: f64) -> Vec<Record> {
                 origin: Origin::Node(Slot::new(0, 0).expect("A1")),
                 bssid: [0x02, 0, 0, 0, 0, i],
                 ssid: b"example".to_vec(),
-                security: "[WPA2_PSK]".to_owned(),
+                security: Security::Wpa2Psk,
                 channel: 6,
                 freq_mhz: Some(2437),
                 rssi: -60,

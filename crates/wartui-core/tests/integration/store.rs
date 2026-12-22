@@ -26,7 +26,8 @@ use wartui_core::store::{
     is_simulated, last_upload, mark_upload_queued, open_readonly, open_readwrite, record_upload,
 };
 use wartui_proto::bus::{
-    BUS_VERSION, DieTemp, ListenChannel, NodeBoard, NodeBus, RecordKind, Slot, UpType, Vdd,
+    BUS_VERSION, DieTemp, ListenChannel, NodeBoard, NodeBus, RecordKind, Security, Slot, UpType,
+    Vdd,
 };
 use wartui_proto::fan::{FanDuty, FanStats};
 use wartui_proto::fleet::ScanMode;
@@ -79,7 +80,7 @@ fn observation(slot: Slot, bssid: [u8; 6], rssi: i16, at_ms: i64, fix: Fix) -> R
         origin: Origin::Node(slot),
         bssid,
         ssid: b"example".to_vec(),
-        security: "[WPA2_PSK]".to_owned(),
+        security: Security::Wpa2Psk,
         channel: 6,
         freq_mhz: Some(2437),
         rssi,
@@ -1753,6 +1754,32 @@ fn wigle_csv_strips_padding_when_stored_ssid_cloaked() {
 }
 
 #[test]
+fn store_writes_auth_mode_token_when_security_named_or_unknown() {
+    let cases = [
+        (Security::Wpa2Psk, "[WPA2_PSK]"),
+        (Security::Ble, "[BLE]"),
+        // A discriminant this build does not name still says which value it was.
+        (Security::Unknown(200), "[UNKNOWN:200]"),
+    ];
+    let records = cases.map(|(security, _)| {
+        let mut record = observation(SLOT, [0xAA; 6], -60, EPOCH_MS, fixed(37.0, -122.0));
+        let Record::Observation(obs) = &mut record else { unreachable!() };
+        obs.security = security;
+        record
+    });
+    let dir = tempfile::tempdir().expect("temp dir");
+    let conn = write(&dir, records.to_vec());
+
+    let mut rows = conn.prepare("SELECT security FROM observation ORDER BY rowid").expect("query");
+    let stored: Vec<String> = rows
+        .query_map([], |row| row.get(0))
+        .expect("rows")
+        .collect::<Result<_, _>>()
+        .expect("text in every row");
+    assert_eq!(stored, cases.map(|(_, text)| text));
+}
+
+#[test]
 fn wigle_csv_writes_blank_frequency_when_sighting_ble() {
     let dir = tempfile::tempdir().expect("temp dir");
     let mut ble = observation(SLOT, [0xAA; 6], -60, EPOCH_MS, fixed(37.0, -122.0));
@@ -1760,7 +1787,7 @@ fn wigle_csv_writes_blank_frequency_when_sighting_ble() {
     obs.kind = RecordKind::Ble;
     obs.channel = 0;
     obs.ssid = Vec::new();
-    obs.security = "[BLE]".to_owned();
+    obs.security = Security::Ble;
     let conn = write(&dir, vec![ble]);
 
     let (csv, _) = export(&conn);
@@ -1935,7 +1962,7 @@ fn wigle_csv_keeps_mfgr_id_when_only_weaker_later_sighting_carries_it() {
         obs.kind = RecordKind::Ble;
         obs.channel = 0;
         obs.ssid = Vec::new();
-        obs.security = "[BLE]".to_owned();
+        obs.security = Security::Ble;
         obs.mfgr_id = mfgr_id;
         record
     };
@@ -1957,7 +1984,7 @@ fn wigle_csv_writes_mfgr_id_when_ble_advertiser_carries_one() {
     obs.kind = RecordKind::Ble;
     obs.channel = 0;
     obs.ssid = Vec::new();
-    obs.security = "[BLE]".to_owned();
+    obs.security = Security::Ble;
     obs.mfgr_id = Some(76);
     let conn = write(&dir, vec![ble]);
 
@@ -1992,7 +2019,7 @@ fn as_ble(mut record: Record, mfgr_id: Option<u16>) -> Record {
     obs.kind = RecordKind::Ble;
     obs.channel = 0;
     obs.ssid = Vec::new();
-    obs.security = "[BLE]".to_owned();
+    obs.security = Security::Ble;
     obs.mfgr_id = mfgr_id;
     record
 }

@@ -49,7 +49,8 @@ pub struct EngineConfig {
     pub stop_found_scan: bool,
     /// How often to ask the bridge for its counters.
     pub status_interval: Duration,
-    /// How many recent observations the snapshot carries for the UI.
+    /// How many recent node sightings the snapshot carries. 0, the default, for none, since no
+    /// front end shows them.
     pub tail_len: usize,
     /// Keep the undecoded bytes of every frame as well.
     pub record_raw: bool,
@@ -100,7 +101,7 @@ impl Default for EngineConfig {
             wait_for_fix: false,
             stop_found_scan: false,
             status_interval: Duration::from_secs(5),
-            tail_len: 200,
+            tail_len: 0,
             record_raw: false,
             position: PositionChain::empty(),
             excluded_ssids: IndexSet::new(),
