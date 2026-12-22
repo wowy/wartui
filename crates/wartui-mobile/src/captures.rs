@@ -130,7 +130,8 @@ pub struct SiteSummary {
     pub capture: Option<TextLine>,
     /// The site's name.
     pub site: TextLine,
-    /// Its rows and its last upload when `ready`, else why it is not sent.
+    /// Its rows and its last upload when `ready`, else why it is not sent. `site` heads them, so
+    /// they leave its name out.
     pub lines: Vec<TextLine>,
     /// It goes on the yes.
     pub ready: bool,
@@ -143,7 +144,7 @@ pub struct SiteProgress {
     pub capture: Option<TextLine>,
     /// The site's name.
     pub site: TextLine,
-    /// Where its send stands.
+    /// Where its send stands. `site` heads it, so it leaves the name out.
     pub line: TextLine,
 }
 
@@ -369,7 +370,10 @@ fn site_summary(capture: Option<TextLine>, site: UploadSite, outcome: &Prepare) 
     SiteSummary {
         capture,
         site: site_line,
-        lines: site_lines(site, outcome),
+        lines: site_lines(site, outcome)
+            .into_iter()
+            .map(|line| words::headed(site, line))
+            .collect(),
         ready: is_ready(outcome),
     }
 }
@@ -378,7 +382,7 @@ fn is_ready(outcome: &Prepare) -> bool {
     matches!(outcome, Prepare::Ready(_))
 }
 
-/// A site's lines: a ready one's rows and last upload, else why it is not sent.
+/// A site's lines, naming it: a ready one's rows and last upload, else why it is not sent.
 fn site_lines(site: UploadSite, outcome: &Prepare) -> Vec<TextLine> {
     match outcome {
         Prepare::Ready(prepared) => vec![
@@ -439,12 +443,12 @@ fn nothing_lines(all_new: bool, found: &[Found]) -> Vec<TextLine> {
     }
 }
 
-/// One site's line as its send goes.
+/// One site's line as its send goes, under the site's name.
 fn site_progress(all_new: bool, send: &SiteSending) -> SiteProgress {
     let capture = all_new.then(|| TextLine::new(words::capture_date(&send.capture), Tone::Text));
     let site = TextLine::new(words::site_name(send.site), Tone::Text);
     let line = sending_lines(send).pop().unwrap_or_else(|| TextLine::new("", Tone::Text));
-    SiteProgress { capture, site, line }
+    SiteProgress { capture, site, line: words::headed(send.site, line) }
 }
 
 /// The ended upload's lines: each site's, under its capture's date when `all_new`.
@@ -461,7 +465,8 @@ fn sent_lines(all_new: bool, sends: &[SiteSending]) -> Vec<TextLine> {
     lines
 }
 
-/// One site's lines as its send goes: one, or a split upload's per part once it has ended.
+/// One site's lines as its send goes, naming it: one, or a split upload's per part once it has
+/// ended.
 fn sending_lines(send: &SiteSending) -> Vec<TextLine> {
     let site = send.site;
     let line = |text, tone| vec![TextLine::new(text, tone)];
@@ -484,8 +489,11 @@ mod tests {
     use jiff::civil::date;
     use wartui_app::upload::batch::Found;
     use wartui_app::upload::testing::{EPOCH_MS, part, prepared};
-    use wartui_app::upload::{Missing, Progress};
-    use wartui_core::export::ExportSummary;
+    use wartui_app::upload::{
+        Missing, Outcome, PartOutcome, Progress, SendError, SiteError, wigle,
+    };
+    use wartui_core::export::{ExportSummary, KindStats};
+    use wartui_core::store::StoreError;
 
     use super::*;
 
@@ -520,12 +528,9 @@ mod tests {
         };
         let going = |sent| Progress::Sent { n: 1, of: 2, sent, bytes: 18_400_000 };
         for (state, line) in [
-            (SendState::Starting { parts: 2, bytes: 18_400_000 }, "WiGLE 1/2 sending 0 / 18.4 MB"),
-            (SendState::Going(going(9_200_000)), "WiGLE 1/2 sending 9.2 / 18.4 MB"),
-            (
-                SendState::Going(going(18_400_000)),
-                "WiGLE 1/2 sent 18.4 MB, waiting for confirmation",
-            ),
+            (SendState::Starting { parts: 2, bytes: 18_400_000 }, "1/2 sending 0 / 18.4 MB"),
+            (SendState::Going(going(9_200_000)), "1/2 sending 9.2 / 18.4 MB"),
+            (SendState::Going(going(18_400_000)), "1/2 sent 18.4 MB, waiting for confirmation"),
         ] {
             let later = send("b.db", SendState::Waiting { bytes: 9_200_000 });
             let sends = vec![send("a.db", state), later];
@@ -534,7 +539,7 @@ mod tests {
                 panic!("not uploading")
             };
             let lines: Vec<_> = progress.into_iter().map(|site| site.line).collect();
-            let expected = [line, "WiGLE waiting (9.2 MB)"];
+            let expected = [line, "waiting (9.2 MB)"];
             assert_eq!(lines, expected.map(|line| TextLine::new(line, Tone::Text)));
         }
     }
@@ -694,14 +699,181 @@ mod tests {
         assert_eq!(ticket, 7);
         assert!(notes.is_empty());
         assert_eq!(sites.len(), 2);
-        assert_eq!(
-            sites[0].lines,
-            [TextLine::new("WDGWars no positioned rows yet", Tone::Warning)]
-        );
+        assert_eq!(sites[0].lines, [TextLine::new("no positioned rows yet", Tone::Warning)]);
         assert!(!sites[0].ready);
         assert!(sites[1].ready);
         assert_eq!(sites[1].site.text, "WiGLE");
+        assert_eq!(sites[1].lines[0], TextLine::new("2 sightings  no dedup", Tone::Text));
         assert_eq!(sites[1].lines[1], TextLine::new("first upload", Tone::Hint));
         assert_eq!(sites[1].capture, None);
+    }
+
+    /// Asserts `line`, drawn under `site`'s name, reads whole without it: not empty, and starting
+    /// with a word rather than the name, a space or the punctuation that followed it.
+    fn assert_headed(site: UploadSite, line: &str) {
+        assert!(!line.starts_with(words::site_name(site)), "{line}");
+        assert!(line.starts_with(|first: char| first.is_ascii_alphanumeric()), "{line:?}");
+    }
+
+    /// Every state a send can be in but a site's error, with its line under the site's name.
+    fn send_states() -> Vec<(UploadSite, SendState, &'static str)> {
+        const W: UploadSite = UploadSite::Wdgwars;
+        const G: UploadSite = UploadSite::Wigle;
+        let going =
+            |n, of, sent| SendState::Going(Progress::Sent { n, of, sent, bytes: 18_400_000 });
+        let done = |parts, attempted| SendState::Done(Outcome { parts, attempted });
+        let failed = |error| done(1, vec![PartOutcome::SendFailed(error)]);
+        let job = |unrecorded| PartOutcome::Wdgwars { job: 42, unrecorded };
+        let queued = |warning: Option<&str>, unrecorded| PartOutcome::Wigle {
+            queued: wigle::Queued {
+                trans_id: "20261122-00017".to_owned(),
+                warning: warning.map(str::to_owned),
+            },
+            unrecorded,
+        };
+        let unwritten = || Some(StoreError::NotACapture);
+        let unrecorded =
+            SendError::Unrecorded { job: "42".to_owned(), error: StoreError::NotACapture };
+        vec![
+            (W, SendState::Waiting { bytes: 9_200_000 }, "waiting (9.2 MB)"),
+            (W, SendState::Starting { parts: 1, bytes: 18_400_000 }, "sending 0 / 18.4 MB"),
+            (G, SendState::Starting { parts: 3, bytes: 18_400_000 }, "1/3 sending 0 / 18.4 MB"),
+            (
+                W,
+                SendState::Going(Progress::Part { n: 2, of: 3, bytes: 18_400_000 }),
+                "2/3 sending 0 / 18.4 MB",
+            ),
+            (W, going(2, 3, 9_200_000), "2/3 sending 9.2 / 18.4 MB"),
+            (G, going(1, 1, 9_200_000), "sending 9.2 / 18.4 MB"),
+            (W, going(1, 1, 18_400_000), "sent 18.4 MB, waiting for confirmation"),
+            (W, SendState::Stopped, "not sent: stopped"),
+            (G, SendState::Died, "the upload stopped unexpectedly"),
+            (W, done(1, vec![job(None)]), "job 42 queued: its import shows on wdgwars.pl"),
+            (
+                W,
+                done(1, vec![job(unwritten())]),
+                "job 42 queued: its import shows on wdgwars.pl; result not recorded",
+            ),
+            (G, done(1, vec![queued(None, None)]), "queued 20261122-00017"),
+            (
+                G,
+                done(1, vec![queued(Some("WiGLE is slow today"), unwritten())]),
+                "queued 20261122-00017; warns: WiGLE is slow today; result not recorded",
+            ),
+            (W, done(3, vec![job(None), job(None), job(None)]), "3/3 sent"),
+            (
+                G,
+                done(3, vec![queued(None, None), PartOutcome::SendFailed(SendError::NoConsent)]),
+                "1/3 sent",
+            ),
+            (W, failed(SendError::NoConsent), "not sent: the yes was for another upload"),
+            (
+                G,
+                failed(SendError::Capture(StoreError::NotACapture)),
+                "not sent: the capture could not be opened",
+            ),
+            (W, failed(unrecorded), "sent as job 42, not recorded: a retry sends it again"),
+        ]
+    }
+
+    /// Every error a site can end a send with, with its line under the site's name. The reasons
+    /// start with the name, which is the site's own word there.
+    fn site_errors() -> Vec<(UploadSite, SiteError, &'static str)> {
+        const W: UploadSite = UploadSite::Wdgwars;
+        const G: UploadSite = UploadSite::Wigle;
+        let (url, error) = (|| "https://example.invalid".to_owned(), || "os error 16".to_owned());
+        let unreached = "could not be reached: check the phone's connection";
+        let says = |site| format!("{} is busy", words::site_name(site));
+        vec![
+            (W, SiteError::Unsent { url: url(), error: error() }, unreached),
+            (G, SiteError::Unreached { url: url(), error: error() }, unreached),
+            (W, SiteError::LoginRequired { location: url() }, "wants a login, not the key"),
+            (W, SiteError::Redirected { location: None }, "redirected to nowhere"),
+            (W, SiteError::CredentialsRejected { reason: None }, "rejected the key"),
+            (
+                G,
+                SiteError::CredentialsRejected { reason: Some(says(G)) },
+                "rejected the name and token: WiGLE is busy",
+            ),
+            (W, SiteError::TooLarge, "refused it as too large"),
+            (G, SiteError::TooManyUploads { reason: None }, "too many uploads today"),
+            (
+                G,
+                SiteError::TooManyUploads { reason: Some(says(G)) },
+                "too many uploads today: WiGLE is busy",
+            ),
+            (W, SiteError::Status { code: 500, said: None }, "answered 500"),
+            (
+                W,
+                SiteError::Status { code: 500, said: Some(says(W)) },
+                "answered 500: WDGWars is busy",
+            ),
+            (W, SiteError::Unread { error: error() }, "sent an answer wartui could not read"),
+            (W, SiteError::NotText, "answer is not UTF-8"),
+            (G, SiteError::NotText, "answer is not UTF-8"),
+            (W, SiteError::NotJson { quoted: says(W) }, "answered with non-JSON: WDGWars is busy"),
+            (W, SiteError::Refused { reason: says(W) }, "refused: WDGWars is busy"),
+            (W, SiteError::Unnamed { quoted: says(W) }, "named no job: WDGWars is busy"),
+            (G, SiteError::Unnamed { quoted: says(G) }, "named no transaction: WiGLE is busy"),
+        ]
+    }
+
+    #[test]
+    fn upload_job_names_site_once_when_its_name_heads_the_line() {
+        let errors = site_errors().into_iter().map(|(site, error, line)| {
+            let attempted = vec![PartOutcome::SendFailed(SendError::Site(error))];
+            (site, SendState::Done(Outcome { parts: 1, attempted }), line)
+        });
+        for (site, state, line) in send_states().into_iter().chain(errors) {
+            let send = SiteSending { capture: PathBuf::from("a.db"), site, state };
+            let progress = site_progress(false, &send);
+            assert_eq!(progress.site.text, words::site_name(site));
+            assert_eq!(progress.line.text, line);
+            assert_headed(site, line);
+
+            // The ended sheet lists every site's lines with no heading, so each names its site.
+            let ended = sent_lines(false, &[send]);
+            assert_eq!(ended.last().map(|line| line.tone), Some(progress.line.tone));
+            for line in ended {
+                assert!(line.text.contains(words::site_name(site)), "{}", line.text);
+            }
+        }
+    }
+
+    #[test]
+    fn upload_job_names_site_once_when_its_name_heads_the_confirm() {
+        const W: UploadSite = UploadSite::Wdgwars;
+        const G: UploadSite = UploadSite::Wigle;
+        let record = || UploadRecord { job: "42".to_owned(), uploaded_at_ms: EPOCH_MS, rows: 1 };
+        let missing = |lack| Prepare::Refused(SiteRefusal::Missing(lack));
+        let wifi = KindStats { networks: 1, sightings: 812_345, rows: 81_234 };
+        let rows = || ExportSummary { rows: 81_234, wifi, ..Default::default() };
+        let ready =
+            |site, previous| Prepare::Ready(prepared(site, vec![part(9, 9, rows())], previous));
+        let nothing_new =
+            || Prepare::NothingNew { previous: record(), summary: ExportSummary::default() };
+        for (site, outcome, line) in [
+            (W, ready(W, Some(record())), "812,345 sightings  81,234 deduped"),
+            (G, ready(G, None), "81,234 sightings  no dedup"),
+            (W, nothing_new(), "nothing new since job 42"),
+            (G, nothing_new(), "nothing new since 42"),
+            (W, Prepare::NoRows(ExportSummary::default()), "no positioned rows yet"),
+            (W, missing(Missing::WdgwarsKey), "needs an API key"),
+            (G, missing(Missing::WigleNameAndToken), "needs an API name and token"),
+            (G, missing(Missing::WigleName), "needs an API name as well as a token"),
+            (G, missing(Missing::WigleToken), "needs an API token as well as a name"),
+        ] {
+            let summary = site_summary(None, site, &outcome);
+            assert_eq!(summary.site.text, words::site_name(site));
+            assert_eq!(summary.lines[0].text, line);
+            for line in &summary.lines {
+                assert_headed(site, &line.text);
+            }
+
+            // The refused sheet has no heading, so its line names its site.
+            let found = [Found { path: PathBuf::from("a.db"), outcome: Ok(vec![(site, outcome)]) }];
+            let named = nothing_lines(false, &found).swap_remove(0).text;
+            assert!(named.starts_with(words::site_name(site)), "{named}");
+        }
     }
 }

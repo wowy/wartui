@@ -217,10 +217,10 @@ private fun UploadingPreview() {
                     SiteProgress(
                         Dec06,
                         previewLine("WDGWars"),
-                        previewLine("WDGWars 2/3 sent 18.4 MB, waiting for confirmation"),
+                        previewLine("2/3 sent 18.4 MB, waiting for confirmation"),
                     ),
-                    SiteProgress(Dec06, previewLine("WiGLE"), previewLine("WiGLE 1/2 sending 9.2 / 18.4 MB")),
-                    SiteProgress(Dec07, previewLine("WDGWars"), previewLine("WDGWars waiting (9.2 MB)")),
+                    SiteProgress(Dec06, previewLine("WiGLE"), previewLine("1/2 sending 9.2 / 18.4 MB")),
+                    SiteProgress(Dec07, previewLine("WDGWars"), previewLine("waiting (9.2 MB)")),
                 ),
             ),
         ),

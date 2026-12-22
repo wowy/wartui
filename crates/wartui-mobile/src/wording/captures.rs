@@ -2,8 +2,9 @@
 //!
 //! An upload's lines keep the Pager's words (`crates/wartui-pager/src/wording/upload.rs`), which
 //! keep `wartui upload`'s meaning, so an operator who knows one reads the other. Each line names
-//! its site, so it reads whole wherever a phone puts it. The phone's differ where the phone does:
-//! the keys are set on the Settings tab, and only the simulator makes test data.
+//! its site, so it reads whole in a list of several sites' lines, and [`headed`] takes the name off
+//! a line drawn under the site's own heading. The phone's differ where the phone does: the keys are
+//! set on the Settings tab, and only the simulator makes test data.
 //!
 //! Times are in the phone's system time zone: an upload's date is read as which evening it was.
 //!
@@ -105,6 +106,17 @@ const fn possessive(site: UploadSite) -> &'static str {
     match site {
         UploadSite::Wdgwars => "WDGWars'",
         UploadSite::Wigle => "WiGLE's",
+    }
+}
+
+/// `line`, one of `site`'s, as it reads under a heading that names the site: without the name it
+/// starts with. Only that one goes, so a site's own words that name it stay whole.
+#[must_use]
+pub fn headed(site: UploadSite, line: TextLine) -> TextLine {
+    let text = &line.text;
+    match text.strip_prefix(possessive(site)).or_else(|| text.strip_prefix(site_name(site))) {
+        Some(rest) => TextLine::new(rest.trim_start_matches([':', ' ']), line.tone),
+        None => line,
     }
 }
 

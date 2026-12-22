@@ -190,7 +190,7 @@ async fn app_sends_to_local_listener_when_upload_is_confirmed() {
     assert_eq!(sites.len(), 1, "{sites:?}");
     assert!(sites[0].ready);
     assert_eq!(sites[0].site.text, "WiGLE");
-    assert_eq!(sites[0].lines[0].text, "WiGLE  2 sightings  no dedup");
+    assert_eq!(sites[0].lines[0].text, "2 sightings  no dedup");
 
     send(&app, CapturesIntent::ConfirmUpload { ticket });
     let JobModel::Uploaded { outcome } =
@@ -275,7 +275,7 @@ async fn app_says_upload_waits_for_confirmation_when_its_file_has_gone() {
     send(&app, CapturesIntent::ConfirmUpload { ticket });
 
     // The listener has the file whole and answers nothing.
-    let whole = TextLine::new("WiGLE sent 1 kB, waiting for confirmation", Tone::Text);
+    let whole = TextLine::new("sent 1 kB, waiting for confirmation", Tone::Text);
     job(&app, |job| matches!(job, JobModel::Uploading { progress } if progress[0].line == whole))
         .await;
 
