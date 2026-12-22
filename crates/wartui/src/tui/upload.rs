@@ -22,10 +22,11 @@
 //!
 //! Quitting during a prepare cancels it ([`Options::cancel`]) and waits up to
 //! [`CANCEL_WAIT`](wartui_app::upload::CANCEL_WAIT) for it to delete what it built. Ctrl-c and a
-//! stop signal quit the same way: a desktop gives a stop signal longer than that. A send is not
-//! interrupted: one still in flight is abandoned with nothing queued at the site, and an upload
-//! the site queued is already recorded in the capture. Quitting mid-send leaves that upload's
-//! directory in the temp directory, in view for the operator to remove.
+//! stop signal quit the same way: a desktop gives a stop signal longer than that. Quitting
+//! cuts a send off. An upload whose answer had come is recorded in the capture. The one in flight
+//! is not, and the site may still queue it, so a later upload may send its rows again. Quitting
+//! mid-send leaves that upload's directory in the temp directory, in view for the operator to
+//! remove.
 //!
 //! A split upload's footer line says how it ended at the first part that calls for a retry, else
 //! at the last, then how many parts went and every job or transaction, so none is lost.
