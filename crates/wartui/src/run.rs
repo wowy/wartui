@@ -449,11 +449,11 @@ fn next_steps(named: Option<&Path>, config: Option<&Path>, uploadable: bool) -> 
     lines
 }
 
-/// `path` as typed in a shell: in single quotes when it holds whitespace, so the command pastes
-/// whole, and bare otherwise.
+/// `path` as typed in a shell: in single quotes when it holds whitespace or an apostrophe, so the
+/// command pastes whole, and bare otherwise.
 fn shell_path(path: &Path) -> String {
     let text = path.display().to_string();
-    if text.contains(char::is_whitespace) {
+    if text.contains(|c: char| c.is_whitespace() || c == '\'') {
         format!("'{}'", text.replace('\'', r"'\''"))
     } else {
         text
@@ -537,12 +537,13 @@ mod tests {
     }
 
     #[test]
-    fn shell_path_escapes_apostrophe_when_path_holds_a_space() {
+    fn shell_path_escapes_apostrophe_when_path_holds_one() {
+        assert_eq!(shell_path(Path::new("Sam's/w.toml")), r"'Sam'\''s/w.toml'");
         assert_eq!(shell_path(Path::new("Sam's rig/w.toml")), r"'Sam'\''s rig/w.toml'");
     }
 
     #[test]
-    fn shell_path_stays_bare_when_path_holds_no_space() {
+    fn shell_path_stays_bare_when_path_holds_no_space_or_apostrophe() {
         assert_eq!(shell_path(Path::new("rigs/w.toml")), "rigs/w.toml");
     }
 

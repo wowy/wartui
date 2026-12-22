@@ -135,7 +135,7 @@ two, the failed writes and the full write queue. A capture that stopped itself s
 "When the disk runs short". The last lines give the commands to run next:
 `Export it with: wartui export`, and `Upload it with: wartui upload` when the capture holds a GPS fix
 and is no test data. Both repeat the run's `--db` and `--config` when it was given them,
-quoting a path with a space.
+quoting a path with a space or an apostrophe.
 
 `export` writes the [WiGLE v1.6 format](https://api.wigle.net/csvFormat.html), gzipped:
 
