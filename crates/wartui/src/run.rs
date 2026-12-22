@@ -428,19 +428,23 @@ pub async fn run(args: Args) -> Result<()> {
             ),
         }
     }
-    for line in next_steps(named_db.then_some(&db), !holds_test_data && fixes > 0) {
+    let uploadable = !holds_test_data && fixes > 0;
+    for line in next_steps(named_db.then_some(&db), args.config.as_deref(), uploadable) {
         println!("{line}");
     }
     Ok(())
 }
 
 /// What to type next: the export, and the upload when the capture is `uploadable`. `named` is the
-/// capture when the operator named it; the commands find a dated one on their own.
-fn next_steps(named: Option<&Path>, uploadable: bool) -> Vec<String> {
+/// capture when the operator named it; the commands find a dated one on their own. `config` is the
+/// run's `--config`, given back because both commands leave out the SSIDs that file excludes: the
+/// default file would let them through, and an upload would publish them.
+fn next_steps(named: Option<&Path>, config: Option<&Path>, uploadable: bool) -> Vec<String> {
     let db = named.map(|db| format!(" --db {}", db.display())).unwrap_or_default();
-    let mut lines = vec![format!("Export it with: wartui export{db}")];
+    let config = config.map(|path| format!(" --config {}", path.display())).unwrap_or_default();
+    let mut lines = vec![format!("Export it with: wartui export{db}{config}")];
     if uploadable {
-        lines.push(format!("Upload it with: wartui upload{db}"));
+        lines.push(format!("Upload it with: wartui upload{db}{config}"));
     }
     lines
 }
@@ -475,11 +479,11 @@ mod tests {
     #[test]
     fn run_cmd_names_upload_when_capture_can_be_uploaded() {
         assert_eq!(
-            next_steps(None, true),
+            next_steps(None, None, true),
             ["Export it with: wartui export", "Upload it with: wartui upload"]
         );
         assert_eq!(
-            next_steps(Some(Path::new("tonight.db")), true),
+            next_steps(Some(Path::new("tonight.db")), None, true),
             [
                 "Export it with: wartui export --db tonight.db",
                 "Upload it with: wartui upload --db tonight.db"
@@ -488,8 +492,27 @@ mod tests {
     }
 
     #[test]
+    fn run_cmd_names_config_when_run_was_given_one() {
+        let config = Some(Path::new("home.toml"));
+        assert_eq!(
+            next_steps(None, config, true),
+            [
+                "Export it with: wartui export --config home.toml",
+                "Upload it with: wartui upload --config home.toml"
+            ]
+        );
+        assert_eq!(
+            next_steps(Some(Path::new("tonight.db")), config, true),
+            [
+                "Export it with: wartui export --db tonight.db --config home.toml",
+                "Upload it with: wartui upload --db tonight.db --config home.toml"
+            ]
+        );
+    }
+
+    #[test]
     fn run_cmd_names_export_alone_when_capture_cannot_be_uploaded() {
-        assert_eq!(next_steps(None, false), ["Export it with: wartui export"]);
+        assert_eq!(next_steps(None, None, false), ["Export it with: wartui export"]);
     }
 
     #[test]
