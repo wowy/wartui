@@ -1060,8 +1060,8 @@ fn page_screen(canvas: &mut Canvas<'_>, page: &Page, scroll: usize, working: &st
     canvas.hint(match page.stage {
         PageStage::Working => working,
         PageStage::Confirm => "A upload  B cancel",
-        PageStage::Sending { left: 0 } => wording::BACK_HINT,
-        PageStage::Sending { .. } => wording::STOP_HINT,
+        PageStage::Sending { left: 0 } => wording::SENDING_HINT,
+        PageStage::Sending { .. } => wording::SENDING_STOP_HINT,
         PageStage::Ended => "A or B back",
     });
 }

@@ -1193,6 +1193,8 @@ fn upload_wording_is_plain_when_it_is_a_notice() {
 fn upload_wording_is_plain_when_it_asks_to_stop() {
     for line in [
         wording::STOPPING,
+        wording::SENDING_STOP_HINT,
+        wording::SENDING_HINT,
         wording::STOP_HINT,
         wording::BACK_HINT,
         wording::STOP_TITLE,

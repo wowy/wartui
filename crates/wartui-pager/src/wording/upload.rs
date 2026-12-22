@@ -50,9 +50,14 @@ pub const CONFIRM_ALL_NEW_TITLE: &str = "Upload all new?";
 pub const SENDING_TITLE: &str = "Uploading";
 /// The sending page's first line once a stop is asked.
 pub const STOPPING: &str = "stopping after this capture";
-/// The sending page's hint, and its stop confirm's, while A stops the upload.
+/// The sending page's hint while A stops the upload. Leaving the page stops nothing, and says so.
+pub const SENDING_STOP_HINT: &str = "A stop  B back (upload continues in the background)";
+/// The sending page's hint while A does nothing. True once a stop is asked too: the capture being
+/// sent goes on.
+pub const SENDING_HINT: &str = "B back (upload continues in the background)";
+/// The stop confirm's hint.
 pub const STOP_HINT: &str = "A stop  B back";
-/// An upload page's hint while A does nothing.
+/// The ended page's hint while A does nothing.
 pub const BACK_HINT: &str = "B back";
 /// The stop confirm's title.
 pub const STOP_TITLE: &str = "Stop uploading?";

@@ -1945,8 +1945,8 @@ fn screen_shows_upload_hint_when_confirm_is_up() {
     for (stage, hint) in [
         (PageStage::Working, "B cancel"),
         (PageStage::Confirm, "A upload  B cancel"),
-        (PageStage::Sending { left: 0 }, "B back"),
-        (PageStage::Sending { left: 1 }, "A stop  B back"),
+        (PageStage::Sending { left: 0 }, "B back (upload continues in the background)"),
+        (PageStage::Sending { left: 1 }, "A stop  B back (upload continues in the background)"),
         (PageStage::Ended, "A or B back"),
     ] {
         let frame = upload_page(stage);
