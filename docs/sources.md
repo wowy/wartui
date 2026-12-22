@@ -166,6 +166,11 @@ feed, and its state again at least every 10 s. The runtime hands the engine an
 the engine takes as stopped: an adapter whose thread died says nothing. The snapshot carries the
 state to every front end.
 
+**A run's end keeps the state each source ended in.** The end turns every source off, so an
+adapter's `Off` after it says nothing of how the source fared: the snapshot keeps what came
+before, and a stopped capture's stats can still say a source was refused. The Bluetooth hand-over
+hears that `Off` as any other.
+
 A screen names a source as the operator knows it, "phone Wi-Fi" or "Pager Bluetooth", never by an
 API or a chip.
 

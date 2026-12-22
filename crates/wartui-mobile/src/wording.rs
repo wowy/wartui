@@ -370,6 +370,15 @@ pub const fn source_name(kind: SourceKind, radio: SourceRadio) -> &'static str {
     }
 }
 
+/// A source whose radio, or a service its scan needs, is switched off.
+const SOURCE_RADIO_OFF: &str = "radio off";
+
+/// A source the platform denied.
+const SOURCE_REFUSED: &str = "not allowed";
+
+/// A source on a host with no such radio.
+const SOURCE_NO_RADIO: &str = "no radio";
+
 /// A source beside the nodes: its name, then its sightings while it records, in `Ok`, or why it
 /// does not, in `Warning`, or `off`, in `Hint`, when it is not turned on. `phone Wi-Fi 1,204`,
 /// `phone Bluetooth not allowed`.
@@ -379,12 +388,30 @@ pub fn source_line(source: &SourceRow) -> TextLine {
         SourceState::Running => (thousands(source.recorded), Tone::Ok),
         SourceState::Waiting => ("waiting".to_owned(), Tone::Warning),
         SourceState::Silent => ("not answering".to_owned(), Tone::Warning),
-        SourceState::RadioOff => ("radio off".to_owned(), Tone::Warning),
-        SourceState::Refused => ("not allowed".to_owned(), Tone::Warning),
-        SourceState::Absent => ("no radio".to_owned(), Tone::Warning),
+        SourceState::RadioOff => (SOURCE_RADIO_OFF.to_owned(), Tone::Warning),
+        SourceState::Refused => (SOURCE_REFUSED.to_owned(), Tone::Warning),
+        SourceState::Absent => (SOURCE_NO_RADIO.to_owned(), Tone::Warning),
         SourceState::Off => ("off".to_owned(), Tone::Hint),
     };
     TextLine::new(format!("{} {state}", source_name(source.kind, source.radio)), tone)
+}
+
+/// What a source beside the nodes recorded in a capture that has stopped, for a line that names it
+/// already: `1,204 sightings`. One the capture ended with kept from scanning says why, in
+/// `Warning`: `0 sightings, not allowed`.
+#[must_use]
+pub fn source_total(source: &SourceRow) -> TextLine {
+    let plural = if source.recorded == 1 { "" } else { "s" };
+    let count = format!("{} sighting{plural}", thousands(source.recorded));
+    let why = match source.state {
+        SourceState::RadioOff => SOURCE_RADIO_OFF,
+        SourceState::Refused => SOURCE_REFUSED,
+        SourceState::Absent => SOURCE_NO_RADIO,
+        SourceState::Running | SourceState::Waiting | SourceState::Silent | SourceState::Off => {
+            return TextLine::new(count, Tone::Text);
+        }
+    };
+    TextLine::new(format!("{count}, {why}"), Tone::Warning)
 }
 
 /// A fault, as the terminal's fault box words it, leading with what to do or what broke.
@@ -1318,6 +1345,32 @@ mod tests {
         );
     }
 
+    #[test]
+    fn wording_counts_source_sightings_and_says_why_none_when_capture_has_stopped() {
+        let total = |state, recorded| {
+            let source = source(SourceKind::Phone, SourceRadio::Wifi, state);
+            source_total(&SourceRow { recorded, ..source })
+        };
+        for state in
+            [SourceState::Running, SourceState::Waiting, SourceState::Silent, SourceState::Off]
+        {
+            let counted = TextLine::new("1,204 sightings", Tone::Text);
+            assert_eq!(total(state, 1_204), counted, "{state:?}");
+        }
+        assert_eq!(total(SourceState::Running, 1), TextLine::new("1 sighting", Tone::Text));
+        assert_eq!(total(SourceState::Running, 0), TextLine::new("0 sightings", Tone::Text));
+        for (state, line) in [
+            (SourceState::RadioOff, "0 sightings, radio off"),
+            (SourceState::Refused, "0 sightings, not allowed"),
+            (SourceState::Absent, "0 sightings, no radio"),
+        ] {
+            assert_eq!(total(state, 0), TextLine::new(line, Tone::Warning));
+        }
+        // One refused partway keeps what it recorded.
+        let partway = TextLine::new("1,204 sightings, not allowed", Tone::Warning);
+        assert_eq!(total(SourceState::Refused, 1_204), partway);
+    }
+
     /// A stack's words, which no line the phone shows may hold.
     const POISON: &str = "GATT status 257 CCCD D-Bus os error 16";
 
@@ -1391,6 +1444,7 @@ mod tests {
             for radio in [SourceRadio::Wifi, SourceRadio::Bluetooth] {
                 for state in EVERY_SOURCE_STATE {
                     texts.push(source_line(&source(kind, radio, state)).text);
+                    texts.push(source_total(&source(kind, radio, state)).text);
                 }
             }
         }

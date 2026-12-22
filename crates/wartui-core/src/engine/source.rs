@@ -36,7 +36,7 @@ pub(super) struct HostSource {
     /// When its first event arrived, in Unix milliseconds: its `source` row's `first_seen`. `None`
     /// until then.
     seen_at_ms: Option<i64>,
-    /// What it last said it is doing.
+    /// What it last said it is doing, less an `Off` after the run's end.
     pub(super) state: SourceState,
     /// Sightings recorded.
     pub(super) recorded: u64,
@@ -132,6 +132,10 @@ impl FleetEngine {
     }
 
     /// A source's new state. The Bluetooth hand-over reads it (`scan.rs`).
+    ///
+    /// The run's end turns every source off, so an `Off` after it ([`FleetEngine::end`]) says
+    /// nothing of how the source fared. The view keeps the state it ended in, so the capture's
+    /// stats can still say it was refused.
     pub(super) fn on_source_state(
         &mut self,
         id: SourceId,
@@ -144,8 +148,10 @@ impl FleetEngine {
             return;
         }
         self.note_source(id, now, batch);
+        let turned_off_by_end = self.ending && state == SourceState::Off;
         if let Some(source) = self.sources.get_mut(&id)
             && source.state != state
+            && !turned_off_by_end
         {
             tracing::info!(id = id.0, from = ?source.state, to = ?state, "source state");
             source.state = state;

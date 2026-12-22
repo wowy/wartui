@@ -74,6 +74,9 @@ pub struct View {
     pub now_ms: i64,
     /// Unix milliseconds the session began.
     pub started_at_ms: i64,
+    /// The run was started with Bluetooth. [`FleetView::scan`] is what the planner does now, which
+    /// is Wi-Fi alone while a host source has the Bluetooth.
+    pub scans_bluetooth: bool,
     /// The host link and its state.
     pub link: LinkView,
     /// The bridge, once it has announced itself.
@@ -126,6 +129,7 @@ impl View {
         Self {
             now_ms: snapshot.now_ms,
             started_at_ms: snapshot.started_at_ms,
+            scans_bluetooth: snapshot.scans_bluetooth,
             link: LinkView { up: snapshot.link_up, host: host(snapshot, over) },
             bridge: snapshot.bridge.as_ref().map(BridgeView::of),
             fan: fan(snapshot),
@@ -390,6 +394,35 @@ pub struct Totals {
     pub wifi_by_band: WifiBandTotals,
     /// Distinct Bluetooth advertisers, estimated.
     pub unique_bluetooth: u64,
+}
+
+/// What a stopped capture counted, for the screen a front end shows as it ends.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CaptureStats {
+    /// Whole seconds from the capture's start to its end.
+    pub elapsed_s: u64,
+    /// Its totals.
+    pub totals: Totals,
+    /// It was started with Bluetooth. A front end leaves the Bluetooth figures out of one that was
+    /// not, and shows a zero for one that heard nothing.
+    pub scans_bluetooth: bool,
+    /// The receivers on the host beside the fleet, in the snapshot's order, each in the state the
+    /// capture's end found it in. Empty when only the fleet scanned.
+    pub sources: Vec<SourceRow>,
+}
+
+impl CaptureStats {
+    /// The stats of the capture `snapshot` is the last of.
+    #[must_use]
+    pub fn of(snapshot: &Snapshot) -> Self {
+        let elapsed_ms = snapshot.now_ms.saturating_sub(snapshot.started_at_ms);
+        Self {
+            elapsed_s: u64::try_from(elapsed_ms / 1000).unwrap_or(0),
+            totals: totals(snapshot),
+            scans_bluetooth: snapshot.scans_bluetooth,
+            sources: snapshot.sources.iter().map(SourceRow::of).collect(),
+        }
+    }
 }
 
 /// Approximate distinct Wi-Fi access points counted in each recognized band.

@@ -10,17 +10,21 @@ use tokio::time::timeout;
 use wartui_app::disk::testing::FakeDisk;
 use wartui_app::session::{Controls, Refusal, Refused, Session, SessionConfig};
 use wartui_app::settings::{Config, Link, Settings, SettingsEdit, SettingsStore};
+use wartui_app::view::CaptureStats;
 use wartui_bridge::remember::BridgeMemory;
 use wartui_bridge::sim::{SimConfig, SimTransport};
 use wartui_bridge::{BridgeCore, DisconnectCause, LinkEvent, LinkHandle, link_pair};
 use wartui_core::engine::{Command, Snapshot, StopReason};
 use wartui_core::gps::Gps;
 use wartui_core::position::{DEFAULT_MAX_AGE, PositionChain, Tier};
+use wartui_core::record::{SourceId, SourceKind, SourceRadio};
 use wartui_core::runtime::HOST_SAMPLE;
+use wartui_core::source::{SightingFeed, SourceInfo, SourceState};
 use wartui_core::space::{RESERVE, WARN};
 use wartui_core::store::{StoreConfig, StoreError, open_readonly};
 use wartui_core::ubx;
 use wartui_proto::bus::Version;
+use wartui_proto::fleet::ScanMode;
 use wartui_proto::link::{BRIDGE_VERSION, BridgeToHost, HostToBridge, Standing, Trial};
 
 use crate::common::{BRIDGE, Fake, OTHER_BRIDGE, snapshot};
@@ -261,12 +265,68 @@ async fn session_gives_reason_link_and_report_when_capture_ended_itself() {
 
     assert_eq!(end.reason, reason);
     assert!(end.report.written > 0, "{:?}", end.report);
+    assert!(end.stats.totals.sightings > 0, "{:?}", end.stats);
+    assert_eq!(end.stats, CaptureStats::of(&snapshots.borrow()));
     assert!(end.bridge.is_some(), "the link still had its device announced");
     end.link.send_bulk(HostToBridge::GetStatus).expect("the link comes back, still open");
     let conn = open_readonly(&db).expect("reopening the capture");
     let ended: Option<i64> =
         conn.query_row("SELECT ended_at FROM capture", [], |r| r.get(0)).expect("capture row");
     assert!(ended.is_some(), "the capture is closed out");
+}
+
+#[tokio::test(start_paused = true)]
+async fn session_gives_bluetooth_stats_when_capture_started_with_bluetooth() {
+    for bluetooth in [false, true] {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let config = SessionConfig { bluetooth, ..config(&dir.path().join("wartui.db")) };
+        let session =
+            Session::start(config, fleet(3), None, None, Settings::default()).expect("starting");
+        seen(&session, |snapshot| {
+            snapshot.counters.wifi_observations > 0
+                && (!bluetooth || snapshot.counters.ble_observations > 0)
+        })
+        .await;
+        let snapshots = session.snapshots();
+        let end = timeout(WAIT, session.stop()).await.expect("stopped in time").expect("no panic");
+
+        // The scan has stopped by the last snapshot, which the stats are read from.
+        assert_eq!(snapshots.borrow().scan, Some(ScanMode::Stopped));
+        assert_eq!(end.stats, CaptureStats::of(&snapshots.borrow()));
+        assert_eq!(end.stats.scans_bluetooth, bluetooth);
+        assert_eq!(end.stats.totals.bluetooth_sightings > 0, bluetooth, "{:?}", end.stats);
+        assert!(end.stats.totals.unique_wifi > 0, "{:?}", end.stats);
+        assert!(end.stats.sources.is_empty(), "the fleet alone");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn session_gives_the_state_a_source_ended_in_when_stopped() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let info =
+        SourceInfo::new(SourceId(2), SourceKind::Phone, SourceRadio::Wifi, "a phone", "6 GHz");
+    let feed = SightingFeed::new(info);
+    let config =
+        SessionConfig { sources: vec![feed.clone()], ..config(&dir.path().join("wartui.db")) };
+    let session =
+        Session::start(config, fleet(2), None, None, Settings::default()).expect("starting");
+    feed.report(SourceState::Refused);
+    seen(&session, |snapshot| {
+        snapshot.sources.iter().any(|source| source.state == SourceState::Refused)
+    })
+    .await;
+    // As a phone's adapter does: the stop turns the source off, and it says so.
+    let mut scanning = feed.scanning();
+    let turned_off = tokio::spawn(async move {
+        scanning.wait_for(|on| !on).await.expect("the feed is held");
+        feed.report(SourceState::Off);
+    });
+
+    let end = timeout(WAIT, session.stop()).await.expect("stopped in time").expect("no panic");
+
+    turned_off.await.expect("the source heard the stop");
+    let [source] = end.stats.sources.as_slice() else { panic!("{:?}", end.stats) };
+    assert_eq!((source.id, source.state), (SourceId(2), SourceState::Refused));
 }
 
 #[tokio::test(start_paused = true)]

@@ -124,6 +124,11 @@ async fn app_scans_and_stops_when_driven_by_intents() {
     let summary = model.scan.summary.expect("the summary is shown");
     assert!(dir.path().join("captures").join(&summary.file).is_file(), "{summary:?}");
     assert!(summary.written > 0, "{summary:?}");
+    assert!(summary.unique_wifi > 0 && summary.wifi_sightings > 0, "{summary:?}");
+    let bands = summary.unique_wifi_by_band;
+    assert!(bands.ghz2_4 + bands.ghz5 > 0, "{summary:?}");
+    assert!(summary.bluetooth.is_some(), "the capture was started with Bluetooth");
+    assert!(summary.sources.is_empty(), "only the nodes scanned: {summary:?}");
     app.shutdown().await;
 }
 

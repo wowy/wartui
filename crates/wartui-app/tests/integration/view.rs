@@ -6,12 +6,13 @@ use jiff::civil::{date, time};
 use wartui_app::position::Sources;
 use wartui_app::settings::Link;
 use wartui_app::view::{
-    Answers, Augmentation, BridgeStatusShown, BridgeView, ChannelBar, FanShown, Fault,
-    FirmwareShown, FixShown, HostShown, HostView, LinkFault, LinkFaultKind, NodeRow, NodeStatus,
-    Note, PairingShown, PlannerShown, Planning, PlatformView, PowerAnswered, PowerCycle,
-    RATE_SHORT_FOR_MS, RateShown, ReceiverPort, ReceiverStatus, ReceiverSummary, RejectsFrom,
-    SatelliteShown, ScanShown, SdAnswered, SdLogShown, SdShown, SdSpeed, SettingsShown, Severity,
-    ShareShown, SkyDate, SlotShown, SourceRow, View, approx, receiver_rate,
+    Answers, Augmentation, BridgeStatusShown, BridgeView, CaptureStats, ChannelBar, FanShown,
+    Fault, FirmwareShown, FixShown, HostShown, HostView, LinkFault, LinkFaultKind, NodeRow,
+    NodeStatus, Note, PairingShown, PlannerShown, Planning, PlatformView, PowerAnswered,
+    PowerCycle, RATE_SHORT_FOR_MS, RateShown, ReceiverPort, ReceiverStatus, ReceiverSummary,
+    RejectsFrom, SatelliteShown, ScanShown, SdAnswered, SdLogShown, SdShown, SdSpeed,
+    SettingsShown, Severity, ShareShown, SkyDate, SlotShown, SourceRow, View, approx,
+    receiver_rate,
 };
 use wartui_bridge::{BridgeCore, DisconnectCause, LinkEvent};
 use wartui_core::engine::{
@@ -1512,6 +1513,48 @@ fn view_carries_source_rows_when_snapshot_has_host_sources() {
             },
         ]
     );
+}
+
+#[test]
+fn view_scans_bluetooth_when_run_was_started_with_it() {
+    let mut snapshot = running(vec![node(0x10)]);
+    snapshot.scan = Some(ScanMode::WifiBluetooth);
+    assert!(!usb(&snapshot).scans_bluetooth, "the planner's mode does not say it");
+
+    snapshot.scans_bluetooth = true;
+    for scan in [ScanMode::Wifi, ScanMode::Stopped] {
+        snapshot.scan = Some(scan);
+        assert!(usb(&snapshot).scans_bluetooth, "{scan:?}");
+    }
+}
+
+#[test]
+fn capture_stats_carry_totals_and_sources_when_snapshot_has_them() {
+    let mut snapshot = running(vec![node(0x10)]);
+    snapshot.now_ms = snapshot.started_at_ms + 61_999;
+    snapshot.counters.wifi_observations = 12;
+    snapshot.unique_wifi_aps = 7;
+    snapshot.unique_wifi_aps_by_band.ghz5 = 4;
+    snapshot.scans_bluetooth = true;
+    snapshot.scan = Some(ScanMode::Stopped);
+    snapshot.sources = vec![source(2, SourceKind::Phone, SourceRadio::Wifi, SourceState::Refused)];
+
+    let stats = CaptureStats::of(&snapshot);
+
+    let view = usb(&snapshot);
+    assert_eq!(stats.elapsed_s, 61, "whole seconds");
+    assert_eq!((stats.totals, &stats.sources), (view.totals, &view.sources));
+    assert_eq!((stats.totals.unique_wifi, stats.totals.wifi_by_band.ghz5), (7, 4));
+    // Started with it and nothing heard: a zero to show, not a figure to leave out.
+    assert!(stats.scans_bluetooth);
+    assert_eq!(stats.totals.bluetooth_sightings, 0);
+}
+
+#[test]
+fn capture_stats_read_no_time_when_clock_stepped_back() {
+    let mut snapshot = running(Vec::new());
+    snapshot.now_ms = snapshot.started_at_ms - 5_000;
+    assert_eq!(CaptureStats::of(&snapshot).elapsed_s, 0);
 }
 
 #[test]

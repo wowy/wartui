@@ -1524,15 +1524,8 @@ impl Core {
         let (link_back, ended) = match ended {
             Ok(Ok(end)) => {
                 log_stop(&end);
-                let report = end.report;
-                self.summary = Some(SummaryModel {
-                    file: self.capture_file().unwrap_or_default(),
-                    written: report.written,
-                    dropped: report.lost(),
-                    reason: end.reason.map(|reason| {
-                        TextLine::new(wording::capture_stopped(reason), Tone::Warning)
-                    }),
-                });
+                let file = self.capture_file().unwrap_or_default();
+                self.summary = Some(SummaryModel::of(file, &end.report, end.reason, &end.stats));
                 let ended = end.link.ended();
                 self.held = Held::Linked { link: end.link, bridge: end.bridge };
                 (true, ended)

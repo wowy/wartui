@@ -191,6 +191,7 @@ pub fn running(board: NodeBoard) -> Snapshot {
         pool: Some(ChannelPool::All),
         planner: Some(PlanSettings::DEFAULT),
         scan: Some(ScanMode::Wifi),
+        scans_bluetooth: false,
         ble_slot: None,
         wardrive_esp: Some(false),
         sd_log: Some(true),
@@ -254,6 +255,7 @@ pub fn fleet_of(n: u8, board: NodeBoard) -> Snapshot {
         alive: nodes.iter().filter(|node| node.alive).count(),
         assignable: nodes.iter().filter(|node| node.assignable).count(),
         scan: Some(if bluetooth { ScanMode::WifiBluetooth } else { ScanMode::Wifi }),
+        scans_bluetooth: bluetooth,
         ble_slot: bluetooth.then(|| Slot::from_u8(6)).flatten(),
         counters: Counters {
             frames: sightings / 3,
@@ -334,6 +336,7 @@ pub fn longest() -> Snapshot {
         unique_ble_aps: u64::MAX,
         unreachable: ChannelSet::from_run(IndexRun::new(0, 41)),
         scan: Some(ScanMode::WifiBluetooth),
+        scans_bluetooth: true,
         position: Fix::none(),
         ..running(NodeBoard::Carrier14)
     };

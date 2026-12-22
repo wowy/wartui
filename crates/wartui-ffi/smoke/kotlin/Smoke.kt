@@ -312,6 +312,13 @@ suspend fun app(dir: Path) =
             val stopped = until(app, "the summary") { it.stage == Stage.SUMMARY }
             val summary = checkNotNull(stopped.scan.summary) { "the summary stage has no summary" }
             check(summary.written > 0UL) { "the summary: $summary" }
+            val bands = summary.uniqueWifiByBand
+            check(summary.uniqueWifi > 0UL && summary.wifiSightings > 0UL) { "its Wi-Fi: $summary" }
+            check(bands.ghz24 + bands.ghz5 > 0UL) { "its bands: $summary" }
+            check(summary.elapsedS < 600UL) { "its length: $summary" }
+            // Started with Bluetooth, so its totals are there whatever was heard.
+            checkNotNull(summary.bluetooth) { "no Bluetooth totals: $summary" }
+            check(summary.sources.isEmpty()) { "only the nodes scanned: $summary" }
             val name = summary.file
             check(Files.exists(captures.resolve(name))) { "no capture named $name" }
 

@@ -91,7 +91,7 @@ pub struct SourceView {
     /// What it calls itself.
     pub name: String,
     /// What it last said it is doing, or [`SourceState::Silent`] once it has said nothing for a
-    /// while.
+    /// while. Once the run has ended, what it was doing then: the end turns every source off.
     pub state: SourceState,
     /// Sightings recorded.
     pub recorded: u64,
@@ -165,6 +165,11 @@ pub struct Snapshot {
     pub planner: Option<PlanSettings>,
     /// What the bridge's planner is asked to scan. `None` before the bridge first says.
     pub scan: Option<ScanMode>,
+    /// The run was started with Bluetooth
+    /// ([`EngineConfig::start_bluetooth`](super::EngineConfig::start_bluetooth)). [`Self::scan`]
+    /// cannot say so: it reads `Stopped` once the run has ended, and `Wifi` while a host source
+    /// has the run's Bluetooth.
+    pub scans_bluetooth: bool,
     /// The slot the bridge's planner gave the Bluetooth scan. `None` for no node, and before its
     /// first `Status`.
     pub ble_slot: Option<Slot>,
@@ -488,6 +493,7 @@ impl FleetEngine {
             pool: self.pool,
             planner: self.planner,
             scan: self.scan,
+            scans_bluetooth: self.config.start_bluetooth,
             ble_slot: self.ble_slot,
             wardrive_esp: self.bridge_status.map(|status| status.bluetooth.wardrive_esp),
             sd_log: self.bridge_status.and_then(|status| status.sd).map(|sd| sd.log.on),

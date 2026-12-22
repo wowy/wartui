@@ -7,8 +7,10 @@
 //! readable past its frozen core, and a node ready. [`ScanModel::can_start`] says which is missing,
 //! and the app refuses a Start it locks.
 
-use wartui_app::view::{ChannelBar, Fault, NodeStatus, ScanShown, View, WifiBandTotals};
+use wartui_app::view::{CaptureStats, ChannelBar, Fault, NodeStatus, View, WifiBandTotals};
+use wartui_core::engine::StopReason;
 use wartui_core::feed::FeedLoss;
+use wartui_core::store::StoreReport;
 
 use crate::flow::Stage;
 use crate::model::{TextLine, Tone};
@@ -26,7 +28,8 @@ pub struct ScanModel {
     /// `position` as the capture's notification words it: `pos ±4 m`, `pos fix` for the phone's
     /// fix, which the phone's own notification need not name, and else `position`'s text.
     pub notice_position: String,
-    /// The capture's plan asks for Bluetooth, so the notification shows the Bluetooth count.
+    /// The capture was started with Bluetooth, so its Bluetooth figures are shown, a zero included.
+    /// It holds for the run, whoever scans the Bluetooth, and is `false` with no capture running.
     pub scans_bluetooth: bool,
     /// Seconds since the capture started, while one runs.
     pub elapsed_s: Option<u64>,
@@ -86,6 +89,74 @@ pub struct SummaryModel {
     pub dropped: u64,
     /// Why the capture stopped itself, `None` when the operator stopped it.
     pub reason: Option<TextLine>,
+    /// Whole seconds the capture ran.
+    pub elapsed_s: u64,
+    /// Distinct Wi-Fi access points, estimated. The phone draws the `~`.
+    pub unique_wifi: u64,
+    /// Distinct Wi-Fi access points per band, estimated; an AP heard on several bands counts in
+    /// each. The phone draws the `~`.
+    pub unique_wifi_by_band: WifiBandTotals,
+    /// Wi-Fi sightings recorded.
+    pub wifi_sightings: u64,
+    /// What it heard over Bluetooth, zeros included. `None` when it was started on Wi-Fi alone.
+    pub bluetooth: Option<BluetoothTotals>,
+    /// Each receiver on the phone beside the nodes, in the view's order. Empty when only the nodes
+    /// scanned.
+    pub sources: Vec<SourceTotal>,
+}
+
+impl SummaryModel {
+    /// The summary of the capture in `file`, from what its session gave back as it ended.
+    pub(crate) fn of(
+        file: String,
+        report: &StoreReport,
+        reason: Option<StopReason>,
+        stats: &CaptureStats,
+    ) -> Self {
+        let totals = stats.totals;
+        Self {
+            file,
+            written: report.written,
+            dropped: report.lost(),
+            reason: reason
+                .map(|reason| TextLine::new(wording::capture_stopped(reason), Tone::Warning)),
+            elapsed_s: stats.elapsed_s,
+            unique_wifi: totals.unique_wifi,
+            unique_wifi_by_band: totals.wifi_by_band,
+            wifi_sightings: totals.wifi_sightings,
+            bluetooth: stats.scans_bluetooth.then_some(BluetoothTotals {
+                unique: totals.unique_bluetooth,
+                sightings: totals.bluetooth_sightings,
+            }),
+            sources: stats
+                .sources
+                .iter()
+                .map(|source| SourceTotal {
+                    name: wording::source_name(source.kind, source.radio).to_owned(),
+                    line: wording::source_total(source),
+                })
+                .collect(),
+        }
+    }
+}
+
+/// What a stopped capture heard over Bluetooth.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BluetoothTotals {
+    /// Distinct Bluetooth advertisers, estimated. The phone draws the `~`.
+    pub unique: u64,
+    /// Bluetooth sightings recorded.
+    pub sightings: u64,
+}
+
+/// What a receiver on the phone recorded in a stopped capture.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceTotal {
+    /// The receiver: `phone Wi-Fi`.
+    pub name: String,
+    /// What it recorded, and why no more when it was kept from scanning: `1,204 sightings`,
+    /// `0 sightings, not allowed`.
+    pub line: TextLine,
 }
 
 /// What a phone can offer the operator when its location feed is lost.
@@ -145,8 +216,7 @@ pub fn model(
         ),
         notice_position: view
             .map_or_else(|| NO_POSITION.to_owned(), |view| wording::notice_position(view, units)),
-        scans_bluetooth: view
-            .is_some_and(|view| matches!(view.fleet.scan, ScanShown::WifiBluetooth { .. })),
+        scans_bluetooth: view.is_some_and(|view| view.scans_bluetooth),
         elapsed_s,
         unique_wifi: totals.unique_wifi,
         unique_wifi_by_band: totals.wifi_by_band,
@@ -275,7 +345,7 @@ mod tests {
     use wartui_app::settings::Link;
     use wartui_app::view::{
         Augmentation, FixShown, PositionView, ReceiverPort, ReceiverStatus, ReceiverSummary,
-        ReceiverView,
+        ReceiverView, ScanShown,
     };
     use wartui_bridge::BridgeInfo;
     use wartui_core::engine::{EngineConfig, FleetEngine, Now, PlatformView, Snapshot, StoreStats};
@@ -416,22 +486,62 @@ mod tests {
     }
 
     #[test]
-    fn scan_model_scans_bluetooth_when_plan_asks_for_it() {
+    fn scan_model_scans_bluetooth_when_capture_was_started_with_it() {
+        let mut view = View::of(&snapshot(), Link::Bluetooth);
+        view.scans_bluetooth = true;
+        // The planner scans Wi-Fi alone while a receiver on the phone has the Bluetooth.
+        for scan in [
+            ScanShown::WifiBluetooth { node: Some("N7".to_owned()) },
+            ScanShown::WifiBluetooth { node: None },
+            ScanShown::Wifi,
+            ScanShown::Stopped,
+        ] {
+            view.fleet.scan = scan;
+            let shown = model(Stage::Scanning, Some(&view), None, Units::default());
+            assert!(shown.scans_bluetooth, "{:?}", view.fleet.scan);
+        }
+
+        view.scans_bluetooth = false;
+        view.fleet.scan = ScanShown::WifiBluetooth { node: None };
+        let shown = model(Stage::Scanning, Some(&view), None, Units::default());
+        assert!(!shown.scans_bluetooth);
+        assert!(!model(Stage::NoBridge, None, None, Units::default()).scans_bluetooth);
+    }
+
+    #[test]
+    fn scan_model_words_the_headline_when_plan_asks_for_bluetooth() {
         let mut view = View::of(&snapshot(), Link::Bluetooth);
         view.fleet.scan = ScanShown::WifiBluetooth { node: Some("N7".to_owned()) };
         let shown = model(Stage::Scanning, Some(&view), None, Units::default());
-        assert!(shown.scans_bluetooth);
         assert_eq!(shown.headline.text, "scan wifi + bt");
 
         view.fleet.scan = ScanShown::WifiBluetooth { node: None };
         let shown = model(Stage::Scanning, Some(&view), None, Units::default());
-        assert!(shown.scans_bluetooth, "asked for, though no node holds it yet");
         assert_eq!(shown.headline.text, "scan wifi + bt waiting for a second node");
+    }
 
-        view.fleet.scan = ScanShown::Wifi;
-        let shown = model(Stage::Scanning, Some(&view), None, Units::default());
-        assert!(!shown.scans_bluetooth);
-        assert!(!model(Stage::NoBridge, None, None, Units::default()).scans_bluetooth);
+    #[test]
+    fn summary_model_carries_bluetooth_when_capture_was_started_with_it() {
+        let report = StoreReport { written: 40, dropped: 2, failed: 1, ..Default::default() };
+        let mut stats = CaptureStats { elapsed_s: 61, ..Default::default() };
+        stats.totals.unique_wifi = 9;
+        stats.totals.wifi_by_band = WifiBandTotals { ghz2_4: 5, ghz5: 4, ghz6: 1 };
+        stats.totals.wifi_sightings = 30;
+        let of =
+            |stats: &CaptureStats| SummaryModel::of("capture.db".to_owned(), &report, None, stats);
+
+        let shown = of(&stats);
+        assert_eq!((shown.written, shown.dropped, shown.elapsed_s), (40, 3, 61));
+        assert_eq!((shown.unique_wifi, shown.wifi_sightings), (9, 30));
+        assert_eq!(shown.unique_wifi_by_band, stats.totals.wifi_by_band);
+        assert_eq!(shown.bluetooth, None);
+
+        // Started with it and none heard: shown as zeros.
+        stats.scans_bluetooth = true;
+        assert_eq!(of(&stats).bluetooth, Some(BluetoothTotals { unique: 0, sightings: 0 }));
+        stats.totals.unique_bluetooth = 6;
+        stats.totals.bluetooth_sightings = 10;
+        assert_eq!(of(&stats).bluetooth, Some(BluetoothTotals { unique: 6, sightings: 10 }));
     }
 
     #[test]

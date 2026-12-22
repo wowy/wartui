@@ -58,17 +58,18 @@ use wartui_bridge::sim::SimTransport;
 use wartui_core::health::Health;
 use wartui_core::trail::{Heat, TrailPoint, TrailSegment};
 use wartui_mobile::{
-    Allowed, AppModel, BridgeCard, CaptureCard, CapturesIntent, CapturesModel, Confirm,
-    ConnectModel, DeleteWhat, Deps, DeviceIntent, DeviceModel, Dirs, Distance, EmptyWhy,
+    Allowed, AppModel, BluetoothTotals, BridgeCard, CaptureCard, CapturesIntent, CapturesModel,
+    Confirm, ConnectModel, DeleteWhat, Deps, DeviceIntent, DeviceModel, Dirs, Distance, EmptyWhy,
     FixWaitModel, GridStep, Group, HeatStep, Here, Intent, JobModel, KeepChoice, KeepProgress,
     KeepRadius, KeyName, KeysShown, LinkModel, LinkOver, LocationRemedy, MapBounds, MapCamera,
     MapIntent, MapModel, MapPoint, NearbyBridge, NodeCard, NodeUpdate, Notice, Numbered, Problem,
     ReceiverCard, RefreshAge, Remedy, RowCard, RowKind, ScanIntent, ScanModel, SelectedCell,
-    SettingsIntent, SettingsModel, ShareTo, ShareWhat, SiteProgress, SiteSummary, SkyRow, Stage,
-    StoredTile, StreetsArea, StreetsChoice, StreetsEnd, StreetsFault, StreetsHeld,
-    StreetsKeepModel, StreetsOrder, SummaryModel, Temperature, TerritoryBand, TerritoryCells,
-    TerritoryModel, TerritoryPrefs, TerritoryState, TerritoryView, TextLine, Tone, TrailDelta,
-    TrailState, Units, UpdateModel, UpdateOffer, UpdateOutcome, UpdateRunning, UploadWhich, Wants,
+    SettingsIntent, SettingsModel, ShareTo, ShareWhat, SiteProgress, SiteSummary, SkyRow,
+    SourceTotal, Stage, StoredTile, StreetsArea, StreetsChoice, StreetsEnd, StreetsFault,
+    StreetsHeld, StreetsKeepModel, StreetsOrder, SummaryModel, Temperature, TerritoryBand,
+    TerritoryCells, TerritoryModel, TerritoryPrefs, TerritoryState, TerritoryView, TextLine, Tone,
+    TrailDelta, TrailState, Units, UpdateModel, UpdateOffer, UpdateOutcome, UpdateRunning,
+    UploadWhich, Wants,
 };
 
 use crate::feeds::{HealthFeed, LocationFeed, WifiFeed};
@@ -830,7 +831,8 @@ pub struct ScanModel {
     /// `position` as the capture's notification words it: `pos ±4 m`, `pos fix` for the phone's
     /// fix, which the phone's own notification need not name, and else `position`'s text.
     pub notice_position: String,
-    /// The capture's plan asks for Bluetooth, so the notification shows the Bluetooth count.
+    /// The capture was started with Bluetooth, so its Bluetooth figures are shown, a zero included.
+    /// It holds for the run, whoever scans the Bluetooth, and is `false` with no capture running.
     pub scans_bluetooth: bool,
     /// Seconds since the capture started, while one runs.
     pub elapsed_s: Option<u64>,
@@ -890,6 +892,39 @@ pub struct SummaryModel {
     pub dropped: u64,
     /// Why the capture stopped itself, `None` when the operator stopped it.
     pub reason: Option<TextLine>,
+    /// Whole seconds the capture ran.
+    pub elapsed_s: u64,
+    /// Distinct Wi-Fi access points, estimated. The phone draws the `~`.
+    pub unique_wifi: u64,
+    /// Distinct Wi-Fi access points per band, estimated; an AP heard on several bands counts in
+    /// each. The phone draws the `~`.
+    pub unique_wifi_by_band: WifiBandTotals,
+    /// Wi-Fi sightings recorded.
+    pub wifi_sightings: u64,
+    /// What it heard over Bluetooth, zeros included. `None` when it was started on Wi-Fi alone.
+    pub bluetooth: Option<BluetoothTotals>,
+    /// Each receiver on the phone beside the nodes, in the view's order. Empty when only the nodes
+    /// scanned.
+    pub sources: Vec<SourceTotal>,
+}
+
+/// What a stopped capture heard over Bluetooth.
+#[uniffi::remote(Record)]
+pub struct BluetoothTotals {
+    /// Distinct Bluetooth advertisers, estimated. The phone draws the `~`.
+    pub unique: u64,
+    /// Bluetooth sightings recorded.
+    pub sightings: u64,
+}
+
+/// What a receiver on the phone recorded in a stopped capture.
+#[uniffi::remote(Record)]
+pub struct SourceTotal {
+    /// The receiver: `phone Wi-Fi`.
+    pub name: String,
+    /// What it recorded, and why no more when it was kept from scanning: `1,204 sightings`,
+    /// `0 sightings, not allowed`.
+    pub line: TextLine,
 }
 
 /// What a phone can offer the operator when its location feed is lost.

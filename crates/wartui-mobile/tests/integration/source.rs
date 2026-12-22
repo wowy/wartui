@@ -8,8 +8,8 @@ use tokio::time::timeout;
 use wartui_core::runtime::now;
 use wartui_core::source::SourceState;
 use wartui_mobile::{
-    App, Deps, DeviceIntent, Intent, PhoneWifi, ScanIntent, SettingsIntent, Stage, TextLine, Tone,
-    WifiResult,
+    App, Deps, DeviceIntent, Intent, PhoneWifi, ScanIntent, SettingsIntent, SourceTotal, Stage,
+    TextLine, Tone, WifiResult,
 };
 use wartui_proto::bus::Security;
 
@@ -143,4 +143,36 @@ async fn app_shows_phone_wifi_not_allowed_when_source_reports_refused() {
     let line = TextLine::new("phone Wi-Fi not allowed", Tone::Warning);
     until(&app, |model| model.scan.sources == [line.clone()]).await;
     app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_summarizes_phone_wifi_when_capture_stops() {
+    for (reported, line) in [
+        (SourceState::Running, TextLine::new("1 sighting", Tone::Text)),
+        (SourceState::Refused, TextLine::new("1 sighting, not allowed", Tone::Warning)),
+    ] {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let (app, wifi) = idle(dir.path()).await;
+        app.send(switch(true)).expect("the app takes it");
+        app.send(start()).expect("the app takes it");
+        until_scanning(&wifi, true).await;
+        wifi.report(SourceState::Running);
+        let at = now().unix_ms;
+        assert_eq!(wifi.push([heard(at)], at).taken, 1);
+        until(&app, |model| model.scan.sources.iter().any(|line| line.text == "phone Wi-Fi 1"))
+            .await;
+        wifi.report(reported);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+
+        app.send(Intent::Scan(ScanIntent::Stop)).expect("the app takes it");
+        // The phone's scanner says it is off as the stop turns it off.
+        until_scanning(&wifi, false).await;
+        wifi.report(SourceState::Off);
+        let model = until(&app, |model| model.stage == Stage::Summary).await.value;
+
+        let summary = model.scan.summary.expect("the summary is shown");
+        let name = "phone Wi-Fi".to_owned();
+        assert_eq!(summary.sources, [SourceTotal { name, line }]);
+        app.shutdown().await;
+    }
 }
