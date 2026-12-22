@@ -15,6 +15,8 @@
 //! | Home "Map" | get the Pager ready, then the map of the position, from a GPS receiver on the USB-A port | nothing |
 //! | Home "Captures" | open the captures, the cursor on the first row | nothing |
 //! | Home "Settings" | open the Pager's own settings, with no capture | nothing |
+//! | Home "Exit" | exit; with an upload sending, ask first | nothing |
+//! | Exit confirm | exit, cutting the upload off | Home, on Exit, the upload going on |
 //! | Home's notice, on a page of its own | Home, on the same item, the notice read | as A |
 //! | Readying the Bluetooth adapter, or the Pager for a USB capture or the Map | nothing | Home, with what was taken given back |
 //! | Pairing | nothing | Home, the pairing given up and the adapter given back |
@@ -77,6 +79,12 @@
 //! screen, so each new page reaches it: its count follows, and once no capture remains the page
 //! takes its place. An A meant for it then does nothing, on the ended page too, which it would
 //! leave unread.
+//!
+//! **Exit asks while an upload sends** ([`UiState::exits`]), since the app's end cuts the send off
+//! and its page may be closed. The loop knows what the upload does, so the state asks it by
+//! [`Effect::Quit`] and is told the upload's stage. The confirm follows the upload's pages as the
+//! stop confirm does, and once the upload ends Home takes its place, saying how it ended. A stop
+//! signal never asks.
 //!
 //! **The captures are read off the loop** (`crate::captures::spawn_read`). Opening them, and a
 //! delete once done, puts the reading screen up at once ([`Screen::ReadingCaptures`]), and the list
@@ -331,6 +339,12 @@ pub enum Screen {
     Faults {
         /// The first line shown, an index into the faults and then the notes.
         scroll: usize,
+    },
+    /// Asking whether to exit with an upload sending.
+    ConfirmExit {
+        /// How many captures after the one being sent the exit leaves unsent, as
+        /// [`PageStage::Sending`] counts them.
+        left: usize,
     },
     /// Asking whether to stop the capture.
     ConfirmStop,
@@ -753,7 +767,7 @@ pub enum Effect {
     OpenKeptAreas,
     /// Remove the area kept for offline with this id, then read the areas again.
     RemoveArea(u64),
-    /// Exit.
+    /// Exit, unless [`UiState::exits`] asks first.
     Quit,
 }
 
@@ -788,6 +802,9 @@ pub const fn home_items(link: Link) -> &'static [HomeItem] {
 
 /// The item Home opens on.
 const HOME_START: Screen = Screen::Home { cursor: HomeItem::Start };
+
+/// Home as its exit confirm leaves it.
+const HOME_EXIT: Screen = Screen::Home { cursor: HomeItem::Exit };
 
 /// The capture menu's items, in order.
 pub const MENU: [&str; 6] =
@@ -1297,8 +1314,16 @@ impl UiState {
     }
 
     /// Replace the page of the upload that is up, keeping the scroll. A stop confirm stays up over
-    /// it only while a stop would leave something. Nothing when no upload is up.
+    /// it only while a stop would leave something. The exit's confirm follows it too, and gives way
+    /// to Home once nothing is sending. Nothing when neither is up.
     pub fn upload_page(&mut self, page: Page) {
+        if let Screen::ConfirmExit { left: shown } = &mut self.screen {
+            match page.stage {
+                PageStage::Sending { left } => *shown = left,
+                _ => self.screen = HOME_EXIT,
+            }
+            return;
+        }
         if let Screen::Upload { page: shown, stop, .. } = &mut self.screen {
             let stops = matches!(page.stage, PageStage::Sending { left: 1.. });
             if *stop == StopConfirm::Open && !stops {
@@ -1333,6 +1358,20 @@ impl UiState {
         }
         let text = wording::UPLOAD_BUSY.to_owned();
         self.say_as(text, now_ms, Tone::Warning, NoticeKind::UploadBusy);
+    }
+
+    /// Whether to exit now, [`Effect::Quit`] asked with the upload at `stage`. An upload that is
+    /// sending puts the confirm up instead, unless that is what was answered.
+    pub fn exits(&mut self, stage: PageStage) -> bool {
+        match (&self.screen, stage) {
+            (Screen::ConfirmExit { .. }, _) => true,
+            (_, PageStage::Sending { left }) => {
+                self.notice = None;
+                self.screen = Screen::ConfirmExit { left };
+                false
+            }
+            _ => true,
+        }
     }
 
     /// The export of the capture on the Exported screen has ended: show `page`, from its top.
@@ -1395,6 +1434,8 @@ impl UiState {
                 let cursor = *cursor;
                 return self.on_home(cursor, button);
             }
+            (Screen::ConfirmExit { .. }, Buttons::A) => return Effect::Quit,
+            (Screen::ConfirmExit { .. }, Buttons::B) => HOME_EXIT,
             (Screen::HomeNotice { cursor, .. }, Buttons::A | Buttons::B) => {
                 Screen::Home { cursor: *cursor }
             }

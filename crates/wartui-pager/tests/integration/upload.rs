@@ -16,7 +16,7 @@ use wartui_core::record::Record;
 use wartui_core::store::{Connection, UploadSite};
 use wartui_pager::capture::Summary;
 use wartui_pager::ui::{
-    Effect, MENU_UPLOAD, Page, PageStage, Screen, StopConfirm, Target, Tone, UiState,
+    Effect, HomeItem, MENU_UPLOAD, Page, PageStage, Screen, StopConfirm, Target, Tone, UiState,
 };
 use wartui_pager::upload::{Report, Reported, Request, Upload};
 use wartui_pager::wording;
@@ -517,6 +517,86 @@ fn upload_sends_every_capture_when_b_is_pressed_on_its_page_or_its_stop_confirm(
         assert!(has(&upload.page(), "WDGWars job 43 queued"), "{:?}", upload.page());
         assert_eq!(server.join().unwrap().len(), 2);
     }
+}
+
+/// A on Home's Exit, as the loop answers it: whether the app exits.
+fn exits(ui: &mut UiState, upload: &Upload) -> bool {
+    assert_eq!(ui.on_button(Buttons::A, None), Effect::Quit);
+    ui.exits(upload.page().stage)
+}
+
+/// From the sending page of an upload asked on Captures: B, then Home, on Exit.
+fn leave_to_exit(ui: &mut UiState, upload: &mut Upload) {
+    press(ui, upload, Buttons::B);
+    assert_eq!(ui.on_button(Buttons::B, None), Effect::Home);
+    ui.screen = Screen::Home { cursor: HomeItem::Exit };
+}
+
+#[test]
+fn upload_goes_on_under_exit_confirm_when_it_is_sending() {
+    let tmp = tempfile::tempdir().unwrap();
+    let captures = ["2026-05-03-18-00-00", "2026-05-02-18-00-00", "2026-05-01-18-00-00"]
+        .map(|date| dated_capture(tmp.path(), date, two_rows(), false));
+    // The second capture's answer is held, so the last waits.
+    let (base, held, server) = serve_sequence_held(&[JOB_42, JOB_43, JOB_44], 1);
+    let (mut ui, mut upload, mut rx) = all_new_asked(&base, captures.to_vec());
+    press(&mut ui, &mut upload, Buttons::A);
+    leave_to_exit(&mut ui, &mut upload);
+    assert!(!exits(&mut ui, &upload));
+    assert_eq!(ui.screen, Screen::ConfirmExit { left: 2 });
+
+    held.arrived.recv_timeout(Duration::from_secs(10)).unwrap();
+    let one = PageStage::Sending { left: 1 };
+    show_until(&mut ui, &mut upload, &mut rx, |stage| stage == one);
+    assert_eq!(ui.screen, Screen::ConfirmExit { left: 1 });
+    // B stops nothing, and Exit asks again.
+    press(&mut ui, &mut upload, Buttons::B);
+    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Exit });
+    assert_eq!(upload.page().stage, one);
+    assert!(!exits(&mut ui, &upload));
+
+    drop(held.release);
+    let finished = show_until(&mut ui, &mut upload, &mut rx, |_| false);
+    assert_eq!(finished, Some(Reported::Finished { failed: Vec::new(), unsent: Vec::new() }));
+    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Exit });
+    assert_eq!(ui.notice_in(None), Some(("upload finished", Tone::Ok)));
+    assert_eq!(server.join().unwrap().len(), 3);
+    assert!(exits(&mut ui, &upload), "nothing is sending");
+}
+
+#[test]
+fn upload_leaves_captures_out_of_exit_confirm_when_a_stop_is_asked() {
+    let tmp = tempfile::tempdir().unwrap();
+    let newer = dated_capture(tmp.path(), "2026-05-02-18-00-00", two_rows(), false);
+    let older = dated_capture(tmp.path(), "2026-05-01-18-00-00", two_rows(), false);
+    let (base, held, server) = serve_sequence_held(&[JOB_42], 0);
+    let (mut ui, mut upload, mut rx) = all_new_asked(&base, vec![newer, older]);
+    press(&mut ui, &mut upload, Buttons::A);
+    held.arrived.recv_timeout(Duration::from_secs(10)).unwrap();
+    // A asks to stop, and A stops.
+    press(&mut ui, &mut upload, Buttons::A);
+    press(&mut ui, &mut upload, Buttons::A);
+    leave_to_exit(&mut ui, &mut upload);
+    assert!(!exits(&mut ui, &upload));
+    assert_eq!(ui.screen, Screen::ConfirmExit { left: 0 });
+    assert!(exits(&mut ui, &upload), "answered");
+    drop(held.release);
+    show_until(&mut ui, &mut upload, &mut rx, |_| false);
+    server.join().unwrap();
+}
+
+#[test]
+fn upload_lets_exit_go_unasked_when_it_is_not_sending() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = dated_capture(tmp.path(), "2026-05-02-18-00-00", two_rows(), false);
+    let on_exit = || UiState::at(Screen::Home { cursor: HomeItem::Exit });
+    let (mut upload, mut rx) = upload(NOWHERE, NOWHERE);
+    assert!(exits(&mut on_exit(), &upload), "none started");
+    upload.start(all_new(vec![db], both()));
+    assert_eq!(upload.page().stage, PageStage::Working);
+    assert!(exits(&mut on_exit(), &upload), "preparing");
+    // Its thread ends before the directory it builds in goes.
+    pump_until(&mut upload, &mut rx, 10, |upload| !upload.prepare_lives());
 }
 
 #[test]

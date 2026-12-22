@@ -22,8 +22,12 @@
 //! **A on the confirm sends; B there drops what was prepared.** B while sending only
 //! leaves the page. A there asks, then stops the upload before its next capture ([`Upload::stop`]),
 //! while some capture remains ([`PageStage::Sending`]'s `left`). The captures it left are named on
-//! the ended page and its notice. A send abandoned at exit leaves nothing queued, as the terminal's
-//! does.
+//! the ended page and its notice.
+//!
+//! **The app's end cuts a send off**, whatever part is in flight. The parts whose answer had come
+//! are recorded in the capture, and a later upload starts after them. The one in flight is not
+//! recorded, and the site may still queue it, so a later upload may send its rows again. Exit asks
+//! first for that reason ([`UiState::exits`](crate::ui::UiState::exits)).
 //!
 //! **"Upload all new" asks once for every capture.** Captures of test data, which a `--sim` run
 //! leaves in the loot, fold into one line rather than refuse the batch, a capture that cannot be

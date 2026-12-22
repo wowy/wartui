@@ -263,6 +263,16 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
             );
             above_hint(&mut canvas, notice, 3);
         }
+        (Screen::ConfirmExit { left }, _) => {
+            let mut y = canvas.title(wording::EXIT_TITLE) + 4;
+            for line in [wording::EXIT_SENDING, wording::EXIT_CUTS_OFF] {
+                y = paragraph(&mut canvas, line, y, palette::TEXT);
+            }
+            if *left > 0 {
+                paragraph(&mut canvas, &wording::exit_leaves(*left), y, palette::TEXT);
+            }
+            canvas.hint(wording::EXIT_HINT);
+        }
         (Screen::ConfirmStop, _) => {
             message(
                 &mut canvas,

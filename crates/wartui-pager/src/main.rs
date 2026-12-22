@@ -77,15 +77,15 @@
 //!
 //! **An upload outlives its screen.** The loop owns one `Upload`, whose threads report on a channel
 //! the loop reads beside the buttons. B on a sending page leaves it running and a later Upload
-//! shows it again rather than starting another. Exit and a stop signal abandon an unfinished send,
-//! as the terminal's do; a send that finished is already recorded in its capture. Exit during a
-//! prepare cancels it and waits up to `upload::CANCEL_WAIT` for it to delete what it built; a stop
-//! signal exits at once, within the second before `SIGKILL`, and leaves it. The keys are
-//! read from the config file as each upload starts, and an export reads the excluded SSIDs the
-//! same way. An export's screen is up from the press, and the export runs on a thread that sends its
-//! page on a channel the loop reads beside the buttons, so a stop signal during an export exits at
-//! once. An upload that ends while its page is not up says how in a notice. A stopped capture drops
-//! an upload still preparing or asking, so a later one never shows its confirm.
+//! shows it again rather than starting another. Exit and a stop signal cut an unfinished send off
+//! (`upload`'s `//!`), and Exit asks first (`UiState::exits`). Exit during a prepare cancels it and
+//! waits up to `upload::CANCEL_WAIT` for it to delete what it built; a stop signal exits at once,
+//! within the second before `SIGKILL`, and leaves it. The keys are read from the config file as
+//! each upload starts, and an export reads the excluded SSIDs the same way. An export's screen is
+//! up from the press, and the export runs on a thread that sends its page on a channel the loop
+//! reads beside the buttons, so a stop signal during an export exits at once. An upload that ends
+//! while its page is not up says how in a notice. A stopped capture drops an upload still preparing
+//! or asking, so a later one never shows its confirm.
 //!
 //! **The Map's trail is read only while the Map is up**, by `wartui_app::follow` on a task of its
 //! own: the running capture's on the live map, a finished capture's on its own. Its reports reach
@@ -638,7 +638,11 @@ async fn run(
                 match ui.on_input(event.button, event.kind, event.ms, view.as_ref()) {
                     Effect::None => continue,
                     Effect::Redraw => {}
-                    Effect::Quit => break,
+                    Effect::Quit => {
+                        if ui.exits(upload.page().stage) {
+                            break;
+                        }
+                    }
                     Effect::SaveLink(link) => {
                         let saved = save_link(args, link);
                         unsaved = (!saved).then_some(link);

@@ -63,6 +63,14 @@ pub const BACK_HINT: &str = "B back";
 pub const STOP_TITLE: &str = "Stop uploading?";
 /// The stop confirm's first line. A site's queue cannot be taken back, so that capture finishes.
 pub const STOP_FINISHES: &str = "The capture being sent will finish.";
+/// The exit confirm's title, an upload sending.
+pub const EXIT_TITLE: &str = "Exit now?";
+/// The exit confirm's first line.
+pub const EXIT_SENDING: &str = "An upload is still sending.";
+/// The exit confirm's second line.
+pub const EXIT_CUTS_OFF: &str = "Exiting cuts it off.";
+/// The exit confirm's hint.
+pub const EXIT_HINT: &str = "A exit  B back";
 /// The title once every send has ended, however it ended.
 pub const SENT_TITLE: &str = "Upload finished";
 /// "Upload all new" with no capture in the loot.
@@ -347,6 +355,13 @@ pub fn sending(site: UploadSite, n: usize, of: usize, bytes: u64) -> String {
 #[must_use]
 pub fn stop_leaves(left: usize) -> String {
     format!("{} won't be sent.", super::counted(left, "capture"))
+}
+
+/// The exit confirm's third line: the `left` captures after the one cut off.
+#[must_use]
+pub fn exit_leaves(left: usize) -> String {
+    let captures = if left == 1 { "capture" } else { "captures" };
+    format!("{left} more {captures} won't be sent.")
 }
 
 /// A site's line for a capture a stop left unsent.

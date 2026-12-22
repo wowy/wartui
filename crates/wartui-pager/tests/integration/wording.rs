@@ -501,6 +501,8 @@ fn screens_never_say_jargon_when_drawn_with_their_hints() {
             Screen::Gps,
             Screen::Faults { scroll: 0 },
             Screen::ConfirmStop,
+            Screen::ConfirmExit { left: 0 },
+            Screen::ConfirmExit { left: 3 },
             Screen::Map(Box::new(MapScreen::live(None))),
             Screen::ReadingCaptures { cursor: 0, ticket: 1, said: None },
         ];
@@ -1204,6 +1206,21 @@ fn upload_wording_is_plain_when_it_asks_to_stop() {
     }
     for (left, line) in [(1, "1 capture won't be sent."), (3, "3 captures won't be sent.")] {
         assert_eq!(wording::stop_leaves(left), line);
+        assert_plain(line);
+    }
+}
+
+#[test]
+fn upload_wording_is_plain_when_it_asks_to_exit() {
+    for line in
+        [wording::EXIT_TITLE, wording::EXIT_SENDING, wording::EXIT_CUTS_OFF, wording::EXIT_HINT]
+    {
+        assert_plain(line);
+    }
+    for (left, line) in
+        [(1, "1 more capture won't be sent."), (3, "3 more captures won't be sent.")]
+    {
+        assert_eq!(wording::exit_leaves(left), line);
         assert_plain(line);
     }
 }

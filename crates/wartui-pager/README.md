@@ -94,7 +94,8 @@ while the app runs and is not saved, so the app opens on WiFi.
 
 | Screen | D-pad | A | B |
 |---|---|---|---|
-| Home | up and down: move; left and right on Link: change it; on Start: pick the scan type | pick: Link (change it), Pair device (over Bluetooth), Start (in the scan type shown), Map, Captures, Settings or Exit | nothing |
+| Home | up and down: move; left and right on Link: change it; on Start: pick the scan type | pick: Link (change it), Pair device (over Bluetooth), Start (in the scan type shown), Map, Captures, Settings or Exit (with an upload sending, it asks first) | nothing |
+| Exit confirm, an upload sending | nothing | exit, cutting the upload off | Home, on Exit; the upload goes on |
 | Home's notice, too long for Home's lines | up and down: scroll | Home, on the same item, the notice gone | as A |
 | Bluetooth, getting ready | nothing | nothing | Home, once the Pager's Bluetooth is given back |
 | Pager, getting ready, for a USB capture or Map | nothing | nothing | Home, once the Pager's settings are given back |
@@ -607,6 +608,12 @@ with that page up, which opens the Summary. No other upload starts meanwhile. A 
 says `another upload is in progress; press A again to see it`, and A while that shows opens its
 page. The capture menu's Upload this capture opens the running capture's own upload at once. The
 page gives the date of each capture it sends.
+
+**Exit ends an upload that is still sending**, so it asks first, `Exit now?`, with how many more
+captures won't be sent. B goes back to Home and the upload goes on. If the upload ends while it
+asks, Home comes back with its notice and nothing exits. After an exit, upload again to send the
+rest. The file being sent as the app ended may have reached the site with no record in the capture,
+so its sightings may be sent twice. A stop signal ends an upload too, and does not ask.
 
 A on the sending page stops an "Upload all new" while captures remain after the one being sent. It
 asks first, `Stop uploading?`, with how many captures won't be sent. The capture being sent

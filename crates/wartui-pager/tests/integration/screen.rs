@@ -301,6 +301,8 @@ fn screens(view: &View) -> Vec<Screen> {
         Screen::Faults { scroll: 0 },
         Screen::Faults { scroll: usize::MAX },
         Screen::ConfirmStop,
+        Screen::ConfirmExit { left: 0 },
+        Screen::ConfirmExit { left: usize::MAX },
         Screen::Stopping,
         Screen::StoppingUpload,
         Screen::ReadingCaptures { cursor: 0, ticket: 1, said: Some(common::LONG_REASON.repeat(4)) },
@@ -1972,6 +1974,21 @@ fn screen_asks_over_sending_page_when_stop_confirm_is_open() {
     // The ended page that took its place is left with B alone.
     let frame = drawn(PageStage::Ended, StopConfirm::Overtaken);
     assert_eq!(texts(&frame), ["Uploading", "WDGWars 12 rows", "B back"]);
+}
+
+#[test]
+fn screen_counts_captures_left_when_exit_confirm_is_up() {
+    for (left, unsent) in [
+        (0, None),
+        (1, Some("1 more capture won't be sent.")),
+        (3, Some("3 more captures won't be sent.")),
+    ] {
+        let frame = screen::draw(&UiState::at(Screen::ConfirmExit { left }), None, &fonts());
+        let mut expected = vec!["Exit now?", "An upload is still sending.", "Exiting cuts it off."];
+        expected.extend(unsent);
+        expected.push("A exit  B back");
+        assert_eq!(texts(&frame), expected);
+    }
 }
 
 #[test]

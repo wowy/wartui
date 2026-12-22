@@ -119,6 +119,49 @@ fn ui_state_quits_when_a_is_pressed_on_exit() {
 }
 
 #[test]
+fn ui_state_exits_unasked_when_no_upload_is_sending() {
+    // An upload over or never started, preparing, or asking.
+    for stage in [PageStage::Ended, PageStage::Working, PageStage::Confirm] {
+        let mut ui = UiState::at(Screen::Home { cursor: HomeItem::Exit });
+        assert_eq!(ui.on_button(Buttons::A, None), Effect::Quit);
+        assert!(ui.exits(stage), "{stage:?}");
+    }
+}
+
+#[test]
+fn ui_state_asks_before_exit_when_upload_is_sending() {
+    let mut ui = UiState::at(Screen::Home { cursor: HomeItem::Exit });
+    let page = |stage| Page { title: String::new(), lines: Vec::new(), stage };
+    // The last capture asks too: it is cut off as any is.
+    for left in [2, 0] {
+        assert_eq!(ui.on_button(Buttons::A, None), Effect::Quit);
+        assert!(!ui.exits(PageStage::Sending { left }));
+        assert_eq!(ui.screen, Screen::ConfirmExit { left });
+        for button in [Buttons::UP, Buttons::DOWN, Buttons::LEFT, Buttons::RIGHT] {
+            assert_eq!(ui.on_button(button, None), Effect::None);
+        }
+        assert_eq!(ui.on_button(Buttons::B, None), Effect::Redraw);
+        assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Exit });
+    }
+
+    assert_eq!(ui.on_button(Buttons::A, None), Effect::Quit);
+    assert!(!ui.exits(PageStage::Sending { left: 2 }));
+    ui.upload_page(page(PageStage::Sending { left: 1 }));
+    assert_eq!(ui.screen, Screen::ConfirmExit { left: 1 });
+    assert_eq!(ui.on_button(Buttons::A, None), Effect::Quit);
+    assert!(ui.exits(PageStage::Sending { left: 1 }), "answered");
+}
+
+#[test]
+fn ui_state_returns_home_saying_how_when_upload_ends_with_exit_confirm_up() {
+    let mut ui = UiState::at(Screen::ConfirmExit { left: 0 });
+    ui.upload_page(Page { title: String::new(), lines: Vec::new(), stage: PageStage::Ended });
+    ui.upload_ended(&[UploadSite::Wigle], &[], None);
+    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Exit });
+    assert_eq!(ui.notice_in(None), Some(("upload: WiGLE failed", Tone::Fault)));
+}
+
+#[test]
 fn ui_state_keeps_home_cursor_in_menu_when_moved_past_either_end() {
     let mut ui = UiState::new();
     press(&mut ui, &[Buttons::UP; 2], None);
@@ -416,6 +459,7 @@ fn ui_state_ignores_power_when_any_screen_is_up() {
         Screen::Returning(Borrow::Bluetooth),
         Screen::Returning(Borrow::Settings),
         Screen::ConfirmStop,
+        Screen::ConfirmExit { left: 2 },
         Screen::Summary(Summary::default()),
         Screen::Refused { why: "no".to_owned() },
     ] {
