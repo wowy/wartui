@@ -2046,6 +2046,12 @@ def uploads(db, ctx):
     for site, at, job, n, through, result in rows:
         print(f"  {site} job {job}  {utc(at)} ({rel(at)})  {n} rows  through observation "
               f"{through} of {total}  result {result}")
+        if result == "failed":
+            flag("WARN", "upload",
+                 f"{site} upload job {job} failed: the site imported nothing, so it is no cutoff "
+                 f"and its {n} rows are still unsent to {site}",
+                 "SELECT * FROM upload")
+            continue
         cutoffs[site] = max(cutoffs.get(site, 0), through)
         # `queued` is the normal result: the site took the file, and wartui does not follow its
         # import. Any other value is printed above and read as a cutoff.

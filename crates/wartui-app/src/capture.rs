@@ -164,7 +164,7 @@ pub struct CaptureRow {
 pub enum Uploads {
     /// The capture could not be opened or queried: another build's schema, or a damaged file.
     Unreadable,
-    /// The newest upload to each site.
+    /// The newest upload each site did not report failed.
     Read {
         /// WDGWars'.
         wdgwars: Option<UploadRecord>,

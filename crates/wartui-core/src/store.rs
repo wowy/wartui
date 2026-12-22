@@ -1201,13 +1201,17 @@ pub fn is_simulated(conn: &Connection) -> rusqlite::Result<bool> {
     conn.query_row("SELECT simulated FROM capture WHERE id = 1", [], |row| row.get(0))
 }
 
-/// The newest upload to `site`, if any.
+/// The newest upload to `site` that is not marked `failed`, if any.
+///
+/// This build writes no `failed`, but a capture of this [`SCHEMA_VERSION`] can hold one, for an
+/// upload whose import the site reported failed. The site has none of its rows, so it is no cutoff.
 ///
 /// # Errors
 /// If the query fails.
 pub fn last_upload(conn: &Connection, site: UploadSite) -> rusqlite::Result<Option<UploadRecord>> {
     conn.query_row(
-        "SELECT job, uploaded_at, rows FROM upload WHERE site = ?1 ORDER BY id DESC LIMIT 1",
+        "SELECT job, uploaded_at, rows FROM upload WHERE site = ?1 AND result IS NOT 'failed' \
+         ORDER BY id DESC LIMIT 1",
         [site.name()],
         |row| {
             Ok(UploadRecord {

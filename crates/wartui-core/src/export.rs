@@ -61,7 +61,7 @@
 //! centimeters, because values derived from NMEA minutes and HDOP, and a phone's altitude, would
 //! otherwise print float noise.
 //!
-//! [`ExportFilter::after_uploads`] leaves out everything the newest upload to one site
+//! [`ExportFilter::after_uploads`] leaves out everything the newest non-failed upload to one site
 //! covered, so a repeat upload to that site sends only what came after. The cutoff is the last
 //! sighting that upload walked, in stored order. Ids follow commit order, so a frame split across
 //! two commits is cut exactly, and a capture still being written loses nothing. The fold restarts
@@ -136,8 +136,8 @@ pub struct ExportFilter {
     /// How long after a window opened a sighting still belongs to it, in seconds. `Some(0)` folds a
     /// network's whole capture into one row. `None` folds nothing: a row per positioned sighting.
     pub recapture_secs: Option<u64>,
-    /// Leave out sightings covered by the newest upload to this site. `None` by default, so
-    /// `export` and `analyze` read the whole capture.
+    /// Leave out sightings covered by the newest non-failed upload to this site. `None` by default,
+    /// so `export` and `analyze` read the whole capture.
     pub after_uploads: Option<UploadSite>,
     /// Leave out sightings stored at or before this id. Given, it overrides [`Self::after_uploads`].
     pub after: Option<i64>,
@@ -640,12 +640,14 @@ fn close(
     Ok(())
 }
 
-/// The id a filter's walk starts after: `?1`, else the highest id an upload to the site named
-/// `?3` covered, else 0, below every stored id. The cutoff is an uncorrelated scalar
+/// The id a filter's walk starts after: `?1`, else the highest id a non-failed upload to the site
+/// named `?3` covered, else 0, below every stored id. The cutoff is an uncorrelated scalar
 /// evaluated once, not per sighting. A macro, so [`SELECT_SIGHTINGS`] and [`BOUNDS`] share it.
+/// [`last_upload`](crate::store::last_upload) says where a `failed` upload comes from.
 macro_rules! after {
     () => {
-        "COALESCE(?1, (SELECT MAX(through_id) FROM upload WHERE site = ?3), 0)"
+        "COALESCE(?1, (SELECT MAX(through_id) FROM upload \
+         WHERE site = ?3 AND result IS NOT 'failed'), 0)"
     };
 }
 
