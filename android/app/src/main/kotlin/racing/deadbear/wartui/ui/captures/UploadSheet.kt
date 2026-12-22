@@ -217,10 +217,10 @@ private fun UploadingPreview() {
                     SiteProgress(
                         Dec06,
                         previewLine("WDGWars"),
-                        previewLine("WDGWars job 4821 queued: its import shows on wdgwars.pl", CoreTone.OK),
+                        previewLine("WDGWars 2/3 sent 18.4 MB, waiting for confirmation"),
                     ),
-                    SiteProgress(Dec06, previewLine("WiGLE"), previewLine("sending part 1 of 2")),
-                    SiteProgress(Dec07, previewLine("WDGWars"), previewLine("waiting", CoreTone.HINT)),
+                    SiteProgress(Dec06, previewLine("WiGLE"), previewLine("WiGLE 1/2 sending 9.2 / 18.4 MB")),
+                    SiteProgress(Dec07, previewLine("WDGWars"), previewLine("WDGWars waiting (9.2 MB)")),
                 ),
             ),
         ),

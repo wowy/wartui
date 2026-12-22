@@ -468,7 +468,7 @@ fn sending_lines(send: &SiteSending) -> Vec<TextLine> {
     match &send.state {
         SendState::Waiting { bytes } => line(words::waiting(site, *bytes), Tone::Text),
         SendState::Starting { parts, bytes } => {
-            line(words::sending(site, 1, *parts, *bytes), Tone::Text)
+            line(words::sending(site, (1, *parts), 0, *bytes), Tone::Text)
         }
         SendState::Going(progress) => line(words::progress(site, progress), Tone::Text),
         SendState::Done(outcome) => words::outcome(site, outcome),
@@ -482,9 +482,9 @@ mod tests {
     use std::path::PathBuf;
 
     use jiff::civil::date;
-    use wartui_app::upload::Missing;
     use wartui_app::upload::batch::Found;
     use wartui_app::upload::testing::{EPOCH_MS, part, prepared};
+    use wartui_app::upload::{Missing, Progress};
     use wartui_core::export::ExportSummary;
 
     use super::*;
@@ -509,6 +509,34 @@ mod tests {
 
     fn hint(text: &str) -> Option<TextLine> {
         Some(TextLine::new(text, Tone::Hint))
+    }
+
+    #[test]
+    fn upload_job_counts_bytes_of_the_capture_going_when_sending() {
+        let send = |name: &str, state| SiteSending {
+            capture: PathBuf::from(name),
+            site: UploadSite::Wigle,
+            state,
+        };
+        let going = |sent| Progress::Sent { n: 1, of: 2, sent, bytes: 18_400_000 };
+        for (state, line) in [
+            (SendState::Starting { parts: 2, bytes: 18_400_000 }, "WiGLE 1/2 sending 0 / 18.4 MB"),
+            (SendState::Going(going(9_200_000)), "WiGLE 1/2 sending 9.2 / 18.4 MB"),
+            (
+                SendState::Going(going(18_400_000)),
+                "WiGLE 1/2 sent 18.4 MB, waiting for confirmation",
+            ),
+        ] {
+            let later = send("b.db", SendState::Waiting { bytes: 9_200_000 });
+            let sends = vec![send("a.db", state), later];
+            let stage = Stage::Sending { all_new: true, sends, failed: Vec::new() };
+            let Some(JobModel::Uploading { progress }) = upload_job(&stage, 2) else {
+                panic!("not uploading")
+            };
+            let lines: Vec<_> = progress.into_iter().map(|site| site.line).collect();
+            let expected = [line, "WiGLE waiting (9.2 MB)"];
+            assert_eq!(lines, expected.map(|line| TextLine::new(line, Tone::Text)));
+        }
     }
 
     #[test]

@@ -478,7 +478,7 @@ captures and API keys leave the phone only as the operator sends them:
 |---|---|
 | SHARE | Android's share sheet: the database or the WiGLE CSV |
 | SAVE TO | Android's file picker: the database or the WiGLE CSV, to a folder the operator picks |
-| UPLOAD, UPLOAD ALL NEW, and UPLOAD on the Scan tab's summary | WDGWars and WiGLE, with the keys in Settings' `api keys`. The upload sheet shows what goes; nothing is sent until its UPLOAD. Test data is never uploaded. |
+| UPLOAD, UPLOAD ALL NEW, and UPLOAD on the Scan tab's summary | WDGWars and WiGLE, with the keys in Settings' `api keys`. The upload sheet shows what goes; nothing is sent until its UPLOAD. It then counts what has been sent to each site, `WDGWars sending 9.2 / 18.4 MB`, and says `waiting for confirmation` until the site answers. Test data is never uploaded. |
 
 ## The map's basemap
 

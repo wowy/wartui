@@ -265,6 +265,29 @@ async fn app_keeps_upload_sheet_when_dismissed_while_sending() {
 }
 
 #[tokio::test]
+async fn app_says_upload_waits_for_confirmation_when_its_file_has_gone() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let _ = dated_capture(&captures_dir(dir.path()), STAMP, two_rows(), false);
+    let (wigle_base, held, wigle) = serve_sequence_held(&[("200 OK", WIGLE_QUEUED)], 0);
+    let app = App::start(deps_with(dir.path(), wigle_only(), endpoints(&wigle_base)));
+    loaded(&app, 1).await;
+    let ticket = confirm(&app, UploadWhich::One(NAME.to_owned())).await;
+    send(&app, CapturesIntent::ConfirmUpload { ticket });
+
+    // The listener has the file whole and answers nothing.
+    let whole = TextLine::new("WiGLE sent 1 kB, waiting for confirmation", Tone::Text);
+    job(&app, |job| matches!(job, JobModel::Uploading { progress } if progress[0].line == whole))
+        .await;
+
+    drop(held.release);
+    let ended = job(&app, |job| matches!(job, JobModel::Uploaded { .. })).await;
+    let outcome = vec![TextLine::new("WiGLE queued 20261122-00017", Tone::Ok)];
+    assert_eq!(ended, JobModel::Uploaded { outcome });
+    wigle.join().expect("the listener");
+    app.shutdown().await;
+}
+
+#[tokio::test]
 async fn app_publishes_upload_refused_when_prepare_is_sent_for_a_test_capture() {
     let dir = tempfile::tempdir().expect("temp dir");
     let _ = dated_capture(&captures_dir(dir.path()), STAMP, two_rows(), true);
