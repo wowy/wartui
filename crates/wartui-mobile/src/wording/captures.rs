@@ -2,8 +2,9 @@
 //!
 //! An upload's lines keep the Pager's words (`crates/wartui-pager/src/wording/upload.rs`), which
 //! keep `wartui upload`'s meaning, so an operator who knows one reads the other. Each line names
-//! its site, so it reads whole wherever a phone puts it. The phone's differ where the phone does:
-//! the keys are set on the Settings tab, and only the simulator makes test data.
+//! its site, so it reads whole in a list of several sites' lines, and [`headed`] takes the name off
+//! a line drawn under the site's own heading. The phone's differ where the phone does: the keys are
+//! set on the Settings tab, and only the simulator makes test data.
 //!
 //! Times are in the phone's system time zone: an upload's date is read as which evening it was.
 //!
@@ -108,6 +109,17 @@ const fn possessive(site: UploadSite) -> &'static str {
     }
 }
 
+/// `line`, one of `site`'s, as it reads under a heading that names the site: without the name it
+/// starts with. Only that one goes, so a site's own words that name it stay whole.
+#[must_use]
+pub fn headed(site: UploadSite, line: TextLine) -> TextLine {
+    let text = &line.text;
+    match text.strip_prefix(possessive(site)).or_else(|| text.strip_prefix(site_name(site))) {
+        Some(rest) => TextLine::new(rest.trim_start_matches([':', ' ']), line.tone),
+        None => line,
+    }
+}
+
 /// What a site called an upload it queued: `job 42` for WDGWars, WiGLE's transaction id as it is.
 #[must_use]
 pub fn upload_name(site: UploadSite, job: &str) -> String {
@@ -121,13 +133,17 @@ pub fn upload_name(site: UploadSite, job: &str) -> String {
 #[must_use]
 pub fn size(bytes: u64) -> String {
     const MB: u64 = 1_000_000;
-    // kB round up, so anything over 999 kB would read `1000 kB`.
-    let kb = bytes.div_ceil(1_000);
-    if kb < 1_000 {
-        return format!("{kb} kB");
+    if in_kb(bytes) {
+        return format!("{} kB", bytes.div_ceil(1_000));
     }
     let mb = format!("{:.1}", bytes as f64 / MB as f64);
     format!("{} MB", mb.strip_suffix(".0").unwrap_or(&mb))
+}
+
+/// Whether [`size`] gives `bytes` in kB. They round up, so anything over 999 kB would read
+/// `1000 kB`.
+fn in_kb(bytes: u64) -> bool {
+    bytes.div_ceil(1_000) < 1_000
 }
 
 /// Unix milliseconds as the phone's local time to the minute, `2026-12-01 14:30`.
@@ -266,14 +282,34 @@ pub fn previous(site: UploadSite, previous: Option<&UploadRecord>, parts: usize)
     line
 }
 
-/// A site's line while part `n` of `of`, a file of `bytes`, goes up: `WDGWars 2/3 sending 18 MB`,
-/// or `WDGWars sending 18 MB` when it is the only one.
+/// A site's line while part `n` of `of`, a file of `bytes`, goes up, `sent` of it gone:
+/// `WDGWars 2/3 sending 9.2 / 18.4 MB`, or `WDGWars sending 9.2 / 18.4 MB` when it is the only one.
+/// With all of it gone the site has yet to answer, which can take a minute, so the line says that
+/// rather than hold a full count.
 #[must_use]
-pub fn sending(site: UploadSite, n: usize, of: usize, bytes: u64) -> String {
+pub fn sending(site: UploadSite, (n, of): (usize, usize), sent: u64, bytes: u64) -> String {
+    let mut line = site_name(site).to_owned();
     if of > 1 {
-        format!("{} {n}/{of} sending {}", site_name(site), size(bytes))
+        let _ = write!(line, " {n}/{of}");
+    }
+    let _ = if sent < bytes {
+        write!(line, " sending {} / {}", sent_of(sent, bytes), size(bytes))
     } else {
-        format!("{} sending {}", site_name(site), size(bytes))
+        write!(line, " sent {}, waiting for confirmation", size(bytes))
+    };
+    line
+}
+
+/// `sent` as a bare figure in the unit [`size`] gives `bytes`, rounded down so it does not read
+/// ahead of what has gone.
+fn sent_of(sent: u64, bytes: u64) -> String {
+    if in_kb(bytes) {
+        return (sent / 1_000).to_string();
+    }
+    let tenths = sent / 100_000;
+    match tenths % 10 {
+        0 => (tenths / 10).to_string(),
+        tenth => format!("{}.{tenth}", tenths / 10),
     }
 }
 
@@ -318,16 +354,15 @@ pub fn upload_ended(failed: &[UploadSite], unsent: &[PathBuf]) -> TextLine {
 /// A site's line while an earlier capture is sent.
 #[must_use]
 pub fn waiting(site: UploadSite, bytes: u64) -> String {
-    format!("{} waits to send {}", site_name(site), size(bytes))
+    format!("{} waiting ({})", site_name(site), size(bytes))
 }
 
-/// `site`'s line while its upload goes: the part being sent, the same however much of it is.
+/// `site`'s line while its upload goes: the part being sent, and how much of it is.
 #[must_use]
 pub fn progress(site: UploadSite, progress: &Progress) -> String {
     match progress {
-        Progress::Part { n, of, bytes } | Progress::Sent { n, of, bytes, .. } => {
-            sending(site, *n, *of, *bytes)
-        }
+        Progress::Part { n, of, bytes } => sending(site, (*n, *of), 0, *bytes),
+        Progress::Sent { n, of, sent, bytes } => sending(site, (*n, *of), *sent, *bytes),
     }
 }
 
@@ -569,6 +604,7 @@ mod tests {
     use wartui_core::export::{ExportSummary, KindStats};
     use wartui_core::store::{StoreError, UploadRecord, UploadSite};
 
+    use super::super::jargon_in;
     use super::*;
 
     /// A stack's words, which no line may show.
@@ -599,13 +635,40 @@ mod tests {
     }
 
     #[test]
-    fn progress_reads_the_same_when_bytes_are_counted() {
-        let part = Progress::Part { n: 2, of: 3, bytes: 18_000_000 };
-        assert_eq!(progress(UploadSite::Wdgwars, &part), "WDGWars 2/3 sending 18 MB");
-        for sent in [9_000_000, 18_000_000] {
-            let sent = Progress::Sent { n: 2, of: 3, sent, bytes: 18_000_000 };
-            assert_eq!(progress(UploadSite::Wdgwars, &sent), progress(UploadSite::Wdgwars, &part));
+    fn progress_counts_bytes_in_the_total_unit_when_a_part_is_sent() {
+        for (sent, bytes, line) in [
+            (0, 18_400_000, "WDGWars sending 0 / 18.4 MB"),
+            (99_999, 18_400_000, "WDGWars sending 0 / 18.4 MB"),
+            (400_000, 18_400_000, "WDGWars sending 0.4 / 18.4 MB"),
+            (9_000_000, 18_400_000, "WDGWars sending 9 / 18.4 MB"),
+            (9_200_000, 18_400_000, "WDGWars sending 9.2 / 18.4 MB"),
+            // Rounded down: a full count is not shown before it is one.
+            (18_399_999, 18_400_000, "WDGWars sending 18.3 / 18.4 MB"),
+            (18_400_000, 18_400_000, "WDGWars sent 18.4 MB, waiting for confirmation"),
+            (999, 55_001, "WDGWars sending 0 / 56 kB"),
+            (55_000, 55_001, "WDGWars sending 55 / 56 kB"),
+            (55_001, 55_001, "WDGWars sent 56 kB, waiting for confirmation"),
+        ] {
+            let said = progress(W, &Progress::Sent { n: 1, of: 1, sent, bytes });
+            assert_eq!(said, line);
+            assert_eq!(jargon_in(&said), None, "{said}");
         }
+    }
+
+    #[test]
+    fn progress_names_the_part_when_split() {
+        let part = Progress::Part { n: 1, of: 2, bytes: 18_000_000 };
+        assert_eq!(progress(G, &part), "WiGLE 1/2 sending 0 / 18 MB");
+        let sent = |sent| Progress::Sent { n: 2, of: 3, sent, bytes: 18_400_000 };
+        assert_eq!(progress(W, &sent(9_200_000)), "WDGWars 2/3 sending 9.2 / 18.4 MB");
+        let whole = "WDGWars 2/3 sent 18.4 MB, waiting for confirmation";
+        assert_eq!(progress(W, &sent(18_400_000)), whole);
+    }
+
+    #[test]
+    fn waiting_gives_the_size_when_an_earlier_capture_is_sent() {
+        assert_eq!(waiting(W, 9_200_000), "WDGWars waiting (9.2 MB)");
+        assert_eq!(jargon_in(&waiting(G, 55_001)), None);
     }
 
     #[test]

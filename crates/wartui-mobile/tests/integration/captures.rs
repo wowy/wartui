@@ -190,7 +190,7 @@ async fn app_sends_to_local_listener_when_upload_is_confirmed() {
     assert_eq!(sites.len(), 1, "{sites:?}");
     assert!(sites[0].ready);
     assert_eq!(sites[0].site.text, "WiGLE");
-    assert_eq!(sites[0].lines[0].text, "WiGLE  2 sightings  no dedup");
+    assert_eq!(sites[0].lines[0].text, "2 sightings  no dedup");
 
     send(&app, CapturesIntent::ConfirmUpload { ticket });
     let JobModel::Uploaded { outcome } =
@@ -260,6 +260,29 @@ async fn app_keeps_upload_sheet_when_dismissed_while_sending() {
     // The sheet shows how it ended, so no notice repeats it.
     let notice = model.notice.map(|notice| notice.line.text);
     assert_ne!(notice.as_deref(), Some(wording::captures::UPLOAD_FINISHED));
+    wigle.join().expect("the listener");
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn app_says_upload_waits_for_confirmation_when_its_file_has_gone() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let _ = dated_capture(&captures_dir(dir.path()), STAMP, two_rows(), false);
+    let (wigle_base, held, wigle) = serve_sequence_held(&[("200 OK", WIGLE_QUEUED)], 0);
+    let app = App::start(deps_with(dir.path(), wigle_only(), endpoints(&wigle_base)));
+    loaded(&app, 1).await;
+    let ticket = confirm(&app, UploadWhich::One(NAME.to_owned())).await;
+    send(&app, CapturesIntent::ConfirmUpload { ticket });
+
+    // The listener has the file whole and answers nothing.
+    let whole = TextLine::new("sent 1 kB, waiting for confirmation", Tone::Text);
+    job(&app, |job| matches!(job, JobModel::Uploading { progress } if progress[0].line == whole))
+        .await;
+
+    drop(held.release);
+    let ended = job(&app, |job| matches!(job, JobModel::Uploaded { .. })).await;
+    let outcome = vec![TextLine::new("WiGLE queued 20261122-00017", Tone::Ok)];
+    assert_eq!(ended, JobModel::Uploaded { outcome });
     wigle.join().expect("the listener");
     app.shutdown().await;
 }

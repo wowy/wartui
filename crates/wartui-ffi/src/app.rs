@@ -1594,7 +1594,8 @@ pub struct SiteSummary {
     pub capture: Option<TextLine>,
     /// The site's name.
     pub site: TextLine,
-    /// Its rows and its last upload when `ready`, else why it is not sent.
+    /// Its rows and its last upload when `ready`, else why it is not sent. `site` heads them, so
+    /// they leave its name out.
     pub lines: Vec<TextLine>,
     /// It goes on the yes.
     pub ready: bool,
@@ -1607,7 +1608,7 @@ pub struct SiteProgress {
     pub capture: Option<TextLine>,
     /// The site's name.
     pub site: TextLine,
-    /// Where its send stands.
+    /// Where its send stands. `site` heads it, so it leaves the name out.
     pub line: TextLine,
 }
 
