@@ -9,7 +9,6 @@ use wartui_proto::plan::channel_info;
 #[cfg(doc)]
 use super::Counters;
 use super::deaf::DeafCycle;
-use super::source::scan_index;
 use super::{ActionBatch, FleetEngine, NodeState, Now};
 use crate::record::{
     BatchGap, Heartbeat, Listen, NodePanic, NodeSeen, Observation, Origin, RawFrame, Record,
@@ -54,6 +53,17 @@ pub(crate) fn advance_since_boot(value: u64, prev: Option<u64>, restarted: bool)
     }
 }
 
+/// The `node` row of the board `src`, seated in `node`'s slot, as its heartbeat at `now` gives it.
+fn node_row(node: &NodeState, src: Mac, capabilities: Capabilities, now: Now) -> Record {
+    Record::Node(NodeSeen {
+        slot: node.slot,
+        mac: src,
+        first_seen_ms: node.first_seen_ms,
+        last_seen_ms: now.unix_ms,
+        capabilities: capabilities.to_string(),
+    })
+}
+
 /// One record a node sent, as the bridge forwarded it.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct FromNode<'a> {
@@ -95,66 +105,44 @@ impl FleetEngine {
                 // A heartbeat of another length still opens with the prefix and the MAC. From a
                 // node on another major or minor that names a node one side must update; from one
                 // on this minor it is a bug, counted like any other mismatch.
-                Err(DecodeError::BadLength { .. }) => match HeartbeatMsg::identity(body) {
+                Err(error @ DecodeError::BadLength { .. }) => match HeartbeatMsg::identity(body) {
                     Ok((caps, mac)) if !caps.version.compat_with_host().drivable() => {
                         self.on_outdated_heartbeat(rx, mac, caps, now, batch);
                     }
-                    _ => self.counters.incompatible += 1,
+                    _ => self.count_decode_error(&error),
                 },
-                Err(_) => self.counters.undecodable += 1,
+                Err(error) => self.count_decode_error(&error),
             },
-            Some(UpType::Sightings) => {
-                // A batch names no node: its slot does. A node on another major or minor may
-                // still hold an assignment from a build that could drive it, and its batches are
-                // not this build's layout even when they parse.
-                if !self.drivable(slot) {
-                    self.counters.incompatible += 1;
-                    return;
-                }
-                match SightingBatch::decode(body) {
-                    Ok(sightings) => self.on_sightings(rx, sightings, now, batch),
-                    Err(DecodeError::BadLength { .. }) => self.counters.incompatible += 1,
-                    Err(_) => self.counters.undecodable += 1,
-                }
-            }
             // A node's update status is the update session's to read, not the engine's.
             Some(UpType::UpdateStatus) => {}
-            Some(UpType::Panic) => {
-                // Read from a node this build drives only, as a batch is: the layout is not in
-                // the bus's frozen core.
-                if !self.drivable(slot) {
-                    self.counters.incompatible += 1;
-                    return;
-                }
-                match PanicMsg::decode(body) {
-                    Ok(panic) => self.on_panic(rx, panic, now, batch),
-                    Err(DecodeError::BadLength { .. }) => self.counters.incompatible += 1,
-                    Err(_) => self.counters.undecodable += 1,
-                }
+            // Read from a node this build drives only: these layouts are not in the bus's frozen
+            // core. The record names no version: its slot's last heartbeat did. A node on another
+            // major or minor may still hold an assignment from a build that could drive it, and
+            // its batches are not this build's layout even when they parse.
+            Some(UpType::Sightings | UpType::Panic | UpType::Listen) if !self.drivable(slot) => {
+                self.counters.incompatible += 1;
             }
-            Some(UpType::Listen) => {
-                // Read from a node this build drives only, as a panic is.
-                if !self.drivable(slot) {
-                    self.counters.incompatible += 1;
-                    return;
-                }
-                match ListenMsg::decode(body) {
-                    // Stored, and judged for a channel the node is deaf on (`deaf.rs`).
-                    Ok(listen) => {
-                        let channels: Vec<_> = listen.iter().collect();
-                        batch.records.push(Record::Listen(Listen {
-                            node_mac: listen.mac,
-                            rx_at_ms: now.unix_ms,
-                            slot,
-                            channels: channels.clone(),
-                        }));
-                        self.judge_hearing(slot, listen.mac, &channels, now, batch);
-                    }
-                    Err(DecodeError::BadLength { .. }) => self.counters.incompatible += 1,
-                    Err(_) => self.counters.undecodable += 1,
-                }
-            }
+            Some(UpType::Sightings) => match SightingBatch::decode(body) {
+                Ok(sightings) => self.on_sightings(rx, sightings, now, batch),
+                Err(error) => self.count_decode_error(&error),
+            },
+            Some(UpType::Panic) => match PanicMsg::decode(body) {
+                Ok(panic) => self.on_panic(rx, panic, now, batch),
+                Err(error) => self.count_decode_error(&error),
+            },
+            Some(UpType::Listen) => match ListenMsg::decode(body) {
+                Ok(listen) => self.on_listen(rx, &listen, now, batch),
+                Err(error) => self.count_decode_error(&error),
+            },
             None => self.counters.undecodable += 1,
+        }
+    }
+
+    /// Count a body that did not decode. A wrong length is a layout this build does not read.
+    fn count_decode_error(&mut self, error: &DecodeError) {
+        match error {
+            DecodeError::BadLength { .. } => self.counters.incompatible += 1,
+            _ => self.counters.undecodable += 1,
         }
     }
 
@@ -205,17 +193,18 @@ impl FleetEngine {
         self.counters.heartbeats += 1;
         // Read before borrowing the node: liveness decides whether its epoch is believed.
         let live = self.reading_live();
-        // So does a live heartbeat reporting no epoch from a node that held the share the P4's
-        // plan still gives its slot: the epoch reset at boot too. A node the P4 stopped or
-        // withdrew reports 0 as well, and the plan says so first: its report is a priority frame,
-        // ahead of the heartbeats that follow it. A plan that has dealt the slot a new share since
-        // is not that node's yet, so its 0 is the stop before the new share lands.
+        // The share the P4's plan gives the slot, read before the borrow too.
         let current = self.share_at(slot).map(|share| share.epoch);
         self.seat(slot, src, now);
         let Some(node) = self.nodes.get_mut(&slot) else { return };
         // A falling counter means the node restarted and forgot its assignment.
         let counter_rebooted = node.counter.is_some_and(|previous| heartbeat.counter < previous);
-        // A share's epoch is never 0, so holding it is holding a real one.
+        // So does a live heartbeat reporting no epoch from a node that held the share the P4's
+        // plan still gives its slot: the epoch reset at boot too. A node the P4 stopped or
+        // withdrew reports 0 as well, and the plan says so first: its report is a priority frame,
+        // ahead of the heartbeats that follow it. A plan that has dealt the slot a new share since
+        // is not that node's yet, so its 0 is the stop before the new share lands. A share's epoch
+        // is never 0, so holding it is holding a real one.
         let epoch_rebooted =
             live && heartbeat.epoch == 0 && current.is_some() && node.held_epoch == current;
         let rebooted = counter_rebooted || epoch_rebooted;
@@ -301,13 +290,7 @@ impl FleetEngine {
             node.vdd_baseline = heartbeat.vdd;
         }
         node.die_temp = heartbeat.die_temp;
-        batch.records.push(Record::Node(NodeSeen {
-            slot,
-            mac: src,
-            first_seen_ms: node.first_seen_ms,
-            last_seen_ms: now.unix_ms,
-            capabilities: heartbeat.capabilities.to_string(),
-        }));
+        batch.records.push(node_row(node, src, heartbeat.capabilities, now));
         batch.records.push(Record::Heartbeat(Heartbeat {
             node_mac: src,
             rx_at_ms: now.unix_ms,
@@ -351,6 +334,25 @@ impl FleetEngine {
             reset_cause,
             message: panic.text.to_owned(),
         }));
+    }
+
+    /// What a node heard on each channel since its last such record: stored, and judged for a
+    /// channel the node is deaf on (`deaf.rs`).
+    fn on_listen(
+        &mut self,
+        rx: &FromNode<'_>,
+        listen: &ListenMsg<'_>,
+        now: Now,
+        batch: &mut ActionBatch,
+    ) {
+        let channels: Vec<_> = listen.iter().collect();
+        batch.records.push(Record::Listen(Listen {
+            node_mac: listen.mac,
+            rx_at_ms: now.unix_ms,
+            slot: rx.slot,
+            channels: channels.clone(),
+        }));
+        self.judge_hearing(rx.slot, listen.mac, &channels, now, batch);
     }
 
     /// Whether the node in `slot` runs firmware this build can drive, as far as its last heartbeat
@@ -405,13 +407,7 @@ impl FleetEngine {
         }
         node.capabilities = Some(capabilities);
         node.heartbeats += 1;
-        batch.records.push(Record::Node(NodeSeen {
-            slot: rx.slot,
-            mac: src,
-            first_seen_ms: node.first_seen_ms,
-            last_seen_ms: now.unix_ms,
-            capabilities: capabilities.to_string(),
-        }));
+        batch.records.push(node_row(node, src, capabilities, now));
     }
 
     /// A batch of sightings, recorded unless it retransmits the batch before it.
@@ -463,23 +459,7 @@ impl FleetEngine {
             RecordKind::Wifi => channel_info(sighting.channel).map(|info| info.center_mhz),
             RecordKind::Ble => None,
         };
-        self.counters.observations += 1;
-        match sighting.kind {
-            RecordKind::Wifi => {
-                self.counters.wifi_observations += 1;
-                self.unique_wifi.insert(&sighting.bssid);
-                self.note_wifi_band(&sighting.bssid, freq_mhz.map(i64::from));
-                // Counted by frequency, as a host source's is. One not in the table counts
-                // nowhere.
-                if let Some(i) = freq_mhz.and_then(scan_index) {
-                    self.wifi_by_channel[i] += 1;
-                }
-            }
-            RecordKind::Ble => {
-                self.counters.ble_observations += 1;
-                self.unique_ble.insert(&sighting.bssid);
-            }
-        }
+        self.count_sighting(sighting.kind, &sighting.bssid, freq_mhz);
         if let Some(node) = self.nodes.get_mut(&slot) {
             node.observations += 1;
         }

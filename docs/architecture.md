@@ -79,7 +79,7 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   deaf on one; `store` keeps each verdict as a `deaf_pair` row and each power-cycle the bridge
   answers as a `power_cycle` row. `wifi_band` shares export's frequency ranges; the engine keeps
   fixed-memory approximate distinct-BSSID estimates per recognized band for each session, counting
-  the sightings the overall estimate counts.
+  the sightings the overall estimate counts (`engine/heard.rs`).
 - **`crates/wartui-app`** — the headless app layer a phone binds to, and the TUI too: `settings`
   (the schema of `wartui.toml` and its rules, the `SettingsStore` seam, `Split`, which keeps the API
   keys in a `SecretStore`, `Settings`, the one path that saves them, with a capture running or none,
