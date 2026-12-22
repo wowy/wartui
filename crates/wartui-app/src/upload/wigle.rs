@@ -26,14 +26,15 @@
 //! reported in WiGLE's own terms and an HTML page is never read as the API's answer.
 
 use std::path::Path;
+use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::Value;
-use ureq::unversioned::multipart::Form;
 
 use crate::http::{
-    Body, SiteError, agent, body, file_part, location, object, quote, reason, site_reason,
+    Body, SAY_EVERY, SiteError, agent, body, location, object, quote, reason, send_file,
+    site_reason,
 };
 
 /// WiGLE's API.
@@ -57,6 +58,8 @@ pub struct Client {
     /// `Basic` and the name and token, encoded.
     authorization: String,
     agent: ureq::Agent,
+    /// How often a submit says how far it is, at most.
+    say_every: Duration,
 }
 
 impl Client {
@@ -64,27 +67,29 @@ impl Client {
     #[must_use]
     pub fn new(base: &str, name: &str, token: &str) -> Self {
         let authorization = format!("Basic {}", STANDARD.encode(format!("{name}:{token}")));
-        Self { base: base.trim_end_matches('/').to_owned(), authorization, agent: agent() }
+        Self {
+            base: base.trim_end_matches('/').to_owned(),
+            authorization,
+            agent: agent(),
+            say_every: SAY_EVERY,
+        }
     }
 
     /// Hand over the file at `path` as `filename` and return the transaction it was queued as.
-    /// The file is streamed, never read whole.
+    /// The file is streamed, never read whole. `sent` hears how many of its bytes are handed over
+    /// so far ([`send_file`]).
     ///
     /// # Errors
     /// [`SiteError`] when WiGLE did not queue it.
-    pub fn submit(&self, path: &Path, filename: &str) -> Result<Queued, SiteError> {
+    pub fn submit(
+        &self,
+        path: &Path,
+        filename: &str,
+        sent: impl FnMut(u64),
+    ) -> Result<Queued, SiteError> {
         let url = self.upload_url();
-        let part = file_part(path, filename).map_err(|error| SiteError::Unsent {
-            url: url.clone(),
-            error: format!("reading {}: {error}", path.display()),
-        })?;
-        let form = Form::new().part("file", part);
-        let response = self
-            .agent
-            .post(&url)
-            .header("Authorization", &self.authorization)
-            .send(form)
-            .map_err(|error| SiteError::Unsent { url, error: error.to_string() })?;
+        let request = self.agent.post(&url).header("Authorization", &self.authorization);
+        let response = send_file(request, &url, (path, filename), self.say_every, sent)?;
         answer(response)
     }
 
@@ -139,9 +144,11 @@ fn parse_upload(text: &str) -> Result<Queued, SiteError> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::{Client, Queued};
     use crate::upload::SiteError;
-    use crate::upload::testing::{header_values, serve_once, serve_once_with};
+    use crate::upload::testing::{header_values, serve_once, serve_once_with, wire_text};
 
     /// `bytes` in a file, as a part is built.
     fn file(bytes: &[u8]) -> tempfile::NamedTempFile {
@@ -167,7 +174,7 @@ mod tests {
     fn wigle_client_sends_basic_auth_and_multipart_file_when_submitting() {
         let (base, server) = serve_once("200 OK", &accepted("null"));
         client(&base)
-            .submit(file(b"gzipped bytes").path(), "wartui-2026-09-30-19-02-11.csv.gz")
+            .submit(file(b"gzipped bytes").path(), "wartui-2026-09-30-19-02-11.csv.gz", |_| {})
             .unwrap();
 
         let request = String::from_utf8_lossy(&server.join().unwrap()).into_owned();
@@ -187,9 +194,48 @@ mod tests {
     }
 
     #[test]
+    fn wigle_client_sends_file_whole_with_its_length_when_submitting() {
+        let (base, server) = serve_once("200 OK", &accepted("null"));
+        client(&base).submit(file(b"gzipped bytes").path(), "x.csv.gz", |_| {}).unwrap();
+        let request = wire_text(&server.join().unwrap());
+        // Every header and byte the site is sent.
+        let expected = format!(
+            "POST /api/v2/file/upload HTTP/1.1\r\n\
+             accept-encoding: gzip\r\n\
+             user-agent: {}\r\n\
+             accept: */*\r\n\
+             host: HOST\r\n\
+             authorization: Basic QUlEZXhhbXBsZW5hbWU6ZXhhbXBsZXRva2VuNzg5\r\n\
+             content-length: 225\r\n\
+             content-type: multipart/form-data; boundary=BOUNDARY\r\n\r\n\
+             --BOUNDARY\r\n\
+             Content-Disposition: form-data; name=\"file\"; filename=\"x.csv.gz\"\r\n\
+             Content-Type: application/gzip\r\n\r\n\
+             gzipped bytes\r\n\
+             --BOUNDARY--\r\n",
+            crate::USER_AGENT
+        );
+        assert_eq!(request, expected);
+    }
+
+    #[test]
+    fn wigle_client_counts_file_up_to_its_size_when_submitting() {
+        let bytes = vec![7; 1_000_000];
+        let (base, server) = serve_once("200 OK", &accepted("null"));
+        let mut client = client(&base);
+        client.say_every = Duration::ZERO;
+        let mut said = Vec::new();
+        client.submit(file(&bytes).path(), "x.csv.gz", |sent| said.push(sent)).unwrap();
+        server.join().unwrap();
+        assert!(said.len() > 2 && said.is_sorted_by(|a, b| a < b), "{said:?}");
+        // The file's bytes alone, none of the form's.
+        assert_eq!(said.last(), Some(&1_000_000));
+    }
+
+    #[test]
     fn wigle_client_sends_user_agent_when_submitting() {
         let (base, server) = serve_once("200 OK", &accepted("null"));
-        client(&base).submit(file(b"gzipped bytes").path(), "x.csv.gz").unwrap();
+        client(&base).submit(file(b"gzipped bytes").path(), "x.csv.gz", |_| {}).unwrap();
 
         let request = String::from_utf8_lossy(&server.join().unwrap()).into_owned();
         let expected = [concat!("wartui/", env!("CARGO_PKG_VERSION"))];
@@ -199,7 +245,7 @@ mod tests {
     #[test]
     fn wigle_client_returns_transaction_when_upload_accepted() {
         let (base, server) = serve_once("200 OK", &accepted(r#""  ""#));
-        let queued = client(&base).submit(file(b"bytes").path(), "x.csv.gz").unwrap();
+        let queued = client(&base).submit(file(b"bytes").path(), "x.csv.gz", |_| {}).unwrap();
         // An empty warning is no warning.
         assert_eq!(queued, Queued { trans_id: "20261122-00017".to_owned(), warning: None });
         server.join().unwrap();
@@ -208,7 +254,7 @@ mod tests {
     #[test]
     fn wigle_client_returns_warning_when_upload_accepted_with_one() {
         let (base, server) = serve_once("200 OK", &accepted(r#""duplicate file""#));
-        let queued = client(&base).submit(file(b"bytes").path(), "x.csv.gz").unwrap();
+        let queued = client(&base).submit(file(b"bytes").path(), "x.csv.gz", |_| {}).unwrap();
         assert_eq!(queued.warning.as_deref(), Some("duplicate file"));
         server.join().unwrap();
     }
@@ -217,7 +263,7 @@ mod tests {
     fn wigle_client_reports_no_transaction_when_accepted_answer_names_none() {
         let answer = r#"{"success":true,"results":{"transids":[]}}"#;
         let (base, server) = serve_once("200 OK", answer);
-        let error = client(&base).submit(file(b"bytes").path(), "x.csv.gz").unwrap_err();
+        let error = client(&base).submit(file(b"bytes").path(), "x.csv.gz", |_| {}).unwrap_err();
         assert_eq!(error, SiteError::Unnamed { quoted: answer.to_owned() });
         server.join().unwrap();
     }
@@ -226,7 +272,7 @@ mod tests {
     fn wigle_client_reports_refusal_when_answer_says_no_success() {
         let (base, server) =
             serve_once("200 OK", r#"{"success":false,"message":"file too small"}"#);
-        let error = client(&base).submit(file(b"bytes").path(), "x.csv.gz").unwrap_err();
+        let error = client(&base).submit(file(b"bytes").path(), "x.csv.gz", |_| {}).unwrap_err();
         assert_eq!(error, SiteError::Refused { reason: "file too small".to_owned() });
         server.join().unwrap();
     }
@@ -234,7 +280,7 @@ mod tests {
     #[test]
     fn wigle_client_reports_not_text_when_accepted_answer_is_not_utf8() {
         let (base, server) = serve_once_with("200 OK", "", b"\xff\xfe");
-        let error = client(&base).submit(file(b"bytes").path(), "x.csv.gz").unwrap_err();
+        let error = client(&base).submit(file(b"bytes").path(), "x.csv.gz", |_| {}).unwrap_err();
         assert_eq!(error, SiteError::NotText);
         server.join().unwrap();
     }
@@ -242,13 +288,13 @@ mod tests {
     #[test]
     fn wigle_client_reports_credentials_rejected_when_server_returns_401() {
         let (base, server) = serve_once("401 Unauthorized", "");
-        let error = client(&base).submit(file(b"bytes").path(), "x.csv.gz").unwrap_err();
+        let error = client(&base).submit(file(b"bytes").path(), "x.csv.gz", |_| {}).unwrap_err();
         assert_eq!(error, SiteError::CredentialsRejected { reason: None });
         server.join().unwrap();
 
         let (base, server) =
             serve_once("401 Unauthorized", r#"{"success":false,"message":"bad token"}"#);
-        let error = client(&base).submit(file(b"bytes").path(), "x.csv.gz").unwrap_err();
+        let error = client(&base).submit(file(b"bytes").path(), "x.csv.gz", |_| {}).unwrap_err();
         assert_eq!(error, SiteError::CredentialsRejected { reason: Some("bad token".to_owned()) });
         server.join().unwrap();
     }
@@ -259,7 +305,7 @@ mod tests {
             "429 Too Many Requests",
             r#"{"success":false,"message":"Too many uploads today"}"#,
         );
-        let error = client(&base).submit(file(b"bytes").path(), "x.csv.gz").unwrap_err();
+        let error = client(&base).submit(file(b"bytes").path(), "x.csv.gz", |_| {}).unwrap_err();
         assert_eq!(
             error,
             SiteError::TooManyUploads { reason: Some("Too many uploads today".to_owned()) }
@@ -272,7 +318,7 @@ mod tests {
         // What WiGLE answers for a path it does not route.
         let (base, server) =
             serve_once("404 Not Found", r#"{"code":404,"message":"HTTP 404 Not Found"}"#);
-        let error = client(&base).submit(file(b"bytes").path(), "x.csv.gz").unwrap_err();
+        let error = client(&base).submit(file(b"bytes").path(), "x.csv.gz", |_| {}).unwrap_err();
         assert_eq!(
             error,
             SiteError::Status { code: 404, said: Some("HTTP 404 Not Found".to_owned()) }
@@ -283,7 +329,7 @@ mod tests {
     #[test]
     fn wigle_client_reports_redirect_when_submit_redirects() {
         let (base, server) = serve_once_with("302 Found", "Location: /elsewhere\r\n", b"");
-        let error = client(&base).submit(file(b"bytes").path(), "x.csv.gz").unwrap_err();
+        let error = client(&base).submit(file(b"bytes").path(), "x.csv.gz", |_| {}).unwrap_err();
         assert_eq!(error, SiteError::Redirected { location: Some("/elsewhere".to_owned()) });
         // `serve_once` panics, failing the join, if the redirect was followed.
         server.join().unwrap();
@@ -293,7 +339,7 @@ mod tests {
     fn wigle_client_quotes_answer_when_server_returns_unexpected_status() {
         let (base, server) =
             serve_once("400 Bad Request", r#"{"success":false,"message":"filename required"}"#);
-        let error = client(&base).submit(file(b"bytes").path(), "x.csv.gz").unwrap_err();
+        let error = client(&base).submit(file(b"bytes").path(), "x.csv.gz", |_| {}).unwrap_err();
         assert_eq!(
             error,
             SiteError::Status { code: 400, said: Some("filename required".to_owned()) }
@@ -301,7 +347,7 @@ mod tests {
         server.join().unwrap();
 
         let (base, server) = serve_once("500 Internal Server Error", "it broke");
-        let error = client(&base).submit(file(b"bytes").path(), "x.csv.gz").unwrap_err();
+        let error = client(&base).submit(file(b"bytes").path(), "x.csv.gz", |_| {}).unwrap_err();
         assert_eq!(error, SiteError::Status { code: 500, said: Some("it broke".to_owned()) });
         server.join().unwrap();
     }

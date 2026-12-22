@@ -192,10 +192,20 @@ fn report_part(site: UploadSite, outcome: &PartOutcome, db: &Path) {
 
 /// A `say` for [`upload`] to `site` that prints each part of a split as it goes.
 fn on_stderr(site: UploadSite) -> impl FnMut(Progress) {
-    move |Progress::Part { n, of, bytes }| {
-        if of > 1 {
-            eprintln!("{} upload {n} of {of}: sending {}", site.label(), size(bytes));
+    move |progress| {
+        if let Some(line) = part_line(site, &progress) {
+            eprintln!("{line}");
         }
+    }
+}
+
+/// The line for `progress` of an upload to `site`: each part of a split as it starts.
+fn part_line(site: UploadSite, progress: &Progress) -> Option<String> {
+    match progress {
+        Progress::Part { n, of, bytes } if *of > 1 => {
+            Some(format!("{} upload {n} of {of}: sending {}", site.label(), size(*bytes)))
+        }
+        Progress::Part { .. } | Progress::Sent { .. } => None,
     }
 }
 
@@ -230,7 +240,17 @@ fn confirm(sites: &str) -> Result<bool> {
 mod tests {
     use clap::Parser;
 
-    use super::To;
+    use super::{Progress, To, UploadSite, part_line};
+
+    #[test]
+    fn upload_prints_one_line_a_part_when_a_split_is_sent() {
+        let part = |of| Progress::Part { n: 2, of, bytes: 18_000_000 };
+        let line = part_line(UploadSite::Wdgwars, &part(3));
+        assert_eq!(line.as_deref(), Some("WDGWars upload 2 of 3: sending 18.0 MB"));
+        assert_eq!(part_line(UploadSite::Wdgwars, &part(1)), None);
+        let sent = Progress::Sent { n: 2, of: 3, sent: 9_000_000, bytes: 18_000_000 };
+        assert_eq!(part_line(UploadSite::Wdgwars, &sent), None);
+    }
 
     #[test]
     fn upload_args_take_to_when_site_named() {

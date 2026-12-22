@@ -733,6 +733,7 @@ fn send(
     part: &Built,
     conn: &Connection,
     endpoints: &Endpoints,
+    sent: impl FnMut(u64),
 ) -> Result<PartOutcome, SendError> {
     let site = credentials.site();
     let filename = sent_name(part.path(), site);
@@ -742,7 +743,7 @@ fn send(
     match credentials {
         Credentials::Wdgwars { key } => {
             let client = wdgwars::Client::new(&endpoints.wdgwars, key.clone());
-            let id = client.submit(part.path(), &filename).map_err(|error| {
+            let id = client.submit(part.path(), &filename, sent).map_err(|error| {
                 unsent(site, &client.upload_url(), &error);
                 SendError::Site(error)
             })?;
@@ -755,7 +756,7 @@ fn send(
         }
         Credentials::Wigle { name, token } => {
             let client = wigle::Client::new(&endpoints.wigle, name, token);
-            let queued = client.submit(part.path(), &filename).map_err(|error| {
+            let queued = client.submit(part.path(), &filename, sent).map_err(|error| {
                 unsent(site, &client.upload_url(), &error);
                 SendError::Site(error)
             })?;
@@ -799,6 +800,10 @@ fn status(error: &SiteError) -> Option<u16> {
 pub enum Progress {
     /// Part `n` of `of`, a file of `bytes`, is being sent. Before each part.
     Part { n: usize, of: usize, bytes: u64 },
+    /// `sent` of that file's `bytes` have been handed to the connection, at most about twice a
+    /// second. At `bytes` the site has yet to answer. The site has confirmed none of them, and the
+    /// connection's buffers may still hold the last.
+    Sent { n: usize, of: usize, sent: u64, bytes: u64 },
 }
 
 /// How one part's send ended.
@@ -859,9 +864,9 @@ impl Outcome {
 
 /// Check the consent, open `db` for writing, then send each of `prepared`'s parts in turn to its
 /// site at `endpoints`, recording each the site queued as `queued`. Each part goes only once the
-/// one before it stands. Reports each part through `say`. Blocks until the last part has been
-/// queued or refused. Each part's file is removed once it is sent, and the parts left unsent are
-/// removed with it, then their directory.
+/// one before it stands. Reports each part through `say`, and how far it is. Blocks until the last
+/// part has been queued or refused. Each part's file is removed once it is sent, and the parts left
+/// unsent are removed with it, then their directory.
 pub fn upload(
     prepared: Prepared,
     consent: Consent,
@@ -884,9 +889,12 @@ pub fn upload(
     let Prepared { credentials, parts, dir, .. } = prepared;
     let mut attempted = Vec::with_capacity(of);
     for (n, part) in (1..).zip(parts) {
-        say(Progress::Part { n, of, bytes: part.file_bytes() });
-        let outcome =
-            send(&credentials, &part, &conn, endpoints).unwrap_or_else(PartOutcome::SendFailed);
+        let bytes = part.file_bytes();
+        say(Progress::Part { n, of, bytes });
+        let outcome = send(&credentials, &part, &conn, endpoints, |sent| {
+            say(Progress::Sent { n, of, sent, bytes });
+        })
+        .unwrap_or_else(PartOutcome::SendFailed);
         // Its file goes now; a part not sent goes when the loop ends.
         drop(part);
         let stands = outcome.stands();
@@ -1372,6 +1380,7 @@ mod tests {
         let prepared = ready_capped(&keyed(), &db, parts.path(), SMALL_CAP);
         let of = prepared.parts().len();
         assert!(of > 2, "{of}");
+        let sizes: Vec<u64> = prepared.parts().iter().map(|part| part.file_bytes()).collect();
         let queued = queued_jobs(of);
         let answers: Vec<_> = queued.iter().map(|body| ("202 Accepted", body.as_str())).collect();
         // The server refuses any request past the last part's, failing the join.
@@ -1386,8 +1395,14 @@ mod tests {
         }
         let names: Vec<String> = (1..=of).map(|n| format!("wartui-{n}.csv.gz")).collect();
         assert_eq!(sent_files(&requests), names);
-        let parts_said: Vec<usize> = said.iter().map(|Progress::Part { n, .. }| *n).collect();
-        assert_eq!(parts_said, (1..=of).collect::<Vec<_>>());
+        // Each part starts, and its count ends at its own file's size.
+        let expected: Vec<_> = (1..)
+            .zip(sizes)
+            .flat_map(|(n, bytes)| {
+                [Progress::Part { n, of, bytes }, Progress::Sent { n, of, sent: bytes, bytes }]
+            })
+            .collect();
+        assert_eq!(said, expected);
         assert_eq!((outcome.parts, outcome.sent(), outcome.attempted.len()), (of, of, of));
         assert!(!outcome.failed(), "{outcome:?}");
         let jobs: Vec<u64> = outcome
@@ -1764,7 +1779,8 @@ mod tests {
             panic!("{outcome:?}")
         };
         assert!(!outcome.failed());
-        assert_eq!(said, [Progress::Part { n: 1, of: 1, bytes }]);
+        let whole = Progress::Sent { n: 1, of: 1, sent: bytes, bytes };
+        assert_eq!(said, [Progress::Part { n: 1, of: 1, bytes }, whole]);
         assert_eq!(results(&db), [Some("queued".to_owned())]);
 
         // Everything went, so a repeat has nothing to send, and the record names the job.
@@ -1780,6 +1796,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = many(dir.path(), 1);
         let prepared = prepare_one(&wigle_only(), &db, false).ready();
+        let bytes = prepared.file_bytes();
 
         let (base, server) = serve_once("200 OK", WIGLE_QUEUED);
         let (sent, said) = send_now(prepared, &db, &endpoints(NOWHERE, &base));
@@ -1788,7 +1805,8 @@ mod tests {
             panic!("not a recorded WiGLE transaction: {sent:?}")
         };
         assert_eq!(queued.trans_id, "20261122-00017");
-        assert!(matches!(said.as_slice(), [Progress::Part { n: 1, of: 1, .. }]), "{said:?}");
+        assert_eq!(said.first(), Some(&Progress::Part { n: 1, of: 1, bytes }));
+        assert_eq!(said.last(), Some(&Progress::Sent { n: 1, of: 1, sent: bytes, bytes }));
 
         let conn = open_readonly(&db).unwrap();
         let (site, job, result): (String, String, Option<String>) = conn

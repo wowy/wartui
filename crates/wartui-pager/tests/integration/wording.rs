@@ -501,6 +501,8 @@ fn screens_never_say_jargon_when_drawn_with_their_hints() {
             Screen::Gps,
             Screen::Faults { scroll: 0 },
             Screen::ConfirmStop,
+            Screen::ConfirmExit { left: 0 },
+            Screen::ConfirmExit { left: 3 },
             Screen::Map(Box::new(MapScreen::live(None))),
             Screen::ReadingCaptures { cursor: 0, ticket: 1, said: None },
         ];
@@ -1185,6 +1187,40 @@ fn receiver_wording_says_unreadable_alone_when_the_receiver_fails_in_os_words() 
 #[test]
 fn upload_wording_is_plain_when_it_is_a_notice() {
     for line in [wording::UPLOAD_FINISHED, wording::NOT_UPLOADED, wording::UPLOAD_BUSY] {
+        assert_plain(line);
+    }
+}
+
+#[test]
+fn upload_wording_is_plain_when_it_asks_to_stop() {
+    for line in [
+        wording::STOPPING,
+        wording::SENDING_STOP_HINT,
+        wording::SENDING_HINT,
+        wording::STOP_HINT,
+        wording::BACK_HINT,
+        wording::STOP_TITLE,
+        wording::STOP_FINISHES,
+    ] {
+        assert_plain(line);
+    }
+    for (left, line) in [(1, "1 capture won't be sent."), (3, "3 captures won't be sent.")] {
+        assert_eq!(wording::stop_leaves(left), line);
+        assert_plain(line);
+    }
+}
+
+#[test]
+fn upload_wording_is_plain_when_it_asks_to_exit() {
+    for line in
+        [wording::EXIT_TITLE, wording::EXIT_SENDING, wording::EXIT_CUTS_OFF, wording::EXIT_HINT]
+    {
+        assert_plain(line);
+    }
+    for (left, line) in
+        [(1, "1 more capture won't be sent."), (3, "3 more captures won't be sent.")]
+    {
+        assert_eq!(wording::exit_leaves(left), line);
         assert_plain(line);
     }
 }

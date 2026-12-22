@@ -31,8 +31,9 @@ use wartui_pager::streets::Streets;
 use wartui_pager::territory::Overlay;
 use wartui_pager::ui::{
     Back, Borrow, CAPTURES_DELETE_BOTH, CAPTURES_DELETE_DBS, CAPTURES_DELETE_EXPORTS,
-    CAPTURES_FIRST, Deleting, HomeItem, MapScreen, OWN_ROWS, PAGE_ROWS, Page, PageStage, PairEnd,
-    PairPage, ROWS, Screen, SettingsRow, Tone, UiState, home_items,
+    CAPTURES_FIRST, Deleting, HomeItem, MENU_UPLOAD, MapScreen, OWN_ROWS, PAGE_ROWS, Page,
+    PageStage, PairEnd, PairPage, ROWS, Screen, SettingsRow, StopConfirm, Tone, UiState,
+    home_items,
 };
 use wartui_pager::wording;
 use wartui_proto::bus::{NodeBoard, Slot};
@@ -210,8 +211,13 @@ fn longest_page(stage: PageStage) -> Page {
     Page { title: "Upload finished".to_owned(), lines, stage }
 }
 
-const STAGES: [PageStage; 4] =
-    [PageStage::Working, PageStage::Confirm, PageStage::Sending, PageStage::Ended];
+const STAGES: [PageStage; 5] = [
+    PageStage::Working,
+    PageStage::Confirm,
+    PageStage::Sending { left: 0 },
+    PageStage::Sending { left: 3 },
+    PageStage::Ended,
+];
 
 /// A pairing of more steps than fit, the last ones at their longest, ended in a failure.
 fn long_pairing(again: bool) -> PairPage {
@@ -295,6 +301,8 @@ fn screens(view: &View) -> Vec<Screen> {
         Screen::Faults { scroll: 0 },
         Screen::Faults { scroll: usize::MAX },
         Screen::ConfirmStop,
+        Screen::ConfirmExit { left: 0 },
+        Screen::ConfirmExit { left: usize::MAX },
         Screen::Stopping,
         Screen::StoppingUpload,
         Screen::ReadingCaptures { cursor: 0, ticket: 1, said: Some(common::LONG_REASON.repeat(4)) },
@@ -319,8 +327,10 @@ fn screens(view: &View) -> Vec<Screen> {
     screens.extend(summaries().into_iter().map(Screen::Summary));
     for stage in STAGES {
         for scroll in [0, 3, usize::MAX] {
-            let back = Back::Captures { list: capture_rows(2), cursor: 1 };
-            screens.push(Screen::Upload { page: longest_page(stage), scroll, back });
+            for stop in [StopConfirm::Closed, StopConfirm::Open, StopConfirm::Overtaken] {
+                let back = Back::Captures { list: capture_rows(2), cursor: 1 };
+                screens.push(Screen::Upload { page: longest_page(stage), scroll, back, stop });
+            }
         }
     }
     screens.extend(view.nodes.iter().map(|node| Screen::Node { index: node.slot.index }));
@@ -901,6 +911,22 @@ fn screen_shows_items_and_cursor_when_menu_is_up() {
                 assert!(shown.contains(&item), "{item} in {shown:?}");
             }
         }
+    }
+}
+
+#[test]
+fn screen_keeps_every_menu_item_and_figure_when_one_line_notice_is_up() {
+    for view in [view(&fleet_of(14, NodeBoard::Carrier14)), view(&with_sources())] {
+        let menu = Screen::Menu { cursor: MENU_UPLOAD };
+        let without = drawn(menu.clone(), &view);
+        let mut ui = UiState::at(menu);
+        ui.say(wording::UPLOAD_BUSY.to_owned(), Some(view.now_ms));
+        let with = screen::draw(&ui, Some(&view), &fonts());
+        // Only the hint gives way.
+        let mut expected = texts(&without);
+        expected.retain(|text| *text != "B back to nodes");
+        expected.push(wording::UPLOAD_BUSY);
+        assert_eq!(texts(&with), expected);
     }
 }
 
@@ -1907,7 +1933,12 @@ fn upload_page(stage: PageStage) -> Frame {
         lines: vec![("WDGWars 12 rows".to_owned(), Tone::Ok)],
         stage,
     };
-    let ui = UiState::at(Screen::Upload { page, scroll: 0, back: Back::Menu });
+    let ui = UiState::at(Screen::Upload {
+        page,
+        scroll: 0,
+        back: Back::Menu,
+        stop: StopConfirm::Closed,
+    });
     screen::draw(&ui, None, &fonts())
 }
 
@@ -1916,12 +1947,47 @@ fn screen_shows_upload_hint_when_confirm_is_up() {
     for (stage, hint) in [
         (PageStage::Working, "B cancel"),
         (PageStage::Confirm, "A upload  B cancel"),
-        (PageStage::Sending, "B back, stop after this capture"),
+        (PageStage::Sending { left: 0 }, "B back (upload continues in the background)"),
+        (PageStage::Sending { left: 1 }, "A stop  B back (upload continues in the background)"),
         (PageStage::Ended, "A or B back"),
     ] {
         let frame = upload_page(stage);
         assert!(texts(&frame).contains(&hint), "{hint} in {:?}", texts(&frame));
         assert!(texts(&frame).contains(&"WDGWars 12 rows"), "{:?}", texts(&frame));
+    }
+}
+
+#[test]
+fn screen_asks_over_sending_page_when_stop_confirm_is_open() {
+    let drawn = |stage, stop| {
+        let lines = vec![("WDGWars 12 rows".to_owned(), Tone::Ok)];
+        let page = Page { title: "Uploading".to_owned(), lines, stage };
+        let up = Screen::Upload { page, scroll: 0, back: Back::Menu, stop };
+        screen::draw(&UiState::at(up), None, &fonts())
+    };
+    for (left, unsent) in [(1, "1 capture won't be sent."), (3, "3 captures won't be sent.")] {
+        let frame = drawn(PageStage::Sending { left }, StopConfirm::Open);
+        let expected =
+            ["Stop uploading?", "The capture being sent will finish.", unsent, "A stop  B back"];
+        assert_eq!(texts(&frame), expected);
+    }
+    // The ended page that took its place is left with B alone.
+    let frame = drawn(PageStage::Ended, StopConfirm::Overtaken);
+    assert_eq!(texts(&frame), ["Uploading", "WDGWars 12 rows", "B back"]);
+}
+
+#[test]
+fn screen_counts_captures_left_when_exit_confirm_is_up() {
+    for (left, unsent) in [
+        (0, None),
+        (1, Some("1 more capture won't be sent.")),
+        (3, Some("3 more captures won't be sent.")),
+    ] {
+        let frame = screen::draw(&UiState::at(Screen::ConfirmExit { left }), None, &fonts());
+        let mut expected = vec!["Exit now?", "An upload is still sending.", "Exiting cuts it off."];
+        expected.extend(unsent);
+        expected.push("A exit  B back");
+        assert_eq!(texts(&frame), expected);
     }
 }
 
@@ -1943,7 +2009,12 @@ fn screen_wraps_long_page_line_when_it_is_wider_than_screen() {
         lines: vec![(long.to_owned(), Tone::Fault)],
         stage: PageStage::Ended,
     };
-    let ui = UiState::at(Screen::Upload { page, scroll: 0, back: Back::Menu });
+    let ui = UiState::at(Screen::Upload {
+        page,
+        scroll: 0,
+        back: Back::Menu,
+        stop: StopConfirm::Closed,
+    });
     let shown = texts(&screen::draw(&ui, None, &fonts())).join(" ");
     for word in long.split(' ') {
         assert!(shown.split(' ').any(|w| w == word), "{word} in {shown}");
@@ -1955,7 +2026,12 @@ fn screen_wraps_long_page_line_when_it_is_wider_than_screen() {
 fn screen_shows_lines_from_scroll_when_page_is_scrolled() {
     let lines = ["first", "second", "third"].map(|text| (text.to_owned(), Tone::Text)).to_vec();
     let page = Page { title: "Upload".to_owned(), lines, stage: PageStage::Ended };
-    let ui = UiState::at(Screen::Upload { page, scroll: 1, back: Back::Menu });
+    let ui = UiState::at(Screen::Upload {
+        page,
+        scroll: 1,
+        back: Back::Menu,
+        stop: StopConfirm::Closed,
+    });
     let frame = screen::draw(&ui, None, &fonts());
     assert!(!texts(&frame).contains(&"first"), "{:?}", texts(&frame));
     assert!(texts(&frame).contains(&"second"), "{:?}", texts(&frame));
@@ -2195,13 +2271,17 @@ fn screen_shows_captures_item_when_home_is_up() {
 
 #[test]
 fn screen_keeps_captures_hint_when_notice_is_shown() {
-    let mut ui = UiState::at(Screen::Captures { list: capture_rows(20), cursor: 20 });
-    ui.say("not uploaded".to_owned(), None);
-    let shown = texts(&screen::draw(&ui, None, &fonts())).join("\n");
-    assert!(
-        shown.contains("not uploaded") && shown.contains("up/down move  A pick  B home"),
-        "{shown}"
-    );
+    for (cursor, notice) in [(20, wording::NOT_UPLOADED), (0, wording::UPLOAD_BUSY)] {
+        let mut ui = UiState::at(Screen::Captures { list: capture_rows(20), cursor });
+        ui.say(notice.to_owned(), None);
+        let frame = screen::draw(&ui, None, &fonts());
+        let shown = texts(&frame);
+        // Each a line of its own, whole.
+        assert!(
+            shown.contains(&notice) && shown.contains(&"up/down move  A pick  B home"),
+            "{shown:?}"
+        );
+    }
 }
 
 #[test]
@@ -2215,7 +2295,12 @@ fn screen_indents_last_upload_under_its_site_when_confirm_is_up() {
         ],
         stage: PageStage::Confirm,
     };
-    let ui = UiState::at(Screen::Upload { page, scroll: 0, back: Back::Menu });
+    let ui = UiState::at(Screen::Upload {
+        page,
+        scroll: 0,
+        back: Back::Menu,
+        stop: StopConfirm::Closed,
+    });
     let frame = screen::draw(&ui, None, &fonts());
     let x_of = |needle: &str| {
         frame.items.iter().find_map(|item| match item {
@@ -2233,7 +2318,12 @@ fn screen_shows_place_only_when_page_lines_overflow() {
     assert!(!fits.contains(" of "), "{fits}");
     let lines = (0..30).map(|i| (format!("line {i}"), Tone::Text)).collect();
     let page = Page { title: "Upload".to_owned(), lines, stage: PageStage::Ended };
-    let ui = UiState::at(Screen::Upload { page, scroll: 0, back: Back::Menu });
+    let ui = UiState::at(Screen::Upload {
+        page,
+        scroll: 0,
+        back: Back::Menu,
+        stop: StopConfirm::Closed,
+    });
     let over = texts(&screen::draw(&ui, None, &fonts())).join(" ");
     assert!(over.contains("1 of 30"), "{over}");
 }
@@ -2339,10 +2429,14 @@ fn screen_draws_whole_warning_in_warning_color_when_every_export_is_deleted() {
 
 #[test]
 fn screen_shows_notice_above_hint_when_actions_are_up() {
-    let mut ui = UiState::at(Screen::CaptureActions { list: capture_rows(3), at: 0, cursor: 2 });
-    ui.say(wording::NOT_DELETED.to_owned(), None);
-    let shown = texts(&screen::draw(&ui, None, &fonts())).join("\n");
-    assert!(shown.contains(wording::NOT_DELETED) && shown.contains("A pick  B back"), "{shown}");
+    for (cursor, notice) in [(2, wording::NOT_DELETED), (0, wording::UPLOAD_BUSY)] {
+        let mut ui = UiState::at(Screen::CaptureActions { list: capture_rows(3), at: 0, cursor });
+        ui.say(notice.to_owned(), None);
+        let frame = screen::draw(&ui, None, &fonts());
+        let shown = texts(&frame);
+        // Each a line of its own, whole.
+        assert!(shown.contains(&notice) && shown.contains(&"A pick  B back"), "{shown:?}");
+    }
 }
 
 /// The live map on the drive's end at `zoom`, its camera moved by `pans`.

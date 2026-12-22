@@ -48,6 +48,29 @@ pub const CONFIRM_TITLE: &str = "Upload?";
 pub const CONFIRM_ALL_NEW_TITLE: &str = "Upload all new?";
 /// The title while the upload is sent.
 pub const SENDING_TITLE: &str = "Uploading";
+/// The sending page's first line once a stop is asked.
+pub const STOPPING: &str = "stopping after this capture";
+/// The sending page's hint while A stops the upload. Leaving the page stops nothing, and says so.
+pub const SENDING_STOP_HINT: &str = "A stop  B back (upload continues in the background)";
+/// The sending page's hint while A does nothing. True once a stop is asked too: the capture being
+/// sent goes on.
+pub const SENDING_HINT: &str = "B back (upload continues in the background)";
+/// The stop confirm's hint.
+pub const STOP_HINT: &str = "A stop  B back";
+/// The ended page's hint while A does nothing.
+pub const BACK_HINT: &str = "B back";
+/// The stop confirm's title.
+pub const STOP_TITLE: &str = "Stop uploading?";
+/// The stop confirm's first line. A site's queue cannot be taken back, so that capture finishes.
+pub const STOP_FINISHES: &str = "The capture being sent will finish.";
+/// The exit confirm's title, an upload sending.
+pub const EXIT_TITLE: &str = "Exit now?";
+/// The exit confirm's first line.
+pub const EXIT_SENDING: &str = "An upload is still sending.";
+/// The exit confirm's second line.
+pub const EXIT_CUTS_OFF: &str = "Exiting cuts it off.";
+/// The exit confirm's hint.
+pub const EXIT_HINT: &str = "A exit  B back";
 /// The title once every send has ended, however it ended.
 pub const SENT_TITLE: &str = "Upload finished";
 /// "Upload all new" with no capture in the loot.
@@ -68,9 +91,10 @@ pub const EXPORT_STOPPED: &str = "the export stopped unexpectedly";
 pub const UPLOAD_FINISHED: &str = "upload finished";
 /// The notice when B leaves an upload's confirm.
 pub const NOT_UPLOADED: &str = "not uploaded";
-/// The notice when A on the Summary finds an upload under way, which can be an earlier one of the
-/// same capture.
-pub const UPLOAD_BUSY: &str = "another upload is still sending; press A once it ends";
+/// The notice when an upload is asked while one is under way, which can be an earlier one of the
+/// same capture. A while it is up shows that one. The capture menu shows the running capture's own
+/// at once.
+pub const UPLOAD_BUSY: &str = "another upload is in progress; press A again to see it";
 /// The line when the thread preparing an upload ended without a result.
 pub const PREPARE_STOPPED: &str = "preparing stopped unexpectedly";
 /// The line when the thread sending an upload ended before every site said its outcome.
@@ -125,13 +149,17 @@ pub fn upload_name(site: UploadSite, job: &str) -> String {
 #[must_use]
 pub fn size(bytes: u64) -> String {
     const MB: u64 = 1_000_000;
-    // kB round up, so anything over 999 kB would read `1000 kB`.
-    let kb = bytes.div_ceil(1_000);
-    if kb < 1_000 {
-        return format!("{kb} kB");
+    if in_kb(bytes) {
+        return format!("{} kB", bytes.div_ceil(1_000));
     }
     let mb = format!("{:.1}", bytes as f64 / MB as f64);
     format!("{} MB", mb.strip_suffix(".0").unwrap_or(&mb))
+}
+
+/// Whether [`size`] gives `bytes` in kB. They round up, so anything over 999 kB would read
+/// `1000 kB`.
+fn in_kb(bytes: u64) -> bool {
+    bytes.div_ceil(1_000) < 1_000
 }
 
 /// Unix milliseconds as the Pager's local time to the minute, `12-01 14:30`.
@@ -316,24 +344,57 @@ pub fn previous(site: UploadSite, previous: Option<&UploadRecord>, parts: usize)
     line
 }
 
-/// A site's line while part `n` of `of`, a file of `bytes`, goes up: `WDGWars 2/3 sending 18 MB`,
-/// or `WDGWars sending 18 MB` when it is the only one.
+/// A site's line while part `n` of `of`, a file of `bytes`, goes up, `sent` of it gone:
+/// `WDGWars 2/3 sending 9.2 / 18.4 MB`, or `WDGWars sending 9.2 / 18.4 MB` when it is the only one.
+/// With all of it gone the site has yet to answer, which can take a minute, so the line says that
+/// rather than hold a full count.
 #[must_use]
-pub fn sending(site: UploadSite, n: usize, of: usize, bytes: u64) -> String {
+pub fn sending(site: UploadSite, (n, of): (usize, usize), sent: u64, bytes: u64) -> String {
+    let mut line = site_name(site).to_owned();
     if of > 1 {
-        format!("{} {n}/{of} sending {}", site_name(site), size(bytes))
+        let _ = write!(line, " {n}/{of}");
+    }
+    let _ = if sent < bytes {
+        write!(line, " sending {} / {}", sent_of(sent, bytes), size(bytes))
     } else {
-        format!("{} sending {}", site_name(site), size(bytes))
+        write!(line, " sent {}, waiting for confirmation", size(bytes))
+    };
+    line
+}
+
+/// `sent` as a bare figure in the unit [`size`] gives `bytes`, rounded down so it does not read
+/// ahead of what has gone.
+fn sent_of(sent: u64, bytes: u64) -> String {
+    if in_kb(bytes) {
+        return (sent / 1_000).to_string();
+    }
+    let tenths = sent / 100_000;
+    match tenths % 10 {
+        0 => (tenths / 10).to_string(),
+        tenth => format!("{}.{tenth}", tenths / 10),
     }
 }
 
-/// A site's line for a capture B stopped before it went.
+/// The stop confirm's second line: the `left` captures a stop leaves unsent.
+#[must_use]
+pub fn stop_leaves(left: usize) -> String {
+    format!("{} won't be sent.", super::counted(left, "capture"))
+}
+
+/// The exit confirm's third line: the `left` captures after the one cut off.
+#[must_use]
+pub fn exit_leaves(left: usize) -> String {
+    let captures = if left == 1 { "capture" } else { "captures" };
+    format!("{left} more {captures} won't be sent.")
+}
+
+/// A site's line for a capture a stop left unsent.
 #[must_use]
 pub fn stopped(site: UploadSite) -> String {
     format!("{} not sent: stopped", site_name(site))
 }
 
-/// The captures B stopped before they went: one by its date, more by their count.
+/// The captures a stop left unsent: one by its date, more by their count.
 #[must_use]
 pub fn unsent(captures: &[PathBuf]) -> String {
     match captures {
@@ -345,14 +406,15 @@ pub fn unsent(captures: &[PathBuf]) -> String {
 /// A site's line while an earlier capture is sent.
 #[must_use]
 pub fn waiting(site: UploadSite, bytes: u64) -> String {
-    format!("{} waits to send {}", site_name(site), size(bytes))
+    format!("{} waiting ({})", site_name(site), size(bytes))
 }
 
 /// `site`'s line while its upload goes: the part being sent.
 #[must_use]
 pub fn progress(site: UploadSite, progress: &Progress) -> String {
     match progress {
-        Progress::Part { n, of, bytes } => sending(site, *n, *of, *bytes),
+        Progress::Part { n, of, bytes } => sending(site, (*n, *of), 0, *bytes),
+        Progress::Sent { n, of, sent, bytes } => sending(site, (*n, *of), *sent, *bytes),
     }
 }
 
@@ -481,7 +543,7 @@ fn part_outcome(site: UploadSite, outcome: &PartOutcome, tone: Tone) -> (String,
 }
 
 /// The notice for an upload that ended while its page was not up: `failed` are the sites whose
-/// upload needs a retry, and `unsent` the captures B stopped before.
+/// upload needs a retry, and `unsent` the captures a stop left.
 #[must_use]
 pub fn upload_ended(failed: &[UploadSite], unsent: &[PathBuf]) -> String {
     let mut sites: Vec<&str> = failed.iter().map(|&site| site_name(site)).collect();
@@ -763,9 +825,14 @@ mod tests {
         let last = previous(W, Some(&record("42")), 3);
         assert!(last.starts_with("  last: job 42 ") && last.ends_with(", in 3 uploads"), "{last}");
         assert_eq!(previous(G, None, 2), "  first upload, in 2 uploads");
-        assert_eq!(sending(W, 2, 3, 18_000_000), "WDGWars 2/3 sending 18 MB");
         let part = Progress::Part { n: 1, of: 2, bytes: 18_000_000 };
-        assert_eq!(progress(G, &part), "WiGLE 1/2 sending 18 MB");
+        assert_eq!(progress(G, &part), "WiGLE 1/2 sending 0 / 18 MB");
+        let part = |sent| Progress::Sent { n: 2, of: 3, sent, bytes: 18_400_000 };
+        assert_eq!(progress(W, &part(9_200_000)), "WDGWars 2/3 sending 9.2 / 18.4 MB");
+        assert_eq!(
+            progress(W, &part(18_400_000)),
+            "WDGWars 2/3 sent 18.4 MB, waiting for confirmation"
+        );
     }
 
     #[test]
@@ -811,10 +878,27 @@ mod tests {
 
     #[test]
     fn upload_words_name_part_when_site_is_sent_to() {
-        assert_eq!(sending(W, 1, 1, 55_001), "WDGWars sending 56 kB");
-        assert_eq!(waiting(G, 55_001), "WiGLE waits to send 56 kB");
+        assert_eq!(waiting(G, 55_001), "WiGLE waiting (56 kB)");
         let part = Progress::Part { n: 1, of: 1, bytes: 55_001 };
-        assert_eq!(progress(W, &part), "WDGWars sending 56 kB");
+        assert_eq!(progress(W, &part), "WDGWars sending 0 / 56 kB");
+    }
+
+    #[test]
+    fn upload_words_count_bytes_in_the_total_unit_when_sending() {
+        for (sent, bytes, line) in [
+            (0, 18_400_000, "WDGWars sending 0 / 18.4 MB"),
+            (99_999, 18_400_000, "WDGWars sending 0 / 18.4 MB"),
+            (400_000, 18_400_000, "WDGWars sending 0.4 / 18.4 MB"),
+            (9_000_000, 18_400_000, "WDGWars sending 9 / 18.4 MB"),
+            // Rounded down: a full count is not shown before it is one.
+            (18_399_999, 18_400_000, "WDGWars sending 18.3 / 18.4 MB"),
+            (18_400_000, 18_400_000, "WDGWars sent 18.4 MB, waiting for confirmation"),
+            (999, 55_001, "WDGWars sending 0 / 56 kB"),
+            (55_000, 55_001, "WDGWars sending 55 / 56 kB"),
+            (55_001, 55_001, "WDGWars sent 56 kB, waiting for confirmation"),
+        ] {
+            assert_eq!(sending(W, (1, 1), sent, bytes), line);
+        }
     }
 
     #[test]

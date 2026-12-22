@@ -521,6 +521,12 @@ impl Batch {
         self.preparing.is_some()
     }
 
+    /// Whether the send under way was asked to stop before its next capture ([`Batch::stop`]).
+    #[must_use]
+    pub fn stopping(&self) -> bool {
+        self.sending.as_ref().is_some_and(|stop| stop.load(Ordering::Relaxed))
+    }
+
     /// Start preparing `request`, leaving any upload not yet sent. `None` when nothing is to run
     /// now: no site has keys ([`Ended::NoKeys`]), a send is under way, which keeps its account, or
     /// a prepare still lives, which this one waits for (the module's `//!`).

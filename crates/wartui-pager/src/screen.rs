@@ -52,7 +52,8 @@ use crate::territory::Overlay;
 use crate::ui::{
     ACTIONS, Borrow, CAPTURES_DELETE_BOTH, CAPTURES_DELETE_DBS, CAPTURES_DELETE_EXPORTS,
     CAPTURES_FIRST, Deleting, GRID_COLUMNS, HomeItem, KeepPage, KeptAreasPage, MENU, Page,
-    PageStage, PairPage, Screen, SettingsRow, Tone, UiState, home_items, present, settings_rows,
+    PageStage, PairPage, Screen, SettingsRow, StopConfirm, Tone, UiState, home_items, present,
+    settings_rows,
 };
 use crate::wording;
 
@@ -262,6 +263,16 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
             );
             above_hint(&mut canvas, notice, 3);
         }
+        (Screen::ConfirmExit { left }, _) => {
+            let mut y = canvas.title(wording::EXIT_TITLE) + 4;
+            for line in [wording::EXIT_SENDING, wording::EXIT_CUTS_OFF] {
+                y = paragraph(&mut canvas, line, y, palette::TEXT);
+            }
+            if *left > 0 {
+                paragraph(&mut canvas, &wording::exit_leaves(*left), y, palette::TEXT);
+            }
+            canvas.hint(wording::EXIT_HINT);
+        }
         (Screen::ConfirmStop, _) => {
             message(
                 &mut canvas,
@@ -284,9 +295,19 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
             confirm_delete(&mut canvas, list, *what, *cursor);
             above_hint(&mut canvas, notice, 1);
         }
-        (Screen::Upload { page, scroll, .. }, _) => {
-            page_screen(&mut canvas, page, *scroll, "B cancel")
-        }
+        (Screen::Upload { page, scroll, stop, .. }, _) => match (stop, page.stage) {
+            (StopConfirm::Open, PageStage::Sending { left }) => {
+                let y = canvas.title(wording::STOP_TITLE) + 4;
+                let y = paragraph(&mut canvas, wording::STOP_FINISHES, y, palette::TEXT);
+                paragraph(&mut canvas, &wording::stop_leaves(left), y, palette::TEXT);
+                canvas.hint(wording::STOP_HINT);
+            }
+            (StopConfirm::Overtaken, PageStage::Ended) => {
+                page_lines(&mut canvas, page, *scroll);
+                canvas.hint(wording::BACK_HINT);
+            }
+            _ => page_screen(&mut canvas, page, *scroll, "B cancel"),
+        },
         (Screen::Exported { page, scroll, .. }, _) => {
             page_screen(&mut canvas, page, *scroll, "exporting, please wait");
         }
@@ -792,11 +813,14 @@ fn lines_up(canvas: &mut Canvas<'_>, text: &str, bottom: i32, most: usize, color
 }
 
 /// The notice while one is up, in up to `most` lines along the bottom of a capture screen, in
-/// place of what the screen drew there, its hint included.
+/// place of what the screen drew there, its hint included. It takes only the lines it fills, so a
+/// one-line notice leaves the capture menu its last items.
 fn bottom(canvas: &mut Canvas<'_>, notice: Option<&str>, most: usize) {
     let Some(notice) = notice else { return };
     let small = canvas.fonts.line(Fonts::SMALL);
-    let top = HEIGHT - small * i32::try_from(most).unwrap_or(1) - 2;
+    let room = WIDTH - 2 * MARGIN;
+    let filled = wrap(canvas.fonts, &wording::ascii(notice), room, Fonts::SMALL).len().min(most);
+    let top = HEIGHT - small * i32::try_from(filled).unwrap_or(1) - 2;
     canvas.items.retain(|item| match item {
         Item::Text { y, h, .. } => y + h <= top,
         _ => true,
@@ -1046,7 +1070,8 @@ fn page_screen(canvas: &mut Canvas<'_>, page: &Page, scroll: usize, working: &st
     canvas.hint(match page.stage {
         PageStage::Working => working,
         PageStage::Confirm => "A upload  B cancel",
-        PageStage::Sending => "B back, stop after this capture",
+        PageStage::Sending { left: 0 } => wording::SENDING_HINT,
+        PageStage::Sending { .. } => wording::SENDING_STOP_HINT,
         PageStage::Ended => "A or B back",
     });
 }

@@ -77,15 +77,15 @@
 //!
 //! **An upload outlives its screen.** The loop owns one `Upload`, whose threads report on a channel
 //! the loop reads beside the buttons. B on a sending page leaves it running and a later Upload
-//! shows it again rather than starting another. Exit and a stop signal abandon an unfinished send,
-//! as the terminal's do; a send that finished is already recorded in its capture. Exit during a
-//! prepare cancels it and waits up to `upload::CANCEL_WAIT` for it to delete what it built; a stop
-//! signal exits at once, within the second before `SIGKILL`, and leaves it. The keys are
-//! read from the config file as each upload starts, and an export reads the excluded SSIDs the
-//! same way. An export's screen is up from the press, and the export runs on a thread that sends its
-//! page on a channel the loop reads beside the buttons, so a stop signal during an export exits at
-//! once. An upload that ends while its page is not up says how in a notice. A stopped capture drops
-//! an upload still preparing or asking, so a later one never shows its confirm.
+//! shows it again rather than starting another. Exit and a stop signal cut an unfinished send off
+//! (`upload`'s `//!`), and Exit asks first (`UiState::exits`). Exit during a prepare cancels it and
+//! waits up to `upload::CANCEL_WAIT` for it to delete what it built; a stop signal exits at once,
+//! within the second before `SIGKILL`, and leaves it. The keys are read from the config file as
+//! each upload starts, and an export reads the excluded SSIDs the same way. An export's screen is
+//! up from the press, and the export runs on a thread that sends its page on a channel the loop
+//! reads beside the buttons, so a stop signal during an export exits at once. An upload that ends
+//! while its page is not up says how in a notice. A stopped capture drops an upload still preparing
+//! or asking, so a later one never shows its confirm.
 //!
 //! **The Map's trail is read only while the Map is up**, by `wartui_app::follow` on a task of its
 //! own: the running capture's on the live map, a finished capture's on its own. Its reports reach
@@ -638,7 +638,11 @@ async fn run(
                 match ui.on_input(event.button, event.kind, event.ms, view.as_ref()) {
                     Effect::None => continue,
                     Effect::Redraw => {}
-                    Effect::Quit => break,
+                    Effect::Quit => {
+                        if ui.exits(upload.page().stage) {
+                            break;
+                        }
+                    }
                     Effect::SaveLink(link) => {
                         let saved = save_link(args, link);
                         unsaved = (!saved).then_some(link);
@@ -739,7 +743,8 @@ async fn run(
                         captures::spawn_read(PathBuf::from(LOOT_DIR), ticket, reads_tx.clone());
                     }
                     Effect::Upload(target) => {
-                        begin_upload(target, args, &phase, &mut upload, &mut ui);
+                        let now_ms = view.as_ref().map(|view| view.now_ms);
+                        begin_upload(target, args, &phase, &mut upload, &mut ui, now_ms);
                     }
                     Effect::SendUpload => {
                         upload.send();
@@ -749,7 +754,10 @@ async fn run(
                         upload.cancel();
                         ui.upload_page(upload.page());
                     }
-                    Effect::StopUpload => upload.stop(),
+                    Effect::StopUpload => {
+                        upload.stop();
+                        ui.upload_page(upload.page());
+                    }
                     Effect::Export(path) => match load_saved(args) {
                         Ok((config, _)) => {
                             captures::spawn_export(path, config.excluded_ssids, exports_tx.clone());
@@ -878,16 +886,15 @@ async fn run(
             Some(report) = reports.recv() => {
                 match upload.on_report(report) {
                     Reported::Ignored => {}
-                    Reported::Changed => ui.upload_page(upload.page()),
+                    Reported::Changed => {
+                        if !ui.upload_page(upload.page()) {
+                            continue;
+                        }
+                    }
                     Reported::Finished { failed, unsent } => {
                         ui.upload_page(upload.page());
                         let now_ms = view.as_ref().map(|view| view.now_ms);
                         ui.upload_ended(&failed, &unsent, now_ms);
-                        // Left while sending, Captures may be up: each site's last upload is new.
-                        if let Some(ticket) = ui.refresh_captures() {
-                            let dir = PathBuf::from(LOOT_DIR);
-                            captures::spawn_read(dir, ticket, reads_tx.clone());
-                        }
                     }
                 }
             }
@@ -963,6 +970,10 @@ async fn run(
                 signal = true;
                 break;
             }
+        }
+        // An upload ended: Captures, up now or again, reads each site's new last upload.
+        if let Some(ticket) = ui.refresh_captures() {
+            captures::spawn_read(PathBuf::from(LOOT_DIR), ticket, reads_tx.clone());
         }
         if follow_map(&ui, &phase, &asked_tx) {
             // Another capture's trail: none until the follower publishes it.
@@ -1587,11 +1598,22 @@ async fn remove_leftover_uploads() {
     }
 }
 
-/// Put the upload of `target` up, a new one from the config file's keys. With one under way,
-/// start nothing: [`UiState::upload_busy`] says what shows.
-fn begin_upload(target: Target, args: &Args, phase: &Phase, upload: &mut Upload, ui: &mut UiState) {
+/// Put the upload of `target` up, asked at `now_ms` by the view's clock: a new one from the config
+/// file's keys. With one under way, start nothing: [`UiState::upload_busy`] says so, or shows it.
+fn begin_upload(
+    target: Target,
+    args: &Args,
+    phase: &Phase,
+    upload: &mut Upload,
+    ui: &mut UiState,
+    now_ms: Option<i64>,
+) {
     if upload.under_way() {
-        ui.upload_busy(upload.page());
+        let own = match (&target, phase) {
+            (Target::Running, Phase::Running(running)) => upload.is_of(&running.path),
+            _ => false,
+        };
+        ui.upload_busy(upload.page(), own, now_ms);
         return;
     }
     let (config, file) = match load_saved(args) {

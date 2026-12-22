@@ -94,7 +94,8 @@ while the app runs and is not saved, so the app opens on WiFi.
 
 | Screen | D-pad | A | B |
 |---|---|---|---|
-| Home | up and down: move; left and right on Link: change it; on Start: pick the scan type | pick: Link (change it), Pair device (over Bluetooth), Start (in the scan type shown), Map, Captures, Settings or Exit | nothing |
+| Home | up and down: move; left and right on Link: change it; on Start: pick the scan type | pick: Link (change it), Pair device (over Bluetooth), Start (in the scan type shown), Map, Captures, Settings or Exit (with an upload sending, it asks first) | nothing |
+| Exit confirm, an upload sending | nothing | exit, cutting the upload off | Home, on Exit; the upload goes on |
 | Home's notice, too long for Home's lines | up and down: scroll | Home, on the same item, the notice gone | as A |
 | Bluetooth, getting ready | nothing | nothing | Home, once the Pager's Bluetooth is given back |
 | Pager, getting ready, for a USB capture or Map | nothing | nothing | Home, once the Pager's settings are given back |
@@ -119,15 +120,16 @@ while the app runs and is not saved, so the app opens on WiFi.
 | Open-source licenses | up and down: scroll a line; left and right: a page | Settings, as it was | as A |
 | Faults and notes | up and down: scroll | nothing | capture menu |
 | Stop confirm | nothing | stop | capture menu |
-| Summary | nothing | upload this capture, after a confirm | Home |
+| Summary | nothing | upload this capture, after a confirm; with another upload in progress, say so, and again: show it | Home |
 | Reading the captures | nothing | nothing | Home |
-| Captures | move | row 1: upload every capture's new rows; rows 2 to 4: a delete, after a confirm; else the capture's actions | Home |
-| Capture actions | move | Upload, Export, Map, or Delete after a confirm | Captures, on the same row |
+| Captures | move | row 1: upload every capture's new rows, or as on the Summary with another upload in progress; rows 2 to 4: a delete, after a confirm; else the capture's actions | Home |
+| Capture actions | move | Upload, Export, Map, or Delete after a confirm; Upload as on the Summary with another upload in progress | Captures, on the same row |
 | Delete confirm | up and down: the DB only, or with its export, when the capture has one | delete | back, saying `not deleted` |
 | Upload, preparing | up and down: scroll | nothing | cancel, back |
 | Upload, confirm | up and down: scroll | send | cancel, back, saying `not uploaded` |
-| Upload, sending | up and down: scroll | nothing | back; the upload stops after the capture it is on |
-| Upload, ended | up and down: scroll | back | back |
+| Upload, sending | up and down: scroll | stop it, after a confirm, while captures remain after the one being sent; else nothing | back; the upload goes on |
+| Upload, stop confirm | nothing | stop the upload after the capture being sent | the sending page, nothing stopped |
+| Upload, ended | up and down: scroll | back; nothing when the upload ended with the stop confirm up | back |
 | Exporting | nothing | nothing | nothing |
 | Exported | up and down: scroll | Captures, on the same row | Captures, on the same row |
 
@@ -596,11 +598,31 @@ after the app has gone.
 ## Uploading and exporting
 
 The Summary's A uploads the capture that just stopped, and its upload pages return to the Summary. B
-on the confirm says `not uploaded` there. While an upload is still sending, A starts nothing and
-says `another upload is still sending; press A once it ends`. Captures, on Home, holds every
-capture. It says `reading the captures...` while the loot is read, and B there goes Home. Its first
-row uploads every capture's new rows; any other row opens that capture's actions, Upload and Export.
-The capture menu's Upload this capture sends the running capture.
+on the confirm says `not uploaded` there. Captures, on Home, holds every capture. It says `reading
+the captures...` while the loot is read, and B there goes Home. Its first row uploads every
+capture's new rows; any other row opens that capture's actions, Upload and Export. The capture
+menu's Upload this capture sends the running capture.
+
+An upload goes on with its page closed: after B while it sends, and after a capture stops by itself
+with that page up, which opens the Summary. No other upload starts meanwhile. A on an upload item
+says `another upload is in progress; press A again to see it`, and A while that shows opens its
+page. The capture menu's Upload this capture opens the running capture's own upload at once. The
+page gives the date of each capture it sends.
+
+Under the date, each site's line counts what has been sent, `WDGWars sending 9.2 / 18.4 MB`. Once
+the whole file has gone it reads `WDGWars sent 18.4 MB, waiting for confirmation`, for up to a
+minute. A later capture's sites read `WDGWars waiting (9.2 MB)`.
+
+**Exit ends an upload that is still sending**, so it asks first, `Exit now?`, with how many more
+captures won't be sent. B goes back to Home and the upload goes on. If the upload ends while it
+asks, Home comes back with its notice and nothing exits. After an exit, upload again to send the
+rest. The file being sent as the app ended may have reached the site with no record in the capture,
+so its sightings may be sent twice. A stop signal ends an upload too, and does not ask.
+
+A on the sending page stops an "Upload all new" while captures remain after the one being sent. It
+asks first, `Stop uploading?`, with how many captures won't be sent. The capture being sent
+finishes, and the page says `stopping after this capture` until then. If the last capture starts
+or the upload ends while it asks, the upload's page comes back and nothing stops.
 
 The keys are read from the config file (`--config`) at each upload, so a change takes effect on
 the next one. They are not edited on the Pager. Put them under `[api-keys]`: `wdgwars`, and
@@ -610,12 +632,11 @@ to add them, naming the file read: `--config`'s, else the default `wartui.toml`.
 An upload asks once, on a confirm that shows what each site would take, and sends on A. For WDGWars
 that is the sightings and the rows they fold into (`WDGWars  812,345 sightings  81,234 deduped`).
 WiGLE is sent every sighting with a position (`WiGLE  143,789 sightings  no dedup`). "Upload all
-new" asks once for every capture. Nothing is sent before A. B on the confirm drops the upload. B
-while it sends leaves the page and stops the upload after the capture it is on; the rest are not
-sent. One that ends with its page closed says so on a notice: `upload finished`, `upload: WiGLE
-failed`, or `upload stopped: 2 captures not sent`. On Captures and the Summary, a notice stays until
-A or B. Stopping a capture drops an upload still preparing or asking. A `--sim` capture holds test
-data and is never uploaded.
+new" asks once for every capture. Nothing is sent before A. B on the confirm drops the upload. One
+that ends with its page closed says so on a notice: `upload finished`, `upload: WiGLE failed`, or
+`upload stopped: 2 captures not sent`. Captures then shows each site's new last upload, at once or
+when you return to it. On Captures and the Summary, a notice stays until A or B. Stopping a capture
+drops an upload still preparing or asking. A `--sim` capture holds test data and is never uploaded.
 
 An upload ends once each site has queued its file. WDGWars imports it later, so its line reads
 `WDGWars job 42 queued: import shows on wdgwars.pl`, and the import shows on the site.
@@ -627,9 +648,9 @@ upload is dropped, then the directory. Exit while an upload prepares stops it an
 upload sends, leaves that directory, named `wartui-2026-12-05-14-30-07.<number>.upload`. The
 payload's next launch deletes it, and names one it cannot delete in the log (`--log-file`).
 Past 20 MB of CSV a site's upload is split into several files, sent in turn: the confirm's `last:`
-line ends `, in 3 uploads`, and the sending line reads `WDGWars 2/3 sending 18 MB`. Once sent,
-each part gets a line naming its job or transaction (`1/3 WDGWars job 41 queued: …`), then
-`WDGWars 3/3 sent`.
+line ends `, in 3 uploads`, and a site's sending line names the part,
+`WDGWars 2/3 sending 9.2 / 18.4 MB`. Once the site has ended, each part gets a line naming
+its job or transaction (`1/3 WDGWars job 41 queued: …`), then `WDGWars 3/3 sent`.
 SQLite's temporary files for an export or an upload go there too, on the eMMC, not in the Pager's
 RAM-backed `/tmp`. A `SQLITE_TMPDIR` set in the payload's environment overrides that for SQLite.
 `crates/wartui/README.md` § "Uploading" has each site's rules and what its replies mean.

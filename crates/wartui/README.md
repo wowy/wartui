@@ -461,9 +461,9 @@ upload: WDGWars job 43 queued: its import shows on wdgwars.pl; 3 of 3 uploads se
 ```
 
 A second `u` while one is under way is refused. Quitting while `u` prepares stops the prepare and
-waits up to 10 s, on `upload: stopping…`, for it to delete its files. Quitting abandons an upload
-still being sent, and the site queues nothing; one a site already queued is recorded in the
-capture.
+waits up to 10 s, on `upload: stopping…`, for it to delete its files. Quitting cuts off an
+upload still being sent. One a site already queued is recorded in the capture. The file being sent
+may have reached the site with no record in the capture, so its sightings may be sent twice.
 
 ### Config file
 
