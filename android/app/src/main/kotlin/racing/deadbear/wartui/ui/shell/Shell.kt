@@ -90,12 +90,16 @@ fun Shell(
     }
     // A tap on the tab already shown goes to its root: `open` restores the tab's stack as saved,
     // a page above the root included. On the Map tab it also puts the camera back.
+    // A tap on the Map tab from another one shows the live map, sent before the tab opens so the
+    // core never reads the capture it leaves. Only a tap does: `open` and a requested tab keep the
+    // capture shown, so the one MAP picks on the Captures tab holds.
     val select = { tab: Tab ->
         if (tab == selected) {
             navController.popBackStack(tab.name, inclusive = false)
             shell.opened(tab)
             if (tab == Tab.Map) map.reset()
         } else {
+            if (tab == Tab.Map) map.showDefault()
             open(tab)
         }
     }
@@ -125,7 +129,6 @@ fun Shell(
                 composable(Tab.Map.name) {
                     MapRoute(
                         map,
-                        onScan = { open(Tab.Scan) },
                         // Onto the Settings tab's root, so BACK from the keys page lands on the tab.
                         onOpenKeys =
                             dropUnlessResumed {
@@ -398,7 +401,6 @@ private fun CapturesRoute(
 @Composable
 private fun MapRoute(
     map: MapViewModel,
-    onScan: () -> Unit,
     onOpenKeys: () -> Unit,
 ) {
     val state by map.uiState.collectAsStateWithLifecycle()
@@ -413,11 +415,10 @@ private fun MapRoute(
         state = state,
         actions =
             MapActions(
-                onFollow = map::follow,
+                onRecenter = map::recenter,
                 onDrag = map::dragged,
                 onTap = map::tapped,
                 onShowDefault = map::showDefault,
-                onScan = onScan,
                 onStyleLoaded = map::styleLoaded,
                 onCameraRest = map::cameraRested,
                 onLayers = map::openLayers,

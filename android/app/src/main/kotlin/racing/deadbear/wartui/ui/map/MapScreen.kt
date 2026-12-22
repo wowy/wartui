@@ -37,6 +37,7 @@ import racing.deadbear.wartui.appcore.LogcatBenchLog
 import racing.deadbear.wartui.core.EmptyWhy
 import racing.deadbear.wartui.core.Heat
 import racing.deadbear.wartui.core.HeatStep
+import racing.deadbear.wartui.core.Here
 import racing.deadbear.wartui.core.TerritoryBand
 import racing.deadbear.wartui.core.TextLine
 import racing.deadbear.wartui.core.Tone
@@ -65,13 +66,12 @@ object MapTags {
 
 /** What the Map tab's taps do. */
 class MapActions(
-    val onFollow: () -> Unit,
+    val onRecenter: () -> Unit,
     val onDrag: () -> Unit,
     /** The operator tapped the map here. */
     val onTap: (LatLon) -> Unit,
-    /** Return from a picked capture to the default. */
+    /** Return from the capture shown to the live map. */
     val onShowDefault: () -> Unit,
-    val onScan: () -> Unit,
     /** The map has loaded a basemap's style. */
     val onStyleLoaded: (Basemap) -> Unit,
     /** The camera came to rest, after a gesture or a move. */
@@ -88,9 +88,10 @@ class MapActions(
 
 /**
  * The Map tab, drawn from [state]: the capture's title and count over the map, the line that says
- * why there is no trail, LAYERS, the legend, and FOLLOW. While a picked capture is shown, a button
- * beside FOLLOW returns to the default: LIVE VIEW when that is the running capture, LATEST CAPTURE
- * when no scan runs. The map is always drawn, with "here" on it.
+ * why there is no trail, LAYERS, the legend, and RE-CENTER. While a capture that is not running is
+ * shown, LIVE VIEW beside RE-CENTER returns to the live map: the running capture, or with no scan
+ * running the phone's position alone, which has no title, count or legend. The map is always
+ * drawn, with "here" on it.
  *
  * The lines and LAYERS share the map's top edge in one row, the lines taking what LAYERS leaves,
  * so they never overlap on a narrow phone: the trail's line, then the WDGWars territories' line
@@ -129,7 +130,7 @@ fun MapScreen(
                 verticalAlignment = Alignment.Top,
             ) {
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Told(state, actions.onScan, Modifier.fillMaxWidth())
+                    Told(state, Modifier.fillMaxWidth())
                     state.territory.mapLine?.let { TerritoryMapLine(it, Modifier.fillMaxWidth()) }
                     state.selected?.let { MapNote(title = it.gang, line = it.countLine, modifier = Modifier.fillMaxWidth()) }
                 }
@@ -154,14 +155,14 @@ fun MapScreen(
         ) {
             if (state.pinned) {
                 BlockButton(
-                    text = stringResource(if (state.defaultLive) R.string.map_live_view else R.string.map_latest_capture),
+                    text = stringResource(R.string.map_live_view),
                     onClick = actions.onShowDefault,
                     modifier = Modifier.weight(1f).fillMaxHeight(),
                 )
             }
             BlockButton(
-                text = stringResource(R.string.map_follow),
-                onClick = actions.onFollow,
+                text = stringResource(R.string.map_recenter),
+                onClick = actions.onRecenter,
                 modifier = Modifier.weight(1f).fillMaxHeight(),
                 enabled = !state.following,
             )
@@ -193,11 +194,10 @@ private fun Header(state: MapUiState) {
     }
 }
 
-/** One line over the map while it has no trail to draw, and the way to the Scan tab with no capture. */
+/** One line over the map while the capture shown has no trail to draw, or no capture and no position is. */
 @Composable
 private fun Told(
     state: MapUiState,
-    onScan: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val line =
@@ -206,24 +206,24 @@ private fun Told(
                 return
             }
 
+            TrailState.Position -> {
+                if (state.here != null) return
+                R.string.map_no_position to KitTone.Hint
+            }
+
             TrailState.Loading -> {
                 R.string.map_loading to KitTone.Hint
             }
 
             is TrailState.Empty -> {
                 when (trail.v1) {
-                    EmptyWhy.NO_CAPTURE -> R.string.map_no_capture to KitTone.Text
                     EmptyWhy.NO_POSITIONED_ROW -> R.string.map_no_positioned_row to KitTone.Warning
                     EmptyWhy.UNREADABLE -> R.string.map_unreadable to KitTone.Fault
                 }
             }
         }
-    Column(
-        modifier = modifier.background(WartuiTheme.colors.raised).padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
+    Box(modifier = modifier.background(WartuiTheme.colors.raised).padding(12.dp)) {
         StatusLine(text = stringResource(line.first), tone = line.second, maxLines = Int.MAX_VALUE)
-        if (state.offersScan) BlockButton(text = stringResource(R.string.map_scan), onClick = onScan)
     }
 }
 
@@ -341,14 +341,14 @@ private fun MapScreenPreview() {
     PinnedMapPreview()
 }
 
-/** LATEST CAPTURE wraps to two lines here; FOLLOW beside it takes the same height. */
+/** LIVE VIEW wraps to two lines here; RE-CENTER beside it takes the same height and shrinks to stay on one. */
 @Preview(widthDp = 320, heightDp = 640)
 @Composable
 private fun MapScreenNarrowPreview() {
     PinnedMapPreview()
 }
 
-/** At a large font, CAPTURE alone is wider than its button, so the label shrinks rather than break it. */
+/** At a large font, RE-CENTER shrinks further rather than break at its hyphen. */
 @Preview(widthDp = 320, heightDp = 640, fontScale = 1.3f)
 @Composable
 private fun MapScreenNarrowLargeFontPreview() {
@@ -381,13 +381,25 @@ private fun PinnedMapPreview() {
     }
 }
 
-/** No capture yet: the line over the map and its SCAN share the top edge with LAYERS. */
+/** The live map with no scan running, following the phone: no title, count, legend or line. */
+@Preview(widthDp = 360, heightDp = 640)
+@Composable
+private fun MapScreenPositionPreview() {
+    PositionMapPreview(here = Here(0.5, 0.5, 5.0))
+}
+
+/** The live map before the phone's first position: the line over the map shares the top edge with LAYERS. */
 @Preview(widthDp = 320, heightDp = 640)
 @Composable
-private fun MapScreenNoCaptureNarrowPreview() {
+private fun MapScreenNoPositionNarrowPreview() {
+    PositionMapPreview(here = null)
+}
+
+@Composable
+private fun PositionMapPreview(here: Here?) {
     PreviewFrame {
         MapScreen(
-            state = MapUiState(epoch = 1u, title = null, totalAps = 0UL, trail = TrailState.Empty(EmptyWhy.NO_CAPTURE)),
+            state = MapUiState(epoch = 1u, here = here, following = true, trail = TrailState.Position),
             actions = NoMapActions,
             modifier = Modifier.weight(1f),
         )
@@ -424,13 +436,13 @@ private fun MapScreenTerritoryTooManyNarrowPreview() {
     )
 }
 
-/** No capture and zoomed out: the territories' line sits under the trail's, both beside LAYERS. */
+/** No position and zoomed out: the territories' line sits under the trail's, both beside LAYERS. */
 @Preview(widthDp = 320, heightDp = 640)
 @Composable
-private fun MapScreenNoCaptureTerritoryNarrowPreview() {
+private fun MapScreenNoPositionTerritoryNarrowPreview() {
     TerritoryMapPreview(
         territory = NoTerritory.copy(mapLine = TextLine("zoom in to see WDGWars territories", Tone.HINT)),
-        trail = TrailState.Empty(EmptyWhy.NO_CAPTURE),
+        trail = TrailState.Position,
     )
 }
 
@@ -495,7 +507,7 @@ private fun TerritoryMapPreview(
                 MapUiState(
                     epoch = 1u,
                     title = TextLine("running", Tone.TEXT).takeIf { trail == TrailState.Live },
-                    totalAps = 0UL,
+                    totalAps = 0UL.takeIf { trail == TrailState.Live },
                     trail = trail,
                     territory = territory,
                 ),
@@ -529,11 +541,10 @@ private fun MapScreenBenchZoomNarrowPreview() {
 
 private val NoMapActions =
     MapActions(
-        onFollow = {},
+        onRecenter = {},
         onDrag = {},
         onTap = {},
         onShowDefault = {},
-        onScan = {},
         onStyleLoaded = {},
         onCameraRest = {},
         onLayers = {},

@@ -873,13 +873,8 @@ struct MapShown {
     shows: u32,
     /// The trail's epoch: it moves whenever `shown` changes.
     epoch: u32,
-    /// The capture shown.
+    /// The capture shown: the one running, one a `Show` picked, or one that stopped while shown.
     shown: Option<PathBuf>,
-    /// A `Show` naming a capture picked it. It holds when another capture becomes the default.
-    pinned: bool,
-    /// The default capture, noted where what decides it changes: the rows read, the capture
-    /// running, a delete. The model reads it, since it is built too often to check the files.
-    default: Option<PathBuf>,
     /// The follower's last word on this epoch.
     read: Option<Outcome>,
     /// What the follower reads.
@@ -952,8 +947,6 @@ impl Core {
                 shows: 0,
                 epoch: map::FIRST_EPOCH,
                 shown: None,
-                pinned: false,
-                default: None,
                 read: None,
                 follow,
             },
@@ -1020,11 +1013,8 @@ impl Core {
             map: map::model(
                 self.map.epoch,
                 self.map.shown.as_deref(),
-                self.map_pinned(),
                 self.map_live(),
-                self.running().is_some(),
                 self.map.read,
-                self.loaded,
                 here,
                 self.overlay.model(Instant::now(), Timestamp::now().as_second(), units),
                 self.streets.model(
@@ -1562,17 +1552,16 @@ impl Core {
 
     /// Step the flow on `event`, and run each effect, stepping again on what each came to. The
     /// cards are rebuilt when the capture running changed, and the map follows it: a scan that
-    /// starts is shown, unpinning any capture, and one that stops stays shown, read once more.
+    /// starts is shown, replacing any capture picked, and one that stops while shown stays, read
+    /// once more.
     async fn feed(&mut self, event: Event) {
         let was_running = self.running().map(Path::to_path_buf);
         self.step(event).await;
         if self.running() != was_running.as_deref() {
             self.rebuild_cards();
             if self.running().is_some() {
-                self.map.pinned = false;
                 self.pick_map();
             } else {
-                self.note_default();
                 // The live read does not say how the saved capture reads: it loads until the
                 // follower's last read does, which a hidden map holds until it is shown.
                 if self.map.shown.is_some() && self.map.shown == was_running {
@@ -2492,13 +2481,10 @@ impl Core {
                 self.spawn_territory(ask);
             }
             MapIntent::KeepShown(shown) => self.map.keep_shown = shown,
-            MapIntent::Show { capture: None } => {
-                self.map.pinned = false;
-                self.pick_map();
-            }
+            MapIntent::Show { capture: None } => self.pick_map(),
             MapIntent::Show { capture: Some(name) } => {
                 if let Some(row) = self.row(&name) {
-                    self.set_map(Some(row.path), true);
+                    self.set_map(Some(row.path));
                 }
             }
             MapIntent::Territories(prefs) => {
@@ -2607,35 +2593,18 @@ impl Core {
         self.map.shown.is_some() && self.running() == self.map.shown.as_deref()
     }
 
-    /// Whether a `Show` naming a capture pinned the one shown, and it is not the default: shown
-    /// the default, a return to it would change nothing.
-    fn map_pinned(&self) -> bool {
-        self.map.pinned && self.map.shown != self.map.default
-    }
-
-    /// Note the default capture, and show it unless one is pinned.
+    /// Show the default: the capture running, or none.
     fn pick_map(&mut self) {
-        self.note_default();
-        if self.map.pinned {
-            self.send_follow();
-            return;
-        }
-        self.set_map(self.map.default.clone(), false);
-    }
-
-    /// Note the default capture as of the capture running and the rows last read.
-    fn note_default(&mut self) {
-        self.map.default = map::default_capture(self.running(), &self.rows, Path::exists);
+        self.set_map(self.running().map(Path::to_path_buf));
     }
 
     /// Show `shown`, moving the epoch when it is another capture.
-    fn set_map(&mut self, shown: Option<PathBuf>, pinned: bool) {
+    fn set_map(&mut self, shown: Option<PathBuf>) {
         if shown != self.map.shown {
             self.map.epoch = self.map.epoch.checked_add(1).unwrap_or(map::FIRST_EPOCH);
             self.map.shown = shown;
             self.map.read = None;
         }
-        self.map.pinned = pinned;
         self.send_follow();
     }
 
@@ -2643,7 +2612,6 @@ impl Core {
     fn check_map_shown(&mut self) {
         if self.map.shown.as_deref().is_some_and(|shown| !shown.exists()) {
             tracing::info!("the capture on the map is gone");
-            self.map.pinned = false;
             self.pick_map();
         }
     }
@@ -2753,8 +2721,6 @@ impl Core {
                     return;
                 }
                 self.loaded = true;
-                // A list that could not be read says nothing of what the map shows.
-                let listed = matches!(rows, Ok(Ok(_)));
                 match rows {
                     Ok(Ok(rows)) => {
                         self.rows = rows;
@@ -2774,9 +2740,6 @@ impl Core {
                 let keys = self.settings.saved().api_keys;
                 self.involved = upload::involved(&keys);
                 self.rebuild_cards();
-                if listed {
-                    self.pick_map();
-                }
             }
             Done::Exported { capture, result } => {
                 let job = match result {
@@ -3074,8 +3037,6 @@ impl Core {
         };
         self.job = Some(Job::Shown(job));
         self.check_map_shown();
-        // The rows predate the delete; the default skips what it took.
-        self.note_default();
         self.refresh();
     }
 

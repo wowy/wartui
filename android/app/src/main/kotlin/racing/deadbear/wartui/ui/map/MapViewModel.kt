@@ -34,9 +34,10 @@ import racing.deadbear.wartui.ui.territoryLines
  * applies.
  *
  * Follow and fit are decided once per epoch, when its first delta and a model of that epoch past
- * `Loading` have both arrived: follow starts on for a live trail and off for a saved one, which is
- * fitted once its points are held. A capture that stops while shown keeps its epoch, so it keeps
- * its follow flag and its camera, and coming back to the tab fits nothing again.
+ * `Loading` have both arrived: follow starts on for the live map, with a running capture or with
+ * none, and off for a saved trail, which is fitted once its points are held. A capture that stops
+ * while shown keeps its epoch, so it keeps its follow flag and its camera, and coming back to it
+ * fits nothing again.
  *
  * Each time the grid style loads it clears [tiles]: a street tile requested before the switch to
  * the grid can land in the cache after [racing.deadbear.wartui.platform.map.MapPrefsWatch]
@@ -121,11 +122,14 @@ class MapViewModel(
     /** The tab is left, or the app goes to the background. */
     fun hidden() = core.send(WartuiIntent.Map(MapIntent.Visible(false)))
 
-    /** The operator tapped LIVE VIEW or LATEST CAPTURE: return from a picked capture to the default. */
+    /**
+     * The operator tapped LIVE VIEW, or the Map tab from another tab: show the live map, which is
+     * the running capture, or with none the phone's position alone.
+     */
     fun showDefault() = core.send(WartuiIntent.Map(MapIntent.Show(capture = null)))
 
-    /** The operator tapped FOLLOW: the camera goes to "here" and stays on it. */
-    fun follow() = fold.update { it.copy(following = true, followedTo = null).settled() }
+    /** The operator tapped RE-CENTER: the camera goes to "here", at the zoom it holds, and stays on it. */
+    fun recenter() = fold.update { it.copy(following = true, followedTo = null).settled() }
 
     /**
      * The operator tapped the Map tab while it is shown: the camera goes back to where the tab puts
@@ -137,7 +141,7 @@ class MapViewModel(
     fun tapped(at: LatLon) = core.send(WartuiIntent.Map(MapIntent.Tap(MapPoint(at.lat, at.lon))))
 
     /**
-     * A bench's camera from adb ([benchCamera]): FOLLOW stops, or it would move the camera back,
+     * A bench's camera from adb ([benchCamera]): following stops, or it would move the camera back,
      * and the move publishes as any other. Its overlay sets the switch as LAYERS does.
      */
     fun benchCamera(camera: BenchCamera) {
@@ -208,7 +212,7 @@ private fun Fold.settled(): Fold {
                     next
                 }
 
-                TrailState.Live, is TrailState.Empty -> {
+                TrailState.Position, TrailState.Live, is TrailState.Empty -> {
                     next.copy(
                         decided = trail.epoch,
                         following = true,
@@ -243,7 +247,7 @@ private fun Fold.reset(): Fold =
             copy(following = false, fitPending = true).settled()
         }
 
-        TrailState.Live, is TrailState.Empty, TrailState.Loading, null -> {
+        TrailState.Position, TrailState.Live, is TrailState.Empty, TrailState.Loading, null -> {
             val here = model.here?.let { LatLon(it.lat, it.lon) }
             if (here == null) {
                 copy(following = true, followedTo = null)
@@ -264,8 +268,10 @@ private fun fit(trail: Trail): CameraTarget? {
     return if (southWest == northEast) CameraTarget.Point(southWest) else CameraTarget.Bounds(southWest, northEast)
 }
 
-private fun Fold.ui(bench: Boolean): MapUiState =
-    MapUiState(
+private fun Fold.ui(bench: Boolean): MapUiState {
+    // With no capture shown there is no trail to count or color.
+    val capture = shown?.takeIf { it.state != TrailState.Position }
+    return MapUiState(
         epoch = trail?.epoch ?: 0u,
         closed = trail?.closed.orEmpty(),
         open = trail?.open,
@@ -275,11 +281,10 @@ private fun Fold.ui(bench: Boolean): MapUiState =
         resting = resting,
         basemap = basemap,
         title = shown?.title,
-        totalAps = shown?.totalAps,
-        legend = shown?.legend.orEmpty(),
+        totalAps = capture?.totalAps,
+        legend = capture?.legend.orEmpty(),
         trail = shown?.state ?: TrailState.Loading,
         pinned = shown?.pinned ?: false,
-        defaultLive = model.defaultLive,
         territoriesOn = territoriesOn,
         territory = territoryLines(model.territory, refused = territoryRefused),
         layersOpen = layersOpen,
@@ -294,6 +299,7 @@ private fun Fold.ui(bench: Boolean): MapUiState =
             },
         zoomReadout = if (bench) resting?.let { zoomReadout(it.view.zoom, model.territory) } else null,
     )
+}
 
 /** The band by the model's boundaries, and the tap by its tap zoom and the core's rule, `taps_at`: no boundary is written in Kotlin. */
 private fun zoomReadout(

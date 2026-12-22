@@ -61,7 +61,7 @@ import kotlin.time.TimeMark
  *
  * A tap reports its place through [onTap] and nothing more: the core finds the cell under it by
  * arithmetic, so no rendered feature is queried, and a layer's order or start zoom cannot change
- * which cell a tap names. A tap is no move, so it never turns FOLLOW off. The selected cell's
+ * which cell a tap names. A tap is no move, so it never stops the following. The selected cell's
  * outline sits above every cell's fill and outline and under the trail, and starts at the core's
  * draw boundary, so a pinch out hides it at once, before the rest clears the selection in the core.
  *

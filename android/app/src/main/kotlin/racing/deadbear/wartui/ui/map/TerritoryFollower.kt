@@ -38,7 +38,7 @@ import kotlin.time.TimeSource
 /**
  * How far a read reaches past the view on each side, as a share of the view's span. Half the view
  * each way makes the window twice the view's size each way, so a pan of up to half a screen, or
- * FOLLOW's camera moving with each fix, rests inside it and reads nothing. At a quarter, an
+ * a following camera moving with each fix, rests inside it and reads nothing. At a quarter, an
  * ordinary pan leaves the window and its new edge stays blank until a read lands
  * (`docs/territory-findings.md` § "The overlay on a phone").
  */

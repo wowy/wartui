@@ -924,16 +924,13 @@ pub enum ScanIntent {
 pub struct MapModel {
     /// The trail this model describes: `TrailDelta.epoch`.
     pub epoch: u32,
-    /// The file name of the capture shown.
+    /// The file name of the capture shown, or `None` when the map shows only `here`.
     pub capture: Option<String>,
     /// `running`, or when the capture started: `2026-12-06 09:14`.
     pub title: Option<TextLine>,
-    /// A `Show` naming a capture picked it, and it is not the default capture now; false when the
-    /// capture shown is the default.
+    /// The capture shown is not the running one, so `MapIntent.Show` with `None` would change the
+    /// map; false when no capture is shown.
     pub pinned: bool,
-    /// The default capture, the one `MapIntent.Show` with `None` returns to, is the capture
-    /// running.
-    pub default_live: bool,
     /// The position now.
     pub here: Option<Here>,
     /// Distinct Wi-Fi networks the trail has placed, estimated. The phone draws the `~`.
@@ -971,7 +968,9 @@ pub struct HeatStep {
 /// Where the trail shown stands.
 #[uniffi::remote(Enum)]
 pub enum TrailState {
-    /// Nothing to draw, and why.
+    /// No capture is shown: the map shows only `here`.
+    Position,
+    /// The capture shown has nothing to draw, and why.
     Empty(EmptyWhy),
     /// The capture's first read has not ended, or the map has not been visible since it was shown.
     Loading,
@@ -981,11 +980,9 @@ pub enum TrailState {
     Saved,
 }
 
-/// Why the map has no trail.
+/// Why the capture shown has no trail.
 #[uniffi::remote(Enum)]
 pub enum EmptyWhy {
-    /// The directory holds no capture this build can read.
-    NoCapture,
     /// The saved capture has no positioned Wi-Fi row. The trail skips Bluetooth.
     NoPositionedRow,
     /// The capture could not be opened: another build's schema, or a damaged file.
@@ -1001,7 +998,8 @@ pub enum MapIntent {
     /// The keep-for-offline box is on screen, or not. The core wants the phone's location while it
     /// is, so REFRESH has a position to center on.
     KeepShown(bool),
-    /// Show the capture with this file name, or with `None` return to the default.
+    /// Show the capture with this file name, or with `None` return to the live map: the running
+    /// capture, or no capture when none runs.
     Show { capture: Option<String> },
     /// The territory overlay's preferences, which the phone keeps: sent at start and on each
     /// change.

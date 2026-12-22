@@ -1,5 +1,6 @@
 package racing.deadbear.wartui.ui.map
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
@@ -34,7 +35,6 @@ import racing.deadbear.wartui.appcore.territoryModel
 import racing.deadbear.wartui.appcore.territoryView
 import racing.deadbear.wartui.appcore.trailDelta
 import racing.deadbear.wartui.appcore.trailSegment
-import racing.deadbear.wartui.core.EmptyWhy
 import racing.deadbear.wartui.core.Here
 import racing.deadbear.wartui.core.MapCamera
 import racing.deadbear.wartui.core.MapIntent
@@ -160,7 +160,7 @@ class MapViewModelTest {
             val sweep = CameraTarget.Sweep(from = CameraTarget.Jump(LatLon(1.0, 2.0), 7.0), toZoom = 10.0, durationMs = 3000)
 
             map.benchCamera(BenchCamera(sweep, overlay = null))
-            // FOLLOW would move the camera back to the next "here".
+            // Following would move the camera back to the next "here".
             show(mapModel(epoch = 1u, state = TrailState.Live, here = Here(10.001, 20.0, 5.0)))
             advanceUntilIdle()
 
@@ -255,7 +255,7 @@ class MapViewModelTest {
             show(mapModel(epoch = 1u, state = TrailState.Saved, title = null, here = Here(10.5, 20.5, 5.0)))
             val map = viewModel()
             val fit = map.uiState.value.camera
-            map.follow()
+            map.recenter()
             advanceUntilIdle()
 
             map.reset()
@@ -329,7 +329,7 @@ class MapViewModelTest {
         }
 
     @Test
-    fun `map view model sends show latest when live view is tapped`() =
+    fun `map view model sends show with no capture when live view is tapped`() =
         runTest(dispatcher) {
             val map = viewModel()
 
@@ -339,37 +339,75 @@ class MapViewModelTest {
         }
 
     @Test
-    fun `map view model says live view when the default capture is running`() =
-        runTest(dispatcher) {
-            trailIs(trailDelta(epoch = 2u))
-            show(mapModel(epoch = 2u, state = TrailState.Saved, pinned = true, defaultLive = true))
-            val map = viewModel()
-            advanceUntilIdle()
-
-            assertTrue(map.uiState.value.defaultLive)
-        }
-
-    @Test
-    fun `map view model says latest capture when no scan runs`() =
-        runTest(dispatcher) {
-            trailIs(trailDelta(epoch = 2u))
-            show(mapModel(epoch = 2u, state = TrailState.Saved, pinned = true, defaultLive = true))
-            val map = viewModel()
-
-            show(mapModel(epoch = 2u, state = TrailState.Saved, pinned = true, defaultLive = false))
-            advanceUntilIdle()
-
-            assertFalse(map.uiState.value.defaultLive)
-        }
-
-    @Test
-    fun `map view model shows scan button when no capture exists`() =
+    fun `map view model follows here when a position arrives with no capture shown`() =
         runTest(dispatcher) {
             trailIs(trailDelta(epoch = 1u))
-            show(mapModel(epoch = 1u, state = TrailState.Empty(EmptyWhy.NO_CAPTURE), title = null))
+            show(mapModel(epoch = 1u, state = TrailState.Position, title = null))
+            val map = viewModel()
+            val before = map.uiState.value
+
+            show(mapModel(epoch = 1u, state = TrailState.Position, title = null, here = Here(10.0, 20.0, 5.0)))
+            advanceUntilIdle()
+
+            assertTrue(before.following)
+            assertNull(before.camera)
+            val state = map.uiState.value
+            assertTrue(state.following)
+            assertEquals(CameraTarget.Point(LatLon(10.0, 20.0)), state.camera?.to)
+        }
+
+    @Test
+    fun `map view model shows no count or legend when no capture is shown`() =
+        runTest(dispatcher) {
+            trailIs(trailDelta(epoch = 1u))
+            show(mapModel(epoch = 1u, state = TrailState.Position, title = null))
             val map = viewModel()
 
-            assertTrue(map.uiState.value.offersScan)
+            val state = map.uiState.value
+            assertEquals(TrailState.Position, state.trail)
+            assertNull(state.totalAps)
+            assertTrue(state.legend.isEmpty())
+        }
+
+    @Test
+    fun `map view model moves to here at street zoom when reset with no capture shown`() =
+        runTest(dispatcher) {
+            trailIs(trailDelta(epoch = 1u))
+            show(mapModel(epoch = 1u, state = TrailState.Position, title = null, here = Here(10.0, 20.0, 5.0)))
+            val map = viewModel()
+            map.dragged()
+
+            map.reset()
+            advanceUntilIdle()
+
+            val state = map.uiState.value
+            assertEquals(CameraTarget.Point(LatLon(10.0, 20.0), zoom = STREET_ZOOM), state.camera?.to)
+            assertTrue(state.following)
+        }
+
+    @Test
+    fun `map view model follows here again when the live map replaces a saved trail`() =
+        runTest(dispatcher) {
+            val live = CompletableDeferred<TrailDelta>()
+            whenever { core.nextTrail(0u, 0u, 0UL) }
+                .thenReturn(trailDelta(epoch = 1u, closed = listOf(trailSegment(1u, 10.0 to 20.0, 10.01 to 20.02))))
+            whenever { core.nextTrail(1u, 1u, 1UL) } doSuspendableAnswer { live.await() }
+            whenever { core.nextTrail(2u, 0u, 1UL) } doSuspendableAnswer { awaitCancellation() }
+            show(mapModel(epoch = 1u, state = TrailState.Saved, title = null, here = Here(10.5, 20.5, 5.0), pinned = true))
+            val map = viewModel()
+            val saved = map.uiState.value
+
+            show(mapModel(epoch = 2u, state = TrailState.Position, title = null, here = Here(10.5, 20.5, 5.0)))
+            live.complete(trailDelta(epoch = 2u))
+            advanceUntilIdle()
+
+            assertFalse(saved.following)
+            assertTrue(saved.pinned)
+            val state = map.uiState.value
+            assertTrue(state.following)
+            assertFalse(state.pinned)
+            assertTrue(state.closed.isEmpty())
+            assertEquals(CameraTarget.Point(LatLon(10.5, 20.5)), state.camera?.to)
         }
 
     @Test

@@ -1,7 +1,6 @@
 package racing.deadbear.wartui.ui.map
 
 import androidx.compose.runtime.Immutable
-import racing.deadbear.wartui.core.EmptyWhy
 import racing.deadbear.wartui.core.HeatStep
 import racing.deadbear.wartui.core.Here
 import racing.deadbear.wartui.core.TerritoryBand
@@ -15,8 +14,7 @@ import racing.deadbear.wartui.ui.TerritoryLines
  *
  * [title], [totalAps], [legend], [trail] and [pinned] come only from a model whose epoch is the
  * trail's, since the model and the trail arrive on separate streams: a model that moves first
- * must not title the previous capture's trail. [here] and [defaultLive] are the latest model's,
- * whatever the epoch.
+ * must not title the previous capture's trail. [here] is the latest model's, whatever the epoch.
  */
 @Immutable
 data class MapUiState(
@@ -35,17 +33,13 @@ data class MapUiState(
     val basemap: Basemap? = null,
     /** `running`, or when the capture started. */
     val title: TextLine? = null,
-    /** Null while no model of this epoch has arrived. */
+    /** Null while no model of this epoch has arrived, and while no capture is shown. */
     val totalAps: ULong? = null,
+    /** Empty when [totalAps] is null: there is no trail to color. */
     val legend: List<HeatStep> = emptyList(),
     val trail: TrailState = TrailState.Loading,
-    /** A capture picked on the Captures tab is shown, so a button returns to the default. */
+    /** The capture shown is not the running one, so LIVE VIEW returns to the live map. */
     val pinned: Boolean = false,
-    /**
-     * The default capture is the running one, so the button that returns to it reads LIVE VIEW
-     * rather than LATEST CAPTURE. It is the core's word for it, never derived from the stage.
-     */
-    val defaultLive: Boolean = false,
     /** The WDGWars territories switch, null until the phone's preferences have loaded. */
     val territoriesOn: Boolean? = null,
     /** What the layers sheet shows beside the switch, from the latest model. */
@@ -58,11 +52,7 @@ data class MapUiState(
     val selected: SelectedCellBox? = null,
     /** The bench build's zoom readout, null in any other build and before the camera's first rest. */
     val zoomReadout: ZoomReadout? = null,
-) {
-    /** No capture exists, so the map offers the Scan tab. */
-    val offersScan: Boolean
-        get() = trail == TrailState.Empty(EmptyWhy.NO_CAPTURE)
-}
+)
 
 /**
  * The cell the operator tapped, as the core gives it: Kotlin decides neither which cell a tap names

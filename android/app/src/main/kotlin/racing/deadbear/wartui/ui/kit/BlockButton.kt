@@ -176,8 +176,8 @@ private fun BlockButtonPreview() {
 private fun BlockButtonLargeFontPreview() {
     PreviewFrame {
         Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            BlockButton(text = "LATEST CAPTURE", onClick = {}, modifier = Modifier.weight(1f).fillMaxHeight())
-            BlockButton(text = "FOLLOW", onClick = {}, modifier = Modifier.weight(1f).fillMaxHeight())
+            BlockButton(text = "LIVE VIEW", onClick = {}, modifier = Modifier.weight(1f).fillMaxHeight())
+            BlockButton(text = "RE-CENTER", onClick = {}, modifier = Modifier.weight(1f).fillMaxHeight())
         }
         BlockButton(text = "Format SD card", onClick = {}, destructive = true)
         BlockButton(text = "Upload", onClick = {}, enabled = false)

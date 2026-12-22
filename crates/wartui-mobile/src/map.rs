@@ -1,12 +1,14 @@
 //! The Map tab: the trail of one capture, colored by the networks heard along it, and the phone's
 //! position on it.
 //!
-//! **What it shows.** While a scan runs, that capture's trail, growing. With none running, the
-//! newest capture this build can read. A Captures row's Map action pins that capture until another
-//! is shown or a scan starts. The model calls the map pinned only while the capture shown is not the
-//! default, since a return to the default would change nothing. A shown capture that leaves the directory returns the map to the
-//! default; the app core checks when the map becomes visible, on a Captures refresh and after a
-//! delete.
+//! **What it shows.** The live map is the default: the running capture's trail, growing, or with no
+//! scan running, no capture and only `here`. The tab answers "where am I", and a saved capture may
+//! lie far from there, so one is shown only when a Captures row's Map action picks it. A scan that
+//! starts is shown in its place. One that stops while shown stays, read once more as saved, since
+//! the operator is still looking at it. The model calls the map pinned while the capture shown is
+//! not the running one, which is when a return to the live map would change something. A shown
+//! capture that leaves the directory returns the map to the default; the app core checks when the
+//! map becomes visible, on a Captures refresh and after a delete.
 //!
 //! **The follower** is `wartui_app::follow`, which the Pager's map shares: one task that reads the
 //! capture shown while the map is visible, through a connection per read, and publishes the trail
@@ -39,9 +41,8 @@
 //! and its end as intents. It shares only the wait for a position with the territories' keep
 //! ([`locate`]). `streets`' `//!` gives each rule's reason.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use wartui_app::capture::{CaptureRow, Uploads};
 pub(crate) use wartui_app::follow::{FIRST_EPOCH, Follow, Outcome, Report, Trail, follow};
 pub use wartui_app::follow::{READ_EVERY, TrailDelta};
 use wartui_app::view::PositionView;
@@ -72,16 +73,13 @@ pub use territory::{
 pub struct MapModel {
     /// The trail this model describes: [`TrailDelta::epoch`].
     pub epoch: u32,
-    /// The file name of the capture shown.
+    /// The file name of the capture shown, or `None` when the map shows only [`here`](Self::here).
     pub capture: Option<String>,
     /// `running`, or when the capture started: `2026-12-06 09:14`.
     pub title: Option<TextLine>,
-    /// A `Show` naming a capture picked it, and it is not the default capture now; false when the
-    /// capture shown is the default.
+    /// The capture shown is not the running one, so [`MapIntent::Show`] with `None` would change
+    /// the map; false when no capture is shown.
     pub pinned: bool,
-    /// The default capture, the one [`MapIntent::Show`] with `None` returns to, is the capture
-    /// running.
-    pub default_live: bool,
     /// The position now.
     pub here: Option<Here>,
     /// Distinct Wi-Fi networks the trail has placed, estimated. The phone draws the `~`.
@@ -119,7 +117,9 @@ pub struct HeatStep {
 /// Where the trail shown stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrailState {
-    /// Nothing to draw, and why.
+    /// No capture is shown: the map shows only `here`.
+    Position,
+    /// The capture shown has nothing to draw, and why.
     Empty(EmptyWhy),
     /// The capture's first read has not ended, or the map has not been visible since it was shown.
     Loading,
@@ -129,11 +129,9 @@ pub enum TrailState {
     Saved,
 }
 
-/// Why the map has no trail.
+/// Why the capture shown has no trail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EmptyWhy {
-    /// The directory holds no capture this build can read.
-    NoCapture,
     /// The saved capture has no positioned Wi-Fi row. The trail skips Bluetooth.
     NoPositionedRow,
     /// The capture could not be opened: another build's schema, or a file damaged or changed since
@@ -150,7 +148,8 @@ pub enum MapIntent {
     /// The keep-for-offline box is on screen, or not. The core wants the phone's location while it
     /// is, so REFRESH has a position to center on.
     KeepShown(bool),
-    /// Show the capture with this file name, or with `None` return to the default.
+    /// Show the capture with this file name, or with `None` return to the live map: the running
+    /// capture, or no capture when none runs.
     Show { capture: Option<String> },
     /// The territory overlay's preferences, which the phone keeps: sent at start and on each
     /// change.
@@ -198,29 +197,19 @@ pub enum MapIntent {
 
 /// The Map tab's model.
 ///
-/// `shown` is the capture shown, `pinned` whether a pin holds it and it is not the default, and
-/// `live` whether it is the one running; `default_live` whether
-/// any capture runs; `read` is the follower's last word on this epoch, and `loaded` whether a read
-/// of the captures directory has ended. `territory` is the overlay's model, and `streets` the
-/// streets keep's.
-// Each is a separate fact the app core holds; a struct to hold them would only rename them.
-#[allow(clippy::too_many_arguments)]
+/// `shown` is the capture shown, `live` whether it is the one running, and `read` the follower's
+/// last word on this epoch. `territory` is the overlay's model, and `streets` the streets keep's.
 pub(crate) fn model(
     epoch: u32,
     shown: Option<&Path>,
-    pinned: bool,
     live: bool,
-    default_live: bool,
     read: Option<Outcome>,
-    loaded: bool,
     here: Option<Here>,
     territory: TerritoryModel,
     streets: StreetsKeepModel,
 ) -> MapModel {
     let state = match (shown, read) {
-        // No flash of "no captures" before the directory has been read.
-        (None, _) if !loaded => TrailState::Loading,
-        (None, _) => TrailState::Empty(EmptyWhy::NoCapture),
+        (None, _) => TrailState::Position,
         (Some(_), None) => TrailState::Loading,
         (Some(_), Some(Outcome::Unreadable)) => TrailState::Empty(EmptyWhy::Unreadable),
         (Some(_), Some(Outcome::Read { .. })) if live => TrailState::Live,
@@ -244,8 +233,7 @@ pub(crate) fn model(
         epoch,
         capture: shown.map(file_name),
         title,
-        pinned: pinned && shown.is_some(),
-        default_live,
+        pinned: shown.is_some() && !live,
         here,
         total_aps,
         legend: legend(&TrailRules::default()),
@@ -295,40 +283,14 @@ pub(crate) fn here(
     }
 }
 
-/// The capture the map shows when none is pinned: the one `running`, else the newest of `rows`
-/// (newest first) this build can read and that `exists`, so a list read before a delete is not
-/// trusted.
-pub(crate) fn default_capture(
-    running: Option<&Path>,
-    rows: &[CaptureRow],
-    exists: impl Fn(&Path) -> bool,
-) -> Option<PathBuf> {
-    if let Some(running) = running {
-        return Some(running.to_path_buf());
-    }
-    rows.iter()
-        .find(|row| row.uploads != Uploads::Unreadable && exists(&row.path))
-        .map(|row| row.path.clone())
-}
-
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use wartui_core::feed::{FeedLoss, LocationFix, Pushed};
     use wartui_core::position::DEFAULT_MAX_AGE;
 
     use super::*;
-
-    /// A capture listed as `stamp`, readable or not.
-    fn row(stamp: &str, readable: bool) -> CaptureRow {
-        let path = PathBuf::from(format!("captures/wartui-{stamp}.db"));
-        let started = wartui_app::capture::started(&path).expect("a dated name");
-        let uploads = if readable {
-            Uploads::Read { wdgwars: None, wigle: None, test_data: false }
-        } else {
-            Uploads::Unreadable
-        };
-        CaptureRow { path, bytes: 4096, started, uploads, exports: Vec::new() }
-    }
 
     /// A feed holding a fix near 0° N 0° E, taken at `at_ms`.
     fn feed_with_fix(at_ms: i64) -> FixFeed {
@@ -359,26 +321,33 @@ mod tests {
     }
 
     #[test]
-    fn map_model_shows_newest_capture_when_idle() {
-        let rows = [row("2026-12-06-09-14-00", true), row("2026-12-05-18-00-00", true)];
+    fn map_model_shows_position_when_no_capture_is_shown() {
+        let here = Here { lat: 0.0012, lon: 0.0034, accuracy_m: Some(4.0) };
 
-        let shown = default_capture(None, &rows, |_| true).expect("a capture");
+        let model = model(1, None, false, None, Some(here), off(), idle());
+
+        assert_eq!(model.state, TrailState::Position);
+        assert_eq!((model.capture, model.title), (None, None));
+        assert!(!model.pinned);
+        assert_eq!(model.total_aps, 0);
+        assert_eq!(model.here, Some(here));
+    }
+
+    #[test]
+    fn map_model_describes_saved_capture_when_one_is_shown() {
+        let shown = PathBuf::from("captures/wartui-2026-12-06-09-14-00.db");
         let read = Outcome::Read { total_aps: 42, positioned: true };
-        let model =
-            model(2, Some(&shown), false, false, false, Some(read), true, None, off(), idle());
+
+        let model = model(2, Some(&shown), false, Some(read), None, off(), idle());
 
         assert_eq!(model.capture.as_deref(), Some("wartui-2026-12-06-09-14-00.db"));
         assert_eq!(model.title, Some(TextLine::new("2026-12-06 09:14", Tone::Text)));
         assert_eq!(model.state, TrailState::Saved);
-        assert!(!model.pinned);
+        assert!(model.pinned);
         assert_eq!(model.total_aps, 42);
         let labels: Vec<&str> = model.legend.iter().map(|step| step.label.as_str()).collect();
         assert_eq!(labels, ["0", "1-9", "10-29", "30-79", "80+"]);
         assert_eq!(model.legend[0].heat, Heat::Zero);
-        // A list read before the newest was deleted is not trusted.
-        let newest = rows[0].path.clone();
-        let rest = default_capture(None, &rows, |path| path != newest);
-        assert_eq!(rest, Some(rows[1].path.clone()));
     }
 
     #[test]
@@ -395,8 +364,7 @@ mod tests {
         let shown = PathBuf::from("captures/wartui-2026-12-06-09-14-00.db");
         let read = Outcome::Read { total_aps: 0, positioned: false };
 
-        let model =
-            model(3, Some(&shown), true, false, false, Some(read), true, None, off(), idle());
+        let model = model(3, Some(&shown), false, Some(read), None, off(), idle());
 
         assert_eq!(model.state, TrailState::Empty(EmptyWhy::NoPositionedRow));
         assert!(model.pinned);
@@ -407,14 +375,13 @@ mod tests {
         let shown = PathBuf::from("captures/wartui-2026-12-06-09-14-00.db");
         let read = Outcome::Read { total_aps: 0, positioned: false };
 
-        let model =
-            model(4, Some(&shown), false, true, true, Some(read), true, None, off(), idle());
+        let model = model(4, Some(&shown), true, Some(read), None, off(), idle());
 
         assert_eq!(model.state, TrailState::Live);
         assert_eq!(model.title, Some(TextLine::new("running", Tone::Ok)));
+        assert!(!model.pinned);
         // Before its first read ends, it loads.
-        let loading =
-            super::model(4, Some(&shown), false, true, true, None, true, None, off(), idle());
+        let loading = super::model(4, Some(&shown), true, None, None, off(), idle());
         assert_eq!(loading.state, TrailState::Loading);
     }
 
