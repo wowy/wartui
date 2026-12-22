@@ -14,6 +14,7 @@ paths:
   - "crates/wartui/src/ota.rs"
   - "crates/wartui-bridge/src/pace.rs"
   - "crates/wartui-core/src/runtime.rs"
+  - "crates/wartui-core/src/runtime/**"
   - "crates/wartui-mobile/src/update.rs"
   - "firmware/node/src/main.rs"
   - "firmware/p4-radio/src/**"

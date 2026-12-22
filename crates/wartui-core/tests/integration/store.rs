@@ -3066,7 +3066,8 @@ fn line_diff(old: &str, new: &str) -> String {
 }
 
 /// The store's shape file and the source that holds its `SCHEMA_VERSION`.
-const STORE_SHAPE: ShapeFile = ShapeFile { path: "tests/schema_shape.txt", source: "store.rs" };
+const STORE_SHAPE: ShapeFile =
+    ShapeFile { path: "tests/schema_shape.txt", source: "store/schema.rs" };
 
 /// A shape file, and the source whose `SCHEMA_VERSION` it is checked against.
 pub(crate) struct ShapeFile {

@@ -66,7 +66,12 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   what the file holds: its cells, tiles and oldest tile's fetch. It fetches nothing and parses no
   JSON. `store` keeps each sighting with the `source` row that heard it, its `slot` only for a
   node's, and `freq_mhz`, the frequency a Wi-Fi sighting was heard on
-  ([`sources.md`](sources.md) § "In the store").
+  ([`sources.md`](sources.md) § "In the store"). It holds the file's shape and version
+  (`store/schema.rs`), the rows each record becomes (`store/rows.rs`), the thread that writes them
+  (`store/writer.rs`), the copy of the WAL back into the file (`store/checkpoint.rs`) and what was
+  uploaded where (`store/uploads.rs`). `runtime` runs the engine over a link for a capture and a
+  watch, keeps the history of a capture's settings (`runtime/settings.rs`) and drives a fleet's
+  update (`runtime/update.rs`).
   [`sources.md`](sources.md) is the design for the sightings a capture takes from other receivers
   than its nodes. `source` is its feed: a `SightingFeed` a host source pushes typed sightings
   into, bounded and never blocking, which `runtime::drive` drains into the engine as
