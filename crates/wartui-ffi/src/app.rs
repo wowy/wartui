@@ -1594,8 +1594,8 @@ pub struct SiteSummary {
     pub capture: Option<TextLine>,
     /// The site's name.
     pub site: TextLine,
-    /// Its rows and its last upload when `ready`, else why it is not sent. `site` heads them, so
-    /// they leave its name out.
+    /// Its rows, and how many uploads they split into, when `ready`, else why it is not sent.
+    /// `site` heads them, so they leave its name out.
     pub lines: Vec<TextLine>,
     /// It goes on the yes.
     pub ready: bool,
@@ -1630,7 +1630,7 @@ pub enum DeleteWhat {
 pub enum UploadWhich {
     /// That capture.
     One(String),
-    /// Every capture's new rows.
+    /// Every capture not yet uploaded, but for the one running.
     AllNew,
 }
 

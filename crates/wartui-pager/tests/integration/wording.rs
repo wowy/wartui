@@ -1235,6 +1235,7 @@ fn upload_wording_names_the_failed_step_when_a_capture_fails_in_stack_words() {
     let site = |error| wording::site_error(UploadSite::Wigle, &error);
     let lines = [
         wording::refusal(&Refusal::Write(poison())),
+        wording::refusal(&Refusal::Running),
         wording::export_failed(&ExportError::Create(poison())),
         site(SiteError::Unsent { url: "http://127.0.0.1:9".to_owned(), error: POISON.to_owned() }),
         site(SiteError::Unreached {
@@ -1248,7 +1249,7 @@ fn upload_wording_names_the_failed_step_when_a_capture_fails_in_stack_words() {
         assert_plain(line);
         assert!(!line.contains("257"), "{line}");
     }
-    assert_eq!(lines[2], "WiGLE could not be reached: check the Pager's connection");
+    assert_eq!(lines[3], "WiGLE could not be reached: check the Pager's connection");
 }
 
 #[test]

@@ -320,10 +320,9 @@ fn capture_rows_lists_nothing_when_dir_is_missing() {
 fn capture_rows_shows_last_upload_when_site_recorded_one() {
     let tmp = tempfile::tempdir().unwrap();
     let db = dated_capture(tmp.path(), "2026-05-01-18-00-00", two_sightings(), false);
-    record_upload(&open_readwrite(&db).unwrap(), UploadSite::Wigle, 2, EPOCH_MS, "tx-1", 2)
-        .unwrap();
+    record_upload(&open_readwrite(&db).unwrap(), UploadSite::Wigle, EPOCH_MS, "tx-1", 2).unwrap();
     let listed = rows(tmp.path()).unwrap();
-    let record = UploadRecord { job: "tx-1".into(), uploaded_at_ms: EPOCH_MS, rows: 2 };
+    let record = UploadRecord { jobs: "tx-1".into(), uploaded_at_ms: EPOCH_MS, rows: 2 };
     assert_eq!(
         listed[0].uploads,
         Uploads::Read { wdgwars: None, wigle: Some(record), test_data: false }

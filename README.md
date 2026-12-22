@@ -67,7 +67,7 @@ wartui upload   # sends it to WDGWars and WiGLE, after confirming
 `run` is the default subcommand, so it can be omitted. Each run creates a new
 `wartui-YYYY-MM-DD-HH-MM-SS.db` in the working directory, named for the second it started. A
 capture holds one run, so `run` refuses a `--db` that exists. `export` reads the newest one; pass
-`--db` to pick another.
+`--db` to pick another. `upload` sends a capture once it has ended.
 
 `q` stops a capture, stops the device's scan and saves the last batch. The database is the
 record; `export` can rebuild the CSV at any time, even while a capture is still running.
@@ -136,7 +136,6 @@ builds the firmware from its checkout. Quit `run` first: both need the device to
 | `c`                    | Open config (settings)                                                       |
 | `g`                    | Show GPS diagnostics: fix and satellites                                     |
 | `p`                    | Power-cycle the selected node, after asking                                  |
-| `u`                    | Upload this capture to WDGWars and WiGLE, after asking                       |
 | `q` / `Esc` / `ctrl-c` | Quit: stop the device's scan and commit the last batch                       |
 
 ### Picking the scan
@@ -193,9 +192,6 @@ leaves. `run` starts the device's scan once a GPS receiver holds a fix, and a cl
 a run that is killed leaves the device scanning, and the next `run` restarts it clean. No key or
 flag assigns channels to a node. The scan type picked at the start only adds Bluetooth to the
 scan or leaves it off; the device picks the node and shares that node's channels among the rest.
-
-`u` asks before it uploads to WDGWars and WiGLE, sends each site only what is new since its last
-upload, and leaves the capture running.
 
 A node's `channels` line ends in `…` until its heartbeat, every 5 seconds once a node is assigned,
 says it holds its share.

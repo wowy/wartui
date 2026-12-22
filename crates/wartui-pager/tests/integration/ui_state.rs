@@ -31,10 +31,10 @@ use wartui_pager::screen::{self, Item};
 use wartui_pager::steer::{self, steer};
 use wartui_pager::ui::{
     ACTION_DELETE, ACTION_MAP, Back, Borrow, CAPTURES_DELETE_BOTH, CAPTURES_DELETE_DBS,
-    CAPTURES_DELETE_EXPORTS, CAPTURES_FIRST, Deleting, Effect, HOLD_MS, HOME_ROWS, HomeItem,
-    MENU_FAULTS, MENU_MAP, MENU_SETTINGS, MENU_STOP, MENU_UPLOAD, MapOf, MapScreen, NOTICE_MS,
-    OWN_ROWS, PAGE_ROWS, Page, PageStage, PairPage, ROWS, Screen, Seen, SettingsRow, StopConfirm,
-    Target, Tone, UiState, ZOOM_REPEAT_MS, home_items, settings_rows,
+    CAPTURES_DELETE_EXPORTS, CAPTURES_FIRST, Deleting, Effect, HOLD_MS, HOME_ROWS, HomeItem, MENU,
+    MENU_FAULTS, MENU_MAP, MENU_SETTINGS, MENU_STOP, MapOf, MapScreen, NOTICE_MS, OWN_ROWS,
+    PAGE_ROWS, Page, PageStage, PairPage, ROWS, Screen, Seen, SettingsRow, StopConfirm, Target,
+    Tone, UiState, ZOOM_REPEAT_MS, home_items, settings_rows,
 };
 use wartui_pager::wording;
 use wartui_proto::bus::{NodeBoard, Slot};
@@ -578,6 +578,20 @@ fn ui_state_shows_sky_when_gps_is_picked_and_hides_it_when_b_is_pressed() {
 }
 
 #[test]
+fn ui_state_walks_menu_without_an_upload_when_down_is_pressed() {
+    // A capture is uploaded once it has ended, from its Summary or Captures.
+    assert_eq!(MENU, ["GPS", "Map", "Settings", "Faults and notes", "Stop capture"]);
+    let view = seven();
+    let mut ui = UiState::at(Screen::Menu { cursor: 0 });
+    for (cursor, item) in MENU.iter().enumerate().skip(1) {
+        assert_eq!(ui.on_button(Buttons::DOWN, Some(&view)), Effect::Redraw);
+        assert_eq!(ui.screen, Screen::Menu { cursor });
+        let effect = UiState::at(ui.screen.clone()).on_button(Buttons::A, Some(&view));
+        assert!(!matches!(effect, Effect::Upload(_)), "{item}: {effect:?}");
+    }
+}
+
+#[test]
 fn ui_state_opens_faults_when_picked_and_returns_to_menu_when_b_is_pressed() {
     let view = seven();
     let mut ui = UiState::at(Screen::Menu { cursor: 0 });
@@ -697,104 +711,66 @@ fn ui_state_returns_to_summary_from_every_stage_when_upload_was_asked_there() {
     }
 }
 
-#[test]
-fn ui_state_shows_upload_under_way_when_it_is_the_running_captures_own() {
-    let mut ui = upload_at(PageStage::Working, Back::Menu);
-    ui.upload_busy(sending_page(), true, Some(0));
-    let shown = Screen::Upload {
-        page: sending_page(),
-        scroll: 0,
-        back: Back::Menu,
-        stop: StopConfirm::Closed,
-    };
-    assert_eq!(ui.screen, shown);
-    assert_eq!(ui.notice(None), None);
-}
-
 /// The page of an upload that is sending.
 fn sending_page() -> Page {
     let lines = vec![("WiGLE sending".to_owned(), Tone::Text)];
     Page { title: "Uploading".to_owned(), lines, stage: PageStage::Sending { left: 0 } }
 }
 
-/// Each screen with an upload item, the cursor on it, what A there asks for, whether it has a view,
-/// and where B on the upload's page returns to.
-fn upload_items() -> Vec<(Screen, Target, bool, Screen)> {
+/// Each screen with an upload item, the cursor on it, what A there asks for, and where B on the
+/// upload's page returns to.
+fn upload_items() -> Vec<(Screen, Target, Screen)> {
     let captures = |cursor| Screen::Captures { list: rows(), cursor };
-    let menu = Screen::Menu { cursor: MENU_UPLOAD };
     let summary = Screen::Summary(stopped());
     let mut items = vec![
-        (summary.clone(), Target::Capture(stopped().path), false, summary),
-        (captures(0), Target::AllNew(paths(&rows())), false, captures(0)),
-        (menu.clone(), Target::Running, true, menu),
+        (summary.clone(), Target::Capture(stopped().path), summary),
+        (captures(0), Target::AllNew(paths(&rows())), captures(0)),
     ];
     items.extend(rows().into_iter().enumerate().map(|(at, row)| {
         let actions = Screen::CaptureActions { list: rows(), at, cursor: 0 };
-        (actions, Target::Capture(row.path), false, captures(row_of(at)))
+        (actions, Target::Capture(row.path), captures(row_of(at)))
     }));
     items
 }
 
 /// Press A on `asked`, which asks for `target`, and answer as the loop does with an upload in
 /// progress.
-fn ask_with_upload_in_progress(ui: &mut UiState, target: &Target, view: Option<&View>) {
-    assert_eq!(ui.on_button(Buttons::A, view), Effect::Upload(target.clone()));
-    ui.upload_busy(sending_page(), false, view.map(|view| view.now_ms));
+fn ask_with_upload_in_progress(ui: &mut UiState, target: &Target) {
+    assert_eq!(ui.on_button(Buttons::A, None), Effect::Upload(target.clone()));
+    ui.upload_busy(sending_page());
 }
 
 #[test]
 fn ui_state_shows_upload_in_progress_when_a_answers_its_notice() {
-    let seven = seven();
-    for (asked, target, has_view, back) in upload_items() {
-        let view = has_view.then_some(&seven);
-        let now = view.map(|view| view.now_ms);
+    for (asked, target, back) in upload_items() {
         let mut ui = UiState::at(asked.clone());
-        ask_with_upload_in_progress(&mut ui, &target, view);
+        ask_with_upload_in_progress(&mut ui, &target);
         assert_eq!(ui.screen, asked, "the same list, row and stats");
-        assert_eq!(ui.notice_in(now), Some((wording::UPLOAD_BUSY, Tone::Warning)));
+        assert_eq!(ui.notice_in(None), Some((wording::UPLOAD_BUSY, Tone::Warning)));
 
-        ask_with_upload_in_progress(&mut ui, &target, view);
+        ask_with_upload_in_progress(&mut ui, &target);
         let Screen::Upload { page, .. } = &ui.screen else { panic!("{:?}", ui.screen) };
         assert_eq!(*page, sending_page());
-        assert_eq!(ui.on_button(Buttons::B, view), Effect::Redraw, "it goes on");
-        assert_eq!((&ui.screen, ui.notice(now)), (&back, None));
+        assert_eq!(ui.on_button(Buttons::B, None), Effect::Redraw, "it goes on");
+        assert_eq!((&ui.screen, ui.notice(None)), (&back, None));
     }
 }
 
 #[test]
 fn ui_state_asks_for_its_own_upload_when_the_one_in_progress_has_ended() {
-    let seven = seven();
-    for (asked, target, has_view, _) in upload_items() {
-        let view = has_view.then_some(&seven);
-        let now = view.map(|view| view.now_ms);
+    for (asked, target, _) in upload_items() {
         let mut ui = UiState::at(asked.clone());
-        ask_with_upload_in_progress(&mut ui, &target, view);
-        ui.upload_ended(&[], &[], now);
+        ask_with_upload_in_progress(&mut ui, &target);
+        ui.upload_ended(&[], &[], None);
         assert_eq!(ui.screen, asked);
-        assert_eq!(ui.notice_in(now), Some(("upload finished", Tone::Ok)));
-        assert_eq!(ui.on_button(Buttons::A, view), Effect::Upload(target.clone()));
+        assert_eq!(ui.notice_in(None), Some(("upload finished", Tone::Ok)));
+        assert_eq!(ui.on_button(Buttons::A, None), Effect::Upload(target.clone()));
         let Screen::Upload { page, .. } = &ui.screen else { panic!("{:?}", ui.screen) };
         assert_eq!(page.stage, PageStage::Working, "its own prepare, not the old page");
         // One in progress again is said again: the end took the first notice's place.
-        ui.upload_busy(sending_page(), false, now);
+        ui.upload_busy(sending_page());
         assert_eq!(ui.screen, asked);
     }
-}
-
-#[test]
-fn ui_state_says_upload_in_progress_again_when_its_notice_has_faded_on_menu() {
-    let mut view = seven();
-    let menu = Screen::Menu { cursor: MENU_UPLOAD };
-    let mut ui = UiState::at(menu.clone());
-    ask_with_upload_in_progress(&mut ui, &Target::Running, Some(&view));
-    view.now_ms += NOTICE_MS;
-    assert_eq!(ui.notice(Some(view.now_ms)), None);
-    ask_with_upload_in_progress(&mut ui, &Target::Running, Some(&view));
-    assert_eq!((&ui.screen, ui.notice(Some(view.now_ms))), (&menu, Some(wording::UPLOAD_BUSY)));
-    // Just short of fading, A answers it.
-    view.now_ms += NOTICE_MS - 1;
-    ask_with_upload_in_progress(&mut ui, &Target::Running, Some(&view));
-    assert!(matches!(ui.screen, Screen::Upload { .. }), "{:?}", ui.screen);
 }
 
 #[test]
@@ -802,9 +778,9 @@ fn ui_state_says_upload_in_progress_again_when_another_notice_took_its_place() {
     let actions = Screen::CaptureActions { list: rows(), at: 0, cursor: 0 };
     let target = Target::Capture(rows()[0].path.clone());
     let mut ui = UiState::at(actions.clone());
-    ask_with_upload_in_progress(&mut ui, &target, None);
+    ask_with_upload_in_progress(&mut ui, &target);
     ui.say(wording::NOT_DELETED.to_owned(), None);
-    ask_with_upload_in_progress(&mut ui, &target, None);
+    ask_with_upload_in_progress(&mut ui, &target);
     assert_eq!((&ui.screen, ui.notice(None)), (&actions, Some(wording::UPLOAD_BUSY)));
 }
 
@@ -812,26 +788,19 @@ fn ui_state_says_upload_in_progress_again_when_another_notice_took_its_place() {
 fn ui_state_does_other_items_action_when_upload_in_progress_was_said() {
     let first = rows()[0].path.clone();
     let mut ui = UiState::at(Screen::CaptureActions { list: rows(), at: 0, cursor: 0 });
-    ask_with_upload_in_progress(&mut ui, &Target::Capture(first.clone()), None);
+    ask_with_upload_in_progress(&mut ui, &Target::Capture(first.clone()));
     ui.on_button(Buttons::DOWN, None);
     assert_eq!(ui.on_button(Buttons::A, None), Effect::Export(first));
 
     // A capture's row opens its actions, where the upload is said again.
     let mut ui = UiState::at(Screen::Captures { list: rows(), cursor: 0 });
-    ask_with_upload_in_progress(&mut ui, &Target::AllNew(paths(&rows())), None);
+    ask_with_upload_in_progress(&mut ui, &Target::AllNew(paths(&rows())));
     press(&mut ui, &[Buttons::DOWN; CAPTURES_FIRST], None);
     assert_eq!(ui.on_button(Buttons::A, None), Effect::Redraw);
     let actions = Screen::CaptureActions { list: rows(), at: 0, cursor: 0 };
     assert_eq!((&ui.screen, ui.notice(None)), (&actions, None));
-    ask_with_upload_in_progress(&mut ui, &Target::Capture(rows()[0].path.clone()), None);
+    ask_with_upload_in_progress(&mut ui, &Target::Capture(rows()[0].path.clone()));
     assert_eq!((&ui.screen, ui.notice(None)), (&actions, Some(wording::UPLOAD_BUSY)));
-
-    let view = seven();
-    let mut ui = UiState::at(Screen::Menu { cursor: MENU_UPLOAD });
-    ask_with_upload_in_progress(&mut ui, &Target::Running, Some(&view));
-    ui.on_button(Buttons::DOWN, Some(&view));
-    ui.on_button(Buttons::A, Some(&view));
-    assert_eq!(ui.screen, Screen::Faults { scroll: 0 });
 }
 
 /// Captures up on the first capture's row, reading again once and no more: its ticket.
@@ -845,7 +814,7 @@ fn rereads_once_on_first_row(ui: &mut UiState) -> u64 {
 /// The list read after an upload: its first capture's last upload is new.
 fn fresh_rows() -> Vec<CaptureRow> {
     let mut list = rows();
-    let last = UploadRecord { job: "42".to_owned(), uploaded_at_ms: 1, rows: 2 };
+    let last = UploadRecord { jobs: "42".to_owned(), uploaded_at_ms: 1, rows: 2 };
     list[0].uploads = Uploads::Read { wdgwars: Some(last), wigle: None, test_data: false };
     list
 }
@@ -1337,14 +1306,6 @@ fn ui_state_keeps_quiet_when_upload_ends_with_its_page_up() {
     assert_eq!(ui.notice(Some(0)), None);
 }
 
-#[test]
-fn ui_state_asks_upload_of_running_capture_when_picked_on_menu() {
-    let view = seven();
-    let mut ui = UiState::at(Screen::Menu { cursor: MENU_UPLOAD });
-    assert_eq!(ui.on_button(Buttons::A, Some(&view)), Effect::Upload(Target::Running));
-    assert!(matches!(ui.screen, Screen::Upload { back: Back::Menu, .. }), "{:?}", ui.screen);
-}
-
 /// The upload page up at `stage`, asked from `back`.
 fn upload_at(stage: PageStage, back: Back) -> UiState {
     let page =
@@ -1373,9 +1334,9 @@ fn ui_state_sends_when_a_is_pressed_on_confirm() {
 
 #[test]
 fn ui_state_cancels_and_says_not_uploaded_when_b_is_pressed_on_confirm() {
-    let mut ui = upload_at(PageStage::Confirm, Back::Menu);
-    assert_eq!(ui.on_button(Buttons::B, Some(&seven())), Effect::CancelUpload);
-    assert_eq!(ui.screen, Screen::Menu { cursor: MENU_UPLOAD });
+    let mut ui = upload_at(PageStage::Confirm, from_captures());
+    assert_eq!(ui.on_button(Buttons::B, None), Effect::CancelUpload);
+    assert_eq!(ui.screen, Screen::Captures { list: rows(), cursor: row_of(1) });
     assert_eq!(ui.notice(None), Some("not uploaded"));
 }
 
@@ -1468,30 +1429,10 @@ fn ui_state_gives_stop_confirm_up_when_upload_moves_past_it() {
 }
 
 #[test]
-fn ui_state_shows_summary_when_capture_ends_with_stop_confirm_up() {
-    let mut ui = upload_at(PageStage::Sending { left: 2 }, Back::Menu);
-    assert_eq!(ui.on_button(Buttons::A, Some(&seven())), Effect::Redraw);
-    ui.stopped(stopped());
-    ui.upload_page(sending_with(1));
-    assert_eq!(ui.screen, Screen::Summary(stopped()));
-    // An A meant for the confirm asks for the Summary's upload, which stops nothing.
-    assert_eq!(ui.on_button(Buttons::A, None), Effect::Upload(Target::Capture(stopped().path)));
-}
-
-#[test]
 fn ui_state_rereads_captures_when_upload_has_ended() {
     for button in [Buttons::A, Buttons::B] {
         let mut ui = upload_at(PageStage::Ended, from_captures());
         assert_eq!(ui.on_button(button, None), Effect::OpenCaptures { cursor: row_of(1) });
-    }
-}
-
-#[test]
-fn ui_state_goes_back_to_menu_when_upload_has_ended_from_menu() {
-    for button in [Buttons::A, Buttons::B] {
-        let mut ui = upload_at(PageStage::Ended, Back::Menu);
-        assert_eq!(ui.on_button(button, None), Effect::Redraw);
-        assert_eq!(ui.screen, Screen::Menu { cursor: MENU_UPLOAD });
     }
 }
 
@@ -1502,7 +1443,7 @@ fn ui_state_scrolls_page_only_as_far_as_last_line_when_down_is_pressed() {
     let mut ui = UiState::at(Screen::Upload {
         page,
         scroll: 0,
-        back: Back::Menu,
+        back: Back::Summary(Box::default()),
         stop: StopConfirm::Closed,
     });
     press(&mut ui, &[Buttons::DOWN; 5], None);
@@ -1518,7 +1459,7 @@ fn ui_state_keeps_scroll_when_upload_page_is_replaced() {
     let mut ui = UiState::at(Screen::Upload {
         page,
         scroll: 2,
-        back: Back::Menu,
+        back: Back::Summary(Box::default()),
         stop: StopConfirm::Closed,
     });
     let next = Page {
@@ -1529,13 +1470,18 @@ fn ui_state_keeps_scroll_when_upload_page_is_replaced() {
     ui.upload_page(next.clone());
     assert_eq!(
         ui.screen,
-        Screen::Upload { page: next, scroll: 2, back: Back::Menu, stop: StopConfirm::Closed }
+        Screen::Upload {
+            page: next,
+            scroll: 2,
+            back: Back::Summary(Box::default()),
+            stop: StopConfirm::Closed
+        }
     );
 }
 
 #[test]
 fn ui_state_says_whether_anything_changed_when_upload_page_is_replaced() {
-    let mut ui = upload_at(PageStage::Sending { left: 2 }, Back::Menu);
+    let mut ui = upload_at(PageStage::Sending { left: 2 }, from_captures());
     assert!(ui.upload_page(sending_with(2)));
     assert!(!ui.upload_page(sending_with(2)), "it reads the same");
     assert!(ui.upload_page(sending_with(1)));

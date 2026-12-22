@@ -96,7 +96,7 @@ class CapturesViewModelTest {
 
     private fun CapturesViewModel.loaded() = assertInstanceOf(CapturesUiState.Loaded::class.java, uiState.value)
 
-    private val running = TextLine("the capture is running", Tone.HINT)
+    private val running = TextLine("capture running", Tone.HINT)
 
     private val first = captureCard("wartui-2026-12-07-180211.db", started = "2026-12-07 18:02")
 
@@ -304,6 +304,20 @@ class CapturesViewModelTest {
             assertEquals(testData, captures.loaded().rows[0].lock)
             assertFalse(captures.upload("gone.db"))
 
+            verify(core, never()).send(any())
+        }
+
+    @Test
+    fun `captures view model sends nothing and shows lock when upload is tapped on running capture`() =
+        runTest(dispatcher) {
+            val locked = first.copy(running = true, can = allowed(upload = running))
+            val captures = viewModel(listed(listOf(locked, second)))
+
+            assertFalse(captures.upload(locked.capture))
+            advanceUntilIdle()
+
+            assertEquals(running, captures.loaded().rows[0].lock)
+            assertNull(captures.loaded().rows[1].lock)
             verify(core, never()).send(any())
         }
 

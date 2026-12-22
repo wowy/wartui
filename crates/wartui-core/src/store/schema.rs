@@ -23,7 +23,7 @@ use super::StoreError;
 /// cannot see a change in meaning or a pragma, so the author bumps for a change in meaning by hand.
 ///
 /// Captures stamped 1 span several shapes, so 1 names no shape and the count starts at 2.
-pub const SCHEMA_VERSION: i32 = 15;
+pub const SCHEMA_VERSION: i32 = 16;
 
 /// The schema, applied to every capture [`Store::create`] makes.
 pub(super) const SCHEMA: &str = r"
@@ -405,20 +405,17 @@ CREATE TABLE IF NOT EXISTS raw_frame (
   bytes BLOB NOT NULL
 );
 
--- One row per upload a site queued. `site` is `UploadSite::name`, and each site keeps its own
--- cutoff. `through_id` is the last observation id the upload covered; the next upload to that
--- site sends only observations stored after it. Ids follow commit order, so the cutoff is exact
--- even when one frame's sightings span two commits. `job` is the site's name for the upload:
--- WDGWars' job number, or WiGLE's transaction id. `result` is NULL until it is written, then
--- 'queued' for either site: the site took the file, and wartui does not follow its import.
+-- One row per upload of the whole capture to a site, written once the site has queued every
+-- part. `site` is `UploadSite::name`. `jobs` is the site's name for each part, in order, joined
+-- with `, `: WDGWars' job numbers, or WiGLE's transaction ids. wartui does not follow the site's
+-- import. `rows` is the rows sent, every part's. `--resend` adds another row, and the newest is
+-- the one read.
 CREATE TABLE IF NOT EXISTS upload (
   id INTEGER PRIMARY KEY,
   site TEXT NOT NULL,
-  through_id INTEGER NOT NULL,
   uploaded_at INTEGER NOT NULL,
-  job TEXT NOT NULL,
-  rows INTEGER NOT NULL,
-  result TEXT
+  jobs TEXT NOT NULL,
+  rows INTEGER NOT NULL
 );
 ";
 

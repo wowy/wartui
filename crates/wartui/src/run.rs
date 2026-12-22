@@ -21,7 +21,7 @@
 //! else in the view's scan pop-up, ahead of the link and the capture file (`tui/pick.rs`). Quitting
 //! there leaves no capture and sends the device nothing.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -33,7 +33,6 @@ use wartui_app::disk::DiskSpace;
 use wartui_app::position::{Fixed, Sources};
 use wartui_app::session::{HostBuild, Refusal, Session, SessionConfig};
 use wartui_app::settings::{Settings, SettingsStore};
-use wartui_app::upload::Endpoints;
 use wartui_app::zone;
 use wartui_core::engine::{EngineConfig, StopReason, WriteFailure};
 use wartui_core::gps::Gps;
@@ -305,11 +304,6 @@ pub async fn run(args: Args) -> Result<()> {
         sources: sim_sources.as_ref().map(SimSources::feeds).unwrap_or_default(),
         bluetooth_source: sim_sources.as_ref().map(|sim| sim.bluetooth.id()),
     };
-    let upload = tui::UploadTarget {
-        db: db.clone(),
-        endpoints: Endpoints::live(),
-        parts_dir: std::env::temp_dir(),
-    };
     let store = file.map(|file| Arc::new(file) as Arc<dyn SettingsStore>);
     let settings = Settings::new(store, config, memory.clone());
     let settings = match args.sim {
@@ -352,7 +346,7 @@ pub async fn run(args: Args) -> Result<()> {
             }
         })
     };
-    let ran = tui::run(args.scan.map(ScanType::bluetooth), behind, &shown, upload, start).await;
+    let ran = tui::run(args.scan.map(ScanType::bluetooth), behind, &shown, db.clone(), start).await;
     // Worth having even though the reader's timeout is short: a thread left reading a port the
     // next run wants to open is a confusing failure.
     let stop_gps = || {
@@ -389,7 +383,7 @@ pub async fn run(args: Args) -> Result<()> {
              Do not submit its export to WiGLE, WDGWars or any other service."
         );
     }
-    // Without a GPS fix the capture cannot be uploaded.
+    // Without a GPS fix the capture holds nothing to upload.
     let counters = |gps: &Option<Gps>| gps.as_ref().map(|gps| gps.view().counters);
     let bridge_counters = counters(&bridge_gps).unwrap_or_default();
     let fixes = counters(&gps).unwrap_or_default().fixes + bridge_counters.fixes;
@@ -434,12 +428,21 @@ pub async fn run(args: Args) -> Result<()> {
             ),
         }
     }
-    if named_db {
-        println!("Export it with: wartui export --db {}", db.display());
-    } else {
-        println!("Export it with: wartui export");
+    for line in next_steps(named_db.then_some(&db), !holds_test_data && fixes > 0) {
+        println!("{line}");
     }
     Ok(())
+}
+
+/// What to type next: the export, and the upload when the capture is `uploadable`. `named` is the
+/// capture when the operator named it; the commands find a dated one on their own.
+fn next_steps(named: Option<&Path>, uploadable: bool) -> Vec<String> {
+    let db = named.map(|db| format!(" --db {}", db.display())).unwrap_or_default();
+    let mut lines = vec![format!("Export it with: wartui export{db}")];
+    if uploadable {
+        lines.push(format!("Upload it with: wartui upload{db}"));
+    }
+    lines
 }
 
 /// Why the capture ended itself, as a line of its own: `Stopped: disk nearly full, 254 MB free`.
@@ -462,10 +465,32 @@ fn loss_line(report: &StoreReport) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::{
-        GpsChoice, StopReason, StoreReport, WriteFailure, gps_choice, loss_line, stop_line,
-        test_data,
+        GpsChoice, StopReason, StoreReport, WriteFailure, gps_choice, loss_line, next_steps,
+        stop_line, test_data,
     };
+
+    #[test]
+    fn run_cmd_names_upload_when_capture_can_be_uploaded() {
+        assert_eq!(
+            next_steps(None, true),
+            ["Export it with: wartui export", "Upload it with: wartui upload"]
+        );
+        assert_eq!(
+            next_steps(Some(Path::new("tonight.db")), true),
+            [
+                "Export it with: wartui export --db tonight.db",
+                "Upload it with: wartui upload --db tonight.db"
+            ]
+        );
+    }
+
+    #[test]
+    fn run_cmd_names_export_alone_when_capture_cannot_be_uploaded() {
+        assert_eq!(next_steps(None, false), ["Export it with: wartui export"]);
+    }
 
     #[test]
     fn run_cmd_says_why_within_58_columns_when_capture_stopped_itself() {

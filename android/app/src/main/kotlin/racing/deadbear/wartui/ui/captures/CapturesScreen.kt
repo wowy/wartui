@@ -568,8 +568,9 @@ private val RunningCard =
         running = true,
         can =
             Open.copy(
-                shareDatabase = previewLine("the capture is running", CoreTone.HINT),
-                delete = previewLine("the capture is running", CoreTone.HINT),
+                upload = previewLine("capture running", CoreTone.HINT),
+                shareDatabase = previewLine("capture running", CoreTone.HINT),
+                delete = previewLine("capture running", CoreTone.HINT),
                 deleteExport = previewLine("no export", CoreTone.HINT),
             ),
     )

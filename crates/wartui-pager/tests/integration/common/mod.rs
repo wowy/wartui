@@ -559,7 +559,7 @@ pub fn capture_rows(n: usize) -> Vec<wartui_app::capture::CaptureRow> {
     use wartui_app::capture::{CaptureRow, Uploads, started};
     use wartui_core::store::UploadRecord;
     let record =
-        |job: &str| UploadRecord { job: job.to_owned(), uploaded_at_ms: EPOCH_MS, rows: 9 };
+        |job: &str| UploadRecord { jobs: job.to_owned(), uploaded_at_ms: EPOCH_MS, rows: 9 };
     (0..n)
         .map(|i| {
             let uploads = match i % 5 {

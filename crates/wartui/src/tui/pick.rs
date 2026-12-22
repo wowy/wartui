@@ -15,6 +15,7 @@
 //! The cursor starts on Wi-Fi alone, the default of the Pager's Home and of `wartui scan start`,
 //! and the choice is not saved: Bluetooth costs the fleet a node, so each capture asks again.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
@@ -28,9 +29,9 @@ use wartui_core::engine::{EngineConfig, FleetEngine, Snapshot, StoreStats};
 use wartui_core::runtime::now;
 use wartui_desktop::Terminate;
 
+use super::confirm::draw_confirm_modal;
 use super::input::{Input, quits};
 use super::ui::Ui;
-use super::upload::draw_confirm_modal;
 
 /// The pop-up's title.
 const TITLE: &str = " scan ";
@@ -87,7 +88,7 @@ pub(super) fn behind(config: EngineConfig, settings: &Settings) -> (Arc<Snapshot
     let at = now();
     let snapshot = FleetEngine::new(config, at).snapshot(at, StoreStats::default());
     let (tx, _rx) = mpsc::channel(1);
-    (Arc::new(snapshot), Ui::new(Controls::new(tx, settings.clone(), Vec::new())))
+    (Arc::new(snapshot), Ui::new(Controls::new(tx, settings.clone(), Vec::new()), PathBuf::new()))
 }
 
 /// Draw the fleet view behind the pop-up, then the pop-up.

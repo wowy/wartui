@@ -12,7 +12,7 @@ use wartui_core::position::{Fix, PositionSource};
 use wartui_core::record::{
     Observation, Origin, Record, SourceId, SourceKind, SourceRadio, SourceSeen,
 };
-use wartui_core::store::{CaptureInfo, Store, StoreConfig, UploadRecord, UploadSite};
+use wartui_core::store::{CaptureInfo, Store, StoreConfig, UploadSite};
 use wartui_proto::bus::{RecordKind, Security, Slot};
 
 use super::{Credentials, PartsDir, Prepare, Prepared, recapture_secs};
@@ -112,7 +112,7 @@ fn capture_at(path: PathBuf, records: Vec<Record>, simulated: bool) -> PathBuf {
 /// credentials and deduped as `site`'s is by default, for a test that words one. Its summary totals
 /// the parts'.
 #[must_use]
-pub fn prepared(site: UploadSite, parts: Vec<Built>, previous: Option<UploadRecord>) -> Prepared {
+pub fn prepared(site: UploadSite, parts: Vec<Built>) -> Prepared {
     let credentials = match site {
         UploadSite::Wdgwars => Credentials::Wdgwars { key: "secret".to_owned() },
         UploadSite::Wigle => Credentials::Wigle {
@@ -125,7 +125,7 @@ pub fn prepared(site: UploadSite, parts: Vec<Built>, previous: Option<UploadReco
         summary.absorb(part.summary());
     }
     let deduped = recapture_secs(site).is_some();
-    Prepared { credentials, parts, summary, deduped, previous, dir: PartsDir::stand_in() }
+    Prepared { credentials, parts, summary, deduped, dir: PartsDir::stand_in() }
 }
 
 /// A part of `csv_bytes` of CSV in a file of `file_bytes`, holding `summary`, with no file on
@@ -136,7 +136,7 @@ pub fn part(csv_bytes: u64, file_bytes: u64, summary: ExportSummary) -> Built {
 }
 
 impl Prepare {
-    /// The upload, for a test that built a capture with something new in it.
+    /// The upload, for a test that built a capture with rows to send.
     ///
     /// # Panics
     /// When there is nothing to send.

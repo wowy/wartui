@@ -19,8 +19,8 @@
 //!
 //! **A split part with no rows is folded into its neighbor.** A range can hold only sightings with
 //! no position, such as a stretch with no GPS fix, and a file of no rows is no use to a site. Its
-//! summary joins the next part kept, or the last when none follows, so that part's range, cutoff
-//! and counts cover it, and the parts are numbered without a gap. An unsplit export keeps its one
+//! summary joins the next part kept, or the last when none follows, so that part's range and
+//! counts cover it, and the parts are numbered without a gap. An unsplit export keeps its one
 //! part whatever it holds, so the caller reads an empty capture's summary.
 //!
 //! **A part is written to a scratch file, and renamed once it is flushed.** Each attempt writes
@@ -39,8 +39,10 @@ use wartui_core::store::Connection;
 
 use crate::upload::{wdgwars, wigle};
 
-/// The most CSV, before compression, one part holds: half WDGWars' limit and a ninth of WiGLE's.
-pub const PART_CSV: u64 = 20_000_000;
+/// The most CSV, before compression, one part holds: 35 MB, under WDGWars' 40 MB with room to spare
+/// and about a fifth of WiGLE's 180 MiB. As large as the smaller limit comfortably allows, because
+/// an upload whose split stops partway sends every part again.
+pub const PART_CSV: u64 = 35_000_000;
 
 // Each site takes every part whole.
 const _: () = assert!(PART_CSV < wdgwars::MAX_CSV && PART_CSV < wigle::MAX_FILE);

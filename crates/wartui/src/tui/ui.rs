@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use tui_scrollview::ScrollViewState;
 use wartui_app::session::Controls;
@@ -10,7 +12,6 @@ use wartui_proto::bus::Slot;
 use super::gps;
 use super::settings::{ConfigModal, ModalAction, apply, apply_excluded, not_saved};
 use super::stopped::Stopped;
-use super::upload::{CanceledPrepare, Upload, UploadTarget};
 use crate::config;
 use crate::text::gb;
 
@@ -27,7 +28,7 @@ const NOT_CONNECTED: &str = "the device is not connected, so it cannot switch no
 const SD_NOT_CONNECTED: &str = "the device is not connected, so it cannot format its SD card";
 
 /// View state that outlives a frame: cursor, scroll offset, notice, settings modal,
-/// GPS modal, the capture's controls and upload, and the box on a capture that ended itself.
+/// GPS modal, the capture's controls, and the box on a capture that ended itself.
 #[derive(Debug)]
 pub(super) struct Ui {
     /// The node block under the cursor.
@@ -46,10 +47,8 @@ pub(super) struct Ui {
     gps_open: bool,
     /// What steers the capture: its commands, and the settings it saves.
     controls: Controls,
-    /// Where `u` uploads to.
-    upload_target: UploadTarget,
-    /// The upload `u` started.
-    upload: Upload,
+    /// The capture's file, which the box on a capture that ended itself names.
+    db: PathBuf,
     /// The slot `p` asks to power-cycle and its label, while its confirm is open.
     power_confirm: Option<(Slot, String)>,
     /// The last power-cycle answer shown, so each is shown once.
@@ -66,8 +65,8 @@ pub(super) struct Ui {
 const NOTICE_MS: i64 = 4_000;
 
 impl Ui {
-    /// A fresh view that steers the capture through `controls`.
-    pub(super) fn new(controls: Controls) -> Self {
+    /// A fresh view of the capture at `db`, which it steers through `controls`.
+    pub(super) fn new(controls: Controls, db: PathBuf) -> Self {
         Self {
             selected: 0,
             grid: ScrollViewState::default(),
@@ -76,19 +75,13 @@ impl Ui {
             modal: None,
             gps_open: false,
             controls,
-            upload_target: UploadTarget::default(),
-            upload: Upload::default(),
+            db,
             power_confirm: None,
             power_shown: None,
             sd_confirm: None,
             sd_shown: None,
             stopped: None,
         }
-    }
-
-    /// This view, with `u` uploading to `target`.
-    pub(super) fn uploading_to(self, target: UploadTarget) -> Self {
-        Self { upload_target: target, ..self }
     }
 
     /// The capture that ended itself, once it has.
@@ -103,7 +96,7 @@ impl Ui {
 
     /// Open the box on a capture that ended itself for `reason`.
     pub(super) fn capture_stopped(&mut self, reason: StopReason) {
-        self.stopped = Some(Stopped::new(reason, self.upload_target.db.clone()));
+        self.stopped = Some(Stopped::new(reason, self.db.clone()));
     }
 
     /// The link this run reaches its device over. The simulator stands in for a device on USB, and
@@ -161,22 +154,6 @@ impl Ui {
         &self.controls
     }
 
-    /// The upload `u` started.
-    pub(super) fn upload(&self) -> &Upload {
-        &self.upload
-    }
-
-    /// Quitting: cancel the upload's prepare under way, if any, for the caller to wait on.
-    pub(super) fn cancel_upload_prepare(&mut self) -> Option<CanceledPrepare> {
-        self.upload.cancel_prepare()
-    }
-
-    /// The upload `u` started, to set by hand.
-    #[cfg(test)]
-    pub(super) fn upload_mut(&mut self) -> &mut Upload {
-        &mut self.upload
-    }
-
     /// Keep the cursor on a real block as the fleet grows and shrinks.
     pub(super) fn clamp(&mut self, node_count: usize) {
         self.selected = self.selected.min(node_count.saturating_sub(1));
@@ -202,16 +179,6 @@ impl Ui {
             KeyCode::Char('c') => self.open_modal(snapshot),
             KeyCode::Char('g') => self.open_gps(),
             KeyCode::Char('p') => self.ask_power_cycle(snapshot),
-            KeyCode::Char('u') => {
-                let pressed = self.upload.press(
-                    self.controls.settings(),
-                    &self.upload_target,
-                    &snapshot.excluded_ssids,
-                );
-                if let Some(text) = pressed {
-                    self.say(text, snapshot);
-                }
-            }
             // Unbound keys leave the notice alone. It may be saying why the last key
             // did nothing.
             _ => {}
@@ -433,20 +400,6 @@ impl Ui {
         }
     }
 
-    /// Take what the upload threads have reported since the last frame.
-    pub(super) fn poll_upload(&mut self, snapshot: &Snapshot) {
-        if let Some(text) = self.upload.poll() {
-            self.say(text, snapshot);
-        }
-    }
-
-    /// A key while the upload's confirm is open. Only `y` sends.
-    pub(super) fn on_confirm_key(&mut self, key: KeyEvent, snapshot: &Snapshot) {
-        if let Some(text) = self.upload.on_confirm_key(key, &self.upload_target) {
-            self.say(text, snapshot);
-        }
-    }
-
     /// Show `text` as the notice.
     pub(super) fn say(&mut self, text: String, snapshot: &Snapshot) {
         self.notice = Some((text, snapshot.now_ms));
@@ -464,8 +417,7 @@ impl Ui {
         self.grid.offset().y
     }
 
-    /// The notice, while it is recent enough to be about what just happened: a key, or
-    /// a report from the upload thread.
+    /// The notice, while it is recent enough to be about what just happened.
     pub(super) fn notice(&self, now_ms: i64) -> Option<&str> {
         self.notice
             .as_ref()

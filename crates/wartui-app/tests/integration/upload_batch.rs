@@ -3,7 +3,7 @@
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use wartui_app::settings::ApiKeys;
 use wartui_app::upload::batch::{
@@ -14,7 +14,9 @@ use wartui_app::upload::testing::{
 };
 use wartui_app::upload::{Endpoints, Prepare, Refusal};
 use wartui_core::record::Record;
-use wartui_core::store::{CaptureInfo, Store, StoreConfig, UploadSite};
+use wartui_core::store::{
+    CaptureInfo, Store, StoreConfig, UploadSite, open_readwrite, record_upload,
+};
 
 /// A local server for a site the test should never reach.
 const NOWHERE: &str = "http://127.0.0.1:9";
@@ -292,7 +294,7 @@ fn upload_batch_waits_for_live_prepare_when_started_again() {
 }
 
 #[test]
-fn upload_batch_skips_a_site_when_it_has_nothing_new() {
+fn upload_batch_skips_a_site_when_it_was_already_sent_the_capture() {
     let tmp = tempfile::tempdir().unwrap();
     let db = dated_capture(tmp.path(), "2026-05-01-18-00-00", two_rows(), false);
     let (wigle_base, wigle) = serve_once("200 OK", WIGLE_QUEUED);
@@ -300,7 +302,7 @@ fn upload_batch_skips_a_site_when_it_has_nothing_new() {
     upload_all(&mut batch, single(&db, wigle_only()));
     wigle.join().unwrap();
 
-    // WiGLE has every row; WDGWars has none.
+    // WiGLE has the capture; WDGWars does not.
     let (tx, rx) = channel();
     run_prepare(batch.start(single(&db, both())).expect("a prepare"), &tx);
     pump_until(&mut batch, &tx, &rx, 10, confirming);
@@ -311,7 +313,7 @@ fn upload_batch_skips_a_site_when_it_has_nothing_new() {
             outcomes[..],
             [
                 (UploadSite::Wdgwars, Prepare::Ready(_)),
-                (UploadSite::Wigle, Prepare::NothingNew { .. })
+                (UploadSite::Wigle, Prepare::AlreadySent(_))
             ]
         ),
         "{outcomes:?}"
@@ -328,46 +330,40 @@ fn upload_batch_skips_a_site_when_it_has_nothing_new() {
 }
 
 #[test]
-fn upload_batch_prepares_a_capture_again_when_it_grew_after_an_upload() {
+fn upload_batch_refuses_running_capture_alone_when_all_new() {
     let tmp = tempfile::tempdir().unwrap();
-    let db = tmp.path().join("wartui-2026-05-01-18-00-00.db");
-    // A capture still running: its store stays open throughout.
-    let mut config = StoreConfig::new(&db);
-    config.batch_interval = Duration::from_millis(10);
+    let sent = dated_capture(tmp.path(), "2026-05-01-18-00-00", two_rows(), false);
+    let fresh = dated_capture(tmp.path(), "2026-05-02-18-00-00", two_rows(), false);
+    // A capture still running: its store stays open throughout, started now.
+    let running = tmp.path().join("wartui-2026-05-03-18-00-00.db");
     let info = CaptureInfo { notes: None, simulated: false, link: None, recover_deaf: false };
-    let store = Store::create(&config, &info, EPOCH_MS).unwrap();
-    let written = |rows| {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while store.stats().written < rows {
-            assert!(Instant::now() < deadline, "rows not written");
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    };
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as i64;
+    let store = Store::create(&StoreConfig::new(&running), &info, now).unwrap();
     assert_eq!(store.submit(two_rows()), 0);
-    written(2);
+    let conn = open_readwrite(&sent).unwrap();
+    record_upload(&conn, UploadSite::Wigle, EPOCH_MS, "20261121-00001", 2).unwrap();
 
     let (wigle_base, wigle) = serve_once("200 OK", WIGLE_QUEUED);
     let mut batch = batch(NOWHERE, &wigle_base);
-    let sent = upload_all(&mut batch, request(vec![db.clone()], wigle_only(), true));
-    assert_eq!(sent, Some(Reported::Finished { failed: Vec::new(), unsent: Vec::new() }));
-    wigle.join().unwrap();
-
-    assert_eq!(store.submit(vec![sighting([2, 0, 0, 0, 0, 3], EPOCH_MS + 2_000, Some(37.2))]), 0);
-    written(3);
     let (tx, rx) = channel();
-    run_prepare(batch.start(request(vec![db], wigle_only(), true)).expect("a prepare"), &tx);
-    pump_until(&mut batch, &tx, &rx, 10, |batch| !matches!(batch.stage(), Stage::Preparing { .. }));
-    let Stage::Confirming { found, .. } = batch.stage() else {
-        panic!("the grown capture was not offered: {:?}", batch.stage());
-    };
+    let captures = vec![running.clone(), fresh.clone(), sent];
+    let job = batch.start(request(captures, wigle_only(), true)).expect("a prepare");
+    run_prepare(job, &tx);
+    pump_until(&mut batch, &tx, &rx, 10, confirming);
+    let Stage::Confirming { found, .. } = batch.stage() else { unreachable!() };
     let summary = all_new_summary(found);
-    assert_eq!((summary.ready.len(), summary.up_to_date), (1, 0));
-    let Ok([(UploadSite::Wigle, Prepare::Ready(prepared))]) = summary.ready[0].outcome.as_deref()
-    else {
-        panic!("WiGLE not ready: {found:?}");
-    };
-    assert_eq!(prepared.summary().rows, 1, "the new row alone");
-    batch.cancel();
+    let ready: Vec<&Path> = summary.ready.iter().map(|found| found.path.as_path()).collect();
+    assert_eq!((ready, summary.up_to_date), (vec![fresh.as_path()], 1));
+    assert!(
+        matches!(summary.refused[..], [(path, Refusal::Running)] if path == running),
+        "{found:?}"
+    );
+
+    // The rest go: one upload, to the one capture not yet sent.
+    run_send(batch.confirm(ticket(&batch)).expect("the confirm on show"), &tx);
+    let finished = pump_until(&mut batch, &tx, &rx, 20, ended);
+    assert_eq!(finished, Some(Reported::Finished { failed: Vec::new(), unsent: Vec::new() }));
+    wigle.join().unwrap();
     store.close();
 }
 

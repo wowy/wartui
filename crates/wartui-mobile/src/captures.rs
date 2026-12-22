@@ -8,10 +8,14 @@
 //! **What a card locks is decided here** ([`Allowed`]), with the reason as its words, and the app
 //! refuses every locked intent but Upload with the same words. Upload goes to the batch, which
 //! refuses a test-data or unreadable capture itself and says why as the upload's refusal
-//! ([`JobModel::UploadRefused`]), so the rule lives once. The running capture cannot be deleted
-//! or have its database shared. Its Export, Upload and the delete of its export stay open, as the
-//! Pager's capture menu leaves them. A capture that cannot be read opens only sharing its database
-//! and Delete.
+//! ([`JobModel::UploadRefused`]), so the rule lives once. The capture running is the exception,
+//! which the app refuses.
+//!
+//! **The running capture cannot be uploaded, deleted or have its database shared.** The app knows
+//! which one it is, so the lock does not rest on the store's guess at whether a capture has ended
+//! (`wartui_core::store::is_running`), which a phone that suspends the app can outlast. Its Export
+//! and the delete of its export stay open. A capture that cannot be read opens only sharing its
+//! database and Delete.
 //!
 //! **An upload's model is worded from the batch's stage** ([`upload_job`]), as the Pager's upload
 //! page is (`crates/wartui-pager/src/upload.rs`): the stage machine is
@@ -130,8 +134,8 @@ pub struct SiteSummary {
     pub capture: Option<TextLine>,
     /// The site's name.
     pub site: TextLine,
-    /// Its rows and its last upload when `ready`, else why it is not sent. `site` heads them, so
-    /// they leave its name out.
+    /// Its rows, and how many uploads they split into, when `ready`, else why it is not sent.
+    /// `site` heads them, so they leave its name out.
     pub lines: Vec<TextLine>,
     /// It goes on the yes.
     pub ready: bool,
@@ -166,7 +170,7 @@ pub enum DeleteWhat {
 pub enum UploadWhich {
     /// That capture.
     One(String),
-    /// Every capture's new rows.
+    /// Every capture not yet uploaded, but for the one running.
     AllNew,
 }
 
@@ -278,7 +282,8 @@ pub(crate) fn allowed(row: &CaptureRow, running: bool) -> Allowed {
     let exported = !row.exports.is_empty();
     Allowed {
         map: None,
-        upload: if test_data { lock(words::TEST_DATA_LOCK) } else { None },
+        // Test data first: it holds once the capture has ended too.
+        upload: if test_data { lock(words::TEST_DATA_LOCK) } else { running_lock.clone() },
         export: if exported { lock(words::ALREADY_EXPORTED) } else { None },
         share_database: running_lock.clone(),
         share_export: None,
@@ -337,7 +342,7 @@ fn needs_keys(found: &[Found]) -> bool {
     for (_, outcome) in found.iter().filter_map(|found| found.outcome.as_ref().ok()).flatten() {
         match outcome {
             Prepare::Refused(SiteRefusal::Missing(_)) => refused = true,
-            Prepare::Ready(_) | Prepare::NothingNew { .. } | Prepare::NoRows(_) => {}
+            Prepare::Ready(_) | Prepare::AlreadySent(_) | Prepare::NoRows(_) => {}
         }
     }
     refused
@@ -382,16 +387,17 @@ fn is_ready(outcome: &Prepare) -> bool {
     matches!(outcome, Prepare::Ready(_))
 }
 
-/// A site's lines, naming it: a ready one's rows and last upload, else why it is not sent.
+/// A site's lines, naming it: a ready one's rows and how many uploads a split takes, else why it is
+/// not sent.
 fn site_lines(site: UploadSite, outcome: &Prepare) -> Vec<TextLine> {
     match outcome {
-        Prepare::Ready(prepared) => vec![
-            TextLine::new(words::ready(prepared), Tone::Text),
-            TextLine::new(
-                words::previous(site, prepared.previous(), prepared.parts().len()),
-                Tone::Hint,
-            ),
-        ],
+        Prepare::Ready(prepared) => {
+            let mut lines = vec![TextLine::new(words::ready(prepared), Tone::Text)];
+            if let Some(uploads) = words::uploads(prepared.parts().len()) {
+                lines.push(TextLine::new(uploads, Tone::Hint));
+            }
+            lines
+        }
         not_ready => words::not_sent(site, not_ready)
             .map(|why| vec![TextLine::new(why, Tone::Warning)])
             .unwrap_or_default(),
@@ -424,7 +430,7 @@ fn nothing_lines(all_new: bool, found: &[Found]) -> Vec<TextLine> {
         let mut lines = vec![TextLine::new(headline, Tone::Text)];
         let up_to_date = all_new_summary(found).up_to_date;
         if up_to_date > 0 {
-            lines.push(TextLine::new(words::nothing_new(up_to_date), Tone::Text));
+            lines.push(TextLine::new(words::up_to_date(up_to_date), Tone::Text));
         }
         lines.extend(all_new_notes(found));
         return lines;
@@ -559,13 +565,22 @@ mod tests {
     }
 
     #[test]
-    fn captures_model_locks_delete_when_capture_is_running() {
+    fn captures_model_locks_upload_and_delete_when_capture_is_running() {
         let card = card(&row("2026-12-07-18-02-00", read(false), &[]), true, BOTH);
         assert!(card.running);
         assert_eq!(card.can.delete, hint("capture running"));
         assert_eq!(card.can.share_database, hint("capture running"));
-        assert_eq!(card.can.upload, None);
+        assert_eq!(card.can.upload, hint("capture running"));
         assert_eq!(card.can.export, None);
+    }
+
+    #[test]
+    fn captures_model_locks_upload_as_test_data_when_a_simulated_capture_is_running() {
+        let simulated = card(&row("2026-12-07-18-02-00", read(true), &[]), true, BOTH);
+        assert_eq!(simulated.can.upload, hint("test data"));
+        assert_eq!(simulated.can.delete, hint("capture running"));
+        let unreadable = card(&row("2026-12-07-18-02-00", Uploads::Unreadable, &[]), true, BOTH);
+        assert_eq!(unreadable.can.upload, hint("unreadable"));
     }
 
     #[test]
@@ -587,7 +602,7 @@ mod tests {
 
     #[test]
     fn captures_model_says_sent_when_a_site_has_an_upload_record() {
-        let record = UploadRecord { job: "42".to_owned(), uploaded_at_ms: EPOCH_MS, rows: 2 };
+        let record = UploadRecord { jobs: "42".to_owned(), uploaded_at_ms: EPOCH_MS, rows: 2 };
         let uploads = Uploads::Read { wdgwars: Some(record), wigle: None, test_data: false };
         let card = card(&row("2026-12-07-18-02-00", uploads, &[]), false, BOTH);
         // The phone's local date, whatever the zone.
@@ -673,7 +688,7 @@ mod tests {
 
     #[test]
     fn captures_model_says_no_key_when_a_site_has_none() {
-        let record = UploadRecord { job: "42".to_owned(), uploaded_at_ms: EPOCH_MS, rows: 2 };
+        let record = UploadRecord { jobs: "42".to_owned(), uploaded_at_ms: EPOCH_MS, rows: 2 };
         let uploads = Uploads::Read { wdgwars: Some(record), wigle: None, test_data: false };
         let card = card(&row("2026-12-07-18-02-00", uploads, &[]), false, &[UploadSite::Wigle]);
         // No key reads first, whatever the capture records.
@@ -684,7 +699,7 @@ mod tests {
     #[test]
     fn upload_job_words_each_site_when_one_capture_is_confirmed() {
         let rows = ExportSummary { rows: 2, last_id: Some(2), ..ExportSummary::default() };
-        let ready = prepared(UploadSite::Wigle, vec![part(9, 9, rows)], None);
+        let ready = prepared(UploadSite::Wigle, vec![part(9, 9, rows.clone()), part(9, 9, rows)]);
         let found = vec![Found {
             path: PathBuf::from("/data/captures/wartui-2026-12-07-18-02-00.db"),
             outcome: Ok(vec![
@@ -699,12 +714,12 @@ mod tests {
         assert_eq!(ticket, 7);
         assert!(notes.is_empty());
         assert_eq!(sites.len(), 2);
-        assert_eq!(sites[0].lines, [TextLine::new("no positioned rows yet", Tone::Warning)]);
+        assert_eq!(sites[0].lines, [TextLine::new("no positioned rows", Tone::Warning)]);
         assert!(!sites[0].ready);
         assert!(sites[1].ready);
         assert_eq!(sites[1].site.text, "WiGLE");
-        assert_eq!(sites[1].lines[0], TextLine::new("2 sightings  no dedup", Tone::Text));
-        assert_eq!(sites[1].lines[1], TextLine::new("first upload", Tone::Hint));
+        assert_eq!(sites[1].lines[0], TextLine::new("4 sightings  no dedup", Tone::Text));
+        assert_eq!(sites[1].lines[1], TextLine::new("in 2 uploads", Tone::Hint));
         assert_eq!(sites[1].capture, None);
     }
 
@@ -721,19 +736,19 @@ mod tests {
         const G: UploadSite = UploadSite::Wigle;
         let going =
             |n, of, sent| SendState::Going(Progress::Sent { n, of, sent, bytes: 18_400_000 });
-        let done = |parts, attempted| SendState::Done(Outcome { parts, attempted });
+        let ended = |parts, attempted, unrecorded| {
+            SendState::Done(Outcome { parts, attempted, unrecorded })
+        };
+        let done = |parts, attempted| ended(parts, attempted, None);
         let failed = |error| done(1, vec![PartOutcome::SendFailed(error)]);
-        let job = |unrecorded| PartOutcome::Wdgwars { job: 42, unrecorded };
-        let queued = |warning: Option<&str>, unrecorded| PartOutcome::Wigle {
+        let job = || PartOutcome::Wdgwars { job: 42 };
+        let queued = |warning: Option<&str>| PartOutcome::Wigle {
             queued: wigle::Queued {
                 trans_id: "20261122-00017".to_owned(),
                 warning: warning.map(str::to_owned),
             },
-            unrecorded,
         };
-        let unwritten = || Some(StoreError::NotACapture);
-        let unrecorded =
-            SendError::Unrecorded { job: "42".to_owned(), error: StoreError::NotACapture };
+        let unrecorded = "sent, but not recorded: the next upload sends it again";
         vec![
             (W, SendState::Waiting { bytes: 9_200_000 }, "waiting (9.2 MB)"),
             (W, SendState::Starting { parts: 1, bytes: 18_400_000 }, "sending 0 / 18.4 MB"),
@@ -748,22 +763,18 @@ mod tests {
             (W, going(1, 1, 18_400_000), "sent 18.4 MB, waiting for confirmation"),
             (W, SendState::Stopped, "not sent: stopped"),
             (G, SendState::Died, "the upload stopped unexpectedly"),
-            (W, done(1, vec![job(None)]), "job 42 queued: its import shows on wdgwars.pl"),
-            (
-                W,
-                done(1, vec![job(unwritten())]),
-                "job 42 queued: its import shows on wdgwars.pl; result not recorded",
-            ),
-            (G, done(1, vec![queued(None, None)]), "queued 20261122-00017"),
+            (W, done(1, vec![job()]), "job 42 queued: its import shows on wdgwars.pl"),
+            (W, ended(1, vec![job()], Some(StoreError::NotACapture)), unrecorded),
+            (G, done(1, vec![queued(None)]), "queued 20261122-00017"),
             (
                 G,
-                done(1, vec![queued(Some("WiGLE is slow today"), unwritten())]),
-                "queued 20261122-00017; warns: WiGLE is slow today; result not recorded",
+                done(1, vec![queued(Some("WiGLE is slow today"))]),
+                "queued 20261122-00017; warns: WiGLE is slow today",
             ),
-            (W, done(3, vec![job(None), job(None), job(None)]), "3/3 sent"),
+            (W, done(3, vec![job(), job(), job()]), "3/3 sent"),
             (
                 G,
-                done(3, vec![queued(None, None), PartOutcome::SendFailed(SendError::NoConsent)]),
+                done(3, vec![queued(None), PartOutcome::SendFailed(SendError::NoConsent)]),
                 "1/3 sent",
             ),
             (W, failed(SendError::NoConsent), "not sent: the yes was for another upload"),
@@ -772,7 +783,6 @@ mod tests {
                 failed(SendError::Capture(StoreError::NotACapture)),
                 "not sent: the capture could not be opened",
             ),
-            (W, failed(unrecorded), "sent as job 42, not recorded: a retry sends it again"),
         ]
     }
 
@@ -822,7 +832,7 @@ mod tests {
     fn upload_job_names_site_once_when_its_name_heads_the_line() {
         let errors = site_errors().into_iter().map(|(site, error, line)| {
             let attempted = vec![PartOutcome::SendFailed(SendError::Site(error))];
-            (site, SendState::Done(Outcome { parts: 1, attempted }), line)
+            (site, SendState::Done(Outcome { parts: 1, attempted, unrecorded: None }), line)
         });
         for (site, state, line) in send_states().into_iter().chain(errors) {
             let send = SiteSending { capture: PathBuf::from("a.db"), site, state };
@@ -844,20 +854,23 @@ mod tests {
     fn upload_job_names_site_once_when_its_name_heads_the_confirm() {
         const W: UploadSite = UploadSite::Wdgwars;
         const G: UploadSite = UploadSite::Wigle;
-        let record = || UploadRecord { job: "42".to_owned(), uploaded_at_ms: EPOCH_MS, rows: 1 };
         let missing = |lack| Prepare::Refused(SiteRefusal::Missing(lack));
         let wifi = KindStats { networks: 1, sightings: 812_345, rows: 81_234 };
         let rows = || ExportSummary { rows: 81_234, wifi, ..Default::default() };
-        let ready =
-            |site, previous| Prepare::Ready(prepared(site, vec![part(9, 9, rows())], previous));
-        let nothing_new =
-            || Prepare::NothingNew { previous: record(), summary: ExportSummary::default() };
+        let ready = |site| Prepare::Ready(prepared(site, vec![part(9, 9, rows())]));
+        let sent = |jobs: &str| {
+            let jobs = jobs.to_owned();
+            Prepare::AlreadySent(UploadRecord { jobs, uploaded_at_ms: EPOCH_MS, rows: 1 })
+        };
+        let at = words::local_minute(EPOCH_MS);
+        let (job, transaction) =
+            (format!("already uploaded {at} (job 42)"), format!("already uploaded {at} (T-7)"));
         for (site, outcome, line) in [
-            (W, ready(W, Some(record())), "812,345 sightings  81,234 deduped"),
-            (G, ready(G, None), "81,234 sightings  no dedup"),
-            (W, nothing_new(), "nothing new since job 42"),
-            (G, nothing_new(), "nothing new since 42"),
-            (W, Prepare::NoRows(ExportSummary::default()), "no positioned rows yet"),
+            (W, ready(W), "812,345 sightings  81,234 deduped"),
+            (G, ready(G), "81,234 sightings  no dedup"),
+            (W, sent("42"), job.as_str()),
+            (G, sent("T-7"), transaction.as_str()),
+            (W, Prepare::NoRows(ExportSummary::default()), "no positioned rows"),
             (W, missing(Missing::WdgwarsKey), "needs an API key"),
             (G, missing(Missing::WigleNameAndToken), "needs an API name and token"),
             (G, missing(Missing::WigleName), "needs an API name as well as a token"),

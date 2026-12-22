@@ -31,7 +31,7 @@ use wartui_app::settings::{
     Link, PagerKeepRadius, PagerSavedStreets, PagerScreen, PagerWifiMode, Settings,
 };
 use wartui_app::territory::FetchError;
-use wartui_app::upload::{SendError, SiteError};
+use wartui_app::upload::{Prepare, Refusal, SendError, SiteError};
 use wartui_app::view::{CaptureStats, RateShown, ReceiverStatus, ReceiverSummary, SourceRow, View};
 use wartui_bridge::{DisconnectCause, TransportError, reasons};
 use wartui_core::engine::StopReason;
@@ -49,7 +49,7 @@ use wartui_pager::streets::Streets;
 use wartui_pager::territory::{Fetch, Overlay};
 use wartui_pager::ui::{
     ACTION_DELETE, ACTION_MAP, Back, Borrow, CAPTURES_DELETE_BOTH, CAPTURES_FIRST, Deleting,
-    HomeItem, KeepPage, KeptAreasPage, MENU_MAP, MENU_SETTINGS, MENU_UPLOAD, MapOf, MapScreen,
+    HomeItem, KeepPage, KeptAreasPage, MENU_MAP, MENU_SETTINGS, MENU_STOP, MapOf, MapScreen,
     OWN_ROWS, Page, PageStage, PairPage, ROWS, Screen, Seen, StopConfirm, Tone, UiState,
 };
 use wartui_pager::wording;
@@ -289,19 +289,40 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         stage,
     };
     let upload = |page| {
-        UiState::at(Screen::Upload { page, scroll: 0, back: Back::Menu, stop: StopConfirm::Closed })
+        UiState::at(Screen::Upload {
+            page,
+            scroll: 0,
+            back: Back::Summary(Box::default()),
+            stop: StopConfirm::Closed,
+        })
     };
-    // As `upload.rs` builds it: each ready site, then its last upload.
-    let last = UploadRecord { job: "41".to_owned(), uploaded_at_ms: common::EPOCH_MS, rows: 9 };
+    // As `upload.rs` builds it: each ready site, one of them split, and a capture already there.
+    let sent = UploadRecord { jobs: "41".to_owned(), uploaded_at_ms: common::EPOCH_MS, rows: 9 };
+    let already_sent = wording::not_sent(UploadSite::Wdgwars, &Prepare::AlreadySent(sent));
     let confirm_page = Page {
         title: "Upload?".to_owned(),
         lines: vec![
             ("WDGWars  812,345 sightings  81,234 deduped".to_owned(), Tone::Text),
-            (wording::previous(UploadSite::Wdgwars, Some(&last), 3), Tone::Hint),
+            (wording::uploads(3).expect("split"), Tone::Hint),
             ("WiGLE  798,120 sightings  no dedup".to_owned(), Tone::Text),
-            (wording::previous(UploadSite::Wigle, None, 1), Tone::Hint),
         ],
         stage: PageStage::Confirm,
+    };
+    let confirm_one_page = Page {
+        title: "Upload?".to_owned(),
+        lines: vec![
+            (already_sent.expect("not ready"), Tone::Warning),
+            ("WiGLE  798,120 sightings  no dedup".to_owned(), Tone::Text),
+        ],
+        stage: PageStage::Confirm,
+    };
+    let running_page = Page {
+        title: wording::CANNOT_UPLOAD_TITLE.to_owned(),
+        lines: vec![
+            ("wartui-2026-12-05-14-30-07.db".to_owned(), Tone::Text),
+            (wording::refusal(&Refusal::Running), Tone::Fault),
+        ],
+        stage: PageStage::Ended,
     };
     let ended_page = page(
         "Upload finished",
@@ -354,7 +375,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let stop_confirm = |left| {
         let page = Page { stage: PageStage::Sending { left }, ..remaining_page.clone() };
         let stop = StopConfirm::Open;
-        UiState::at(Screen::Upload { page, scroll: 0, back: Back::Menu, stop })
+        UiState::at(Screen::Upload { page, scroll: 0, back: Back::Summary(Box::default()), stop })
     };
     let (stop_confirm, stop_confirm_one) = (stop_confirm(3), stop_confirm(1));
     let poison = || std::io::Error::other(POISON);
@@ -374,7 +395,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ),
                 Tone::Fault,
             ),
-            (wording::refusal(&wartui_app::upload::Refusal::Write(poison())), Tone::Fault),
+            (wording::refusal(&Refusal::Write(poison())), Tone::Fault),
         ],
         stage: PageStage::Ended,
     };
@@ -405,8 +426,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ui.say_in(wording::UPLOAD_BUSY.to_owned(), None, Tone::Warning);
         ui
     };
-    let mut menu_busy = UiState::at(Screen::Menu { cursor: MENU_UPLOAD });
-    menu_busy.say_in(wording::UPLOAD_BUSY.to_owned(), Some(fleet.now_ms), Tone::Warning);
+    let mut menu_upload_ended = UiState::at(Screen::Menu { cursor: MENU_STOP });
+    menu_upload_ended.upload_ended(&[], &[], Some(fleet.now_ms));
     let captures_busy = upload_busy(Screen::Captures { list: capture_rows(20), cursor: 0 });
     let actions_busy =
         upload_busy(Screen::CaptureActions { list: capture_rows(3), at: 1, cursor: 0 });
@@ -584,7 +605,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             None,
         ),
         ("captures-upload-busy", captures_busy, None),
-        ("menu-upload-busy", menu_busy, Some(&fleet)),
+        ("menu-upload-ended", menu_upload_ended, Some(&fleet)),
         ("capture-actions-upload-busy", actions_busy, None),
         ("capture-actions-not-deleted", not_deleted, None),
         ("delete-one", confirm_delete(capture_rows(3), Deleting::One(1), 0), None),
@@ -603,6 +624,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             None,
         ),
         ("upload-confirm", upload(confirm_page), None),
+        ("upload-confirm-one-sent", upload(confirm_one_page), None),
+        ("upload-running", upload(running_page), None),
         ("upload-sending", upload(sending_page), None),
         ("upload-sending-single", upload(single_page), None),
         ("upload-sending-answer", upload(answer_page), None),

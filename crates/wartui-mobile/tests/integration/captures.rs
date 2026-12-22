@@ -467,20 +467,70 @@ async fn app_deletes_only_exports_when_asked_for_all_exports() {
     app.shutdown().await;
 }
 
+/// `app`, which holds `captures` captures, with a simulated scan running into one more.
+async fn scanning(app: &App, captures: usize) -> AppModel {
+    app.send(Intent::Device(DeviceIntent::Simulate { nodes: 3 })).expect("the app takes it");
+    until(app, |model| model.stage == Stage::Idle && model.scan.nodes_ok == 3).await;
+    let start = ScanIntent::Start { bluetooth: false, utc_offset_s: 0 };
+    app.send(Intent::Scan(start)).expect("the app takes it");
+    until(app, |model| {
+        model.captures.rows.len() == captures + 1
+            && model.captures.rows.iter().any(|card| card.running)
+    })
+    .await
+    .value
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_refuses_upload_when_capture_is_running() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let deps = deps_with(dir.path(), wigle_only(), endpoints(NOWHERE));
+    let app = App::start_with_simulator(deps, |nodes| Ok(fleet(nodes)));
+    let model = scanning(&app, 0).await;
+    let running = model.captures.rows[0].capture.clone();
+
+    // The only capture there is, so "all new" has none to send, which is not to have no captures.
+    let mut said = model.notice.map_or(0, |notice| notice.id);
+    for which in [UploadWhich::One(running), UploadWhich::AllNew] {
+        send(&app, CapturesIntent::PrepareUpload { which });
+        let model = until(&app, |model| model.notice.as_ref().is_some_and(|new| new.id > said));
+        let model = model.await.value;
+        let notice = model.notice.expect("a notice");
+        assert_eq!(notice.line.text, "capture running");
+        assert_eq!(model.captures.job, None);
+        said = notice.id;
+    }
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_leaves_running_capture_out_when_all_new_is_prepared() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let _ = dated_capture(&captures_dir(dir.path()), STAMP, two_rows(), false);
+    let deps = deps_with(dir.path(), wigle_only(), endpoints(NOWHERE));
+    let app = App::start_with_simulator(deps, |nodes| Ok(fleet(nodes)));
+    scanning(&app, 1).await;
+
+    send(&app, CapturesIntent::PrepareUpload { which: UploadWhich::AllNew });
+    let JobModel::UploadConfirm { sites, notes, .. } =
+        job(&app, |job| matches!(job, JobModel::UploadConfirm { .. })).await
+    else {
+        unreachable!()
+    };
+
+    let dates: Vec<_> = sites.iter().filter_map(|site| site.capture.as_ref()).collect();
+    assert_eq!(dates, [&TextLine::new("2026-05-01 18:00", Tone::Text)]);
+    // The simulator's capture is test data, which would be noted had it been asked for.
+    assert!(notes.is_empty(), "{notes:?}");
+    app.shutdown().await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn app_skips_running_capture_when_everything_is_deleted() {
     let dir = tempfile::tempdir().expect("temp dir");
     let older = dated_capture(&captures_dir(dir.path()), STAMP, two_rows(), false);
     let app = App::start_with_simulator(deps(dir.path(), None), |nodes| Ok(fleet(nodes)));
-    app.send(Intent::Device(DeviceIntent::Simulate { nodes: 3 })).expect("the app takes it");
-    until(&app, |model| model.stage == Stage::Idle && model.scan.nodes_ok == 3).await;
-    let start = ScanIntent::Start { bluetooth: false, utc_offset_s: 0 };
-    app.send(Intent::Scan(start)).expect("the app takes it");
-    let model = until(&app, |model| {
-        model.captures.rows.len() == 2 && model.captures.rows.iter().any(|card| card.running)
-    })
-    .await
-    .value;
+    let model = scanning(&app, 1).await;
     let running = model.captures.rows.iter().find(|card| card.running).expect("the running card");
     let running = dir.path().join("captures").join(&running.capture);
     let locked = model
