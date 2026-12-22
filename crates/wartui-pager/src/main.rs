@@ -739,7 +739,8 @@ async fn run(
                         captures::spawn_read(PathBuf::from(LOOT_DIR), ticket, reads_tx.clone());
                     }
                     Effect::Upload(target) => {
-                        begin_upload(target, args, &phase, &mut upload, &mut ui);
+                        let now_ms = view.as_ref().map(|view| view.now_ms);
+                        begin_upload(target, args, &phase, &mut upload, &mut ui, now_ms);
                     }
                     Effect::SendUpload => {
                         upload.send();
@@ -1587,11 +1588,23 @@ async fn remove_leftover_uploads() {
     }
 }
 
-/// Put the upload of `target` up, a new one from the config file's keys. With one under way,
-/// start nothing: [`UiState::upload_busy`] says what shows.
-fn begin_upload(target: Target, args: &Args, phase: &Phase, upload: &mut Upload, ui: &mut UiState) {
+/// Put the upload of `target` up, asked at `now_ms` by the view's clock: a new one from the config
+/// file's keys. With one under way, start nothing: [`UiState::upload_busy`] shows the running
+/// capture's own page, or says to wait.
+fn begin_upload(
+    target: Target,
+    args: &Args,
+    phase: &Phase,
+    upload: &mut Upload,
+    ui: &mut UiState,
+    now_ms: Option<i64>,
+) {
     if upload.under_way() {
-        ui.upload_busy(upload.page());
+        let own = match (&target, phase) {
+            (Target::Running, Phase::Running(running)) => upload.page_of(&running.path),
+            _ => None,
+        };
+        ui.upload_busy(own, now_ms);
         return;
     }
     let (config, file) = match load_saved(args) {

@@ -15,8 +15,12 @@ use wartui_app::upload::testing::{
 use wartui_core::record::Record;
 use wartui_core::store::{Connection, UploadSite};
 use wartui_pager::capture::Summary;
-use wartui_pager::ui::{Effect, Page, PageStage, Screen, Target, Tone, UiState};
+use wartui_pager::ui::{Effect, MENU_UPLOAD, Page, PageStage, Screen, Target, Tone, UiState};
 use wartui_pager::upload::{Report, Reported, Request, Upload};
+use wartui_pager::wording;
+use wartui_proto::bus::NodeBoard;
+
+use crate::common::{fleet_of, view};
 
 /// A local server for a site the test should never reach.
 const NOWHERE: &str = "http://127.0.0.1:9";
@@ -273,7 +277,7 @@ fn upload_keeps_sending_and_summary_says_wait_when_a_is_pressed_on_summary() {
     for _ in 0..2 {
         assert_eq!(ui.on_button(Buttons::A, None), Effect::Upload(Target::Capture(db.clone())));
         assert!(upload.under_way());
-        ui.upload_busy(upload.page());
+        ui.upload_busy(None, None);
         assert_eq!(ui.screen, Screen::Summary(summary.clone()));
         let wait = "another upload is still sending; press A once it ends";
         assert_eq!(ui.notice_in(None), Some((wait, Tone::Warning)));
@@ -293,6 +297,71 @@ fn upload_keeps_sending_and_summary_says_wait_when_a_is_pressed_on_summary() {
     assert_eq!(ui.on_button(Buttons::A, None), Effect::Upload(Target::Capture(db)));
     assert!(!upload.under_way());
     assert!(matches!(ui.screen, Screen::Upload { .. }), "{:?}", ui.screen);
+}
+
+/// Send `request` to a local site that holds its answer, then press A on the capture menu's upload
+/// item while `running` is the running capture. Gives the ui as that left it to `check`, then lets
+/// the upload end and presses A again, which asks for the running capture with nothing in its way.
+fn menu_asks_while_sending(request: Request, running: &Path, check: impl Fn(&UiState, &Upload)) {
+    let shown = view(&fleet_of(7, NodeBoard::Carrier14));
+    let now = Some(shown.now_ms);
+    let (base, held, server) =
+        serve_sequence_held(&[("202 Accepted", r#"{"ok":true,"job_id":42}"#)], 0);
+    let (mut upload, mut rx) = upload(&base, NOWHERE);
+    upload.start(request);
+    pump_until(&mut upload, &mut rx, 10, at(PageStage::Confirm));
+    upload.send();
+    held.arrived.recv_timeout(Duration::from_secs(10)).unwrap();
+
+    let mut ui = UiState::at(Screen::Menu { cursor: MENU_UPLOAD });
+    assert_eq!(ui.on_button(Buttons::A, Some(&shown)), Effect::Upload(Target::Running));
+    ui.upload_busy(upload.page_of(running), now);
+    assert_eq!(upload.page().stage, PageStage::Sending, "it carries on");
+    check(&ui, &upload);
+
+    drop(held.release);
+    let finished = pump_until(&mut upload, &mut rx, 10, at(PageStage::Ended));
+    assert_eq!(finished, Some(Reported::Finished { failed: Vec::new(), unsent: Vec::new() }));
+    server.join().unwrap();
+    ui.upload_page(upload.page());
+    ui.upload_ended(&[], &[], now);
+    if matches!(ui.screen, Screen::Upload { .. }) {
+        assert_eq!(ui.on_button(Buttons::A, Some(&shown)), Effect::Redraw);
+    } else {
+        assert_eq!(ui.notice(now), Some("upload finished"));
+    }
+    assert!(!upload.under_way());
+    assert_eq!(ui.on_button(Buttons::A, Some(&shown)), Effect::Upload(Target::Running));
+}
+
+#[test]
+fn upload_shows_its_page_on_menu_when_running_capture_is_sending() {
+    let tmp = tempfile::tempdir().unwrap();
+    let running = dated_capture(tmp.path(), "2026-05-02-18-00-00", two_rows(), false);
+    let request = single(running.clone(), keys("secret", "", ""));
+    menu_asks_while_sending(request, &running, |ui, upload| {
+        let Screen::Upload { page, .. } = &ui.screen else { panic!("{:?}", ui.screen) };
+        assert_eq!((page, page.stage), (&upload.page(), PageStage::Sending));
+        assert_eq!(ui.notice(None), None);
+    });
+}
+
+#[test]
+fn upload_leaves_menu_saying_wait_when_another_capture_or_all_new_is_sending() {
+    let tmp = tempfile::tempdir().unwrap();
+    let running = dated_capture(tmp.path(), "2026-05-03-18-00-00", two_rows(), false);
+    let one = dated_capture(tmp.path(), "2026-05-02-18-00-00", two_rows(), false);
+    let other = dated_capture(tmp.path(), "2026-05-01-18-00-00", two_rows(), false);
+    let key = || keys("secret", "", "");
+    // An "Upload all new" is not the running capture's own, even one that holds nothing else.
+    for request in
+        [single(one, key()), all_new(vec![other], key()), all_new(vec![running.clone()], key())]
+    {
+        menu_asks_while_sending(request, &running, |ui, _| {
+            assert_eq!(ui.screen, Screen::Menu { cursor: MENU_UPLOAD });
+            assert_eq!(ui.notice_in(None), Some((wording::UPLOAD_BUSY, Tone::Warning)));
+        });
+    }
 }
 
 #[test]

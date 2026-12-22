@@ -45,13 +45,13 @@
 //! | Stopping the upload | nothing | nothing |
 //! | Summary | upload this capture; with an upload still sending, say so | Home |
 //! | Reading the captures | nothing | Home, the read dropped |
-//! | Captures | row 0: upload every capture's new rows; rows 1 to 3: a delete; else the capture's actions | Home |
+//! | Captures | row 0: upload every capture's new rows, or with an upload still sending, say so; rows 1 to 3: a delete; else the capture's actions | Home |
 //! | Captures "Delete DBs" | ask to delete every capture; with none, say so | Home |
 //! | Captures "Delete exports", "Delete all DBs + exports" | ask to delete | Home |
-//! | Capture actions | Upload, Export, Map, or ask to Delete | the captures, on the same row |
+//! | Capture actions | Upload, Export, Map, or ask to Delete; Upload with an upload still sending, say so | the captures, on the same row |
 //! | Delete confirm | delete, then the captures reread | where it was asked from, saying `not deleted` |
 //! | Delete confirm, a capture with an export | as the item says: the DB only, or the DB and its export | the capture's actions, saying `not deleted` |
-//! | Capture menu "Upload this capture" | upload the running capture | nothing |
+//! | Capture menu "Upload this capture" | upload the running capture; with another upload still sending, say so | nothing |
 //! | Upload, working | nothing | cancel it, and back |
 //! | Upload, confirm | send | cancel it, back, saying `not uploaded` |
 //! | Upload, sending | nothing | back; the upload stops after the capture it is on |
@@ -64,9 +64,10 @@
 //! [`Effect::Export`], [`Effect::OpenCaptures`], [`Effect::Delete`]) leaves the screen for the loop
 //! to fill: [`UiState::read_captures`], [`UiState::upload_page`] and [`UiState::exported`]. An
 //! upload's screen is up from the press, so the loop only replaces its page. With an upload already
-//! under way that page is the other upload's, except from the Summary, which comes back saying to
-//! wait ([`UiState::upload_busy`]): an upload prepared before the capture stopped lacks its last
-//! rows, and its page would read as the whole capture sent.
+//! under way nothing starts, and the screen A was pressed on comes back saying to wait
+//! ([`UiState::upload_busy`]): the other upload's page need not name its capture, so its end would
+//! read as the one picked sent, or as a stopped capture sent whole. The capture menu shows the
+//! page when the upload is the running capture's own.
 //!
 //! **The captures are read off the loop** (`crate::captures::spawn_read`). Opening them, and a
 //! delete once done, puts the reading screen up at once ([`Screen::ReadingCaptures`]), and the list
@@ -1223,16 +1224,25 @@ impl UiState {
         }
     }
 
-    /// An upload was asked while another is under way, whose page is `page`: show that page, or
-    /// from the Summary, return there saying to wait (the module's `//!`).
-    pub fn upload_busy(&mut self, page: Page) {
-        if matches!(self.screen, Screen::Upload { back: Back::Summary(_), .. }) {
-            self.leave_upload(Effect::Redraw);
-            // The Summary has no view, so no clock.
-            self.say_in(wording::UPLOAD_BUSY.to_owned(), None, Tone::Warning);
-        } else {
-            self.upload_page(page);
+    /// An upload was asked, at `now_ms` by the view's clock or with no view, while one is under
+    /// way. `own` is that one's page when it is the running capture's and so was the ask: show it.
+    /// Else return to the screen it was asked from, saying to wait (the module's `//!`).
+    pub fn upload_busy(&mut self, own: Option<Page>, now_ms: Option<i64>) {
+        if let Some(page) = own {
+            return self.upload_page(page);
         }
+        let Screen::Upload { back, .. } = &mut self.screen else { return };
+        match back {
+            // A capture's Upload is on its actions, where A tries again.
+            Back::Captures { list, cursor } if *cursor >= CAPTURES_FIRST => {
+                let (list, at) = (std::mem::take(list), *cursor - CAPTURES_FIRST);
+                self.screen = Screen::CaptureActions { list, at, cursor: 0 };
+            }
+            Back::Captures { .. } | Back::Menu | Back::Summary(_) => {
+                self.leave_upload(Effect::Redraw);
+            }
+        }
+        self.say_in(wording::UPLOAD_BUSY.to_owned(), now_ms, Tone::Warning);
     }
 
     /// The export of the capture on the Exported screen has ended: show `page`, from its top.

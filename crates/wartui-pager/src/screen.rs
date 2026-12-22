@@ -792,11 +792,14 @@ fn lines_up(canvas: &mut Canvas<'_>, text: &str, bottom: i32, most: usize, color
 }
 
 /// The notice while one is up, in up to `most` lines along the bottom of a capture screen, in
-/// place of what the screen drew there, its hint included.
+/// place of what the screen drew there, its hint included. It takes only the lines it fills, so a
+/// one-line notice leaves the capture menu its last items.
 fn bottom(canvas: &mut Canvas<'_>, notice: Option<&str>, most: usize) {
     let Some(notice) = notice else { return };
     let small = canvas.fonts.line(Fonts::SMALL);
-    let top = HEIGHT - small * i32::try_from(most).unwrap_or(1) - 2;
+    let room = WIDTH - 2 * MARGIN;
+    let filled = wrap(canvas.fonts, &wording::ascii(notice), room, Fonts::SMALL).len().min(most);
+    let top = HEIGHT - small * i32::try_from(filled).unwrap_or(1) - 2;
     canvas.items.retain(|item| match item {
         Item::Text { y, h, .. } => y + h <= top,
         _ => true,

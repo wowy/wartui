@@ -653,15 +653,61 @@ fn ui_state_returns_to_summary_from_every_stage_when_upload_was_asked_there() {
 }
 
 #[test]
-fn ui_state_shows_upload_under_way_when_asked_from_captures_or_menu() {
-    for back in [from_captures(), Back::Menu] {
-        let mut ui = upload_at(PageStage::Working, back.clone());
-        let lines = vec![("WiGLE sending".to_owned(), Tone::Text)];
-        let sending = Page { title: "Uploading".to_owned(), lines, stage: PageStage::Sending };
-        ui.upload_busy(sending.clone());
-        assert_eq!(ui.screen, Screen::Upload { page: sending, scroll: 0, back });
-        assert_eq!(ui.notice(None), None);
+fn ui_state_shows_upload_under_way_when_it_is_the_running_captures_own() {
+    let mut ui = upload_at(PageStage::Working, Back::Menu);
+    ui.upload_busy(Some(sending_page()), Some(0));
+    let shown = Screen::Upload { page: sending_page(), scroll: 0, back: Back::Menu };
+    assert_eq!(ui.screen, shown);
+    assert_eq!(ui.notice(None), None);
+}
+
+/// The page of an upload that is sending.
+fn sending_page() -> Page {
+    let lines = vec![("WiGLE sending".to_owned(), Tone::Text)];
+    Page { title: "Uploading".to_owned(), lines, stage: PageStage::Sending }
+}
+
+/// Press A on `asked`, which asks for `target`, with an upload under way: `asked` comes back with
+/// the notice, however often. The upload's end replaces the notice, and A asks again.
+fn waits_for_upload_under_way(asked: &Screen, target: &Target) {
+    let mut ui = UiState::at(asked.clone());
+    for _ in 0..2 {
+        assert_eq!(ui.on_button(Buttons::A, None), Effect::Upload(target.clone()));
+        ui.upload_busy(None, None);
+        assert_eq!(&ui.screen, asked);
+        assert_eq!(ui.notice_in(None), Some((wording::UPLOAD_BUSY, Tone::Warning)));
     }
+    ui.upload_ended(&[], &[], None);
+    assert_eq!(&ui.screen, asked);
+    assert_eq!(ui.notice_in(None), Some(("upload finished", Tone::Ok)));
+    assert_eq!(ui.on_button(Buttons::A, None), Effect::Upload(target.clone()));
+    assert!(matches!(ui.screen, Screen::Upload { .. }), "{:?}", ui.screen);
+}
+
+#[test]
+fn ui_state_returns_to_menu_saying_wait_until_it_fades_when_another_upload_is_under_way() {
+    let view = seven();
+    let mut ui = UiState::at(Screen::Menu { cursor: MENU_UPLOAD });
+    assert_eq!(ui.on_button(Buttons::A, Some(&view)), Effect::Upload(Target::Running));
+    ui.upload_busy(None, Some(view.now_ms));
+    assert_eq!(ui.screen, Screen::Menu { cursor: MENU_UPLOAD });
+    let said = Some((wording::UPLOAD_BUSY, Tone::Warning));
+    assert_eq!(ui.notice_in(Some(view.now_ms + NOTICE_MS - 1)), said);
+    assert_eq!(ui.notice_in(Some(view.now_ms + NOTICE_MS)), None);
+}
+
+#[test]
+fn ui_state_returns_to_capture_actions_saying_wait_when_upload_is_under_way() {
+    for (at, row) in rows().into_iter().enumerate() {
+        let asked = Screen::CaptureActions { list: rows(), at, cursor: 0 };
+        waits_for_upload_under_way(&asked, &Target::Capture(row.path));
+    }
+}
+
+#[test]
+fn ui_state_returns_to_upload_all_new_saying_wait_when_upload_is_under_way() {
+    let asked = Screen::Captures { list: rows(), cursor: 0 };
+    waits_for_upload_under_way(&asked, &Target::AllNew(paths(&rows())));
 }
 
 #[test]

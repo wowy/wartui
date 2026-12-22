@@ -31,8 +31,8 @@ use wartui_pager::streets::Streets;
 use wartui_pager::territory::Overlay;
 use wartui_pager::ui::{
     Back, Borrow, CAPTURES_DELETE_BOTH, CAPTURES_DELETE_DBS, CAPTURES_DELETE_EXPORTS,
-    CAPTURES_FIRST, Deleting, HomeItem, MapScreen, OWN_ROWS, PAGE_ROWS, Page, PageStage, PairEnd,
-    PairPage, ROWS, Screen, SettingsRow, Tone, UiState, home_items,
+    CAPTURES_FIRST, Deleting, HomeItem, MENU_UPLOAD, MapScreen, OWN_ROWS, PAGE_ROWS, Page,
+    PageStage, PairEnd, PairPage, ROWS, Screen, SettingsRow, Tone, UiState, home_items,
 };
 use wartui_pager::wording;
 use wartui_proto::bus::{NodeBoard, Slot};
@@ -901,6 +901,22 @@ fn screen_shows_items_and_cursor_when_menu_is_up() {
                 assert!(shown.contains(&item), "{item} in {shown:?}");
             }
         }
+    }
+}
+
+#[test]
+fn screen_keeps_every_menu_item_and_figure_when_one_line_notice_is_up() {
+    for view in [view(&fleet_of(14, NodeBoard::Carrier14)), view(&with_sources())] {
+        let menu = Screen::Menu { cursor: MENU_UPLOAD };
+        let without = drawn(menu.clone(), &view);
+        let mut ui = UiState::at(menu);
+        ui.say(wording::UPLOAD_BUSY.to_owned(), Some(view.now_ms));
+        let with = screen::draw(&ui, Some(&view), &fonts());
+        // Only the hint gives way.
+        let mut expected = texts(&without);
+        expected.retain(|text| *text != "B back to nodes");
+        expected.push(wording::UPLOAD_BUSY);
+        assert_eq!(texts(&with), expected);
     }
 }
 
@@ -2195,13 +2211,17 @@ fn screen_shows_captures_item_when_home_is_up() {
 
 #[test]
 fn screen_keeps_captures_hint_when_notice_is_shown() {
-    let mut ui = UiState::at(Screen::Captures { list: capture_rows(20), cursor: 20 });
-    ui.say("not uploaded".to_owned(), None);
-    let shown = texts(&screen::draw(&ui, None, &fonts())).join("\n");
-    assert!(
-        shown.contains("not uploaded") && shown.contains("up/down move  A pick  B home"),
-        "{shown}"
-    );
+    for (cursor, notice) in [(20, wording::NOT_UPLOADED), (0, wording::UPLOAD_BUSY)] {
+        let mut ui = UiState::at(Screen::Captures { list: capture_rows(20), cursor });
+        ui.say(notice.to_owned(), None);
+        let frame = screen::draw(&ui, None, &fonts());
+        let shown = texts(&frame);
+        // Each a line of its own, whole.
+        assert!(
+            shown.contains(&notice) && shown.contains(&"up/down move  A pick  B home"),
+            "{shown:?}"
+        );
+    }
 }
 
 #[test]
@@ -2339,10 +2359,14 @@ fn screen_draws_whole_warning_in_warning_color_when_every_export_is_deleted() {
 
 #[test]
 fn screen_shows_notice_above_hint_when_actions_are_up() {
-    let mut ui = UiState::at(Screen::CaptureActions { list: capture_rows(3), at: 0, cursor: 2 });
-    ui.say(wording::NOT_DELETED.to_owned(), None);
-    let shown = texts(&screen::draw(&ui, None, &fonts())).join("\n");
-    assert!(shown.contains(wording::NOT_DELETED) && shown.contains("A pick  B back"), "{shown}");
+    for (cursor, notice) in [(2, wording::NOT_DELETED), (0, wording::UPLOAD_BUSY)] {
+        let mut ui = UiState::at(Screen::CaptureActions { list: capture_rows(3), at: 0, cursor });
+        ui.say(notice.to_owned(), None);
+        let frame = screen::draw(&ui, None, &fonts());
+        let shown = texts(&frame);
+        // Each a line of its own, whole.
+        assert!(shown.contains(&notice) && shown.contains(&"A pick  B back"), "{shown:?}");
+    }
 }
 
 /// The live map on the drive's end at `zoom`, its camera moved by `pans`.

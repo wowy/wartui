@@ -84,6 +84,21 @@ impl Upload {
         self.batch.under_way()
     }
 
+    /// The page of the upload that is sending, when it is of `capture` alone. `None` for another
+    /// capture's and for an "Upload all new", whose pages would read as `capture`'s. Only a send
+    /// outlives the page it was asked from, so one preparing or asking is `None` too.
+    #[must_use]
+    pub fn page_of(&self, capture: &Path) -> Option<Page> {
+        match self.batch.stage() {
+            Stage::Sending { all_new: false, sends, .. }
+                if sends.iter().all(|send| send.capture == capture) =>
+            {
+                Some(self.page())
+            }
+            _ => None,
+        }
+    }
+
     /// Start preparing `request`, leaving any upload not yet sent. While one is sending this does
     /// nothing, so its page keeps its account. While an earlier prepare thread lives, this one
     /// waits for it to end ([`Batch::start`]).

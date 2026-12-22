@@ -49,8 +49,8 @@ use wartui_pager::streets::Streets;
 use wartui_pager::territory::{Fetch, Overlay};
 use wartui_pager::ui::{
     ACTION_DELETE, ACTION_MAP, Back, Borrow, CAPTURES_DELETE_BOTH, CAPTURES_FIRST, Deleting,
-    HomeItem, KeepPage, KeptAreasPage, MENU_MAP, MENU_SETTINGS, MapOf, MapScreen, OWN_ROWS, Page,
-    PageStage, PairPage, ROWS, Screen, Seen, Tone, UiState,
+    HomeItem, KeepPage, KeptAreasPage, MENU_MAP, MENU_SETTINGS, MENU_UPLOAD, MapOf, MapScreen,
+    OWN_ROWS, Page, PageStage, PairPage, ROWS, Screen, Seen, Tone, UiState,
 };
 use wartui_pager::wording;
 use wartui_proto::bus::{NodeBoard, Slot};
@@ -356,6 +356,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut not_deleted =
         UiState::at(Screen::CaptureActions { list: capture_rows(3), at: 1, cursor: ACTION_DELETE });
     not_deleted.say(wording::NOT_DELETED.to_owned(), None);
+    let upload_busy = |screen| {
+        let mut ui = UiState::at(screen);
+        ui.say_in(wording::UPLOAD_BUSY.to_owned(), None, Tone::Warning);
+        ui
+    };
+    let mut menu_busy = UiState::at(Screen::Menu { cursor: MENU_UPLOAD });
+    menu_busy.say_in(wording::UPLOAD_BUSY.to_owned(), Some(fleet.now_ms), Tone::Warning);
+    let captures_busy = upload_busy(Screen::Captures { list: capture_rows(20), cursor: 0 });
+    let actions_busy =
+        upload_busy(Screen::CaptureActions { list: capture_rows(3), at: 1, cursor: 0 });
     let mut deleted =
         UiState::at(Screen::Captures { list: capture_rows(20), cursor: CAPTURES_DELETE_BOTH });
     deleted.say("deleted 7 captures, 4 exports".to_owned(), None);
@@ -526,6 +536,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }),
             None,
         ),
+        ("captures-upload-busy", captures_busy, None),
+        ("menu-upload-busy", menu_busy, Some(&fleet)),
+        ("capture-actions-upload-busy", actions_busy, None),
         ("capture-actions-not-deleted", not_deleted, None),
         ("delete-one", confirm_delete(capture_rows(3), Deleting::One(1), 0), None),
         ("delete-one-exported", confirm_delete(exported_rows.clone(), Deleting::One(1), 0), None),
