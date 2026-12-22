@@ -43,7 +43,7 @@
 //! | Stop confirm | stop | the capture menu |
 //! | Stopping | nothing | nothing |
 //! | Stopping the upload | nothing | nothing |
-//! | Summary | upload this capture | Home |
+//! | Summary | upload this capture; with an upload still sending, say so | Home |
 //! | Reading the captures | nothing | Home, the read dropped |
 //! | Captures | row 0: upload every capture's new rows; rows 1 to 3: a delete; else the capture's actions | Home |
 //! | Captures "Delete DBs" | ask to delete every capture; with none, say so | Home |
@@ -63,7 +63,10 @@
 //! the Summary, as it was ([`Back`]). A press that asks the loop for work ([`Effect::Upload`],
 //! [`Effect::Export`], [`Effect::OpenCaptures`], [`Effect::Delete`]) leaves the screen for the loop
 //! to fill: [`UiState::read_captures`], [`UiState::upload_page`] and [`UiState::exported`]. An
-//! upload's screen is up from the press, so the loop only replaces its page.
+//! upload's screen is up from the press, so the loop only replaces its page. With an upload already
+//! under way that page is the other upload's, except from the Summary, which comes back saying to
+//! wait ([`UiState::upload_busy`]): an upload prepared before the capture stopped lacks its last
+//! rows, and its page would read as the whole capture sent.
 //!
 //! **The captures are read off the loop** (`crate::captures::spawn_read`). Opening them, and a
 //! delete once done, puts the reading screen up at once ([`Screen::ReadingCaptures`]), and the list
@@ -177,10 +180,10 @@
 //! **A notice is said once and fades.** It takes a capture screen's bottom line for
 //! [`NOTICE_MS`] by the view's clock, or until another replaces it. One said with no view, on Home
 //! or Connecting, stays until replaced. A capture's stop drops what the capture screens said
-//! ([`UiState::stopped`]), so a notice on the Summary is an upload's, `not uploaded` or how one
-//! ended, and A or B clears it. On Captures and a capture's actions, A or B clears it,
-//! since either leaves the screen; moving the cursor does not, so `upload: WiGLE failed` stays to
-//! be read.
+//! ([`UiState::stopped`]), so a notice on the Summary is an upload's, `not uploaded`, one
+//! still sending or how one ended, and A or B clears it. On Captures and a capture's actions, A or
+//! B clears it, since either leaves the screen; moving the cursor does not, so `upload: WiGLE
+//! failed` stays to be read.
 //!
 //! **A delete asks first, and its cursor starts on the lesser delete.** A capture with an export
 //! asks whether the export goes too, on "Delete DB only", so a quick A never takes it. The two
@@ -1217,6 +1220,18 @@ impl UiState {
     pub fn upload_page(&mut self, page: Page) {
         if let Screen::Upload { page: shown, .. } = &mut self.screen {
             *shown = page;
+        }
+    }
+
+    /// An upload was asked while another is under way, whose page is `page`: show that page, or
+    /// from the Summary, return there saying to wait (the module's `//!`).
+    pub fn upload_busy(&mut self, page: Page) {
+        if matches!(self.screen, Screen::Upload { back: Back::Summary(_), .. }) {
+            self.leave_upload(Effect::Redraw);
+            // The Summary has no view, so no clock.
+            self.say_in(wording::UPLOAD_BUSY.to_owned(), None, Tone::Warning);
+        } else {
+            self.upload_page(page);
         }
     }
 

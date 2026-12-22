@@ -653,6 +653,18 @@ fn ui_state_returns_to_summary_from_every_stage_when_upload_was_asked_there() {
 }
 
 #[test]
+fn ui_state_shows_upload_under_way_when_asked_from_captures_or_menu() {
+    for back in [from_captures(), Back::Menu] {
+        let mut ui = upload_at(PageStage::Working, back.clone());
+        let lines = vec![("WiGLE sending".to_owned(), Tone::Text)];
+        let sending = Page { title: "Uploading".to_owned(), lines, stage: PageStage::Sending };
+        ui.upload_busy(sending.clone());
+        assert_eq!(ui.screen, Screen::Upload { page: sending, scroll: 0, back });
+        assert_eq!(ui.notice(None), None);
+    }
+}
+
+#[test]
 fn ui_state_never_sends_when_summary_upload_is_not_confirmed() {
     // A sends on the confirm alone, however often it is pressed elsewhere.
     for stage in [PageStage::Working, PageStage::Sending, PageStage::Ended] {

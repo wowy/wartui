@@ -68,6 +68,9 @@ pub const EXPORT_STOPPED: &str = "the export stopped unexpectedly";
 pub const UPLOAD_FINISHED: &str = "upload finished";
 /// The notice when B leaves an upload's confirm.
 pub const NOT_UPLOADED: &str = "not uploaded";
+/// The notice when A on the Summary finds an upload under way. It never says "another": that
+/// upload can be the same capture's, left with B while sending.
+pub const UPLOAD_BUSY: &str = "an upload is still sending: press A once it ends";
 /// The line when the thread preparing an upload ended without a result.
 pub const PREPARE_STOPPED: &str = "preparing stopped unexpectedly";
 /// The line when the thread sending an upload ended before every site said its outcome.

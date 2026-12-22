@@ -1587,10 +1587,11 @@ async fn remove_leftover_uploads() {
     }
 }
 
-/// Put the upload of `target` up: the one under way, or a new one from the config file's keys.
+/// Put the upload of `target` up, a new one from the config file's keys. With one under way,
+/// start nothing: [`UiState::upload_busy`] says what shows.
 fn begin_upload(target: Target, args: &Args, phase: &Phase, upload: &mut Upload, ui: &mut UiState) {
     if upload.under_way() {
-        ui.upload_page(upload.page());
+        ui.upload_busy(upload.page());
         return;
     }
     let (config, file) = match load_saved(args) {

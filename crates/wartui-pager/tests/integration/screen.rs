@@ -1539,7 +1539,7 @@ fn screen_shows_file_and_rows_when_summary_has_no_stats() {
 #[test]
 fn screen_keeps_summary_lines_apart_when_any_summary_is_up() {
     for summary in summaries() {
-        for notice in [None, Some(wording::NOT_UPLOADED)] {
+        for notice in [None, Some(wording::NOT_UPLOADED), Some(wording::UPLOAD_BUSY)] {
             let mut ui = UiState::at(Screen::Summary(summary.clone()));
             if let Some(notice) = notice {
                 ui.say(notice.to_owned(), None);

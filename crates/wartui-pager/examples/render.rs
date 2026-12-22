@@ -237,6 +237,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let mut summary_not_uploaded = at_summary(with_wifi.clone());
     summary_not_uploaded.say(wording::NOT_UPLOADED.to_owned(), None);
+    let mut summary_upload_busy = at_summary(with_wifi.clone());
+    summary_upload_busy.say_in(wording::UPLOAD_BUSY.to_owned(), None, Tone::Warning);
     let bluetooth = |screen, notice: Option<&str>| {
         let mut ui = UiState::at(screen);
         ui.link = Link::Bluetooth;
@@ -490,6 +492,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("summary-longest", at_summary(summary_longest), None),
         ("summary-panicked", at_summary(summary_panicked), None),
         ("summary-not-uploaded", summary_not_uploaded, None),
+        ("summary-upload-busy", summary_upload_busy, None),
         ("captures-reading", UiState::at(reading), None),
         ("captures-empty", UiState::at(Screen::Captures { list: Vec::new(), cursor: 0 }), None),
         (

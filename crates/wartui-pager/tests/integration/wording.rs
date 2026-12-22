@@ -1183,6 +1183,13 @@ fn receiver_wording_says_unreadable_alone_when_the_receiver_fails_in_os_words() 
 }
 
 #[test]
+fn upload_wording_is_plain_when_it_is_a_notice() {
+    for line in [wording::UPLOAD_FINISHED, wording::NOT_UPLOADED, wording::UPLOAD_BUSY] {
+        assert_plain(line);
+    }
+}
+
+#[test]
 fn upload_wording_names_the_failed_step_when_a_capture_fails_in_stack_words() {
     use wartui_app::export::ExportError;
     use wartui_app::upload::{Refusal, SendError, SiteError};

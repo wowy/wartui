@@ -596,9 +596,10 @@ after the app has gone.
 ## Uploading and exporting
 
 The Summary's A uploads the capture that just stopped, and its upload pages return to the Summary. B
-on the confirm says `not uploaded` there. Captures, on Home, holds every capture. It says `reading
-the captures...` while the loot is read, and B there goes Home. Its first row uploads every
-capture's new rows; any other row opens that capture's actions, Upload and Export. The capture
+on the confirm says `not uploaded` there. While an upload is still sending, A starts nothing and
+says `an upload is still sending: press A once it ends`. Captures, on Home, holds every capture. It
+says `reading the captures...` while the loot is read, and B there goes Home. Its first row uploads
+every capture's new rows; any other row opens that capture's actions, Upload and Export. The capture
 menu's Upload this capture sends the running capture.
 
 The keys are read from the config file (`--config`) at each upload, so a change takes effect on
