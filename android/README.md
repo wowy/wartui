@@ -248,8 +248,9 @@ the networks the operator excluded.
    PAIRING on the device settings page.
    Android then shows a pairing request, sometimes only as a notification. Accept it.
 4. Once the device answers, its card shows. With `remember device` on, Wartui connects at each
-   launch to a device it has reached over Bluetooth before, whichever link it used last. A device on
-   USB connects by itself too, once Android lets Wartui use it ([§ "Over USB"](#over-usb)).
+   launch to a device it has reached over Bluetooth before, whichever link it used last. Turning the
+   row off forgets the device. A device on USB connects by itself too, once Android lets Wartui use
+   it ([§ "Over USB"](#over-usb)).
 
 Wartui never pairs on a connect it makes by itself: its connect at launch, or a reconnect after the
 link drops. Only tapping a device, or TRY AGAIN, may bring up a pairing request. If the device is

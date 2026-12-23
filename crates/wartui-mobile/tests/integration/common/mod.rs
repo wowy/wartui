@@ -247,11 +247,12 @@ impl SecretStore for Kept {
 }
 
 /// What an app is given: captures in `dir`, no Bluetooth, and the settings loaded from `file`
-/// with their API keys in `keychain`, as a phone keeps them.
+/// with their API keys in `keychain`, as a phone keeps them, the device they remember included.
 pub fn deps_kept(dir: &Path, file: &Arc<Kept>, keychain: &Arc<Kept>) -> Deps {
     let store: Arc<dyn SettingsStore> = Arc::new(Split::new(file.clone(), keychain.clone()));
     let saved = load(&*store).expect("the settings load");
-    Deps { settings: Settings::new(Some(store), saved, BridgeMemory::default()), ..deps(dir, None) }
+    let memory = saved.bridge.memory();
+    Deps { settings: Settings::new(Some(store), saved, memory), ..deps(dir, None) }
 }
 
 /// Two positioned Wi-Fi sightings.

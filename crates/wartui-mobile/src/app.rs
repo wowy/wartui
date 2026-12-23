@@ -121,14 +121,21 @@
 //! know and show. So with no port offered the notice says so, and the stage, a survey and a link
 //! being opened stay as they are.
 //!
-//! **A device reached over Bluetooth before connects at launch**: with a radio and a Bluetooth
-//! address remembered, the task feeds the flow its launch before it takes anything else, whichever
-//! link was used last. That connects as `Connect` does, except that the phone may not pair: the
-//! operator asked for nothing (`flow`'s `//!`). Only a Bluetooth connection sets that address
-//! (`wartui_bridge::remember`), so a device reached only over USB, which this phone may hold no
-//! pairing with, starts no connect. The core does not know at launch whether a cable is in, and
-//! need not: a `ConnectUsb` replaces a link being opened. The watch saves the link and the device
-//! once one announces itself, as `run` does.
+//! **A device reached over Bluetooth before connects at launch.** With a radio, the task feeds the
+//! flow its launch before it takes anything else, when either holds:
+//!
+//! - A Bluetooth address is remembered, whichever link was used last. Only a Bluetooth connection
+//!   sets it (`wartui_bridge::remember`).
+//! - A device is remembered with no Bluetooth address, and `[device] link` is saved as
+//!   `bluetooth`. Turning `remember device` off and on over Bluetooth leaves that: off forgets the
+//!   device, and on remembers the one connected by its own address alone. The transport scans for
+//!   it.
+//!
+//! So a device reached only over USB, which this phone may hold no pairing with, starts no connect.
+//! The launch connects as `Connect` does, except that the phone may not pair: the operator asked
+//! for nothing (`flow`'s `//!`). The core does not know at launch whether a cable is in, and need
+//! not: a `ConnectUsb` replaces a link being opened. The watch saves the link and the device once
+//! one announces itself, as `run` does.
 //!
 //! **The Settings tab's form follows the device after every step**, before each publish, and is
 //! seeded again whatever is staged when the device's first view arrives or the link closes. A live
@@ -1198,9 +1205,15 @@ impl Core {
     }
 
     /// At launch, connect to the device remembered when this phone has reached it over Bluetooth,
-    /// whichever link was used last, over a link that may not pair (the module's `//!`).
+    /// over a link that may not pair. A Bluetooth address remembered says it has, whichever link
+    /// was used last. So does a device remembered without one when the saved link is Bluetooth, as
+    /// after `remember device` goes off and on over Bluetooth (the module's `//!`).
     async fn launch(&mut self) {
-        if self.radio.is_some() && self.settings.memory().recall_bluetooth().is_some() {
+        let memory = self.settings.memory();
+        let reached = memory.recall_bluetooth().is_some()
+            || (memory.recall().is_some()
+                && self.settings.saved().bridge.link == Some(Link::Bluetooth));
+        if self.radio.is_some() && reached {
             tracing::info!("connecting to the device remembered");
             self.connect.asked();
             self.feed(Event::Launch).await;

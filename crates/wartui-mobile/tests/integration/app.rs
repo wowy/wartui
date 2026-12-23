@@ -13,7 +13,8 @@ use tokio::sync::watch;
 use tokio::time::timeout;
 use wartui_app::capture::dated_path;
 use wartui_app::disk::testing::FakeDisk;
-use wartui_app::settings::{Bridge, Config, Link, Settings};
+use wartui_app::settings::form::Row;
+use wartui_app::settings::{Bridge, Config, Link, Settings, load};
 use wartui_app::view::PairingShown;
 use wartui_bridge::LinkHandle;
 use wartui_bridge::pipe::{RadioError, RadioErrorKind};
@@ -24,12 +25,14 @@ use wartui_core::space::{RESERVE, WARN};
 use wartui_core::store::{EndedBy, ended_by, open_readonly};
 use wartui_mobile::{
     App, AppModel, Deps, DeviceIntent, Intent, LinkOver, Problem, Rejected, Remedy, ScanIntent,
-    Stage, TextLine, Tone, wording,
+    SettingsIntent, Stage, TextLine, Tone, wording,
 };
 
 use crate::common::forgetting::Forgetting;
 use crate::common::usb::SERIAL;
-use crate::common::{Quiet, Unlocated, WAIT, captures, deps, fleet, on, relayed, unstopped, until};
+use crate::common::{
+    Kept, Quiet, Unlocated, WAIT, captures, deps, deps_kept, fleet, on, relayed, unstopped, until,
+};
 
 fn simulate(nodes: u8) -> Intent {
     Intent::Device(DeviceIntent::Simulate { nodes })
@@ -778,12 +781,17 @@ async fn app_connects_over_bluetooth_at_launch_when_last_link_was_usb() {
 async fn assert_launch_connects_nothing(radio: &Arc<Forgetting>, memory: BridgeMemory) {
     let dir = tempfile::tempdir().expect("temp dir");
     let app = launched_after_usb(dir.path(), radio, memory);
+    assert_connects_nothing(&app, radio).await;
+    app.shutdown().await;
+}
+
+/// Asserts `app`, just started, connects to nothing in its first minute, and names no problem.
+async fn assert_connects_nothing(app: &App, radio: &Forgetting) {
     tokio::time::sleep(Duration::from_secs(60)).await;
     let model = app.model().value;
     assert_eq!(model.stage, Stage::NoBridge);
     assert_eq!(model.device.connect.problem, None);
     assert!(radio.connects().is_empty(), "{:?}", radio.connects());
-    app.shutdown().await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -803,6 +811,72 @@ async fn app_connects_nothing_at_launch_when_remembering_is_off() {
     // Turning it off cleared the memory. The address goes back in, so only the switch hides it.
     let memory = memory.on_bluetooth(Some(BLUETOOTH_ADDRESS.to_owned()));
     assert_launch_connects_nothing(&radio, memory).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_connects_nothing_at_launch_when_remembering_is_off_and_last_link_was_bluetooth() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let radio = Forgetting::new(2);
+    let file = Kept::holding("[device]\nremember = false\nlink = \"bluetooth\"\n");
+    let kept = deps_kept(dir.path(), &file, &Arc::default());
+    let app = App::start(Deps { radio: Some(radio.clone()), ..kept });
+    assert_connects_nothing(&app, &radio).await;
+    app.shutdown().await;
+}
+
+/// The `[device]` table `file` holds once `seen` holds for it. A save follows what it saves.
+async fn until_saved(file: &Kept, seen: impl Fn(&Bridge) -> bool) -> Bridge {
+    timeout(WAIT, async {
+        loop {
+            let bridge = load(file).expect("the settings load").bridge;
+            if seen(&bridge) {
+                return bridge;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("a save in time")
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_connects_at_launch_when_remembering_went_off_and_on_over_bluetooth() {
+    // Off forgets the device. On remembers the one connected by its address alone: its Bluetooth
+    // address comes with the next connection.
+    let dir = tempfile::tempdir().expect("temp dir");
+    let file: Arc<Kept> = Arc::default();
+    let radio = Forgetting::new(2);
+    let kept = deps_kept(dir.path(), &file, &Arc::default());
+    let app = App::start(Deps { radio: Some(radio.clone()), ..kept });
+    app.send(Intent::Device(DeviceIntent::Connect { bridge: None })).expect("the app takes it");
+    until(&app, |model| model.stage == Stage::Idle).await;
+    until_saved(&file, |saved| {
+        saved.bluetooth_address.is_some() && saved.link == Some(Link::Bluetooth)
+    })
+    .await;
+    let flip = || Intent::Settings(SettingsIntent::Step { row: Row::RememberBridge, delta: 1 });
+    app.send(flip()).expect("the app takes it");
+    until_saved(&file, |saved| saved.remember == Some(false)).await;
+    app.send(flip()).expect("the app takes it");
+    until_saved(&file, |saved| saved.mac.is_some()).await;
+    app.shutdown().await;
+
+    let saved = load(&*file).expect("the settings load").bridge;
+    assert_eq!(saved.mac, Some(radio.mac()));
+    assert_eq!(saved.link, Some(Link::Bluetooth));
+    assert_eq!(saved.bluetooth_address, None);
+
+    // The app opens again, over a radio that has connected to nothing.
+    let radio = Forgetting::new(2);
+    assert_eq!(saved.mac, Some(radio.mac()), "the same device");
+    let kept = deps_kept(dir.path(), &file, &Arc::default());
+    let app = App::start(Deps { radio: Some(radio.clone()), ..kept });
+    let model = until(&app, |model| model.stage == Stage::Idle).await.value;
+    assert_eq!(model.link.kind, Some(LinkOver::Bluetooth));
+    let connects = radio.connects();
+    assert!(!connects.is_empty());
+    assert!(connects.iter().all(|may_pair| !may_pair), "{connects:?}");
+    app.shutdown().await;
 }
 
 #[tokio::test(start_paused = true)]
