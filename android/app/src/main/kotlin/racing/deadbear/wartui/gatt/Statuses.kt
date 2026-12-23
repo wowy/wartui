@@ -105,6 +105,19 @@ object Statuses {
     }
 
     /**
+     * Why [what] failed when the operator declined Android's pairing request: the pairing made no
+     * bond, and the link stayed up. [status] is what Android answered [what] with, if it did. The
+     * text is for the log: the library words the operator's line from the kind.
+     */
+    fun pairingNotAccepted(
+        what: String,
+        status: Int?,
+    ): RadioError {
+        val answer = if (status == null) "Android did not answer $what" else "$what failed: ${words(requests, status)}"
+        return RadioError(RadioErrorKind.PAIRING_NOT_ACCEPTED, "the pairing made no bond and the link stayed up; $answer")
+    }
+
+    /**
      * Why a link that ended with [status] ended, as [request] reads [keyMissing] and
      * [pairingFailed]. An end Android names as a timeout is not the pairing's, whichever way the
      * pairing failed.

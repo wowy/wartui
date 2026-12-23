@@ -506,18 +506,238 @@ class GattDriverTest {
         assertEquals(listOf("dropped $PEER DISCONNECTED", "2 Failed(DISCONNECTED)"), sink.reports)
     }
 
+    /** Android's bond state for this link's pairing rises to bonding and falls to none. */
+    private fun FakeLink.pairingFalls() {
+        events.pairing()
+        events.pairingFailed()
+        serial.drain()
+    }
+
     @Test
-    fun `gatt driver fails request as pairing failed when it fails after the pairing did`() {
+    fun `gatt driver fails subscription as not accepted when bond falls to none and link stays`() {
         val link = subscribing()
 
+        // The operator taps Cancel on Android's request: the link stays, and nothing answers.
+        link.pairingFalls()
+        serial.advance(GattDriver.DECLINE_END_WITHIN_MS - 1)
+        assertTrue(sink.reports.isEmpty(), "${sink.reports}")
+
+        serial.advance(1)
+        assertEquals(listOf("3 Failed(PAIRING_NOT_ACCEPTED)"), sink.reports)
+        assertTrue(driver.isConnected(PEER))
+
+        serial.advance(GattDriver.DECLINE_END_WITHIN_MS)
+        assertEquals(1, sink.reports.size)
+
+        // The end that follows is reported, and answers nothing twice.
+        link.events.disconnected(19)
+        serial.drain()
+        assertEquals(2, sink.reports.size)
+        assertTrue(sink.reports.last().startsWith("dropped $PEER "), sink.reports.last())
+    }
+
+    @Test
+    fun `gatt driver runs the next operation when subscription was not accepted`() {
+        val link = subscribing()
+        driver.write(4u, PEER, byteArrayOf(1), withResponse = true)
+        link.pairingFalls()
+        assertEquals("subscribe", link.asked.last())
+
+        serial.advance(GattDriver.DECLINE_END_WITHIN_MS)
+
+        assertEquals("write 01 request", link.asked.last())
+    }
+
+    @Test
+    fun `gatt driver fails subscription as pairing failed when link ends soon after bond falls to none`() {
+        // A device outside its pairing window. Android 17 gives 257 for its end, and 13 gives 0.
+        listOf(257, Statuses.SUCCESS).forEach { status ->
+            val link = subscribing()
+            link.pairingFalls()
+            serial.advance(GattDriver.DECLINE_END_WITHIN_MS - 1)
+
+            link.events.disconnected(status)
+            serial.drain()
+            val expected = listOf("dropped $PEER PAIRING_FAILED", "3 Failed(PAIRING_FAILED)")
+            assertEquals(expected, sink.reports, "$status")
+
+            serial.advance(GattDriver.DECLINE_END_WITHIN_MS)
+            assertEquals(expected, sink.reports, "$status")
+        }
+    }
+
+    @Test
+    fun `gatt driver reports plain drop when link times out soon after bond falls to none`() {
+        val link = subscribing()
+        link.pairingFalls()
+        serial.advance(GattDriver.DECLINE_END_WITHIN_MS - 1)
+
+        link.events.disconnected(8)
+        serial.advance(GattDriver.DECLINE_END_WITHIN_MS)
+
+        assertEquals(listOf("dropped $PEER DISCONNECTED", "3 Failed(DISCONNECTED)"), sink.reports)
+    }
+
+    @Test
+    fun `gatt driver fails subscription as not accepted when it fails after the pairing did and link stays`() {
+        val link = subscribing()
+
+        link.pairingFalls()
+        link.events.subscribed(137)
+        serial.drain()
+        // Android may say only next that the link ended, so the failure is held.
+        assertTrue(sink.reports.isEmpty(), "${sink.reports}")
+
+        serial.advance(GattDriver.DECLINE_END_WITHIN_MS)
+        assertEquals(listOf("3 Failed(PAIRING_NOT_ACCEPTED)"), sink.reports)
+        assertTrue(driver.isConnected(PEER))
+    }
+
+    @Test
+    fun `gatt driver fails subscription as pairing failed when it fails after the pairing did and link ends`() {
+        val link = subscribing()
+
+        link.pairingFalls()
+        link.events.subscribed(137)
+        link.events.disconnected(257)
+        serial.drain()
+        serial.advance(GattDriver.DECLINE_END_WITHIN_MS)
+
+        assertEquals(listOf("dropped $PEER PAIRING_FAILED", "3 Failed(PAIRING_FAILED)"), sink.reports)
+    }
+
+    @Test
+    fun `gatt driver answers subscription when android pairs again and bonds`() {
+        val link = subscribing()
+        link.pairingFalls()
+        serial.advance(GattDriver.DECLINE_END_WITHIN_MS - 1)
+
+        // The old wait would run out while Android still pairs, with no bond made yet.
         link.events.pairing()
-        link.events.pairingFailed()
+        serial.drain()
+        serial.advance(GattDriver.DECLINE_END_WITHIN_MS)
+        assertTrue(sink.reports.isEmpty(), "${sink.reports}")
+
+        stack.bonded.add(PEER)
+        link.events.subscribed(Statuses.SUCCESS)
+        serial.drain()
+        serial.advance(GattDriver.DECLINE_END_WITHIN_MS)
+        assertEquals(listOf("3 Done"), sink.reports)
+    }
+
+    @Test
+    fun `gatt driver waits in full again when a second pairing falls to none`() {
+        val link = subscribing()
+        link.pairingFalls()
+        serial.advance(GattDriver.DECLINE_END_WITHIN_MS - 1)
+
+        link.pairingFalls()
+        serial.advance(GattDriver.DECLINE_END_WITHIN_MS - 1)
+        assertTrue(sink.reports.isEmpty(), "${sink.reports}")
+
+        serial.advance(1)
+        assertEquals(listOf("3 Failed(PAIRING_NOT_ACCEPTED)"), sink.reports)
+    }
+
+    @Test
+    fun `gatt driver answers held failure at once when android pairs again`() {
+        val link = subscribing()
+        link.pairingFalls()
         link.events.subscribed(137)
         serial.drain()
 
-        // The link is still up: only the request failed.
+        // Android answered the subscription already, so nothing else will.
+        link.events.pairing()
+        serial.drain()
         assertEquals(listOf("3 Failed(PAIRING_FAILED)"), sink.reports)
+
+        link.events.pairingFailed()
+        serial.drain()
+        serial.advance(GattDriver.DECLINE_END_WITHIN_MS)
+        assertEquals(1, sink.reports.size)
         assertTrue(driver.isConnected(PEER))
+    }
+
+    @Test
+    fun `gatt driver leaves subscription waiting when bond is made after bond falls to none`() {
+        val link = subscribing()
+        link.pairingFalls()
+        stack.bonded.add(PEER)
+
+        serial.advance(GattDriver.DECLINE_END_WITHIN_MS)
+        assertTrue(sink.reports.isEmpty(), "${sink.reports}")
+
+        link.events.subscribed(Statuses.SUCCESS)
+        serial.drain()
+        assertEquals(listOf("3 Done"), sink.reports)
+    }
+
+    @Test
+    fun `gatt driver fails held subscription plainly when bond is made before the wait ends`() {
+        val link = subscribing()
+        link.pairingFalls()
+        link.events.subscribed(133)
+        serial.drain()
+        stack.bonded.add(PEER)
+
+        serial.advance(GattDriver.DECLINE_END_WITHIN_MS)
+
+        assertEquals(listOf("3 Failed(OTHER)"), sink.reports)
+    }
+
+    @Test
+    fun `gatt driver reports nothing when bond falls to none that the link never saw begin`() {
+        val link = subscribing()
+
+        link.events.pairingFailed()
+        serial.drain()
+        serial.advance(GattDriver.DECLINE_END_WITHIN_MS)
+
+        assertTrue(sink.reports.isEmpty(), "${sink.reports}")
+    }
+
+    @Test
+    fun `gatt driver reports nothing when bond held at connect falls to none and link stays`() {
+        stack.bonded.add(PEER)
+        val link = subscribing()
+
+        stack.bonded.remove(PEER)
+        link.pairingFalls()
+        serial.advance(GattDriver.DECLINE_END_WITHIN_MS)
+
+        assertTrue(sink.reports.isEmpty(), "${sink.reports}")
+    }
+
+    @Test
+    fun `gatt driver reports nothing when bond falls to none with no subscription waiting`() {
+        val link = connected()
+        sink.reports.clear()
+        link.pairingFalls()
+
+        // Asked after the fall, so the fall starts no wait for it.
+        driver.subscribe(3u, PEER)
+        serial.drain()
+        serial.advance(GattDriver.DECLINE_END_WITHIN_MS)
+        assertTrue(sink.reports.isEmpty(), "${sink.reports}")
+
+        link.events.subscribed(Statuses.SUCCESS)
+        link.pairingFalls()
+        serial.advance(GattDriver.DECLINE_END_WITHIN_MS)
+        assertEquals(listOf("3 Done"), sink.reports)
+    }
+
+    @Test
+    fun `gatt driver answers subscription once when link is closed soon after bond falls to none`() {
+        val link = subscribing()
+        link.pairingFalls()
+
+        driver.close(PEER, unsubscribe = true)
+        serial.drain()
+        assertEquals(listOf("3 Failed(DISCONNECTED)"), sink.reports)
+
+        serial.advance(GattDriver.DECLINE_END_WITHIN_MS)
+        assertEquals(1, sink.reports.size)
+        assertFalse(driver.isConnected(PEER))
     }
 
     @Test
