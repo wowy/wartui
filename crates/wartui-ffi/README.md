@@ -261,8 +261,8 @@ of it is refused with a notice, and `AllNew` leaves it out.
   answers the subscription. So when the bond falls from bonding to none while a subscription
   waits, and the link stays up, answer `Completion.Failed` with
   `RadioErrorKind.PairingNotAccepted`. The library says so and ends the link, rather than raise
-  the request again. Android can say the bond fell just before it says the device ended the link,
-  so wait 500 ms for that end first: a link that ends within it is `PairingFailed`. A request
+  the request again. Android says that the bond fell and that the link ended apart, in no promised
+  order, so wait 500 ms for an end first: a link that ends within it is `PairingFailed`. A request
   nobody answers needs nothing more: the device ends the link, and the library tells that
   `PairingFailed` from a refusal by how long the subscription waited.
 - **On Android, ask for a larger MTU before completing `connect`.** Android starts a link at 23;

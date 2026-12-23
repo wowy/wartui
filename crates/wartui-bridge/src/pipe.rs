@@ -80,8 +80,8 @@
 //! - An OS may leave the link up, and the subscription unanswered, once the operator declines its
 //!   pairing request, as Android does. An adapter whose OS says the pairing ended with no bond made
 //!   then fails the waiting subscription as [`RadioErrorKind::PairingNotAccepted`], and the driver
-//!   ends the run. A link that ends instead stays [`RadioErrorKind::PairingFailed`], and an OS may
-//!   report the pairing's end just before the link's, so the adapter waits briefly for the link's
+//!   ends the run. A link that ends instead stays [`RadioErrorKind::PairingFailed`]. An OS that
+//!   reports the two apart may promise no order, so the adapter waits briefly for the link's end
 //!   first. The driver itself tells a request nobody answered, from how long the subscription
 //!   waited ([`ble`](crate::ble) § "Waiting on the OS's pairing").
 //! - A radio that holds scan starts to a budget of its own, as a phone's does, holds them in

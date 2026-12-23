@@ -58,10 +58,11 @@ import java.util.concurrent.ConcurrentHashMap
  * holds a bond, since Android may pair again on the same link.
  *
  * When the operator declines the pairing request, Android leaves the link up and never answers the
- * subscription. But the bond falls to none in the same way just before Android says a device
- * outside its pairing window ended the link. So the subscription waits [DECLINE_END_WITHIN_MS]
- * after the fall for that end, and fails as declined only when none comes. Taking a refusal for a
- * decline would stop the library's retries.
+ * subscription. Android says that the bond fell and that the link ended apart, and promises no
+ * order. So the subscription waits [DECLINE_END_WITHIN_MS] after the fall for an end, and fails as
+ * declined only when none comes. Taking a link that ended for a decline would stop the library's
+ * retries. No bench has seen a fall come first: a device outside its pairing window ends the link
+ * before the bond state leaves none (`docs/android-terminal-findings.md`).
  *
  * A connect whose MTU request Android fails waits [MTU_END_WITHIN_MS] the same way. Android
  * fails that request as its own security takes a link down, a few milliseconds before it says
