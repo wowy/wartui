@@ -59,10 +59,11 @@
 //!   forgotten in the OS's settings, or the device paired again where wartui holds the bonds
 //!   itself). An OS that gives a Bluetooth scan no results without the host's location, as
 //!   Android does, says nothing of it: the scan starts and hears nothing. So an adapter over one
-//!   checks before it scans, and fails [`Radio::scan`] as one of the two. [`RadioErrorKind::NoBond`] and
-//!   [`RadioErrorKind::PairingFailed`] are the next points'. Any other failure is
-//!   [`RadioErrorKind::Other`]: btleplug names none of these seven, so the desktop's adapter never
-//!   reports them.
+//!   checks before it scans, and fails [`Radio::scan`] as one of the two, with no scan started. It
+//!   fails neither [`Radio::connect`] nor [`Radio::known`] so, which need no location.
+//!   [`RadioErrorKind::NoBond`] and [`RadioErrorKind::PairingFailed`] are the next points'. Any
+//!   other failure is [`RadioErrorKind::Other`]: btleplug names none of these seven, so the
+//!   desktop's adapter never reports them.
 //! - An adapter whose OS pairs on connect, and that can tell whether it holds a bond for `peer`,
 //!   fails a [`Radio::connect`] with `may_pair` false to a peer it holds no bond for as
 //!   [`RadioErrorKind::NoBond`], before any connection or pairing starts. The driver ends the run
@@ -210,6 +211,15 @@ pub enum RadioErrorKind {
     PairingFailed,
     /// Anything else, in the stack's words.
     Other,
+}
+
+impl RadioErrorKind {
+    /// Whether a scan failed for want of the host's location. The OS started no scan then, and a
+    /// connect to a peer it knows, or its listing, needs none.
+    #[must_use]
+    pub const fn wants_location(self) -> bool {
+        matches!(self, Self::LocationRefused | Self::LocationOff)
+    }
 }
 
 /// A bridge heard or listed: a device carrying the id (`wartui_proto::ble::ID_UUID`).

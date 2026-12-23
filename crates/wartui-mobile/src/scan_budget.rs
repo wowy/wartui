@@ -7,6 +7,11 @@
 //! start past [`SCAN_STARTS_PER_WINDOW`] in [`SCAN_WINDOW`] until the oldest ages out, whoever
 //! asked. The limit keeps one start in hand below Android's.
 //!
+//! **A scan that wants location costs no start.** The radio refuses it before it asks Android for
+//! one (`RadioErrorKind::wants_location`), so its start is given back. Charged, a few refused
+//! tries would fill the window and hold the operator's own scan just after they allow location.
+//! Any other failure counts, since Android may have counted it.
+//!
 //! **A hold is not a failed start.** `Radio::scan_slot` resolves when a start would not be held,
 //! and the transport and `ble::survey` await it before they time the start, so a held start never
 //! reads as a radio that did not answer.
@@ -36,7 +41,7 @@ pub(crate) struct Budgeted {
     inner: Arc<dyn Radio>,
     /// When each start in the window was made, oldest first.
     starts: Mutex<VecDeque<Instant>>,
-    /// Woken on each start, so the app recounts what it shows.
+    /// Woken on each start, and on each given back, so the app recounts what it shows.
     started: Notify,
 }
 
@@ -51,8 +56,8 @@ impl Budgeted {
         held(&self.lock(), now)
     }
 
-    /// Resolves after the next start is made. A start made with no one waiting is kept, so the
-    /// next call resolves at once.
+    /// Resolves after the next start is made or given back. One with no one waiting is kept, so
+    /// the next call resolves at once.
     pub(crate) async fn started(&self) {
         self.started.notified().await;
     }
@@ -75,6 +80,15 @@ impl Budgeted {
         }
         starts.push_back(now);
         true
+    }
+
+    /// Take back the start made at `at`, which came to nothing. Starts made at one instant count
+    /// alike, so any of them stands for it.
+    fn give_back(&self, at: Instant) {
+        let mut starts = self.lock();
+        if let Some(index) = starts.iter().position(|&start| start == at) {
+            starts.remove(index);
+        }
     }
 
     fn lock(&self) -> MutexGuard<'_, VecDeque<Instant>> {
@@ -101,14 +115,20 @@ impl Radio for Budgeted {
 
     fn scan(&self) -> BoxFuture<'_, Result<BoxStream<'static, Sighting>, RadioError>> {
         Box::pin(async move {
-            loop {
+            let at = loop {
                 self.slot().await;
-                if self.take(Instant::now()) {
-                    break;
+                let now = Instant::now();
+                if self.take(now) {
+                    break now;
                 }
-            }
+            };
             self.started.notify_one();
-            self.inner.scan().await
+            let scanned = self.inner.scan().await;
+            if scanned.as_ref().is_err_and(|error| error.kind.wants_location()) {
+                self.give_back(at);
+                self.started.notify_one();
+            }
+            scanned
         })
     }
 
@@ -140,12 +160,21 @@ impl Radio for Budgeted {
 #[cfg(test)]
 mod tests {
     use futures_util::StreamExt as _;
+    use wartui_bridge::pipe::RadioErrorKind;
 
     use super::*;
 
     /// A radio whose scans hear nothing, and which nothing else is asked of.
-    #[derive(Debug)]
-    struct Quiet;
+    #[derive(Debug, Default)]
+    struct Quiet {
+        /// How the next scans fail, each after how long. With none left, a scan starts at once.
+        failures: Mutex<VecDeque<(Duration, RadioErrorKind)>>,
+    }
+
+    /// The budget over a radio whose next scans fail as `failures`.
+    fn failing(failures: impl IntoIterator<Item = (Duration, RadioErrorKind)>) -> Budgeted {
+        Budgeted::new(Arc::new(Quiet { failures: Mutex::new(failures.into_iter().collect()) }))
+    }
 
     impl Radio for Quiet {
         fn traits(&self) -> RadioTraits {
@@ -160,7 +189,14 @@ mod tests {
         }
 
         fn scan(&self) -> BoxFuture<'_, Result<BoxStream<'static, Sighting>, RadioError>> {
-            Box::pin(async { Ok(futures_util::stream::empty().boxed()) })
+            Box::pin(async {
+                let failure = self.failures.lock().expect("not poisoned").pop_front();
+                if let Some((after, kind)) = failure {
+                    tokio::time::sleep(after).await;
+                    return Err(RadioError::new(kind, "no scan"));
+                }
+                Ok(futures_util::stream::empty().boxed())
+            })
         }
 
         fn stop_scan(&self) -> BoxFuture<'_, ()> {
@@ -186,7 +222,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn scan_budget_holds_fifth_start_when_four_came_within_the_window() {
-        let radio = Budgeted::new(Arc::new(Quiet));
+        let radio = Budgeted::new(Arc::new(Quiet::default()));
         let start = Instant::now();
         for _ in 0..SCAN_STARTS_PER_WINDOW {
             drop(radio.scan().await.expect("started"));
@@ -203,7 +239,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn scan_budget_holds_nothing_when_starts_are_spread_out() {
-        let radio = Budgeted::new(Arc::new(Quiet));
+        let radio = Budgeted::new(Arc::new(Quiet::default()));
         for _ in 0..3 * SCAN_STARTS_PER_WINDOW {
             assert_eq!(radio.held_for(Instant::now()), None);
             let start = Instant::now();
@@ -211,5 +247,74 @@ mod tests {
             assert_eq!(start.elapsed(), Duration::ZERO);
             tokio::time::sleep(SCAN_WINDOW / 4 + Duration::from_millis(1)).await;
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn scan_budget_charges_no_start_when_scan_wants_location() {
+        for kind in [RadioErrorKind::LocationRefused, RadioErrorKind::LocationOff] {
+            let refused = 2 * SCAN_STARTS_PER_WINDOW;
+            let radio = failing(vec![(Duration::ZERO, kind); refused]);
+            let start = Instant::now();
+            for _ in 0..refused {
+                assert!(radio.scan().await.is_err(), "{kind:?}");
+            }
+            assert_eq!(start.elapsed(), Duration::ZERO, "none was held, {kind:?}");
+            assert_eq!(radio.held_for(Instant::now()), None, "{kind:?}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn scan_budget_charges_start_when_scan_fails_otherwise() {
+        for kind in
+            [RadioErrorKind::Other, RadioErrorKind::Unauthorized, RadioErrorKind::PoweredOff]
+        {
+            let radio = failing([(Duration::ZERO, kind); SCAN_STARTS_PER_WINDOW]);
+            for _ in 0..SCAN_STARTS_PER_WINDOW {
+                assert!(radio.scan().await.is_err(), "{kind:?}");
+            }
+            assert_eq!(radio.held_for(Instant::now()), Some(SCAN_WINDOW), "{kind:?}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn scan_budget_gives_back_its_own_start_when_another_came_meanwhile() {
+        let secs = Duration::from_secs;
+        let radio = failing([
+            (Duration::ZERO, RadioErrorKind::Other),
+            (secs(2), RadioErrorKind::LocationOff),
+        ]);
+        // Starts at 0, 1 and 2 s. The one at 1 s is refused at 3 s and given back.
+        assert!(radio.scan().await.is_err());
+        tokio::time::sleep(secs(1)).await;
+        let later = async {
+            tokio::time::sleep(secs(1)).await;
+            radio.scan().await.is_ok()
+        };
+        let (refused, later) = tokio::join!(radio.scan(), later);
+        assert!(refused.is_err() && later);
+
+        let live: Vec<Duration> = radio.lock().iter().map(Instant::elapsed).collect();
+        assert_eq!(live, [secs(3), secs(1)], "the starts at 0 and 2 s stay");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn scan_budget_wakes_the_app_when_a_start_is_given_back() {
+        // The start fills the window, so the app shows a countdown until it is given back.
+        let took = Duration::from_secs(2);
+        let radio = failing([(took, RadioErrorKind::LocationRefused)]);
+        let now = Instant::now();
+        for _ in 1..SCAN_STARTS_PER_WINDOW {
+            assert!(radio.take(now));
+        }
+        let shown = async {
+            radio.started().await;
+            assert_eq!(radio.held_for(Instant::now()), Some(SCAN_WINDOW), "made");
+            radio.started().await;
+            assert_eq!((now.elapsed(), radio.held_for(Instant::now())), (took, None), "given back");
+        };
+        let woken = tokio::time::timeout(SCAN_WINDOW, shown);
+        let (scanned, woken) = tokio::join!(radio.scan(), woken);
+        assert!(scanned.is_err());
+        woken.expect("woken on the start given back");
     }
 }
