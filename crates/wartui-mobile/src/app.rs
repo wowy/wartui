@@ -30,12 +30,18 @@
 //! UTC, the phone's word for which second it is, since `capture::dated_path` takes a local naive
 //! time. The directory is created first, as `Store::create` makes no parents.
 //!
-//! **The phone's Wi-Fi runs with a capture started with its switch on** ([`PhoneWifi`]).
-//! `SetPhoneWifi` is the phone's choice, sent at start and on change, and holds from the next
-//! capture's start: the running one keeps the sources it started with. `start_capture` is the only
-//! place a source is added, so a capture started with the switch off is a fleet's alone, and a
-//! watch runs none. Each start installs a fresh feed, and every end of a capture clears it: the
-//! stop, the close, and a start the session refused.
+//! **The phone's Wi-Fi and Bluetooth each run with a capture started with its switch on**
+//! ([`PhoneWifi`], [`PhoneBluetooth`]). `SetPhoneWifi` and `SetPhoneBluetooth` are the phone's
+//! choices, sent at start and on change, and hold from the next capture's start: the running one
+//! keeps the sources it started with. `start_capture` is the only place a source is added, so a
+//! capture started with both switches off is a fleet's alone, and a watch runs none. Each start
+//! installs a fresh feed, and every end of a capture clears it: the stop, the close, and a start
+//! the session refused.
+//!
+//! **The phone's Bluetooth runs only in a capture started with Bluetooth**, since a capture's scan
+//! type holds for the run. The session is then told that source has the run's Bluetooth, and the
+//! nodes scan Wi-Fi alone until the capture ends (`docs/sources.md` § "Bluetooth"). One that is
+//! refused or whose radio is off shows so in its line, and no node takes over.
 //!
 //! **A capture's clock is trusted**: Android and iOS set their clocks from the network, so the
 //! bridge's receiver may be given the time with its database. No database is kept between runs.
@@ -74,7 +80,10 @@
 //! ends at its first news (`link`'s `//!`) and sets it from that: a notice, or a failure. A round
 //! that ends naming nothing sets it only when none is held, so a named cause is not lost to a
 //! round that ran out while the transport waited to retry. A survey sets it from how it failed,
-//! or when it heard no device, whether or not it was to connect one. `FindBridges`, `Connect`,
+//! or when it heard no device, whether or not it was to connect one. One whose scan wanted
+//! location sets that problem though the picker is filled with the devices the phone lists: the
+//! list alone would read as a search that worked, and since nothing heard those devices, a survey
+//! to connect connects none of them. `FindBridges`, `Connect`,
 //! `ConnectUsb`, the launch's connect and the device's announcement clear it.
 //!
 //! **A phone that forgot the device is told so on the no-device screen.** The transport ends,
@@ -205,14 +214,15 @@ use wartui_app::upload::batch::{self, Batch, PrepareJob, Reported, SendJob};
 use wartui_app::upload::{self, Endpoints};
 use wartui_app::view::{Fault, LinkFault, LinkFaultKind, PairingShown, View};
 use wartui_app::watch::Watch;
-use wartui_bridge::ble;
-use wartui_bridge::pipe::{Ports, Radio, RadioError, Sighting};
+use wartui_bridge::ble::{self, Survey};
+use wartui_bridge::pipe::{Ports, Radio, RadioError};
 use wartui_bridge::{BridgeCore, BridgeInfo, DisconnectCause, LinkHandle};
 use wartui_core::engine::{Command, Snapshot};
 use wartui_core::feed::FixFeed;
 use wartui_core::gps::Gps;
 use wartui_core::health::{Health, HealthReader};
 use wartui_core::position::DEFAULT_MAX_AGE;
+use wartui_core::record::SourceId;
 use wartui_core::source::SightingFeed;
 use wartui_core::space::FreeSpace;
 use wartui_core::store::{self, StoreConfig, UploadSite};
@@ -242,7 +252,7 @@ use crate::model::{AppModel, LinkModel, LinkOver, Notice, Numbered, TextLine, To
 use crate::scan::{self, ScanIntent, SummaryModel};
 use crate::scan_budget::Budgeted;
 use crate::settings::{self, Applying, ListEdit, Put, SettingsIntent, Tab};
-use crate::source::PhoneWifi;
+use crate::source::{PHONE_BLUETOOTH, PhoneBluetooth, PhoneWifi};
 use crate::update::{self, DownloadError, Images, Pin, Reached, Updated};
 use crate::wording;
 use crate::wording::captures as words;
@@ -293,6 +303,8 @@ pub struct Deps {
     pub location: Option<FixFeed>,
     /// The phone's Wi-Fi scanner, or `None` where it has none.
     pub wifi: Option<PhoneWifi>,
+    /// The phone's Bluetooth scanner, or `None` where it has none.
+    pub bluetooth: Option<PhoneBluetooth>,
     /// The phone's own battery and temperature, read once per host sample; `None` records nothing.
     pub health: Option<Arc<dyn Fn() -> Health + Send + Sync>>,
     /// The free space each capture stops itself by: `wartui_app::disk::DiskSpace` in a shipped app.
@@ -620,7 +632,7 @@ enum Held {
     #[default]
     Nothing,
     /// A survey, with no link open. `connect_one`: connect the only device it hears.
-    Surveying { task: JoinHandle<Result<Vec<Sighting>, RadioError>>, connect_one: bool },
+    Surveying { task: JoinHandle<Result<Survey, RadioError>>, connect_one: bool },
     /// A link, waiting for the bridge, and the wait's notices as they come.
     Opening { link: LinkHandle, notices: Vec<ReadyNotice> },
     /// A link between a watch and a capture, with the bridge it still had announced.
@@ -645,7 +657,7 @@ enum Heard {
     /// The stop ended. Boxed: what a stop gives back is large.
     Stopped(Box<Result<Result<SessionEnd, Panicked>, JoinError>>),
     /// The survey ended.
-    Surveyed(Result<Result<Vec<Sighting>, RadioError>, JoinError>),
+    Surveyed(Result<Result<Survey, RadioError>, JoinError>),
     /// The update reported progress.
     UpdateProgress,
     /// The update's task ended. Boxed: what it gives back is large.
@@ -747,6 +759,11 @@ struct Core {
     wifi: Option<PhoneWifi>,
     /// The phone's switch for its Wi-Fi as a source, off until the phone says.
     phone_wifi: bool,
+    /// The phone's Bluetooth scanner, a source of the captures started with Bluetooth and
+    /// `phone_bluetooth` on.
+    bluetooth: Option<PhoneBluetooth>,
+    /// The phone's switch for its Bluetooth as a source, off until the phone says.
+    phone_bluetooth: bool,
     health: Option<Arc<dyn Fn() -> Health + Send + Sync>>,
     space: SpaceOf,
     captures: PathBuf,
@@ -905,6 +922,8 @@ impl Core {
             location: deps.location,
             wifi: deps.wifi,
             phone_wifi: false,
+            bluetooth: deps.bluetooth,
+            phone_bluetooth: false,
             health: deps.health,
             space: deps.space,
             captures: deps.dirs.captures,
@@ -1360,7 +1379,9 @@ impl Core {
     }
 
     /// The survey ended: fill the picker, and with a survey to connect, connect the one heard.
-    async fn surveyed(&mut self, ended: Result<Result<Vec<Sighting>, RadioError>, JoinError>) {
+    /// Where the scan wanted location, the picker holds what the phone lists beside that problem,
+    /// and connects none of it (the module's `//!`).
+    async fn surveyed(&mut self, ended: Result<Result<Survey, RadioError>, JoinError>) {
         let connect_one = match std::mem::take(&mut self.held) {
             Held::Surveying { connect_one, .. } => connect_one,
             other => {
@@ -1370,10 +1391,14 @@ impl Core {
         };
         self.connect.searched = true;
         match ended {
-            Ok(Ok(sightings)) => {
-                let octets: Vec<[u8; 2]> =
-                    sightings.iter().map(|sighting| sighting.octets).collect();
+            Ok(Ok(Survey { found, unheard })) => {
+                let octets: Vec<[u8; 2]> = found.iter().map(|sighting| sighting.octets).collect();
                 self.connect.nearby = device::nearby(&octets, self.settings.memory().recall());
+                if let Some(error) = unheard {
+                    tracing::warn!(%error, listed = self.connect.nearby.len(), "survey");
+                    self.connect.problem = device::problem(Cause::Survey(&error), None, None);
+                    return;
+                }
                 tracing::info!(heard = self.connect.nearby.len(), "survey");
                 match self.connect.nearby.as_slice() {
                     [] => self.connect.problem = device::problem(Cause::NoneHeard, None, None),
@@ -1954,6 +1979,7 @@ impl Core {
         let simulated = over == LinkOver::Simulated;
         let saved = self.settings.saved();
         let sources = self.sources();
+        let (feeds, bluetooth_source) = self.start_sources(bluetooth);
         let config = SessionConfig {
             store: StoreConfig::new(&path),
             space: (self.space)(&path),
@@ -1971,8 +1997,8 @@ impl Core {
             gps_aid_dir: None,
             clock_trusted: true,
             build: Some(self.build.clone()),
-            sources: self.start_sources(),
-            bluetooth_source: None,
+            sources: feeds,
+            bluetooth_source,
         };
         let waits_for_fix = config.wait_for_fix;
         let bridge = end.bridge.clone();
@@ -2035,19 +2061,27 @@ impl Core {
         }
     }
 
-    /// The phone's sources for a capture starting: its Wi-Fi, with a fresh feed, when the switch is
-    /// on and the phone has one.
-    fn start_sources(&self) -> Vec<SightingFeed> {
-        if !self.phone_wifi {
-            return Vec::new();
-        }
-        self.wifi.iter().map(PhoneWifi::install).collect()
+    /// The phone's sources for a capture starting, each with a fresh feed when its switch is on
+    /// and the phone has it: its Wi-Fi, and its Bluetooth in a capture started with `bluetooth`.
+    /// Beside them, the source that has the run's Bluetooth, if one does.
+    fn start_sources(&self, bluetooth: bool) -> (Vec<SightingFeed>, Option<SourceId>) {
+        let wifi = self.wifi.as_ref().filter(|_| self.phone_wifi).map(PhoneWifi::install);
+        let bluetooth = self
+            .bluetooth
+            .as_ref()
+            .filter(|_| self.phone_bluetooth && bluetooth)
+            .map(PhoneBluetooth::install);
+        let bluetooth_source = bluetooth.as_ref().map(|_| PHONE_BLUETOOTH);
+        (wifi.into_iter().chain(bluetooth).collect(), bluetooth_source)
     }
 
     /// A capture ended: the phone's sources drop what they hear until the next starts.
     fn end_sources(&self) {
         if let Some(wifi) = &self.wifi {
             wifi.clear();
+        }
+        if let Some(bluetooth) = &self.bluetooth {
+            bluetooth.clear();
         }
     }
 
@@ -2356,6 +2390,7 @@ impl Core {
             SettingsIntent::RemoveExcluded(ssid) => self.edit_excluded(ListEdit::Remove(ssid)),
             SettingsIntent::SetUnits(units) => self.tab.set_units(units),
             SettingsIntent::SetPhoneWifi(on) => self.phone_wifi = on,
+            SettingsIntent::SetPhoneBluetooth(on) => self.phone_bluetooth = on,
             SettingsIntent::Apply => self.apply_settings(),
             SettingsIntent::Discard => {
                 let seed = self.seed();

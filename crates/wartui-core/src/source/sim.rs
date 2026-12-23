@@ -1,5 +1,5 @@
 //! Two simulated sources for `--sim`: 6 GHz Wi-Fi, which the nodes cannot hear, and Bluetooth
-//! advertisers, which a host source can take from the fleet.
+//! advertisers, which the source scans in place of the fleet in a Wi-Fi and Bluetooth run.
 //!
 //! Each runs as a tokio task on tokio's clock, so a paused test drives it with the simulated
 //! fleet. It scans only while its feed's flag says the run wants it, reports its state every

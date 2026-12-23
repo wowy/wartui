@@ -24,7 +24,6 @@ use wartui_proto::bus::{RecordKind, Security};
 use wartui_proto::dedup::{DEDUP_RSSI_GAIN_BLE_DB, DEDUP_RSSI_GAIN_WIFI_DB};
 
 use super::dedup::{HostDedup, Name};
-use super::scan::HandOver;
 use super::{ActionBatch, EngineConfig, FleetEngine, Now};
 use crate::record::{Observation, Origin, Record, SourceId, SourceRadio, SourceSeen};
 use crate::source::{Sighting, SourceInfo, SourceState, is_stale};
@@ -87,20 +86,20 @@ fn source_row(source: &HostSource) -> Option<Record> {
     }))
 }
 
-/// Who may take the run's Bluetooth: the configured source [`EngineConfig::bluetooth_source`]
-/// names, in a run started with Bluetooth. Only a Bluetooth source may: a Wi-Fi one running would
-/// take the job and leave the run with no Bluetooth.
-pub(super) fn hand_over(config: &EngineConfig) -> Option<HandOver> {
+/// The host source that has the run's Bluetooth: the one [`EngineConfig::bluetooth_source`] names,
+/// in a run started with Bluetooth. An id that is no configured Bluetooth source leaves it with the
+/// fleet, since the run would otherwise scan none.
+pub(super) fn bluetooth_source(config: &EngineConfig) -> Option<SourceId> {
     let id = config.bluetooth_source?;
     let named = config.sources.iter().find(|source| source.id == id);
     if named.is_none_or(|source| source.radio != SourceRadio::Bluetooth) {
         tracing::warn!(
             id = id.0,
-            "the source named to take the run's Bluetooth is not a configured Bluetooth source"
+            "the source named for the run's Bluetooth is not a configured Bluetooth source"
         );
         return None;
     }
-    config.start_bluetooth.then(|| HandOver::new(id))
+    config.start_bluetooth.then_some(id)
 }
 
 impl FleetEngine {
@@ -131,7 +130,7 @@ impl FleetEngine {
         batch.records.extend(self.sources.values().filter_map(source_row));
     }
 
-    /// A source's new state. The Bluetooth hand-over reads it (`scan.rs`).
+    /// A source's new state, for the view. It changes nothing the fleet scans (`scan.rs`).
     ///
     /// The run's end turns every source off, so an `Off` after it ([`FleetEngine::end`]) says
     /// nothing of how the source fared. The view keeps the state it ended in, so the capture's
@@ -156,7 +155,6 @@ impl FleetEngine {
             tracing::info!(id = id.0, from = ?source.state, to = ?state, "source state");
             source.state = state;
         }
-        self.on_bluetooth_source_state(id, state, now, batch);
     }
 
     /// One drain of a source's feed.

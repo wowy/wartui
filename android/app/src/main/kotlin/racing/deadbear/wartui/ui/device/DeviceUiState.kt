@@ -29,12 +29,13 @@ import racing.deadbear.wartui.platform.usb.UsbFailure
 @Immutable
 sealed interface DeviceUiState {
     /**
-     * No device: the devices nearby, and why the last survey or connect failed. [searched] is
-     * false until a survey finishes, and [retryInS] counts down while a find or a retry would be
-     * held. [locked] holds while a survey runs or [retryInS] counts down: the core would hold a
-     * scan start then, so FIND DEVICES, the nearby rows and [problem]'s buttons take no taps. A
-     * scan has no part in USB, so [locked] holds neither [usb]'s CONNECT nor a USB problem's
-     * buttons. [confirming] is the update's confirmation, which the problem's UPDATE opens.
+     * No device: the devices a survey heard or the phone lists as paired, and why the last survey or
+     * connect failed. Both hold at once where the scan wanted location. [searched] is false until a
+     * survey finishes, and [retryInS] counts down while a find or a retry would be held. [locked]
+     * holds while a survey runs or [retryInS] counts down: the core would hold a scan start then, so
+     * FIND DEVICES, the nearby rows and [problem]'s buttons take no taps. A scan has no part in USB,
+     * so [locked] holds neither [usb]'s CONNECT nor a USB problem's buttons. [confirming] is the
+     * update's confirmation, which the problem's UPDATE opens.
      */
     data class Finding(
         val nearby: List<NearbyBridge>,
@@ -168,17 +169,17 @@ data class ProblemShown(
     val locked: Boolean,
     val update: UpdateOffer? = null,
 ) {
-    /** Whether [button] takes a tap. BLUETOOTH SETTINGS only opens a system screen. */
+    /** Whether [button] takes a tap. BLUETOOTH SETTINGS and TURN ON LOCATION only open a system screen. */
     fun enables(button: RemedyButton): Boolean =
         when (button) {
-            RemedyButton.TurnOn, RemedyButton.Allow, RemedyButton.TryAgain -> !locked
-            RemedyButton.BluetoothSettings -> true
+            RemedyButton.TurnOn, RemedyButton.Allow, RemedyButton.AllowLocation, RemedyButton.TryAgain -> !locked
+            RemedyButton.BluetoothSettings, RemedyButton.TurnOnLocation -> true
             RemedyButton.Update -> !locked && update?.lock == null
         }
 }
 
 /** A button a problem's remedy offers. */
-enum class RemedyButton { TurnOn, Allow, TryAgain, BluetoothSettings, Update }
+enum class RemedyButton { TurnOn, Allow, AllowLocation, TurnOnLocation, TryAgain, BluetoothSettings, Update }
 
 /** The confirmation that is up. */
 @Immutable

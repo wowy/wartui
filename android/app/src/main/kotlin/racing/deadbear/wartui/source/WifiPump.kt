@@ -5,22 +5,18 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import racing.deadbear.wartui.appcore.BenchLog
-import racing.deadbear.wartui.appcore.benchMs
 import racing.deadbear.wartui.core.SourceReport
+import racing.deadbear.wartui.core.SourceTally
 import racing.deadbear.wartui.core.WifiResult
-import racing.deadbear.wartui.core.WifiTally
 import racing.deadbear.wartui.platform.permissions.Grant
 import racing.deadbear.wartui.platform.permissions.PermissionState
 import kotlin.time.Duration
@@ -80,24 +76,14 @@ class WifiPump(
     /** The pump's loop. It ends only when its scope is cancelled. */
     val job: Job =
         scope.launch {
-            scanningChanges().distinctUntilChanged().collectLatest { scanning ->
+            sink.scanningChanges().distinctUntilChanged().collectLatest { scanning ->
                 if (scanning) run() else sink.report(SourceReport.OFF)
-            }
-        }
-
-    private fun scanningChanges(): Flow<Boolean> =
-        flow {
-            var now = sink.scanning()
-            emit(now)
-            while (true) {
-                now = sink.nextScanning(now)
-                emit(now)
             }
         }
 
     /** Scan while a capture wants it, until cancelled. */
     private suspend fun run() {
-        if (!scanner.hasWifi) holdReporting(SourceReport.ABSENT)
+        if (!scanner.hasWifi) sink.holdReporting(SourceReport.ABSENT, pacing.reportEvery)
         val since = elapsedNowMicros()
         // Held across stretches, so location switched off and on again pushes no result twice.
         val pushed = Pushed()
@@ -106,19 +92,11 @@ class WifiPump(
             .distinctUntilChanged()
             .collectLatest { gate ->
                 when (gate) {
-                    Gate.Refused -> holdReporting(SourceReport.REFUSED)
-                    Gate.RadioOff -> holdReporting(SourceReport.RADIO_OFF)
+                    Gate.Refused -> sink.holdReporting(SourceReport.REFUSED, pacing.reportEvery)
+                    Gate.RadioOff -> sink.holdReporting(SourceReport.RADIO_OFF, pacing.reportEvery)
                     Gate.Open -> Scanning(since, pushed).run()
                 }
             }
-    }
-
-    /** Report [state] now and every [WifiPacing.reportEvery], until cancelled. */
-    private suspend fun holdReporting(state: SourceReport): Nothing {
-        while (true) {
-            sink.report(state)
-            delay(pacing.reportEvery)
-        }
     }
 
     /**
@@ -152,7 +130,7 @@ class WifiPump(
 
         suspend fun run(): Unit =
             coroutineScope {
-                launch { state.collectLatest { holdReporting(it) } }
+                launch { state.collectLatest { sink.holdReporting(it, pacing.reportEvery) } }
                 launch { scanner.scanDone().collect { broadcasts.send(it) } }
                 pace()
             }
@@ -213,7 +191,7 @@ class WifiPump(
             results: Int,
             fresh: List<PlatformScan>,
             now: Long,
-            tally: WifiTally,
+            tally: SourceTally,
         ): String {
             val ages = fresh.map { (now - it.timestampMicros) / MICROS_PER_MS.toDouble() to bandOf(it.frequencyMhz) }
             val all = ages.map { it.first }.sorted()
@@ -234,20 +212,6 @@ class WifiPump(
 private class Pushed {
     var stamps: Set<Pair<String, Long>> = emptySet()
 }
-
-/** What stands between the pump and a scan. */
-private enum class Gate { Refused, RadioOff, Open }
-
-private fun gateOf(
-    granted: Boolean,
-    locationOn: Boolean,
-    scanAvailable: Boolean,
-): Gate =
-    when {
-        !granted -> Gate.Refused
-        !locationOn || !scanAvailable -> Gate.RadioOff
-        else -> Gate.Open
-    }
 
 /**
  * The binding's result from the platform's. Android stamps a result on the monotonic clock, so
@@ -284,15 +248,6 @@ private fun bandOf(mhz: Int): Band? =
         else -> null
     }
 
-/** The value at [q] of a sorted list, its rank rounded down; null when empty. */
-private fun List<Double>.quantile(q: Double): Double? = if (isEmpty()) null else this[((size - 1) * q).toInt()]
-
-private fun ms(value: Double?): String = value?.let(::benchMs) ?: "-"
-
 private fun flag(on: Boolean): String = if (on) "1" else "0"
-
-private val NO_TALLY = WifiTally(0u, 0u, 0u, 0u)
-
-private const val MICROS_PER_MS = 1_000L
 
 private const val BROADCASTS_HELD = 8

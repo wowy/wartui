@@ -16,13 +16,17 @@ import racing.deadbear.wartui.core.ScanIntent
 import racing.deadbear.wartui.core.Stage
 import racing.deadbear.wartui.core.WartuiIntent
 import racing.deadbear.wartui.platform.permissions.AppPermission
+import racing.deadbear.wartui.platform.permissions.BluetoothPrompter
 import racing.deadbear.wartui.platform.permissions.Grant
 import racing.deadbear.wartui.platform.permissions.LocationPrompter
 import racing.deadbear.wartui.platform.permissions.NotificationPrompter
 import racing.deadbear.wartui.platform.permissions.PermissionGate
 import racing.deadbear.wartui.platform.permissions.PermissionState
 import racing.deadbear.wartui.platform.permissions.SystemScreens
+import racing.deadbear.wartui.platform.permissions.of
+import racing.deadbear.wartui.platform.prefs.PhonePrefs
 import racing.deadbear.wartui.service.serviceTypes
+import racing.deadbear.wartui.source.CaptureBluetooth
 import racing.deadbear.wartui.ui.kit.ChannelBar
 import java.time.Instant
 import java.time.ZoneId
@@ -35,13 +39,20 @@ import racing.deadbear.wartui.core.ChannelBar as CoreChannelBar
  * confirmation is up, which the core has no part in until the operator answers.
  *
  * Start and Start without a fix ask for location once sent: the capture is placed by the phone's
- * fixes. The wait for a fix is the app core's, so neither holds its intent for the answer. Then
- * they ask for notifications, after location's answer so one message or dialog shows at a time:
- * the capture's notification shows only with it. Each prompter says why before Android's dialog,
- * and the capture runs whatever the operator answers to either. The remedy is the way back after a
- * refusal or a NO THANKS, so it asks Android for location whatever the gate read before, with no
- * message: the operator tapped a button that names the permission. It never asks for
- * notifications.
+ * fixes. The wait for a fix is the app core's, so neither holds its intent for the answer. START
+ * WIFI + BT asks for Bluetooth next while `phone Bluetooth` is on ([prefs]), since a phone linked
+ * over USB was never asked. Notifications come last: the capture's notification shows only with
+ * them. Each waits for the answer before it, so one message or dialog shows at a time. Each
+ * prompter says why before Android's dialog, and the capture runs whatever the operator answers to
+ * any. The remedy is the way back after a refusal or a NO THANKS, so it asks Android for location
+ * whatever the gate read before, with no message: the operator tapped a button that names the
+ * permission. It asks for nothing else.
+ *
+ * ALLOW BLUETOOTH is the same way back for `phone Bluetooth`, whose capture records no Bluetooth
+ * without the grant. The Device tab offers it only for a connect that failed for want of it, which
+ * a link over USB never does. Idle offers it while the switch is on and START would not ask, and a
+ * capture while it takes its Bluetooth from the phone ([capture]), since the switch holds from the
+ * next Start. Neither offers it while START is still asking, with its message or dialog over the tab.
  *
  * The one rule of its own is the fix wait's remedy while location was never asked. The operator
  * may dismiss the message or the dialog Start showed, or answer NO THANKS, and none of these
@@ -63,7 +74,10 @@ class ScanViewModel(
     private val gate: PermissionGate,
     private val screens: SystemScreens,
     private val prompter: LocationPrompter,
+    private val bluetooth: BluetoothPrompter,
     private val notifications: NotificationPrompter,
+    private val prefs: PhonePrefs,
+    private val capture: CaptureBluetooth,
     serviceRefused: StateFlow<Boolean>,
     private val utcOffsetS: () -> Int = {
         ZoneId
@@ -75,12 +89,26 @@ class ScanViewModel(
 ) : ViewModel() {
     private val confirmingStop = MutableStateFlow(false)
 
+    /** START WIFI + BT is still asking for what its capture uses, Bluetooth included. */
+    private val askingBluetooth = MutableStateFlow(false)
+
+    private val phoneBluetooth =
+        combine(prefs.state, bluetooth.asks, capture.fromPhone, askingBluetooth) { prefs, startAsks, captured, asking ->
+            PhoneBluetooth(prefs?.phoneBluetooth == true, startAsks, captured, asking)
+        }
+
     val uiState: StateFlow<ScanUiState> =
-        combine(core.models, gate.state, serviceRefused, confirmingStop, ::scanUiState)
+        combine(core.models, gate.state, serviceRefused, confirmingStop, phoneBluetooth, ::scanUiState)
             .stateIn(
                 viewModelScope,
                 SharingStarted.Eagerly,
-                scanUiState(core.models.value, gate.state.value, serviceRefused.value, confirmingStop.value),
+                scanUiState(
+                    core.models.value,
+                    gate.state.value,
+                    serviceRefused.value,
+                    confirmingStop.value,
+                    PhoneBluetooth(switchedOn(), bluetooth.wouldAsk(), capture.fromPhone.value, asking = false),
+                ),
             )
 
     init {
@@ -108,7 +136,7 @@ class ScanViewModel(
     fun startWithoutFix() {
         confirmingStop.value = false
         core.send(WartuiIntent.Scan(ScanIntent.StartWithoutFix))
-        ask()
+        ask(phoneBluetooth = false)
     }
 
     /**
@@ -119,12 +147,7 @@ class ScanViewModel(
     fun remedy() {
         when (uiState.value.shownRemedy()) {
             LocationRemedy.GRANT, LocationRemedy.PRECISE -> {
-                // Refused for good, the system shows no dialog: only the app's settings grant it.
-                if (gate.state.value.location == Grant.DeniedForGood) {
-                    screens.appSettings()
-                } else {
-                    viewModelScope.launch { gate.request(AppPermission.Location) }
-                }
+                allow(AppPermission.Location)
             }
 
             LocationRemedy.TURN_ON -> {
@@ -132,6 +155,19 @@ class ScanViewModel(
             }
 
             null -> {}
+        }
+    }
+
+    /** ALLOW BLUETOOTH, for `phone Bluetooth`. The phone's scan starts by itself once it is granted. */
+    fun allowBluetooth() = allow(AppPermission.Bluetooth)
+
+    /** Ask Android for [permission], or open the app's settings where only they grant it. */
+    private fun allow(permission: AppPermission) {
+        // Refused for good, the system shows no dialog: only the app's settings grant it.
+        if (gate.state.value.of(permission) == Grant.DeniedForGood) {
+            screens.appSettings()
+        } else {
+            viewModelScope.launch { gate.request(permission) }
         }
     }
 
@@ -164,17 +200,41 @@ class ScanViewModel(
 
     private fun start(bluetooth: Boolean) {
         confirmingStop.value = false
+        val fromPhone = bluetooth && switchedOn()
+        capture.started(fromPhone)
         core.send(WartuiIntent.Scan(ScanIntent.Start(bluetooth, utcOffsetS())))
-        ask()
+        ask(phoneBluetooth = fromPhone)
     }
 
-    private fun ask() {
+    /** Whether `phone Bluetooth` is on, for the next Start. */
+    private fun switchedOn(): Boolean = prefs.state.value?.phoneBluetooth == true
+
+    /** Ask for what the capture uses, one at a time: Bluetooth only where the phone's scans it. */
+    private fun ask(phoneBluetooth: Boolean) {
+        // Raised before the capture's first model, so ALLOW BLUETOOTH never shows behind the asking.
+        if (phoneBluetooth) askingBluetooth.value = true
         viewModelScope.launch {
             prompter.onAction()
+            if (phoneBluetooth) {
+                bluetooth.onAction()
+                askingBluetooth.value = false
+            }
             notifications.onAction()
         }
     }
 }
+
+/** What decides ALLOW BLUETOOTH beside the grant itself. */
+private data class PhoneBluetooth(
+    /** `phone Bluetooth` is on, for the next Start. */
+    val on: Boolean,
+    /** START WIFI + BT would ask for Bluetooth itself. */
+    val startAsks: Boolean,
+    /** The last capture started takes its Bluetooth from the phone. */
+    val captured: Boolean,
+    /** START WIFI + BT is asking now. */
+    val asking: Boolean,
+)
 
 private fun ScanUiState.shownRemedy(): LocationRemedy? =
     when (this) {
@@ -188,8 +248,12 @@ private fun scanUiState(
     permissions: PermissionState,
     serviceRefused: Boolean,
     confirmingStop: Boolean,
+    phoneBluetooth: PhoneBluetooth,
 ): ScanUiState {
     val scan = model.scan
+    val allowable = permissions.bluetooth != Grant.Granted && !phoneBluetooth.asking
+    // The model says the run was started with Bluetooth, so a START WIFI capture never offers it.
+    val allowInCapture = allowable && scan.scansBluetooth && phoneBluetooth.captured
     // Ungranted wins when both hold: it is the one the operator can act on.
     val foregroundOnly =
         when {
@@ -203,12 +267,18 @@ private fun scanUiState(
         }
 
         Stage.IDLE, Stage.UPDATING -> {
-            ScanUiState.Idle(scan.headline, scan.position, startLock = scan.canStart, remedy = scan.locationRemedy)
+            ScanUiState.Idle(
+                headline = scan.headline,
+                position = scan.position,
+                startLock = scan.canStart,
+                remedy = scan.locationRemedy,
+                allowBluetooth = allowable && phoneBluetooth.on && !phoneBluetooth.startAsks,
+            )
         }
 
         Stage.WAITING_FOR_FIX -> {
             val remedy = scan.locationRemedy ?: LocationRemedy.GRANT.takeIf { permissions.location == Grant.NotAsked }
-            ScanUiState.FixWait(scan.fixWait?.line, scan.fixWait?.waitedS, remedy, confirmingStop, foregroundOnly)
+            ScanUiState.FixWait(scan.fixWait?.line, scan.fixWait?.waitedS, remedy, allowInCapture, confirmingStop, foregroundOnly)
         }
 
         Stage.SCANNING -> {
@@ -221,6 +291,7 @@ private fun scanUiState(
                 bars = bars(scan.chart),
                 nodesLine = scan.nodesLine,
                 sources = scan.sources,
+                allowBluetooth = allowInCapture,
                 first = told.firstOrNull(),
                 more = told.drop(1),
                 confirmingStop = confirmingStop,

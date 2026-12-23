@@ -51,13 +51,12 @@ pub const DEFAULT_MAX_AGE: Duration = Duration::from_secs(5);
 
 /// The longest an adapter goes without reporting its state ([`SightingFeed::report`]).
 ///
-/// The design's default, which the issue that builds the first Bluetooth source benches.
+/// Often enough that a source is known to be alive well within [`SILENT_AFTER`].
 pub const REPORT_EVERY: Duration = Duration::from_secs(10);
 
 /// How long a source may say nothing before the runtime reports it [`SourceState::Silent`].
 ///
-/// Three missed reports. The design's default, which the issue that builds the first Bluetooth
-/// source benches.
+/// Three missed reports.
 pub const SILENT_AFTER: Duration = Duration::from_secs(30);
 
 /// One thing a source heard.

@@ -19,7 +19,7 @@ import racing.deadbear.wartui.core.WartuiIntent
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @ExtendWith(MockitoExtension::class)
-class PhoneWifiSyncTest {
+class PhoneSourcesSyncTest {
     @Mock private lateinit var core: AppCore
 
     @Mock private lateinit var prefs: PhonePrefs
@@ -28,29 +28,32 @@ class PhoneWifiSyncTest {
 
     private fun phoneWifi(on: Boolean) = WartuiIntent.Settings(SettingsIntent.SetPhoneWifi(on))
 
+    private fun phoneBluetooth(on: Boolean) = WartuiIntent.Settings(SettingsIntent.SetPhoneBluetooth(on))
+
     @Test
-    fun `phone wifi sync sends switch when preferences have loaded`() =
+    fun `phone sources sync sends both switches when preferences have loaded`() =
         runTest {
             whenever(prefs.state).thenReturn(saved)
-            PhoneWifiSync(prefs, core, backgroundScope)
+            PhoneSourcesSync(prefs, core, backgroundScope)
             runCurrent()
 
-            // Unread, the default would be a guess.
+            // Unread, the defaults would be a guess.
             verifyNoInteractions(core)
 
-            saved.value = PhonePrefsState(phoneWifi = true)
+            saved.value = PhonePrefsState(phoneBluetooth = true)
             runCurrent()
 
-            verify(core).send(phoneWifi(true))
+            verify(core).send(phoneWifi(false))
+            verify(core).send(phoneBluetooth(true))
             verifyNoMoreInteractions(core)
         }
 
     @Test
-    fun `phone wifi sync sends switch once when it changes`() =
+    fun `phone sources sync sends one switch once when it alone changes`() =
         runTest {
             whenever(prefs.state).thenReturn(saved)
             saved.value = PhonePrefsState()
-            PhoneWifiSync(prefs, core, backgroundScope)
+            PhoneSourcesSync(prefs, core, backgroundScope)
             runCurrent()
 
             // Another preference changing sends nothing.
@@ -60,10 +63,14 @@ class PhoneWifiSyncTest {
             runCurrent()
             saved.value = PhonePrefsState(phoneWifi = true)
             runCurrent()
+            saved.value = PhonePrefsState(phoneWifi = true, phoneBluetooth = true)
+            runCurrent()
 
             inOrder(core) {
                 verify(core).send(phoneWifi(false))
+                verify(core).send(phoneBluetooth(false))
                 verify(core).send(phoneWifi(true))
+                verify(core).send(phoneBluetooth(true))
             }
             verifyNoMoreInteractions(core)
         }

@@ -7,23 +7,25 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import racing.deadbear.wartui.R
 import racing.deadbear.wartui.ui.theme.WartuiTheme
 
 /**
- * A bottom sheet that asks once: a [line], a yes and a no. A [destructive] yes is drawn in the
- * fault color. Swiping it away, back or tapping outside it answers no, unless the caller passes
- * [onDismiss] for a sheet where leaving it is not an answer. [detail] draws under the line, for
- * what the yes would do: the kit knows no screen's model, so the screen fills it.
+ * A bottom sheet that asks once: a [line], a yes and a no. An [AnnotatedString] line keeps its
+ * emphasis, and any other is plain. A [destructive] yes is drawn in the fault color. Swiping it
+ * away, back or tapping outside it answers no, unless the caller passes [onDismiss] for a sheet
+ * where leaving it is not an answer. [detail] draws under the line, for what the yes would do: the
+ * kit knows no screen's model, so the screen fills it.
  *
  * The caller shows it by composing it and hides it by not, so whether it is up is the caller's
  * state.
  */
 @Composable
 fun ConfirmSheet(
-    line: String,
+    line: CharSequence,
     onYes: () -> Unit,
     onNo: () -> Unit,
     modifier: Modifier = Modifier,
@@ -41,7 +43,7 @@ fun ConfirmSheet(
 /** The sheet's body, apart from the sheet, which a preview cannot draw outside a window. */
 @Composable
 internal fun ConfirmSheetContent(
-    line: String,
+    line: CharSequence,
     yes: String,
     no: String,
     destructive: Boolean,
@@ -57,7 +59,7 @@ internal fun ConfirmSheetContent(
 
 @Composable
 private fun ConfirmBody(
-    line: String,
+    line: CharSequence,
     yes: String,
     no: String,
     destructive: Boolean,
@@ -66,7 +68,11 @@ private fun ConfirmBody(
     detail: @Composable ColumnScope.() -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(text = line, color = WartuiTheme.colors.text, style = WartuiTheme.type.body)
+        Text(
+            text = line as? AnnotatedString ?: AnnotatedString(line.toString()),
+            color = WartuiTheme.colors.text,
+            style = WartuiTheme.type.body,
+        )
         detail()
     }
     BlockButton(text = yes, onClick = onYes, destructive = destructive)

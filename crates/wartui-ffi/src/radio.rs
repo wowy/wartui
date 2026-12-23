@@ -32,6 +32,9 @@
 //! - A connect that may not pair reaches [`RadioDriver::connect`] with `may_pair` false. A phone
 //!   that holds no bond for the peer answers it [`RadioErrorKind::NoBond`] before connecting, so
 //!   the library's own reconnects never show a pairing request.
+//! - A phone that hears nothing without its location answers a [`RadioDriver::start_scan`] with
+//!   [`RadioErrorKind::LocationRefused`] or [`RadioErrorKind::LocationOff`] rather than start a
+//!   scan in vain, since the OS reports no failure of its own.
 //! - A phone that began pairing on a link to a peer it held no bond for, and saw the link end or a
 //!   request fail with no bond made, answers that call [`RadioErrorKind::PairingFailed`], so the
 //!   driver can say the device may have refused it.
@@ -73,6 +76,11 @@ pub enum RadioErrorKind {
     PoweredOff,
     /// The OS does not let this app use Bluetooth.
     Unauthorized,
+    /// The OS does not let this app have the phone's precise location, without which its Bluetooth
+    /// scans hear nothing.
+    LocationRefused,
+    /// The phone's location services are off, without which its Bluetooth scans hear nothing.
+    LocationOff,
     /// The OS holds a bond for the peer, and the peer answers that it holds none.
     PeerForgotBond,
     /// The OS holds no bond for the peer, and the connect was not allowed to pair.
@@ -124,7 +132,9 @@ pub trait RadioDriver: Send + Sync {
     /// The peers the OS lists now (connected or bonded). Answers [`Completion::Known`].
     fn known(&self, request: u64) -> Result<(), DriverError>;
     /// Start an unfiltered scan, reporting each device that carries the id through
-    /// [`Radio::heard`]. Answers [`Completion::Done`] once scanning.
+    /// [`Radio::heard`]. Answers [`Completion::Done`] once scanning, or [`Completion::Failed`]
+    /// with [`RadioErrorKind::LocationRefused`] or [`RadioErrorKind::LocationOff`] where the OS
+    /// would start the scan and give it no results.
     fn start_scan(&self, request: u64) -> Result<(), DriverError>;
     /// Stop the scan.
     fn stop_scan(&self) -> Result<(), DriverError>;

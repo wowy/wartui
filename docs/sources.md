@@ -155,50 +155,63 @@ A source reports its state as plain data, and each front end words it
 |---|---|
 | Off | The operator has not turned it on |
 | Running | It is delivering sightings |
-| Waiting | The platform is holding it back, as Android does a Wi-Fi scan asked for too often |
-| Radio off | The radio, or a service its scan needs, is switched off, or its scan fails to start |
+| Waiting | The platform is holding it back, as Android does a Wi-Fi scan asked for too often, or its scan failed and is tried again |
+| Radio off | The radio, or a service its scan needs, is switched off |
 | Refused | The platform denied it, as with a permission not granted |
 | Absent | The host has no such radio |
 
 **A source's state reaches the engine as an event.** The adapter reports each change to its
 feed, and its state again at least every 10 s. The runtime hands the engine an
-`Event::SourceState` for a change, and for a source that has reported nothing for 30 s, which
-the engine takes as stopped: an adapter whose thread died says nothing. The snapshot carries the
-state to every front end.
+`Event::SourceState` for a change, and for a source that has reported nothing for 30 s, three
+missed reports, which is shown as not answering: an adapter whose thread died says nothing. The
+snapshot carries the state to every front end. A state is only shown. It changes nothing the fleet
+scans.
 
 **A run's end keeps the state each source ended in.** The end turns every source off, so an
 adapter's `Off` after it says nothing of how the source fared: the snapshot keeps what came
-before, and a stopped capture's stats can still say a source was refused. The Bluetooth hand-over
-hears that `Off` as any other.
+before, and a stopped capture's stats can still say a source was refused.
 
 A screen names a source as the operator knows it, "phone Wi-Fi" or "Pager Bluetooth", never by an
 API or a chip.
 
 ## Bluetooth
 
-A capture takes Bluetooth from one place: the fleet, or a host source. Two at once would cost
-the fleet a node and add little.
+A capture takes Bluetooth from one place, for the whole run: the fleet, or a host source. Two at
+once would cost the fleet a node and add little.
 
 - **A run's scan type is picked at its start and holds for the run**: Wi-Fi, or Wi-Fi and
-  Bluetooth. An operator who wants the other stops the capture and starts it again. A host source
-  takes Bluetooth only in a run started with it, and a run started on Wi-Fi alone runs no
-  Bluetooth source.
-- **Who has Bluetooth is the engine's configuration, not one request to the fleet.** The engine
-  holds that a host source may take the run's Bluetooth, as it holds `start_bluetooth`. One
-  request would not hold: the engine adopts what a device reports at a reconnect.
-- **The fleet gives Bluetooth up only to a source that is running.** A Wi-Fi and Bluetooth run
-  starts with the fleet scanning Bluetooth. When the source's state reaches the
-  engine as `Running`, the engine asks the fleet for Wi-Fi alone, and does so at every restart
-  and reconnect while the source has the job. A source that is off, refused, absent, has its
-  radio off or has only ever waited takes nothing, so a denied permission never leaves a capture
-  with no Bluetooth.
-- **A source that stops running gives Bluetooth back**, and the fleet scans it again. So does one that has been `Waiting` for 60 s: a throttled scanner keeps the
-  job through a short hold, not a long one.
-- **A change of hands replans the fleet, so it is held down.** After giving Bluetooth back, the
-  engine lets the source take it again only once it has been `Running` for 60 s.
+  Bluetooth. An operator who wants the other stops the capture and starts it again. A run started
+  on Wi-Fi alone runs no Bluetooth source.
+- **The run's configuration says who has Bluetooth.** In a Wi-Fi and Bluetooth run that names a
+  host source for it (`EngineConfig::bluetooth_source`), the source has it from the first start to
+  the end, and the engine asks the fleet for Wi-Fi alone at every start, restart and reconnect. A
+  reconnect in such a run does not adopt what the device reports, which another host may have
+  changed. An id that names no configured Bluetooth source is a front end's mistake: the engine
+  logs a warning, and the fleet scans the run's Bluetooth.
+- **There is no fallback.** The operator chose the receiver. A source that is refused, waiting,
+  absent, silent or has its radio off keeps the job, and the operator sees its state and a count
+  that stops rising. A node taking over would hide the problem and go against the choice.
 
-The three figures, 10 s, 30 s and 60 s, are the design's defaults. The issue that builds the first
-Bluetooth source benches them.
+### The phone's Bluetooth
+
+It runs in a capture started with Bluetooth and the phone's switch for it on
+(`crates/wartui-mobile/src/source.rs`). The phone's headline reads `scan wifi + bt` in such a
+capture: it scans both, and the nodes scan Wi-Fi alone.
+
+A sighting keeps:
+
+| It keeps | As |
+|---|---|
+| The address | As Android gives it. A sighting whose address does not parse is dropped and counted |
+| The name | The advertised local name's bytes, as sent. The phone scans legacy advertisements alone, as a node does, and one holds at most 29 bytes of name. The feed takes up to 248, the longest Bluetooth allows, so a source that hears extended advertisements keeps theirs whole |
+| The company identifier | From the manufacturer data, when it sent some |
+| The signal | In dBm. A sighting with no reading is dropped and counted, since the value that says so, 127, would pass for the strongest |
+
+It has no `raw_body`, as no host source's row has.
+
+**The phone's adapter skips the operator's own bonded devices.** Android can report a bonded
+device under its permanent address rather than the random one it advertises, so a sighting would
+record an address that names the operator's own headphones or watch.
 
 ## In the export
 

@@ -90,6 +90,7 @@ class DataStorePhonePrefs(
                 saved[KEEP_RADIUS] = next.keepRadius.name
                 saved[STREETS_KEEP_RADIUS] = next.streetsKeepRadius.name
                 saved[PHONE_WIFI] = next.phoneWifi
+                saved[PHONE_BLUETOOTH] = next.phoneBluetooth
             }
         } catch (error: IOException) {
             log.warn("phone preferences were not saved (${error::class.simpleName})")
@@ -115,6 +116,7 @@ class DataStorePhonePrefs(
         val KEEP_RADIUS = stringPreferencesKey("keep_radius")
         val STREETS_KEEP_RADIUS = stringPreferencesKey("streets_keep_radius")
         val PHONE_WIFI = booleanPreferencesKey("phone_wifi")
+        val PHONE_BLUETOOTH = booleanPreferencesKey("phone_bluetooth")
 
         fun toState(saved: Preferences): PhonePrefsState {
             val defaults = PhonePrefsState()
@@ -137,6 +139,7 @@ class DataStorePhonePrefs(
                 streetsKeepRadius =
                     KeepRadius.entries.firstOrNull { it.name == saved[STREETS_KEEP_RADIUS] } ?: defaults.streetsKeepRadius,
                 phoneWifi = saved[PHONE_WIFI] ?: defaults.phoneWifi,
+                phoneBluetooth = saved[PHONE_BLUETOOTH] ?: defaults.phoneBluetooth,
             )
         }
     }

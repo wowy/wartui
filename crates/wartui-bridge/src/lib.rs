@@ -344,6 +344,12 @@ pub enum DisconnectCause {
     RadioOff,
     /// The OS does not let this app use Bluetooth ([`pipe::RadioErrorKind::Unauthorized`]).
     NotAuthorized,
+    /// The OS does not let this app have the host's precise location, which its search for the
+    /// bridge needs ([`pipe::RadioErrorKind::LocationRefused`]).
+    LocationRefused,
+    /// The host's location services are off, which its search for the bridge needs
+    /// ([`pipe::RadioErrorKind::LocationOff`]).
+    LocationOff,
     /// The OS holds a bond the bridge no longer does ([`pipe::RadioErrorKind::PeerForgotBond`]).
     StaleBond,
     /// This host's OS holds no bond for the bridge, so the transport ended rather than let the OS

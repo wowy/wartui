@@ -288,6 +288,251 @@ async fn ble_link_scans_every_later_try_when_direct_connection_failed() {
     assert_eq!(count(&fake, |did| *did == Did::ScanStarted), 2);
 }
 
+/// A radio that knows remembered bridge A, off for now, and whose scans want location as `kind`,
+/// beside the transport that remembers it.
+fn off_without_location(kind: RadioErrorKind, off: Connects) -> (FakeRadio, BleTransport) {
+    let fake = radio_on(PHONE, [FakeBridge { recalled: true, connects: off, ..bridge_a() }]);
+    fake.fails(Call::Scan, RadioError::new(kind, POISON));
+    let memory = BridgeMemory::holding(Some(MAC_A)).on_bluetooth(Some(PEER_A.to_owned()));
+    let transport = BleTransport::new(fake.radio()).remember_in(memory);
+    (fake, transport)
+}
+
+/// Each kind a scan that wants location fails as, with its cause.
+const WANT_LOCATION: [(RadioErrorKind, DisconnectCause); 2] = [
+    (RadioErrorKind::LocationRefused, DisconnectCause::LocationRefused),
+    (RadioErrorKind::LocationOff, DisconnectCause::LocationOff),
+];
+
+#[tokio::test(start_paused = true)]
+async fn ble_link_connects_directly_again_when_scan_wants_location() {
+    for (kind, cause) in WANT_LOCATION {
+        let (fake, transport) = off_without_location(kind, Connects::Fails("off".to_owned()));
+        let mut handle = start(transport);
+
+        assert_eq!(disconnected(&mut handle).await.1, DisconnectCause::Other, "{kind:?}");
+        for _ in 0..6 {
+            assert_eq!(disconnected(&mut handle).await.1, cause, "{kind:?}");
+        }
+        // Tries at 0, 1, 3, 7, 15, 25 and 35 s, every other one a direct connect: the wait goes on
+        // doubling to its ceiling across the two.
+        let secs = Duration::from_secs;
+        assert_eq!(gaps(&fake), [secs(3), secs(12), 2 * MAX_RETRY_DELAY], "{kind:?}");
+        assert_eq!(count(&fake, |did| *did == Did::ScanStarted), 3, "{kind:?}");
+
+        // The device is powered on.
+        fake.set_connects(PEER_A, Connects::Completes);
+        assert_eq!(connected(&mut handle).await.mac, MAC_A, "{kind:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn ble_link_keeps_location_problem_when_direct_connect_fails_plainly_after_it() {
+    for off in [Connects::Fails(POISON.to_owned()), Connects::Never] {
+        for (kind, cause) in WANT_LOCATION {
+            let log = Captured::start();
+            let (fake, transport) = off_without_location(kind, off.clone());
+            let mut handle = start(transport);
+
+            assert_ne!(disconnected(&mut handle).await.1, cause, "{off:?}: the first is its own");
+            for _ in 0..7 {
+                assert_eq!(disconnected(&mut handle).await, wants_location(kind), "{off:?}");
+            }
+            assert_eq!(fake.connects_at().len(), 4, "{off:?}");
+            // Each problem is logged once, at `info` and above.
+            assert_eq!(log.lines_with("Bluetooth link down").len(), 2, "{off:?}");
+            assert_eq!(log.lines_with("connecting to the device").len(), 1, "{off:?}");
+        }
+    }
+}
+
+/// What a scan that wants location as `kind` reports.
+fn wants_location(kind: RadioErrorKind) -> (String, DisconnectCause) {
+    let (_, cause) = WANT_LOCATION[usize::from(kind == RadioErrorKind::LocationOff)];
+    (crate::reasons::radio_failed(kind).to_owned(), cause)
+}
+
+/// Each way a direct connect ends with a remedy of its own, with what it reports.
+fn ends_with_remedy() -> [(RadioErrorKind, (String, DisconnectCause)); 4] {
+    let named = |kind, cause| (kind, (crate::reasons::radio_failed(kind).to_owned(), cause));
+    [
+        named(RadioErrorKind::PeerForgotBond, DisconnectCause::StaleBond),
+        named(RadioErrorKind::PoweredOff, DisconnectCause::RadioOff),
+        named(RadioErrorKind::Unauthorized, DisconnectCause::NotAuthorized),
+        (RadioErrorKind::PairingFailed, maybe_refused()),
+    ]
+}
+
+#[tokio::test(start_paused = true)]
+async fn ble_link_keeps_direct_connect_problem_when_scans_between_want_location() {
+    for (off, problem) in ends_with_remedy() {
+        for (kind, _) in WANT_LOCATION {
+            let log = Captured::start();
+            let failing = Connects::FailsAs(off, POISON.to_owned());
+            let (fake, transport) = off_without_location(kind, failing);
+            let mut handle = start(transport);
+
+            for _ in 0..12 {
+                assert_eq!(disconnected(&mut handle).await, problem, "{off:?}");
+            }
+            assert_eq!(fake.connects_at().len(), 6, "{off:?}");
+            assert_eq!(count(&fake, |did| *did == Did::ScanStarted), 6, "{off:?}");
+            // The location failure no screen shows is in the log, once as the other is.
+            let logged = log.lines_with("Bluetooth link down");
+            assert_eq!(logged.len(), 2, "{off:?}: {logged:?}");
+            assert_eq!(log.lines_with("connecting to the device").len(), 1, "{off:?}");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn ble_link_keeps_refusal_when_subscription_is_refused_and_scans_want_location() {
+    // The C6's own answer, past a direct connect that completed.
+    let subscribes = Subscribes::NotBonded;
+    let fake = radio_on(PHONE, [FakeBridge { recalled: true, subscribes, ..bridge_a() }]);
+    fake.fails(Call::Scan, RadioError::new(RadioErrorKind::LocationRefused, POISON));
+    let memory = BridgeMemory::holding(Some(MAC_A)).on_bluetooth(Some(PEER_A.to_owned()));
+    let mut handle = start(BleTransport::new(fake.radio()).remember_in(memory));
+
+    for _ in 0..6 {
+        assert_eq!(disconnected(&mut handle).await.1, DisconnectCause::NotBonded);
+    }
+    assert_eq!(fake.connects_at().len(), 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn ble_link_swaps_problem_when_direct_connect_ends_another_way() {
+    let kind = RadioErrorKind::LocationOff;
+    let (fake, transport) = off_without_location(kind, Connects::Fails("off".to_owned()));
+    let log = Captured::start();
+    let mut handle = start(transport);
+    assert_eq!(disconnected(&mut handle).await.1, DisconnectCause::Other);
+    for _ in 0..3 {
+        assert_eq!(disconnected(&mut handle).await, wants_location(kind));
+    }
+
+    // The device comes back without this host's bond, and is then refused as unbonded.
+    for (off, problem) in ends_with_remedy() {
+        fake.set_connects(PEER_A, Connects::FailsAs(off, POISON.to_owned()));
+        for _ in 0..4 {
+            assert_eq!(disconnected(&mut handle).await, problem, "{off:?}");
+        }
+    }
+
+    // It goes out of range.
+    fake.set_connects(PEER_A, Connects::Fails("off".to_owned()));
+    for _ in 0..4 {
+        assert_eq!(disconnected(&mut handle).await, wants_location(kind));
+    }
+    // One line a change: off, location, the four, and off again.
+    assert_eq!(log.lines_with("Bluetooth link down").len(), 7);
+}
+
+#[tokio::test(start_paused = true)]
+async fn ble_link_drops_direct_connect_problem_when_scan_fails_otherwise() {
+    let stale = Connects::FailsAs(RadioErrorKind::PeerForgotBond, POISON.to_owned());
+    let (fake, transport) = off_without_location(RadioErrorKind::LocationOff, stale);
+    let mut handle = start(transport);
+    for _ in 0..3 {
+        assert_eq!(disconnected(&mut handle).await.1, DisconnectCause::StaleBond);
+    }
+
+    // Bluetooth is turned off, then on again with location still off.
+    fake.answers_again(Call::Scan);
+    fake.fails(Call::Scan, RadioError::new(RadioErrorKind::PoweredOff, POISON));
+    assert_eq!(disconnected(&mut handle).await.1, DisconnectCause::RadioOff);
+    fake.answers_again(Call::Scan);
+    fake.fails(Call::Scan, RadioError::new(RadioErrorKind::LocationOff, POISON));
+    assert_eq!(disconnected(&mut handle).await.1, DisconnectCause::LocationOff);
+    assert_eq!(disconnected(&mut handle).await.1, DisconnectCause::StaleBond);
+}
+
+#[tokio::test(start_paused = true)]
+async fn ble_link_goes_on_lengthening_refusal_wait_when_scans_between_want_location() {
+    let refused = Connects::FailsAs(RadioErrorKind::PairingFailed, GATT_257.to_owned());
+    let (fake, transport) = off_without_location(RadioErrorKind::LocationOff, refused);
+    let mut handle = start(transport);
+    for _ in 0..11 {
+        disconnected(&mut handle).await;
+    }
+    // Each refusal's own wait, then the first ordinary one after the scan.
+    let secs = Duration::from_secs;
+    let scan = secs(1);
+    let want = [
+        REFUSED_RETRY_FIRST + scan,
+        secs(20) + scan,
+        secs(40) + scan,
+        REFUSED_RETRY_MAX + scan,
+        REFUSED_RETRY_MAX + scan,
+    ];
+    assert_eq!(gaps(&fake), want);
+}
+
+#[tokio::test(start_paused = true)]
+async fn ble_link_logs_no_connect_as_news_when_location_problem_was_reported() {
+    let log = Captured::start();
+    let fake = radio_on(PHONE, [FakeBridge { connects: Connects::Never, ..bridge_a() }]);
+    fake.fails(Call::Scan, RadioError::new(RadioErrorKind::LocationOff, POISON));
+    let mut handle = start(named(&fake));
+    assert_eq!(disconnected(&mut handle).await, wants_location(RadioErrorKind::LocationOff));
+
+    fake.answers_again(Call::Scan);
+    until(|| !fake.connects_at().is_empty()).await;
+    assert_eq!(log.lines_with("connecting to the device").len(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn ble_link_lengthens_wait_when_scans_want_location_after_refusal_and_no_device_is_known() {
+    // A scan heard the device, which refused this host, so nothing is remembered to connect to.
+    let refused = Connects::FailsAs(RadioErrorKind::PairingFailed, GATT_257.to_owned());
+    let fake = radio_on(PHONE, [FakeBridge { connects: refused, ..bridge_a() }]);
+    let mut handle = start(named(&fake));
+    assert_eq!(disconnected(&mut handle).await, maybe_refused());
+
+    fake.fails(Call::Scan, RadioError::new(RadioErrorKind::LocationOff, POISON));
+    let mut at = Vec::new();
+    for _ in 0..6 {
+        assert_eq!(disconnected(&mut handle).await.1, DisconnectCause::LocationOff);
+        at.push(Instant::now());
+    }
+    let waits: Vec<Duration> = at.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    let secs = Duration::from_secs;
+    assert_eq!(waits, [secs(1), secs(2), secs(4), secs(8), MAX_RETRY_DELAY]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn ble_link_reports_connect_failure_when_scan_works_after_location_problem() {
+    let (fake, transport) =
+        off_without_location(RadioErrorKind::LocationRefused, Connects::Fails("off".to_owned()));
+    let mut handle = start(transport);
+    for _ in 0..3 {
+        disconnected(&mut handle).await;
+    }
+    assert_eq!(fake.connects_at().len(), 2, "the direct connect failed again");
+
+    // The operator allows precise location, and the scan hears the device.
+    fake.answers_again(Call::Scan);
+    for _ in 0..3 {
+        let failed = (CONNECT_FAILED.to_owned(), DisconnectCause::Other);
+        assert_eq!(disconnected(&mut handle).await, failed);
+    }
+    let recalls = count(&fake, |did| matches!(did, Did::Recall(_)));
+    assert_eq!(recalls, 2, "scans again after the direct connect that failed");
+}
+
+#[tokio::test(start_paused = true)]
+async fn ble_link_scans_every_later_try_when_scan_fails_otherwise() {
+    for kind in [RadioErrorKind::Other, RadioErrorKind::Unauthorized, RadioErrorKind::PoweredOff] {
+        let (fake, transport) = off_without_location(kind, Connects::Fails("off".to_owned()));
+        let mut handle = start(transport);
+        for _ in 0..5 {
+            disconnected(&mut handle).await;
+        }
+        assert_eq!(fake.connects_at().len(), 1, "{kind:?}");
+        assert_eq!(count(&fake, |did| *did == Did::ScanStarted), 4, "{kind:?}");
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn ble_link_retries_when_scan_never_starts() {
     let fake = radio([bridge_a()]);
@@ -366,8 +611,9 @@ async fn ble_survey_lists_every_bridge_heard_when_several_advertise() {
     // Added out of order, and listed by octets.
     let fake = radio([bridge_b(), bridge_a()]);
 
-    let heard = survey(&*fake.radio(), LISTEN_FOR).await.expect("surveyed");
-    assert_eq!(heard, [sighted(PEER_A, MAC_A, true), sighted(PEER_B, MAC_B, true)]);
+    let surveyed = survey(&*fake.radio(), LISTEN_FOR).await.expect("surveyed");
+    assert_eq!(surveyed.found, [sighted(PEER_A, MAC_A, true), sighted(PEER_B, MAC_B, true)]);
+    assert_eq!(surveyed.unheard, None);
 }
 
 #[tokio::test(start_paused = true)]
@@ -376,8 +622,9 @@ async fn ble_survey_lists_a_listed_bridge_when_it_does_not_advertise() {
     let held = FakeBridge { advertises: None, listed: true, ..bridge_b() };
     let fake = radio([bridge_a(), held]);
 
-    let heard = survey(&*fake.radio(), LISTEN_FOR).await.expect("surveyed");
-    assert_eq!(heard, [sighted(PEER_A, MAC_A, true), sighted(PEER_B, MAC_B, false)]);
+    let surveyed = survey(&*fake.radio(), LISTEN_FOR).await.expect("surveyed");
+    assert_eq!(surveyed.found, [sighted(PEER_A, MAC_A, true), sighted(PEER_B, MAC_B, false)]);
+    assert_eq!(surveyed.unheard, None);
 }
 
 #[tokio::test(start_paused = true)]
@@ -405,6 +652,58 @@ async fn ble_survey_fails_when_scan_cannot_start() {
     assert_eq!(error.kind, RadioErrorKind::Other);
     assert_eq!(start_at.elapsed(), SCAN_START_WITHIN);
     assert_eq!(fake.did(), [Did::ScanStarted, Did::ScanStopped]);
+}
+
+/// A radio that lists bridges B and A, whose scans fail as `kind`.
+fn listing_without_scan(kind: RadioErrorKind) -> FakeRadio {
+    let listed = |bridge| FakeBridge { advertises: None, listed: true, ..bridge };
+    let fake = radio_on(PHONE, [listed(bridge_b()), listed(bridge_a())]);
+    fake.fails(Call::Scan, RadioError::new(kind, POISON));
+    fake
+}
+
+#[tokio::test(start_paused = true)]
+async fn ble_survey_gives_known_bridges_and_failure_when_scan_wants_location() {
+    for (kind, _) in WANT_LOCATION {
+        let fake = listing_without_scan(kind);
+        let surveyed = survey(&*fake.radio(), LISTEN_FOR).await.expect("surveyed");
+        let known = [sighted(PEER_A, MAC_A, false), sighted(PEER_B, MAC_B, false)];
+        assert_eq!(surveyed.found, known, "{kind:?}");
+        assert_eq!(surveyed.unheard, Some(RadioError::new(kind, POISON)), "{kind:?}");
+        assert_eq!(fake.did(), [Did::ScanStarted, Did::Known, Did::ScanStopped], "{kind:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn ble_survey_fails_for_location_when_os_lists_no_bridge() {
+    for (kind, _) in WANT_LOCATION {
+        let refused = RadioError::new(kind, POISON);
+        let fake = radio_on(PHONE, [bridge_a()]);
+        fake.fails(Call::Scan, refused.clone());
+        assert_eq!(survey(&*fake.radio(), LISTEN_FOR).await, Err(refused.clone()), "none known");
+
+        // The listing fails, or never answers.
+        let fake = listing_without_scan(kind);
+        fake.fails(Call::Known, RadioError::new(RadioErrorKind::Other, "no listing"));
+        assert_eq!(survey(&*fake.radio(), LISTEN_FOR).await, Err(refused.clone()), "it fails");
+
+        let fake = listing_without_scan(kind);
+        fake.never_answers(Call::Known);
+        let start_at = Instant::now();
+        assert_eq!(survey(&*fake.radio(), LISTEN_FOR).await, Err(refused), "no answer");
+        assert_eq!(start_at.elapsed(), LIST_WITHIN);
+        assert_eq!(fake.did().last(), Some(&Did::ScanStopped));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn ble_survey_does_not_list_when_scan_fails_otherwise() {
+    for kind in [RadioErrorKind::Other, RadioErrorKind::Unauthorized, RadioErrorKind::PoweredOff] {
+        let fake = listing_without_scan(kind);
+        let failed = Err(RadioError::new(kind, POISON));
+        assert_eq!(survey(&*fake.radio(), LISTEN_FOR).await, failed);
+        assert_eq!(fake.did(), [Did::ScanStarted, Did::ScanStopped], "{kind:?}");
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -440,7 +739,7 @@ async fn ble_survey_waits_for_scan_slot_before_timing_scan_start() {
     fake.hold_scans_until(start_at + held);
 
     let heard = survey(&*fake.radio(), LISTEN_FOR).await.expect("surveyed");
-    assert_eq!(heard, [sighted(PEER_A, MAC_A, true)]);
+    assert_eq!(heard.found, [sighted(PEER_A, MAC_A, true)]);
     assert_eq!(start_at.elapsed(), held + LISTEN_FOR);
 }
 
@@ -1171,13 +1470,15 @@ async fn ble_link_closes_without_unsubscribe_when_handle_is_dropped_before_subsc
 const POISON: &str = "GATT status 257 CCCD D-Bus btleplug";
 
 /// Every kind a radio call can fail as.
-const KINDS: [RadioErrorKind; 10] = [
+const KINDS: [RadioErrorKind; 12] = [
     RadioErrorKind::NoAdapter,
     RadioErrorKind::NotBonded,
     RadioErrorKind::Disconnected,
     RadioErrorKind::NoService,
     RadioErrorKind::PoweredOff,
     RadioErrorKind::Unauthorized,
+    RadioErrorKind::LocationRefused,
+    RadioErrorKind::LocationOff,
     RadioErrorKind::PeerForgotBond,
     RadioErrorKind::NoBond,
     RadioErrorKind::PairingFailed,
@@ -1281,6 +1582,8 @@ async fn ble_link_keeps_stack_words_out_of_reason_when_link_fails_while_up() {
             RadioErrorKind::PairingFailed,
             RadioErrorKind::PoweredOff,
             RadioErrorKind::Unauthorized,
+            RadioErrorKind::LocationRefused,
+            RadioErrorKind::LocationOff,
             RadioErrorKind::PeerForgotBond,
             RadioErrorKind::NoBond,
         ];
@@ -1316,6 +1619,16 @@ async fn ble_link_reports_named_cause_when_search_radio_fails_as_a_kind_the_os_n
             "this app is not allowed to use Bluetooth; allow it in the system's settings",
         ),
         (
+            RadioErrorKind::LocationRefused,
+            DisconnectCause::LocationRefused,
+            "the Bluetooth search needs precise location; allow it in the system's settings",
+        ),
+        (
+            RadioErrorKind::LocationOff,
+            DisconnectCause::LocationOff,
+            "the Bluetooth search needs location, which is off; turn it on",
+        ),
+        (
             RadioErrorKind::PeerForgotBond,
             DisconnectCause::StaleBond,
             "the device holds no pairing with this host; remove the device in the system's \
@@ -1331,7 +1644,12 @@ async fn ble_link_reports_named_cause_when_search_radio_fails_as_a_kind_the_os_n
         let fake = radio([bridge_a()]);
         fake.fails(Call::Scan, RadioError::new(kind, POISON));
         let mut handle = start(named(&fake));
-        assert_eq!(disconnected(&mut handle).await, (line.to_owned(), want), "{kind:?}");
+        let down = (line.to_owned(), want);
+        assert_eq!(disconnected(&mut handle).await, down, "{kind:?}");
+        // Every one but a bond this host lacks is retried, since its remedy needs no new link.
+        if kind != RadioErrorKind::NoBond {
+            assert_eq!(disconnected(&mut handle).await, down, "tried again, {kind:?}");
+        }
     }
 }
 

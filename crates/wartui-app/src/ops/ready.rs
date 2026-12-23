@@ -183,6 +183,8 @@ const fn retried(cause: DisconnectCause) -> bool {
         | DisconnectCause::RadioFailed
         | DisconnectCause::RadioOff
         | DisconnectCause::NotAuthorized
+        | DisconnectCause::LocationRefused
+        | DisconnectCause::LocationOff
         | DisconnectCause::StaleBond
         | DisconnectCause::NotAdvertising
         | DisconnectCause::SeveralAdvertising => true,
@@ -341,6 +343,8 @@ mod tests {
             DisconnectCause::RadioFailed,
             DisconnectCause::RadioOff,
             DisconnectCause::NotAuthorized,
+            DisconnectCause::LocationRefused,
+            DisconnectCause::LocationOff,
             DisconnectCause::StaleBond,
             DisconnectCause::NotAdvertising,
             DisconnectCause::SeveralAdvertising,

@@ -40,7 +40,8 @@ interface Stack {
 
     /**
      * Scan with no filter. The failure when the scan did not start, as far as Android says at
-     * once: a scan it refuses later is told to [failed], with its scan error.
+     * once: a scan it refuses later is told to [failed], with its scan error. A scan that would
+     * hear nothing for want of the phone's location is not started, and fails here too.
      */
     fun startScan(
         heard: (Advert) -> Unit,

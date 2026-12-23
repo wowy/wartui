@@ -42,6 +42,13 @@ pub const RADIO_OFF: &str = "Bluetooth is off; turn it on";
 pub const NOT_ALLOWED: &str =
     "this app is not allowed to use Bluetooth; allow it in the system's settings";
 
+/// The OS does not let this app have the precise location its Bluetooth search needs.
+pub const LOCATION_REFUSED: &str =
+    "the Bluetooth search needs precise location; allow it in the system's settings";
+
+/// The location services the Bluetooth search needs are off.
+pub const LOCATION_OFF: &str = "the Bluetooth search needs location, which is off; turn it on";
+
 /// The device answered that it holds no bond for this host, which holds one for it.
 pub const DEVICE_FORGOT: &str = "the device holds no pairing with this host; remove the device \
                                  in the system's Bluetooth settings, then pair again";
@@ -160,6 +167,8 @@ pub const fn radio_failed(kind: RadioErrorKind) -> &'static str {
         RadioErrorKind::NoAdapter => NO_ADAPTER,
         RadioErrorKind::PoweredOff => RADIO_OFF,
         RadioErrorKind::Unauthorized => NOT_ALLOWED,
+        RadioErrorKind::LocationRefused => LOCATION_REFUSED,
+        RadioErrorKind::LocationOff => LOCATION_OFF,
         RadioErrorKind::PeerForgotBond => DEVICE_FORGOT,
         RadioErrorKind::NoBond => HOST_FORGOT,
         RadioErrorKind::NotBonded
@@ -236,6 +245,8 @@ pub fn samples() -> Vec<String> {
         NO_ADAPTER,
         RADIO_OFF,
         NOT_ALLOWED,
+        LOCATION_REFUSED,
+        LOCATION_OFF,
         DEVICE_FORGOT,
         HOST_FORGOT,
         USB_DROPPED,
@@ -281,6 +292,8 @@ fn radio_kinds() -> impl Iterator<Item = RadioErrorKind> {
         RadioErrorKind::NoService,
         RadioErrorKind::PoweredOff,
         RadioErrorKind::Unauthorized,
+        RadioErrorKind::LocationRefused,
+        RadioErrorKind::LocationOff,
         RadioErrorKind::PeerForgotBond,
         RadioErrorKind::NoBond,
         RadioErrorKind::PairingFailed,

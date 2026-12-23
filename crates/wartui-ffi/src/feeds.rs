@@ -11,8 +11,15 @@
 //! [`WifiFeed`] is the phone's Wi-Fi scanner as a capture's source, over the app core's
 //! `PhoneWifi`, which installs a fresh feed per capture (`wartui_mobile::source`). The phone pushes
 //! a scan's results whether or not a capture runs, and scans while [`WifiFeed::scanning`] says so.
-//! Security crosses as the node's `AuthMode` ladder ([`WifiSecurity`]), never the platform's string,
-//! and a state as [`SourceReport`], which has no `Silent`: only the runtime gives that.
+//! Security crosses as the node's `AuthMode` ladder ([`WifiSecurity`]), never the platform's string.
+//!
+//! [`BluetoothFeed`] is the phone's Bluetooth scanner as a capture's source, over the app core's
+//! `PhoneBluetooth`, on the same terms. A capture started with Bluetooth takes it from this feed
+//! rather than the nodes once it reports [`SourceReport::Running`] (`docs/sources.md` §
+//! "Bluetooth").
+//!
+//! Both feeds report what the scanner is doing as a [`SourceReport`], which has no `Silent`: only
+//! the runtime gives that. Both answer a push with a [`SourceTally`].
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -22,7 +29,7 @@ use wartui_core::health::Health;
 use wartui_core::position::DEFAULT_MAX_AGE;
 use wartui_core::runtime::now;
 use wartui_core::source::{REPORT_EVERY, SourceState};
-use wartui_mobile::source::{self, PhoneWifi, Tally};
+use wartui_mobile::source::{self, PhoneBluetooth, PhoneWifi, Tally};
 use wartui_proto::bus::Security;
 
 /// One fix from the platform's location services.
@@ -280,21 +287,25 @@ impl From<WifiSecurity> for Security {
     }
 }
 
-/// What the phone's scanner says it is doing. Report each change, and again at least every
-/// [`source_report_every_ms`]: a source silent for three times that is taken as stopped.
+/// What one of the phone's scanners says it is doing, its Wi-Fi's or its Bluetooth's. Report each
+/// change, and again at least every [`source_report_every_ms`]: a source silent for three times
+/// that is shown as not answering. No report moves the capture's Bluetooth to the nodes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum SourceReport {
     /// The operator has not turned it on, or the capture does not want it.
     Off,
-    /// Its scans deliver results.
+    /// Its scans deliver results. Over Bluetooth, report it only once a scan has heard something,
+    /// and [`Self::Waiting`] until then, so the operator sees a scan that hears nothing.
     Running,
-    /// Android held a scan back, as it does one asked for too often.
+    /// Android held a scan back, as it does one asked for too often, a scan failed and is tried
+    /// again, or a Bluetooth scan has heard nothing yet.
     Waiting,
-    /// Wi-Fi or its scanning, or location services, is switched off, or a scan fails to start.
+    /// The radio or its scanning, or location services, is switched off.
     RadioOff,
-    /// Precise location is not granted, so the phone gives no results.
+    /// A permission its scan needs is not granted: precise location for either radio, and the
+    /// Bluetooth scan permission for Bluetooth. The phone gives no results.
     Refused,
-    /// The phone has no Wi-Fi.
+    /// The phone has no such radio.
     Absent,
 }
 
@@ -311,27 +322,28 @@ impl From<SourceReport> for SourceState {
     }
 }
 
-/// What [`WifiFeed::push`] did with a scan's results.
+/// What [`WifiFeed::push`] or [`BluetoothFeed::push`] did with the results given.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
-pub struct WifiTally {
+pub struct SourceTally {
     /// Queued for the capture.
     pub taken: u32,
     /// Older than the feed's limit already, so refused.
     pub stale: u32,
     /// The feed was full, so dropped.
     pub full: u32,
-    /// A BSSID that is no address, or a frequency in no Wi-Fi band.
+    /// Not a sighting: an address that is none, a Wi-Fi frequency in no band, or a Bluetooth
+    /// signal of 127, which is no reading.
     pub invalid: u32,
 }
 
-impl From<Tally> for WifiTally {
+impl From<Tally> for SourceTally {
     fn from(tally: Tally) -> Self {
         let Tally { taken, stale, full, invalid } = tally;
         Self { taken, stale, full, invalid }
     }
 }
 
-/// The longest the phone's scanner goes without reporting its state, in milliseconds
+/// The longest either of the phone's scanners goes without reporting its state, in milliseconds
 /// (`wartui_core::source::REPORT_EVERY`).
 #[uniffi::export]
 #[must_use]
@@ -358,7 +370,7 @@ impl WifiFeed {
 
     /// One scan's results, as they arrive. The tally says what became of them; all zero while no
     /// capture runs.
-    pub fn push(&self, results: Vec<WifiResult>) -> WifiTally {
+    pub fn push(&self, results: Vec<WifiResult>) -> SourceTally {
         self.wifi.push(results.into_iter().map(Into::into), now().unix_ms).into()
     }
 
@@ -383,6 +395,91 @@ impl WifiFeed {
     /// The scanner, for the app core.
     pub(crate) fn wifi(&self) -> PhoneWifi {
         self.wifi.clone()
+    }
+}
+
+/// One advertisement the phone's Bluetooth scanner heard. Kotlin's and Swift's generated text of
+/// one prints its address and name, so a log never holds one.
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BluetoothResult {
+    /// The advertiser's address, `aa:bb:cc:dd:ee:ff` in either case. One that is no address is
+    /// counted invalid.
+    pub address: String,
+    /// The local name it advertised, as its bytes, empty when it sent none. One past 248 bytes,
+    /// the longest Bluetooth allows, is taken as none.
+    pub name: Vec<u8>,
+    /// The company identifier its manufacturer data starts with, when it sent one.
+    pub mfgr_id: Option<u16>,
+    /// Its signal strength, in dBm. 127 is no reading, and is counted invalid.
+    pub rssi: i32,
+    /// When it was heard, in Unix milliseconds on this device's clock: the wall clock less the
+    /// result's age on the monotonic clock.
+    pub heard_at_ms: i64,
+}
+
+impl std::fmt::Debug for BluetoothResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The address and the name are a real device's, so no log holds either.
+        f.debug_struct("BluetoothResult")
+            .field("mfgr_id", &self.mfgr_id)
+            .field("rssi", &self.rssi)
+            .field("heard_at_ms", &self.heard_at_ms)
+            .finish_non_exhaustive()
+    }
+}
+
+impl From<BluetoothResult> for source::BluetoothResult {
+    fn from(result: BluetoothResult) -> Self {
+        let BluetoothResult { address, name, mfgr_id, rssi, heard_at_ms } = result;
+        Self { address, name, mfgr_id, rssi, heard_at_ms }
+    }
+}
+
+/// The phone's Bluetooth scanner, as a capture's source. Results pushed while no capture takes
+/// them are dropped.
+#[derive(Debug, uniffi::Object)]
+pub struct BluetoothFeed {
+    bluetooth: PhoneBluetooth,
+}
+
+#[uniffi::export]
+impl BluetoothFeed {
+    /// The scanner of a phone called `name`, its model, that hears `capabilities`
+    /// (`Bluetooth LE`). Both go into each capture's source row.
+    #[uniffi::constructor]
+    #[must_use]
+    pub fn new(name: String, capabilities: String) -> Arc<Self> {
+        Arc::new(Self { bluetooth: PhoneBluetooth::new(name, capabilities) })
+    }
+
+    /// The advertisements heard, as they arrive. The tally says what became of them; all zero
+    /// while no capture takes them.
+    pub fn push(&self, results: Vec<BluetoothResult>) -> SourceTally {
+        self.bluetooth.push(results.into_iter().map(Into::into), now().unix_ms).into()
+    }
+
+    /// What the scanner is doing.
+    pub fn report(&self, state: SourceReport) {
+        self.bluetooth.report(state.into());
+    }
+
+    /// Whether the running capture wants the scanner scanning. `false` in a capture started on
+    /// Wi-Fi alone.
+    #[must_use]
+    pub fn scanning(&self) -> bool {
+        self.bluetooth.scanning()
+    }
+
+    /// Waits until `scanning` differs from `was`, and returns it.
+    pub async fn next_scanning(&self, was: bool) -> bool {
+        self.bluetooth.next_scanning(was).await
+    }
+}
+
+impl BluetoothFeed {
+    /// The scanner, for the app core.
+    pub(crate) fn bluetooth(&self) -> PhoneBluetooth {
+        self.bluetooth.clone()
     }
 }
 
@@ -431,6 +528,58 @@ mod tests {
             panic!("one Wi-Fi sighting: {}", drained.sightings.len());
         };
         assert_eq!((*channel, *freq_mhz), (37, 6135));
+    }
+
+    fn advertised() -> BluetoothResult {
+        BluetoothResult {
+            // A locally administered address.
+            address: "02:00:5E:10:44:C1".to_owned(),
+            name: b"kitchen".to_vec(),
+            mfgr_id: Some(0x004C),
+            rssi: -70,
+            heard_at_ms: now().unix_ms,
+        }
+    }
+
+    #[test]
+    fn bluetooth_feed_pushes_sighting_and_tallies_when_capture_takes_it() {
+        let feed = BluetoothFeed::new("Pixel 9".to_owned(), "Bluetooth LE".to_owned());
+        let none = SourceTally { taken: 0, stale: 0, full: 0, invalid: 0 };
+        assert_eq!(feed.push(vec![advertised()]), none, "no capture runs");
+
+        let installed = feed.bluetooth().install();
+        let malformed = BluetoothResult { address: "no address".to_owned(), ..advertised() };
+        let old = BluetoothResult { heard_at_ms: now().unix_ms - 60_000, ..advertised() };
+        let tally = feed.push(vec![advertised(), malformed, old]);
+        assert_eq!(tally, SourceTally { taken: 1, stale: 1, full: 0, invalid: 1 });
+        feed.report(SourceReport::Running);
+
+        let drained = installed.drain();
+        assert_eq!(drained.state, SourceState::Running);
+        let [Sighting::Bluetooth { address, name, mfgr_id, rssi, .. }] =
+            drained.sightings.as_slice()
+        else {
+            panic!("one Bluetooth sighting: {}", drained.sightings.len());
+        };
+        assert_eq!(*address, [0x02, 0x00, 0x5E, 0x10, 0x44, 0xC1]);
+        assert_eq!((name.as_slice(), *mfgr_id, *rssi), (&b"kitchen"[..], Some(0x004C), -70));
+    }
+
+    #[tokio::test]
+    async fn bluetooth_feed_wakes_next_scanning_when_capture_wants_it() {
+        let feed = BluetoothFeed::new("Pixel 9".to_owned(), "Bluetooth LE".to_owned());
+        assert!(!feed.scanning());
+        let installed = feed.bluetooth().install();
+        installed.set_scanning(true);
+        let woken = tokio::time::timeout(Duration::from_secs(5), feed.next_scanning(false)).await;
+        assert!(woken.expect("woken in time"));
+        assert!(feed.scanning());
+    }
+
+    #[test]
+    fn bluetooth_result_hides_address_and_name_when_debug_printed() {
+        let printed = format!("{:?}", BluetoothResult { heard_at_ms: 1, ..advertised() });
+        assert_eq!(printed, "BluetoothResult { mfgr_id: Some(76), rssi: -70, heard_at_ms: 1, .. }");
     }
 
     #[test]

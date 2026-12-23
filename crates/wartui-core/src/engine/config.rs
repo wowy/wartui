@@ -32,7 +32,7 @@ pub struct EngineConfig {
     pub auto_start: bool,
     /// The run's scan type, picked at its start and held for the run: `true` scans Wi-Fi and
     /// Bluetooth, `false` Wi-Fi only, whatever a P4 found scanning held. Read only with
-    /// [`Self::auto_start`].
+    /// [`Self::auto_start`]. With a [`Self::bluetooth_source`], the fleet's part of either is Wi-Fi.
     ///
     /// The P4 gives Bluetooth to one node as its whole job, once two nodes can take a share. The
     /// two radios share one 2.4 GHz antenna, and a scan holds it through the window a node listens
@@ -82,9 +82,10 @@ pub struct EngineConfig {
     /// The receivers on the host the capture takes sightings from beside the fleet, numbered from
     /// 2 (`docs/sources.md`). An event naming any other source is ignored.
     pub sources: Vec<SourceInfo>,
-    /// The host source that may take the run's Bluetooth from the fleet, once it is running
-    /// (`docs/sources.md` § "Bluetooth"). Read only with [`Self::start_bluetooth`]: a Wi-Fi run
-    /// runs no Bluetooth source.
+    /// The host source that has the run's Bluetooth, for the whole run, so the fleet scans Wi-Fi
+    /// alone whatever the source says of itself (`docs/sources.md` § "Bluetooth"). `None` leaves it
+    /// with the fleet, as does an id that is no Bluetooth source in [`Self::sources`]. Read only
+    /// with [`Self::start_bluetooth`]: a Wi-Fi run runs no Bluetooth source.
     pub bluetooth_source: Option<SourceId>,
     /// Power-cycle a node found deaf on a channel, once per node per run (`engine/deaf.rs`). Off
     /// by default, so a watch never cycles a node: a capture turns it on, and `wartui run

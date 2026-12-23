@@ -131,8 +131,21 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun Tabs(core: AppCore) {
         val shell = viewModel { ShellViewModel(core, app.prompter, app.notifications, app.bluetooth) }
-        val scan = viewModel { ScanViewModel(core, permissions, app.screens, app.prompter, app.notifications, app.serviceStarter.refused) }
-        val device = viewModel { DeviceViewModel(core, permissions, app.bluetooth, app.notifications, app.usb, app.screens) }
+        val scan =
+            viewModel {
+                ScanViewModel(
+                    core,
+                    permissions,
+                    app.screens,
+                    app.prompter,
+                    app.bluetooth,
+                    app.notifications,
+                    app.phonePrefs,
+                    app.captureBluetooth,
+                    app.serviceStarter.refused,
+                )
+            }
+        val device = viewModel { DeviceViewModel(core, permissions, app.bluetooth, app.prompter, app.notifications, app.usb, app.screens) }
         val map =
             viewModel {
                 // A release ships a debug build, so only the bench flag keeps the bench's tools out of it.

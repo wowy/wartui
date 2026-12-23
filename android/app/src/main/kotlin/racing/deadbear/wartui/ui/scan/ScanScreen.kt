@@ -53,6 +53,7 @@ object ScanTags {
     const val COUNT_BLUETOOTH = "scan_count_bluetooth"
     const val START_WIFI_BT = "scan_start_wifi_bt"
     const val START_WITHOUT_FIX = "scan_start_without_fix"
+    const val ALLOW_BLUETOOTH = "scan_allow_bluetooth"
     const val STOP = "scan_stop"
     const val SUMMARY_REASON = "scan_summary_reason"
     const val SUMMARY_FILE = "scan_summary_file"
@@ -76,6 +77,7 @@ fun ScanScreen(
     onStartWifiBt: () -> Unit,
     onStartWithoutFix: () -> Unit,
     onRemedy: () -> Unit,
+    onAllowBluetooth: () -> Unit,
     onStop: () -> Unit,
     onConfirmStop: () -> Unit,
     onCancelStop: () -> Unit,
@@ -102,6 +104,7 @@ fun ScanScreen(
                 StatusLine(state.headline)
                 StatusLine(state.position)
                 state.remedy?.let { Remedy(it, onRemedy) }
+                if (state.allowBluetooth) AllowBluetooth(onAllowBluetooth)
                 state.startLock?.let { StatusLine(it) }
                 val unlocked = state.startLock == null
                 BlockButton(text = stringResource(R.string.scan_start_wifi), onClick = onStartWifi, enabled = unlocked)
@@ -123,6 +126,7 @@ fun ScanScreen(
                 state.line?.let { StatusLine(it) }
                 state.waitedS?.let { StatusLine(stringResource(R.string.scan_fix_waited, clock(it)), KitTone.Hint) }
                 state.remedy?.let { Remedy(it, onRemedy) }
+                if (state.allowBluetooth) AllowBluetooth(onAllowBluetooth)
                 BlockButton(
                     text = stringResource(R.string.scan_start_without_fix),
                     onClick = onStartWithoutFix,
@@ -135,6 +139,7 @@ fun ScanScreen(
 
             is ScanUiState.Scanning -> {
                 Scanning(state)
+                if (state.allowBluetooth) AllowBluetooth(onAllowBluetooth)
                 state.foregroundOnly?.let { ForegroundOnly(it) }
                 StopButton(onStop)
                 if (state.confirmingStop) StopConfirm(onConfirmStop, onCancelStop)
@@ -172,7 +177,7 @@ private fun Scanning(state: ScanUiState.Scanning) {
     Counts(state.uniqueWifi, state.uniqueBluetooth)
     ChannelBars(state.bars)
     StatusLine(state.nodesLine)
-    state.sources.forEach { StatusLine(it) }
+    state.sources.forEach { StatusLine(it, maxLines = Int.MAX_VALUE) }
     state.first?.let { first -> Told(first, state.more) }
 }
 
@@ -302,6 +307,17 @@ private fun Remedy(
     BlockButton(text = stringResource(text), onClick = onRemedy)
 }
 
+/** Why a WIFI + BT capture with `phone Bluetooth` on records no Bluetooth, and the way to allow it. */
+@Composable
+private fun AllowBluetooth(onAllow: () -> Unit) {
+    StatusLine(stringResource(R.string.scan_bluetooth_not_allowed), KitTone.Warning, maxLines = Int.MAX_VALUE)
+    BlockButton(
+        text = stringResource(R.string.device_allow_bluetooth),
+        onClick = onAllow,
+        modifier = Modifier.testTag(ScanTags.ALLOW_BLUETOOTH),
+    )
+}
+
 /** The scan runs only while the app is in the foreground: the capture's service is not permitted or was refused. */
 @Composable
 private fun ForegroundOnly(why: ForegroundOnly) {
@@ -396,10 +412,28 @@ private val SampleScanning =
                 .map { (channel, height) -> ChannelBar(channel.toString(), height) },
         nodesLine = line("13 of 14 ok   N4 stale", CoreTone.WARNING),
         sources = emptyList(),
+        allowBluetooth = false,
         first = line("N4 stale", CoreTone.FAULT),
         more = listOf(line("device a minor apart", CoreTone.HINT), line("receiver cold start", CoreTone.HINT)),
         confirmingStop = false,
         foregroundOnly = null,
+    )
+
+/** Both of the phone's grants refused, with `phone Bluetooth` on. */
+private val SampleIdleRefused =
+    ScanUiState.Idle(
+        headline = line("idle - 13 of 14 nodes ready"),
+        position = line("pos none: location permission refused", CoreTone.WARNING),
+        startLock = null,
+        remedy = LocationRemedy.GRANT,
+        allowBluetooth = true,
+    )
+
+private val SampleScanningRefused =
+    SampleScanning.copy(
+        uniqueBluetooth = 0UL,
+        sources = listOf(line("phone Bluetooth not allowed", CoreTone.WARNING)),
+        allowBluetooth = true,
     )
 
 private val SampleReport =
@@ -439,6 +473,7 @@ private fun ScanPreview(state: ScanUiState) {
             onStartWifiBt = {},
             onStartWithoutFix = {},
             onRemedy = {},
+            onAllowBluetooth = {},
             onStop = {},
             onConfirmStop = {},
             onCancelStop = {},
@@ -464,6 +499,7 @@ private fun ScanIdlePreview() {
             position = line("pos (phone) ±4 m", CoreTone.OK),
             startLock = null,
             remedy = null,
+            allowBluetooth = false,
         ),
     )
 }
@@ -477,6 +513,7 @@ private fun ScanIdleRemedyPreview() {
             position = line("pos none: location permission refused", CoreTone.WARNING),
             startLock = null,
             remedy = LocationRemedy.GRANT,
+            allowBluetooth = false,
         ),
     )
 }
@@ -490,6 +527,7 @@ private fun ScanIdlePreciseRemedyPreview() {
             position = line("pos none: precise location needed", CoreTone.WARNING),
             startLock = null,
             remedy = LocationRemedy.PRECISE,
+            allowBluetooth = false,
         ),
     )
 }
@@ -503,6 +541,7 @@ private fun ScanIdleLockedPreview() {
             position = line("pos none", CoreTone.WARNING),
             startLock = line("no node is ready", CoreTone.WARNING),
             remedy = null,
+            allowBluetooth = false,
         ),
     )
 }
@@ -515,6 +554,7 @@ private fun ScanFixWaitPreview() {
             line = line("no fix from the phone yet", CoreTone.WARNING),
             waitedS = 42UL,
             remedy = null,
+            allowBluetooth = false,
             confirmingStop = false,
             foregroundOnly = null,
         ),
@@ -529,6 +569,7 @@ private fun ScanFixWaitForegroundOnlyPreview() {
             line = line("no fix from the phone yet", CoreTone.WARNING),
             waitedS = 42UL,
             remedy = LocationRemedy.GRANT,
+            allowBluetooth = false,
             confirmingStop = false,
             foregroundOnly = ForegroundOnly.Ungranted,
         ),
@@ -543,6 +584,7 @@ private fun ScanFixWaitRefusedPreview() {
             line = line("no fix from the phone yet", CoreTone.WARNING),
             waitedS = 42UL,
             remedy = null,
+            allowBluetooth = false,
             confirmingStop = false,
             foregroundOnly = ForegroundOnly.Refused,
         ),
@@ -557,6 +599,7 @@ private fun ScanFixWaitRemedyPreview() {
             line = line("no fix: the phone's location is off", CoreTone.WARNING),
             waitedS = 42UL,
             remedy = LocationRemedy.TURN_ON,
+            allowBluetooth = false,
             confirmingStop = false,
             foregroundOnly = null,
         ),
@@ -577,10 +620,53 @@ private fun ScanScanningSourcesPreview() {
             sources =
                 listOf(
                     line("phone Wi-Fi 1,204", CoreTone.OK),
-                    line("phone Bluetooth not allowed", CoreTone.WARNING),
+                    line("phone Bluetooth can't scan: Bluetooth or location is off", CoreTone.WARNING),
                 ),
         ),
     )
+}
+
+/** `phone Bluetooth` is on without the grant, after a refusal. */
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun ScanIdleAllowBluetoothPreview() {
+    ScanPreview(SampleIdleRefused.copy(position = line("pos (phone) ±4 m", CoreTone.OK), remedy = null))
+}
+
+/** At 360 dp and a large font, both grants missing: the line wraps, and both STARTs stay on the page. */
+@Preview(widthDp = 360, heightDp = 860, fontScale = 1.3f)
+@Composable
+private fun ScanIdleAllowBluetoothLargeFontPreview() {
+    ScanPreview(SampleIdleRefused)
+}
+
+/** Both grants missing: location's button comes first. */
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun ScanFixWaitAllowBluetoothPreview() {
+    ScanPreview(
+        ScanUiState.FixWait(
+            line = line("no fix from the phone yet", CoreTone.WARNING),
+            waitedS = 42UL,
+            remedy = LocationRemedy.GRANT,
+            allowBluetooth = true,
+            confirmingStop = false,
+            foregroundOnly = null,
+        ),
+    )
+}
+
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun ScanScanningAllowBluetoothPreview() {
+    ScanPreview(SampleScanningRefused)
+}
+
+/** At 360 dp and a large font. */
+@Preview(widthDp = 360, heightDp = 860, fontScale = 1.3f)
+@Composable
+private fun ScanScanningAllowBluetoothLargeFontPreview() {
+    ScanPreview(SampleScanningRefused)
 }
 
 @Preview(widthDp = 411, heightDp = 860)

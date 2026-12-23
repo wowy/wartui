@@ -210,7 +210,10 @@ fn down(kind: LinkFaultKind) -> Option<String> {
         LinkFaultKind::RadioOff | LinkFaultKind::NotAuthorized => {
             "the Pager's Bluetooth is off".to_owned()
         }
-        LinkFaultKind::RadioFailed => RADIO_FAILED.to_owned(),
+        // The Pager's own Bluetooth needs no location, so its central never reports these two.
+        LinkFaultKind::LocationRefused
+        | LinkFaultKind::LocationOff
+        | LinkFaultKind::RadioFailed => RADIO_FAILED.to_owned(),
         LinkFaultKind::Other => return None,
     })
 }
@@ -222,6 +225,8 @@ fn radio_kind(reason: &str) -> Option<LinkFaultKind> {
         (reasons::RADIO_NOT_RESPONDING, LinkFaultKind::RadioFailed),
         (reasons::RADIO_OFF, LinkFaultKind::RadioOff),
         (reasons::NOT_ALLOWED, LinkFaultKind::NotAuthorized),
+        (reasons::LOCATION_REFUSED, LinkFaultKind::LocationRefused),
+        (reasons::LOCATION_OFF, LinkFaultKind::LocationOff),
         (reasons::DEVICE_FORGOT, LinkFaultKind::StaleBond),
         (reasons::HOST_FORGOT, LinkFaultKind::NoBond),
     ];
@@ -265,6 +270,8 @@ pub(super) fn not_ready(cause: DisconnectCause, reason: &str) -> Option<String> 
         DisconnectCause::RadioFailed => LinkFaultKind::RadioFailed,
         DisconnectCause::RadioOff => LinkFaultKind::RadioOff,
         DisconnectCause::NotAuthorized => LinkFaultKind::NotAuthorized,
+        DisconnectCause::LocationRefused => LinkFaultKind::LocationRefused,
+        DisconnectCause::LocationOff => LinkFaultKind::LocationOff,
         DisconnectCause::NotAdvertising => LinkFaultKind::NotAdvertising,
         DisconnectCause::SeveralAdvertising => LinkFaultKind::SeveralAdvertising,
         DisconnectCause::Other => LinkFaultKind::Other,

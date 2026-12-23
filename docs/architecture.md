@@ -78,8 +78,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   `Event::Source` and `Event::SourceState`, with `source::channel`, the channel a Wi-Fi frequency
   names, which the phone's and the Pager's Wi-Fi sources share, and `source::sim`, the two
   simulated sources `--sim` runs, 6 GHz Wi-Fi and Bluetooth. The engine places and records a source's sightings
-  (`engine/source.rs`), deduplicates them in a table per source (`engine/dedup.rs`), and hands a
-  running Bluetooth source the run's Bluetooth (`engine/scan.rs`). `engine/deaf.rs` judges each
+  (`engine/source.rs`), deduplicates them in a table per source (`engine/dedup.rs`), and asks the
+  fleet for Wi-Fi alone in a run whose Bluetooth a source has (`engine/scan.rs`). `engine/deaf.rs` judges each
   node's channels from its `Listen` records and asks once per run for the power-cycle of a node
   deaf on one; `store` keeps each verdict as a `deaf_pair` row and each power-cycle the bridge
   answers as a `power_cycle` row. `wifi_band` shares export's frequency ranges; the engine keeps
@@ -173,12 +173,16 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   `wartui_app::openfreemap::place`, and its progress, how it ended, and the areas the phone holds,
   their total and what a keep here does to them, worded; and `map::locate`, the wait for a position both keeps share), `scan`
   (the Scan tab's model, built purely from the stage and the `View`, a line per host source among
-  it, and the stopped capture's summary, from its `CaptureStats`), `source` (`PhoneWifi`, the
-  phone's Wi-Fi scanner as a capture's source: a handle the phone's adapter pushes into for the app's life, which installs a fresh `SightingFeed` as each capture
-  started with `SettingsIntent::SetPhoneWifi` on starts and clears it as the capture ends, checks
-  each result's BSSID and band and reads its channel from its frequency with
-  `wartui_core::source::channel`), `device` (the Device tab's
-  model: finding and connecting a device, one problem named by its cause with a remedy, the
+  it, and the stopped capture's summary, from its `CaptureStats`), `source` (`PhoneWifi` and
+  `PhoneBluetooth`, the phone's Wi-Fi and Bluetooth scanners as a capture's sources: each a handle
+  the phone's adapter pushes into for the app's life, which installs a fresh `SightingFeed` as a
+  capture started with its switch on starts and clears it as the capture ends. The switches are
+  `SettingsIntent::SetPhoneWifi` and `SetPhoneBluetooth`. The first checks each result's BSSID and
+  band and reads its channel from its frequency with `wartui_core::source::channel`. The second
+  checks each address and signal, and runs only in a capture started with Bluetooth, whose
+  Bluetooth it then has in place of the fleet), `device` (the Device tab's
+  model: finding and connecting a device, one problem named by its cause with a remedy, which
+  stands beside the devices the phone lists when a survey's scan wanted location, the
   device, node and receiver cards, and UPDATE's offer, progress and outcome, built purely), `captures` (the Captures tab's cards, what each
   locks and why, and an upload's model worded from the batch's stage), `scan_budget` (the phone's
   radio held to four scan starts per 30 s, through `pipe::Radio::scan_slot`), `link`
@@ -237,7 +241,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   calls but the phone's side: the radio, the USB port, the settings stores, the location and
   health feeds, the Wi-Fi scanner (`WifiFeed`, over the app core's `PhoneWifi`: a scan's results
   with their security on the node's ladder, the scanner's state, and whether a capture wants it
-  scanning) and the log. `AppConfig.dataDir` holds what the app keeps that is not a capture: the
+  scanning), the Bluetooth scanner (`BluetoothFeed`, over `PhoneBluetooth`, the same for the
+  advertisements heard) and the log. `AppConfig.dataDir` holds what the app keeps that is not a capture: the
   territory cache `territories.db`, and UPDATE's release images. The crate and its generator are
   the only crates that name UniFFI: the app's types stay free of it and cross as remote
   declarations here, which repeat each field list, so a field added on one side only fails to
@@ -358,10 +363,12 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   own screens. Its `SystemPrompts` is the one lock every system prompt of the app takes, Android's
   USB dialog included, since a prompt opened over that dialog leaves it out of reach. Its
   `LocationPrompter` asks for location only on an operator's action that needs it (Start, Start
-  without a fix, opening the Map tab and keep for offline's REFRESH), never at launch and never on a
+  without a fix, opening the Map tab, keep for offline's REFRESH, and finding a device or connecting
+  one over Bluetooth), never at launch and never on a
   model change: a device connects at launch and wants location with nobody having acted. It,
   `NotificationPrompter` and `BluetoothPrompter` share `PermissionPrompter`, which says why before
-  Android's dialog. Connecting asks for Bluetooth only, through `BluetoothPrompter`. Package
+  Android's dialog. Connecting over Bluetooth asks for Bluetooth, then for location once it is
+  granted, since Android gives a search for the device no results without it. Package
   `platform/usb` is the phone's USB port: `PlatformUsbGate` asks for the device, hands its
   descriptor to the binding's `UsbPorts` through `PortsSink`, detaches it as the cable goes, and
   attaches a replugged one by itself while the app core's link is over USB. It meets Android only
@@ -376,12 +383,20 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   `HealthFeed`). `platform/files` takes a capture's files off the phone: the share sheet over the
   `FileProvider`, and the Storage Access Framework's pickers for Save to, so the app asks for no
   storage permission. `platform/prefs` keeps the phone's own preferences, which Rust never stores,
-  in DataStore, and sends the core the operator's units, `phone Wi-Fi` (`PhoneWifiSync`), the
-  streets switch (`StreetsSync`) and the territory overlay's preferences. Package `source` is the
-  phone's Wi-Fi as a capture's source: `WifiPump` scans through `WifiScanner`
-  (`AndroidWifiScanner`) while the core's `WifiFeed` reads scanning, at Android's throttled pace
-  when it holds, pushes each result once, and reports its state; `securityOf` maps Android's
-  security description onto the node's ladder. `platform/map` owns MapLibre's tile database, every call to it
+  in DataStore, and sends the core the operator's units, `phone Wi-Fi` and `phone Bluetooth`
+  (`PhoneSourcesSync`), the streets switch (`StreetsSync`) and the territory overlay's preferences.
+  Package `source` is the phone's Wi-Fi and Bluetooth as a capture's sources, each a pump over a
+  scanner interface that names no Android type and a sink over the binding's feed (`SourceSink`).
+  `WifiPump` scans through `WifiScanner` (`AndroidWifiScanner`) while the core's `WifiFeed` reads
+  scanning, at Android's throttled pace when it holds, pushes each result once, and reports its
+  state; `securityOf` maps Android's security description onto the node's ladder. `BluetoothPump`
+  scans through `BluetoothScanner` (`AndroidBluetoothScanner`) while the core's `BluetoothFeed`
+  reads scanning: it reports running only once a scan has heard something, so the
+  operator sees a scan that hears nothing, starts at most one scan in 30 s, restarts each after 4 minutes, before
+  Android slows it, and pushes in batches, never a device bonded to the phone. `CaptureBluetooth`
+  keeps, from the START tap, whether the capture takes its Bluetooth from the phone, so the Scan tab
+  can offer ALLOW BLUETOOTH whatever the switch says since. `platform/map` owns
+  MapLibre's tile database, every call to it
   behind `OfflineRegions` (`MapLibreOfflineRegions`), so its rules run in JVM tests. `KeptStreets`
   is its one owner, so a keep's download and a clear never overlap. It holds the saved streets,
   the ones the map has shown, up to the operator's choice of 50, 100 or 200 MB (100 by default),

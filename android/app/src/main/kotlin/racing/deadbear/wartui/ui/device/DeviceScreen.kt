@@ -316,6 +316,14 @@ private fun RemedyButtonOf(
             BlockButton(text = stringResource(R.string.device_allow_bluetooth), onClick = onClick, enabled = enabled)
         }
 
+        RemedyButton.AllowLocation -> {
+            BlockButton(text = stringResource(R.string.device_allow_precise_location), onClick = onClick, enabled = enabled)
+        }
+
+        RemedyButton.TurnOnLocation -> {
+            BlockButton(text = stringResource(R.string.device_turn_on_location), onClick = onClick, enabled = enabled)
+        }
+
         RemedyButton.TryAgain -> {
             val text =
                 problem.retryInS?.let { stringResource(R.string.device_try_again_in, it.toInt()) }
@@ -972,6 +980,18 @@ private fun DeviceTurnBluetoothOnPreview() {
 @Composable
 private fun DeviceGrantBluetoothPreview() {
     RemedyPreview(findingProblem(Remedy.GRANT_BLUETOOTH, "wartui needs Bluetooth permission to reach the device"))
+}
+
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun DeviceGrantLocationPreview() {
+    RemedyPreview(findingProblem(Remedy.GRANT_LOCATION, "wartui needs precise location to find the device over Bluetooth"))
+}
+
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun DeviceTurnLocationOnPreview() {
+    RemedyPreview(findingProblem(Remedy.TURN_LOCATION_ON, "location is off, so this phone cannot find the device over Bluetooth"))
 }
 
 @Preview(widthDp = 411, heightDp = 860)

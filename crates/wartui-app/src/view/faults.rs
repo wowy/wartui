@@ -213,6 +213,10 @@ pub enum LinkFaultKind {
     RadioOff,
     /// The OS does not let this app use Bluetooth.
     NotAuthorized,
+    /// The OS does not let this app have the precise location its search for the bridge needs.
+    LocationRefused,
+    /// The host's location services, which its search for the bridge needs, are off.
+    LocationOff,
     /// The OS holds a bond the bridge no longer does.
     StaleBond,
     /// This host's OS holds no bond for the bridge, so the link ended rather than let it pair. The
@@ -385,6 +389,10 @@ fn link(snapshot: &Snapshot, notes: &mut Vec<Note>, faults: &mut Vec<Fault>) {
         Some(DisconnectCause::RadioFailed) => faults.extend(fault(LinkFaultKind::RadioFailed)),
         Some(DisconnectCause::RadioOff) => faults.extend(fault(LinkFaultKind::RadioOff)),
         Some(DisconnectCause::NotAuthorized) => faults.extend(fault(LinkFaultKind::NotAuthorized)),
+        Some(DisconnectCause::LocationRefused) => {
+            faults.extend(fault(LinkFaultKind::LocationRefused));
+        }
+        Some(DisconnectCause::LocationOff) => faults.extend(fault(LinkFaultKind::LocationOff)),
         Some(DisconnectCause::StaleBond) => faults.extend(fault(LinkFaultKind::StaleBond)),
         Some(DisconnectCause::NoBond) => faults.extend(fault(LinkFaultKind::NoBond)),
         Some(DisconnectCause::NotAdvertising) => {

@@ -43,6 +43,7 @@ import racing.deadbear.wartui.ui.kit.Mark
 import racing.deadbear.wartui.ui.kit.Tab
 import racing.deadbear.wartui.ui.kit.TabBar
 import racing.deadbear.wartui.ui.kit.Wordmark
+import racing.deadbear.wartui.ui.kit.boldStringResource
 import racing.deadbear.wartui.ui.map.MapActions
 import racing.deadbear.wartui.ui.map.MapScreen
 import racing.deadbear.wartui.ui.map.MapViewModel
@@ -212,7 +213,7 @@ fun Shell(
         )
         if (header.explainingLocation) {
             PermissionWhySheet(
-                line = stringResource(R.string.location_why),
+                line = boldStringResource(R.string.location_why),
                 onContinue = shell::continueLocation,
                 onNoThanks = shell::noThanksLocation,
                 onDismiss = shell::dismissLocation,
@@ -288,6 +289,7 @@ private fun ScanRoute(
         onStartWifiBt = scan::startWifiBt,
         onStartWithoutFix = scan::startWithoutFix,
         onRemedy = scan::remedy,
+        onAllowBluetooth = scan::allowBluetooth,
         onStop = scan::stop,
         onConfirmStop = scan::confirmStop,
         onCancelStop = scan::cancelStop,
@@ -468,6 +470,7 @@ private fun SettingsRoute(
                 onKeepScreenOn = settings::setKeepScreenOn,
                 onVibrate = settings::setVibrate,
                 onPhoneWifi = settings::setPhoneWifi,
+                onPhoneBluetooth = settings::setPhoneBluetooth,
                 onOpenThrottleScreen = settings::openThrottleScreen,
                 onCloseThrottleSheet = settings::closeThrottleSheet,
                 onDistance = { settings.setUnits(it) },

@@ -1,9 +1,11 @@
 package racing.deadbear.wartui.platform.permissions
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.sync.Mutex
 
 /**
@@ -47,11 +49,17 @@ sealed class PermissionPrompter(
      */
     private var answer: CompletableDeferred<Answer>? = null
 
+    /** [wouldAsk] now, and each change of it while collected. */
+    val asks: Flow<Boolean>
+        get() = combine(gate.state, skipped.skipped) { _, _ -> wouldAsk() }
+
+    /** Whether the next action's [onAction] would show the message: not skipped, and never asked. */
+    fun wouldAsk(): Boolean = permission !in skipped.skipped.value && gate.state.value.of(permission) == Grant.NotAsked
+
     suspend fun onAction() {
         if (!asking.tryLock()) return
         try {
-            if (permission in skipped.skipped.value) return
-            if (gate.state.value.of(permission) != Grant.NotAsked) return
+            if (!wouldAsk()) return
             when (explain()) {
                 Answer.Continue -> gate.request(permission)
                 Answer.NoThanks -> skipped.skip(permission)

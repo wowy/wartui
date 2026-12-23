@@ -58,6 +58,7 @@ data class SettingsActions(
     val onKeepScreenOn: (Boolean) -> Unit,
     val onVibrate: (Boolean) -> Unit,
     val onPhoneWifi: (Boolean) -> Unit,
+    val onPhoneBluetooth: (Boolean) -> Unit,
     val onOpenThrottleScreen: () -> Unit,
     val onCloseThrottleSheet: () -> Unit,
     val onDistance: (Distance) -> Unit,
@@ -130,7 +131,21 @@ private fun PhoneBox(
             onToggle = actions.onVibrate,
             enabled = loaded,
         )
-        PhoneWifiRow(shown.phoneWifi, loaded, state.throttleNote, actions.onPhoneWifi)
+        PhoneSourceRow(
+            label = stringResource(R.string.settings_phone_wifi),
+            hint = stringResource(R.string.settings_phone_wifi_hint),
+            on = shown.phoneWifi,
+            loaded = loaded,
+            onToggle = actions.onPhoneWifi,
+            note = stringResource(R.string.settings_phone_wifi_throttled).takeIf { state.throttleNote },
+        )
+        PhoneSourceRow(
+            label = stringResource(R.string.settings_phone_bluetooth),
+            hint = stringResource(R.string.settings_phone_bluetooth_hint),
+            on = shown.phoneBluetooth,
+            loaded = loaded,
+            onToggle = actions.onPhoneBluetooth,
+        )
         UnitsRow(shown.units, loaded, actions.onDistance, actions.onTemperature)
         PageRow(stringResource(R.string.settings_map), actions.onOpenMap)
         PageRow(stringResource(R.string.settings_api_keys), actions.onOpenKeys)
@@ -140,30 +155,26 @@ private fun PhoneBox(
 }
 
 /**
- * The phone's own Wi-Fi scans in each capture: the switch, what it adds, and the note while
- * Android's scan throttling holds the scans back.
+ * One of the phone's own radios as a capture's source: the switch, what it does ([hint]), and the
+ * [note] while something holds its scans back.
  */
 @Composable
-private fun PhoneWifiRow(
+private fun PhoneSourceRow(
+    label: String,
+    hint: String,
     on: Boolean,
     loaded: Boolean,
-    throttled: Boolean,
     onToggle: (Boolean) -> Unit,
+    note: String? = null,
 ) {
     Column(modifier = Modifier.padding(bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        SwitchRow(label = stringResource(R.string.settings_phone_wifi), on = on, onToggle = onToggle, enabled = loaded)
+        SwitchRow(label = label, on = on, onToggle = onToggle, enabled = loaded)
         Text(
-            text = stringResource(R.string.settings_phone_wifi_hint),
+            text = hint,
             color = WartuiTheme.colors.hint,
             style = WartuiTheme.type.small,
         )
-        if (throttled) {
-            StatusLine(
-                text = stringResource(R.string.settings_phone_wifi_throttled),
-                tone = Tone.Warning,
-                maxLines = Int.MAX_VALUE,
-            )
-        }
+        if (note != null) StatusLine(text = note, tone = Tone.Warning, maxLines = Int.MAX_VALUE)
     }
 }
 
@@ -434,6 +445,7 @@ internal val NoSettingsActions =
         onKeepScreenOn = {},
         onVibrate = {},
         onPhoneWifi = {},
+        onPhoneBluetooth = {},
         onOpenThrottleScreen = {},
         onCloseThrottleSheet = {},
         onDistance = {},
@@ -452,13 +464,13 @@ private fun SettingsPreview(state: SettingsUiState) {
 }
 
 // The whole tab, in one image each: taller than a phone, which scrolls.
-@Preview(widthDp = 411, heightDp = 1200)
+@Preview(widthDp = 411, heightDp = 1300)
 @Composable
 private fun SettingsConnectedPreview() {
     SettingsPreview(SampleSettings)
 }
 
-@Preview(widthDp = 411, heightDp = 1200)
+@Preview(widthDp = 411, heightDp = 1300)
 @Composable
 private fun SettingsNoDevicePreview() {
     SettingsPreview(
@@ -470,11 +482,13 @@ private fun SettingsNoDevicePreview() {
     )
 }
 
-// The phone box alone, with phone Wi-Fi on while Android throttles its scans.
-@Preview(widthDp = 411, heightDp = 860)
+// The phone box alone, with both of the phone's radios on while Android throttles its Wi-Fi scans.
+@Preview(widthDp = 411, heightDp = 960)
 @Composable
-private fun SettingsPhoneWifiThrottledPreview() {
-    SettingsPreview(SampleSettings.copy(prefs = PhonePrefsState(phoneWifi = true), throttleNote = true))
+private fun SettingsPhoneRadiosPreview() {
+    SettingsPreview(
+        SampleSettings.copy(prefs = PhonePrefsState(phoneWifi = true, phoneBluetooth = true), throttleNote = true),
+    )
 }
 
 @Preview(widthDp = 411, heightDp = 860)

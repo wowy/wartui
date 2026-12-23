@@ -167,3 +167,61 @@ analyze` and read-only queries). They are counts and ages, never networks.
 - **The phone was on AC power, so Android's deep idle never began.** Deep idle refuses a scan
   (`WifiServiceImpl.startScan`), and an unplugged phone parked with its screen off enters it. This
   bench does not measure how soon.
+
+## Phone Bluetooth scans
+
+Measured on 2026-12-22 for #751, on the same Pixel 8 against device `E6:A0`, ten nodes, linked over
+Bluetooth (MTU 247, 2M PHY, 48.75 ms). Every capture was WIFI + BT with `phone Wi-Fi` on. The phone
+stood still on AC power. The app was the bench build of `phone/bluetooth-source`, and the
+low-latency figures come from the same build with its scan mode changed.
+
+### What the scan does to the link
+
+| Capture | Bluetooth sightings a minute | Lag, median of 5 s peaks | Lag, worst | Lost |
+|---|---|---|---|---|
+| Switch off, screen on, 3 min | 71, from a node | 102 ms | 280 ms | 0 |
+| Switch off, screen off, 2.5 min | 86, from a node | 117 ms | 287 ms | 0 |
+| Balanced, screen on, 5 min | 73 | 113 ms | 463 ms | 0 |
+| Balanced, screen off, 4.5 min | 80 | 112 ms | 331 ms | 0 |
+| Low latency, screen on, 2.5 min | 76 | 127 ms | 243 ms | 0 |
+| Low latency, 59 min, screen off for most of it | 82 | 121 ms | 422 ms | 0 |
+
+"Lost" covers batches missing from a node's sequence, records the device dropped, rows the phone did
+not save, and bytes resynced or dropped on the link.
+
+- **The link kept up in both modes.** No 5 s peak reached 500 ms, the line a Bluetooth host is
+  behind at.
+- **The link's top speed under a scan is not measured.** That needs firmware that floods the link.
+  A capture here carried about 6 frames a second.
+- **Low latency brings more results, not more sightings.** It gave about 1,000 results every 10 s
+  and balanced 550 to 950, but a device already recorded is held back for 60 s
+  (`docs/sources.md` § "Deduplication"). So the app scans in balanced.
+- **The phone hears about as many devices as a node, or a few less.** In the first 150 s of a capture
+  a node heard 89 and 113 devices, and the phone 85, 87 and 89. The phone leaves out the devices
+  paired with it.
+- **The fleet's Wi-Fi did not rise** with the Bluetooth node back on Wi-Fi: 149 sightings a minute
+  with the switch off, 144 with it on. The phone stood among the same networks throughout, and no
+  drive was benched.
+
+### Android's limits on a scan
+
+- **An unfiltered scan stops at screen-off and a filtered one does not.** A throwaway app ran both
+  at once. With the screen on their counts were identical. With it off the unfiltered one heard
+  nothing, and the filtered one kept its rate.
+- **After 5 minutes Android slows a scan.** That app's filtered scan fell from about 1,100 results
+  every 10 s to about 800. The app restarts its scan every 4 minutes, and the rate held across
+  each restart, screen on and off.
+- **Results reach the app's source within 0.31 s**, about 140 ms at the median, against a feed limit
+  of 5 s. None was stale.
+- **Few results have no signal strength.** Results refused for that, or for an address that is none,
+  were 0.12% of 17,089 in low latency, and 0.005% to 0.075% in two balanced captures.
+
+### When the phone cannot scan
+
+- **Location off is reported at once.** The app read `phone Bluetooth radio off` within 0.4 s of
+  location going off mid-capture, and the phone recorded devices again once it was back on.
+- **Turning off the app's Bluetooth permission ends the capture.** Android kills an app whose
+  permission is revoked. What was recorded is saved, and the app opens to `ALLOW BLUETOOTH`.
+- **The scan never stopped by itself.** In the 59-minute capture no two of the phone's sightings
+  were more than 20 s apart. A scan that falls silent without an error was not seen, and could not
+  be brought about.

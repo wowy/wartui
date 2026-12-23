@@ -49,8 +49,9 @@ data class ShellUiState(
  *
  * The messages saying why location, notifications and Bluetooth are asked are [prompter]'s,
  * [notifications]' and [bluetooth]'s. The shell only hosts them, so each shows on whichever tab
- * asked: Start, the Map tab and REFRESH ask for location, Start and UPDATE for notifications, and
- * the Device tab's FIND DEVICES, a tap on a device and TRY AGAIN for Bluetooth.
+ * asked: Start, the Map tab, REFRESH and the Device tab's FIND DEVICES, a tap on a device and TRY
+ * AGAIN ask for location, Start and UPDATE for notifications, and the Device tab's three and START
+ * WIFI + BT for Bluetooth.
  */
 class ShellViewModel(
     core: AppCore,

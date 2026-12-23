@@ -250,6 +250,11 @@ impl FakeRadio {
         self.lock().failing.push((call, error));
     }
 
+    /// Make `call` answer again, after [`Self::fails`].
+    pub(super) fn answers_again(&self, call: Call) {
+        self.lock().failing.retain(|(failing, _)| *failing != call);
+    }
+
     /// Hold every scan start until `until`, in [`Radio::scan_slot`] and in [`Radio::scan`] alike,
     /// as a radio that keeps a budget of starts.
     pub(super) fn hold_scans_until(&self, until: Instant) {

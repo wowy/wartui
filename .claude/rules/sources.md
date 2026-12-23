@@ -52,9 +52,9 @@ changing the rule.
   → `docs/sources.md` § "Kinds of sighting"
 - **A host source stores the node's `AuthMode` tokens**, never a platform's own security string:
   the export quotes the stored text. → `docs/sources.md` § "Kinds of sighting"
-- **A capture takes Bluetooth from one place, in a run started with Bluetooth.** The scan type
-  holds for the run. The engine's configuration holds the choice, so a
-  reconnect cannot turn the fleet's back on. The fleet gives Bluetooth up only to a source whose
-  `Running` state has reached the engine, and takes it back when the source stops, waits too long
-  or goes silent.
+- **A capture takes Bluetooth from one place, for the whole run.** Its configuration names it: the
+  fleet, or the host source the operator chose. With a source, the engine asks the fleet for Wi-Fi
+  alone at every start, restart and reconnect, whatever state the source reports. There is no
+  fallback to the nodes: a source's problem shows as its state, and a node taking over would hide
+  it.
   → `docs/sources.md` § "Bluetooth"

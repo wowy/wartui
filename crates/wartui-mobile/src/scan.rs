@@ -309,7 +309,10 @@ fn headline(stage: Stage, view: Option<&View>, ok: u32, total: u32) -> TextLine 
         }
         Stage::WaitingForFix => TextLine::new(wording::WAITING_FOR_FIX, Tone::Warning),
         Stage::Scanning => match view {
-            Some(view) => TextLine::new(wording::scan(&view.fleet.scan), Tone::Ok),
+            Some(view) => {
+                let sourced = view.sources.iter().any(|source| source.has_bluetooth);
+                TextLine::new(wording::scan(&view.fleet.scan, sourced), Tone::Ok)
+            }
             None => TextLine::new(wording::CONNECTING, Tone::Hint),
         },
         Stage::Stopping => TextLine::new(wording::SCAN_STOPPING, Tone::Hint),
@@ -518,6 +521,43 @@ mod tests {
         view.fleet.scan = ScanShown::WifiBluetooth { node: None };
         let shown = model(Stage::Scanning, Some(&view), None, Units::default());
         assert_eq!(shown.headline.text, "scan wifi + bt waiting for a second node");
+    }
+
+    #[test]
+    fn scan_model_headline_names_bluetooth_when_a_phone_source_has_it() {
+        use wartui_app::view::SourceRow;
+        use wartui_core::record::{SourceId, SourceKind, SourceRadio};
+        use wartui_core::source::SourceState;
+
+        let mut view = View::of(&snapshot(), Link::Bluetooth);
+        let row = SourceRow {
+            id: SourceId(3),
+            kind: SourceKind::Phone,
+            radio: SourceRadio::Bluetooth,
+            state: SourceState::Running,
+            recorded: 0,
+            lost: 0,
+            has_bluetooth: true,
+        };
+        view.sources = vec![row];
+        let headline =
+            |view: &View| model(Stage::Scanning, Some(view), None, Units::default()).headline.text;
+        // The fleet is asked for Wi-Fi alone. One another host moved reads otherwise until it
+        // takes the request.
+        for scan in [
+            ScanShown::WifiBluetooth { node: Some("N7".to_owned()) },
+            ScanShown::WifiBluetooth { node: None },
+            ScanShown::Wifi,
+        ] {
+            view.fleet.scan = scan;
+            assert_eq!(headline(&view), "scan wifi + bt", "{:?}", view.fleet.scan);
+        }
+        view.fleet.scan = ScanShown::Stopped;
+        assert_eq!(headline(&view), "scan stopped");
+
+        view.sources[0].has_bluetooth = false;
+        view.fleet.scan = ScanShown::Wifi;
+        assert_eq!(headline(&view), "scan wifi", "nobody has it");
     }
 
     #[test]

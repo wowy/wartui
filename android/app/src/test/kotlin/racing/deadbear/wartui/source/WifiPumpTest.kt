@@ -30,9 +30,9 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import racing.deadbear.wartui.appcore.NoBenchLog
 import racing.deadbear.wartui.core.SourceReport
+import racing.deadbear.wartui.core.SourceTally
 import racing.deadbear.wartui.core.WifiResult
 import racing.deadbear.wartui.core.WifiSecurity
-import racing.deadbear.wartui.core.WifiTally
 import racing.deadbear.wartui.platform.permissions.Grant
 import racing.deadbear.wartui.platform.permissions.PermissionState
 import java.util.stream.Stream
@@ -103,7 +103,7 @@ class WifiPumpTest {
             .also { verify(sink, times(count)).push(it.capture()) }
             .allValues
 
-    private fun takes() = whenever(sink.push(any())).thenReturn(WifiTally(1u, 0u, 0u, 0u))
+    private fun takes() = whenever(sink.push(any())).thenReturn(SourceTally(1u, 0u, 0u, 0u))
 
     @Test
     fun `wifi pump reports waiting when throttled scans are refused`() =

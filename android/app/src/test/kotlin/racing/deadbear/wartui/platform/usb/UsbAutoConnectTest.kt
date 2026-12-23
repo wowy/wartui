@@ -38,6 +38,7 @@ import racing.deadbear.wartui.core.Tone
 import racing.deadbear.wartui.core.WartuiIntent
 import racing.deadbear.wartui.platform.permissions.BluetoothPrompter
 import racing.deadbear.wartui.platform.permissions.Grant
+import racing.deadbear.wartui.platform.permissions.LocationPrompter
 import racing.deadbear.wartui.platform.permissions.NotificationPrompter
 import racing.deadbear.wartui.platform.permissions.PermissionGate
 import racing.deadbear.wartui.platform.permissions.PermissionState
@@ -313,6 +314,7 @@ class UsbAutoConnectTest {
             core,
             permissions,
             BluetoothPrompter(permissions, skipped),
+            LocationPrompter(permissions, skipped),
             NotificationPrompter(permissions, skipped),
             gate,
             mock(),

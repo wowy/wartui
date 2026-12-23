@@ -36,9 +36,11 @@ import racing.deadbear.wartui.core.WartuiIntent
 import racing.deadbear.wartui.platform.permissions.AppPermission
 import racing.deadbear.wartui.platform.permissions.BluetoothPrompter
 import racing.deadbear.wartui.platform.permissions.Grant
+import racing.deadbear.wartui.platform.permissions.LocationPrompter
 import racing.deadbear.wartui.platform.permissions.NotificationPrompter
 import racing.deadbear.wartui.platform.permissions.PermissionGate
 import racing.deadbear.wartui.platform.permissions.SystemScreens
+import racing.deadbear.wartui.platform.permissions.of
 import racing.deadbear.wartui.platform.usb.UsbGate
 import racing.deadbear.wartui.platform.usb.UsbState
 
@@ -67,20 +69,21 @@ import racing.deadbear.wartui.platform.usb.UsbState
  * and its ticket, and [confirmFormat] reads the ticket at the moment of the yes.
  *
  * Only an operator's action asks for a permission. FIND DEVICES, a tap on a device and a retry
- * ask for Bluetooth through [bluetooth] while it was never asked, after a message saying why, then
- * send their intent whatever the answer. NO THANKS, a swipe or a refusal still sends it, and the
- * radio's refusal comes back as the model's problem, which offers ALLOW BLUETOOTH. Nothing here
- * asks for location, which waits for Start or the Map tab (`LocationPrompter`), and SIMULATE asks
- * nothing. UPDATE's YES asks for notifications through [notifications] once it sends the update,
- * as Start does, so the update's notification shows in the shade. Each prompter says why before
- * Android's dialog, and the update runs whatever the operator answers to either.
+ * over Bluetooth ask for Bluetooth through [bluetooth] while it was never asked, and then, once it
+ * is granted, for location through [location], since Android gives a search no results without it.
+ * Each says why first, and the intent goes whatever the answers: NO THANKS, a swipe or a refusal
+ * still sends it, and the radio's refusal comes back as the model's problem, which offers ALLOW
+ * BLUETOOTH or ALLOW PRECISE LOCATION. SIMULATE and USB ask neither. UPDATE's YES asks for
+ * notifications through [notifications] once it sends the update, as Start does, so the update's
+ * notification shows in the shade. Each prompter says why before Android's dialog, and the update
+ * runs whatever the operator answers to either.
  * Nothing is sent at construction either: the core connects a remembered device itself, and
  * `UsbAutoConnect` a device on USB that is granted already, for the process rather than this tab.
  *
- * Bluetooth turning granted while the problem asks for it retries, whether ALLOW BLUETOOTH's
- * prompt granted it or the operator did in Android's settings, which the app learns only on
- * return. That watch asks for nothing, so it keeps the rule above. It is ALLOW BLUETOOTH's only
- * retry, so a grant sends one intent.
+ * Bluetooth or location turning granted while the problem asks for it retries, whether its ALLOW
+ * button's prompt granted it or the operator did in Android's settings, which the app learns only
+ * on return. That watch asks for nothing, so it keeps the rule above. It is each ALLOW button's
+ * only retry, so a grant sends one intent.
  *
  * CONNECT on the USB row, and TRY AGAIN on a USB problem, go through [usb], which asks for the
  * device where it is not granted, and send `ConnectUsb` once it is attached. The core swaps a link
@@ -99,6 +102,7 @@ class DeviceViewModel(
     private val core: AppCore,
     private val gate: PermissionGate,
     private val bluetooth: BluetoothPrompter,
+    private val location: LocationPrompter,
     private val notifications: NotificationPrompter,
     private val usb: UsbGate,
     private val screens: SystemScreens,
@@ -123,25 +127,32 @@ class DeviceViewModel(
         viewModelScope.launch {
             core.models.collect { model -> local.update { it.forgetGone(model.device, model.stage) } }
         }
-        // Only a change counts: the first value is the grant the tab opened with.
-        viewModelScope.launch {
-            gate.state
-                .map { it.bluetooth }
-                .distinctUntilChanged()
-                .drop(1)
-                .filter { it == Grant.Granted }
-                .collect {
-                    val problem = core.models.value.device.connect.problem
-                    // Any other choice that waits sends an intent of its own, if any is due.
-                    val superseded = waiting(Choosing.Bluetooth) || waiting(Choosing.Usb)
-                    if (problem?.remedy == Remedy.GRANT_BLUETOOTH && !superseded) retry(problem.bridge)
-                }
-        }
+        viewModelScope.launch { retryOnGrant(AppPermission.Bluetooth, Remedy.GRANT_BLUETOOTH) }
+        viewModelScope.launch { retryOnGrant(AppPermission.Location, Remedy.GRANT_LOCATION) }
+    }
+
+    /** Retry each time [permission] turns granted while the problem's remedy is [remedy]. */
+    private suspend fun retryOnGrant(
+        permission: AppPermission,
+        remedy: Remedy,
+    ) {
+        gate.state
+            .map { it.of(permission) }
+            .distinctUntilChanged()
+            // Only a change counts: the first value is the grant the tab opened with.
+            .drop(1)
+            .filter { it == Grant.Granted }
+            .collect {
+                val problem = core.models.value.device.connect.problem
+                // Any other choice that waits sends an intent of its own, if any is due.
+                val superseded = waiting(Choosing.Bluetooth) || waiting(Choosing.Usb)
+                if (problem?.remedy == remedy && !superseded) sendRetry(problem.bridge)
+            }
     }
 
     fun find() {
         choose(Choosing.Bluetooth) {
-            bluetooth.onAction()
+            ask()
             send(DeviceIntent.FindBridges)
         }
     }
@@ -149,7 +160,7 @@ class DeviceViewModel(
     /** Connect to the nearby device keyed [key]. */
     fun pick(key: String) {
         choose(Choosing.Bluetooth) {
-            bluetooth.onAction()
+            ask()
             send(DeviceIntent.Connect(key))
         }
     }
@@ -183,23 +194,15 @@ class DeviceViewModel(
             }
 
             RemedyButton.Allow -> {
-                when (gate.state.value.bluetooth) {
-                    // Granted already, no change comes for the watch in init to retry on.
-                    Grant.Granted -> {
-                        choose(Choosing.Bluetooth) { retry(bridge) }
-                    }
+                allow(AppPermission.Bluetooth, bridge)
+            }
 
-                    // A grant turns the gate's state, and the watch in init retries.
-                    Grant.NotAsked, Grant.Denied -> {
-                        choose(Choosing.Grant) { gate.request(AppPermission.Bluetooth) }
-                    }
+            RemedyButton.AllowLocation -> {
+                allow(AppPermission.Location, bridge)
+            }
 
-                    // Refused for good, the system shows no dialog: only the app's settings grant it.
-                    Grant.DeniedForGood -> {
-                        choice?.wait?.cancel()
-                        screens.appSettings()
-                    }
-                }
+            RemedyButton.TurnOnLocation -> {
+                screens.locationSettings()
             }
 
             RemedyButton.TryAgain -> {
@@ -212,6 +215,30 @@ class DeviceViewModel(
 
             RemedyButton.Update -> {
                 update()
+            }
+        }
+    }
+
+    /** Ask Android for [permission], or open the app's settings where only they grant it. */
+    private fun allow(
+        permission: AppPermission,
+        bridge: String?,
+    ) {
+        when (gate.state.value.of(permission)) {
+            // Granted already, no change comes for the watch in init to retry on.
+            Grant.Granted -> {
+                choose(Choosing.Bluetooth) { retry(bridge) }
+            }
+
+            // A grant turns the gate's state, and the watch in init retries.
+            Grant.NotAsked, Grant.Denied -> {
+                choose(Choosing.Grant) { gate.request(permission) }
+            }
+
+            // Refused for good, the system shows no dialog: only the app's settings grant it.
+            Grant.DeniedForGood -> {
+                choice?.wait?.cancel()
+                screens.appSettings()
             }
         }
     }
@@ -441,10 +468,21 @@ class DeviceViewModel(
 
     private fun waiting(choosing: Choosing): Boolean = choice?.let { it.choosing == choosing && it.wait.isActive } ?: false
 
-    private suspend fun retry(bridge: String?) {
+    /**
+     * Ask for what reaching a device over Bluetooth needs, each while never asked: Bluetooth, then
+     * location. Without Bluetooth no search runs, so location would be asked for nothing.
+     */
+    private suspend fun ask() {
         bluetooth.onAction()
-        send(bridge?.let { DeviceIntent.Connect(it) } ?: DeviceIntent.FindBridges)
+        if (gate.state.value.bluetooth == Grant.Granted) location.onAction()
     }
+
+    private suspend fun retry(bridge: String?) {
+        ask()
+        sendRetry(bridge)
+    }
+
+    private fun sendRetry(bridge: String?) = send(bridge?.let { DeviceIntent.Connect(it) } ?: DeviceIntent.FindBridges)
 
     private fun send(intent: DeviceIntent) = core.send(WartuiIntent.Device(intent))
 
@@ -482,6 +520,8 @@ fun remedyButtons(remedy: Remedy): List<RemedyButton> =
     when (remedy) {
         Remedy.TURN_BLUETOOTH_ON -> listOf(RemedyButton.TurnOn)
         Remedy.GRANT_BLUETOOTH -> listOf(RemedyButton.Allow)
+        Remedy.GRANT_LOCATION -> listOf(RemedyButton.AllowLocation)
+        Remedy.TURN_LOCATION_ON -> listOf(RemedyButton.TurnOnLocation, RemedyButton.TryAgain)
         Remedy.RETRY -> listOf(RemedyButton.TryAgain)
         Remedy.ACCEPT_PAIRING -> emptyList()
         Remedy.POWER_CYCLE_BRIDGE -> listOf(RemedyButton.TryAgain, RemedyButton.BluetoothSettings)
@@ -492,10 +532,10 @@ fun remedyButtons(remedy: Remedy): List<RemedyButton> =
 
 /** What a choice of link waits for, and so who sends its intent. */
 private enum class Choosing {
-    /** A Bluetooth prompt, if any, and then the choice's own intent. */
+    /** The Bluetooth and location prompts, if any, and then the choice's own intent. */
     Bluetooth,
 
-    /** ALLOW BLUETOOTH's answer alone: the watch on the grant retries. */
+    /** An ALLOW button's answer alone: the watch on the grant retries. */
     Grant,
 
     /** The device on USB, attached. */
