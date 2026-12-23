@@ -796,7 +796,7 @@ mod tests {
 
     #[test]
     fn view_shows_pairing_notice_as_its_own_line_not_fault_when_transport_awaits_pairing() {
-        let notice = "pairing: click Connect if macOS shows a dialog for 02:00:5E:10:44:C0";
+        let notice = "pairing: click Connect if macOS shows a dialog for 44:C0";
         let mut snapshot = busy();
         snapshot.link_up = false;
         snapshot.link_error = Some(notice.to_owned());
@@ -816,7 +816,7 @@ mod tests {
 
     #[test]
     fn view_shows_ready_wait_as_its_own_line_not_fault_when_subscription_is_through() {
-        let notice = "waiting for 02:00:5E:10:44:C0 to answer";
+        let notice = "waiting for 44:C0 to answer";
         let mut snapshot = busy();
         snapshot.link_up = false;
         snapshot.link_error = Some(notice.to_owned());
@@ -826,7 +826,7 @@ mod tests {
         assert!(waiting_line(&snapshot).is_some_and(|line| line.chars().count() <= 80));
         assert_eq!(takeover_line(&snapshot), None);
         let screen = rendered(&snapshot);
-        assert!(screen.contains("waiting for 02:00:5E:10:44:C0 to answer"), "{screen}");
+        assert!(screen.contains("waiting for 44:C0 to answer"), "{screen}");
 
         // Any other cause is a fault.
         snapshot.link_cause = Some(DisconnectCause::Other);

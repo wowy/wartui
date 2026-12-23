@@ -119,6 +119,8 @@ pub(super) struct FakeBridge {
     pub(super) listed: bool,
     /// Known by its peer key without a scan.
     pub(super) recalled: bool,
+    /// The recall gives its octets. A phone's app that has just started has heard none.
+    pub(super) recalls_octets: bool,
     pub(super) connects: Connects,
     pub(super) discovers: Discovers,
     pub(super) subscribes: Subscribes,
@@ -142,6 +144,7 @@ impl FakeBridge {
             advertises: Some(Duration::ZERO),
             listed: false,
             recalled: false,
+            recalls_octets: true,
             connects: Connects::Completes,
             discovers: Discovers::Found,
             subscribes: Subscribes::Answers,
@@ -467,7 +470,7 @@ impl Radio for FakeRadio {
                 shared.bridges.iter().find(|bridge| bridge.recalled && bridge.peer == key);
             Ok(recalled.map(|bridge| Recalled {
                 peer: bridge.peer.clone(),
-                octets: Some(bridge.octets()),
+                octets: bridge.recalls_octets.then(|| bridge.octets()),
             }))
         }
         .boxed()

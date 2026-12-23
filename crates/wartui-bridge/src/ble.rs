@@ -1436,7 +1436,7 @@ async fn scan(
     choose(heard?, preferred).map_err(Missed::from)
 }
 
-/// The bridge `spec` names, for the message when none is found: its octets when the spec gives
+/// The bridge `spec` names, for the operator's lines: its last two octets when the spec gives
 /// both, else the spec as written.
 fn sought(spec: &BridgeSpec) -> String {
     named_octets(spec).map_or_else(|| spec.to_string(), |octets| mac::octets(&octets).to_string())
@@ -1597,13 +1597,15 @@ async fn with_listed(
     Ok(heard)
 }
 
-/// The bridge as the operator names it, for the messages: its advertised `octets` when known.
+/// The bridge, for the operator's lines: its advertised `octets` when known, else what the
+/// transport's spec names ([`sought`]), else the remembered bridge's last two octets. Never its
+/// whole address.
 fn label_of(octets: Option<[u8; 2]>, transport: &BleTransport) -> String {
     if let Some(octets) = octets {
         return mac::octets(&octets).to_string();
     }
     match (&transport.spec, transport.memory.recall()) {
-        (Some(spec), _) => spec.to_string(),
+        (Some(spec), _) => sought(spec),
         (None, Some(mac)) => mac::short(&mac).to_string(),
         (None, None) => "XX:YY".to_owned(),
     }
@@ -2286,13 +2288,11 @@ mod tests {
         // At 80 columns the view's fault box takes 3 lines of the width less 2, wrapped on words
         // (`footer::fault_lines` in `wartui`). A greedy wrap wastes at most the longest word less
         // one character at each line end but the last, so this bound proves the fit.
-        for label in ["44:C0", "02:00:5E:10:44:C0"] {
-            let line = format!("link down: {}", connect_timeout_text(label, true, true));
-            let longest_word =
-                line.split_whitespace().map(|word| word.chars().count()).max().unwrap_or(0);
-            let chars = line.chars().count();
-            assert!(chars + 2 * longest_word.saturating_sub(1) <= 3 * 78, "{line}");
-        }
+        let line = format!("link down: {}", connect_timeout_text("44:C0", true, true));
+        let longest_word =
+            line.split_whitespace().map(|word| word.chars().count()).max().unwrap_or(0);
+        let chars = line.chars().count();
+        assert!(chars + 2 * longest_word.saturating_sub(1) <= 3 * 78, "{line}");
     }
 
     #[test]
@@ -2330,10 +2330,10 @@ mod tests {
     }
 
     #[test]
-    fn ble_pairing_notice_fits_footer_line_when_label_is_a_full_address() {
+    fn ble_pairing_notice_fits_footer_line_when_terminal_is_80_columns() {
         // The view draws it as a line of its own, unwrapped.
         for macos in [true, false] {
-            let line = format!("  {}", pairing_notice("02:00:5E:10:44:C0", macos));
+            let line = format!("  {}", pairing_notice("44:C0", macos));
             assert!(line.chars().count() <= 80, "{line}");
         }
     }
@@ -2351,7 +2351,7 @@ mod tests {
     #[test]
     fn ble_ready_notice_fits_footer_line_when_terminal_is_58_columns() {
         // The view draws it unwrapped, so the whole line fits the smallest screen.
-        let line = format!("  {}", ready_notice("02:00:5E:10:44:C0"));
+        let line = format!("  {}", ready_notice("44:C0"));
         assert!(line.chars().count() <= 58, "{line}");
     }
 

@@ -21,8 +21,8 @@ use super::{
 use crate::log_capture::Captured;
 use crate::pipe::{RadioError, RadioErrorKind, Sighting};
 use crate::reasons::{
-    BLUETOOTH_DROPPED, RADIO_NOT_RESPONDING, STOPPED_ANSWERING, pairing_notice, ready_notice,
-    stack_words_in,
+    BLUETOOTH_DROPPED, RADIO_NOT_RESPONDING, STOPPED_ANSWERING, did_not_answer,
+    dropped_before_answer, not_a_device, pairing_notice, ready_notice, stack_words_in,
 };
 use crate::remember::BridgeMemory;
 use crate::spec::BridgeSpec;
@@ -959,6 +959,54 @@ async fn ble_link_reports_no_link_service_when_bridge_offers_none() {
 
     assert_eq!(reason(&mut handle).await, "44:C0 did not answer as a wartui device over Bluetooth");
     assert_eq!(fake.did().last(), Some(&Did::Close { unsubscribe: false }));
+}
+
+/// The first reason given by a transport that `named` its device, `bridge`, and reaches it by its
+/// remembered address, with none of its octets heard.
+async fn unheard_down(named: &str, bridge: FakeBridge) -> String {
+    let bridge = FakeBridge { advertises: None, recalled: true, recalls_octets: false, ..bridge };
+    let fake = radio([bridge]);
+    let memory = BridgeMemory::holding(Some(MAC_A)).on_bluetooth(Some(PEER_A.to_owned()));
+    let transport = BleTransport::with_spec(fake.radio(), spec(named)).remember_in(memory);
+    let reason = first_down(transport).await;
+    // A scan would have heard the octets.
+    assert_eq!(fake.did()[..2], [Did::Recall(PEER_A.into()), Did::Connect(PEER_A.into(), true)]);
+    assert_eq!(count(&fake, |did| *did == Did::ScanStarted), 0);
+    reason
+}
+
+/// Bridge A's whole address, as a phone names the device it remembers.
+const WHOLE_A: &str = "02:00:5E:10:44:C0";
+
+#[tokio::test(start_paused = true)]
+async fn ble_link_names_last_two_octets_when_connect_to_unheard_device_times_out() {
+    let bridge = FakeBridge { connects: Connects::Never, ..bridge_a() };
+    assert_eq!(unheard_down(WHOLE_A, bridge).await, connect_timeout_text("44:C0", false, false));
+}
+
+#[tokio::test(start_paused = true)]
+async fn ble_link_names_last_two_octets_when_unheard_device_drops_before_answer() {
+    let dropped = Subscribes::FailsAs(RadioErrorKind::Disconnected, POISON);
+    let bridge = FakeBridge { subscribes: dropped, ..bridge_a() };
+    assert_eq!(unheard_down(WHOLE_A, bridge).await, dropped_before_answer("44:C0"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn ble_link_names_last_two_octets_when_unheard_device_stays_silent() {
+    let bridge = FakeBridge { subscribes: Subscribes::Never, ..bridge_a() };
+    assert_eq!(unheard_down(WHOLE_A, bridge).await, did_not_answer("44:C0"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn ble_link_names_last_two_octets_when_unheard_device_offers_no_link_service() {
+    let bridge = FakeBridge { discovers: Discovers::NoService, ..bridge_a() };
+    assert_eq!(unheard_down(WHOLE_A, bridge).await, not_a_device("44:C0"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn ble_link_names_last_two_octets_when_unheard_device_is_named_by_three() {
+    let bridge = FakeBridge { discovers: Discovers::NoService, ..bridge_a() };
+    assert_eq!(unheard_down("10:44:C0", bridge).await, not_a_device("44:C0"));
 }
 
 #[tokio::test(start_paused = true)]

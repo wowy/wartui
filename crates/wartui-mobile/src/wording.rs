@@ -306,8 +306,8 @@ pub fn disconnect_cause(cause: DisconnectCause, reason: &str) -> String {
 /// - A port that talks but not as a device is [`NO_USB_DEVICE`]: the transport's text names the
 ///   port.
 /// - A port list the OS would not give is [`USB_NOT_LISTED`]: the transport's names the PC.
-/// - A Bluetooth connect that did not reach the device is [`UNREACHED`]: the transport's text names
-///   the device by whatever it was given, which can be its whole address.
+/// - A Bluetooth connect that did not reach the device is [`UNREACHED`], the line for a device that
+///   gives no sign of itself: the transport's text says how the connect failed.
 /// - The radio's lines are the phone's own for the same failure, since the transport's name this
 ///   PC or this host.
 /// - Any other line that names a desktop's remedy is [`NOT_CONNECTED`]
@@ -1744,13 +1744,11 @@ mod tests {
     }
 
     #[test]
-    fn words_name_no_address_when_a_connect_does_not_reach_the_device() {
-        // The label a transport is given when the phone has not heard the device: its whole address.
-        let label = "02:00:5E:10:44:C0";
+    fn words_say_device_is_not_answering_when_a_connect_does_not_reach_it() {
+        let label = "44:C0";
         for reason in
             [reasons::connect_failed(label), reasons::connect_timed_out(label, 10, false, false)]
         {
-            assert!(reason.contains(label), "{reason}");
             let fault = LinkFault { kind: LinkFaultKind::Other, detail: reason.clone() };
             let cause = DisconnectCause::Other;
             let down = NotReady::Down { reason: reason.clone(), cause };

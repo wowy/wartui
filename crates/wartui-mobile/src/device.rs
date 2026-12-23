@@ -1490,7 +1490,7 @@ mod tests {
 
     #[test]
     fn device_model_gives_one_problem_when_device_is_not_reached() {
-        let label = "02:00:5E:10:44:C0";
+        let label = "44:C0";
         let failed = wartui_bridge::reasons::connect_failed(label);
         let timed_out = wartui_bridge::reasons::connect_timed_out(label, 10, false, false);
         let not_found = TransportError::NotFound { bridge: Some("44:C0".to_owned()), secs: 12 };
