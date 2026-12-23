@@ -168,17 +168,17 @@ data class ProblemShown(
     val locked: Boolean,
     val update: UpdateOffer? = null,
 ) {
-    /** Whether [button] takes a tap. BLUETOOTH SETTINGS only opens a system screen. */
+    /** Whether [button] takes a tap. BLUETOOTH SETTINGS and TURN ON LOCATION only open a system screen. */
     fun enables(button: RemedyButton): Boolean =
         when (button) {
-            RemedyButton.TurnOn, RemedyButton.Allow, RemedyButton.TryAgain -> !locked
-            RemedyButton.BluetoothSettings -> true
+            RemedyButton.TurnOn, RemedyButton.Allow, RemedyButton.AllowLocation, RemedyButton.TryAgain -> !locked
+            RemedyButton.BluetoothSettings, RemedyButton.TurnOnLocation -> true
             RemedyButton.Update -> !locked && update?.lock == null
         }
 }
 
 /** A button a problem's remedy offers. */
-enum class RemedyButton { TurnOn, Allow, TryAgain, BluetoothSettings, Update }
+enum class RemedyButton { TurnOn, Allow, AllowLocation, TurnOnLocation, TryAgain, BluetoothSettings, Update }
 
 /** The confirmation that is up. */
 @Immutable

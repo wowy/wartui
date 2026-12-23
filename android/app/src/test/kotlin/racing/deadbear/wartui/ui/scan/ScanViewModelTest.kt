@@ -53,6 +53,7 @@ import racing.deadbear.wartui.core.Tone
 import racing.deadbear.wartui.core.WartuiIntent
 import racing.deadbear.wartui.core.WifiBandTotals
 import racing.deadbear.wartui.platform.permissions.AppPermission
+import racing.deadbear.wartui.platform.permissions.BluetoothPrompter
 import racing.deadbear.wartui.platform.permissions.Grant
 import racing.deadbear.wartui.platform.permissions.LocationPrompter
 import racing.deadbear.wartui.platform.permissions.NotificationPrompter
@@ -60,6 +61,8 @@ import racing.deadbear.wartui.platform.permissions.PermissionGate
 import racing.deadbear.wartui.platform.permissions.PermissionState
 import racing.deadbear.wartui.platform.permissions.SkippedMessages
 import racing.deadbear.wartui.platform.permissions.SystemScreens
+import racing.deadbear.wartui.platform.prefs.PhonePrefs
+import racing.deadbear.wartui.platform.prefs.PhonePrefsState
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @ExtendWith(MockitoExtension::class)
@@ -85,8 +88,16 @@ class ScanViewModelTest {
     /** What [skipped] holds, as the phone's store holds it. */
     private val held = MutableStateFlow<Set<AppPermission>>(emptySet())
 
+    /** Read only where a capture starts with Bluetooth. */
+    @Mock(strictness = Mock.Strictness.LENIENT)
+    private lateinit var prefs: PhonePrefs
+
+    private val saved = MutableStateFlow<PhonePrefsState?>(PhonePrefsState())
+
     /** The prompters the last [viewModel] took, so a test can answer their messages. */
     private lateinit var location: LocationPrompter
+
+    private lateinit var bluetooth: BluetoothPrompter
 
     private lateinit var notifications: NotificationPrompter
 
@@ -107,13 +118,17 @@ class ScanViewModelTest {
         whenever(gate.state).thenReturn(permissions)
         whenever(skipped.skipped).thenReturn(held)
         location = LocationPrompter(gate, skipped)
+        whenever(prefs.state).thenReturn(saved)
+        bluetooth = BluetoothPrompter(gate, skipped)
         notifications = NotificationPrompter(gate, skipped)
         return ScanViewModel(
             core,
             gate,
             screens,
             location,
+            bluetooth,
             notifications,
+            prefs,
             serviceRefused,
             utcOffsetS = { OFFSET_S },
         )
@@ -282,6 +297,43 @@ class ScanViewModelTest {
 
             assertFalse(location.explaining.value)
             assertTrue(notifications.explaining.value)
+        }
+
+    @Test
+    fun `scan view model asks location then bluetooth then notifications when wifi bt starts with phone bluetooth on`() =
+        runTest(dispatcher) {
+            permissions.value = PermissionState(Grant.NotAsked, Grant.NotAsked, Grant.NotAsked)
+            saved.value = PhonePrefsState(phoneBluetooth = true)
+            val explaining = { listOf(location, bluetooth, notifications).map { it.explaining.value } }
+
+            viewModel(idle).startWifiBt()
+            advanceUntilIdle()
+
+            // The capture starts whatever the answers, and one message shows at a time.
+            verify(core).send(WartuiIntent.Scan(ScanIntent.Start(bluetooth = true, utcOffsetS = OFFSET_S)))
+            assertEquals(listOf(true, false, false), explaining())
+            location.noThanks()
+            advanceUntilIdle()
+            assertEquals(listOf(false, true, false), explaining())
+            bluetooth.noThanks()
+            advanceUntilIdle()
+            assertEquals(listOf(false, false, true), explaining())
+        }
+
+    @Test
+    fun `scan view model asks no bluetooth when phone bluetooth is off or capture is wifi alone`() =
+        runTest(dispatcher) {
+            permissions.value = PermissionState(Grant.NotAsked, Grant.Granted, Grant.Granted)
+            val scan = viewModel(idle)
+
+            scan.startWifiBt()
+            advanceUntilIdle()
+            assertFalse(bluetooth.explaining.value)
+
+            saved.value = PhonePrefsState(phoneBluetooth = true)
+            scan.startWifi()
+            advanceUntilIdle()
+            assertFalse(bluetooth.explaining.value)
         }
 
     @Test

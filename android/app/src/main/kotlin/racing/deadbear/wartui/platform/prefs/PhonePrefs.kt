@@ -28,6 +28,8 @@ data class PhonePrefsState(
     val streetsKeepRadius: KeepRadius = KeepRadius.SMALL,
     /** The phone's own Wi-Fi scans in each capture: off until the operator turns them on. */
     val phoneWifi: Boolean = false,
+    /** The phone's Bluetooth in each capture started with Bluetooth: off until the operator turns it on. */
+    val phoneBluetooth: Boolean = false,
 )
 
 /**

@@ -19,6 +19,8 @@ import racing.deadbear.wartui.appcore.LogcatSink
 import racing.deadbear.wartui.appcore.ModelRepository
 import racing.deadbear.wartui.appcore.NoBenchLog
 import racing.deadbear.wartui.core.AppConfig
+import racing.deadbear.wartui.core.BluetoothFeed
+import racing.deadbear.wartui.core.BluetoothResult
 import racing.deadbear.wartui.core.FeedLoss
 import racing.deadbear.wartui.core.Health
 import racing.deadbear.wartui.core.HealthFeed
@@ -31,12 +33,12 @@ import racing.deadbear.wartui.core.MapIntent
 import racing.deadbear.wartui.core.Radio
 import racing.deadbear.wartui.core.Settings
 import racing.deadbear.wartui.core.SourceReport
+import racing.deadbear.wartui.core.SourceTally
 import racing.deadbear.wartui.core.UsbPorts
 import racing.deadbear.wartui.core.WartuiApp
 import racing.deadbear.wartui.core.WartuiIntent
 import racing.deadbear.wartui.core.WifiFeed
 import racing.deadbear.wartui.core.WifiResult
-import racing.deadbear.wartui.core.WifiTally
 import racing.deadbear.wartui.core.linkUuids
 import racing.deadbear.wartui.core.logTo
 import racing.deadbear.wartui.core.sourceReportEveryMs
@@ -70,7 +72,7 @@ import racing.deadbear.wartui.platform.permissions.SystemPrompts
 import racing.deadbear.wartui.platform.permissions.SystemScreens
 import racing.deadbear.wartui.platform.prefs.DataStorePhonePrefs
 import racing.deadbear.wartui.platform.prefs.PhonePrefs
-import racing.deadbear.wartui.platform.prefs.PhoneWifiSync
+import racing.deadbear.wartui.platform.prefs.PhoneSourcesSync
 import racing.deadbear.wartui.platform.prefs.StreetsSync
 import racing.deadbear.wartui.platform.prefs.TerritorySync
 import racing.deadbear.wartui.platform.prefs.UnitsSync
@@ -91,7 +93,11 @@ import racing.deadbear.wartui.service.CaptureServiceController
 import racing.deadbear.wartui.service.LinkBuzzer
 import racing.deadbear.wartui.service.ServiceNotifications
 import racing.deadbear.wartui.service.ServiceNotifier
+import racing.deadbear.wartui.source.AndroidBluetoothScanner
 import racing.deadbear.wartui.source.AndroidWifiScanner
+import racing.deadbear.wartui.source.BluetoothPacing
+import racing.deadbear.wartui.source.BluetoothPump
+import racing.deadbear.wartui.source.BluetoothSink
 import racing.deadbear.wartui.source.ScanThrottle
 import racing.deadbear.wartui.source.WifiPacing
 import racing.deadbear.wartui.source.WifiPump
@@ -108,11 +114,11 @@ import kotlin.time.Duration.Companion.milliseconds
  * down, so a capture outlives a rotation. It starts only once the settings open ([settings]),
  * over the phone's Bluetooth as its radio, a `Radio` over [GattDriver], whose queue runs in the
  * process's scope, over the phone's USB port, which [usb] offers a device on, and over the phone's
- * location, health and Wi-Fi scans, which the pumps feed once it runs.
+ * location, health, Wi-Fi scans and Bluetooth scans, which the pumps feed once it runs.
  * Once it runs, the capture service follows its model, the link-drop buzz watches it, the
- * operator's units, `phone Wi-Fi`, streets switch and territory preferences are sent to it, the streets keep it
- * orders runs, and a device on USB that Android already lets the app use is connected. The saved
- * and kept street tiles are deleted whenever streets are off.
+ * operator's units, `phone Wi-Fi`, `phone Bluetooth`, streets switch and territory preferences are
+ * sent to it, the streets keep it orders runs, and a device on USB that Android already lets the app
+ * use is connected. The saved and kept street tiles are deleted whenever streets are off.
  */
 class WartuiApplication : Application() {
     /** The settings, and the app core once they open, for the activity. */
@@ -146,7 +152,8 @@ class WartuiApplication : Application() {
 
     /**
      * The Bluetooth request the Device tab's FIND DEVICES, a tap on a device and TRY AGAIN make,
-     * after the message saying why, which the shell shows.
+     * and START WIFI + BT with `phone Bluetooth` on, after the message saying why, which the shell
+     * shows.
      */
     lateinit var bluetooth: BluetoothPrompter
         private set
@@ -251,9 +258,10 @@ class WartuiApplication : Application() {
         val location = LocationFeed()
         val health = HealthFeed()
         val usbPorts = UsbPorts()
-        val scanner = AndroidWifiScanner(this)
-        scanThrottle = scanner
-        val wifi = WifiFeed(Build.MODEL, scanner.bands())
+        val wifiScanner = AndroidWifiScanner(this)
+        scanThrottle = wifiScanner
+        val wifi = WifiFeed(Build.MODEL, wifiScanner.bands())
+        val bluetoothFeed = BluetoothFeed(Build.MODEL, "Bluetooth LE")
         val secrets = KeystoreSecretStore(File(filesDir, "api-keys"), KEY_ALIAS, LogcatLog())
         val store = FileSettingsStore(File(filesDir, SETTINGS_FILE), LogcatLog())
         settings =
@@ -265,7 +273,7 @@ class WartuiApplication : Application() {
                         override fun settings(): Settings = Settings.open(store, secrets)
 
                         override fun core(settings: Settings): AppCore =
-                            startCore(scope, captures, settings, location, health, usbPorts, wifi)
+                            startCore(scope, captures, settings, location, health, usbPorts, wifi, bluetoothFeed)
                     },
                 io = Dispatchers.IO,
             )
@@ -287,15 +295,27 @@ class WartuiApplication : Application() {
                 elapsedNow = SystemClock::elapsedRealtimeNanos,
                 scope = scope,
             )
+            // A release ships a debug build, so only the bench flag keeps the bench's lines out of it.
+            val bench = if (BuildConfig.BENCH) LogcatBenchLog() else NoBenchLog
+            val reportEvery = (sourceReportEveryMs() / 2u).toLong().milliseconds
             WifiPump(
-                scanner = scanner,
+                scanner = wifiScanner,
                 sink = wifi.asSink(),
                 permissions = gate.state,
                 wallNow = System::currentTimeMillis,
                 elapsedNowMicros = { SystemClock.elapsedRealtimeNanos() / NANOS_PER_MICRO },
-                // A release ships a debug build, so only the bench flag keeps the bench's lines out of it.
-                bench = if (BuildConfig.BENCH) LogcatBenchLog() else NoBenchLog,
-                pacing = WifiPacing(reportEvery = (sourceReportEveryMs() / 2u).toLong().milliseconds),
+                bench = bench,
+                pacing = WifiPacing(reportEvery),
+                scope = scope,
+            )
+            BluetoothPump(
+                scanner = AndroidBluetoothScanner(this@WartuiApplication),
+                sink = bluetoothFeed.asSink(),
+                permissions = gate.state,
+                wallNow = System::currentTimeMillis,
+                elapsedNowMicros = { SystemClock.elapsedRealtimeNanos() / NANOS_PER_MICRO },
+                bench = bench,
+                pacing = BluetoothPacing(reportEvery),
                 scope = scope,
             )
             HealthPump(HealthReader(AndroidBatterySource(this@WartuiApplication)), health.asSink(), core.models, scope)
@@ -308,7 +328,7 @@ class WartuiApplication : Application() {
             )
             LinkBuzzer(core.models, phonePrefs, AndroidBuzz(this@WartuiApplication, LogcatLog()), scope)
             UnitsSync(phonePrefs, core, scope)
-            PhoneWifiSync(phonePrefs, core, scope)
+            PhoneSourcesSync(phonePrefs, core, scope)
             TerritorySync(phonePrefs, core, scope)
             StreetsSync(phonePrefs, core, scope)
             // In the app's scope, so leaving Settings does not end a keep.
@@ -331,6 +351,7 @@ class WartuiApplication : Application() {
         health: HealthFeed,
         usb: UsbPorts,
         wifi: WifiFeed,
+        bluetooth: BluetoothFeed,
     ): AppCore {
         val uuids = linkUuids()
         val driver =
@@ -356,6 +377,7 @@ class WartuiApplication : Application() {
                 health = health,
                 usb = usb,
                 wifi = wifi,
+                bluetooth = bluetooth,
             )
         val handle = BindingCoreHandle(app)
         val repository = ModelRepository(handle, scope, Dispatchers.Default)
@@ -388,7 +410,19 @@ private fun HealthFeed.asSink() =
 private fun WifiFeed.asSink() =
     object : WifiSink {
         // What the feed made of each push shows in its tally and its counts, which the view words.
-        override fun push(results: List<WifiResult>): WifiTally = this@asSink.push(results)
+        override fun push(results: List<WifiResult>): SourceTally = this@asSink.push(results)
+
+        override fun report(state: SourceReport) = this@asSink.report(state)
+
+        override fun scanning(): Boolean = this@asSink.scanning()
+
+        override suspend fun nextScanning(was: Boolean): Boolean = this@asSink.nextScanning(was)
+    }
+
+private fun BluetoothFeed.asSink() =
+    object : BluetoothSink {
+        // As the Wi-Fi feed's: the tally and the counts say what became of each push.
+        override fun push(results: List<BluetoothResult>): SourceTally = this@asSink.push(results)
 
         override fun report(state: SourceReport) = this@asSink.report(state)
 

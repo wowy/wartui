@@ -2,20 +2,19 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <!--
-        The bridge over Bluetooth, through the `gatt` package. A scan here is for the bridge alone
-        and never for the phone's position, which comes from the location permissions below and
-        the bridge's own receiver.
+        The search for the bridge over Bluetooth, through the `gatt` package, and the phone's own
+        Bluetooth scans while "phone Bluetooth" is on. Those are stored with the phone's position,
+        so the permission is not flagged `neverForLocation`, and Android gives either scan no
+        results without the precise location below.
     -->
-    <uses-permission
-        android:name="android.permission.BLUETOOTH_SCAN"
-        android:usesPermissionFlags="neverForLocation" />
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" />
     <!-- The link to the bridge the scan found. -->
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
 
     <!--
-        The phone's location, which places a capture's rows where the bridge has no receiver.
-        Asked for together; only the fine one feeds the capture. The app runs no location in the
-        background.
+        The phone's location, which places a capture's rows where the bridge has no receiver, and
+        which Android's Bluetooth and Wi-Fi scan results need. Asked for together; only the fine
+        one feeds the capture or a scan. The app runs no location in the background.
     -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
@@ -33,7 +32,8 @@
         types follow the grants above and the link: location while precise location is held,
         connectedDevice while Bluetooth is, or while the link is over USB, where the operator's
         grant of the device stands in for a permission. Its location type, held whenever precise
-        location is, is also what keeps the phone's Wi-Fi scans going with the screen off.
+        location is, is also what keeps the phone's Wi-Fi and Bluetooth scans going with the screen
+        off.
     -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />

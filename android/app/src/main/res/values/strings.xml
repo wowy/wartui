@@ -41,10 +41,10 @@
     <string name="permission_no_thanks">no thanks</string>
 
     <!-- Why Wartui asks for location, shown before Android's dialog. -->
-    <string name="location_why">Wartui places each network a capture hears with the phone\'s location, and centers offline maps downloads on it. Choose precise: approximate gives it no position.</string>
+    <string name="location_why">This app requires <b>Precise</b> location permission in order to both scan for Bluetooth devices, and record location data during a wardrive. Choosing the Approximate option is not enough.</string>
 
     <!-- Why Wartui asks for Bluetooth, shown before Android's dialog. -->
-    <string name="bluetooth_why">Wartui finds the device and links to it over Bluetooth, which Android asks about as Nearby devices. You may connect to the device over USB without it.</string>
+    <string name="bluetooth_why">With phone Bluetooth on, the app finds the Wartui device and links to it over Bluetooth, and can record the Bluetooth devices the phone hears during a wardrive. Android asks about this as Nearby devices. You may connect to the device over USB without it.</string>
 
     <!-- Why Wartui asks for notifications, shown before Android's dialog. -->
     <string name="notifications_why">Wartui shows a notification while a capture or an update runs, so you can see it and get back to it with the screen off.</string>
@@ -89,6 +89,8 @@
     <string name="device_problem_title">not connected</string>
     <string name="device_turn_on_bluetooth">TURN ON BLUETOOTH</string>
     <string name="device_allow_bluetooth">ALLOW BLUETOOTH</string>
+    <string name="device_allow_precise_location">ALLOW PRECISE LOCATION</string>
+    <string name="device_turn_on_location">TURN ON LOCATION</string>
     <string name="device_try_again">TRY AGAIN</string>
     <string name="device_try_again_in">TRY AGAIN IN %1$d s</string>
     <string name="device_bluetooth_settings">BLUETOOTH SETTINGS</string>
@@ -305,6 +307,9 @@
     <string name="settings_phone_wifi_hint">Adds the networks the phone hears, 6 GHz included, to each capture. Holds from the next Start.</string>
     <!-- Under the switch while it and Android's Wi-Fi scan throttling are both on. -->
     <string name="settings_phone_wifi_throttled">Wi-Fi scan throttling is on: the phone scans about every 30 seconds</string>
+    <!-- The phone's own Bluetooth as a capture's source, which the core reads at each Start. -->
+    <string name="settings_phone_bluetooth">phone Bluetooth</string>
+    <string name="settings_phone_bluetooth_hint">The phone scans Bluetooth in a WIFI + BT capture, so every node scans Wi-Fi. Holds from the next Start.</string>
     <!-- The sheet that turning phone Wi-Fi on raises while Android throttles the scans. -->
     <string name="throttle_line">Android lets Wartui scan Wi-Fi about 4 times every 2 minutes. At driving speed, it misses the networks between scans and places the rest less well. Turn off Wi-Fi scan throttling in Developer options, under Networking, and the phone scans as often as it can.</string>
     <string name="throttle_hidden">Developer options show once you tap Build number 7 times in About phone.</string>

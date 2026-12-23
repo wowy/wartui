@@ -8,6 +8,7 @@ import racing.deadbear.wartui.R
 import racing.deadbear.wartui.ui.kit.ConfirmSheet
 import racing.deadbear.wartui.ui.kit.ConfirmSheetContent
 import racing.deadbear.wartui.ui.kit.PreviewFrame
+import racing.deadbear.wartui.ui.kit.boldStringResource
 
 /**
  * Why Wartui asks for a permission ([line]), before Android's dialog, which says nothing of why. A
@@ -16,7 +17,7 @@ import racing.deadbear.wartui.ui.kit.PreviewFrame
  */
 @Composable
 fun PermissionWhySheet(
-    line: String,
+    line: CharSequence,
     onContinue: () -> Unit,
     onNoThanks: () -> Unit,
     onDismiss: () -> Unit,
@@ -36,7 +37,7 @@ fun PermissionWhySheet(
 @Preview(widthDp = 360)
 @Composable
 private fun LocationWhySheetPreview() {
-    WhySheetPreview(stringResource(R.string.location_why))
+    WhySheetPreview(boldStringResource(R.string.location_why))
 }
 
 @Preview(widthDp = 360)
@@ -52,7 +53,7 @@ private fun BluetoothWhySheetPreview() {
 }
 
 @Composable
-private fun WhySheetPreview(line: String) {
+private fun WhySheetPreview(line: CharSequence) {
     PreviewFrame {
         ConfirmSheetContent(
             line = line,

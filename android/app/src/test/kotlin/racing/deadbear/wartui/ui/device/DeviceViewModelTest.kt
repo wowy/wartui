@@ -77,11 +77,13 @@ import racing.deadbear.wartui.core.WartuiIntent
 import racing.deadbear.wartui.platform.permissions.AppPermission
 import racing.deadbear.wartui.platform.permissions.BluetoothPrompter
 import racing.deadbear.wartui.platform.permissions.Grant
+import racing.deadbear.wartui.platform.permissions.LocationPrompter
 import racing.deadbear.wartui.platform.permissions.NotificationPrompter
 import racing.deadbear.wartui.platform.permissions.PermissionGate
 import racing.deadbear.wartui.platform.permissions.PermissionState
 import racing.deadbear.wartui.platform.permissions.SkippedMessages
 import racing.deadbear.wartui.platform.permissions.SystemScreens
+import racing.deadbear.wartui.platform.permissions.of
 import racing.deadbear.wartui.platform.usb.UsbFailure
 import racing.deadbear.wartui.platform.usb.UsbGate
 import racing.deadbear.wartui.platform.usb.UsbState
@@ -106,7 +108,7 @@ class DeviceViewModelTest {
 
     private val models = MutableStateFlow(appModel())
 
-    private val permissions = MutableStateFlow(PermissionState(Grant.Granted, Grant.NotAsked, Grant.NotAsked))
+    private val permissions = MutableStateFlow(PermissionState(Grant.Granted, Grant.Granted, Grant.NotAsked))
 
     private val port = MutableStateFlow<UsbState>(UsbState.Absent)
 
@@ -115,6 +117,8 @@ class DeviceViewModelTest {
 
     /** The prompters the last [viewModel] took, so a test can answer their messages. */
     private lateinit var bluetooth: BluetoothPrompter
+
+    private lateinit var location: LocationPrompter
 
     private lateinit var notifications: NotificationPrompter
 
@@ -138,8 +142,9 @@ class DeviceViewModelTest {
         whenever(usb.state).thenReturn(port)
         whenever(skipped.skipped).thenReturn(held)
         bluetooth = BluetoothPrompter(gate, skipped)
+        location = LocationPrompter(gate, skipped)
         notifications = NotificationPrompter(gate, skipped)
-        return DeviceViewModel(core, gate, bluetooth, notifications, usb, screens, debug).also { advanceUntilIdle() }
+        return DeviceViewModel(core, gate, bluetooth, location, notifications, usb, screens, debug).also { advanceUntilIdle() }
     }
 
     /** NO THANKS on Bluetooth's message is kept, as the phone's store keeps it. */
@@ -149,9 +154,20 @@ class DeviceViewModelTest {
         }
     }
 
-    /** The gate reads Bluetooth as [grant]. Location stays never asked throughout. */
+    /** The gate reads Bluetooth as [grant], and location as granted. */
     private fun bluetoothReads(grant: Grant) {
-        permissions.value = PermissionState(grant, Grant.NotAsked, Grant.NotAsked)
+        permissions.value = PermissionState(grant, Grant.Granted, Grant.NotAsked)
+    }
+
+    /** Android's dialog for [permission] leaves the gate's state as [change] gives it, as the platform's gate does. */
+    private fun requestGrants(
+        permission: AppPermission,
+        change: (PermissionState) -> PermissionState,
+    ) {
+        whenever { gate.request(permission) }.thenAnswer {
+            permissions.value = change(permissions.value)
+            permissions.value.of(permission)
+        }
     }
 
     private fun connected(
@@ -181,7 +197,7 @@ class DeviceViewModelTest {
 
     private fun DeviceViewModel.connectingState() = assertInstanceOf(DeviceUiState.Connecting::class.java, uiState.value)
 
-    private fun bluetoothGranted() = PermissionState(Grant.Granted, Grant.NotAsked, Grant.NotAsked)
+    private fun bluetoothGranted() = PermissionState(Grant.Granted, Grant.Granted, Grant.NotAsked)
 
     @Test
     fun `device view model sends find devices when tapped`() =
@@ -388,7 +404,7 @@ class DeviceViewModelTest {
             val connect = connectModel(problem = problem(Remedy.GRANT_BLUETOOTH, bridge = "44:C0"))
             viewModel(finding(deviceModel(connect = connect)))
 
-            permissions.value = permissions.value.copy(location = Grant.Granted)
+            permissions.value = permissions.value.copy(notifications = Grant.Granted)
             advanceUntilIdle()
 
             verify(core, never()).send(any())
@@ -1242,27 +1258,37 @@ class DeviceViewModelTest {
         }
 
     @Test
-    fun `device view model asks no location when a device is picked`() =
+    fun `device view model asks for bluetooth then location before finding when never asked`() =
         runTest(dispatcher) {
-            bluetoothReads(Grant.NotAsked)
-            whenever { gate.request(AppPermission.Bluetooth) }.thenReturn(Grant.Granted)
+            permissions.value = PermissionState(Grant.NotAsked, Grant.NotAsked, Grant.NotAsked)
+            requestGrants(AppPermission.Bluetooth) { it.copy(bluetooth = Grant.Granted) }
+            requestGrants(AppPermission.Location) { it.copy(location = Grant.Granted) }
             val device = viewModel()
 
-            device.pick("44:C0")
+            device.find()
             advanceUntilIdle()
+            // One message at a time.
+            assertTrue(bluetooth.explaining.value)
+            assertFalse(location.explaining.value)
             bluetooth.proceed()
             advanceUntilIdle()
+            assertTrue(location.explaining.value)
+            verify(core, never()).send(any())
+            location.proceed()
+            advanceUntilIdle()
 
-            // Location waits for Start or the Map tab: connecting needs no position.
-            sent(DeviceIntent.Connect("44:C0"))
-            verifyBlocking(gate, never()) { request(AppPermission.Location) }
+            inOrder(gate, core) {
+                verifyBlocking(gate) { request(AppPermission.Bluetooth) }
+                verifyBlocking(gate) { request(AppPermission.Location) }
+                verify(core).send(WartuiIntent.Device(DeviceIntent.FindBridges))
+            }
         }
 
     @Test
-    fun `device view model asks no location when find is tapped`() =
+    fun `device view model asks no location when bluetooth is refused`() =
         runTest(dispatcher) {
-            bluetoothReads(Grant.NotAsked)
-            whenever { gate.request(AppPermission.Bluetooth) }.thenReturn(Grant.Granted)
+            permissions.value = PermissionState(Grant.NotAsked, Grant.NotAsked, Grant.NotAsked)
+            requestGrants(AppPermission.Bluetooth) { it.copy(bluetooth = Grant.Denied) }
             val device = viewModel()
 
             device.find()
@@ -1270,13 +1296,138 @@ class DeviceViewModelTest {
             bluetooth.proceed()
             advanceUntilIdle()
 
-            sent(DeviceIntent.FindBridges)
-            verifyBlocking(gate, never()) { request(AppPermission.Location) }
+            // No search runs without Bluetooth, so location would be asked for nothing.
+            assertFalse(location.explaining.value)
+            sentAlone(DeviceIntent.FindBridges)
         }
 
     @Test
-    fun `device view model asks no location when simulate is tapped`() =
+    fun `device view model says why location is asked when a device is picked`() =
         runTest(dispatcher) {
+            permissions.value = PermissionState(Grant.Granted, Grant.NotAsked, Grant.NotAsked)
+            val device = viewModel()
+
+            device.pick("44:C0")
+            advanceUntilIdle()
+            assertTrue(location.explaining.value)
+            location.noThanks()
+            advanceUntilIdle()
+
+            // NO THANKS holds nothing back: the radio's refusal comes back as the problem.
+            sentAlone(DeviceIntent.Connect("44:C0"))
+            verify(skipped).skip(AppPermission.Location)
+            verifyBlocking(gate, never()) { request(any()) }
+        }
+
+    @Test
+    fun `device view model says why location is asked when try again is tapped over bluetooth`() =
+        runTest(dispatcher) {
+            permissions.value = PermissionState(Grant.Granted, Grant.NotAsked, Grant.NotAsked)
+            val connect = connectModel(problem = problem(Remedy.RETRY, bridge = "44:C0"))
+            val device = viewModel(finding(deviceModel(connect = connect)))
+
+            device.remedy(RemedyButton.TryAgain)
+            advanceUntilIdle()
+            assertTrue(location.explaining.value)
+            location.dismissed()
+            advanceUntilIdle()
+
+            sentAlone(DeviceIntent.Connect("44:C0"))
+        }
+
+    @Test
+    fun `device view model asks nothing when connect is tapped on usb`() =
+        runTest(dispatcher) {
+            permissions.value = PermissionState(Grant.NotAsked, Grant.NotAsked, Grant.NotAsked)
+            port.value = pluggedIn()
+            whenever { usb.connect() }.thenReturn(true)
+            val device = viewModel()
+
+            device.connectUsb()
+            advanceUntilIdle()
+
+            assertFalse(bluetooth.explaining.value || location.explaining.value)
+            sentAlone(DeviceIntent.ConnectUsb)
+        }
+
+    @Test
+    fun `device view model sends one retry when allow precise location is granted from the prompt`() =
+        runTest(dispatcher) {
+            permissions.value = PermissionState(Grant.Granted, Grant.Denied, Grant.NotAsked, approximate = true)
+            requestGrants(AppPermission.Location) { it.copy(location = Grant.Granted, approximate = false) }
+            val connect = connectModel(problem = problem(Remedy.GRANT_LOCATION, bridge = "44:C0"))
+            val device = viewModel(finding(deviceModel(connect = connect)))
+
+            assertEquals(listOf(RemedyButton.AllowLocation), device.findingState().problem?.buttons)
+            device.remedy(RemedyButton.AllowLocation)
+            advanceUntilIdle()
+
+            // The button names the permission and the problem's line says why, so no message.
+            assertFalse(location.explaining.value)
+            sentAlone(DeviceIntent.Connect("44:C0"))
+        }
+
+    @Test
+    fun `device view model opens app settings when allow precise location is tapped and it is refused for good`() =
+        runTest(dispatcher) {
+            permissions.value = PermissionState(Grant.Granted, Grant.DeniedForGood, Grant.NotAsked)
+            val device = viewModel(finding(deviceModel(connect = connectModel(problem = problem(Remedy.GRANT_LOCATION)))))
+
+            device.remedy(RemedyButton.AllowLocation)
+            advanceUntilIdle()
+            verify(screens).appSettings()
+            verifyBlocking(gate, never()) { request(any()) }
+
+            // The operator comes back from Android's settings with the grant.
+            permissions.value = permissions.value.copy(location = Grant.Granted)
+            advanceUntilIdle()
+            sentAlone(DeviceIntent.FindBridges)
+        }
+
+    @Test
+    fun `device view model does not try again when location is granted and problem asks for bluetooth`() =
+        runTest(dispatcher) {
+            permissions.value = PermissionState(Grant.Denied, Grant.Denied, Grant.NotAsked)
+            viewModel(finding(deviceModel(connect = connectModel(problem = problem(Remedy.GRANT_BLUETOOTH)))))
+
+            permissions.value = permissions.value.copy(location = Grant.Granted)
+            advanceUntilIdle()
+
+            verify(core, never()).send(any())
+        }
+
+    @Test
+    fun `device view model opens location settings and offers try again when location is off`() =
+        runTest(dispatcher) {
+            val connect = connectModel(problem = problem(Remedy.TURN_LOCATION_ON, bridge = "44:C0"))
+            val device = viewModel(finding(deviceModel(connect = connect)))
+
+            assertEquals(listOf(RemedyButton.TurnOnLocation, RemedyButton.TryAgain), device.findingState().problem?.buttons)
+            device.remedy(RemedyButton.TurnOnLocation)
+            advanceUntilIdle()
+            verify(screens).locationSettings()
+            verify(core, never()).send(any())
+
+            device.remedy(RemedyButton.TryAgain)
+            advanceUntilIdle()
+            sentAlone(DeviceIntent.Connect("44:C0"))
+        }
+
+    @Test
+    fun `device view model locks allow precise location and not turn on location when a retry counts down`() =
+        runTest(dispatcher) {
+            val connect = connectModel(problem = problem(Remedy.GRANT_LOCATION), retryInS = 22u)
+            val shown = viewModel(finding(deviceModel(connect = connect))).findingState().problem
+
+            assertFalse(shown?.enables(RemedyButton.AllowLocation) ?: true)
+            // It only opens a system screen.
+            assertTrue(shown?.enables(RemedyButton.TurnOnLocation) == true)
+        }
+
+    @Test
+    fun `device view model asks nothing when simulate is tapped`() =
+        runTest(dispatcher) {
+            permissions.value = PermissionState(Grant.NotAsked, Grant.NotAsked, Grant.NotAsked)
             val device = viewModel()
 
             device.simulate()
@@ -2227,6 +2378,8 @@ class DeviceViewModelTest {
             mapOf(
                 Remedy.TURN_BLUETOOTH_ON to listOf(RemedyButton.TurnOn),
                 Remedy.GRANT_BLUETOOTH to listOf(RemedyButton.Allow),
+                Remedy.GRANT_LOCATION to listOf(RemedyButton.AllowLocation),
+                Remedy.TURN_LOCATION_ON to listOf(RemedyButton.TurnOnLocation, RemedyButton.TryAgain),
                 Remedy.RETRY to listOf(RemedyButton.TryAgain),
                 Remedy.ACCEPT_PAIRING to emptyList(),
                 Remedy.POWER_CYCLE_BRIDGE to listOf(RemedyButton.TryAgain, RemedyButton.BluetoothSettings),

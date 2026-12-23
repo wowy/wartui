@@ -894,6 +894,23 @@ class SettingsViewModelTest {
         }
 
     @Test
+    fun `settings view model saves phone bluetooth and shows no sheet when the switch is flipped`() =
+        runTest(dispatcher) {
+            whenever(throttle.throttled()).thenReturn(true)
+            val settings = viewModel()
+
+            settings.setPhoneBluetooth(true)
+            advanceUntilIdle()
+
+            val change = argumentCaptor<(PhonePrefsState) -> PhonePrefsState>()
+            verifyBlocking(prefs) { update(change.capture()) }
+            assertEquals(PhonePrefsState(phoneBluetooth = true), change.firstValue(PhonePrefsState()))
+            // The core hears of it from the app's own sync. Android's throttle is on Wi-Fi alone.
+            verify(core, never()).send(any())
+            assertNull(settings.uiState.value.throttleSheet)
+        }
+
+    @Test
     fun `settings view model offers developer options when phone wifi turns on while throttled`() =
         runTest(dispatcher) {
             whenever(throttle.throttled()).thenReturn(true)

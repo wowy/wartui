@@ -1,5 +1,6 @@
 package racing.deadbear.wartui.gatt
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
@@ -24,6 +25,7 @@ import androidx.core.content.IntentCompat
 import racing.deadbear.wartui.core.LinkUuids
 import racing.deadbear.wartui.core.RadioError
 import racing.deadbear.wartui.core.RadioErrorKind
+import racing.deadbear.wartui.platform.location.locationServicesOn
 import racing.deadbear.wartui.platform.permissions.BLUETOOTH_PERMISSIONS
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -181,10 +183,32 @@ class AndroidStack(
         return manager?.getConnectionState(device, BluetoothProfile.GATT) == BluetoothProfile.STATE_CONNECTED
     }
 
+    /**
+     * Why a scan would hear nothing, or null when it can. Without precise location, or with
+     * location services off, Android starts a scan, gives it no results and says nothing. Only a
+     * scan needs either: a connect to a bonded device needs no location, so [unusable] reads
+     * neither.
+     */
+    private fun deaf(): RadioError? =
+        when {
+            context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED -> {
+                RadioError(RadioErrorKind.LOCATION_REFUSED, "Android gives a scan no results without precise location")
+            }
+
+            !context.locationServicesOn() -> {
+                RadioError(RadioErrorKind.LOCATION_OFF, "Android gives a scan no results with location services off")
+            }
+
+            else -> {
+                null
+            }
+        }
+
     override fun startScan(
         heard: (Advert) -> Unit,
         failed: (Int) -> Unit,
     ): RadioError? {
+        deaf()?.let { return it }
         val scanner =
             adapter?.bluetoothLeScanner
                 ?: return RadioError(RadioErrorKind.POWERED_OFF, "Bluetooth is off on this phone")

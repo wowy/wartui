@@ -16,12 +16,14 @@ import racing.deadbear.wartui.core.ScanIntent
 import racing.deadbear.wartui.core.Stage
 import racing.deadbear.wartui.core.WartuiIntent
 import racing.deadbear.wartui.platform.permissions.AppPermission
+import racing.deadbear.wartui.platform.permissions.BluetoothPrompter
 import racing.deadbear.wartui.platform.permissions.Grant
 import racing.deadbear.wartui.platform.permissions.LocationPrompter
 import racing.deadbear.wartui.platform.permissions.NotificationPrompter
 import racing.deadbear.wartui.platform.permissions.PermissionGate
 import racing.deadbear.wartui.platform.permissions.PermissionState
 import racing.deadbear.wartui.platform.permissions.SystemScreens
+import racing.deadbear.wartui.platform.prefs.PhonePrefs
 import racing.deadbear.wartui.service.serviceTypes
 import racing.deadbear.wartui.ui.kit.ChannelBar
 import java.time.Instant
@@ -35,13 +37,14 @@ import racing.deadbear.wartui.core.ChannelBar as CoreChannelBar
  * confirmation is up, which the core has no part in until the operator answers.
  *
  * Start and Start without a fix ask for location once sent: the capture is placed by the phone's
- * fixes. The wait for a fix is the app core's, so neither holds its intent for the answer. Then
- * they ask for notifications, after location's answer so one message or dialog shows at a time:
- * the capture's notification shows only with it. Each prompter says why before Android's dialog,
- * and the capture runs whatever the operator answers to either. The remedy is the way back after a
- * refusal or a NO THANKS, so it asks Android for location whatever the gate read before, with no
- * message: the operator tapped a button that names the permission. It never asks for
- * notifications.
+ * fixes. The wait for a fix is the app core's, so neither holds its intent for the answer. START
+ * WIFI + BT asks for Bluetooth next while `phone Bluetooth` is on ([prefs]), since a phone linked
+ * over USB was never asked. Notifications come last: the capture's notification shows only with
+ * them. Each waits for the answer before it, so one message or dialog shows at a time. Each
+ * prompter says why before Android's dialog, and the capture runs whatever the operator answers to
+ * any. The remedy is the way back after a refusal or a NO THANKS, so it asks Android for location
+ * whatever the gate read before, with no message: the operator tapped a button that names the
+ * permission. It asks for nothing else.
  *
  * The one rule of its own is the fix wait's remedy while location was never asked. The operator
  * may dismiss the message or the dialog Start showed, or answer NO THANKS, and none of these
@@ -63,7 +66,9 @@ class ScanViewModel(
     private val gate: PermissionGate,
     private val screens: SystemScreens,
     private val prompter: LocationPrompter,
+    private val bluetooth: BluetoothPrompter,
     private val notifications: NotificationPrompter,
+    private val prefs: PhonePrefs,
     serviceRefused: StateFlow<Boolean>,
     private val utcOffsetS: () -> Int = {
         ZoneId
@@ -108,7 +113,7 @@ class ScanViewModel(
     fun startWithoutFix() {
         confirmingStop.value = false
         core.send(WartuiIntent.Scan(ScanIntent.StartWithoutFix))
-        ask()
+        ask(phoneBluetooth = false)
     }
 
     /**
@@ -165,12 +170,14 @@ class ScanViewModel(
     private fun start(bluetooth: Boolean) {
         confirmingStop.value = false
         core.send(WartuiIntent.Scan(ScanIntent.Start(bluetooth, utcOffsetS())))
-        ask()
+        ask(phoneBluetooth = bluetooth && prefs.state.value?.phoneBluetooth == true)
     }
 
-    private fun ask() {
+    /** Ask for what the capture uses, one at a time: Bluetooth only where the phone's scans it. */
+    private fun ask(phoneBluetooth: Boolean) {
         viewModelScope.launch {
             prompter.onAction()
+            if (phoneBluetooth) bluetooth.onAction()
             notifications.onAction()
         }
     }

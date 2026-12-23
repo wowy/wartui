@@ -211,7 +211,7 @@ A sighting keeps:
 | It keeps | As |
 |---|---|
 | The address | As Android gives it. A sighting whose address does not parse is dropped and counted |
-| The name | The advertised local name's bytes, up to 248, the longest Bluetooth allows. A node's stops at 29, which is all a legacy advertisement holds, and a phone hears extended ones too |
+| The name | The advertised local name's bytes, as sent. The phone scans legacy advertisements alone, as a node does, and one holds at most 29 bytes of name. The feed takes up to 248, the longest Bluetooth allows, so a source that hears extended advertisements keeps theirs whole |
 | The company identifier | From the manufacturer data, when it sent some |
 | The signal | In dBm. A sighting with no reading is dropped and counted, since the value that says so, 127, would pass for the strongest |
 

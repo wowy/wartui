@@ -73,12 +73,13 @@ import racing.deadbear.wartui.source.ScanThrottle
  * The messages saying why before Android's permission dialogs are the phone's too: a NO THANKS on
  * one holds in [skipped] until [showSkippedMessages] clears them all.
  *
- * `phone Wi-Fi` is a phone preference too. Android's Wi-Fi scan throttle, which [throttle] reads,
- * holds its scans to about one every 30 s, and only the operator can turn it off, in Developer
- * options. So turning the switch on while it holds raises a sheet that leads there through
- * [screens], and a note stays under the switch while both are on. Android says nothing when the
- * throttle changes, so it is read again as the tab resumes ([onResume]): the note clears on the
- * way back from Developer options.
+ * `phone Wi-Fi` and `phone Bluetooth` are phone preferences too, which
+ * [racing.deadbear.wartui.platform.prefs.PhoneSourcesSync] sends on. Android's Wi-Fi scan
+ * throttle, which [throttle] reads, holds the phone's Wi-Fi scans to about one every 30 s, and
+ * only the operator can turn it off, in Developer options. So turning `phone Wi-Fi` on while it
+ * holds raises a sheet that leads there through [screens], and a note stays under the switch while
+ * both are on. Android says nothing when the throttle changes, so it is read again as the tab
+ * resumes ([onResume]): the note clears on the way back from Developer options.
  */
 class SettingsViewModel(
     private val core: AppCore,
@@ -189,6 +190,8 @@ class SettingsViewModel(
             }
         wifi.value = WifiThrottle(throttled = throttled, sheet = sheet)
     }
+
+    fun setPhoneBluetooth(on: Boolean) = updatePrefs { it.copy(phoneBluetooth = on) }
 
     /** The sheet's button: the screen it names. The sheet closes. */
     fun openThrottleScreen() {

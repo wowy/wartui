@@ -1,9 +1,8 @@
 package racing.deadbear.wartui.source
 
 import kotlinx.coroutines.flow.Flow
-import racing.deadbear.wartui.core.SourceReport
+import racing.deadbear.wartui.core.SourceTally
 import racing.deadbear.wartui.core.WifiResult
-import racing.deadbear.wartui.core.WifiTally
 
 /**
  * Android's Wi-Fi scan throttle, which only the operator can turn off, in Developer options. An
@@ -76,14 +75,6 @@ class PlatformScan(
 }
 
 /** The binding's `WifiFeed`, which a JVM test cannot construct, as the pump writes to it. */
-interface WifiSink {
-    fun push(results: List<WifiResult>): WifiTally
-
-    fun report(state: SourceReport)
-
-    /** Whether the running capture wants the scanner scanning. */
-    fun scanning(): Boolean
-
-    /** Waits until [scanning] differs from [was], and returns it. */
-    suspend fun nextScanning(was: Boolean): Boolean
+interface WifiSink : SourceSink {
+    fun push(results: List<WifiResult>): SourceTally
 }

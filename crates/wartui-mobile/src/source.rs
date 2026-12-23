@@ -27,9 +27,10 @@
 //!
 //! **A Bluetooth name is kept whole up to [`BLUETOOTH_NAME_MAX`].** A node's parser drops one past
 //! 29 bytes, since no legacy advertisement holds a longer one and a node's record has no room for
-//! it. A phone hears extended advertisements, which carry longer names, and neither the store nor
-//! the export limits one. Past the longest name Bluetooth allows a device it is no name, and it is
-//! dropped to empty, as the node drops its own, with the sighting kept.
+//! it. An extended advertisement carries a longer name, and neither the store nor the export limits
+//! one, so an adapter that scans for those loses nothing here. The Android app's scans for legacy
+//! ones alone. Past the longest name Bluetooth allows a device it is no name, and it is dropped to
+//! empty, as the node drops its own, with the sighting kept.
 //!
 //! **No address, SSID or name reaches a log**, at any level: a malformed result is counted, never
 //! logged with its value, and the `Debug` of neither handle and neither result prints one.
