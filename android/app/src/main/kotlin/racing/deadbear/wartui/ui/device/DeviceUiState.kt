@@ -97,11 +97,12 @@ sealed interface DeviceUiState {
  * confirmation's line while the model holds it up. The ticket its yes takes is not here: it is the
  * model's at the moment of the yes.
  *
- * Then pairing: the bonds the device holds, ALLOW A NEW PAIRING with the model's [lock] on it, and
- * FORGET ALL PAIRINGS with the model's [forgetLock]. The button reads the window's countdown while
- * [pairing] is open, and [pairingExplained] drops the 2-minute line while it is open until a
- * pairing. [pairingOffered] is the model's: whether this phone's link lets it open the window at
- * all. FORGET ALL PAIRINGS shows on every link.
+ * Then pairing: [bonds], the model's line for the bonds the device holds, which reads unknown with
+ * the link down, ALLOW A NEW PAIRING with the model's [lock] on it, and FORGET ALL PAIRINGS with
+ * the model's [forgetLock]. The button reads the window's countdown while [pairing] is open, and
+ * [pairingExplained] drops the 2-minute line while it is open until a pairing. [pairingOffered] is
+ * the model's: whether this phone's link lets it open the window at all. FORGET ALL PAIRINGS shows
+ * on every link.
  */
 @Immutable
 data class DeviceSettingsShown(
@@ -110,8 +111,7 @@ data class DeviceSettingsShown(
     val canFormatSd: Boolean,
     val formatConfirm: TextLine?,
     val dirty: Boolean,
-    val bonds: UByte,
-    val bondsMax: UByte,
+    val bonds: TextLine,
     val pairing: PairingShown,
     val lock: TextLine?,
     val pairingOffered: Boolean,

@@ -115,7 +115,7 @@ fun DeviceSettingsPage(
             }
             TitledBox(title = stringResource(R.string.device_pairing_title), modifier = Modifier.fillMaxWidth()) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    StatusLine(stringResource(R.string.device_bonds, settings.bonds.toInt(), settings.bondsMax.toInt()), KitTone.Text)
+                    StatusLine(settings.bonds)
                     if (settings.pairingOffered) {
                         PairingAction(settings, actions.onAllowPairing)
                     } else {
@@ -220,8 +220,7 @@ internal val SamplePage =
         canFormatSd = true,
         formatConfirm = null,
         dirty = true,
-        bonds = 2u,
-        bondsMax = 4u,
+        bonds = previewLine("bonds 2 of 4"),
         pairing = PairingShown.Closed,
         lock = null,
         pairingOffered = true,
@@ -271,6 +270,7 @@ private fun DeviceSettingsPageLinkDownPreview() {
             sd = null,
             canFormatSd = false,
             dirty = false,
+            bonds = previewLine("bonds unknown", Tone.HINT),
             lock = down,
             forgetLock = down,
         ),
@@ -313,7 +313,7 @@ private fun DeviceSettingsPageUntilBondedPreview() {
     PagePreview(
         SamplePage.copy(
             dirty = false,
-            bonds = 0u,
+            bonds = previewLine("bonds 0 of 4"),
             pairing = PairingShown.UntilBonded,
             lock = previewLine("open until a phone or computer pairs", Tone.HINT),
         ),

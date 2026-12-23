@@ -712,7 +712,6 @@ private fun settingsShown(
     formatConfirm = settings.sdFormat?.line,
     dirty = settings.dirty,
     bonds = card.bonds,
-    bondsMax = card.bondsMax,
     pairing = card.pairing,
     lock = card.pairingLock,
     pairingOffered = card.pairingOffered,
