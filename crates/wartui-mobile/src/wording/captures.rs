@@ -42,8 +42,9 @@ pub const ALREADY_EXPORTED: &str = "already exported";
 pub const NO_EXPORT: &str = "no export";
 /// The notice for a delete that would remove nothing.
 pub const NOTHING_TO_DELETE: &str = "nothing to delete";
-/// The notice for a share of a database whose WAL could not be folded in.
-pub const NOT_FOLDED: &str = "the capture could not be prepared for sharing";
+/// The notice for a share or a save of a database whose WAL could not be folded in. It goes ahead
+/// with both files, and the WAL may hold rows the database does not.
+pub const NOT_FOLDED: &str = "the capture is in two files: keep them together";
 /// The notice for a job refused while an export runs.
 pub const EXPORT_RUNNING: &str = "an export is running";
 /// The notice for a job refused while a delete waits for its answer.

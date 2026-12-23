@@ -612,7 +612,7 @@ async fn app_shares_database_and_wal_when_checkpoint_fails() {
     assert_eq!(paths, [absolute(&db), absolute(&wal_of(&db))]);
     assert_eq!(mime, "application/octet-stream");
     let notice = app.model().value.notice.map(|notice| notice.line);
-    let folded = TextLine::new("the capture could not be prepared for sharing", Tone::Warning);
+    let folded = TextLine::new("the capture is in two files: keep them together", Tone::Warning);
     assert_eq!(notice, Some(folded));
     app.shutdown().await;
 }
