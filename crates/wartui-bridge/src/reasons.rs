@@ -50,11 +50,11 @@ pub const LOCATION_REFUSED: &str =
 pub const LOCATION_OFF: &str = "the Bluetooth search needs location, which is off; turn it on";
 
 /// The device answered that it holds no bond for this host, which holds one for it.
-pub const DEVICE_FORGOT: &str = "the device holds no pairing with this host; remove the device \
+pub const DEVICE_FORGOT: &str = "the device has no pairing with this PC; remove the device \
                                  in the system's Bluetooth settings, then pair again";
 
 /// This host holds no bond for the device, and the try was not allowed to pair.
-pub const HOST_FORGOT: &str = "this host holds no pairing with the device; connect again to pair";
+pub const HOST_FORGOT: &str = "this PC has no pairing with the device; connect again to pair";
 
 /// A Bluetooth link the adapter ended because the host fell behind its notifications. Its
 /// [`Inbox`](crate::pipe::Inbox) gives it as the drop's text, and the transport passes this line,
@@ -523,7 +523,7 @@ mod tests {
             "ATTACHED",
             "the attempt failed",
             "the status is unknown",
-            "the device holds no pairing with this host",
+            "the device has no pairing with this PC",
         ] {
             assert_eq!(stack_words_in(text), None, "{text}");
         }

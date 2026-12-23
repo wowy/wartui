@@ -1,4 +1,4 @@
-//! Which regions KEEP FOR OFFLINE asks for: the 1° tiles that meet a circle around the phone,
+//! Which regions SAVE FOR OFFLINE asks for: the 1° tiles that meet a circle around the phone,
 //! less those fetched within one grid rebuild, packed into regions. Pure, so a test decides the
 //! clock and the cache.
 //!

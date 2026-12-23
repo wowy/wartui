@@ -495,8 +495,8 @@ const PAIRING_RAN_OUT: &str =
 /// would understate it.
 fn ready_ran_out() -> String {
     format!(
-        "the device did not answer after the pairing. A USB host may hold it: it serves this PC \
-         {HOST_SILENCE_SECS} s after its USB link goes quiet; run the command again"
+        "the device did not answer after the pairing. It may be in use over USB: it answers this \
+         PC {HOST_SILENCE_SECS} s after USB stops; run the command again"
     )
 }
 
@@ -1028,8 +1028,8 @@ mod tests {
         );
         assert_eq!(
             not_ready_text(NotReady::SilentAfterPairing),
-            "the device did not answer after the pairing. A USB host may hold it: it serves \
-             this PC 15 s after its USB link goes quiet; run the command again"
+            "the device did not answer after the pairing. It may be in use over USB: it \
+             answers this PC 15 s after USB stops; run the command again"
         );
     }
 

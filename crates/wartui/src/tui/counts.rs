@@ -226,7 +226,7 @@ mod tests {
         snapshot.unreachable = wartui_proto::plan::ChannelPool::All.channels();
         let rendered = screen(&snapshot, 58, 26);
         assert!(rendered.contains("waiting for a second"), "the hint: {rendered}");
-        assert!(rendered.contains("unswept"), "the warning: {rendered}");
+        assert!(rendered.contains("not scanned"), "the warning: {rendered}");
         let lines: Vec<&str> = rendered.lines().collect();
         let ap = lines.iter().position(|l| l.contains("unique APs")).expect("the AP label");
         assert!(lines[ap].contains("unique BLE"), "side by side: {rendered}");

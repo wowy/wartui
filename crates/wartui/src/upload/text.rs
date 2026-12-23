@@ -241,10 +241,9 @@ pub(crate) fn site_error_text(site: UploadSite, error: &SiteError) -> String {
         SiteError::Unsent { .. } | SiteError::Unreached { .. } => {
             format!("{label} could not be reached: check this PC's connection")
         }
-        SiteError::LoginRequired { location } => format!(
-            "{label} redirected to its login page ({location}): the endpoint wants a logged-in \
-             session rather than the API key"
-        ),
+        SiteError::LoginRequired { location } => {
+            format!("{label} did not accept the API key and asked for a login ({location})")
+        }
         SiteError::Redirected { location } => {
             format!("{label} redirected to {}", location.as_deref().unwrap_or("nowhere"))
         }
@@ -597,8 +596,7 @@ mod tests {
         let login = SiteError::LoginRequired { location: "/login/".to_owned() };
         assert_eq!(
             site_error_text(W, &login),
-            "WDGWars redirected to its login page (/login/): the endpoint wants a logged-in \
-             session rather than the API key"
+            "WDGWars did not accept the API key and asked for a login (/login/)"
         );
         let elsewhere = SiteError::Redirected { location: Some("/elsewhere".to_owned()) };
         assert_eq!(site_error_text(W, &elsewhere), "WDGWars redirected to /elsewhere");

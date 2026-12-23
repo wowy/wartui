@@ -699,7 +699,7 @@ fn bluetooth_silence_text(bridge: Option<&str>, listing: Listing) -> String {
         );
     }
     lines.push(format!(
-        "  - a USB host holds the device, which serves Bluetooth again {}s after USB falls silent",
+        "  - the device is in use over USB: it answers over Bluetooth {}s after USB stops",
         wartui_proto::link::HOST_SILENCE_SECS
     ));
     if listing == Listing::Paired {
@@ -1517,7 +1517,7 @@ mod tests {
         let seconds = connect_wait(Link::Bluetooth).as_secs();
         let after = format!("as 44:C0 over Bluetooth after {seconds}s");
         assert!(notice.contains(&after), "{notice}");
-        assert!(notice.contains("a USB host holds the device"), "{notice}");
+        assert!(notice.contains("the device is in use over USB"), "{notice}");
         // Nothing about ports: none was opened.
         assert!(!notice.contains("DATA port"), "{notice}");
         assert!(!notice.contains("not paired"), "{notice}");
@@ -1529,7 +1529,7 @@ mod tests {
         let notice = bluetooth_silence_text(None, Listing::Unpaired);
         let lines: Vec<&str> = notice.lines().collect();
         assert!(lines[2].contains("not paired") && lines[2].contains("wartui bluetooth pair"));
-        assert!(lines[3].contains("a USB host holds the device"), "{notice}");
+        assert!(lines[3].contains("the device is in use over USB"), "{notice}");
         assert!(!notice.contains("forgotten"), "{notice}");
     }
 
@@ -1537,7 +1537,7 @@ mod tests {
     fn cli_diagnostics_names_forgotten_pairing_when_pc_is_paired_with_silent_bridge() {
         let notice = bluetooth_silence_text(None, Listing::Paired);
         let lines: Vec<&str> = notice.lines().collect();
-        assert!(lines[2].contains("a USB host holds the device"), "{notice}");
+        assert!(lines[2].contains("the device is in use over USB"), "{notice}");
         assert!(lines[3].contains("the device has forgotten this PC"), "{notice}");
         assert!(lines[3].contains("`wartui bluetooth pair --fresh`"), "{notice}");
         assert!(!notice.contains("not paired"), "{notice}");

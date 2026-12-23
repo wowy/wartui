@@ -647,7 +647,7 @@ async fn app_orders_streets_and_takes_reports_when_phone_keeps_them() {
     let told = kept.map.streets.told.expect("how it ended");
     assert_eq!(
         (told.text.as_str(), told.tone),
-        ("kept 2,475 street tiles to zoom 13 within 80 km", Tone::Ok)
+        ("saved 2,475 street tiles to zoom 13 within 80 km", Tone::Ok)
     );
     // The phone reports the region the order made, by its own id.
     let held = StreetsHeld {
@@ -665,15 +665,15 @@ async fn app_orders_streets_and_takes_reports_when_phone_keeps_them() {
     let holding = until_model(&app, |model| model.map.streets.total.is_some()).await.value;
     let streets = holding.map.streets;
     let total = streets.total.expect("what is held");
-    assert_eq!(total.text, "1 of 5 areas kept for offline, 31.2 MB");
+    assert_eq!(total.text, "1 of 5 offline areas saved, 31.2 MB");
     let [area] = &streets.areas[..] else { panic!("one area: {:?}", streets.areas) };
     assert_eq!(area.id, 41);
     assert_eq!(
         area.line.text,
-        "kept under an hour ago, 80 km, 2,475 tiles to zoom 13, 31.2 MB, here"
+        "saved under an hour ago, 80 km, 2,475 tiles to zoom 13, 31.2 MB, here"
     );
     let next = streets.next.expect("a position");
-    assert_eq!(next.text, "a keep here replaces the area kept under an hour ago");
+    assert_eq!(next.text, "saving here replaces the area saved under an hour ago");
 
     // A keep here replaces that region.
     map(MapIntent::KeepStreets(KeepRadius::Large));
@@ -683,7 +683,7 @@ async fn app_orders_streets_and_takes_reports_when_phone_keeps_them() {
     map(MapIntent::CancelKeepStreets);
     let canceled = until_model(&app, |model| model.map.streets.order.is_none()).await.value;
     let told = canceled.map.streets.told.expect("how it ended");
-    assert_eq!(told.text, "keeping the streets for offline use was canceled");
+    assert_eq!(told.text, "the street download was canceled");
     map(MapIntent::Streets(false));
     until_model(&app, |model| model.map.streets.told.is_none()).await;
     app.shutdown().await;

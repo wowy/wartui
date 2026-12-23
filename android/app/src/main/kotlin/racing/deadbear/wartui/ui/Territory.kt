@@ -87,7 +87,7 @@ fun territoryLines(
 }
 
 /**
- * What the `map` page's keep for offline shows: the radius choice and REFRESH, or CANCEL while a
+ * What the `map` page's save for offline shows: the radius choice and REFRESH, or CANCEL while a
  * keep runs, then the core's lines. A keep asks WDGWars only with the overlay on and a key set,
  * so it is offered only then.
  */
@@ -106,7 +106,7 @@ data class KeepLines(
     val lines: List<TextLine>,
 )
 
-/** What [model] shows under keep for offline. A new state in the binding fails to compile here. */
+/** What [model] shows under save for offline. A new state in the binding fails to compile here. */
 fun keepLines(model: TerritoryModel): KeepLines {
     val offered =
         when (model.state) {

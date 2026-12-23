@@ -6,7 +6,7 @@
 //! than one region, or across the antimeridian, takes several steps, as [`super::next_request`]
 //! says. The view's own tiles are the trim's `keep`, so a step never evicts the view it fills.
 //!
-//! **KEEP FOR OFFLINE is one job for the whole circle** ([`keep`]), the phone's and the Pager's
+//! **SAVE FOR OFFLINE is one job for the whole circle** ([`keep`]), the phone's and the Pager's
 //! alike: it plans once ([`KeepPlan`]) and fetches each due region in turn, nearest first, saying
 //! how many it plans and when each commits. Each fetch passes the whole circle to the trim as
 //! `keep`, so a later region never evicts an earlier one. A failure or a cancel ends it, and what

@@ -1042,7 +1042,7 @@ pub enum MapIntent {
     /// The map is on screen, or not. The trail is read, and territories asked for, only while it
     /// is.
     Visible(bool),
-    /// The keep-for-offline box is on screen, or not. The core wants the phone's location while it
+    /// The save-for-offline box is on screen, or not. The core wants the phone's location while it
     /// is, so REFRESH has a position to center on.
     KeepShown(bool),
     /// Show the capture with this file name, or with `None` return to the live map: the running
@@ -1057,10 +1057,10 @@ pub enum MapIntent {
     CancelTerritories,
     /// The operator tapped the map here: select the held cell there, or clear the selection.
     Tap(MapPoint),
-    /// KEEP FOR OFFLINE: fetch the territories within this radius of the phone's position, the
+    /// SAVE FOR OFFLINE: fetch the territories within this radius of the phone's position, the
     /// model's `here`, whatever the map shows.
     KeepOffline(KeepRadius),
-    /// End KEEP FOR OFFLINE. What it stored stays.
+    /// End SAVE FOR OFFLINE. What it stored stays.
     CancelKeepOffline,
     /// The switch for the streets on the map: sent at start and on each change. Off ends a streets
     /// keep.
@@ -1092,14 +1092,14 @@ pub struct StreetsKeepModel {
     pub progress: Option<KeepProgress>,
     /// How the last keep ended, until the next starts or the streets are turned off.
     pub told: Option<TextLine>,
-    /// The areas the phone holds, together: `3 of 5 areas kept for offline, 112.4 MB`. `None`
+    /// The areas the phone holds, together: `3 of 5 offline areas saved, 112.4 MB`. `None`
     /// for none.
     pub total: Option<TextLine>,
     /// Each area the phone holds, newest first, with the id a removal names.
     pub areas: Vec<StreetsArea>,
-    /// What a keep around the phone does to the areas: `a keep here adds an area`, `a keep here
-    /// replaces the area kept 3 days ago`, or `5 areas kept; a keep here replaces the oldest, kept
-    /// 12 days ago`. `None` with no position, or with the streets off.
+    /// What a keep around the phone does to the areas: `saving here adds an area`, `saving here
+    /// replaces the area saved 3 days ago`, or `5 areas saved; saving here replaces the oldest,
+    /// saved 12 days ago`. `None` with no position, or with the streets off.
     pub next: Option<TextLine>,
     /// The download to run, while a keep runs. Its box is never logged.
     pub order: Option<StreetsOrder>,
@@ -1110,7 +1110,7 @@ pub struct StreetsKeepModel {
 pub struct StreetsArea {
     /// The phone's region id: remove that region on the operator's confirm.
     pub id: u64,
-    /// `kept 3 days ago, 50 mi, 2,475 tiles to zoom 13, 31.2 MB, here`, or `..., 120 mi away`.
+    /// `saved 3 days ago, 50 mi, 2,475 tiles to zoom 13, 31.2 MB, here`, or `..., 120 mi away`.
     /// On screen only: it says where the area lies.
     pub line: TextLine,
 }
@@ -1207,7 +1207,7 @@ pub enum StreetsFault {
     Storage,
 }
 
-/// How far around the phone KEEP FOR OFFLINE reaches. The units set decide the distance: miles
+/// How far around the phone SAVE FOR OFFLINE reaches. The units set decide the distance: miles
 /// with feet, kilometers with meters.
 #[uniffi::remote(Enum)]
 pub enum KeepRadius {
@@ -1219,7 +1219,7 @@ pub enum KeepRadius {
     Large,
 }
 
-/// One of KEEP FOR OFFLINE's radii, worded.
+/// One of SAVE FOR OFFLINE's radii, worded.
 #[uniffi::remote(Record)]
 pub struct KeepChoice {
     /// The radius to send back in `MapIntent.KeepOffline`.
@@ -1228,7 +1228,7 @@ pub struct KeepChoice {
     pub label: String,
 }
 
-/// How far KEEP FOR OFFLINE has come.
+/// How far SAVE FOR OFFLINE has come.
 #[uniffi::remote(Record)]
 pub struct KeepProgress {
     /// The request it is on, from 1; 0 before it has planned.
@@ -1306,9 +1306,9 @@ pub struct TerritoryModel {
     pub told: Option<TextLine>,
     /// The cell the operator tapped, read again on each commit. `None` while the overlay is off.
     pub selected: Option<SelectedCell>,
-    /// KEEP FOR OFFLINE's three radii, worded in the units set.
+    /// SAVE FOR OFFLINE's three radii, worded in the units set.
     pub keep_radii: Vec<KeepChoice>,
-    /// KEEP FOR OFFLINE's progress, while a keep waits or runs: offer CANCEL then.
+    /// SAVE FOR OFFLINE's progress, while a keep waits or runs: offer CANCEL then.
     pub keep_progress: Option<KeepProgress>,
     /// How the last keep ended, until the next starts or the overlay is turned off.
     pub keep_told: Option<TextLine>,

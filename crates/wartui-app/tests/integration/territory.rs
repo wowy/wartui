@@ -1,5 +1,5 @@
 //! The territory fetch against local listeners only, the plan of which region to ask for, and
-//! KEEP FOR OFFLINE's plan.
+//! SAVE FOR OFFLINE's plan.
 //! Every fixture is synthetic: made-up gangs, a placeholder key, cells in open ocean.
 
 use std::io::Write;
@@ -771,7 +771,7 @@ fn territory_client_imports_saved_answer_when_given_one() {
     );
 }
 
-// KEEP FOR OFFLINE's plan. Every center is synthetic: open ocean near 0° N 30° W, the North Sea's
+// SAVE FOR OFFLINE's plan. Every center is synthetic: open ocean near 0° N 30° W, the North Sea's
 // latitude in mid-ocean longitudes, the antimeridian at the equator, and the poles.
 
 /// A tile by its south and west edges, in whole degrees.

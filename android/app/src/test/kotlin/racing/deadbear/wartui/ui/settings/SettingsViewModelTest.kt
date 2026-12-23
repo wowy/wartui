@@ -597,7 +597,7 @@ class SettingsViewModelTest {
         }
 
     @Test
-    fun `settings view model sends keep shown when keep for offline shows and leaves`() =
+    fun `settings view model sends keep shown when save for offline shows and leaves`() =
         runTest(dispatcher) {
             val settings = viewModel()
 
@@ -765,7 +765,7 @@ class SettingsViewModelTest {
         }
 
     /** A kept area as the core words it; the line names no place. */
-    private val area = StreetsArea(9u, TextLine("kept 3 days ago, 80 km, 2,475 tiles to zoom 13, 31.2 MB, 190 km away", Tone.HINT))
+    private val area = StreetsArea(9u, TextLine("saved 3 days ago, 80 km, 2,475 tiles to zoom 13, 31.2 MB, 190 km away", Tone.HINT))
 
     @Test
     fun `settings view model asks to confirm and removes nothing when an area remove is tapped`() =

@@ -137,7 +137,7 @@ pub(super) fn note_line(note: &Note) -> String {
         }
         Note::UsbHoldsBridge => {
             format!(
-                "  link down: {}; back {HOST_SILENCE_SECS} s after USB goes quiet",
+                "  link down: {}; back {HOST_SILENCE_SECS} s after USB stops",
                 wartui_bridge::USB_TOOK_DEVICE
             )
         }
@@ -174,7 +174,7 @@ fn fault_line(fault: &Fault) -> String {
         }
         Fault::StoreDropped { rows } => format!("not saved {}", thousands(*rows)),
         Fault::Unswept { pool, channels } => format!(
-            "channels {pool}: {} unswept, no node can tune them",
+            "channels {pool}: {} not scanned, no node can tune to them",
             crate::text::channel_list(channel_set(channels))
         ),
         // Plain at its source (`wartui_desktop::gps`), so shown whole, as a link's reason is.
@@ -782,11 +782,11 @@ mod tests {
         assert!(!faults(&snapshot).iter().any(|fault| fault.contains("link down")));
         assert_eq!(
             takeover_line(&snapshot).as_deref(),
-            Some("  link down: the USB host took the device; back 15 s after USB goes quiet")
+            Some("  link down: the device is in use over USB; back 15 s after USB stops")
         );
         assert!(takeover_line(&snapshot).is_some_and(|line| line.chars().count() <= 80));
         let screen = rendered(&snapshot);
-        assert!(screen.contains("link down: the USB host took the device"), "{screen}");
+        assert!(screen.contains("link down: the device is in use over USB"), "{screen}");
 
         // Any other cause is a fault.
         snapshot.link_cause = Some(DisconnectCause::Other);
@@ -1219,11 +1219,17 @@ mod tests {
         let mut snapshot = quiet();
         snapshot.pool = Some(ChannelPool::Us);
         snapshot.unreachable = ChannelSet::from_run(IndexRun::new(14, 38));
-        assert_eq!(faults(&snapshot), ["channels US: 36-165 unswept, no node can tune them"]);
+        assert_eq!(
+            faults(&snapshot),
+            ["channels US: 36-165 not scanned, no node can tune to them"]
+        );
         let mut terminal = Terminal::new(TestBackend::new(200, 40)).expect("test backend");
         terminal.draw(|frame| draw(frame, &snapshot, &mut idle())).expect("drawing");
         let rendered = terminal.backend().to_string();
-        assert!(rendered.contains("36-165 unswept, no node can tune them"), "got {rendered}");
+        assert!(
+            rendered.contains("36-165 not scanned, no node can tune to them"),
+            "got {rendered}"
+        );
     }
 
     #[test]

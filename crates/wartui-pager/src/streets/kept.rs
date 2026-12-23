@@ -18,7 +18,7 @@
 //!
 //! **An area is a directory with its record** ([`RECORD`], `kept/<id>/area`): the keep's center,
 //! radius, tiles planned, top zoom and when it ran ([`Record`]). The record is what the next keep's
-//! placement reads (`wartui_app::openfreemap::place`), and what the Keep page and the Kept areas
+//! placement reads (`wartui_app::openfreemap::place`), and what the Keep page and the Saved areas
 //! page word. An entry under `kept/` that is no directory, has no id for a name, or has no record
 //! file or one that does not parse, is not an area, and [`recover`] removes it, so a layout with no
 //! records, or a record cut short, needs no case of its own. A record that cannot be read for any

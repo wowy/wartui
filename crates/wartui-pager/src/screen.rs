@@ -969,10 +969,7 @@ fn summary_warnings(fonts: &Fonts, summary: &Summary) -> Vec<(String, Color)> {
     // First, since the last lines are the ones a full screen leaves out.
     said.extend(summary.reason.map(|reason| (wording::capture_stopped(reason), palette::WARNING)));
     if summary.failed {
-        said.push((
-            "a session task panicked: the capture may not have closed out".to_owned(),
-            palette::FAULT,
-        ));
+        said.push(("the capture may not have saved completely".to_owned(), palette::FAULT));
     }
     said.extend(summary.left.iter().map(|left| (left.clone(), palette::WARNING)));
     said.extend(summary.held.iter().map(|path| (wording::held_port(path), palette::WARNING)));
@@ -1127,9 +1124,9 @@ fn page_lines(canvas: &mut Canvas<'_>, page: &Page, scroll: usize) {
 }
 
 /// Settings: a row each, the cursor's kept on screen, a locked row saying why. `own` is the Pager's
-/// own rows, `screen`, `territories`, `streets`, `keep radius`, `saved streets` and `Pager Wi-Fi`.
-/// `device` is the form and the view now, which the SD rows' locks read, or `None` when opened from
-/// Home: then only the Pager's own rows show, and a note says where the device's are.
+/// own rows, `screen`, `territories`, `streets`, `offline radius`, `saved streets` and `Pager
+/// Wi-Fi`. `device` is the form and the view now, which the SD rows' locks read, or `None` when
+/// opened from Home: then only the Pager's own rows show, and a note says where the device's are.
 fn settings(
     canvas: &mut Canvas<'_>,
     (screen, territories, streets, saved_streets, keep_radius, wifi): Own,
@@ -1221,11 +1218,11 @@ fn settings(
     });
 }
 
-/// The Pager's own Settings rows: `screen`, `territories`, `streets`, `keep radius`,
+/// The Pager's own Settings rows: `screen`, `territories`, `streets`, `offline radius`,
 /// `saved streets` and `Pager Wi-Fi`. The tuple holds them in the order the screen names them.
 type Own = (PagerScreen, bool, bool, PagerSavedStreets, PagerKeepRadius, PagerWifiMode);
 
-/// Keep for offline: the area, what a keep takes of the streets and the territories, what is kept
+/// Save for offline: the area, what a keep takes of the streets and the territories, what is kept
 /// now, what a keep here does to the areas kept, and a running keep's progress or how the last
 /// ended.
 fn keep(canvas: &mut Canvas<'_>, ui: &UiState, page: &KeepPage) {
@@ -1275,7 +1272,7 @@ fn keep(canvas: &mut Canvas<'_>, ui: &UiState, page: &KeepPage) {
     });
 }
 
-/// Kept areas: a row each, newest first, the pick's kept on screen, measured from the Keep page's
+/// Saved areas: a row each, newest first, the pick's kept on screen, measured from the Keep page's
 /// center; that it reads them, until they are read; or the confirm that asks to remove the pick.
 fn kept_areas(canvas: &mut Canvas<'_>, ui: &UiState, page: &KeptAreasPage) {
     let from = page.keep.center;

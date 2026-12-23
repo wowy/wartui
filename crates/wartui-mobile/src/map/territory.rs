@@ -1,5 +1,5 @@
 //! The WDGWars territory overlay's state: whether it is on, where the camera rests, when to ask
-//! the site, what a fetch or KEEP FOR OFFLINE is doing and how fresh the view's data is.
+//! the site, what a fetch or SAVE FOR OFFLINE is doing and how fresh the view's data is.
 //!
 //! [`Overlay`] is pure: it takes tokio's clock for the debounce and the holds, and Unix seconds for
 //! a tile's age, so a test on the paused clock decides both. `app` holds it, spawns the [`Job`] it
@@ -70,8 +70,8 @@
 //! repeats the boundary. It is never below [`MERGE_ZOOM`]: a tap selects one cell, so it acts only
 //! where every cell is drawn alone.
 //!
-//! **KEEP FOR OFFLINE shares the one slot.** A keep needs no map view and no zoom: it asks with the
-//! overlay on and a key set, around `here`. The operator starts it with the keep-for-offline box's
+//! **SAVE FOR OFFLINE shares the one slot.** A keep needs no map view and no zoom: it asks with the
+//! overlay on and a key set, around `here`. The operator starts it with the save-for-offline box's
 //! REFRESH, around the phone's position at the press, so pressing again elsewhere refreshes around
 //! the new position. With no position at the press it waits for one, as the streets' keep does
 //! ([`locate`](super::locate) gives the reasons), wanting the phone's location meanwhile. Its line
@@ -441,9 +441,9 @@ pub struct TerritoryModel {
     pub told: Option<TextLine>,
     /// The cell the operator tapped, read again on each commit. `None` while the overlay is off.
     pub selected: Option<SelectedCell>,
-    /// KEEP FOR OFFLINE's three radii, worded in the units set.
+    /// SAVE FOR OFFLINE's three radii, worded in the units set.
     pub keep_radii: Vec<KeepChoice>,
-    /// KEEP FOR OFFLINE's progress, while a keep waits or runs: the phone offers CANCEL then.
+    /// SAVE FOR OFFLINE's progress, while a keep waits or runs: the phone offers CANCEL then.
     pub keep_progress: Option<KeepProgress>,
     /// How the last keep ended, until the next starts or the overlay is turned off.
     pub keep_told: Option<TextLine>,
@@ -451,7 +451,7 @@ pub struct TerritoryModel {
     pub stored: Option<TextLine>,
 }
 
-/// How far around the phone KEEP FOR OFFLINE reaches. The units set decide the distance: miles
+/// How far around the phone SAVE FOR OFFLINE reaches. The units set decide the distance: miles
 /// with feet, kilometers with meters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeepRadius {
@@ -493,7 +493,7 @@ impl KeepRadius {
     }
 }
 
-/// One of KEEP FOR OFFLINE's radii, worded.
+/// One of SAVE FOR OFFLINE's radii, worded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeepChoice {
     /// The radius to send back.
@@ -502,7 +502,7 @@ pub struct KeepChoice {
     pub label: String,
 }
 
-/// How far KEEP FOR OFFLINE has come.
+/// How far SAVE FOR OFFLINE has come.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeepProgress {
     /// The request it is on, from 1; 0 before it has planned.
@@ -641,7 +641,7 @@ struct Running {
     since: Instant,
 }
 
-/// KEEP FOR OFFLINE, as the overlay holds it.
+/// SAVE FOR OFFLINE, as the overlay holds it.
 #[derive(Default)]
 enum Keep {
     /// None asked for.
@@ -723,7 +723,7 @@ pub(crate) struct Overlay {
     picks: u64,
     /// The pick number of the read in flight, if any.
     picking: Option<u64>,
-    /// KEEP FOR OFFLINE.
+    /// SAVE FOR OFFLINE.
     keep: Keep,
     /// How the last keep ended.
     keep_told: Option<TextLine>,
@@ -891,7 +891,7 @@ impl Overlay {
         self.cancel_keep_job();
     }
 
-    /// The operator's KEEP FOR OFFLINE at `radius` in `distance`'s units, around `here`. Ignored
+    /// The operator's SAVE FOR OFFLINE at `radius` in `distance`'s units, around `here`. Ignored
     /// with the overlay off, no key, or a keep already waiting or running and not canceled. With no
     /// position it waits for one ([`Self::located`]). While a canceled keep's job still runs it is
     /// queued behind it, a later one replacing it, and starts as that job reports. While a view's
@@ -2428,8 +2428,8 @@ mod tests {
         assert_eq!(
             model.keep_told,
             Some(TextLine::new(
-                "no position within 2 minutes to refresh the territories around; try again under \
-                 open sky",
+                "no position found within 2 minutes, so no territories were downloaded; try again \
+                 under open sky",
                 Tone::Warning
             ))
         );
@@ -2513,10 +2513,7 @@ mod tests {
         assert_eq!(model.keep_progress, None);
         assert_eq!(
             model.keep_told,
-            Some(TextLine::new(
-                "refreshing the territories for offline use was canceled",
-                Tone::Hint
-            ))
+            Some(TextLine::new("the territory download was canceled", Tone::Hint))
         );
         let next = overlay.reported(report(Some(0), false, Outcome::Fetched), now);
         assert!(is_view(next.as_ref()), "no keep starts");

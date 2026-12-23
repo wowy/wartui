@@ -853,7 +853,7 @@ private val NoneAdvertising =
     arrayOf(
         "no wartui device is advertising",
         "power it and come closer",
-        "another host or a WardriveESP phone may hold its one connection",
+        "another phone or computer may already be connected to it",
     )
 
 @Composable

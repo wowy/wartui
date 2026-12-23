@@ -777,7 +777,7 @@ mod tests {
                 done(3, vec![queued(None), PartOutcome::SendFailed(SendError::NoConsent)]),
                 "1/3 sent",
             ),
-            (W, failed(SendError::NoConsent), "not sent: the yes was for another upload"),
+            (W, failed(SendError::NoConsent), "not sent: you confirmed a different upload"),
             (
                 G,
                 failed(SendError::Capture(StoreError::NotACapture)),
@@ -797,7 +797,11 @@ mod tests {
         vec![
             (W, SiteError::Unsent { url: url(), error: error() }, unreached),
             (G, SiteError::Unreached { url: url(), error: error() }, unreached),
-            (W, SiteError::LoginRequired { location: url() }, "wants a login, not the key"),
+            (
+                W,
+                SiteError::LoginRequired { location: url() },
+                "did not accept the key and asked for a login",
+            ),
             (W, SiteError::Redirected { location: None }, "redirected to nowhere"),
             (W, SiteError::CredentialsRejected { reason: None }, "rejected the key"),
             (

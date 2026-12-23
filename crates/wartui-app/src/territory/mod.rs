@@ -13,7 +13,7 @@
 //! caller passes the view's regions as `keep`, so a commit never evicts a tile of the view being
 //! filled. Nothing is asked below [`MIN_ZOOM`], where the site sends no cells.
 //!
-//! KEEP FOR OFFLINE asks for the tiles around the phone rather than a view's ([`KeepPlan`]): every
+//! SAVE FOR OFFLINE asks for the tiles around the phone rather than a view's ([`KeepPlan`]): every
 //! tile that meets a circle and is past one grid rebuild, whatever the map shows. It plans once and
 //! fetches its regions in sequence, each passing the whole circle as `keep`, so the trim after a
 //! later request never evicts what an earlier one stored. It fills the same cache as a view: a

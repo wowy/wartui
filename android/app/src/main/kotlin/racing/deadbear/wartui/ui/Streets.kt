@@ -8,7 +8,7 @@ import racing.deadbear.wartui.core.TextLine
 import racing.deadbear.wartui.core.Tone
 
 /**
- * What the `map` page's keep for offline for the streets shows: the radius choice, what a keep
+ * What the `map` page's save for offline for the streets shows: the radius choice, what a keep
  * here does, and REFRESH, or CANCEL while a keep waits or runs, then the core's lines, the areas'
  * total and a row for each area. A keep fetches from OpenFreeMap, so it is offered only while the
  * streets are on the map.
@@ -42,7 +42,7 @@ data class StreetsKeepLines(
 /** The streets off: nothing. */
 val NoStreetsKeep = StreetsKeepLines(offered = false, offersRefresh = false, offersCancel = false, lines = emptyList())
 
-/** What [model] shows under the streets' keep for offline, with the streets on the map while [streetsOn]. */
+/** What [model] shows under the streets' save for offline, with the streets on the map while [streetsOn]. */
 fun streetsKeepLines(
     model: StreetsKeepModel,
     streetsOn: Boolean,

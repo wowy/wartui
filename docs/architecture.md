@@ -162,7 +162,7 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   named by epoch and rev; and `map::territory`, the WDGWars territory overlay's pure state, which says
   when the camera's view asks `wartui_app::territory` for a region, one fetch at a time on `app`'s
   job channel, publishes the draw, merge and tap zoom boundaries, reads a tapped cell on the same channel
-  and words its state, age, failures and selected cell, and runs KEEP FOR OFFLINE in the same
+  and words its state, age, failures and selected cell, and runs SAVE FOR OFFLINE in the same
   slot: `wartui_app::territory::step::keep`, which fetches the circle around `here` region by
   region, its progress, how it ended and what the cache holds worded in the model; `App::territory_cells` reads a view's
   cells, as GeoJSON text `map::territory::geojson` writes from micro-degrees, and its stored
@@ -231,7 +231,7 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
 - **`crates/wartui-ffi`** — the library a phone app loads: `wartui-mobile`, the app core, through
   UniFFI, for Kotlin and Swift, and what the phone gives it. `App` (`src/app.rs`) is the app core,
   which a phone app drives with intents and draws from its models, the Device tab's UPDATE included
-  and KEEP FOR OFFLINE (`MapIntent.keepOffline`, which the Settings tab's keep-for-offline box
+  and SAVE FOR OFFLINE (`MapIntent.keepOffline`, which the Settings tab's save-for-offline box
   sends from its REFRESH, and `cancelKeepOffline`) and keeping the streets for offline use
   (`MapIntent.keepStreets` and `cancelKeepStreets`, the model's `streets.order` for the phone's
   download and the region it replaces, its reports back as `streetsProgress`, `streetsEnded` and
@@ -302,7 +302,7 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   which area it adds or replaces, refused with less free space than a
   capture's reserve and a whole keep, and the pure `Run` that orders the territories' job, which holds the
   territory overlay's one request, before the streets', its jobs run by the loop on blocking
-  threads, and Kept areas, a page off Keep for offline, lists the areas and removes one after a
+  threads, and Saved areas, a page off Save for offline, lists the areas and removes one after a
   confirm, never while a keep runs; `steer` does what a button
   asks of the capture through its `Controls`; `capture` starts and stops it, in
   `/root/loot/wartui`, and reads a GPS receiver on the USB-A port, for a capture or for Map on Home,

@@ -183,8 +183,8 @@ pub fn key_not_saved(key: KeyName) -> TextLine {
 #[must_use]
 pub(crate) fn dropped(device: Device, rows: bool, format: bool) -> Option<String> {
     let what = match (rows, format) {
-        (true, true) => "staged device settings dropped and SD card not formatted",
-        (true, false) => "staged device settings dropped",
+        (true, true) => "unsaved device settings were discarded and SD card not formatted",
+        (true, false) => "unsaved device settings were discarded",
         (false, true) => "SD card not formatted",
         (false, false) => return None,
     };

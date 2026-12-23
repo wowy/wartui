@@ -65,8 +65,8 @@ visible, the overlay on, a WDGWars key set and the camera at `drawZoom` or close
 has rested a second, one request at a time. A failure, or CANCEL, holds these requests for a
 minute.
 
-KEEP FOR OFFLINE fetches the territories around the phone before a drive out of coverage. The
-phone's keep-for-offline box sends `MapIntent.keepOffline(radius)` from its REFRESH, with the
+SAVE FOR OFFLINE fetches the territories around the phone before a drive out of coverage. The
+phone's save-for-offline box sends `MapIntent.keepOffline(radius)` from its REFRESH, with the
 radius the operator chose from `keepRadii`, and `cancelKeepOffline` for its CANCEL. It sends
 `MapIntent.keepShown(true)` while the box is on screen and `keepShown(false)` as it leaves, and
 the core wants location meanwhile, since with no device `here` is the phone's fix. The core centers
@@ -117,9 +117,9 @@ the operator confirms, then send `streetsHeld` again.
 | `radii` | the three radii, each a `StreetsChoice`: its `label`, and the `estimate` around the phone now, `to zoom 13, 2,475 tiles, up to 50 MB` |
 | `progress` | while a keep waits or runs: `on` of `of` tiles, worded `waiting for a position`, with why the phone gives none, `starting` or `1,200 of 2,475 tiles, 18.3 MB`; show CANCEL then |
 | `told` | how the last keep ended: kept, stopped at the cap, canceled, failed and why, or no position within 2 minutes |
-| `total` | the areas held, together: `3 of 5 areas kept for offline, 112.4 MB`; none for none |
-| `areas` | each area held, newest first, a `StreetsArea`: its region's `id` and its `line`, `kept 3 days ago, 50 mi, 2,475 tiles to zoom 13, 31.2 MB, here` or `…, 120 mi away` |
-| `next` | what a keep around the phone does: `a keep here adds an area`, `a keep here replaces the area kept 3 days ago`, or `5 areas kept; a keep here replaces the oldest, kept 12 days ago`; none with no position or the streets off |
+| `total` | the areas held, together: `3 of 5 offline areas saved, 112.4 MB`; none for none |
+| `areas` | each area held, newest first, a `StreetsArea`: its region's `id` and its `line`, `saved 3 days ago, 50 mi, 2,475 tiles to zoom 13, 31.2 MB, here` or `…, 120 mi away` |
+| `next` | what a keep around the phone does: `saving here adds an area`, `saving here replaces the area saved 3 days ago`, or `5 areas saved; saving here replaces the oldest, saved 12 days ago`; none with no position or the streets off |
 | `order` | the download to run, while a keep runs |
 
 `WartuiApp.territoryCells(bounds, zoom)` reads what to draw: the held cells in view as `geojson`,

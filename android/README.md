@@ -211,7 +211,7 @@ device. A simulated capture is test data: no site takes it.
 | Scan | START WIFI or START WIFI + BT. With `wait for gps` on, the scan waits for a fix, and START WITHOUT A FIX skips the wait. While it runs: the unique AP count, the unique BLE count when it was started with Bluetooth, the channel bars, the nodes, a line per receiver on the phone that records beside them, such as `phone Wi-Fi 1,204` or why it records nothing (`phone Bluetooth not allowed`), and the first fault or note. With only the device's nodes scanning, no receiver line shows. STOP asks first, then the summary: the unique counts, the unique APs per band, how long it ran, the Wi-Fi and BLE sightings, a line per receiver on the phone, such as `phone Wi-Fi 1,204 sightings`, the file, and the rows written and dropped. A capture started with START WIFI shows no BLE figure. The summary's UPLOAD opens the Captures tab with that capture's upload sheet, and nothing is sent until the sheet's own UPLOAD ([§ "Captures"](#captures)); locked, it is dim and says why under it, such as `test data`. The summary stays until DONE. With under 1 GB of storage free, a note says `storage 812 MB free: the capture stops at 256 MB`. Under 256 MB the scan stops itself and shows the summary, which says why, with the device still connected, and START starts nothing and says `not enough space`. The tab says when the scan stops with the screen, and offers GRANT LOCATION, ALLOW PRECISE LOCATION or TURN ON LOCATION when the phone's location is lost. |
 | Map | A live map that follows the phone: the running capture's trail, each stretch colored by how many Wi-Fi networks it heard, the phone's position, and the unique AP count. With no scan running it shows the phone's position alone. Dragging the map stops it following; RE-CENTER puts it back on the phone. A saved capture opens from the Captures tab's MAP and shows until LIVE VIEW, a tap on Map from another tab, or a scan's start. A capture that stops while the map is up stays on it. LAYERS opens a sheet with the WDGWars territories switch and the line that says what is in the way, with API KEYS when no WDGWars key is set. With the switch on, each held cell is filled and outlined in its gang's color under the trail, unheld cells are outlined by a gray grid, and a line over the map says when to zoom in, that part of the view has no data or that the view holds too many territories ([§ "WDGWars territories"](#wdgwars-territories)). |
 | Captures | Every capture, newest first: its size, `+ csv` once exported, each site's last upload, and a `running`, `test data` or `unreadable` mark. A row opens to MAP, UPLOAD, EXPORT, SHARE, SAVE TO, DELETE and DELETE EXPORT. The running capture's UPLOAD and DELETE are locked, and its database cannot be shared or saved, until it ends. Over the list, UPLOAD ALL NEW, which sends every capture not yet uploaded but the running one, and DELETE…. |
-| Settings | The phone's rows (`wait for gps`, `remember device`, `keep screen on`, `vibrate on link drop`, `phone Wi-Fi` ([§ "Phone Wi-Fi"](#phone-wi-fi)), `phone Bluetooth` ([§ "Phone Bluetooth"](#phone-bluetooth)), `units`) and pages (`map`, `api keys`, `excluded ssids`), and SHOW SKIPPED MESSAGES AGAIN, which brings back each message answered NO THANKS ([§ "Permissions"](#permissions)); `device settings`, which opens the Device tab's device settings page while a device is connected, and with none is dim and says `connect a device to change its settings`; About, with the version and OPEN-SOURCE LICENSES: the hand-kept list (`res/raw/licenses.txt`: the fonts, the Android and Kotlin libraries and the map data), then the notices of the Rust crates the library links, which the AAR carries as an asset. The `map` page holds the streets' choices, the streets' `keep for offline` while streets are on (its distance and what a keep there takes, what a keep there does, REFRESH, its progress with CANCEL while it runs, how the last one ended, the areas the phone keeps and a row for each with REMOVE, [§ "The map's basemap"](#the-maps-basemap)), and the WDGWars territories box: the switch, `refresh after`, the data's age, a running fetch's line and CANCEL, and the line when something is in the way, which leads to `api keys` when no WDGWars key is set. With the switch on and a key set, the box holds `keep for offline` too: its distance, REFRESH, its progress with CANCEL while it runs, how the last one ended, and what the phone holds ([§ "WDGWars territories"](#wdgwars-territories)). |
+| Settings | The phone's rows (`wait for gps`, `remember device`, `keep screen on`, `vibrate on link drop`, `phone Wi-Fi` ([§ "Phone Wi-Fi"](#phone-wi-fi)), `phone Bluetooth` ([§ "Phone Bluetooth"](#phone-bluetooth)), `units`) and pages (`map`, `api keys`, `excluded ssids`), and SHOW SKIPPED MESSAGES AGAIN, which brings back each message answered NO THANKS ([§ "Permissions"](#permissions)); `device settings`, which opens the Device tab's device settings page while a device is connected, and with none is dim and says `connect a device to change its settings`; About, with the version and OPEN-SOURCE LICENSES: the hand-kept list (`res/raw/licenses.txt`: the fonts, the Android and Kotlin libraries and the map data), then the notices of the Rust crates the library links, which the AAR carries as an asset. The `map` page holds the streets' choices, the streets' `save for offline` while streets are on (its distance and what a download there takes, what it does to the areas saved, REFRESH, its progress with CANCEL while it runs, how the last one ended, the areas the phone holds and a row for each with REMOVE, [§ "The map's basemap"](#the-maps-basemap)), and the WDGWars territories box: the switch, `refresh after`, the data's age, a running fetch's line and CANCEL, and the line when something is in the way, which leads to `api keys` when no WDGWars key is set. With the switch on and a key set, the box holds `save for offline` too: its distance, REFRESH, its progress with CANCEL while it runs, how the last one ended, and what the phone holds ([§ "WDGWars territories"](#wdgwars-territories)). |
 
 A node deaf on a channel reads `deaf on 48` on its tile. A scan power-cycles it once, and the
 faults and notes say `N10 was deaf on 48; power-cycled`, or `N10 still deaf on 48 after a
@@ -268,13 +268,13 @@ When a connection fails, the `not connected` box says why
 | `wartui needs precise location to find the device over Bluetooth` | ALLOW PRECISE LOCATION. Once refused for good, it opens the app's settings. |
 | `location is off, so this phone cannot find the device over Bluetooth` | TURN ON LOCATION, which opens Android's location settings, then TRY AGAIN or FIND DEVICES. |
 | `this phone has no Bluetooth` | Nothing: use a phone that has it. |
-| `no wartui device is advertising` | Power the device and come closer. Another host or a WardriveESP phone may hold its one connection. TRY AGAIN. |
+| `no wartui device is advertising` | Power the device and come closer. Another phone or computer may already be connected to it. TRY AGAIN. |
 | `accept the pairing request on this phone` | Accept it, from the notification shade if Android put it there. |
 | `the pairing request was not accepted in time` | TRY AGAIN, and accept the request. |
-| `connected, but the device has not answered` | Wait: a USB host may hold the device, which answers 15 s after USB goes quiet. |
+| `connected, but the device has not answered` | Wait: the device may be in use over USB, and answers over Bluetooth 15 s after USB stops. |
 | `the device refused this phone` | Power-cycle the device and connect within 2 minutes, or open its pairing window from a phone or computer on its DATA port. If this phone was paired before, forget the device in BLUETOOTH SETTINGS first. |
 | `the device may have refused this phone` | Come closer, then do as for `the device refused this phone`. The link dropped as the phone paired: a device outside its pairing window does that, and so does a loss of range. |
-| `forget the device in Bluetooth settings, then pair again` | The device holds no pairing with this phone: forget it in BLUETOOTH SETTINGS, then pair again. |
+| `forget the device in Bluetooth settings, then pair again` | The device has no pairing with this phone: forget it in BLUETOOTH SETTINGS, then pair again. |
 | `this phone no longer has a pairing with the device` | Power-cycle the device and tap TRY AGAIN within 2 minutes, then accept the pairing request, or open its pairing window first from a phone or computer on its DATA port. |
 | `the link closed` | TRY AGAIN |
 | `the device runs firmware …, and this app …` | When the device is the older end, tap UPDATE ([§ "Updating the device"](#updating-the-device)). Otherwise, update the app. |
@@ -397,7 +397,7 @@ STOP asks first. What a stop leaves:
 | The download | Nothing was sent. |
 | The device's firmware being sent | The device keeps its own firmware. |
 | The device installing its firmware | STOP is locked: the update runs to its end. |
-| The nodes' | Each node keeps a firmware that runs. |
+| The nodes' | Every node still has working firmware. |
 
 The update runs on with the screen off. Its notification shows the step and how far it has got
 (`updating 7 nodes`, `2 of 7 done, 41%`), and a tap opens the Device tab. It has no STOP: STOP is
@@ -416,7 +416,7 @@ with nobody having acted, so that asks for nothing.
 | Permission | Why | When it is asked |
 |---|---|---|
 | `BLUETOOTH_SCAN`, `BLUETOOTH_CONNECT` | To find the device and link to it, and for the phone's own Bluetooth scans while `phone Bluetooth` is on. | FIND DEVICES, a tap on a device or TRY AGAIN over Bluetooth, and START WIFI + BT with `phone Bluetooth` on, after location, while never asked. A message saying why comes first: CONTINUE opens Android's dialog, NO THANKS asks nothing until Settings' SHOW SKIPPED MESSAGES AGAIN, and swiping the message away answers nothing. Either way the action goes on. ALLOW BLUETOOTH then asks Android directly, or opens the app's settings where Android asks no more: on the Device tab when a connect over Bluetooth lacks the grant, and on the Scan tab when `phone Bluetooth` does. SIMULATE and USB ask nothing. |
-| `ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION` | The phone's location places a capture's rows where the device has no receiver, and centers each keep for offline, the streets' and the territories'. Only precise location feeds the capture. Finding the device over Bluetooth, `phone Wi-Fi` and `phone Bluetooth` need precise location too: without it Android gives the app no scan results. A remembered device connects without it, and so does one on USB. Nothing runs location in the background. | Start, Start without a fix, opening the Map tab and either keep for offline's REFRESH, and, once Bluetooth is granted, FIND DEVICES, a tap on a device or TRY AGAIN over Bluetooth, while never asked. A message saying why comes first: CONTINUE opens Android's dialog, NO THANKS asks nothing until Settings' SHOW SKIPPED MESSAGES AGAIN, and swiping the message away answers nothing. The Scan tab's GRANT LOCATION or ALLOW PRECISE LOCATION and the Device tab's ALLOW PRECISE LOCATION ask Android directly. SIMULATE and USB ask nothing. |
+| `ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION` | The phone's location places a capture's rows where the device has no receiver, and centers each `save for offline` download, the streets' and the territories'. Only precise location feeds the capture. Finding the device over Bluetooth, `phone Wi-Fi` and `phone Bluetooth` need precise location too: without it Android gives the app no scan results. A remembered device connects without it, and so does one on USB. Nothing runs location in the background. | Start, Start without a fix, opening the Map tab and either `save for offline` REFRESH, and, once Bluetooth is granted, FIND DEVICES, a tap on a device or TRY AGAIN over Bluetooth, while never asked. A message saying why comes first: CONTINUE opens Android's dialog, NO THANKS asks nothing until Settings' SHOW SKIPPED MESSAGES AGAIN, and swiping the message away answers nothing. The Scan tab's GRANT LOCATION or ALLOW PRECISE LOCATION and the Device tab's ALLOW PRECISE LOCATION ask Android directly. SIMULATE and USB ask nothing. |
 | `POST_NOTIFICATIONS` | The notification of a capture or an update. Each runs without it. | Start and Start without a fix, after location and Bluetooth, and UPDATE's confirm, while never asked. A message saying why comes first: CONTINUE opens Android's dialog, NO THANKS asks nothing until Settings' SHOW SKIPPED MESSAGES AGAIN, and swiping the message away answers nothing. |
 | The device on USB | To use the device over a cable. It is Android's grant of that one device, not a permission in the app's settings, and Android may ask again after the device is unplugged. | CONNECT on `device on USB` or TRY AGAIN after a USB problem, and a cable plugged back in while the link is over USB, whenever Android has not granted the device. Accepting Android's offer to open Wartui grants it too. |
 | `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_LOCATION`, `FOREGROUND_SERVICE_CONNECTED_DEVICE` | The service that keeps a capture or an update running with the screen off, the phone's Wi-Fi and Bluetooth scans included. Its types follow the grants and the link: location while precise location is granted, connected device while Bluetooth is, or while the link is over USB. With neither, the scan stops with the screen, and the Scan tab says so. During an update it runs as connected device alone, whatever the location grant: an update places nothing. | Never: granted at install. |
@@ -529,36 +529,37 @@ page holds the choices.
   roughly where the phone is.
 - **The saved streets**: the tiles the map has shown stay on the phone, up to `saved streets`,
   50 MB, 100 MB (the default) or 200 MB, so a drive through them draws with no signal. CLEAR
-  deletes them, and so does turning streets off. The size the page shows counts the kept streets
-  too.
-- **Kept streets**: REFRESH, under the streets' `keep for offline` on the `map` page, fetches the
-  streets within the chosen distance of the phone, so the map draws them with no network. Its
+  deletes them, and so does turning streets off. The size the page shows counts the offline
+  streets too.
+- **Offline streets**: REFRESH, under the streets' `save for offline` on the `map` page, downloads
+  the streets within the chosen distance of the phone, so the map draws them with no network. Its
   limits are OpenFreeMap's terms for one download: at most 3,000 tiles and 50 MB, with at most 4
-  requests at once. So it keeps every zoom up to the highest that fits in 3,000 tiles, and a
-  wider distance keeps less detail; the line under the distance says how far in it reaches. It
-  stops at 50 MB. The phone keeps up to five areas, one keep each. A keep whose center lies within
-  a quarter of a kept area's distance of that area's center replaces it, whatever its own
-  distance; any other adds an area, and with five kept it replaces the oldest. A keep replaces an
-  area only once it ends kept or stopped at 50 MB: a failed or canceled one leaves every area as it
-  was. The line under the distance's estimate says what a keep there does: `a keep here adds an
-  area`, `a keep here replaces the area kept 3 days ago`, or `5 areas kept; a keep here replaces
-  the oldest, kept 12 days ago`. Under REFRESH come the areas' total, `3 of 5 areas kept for
-  offline, 112.4 MB`, and a row for each area, newest first: its age, distance, tiles and size, and
-  how far it lies from the phone, `kept 3 days ago, 50 mi, 2,475 tiles to zoom 13, 31.2 MB, 120 mi
-  away`, or `here` for an area a keep there would replace. The rows are on screen only: no log line
-  says where an area is, and no place name is looked up. A row's REMOVE asks first, and removes
-  that area alone; it takes no tap while a keep waits or runs, and while a removal runs neither
-  REFRESH nor any REMOVE does. The kept streets sit on top of
-  `saved streets`, up to 250 MB more, plus 50 MB while a keep runs, and no tile the map shows
-  evicts them. MapLibre fetches each zoom row by row,
-  lowest zoom first, so a keep stopped at 50 MB holds the lower zooms and only part of the top
-  zoom. MapLibre tries a failed request again on its own, so a keep fails only after 30 s with no
-  progress, whether a request failed or none answered. CLEAR deletes every kept area, and so does
-  turning streets off; CLEAR during a keep cancels it first. Like the territories' keep, it centers
-  on the phone's position, waits up to 2 minutes for one, and asks for the location permission if
-  it has never been asked; CANCEL ends it. Each keep logs two lines under `wartui-map`:
-  `streets keep started: zoom 0-13, 2475 tiles`, then how it ended, with its tiles and bytes. No
-  line names where.
+  requests at once. So it saves every zoom up to the highest that fits in 3,000 tiles, and a wider
+  distance has less detail; the line under the distance says how far in it reaches. It stops at
+  50 MB. CANCEL ends it.
+- **The five areas**: the phone holds up to five offline areas, one for each download. A download
+  whose center lies within a quarter of an area's distance of that area's center replaces it,
+  whatever its own distance. Any other adds an area, and with five saved it replaces the oldest. An
+  area is replaced only once the new download finishes or stops at 50 MB: a failed or canceled one
+  leaves every area as it was. The line under the distance's estimate says what REFRESH would do:
+  `saving here adds an area`, `saving here replaces the area saved 3 days ago`, or `5 areas saved;
+  saving here replaces the oldest, saved 12 days ago`.
+- **What is saved**: under REFRESH come the areas' total, `3 of 5 offline areas saved, 112.4 MB`,
+  and a row for each area, newest first: its age, distance, tiles and size, and how far it lies from
+  the phone, `saved 3 days ago, 50 mi, 2,475 tiles to zoom 13, 31.2 MB, 120 mi away`, or `here` for
+  an area a download there would replace. The rows are on screen only: no log line says where an area
+  is, and no place name is looked up. A row's REMOVE asks first, and removes that area alone. It
+  takes no tap while a download waits or runs, and while a removal runs neither REFRESH nor any
+  REMOVE does. The offline streets sit on top of `saved streets`, up to 250 MB more, plus 50 MB
+  while a download runs, and no tile the map shows evicts them. CLEAR deletes every area, and so does
+  turning streets off; CLEAR during a download cancels it first.
+- **How a download runs**: like the territories', it centers on the phone's position, waits up to 2
+  minutes for one, and asks for the location permission if it has never been asked. MapLibre fetches
+  each zoom row by row, lowest zoom first, so a download stopped at 50 MB holds the lower zooms and
+  only part of the top zoom. MapLibre tries a failed request again on its own, so a download fails
+  only after 30 s with no progress, whether a request failed or none answered. Each logs two lines
+  under `wartui-map`: `streets keep started: zoom 0-13, 2475 tiles`, then how it ended, with its
+  tiles and bytes. No line names where.
 - **The tile path**: the map asks for OpenFreeMap's latest planet tiles by a stable path,
   `planet/latest`, so the saved streets keep drawing offline across OpenFreeMap's weekly builds.
 - **The log**: each request reaching the network logs one line under the tag `wartui-map`,
@@ -578,18 +579,18 @@ the Settings tab's `map` page or under the map's LAYERS.
   files. It is a cache, not a capture: no share, save or upload takes it.
 - **When it asks again**: a territory the phone holds is asked for again once it is older than
   `refresh after`, 30 min to 24 h, 3 h by default, while the map shows it.
-- **Keep for offline**: REFRESH, under `keep for offline` on the `map` page, fetches every tile
+- **Save for offline**: REFRESH, under `save for offline` on the `map` page, fetches every tile
   within the chosen distance of the phone's position not fetched in the last 5 minutes, into the
   same cache the map draws from, so the map draws them with no network. It needs the overlay on
   and a WDGWars key, but not the Map tab on screen. It centers on the phone's location, which the
-  app follows while the `map` page shows keep for offline; the first REFRESH asks for the location
+  app follows while the `map` page shows `save for offline`; the first REFRESH asks for the location
   permission if it has never been asked. With no position yet, it waits up to 2 minutes for one,
   saying why the phone gives none, such as location turned off, and CANCEL ends the wait. Pressed
   again elsewhere, it refreshes around the new position. The street tiles are not part of it: they
-  have a keep of their own ([§ "The map's basemap"](#the-maps-basemap)).
+  have a `save for offline` of their own ([§ "The map's basemap"](#the-maps-basemap)).
   There is no REFRESH for the map's view: its tiles are asked for again as they
   pass `refresh after`.
-- **What it needs**: `INTERNET`, and location for keep for offline's REFRESH.
+- **What it needs**: `INTERNET`, and location for REFRESH under `save for offline`.
 
 What the Map tab draws:
 

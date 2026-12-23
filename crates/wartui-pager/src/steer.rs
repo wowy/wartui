@@ -7,7 +7,7 @@
 //! node whenever the device came back. A settings screen whose apply finds the engine busy stays
 //! open with its edits, as the terminal's does.
 //!
-//! **The `screen`, `territories`, `streets`, `keep radius` and `saved streets` rows go in force
+//! **The `screen`, `territories`, `streets`, `offline radius` and `saved streets` rows go in force
 //! with an apply, saved or not**, as the terminal's rows do. Every apply carries all five, so one
 //! that failed to save is saved by the next. What is in force is `UiState::pager_screen`, which the
 //! loop hands to `crate::awake`, `UiState::pager_territories`, which the next Map reads,
@@ -148,7 +148,7 @@ pub fn steer(ui: &mut UiState, effect: Effect, controls: &Controls, snapshot: &S
 }
 
 /// Open the Pager's own settings from Home, with no capture: `screen`, `territories`, `streets`,
-/// `keep radius` and `saved streets` as in force, `Pager Wi-Fi` as `saved` has it.
+/// `offline radius` and `saved streets` as in force, `Pager Wi-Fi` as `saved` has it.
 pub fn open_own(ui: &mut UiState, saved: &Config) {
     ui.notice = None;
     ui.screen = Screen::Settings {
@@ -164,7 +164,7 @@ pub fn open_own(ui: &mut UiState, saved: &Config) {
 }
 
 /// Save the Pager's own settings opened from Home through `settings`, put `screen`, `territories`,
-/// `streets`, `keep radius` and `saved streets` in force, saved or not, and go back to Home on
+/// `streets`, `offline radius` and `saved streets` in force, saved or not, and go back to Home on
 /// Settings, saying whether they were saved: as done when the save lands, and as a warning when it
 /// does not. Nothing when that screen is not up.
 pub fn save_own(ui: &mut UiState, settings: &Settings) {

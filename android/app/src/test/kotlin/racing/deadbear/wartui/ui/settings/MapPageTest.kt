@@ -251,15 +251,15 @@ class MapPageTest {
             StreetsChoice(KeepRadius.LARGE, "400 km", "to zoom 9, 2,890 tiles, up to 50 MB"),
         )
     private val streetsRunning = KeepProgress(on = 1_200u, of = 2_288u, line = "1,200 of 2,288 tiles, 18.3 MB")
-    private val streetsKept = TextLine("kept 2,288 street tiles to zoom 10 within 160 km", Tone.OK)
-    private val streetsTotal = TextLine("2 of 5 areas kept for offline, 62.4 MB", Tone.HINT)
-    private val streetsNext = TextLine("a keep here adds an area", Tone.HINT)
+    private val streetsKept = TextLine("saved 2,288 street tiles to zoom 10 within 160 km", Tone.OK)
+    private val streetsTotal = TextLine("2 of 5 offline areas saved, 62.4 MB", Tone.HINT)
+    private val streetsNext = TextLine("saving here adds an area", Tone.HINT)
 
     /** Two areas, newest first, in the core's style; no line names a place. */
     private val streetsAreas =
         listOf(
-            StreetsArea(9u, TextLine("kept 3 hours ago, 160 km, 2,288 tiles to zoom 10, 31.2 MB, here", Tone.HINT)),
-            StreetsArea(4u, TextLine("kept 3 days ago, 80 km, 2,310 tiles to zoom 11, 31.2 MB, 190 km away", Tone.HINT)),
+            StreetsArea(9u, TextLine("saved 3 hours ago, 160 km, 2,288 tiles to zoom 10, 31.2 MB, here", Tone.HINT)),
+            StreetsArea(4u, TextLine("saved 3 days ago, 80 km, 2,310 tiles to zoom 11, 31.2 MB, 190 km away", Tone.HINT)),
         )
 
     @Test

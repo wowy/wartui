@@ -43,7 +43,7 @@ pub const NO_EXPORT: &str = "no export";
 /// The notice for a delete that would remove nothing.
 pub const NOTHING_TO_DELETE: &str = "nothing to delete";
 /// The notice for a share of a database whose WAL could not be folded in.
-pub const NOT_FOLDED: &str = "the capture could not be folded into one file";
+pub const NOT_FOLDED: &str = "the capture could not be prepared for sharing";
 /// The notice for a job refused while an export runs.
 pub const EXPORT_RUNNING: &str = "an export is running";
 /// The notice for a job refused while a delete waits for its answer.
@@ -114,14 +114,23 @@ const fn possessive(site: UploadSite) -> &'static str {
 }
 
 /// `line`, one of `site`'s, as it reads under a heading that names the site: without the name it
-/// starts with. Only that one goes, so a site's own words that name it stay whole.
+/// starts with, or the one after `not sent to`. Only that one goes, so a site's own words that
+/// name it stay whole.
 #[must_use]
 pub fn headed(site: UploadSite, line: TextLine) -> TextLine {
     let text = &line.text;
+    if let Some(why) = text.strip_prefix(&not_sent_to(site)) {
+        return TextLine::new(format!("not sent{why}"), line.tone);
+    }
     match text.strip_prefix(possessive(site)).or_else(|| text.strip_prefix(site_name(site))) {
         Some(rest) => TextLine::new(rest.trim_start_matches([':', ' ']), line.tone),
         None => line,
     }
+}
+
+/// How a line starts that names the site after saying nothing went to it: `not sent to WDGWars`.
+fn not_sent_to(site: UploadSite) -> String {
+    format!("not sent to {}", site_name(site))
 }
 
 /// What a site called an upload it queued, `jobs` as `UploadRecord` joins them: `job 42` or
@@ -380,7 +389,9 @@ pub fn site_error(site: UploadSite, error: &SiteError) -> String {
         SiteError::Unsent { .. } | SiteError::Unreached { .. } => {
             format!("{label} could not be reached: check the phone's connection")
         }
-        SiteError::LoginRequired { .. } => format!("{label} wants a login, not the key"),
+        SiteError::LoginRequired { .. } => {
+            format!("{label} did not accept the key and asked for a login")
+        }
         SiteError::Redirected { location } => {
             format!("{label} redirected to {}", location.as_deref().unwrap_or("nowhere"))
         }
@@ -417,7 +428,7 @@ pub fn site_error(site: UploadSite, error: &SiteError) -> String {
 pub fn send_error(site: UploadSite, error: &SendError) -> String {
     let label = site_name(site);
     match error {
-        SendError::NoConsent => format!("{label} not sent: the yes was for another upload"),
+        SendError::NoConsent => format!("{}: you confirmed a different upload", not_sent_to(site)),
         SendError::Capture(_) => format!("{label} not sent: {CAPTURE_UNOPENED}"),
         SendError::Site(error) => site_error(site, error),
     }

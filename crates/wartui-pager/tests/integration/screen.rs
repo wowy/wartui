@@ -1423,7 +1423,7 @@ fn wrapped(text: &str) -> Vec<String> {
 fn warnings(summary: &Summary) -> Vec<String> {
     let mut said: Vec<String> = summary.reason.map(wording::capture_stopped).into_iter().collect();
     if summary.failed {
-        said.push("a session task panicked: the capture may not have closed out".to_owned());
+        said.push("the capture may not have saved completely".to_owned());
     }
     said.extend(summary.left.clone());
     said.extend(summary.held.iter().map(|path| wording::held_port(path)));
@@ -2254,7 +2254,7 @@ fn screen_shows_saved_streets_row_under_keep_radius_row_when_it_holds_each_value
     for (size, value) in PagerSavedStreets::ALL.into_iter().zip(values) {
         let ui = UiState::at(own_settings_sized(size, PagerWifiMode::Off, 4));
         let shown = texts(&screen::draw(&ui, None, &fonts())).join("\n");
-        let expected = format!("keep radius\n  80 km (50 mi)\n>\nsaved streets\n< {value} >");
+        let expected = format!("offline radius\n  80 km (50 mi)\n>\nsaved streets\n< {value} >");
         assert!(shown.contains(&expected) && shown.contains("5 of 7"), "{shown}");
         // The note under the rows still shows, so the rows fit without scrolling.
         assert!(shown.contains(wording::DEVICE_SETTINGS_ELSEWHERE), "{shown}");

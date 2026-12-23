@@ -1016,7 +1016,7 @@ fn view_lists_no_link_fault_when_link_is_up_or_no_reason_is_held() {
 
 #[test]
 fn view_notes_usb_taking_bridge_and_not_fault_when_usb_takes_it() {
-    for reason in [Some("the USB host took the device"), None] {
+    for reason in [Some("the device is in use over USB"), None] {
         let view = down(reason, Some(DisconnectCause::UsbTookBridge));
         assert_eq!(view.notes, [Note::UsbHoldsBridge], "{reason:?}");
         assert!(view.faults.is_empty(), "{:?}", view.faults);

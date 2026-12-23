@@ -1315,7 +1315,7 @@ mod tests {
             assert_eq!(problem.line.text, wording::NOT_ANSWERING);
             assert_eq!(problem.remedy, Remedy::Wait);
             let detail = texts(&problem.detail);
-            assert_eq!(detail, ["a USB host may hold it: it answers 15 s after USB goes quiet"]);
+            assert_eq!(detail, ["it may be in use over USB: it answers 15 s after USB stops"]);
         }
     }
 

@@ -158,7 +158,7 @@
 //! camera nor a region reaches a log: every intent is logged at `debug`, and `MapCamera`'s `Debug`
 //! prints the zoom alone, as `MapPoint`'s and `MapBounds`' print no coordinate.
 //!
-//! **KEEP FOR OFFLINE shares the territory slot** with a view's jobs: a keep waits for a view's
+//! **SAVE FOR OFFLINE shares the territory slot** with a view's jobs: a keep waits for a view's
 //! fetch to end, and the view's plan waits for the keep. Its job plans the circle around `here`
 //! once and fetches its regions in turn on the blocking pool, saying how many it plans and when
 //! each commits, so the progress and the revision move with each commit. Each fetch passes the
@@ -882,7 +882,7 @@ enum UpdateTask {
 struct MapShown {
     /// The map is on screen.
     visible: bool,
-    /// The keep-for-offline box is on screen.
+    /// The save-for-offline box is on screen.
     keep_shown: bool,
     /// The streets' keep is on screen.
     streets_keep_shown: bool,

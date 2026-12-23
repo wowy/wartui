@@ -2,7 +2,7 @@ package racing.deadbear.wartui.platform.permissions
 
 /**
  * Asks for location once an operator's action needs it: Start, Start without a fix, opening the
- * Map tab, keep for offline's REFRESH, or FIND DEVICES, a tap on a device and a retry over
+ * Map tab, save for offline's REFRESH, or FIND DEVICES, a tap on a device and a retry over
  * Bluetooth, since Android gives a search for the device no results without it. One per process.
  * USB and Simulate ask nothing, since neither searches. A message says why first, as for every
  * permission Wartui asks ([PermissionPrompter]).

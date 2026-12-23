@@ -1,4 +1,4 @@
-//! Keep for offline: the streets and the WDGWars territories around the map's center, fetched
+//! Save for offline: the streets and the WDGWars territories around the map's center, fetched
 //! before a drive, since the Pager rarely has a network on one.
 //!
 //! [`Run`] is pure: the loop holds it, runs the jobs it returns on blocking threads
@@ -232,7 +232,7 @@ impl Survey {
     }
 }
 
-/// One kept area, as the Keep page and the Kept areas page word it. Its `Debug` prints no center.
+/// One kept area, as the Keep page and the Saved areas page word it. Its `Debug` prints no center.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct AreaNow {
     /// Its id (`crate::streets::kept`).

@@ -299,20 +299,21 @@ fn step_line(step: &PairStep, window: &Window) -> Option<String> {
         PairStep::Removing(found) => {
             format!("removing this PC's pairing with {}, as --fresh asks", found.label())
         }
-        PairStep::NoneHeld(found) => format!("this PC holds no pairing with {}", found.label()),
+        PairStep::NoneHeld(found) => format!("this PC has no pairing with {}", found.label()),
         PairStep::Checking(found) => format!(
-            "this PC is paired with {} already; checking the device keeps it",
+            "this PC is paired with {} already; checking that the device still has it",
             found.label()
         ),
         // Only a window opened over USB leaves a USB host's silence to wait out.
         PairStep::Waiting if matches!(window, Window::Opened { .. }) => format!(
-            "waiting for the device to serve this PC, up to {HOST_SILENCE_SECS} s after its USB \
-             link went quiet"
+            "waiting for the device to serve this PC, up to {HOST_SILENCE_SECS} s after USB \
+             stops"
         ),
         PairStep::Waiting => return None,
         PairStep::Fault(message) => fault_line(message),
         PairStep::Forgotten => {
-            "the device holds no bond for this PC; removing it and pairing again".to_owned()
+            "the device has no pairing with this PC; removing this PC's and pairing again"
+                .to_owned()
         }
         PairStep::Pairing(found) => format!("pairing with {}", found.label()),
         PairStep::NotReached(found) => {
@@ -420,8 +421,8 @@ fn unserved(found: &Advertiser, dropped: bool) -> String {
         ""
     };
     format!(
-        "{} did not serve this PC over Bluetooth{dropped}. A USB host may hold the device: \
-         it serves this PC {HOST_SILENCE_SECS} s after its USB link goes quiet. Nothing was \
+        "{} did not serve this PC over Bluetooth{dropped}. It may be in use over USB: it \
+         serves this PC {HOST_SILENCE_SECS} s after USB stops. Nothing was \
          removed; run `wartui bluetooth pair` again.\n{}",
         found.label(),
         fresh_hint(found.octets)
@@ -482,7 +483,7 @@ mod linux {
             Err(error) => return not_forgotten(&name, &error, ""),
         };
         if devices.is_empty() {
-            return println!("this PC held no pairing with {name}");
+            return println!("this PC had no pairing with {name}");
         }
         for device in devices {
             match blocking(move || bluez::remove(&device)).await {
@@ -763,15 +764,16 @@ mod tests {
                 PairStep::Removing(device()),
                 "removing this PC's pairing with wartui 44:C0, as --fresh asks",
             ),
-            (PairStep::NoneHeld(device()), "this PC holds no pairing with wartui 44:C0"),
+            (PairStep::NoneHeld(device()), "this PC has no pairing with wartui 44:C0"),
             (
                 PairStep::Checking(device()),
-                "this PC is paired with wartui 44:C0 already; checking the device keeps it",
+                "this PC is paired with wartui 44:C0 already; checking that the device still has \
+                 it",
             ),
             (PairStep::Fault("updating".to_owned()), "fault      updating"),
             (
                 PairStep::Forgotten,
-                "the device holds no bond for this PC; removing it and pairing again",
+                "the device has no pairing with this PC; removing this PC's and pairing again",
             ),
             (PairStep::Pairing(device()), "pairing with wartui 44:C0"),
             (PairStep::Pairing(found(None)), "pairing with device 44:C0"),
@@ -786,9 +788,7 @@ mod tests {
     fn bluetooth_pair_says_it_waits_on_the_device_only_when_usb_opened_the_window() {
         assert_eq!(
             step_line(&PairStep::Waiting, &opened(0)).as_deref(),
-            Some(
-                "waiting for the device to serve this PC, up to 15 s after its USB link went quiet"
-            )
+            Some("waiting for the device to serve this PC, up to 15 s after USB stops")
         );
         for window in unopened() {
             assert_eq!(step_line(&PairStep::Waiting, &window), None, "{window:?}");
@@ -945,8 +945,8 @@ mod tests {
             let failure = PairFailure::Unserved { found: found(Some("wartui 44:C0")), dropped };
             printed(failure, &Window::NotOnUsb)
         };
-        let rest = "A USB host may hold the device: it serves this PC 15 s after its USB link goes \
-                    quiet. Nothing was removed; run `wartui bluetooth pair` again.";
+        let rest = "It may be in use over USB: it serves this PC 15 s after USB stops. \
+                    Nothing was removed; run `wartui bluetooth pair` again.";
         assert_eq!(
             unserved(false),
             format!("wartui 44:C0 did not serve this PC over Bluetooth. {rest}\n{FRESH_HINT}")

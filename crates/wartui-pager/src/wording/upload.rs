@@ -425,7 +425,9 @@ pub fn site_error(site: UploadSite, error: &SiteError) -> String {
         SiteError::Unsent { .. } | SiteError::Unreached { .. } => {
             format!("{label} could not be reached: check the Pager's connection")
         }
-        SiteError::LoginRequired { .. } => format!("{label} wants a login, not the key"),
+        SiteError::LoginRequired { .. } => {
+            format!("{label} did not accept the key and asked for a login")
+        }
         SiteError::Redirected { location } => {
             format!("{label} redirected to {}", location.as_deref().unwrap_or("nowhere"))
         }
@@ -462,7 +464,7 @@ pub fn site_error(site: UploadSite, error: &SiteError) -> String {
 pub fn send_error(site: UploadSite, error: &SendError) -> String {
     let label = site_name(site);
     match error {
-        SendError::NoConsent => format!("{label} not sent: the yes was for another upload"),
+        SendError::NoConsent => format!("not sent to {label}: you confirmed a different upload"),
         SendError::Capture(_) => format!("{label} not sent: {CAPTURE_UNOPENED}"),
         SendError::Site(error) => site_error(site, error),
     }
@@ -899,7 +901,7 @@ mod tests {
             (
                 W,
                 SiteError::LoginRequired { location: "/login/".into() },
-                "WDGWars wants a login, not the key",
+                "WDGWars did not accept the key and asked for a login",
             ),
             (W, SiteError::Redirected { location: reason("/else") }, "WDGWars redirected to /else"),
             (G, SiteError::Redirected { location: None }, "WiGLE redirected to nowhere"),
@@ -943,7 +945,7 @@ mod tests {
     fn upload_words_word_each_send_error_when_part_was_not_queued() {
         assert_eq!(
             send_error(W, &SendError::NoConsent),
-            "WDGWars not sent: the yes was for another upload"
+            "not sent to WDGWars: you confirmed a different upload"
         );
         let capture = SendError::Capture(StoreError::ReadOnly(PathBuf::from("/tmp/a.db")));
         assert_eq!(send_error(G, &capture), "WiGLE not sent: the capture could not be opened");

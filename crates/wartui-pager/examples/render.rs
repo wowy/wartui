@@ -722,7 +722,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         write_png(&path, &pager.frame())?;
         println!("{}", path.display());
     }
-    // Keep for offline: its page idle, running, ended, and with nothing to keep, then the Map's
+    // Save for offline: its page idle, running, ended, and with nothing to keep, then the Map's
     // line while a keep runs and once it ends.
     let keep_page = |survey| {
         let map = live(12, &[]);
@@ -803,7 +803,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         keep::Survey { areas: three.clone(), fetch: Some(12), unkept: Some(412), ..survey.clone() };
     let oldest = keep::Survey { areas: five.clone(), ..survey.clone() };
     let no_room = keep::Survey { free: Some(280_400_000), ..survey.clone() };
-    // Kept areas: reading, none, three, five scrolled to the last, a removal's confirm, and a keep
+    // Saved areas: reading, none, three, five scrolled to the last, a removal's confirm, and a keep
     // running.
     let areas_page = |list: Option<Vec<keep::AreaNow>>, cursor: usize, confirming: bool| {
         let areas = list.clone().unwrap_or_default();

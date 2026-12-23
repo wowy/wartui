@@ -308,7 +308,7 @@ impl LinkEvent {
 
 /// The reason a [`DisconnectCause::UsbTookBridge`] link down gives the operator. The P4's own
 /// notice, [`wartui_proto::link::USB_TOOK_BRIDGE`], is a firmware string the transport matches.
-pub const USB_TOOK_DEVICE: &str = "the USB host took the device";
+pub const USB_TOOK_DEVICE: &str = "the device is in use over USB";
 
 /// Why a link is down, as far as the transport can tell. Only the Bluetooth transport names a
 /// cause other than [`DisconnectCause::Other`].
