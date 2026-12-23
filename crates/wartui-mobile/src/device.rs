@@ -59,7 +59,6 @@ use wartui_app::view::{
 use wartui_bridge::DisconnectCause;
 use wartui_bridge::pipe::{RadioError, RadioErrorKind};
 use wartui_core::ota::{Failure, Outcome};
-use wartui_proto::bonds::MAX_BONDS;
 use wartui_proto::bus::{Slot, Version};
 use wartui_proto::link::{BRIDGE_VERSION, End, Standing};
 use wartui_proto::mac::{self, Mac};
@@ -289,10 +288,9 @@ pub struct BridgeCard {
     pub fan: Option<TextLine>,
     /// The SD card: `SD 29.7 GB, 29.6 GB free`.
     pub sd: Option<TextLine>,
-    /// Bonds the device holds.
-    pub bonds: u8,
-    /// Bonds it keeps at most; a new one past them evicts the oldest.
-    pub bonds_max: u8,
+    /// The bonds the device holds, of the most it keeps: `bonds 2 of 4`. A new one past the most
+    /// evicts the oldest. `bonds unknown` before the first status or with the link down.
+    pub bonds: TextLine,
     /// Whether a phone that holds no bond may pair, counted down each second.
     pub pairing: PairingShown,
     /// Why `OpenPairing` is locked, when it is: `link down`, `an update is running`, `open until a
@@ -760,8 +758,10 @@ fn card(
             .map(|c| TextLine::new(wording::temperature(c, units), Tone::Text)),
         fan: view.fan.map(|fan| TextLine::new(wording::fan(fan), Tone::Text)),
         sd: wording::sd(&view.settings.sd).map(|sd| TextLine::new(sd, Tone::Text)),
-        bonds: status.map_or(0, |status| status.bonds),
-        bonds_max: u8::try_from(MAX_BONDS).unwrap_or(u8::MAX),
+        bonds: status.map_or_else(
+            || TextLine::new(wording::BONDS_UNKNOWN, Tone::Hint),
+            |status| TextLine::new(wording::bonds(status.bonds), Tone::Text),
+        ),
         pairing,
         pairing_lock,
         pairing_offered,
@@ -1173,7 +1173,31 @@ mod tests {
         assert_eq!(card.link.text, "bluetooth");
         assert_eq!(card.firmware.text, "firmware 0.7.0");
         assert_eq!(card.uptime.text, "up 2 h 14 min");
-        assert_eq!((card.bonds, card.bonds_max), (1, 4));
+        assert_eq!(card.bonds, TextLine::new("bonds 1 of 4", Tone::Text));
+    }
+
+    #[test]
+    fn device_card_says_bonds_unknown_when_link_is_down() {
+        let view = dropped(DisconnectCause::Other);
+        let card = shown(Stage::Idle, &view, None).bridge.expect("a device card");
+        assert_eq!(card.bonds, TextLine::new("bonds unknown", Tone::Hint));
+    }
+
+    #[test]
+    fn device_card_says_bonds_unknown_when_no_status_has_come() {
+        let mut snapshot = snapshot(NodeBoard::Carrier14, &[]);
+        snapshot.bridge_status = None;
+        let card = shown(Stage::Idle, &view(&snapshot), None).bridge.expect("a device card");
+        assert_eq!(card.bonds, TextLine::new("bonds unknown", Tone::Hint));
+    }
+
+    #[test]
+    fn device_card_counts_no_bonds_when_status_reads_none() {
+        let mut snapshot = snapshot(NodeBoard::Carrier14, &[]);
+        let status = snapshot.bridge_status.as_mut().expect("a status");
+        status.bluetooth.bonds = 0;
+        let card = shown(Stage::Idle, &view(&snapshot), None).bridge.expect("a device card");
+        assert_eq!(card.bonds, TextLine::new("bonds 0 of 4", Tone::Text));
     }
 
     /// `DEVICE` announced, its link down as `cause` says, and rows lost beside it.

@@ -723,10 +723,9 @@ pub struct BridgeCard {
     pub fan: Option<TextLine>,
     /// The SD card: `SD 29.7 GB, 29.6 GB free`.
     pub sd: Option<TextLine>,
-    /// Bonds the device holds.
-    pub bonds: u8,
-    /// Bonds it keeps at most; a new one past them evicts the oldest.
-    pub bonds_max: u8,
+    /// The bonds the device holds, of the most it keeps: `bonds 2 of 4`. A new one past the most
+    /// evicts the oldest. `bonds unknown` before the first status or with the link down.
+    pub bonds: TextLine,
     /// Whether a phone that holds no bond may pair, counted down each second.
     pub pairing: PairingShown,
     /// Why `OpenPairing` is locked, when it is: `link down`, `an update is running`, `open until a

@@ -95,7 +95,6 @@
     <string name="device_try_again_in">TRY AGAIN IN %1$d s</string>
     <string name="device_bluetooth_settings">BLUETOOTH SETTINGS</string>
     <!-- The connected device and its nodes. -->
-    <string name="device_bonds">bonds %1$d of %2$d</string>
     <!-- The gear on the device's card, as a screen reader names it, and the page it opens: its settings box and its pairing box. -->
     <string name="device_settings">device settings</string>
     <string name="device_settings_title">device settings</string>

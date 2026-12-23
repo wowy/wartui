@@ -39,6 +39,7 @@ use wartui_core::position::PositionSource;
 use wartui_core::record::{SourceKind, SourceRadio};
 use wartui_core::source::SourceState;
 use wartui_core::space::{RESERVE, whole_mib};
+use wartui_proto::bonds::MAX_BONDS;
 use wartui_proto::bus::Version;
 use wartui_proto::link::{
     BRIDGE_VERSION, End, HOST_SILENCE_SECS, PAIR_WINDOW_SECS, PowerOutcome, SdState, Standing,
@@ -1098,6 +1099,15 @@ pub fn uptime(ms: u32) -> String {
 
 /// The uptime line before the device's first `Status`, or with the link down.
 pub const UPTIME_UNKNOWN: &str = "uptime unknown";
+
+/// The bonds the device holds, of the most it keeps: `bonds 2 of 4`.
+#[must_use]
+pub fn bonds(held: u8) -> String {
+    format!("bonds {held} of {MAX_BONDS}")
+}
+
+/// The bonds line before the device's first `Status`, or with the link down.
+pub const BONDS_UNKNOWN: &str = "bonds unknown";
 
 /// A die temperature: `47 °C`, `117 °F`.
 #[must_use]

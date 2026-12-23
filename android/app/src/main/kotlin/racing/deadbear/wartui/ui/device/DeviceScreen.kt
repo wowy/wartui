@@ -532,10 +532,7 @@ private fun DeviceCard(
                 Lines(card.firmware, card.uptime)
                 Lines(card.temperature, card.fan)
                 card.sd?.let { StatusLine(it) }
-                StatusLine(
-                    stringResource(R.string.device_bonds, card.bonds.toInt(), card.bondsMax.toInt()),
-                    KitTone.Text,
-                )
+                StatusLine(card.bonds)
             }
             offer?.let { UpdateOffered(it, onUpdate) }
         }
@@ -757,13 +754,24 @@ private val SampleCard =
         temperature = line("41 °C"),
         fan = line("fan 40%, 3,200 rpm"),
         sd = line("SD 29.7 GB, 29.6 GB free"),
-        bonds = 2u,
-        bondsMax = 4u,
+        bonds = line("bonds 2 of 4"),
         pairing = PairingShown.Closed,
         pairingLock = null,
         pairingOffered = true,
         forgetLock = null,
         forgetConfirm = emptyList(),
+    )
+
+/** [SampleCard] with the link down, which leaves the core no status to word. */
+private val SampleLinkDownCard =
+    SampleCard.copy(
+        link = line("reconnecting", CoreTone.WARNING),
+        uptime = line("uptime unknown", CoreTone.HINT),
+        temperature = null,
+        fan = null,
+        sd = null,
+        bonds = line("bonds unknown", CoreTone.HINT),
+        pairingLock = line("link down", CoreTone.HINT),
     )
 
 private fun sampleNode(
@@ -1115,15 +1123,7 @@ private fun DeviceConnectedReceiverPreview() {
 @Preview(widthDp = 411, heightDp = 860)
 @Composable
 private fun DeviceConnectedLinkDownPreview() {
-    DevicePreview(
-        SampleConnected.copy(
-            card =
-                SampleCard.copy(
-                    link = line("reconnecting", CoreTone.WARNING),
-                    pairingLock = line("link down", CoreTone.HINT),
-                ),
-        ),
-    )
+    DevicePreview(SampleConnected.copy(card = SampleLinkDownCard))
 }
 
 @Preview(widthDp = 411, heightDp = 860)
@@ -1131,11 +1131,7 @@ private fun DeviceConnectedLinkDownPreview() {
 private fun DeviceConnectedUsbFailedPreview() {
     DevicePreview(
         SampleConnected.copy(
-            card =
-                SampleCard.copy(
-                    link = line("reconnecting", CoreTone.WARNING),
-                    pairingLock = line("link down", CoreTone.HINT),
-                ),
+            card = SampleLinkDownCard,
             usb = UsbRow.Failed(UsbFailure.CouldNotOpen, detail = null),
         ),
     )
