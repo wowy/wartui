@@ -39,6 +39,8 @@ pub struct Forgetting {
     deaf: Arc<AtomicBool>,
     /// The device dropped the phone's pairing: every connect meets the stale one.
     peer_forgot: AtomicBool,
+    /// Whether each connect asked for might pair, in order.
+    connects: Mutex<Vec<bool>>,
 }
 
 impl Forgetting {
@@ -56,6 +58,7 @@ impl Forgetting {
             subscriptions_fail: Mutex::new(None),
             deaf: Arc::new(AtomicBool::new(false)),
             peer_forgot: AtomicBool::new(false),
+            connects: Mutex::new(Vec::new()),
         })
     }
 
@@ -97,6 +100,11 @@ impl Forgetting {
     pub fn fail_subscriptions(&self, error: RadioError) {
         *self.subscriptions_fail.lock().unwrap_or_else(PoisonError::into_inner) = Some(error);
     }
+
+    /// Whether each connect asked for so far might pair, in order.
+    pub fn connects(&self) -> Vec<bool> {
+        self.connects.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
 }
 
 impl Radio for Forgetting {
@@ -130,6 +138,7 @@ impl Radio for Forgetting {
         may_pair: bool,
     ) -> BoxFuture<'a, Result<Connected, RadioError>> {
         async move {
+            self.connects.lock().unwrap_or_else(PoisonError::into_inner).push(may_pair);
             if self.peer_forgot.load(Ordering::SeqCst) {
                 let stale = "the peer removed its pairing information";
                 return Err(RadioError::new(RadioErrorKind::PeerForgotBond, stale));

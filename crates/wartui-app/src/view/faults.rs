@@ -222,6 +222,9 @@ pub enum LinkFaultKind {
     /// This host's OS holds no bond for the bridge, so the link ended rather than let it pair. The
     /// operator's Connect pairs again.
     NoBond,
+    /// The operator declined the OS's pairing request or left it unanswered, so the link ended
+    /// rather than raise it again. The operator's Connect does.
+    PairingNotAccepted,
     /// The search heard no bridge it could use.
     NotAdvertising,
     /// The search heard several bridges and none was named.
@@ -395,6 +398,9 @@ fn link(snapshot: &Snapshot, notes: &mut Vec<Note>, faults: &mut Vec<Fault>) {
         Some(DisconnectCause::LocationOff) => faults.extend(fault(LinkFaultKind::LocationOff)),
         Some(DisconnectCause::StaleBond) => faults.extend(fault(LinkFaultKind::StaleBond)),
         Some(DisconnectCause::NoBond) => faults.extend(fault(LinkFaultKind::NoBond)),
+        Some(DisconnectCause::PairingNotAccepted) => {
+            faults.extend(fault(LinkFaultKind::PairingNotAccepted));
+        }
         Some(DisconnectCause::NotAdvertising) => {
             faults.extend(fault(LinkFaultKind::NotAdvertising));
         }

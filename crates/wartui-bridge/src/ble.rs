@@ -108,7 +108,8 @@
 //!   - The adapter's [`RadioErrorKind::PairingFailed`]: the OS began pairing on a link to a peer
 //!     it held no bond for, and the link ended with no bond made. The C6 drops a central that
 //!     pairs outside the window within a second, too soon for the timing, and a link lost to range
-//!     mid-pairing ends the same way.
+//!     mid-pairing ends the same way. One that ends a subscription whose wait was announced is no
+//!     refusal (§ "Waiting on the OS's pairing").
 //!
 //!   `wartui bluetooth pair` acts only on [`DisconnectCause::NotBonded`]. An adapter's
 //!   `PairingFailed` is worded as the timing is, whichever call ended the try, and its words go to
@@ -154,11 +155,23 @@
 //! [`DisconnectCause::AwaitingReady`]. The host's deadline starts after the C6's, so a dialog left
 //! unanswered ends with the C6's drop. CoreBluetooth then fails the subscription with an ATT
 //! authentication or encryption error, which reads as [`DisconnectCause::NotBonded`] (D0:1C,
-//! 2026-11-20). Only a try that may pair waits so ([`awaits_pairing`]). Any other keeps
-//! [`CONNECT_WITHIN`] and sends no notice: a settled run, which heard a `Ready` from this bridge
-//! and so is bonded, and a run the library started by itself (§ "Only the operator's Connect
-//! pairs"). A run rescanning after a macOS timeout waits on pairing as an unsettled one does,
-//! because the timeout's text told the operator to pair again.
+//! 2026-11-20).
+//!
+//! A pairing request the operator did not accept reaches the driver in two shapes, and both report
+//! [`DisconnectCause::PairingNotAccepted`]:
+//!
+//! - **Declined.** Android leaves the link up and never answers the subscription, so the adapter
+//!   fails it as [`RadioErrorKind::PairingNotAccepted`].
+//! - **Lapsed.** Nobody answered, and the C6's deadline ended the link. Android's adapter reports
+//!   [`RadioErrorKind::PairingFailed`], as it does for the C6's refusal outside its window. The
+//!   refusal comes within a second, so one that ends the subscription after the wait was announced
+//!   is a lapse. Range lost while the request waits reads as one too.
+//!
+//! Only a try that may pair waits so ([`awaits_pairing`]). Any other keeps [`CONNECT_WITHIN`] and
+//! sends no notice: a settled run, which heard a `Ready` from this bridge and so is bonded, and a
+//! run the library started by itself (§ "Only the operator's Connect pairs"). A run rescanning
+//! after a macOS timeout waits on pairing as an unsettled one does, because the timeout's text told
+//! the operator to pair again.
 //!
 //! **Only the operator's Connect pairs.** An operator who removes the pairing in the OS's settings
 //! did so on purpose, and on an OS that pairs on connect, a connect to a peer it holds no bond for
@@ -166,7 +179,8 @@
 //! itself ([`BleTransport::may_pair`]), asks the radio not to pair ([`may_pair`]). An adapter that
 //! can tell then fails the connect as [`RadioErrorKind::NoBond`], and the run ends with
 //! [`DisconnectCause::NoBond`] rather than retry, since only a new transport from the operator's
-//! Connect may pair.
+//! Connect may pair. A pairing request the operator did not accept ends the run too, with
+//! [`DisconnectCause::PairingNotAccepted`]: a retry would raise the request again.
 //!
 //! **Causes a front end acts on.** A phone asks the operator to turn Bluetooth on, to grant the
 //! app's permission, to allow or turn on location, to forget a stale bond or to name a bridge, so
@@ -196,7 +210,8 @@
 //!
 //! Each cause is retried as [`DisconnectCause::Other`] is, since the operator's remedy needs no
 //! restart, and the unbonded-drop timing reclassifies only an `Other`. [`DisconnectCause::NoBond`]
-//! is the exception: its remedy is the operator's Connect, a new run, so it ends this one.
+//! and [`DisconnectCause::PairingNotAccepted`] are the exceptions: the remedy of each is the
+//! operator's Connect, a new run, so it ends this one.
 //!
 //! **What reaches the operator.** A reason is a line from [`reasons`](crate::reasons), by the
 //! call that failed, never the stack's words ([`RadioError::text`]): an Android GATT status,
@@ -222,8 +237,9 @@
 //! **Reconnecting.** Like `serial::supervise`: a failure that repeats is one warning, and a
 //! connection that announced a bridge settles the run on that bridge. A P4 reboot resets its C6
 //! and drops the link, which is an ordinary reconnect. A reconnect never pairs, so one that finds
-//! this host's bond gone ends the run with [`DisconnectCause::NoBond`] (§ "Only the operator's
-//! Connect pairs").
+//! this host's bond gone ends the run with [`DisconnectCause::NoBond`], and a pairing request the
+//! operator did not accept ends it with [`DisconnectCause::PairingNotAccepted`] (§ "Only the
+//! operator's Connect pairs").
 //!
 //! A failure waits the transport's reconnect delay, doubling to [`MAX_RETRY_DELAY`] while failures
 //! repeat. A try the bridge may have refused for want of a bond, [`DisconnectCause::NotBonded`] or
@@ -856,7 +872,8 @@ enum EndedOn<'a> {
 /// The cause a try that ended on `ended` reports: the one place a cause is named for a failure
 /// (§ "Causes a front end acts on"). [`RadioErrorKind::NotBonded`] is [`refusal`]'s only where the
 /// C6 answers. [`DisconnectCause::MaybeNotBonded`] is [`RadioErrorKind::PairingFailed`]'s here, and
-/// the drop's timing in `connect`, which words both ([`reworded`]).
+/// the drop's timing in `connect`, which words both ([`reworded`]). A `PairingFailed` that is a
+/// lapsed pairing request reaches here as [`RadioErrorKind::PairingNotAccepted`] ([`subscribe`]).
 const fn cause_of(ended: EndedOn<'_>) -> DisconnectCause {
     match ended {
         EndedOn::Radio(RadioErrorKind::PoweredOff) => DisconnectCause::RadioOff,
@@ -866,6 +883,7 @@ const fn cause_of(ended: EndedOn<'_>) -> DisconnectCause {
         EndedOn::Radio(RadioErrorKind::PeerForgotBond) => DisconnectCause::StaleBond,
         EndedOn::Radio(RadioErrorKind::NoBond) => DisconnectCause::NoBond,
         EndedOn::Radio(RadioErrorKind::PairingFailed) => DisconnectCause::MaybeNotBonded,
+        EndedOn::Radio(RadioErrorKind::PairingNotAccepted) => DisconnectCause::PairingNotAccepted,
         EndedOn::Radio(
             RadioErrorKind::NoAdapter
             | RadioErrorKind::NotBonded
@@ -885,6 +903,7 @@ const fn cause_of(ended: EndedOn<'_>) -> DisconnectCause {
             RadioErrorKind::LocationOff => DisconnectCause::LocationOff,
             RadioErrorKind::PeerForgotBond => DisconnectCause::StaleBond,
             RadioErrorKind::NoBond => DisconnectCause::NoBond,
+            RadioErrorKind::PairingNotAccepted => DisconnectCause::PairingNotAccepted,
             RadioErrorKind::NoAdapter
             | RadioErrorKind::NotBonded
             | RadioErrorKind::Disconnected
@@ -946,7 +965,8 @@ impl Failure {
             | RadioErrorKind::LocationRefused
             | RadioErrorKind::LocationOff
             | RadioErrorKind::PeerForgotBond
-            | RadioErrorKind::NoBond => reasons::radio_failed(error.kind).to_owned(),
+            | RadioErrorKind::NoBond
+            | RadioErrorKind::PairingNotAccepted => reasons::radio_failed(error.kind).to_owned(),
             RadioErrorKind::NoAdapter
             | RadioErrorKind::NotBonded
             | RadioErrorKind::Disconnected
@@ -1060,6 +1080,7 @@ const fn yields_to_location(cause: DisconnectCause) -> bool {
         | DisconnectCause::NotAuthorized
         | DisconnectCause::StaleBond
         | DisconnectCause::NoBond
+        | DisconnectCause::PairingNotAccepted
         | DisconnectCause::NotAdvertising
         | DisconnectCause::SeveralAdvertising => false,
     }
@@ -1121,6 +1142,7 @@ impl Backoff {
             | DisconnectCause::NotAuthorized
             | DisconnectCause::StaleBond
             | DisconnectCause::NoBond
+            | DisconnectCause::PairingNotAccepted
             | DisconnectCause::NotAdvertising
             | DisconnectCause::SeveralAdvertising => {
                 self.refused = None;
@@ -1149,10 +1171,15 @@ async fn supervise(transport: BleTransport, mut plumbing: LinkPlumbing) {
         let end = attempt(&transport, &mut plumbing, &mut course, unreported);
         let (reason, cause, said) = match end.await {
             End::HandleDropped => return,
-            End::Over { reason, cause: DisconnectCause::NoBond, said, .. } => {
-                // Only a new transport from the operator's Connect may pair, so the run ends here
-                // (§ "Only the operator's Connect pairs").
-                let cause = DisconnectCause::NoBond;
+            End::Over {
+                reason,
+                cause: cause @ (DisconnectCause::NoBond | DisconnectCause::PairingNotAccepted),
+                said,
+                ..
+            } => {
+                // Only a new transport from the operator's Connect may pair, or raise again a
+                // request they did not accept, so the run ends here (§ "Only the operator's
+                // Connect pairs").
                 tracing::warn!(
                     reason = %reason,
                     cause = ?cause,
@@ -1684,8 +1711,10 @@ async fn discover(
 /// on the connection and the subscription is unanswered [`PAIRING_NOTICE_AFTER`] in, one
 /// [`DisconnectCause::AwaitingPairing`] goes to `events`, worded for macOS when `macos`, and the
 /// wait goes on. It is logged at info only while the failure is `unreported`. A subscription that
-/// sent that notice and then succeeds sends one [`DisconnectCause::AwaitingReady`]. The C6's
-/// refusal for want of a bond is [`refusal`]'s.
+/// sent that notice and then succeeds sends one [`DisconnectCause::AwaitingReady`]. One that sent
+/// it and then fails as [`RadioErrorKind::PairingFailed`] is a request nobody accepted, not a
+/// refusal, and fails as [`RadioErrorKind::PairingNotAccepted`] (§ "Waiting on the OS's pairing").
+/// The C6's refusal for want of a bond is [`refusal`]'s.
 async fn subscribe<T>(
     subscribing: impl Future<Output = Result<T, RadioError>>,
     (label, unreported): (&str, bool),
@@ -1736,7 +1765,12 @@ async fn subscribe<T>(
             Ok(subscribed)
         }
         Ok(Err(e)) if e.kind == RadioErrorKind::NotBonded => Err(refusal(label, e.text)),
-        Ok(Err(e)) => Err(Failure::radio(reasons::dropped_before_answer(label), e)),
+        Ok(Err(mut e)) => {
+            if sent && e.kind == RadioErrorKind::PairingFailed {
+                e.kind = RadioErrorKind::PairingNotAccepted;
+            }
+            Err(Failure::radio(reasons::dropped_before_answer(label), e))
+        }
         Err(_) => Err(Failure::other(reasons::did_not_answer(label))),
     }
 }

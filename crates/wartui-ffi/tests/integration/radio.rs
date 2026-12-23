@@ -186,6 +186,18 @@ async fn radio_fails_subscription_as_pairing_failed_when_phone_pairing_fails() {
 }
 
 #[tokio::test]
+async fn radio_fails_subscription_as_pairing_not_accepted_when_operator_declines_pairing() {
+    let (radio, mut requests) = scripted();
+    let mut connection = connected(&radio, &mut requests).await;
+    let subscribing = tokio::spawn(async move { connection.subscribe().await.map(|_| ()) });
+    let Asked::Subscribe(id) = next(&mut requests).await else { panic!("not a subscription") };
+    let error = RadioError::new(RadioErrorKind::PairingNotAccepted, "the bond fell to none");
+    radio.completed(id, Completion::Failed { error: error.clone() });
+    let failed = subscribing.await.expect("no panic").unwrap_err();
+    assert_eq!(failed, error);
+}
+
+#[tokio::test]
 async fn radio_fails_request_when_driver_method_errs() {
     let (radio, mut requests) = scripted();
     let mut connection = connected(&radio, &mut requests).await;

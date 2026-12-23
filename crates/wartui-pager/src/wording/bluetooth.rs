@@ -198,8 +198,12 @@ const RADIO_FAILED: &str = "the Pager's Bluetooth failed";
 /// transport's own text says it.
 fn down(kind: LinkFaultKind) -> Option<String> {
     Some(match kind {
-        // The Pager's central never reports `NoBond`, since it never pairs on connect.
-        LinkFaultKind::NotBonded | LinkFaultKind::StaleBond | LinkFaultKind::NoBond => {
+        // The Pager's central never reports `NoBond` or `PairingNotAccepted`, since it never pairs
+        // on connect.
+        LinkFaultKind::NotBonded
+        | LinkFaultKind::StaleBond
+        | LinkFaultKind::NoBond
+        | LinkFaultKind::PairingNotAccepted => {
             "the device is not paired with this Pager: pick Pair device on Home".to_owned()
         }
         LinkFaultKind::MaybeNotBonded => {
@@ -229,6 +233,7 @@ fn radio_kind(reason: &str) -> Option<LinkFaultKind> {
         (reasons::LOCATION_OFF, LinkFaultKind::LocationOff),
         (reasons::DEVICE_FORGOT, LinkFaultKind::StaleBond),
         (reasons::HOST_FORGOT, LinkFaultKind::NoBond),
+        (reasons::PAIRING_NOT_ACCEPTED, LinkFaultKind::PairingNotAccepted),
     ];
     kinds.into_iter().find_map(|(line, kind)| (reason == line).then_some(kind))
 }
@@ -267,6 +272,7 @@ pub(super) fn not_ready(cause: DisconnectCause, reason: &str) -> Option<String> 
         DisconnectCause::MaybeNotBonded => LinkFaultKind::MaybeNotBonded,
         DisconnectCause::StaleBond => LinkFaultKind::StaleBond,
         DisconnectCause::NoBond => LinkFaultKind::NoBond,
+        DisconnectCause::PairingNotAccepted => LinkFaultKind::PairingNotAccepted,
         DisconnectCause::RadioFailed => LinkFaultKind::RadioFailed,
         DisconnectCause::RadioOff => LinkFaultKind::RadioOff,
         DisconnectCause::NotAuthorized => LinkFaultKind::NotAuthorized,

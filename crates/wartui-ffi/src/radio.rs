@@ -38,6 +38,10 @@
 //! - A phone that began pairing on a link to a peer it held no bond for, and saw the link end or a
 //!   request fail with no bond made, answers that call [`RadioErrorKind::PairingFailed`], so the
 //!   driver can say the device may have refused it.
+//! - A phone whose pairing ended with no bond made on a link that stayed up, as when the operator
+//!   declines the request, fails the waiting subscription as
+//!   [`RadioErrorKind::PairingNotAccepted`], so the driver ends the link rather than raise the
+//!   request again.
 //!
 //! **Nothing here retries, times out or decides.** The driver in `wartui-bridge` does, so a phone
 //! and a desktop follow one policy. No lock is held across a call into the phone's code.
@@ -88,6 +92,9 @@ pub enum RadioErrorKind {
     /// The OS began pairing with a peer it held no bond for, and the link ended or a request
     /// failed with no bond made. The peer may have refused, or the link was lost to range.
     PairingFailed,
+    /// The OS's pairing with the peer ended with no bond made, on a link that stayed up: the
+    /// operator declined the OS's pairing request.
+    PairingNotAccepted,
     /// Anything else, in the stack's words.
     Other,
 }

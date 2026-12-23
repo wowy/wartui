@@ -3,8 +3,8 @@
 //! Over USB the first disconnect ends it. Over Bluetooth the transport reports every failed try
 //! as a disconnect and tries again a second later, so a [`DisconnectCause::Other`] is kept and
 //! the wait goes on, as is each cause the transport names and retries alike ([`retried`]). The
-//! bridge's refusal of this host, a USB takeover, and this host's want of a bond, which ends the
-//! transport, still end it at once. The first
+//! bridge's refusal of this host and a USB takeover still end it at once. So do this host's want of
+//! a bond and a pairing request the operator did not accept, which end the transport. The first
 //! [`DisconnectCause::AwaitingPairing`] is the operator's notice, and the wait stretches to the
 //! transport's pairing window; a later one returns no notice. A
 //! [`DisconnectCause::AwaitingReady`] says the subscription is through and the wait goes on, for
@@ -193,7 +193,8 @@ const fn retried(cause: DisconnectCause) -> bool {
         | DisconnectCause::AwaitingReady
         | DisconnectCause::NotBonded
         | DisconnectCause::MaybeNotBonded
-        | DisconnectCause::NoBond => false,
+        | DisconnectCause::NoBond
+        | DisconnectCause::PairingNotAccepted => false,
     }
 }
 
@@ -363,6 +364,7 @@ mod tests {
             DisconnectCause::MaybeNotBonded,
             DisconnectCause::UsbTookBridge,
             DisconnectCause::NoBond,
+            DisconnectCause::PairingNotAccepted,
         ] {
             let mut wait = ReadyWait::new(Link::Bluetooth);
             let refused = Taken::Ended(Err(NotReady::Down { reason: "refused".to_owned(), cause }));
@@ -559,6 +561,20 @@ mod tests {
         let down =
             NotReady::Down { reason: "refused".to_owned(), cause: DisconnectCause::NotBonded };
         assert_eq!(waited.ready, Err(down));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ready_ends_down_at_once_when_pairing_request_is_not_accepted() {
+        // The transport announces the wait on the request, then ends.
+        let cause = DisconnectCause::PairingNotAccepted;
+        let events =
+            vec![event("pairing", DisconnectCause::AwaitingPairing), event("declined", cause)];
+        let (mut link, _plumbing) = reported(events).await;
+        let start = tokio::time::Instant::now();
+        let within = Duration::from_secs(30);
+        let waited = super::ready(&mut link, Link::Bluetooth, within, USUAL, &mut |_| {}).await;
+        assert_eq!(waited.ready, Err(NotReady::Down { reason: "declined".to_owned(), cause }));
+        assert_eq!(start.elapsed(), Duration::ZERO);
     }
 
     #[tokio::test(start_paused = true)]

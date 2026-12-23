@@ -258,6 +258,7 @@ pub fn link_fault(fault: &LinkFault) -> String {
         LinkFaultKind::LocationOff => DisconnectCause::LocationOff,
         LinkFaultKind::StaleBond => DisconnectCause::StaleBond,
         LinkFaultKind::NoBond => DisconnectCause::NoBond,
+        LinkFaultKind::PairingNotAccepted => DisconnectCause::PairingNotAccepted,
         LinkFaultKind::SeveralAdvertising => DisconnectCause::SeveralAdvertising,
         LinkFaultKind::Other => DisconnectCause::Other,
     };
@@ -281,6 +282,7 @@ pub fn disconnect_cause(cause: DisconnectCause, reason: &str) -> String {
         DisconnectCause::MaybeNotBonded => "device may not be paired",
         DisconnectCause::StaleBond => FORGOT,
         DisconnectCause::NoBond => PHONE_FORGOT,
+        DisconnectCause::PairingNotAccepted => PAIRING_NOT_ACCEPTED,
         DisconnectCause::AwaitingPairing => ACCEPT_PAIRING,
         DisconnectCause::AwaitingReady => "waiting for the device to answer",
         DisconnectCause::UsbTookBridge => return usb_took(),
@@ -347,6 +349,7 @@ fn radio(reason: &str) -> Option<&'static str> {
         (reasons::LOCATION_OFF, SEARCH_NEEDS_LOCATION_ON),
         (reasons::DEVICE_FORGOT, FORGOT),
         (reasons::HOST_FORGOT, PHONE_FORGOT),
+        (reasons::PAIRING_NOT_ACCEPTED, PAIRING_NOT_ACCEPTED),
     ];
     words.into_iter().find_map(|(line, words)| (reason == line).then_some(words))
 }
@@ -966,8 +969,9 @@ pub fn phone_forgot_detail() -> String {
     )
 }
 
-/// A problem's line: the pairing request went unanswered.
-pub const PAIRING_NOT_ACCEPTED: &str = "the pairing request was not accepted in time";
+/// A problem's line, and the link line's: the operator declined the phone's pairing request, or
+/// nobody answered it. TRY AGAIN raises it again.
+pub const PAIRING_NOT_ACCEPTED: &str = "the pairing request was not accepted";
 
 /// A problem's line: the transport ended.
 pub const LINK_CLOSED: &str = "the link closed";
@@ -1435,6 +1439,7 @@ mod tests {
             LinkFaultKind::LocationOff,
             LinkFaultKind::StaleBond,
             LinkFaultKind::NoBond,
+            LinkFaultKind::PairingNotAccepted,
             LinkFaultKind::NotAdvertising,
             LinkFaultKind::SeveralAdvertising,
             LinkFaultKind::Other,
@@ -1585,6 +1590,7 @@ mod tests {
                 "forget the device in Bluetooth settings, then pair again",
             ),
             (DisconnectCause::NoBond, "this phone no longer has a pairing with the device"),
+            (DisconnectCause::PairingNotAccepted, "the pairing request was not accepted"),
             (DisconnectCause::AwaitingPairing, "accept the pairing request on this phone"),
             (DisconnectCause::AwaitingReady, "waiting for the device to answer"),
             (DisconnectCause::UsbTookBridge, usb.as_str()),
@@ -1785,6 +1791,11 @@ mod tests {
         let fault = LinkFault { kind: LinkFaultKind::NoBond, detail: "no bond".to_owned() };
         assert_eq!(link_fault(&fault), PHONE_FORGOT);
         assert_eq!(link_fault(&fault), disconnect_cause(DisconnectCause::NoBond, "no bond"));
+        let kind = LinkFaultKind::PairingNotAccepted;
+        let fault = LinkFault { kind, detail: POISON.to_owned() };
+        assert_eq!(link_fault(&fault), "the pairing request was not accepted");
+        let cause = DisconnectCause::PairingNotAccepted;
+        assert_eq!(link_fault(&fault), disconnect_cause(cause, POISON));
         for text in [PHONE_FORGOT.to_owned(), phone_forgot_detail()] {
             assert_eq!(jargon_in(&text), None, "{text}");
             assert!(!text.contains("bond"), "{text}");
