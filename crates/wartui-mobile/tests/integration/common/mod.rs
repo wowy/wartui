@@ -128,10 +128,12 @@ impl Radio for Quiet {
 }
 
 /// A phone's Bluetooth that knows the device by its address, with the device off: a connect goes
-/// straight to the address and never answers, and a scan hears nothing. It counts the connects.
+/// straight to the address and never answers, and a scan hears nothing. It counts the connects and
+/// the scans.
 #[derive(Debug, Default)]
 pub struct Recalling {
     pub connects: AtomicUsize,
+    pub scans: AtomicUsize,
 }
 
 impl Radio for Recalling {
@@ -144,6 +146,7 @@ impl Radio for Recalling {
     }
 
     fn scan(&self) -> BoxFuture<'_, Result<BoxStream<'static, Sighting>, RadioError>> {
+        self.scans.fetch_add(1, Ordering::Relaxed);
         Quiet.scan()
     }
 

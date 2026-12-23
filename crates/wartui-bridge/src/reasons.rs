@@ -92,13 +92,18 @@ pub const TALKING: &str = "is talking, but not as a wartui device";
 pub const PORT_FORBIDDEN: &str = "permission denied. A serial port belongs to the `dialout` \
                                   group: `sudo usermod -aG dialout $USER`, then log in again";
 
+/// How the reason for a connect that did not reach the device ends, after the device
+/// ([`connect_failed`], [`connect_timed_out`] but for its macOS form), so a front end with words of
+/// its own for it finds it. [`TransportError::NotFound`] ends alike, and its cause names it.
+pub const CHECK_IN_REACH: &str = "; check the device is powered and in range";
+
 /// The OS could not list its serial ports.
 pub const LIST_FAILED: &str = "could not list this PC's serial ports";
 
 /// The OS failed the connect to `label`.
 #[must_use]
 pub fn connect_failed(label: &str) -> String {
-    format!("could not connect to {label} over Bluetooth; check the device is powered and in range")
+    format!("could not connect to {label} over Bluetooth{CHECK_IN_REACH}")
 }
 
 /// A connect to `label` that did not complete in `secs`. A connect that never completes is how
@@ -115,7 +120,7 @@ pub fn connect_timed_out(label: &str, secs: u64, heard: bool, macos: bool) -> St
              pair again."
         )
     } else {
-        format!("could not connect to {label} in {secs}s; check the device is powered and in range")
+        format!("could not connect to {label} in {secs}s{CHECK_IN_REACH}")
     }
 }
 
@@ -283,8 +288,8 @@ pub fn samples() -> Vec<String> {
         unattached(label),
     ]);
     lines.extend(radio_kinds().map(|kind| radio_failed(kind).to_owned()));
-    // `ANSWERED`, `NOT_ATTACHED`, `NOT_OPENED`, `NOT_USED`, `TALKING` and `PORT_FORBIDDEN` are
-    // parts of the lines above.
+    // `ANSWERED`, `NOT_ATTACHED`, `NOT_OPENED`, `NOT_USED`, `TALKING`, `PORT_FORBIDDEN` and
+    // `CHECK_IN_REACH` are parts of the lines above.
     lines.extend(transport_errors().iter().map(ToString::to_string));
     lines
 }

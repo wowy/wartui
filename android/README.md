@@ -269,10 +269,10 @@ When a connection fails, the `not connected` box says why
 | `wartui needs precise location to find the device over Bluetooth` | ALLOW PRECISE LOCATION. Once refused for good, it opens the app's settings. |
 | `location is off, so this phone cannot find the device over Bluetooth` | TURN ON LOCATION, which opens Android's location settings, then TRY AGAIN or FIND DEVICES. |
 | `this phone has no Bluetooth` | Nothing: use a phone that has it. |
-| `no wartui device is advertising` | Power the device and come closer. Another phone or computer may already be connected to it. TRY AGAIN. |
+| `no wartui device is advertising` | Power the device and come closer. Another phone or computer may already be connected to it. Then FIND DEVICES again. |
+| `the device is not answering` | Power the device and come closer. If another phone or computer is using it, over Bluetooth or USB, disconnect it there. Wartui keeps trying by itself, and TRY AGAIN starts over. |
 | `accept the pairing request on this phone` | Accept it, from the notification shade if Android put it there. |
 | `the pairing request was not accepted` | The request was declined, or left unanswered. TRY AGAIN, and accept it. Wartui does not ask again by itself. |
-| `the device has not answered yet` | Power the device and come closer. If it is in use over USB, disconnect USB and wait 15 s. |
 | `connected, but the device has not answered` | If the device is in use over USB, disconnect USB and wait 15 s. |
 | `the device refused this phone` | Power-cycle the device and connect within 2 minutes, or open its pairing window from a phone or computer on its DATA port. If this phone was paired before, forget the device in BLUETOOTH SETTINGS first. |
 | `the device may have refused this phone` | Come closer, then do as for `the device refused this phone`. The link dropped as the phone paired: a device outside its pairing window does that, and so does a loss of range. |
@@ -280,7 +280,6 @@ When a connection fails, the `not connected` box says why
 | `this phone no longer has a pairing with the device` | Power-cycle the device and tap TRY AGAIN within 2 minutes, then accept the pairing request, or open its pairing window first from a phone or computer on its DATA port. |
 | `the link closed` | TRY AGAIN |
 | `the device runs firmware …, and this app …` | When the device is the older end, tap UPDATE ([§ "Updating the device"](#updating-the-device)). Otherwise, update the app. |
-| `could not connect to XX:YY over Bluetooth; check the device is powered and in range`, or `could not connect to XX:YY in 10s; …` | Power the device and come closer. TRY AGAIN. |
 | `the Bluetooth connection to XX:YY dropped before the device answered`, or `XX:YY connected over Bluetooth but did not answer` | TRY AGAIN. If it repeats, power-cycle the device. |
 | `XX:YY did not answer as a wartui device over Bluetooth` | TRY AGAIN. |
 | `the Bluetooth connection dropped`, or `the device stopped answering over Bluetooth` | Come closer. TRY AGAIN. |

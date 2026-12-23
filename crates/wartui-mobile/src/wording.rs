@@ -65,8 +65,8 @@ pub const CONNECTING: &str = "connecting to the device";
 /// is locked then.
 pub const CONNECT_FIRST: &str = "connect a device first";
 
-/// Why Start is locked before the bridge has announced itself, and a problem's line when nothing
-/// says whether the link is up: a connect may still be under way.
+/// Why Start is locked before the bridge has announced itself, and a problem's line over USB while
+/// the device has said nothing yet.
 pub const NOT_ANSWERED: &str = "the device has not answered yet";
 
 /// Why Start is locked with the link down.
@@ -306,6 +306,8 @@ pub fn disconnect_cause(cause: DisconnectCause, reason: &str) -> String {
 /// - A port that talks but not as a device is [`NO_USB_DEVICE`]: the transport's text names the
 ///   port.
 /// - A port list the OS would not give is [`USB_NOT_LISTED`]: the transport's names the PC.
+/// - A Bluetooth connect that did not reach the device is [`UNREACHED`]: the transport's text names
+///   the device by whatever it was given, which can be its whole address.
 /// - The radio's lines are the phone's own for the same failure, since the transport's name this
 ///   PC or this host.
 /// - Any other line that names a desktop's remedy is [`NOT_CONNECTED`]
@@ -329,6 +331,8 @@ pub fn unnamed(reason: &str) -> &str {
         USB_NOT_OPENED
     } else if reason.ends_with(reasons::TALKING) {
         NO_USB_DEVICE
+    } else if reason.ends_with(reasons::CHECK_IN_REACH) {
+        UNREACHED
     } else if let Some(words) = radio(reason) {
         words
     } else if reasons::desktop_words_in(reason).is_some() {
@@ -903,7 +907,7 @@ pub const SEARCH_NEEDS_LOCATION_ON: &str =
 /// A problem's line: the phone has no Bluetooth to use.
 pub const NO_BLUETOOTH: &str = "this phone has no Bluetooth";
 
-/// A problem's line: no device was heard.
+/// A problem's line: the operator's own search heard no device.
 pub const NONE_ADVERTISING: &str = "no wartui device is advertising";
 
 /// What [`NONE_ADVERTISING`] asks of the operator, and what else it may mean.
@@ -917,14 +921,21 @@ pub const ACCEPT_PAIRING: &str = "accept the pairing request on this phone";
 /// easy to miss, rather than a dialog.
 pub const PAIRING_MAY_NOTIFY: &str = "Android may show it as a notification: pull down to find it";
 
-/// What [`NOT_ANSWERED`] asks of the operator over Bluetooth, before [`usb_may_hold`].
-pub const NOT_ANSWERED_DETAIL: &str = "check it is powered and in range";
+/// A problem's line: the device looked for over Bluetooth has given no sign of itself, whether a
+/// connect is under way, a connect failed or a scan did not hear it.
+pub const UNREACHED: &str = "the device is not answering";
+
+/// What [`UNREACHED`] asks of the operator, the likeliest cause first.
+pub const UNREACHED_DETAIL: [&str; 2] = [
+    "check it is powered and in range",
+    "if another phone or computer is using it, disconnect it there",
+];
 
 /// A problem's line: the link is up and the device has not announced itself.
 pub const NOT_ANSWERING: &str = "connected, but the device has not answered";
 
-/// What [`NOT_ANSWERING`] asks of the operator, and [`NOT_ANSWERED`] over Bluetooth: a USB host may
-/// hold the device, which answers over Bluetooth once USB has been silent this long.
+/// What [`NOT_ANSWERING`] asks of the operator: a USB host may hold the device, which answers over
+/// Bluetooth once USB has been silent this long.
 #[must_use]
 pub fn usb_may_hold() -> String {
     format!("if it is in use over USB, disconnect USB and wait {HOST_SILENCE_SECS} s")
@@ -1701,9 +1712,27 @@ mod tests {
     }
 
     #[test]
+    fn words_name_no_address_when_a_connect_does_not_reach_the_device() {
+        // The label a transport is given when the phone has not heard the device: its whole address.
+        let label = "02:00:5E:10:44:C0";
+        for reason in
+            [reasons::connect_failed(label), reasons::connect_timed_out(label, 10, false, false)]
+        {
+            assert!(reason.contains(label), "{reason}");
+            let fault = LinkFault { kind: LinkFaultKind::Other, detail: reason.clone() };
+            let cause = DisconnectCause::Other;
+            let down = NotReady::Down { reason: reason.clone(), cause };
+            let retried = NotReady::Retried { reason: reason.clone(), cause };
+            for text in [link_fault(&fault), not_ready(&down), not_ready(&retried)] {
+                assert_eq!(text, "the device is not answering", "{reason}");
+            }
+        }
+    }
+
+    #[test]
     fn words_keep_transport_text_when_phone_has_none_of_its_own() {
         // The transport's lines are plain, so one the phone has no words for is shown as it is.
-        let reason = reasons::connect_failed("96:C4");
+        let reason = reasons::dropped_before_answer("96:C4");
         assert_eq!(unnamed(&reason), reason);
         for line in reasons::samples() {
             if unnamed(&line) == line {
@@ -1783,8 +1812,8 @@ mod tests {
     fn wording_is_plain_when_device_is_not_heard_or_has_not_answered() {
         let held = usb_may_hold();
         let [power, taken] = NONE_ADVERTISING_DETAIL;
-        let lines = [NONE_ADVERTISING, NOT_ANSWERED, NOT_ANSWERED_DETAIL, NOT_ANSWERING, &held];
-        for text in lines.into_iter().chain([power, taken]) {
+        let lines = [NONE_ADVERTISING, NOT_ANSWERED, UNREACHED, NOT_ANSWERING, &held];
+        for text in lines.into_iter().chain([power, taken]).chain(UNREACHED_DETAIL) {
             assert_eq!(jargon_in(text), None, "{text}");
             assert_eq!(reasons::desktop_words_in(text), None, "{text}");
         }

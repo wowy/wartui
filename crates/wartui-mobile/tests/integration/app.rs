@@ -881,9 +881,9 @@ async fn app_connects_at_launch_when_remembering_went_off_and_on_over_bluetooth(
 }
 
 #[tokio::test(start_paused = true)]
-async fn app_does_not_say_connected_when_launch_connect_is_still_under_way() {
-    // The device is off. A round of the wait ends before the connect gives up, and knows only
-    // that nothing answered.
+async fn app_shows_one_unchanging_problem_at_launch_when_device_is_off() {
+    // A silent round of the wait comes first, then the direct connect's timeout, then a scan that
+    // hears nothing: one situation, so the box reads the same through all three.
     const DEVICE: [u8; 6] = [0x02, 0x00, 0x5E, 0x10, 0x44, 0xC0];
     let dir = tempfile::tempdir().expect("temp dir");
     let radio = Arc::new(Recalling::default());
@@ -891,25 +891,41 @@ async fn app_does_not_say_connected_when_launch_connect_is_still_under_way() {
         BridgeMemory::holding(Some(DEVICE)).on_bluetooth(Some(BLUETOOTH_ADDRESS.to_owned()));
     let settings = Settings::new(None, Config::default(), memory);
     let app = App::start(Deps { radio: Some(radio.clone()), settings, ..deps(dir.path(), None) });
+    let hint = |text: &str| TextLine::new(text, Tone::Hint);
+    let off = Problem {
+        line: TextLine::new("the device is not answering", Tone::Warning),
+        detail: vec![
+            hint("check it is powered and in range"),
+            hint("if another phone or computer is using it, disconnect it there"),
+        ],
+        remedy: Remedy::Retry,
+        bridge: Some("44:C0".to_owned()),
+        over: Some(LinkOver::Bluetooth),
+    };
 
-    let model = until(&app, |model| model.device.connect.problem.is_some()).await.value;
-    assert_eq!(radio.connects.load(Ordering::Relaxed), 1, "the connect is under way");
-    let first = model.device.connect.problem.expect("a problem");
-    assert_eq!(first.line, TextLine::new(wording::NOT_ANSWERED, Tone::Warning));
-    assert_eq!((first.remedy, first.over), (Remedy::Wait, Some(LinkOver::Bluetooth)));
-
-    // The connect gives up, and the transport says what failed.
-    let model = until(&app, |model| {
-        model.device.connect.problem.as_ref().is_some_and(|problem| problem.line != first.line)
-    });
-    let model = model.await.value;
-    let failed = model.device.connect.problem.expect("a problem");
-    let text = &failed.line.text;
-    assert!(text.starts_with("could not connect to "), "{text}");
-    assert!(text.ends_with(" in 10s; check the device is powered and in range"), "{text}");
-    assert_eq!((failed.line.tone, failed.remedy), (Tone::Fault, Remedy::Retry));
-    // The Device tab alone says why: no link was up, so the header names none down.
-    assert_eq!(model.link.line, TextLine::new(wording::CONNECTING, Tone::Hint));
+    let mut model = until(&app, |model| model.device.connect.problem.is_some()).await;
+    // The direct connect is still under way.
+    assert_eq!(radio.connects.load(Ordering::Relaxed), 1);
+    assert_eq!(radio.scans.load(Ordering::Relaxed), 0);
+    // The transport scans only once the direct connect has failed, and scans again only once the
+    // first scan has. Each model is looked at for a minute past the second failure.
+    let began = tokio::time::Instant::now();
+    let mut until_at = None;
+    loop {
+        assert!(began.elapsed() < 2 * WAIT, "the transport never scanned twice");
+        assert_eq!(model.value.device.connect.problem.as_ref(), Some(&off));
+        assert_eq!(model.value.link.line, hint(wording::CONNECTING));
+        if until_at.is_none() && radio.scans.load(Ordering::Relaxed) >= 2 {
+            until_at = Some(tokio::time::Instant::now() + Duration::from_secs(60));
+        }
+        if until_at.is_some_and(|at| tokio::time::Instant::now() >= at) {
+            break;
+        }
+        // A model that changed, or the same one a second on.
+        let next = timeout(Duration::from_secs(1), app.next_model(model.seq)).await;
+        model = next.map_or_else(|_| app.model(), |next| next.expect("the app is running"));
+    }
+    assert_eq!(radio.connects.load(Ordering::Relaxed), 1, "every later try scanned");
     app.shutdown().await;
 }
 

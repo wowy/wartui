@@ -80,13 +80,15 @@
 //! ends at its first news (`link`'s `//!`) and sets it from that: a notice, or a failure. A round
 //! that ends naming nothing sets it only when none is held, so a named cause is not lost to a
 //! round that ran out while the transport waited to retry. Over Bluetooth it then says only that
-//! the device has not answered: a silent round cannot tell a link still being opened from a device
-//! that is connected and silent. A survey sets it from how it failed, or when it heard no device,
-//! whether or not it was to connect one. One whose scan wanted location sets that problem though
-//! the picker is filled with the devices the phone lists: the list alone would read as a search
-//! that worked, and since nothing heard those devices, a survey to connect connects none of them.
-//! `FindBridges`, `Connect`, `ConnectUsb`, the launch's connect and the device's announcement clear
-//! it.
+//! the device is not answering: a silent round cannot tell a link still being opened from a device
+//! that is connected and silent. A connect that does not reach the device, and a scan that does not
+//! hear it, set that same problem to a word: the operator does the same for each, and a box that
+//! changes at every retry reads as new trouble. A survey sets it from how it failed, or when it
+//! heard no device, whether or not it was to connect one. One whose scan wanted location sets that
+//! problem though the picker is filled with the devices the phone lists: the list alone would read
+//! as a search that worked, and since nothing heard those devices, a survey to connect connects
+//! none of them. `FindBridges`, `Connect`, `ConnectUsb`, the launch's connect and the device's
+//! announcement clear it.
 //!
 //! **Until the device first answers, only the problem names a failure.** The header's link line says
 //! the app is connecting, or the wait's last notice, whatever failure the transport retries. No link

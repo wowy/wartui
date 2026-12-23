@@ -894,7 +894,8 @@ fn disconnect(
         }
         DisconnectCause::LocationRefused => location_refused(),
         DisconnectCause::LocationOff => location_off(),
-        DisconnectCause::NotAdvertising => none_advertising(),
+        // The transport looked for the device it was told of.
+        DisconnectCause::NotAdvertising => unreached(),
         DisconnectCause::SeveralAdvertising => return None,
         DisconnectCause::AwaitingPairing => accept_pairing(),
         // A USB takeover comes only once the device has announced itself, never in the wait.
@@ -920,9 +921,13 @@ fn disconnect(
         }
         DisconnectCause::Other => {
             let line = wording::unnamed(text);
-            let silent = line == wording::NO_ANSWER;
-            let detail = silent.then(|| hint(wording::NO_ANSWER_DETAIL));
-            (fault(line), detail.into_iter().collect(), Remedy::Retry)
+            if line == wording::UNREACHED {
+                unreached()
+            } else {
+                let silent = line == wording::NO_ANSWER;
+                let detail = silent.then(|| hint(wording::NO_ANSWER_DETAIL));
+                (fault(line), detail.into_iter().collect(), Remedy::Retry)
+            }
         }
     };
     Some(Problem { line, detail, remedy, bridge, over })
@@ -938,7 +943,7 @@ fn location_off() -> (TextLine, Vec<TextLine>, Remedy) {
     (fault(wording::SEARCH_NEEDS_LOCATION_ON), vec![], Remedy::TurnLocationOn)
 }
 
-/// No device heard advertising.
+/// The operator's own search heard no device advertising ([`Cause::NoneHeard`]).
 fn none_advertising() -> (TextLine, Vec<TextLine>, Remedy) {
     let detail = wording::NONE_ADVERTISING_DETAIL.into_iter().map(hint).collect();
     (fault(wording::NONE_ADVERTISING), detail, Remedy::Retry)
@@ -956,17 +961,22 @@ fn accept_pairing() -> (TextLine, Vec<TextLine>, Remedy) {
     (line, vec![hint(wording::PAIRING_MAY_NOTIFY)], Remedy::AcceptPairing)
 }
 
+/// The device looked for has given no sign of itself: a round that names nothing, a connect that
+/// did not reach it, or a scan that did not hear it. One problem for all three, the same to a word,
+/// so the box holds still while the transport retries. A warning, since the app keeps trying by
+/// itself. TRY AGAIN is offered from the first, so no button comes partway.
+fn unreached() -> (TextLine, Vec<TextLine>, Remedy) {
+    let detail = wording::UNREACHED_DETAIL.into_iter().map(hint).collect();
+    (TextLine::new(wording::UNREACHED, Tone::Warning), detail, Remedy::Retry)
+}
+
 /// Nothing heard yet, on a link that may still be opening ([`Cause::Silent`]). So over Bluetooth
-/// the line does not say it is connected, and the detail serves both cases: a device off or out of
-/// range, and one a USB host holds. Over USB it says what a link up does ([`not_answering`]).
+/// the line does not say it is connected ([`unreached`]). Over USB it says what a link up does
+/// ([`not_answering`]).
 fn silent(over: Option<LinkOver>) -> (TextLine, Vec<TextLine>, Remedy) {
     match over {
         Some(LinkOver::Usb) => not_answering(over),
-        Some(LinkOver::Bluetooth | LinkOver::Simulated) | None => {
-            let line = TextLine::new(wording::NOT_ANSWERED, Tone::Warning);
-            let detail = vec![hint(wording::NOT_ANSWERED_DETAIL), hint(wording::usb_may_hold())];
-            (line, detail, Remedy::Wait)
-        }
+        Some(LinkOver::Bluetooth | LinkOver::Simulated) | None => unreached(),
     }
 }
 
@@ -1366,18 +1376,57 @@ mod tests {
         // The link may still be opening, or be up with the device held over USB.
         for over in [Some(LinkOver::Bluetooth), Some(LinkOver::Simulated), None] {
             let problem = problem(Cause::Silent, None, over).expect("a problem");
-            let line = TextLine::new("the device has not answered yet", Tone::Warning);
+            let line = TextLine::new("the device is not answering", Tone::Warning);
             assert_eq!(problem.line, line, "{over:?}");
-            assert_eq!(problem.remedy, Remedy::Wait, "{over:?}");
+            assert_eq!(problem.remedy, Remedy::Retry, "{over:?}");
             let detail = texts(&problem.detail);
             assert_eq!(
                 detail,
                 [
                     "check it is powered and in range",
-                    "if it is in use over USB, disconnect USB and wait 15 s",
+                    "if another phone or computer is using it, disconnect it there",
                 ]
             );
         }
+    }
+
+    #[test]
+    fn device_model_gives_one_problem_when_device_is_not_reached() {
+        let label = "02:00:5E:10:44:C0";
+        let failed = wartui_bridge::reasons::connect_failed(label);
+        let timed_out = wartui_bridge::reasons::connect_timed_out(label, 10, false, false);
+        let not_found = TransportError::NotFound { bridge: Some("44:C0".to_owned()), secs: 12 };
+        let ends = [
+            (failed, DisconnectCause::Other),
+            (timed_out, DisconnectCause::Other),
+            (not_found.to_string(), DisconnectCause::NotAdvertising),
+        ];
+        let over = Some(LinkOver::Bluetooth);
+        let bridge = || Some("44:C0".to_owned());
+        let silent = problem(Cause::Silent, bridge(), over).expect("a problem");
+        for (reason, cause) in ends {
+            for why in [
+                NotReady::Down { reason: reason.clone(), cause },
+                NotReady::Retried { reason: reason.clone(), cause },
+            ] {
+                let problem = problem(Cause::NotReady(&why), bridge(), over).expect("a problem");
+                assert_eq!(problem, silent, "{why:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn device_model_says_none_advertising_when_operators_search_hears_no_device() {
+        let problem = problem(Cause::NoneHeard, None, None).expect("a problem");
+        assert_eq!(problem.line, fault("no wartui device is advertising"));
+        assert_eq!(
+            texts(&problem.detail),
+            [
+                "power it and come closer",
+                "another phone or computer may already be connected to it"
+            ]
+        );
+        assert_eq!(problem.remedy, Remedy::Retry);
     }
 
     #[test]
