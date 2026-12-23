@@ -39,11 +39,6 @@ data class BluetoothPacing(
      * link's own search for the device takes up to 4 of them.
      */
     val startsApart: Duration = 30.seconds,
-    /**
-     * How long the phone may hear nothing and still read running, within one scan or across a
-     * planned restart. The engine gives the nodes Bluetooth back after 60 s of waiting.
-     */
-    val quietLimit: Duration = 30.seconds,
     /** A busy room sends over a hundred results a second, and each push crosses the binding. */
     val pushEvery: Duration = 250.milliseconds,
     val benchEvery: Duration = 10.seconds,
@@ -56,23 +51,22 @@ data class BluetoothPacing(
  * It scans only while the [sink] reads scanning, which a capture started with Bluetooth and
  * `phone Bluetooth` on holds. It never asks for a permission: Start does.
  *
- * **State.** Running takes Bluetooth from the nodes, so it is reported only once a scan has heard
+ * **State.** Running says the phone records, so it is reported only once a scan has heard
  * something. Without precise location or location services Android starts a scan that hears
  * nothing, and says nothing of it. Until a first result the source reads waiting, as it does
- * while a start is held back. Android can also stop giving a scan results without ending it, so
- * the source reads waiting again once nothing has been heard for [BluetoothPacing.quietLimit], and
- * running at the next advertisement. The planned restart stays running through its gap. Each
- * change is reported at once, and the state again every [BluetoothPacing.reportEvery], or the
- * runtime takes the source as silent.
+ * while a start is held back. From then on it reads running, through a silence and the planned
+ * restart: a silent scan and a place with no devices look the same from here, and the operator
+ * sees the count stop. Each change is reported at once, and the state again every
+ * [BluetoothPacing.reportEvery], or the runtime takes the source as silent.
  *
  * **Starts.** The last start is the pump's, not a capture's, so [BluetoothPacing.startsApart]
  * holds from one capture to the next and across Bluetooth switched off and on.
  *
  * **What is pushed.** Every advertisement but a bonded device's, which counts as heard: the scan
  * works, and the device is the operator's own. The bonded devices are read again for each batch, so
- * one paired during a scan is left out from the next batch on. While they cannot be read, nothing
- * is pushed and nothing counts as heard, so the nodes take Bluetooth back. The engine deduplicates
- * the rest.
+ * one paired during a scan is left out from the next batch on. A batch that comes while they cannot
+ * be read is dropped whole, and the source reads waiting until one comes that can be checked. The
+ * engine deduplicates the rest.
  *
  * [bench] carries counts and milliseconds alone: never an address, a name or a place.
  */
@@ -124,9 +118,6 @@ class BluetoothPump(
 
         private var window = Window(elapsedNowMicros(), scanner.dropped())
 
-        /** When an advertisement was last heard, in this scan or one before it. */
-        private var lastHeard = elapsedNowMicros()
-
         suspend fun run(): Unit =
             coroutineScope {
                 launch { state.collectLatest { sink.holdReporting(it, pacing.reportEvery) } }
@@ -167,16 +158,11 @@ class BluetoothPump(
                     while (end == null) {
                         delay(pacing.pushEvery)
                         val batch = drain(events)
-                        val heard = batch.adverts.isNotEmpty() && taken(batch.adverts)
-                        val now = elapsedNowMicros()
-                        if (heard) {
-                            lastHeard = now
-                            state.value = SourceReport.RUNNING
-                        } else if ((now - lastHeard).microseconds >= pacing.quietLimit) {
-                            state.value = SourceReport.WAITING
+                        if (batch.adverts.isNotEmpty()) {
+                            state.value = if (taken(batch.adverts)) SourceReport.RUNNING else SourceReport.WAITING
                         }
+                        val ran = (elapsedNowMicros() - started).microseconds
                         benchWhenDue()
-                        val ran = (now - started).microseconds
                         end = batch.end ?: ScanEnd.Due.takeIf { ran >= pacing.restartEvery }
                     }
                 } finally {

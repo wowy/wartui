@@ -279,15 +279,18 @@ fn fleet_on_both(model: &AppModel) -> bool {
 /// The headline of a capture that scans both, whoever scans the Bluetooth.
 const BOTH: &str = "scan wifi + bt";
 
-/// A capture started with Bluetooth and the phone's switch on, its Bluetooth reporting `Running`
-/// and the fleet gone to Wi-Fi alone.
-async fn phone_holds_bluetooth(app: &App, bluetooth: &PhoneBluetooth) -> Adapter {
+/// Starts a capture with Bluetooth and the phone's switch on, its Bluetooth reporting `state`, and
+/// waits for the fleet to scan Wi-Fi alone.
+async fn phone_has_bluetooth(app: &App, bluetooth: &PhoneBluetooth, state: SourceState) -> Adapter {
     app.send(switch_bluetooth(true)).expect("the app takes it");
     app.send(start_with_bluetooth(0)).expect("the app takes it");
     until_bluetooth_scanning(bluetooth, true).await;
-    until(app, fleet_on_both).await;
-    let adapter = Adapter::reporting(bluetooth, SourceState::Running);
-    until(app, fleet_on_wifi_alone).await;
+    let adapter = Adapter::reporting(bluetooth, state);
+    until(app, |model| {
+        assert_eq!(nodes_on_bluetooth(model), 0);
+        fleet_on_wifi_alone(model)
+    })
+    .await;
     adapter
 }
 
@@ -311,76 +314,65 @@ async fn app_starts_capture_without_phone_bluetooth_when_setting_is_default() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn app_stops_fleet_bluetooth_when_phone_bluetooth_source_is_running() {
+async fn app_keeps_fleet_on_wifi_alone_when_phone_has_bluetooth() {
     let dir = tempfile::tempdir().expect("temp dir");
     let (app, bluetooth) = idle_with_bluetooth(dir.path()).await;
     app.send(switch_bluetooth(true)).expect("the app takes it");
     app.send(start_with_bluetooth(0)).expect("the app takes it");
     until_bluetooth_scanning(&bluetooth, true).await;
-    // Until the phone says it runs, the fleet has the job.
-    until(&app, fleet_on_both).await;
-
-    let _adapter = Adapter::reporting(&bluetooth, SourceState::Running);
-    let model = until(&app, |model| {
-        // At no point does the headline drop the Bluetooth.
-        assert_eq!(model.scan.headline.text, BOTH);
-        fleet_on_wifi_alone(model)
-    })
-    .await
-    .value;
+    // Before the phone's scanner has said anything.
+    let model = until(&app, fleet_on_wifi_alone).await.value;
+    assert_eq!(model.scan.headline.text, BOTH);
     assert!(model.scan.scans_bluetooth);
 
+    let _adapter = Adapter::reporting(&bluetooth, SourceState::Running);
     let at = now().unix_ms;
     assert_eq!(bluetooth.push([advertised(at)], at).taken, 1);
     let line = TextLine::new("phone Bluetooth 1", Tone::Ok);
-    let model = until(&app, |model| model.scan.sources == [line.clone()]).await.value;
-    assert_eq!(model.scan.headline.text, BOTH);
-
-    // It holds past every timer of the hand-over.
-    tokio::time::sleep(Duration::from_secs(90)).await;
-    let model = app.model().value;
-    assert!(fleet_on_wifi_alone(&model));
-    assert_eq!(model.scan.headline.text, BOTH);
-    app.shutdown().await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn app_keeps_fleet_bluetooth_when_phone_bluetooth_source_is_refused() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let (app, bluetooth) = idle_with_bluetooth(dir.path()).await;
-    app.send(switch_bluetooth(true)).expect("the app takes it");
-    app.send(start_with_bluetooth(0)).expect("the app takes it");
-    until_bluetooth_scanning(&bluetooth, true).await;
-
-    let _adapter = Adapter::reporting(&bluetooth, SourceState::Refused);
-    let line = TextLine::new("phone Bluetooth not allowed", Tone::Warning);
-    until(&app, |model| fleet_on_both(model) && model.scan.sources == [line.clone()]).await;
-    tokio::time::sleep(Duration::from_secs(90)).await;
-
-    let model = app.model().value;
-    assert!(fleet_on_both(&model));
+    let model = until(&app, |model| {
+        assert_eq!(nodes_on_bluetooth(model), 0);
+        model.scan.sources == [line.clone()]
+    })
+    .await
+    .value;
     assert_eq!(model.scan.headline.text, BOTH);
     app.shutdown().await;
 }
 
 #[tokio::test(start_paused = true)]
-async fn app_gives_fleet_bluetooth_back_when_phone_bluetooth_source_stops_mid_capture() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let (app, bluetooth) = idle_with_bluetooth(dir.path()).await;
-    let adapter = phone_holds_bluetooth(&app, &bluetooth).await;
+async fn app_shows_phone_bluetooth_problem_when_source_cannot_scan() {
+    for (problem, said) in [
+        (SourceState::Refused, "phone Bluetooth not allowed"),
+        (SourceState::RadioOff, "phone Bluetooth radio off"),
+    ] {
+        // From the capture's start, and after it ran.
+        for first in [problem, SourceState::Running] {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let (app, bluetooth) = idle_with_bluetooth(dir.path()).await;
+            let adapter = phone_has_bluetooth(&app, &bluetooth, first).await;
 
-    adapter.now(SourceState::RadioOff);
-    let model = until(&app, |model| fleet_on_both(model) && model.scan.headline.text == BOTH).await;
-    let line = TextLine::new("phone Bluetooth radio off", Tone::Warning);
-    assert_eq!(model.value.scan.sources, [line]);
-    app.shutdown().await;
+            adapter.now(problem);
+            let line = TextLine::new(said, Tone::Warning);
+            until(&app, |model| model.scan.sources == [line.clone()]).await;
+
+            // It stays shown, and no node takes over.
+            for _ in 0..30 {
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                let model = app.model().value;
+                assert_eq!(model.scan.sources, std::slice::from_ref(&line));
+                assert!(fleet_on_wifi_alone(&model), "{problem:?}");
+                assert_eq!(model.scan.headline.text, BOTH);
+            }
+            app.shutdown().await;
+        }
+    }
 }
 
 #[tokio::test(start_paused = true)]
 async fn app_leaves_fleet_bluetooth_off_when_settings_are_saved_while_phone_has_it() {
     let dir = tempfile::tempdir().expect("temp dir");
     let (app, bluetooth) = idle_with_bluetooth(dir.path()).await;
-    let _adapter = phone_holds_bluetooth(&app, &bluetooth).await;
+    let _adapter = phone_has_bluetooth(&app, &bluetooth, SourceState::Running).await;
     let pool = |model: &AppModel| {
         let row = model.settings.rows.iter().find(|card| card.row == Row::Pool);
         row.map(|card| card.value.text.clone()).unwrap_or_default()
@@ -484,7 +476,7 @@ async fn app_runs_phone_wifi_and_bluetooth_when_both_switches_are_on() {
     let dir = tempfile::tempdir().expect("temp dir");
     let (app, wifi, bluetooth) = idle_with_both(dir.path()).await;
     app.send(switch(true)).expect("the app takes it");
-    let _adapter = phone_holds_bluetooth(&app, &bluetooth).await;
+    let _adapter = phone_has_bluetooth(&app, &bluetooth, SourceState::Running).await;
     until_scanning(&wifi, true).await;
     wifi.report(SourceState::Running);
 

@@ -1,6 +1,6 @@
 //! The phone's own scanners as a capture's sources (`docs/sources.md`): its Wi-Fi, 2.4, 5 and
-//! 6 GHz, whatever its radio hears, and its Bluetooth, which takes the run's Bluetooth from the
-//! nodes while it runs.
+//! 6 GHz, whatever its radio hears, and its Bluetooth, which has the run's Bluetooth in place of
+//! the nodes for the whole capture.
 //!
 //! **One handle, a fresh feed per capture.** The phone's adapter pushes into [`PhoneWifi`] or
 //! [`PhoneBluetooth`] for the life of the app, and the app core installs a new `SightingFeed` as

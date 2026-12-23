@@ -272,9 +272,10 @@ of it is refused with a notice, and `AllNew` leaves it out.
 - **A Bluetooth result is stamped the same way**, in `BluetoothResult.heardAtMs`. An address that
   is no address, or an `rssi` of 127, which is no reading, is counted `invalid`.
   `WartuiApp.start`'s `bluetooth` runs it with each capture started with Bluetooth after
-  `SettingsIntent.SetPhoneBluetooth(true)`, scanned and reported by the same rules. `Running` takes
-  Bluetooth from the nodes, so report it only once a scan has heard something, and `Waiting` until then. Skip the operator's own
-  bonded devices ([`docs/sources.md`](../../docs/sources.md) § "The phone's Bluetooth").
+  `SettingsIntent.SetPhoneBluetooth(true)`, scanned and reported by the same rules. The nodes scan
+  no Bluetooth in such a capture, whatever the scanner reports, so its state is all that tells the
+  operator of a problem: report `Running` only once a scan has heard something, and `Waiting` until
+  then. Skip the operator's own bonded devices ([`docs/sources.md`](../../docs/sources.md) § "The phone's Bluetooth").
 - **Refuse a scan the OS would give no results.** Android starts a Bluetooth scan without precise
   location, or with location off, and reports nothing heard. So check before `startScan`, and
   answer `Completion.Failed` with `RadioErrorKind.LocationRefused` or `LocationOff`: the app then

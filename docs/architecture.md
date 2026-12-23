@@ -78,8 +78,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   `Event::Source` and `Event::SourceState`, with `source::channel`, the channel a Wi-Fi frequency
   names, which the phone's and the Pager's Wi-Fi sources share, and `source::sim`, the two
   simulated sources `--sim` runs, 6 GHz Wi-Fi and Bluetooth. The engine places and records a source's sightings
-  (`engine/source.rs`), deduplicates them in a table per source (`engine/dedup.rs`), and hands a
-  running Bluetooth source the run's Bluetooth (`engine/scan.rs`). `engine/deaf.rs` judges each
+  (`engine/source.rs`), deduplicates them in a table per source (`engine/dedup.rs`), and asks the
+  fleet for Wi-Fi alone in a run whose Bluetooth a source has (`engine/scan.rs`). `engine/deaf.rs` judges each
   node's channels from its `Listen` records and asks once per run for the power-cycle of a node
   deaf on one; `store` keeps each verdict as a `deaf_pair` row and each power-cycle the bridge
   answers as a `power_cycle` row. `wifi_band` shares export's frequency ranges; the engine keeps
@@ -180,7 +180,7 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   `SettingsIntent::SetPhoneWifi` and `SetPhoneBluetooth`. The first checks each result's BSSID and
   band and reads its channel from its frequency with `wartui_core::source::channel`. The second
   checks each address and signal, and runs only in a capture started with Bluetooth, whose
-  Bluetooth it then takes from the fleet), `device` (the Device tab's
+  Bluetooth it then has in place of the fleet), `device` (the Device tab's
   model: finding and connecting a device, one problem named by its cause with a remedy, the
   device, node and receiver cards, and UPDATE's offer, progress and outcome, built purely), `captures` (the Captures tab's cards, what each
   locks and why, and an upload's model worded from the batch's stage), `scan_budget` (the phone's
@@ -390,8 +390,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   scanning, at Android's throttled pace when it holds, pushes each result once, and reports its
   state; `securityOf` maps Android's security description onto the node's ladder. `BluetoothPump`
   scans through `BluetoothScanner` (`AndroidBluetoothScanner`) while the core's `BluetoothFeed`
-  reads scanning: it reports running only once a scan has heard something, since running takes
-  Bluetooth from the nodes, starts at most one scan in 30 s, restarts each after 4 minutes, before
+  reads scanning: it reports running only once a scan has heard something, so the
+  operator sees a scan that hears nothing, starts at most one scan in 30 s, restarts each after 4 minutes, before
   Android slows it, and pushes in batches, never a device bonded to the phone. `platform/map` owns
   MapLibre's tile database, every call to it
   behind `OfflineRegions` (`MapLibreOfflineRegions`), so its rules run in JVM tests. `KeptStreets`

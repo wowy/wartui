@@ -22,7 +22,7 @@
 //!
 //! A run starts the P4 scanning Wi-Fi, with or without Bluetooth as the run picked at its start
 //! ([`EngineConfig::start_bluetooth`]), and the P4 picks the node that scans it, unless a host
-//! source has taken the run's Bluetooth (`scan.rs`).
+//! source has the run's Bluetooth (`scan.rs`).
 //!
 //! A receiver on the host beside the fleet reaches the engine as [`Event::Source`] and
 //! [`Event::SourceState`], drained from its feed by the runtime (`source.rs`). Its sightings are
@@ -114,7 +114,7 @@ pub use event::{
 };
 pub use lag::{BEHIND_BLUETOOTH_US, BEHIND_USB_US, behind_us};
 pub use node::NodeState;
-pub use scan::{BLUETOOTH_RETAKE, BLUETOOTH_WAIT_LIMIT, FIX_WAIT};
+pub use scan::FIX_WAIT;
 pub use snapshot::{
     BridgeStatus, Counters, NO_CARRIER, NodeView, PlatformView, PowerAnswer, SdAnswer, Snapshot,
     SourceView, TailEntry, WifiBandEstimates, board_text, nodes_restarted_text, power_cycled_text,
@@ -135,7 +135,7 @@ use crate::ubx;
 use heard::Heard;
 use lag::Arrivals;
 use rx::{FromNode, LastBatch};
-use scan::{FixWait, HandOver, Startup};
+use scan::{FixWait, Startup};
 use source::HostSource;
 
 /// The fleet's state and the rules that advance it.
@@ -193,7 +193,8 @@ pub struct FleetEngine {
     /// the operator stopped. A P4 reporting stopped while it is `Some` is started again.
     wanted: Option<bool>,
     /// A `Status` has arrived on this connection, cleared on each connect. The first after a
-    /// reconnect sets [`Self::wanted`] from the P4's mode rather than asking for it again.
+    /// reconnect sets [`Self::wanted`] from the P4's mode rather than asking for it again, unless
+    /// a host source has the run's Bluetooth.
     status_seen: bool,
     /// The run's wait for a GPS fix, which holds its first start
     /// ([`EngineConfig::wait_for_fix`]). `None` once a receiver has held one for [`FIX_WAIT`], on
@@ -218,9 +219,9 @@ pub struct FleetEngine {
     aid: aid::Aid,
     /// The receivers on the host beside the fleet ([`EngineConfig::sources`]), by id.
     sources: BTreeMap<SourceId, HostSource>,
-    /// Who has the run's Bluetooth, in a run started with it whose configuration names a host
-    /// source that may take it. `None` leaves it with the fleet.
-    hand_over: Option<HandOver>,
+    /// The host source that has the run's Bluetooth, for the whole run. `None` leaves it with the
+    /// fleet, and in a run started on Wi-Fi alone ([`EngineConfig::bluetooth_source`]).
+    bluetooth_source: Option<SourceId>,
 }
 
 impl FleetEngine {
@@ -284,7 +285,7 @@ impl FleetEngine {
             stopping: None,
             aid: aid::Aid::default(),
             sources: source::host_sources(&config.sources),
-            hand_over: source::hand_over(&config),
+            bluetooth_source: source::bluetooth_source(&config),
             config,
         }
     }
@@ -474,7 +475,6 @@ impl FleetEngine {
     fn on_tick(&mut self, now: Now, batch: &mut ActionBatch) {
         self.note_departures(now);
         self.check_fix_wait(now, batch);
-        self.settle_bluetooth(now, batch);
         let due = self
             .last_status_poll
             .is_none_or(|last| now.mono.duration_since(last) >= self.config.status_interval);

@@ -180,7 +180,7 @@ pub struct SourceRow {
     pub recorded: u64,
     /// Sightings lost on the way: dropped by a full feed, or refused as too old.
     pub lost: u64,
-    /// It holds the run's Bluetooth, so the fleet scans Wi-Fi alone.
+    /// It has the run's Bluetooth, for the whole run, so the fleet scans Wi-Fi alone.
     pub has_bluetooth: bool,
 }
 

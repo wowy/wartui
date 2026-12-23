@@ -116,8 +116,8 @@ pub struct SessionConfig {
     /// The receivers on the host the capture takes sightings from beside the fleet, each with an
     /// id of its own from 2 up (`docs/sources.md`). They scan only while the run wants them.
     pub sources: Vec<SightingFeed>,
-    /// The one among [`Self::sources`] that may take the run's Bluetooth from the fleet once it is
-    /// running. Read only in a run started with Bluetooth.
+    /// The one among [`Self::sources`] that has the run's Bluetooth, for the whole run, so the
+    /// fleet scans Wi-Fi alone. Read only in a run started with Bluetooth.
     pub bluetooth_source: Option<SourceId>,
 }
 

@@ -32,7 +32,7 @@ use crate::engine::{Clock, connected, disconnected, scan_status, scans};
 const WIFI: SourceId = SourceId(2);
 /// A second Wi-Fi source, for the tests across sources.
 const WIFI_TOO: SourceId = SourceId(3);
-/// The Bluetooth source, which may take a Wi-Fi + BT run's Bluetooth.
+/// The Bluetooth source, which a Wi-Fi + BT run may name for its Bluetooth.
 const BT: SourceId = SourceId(4);
 
 const AP: Mac = [0x02, 0x00, 0x5E, 0x10, 0x44, 0xC0];
@@ -527,135 +527,154 @@ fn sighting_feed_refuses_sighting_when_older_than_limit() {
     assert_eq!(feed.push(wifi(AP, b"", -60, now_ms - 7_000), now_ms), Pushed::Taken);
 }
 
-/// A Wi-Fi + BT capture whose Bluetooth source may take the run's Bluetooth, its scan started.
+/// The configuration of a Wi-Fi + BT run whose Bluetooth the Bluetooth source has.
+fn sourced_bluetooth() -> EngineConfig {
+    EngineConfig { start_bluetooth: true, bluetooth_source: Some(BT), ..EngineConfig::default() }
+}
+
+/// The start every run with a Bluetooth source sends.
+const WIFI_ALONE: HostToBridge = HostToBridge::StartScan { bluetooth: false };
+
+/// A Wi-Fi + BT capture whose Bluetooth source has the run's Bluetooth, its scan started.
 fn bluetooth_run(clock: &Clock) -> FleetEngine {
-    let config = EngineConfig {
-        start_bluetooth: true,
-        bluetooth_source: Some(BT),
-        ..EngineConfig::default()
-    };
-    let mut engine = FleetEngine::new(
-        EngineConfig { auto_start: true, sources: sources(), ..config },
-        clock.at(0),
-    );
-    engine.handle(connected(), clock.at(0));
-    let batch = engine.handle(scan_status(ScanMode::Stopped), clock.at(0));
-    assert_eq!(scans(&batch), [HostToBridge::StartScan { bluetooth: true }]);
-    engine.handle(scan_status(ScanMode::WifiBluetooth), clock.at(0));
+    let mut engine = running_with(sourced_bluetooth(), clock);
+    engine.handle(scan_status(ScanMode::Wifi), clock.at(0));
     engine
 }
 
-/// The scan commands a tick at `secs` sends.
-fn tick(engine: &mut FleetEngine, clock: &Clock, secs: u64) -> Vec<HostToBridge> {
-    scans(&engine.handle(Event::Tick, clock.at(secs)))
-}
-
 #[test]
-fn engine_asks_for_wifi_alone_when_bluetooth_source_reports_running() {
+fn engine_asks_for_wifi_alone_when_run_starts_before_bluetooth_source_reports() {
     let clock = Clock::new();
-    let mut engine = bluetooth_run(&clock);
+    let config = EngineConfig { auto_start: true, sources: sources(), ..sourced_bluetooth() };
+    let mut engine = FleetEngine::new(config, clock.at(0));
+    engine.handle(connected(), clock.at(0));
+
+    let batch = engine.handle(scan_status(ScanMode::Stopped), clock.at(0));
+
+    assert_eq!(scans(&batch), [WIFI_ALONE]);
     assert!(engine.source_scanning(BT));
-
-    let batch = engine.handle(state(BT, SourceState::Running), clock.at(1));
-
-    assert_eq!(scans(&batch), [HostToBridge::StartScan { bluetooth: false }]);
-    assert!(view(&engine, &clock, BT).has_bluetooth);
-    // The P4 found stopped is restarted on Wi-Fi alone too.
-    let batch = engine.handle(scan_status(ScanMode::Stopped), clock.at(2));
-    assert_eq!(scans(&batch), [HostToBridge::StartScan { bluetooth: false }]);
+    let shown = view(&engine, &clock, BT);
+    assert_eq!((shown.state, shown.has_bluetooth), (SourceState::Off, true));
+    assert!(!view(&engine, &clock, WIFI).has_bluetooth);
 }
 
 #[test]
-fn engine_asks_for_wifi_alone_when_reconnect_finds_bluetooth_and_host_source_has_it() {
+fn engine_asks_for_wifi_alone_when_fix_wait_ends_and_a_source_has_bluetooth() {
     let clock = Clock::new();
-    let mut engine = bluetooth_run(&clock);
-    engine.handle(state(BT, SourceState::Running), clock.at(1));
-    engine.handle(scan_status(ScanMode::Wifi), clock.at(1));
+    let config = EngineConfig { wait_for_fix: true, ..sourced_bluetooth() };
+    let mut engine = running_with(config, &clock);
 
-    engine.handle(disconnected("unplugged"), clock.at(2));
-    engine.handle(connected(), clock.at(3));
-    // Another host gave the fleet Bluetooth meanwhile: a reconnect would adopt it.
-    let batch = engine.handle(scan_status(ScanMode::WifiBluetooth), clock.at(4));
+    let batch = engine.handle(Event::Command(Command::StartWithoutFix), clock.at(1));
 
-    assert_eq!(scans(&batch), [HostToBridge::StartScan { bluetooth: false }]);
-    let batch = engine.handle(scan_status(ScanMode::Wifi), clock.at(5));
-    assert!(scans(&batch).is_empty(), "the run wants what the P4 now does");
+    assert_eq!(scans(&batch), [WIFI_ALONE]);
 }
 
 #[test]
-fn engine_asks_for_fleet_bluetooth_when_reconnect_finds_wifi_alone_after_source_gave_it_back() {
+fn engine_never_asks_for_fleet_bluetooth_when_bluetooth_source_has_a_problem() {
+    for problem in [
+        SourceState::Off,
+        SourceState::Waiting,
+        SourceState::RadioOff,
+        SourceState::Refused,
+        SourceState::Absent,
+        SourceState::Silent,
+    ] {
+        // From the start, and after it ran.
+        for ran in [false, true] {
+            let clock = Clock::new();
+            let mut engine = bluetooth_run(&clock);
+            let mut sent = Vec::new();
+            if ran {
+                sent.extend(scans(&engine.handle(state(BT, SourceState::Running), clock.at(1))));
+            }
+            sent.extend(scans(&engine.handle(state(BT, problem), clock.at(2))));
+            for secs in 3..=400 {
+                sent.extend(scans(&engine.handle(Event::Tick, clock.at(secs))));
+            }
+            // It runs again.
+            sent.extend(scans(&engine.handle(state(BT, SourceState::Running), clock.at(401))));
+            sent.extend(scans(&engine.handle(state(BT, problem), clock.at(402))));
+
+            assert!(sent.is_empty(), "{problem:?}: {sent:?}");
+            assert!(engine.source_scanning(BT), "{problem:?}");
+            let shown = view(&engine, &clock, BT);
+            assert_eq!((shown.state, shown.has_bluetooth), (problem, true));
+        }
+    }
+}
+
+#[test]
+fn engine_restarts_wifi_alone_when_bridge_resets_and_a_source_has_bluetooth() {
+    for reported in [SourceState::Running, SourceState::Refused] {
+        let clock = Clock::new();
+        let mut engine = bluetooth_run(&clock);
+        engine.handle(state(BT, reported), clock.at(1));
+
+        let batch = engine.handle(scan_status(ScanMode::Stopped), clock.at(2));
+
+        assert_eq!(scans(&batch), [WIFI_ALONE], "{reported:?}");
+    }
+}
+
+#[test]
+fn engine_asks_for_wifi_alone_when_reconnect_finds_bluetooth_and_a_source_has_it() {
+    for reported in [SourceState::Running, SourceState::Refused] {
+        let clock = Clock::new();
+        let mut engine = bluetooth_run(&clock);
+        engine.handle(state(BT, reported), clock.at(1));
+
+        engine.handle(disconnected("unplugged"), clock.at(2));
+        engine.handle(connected(), clock.at(3));
+        // Another host gave the fleet Bluetooth meanwhile: a reconnect would adopt it.
+        let batch = engine.handle(scan_status(ScanMode::WifiBluetooth), clock.at(4));
+
+        assert_eq!(scans(&batch), [WIFI_ALONE], "{reported:?}");
+        let batch = engine.handle(scan_status(ScanMode::Wifi), clock.at(5));
+        assert!(scans(&batch).is_empty(), "the run wants what the P4 now does");
+    }
+}
+
+#[test]
+fn engine_asks_for_fleet_bluetooth_when_no_source_is_named_for_it() {
     let clock = Clock::new();
-    let mut engine = bluetooth_run(&clock);
-    engine.handle(state(BT, SourceState::Running), clock.at(1));
-    engine.handle(scan_status(ScanMode::Wifi), clock.at(1));
+    // A Bluetooth source the capture holds, and none named for the run's Bluetooth.
+    let config = EngineConfig {
+        auto_start: true,
+        start_bluetooth: true,
+        sources: sources(),
+        ..EngineConfig::default()
+    };
+    let mut engine = FleetEngine::new(config, clock.at(0));
+    engine.handle(connected(), clock.at(0));
 
-    engine.handle(disconnected("unplugged"), clock.at(2));
-    // The give-back's start goes out on a dead link and is lost.
-    engine.handle(state(BT, SourceState::Off), clock.at(3));
-    engine.handle(connected(), clock.at(4));
-    let batch = engine.handle(scan_status(ScanMode::Wifi), clock.at(5));
-
+    let batch = engine.handle(scan_status(ScanMode::Stopped), clock.at(0));
     assert_eq!(scans(&batch), [HostToBridge::StartScan { bluetooth: true }]);
-    let batch = engine.handle(scan_status(ScanMode::WifiBluetooth), clock.at(6));
-    assert!(scans(&batch).is_empty(), "the fleet scans the run's Bluetooth again");
+    let batch = engine.handle(state(BT, SourceState::Running), clock.at(1));
+    assert!(scans(&batch).is_empty());
+    let batch = engine.handle(scan_status(ScanMode::Stopped), clock.at(2));
+    assert_eq!(scans(&batch), [HostToBridge::StartScan { bluetooth: true }]);
+    assert!(!view(&engine, &clock, BT).has_bluetooth);
 }
 
 #[test]
 fn engine_keeps_fleet_bluetooth_when_named_source_is_wifi() {
     let clock = Clock::new();
     let config = EngineConfig {
+        auto_start: true,
         start_bluetooth: true,
+        sources: sources(),
         bluetooth_source: Some(WIFI),
         ..EngineConfig::default()
     };
-    let mut engine = running_with(config, &clock);
+    let mut engine = FleetEngine::new(config, clock.at(0));
+    engine.handle(connected(), clock.at(0));
 
+    // A Wi-Fi source with the job would leave the run with no Bluetooth.
+    let batch = engine.handle(scan_status(ScanMode::Stopped), clock.at(0));
+    assert_eq!(scans(&batch), [HostToBridge::StartScan { bluetooth: true }]);
     let batch = engine.handle(state(WIFI, SourceState::Running), clock.at(1));
-
-    // A Wi-Fi source that took the job would leave the run with no Bluetooth.
     assert!(scans(&batch).is_empty());
-    assert!(tick(&mut engine, &clock, 120).is_empty());
     assert!(!view(&engine, &clock, WIFI).has_bluetooth);
-}
-
-#[test]
-fn engine_keeps_fleet_bluetooth_when_bluetooth_source_is_refused() {
-    let clock = Clock::new();
-    let mut engine = bluetooth_run(&clock);
-
-    let batch = engine.handle(state(BT, SourceState::Refused), clock.at(1));
-
-    assert!(scans(&batch).is_empty());
-    assert!(tick(&mut engine, &clock, 120).is_empty());
-    assert!(!view(&engine, &clock, BT).has_bluetooth);
-}
-
-#[test]
-fn engine_keeps_fleet_bluetooth_when_bluetooth_source_has_only_waited() {
-    let clock = Clock::new();
-    let mut engine = bluetooth_run(&clock);
-
-    let batch = engine.handle(state(BT, SourceState::Waiting), clock.at(1));
-
-    assert!(scans(&batch).is_empty());
-    assert!(tick(&mut engine, &clock, 30).is_empty());
-    assert!(tick(&mut engine, &clock, 120).is_empty());
-}
-
-#[test]
-fn engine_gives_bluetooth_back_when_source_stops() {
-    for stopped in
-        [SourceState::Off, SourceState::RadioOff, SourceState::Refused, SourceState::Absent]
-    {
-        let clock = Clock::new();
-        let mut engine = bluetooth_run(&clock);
-        engine.handle(state(BT, SourceState::Running), clock.at(1));
-
-        let batch = engine.handle(state(BT, stopped), clock.at(2));
-
-        assert_eq!(scans(&batch), [HostToBridge::StartScan { bluetooth: true }], "{stopped:?}");
-        assert!(!view(&engine, &clock, BT).has_bluetooth);
-    }
 }
 
 #[test]
@@ -698,21 +717,6 @@ fn engine_keeps_the_state_a_source_ended_in_when_the_end_turns_it_off() {
 }
 
 #[test]
-fn engine_takes_bluetooth_from_source_when_the_end_turns_it_off() {
-    let clock = Clock::new();
-    let mut engine = bluetooth_run(&clock);
-    engine.handle(state(BT, SourceState::Running), clock.at(1));
-    assert!(view(&engine, &clock, BT).has_bluetooth);
-    engine.end();
-
-    engine.handle(state(BT, SourceState::Off), clock.at(2));
-
-    // The hand-over hears the `Off` the view does not show.
-    let shown = view(&engine, &clock, BT);
-    assert_eq!((shown.state, shown.has_bluetooth), (SourceState::Running, false));
-}
-
-#[test]
 fn engine_says_run_scans_bluetooth_when_started_with_it() {
     let clock = Clock::new();
     let scans = |engine: &FleetEngine| {
@@ -722,53 +726,13 @@ fn engine_says_run_scans_bluetooth_when_started_with_it() {
     let engine = running(&clock);
     assert!(!scans(&engine).0);
 
-    // The planner's mode says otherwise while a host source has the job, and at the end.
+    // The planner's mode says otherwise in a run whose Bluetooth a host source has, and at the end.
     let mut engine = bluetooth_run(&clock);
-    engine.handle(state(BT, SourceState::Running), clock.at(1));
-    engine.handle(scan_status(ScanMode::Wifi), clock.at(1));
     assert_eq!(scans(&engine), (true, Some(ScanMode::Wifi)));
     engine.end();
     engine.handle(Event::Command(Command::StopScan), clock.at(2));
     engine.handle(scan_status(ScanMode::Stopped), clock.at(2));
     assert_eq!(scans(&engine), (true, Some(ScanMode::Stopped)));
-}
-
-#[test]
-fn engine_gives_bluetooth_back_when_source_goes_silent() {
-    let clock = Clock::new();
-    let mut engine = bluetooth_run(&clock);
-    engine.handle(state(BT, SourceState::Running), clock.at(1));
-
-    let batch = engine.handle(state(BT, SourceState::Silent), clock.at(31));
-
-    assert_eq!(scans(&batch), [HostToBridge::StartScan { bluetooth: true }]);
-}
-
-#[test]
-fn engine_gives_bluetooth_back_when_source_waits_60_s() {
-    let clock = Clock::new();
-    let mut engine = bluetooth_run(&clock);
-    engine.handle(state(BT, SourceState::Running), clock.at(1));
-    let batch = engine.handle(state(BT, SourceState::Waiting), clock.at(2));
-    assert!(scans(&batch).is_empty(), "a short hold keeps the job");
-
-    assert!(tick(&mut engine, &clock, 61).is_empty());
-    assert_eq!(tick(&mut engine, &clock, 62), [HostToBridge::StartScan { bluetooth: true }]);
-}
-
-#[test]
-fn engine_holds_retake_for_60_s_after_giving_bluetooth_back() {
-    let clock = Clock::new();
-    let mut engine = bluetooth_run(&clock);
-    engine.handle(state(BT, SourceState::Running), clock.at(1));
-    engine.handle(state(BT, SourceState::Off), clock.at(2));
-
-    let batch = engine.handle(state(BT, SourceState::Running), clock.at(3));
-
-    assert!(scans(&batch).is_empty());
-    assert!(tick(&mut engine, &clock, 62).is_empty());
-    assert_eq!(tick(&mut engine, &clock, 63), [HostToBridge::StartScan { bluetooth: false }]);
-    assert!(view(&engine, &clock, BT).has_bluetooth);
 }
 
 #[test]
@@ -780,7 +744,8 @@ fn engine_runs_no_bluetooth_source_when_run_is_wifi_only() {
     assert!(engine.source_scanning(WIFI));
     assert!(!engine.source_scanning(BT));
     let batch = engine.handle(state(BT, SourceState::Running), clock.at(1));
-    assert!(scans(&batch).is_empty(), "nothing to hand over");
+    assert!(scans(&batch).is_empty());
+    assert!(!view(&engine, &clock, BT).has_bluetooth);
     let tag = Sighting::Bluetooth {
         heard_at_ms: clock.at(1).unix_ms,
         address: TAG,
@@ -875,7 +840,9 @@ async fn drive_stores_6_ghz_rows_when_sim_sources_attached() {
     tokio::time::sleep(Duration::from_secs(5)).await;
     let bluetooth =
         snapshot_rx.borrow().sources.iter().find(|source| source.id == SourceId(3)).cloned();
-    assert!(bluetooth.expect("the Bluetooth source is shown").has_bluetooth, "it took the job");
+    assert!(bluetooth.expect("the Bluetooth source is shown").has_bluetooth);
+    let snapshot = snapshot_rx.borrow().clone();
+    assert_eq!((snapshot.scan, snapshot.ble_slot), (Some(ScanMode::Wifi), None));
     stop_tx.send(()).expect("the capture is still running");
     capture.await.expect("the capture task should not panic");
     assert!(!*sim.wifi.scanning().borrow(), "the sources stop with the capture");

@@ -39,9 +39,9 @@
 //! the session refused.
 //!
 //! **The phone's Bluetooth runs only in a capture started with Bluetooth**, since a capture's scan
-//! type holds for the run. The session is then told that source may take the run's Bluetooth, and
-//! the engine moves the job (`docs/sources.md` § "Bluetooth"): the fleet keeps it until the source
-//! reports that it runs, and takes it back when it stops.
+//! type holds for the run. The session is then told that source has the run's Bluetooth, and the
+//! nodes scan Wi-Fi alone until the capture ends (`docs/sources.md` § "Bluetooth"). One that is
+//! refused or whose radio is off shows so in its line, and no node takes over.
 //!
 //! **A capture's clock is trusted**: Android and iOS set their clocks from the network, so the
 //! bridge's receiver may be given the time with its database. No database is kept between runs.
@@ -2054,7 +2054,7 @@ impl Core {
 
     /// The phone's sources for a capture starting, each with a fresh feed when its switch is on
     /// and the phone has it: its Wi-Fi, and its Bluetooth in a capture started with `bluetooth`.
-    /// Beside them, the source that may take the run's Bluetooth from the fleet.
+    /// Beside them, the source that has the run's Bluetooth, if one does.
     fn start_sources(&self, bluetooth: bool) -> (Vec<SightingFeed>, Option<SourceId>) {
         let wifi = self.wifi.as_ref().filter(|_| self.phone_wifi).map(PhoneWifi::install);
         let bluetooth = self
@@ -2062,8 +2062,8 @@ impl Core {
             .as_ref()
             .filter(|_| self.phone_bluetooth && bluetooth)
             .map(PhoneBluetooth::install);
-        let holder = bluetooth.as_ref().map(|_| PHONE_BLUETOOTH);
-        (wifi.into_iter().chain(bluetooth).collect(), holder)
+        let bluetooth_source = bluetooth.as_ref().map(|_| PHONE_BLUETOOTH);
+        (wifi.into_iter().chain(bluetooth).collect(), bluetooth_source)
     }
 
     /// A capture ended: the phone's sources drop what they hear until the next starts.

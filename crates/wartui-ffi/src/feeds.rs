@@ -289,13 +289,13 @@ impl From<WifiSecurity> for Security {
 
 /// What one of the phone's scanners says it is doing, its Wi-Fi's or its Bluetooth's. Report each
 /// change, and again at least every [`source_report_every_ms`]: a source silent for three times
-/// that is taken as stopped, and the nodes take a Bluetooth source's job back.
+/// that is shown as not answering. No report moves the capture's Bluetooth to the nodes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum SourceReport {
     /// The operator has not turned it on, or the capture does not want it.
     Off,
-    /// Its scans deliver results. Over Bluetooth this is what takes the job from the nodes, so
-    /// report it only once a scan has heard something, and [`Self::Waiting`] until then.
+    /// Its scans deliver results. Over Bluetooth, report it only once a scan has heard something,
+    /// and [`Self::Waiting`] until then, so the operator sees a scan that hears nothing.
     Running,
     /// Android held a scan back, as it does one asked for too often, or a Bluetooth scan has heard
     /// nothing yet.

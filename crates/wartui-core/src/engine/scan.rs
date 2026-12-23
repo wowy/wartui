@@ -49,8 +49,8 @@
 //! and keeps no mode, so a P4 that resets mid-run, often under a connection the CH343 holds up,
 //! reports stopped, and the run starts it again in the mode it wants. The first `Status` of a
 //! reconnect that finds the P4 scanning leaves it alone, and its mode becomes the one the run
-//! wants, since another host may have changed it meanwhile. A run whose Bluetooth a host source may
-//! take is the exception, below. Any later `Status` naming another scanning mode than the one
+//! wants, since another host may have changed it meanwhile. A run whose Bluetooth a host source has
+//! is the exception, below. Any later `Status` naming another scanning mode than the one
 //! wanted draws the start again, since that start may have been lost on the link, or a `Status`
 //! sent ahead of it may still be arriving. A start in the mode the P4 holds is a no-op on its core,
 //! so a stale `Status` costs one duplicate. Only a `Status` drives a resend, of a start or a stop,
@@ -59,16 +59,13 @@
 //! [`Command::StopScan`], which a clean quit sends too, clears what the run wants first, so nothing
 //! restarts a fleet the operator stopped.
 //!
-//! **A host source may take the run's Bluetooth** (`docs/sources.md` § "Bluetooth"). Which place
-//! has it is the engine's to hold ([`HandOver`]), not one request to the P4, which a dropped link
-//! loses. So a reconnect's first `Status` in such a run asks for the scan type the hand-over gives
-//! the fleet rather than adopt what the P4 holds: a change of hands sent while the link was down
-//! never reached it. The fleet gives Bluetooth up only once the source's `Running` reaches the
-//! engine, and asks for Wi-Fi alone at every start, restart and reconnect while the source holds
-//! it. It takes it back when the source stops, goes silent or waits [`BLUETOOTH_WAIT_LIMIT`], and
-//! a source that gave it back retakes it only after [`BLUETOOTH_RETAKE`] of unbroken running, since
-//! each change of hands replans the fleet. A source that has only waited, or was refused, never
-//! takes it, so a denied permission never leaves a capture with no Bluetooth.
+//! **A host source may have the run's Bluetooth** (`docs/sources.md` § "Bluetooth"): the operator
+//! chose that receiver, so it has the job for the whole run, and the fleet scans Wi-Fi alone.
+//! Configuration settles it as the engine is built
+//! ([`EngineConfig::bluetooth_source`](super::EngineConfig::bluetooth_source)), so every start asks
+//! for Wi-Fi alone. A reconnect asks for it too rather than adopt what the P4 holds, or another
+//! host's change would put a node on Bluetooth. Nothing the source says of itself moves the job:
+//! one that is refused, off or silent shows so, while a node taking over would hide it.
 //!
 //! **A watch stops a scan it finds running, once per connection**
 //! ([`EngineConfig::stop_found_scan`](super::EngineConfig::stop_found_scan)). A scan no capture
@@ -86,8 +83,7 @@ use wartui_proto::link::HostToBridge;
 use super::{ActionBatch, Command, FleetEngine, Now};
 use crate::feed::FeedView;
 use crate::nmea::SkyCounts;
-use crate::record::{Record, ShareChange, SourceId};
-use crate::source::SourceState;
+use crate::record::{Record, ShareChange};
 use crate::ubx;
 
 /// How long a receiver must hold a fix before a run waiting for one starts the scan. Long enough
@@ -97,18 +93,6 @@ pub const FIX_WAIT: Duration = Duration::from_secs(2);
 /// How often a run waiting for a fix logs what the bridge's receiver sees, starting this long into
 /// the wait: the sky lists fill only once the receiver has been told to send them.
 pub const SEARCH_LOG_EVERY: Duration = Duration::from_secs(30);
-
-/// How long a host source holding the run's Bluetooth may wait, unbroken, before the fleet takes
-/// it back: a throttled scanner keeps the job through a short hold, not a long one.
-///
-/// The design's default, which the issue that builds the first Bluetooth source benches.
-pub const BLUETOOTH_WAIT_LIMIT: Duration = Duration::from_secs(60);
-
-/// How long a host source that gave the run's Bluetooth back must run, unbroken, before it takes it
-/// again. Each change of hands replans the fleet, so a source that flaps is held down.
-///
-/// The design's default, which the issue that builds the first Bluetooth source benches.
-pub const BLUETOOTH_RETAKE: Duration = Duration::from_secs(60);
 
 /// A run's wait for a GPS fix, held while the gate is shut ([`FleetEngine::check_fix_wait`]).
 #[derive(Debug, Default)]
@@ -123,55 +107,6 @@ pub(super) struct FixWait {
     ///
     /// [`PositionChain::fix_run`]: crate::position::PositionChain::fix_run
     fix_run: Option<(i64, Instant)>,
-}
-
-/// Who has the run's Bluetooth: the fleet, or the host source that may take it
-/// ([`EngineConfig::bluetooth_source`](super::EngineConfig::bluetooth_source)).
-#[derive(Debug)]
-pub(super) struct HandOver {
-    /// The source.
-    pub(super) id: SourceId,
-    /// What it last said it is doing.
-    state: SourceState,
-    /// Since when it has been running, unbroken.
-    running_since: Option<Instant>,
-    /// Since when it has been waiting, unbroken.
-    waiting_since: Option<Instant>,
-    /// It has the job, and the fleet scans Wi-Fi alone.
-    pub(super) holds: bool,
-    /// It has given the job back once, so a retake waits for [`BLUETOOTH_RETAKE`].
-    gave_back: bool,
-}
-
-impl HandOver {
-    pub(super) const fn new(id: SourceId) -> Self {
-        Self {
-            id,
-            state: SourceState::Off,
-            running_since: None,
-            waiting_since: None,
-            holds: false,
-            gave_back: false,
-        }
-    }
-
-    /// Whether the source should hold the job at `now`.
-    fn should_hold(&self, now: Instant) -> bool {
-        let lasted = |since: Option<Instant>, span: Duration| {
-            since.is_some_and(|since| now.saturating_duration_since(since) >= span)
-        };
-        match self.state {
-            SourceState::Running => {
-                self.holds || !self.gave_back || lasted(self.running_since, BLUETOOTH_RETAKE)
-            }
-            SourceState::Waiting => self.holds && !lasted(self.waiting_since, BLUETOOTH_WAIT_LIMIT),
-            SourceState::Off
-            | SourceState::RadioOff
-            | SourceState::Refused
-            | SourceState::Absent
-            | SourceState::Silent => false,
-        }
-    }
 }
 
 /// What reported a scan mode.
@@ -363,54 +298,9 @@ impl FleetEngine {
     }
 
     /// Whether the fleet scans the run's Bluetooth: the run was started with it, and no host source
-    /// holds it.
-    pub(super) fn fleet_bluetooth(&self) -> bool {
-        self.config.start_bluetooth && !self.source_has_bluetooth()
-    }
-
-    /// Whether a host source holds the run's Bluetooth.
-    pub(super) fn source_has_bluetooth(&self) -> bool {
-        self.hand_over.as_ref().is_some_and(|hand| hand.holds)
-    }
-
-    /// The Bluetooth source's new state: note when its running or waiting began, then settle who
-    /// holds the job.
-    pub(super) fn on_bluetooth_source_state(
-        &mut self,
-        id: SourceId,
-        state: SourceState,
-        now: Now,
-        batch: &mut ActionBatch,
-    ) {
-        let Some(hand) = self.hand_over.as_mut().filter(|hand| hand.id == id) else { return };
-        if hand.state != state {
-            hand.running_since = (state == SourceState::Running).then_some(now.mono);
-            hand.waiting_since = (state == SourceState::Waiting).then_some(now.mono);
-            hand.state = state;
-        }
-        self.settle_bluetooth(now, batch);
-    }
-
-    /// Give the run's Bluetooth to whoever should hold it at `now`, on a state and on each tick,
-    /// which times a wait and a retake. A change of hands while the run wants a scan asks the P4
-    /// for the scan type that follows.
-    pub(super) fn settle_bluetooth(&mut self, now: Now, batch: &mut ActionBatch) {
-        let Some(hand) = self.hand_over.as_mut() else { return };
-        let holds = hand.should_hold(now.mono);
-        if holds == hand.holds {
-            return;
-        }
-        hand.holds = holds;
-        hand.gave_back |= !holds;
-        let (id, state) = (hand.id.0, hand.state);
-        if holds {
-            tracing::info!(id, "a host source takes the run's Bluetooth from the fleet");
-        } else {
-            tracing::info!(id, ?state, "the fleet takes the run's Bluetooth back");
-        }
-        if self.wanted.is_some() {
-            self.start(self.fleet_bluetooth(), batch);
-        }
+    /// has it.
+    const fn fleet_bluetooth(&self) -> bool {
+        self.config.start_bluetooth && self.bluetooth_source.is_none()
     }
 
     /// Ask the P4 to scan, and remember it as the scan this run wants.
@@ -431,9 +321,8 @@ impl FleetEngine {
                 // start also says stopped, and costs one duplicate start, which the P4's core
                 // takes as a no-op.
                 if let Some(wanted) = self.wanted {
-                    let bluetooth = wanted && !self.source_has_bluetooth();
-                    tracing::info!(bluetooth, "device found stopped; restarting the scan");
-                    self.start(bluetooth, batch);
+                    tracing::info!(bluetooth = wanted, "device found stopped; restarting the scan");
+                    self.start(wanted, batch);
                 }
             }
             (Startup::Done, ScanMode::Wifi | ScanMode::WifiBluetooth) => {
@@ -443,23 +332,11 @@ impl FleetEngine {
                     stop(batch);
                 }
                 match self.wanted {
-                    // With a host source that may take the run's Bluetooth, the engine holds who
-                    // has it, and a reconnect asks for that rather than adopt the P4's mode.
-                    Some(_) if first_status && self.hand_over.is_some() => {
-                        let wanted = self.fleet_bluetooth();
-                        if wanted == bluetooth {
-                            self.wanted = Some(wanted);
-                        } else {
-                            tracing::info!(
-                                ?mode,
-                                wanted,
-                                "device scanning another mode than the Bluetooth hand-over gives it; asking for that"
-                            );
-                            self.start(wanted, batch);
-                        }
+                    // A reconnect adopts what the P4 is doing, unless a host source has the run's
+                    // Bluetooth: the fleet then scans Wi-Fi alone whatever the P4 holds.
+                    Some(_) if first_status && self.bluetooth_source.is_none() => {
+                        self.wanted = Some(bluetooth);
                     }
-                    // A reconnect adopts what the P4 is doing.
-                    Some(_) if first_status => self.wanted = Some(bluetooth),
                     Some(wanted) if from_status && wanted != bluetooth => {
                         tracing::info!(?mode, wanted, "device scanning another mode; asking again");
                         batch.urgent.push(HostToBridge::StartScan { bluetooth: wanted });

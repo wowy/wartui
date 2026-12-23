@@ -310,8 +310,8 @@ fn headline(stage: Stage, view: Option<&View>, ok: u32, total: u32) -> TextLine 
         Stage::WaitingForFix => TextLine::new(wording::WAITING_FOR_FIX, Tone::Warning),
         Stage::Scanning => match view {
             Some(view) => {
-                let held = view.sources.iter().any(|source| source.has_bluetooth);
-                TextLine::new(wording::scan(&view.fleet.scan, held), Tone::Ok)
+                let sourced = view.sources.iter().any(|source| source.has_bluetooth);
+                TextLine::new(wording::scan(&view.fleet.scan, sourced), Tone::Ok)
             }
             None => TextLine::new(wording::CONNECTING, Tone::Hint),
         },
@@ -542,7 +542,8 @@ mod tests {
         view.sources = vec![row];
         let headline =
             |view: &View| model(Stage::Scanning, Some(view), None, Units::default()).headline.text;
-        // As the fleet stands before it is asked for Wi-Fi alone, and after.
+        // The fleet is asked for Wi-Fi alone. One another host moved reads otherwise until it
+        // takes the request.
         for scan in [
             ScanShown::WifiBluetooth { node: Some("N7".to_owned()) },
             ScanShown::WifiBluetooth { node: None },

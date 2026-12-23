@@ -89,8 +89,8 @@ board, swapped while the device was off, and starts afresh.
 | `--config PATH`         | per-OS path | See "Config file"                                      |
 
 `--sim` also runs two simulated host sources beside the fake nodes: 6 GHz Wi-Fi, which no node
-hears, and Bluetooth advertisers. In a `wifi-bt` run the Bluetooth source takes the run's
-Bluetooth from the nodes once it is running.
+hears, and Bluetooth advertisers. In a `wifi-bt` run the Bluetooth source has the run's Bluetooth,
+so the fake nodes scan Wi-Fi alone.
 
 Without `--scan`, `run` asks for the scan type in a pop-up before it connects to the device or
 creates the capture file; see "Picking the scan". `wifi-bt` gives one node Bluetooth (see

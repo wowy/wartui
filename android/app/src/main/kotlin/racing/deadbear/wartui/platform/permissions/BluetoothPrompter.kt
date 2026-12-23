@@ -7,9 +7,10 @@ package racing.deadbear.wartui.platform.permissions
  * first, as for every permission Wartui asks ([PermissionPrompter]).
  *
  * The Device tab's intent waits for the answer, since it needs the grant, then goes whatever it
- * was. Start's does not wait: the nodes scan Bluetooth until the phone does. After NO THANKS or a
- * refusal, the model's ALLOW BLUETOOTH problem is the way back. That button asks Android directly,
- * with no message: it names the permission, and the problem's line already says why.
+ * was. Start's does not wait: the nodes scan Wi-Fi meanwhile, and the phone's scan begins once
+ * Bluetooth is granted. After NO THANKS or a refusal, the model's ALLOW BLUETOOTH problem is the way
+ * back. That button asks Android directly, with no message: it names the permission, and the
+ * problem's line already says why.
  */
 class BluetoothPrompter(
     gate: PermissionGate,

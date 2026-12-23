@@ -216,16 +216,12 @@ not save, and bytes resynced or dropped on the link.
 - **Few results have no signal strength.** Results refused for that, or for an address that is none,
   were 0.12% of 17,089 in low latency, and 0.005% to 0.075% in two balanced captures.
 
-### Handing Bluetooth over
+### When the phone cannot scan
 
-| What happened mid-capture | What the fleet did |
-|---|---|
-| The capture started | Gave Bluetooth to the phone within 3 s |
-| Location turned off | Took Bluetooth back 0.4 s later |
-| Location turned on again | Gave it to the phone 61 s later |
-| 59 minutes with nothing changed | Never took it back |
-
+- **Location off is reported at once.** The app read `phone Bluetooth radio off` within 0.4 s of
+  location going off mid-capture, and the phone recorded devices again once it was back on.
 - **Turning off the app's Bluetooth permission ends the capture.** Android kills an app whose
   permission is revoked. What was recorded is saved, and the app opens to `ALLOW BLUETOOTH`.
-- **The 30 s and 60 s limits on a scan that falls silent were not reached.** Location going off is
-  reported at once, so it does not wait for them.
+- **The scan never stopped by itself.** In the 59-minute capture no two of the phone's sightings
+  were more than 20 s apart. A scan that falls silent without an error was not seen, and could not
+  be brought about.

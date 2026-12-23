@@ -120,13 +120,6 @@ class BluetoothPumpTest {
 
     private fun hear(vararg adverts: PlatformAdvert) = adverts.forEach { assertTrue(events.tryEmit(BluetoothScanEvent.Heard(it))) }
 
-    /** [ADDRESS_A] heard at once and then each second, for [seconds]. */
-    private fun TestScope.hearFor(seconds: Int) =
-        repeat(seconds) {
-            hear(advert(ADDRESS_A, at(testScheduler.currentTime)))
-            pass(1_000)
-        }
-
     private fun reports(): List<SourceReport> =
         argumentCaptor<SourceReport>()
             .also { verify(sink, atLeastOnce()).report(it.capture()) }
@@ -235,7 +228,10 @@ class BluetoothPumpTest {
             takes()
             pump()
 
-            hearFor(seconds = 500)
+            repeat(500) {
+                hear(advert(ADDRESS_A, at(testScheduler.currentTime)))
+                pass(1_000)
+            }
 
             assertEquals(listOf(0L, 240_000L, 480_000L), starts)
             assertEquals(listOf(240_000L, 480_000L), stops)
@@ -243,39 +239,7 @@ class BluetoothPumpTest {
         }
 
     @Test
-    fun `bluetooth pump stays running when a short silence spans the restart`() =
-        runTest {
-            scans()
-            takes()
-            pump()
-            hearFor(seconds = 230)
-
-            pass(25_000)
-            hearFor(seconds = 60)
-
-            assertEquals(listOf(0L, 240_000L), starts)
-            assertEquals(listOf(SourceReport.WAITING, SourceReport.RUNNING), changes())
-        }
-
-    @Test
-    fun `bluetooth pump counts silence across the restart when it reports waiting`() =
-        runTest {
-            scans()
-            takes()
-            pump()
-            // The last batch goes at 229,250 ms.
-            hearFor(seconds = 230)
-
-            pass(29_249)
-            assertEquals(listOf(SourceReport.WAITING, SourceReport.RUNNING), changes())
-            pass(1)
-
-            assertEquals(listOf(0L, 240_000L), starts)
-            assertEquals(listOf(SourceReport.WAITING, SourceReport.RUNNING, SourceReport.WAITING), changes())
-        }
-
-    @Test
-    fun `bluetooth pump reports waiting when scan goes silent for 30 s after results`() =
+    fun `bluetooth pump stays running when 5 minutes of silence span the restart`() =
         runTest {
             scans()
             takes()
@@ -283,31 +247,11 @@ class BluetoothPumpTest {
             hear(advert(ADDRESS_A, at(0)))
             pass(250)
 
-            pass(29_999)
+            pass(300_000)
+
+            assertEquals(listOf(0L, 240_000L), starts)
             assertEquals(listOf(SourceReport.WAITING, SourceReport.RUNNING), changes())
-            pass(1)
-
-            assertEquals(listOf(SourceReport.WAITING, SourceReport.RUNNING, SourceReport.WAITING), changes())
-            assertEquals(listOf(0L), starts)
-        }
-
-    @Test
-    fun `bluetooth pump reports running again when results return after a silence`() =
-        runTest {
-            scans()
-            takes()
-            pump()
-            hear(advert(ADDRESS_A, at(0)))
-            pass(60_000)
-
-            hear(advert(ADDRESS_A, at(60_000)))
-            pass(250)
-
-            assertEquals(
-                listOf(SourceReport.WAITING, SourceReport.RUNNING, SourceReport.WAITING, SourceReport.RUNNING),
-                changes(),
-            )
-            assertEquals(listOf(0L), starts)
+            assertEquals(SourceReport.RUNNING, reports().last())
         }
 
     @Test
@@ -328,18 +272,20 @@ class BluetoothPumpTest {
         }
 
     @Test
-    fun `bluetooth pump pushes nothing and reports waiting when bonded devices cannot be read`() =
+    fun `bluetooth pump pushes nothing and reports waiting at once when bonded devices cannot be read`() =
         runTest {
             scans()
             takes()
             pump()
-            hearFor(seconds = 1)
+            hear(advert(ADDRESS_A, at(0)))
+            pass(250)
             assertEquals(SourceReport.RUNNING, reports().last())
 
             bonds(null)
-            hearFor(seconds = 60)
+            hear(advert(ADDRESS_B, at(250)))
+            pass(250)
 
-            pushed(1)
+            assertEquals(ADDRESS_A, pushed().single().single().address)
             assertEquals(listOf(SourceReport.WAITING, SourceReport.RUNNING, SourceReport.WAITING), changes())
         }
 
@@ -348,18 +294,23 @@ class BluetoothPumpTest {
         runTest {
             scans()
             takes()
-            bonds(null)
             pump()
-            hearFor(seconds = 60)
-            verify(sink, never()).push(any())
-            assertEquals(listOf(SourceReport.WAITING), changes())
+            hear(advert(ADDRESS_C, at(0)))
+            pass(250)
+            bonds(null)
+            hear(advert(ADDRESS_C, at(250)))
+            pass(250)
+            assertEquals(SourceReport.WAITING, reports().last())
 
             bonds(setOf(ADDRESS_A))
-            hear(advert(ADDRESS_A, at(60_000)), advert(ADDRESS_B, at(60_000)))
+            hear(advert(ADDRESS_A, at(500)), advert(ADDRESS_B, at(500)))
             pass(250)
 
-            assertEquals(ADDRESS_B, pushed().single().single().address)
-            assertEquals(listOf(SourceReport.WAITING, SourceReport.RUNNING), changes())
+            assertEquals(listOf(ADDRESS_C, ADDRESS_B), pushed(2).map { it.single().address })
+            assertEquals(
+                listOf(SourceReport.WAITING, SourceReport.RUNNING, SourceReport.WAITING, SourceReport.RUNNING),
+                changes(),
+            )
         }
 
     @Test

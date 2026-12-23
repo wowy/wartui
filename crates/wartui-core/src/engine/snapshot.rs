@@ -103,7 +103,7 @@ pub struct SourceView {
     pub dropped: u64,
     /// Sightings refused as too old, at the feed's push or when the engine took them.
     pub refused: u64,
-    /// Whether it holds the run's Bluetooth, so the fleet scans Wi-Fi alone.
+    /// Whether it has the run's Bluetooth, for the whole run, so the fleet scans Wi-Fi alone.
     pub has_bluetooth: bool,
 }
 
@@ -543,7 +543,6 @@ impl FleetEngine {
 
     /// Each host source as the view reads it.
     fn source_views(&self) -> Vec<SourceView> {
-        let holder = self.hand_over.as_ref().filter(|hand| hand.holds).map(|hand| hand.id);
         self.sources
             .values()
             .map(|source| SourceView {
@@ -557,7 +556,7 @@ impl FleetEngine {
                 excluded: source.excluded,
                 dropped: source.feed_dropped,
                 refused: source.feed_refused.saturating_add(source.refused),
-                has_bluetooth: holder == Some(source.info.id),
+                has_bluetooth: self.bluetooth_source == Some(source.info.id),
             })
             .collect()
     }

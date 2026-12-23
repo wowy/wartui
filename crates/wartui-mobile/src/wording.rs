@@ -210,8 +210,8 @@ pub fn status(status: NodeStatus) -> String {
 }
 
 /// What the capture scans: `scan wifi`, `scan wifi + bt`. `scan` is the nodes' half, which is
-/// Wi-Fi alone while a source on the phone has the Bluetooth (`source_has_bluetooth`), and the
-/// capture still scans both.
+/// Wi-Fi alone in a capture whose Bluetooth a source on the phone has (`source_has_bluetooth`),
+/// and the capture still scans both.
 #[must_use]
 pub fn scan(scan: &ScanShown, source_has_bluetooth: bool) -> String {
     match scan {

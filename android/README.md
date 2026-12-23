@@ -476,13 +476,11 @@ With `phone Bluetooth` on, in the Settings tab's phone box, a capture started wi
 takes its Bluetooth from the phone, so every node scans Wi-Fi. The switch is off until you turn it
 on, and holds from the next Start. A capture started with START WIFI scans no Bluetooth either way.
 
-The nodes scan Bluetooth as the capture starts, and hand it over once the phone has heard its first
-Bluetooth device. The nodes take Bluetooth back when the phone cannot scan: Bluetooth or location is
-switched off, a permission is taken away, or Android holds the scan back for a minute. They also
-take it back about 90 seconds after the phone last heard a device: it reads `waiting` after 30
-seconds of silence, and the nodes take over a minute later. So a phone that cannot scan never leaves
-the capture without Bluetooth for long. The phone takes it again after a minute of hearing devices.
-The Scan tab reads `scan wifi + bt` throughout.
+The phone has Bluetooth for the whole capture, and the nodes scan Wi-Fi from its start. The nodes
+never step in: while the phone cannot scan, the capture records no Bluetooth, and the Scan tab's
+`phone Bluetooth` line says why. The phone scans again once it can. If the line's count stops rising
+as you pass new devices, the phone may have stopped hearing them. To use the nodes instead, stop the
+capture, turn `phone Bluetooth` off and start again. The Scan tab reads `scan wifi + bt` throughout.
 
 The phone needs Bluetooth and precise location granted, and both switched on. START WIFI + BT asks
 for each one never asked ([§ "Permissions"](#permissions)).
@@ -491,19 +489,19 @@ With the screen off, the capture's service keeps the scan going while it holds p
 
 Devices paired with the phone, such as your headphones or watch, are never recorded: Android can
 report one under its permanent address, which names your own hardware. One you pair during a capture
-is left out from then on. When Android does not say which devices are paired, the phone records no
-Bluetooth, and the nodes take it back as they do after a silence.
+is left out from then on. While Android does not say which devices are paired, the phone records no
+Bluetooth, and the line reads `waiting`.
 
 While a capture runs, the Scan tab's line for the receiver says what it does:
 
 | It says | What it means |
 |---|---|
 | `phone Bluetooth 1,204` | It records: the devices it added so far |
-| `phone Bluetooth waiting` | It has heard nothing yet or for 30 seconds, Android holds its scan back, or Android does not say which devices are paired. After a minute of it the nodes have Bluetooth back |
-| `phone Bluetooth radio off` | Bluetooth or location is switched off, or the scan failed, which it tries again. The nodes scan Bluetooth |
-| `phone Bluetooth not allowed` | Bluetooth or precise location is not granted. The nodes scan Bluetooth |
-| `phone Bluetooth no radio` | The phone has no Bluetooth LE. The nodes scan Bluetooth |
-| `phone Bluetooth not answering` | It has said nothing for 30 seconds. The nodes scan Bluetooth |
+| `phone Bluetooth waiting` | It has heard nothing yet, Android holds its scan back, or Android does not say which devices are paired |
+| `phone Bluetooth radio off` | Bluetooth or location is switched off, or the scan failed, which it tries again |
+| `phone Bluetooth not allowed` | Bluetooth or precise location is not granted |
+| `phone Bluetooth no radio` | The phone has no Bluetooth LE |
+| `phone Bluetooth not answering` | It has said nothing for 30 seconds |
 
 ## Captures
 
