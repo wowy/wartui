@@ -177,7 +177,7 @@ private fun Scanning(state: ScanUiState.Scanning) {
     Counts(state.uniqueWifi, state.uniqueBluetooth)
     ChannelBars(state.bars)
     StatusLine(state.nodesLine)
-    state.sources.forEach { StatusLine(it) }
+    state.sources.forEach { StatusLine(it, maxLines = Int.MAX_VALUE) }
     state.first?.let { first -> Told(first, state.more) }
 }
 
@@ -620,7 +620,7 @@ private fun ScanScanningSourcesPreview() {
             sources =
                 listOf(
                     line("phone Wi-Fi 1,204", CoreTone.OK),
-                    line("phone Bluetooth not allowed", CoreTone.WARNING),
+                    line("phone Bluetooth can't scan: Bluetooth or location is off", CoreTone.WARNING),
                 ),
         ),
     )

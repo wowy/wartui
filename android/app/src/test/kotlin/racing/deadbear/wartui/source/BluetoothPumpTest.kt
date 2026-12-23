@@ -20,8 +20,8 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
 import org.junit.jupiter.params.ParameterizedTest
-import org.junit.jupiter.params.provider.CsvSource
 import org.junit.jupiter.params.provider.MethodSource
+import org.junit.jupiter.params.provider.ValueSource
 import org.mockito.Mock
 import org.mockito.junit.jupiter.MockitoExtension
 import org.mockito.kotlin.any
@@ -372,26 +372,24 @@ class BluetoothPumpTest {
         }
 
     @ParameterizedTest
-    @CsvSource("true, WAITING", "false, RADIO_OFF")
-    fun `bluetooth pump reports failure and tries again after 30 s when scan fails`(
-        tooOften: Boolean,
-        state: SourceReport,
-    ) = runTest {
-        val tries = ArrayDeque(listOf(flowOf(BluetoothScanEvent.Failed(tooOften)), events))
-        scansGive { tries.removeFirst() }
-        takes()
-        pump()
+    @ValueSource(booleans = [true, false])
+    fun `bluetooth pump waits and tries again after 30 s when scan fails`(tooOften: Boolean) =
+        runTest {
+            val tries = ArrayDeque(listOf(flowOf(BluetoothScanEvent.Failed(tooOften)), events))
+            scansGive { tries.removeFirst() }
+            takes()
+            pump()
 
-        pass(29_999)
-        assertEquals(listOf(0L), starts)
-        assertEquals(state, reports().last())
-        pass(1)
-        assertEquals(listOf(0L, 30_000L), starts)
-        hear(advert(ADDRESS_A, at(30_000)))
-        pass(250)
+            pass(29_999)
+            assertEquals(listOf(0L), starts)
+            assertEquals(SourceReport.WAITING, reports().last())
+            pass(1)
+            assertEquals(listOf(0L, 30_000L), starts)
+            hear(advert(ADDRESS_A, at(30_000)))
+            pass(250)
 
-        assertEquals(SourceReport.RUNNING, reports().last())
-    }
+            assertEquals(SourceReport.RUNNING, reports().last())
+        }
 
     @Test
     fun `bluetooth pump gives running up when scan ends under it`() =
@@ -408,7 +406,7 @@ class BluetoothPumpTest {
 
             // What it heard before it failed is pushed all the same.
             assertEquals(listOf(ADDRESS_A, ADDRESS_B), pushed(2).map { it.single().address })
-            assertEquals(listOf(SourceReport.WAITING, SourceReport.RUNNING, SourceReport.RADIO_OFF), changes())
+            assertEquals(listOf(SourceReport.WAITING, SourceReport.RUNNING, SourceReport.WAITING), changes())
         }
 
     @Test

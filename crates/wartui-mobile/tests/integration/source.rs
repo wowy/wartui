@@ -343,7 +343,7 @@ async fn app_keeps_fleet_on_wifi_alone_when_phone_has_bluetooth() {
 async fn app_shows_phone_bluetooth_problem_when_source_cannot_scan() {
     for (problem, said) in [
         (SourceState::Refused, "phone Bluetooth not allowed"),
-        (SourceState::RadioOff, "phone Bluetooth radio off"),
+        (SourceState::RadioOff, "phone Bluetooth can't scan: Bluetooth or location is off"),
     ] {
         // From the capture's start, and after it ran.
         for first in [problem, SourceState::Running] {

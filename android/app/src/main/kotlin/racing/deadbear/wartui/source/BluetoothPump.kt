@@ -126,12 +126,9 @@ class BluetoothPump(
                     when (scan()) {
                         ScanEnd.Due -> {}
 
-                        ScanEnd.TooOften -> {
+                        // Tried again either way. The gate alone knows what is switched off.
+                        ScanEnd.TooOften, ScanEnd.Failed -> {
                             state.value = SourceReport.WAITING
-                        }
-
-                        ScanEnd.Failed -> {
-                            state.value = SourceReport.RADIO_OFF
                         }
                     }
                 }

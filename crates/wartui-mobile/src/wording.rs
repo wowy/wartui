@@ -388,8 +388,13 @@ pub const fn source_name(kind: SourceKind, radio: SourceRadio) -> &'static str {
     }
 }
 
-/// A source whose radio, or a service its scan needs, is switched off.
-const SOURCE_RADIO_OFF: &str = "radio off";
+/// What is switched off for a source over `radio`: a phone's scan needs its location on too.
+const fn source_switched_off(radio: SourceRadio) -> &'static str {
+    match radio {
+        SourceRadio::Wifi => "Wi-Fi or location is off",
+        SourceRadio::Bluetooth => "Bluetooth or location is off",
+    }
+}
 
 /// A source the platform denied.
 const SOURCE_REFUSED: &str = "not allowed";
@@ -406,7 +411,9 @@ pub fn source_line(source: &SourceRow) -> TextLine {
         SourceState::Running => (thousands(source.recorded), Tone::Ok),
         SourceState::Waiting => ("waiting".to_owned(), Tone::Warning),
         SourceState::Silent => ("not answering".to_owned(), Tone::Warning),
-        SourceState::RadioOff => (SOURCE_RADIO_OFF.to_owned(), Tone::Warning),
+        SourceState::RadioOff => {
+            (format!("can't scan: {}", source_switched_off(source.radio)), Tone::Warning)
+        }
         SourceState::Refused => (SOURCE_REFUSED.to_owned(), Tone::Warning),
         SourceState::Absent => (SOURCE_NO_RADIO.to_owned(), Tone::Warning),
         SourceState::Off => ("off".to_owned(), Tone::Hint),
@@ -422,7 +429,7 @@ pub fn source_total(source: &SourceRow) -> TextLine {
     let plural = if source.recorded == 1 { "" } else { "s" };
     let count = format!("{} sighting{plural}", thousands(source.recorded));
     let why = match source.state {
-        SourceState::RadioOff => SOURCE_RADIO_OFF,
+        SourceState::RadioOff => source_switched_off(source.radio),
         SourceState::Refused => SOURCE_REFUSED,
         SourceState::Absent => SOURCE_NO_RADIO,
         SourceState::Running | SourceState::Waiting | SourceState::Silent | SourceState::Off => {
@@ -1364,10 +1371,16 @@ mod tests {
             line(SourceRadio::Wifi, SourceState::Off),
             TextLine::new("phone Wi-Fi off", Tone::Hint)
         );
-        // The radio is named once.
         assert_eq!(
             line(SourceRadio::Bluetooth, SourceState::RadioOff),
-            TextLine::new("phone Bluetooth radio off", Tone::Warning)
+            TextLine::new(
+                "phone Bluetooth can't scan: Bluetooth or location is off",
+                Tone::Warning
+            )
+        );
+        assert_eq!(
+            line(SourceRadio::Wifi, SourceState::RadioOff),
+            TextLine::new("phone Wi-Fi can't scan: Wi-Fi or location is off", Tone::Warning)
         );
     }
 
@@ -1386,7 +1399,7 @@ mod tests {
         assert_eq!(total(SourceState::Running, 1), TextLine::new("1 sighting", Tone::Text));
         assert_eq!(total(SourceState::Running, 0), TextLine::new("0 sightings", Tone::Text));
         for (state, line) in [
-            (SourceState::RadioOff, "0 sightings, radio off"),
+            (SourceState::RadioOff, "0 sightings, Wi-Fi or location is off"),
             (SourceState::Refused, "0 sightings, not allowed"),
             (SourceState::Absent, "0 sightings, no radio"),
         ] {

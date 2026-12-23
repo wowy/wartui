@@ -465,7 +465,7 @@ While a capture runs, the Scan tab's line for the receiver says what it does:
 |---|---|
 | `phone Wi-Fi 1,204` | It records: the networks it added so far |
 | `phone Wi-Fi waiting` | Android holds its scans back |
-| `phone Wi-Fi radio off` | Location, or Wi-Fi and its scanning, is switched off |
+| `phone Wi-Fi can't scan: Wi-Fi or location is off` | Location, or Wi-Fi and its scanning, is switched off |
 | `phone Wi-Fi not allowed` | Precise location is not granted |
 | `phone Wi-Fi no radio` | The phone has no Wi-Fi |
 | `phone Wi-Fi not answering` | It has said nothing for 30 seconds |
@@ -474,7 +474,7 @@ While a capture runs, the Scan tab's line for the receiver says what it does:
 
 With `phone Bluetooth` on, in the Settings tab's phone box, a capture started with START WIFI + BT
 takes its Bluetooth from the phone, so every node scans Wi-Fi. The switch is off until you turn it
-on, and holds from the next Start. A capture started with START WIFI scans no Bluetooth either way.
+on, and takes effect the next time you start a capture. A capture started with START WIFI scans no Bluetooth either way.
 
 The phone has Bluetooth for the whole capture, and the nodes scan Wi-Fi from its start. The nodes
 never step in: while the phone cannot scan, the capture records no Bluetooth, and the Scan tab's
@@ -500,8 +500,8 @@ While a capture runs, the Scan tab's line for the receiver says what it does:
 | It says | What it means |
 |---|---|
 | `phone Bluetooth 1,204` | It records: the devices it added so far |
-| `phone Bluetooth waiting` | It has heard nothing yet, Android holds its scan back, or Android does not say which devices are paired |
-| `phone Bluetooth radio off` | Bluetooth or location is switched off, or the scan failed, which it tries again |
+| `phone Bluetooth waiting` | It has heard nothing yet, Android holds its scan back, the scan failed and is tried again, or Android does not say which devices are paired |
+| `phone Bluetooth can't scan: Bluetooth or location is off` | Bluetooth or location is switched off |
 | `phone Bluetooth not allowed` | Bluetooth or precise location is not granted. ALLOW BLUETOOTH shows under it while Bluetooth is not |
 | `phone Bluetooth no radio` | The phone has no Bluetooth LE |
 | `phone Bluetooth not answering` | It has said nothing for 30 seconds |

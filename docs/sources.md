@@ -155,8 +155,8 @@ A source reports its state as plain data, and each front end words it
 |---|---|
 | Off | The operator has not turned it on |
 | Running | It is delivering sightings |
-| Waiting | The platform is holding it back, as Android does a Wi-Fi scan asked for too often |
-| Radio off | The radio, or a service its scan needs, is switched off, or its scan fails to start |
+| Waiting | The platform is holding it back, as Android does a Wi-Fi scan asked for too often, or its scan failed and is tried again |
+| Radio off | The radio, or a service its scan needs, is switched off |
 | Refused | The platform denied it, as with a permission not granted |
 | Absent | The host has no such radio |
 

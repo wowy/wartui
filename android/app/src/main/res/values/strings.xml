@@ -306,12 +306,12 @@
     <string name="settings_vibrate">vibrate on link drop</string>
     <!-- The phone's own Wi-Fi scans as a capture's source, which the core reads at each Start. -->
     <string name="settings_phone_wifi">phone Wi-Fi</string>
-    <string name="settings_phone_wifi_hint">Adds the networks the phone hears, 6 GHz included, to each capture. Holds from the next Start.</string>
+    <string name="settings_phone_wifi_hint">Adds the networks the phone hears, 6 GHz included, to each capture. Takes effect the next time you start a capture.</string>
     <!-- Under the switch while it and Android's Wi-Fi scan throttling are both on. -->
     <string name="settings_phone_wifi_throttled">Wi-Fi scan throttling is on: the phone scans about every 30 seconds</string>
     <!-- The phone's own Bluetooth as a capture's source, which the core reads at each Start. -->
     <string name="settings_phone_bluetooth">phone Bluetooth</string>
-    <string name="settings_phone_bluetooth_hint">The phone scans Bluetooth in a WIFI + BT capture, so every node scans Wi-Fi. Holds from the next Start.</string>
+    <string name="settings_phone_bluetooth_hint">In a WIFI + BT capture, the phone scans Bluetooth and every node scans Wi-Fi. Takes effect the next time you start a capture.</string>
     <!-- The sheet that turning phone Wi-Fi on raises while Android throttles the scans. -->
     <string name="throttle_line">Android lets Wartui scan Wi-Fi about 4 times every 2 minutes. At driving speed, it misses the networks between scans and places the rest less well. Turn off Wi-Fi scan throttling in Developer options, under Networking, and the phone scans as often as it can.</string>
     <string name="throttle_hidden">Developer options show once you tap Build number 7 times in About phone.</string>

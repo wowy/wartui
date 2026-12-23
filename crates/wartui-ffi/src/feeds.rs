@@ -297,10 +297,10 @@ pub enum SourceReport {
     /// Its scans deliver results. Over Bluetooth, report it only once a scan has heard something,
     /// and [`Self::Waiting`] until then, so the operator sees a scan that hears nothing.
     Running,
-    /// Android held a scan back, as it does one asked for too often, or a Bluetooth scan has heard
-    /// nothing yet.
+    /// Android held a scan back, as it does one asked for too often, a scan failed and is tried
+    /// again, or a Bluetooth scan has heard nothing yet.
     Waiting,
-    /// The radio or its scanning, or location services, is switched off, or a scan fails to start.
+    /// The radio or its scanning, or location services, is switched off.
     RadioOff,
     /// A permission its scan needs is not granted: precise location for either radio, and the
     /// Bluetooth scan permission for Bluetooth. The phone gives no results.
