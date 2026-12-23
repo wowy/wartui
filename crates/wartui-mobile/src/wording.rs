@@ -922,11 +922,11 @@ pub const NOT_ANSWERED_DETAIL: &str = "check it is powered and in range";
 /// A problem's line: the link is up and the device has not announced itself.
 pub const NOT_ANSWERING: &str = "connected, but the device has not answered";
 
-/// What [`NOT_ANSWERING`] may mean, and [`NOT_ANSWERED`] over Bluetooth: a USB host holds the
-/// device, which comes back on its own.
+/// What [`NOT_ANSWERING`] asks of the operator, and [`NOT_ANSWERED`] over Bluetooth: a USB host may
+/// hold the device, which answers over Bluetooth once USB has been silent this long.
 #[must_use]
 pub fn usb_may_hold() -> String {
-    format!("it may be in use over USB: it answers {HOST_SILENCE_SECS} s after USB stops")
+    format!("if it is in use over USB, disconnect USB and wait {HOST_SILENCE_SECS} s")
 }
 
 /// A problem's line: the device refused a phone it holds no bond for.

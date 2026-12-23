@@ -1357,7 +1357,7 @@ mod tests {
             assert_eq!(problem.line.text, wording::NOT_ANSWERING, "{cause:?}");
             assert_eq!(problem.remedy, Remedy::Wait, "{cause:?}");
             let detail = texts(&problem.detail);
-            assert_eq!(detail, ["it may be in use over USB: it answers 15 s after USB stops"]);
+            assert_eq!(detail, ["if it is in use over USB, disconnect USB and wait 15 s"]);
         }
     }
 
@@ -1374,7 +1374,7 @@ mod tests {
                 detail,
                 [
                     "check it is powered and in range",
-                    "it may be in use over USB: it answers 15 s after USB stops",
+                    "if it is in use over USB, disconnect USB and wait 15 s",
                 ]
             );
         }
