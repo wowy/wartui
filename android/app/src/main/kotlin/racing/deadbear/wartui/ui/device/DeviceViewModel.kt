@@ -86,9 +86,9 @@ import racing.deadbear.wartui.platform.usb.UsbState
  * only retry, so a grant sends one intent.
  *
  * CONNECT on the USB row, and TRY AGAIN on a USB problem, go through [usb], which asks for the
- * device where it is not granted, and send `ConnectUsb` once it is attached. The core swaps a link
- * being opened for it in one step, so nothing is disconnected first. With a link over USB already,
- * down for want of its device, attaching is all: the link finds the port by itself.
+ * device where it is not granted, and send `ConnectUsb` once it is attached. A connect being made
+ * over anything else is stopped first ([connectUsb]). With a link over USB already, down for want of
+ * its device, attaching is all: the link finds the port by itself.
  *
  * The operator's last choice of link is the only one that waits ([choose]). A choice can wait long:
  * for a prompt's answer, or behind a USB dialog lost out of sight, which holds every other prompt
@@ -165,10 +165,34 @@ class DeviceViewModel(
         }
     }
 
-    /** Connect to the device on USB. A tap during one connect is ignored: its dialog may be up. */
+    /**
+     * Connect to the device on USB. A tap during one connect is ignored: its dialog may be up.
+     *
+     * A connect being made over anything else is stopped first. Android's dialog can stay up long
+     * enough for it to finish, and the core refuses a `ConnectUsb` once a device is connected, so
+     * the link would stay on Bluetooth after the operator chose USB. If they then refuse Android's
+     * question, nothing connects until they choose again.
+     */
     fun connectUsb() {
         if (waiting(Choosing.Usb)) return
-        choose(Choosing.Usb) { if (usb.connect() && !linkFindsPort()) send(DeviceIntent.ConnectUsb) }
+        choose(Choosing.Usb) {
+            if (otherConnectInTheWay()) send(DeviceIntent.Disconnect)
+            if (usb.connect() && !linkFindsPort()) send(DeviceIntent.ConnectUsb)
+        }
+    }
+
+    /**
+     * Whether a connect over anything but USB is under way and the port has one device still to
+     * attach. With none, or several, the gate attaches nothing, so the other connect goes on. With
+     * one attached there is no wait, and the core swaps the link being opened in one step.
+     */
+    private fun otherConnectInTheWay(): Boolean {
+        val model = core.models.value
+        if (model.stage != Stage.CONNECTING || model.link.kind == LinkOver.USB) return false
+        return when (usb.state.value) {
+            is UsbState.Plugged, is UsbState.Failed -> true
+            UsbState.Absent, UsbState.Several, UsbState.Attached -> false
+        }
     }
 
     /**

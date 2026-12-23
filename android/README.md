@@ -325,7 +325,9 @@ with the cable in, at a plug, and as you accept Android's offer.
 - It never raises Android's question by itself while no device is connected. That is CONNECT's.
 - It replaces a Bluetooth connection being made, the one at launch included.
 - With the cable in and the device not yet allowed, Wartui connects over Bluetooth at launch if it
-  has before. `device on USB` offers CONNECT until Bluetooth connects.
+  has before. `device on USB` offers CONNECT until Bluetooth connects. Tapping it stops the
+  Bluetooth connect, so USB takes the link once you accept Android's question. If you refuse,
+  nothing connects until you choose again.
 - It leaves a connected device alone. To move from Bluetooth to USB, DISCONNECT, then tap CONNECT.
 - It tries once each time the device is plugged in. After DISCONNECT, CANCEL or a failure, tap
   CONNECT, or unplug the device and plug it back in.
