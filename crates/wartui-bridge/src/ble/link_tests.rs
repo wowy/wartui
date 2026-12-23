@@ -13,10 +13,10 @@ use super::fake::{
     frame,
 };
 use super::{
-    ALIVE_EVERY, Advertiser, BleTransport, CONNECT_WITHIN, IDENTIFY_EVERY, LIST_WITHIN, LISTEN_FOR,
-    MAX_RETRY_DELAY, PAIRING_NOTICE_AFTER, RECALL_WITHIN, REFUSED_RETRY_FIRST, REFUSED_RETRY_MAX,
-    SCAN_FOR, SCAN_START_WITHIN, WRITE_WITHIN, WriteKind, connect_timeout_text, find_advertiser,
-    survey,
+    ALIVE_EVERY, Advertiser, BleTransport, CONNECT_WITHIN, IDENTIFY_EVERY, LAPSED_AFTER,
+    LIST_WITHIN, LISTEN_FOR, MAX_RETRY_DELAY, PAIRING_NOTICE_AFTER, RECALL_WITHIN,
+    REFUSED_RETRY_FIRST, REFUSED_RETRY_MAX, SCAN_FOR, SCAN_START_WITHIN, WRITE_WITHIN, WriteKind,
+    connect_timeout_text, find_advertiser, survey,
 };
 use crate::log_capture::Captured;
 use crate::pipe::{RadioError, RadioErrorKind, Sighting};
@@ -1237,6 +1237,59 @@ async fn ble_link_ends_without_retry_when_pairing_request_lapses() {
     let lines = log.lines_with("Bluetooth link down");
     assert_eq!(lines.len(), 1, "one line in {lines:?}");
     assert!(lines[0].contains(POISON), "the stack's words are for the log: {}", lines[0]);
+}
+
+/// What a phone reports, past the notice of its pairing wait, when its subscription fails as
+/// `kind` after `after`, with the fake and the handle to go on with.
+async fn after_pairing_notice(
+    after: Duration,
+    kind: RadioErrorKind,
+) -> (FakeRadio, LinkHandle, (String, DisconnectCause)) {
+    let subscribes = Subscribes::FailsAfter(after, kind, POISON);
+    let fake = radio_on(PHONE, [FakeBridge { subscribes, ..bridge_a() }]);
+    let mut handle = start(named(&fake));
+    let waiting = (pairing_notice("44:C0", false), DisconnectCause::AwaitingPairing);
+    assert_eq!(disconnected(&mut handle).await, waiting);
+    let down = disconnected(&mut handle).await;
+    (fake, handle, down)
+}
+
+#[tokio::test(start_paused = true)]
+async fn ble_link_retries_when_pairing_fails_after_notice_and_before_deadline() {
+    // The operator accepted, and range or a restart of the device then ended the link, which
+    // Android 13 does not tell from a failed pairing.
+    let after = Duration::from_secs(13);
+    let (fake, mut handle, down) = after_pairing_notice(after, RadioErrorKind::PairingFailed).await;
+    assert_eq!(down, maybe_refused());
+
+    fake.set_subscribes(PEER_A, Subscribes::Answers);
+    assert_eq!(connected(&mut handle).await.mac, MAC_A);
+    let tries = [Did::Connect(PEER_A.into(), true), Did::Connect(PEER_A.into(), true)];
+    assert_eq!(connects(&fake), tries);
+    assert_eq!(gaps(&fake), [after + REFUSED_RETRY_FIRST]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn ble_link_reads_pairing_failure_as_lapse_only_when_lapse_is_due() {
+    let short = LAPSED_AFTER - Duration::from_millis(1);
+    let (_fake, _handle, down) = after_pairing_notice(short, RadioErrorKind::PairingFailed).await;
+    assert_eq!(down, maybe_refused());
+
+    let (_fake, mut handle, down) =
+        after_pairing_notice(LAPSED_AFTER, RadioErrorKind::PairingFailed).await;
+    assert_eq!(down, not_accepted());
+    assert!(ended(&mut handle).await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn ble_link_ends_without_retry_when_operator_declines_pairing_after_notice() {
+    let after = Duration::from_secs(5);
+    let (fake, mut handle, down) =
+        after_pairing_notice(after, RadioErrorKind::PairingNotAccepted).await;
+    assert_eq!(down, not_accepted());
+    assert!(ended(&mut handle).await);
+    tokio::time::sleep(REFUSED_RETRY_MAX * 3).await;
+    assert_eq!(connects(&fake), [Did::Connect(PEER_A.into(), true)]);
 }
 
 #[tokio::test(start_paused = true)]

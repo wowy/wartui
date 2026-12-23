@@ -336,10 +336,9 @@ pub enum DisconnectCause {
     NotBonded,
     /// The bridge may have refused this host for want of a bond, by one of two signs: the link
     /// dropped before any `Ready` when the C6 drops a central it holds no bond for, or the OS's
-    /// pairing on the link failed ([`pipe::RadioErrorKind::PairingFailed`]) before the wait on
-    /// its pairing request was announced. A P4 reset or range lost at that moment looks the same,
-    /// so it proves nothing.
-    /// [`TransportError::MaybeNotBonded`] words it.
+    /// pairing on the link failed ([`pipe::RadioErrorKind::PairingFailed`]) too soon for its
+    /// request to have lapsed. A P4 reset or range lost at that moment looks the same, so it
+    /// proves nothing. [`TransportError::MaybeNotBonded`] words it.
     MaybeNotBonded,
     /// The OS's Bluetooth is turned off ([`pipe::RadioErrorKind::PoweredOff`]).
     RadioOff,
@@ -357,9 +356,10 @@ pub enum DisconnectCause {
     /// pair. The operator's Connect pairs again ([`pipe::RadioErrorKind::NoBond`]).
     NoBond,
     /// The operator declined the OS's pairing request
-    /// ([`pipe::RadioErrorKind::PairingNotAccepted`]), or the link ended with the request
-    /// unanswered. The transport ended rather than raise it again, and the operator's Connect
-    /// does. Range lost while the request waited looks the same.
+    /// ([`pipe::RadioErrorKind::PairingNotAccepted`]), or left it unanswered until the bridge's
+    /// pairing deadline ended the link, which is read from the time. The transport ended rather
+    /// than raise it again, and the operator's Connect does. Range lost close to that deadline
+    /// looks the same.
     PairingNotAccepted,
     /// The search heard no bridge it could use. [`TransportError::NotFound`] words it.
     NotAdvertising,
