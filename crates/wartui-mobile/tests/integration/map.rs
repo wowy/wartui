@@ -2459,7 +2459,14 @@ async fn streets_keep_takes_no_report_from_replaced_area_when_order_id_is_stale(
 
 #[test]
 fn streets_debug_prints_no_coordinate_when_area_or_order_is_formatted() {
-    let held = StreetsHeld { lat: 10.123_45, lon: 20.678_91, meters: 80_467.0, ..holding(2_475) };
+    let held = StreetsHeld {
+        lat: 10.123_45,
+        lon: 20.678_91,
+        meters: 80_467.0,
+        // Fixed, since the wall clock's digits can hold the radius's.
+        kept_unix: 1_000_000,
+        ..holding(2_475)
+    };
     let shown = format!("{held:?}");
     let order = StreetsOrder {
         id: 3,
