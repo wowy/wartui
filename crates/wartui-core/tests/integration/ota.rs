@@ -3,10 +3,12 @@
 //! simulated fleet, end to end.
 
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
+use tracing::Dispatch;
+use tracing::subscriber::NoSubscriber;
 use wartui_bridge::sim::{SimConfig, SimTransport};
 use wartui_bridge::{LinkEvent, LinkHandle, LinkPlumbing, link_pair};
 use wartui_core::engine::Now;
@@ -1163,6 +1165,11 @@ async fn drive_fleet_updates_sim_fleet_when_nodes_drop_chunks_lose_verified_and_
     assert_eq!((after[3].version, after[3].trial), (new, false));
 }
 
+/// A dispatcher that wants no line, registered once and never dropped, so a thread with no
+/// subscriber cannot have tracing cache a line as unwanted. `wartui-bridge`'s `log_capture` says
+/// why.
+static ANCHOR: OnceLock<Dispatch> = OnceLock::new();
+
 /// Every warning logged on this thread while it is the default subscriber, by its message.
 struct Warnings(Arc<Mutex<Vec<String>>>);
 
@@ -1203,6 +1210,8 @@ async fn drive_fleet_updates_sim_fleet_when_link_writes_slowly() {
     // A Bluetooth link writes one group at a time, each answered in 60 ms or more. A full
     // fleet's records and the upload share it. Nodes run in real time: sped up, their heartbeats
     // and the `begin` each one draws outrun a link this slow before the upload starts.
+    // The test asserts a warning is absent, so a lost line would pass unseen.
+    ANCHOR.get_or_init(|| Dispatch::new(NoSubscriber::default()));
     let warnings = Arc::new(Mutex::new(Vec::new()));
     let _logged = tracing::subscriber::set_default(Warnings(Arc::clone(&warnings)));
     let old = wartui_bridge::sim::minor_behind(NODE_VERSION);

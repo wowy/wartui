@@ -19,6 +19,8 @@ use wartui_pager::awake::{
 };
 use wartui_pager::shell::Shell;
 
+use crate::common::anchor_log;
+
 /// The Pager's own brightness, dim level and timers, at their factory values.
 const FULL: u32 = 16;
 const DIM: u32 = 5;
@@ -402,6 +404,7 @@ fn keeper_wakes_and_writes_nothing_when_level_cannot_be_read() {
 fn keeper_goes_idle_when_there_is_no_backlight() {
     let mut bench = Bench::launched(PagerScreen::Normal);
     bench.daemon.borrow_mut().unreadable = Some(io::ErrorKind::NotFound);
+    anchor_log();
     let count = Count::default();
     tracing::subscriber::with_default(count.clone(), || {
         for screen in PagerScreen::ALL {
@@ -445,6 +448,7 @@ impl tracing::Subscriber for Count {
 #[test]
 fn keeper_keeps_trying_and_warns_once_when_wake_fails() {
     let mut bench = Bench::launched(PagerScreen::AwakeFull);
+    anchor_log();
     let count = Count::default();
     tracing::subscriber::with_default(count.clone(), || {
         bench.daemon.borrow_mut().deaf = true;

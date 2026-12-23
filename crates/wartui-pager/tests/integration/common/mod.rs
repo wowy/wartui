@@ -5,9 +5,12 @@
 
 pub mod streets;
 
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use jiff::civil::{date, time};
+use tracing::Dispatch;
+use tracing::subscriber::NoSubscriber;
 use wartui_app::ops::{LinkError, PairFailure, PairStep, Paired, Refusal};
 use wartui_app::settings::Link;
 use wartui_app::view::{CaptureStats, Fault, LinkFault, LinkFaultKind, Note, RejectsFrom, View};
@@ -43,6 +46,17 @@ pub const BOARDS: [NodeBoard; 2] = [NodeBoard::NoCarrier, NodeBoard::Carrier14];
 
 /// The fleet sizes the screens are drawn at.
 pub const SIZES: [u8; 4] = [0, 1, 7, 14];
+
+/// Register a dispatcher that wants no line, once and for the whole run. A test calls it before it
+/// captures the log with a scoped subscriber.
+///
+/// With one dispatcher registered, tracing asks only the thread that first reaches a line whether
+/// it is wanted. A thread with no subscriber says never, and a capture on another thread loses the
+/// line. `wartui-bridge`'s `src/log_capture.rs` has the reasoning in full.
+pub fn anchor_log() {
+    static ANCHOR: OnceLock<Dispatch> = OnceLock::new();
+    ANCHOR.get_or_init(|| Dispatch::new(NoSubscriber::default()));
+}
 
 /// What the view draws of `snapshot` for a run over USB.
 pub fn view(snapshot: &Snapshot) -> View {

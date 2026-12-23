@@ -678,7 +678,10 @@ fn still_there(ports: &dyn ReceiverPorts, path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use std::collections::{HashMap, HashSet};
-    use std::sync::Mutex;
+    use std::sync::{Mutex, OnceLock};
+
+    use tracing::Dispatch;
+    use tracing::subscriber::NoSubscriber;
 
     use super::*;
 
@@ -1379,6 +1382,8 @@ mod tests {
         let gps = Gps::for_reader(true, true, DEFAULT_MAX_AGE);
         gps.want_rate(5);
         let reader = Reader::new(&gps, &ports);
+        // Other tests' reader threads reach the same warning with no subscriber.
+        ANCHOR.get_or_init(|| Dispatch::new(NoSubscriber::default()));
         let logged = Captured::default();
         let subscriber = tracing_subscriber::fmt()
             .with_writer(logged.clone())
@@ -1459,6 +1464,11 @@ mod tests {
         assert_eq!(view.sky.mode, None, "{view:?}");
         assert_eq!(view.sky.quality, Some(1), "{view:?}");
     }
+
+    /// A dispatcher that wants no line, registered once and never dropped, so a thread with no
+    /// subscriber cannot have tracing cache a line as unwanted. `wartui-bridge`'s `log_capture`
+    /// says why.
+    static ANCHOR: OnceLock<Dispatch> = OnceLock::new();
 
     /// A log held in memory.
     #[derive(Clone, Default)]
