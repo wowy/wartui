@@ -197,8 +197,9 @@ the fleet a node and add little.
 - **A change of hands replans the fleet, so it is held down.** After giving Bluetooth back, the
   engine lets the source take it again only once it has been `Running` for 60 s.
 
-The three figures, 10 s, 30 s and 60 s, are the design's defaults. The issue that builds the first
-Bluetooth source benches them.
+The three figures, 10 s, 30 s and 60 s, are the design's defaults. The phone's bench saw the 60 s
+before a source takes Bluetooth again, and no source fall silent for long enough to test the others
+(`docs/android-app-findings.md` § "Handing Bluetooth over").
 
 ### The phone's Bluetooth
 
