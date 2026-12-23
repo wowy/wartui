@@ -739,7 +739,8 @@ pub fn nodes_line(ok: u32, total: u32, others: &[(String, NodeStatus)]) -> Strin
 
 /// The header's link line: `BT 96:C4 up`, `SIM up`, `no device`, or `link down: {why}`. Until a
 /// view arrives it is `waiting`, the wait's last notice, else [`CONNECTING`]. It names no failure
-/// then: the Device tab's problem does.
+/// then: the Device tab's problem does. With the link down it says what [`in_header`] picks, which
+/// the tabs' lists leave out.
 #[must_use]
 pub fn link_line(
     over: Option<LinkOver>,
@@ -760,17 +761,44 @@ pub fn link_line(
         };
         return TextLine::new(line, Tone::Ok);
     }
-    let fault = view
-        .faults
-        .iter()
-        .find_map(|fault| if let Fault::LinkDown(link) = fault { Some(link) } else { None });
-    if let Some(link) = fault {
-        return TextLine::new(format!("link down: {}", link_fault(link)), Tone::Fault);
+    match in_header(view) {
+        Some(InHeader::Fault(down)) => TextLine::new(fault(down), Tone::Fault),
+        Some(InHeader::Note(held)) => TextLine::new(note(held), Tone::Warning),
+        None => TextLine::new(LINK_DOWN, Tone::Fault),
     }
-    if view.notes.contains(&Note::UsbHoldsBridge) {
-        return TextLine::new(note(&Note::UsbHoldsBridge), Tone::Warning);
+}
+
+/// The view's own line that the header's link line says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InHeader<'a> {
+    Fault(&'a Fault),
+    Note(&'a Note),
+}
+
+/// Which of the view's faults and notes the header says: why the link is down, or that USB holds
+/// the device. `None` with the link up, and when the header says no more than [`LINK_DOWN`]. The
+/// header is on every tab, so [`faults`] and [`notes`] leave this one out.
+fn in_header(view: &View) -> Option<InHeader<'_>> {
+    if view.link.up {
+        return None;
     }
-    TextLine::new("link down", Tone::Fault)
+    let down = view.faults.iter().find(|fault| matches!(fault, Fault::LinkDown(_)));
+    let held = || view.notes.iter().find(|note| matches!(note, Note::UsbHoldsBridge));
+    down.map(InHeader::Fault).or_else(|| held().map(InHeader::Note))
+}
+
+/// The faults a tab lists, in the view's order: every one but the header's ([`in_header`]).
+pub(crate) fn faults(view: &View) -> Vec<TextLine> {
+    let said = in_header(view);
+    let listed = view.faults.iter().filter(|fault| said != Some(InHeader::Fault(fault)));
+    listed.map(|one| TextLine::new(fault(one), Tone::Fault)).collect()
+}
+
+/// The notes a tab lists, in the view's order: every one but the header's ([`in_header`]).
+pub(crate) fn notes(view: &View) -> Vec<TextLine> {
+    let said = in_header(view);
+    let listed = view.notes.iter().filter(|note| said != Some(InHeader::Note(note)));
+    listed.map(|one| TextLine::new(note(one), Tone::Hint)).collect()
 }
 
 /// `bytes` of storage as `812 MB`, rounded down, so a figure just under the reserve never reads as
@@ -831,9 +859,13 @@ pub(crate) fn said(said: Said, file: Option<&str>) -> TextLine {
 
 // The Device tab.
 
-/// The link line of a device with the link down, and why `OpenPairing` and a node's power-cycle
-/// are locked then.
+/// The header's link line with the link down and no reason to give, the card's once the transport
+/// has ended, and why `OpenPairing` and a node's power-cycle are locked with the link down.
 pub const LINK_DOWN: &str = "link down";
+
+/// The card's link line while the link is down and the transport tries for it by itself. The
+/// header says why it is down.
+pub const RECONNECTING: &str = "reconnecting";
 
 /// Why a node's power-cycle is locked on a device with no carrier.
 pub const NO_CARRIER: &str = "no node slots";
@@ -1812,7 +1844,7 @@ mod tests {
     fn wording_is_plain_when_device_is_not_heard_or_has_not_answered() {
         let held = usb_may_hold();
         let [power, taken] = NONE_ADVERTISING_DETAIL;
-        let lines = [NONE_ADVERTISING, NOT_ANSWERED, UNREACHED, NOT_ANSWERING, &held];
+        let lines = [NONE_ADVERTISING, NOT_ANSWERED, UNREACHED, NOT_ANSWERING, RECONNECTING, &held];
         for text in lines.into_iter().chain([power, taken]).chain(UNREACHED_DETAIL) {
             assert_eq!(jargon_in(text), None, "{text}");
             assert_eq!(reasons::desktop_words_in(text), None, "{text}");

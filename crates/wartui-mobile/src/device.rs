@@ -53,7 +53,9 @@ use std::collections::HashMap;
 use wartui_app::ops::NotReady;
 use wartui_app::update::nodes::{CutShort, Ended, Failed, Progress};
 use wartui_app::update::offer::{NodeStep, Offer, Step};
-use wartui_app::view::{FixShown, NodeRow, NodeStatus, PairingShown, ShareShown, View};
+use wartui_app::view::{
+    Fault, FixShown, LinkFault, LinkFaultKind, NodeRow, NodeStatus, PairingShown, ShareShown, View,
+};
 use wartui_bridge::DisconnectCause;
 use wartui_bridge::pipe::{RadioError, RadioErrorKind};
 use wartui_core::ota::{Failure, Outcome};
@@ -83,9 +85,9 @@ pub struct DeviceModel {
     pub nodes_line: TextLine,
     /// The device's GPS receiver, only while it talks.
     pub receiver: Option<ReceiverCard>,
-    /// Every fault, most urgent first.
+    /// Every fault, most urgent first, except why the link is down, which the header's line says.
     pub faults: Vec<TextLine>,
-    /// What the operator should know that is no fault.
+    /// What the operator should know that is no fault, except what the header's line says.
     pub notes: Vec<TextLine>,
     /// What `Disconnect` ends while a capture runs: `stop the capture and disconnect?`.
     pub disconnect_confirm: Option<TextLine>,
@@ -274,7 +276,8 @@ pub enum Remedy {
 pub struct BridgeCard {
     /// `device 96:C4`: the last two octets only.
     pub name: TextLine,
-    /// `bluetooth, MTU 182`, or `link down: …`.
+    /// `bluetooth, MTU 182`, or `reconnecting` with the link down. `link down` once nothing tries
+    /// for it, while a capture stops. The header's line says why.
     pub link: TextLine,
     /// `firmware 0.7.0`.
     pub firmware: TextLine,
@@ -465,12 +468,8 @@ pub(crate) fn model(
             },
         ),
         receiver: view.and_then(|view| receiver(view, sky, units)),
-        faults: view.map_or_else(Vec::new, |view| {
-            view.faults.iter().map(|f| TextLine::new(wording::fault(f), Tone::Fault)).collect()
-        }),
-        notes: view.map_or_else(Vec::new, |view| {
-            view.notes.iter().map(|n| TextLine::new(wording::note(n), Tone::Hint)).collect()
-        }),
+        faults: view.map_or_else(Vec::new, wording::faults),
+        notes: view.map_or_else(Vec::new, wording::notes),
         disconnect_confirm: matches!(
             stage,
             Stage::WaitingForFix | Stage::Scanning | Stage::Stopping
@@ -686,6 +685,27 @@ pub(crate) fn retry_in_s(held_for: Option<Duration>) -> Option<u32> {
     held_for.map(|left| u32::try_from(left.as_millis().div_ceil(1000)).unwrap_or(u32::MAX))
 }
 
+/// The card's link line with the link down. The transport tries for it again by itself, one it
+/// lost to USB included, except after the two causes it ends on: only the operator's Connect may
+/// raise a pairing request (`wartui_bridge::ble`'s `//!`). A card shows those only while a capture
+/// stops.
+fn down_line(view: &View) -> TextLine {
+    let ended = view.faults.iter().any(|fault| {
+        matches!(
+            fault,
+            Fault::LinkDown(LinkFault {
+                kind: LinkFaultKind::NoBond | LinkFaultKind::PairingNotAccepted,
+                ..
+            })
+        )
+    });
+    if ended {
+        TextLine::new(wording::LINK_DOWN, Tone::Fault)
+    } else {
+        TextLine::new(wording::RECONNECTING, Tone::Warning)
+    }
+}
+
 /// The device card at `stage`, once the view has a device.
 fn card(
     view: &View,
@@ -700,7 +720,7 @@ fn card(
     let link = if view.link.up {
         TextLine::new(wording::device_link(over, view.link.host), Tone::Ok)
     } else {
-        wording::link_line(Some(over), Some(view), None)
+        down_line(view)
     };
     let pairing = pairing.unwrap_or(PairingShown::Closed);
     let pairing_lock = if updating {
@@ -1020,7 +1040,7 @@ mod tests {
     use std::time::Instant;
 
     use wartui_app::settings::Link;
-    use wartui_app::view::{Fault, LinkFault, LinkFaultKind};
+    use wartui_app::view::Note;
     use wartui_bridge::reasons::{ANSWERED, NOT_ATTACHED, USB_DROPPED};
     use wartui_bridge::{BridgeCore, BridgeInfo, TransportError};
     use wartui_core::engine::{
@@ -1154,6 +1174,84 @@ mod tests {
         assert_eq!(card.firmware.text, "firmware 0.7.0");
         assert_eq!(card.uptime.text, "up 2 h 14 min");
         assert_eq!((card.bonds, card.bonds_max), (1, 4));
+    }
+
+    /// `DEVICE` announced, its link down as `cause` says, and rows lost beside it.
+    fn dropped(cause: DisconnectCause) -> View {
+        let mut snapshot = snapshot(NodeBoard::Carrier14, &[]);
+        snapshot.link_up = false;
+        snapshot.link_error = Some("the transport's account".to_owned());
+        snapshot.link_cause = Some(cause);
+        let mut view = view(&snapshot);
+        view.faults.push(Fault::StoreDropped { rows: 3 });
+        view.notes.push(Note::DeafCycled { node: "N4".to_owned(), channels: vec![6] });
+        view
+    }
+
+    fn header(view: &View) -> TextLine {
+        wording::link_line(Some(LinkOver::Bluetooth), Some(view), None)
+    }
+
+    #[test]
+    fn device_model_leaves_why_the_link_is_down_to_the_header_when_a_fault_names_it() {
+        let view = dropped(DisconnectCause::StaleBond);
+        let why = wording::fault(&view.faults[0]);
+        assert_eq!(header(&view), TextLine::new(why, Tone::Fault));
+
+        let shown = shown(Stage::Idle, &view, None);
+        assert_eq!(texts(&shown.faults), [wording::fault(&Fault::StoreDropped { rows: 3 })]);
+        assert_eq!(shown.notes.len(), view.notes.len(), "{:?}", shown.notes);
+        let link = shown.bridge.expect("a device card").link;
+        assert_eq!(link, TextLine::new(wording::RECONNECTING, Tone::Warning));
+    }
+
+    #[test]
+    fn device_model_leaves_usb_holding_the_device_to_the_header_when_link_is_down() {
+        let view = dropped(DisconnectCause::UsbTookBridge);
+        let why = wording::note(&Note::UsbHoldsBridge);
+        assert_eq!(header(&view), TextLine::new(why.clone(), Tone::Warning));
+
+        let shown = shown(Stage::Idle, &view, None);
+        let told = texts(&shown.notes);
+        assert!(!told.contains(&why.as_str()), "{told:?}");
+        assert_eq!(told.len(), view.notes.len() - 1, "{told:?}");
+        assert_eq!(shown.faults.len(), view.faults.len());
+        let link = shown.bridge.expect("a device card").link;
+        assert_eq!(link, TextLine::new(wording::RECONNECTING, Tone::Warning));
+    }
+
+    #[test]
+    fn device_model_keeps_what_the_header_does_not_say_when_link_is_down() {
+        // The header says only `link down` for each.
+        for cause in [DisconnectCause::AwaitingPairing, DisconnectCause::AwaitingReady] {
+            let view = dropped(cause);
+            assert_eq!(header(&view).text, wording::LINK_DOWN);
+            let shown = shown(Stage::Idle, &view, None);
+            assert_eq!(shown.notes.len(), view.notes.len(), "{cause:?}");
+            assert_eq!(shown.faults.len(), view.faults.len(), "{cause:?}");
+        }
+
+        let mut snapshot = snapshot(NodeBoard::Carrier14, &[]);
+        let NotReady::Incompatible(core) =
+            incompatible(Version::new(0, 1, 0), Standing::Apart { older: End::Bridge })
+        else {
+            unreachable!("built incompatible")
+        };
+        (snapshot.link_up, snapshot.bridge, snapshot.incompatible) = (false, None, Some(core));
+        let view = view(&snapshot);
+        assert_eq!(header(&view).text, wording::LINK_DOWN);
+        let shown = shown(Stage::Idle, &view, None);
+        assert_eq!(texts(&shown.faults), [wording::fault(&view.faults[0])]);
+        assert_eq!(shown.bridge, None, "a device this app cannot read has no card");
+    }
+
+    #[test]
+    fn device_card_does_not_say_reconnecting_when_the_transport_has_ended() {
+        for cause in [DisconnectCause::NoBond, DisconnectCause::PairingNotAccepted] {
+            let shown = shown(Stage::Stopping, &dropped(cause), None);
+            let link = shown.bridge.expect("a device card").link;
+            assert_eq!(link, TextLine::new(wording::LINK_DOWN, Tone::Fault), "{cause:?}");
+        }
     }
 
     #[test]
@@ -1547,7 +1645,7 @@ mod tests {
             }
             for kind in EVERY_KIND {
                 let link = LinkFault { kind, detail: reason.clone() };
-                // The fault list, and the device card's link line.
+                // The fault, and the header's link line.
                 phone_plain(&wording::fault(&Fault::LinkDown(link.clone())));
                 let mut down = base.clone();
                 down.link.up = false;

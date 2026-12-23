@@ -318,9 +318,15 @@ async fn app_keeps_capture_when_link_drops_and_returns() {
     let dropped = until(&app, |model| !model.link.up).await.value;
     assert_eq!(dropped.stage, Stage::Scanning, "the capture runs on");
     assert_eq!(dropped.link.line.text, "link down: the device disconnected");
+    // The header is on every tab, so neither tab repeats it.
+    let told = [&dropped.device.faults, &dropped.scan.faults];
+    assert!(!told.into_iter().flatten().any(|line| *line == dropped.link.line), "{told:?}");
+    let card = dropped.device.bridge.expect("the device's card");
+    assert_eq!(card.link.text, wording::RECONNECTING);
 
     down.send_replace(false);
-    until(&app, |model| model.link.up).await;
+    let back = until(&app, |model| model.link.up).await.value;
+    assert_eq!(back.device.bridge.expect("the device's card").link.text, "simulated");
     let after = until(&app, |model| model.scan.wifi_sightings > before.scan.wifi_sightings + 100)
         .await
         .value;
