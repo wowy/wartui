@@ -285,6 +285,55 @@ refusal line showed.
   phone no end is named a timeout, and a link lost to range as an unbonded phone subscribes
   reads as a failed pairing too.
 
+## A pairing request not accepted
+
+A bench on 2026-12-23 for #726, with the Wartui app on a Pixel 8 on Android 17 (API 37, build
+`CP4A.261205.008.B2`) and E6:A0. The app was a debug build of `c120d343`. The phone held no bond
+for the bridge in any run. The operator reported what the Device tab showed, and the times are
+from the phone's log.
+
+**Declined**, inside the pairing window:
+
+| Step | When |
+| --- | --- |
+| Connected | 0 s |
+| Bond state none to bonding, and the request shown | 0.99 s |
+| Cancel tapped | 5.69 s |
+| Bond state bonding to none, unbond reason 1 | 5.71 s |
+| The subscription failed as not accepted, and the app closed the link | 6.24 s |
+
+- **The Device tab said** `the pairing request was not accepted` 0.55 s after the Cancel. The app
+  made no other connect in the 39 s before the operator opened it again.
+- **Android never answered the subscription**, and the link stayed up, as on Android 13.
+- **The unbond reason was 1**, where Android 13 gave 9.
+
+**Left unanswered**, inside the pairing window:
+
+| Step | When |
+| --- | --- |
+| Connected | 0 s |
+| Bond state none to bonding, and the request shown | 1.36 s |
+| The app announced the wait | 3.69 s |
+| The bridge ended the link; status 257 | 30.04 s |
+| Bond state bonding to none, unbond reason 1 | 30.17 s |
+
+- **The Device tab said the same line**, and the app made no other connect.
+- **The bond state fell 127 ms after the link's end**, by the order the app heard them.
+
+**The window closed.** Five tries, each alike:
+
+- The bridge ended the link 51 to 53 ms after Android began its pairing, and the end came as
+  status 257, 0.8 s after the connection.
+- **The app heard no bond state change.** Android's own record has a change from none to none, with
+  `SMP_CONN_TOUT`, which it does not send to an app. So the shape is Android 13's.
+- The Device tab said `the device may have refused this phone`, and the app connected again 10.4,
+  20.5, 40.3 and 60.4 s after each end: the refusal's doubling wait, up to its 60 s ceiling.
+
+**The adapter's 500 ms wait met no case that needs it.** It waits after the bond falls to none for
+a link's end that would make the fall a refusal. Neither phone has shown a fall before an end.
+
+**Not run:** a decline and an unanswered request in this build on Android 13.
+
 ## Every GATT status seen
 
 | Status | Where | Meaning here |

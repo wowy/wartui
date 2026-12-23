@@ -61,9 +61,10 @@
 //!   Android does, says nothing of it: the scan starts and hears nothing. So an adapter over one
 //!   checks before it scans, and fails [`Radio::scan`] as one of the two, with no scan started. It
 //!   fails neither [`Radio::connect`] nor [`Radio::known`] so, which need no location.
-//!   [`RadioErrorKind::NoBond`] and [`RadioErrorKind::PairingFailed`] are the next points'. Any
-//!   other failure is [`RadioErrorKind::Other`]: btleplug names none of these seven, so the
-//!   desktop's adapter never reports them.
+//!   [`RadioErrorKind::NoBond`], [`RadioErrorKind::PairingFailed`] and
+//!   [`RadioErrorKind::PairingNotAccepted`] are the next points'. Any other failure is
+//!   [`RadioErrorKind::Other`]: btleplug names none of these eight, so the desktop's adapter never
+//!   reports them.
 //! - An adapter whose OS pairs on connect, and that can tell whether it holds a bond for `peer`,
 //!   fails a [`Radio::connect`] with `may_pair` false to a peer it holds no bond for as
 //!   [`RadioErrorKind::NoBond`], before any connection or pairing starts. The driver ends the run
@@ -76,6 +77,13 @@
 //!   way. An OS may never say that it began pairing, so the adapter also reads a pairing from
 //!   where its OS pairs: Android's as the host subscribes. An adapter that cannot tell reports
 //!   the end as any other.
+//! - An OS may leave the link up, and the subscription unanswered, once the operator declines its
+//!   pairing request, as Android does. An adapter whose OS says the pairing ended with no bond made
+//!   then fails the waiting subscription as [`RadioErrorKind::PairingNotAccepted`], and the driver
+//!   ends the run. A link that ends instead stays [`RadioErrorKind::PairingFailed`]. An OS that
+//!   reports the two apart may promise no order, so the adapter waits briefly for the link's end
+//!   first. The driver itself tells a request nobody answered, from how long the subscription
+//!   waited ([`ble`](crate::ble) § "Waiting on the OS's pairing").
 //! - A radio that holds scan starts to a budget of its own, as a phone's does, holds them in
 //!   [`Radio::scan_slot`], which the driver awaits before it times [`Radio::scan`].
 //! - [`Connection::close`] does not disconnect a link that already dropped.
@@ -209,6 +217,9 @@ pub enum RadioErrorKind {
     /// failed with no bond made. The peer may have refused the pairing, as the C6 does outside its
     /// pairing window; a link lost to range mid-pairing ends the same way.
     PairingFailed,
+    /// The OS's pairing with the peer ended with no bond made, on a link that stayed up: the
+    /// operator declined the OS's pairing request.
+    PairingNotAccepted,
     /// Anything else, in the stack's words.
     Other,
 }

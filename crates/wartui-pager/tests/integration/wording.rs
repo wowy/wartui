@@ -87,7 +87,7 @@ fn assert_plain(text: &str) {
 }
 
 /// Every cause a transport gives a link's end.
-const EVERY_CAUSE: [DisconnectCause; 15] = [
+const EVERY_CAUSE: [DisconnectCause; 16] = [
     DisconnectCause::Other,
     DisconnectCause::RadioFailed,
     DisconnectCause::UsbTookBridge,
@@ -101,12 +101,13 @@ const EVERY_CAUSE: [DisconnectCause; 15] = [
     DisconnectCause::LocationOff,
     DisconnectCause::StaleBond,
     DisconnectCause::NoBond,
+    DisconnectCause::PairingNotAccepted,
     DisconnectCause::NotAdvertising,
     DisconnectCause::SeveralAdvertising,
 ];
 
 /// Every kind of a running capture's link fault.
-const EVERY_KIND: [LinkFaultKind; 12] = [
+const EVERY_KIND: [LinkFaultKind; 13] = [
     LinkFaultKind::NotBonded,
     LinkFaultKind::MaybeNotBonded,
     LinkFaultKind::RadioFailed,
@@ -116,6 +117,7 @@ const EVERY_KIND: [LinkFaultKind; 12] = [
     LinkFaultKind::LocationOff,
     LinkFaultKind::StaleBond,
     LinkFaultKind::NoBond,
+    LinkFaultKind::PairingNotAccepted,
     LinkFaultKind::NotAdvertising,
     LinkFaultKind::SeveralAdvertising,
     LinkFaultKind::Other,
@@ -747,6 +749,12 @@ fn bluetooth_ends() -> Vec<(DisconnectCause, LinkFaultKind, String, &'static str
             DisconnectCause::NoBond,
             LinkFaultKind::NoBond,
             "could not connect to 9D:6C: no bond for the device".to_owned(),
+            pair,
+        ),
+        (
+            DisconnectCause::PairingNotAccepted,
+            LinkFaultKind::PairingNotAccepted,
+            wartui_bridge::reasons::PAIRING_NOT_ACCEPTED.to_owned(),
             pair,
         ),
         (

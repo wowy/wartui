@@ -702,6 +702,39 @@ async fn app_leaves_scan_start_for_try_again_when_device_refuses_phone() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn app_waits_for_try_again_when_operator_declines_pairing() {
+    // A retry would raise the request the operator just turned down.
+    let dir = tempfile::tempdir().expect("temp dir");
+    let radio = Forgetting::new(2);
+    radio.fail_subscriptions(RadioError::new(RadioErrorKind::PairingNotAccepted, POISON));
+    let app = App::start(Deps { radio: Some(radio.clone()), ..deps(dir.path(), None) });
+    let connect = |bridge| Intent::Device(DeviceIntent::Connect { bridge });
+    app.send(connect(None)).expect("the app takes it");
+    let not_accepted = |model: &AppModel| {
+        let problem = model.device.connect.problem.as_ref();
+        model.stage == Stage::NoBridge
+            && problem.is_some_and(|problem| problem.line.text == wording::PAIRING_NOT_ACCEPTED)
+    };
+    let model = until(&app, not_accepted).await.value;
+    let problem = model.device.connect.problem.expect("a problem");
+    assert_eq!(problem.detail, []);
+    assert_eq!(problem.remedy, Remedy::Retry);
+    assert_eq!(problem.bridge, Some(radio.key()));
+    assert_eq!(problem.over, Some(LinkOver::Bluetooth));
+
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert!(not_accepted(&app.model().value), "{:?}", app.model().value.device.connect);
+    assert_eq!(radio.connects(), [true]);
+
+    // TRY AGAIN connects to the device the problem names, and may pair.
+    app.send(connect(problem.bridge)).expect("the app takes it");
+    until(&app, |_| radio.connects().len() == 2).await;
+    assert_eq!(radio.connects(), [true, true]);
+    until(&app, not_accepted).await;
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn app_does_not_say_device_refused_when_bonded_link_drops_before_subscription() {
     let dir = tempfile::tempdir().expect("temp dir");
     let dropped = RadioError::new(RadioErrorKind::Disconnected, "GATT status 8");

@@ -13,10 +13,10 @@ use super::fake::{
     frame,
 };
 use super::{
-    ALIVE_EVERY, Advertiser, BleTransport, CONNECT_WITHIN, IDENTIFY_EVERY, LIST_WITHIN, LISTEN_FOR,
-    MAX_RETRY_DELAY, PAIRING_NOTICE_AFTER, RECALL_WITHIN, REFUSED_RETRY_FIRST, REFUSED_RETRY_MAX,
-    SCAN_FOR, SCAN_START_WITHIN, WRITE_WITHIN, WriteKind, connect_timeout_text, find_advertiser,
-    survey,
+    ALIVE_EVERY, Advertiser, BleTransport, CONNECT_WITHIN, IDENTIFY_EVERY, LAPSED_AFTER,
+    LIST_WITHIN, LISTEN_FOR, MAX_RETRY_DELAY, PAIRING_NOTICE_AFTER, RECALL_WITHIN,
+    REFUSED_RETRY_FIRST, REFUSED_RETRY_MAX, SCAN_FOR, SCAN_START_WITHIN, WRITE_WITHIN, WriteKind,
+    connect_timeout_text, find_advertiser, survey,
 };
 use crate::log_capture::Captured;
 use crate::pipe::{RadioError, RadioErrorKind, Sighting};
@@ -1194,6 +1194,120 @@ async fn ble_link_ends_without_retry_when_launch_connect_finds_no_pairing() {
     assert_eq!(connects(&fake), [Did::Connect(PEER_A.into(), false)]);
 }
 
+/// What a pairing request the operator did not accept reports.
+fn not_accepted() -> (String, DisconnectCause) {
+    let line = "the pairing request was not accepted; connect again to pair";
+    (line.to_owned(), DisconnectCause::PairingNotAccepted)
+}
+
+#[tokio::test(start_paused = true)]
+async fn ble_link_ends_without_retry_when_operator_declines_pairing() {
+    // Android leaves the link up, so its adapter fails the waiting subscription.
+    let log = Captured::start();
+    let declined = Subscribes::FailsAs(RadioErrorKind::PairingNotAccepted, POISON);
+    let fake = radio_on(PHONE, [FakeBridge { subscribes: declined, ..bridge_a() }]);
+    let mut handle = start(named(&fake));
+
+    assert_eq!(disconnected(&mut handle).await, not_accepted());
+    assert!(ended(&mut handle).await);
+    tokio::time::sleep(REFUSED_RETRY_MAX * 3).await;
+    assert_eq!(connects(&fake), [Did::Connect(PEER_A.into(), true)]);
+    let lines = log.lines_with("Bluetooth link down");
+    assert_eq!(lines.len(), 1, "one line in {lines:?}");
+    assert!(lines[0].contains("cause=PairingNotAccepted"), "no cause in {}", lines[0]);
+    assert!(lines[0].contains(POISON), "the stack's words are for the log: {}", lines[0]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn ble_link_ends_without_retry_when_pairing_request_lapses() {
+    // Nobody answers, and the C6 ends the link at its deadline. The adapter names a failed
+    // pairing, as it does for a refusal, which comes within a second.
+    let log = Captured::start();
+    let after = Duration::from_secs(29);
+    let lapsed = Subscribes::FailsAfter(after, RadioErrorKind::PairingFailed, POISON);
+    let fake = radio_on(PHONE, [FakeBridge { subscribes: lapsed, ..bridge_a() }]);
+    let mut handle = start(named(&fake));
+
+    let waiting = (pairing_notice("44:C0", false), DisconnectCause::AwaitingPairing);
+    assert_eq!(disconnected(&mut handle).await, waiting);
+    assert_eq!(disconnected(&mut handle).await, not_accepted());
+    assert!(ended(&mut handle).await);
+    tokio::time::sleep(REFUSED_RETRY_MAX * 3).await;
+    assert_eq!(connects(&fake), [Did::Connect(PEER_A.into(), true)]);
+    let lines = log.lines_with("Bluetooth link down");
+    assert_eq!(lines.len(), 1, "one line in {lines:?}");
+    assert!(lines[0].contains(POISON), "the stack's words are for the log: {}", lines[0]);
+}
+
+/// What a phone reports, past the notice of its pairing wait, when its subscription fails as
+/// `kind` after `after`, with the fake and the handle to go on with.
+async fn after_pairing_notice(
+    after: Duration,
+    kind: RadioErrorKind,
+) -> (FakeRadio, LinkHandle, (String, DisconnectCause)) {
+    let subscribes = Subscribes::FailsAfter(after, kind, POISON);
+    let fake = radio_on(PHONE, [FakeBridge { subscribes, ..bridge_a() }]);
+    let mut handle = start(named(&fake));
+    let waiting = (pairing_notice("44:C0", false), DisconnectCause::AwaitingPairing);
+    assert_eq!(disconnected(&mut handle).await, waiting);
+    let down = disconnected(&mut handle).await;
+    (fake, handle, down)
+}
+
+#[tokio::test(start_paused = true)]
+async fn ble_link_retries_when_pairing_fails_after_notice_and_before_deadline() {
+    // The operator accepted, and range or a restart of the device then ended the link, which
+    // Android 13 does not tell from a failed pairing.
+    let after = Duration::from_secs(13);
+    let (fake, mut handle, down) = after_pairing_notice(after, RadioErrorKind::PairingFailed).await;
+    assert_eq!(down, maybe_refused());
+
+    fake.set_subscribes(PEER_A, Subscribes::Answers);
+    assert_eq!(connected(&mut handle).await.mac, MAC_A);
+    let tries = [Did::Connect(PEER_A.into(), true), Did::Connect(PEER_A.into(), true)];
+    assert_eq!(connects(&fake), tries);
+    assert_eq!(gaps(&fake), [after + REFUSED_RETRY_FIRST]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn ble_link_reads_pairing_failure_as_lapse_only_when_lapse_is_due() {
+    let short = LAPSED_AFTER - Duration::from_millis(1);
+    let (_fake, _handle, down) = after_pairing_notice(short, RadioErrorKind::PairingFailed).await;
+    assert_eq!(down, maybe_refused());
+
+    let (_fake, mut handle, down) =
+        after_pairing_notice(LAPSED_AFTER, RadioErrorKind::PairingFailed).await;
+    assert_eq!(down, not_accepted());
+    assert!(ended(&mut handle).await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn ble_link_ends_without_retry_when_operator_declines_pairing_after_notice() {
+    let after = Duration::from_secs(5);
+    let (fake, mut handle, down) =
+        after_pairing_notice(after, RadioErrorKind::PairingNotAccepted).await;
+    assert_eq!(down, not_accepted());
+    assert!(ended(&mut handle).await);
+    tokio::time::sleep(REFUSED_RETRY_MAX * 3).await;
+    assert_eq!(connects(&fake), [Did::Connect(PEER_A.into(), true)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn ble_link_reports_other_and_retries_when_link_drops_during_pairing_wait() {
+    // The OS names a lost link, not a failed pairing, so nothing says the request lapsed.
+    let after = PAIRING_NOTICE_AFTER + Duration::from_secs(2);
+    let dropped = Subscribes::FailsAfter(after, RadioErrorKind::Disconnected, POISON);
+    let fake = radio_on(PHONE, [FakeBridge { subscribes: dropped, ..bridge_a() }]);
+    let mut handle = start(named(&fake));
+
+    assert_eq!(disconnected(&mut handle).await.1, DisconnectCause::AwaitingPairing);
+    let (reason, cause) = disconnected(&mut handle).await;
+    assert_eq!(reason, "the Bluetooth connection to 44:C0 dropped before the device answered");
+    assert_eq!(cause, DisconnectCause::Other);
+    assert_eq!(disconnected(&mut handle).await.1, DisconnectCause::AwaitingPairing, "tried again");
+    assert_eq!(connects(&fake).len(), 2);
+}
+
 // Serving.
 
 #[tokio::test(start_paused = true)]
@@ -1470,7 +1584,7 @@ async fn ble_link_closes_without_unsubscribe_when_handle_is_dropped_before_subsc
 const POISON: &str = "GATT status 257 CCCD D-Bus btleplug";
 
 /// Every kind a radio call can fail as.
-const KINDS: [RadioErrorKind; 12] = [
+const KINDS: [RadioErrorKind; 13] = [
     RadioErrorKind::NoAdapter,
     RadioErrorKind::NotBonded,
     RadioErrorKind::Disconnected,
@@ -1482,6 +1596,7 @@ const KINDS: [RadioErrorKind; 12] = [
     RadioErrorKind::PeerForgotBond,
     RadioErrorKind::NoBond,
     RadioErrorKind::PairingFailed,
+    RadioErrorKind::PairingNotAccepted,
     RadioErrorKind::Other,
 ];
 
@@ -1586,6 +1701,7 @@ async fn ble_link_keeps_stack_words_out_of_reason_when_link_fails_while_up() {
             RadioErrorKind::LocationOff,
             RadioErrorKind::PeerForgotBond,
             RadioErrorKind::NoBond,
+            RadioErrorKind::PairingNotAccepted,
         ];
         if !worded_apart.contains(&kind) {
             assert_eq!(reason, BLUETOOTH_DROPPED, "{kind:?} ({cause:?})");
@@ -1639,6 +1755,11 @@ async fn ble_link_reports_named_cause_when_search_radio_fails_as_a_kind_the_os_n
             DisconnectCause::NoBond,
             "this PC has no pairing with the device; connect again to pair",
         ),
+        (
+            RadioErrorKind::PairingNotAccepted,
+            DisconnectCause::PairingNotAccepted,
+            "the pairing request was not accepted; connect again to pair",
+        ),
     ];
     for (kind, want, line) in named_kinds {
         let fake = radio([bridge_a()]);
@@ -1646,8 +1767,11 @@ async fn ble_link_reports_named_cause_when_search_radio_fails_as_a_kind_the_os_n
         let mut handle = start(named(&fake));
         let down = (line.to_owned(), want);
         assert_eq!(disconnected(&mut handle).await, down, "{kind:?}");
-        // Every one but a bond this host lacks is retried, since its remedy needs no new link.
-        if kind != RadioErrorKind::NoBond {
+        // Each is retried, since its remedy needs no new link, but the two that only the
+        // operator's Connect mends.
+        if matches!(kind, RadioErrorKind::NoBond | RadioErrorKind::PairingNotAccepted) {
+            assert!(ended(&mut handle).await, "{kind:?}");
+        } else {
             assert_eq!(disconnected(&mut handle).await, down, "tried again, {kind:?}");
         }
     }

@@ -55,6 +55,21 @@ class StatusesTest {
     }
 
     @Test
+    fun `gatt status reads as pairing not accepted when the operator declined the pairing`() {
+        val silent = Statuses.pairingNotAccepted("the subscription to Up", status = null)
+        assertEquals(RadioErrorKind.PAIRING_NOT_ACCEPTED, silent.kind)
+        assertEquals("the pairing made no bond and the link stayed up; Android did not answer the subscription to Up", silent.text)
+
+        // The log reads the number when Android gave one.
+        val held = Statuses.pairingNotAccepted("the subscription to Up", status = 137)
+        assertEquals(RadioErrorKind.PAIRING_NOT_ACCEPTED, held.kind)
+        assertEquals(
+            "the pairing made no bond and the link stayed up; the subscription to Up failed: authentication failed (GATT status 137)",
+            held.text,
+        )
+    }
+
+    @Test
     fun `gatt status gives no reason when link ends with status 0`() {
         // Android 13 gives 0 for an end the peer asked for, and the driver reports no end it asked for.
         assertEquals(
@@ -106,6 +121,7 @@ class StatusesTest {
                     Statuses.end(status, keyMissing = true, pairingFailed = false).text,
                     Statuses.request("the write", status, keyMissing = false, pairingFailed = true).text,
                     Statuses.end(status, keyMissing = false, pairingFailed = true).text,
+                    Statuses.pairingNotAccepted("the write", status).text,
                     Statuses.scan(status).text,
                 )
             }

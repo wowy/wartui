@@ -857,6 +857,7 @@ pub(crate) fn problem(
             | RadioErrorKind::PeerForgotBond
             | RadioErrorKind::NoBond
             | RadioErrorKind::PairingFailed
+            | RadioErrorKind::PairingNotAccepted
             | RadioErrorKind::Other => (fault(wording::SEARCH_FAILED), vec![], Remedy::Retry),
         },
         Cause::NoneHeard => none_advertising(),
@@ -910,6 +911,10 @@ fn disconnect(
             vec![hint(wording::phone_forgot_detail())],
             Remedy::Retry,
         ),
+        // TRY AGAIN raises the request again.
+        DisconnectCause::PairingNotAccepted => {
+            (fault(wording::PAIRING_NOT_ACCEPTED), vec![], Remedy::Retry)
+        }
         DisconnectCause::Other => {
             let line = wording::unnamed(text);
             let silent = line == wording::NO_ANSWER;
@@ -1156,6 +1161,17 @@ mod tests {
     }
 
     #[test]
+    fn device_problem_offers_retry_when_pairing_request_is_not_accepted() {
+        let poison = "GATT status 257 CCCD D-Bus os error 16";
+        let problem = ended(&down(poison, DisconnectCause::PairingNotAccepted));
+        assert_eq!(problem.line, fault("the pairing request was not accepted"));
+        assert_eq!(problem.detail, []);
+        assert_eq!(problem.remedy, Remedy::Retry);
+        assert_eq!(problem.bridge.as_deref(), Some("96:C4"));
+        assert_eq!(problem.over, Some(LinkOver::Bluetooth));
+    }
+
+    #[test]
     fn device_model_says_the_request_may_be_a_notification_when_pairing_waits() {
         let waiting = down("pairing", DisconnectCause::AwaitingPairing);
         for cause in [Cause::Pairing, Cause::NotReady(&waiting)] {
@@ -1257,6 +1273,7 @@ mod tests {
             DisconnectCause::LocationOff,
             DisconnectCause::StaleBond,
             DisconnectCause::NoBond,
+            DisconnectCause::PairingNotAccepted,
             DisconnectCause::NotAdvertising,
         ];
         let mut ends: Vec<NotReady> = causes.iter().map(|&cause| down("dropped", cause)).collect();
@@ -1282,6 +1299,7 @@ mod tests {
             RadioErrorKind::PeerForgotBond,
             RadioErrorKind::NoBond,
             RadioErrorKind::PairingFailed,
+            RadioErrorKind::PairingNotAccepted,
             RadioErrorKind::Other,
         ];
         let errors: Vec<RadioError> =
@@ -1372,7 +1390,7 @@ mod tests {
     }
 
     /// Every `DisconnectCause`.
-    const EVERY_CAUSE: [DisconnectCause; 15] = [
+    const EVERY_CAUSE: [DisconnectCause; 16] = [
         DisconnectCause::Other,
         DisconnectCause::RadioFailed,
         DisconnectCause::UsbTookBridge,
@@ -1386,12 +1404,13 @@ mod tests {
         DisconnectCause::LocationOff,
         DisconnectCause::StaleBond,
         DisconnectCause::NoBond,
+        DisconnectCause::PairingNotAccepted,
         DisconnectCause::NotAdvertising,
         DisconnectCause::SeveralAdvertising,
     ];
 
     /// Every `LinkFaultKind`.
-    const EVERY_KIND: [LinkFaultKind; 12] = [
+    const EVERY_KIND: [LinkFaultKind; 13] = [
         LinkFaultKind::Other,
         LinkFaultKind::NotAdvertising,
         LinkFaultKind::NotBonded,
@@ -1403,6 +1422,7 @@ mod tests {
         LinkFaultKind::LocationOff,
         LinkFaultKind::StaleBond,
         LinkFaultKind::NoBond,
+        LinkFaultKind::PairingNotAccepted,
         LinkFaultKind::SeveralAdvertising,
     ];
 
@@ -1457,6 +1477,7 @@ mod tests {
             RadioErrorKind::PeerForgotBond,
             RadioErrorKind::NoBond,
             RadioErrorKind::PairingFailed,
+            RadioErrorKind::PairingNotAccepted,
             RadioErrorKind::Other,
         ];
         for kind in kinds {

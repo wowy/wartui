@@ -56,6 +56,10 @@ pub const DEVICE_FORGOT: &str = "the device has no pairing with this PC; remove 
 /// This host holds no bond for the device, and the try was not allowed to pair.
 pub const HOST_FORGOT: &str = "this PC has no pairing with the device; connect again to pair";
 
+/// The operator declined the OS's pairing request, or left it unanswered.
+pub const PAIRING_NOT_ACCEPTED: &str =
+    "the pairing request was not accepted; connect again to pair";
+
 /// A Bluetooth link the adapter ended because the host fell behind its notifications. Its
 /// [`Inbox`](crate::pipe::Inbox) gives it as the drop's text, and the transport passes this line,
 /// and only this one, through.
@@ -171,6 +175,7 @@ pub const fn radio_failed(kind: RadioErrorKind) -> &'static str {
         RadioErrorKind::LocationOff => LOCATION_OFF,
         RadioErrorKind::PeerForgotBond => DEVICE_FORGOT,
         RadioErrorKind::NoBond => HOST_FORGOT,
+        RadioErrorKind::PairingNotAccepted => PAIRING_NOT_ACCEPTED,
         RadioErrorKind::NotBonded
         | RadioErrorKind::Disconnected
         | RadioErrorKind::NoService
@@ -249,6 +254,7 @@ pub fn samples() -> Vec<String> {
         LOCATION_OFF,
         DEVICE_FORGOT,
         HOST_FORGOT,
+        PAIRING_NOT_ACCEPTED,
         USB_DROPPED,
         LIST_FAILED,
         crate::USB_TOOK_DEVICE,
@@ -297,6 +303,7 @@ fn radio_kinds() -> impl Iterator<Item = RadioErrorKind> {
         RadioErrorKind::PeerForgotBond,
         RadioErrorKind::NoBond,
         RadioErrorKind::PairingFailed,
+        RadioErrorKind::PairingNotAccepted,
         RadioErrorKind::Other,
     ]
     .into_iter()

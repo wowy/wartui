@@ -35,6 +35,9 @@ import java.util.concurrent.ConcurrentHashMap
  *   fall back to none and then ended or a request failed, or the link ended while its
  *   subscription waited for an answer. A fall the link did not see begin may be an earlier try's
  *   pairing. The adapter reports what it saw; the library words it.
+ * - **A pairing request the operator declined is `PAIRING_NOT_ACCEPTED`**: the bond state fell
+ *   back to none while the subscription waited, and the link stayed up. The library then closes
+ *   the link and does not ask again.
  *
  * Android runs one GATT operation at a time on a link, and refuses a second. So each link keeps
  * a queue, and starts an operation when the one before it has answered.
@@ -53,6 +56,13 @@ import java.util.concurrent.ConcurrentHashMap
  * without Android's word, and is reported at once. An end Android names as a timeout is not:
  * range ends a pairing so, and the timeout is the better account. Nor is an end once the phone
  * holds a bond, since Android may pair again on the same link.
+ *
+ * When the operator declines the pairing request, Android leaves the link up and never answers the
+ * subscription. Android says that the bond fell and that the link ended apart, and promises no
+ * order. So the subscription waits [DECLINE_END_WITHIN_MS] after the fall for an end, and fails as
+ * declined only when none comes. Taking a link that ended for a decline would stop the library's
+ * retries. No bench has seen a fall come first: a device outside its pairing window ends the link
+ * before the bond state leaves none (`docs/android-terminal-findings.md`).
  *
  * A connect whose MTU request Android fails waits [MTU_END_WITHIN_MS] the same way. Android
  * fails that request as its own security takes a link down, a few milliseconds before it says
@@ -315,10 +325,23 @@ class GattDriver(
     }
 
     /**
+     * The wait after a pairing fell to none while [op] was running: the link's end within it is
+     * the device's refusal, and no end is the operator's. Each wait is its own object, so a timer
+     * left from an earlier one acts on nothing.
+     */
+    private class Decline(
+        val op: Op.Subscribe,
+    ) {
+        /** The failure Android answered [op] with during the wait, held until the wait is over. */
+        var status: Int? = null
+    }
+
+    /**
      * One link, and what Android says of it. Every member runs on [serial]. [unbonded]: Android
      * held no bond for the peer at connect, so a pairing that begins while the link is held is
      * this link's, and a bond falling to none after it, or the link ending as it subscribes, is
-     * that pairing failing.
+     * that pairing failing. A fall that leaves the link up as it subscribes is the operator
+     * declining it ([Decline]).
      */
     private inner class Held(
         val peer: String,
@@ -331,8 +354,8 @@ class GattDriver(
         val waiting = ArrayDeque<Op>()
         private var running: Op? = null
 
-        /** Whether Android owes the answer to an operation. */
-        val busy get() = running != null
+        /** Whether Android owes the answer to an operation. A held failure is its answer. */
+        val busy get() = running != null && declining?.status == null
         private var subscribed = false
         private var keyMissing = false
 
@@ -353,6 +376,12 @@ class GattDriver(
          * bond, since Android may pair again on the same link and bond.
          */
         private val unpaired get() = pairingFailed && !stack.bonded(peer)
+
+        /** The last wait a fall to none started, until it runs out or Android pairs again. */
+        private var decline: Decline? = null
+
+        /** The wait in progress: its subscription is still the one running. */
+        private val declining get() = decline?.takeIf { it.op === running }
 
         /** The MTU Android last reported, which the link has once it is up. */
         private var size = MIN_MTU
@@ -584,7 +613,15 @@ class GattDriver(
                 }
             }
 
-        override fun subscribed(status: Int) = serial.run { answered(Op.Subscribe::class.java, status) { null } }
+        override fun subscribed(status: Int) =
+            serial.run {
+                val wait = declining
+                // Android may fail the write and only then say the link ended, so a failure waits
+                // for that end too.
+                if (wait != null && status != Statuses.SUCCESS && unpaired) wait.status = status else subscriptionAnswered(status)
+            }
+
+        private fun subscriptionAnswered(status: Int) = answered(Op.Subscribe::class.java, status) { null }
 
         override fun written(status: Int) = serial.run { answered(Op.Write::class.java, status) { null } }
 
@@ -599,20 +636,45 @@ class GattDriver(
                 conclude()
             }
 
-        // Concludes nothing: the pairing's end is what says how it went.
+        // Says nothing of this pairing, whose end is what tells how it went. It ends an earlier one's wait.
         override fun pairing() =
             serial.run {
                 // A bond Android held at connect is not this link's pairing.
-                if (current && !closing && unbonded) pairingBegan = true
+                if (!current || closing || !unbonded) return@run
+                pairingBegan = true
+                val held = declining?.status
+                decline = null
+                // Android answered the subscription and will not again, whatever this pairing
+                // makes. So a held failure is answered now, as the failed pairing's.
+                if (held != null) subscriptionAnswered(held)
             }
 
-        // Concludes nothing either: only the end of a link to a peer the phone holds a bond for
-        // waits on Android's word, and this word is of a pairing that made none.
+        // Answers nothing yet: the link's end may follow and say the device refused the phone.
         override fun pairingFailed() =
             serial.run {
                 // Only a pairing this link saw begin, so only on a link that held no bond at connect.
-                if (current && !closing && pairingBegan) pairingFailed = true
+                if (!current || closing || !pairingBegan) return@run
+                pairingFailed = true
+                val op = running as? Op.Subscribe ?: return@run
+                if (ending || declining != null) return@run
+                val wait = Decline(op)
+                decline = wait
+                serial.later(DECLINE_END_WITHIN_MS) { declined(wait) }
             }
+
+        /** [wait] ran out with the link up: the operator declined, unless the phone has bonded since. */
+        private fun declined(wait: Decline) {
+            if (closing || !current || ending || declining !== wait) return
+            decline = null
+            val status = wait.status
+            if (unpaired) {
+                running = null
+                finish(wait.op, Statuses.pairingNotAccepted(name(wait.op), status))
+                pump()
+            } else if (status != null) {
+                subscriptionAnswered(status)
+            }
+        }
 
         private fun name(op: Op) =
             when (op) {
@@ -642,5 +704,8 @@ class GattDriver(
 
         /** How long a bonded peer's dropped link waits on Android's word that the peer refused the bond. */
         const val BOND_WORD_WITHIN_MS = 500L
+
+        /** How long after a pairing falls to none the link's end may still say the device refused it. */
+        const val DECLINE_END_WITHIN_MS = 500L
     }
 }

@@ -95,6 +95,10 @@
 //! the device takes a new pairing only inside its pairing window, which its detail says. Neither
 //! closing the link nor a capture's stop touches it.
 //!
+//! **A pairing request the operator did not accept ends the wait too**, declined or unanswered,
+//! since a retry would raise it again. TRY AGAIN is the operator's Connect, which does. A watch or
+//! a capture never meets it: its link has answered, and its reconnects may not pair.
+//!
 //! **FORGET ALL PAIRINGS is heard to its end on the link it was sent over, from a status newer than
 //! the send** (`device::Forgetting`). A status is newer when the device's uptime in it passes the
 //! one read before the send, so a snapshot taken before the clear says nothing of it.
@@ -1450,11 +1454,15 @@ impl Core {
                     self.connect.problem = self.problem(Cause::Silent);
                 }
             }
-            // A transport that found no pairing has ended: nothing retries it.
+            // A transport that found no pairing, or whose pairing request the operator did not
+            // accept, has ended: nothing retries it, and another round would hear only its end.
             Err(
                 why @ (NotReady::Closed
                 | NotReady::Incompatible(_)
-                | NotReady::Down { cause: DisconnectCause::NoBond, .. }),
+                | NotReady::Down {
+                    cause: DisconnectCause::NoBond | DisconnectCause::PairingNotAccepted,
+                    ..
+                }),
             ) => {
                 if let (NotReady::Incompatible(core), Some(opening)) = (&why, &self.opening) {
                     self.incompatible = Some((*core, opening.clone()));

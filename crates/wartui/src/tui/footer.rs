@@ -835,7 +835,7 @@ mod tests {
     }
 
     /// Every cause a transport reports a drop with. The match fails to compile when one is added.
-    fn causes() -> [DisconnectCause; 15] {
+    fn causes() -> [DisconnectCause; 16] {
         let every = [
             DisconnectCause::Other,
             DisconnectCause::RadioFailed,
@@ -850,6 +850,7 @@ mod tests {
             DisconnectCause::LocationOff,
             DisconnectCause::StaleBond,
             DisconnectCause::NoBond,
+            DisconnectCause::PairingNotAccepted,
             DisconnectCause::NotAdvertising,
             DisconnectCause::SeveralAdvertising,
         ];
@@ -868,6 +869,7 @@ mod tests {
                 | DisconnectCause::LocationOff
                 | DisconnectCause::StaleBond
                 | DisconnectCause::NoBond
+                | DisconnectCause::PairingNotAccepted
                 | DisconnectCause::NotAdvertising
                 | DisconnectCause::SeveralAdvertising => {}
             }

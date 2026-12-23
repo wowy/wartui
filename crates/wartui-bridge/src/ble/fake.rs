@@ -75,6 +75,8 @@ pub(super) enum Subscribes {
     NotBonded,
     /// With an OS's failure of this kind, in these words.
     FailsAs(RadioErrorKind, &'static str),
+    /// After this long, with an OS's failure of this kind, in these words.
+    FailsAfter(Duration, RadioErrorKind, &'static str),
     /// Never.
     Never,
 }
@@ -624,6 +626,10 @@ impl Connection for FakeConnection {
                     return Err(RadioError::new(RadioErrorKind::NotBonded, refused));
                 }
                 Subscribes::FailsAs(kind, text) => return Err(RadioError::new(kind, text)),
+                Subscribes::FailsAfter(after, kind, text) => {
+                    tokio::time::sleep(after).await;
+                    return Err(RadioError::new(kind, text));
+                }
                 Subscribes::Never => std::future::pending().await,
             }
             Ok(stream::poll_fn(move |cx| rx.poll_recv(cx)).boxed())
