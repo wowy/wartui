@@ -1,10 +1,11 @@
 //! A phone's Bluetooth that reaches one simulated device by bytes ([`WireSim`]) and can forget it,
 //! as an operator does in the phone's settings: the link drops, and a connect that may not pair
 //! fails as `NoBond`. It can also fail every subscription, as a phone whose pairing the device
-//! refused does, lose every write, as a link out of range does, and fail every connect as
-//! `PeerForgotBond`, as a phone whose pairing the device dropped does.
+//! refused does, lose every write, as a link out of range does, fail every connect as
+//! `PeerForgotBond`, as a phone whose pairing the device dropped does, and recall the device
+//! without a scan.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -40,6 +41,10 @@ pub struct Forgetting {
     deaf: Arc<AtomicBool>,
     /// The device dropped the phone's pairing: every connect meets the stale one.
     peer_forgot: AtomicBool,
+    /// The phone recalls the device by its address, without its octets, once set.
+    recalls: AtomicBool,
+    /// The scans asked for.
+    scans: AtomicUsize,
     /// Whether each connect asked for might pair, in order.
     connects: Mutex<Vec<bool>>,
 }
@@ -59,6 +64,8 @@ impl Forgetting {
             subscriptions_fail: Mutex::new(None),
             deaf: Arc::new(AtomicBool::new(false)),
             peer_forgot: AtomicBool::new(false),
+            recalls: AtomicBool::new(false),
+            scans: AtomicUsize::new(0),
             connects: Mutex::new(Vec::new()),
         })
     }
@@ -109,6 +116,17 @@ impl Forgetting {
         *self.subscriptions_fail.lock().unwrap_or_else(PoisonError::into_inner) = fails;
     }
 
+    /// Recall the device by its address from now on, so a connect needs no scan. Its octets stay
+    /// unknown, as in an app that has just started and heard nothing.
+    pub fn recall_unheard(&self) {
+        self.recalls.store(true, Ordering::SeqCst);
+    }
+
+    /// The scans asked for so far.
+    pub fn scans(&self) -> usize {
+        self.scans.load(Ordering::SeqCst)
+    }
+
     /// Whether each connect asked for so far might pair, in order.
     pub fn connects(&self) -> Vec<bool> {
         self.connects.lock().unwrap_or_else(PoisonError::into_inner).clone()
@@ -120,11 +138,14 @@ impl Radio for Forgetting {
         RadioTraits { pairs_on_connect: true, macos: false }
     }
 
-    fn recall<'a>(&'a self, _key: &'a str) -> BoxFuture<'a, Result<Option<Recalled>, RadioError>> {
-        async { Ok(None) }.boxed()
+    fn recall<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<Recalled>, RadioError>> {
+        let recalls = self.recalls.load(Ordering::SeqCst);
+        let recalled = recalls.then(|| Recalled { peer: key.to_owned(), octets: None });
+        async { Ok(recalled) }.boxed()
     }
 
     fn scan(&self) -> BoxFuture<'_, Result<BoxStream<'static, Sighting>, RadioError>> {
+        self.scans.fetch_add(1, Ordering::SeqCst);
         let sighting =
             Sighting { peer: PEER.to_owned(), octets: self.octets, name: None, live: true };
         // Heard once, and the scan runs on until stopped.

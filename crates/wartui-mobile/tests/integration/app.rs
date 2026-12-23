@@ -975,6 +975,29 @@ async fn app_offers_to_pair_again_when_launch_finds_phone_forgot_device() {
     app.shutdown().await;
 }
 
+#[tokio::test(start_paused = true)]
+async fn app_names_last_two_octets_when_launch_connection_drops_before_device_answers() {
+    // The launch reaches the remembered address without a scan, so the app has heard no octets.
+    let dir = tempfile::tempdir().expect("temp dir");
+    let radio = Forgetting::new(2);
+    radio.recall_unheard();
+    radio.fail_subscriptions(RadioError::new(RadioErrorKind::Disconnected, POISON));
+    let bridge = Bridge { link: Some(Link::Bluetooth), ..Bridge::default() };
+    let config = Config { bridge, ..Config::default() };
+    let memory =
+        BridgeMemory::holding(Some(radio.mac())).on_bluetooth(Some(BLUETOOTH_ADDRESS.to_owned()));
+    let settings = Settings::new(None, config, memory);
+    let app = App::start(Deps { radio: Some(radio.clone()), settings, ..deps(dir.path(), None) });
+
+    let model = until(&app, |model| model.device.connect.problem.is_some()).await.value;
+    // A scan would have heard the octets.
+    assert_eq!((radio.scans(), radio.connects()), (0, vec![false]));
+    let line = model.device.connect.problem.expect("a problem").line.text;
+    assert_eq!(line, wartui_bridge::reasons::dropped_before_answer(&radio.key()));
+    plain(&line);
+    app.shutdown().await;
+}
+
 /// A stack's words, which no line the phone shows may hold.
 const POISON: &str = "GATT status 257 CCCD D-Bus os error 16";
 
