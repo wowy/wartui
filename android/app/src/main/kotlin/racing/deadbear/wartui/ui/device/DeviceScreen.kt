@@ -1119,7 +1119,7 @@ private fun DeviceConnectedLinkDownPreview() {
         SampleConnected.copy(
             card =
                 SampleCard.copy(
-                    link = line("link down: the device disconnected", CoreTone.FAULT),
+                    link = line("reconnecting", CoreTone.WARNING),
                     pairingLock = line("link down", CoreTone.HINT),
                 ),
         ),
@@ -1133,7 +1133,7 @@ private fun DeviceConnectedUsbFailedPreview() {
         SampleConnected.copy(
             card =
                 SampleCard.copy(
-                    link = line("link down: the device is unplugged", CoreTone.FAULT),
+                    link = line("reconnecting", CoreTone.WARNING),
                     pairingLock = line("link down", CoreTone.HINT),
                 ),
             usb = UsbRow.Failed(UsbFailure.CouldNotOpen, detail = null),

@@ -555,9 +555,9 @@ pub struct DeviceModel {
     pub nodes_line: TextLine,
     /// The device's GPS receiver, only while it talks.
     pub receiver: Option<ReceiverCard>,
-    /// Every fault, most urgent first.
+    /// Every fault, most urgent first, except why the link is down, which the header's line says.
     pub faults: Vec<TextLine>,
-    /// What the operator should know that is no fault.
+    /// What the operator should know that is no fault, except what the header's line says.
     pub notes: Vec<TextLine>,
     /// What `Disconnect` ends while a capture runs: `stop the capture and disconnect?`.
     pub disconnect_confirm: Option<TextLine>,
@@ -710,7 +710,8 @@ pub enum Remedy {
 pub struct BridgeCard {
     /// `device 96:C4`: the last two octets only.
     pub name: TextLine,
-    /// `bluetooth, MTU 182`, or `link down: …`.
+    /// `bluetooth, MTU 182`, or `reconnecting` with the link down. `link down` once nothing tries
+    /// for it, while a capture stops. The header's line says why.
     pub link: TextLine,
     /// `firmware 0.7.0`.
     pub firmware: TextLine,
@@ -867,9 +868,10 @@ pub struct ScanModel {
     pub nodes_total: u32,
     /// `13 of 14 ok   N4 stale`.
     pub nodes_line: TextLine,
-    /// Every fault, most urgent first.
+    /// Every fault, most urgent first, except why the link is down, which the header's line says.
     pub faults: Vec<TextLine>,
-    /// What the operator should know that is no fault, in the view's order.
+    /// What the operator should know that is no fault, in the view's order, except what the
+    /// header's line says.
     pub notes: Vec<TextLine>,
     /// Each receiver on the phone beside the nodes, in the view's order: `phone Wi-Fi 1,204`, or
     /// why it records nothing. Empty when only the nodes scan.

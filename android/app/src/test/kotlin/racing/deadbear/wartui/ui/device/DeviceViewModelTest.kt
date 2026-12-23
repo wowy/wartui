@@ -1551,20 +1551,151 @@ class DeviceViewModelTest {
             verify(core, times(1)).send(WartuiIntent.Device(DeviceIntent.ConnectUsb))
         }
 
-    @Test
-    fun `device view model sends connect usb alone when connecting over bluetooth`() =
+    /** Connecting over Bluetooth, as at launch to the device the settings remember. */
+    private fun connectingOverBluetooth(device: DeviceModel = deviceModel()) =
+        appModel(stage = Stage.CONNECTING, link = link(LinkOver.BLUETOOTH, up = false), device = device)
+
+    /** The [intents] were sent in this order, and nothing else was. */
+    private fun sentInOrder(vararg intents: DeviceIntent) {
+        val order = inOrder(core)
+        for (intent in intents) order.verify(core).send(WartuiIntent.Device(intent))
+        verify(core, times(intents.size)).send(any())
+    }
+
+    @ParameterizedTest
+    @MethodSource("oneDeviceOnPort")
+    fun `device view model stops the bluetooth connect before the usb one when one device is on the port`(state: UsbState) =
         runTest(dispatcher) {
-            // The core swaps the link being opened in one step. A disconnect of its own could end
-            // a Bluetooth link that came up while Android's dialog was open.
-            port.value = pluggedIn()
-            whenever { usb.connect() }.thenReturn(true)
-            val device = viewModel(appModel(stage = Stage.CONNECTING))
+            port.value = state
+            val answer = CompletableDeferred<Boolean>()
+            whenever { usb.connect() }.doSuspendableAnswer { answer.await() }
+            val device = viewModel(connectingOverBluetooth())
+
+            device.connectUsb()
+            advanceUntilIdle()
+            // Android's dialog is up. A Bluetooth connect that finished behind it would keep the link.
+            sentAlone(DeviceIntent.Disconnect)
+
+            models.value = appModel()
+            answer.complete(true)
+            advanceUntilIdle()
+            sentInOrder(DeviceIntent.Disconnect, DeviceIntent.ConnectUsb)
+        }
+
+    @Test
+    fun `device view model sends disconnect alone when usb is refused while connecting over bluetooth`() =
+        runTest(dispatcher) {
+            port.value = pluggedIn(granted = false)
+            whenever { usb.connect() }.thenReturn(false)
+            val device = viewModel(connectingOverBluetooth())
 
             device.connectUsb()
             advanceUntilIdle()
 
-            sent(DeviceIntent.ConnectUsb)
-            verify(core, times(1)).send(any())
+            verifyBlocking(usb) { connect() }
+            sentAlone(DeviceIntent.Disconnect)
+        }
+
+    @Test
+    fun `device view model sends one disconnect when connect is tapped again while usb is being asked`() =
+        runTest(dispatcher) {
+            port.value = pluggedIn(granted = false)
+            val answer = CompletableDeferred<Boolean>()
+            whenever { usb.connect() }.doSuspendableAnswer { answer.await() }
+            val device = viewModel(connectingOverBluetooth())
+
+            device.connectUsb()
+            advanceUntilIdle()
+            device.connectUsb()
+            advanceUntilIdle()
+            sentAlone(DeviceIntent.Disconnect)
+
+            answer.complete(true)
+            advanceUntilIdle()
+            sentInOrder(DeviceIntent.Disconnect, DeviceIntent.ConnectUsb)
+            verifyBlocking(usb, times(1)) { connect() }
+        }
+
+    @Test
+    fun `device view model stops the bluetooth connect when a usb problem is retried`() =
+        runTest(dispatcher) {
+            port.value = pluggedIn(granted = false, refused = true)
+            whenever { usb.connect() }.thenReturn(true)
+            val device = viewModel(connectingOverBluetooth(deviceModel(connect = connectModel(problem = usbProblem))))
+
+            device.remedy(RemedyButton.TryAgain)
+            advanceUntilIdle()
+
+            sentInOrder(DeviceIntent.Disconnect, DeviceIntent.ConnectUsb)
+        }
+
+    @Test
+    fun `device view model sends connect usb alone when no other connect is under way`() =
+        runTest(dispatcher) {
+            port.value = pluggedIn(granted = false)
+            whenever { usb.connect() }.thenReturn(true)
+            val device = viewModel()
+
+            device.connectUsb()
+            advanceUntilIdle()
+
+            sentAlone(DeviceIntent.ConnectUsb)
+        }
+
+    @Test
+    fun `device view model sends connect usb alone when already connecting over usb`() =
+        runTest(dispatcher) {
+            port.value = pluggedIn(granted = false)
+            whenever { usb.connect() }.thenReturn(true)
+            val device = viewModel(appModel(stage = Stage.CONNECTING, link = link(LinkOver.USB, up = false)))
+
+            device.connectUsb()
+            advanceUntilIdle()
+
+            sentAlone(DeviceIntent.ConnectUsb)
+        }
+
+    @Test
+    fun `device view model sends connect usb alone when the port is attached while connecting over bluetooth`() =
+        runTest(dispatcher) {
+            // Nothing is asked, and the core swaps the link being opened in one step.
+            port.value = UsbState.Attached
+            whenever { usb.connect() }.thenReturn(true)
+            val device = viewModel(connectingOverBluetooth())
+
+            device.connectUsb()
+            advanceUntilIdle()
+
+            sentAlone(DeviceIntent.ConnectUsb)
+        }
+
+    @ParameterizedTest
+    @MethodSource("noOneDeviceOnPort")
+    fun `device view model leaves the bluetooth connect alone when the port has no one device`(state: UsbState) =
+        runTest(dispatcher) {
+            port.value = state
+            whenever { usb.connect() }.thenReturn(false)
+            val device = viewModel(connectingOverBluetooth())
+
+            device.connectUsb()
+            advanceUntilIdle()
+
+            verifyBlocking(usb) { connect() }
+            verify(core, never()).send(any())
+        }
+
+    @Test
+    fun `device view model sends no disconnect when connect is tapped with a device connected over bluetooth`() =
+        runTest(dispatcher) {
+            // The tap can come just as the Bluetooth connect finishes. The core refuses the intent.
+            port.value = pluggedIn(granted = false)
+            whenever { usb.connect() }.thenReturn(true)
+            val device = viewModel(connected(deviceModel(bridge = bridgeCard())))
+
+            device.connectUsb()
+            advanceUntilIdle()
+
+            sentAlone(DeviceIntent.ConnectUsb)
         }
 
     @Test
@@ -1714,12 +1845,15 @@ class DeviceViewModelTest {
             sentAlone(DeviceIntent.ConnectUsb)
         }
 
-    /** The operator taps CONNECT on USB, then [tap] while Android's dialog is up, then accepts. */
+    /**
+     * The operator taps CONNECT on USB, then [tap] while Android's dialog is up, then accepts. The
+     * link being opened is USB, so CONNECT sends no disconnect of its own.
+     */
     private fun TestScope.tapDuringUsbConnect(tap: DeviceViewModel.() -> Unit) {
         port.value = pluggedIn(granted = false)
         val attached = CompletableDeferred<Boolean>()
         whenever { usb.connect() }.doSuspendableAnswer { attached.await() }
-        val device = viewModel(appModel(stage = Stage.CONNECTING))
+        val device = viewModel(appModel(stage = Stage.CONNECTING, link = link(LinkOver.USB, up = false)))
         device.connectUsb()
         advanceUntilIdle()
 
@@ -2411,5 +2545,19 @@ class DeviceViewModelTest {
         /** Every window but the one open until a pairing, each of which keeps the 2-minute line. */
         @JvmStatic
         fun windowsNotUntilBonded(): List<PairingShown> = listOf(PairingShown.Closed, PairingShown.Open(102u))
+
+        /** The port with one device to connect to, not attached. */
+        @JvmStatic
+        fun oneDeviceOnPort(): List<UsbState> =
+            listOf(
+                UsbState.Plugged(granted = false, refused = false, asking = false),
+                UsbState.Plugged(granted = false, refused = true, asking = false),
+                UsbState.Plugged(granted = true, refused = false, asking = false),
+                UsbState.Failed(UsbFailure.CouldNotOpen, null),
+            )
+
+        /** The port with no device, or several, where CONNECT attaches none. */
+        @JvmStatic
+        fun noOneDeviceOnPort(): List<UsbState> = listOf(UsbState.Absent, UsbState.Several)
     }
 }

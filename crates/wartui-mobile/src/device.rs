@@ -53,7 +53,9 @@ use std::collections::HashMap;
 use wartui_app::ops::NotReady;
 use wartui_app::update::nodes::{CutShort, Ended, Failed, Progress};
 use wartui_app::update::offer::{NodeStep, Offer, Step};
-use wartui_app::view::{FixShown, NodeRow, NodeStatus, PairingShown, ShareShown, View};
+use wartui_app::view::{
+    Fault, FixShown, LinkFault, LinkFaultKind, NodeRow, NodeStatus, PairingShown, ShareShown, View,
+};
 use wartui_bridge::DisconnectCause;
 use wartui_bridge::pipe::{RadioError, RadioErrorKind};
 use wartui_core::ota::{Failure, Outcome};
@@ -83,9 +85,9 @@ pub struct DeviceModel {
     pub nodes_line: TextLine,
     /// The device's GPS receiver, only while it talks.
     pub receiver: Option<ReceiverCard>,
-    /// Every fault, most urgent first.
+    /// Every fault, most urgent first, except why the link is down, which the header's line says.
     pub faults: Vec<TextLine>,
-    /// What the operator should know that is no fault.
+    /// What the operator should know that is no fault, except what the header's line says.
     pub notes: Vec<TextLine>,
     /// What `Disconnect` ends while a capture runs: `stop the capture and disconnect?`.
     pub disconnect_confirm: Option<TextLine>,
@@ -274,7 +276,8 @@ pub enum Remedy {
 pub struct BridgeCard {
     /// `device 96:C4`: the last two octets only.
     pub name: TextLine,
-    /// `bluetooth, MTU 182`, or `link down: …`.
+    /// `bluetooth, MTU 182`, or `reconnecting` with the link down. `link down` once nothing tries
+    /// for it, while a capture stops. The header's line says why.
     pub link: TextLine,
     /// `firmware 0.7.0`.
     pub firmware: TextLine,
@@ -414,7 +417,9 @@ pub(crate) enum Cause<'a> {
     Survey(&'a RadioError),
     /// A survey heard no device.
     NoneHeard,
-    /// A round of the wait ended with nothing to name.
+    /// A round of the wait ended with nothing to name. The transport names no step between
+    /// starting a connect and its end, so the link may still be opening, or be up with the device
+    /// silent, as one a USB host holds is.
     Silent,
     /// The phone's pairing request waits on the operator.
     Pairing,
@@ -463,12 +468,8 @@ pub(crate) fn model(
             },
         ),
         receiver: view.and_then(|view| receiver(view, sky, units)),
-        faults: view.map_or_else(Vec::new, |view| {
-            view.faults.iter().map(|f| TextLine::new(wording::fault(f), Tone::Fault)).collect()
-        }),
-        notes: view.map_or_else(Vec::new, |view| {
-            view.notes.iter().map(|n| TextLine::new(wording::note(n), Tone::Hint)).collect()
-        }),
+        faults: view.map_or_else(Vec::new, wording::faults),
+        notes: view.map_or_else(Vec::new, wording::notes),
         disconnect_confirm: matches!(
             stage,
             Stage::WaitingForFix | Stage::Scanning | Stage::Stopping
@@ -684,6 +685,27 @@ pub(crate) fn retry_in_s(held_for: Option<Duration>) -> Option<u32> {
     held_for.map(|left| u32::try_from(left.as_millis().div_ceil(1000)).unwrap_or(u32::MAX))
 }
 
+/// The card's link line with the link down. The transport tries for it again by itself, one it
+/// lost to USB included, except after the two causes it ends on: only the operator's Connect may
+/// raise a pairing request (`wartui_bridge::ble`'s `//!`). A card shows those only while a capture
+/// stops.
+fn down_line(view: &View) -> TextLine {
+    let ended = view.faults.iter().any(|fault| {
+        matches!(
+            fault,
+            Fault::LinkDown(LinkFault {
+                kind: LinkFaultKind::NoBond | LinkFaultKind::PairingNotAccepted,
+                ..
+            })
+        )
+    });
+    if ended {
+        TextLine::new(wording::LINK_DOWN, Tone::Fault)
+    } else {
+        TextLine::new(wording::RECONNECTING, Tone::Warning)
+    }
+}
+
 /// The device card at `stage`, once the view has a device.
 fn card(
     view: &View,
@@ -698,7 +720,7 @@ fn card(
     let link = if view.link.up {
         TextLine::new(wording::device_link(over, view.link.host), Tone::Ok)
     } else {
-        wording::link_line(Some(over), Some(view), None)
+        down_line(view)
     };
     let pairing = pairing.unwrap_or(PairingShown::Closed);
     let pairing_lock = if updating {
@@ -861,7 +883,8 @@ pub(crate) fn problem(
             | RadioErrorKind::Other => (fault(wording::SEARCH_FAILED), vec![], Remedy::Retry),
         },
         Cause::NoneHeard => none_advertising(),
-        Cause::Silent | Cause::Through => not_answering(over),
+        Cause::Silent => silent(over),
+        Cause::Through => not_answering(over),
         Cause::Pairing => accept_pairing(),
         Cause::ForgotAll => (
             fault(wording::FORGOT),
@@ -891,7 +914,8 @@ fn disconnect(
         }
         DisconnectCause::LocationRefused => location_refused(),
         DisconnectCause::LocationOff => location_off(),
-        DisconnectCause::NotAdvertising => none_advertising(),
+        // The transport looked for the device it was told of.
+        DisconnectCause::NotAdvertising => unreached(),
         DisconnectCause::SeveralAdvertising => return None,
         DisconnectCause::AwaitingPairing => accept_pairing(),
         // A USB takeover comes only once the device has announced itself, never in the wait.
@@ -917,9 +941,13 @@ fn disconnect(
         }
         DisconnectCause::Other => {
             let line = wording::unnamed(text);
-            let silent = line == wording::NO_ANSWER;
-            let detail = silent.then(|| hint(wording::NO_ANSWER_DETAIL));
-            (fault(line), detail.into_iter().collect(), Remedy::Retry)
+            if line == wording::UNREACHED {
+                unreached()
+            } else {
+                let silent = line == wording::NO_ANSWER;
+                let detail = silent.then(|| hint(wording::NO_ANSWER_DETAIL));
+                (fault(line), detail.into_iter().collect(), Remedy::Retry)
+            }
         }
     };
     Some(Problem { line, detail, remedy, bridge, over })
@@ -935,7 +963,7 @@ fn location_off() -> (TextLine, Vec<TextLine>, Remedy) {
     (fault(wording::SEARCH_NEEDS_LOCATION_ON), vec![], Remedy::TurnLocationOn)
 }
 
-/// No device heard advertising.
+/// The operator's own search heard no device advertising ([`Cause::NoneHeard`]).
 fn none_advertising() -> (TextLine, Vec<TextLine>, Remedy) {
     let detail = wording::NONE_ADVERTISING_DETAIL.into_iter().map(hint).collect();
     (fault(wording::NONE_ADVERTISING), detail, Remedy::Retry)
@@ -953,8 +981,28 @@ fn accept_pairing() -> (TextLine, Vec<TextLine>, Remedy) {
     (line, vec![hint(wording::PAIRING_MAY_NOTIFY)], Remedy::AcceptPairing)
 }
 
+/// The device looked for has given no sign of itself: a round that names nothing, a connect that
+/// did not reach it, or a scan that did not hear it. One problem for all three, the same to a word,
+/// so the box holds still while the transport retries. A warning, since the app keeps trying by
+/// itself. TRY AGAIN is offered from the first, so no button comes partway.
+fn unreached() -> (TextLine, Vec<TextLine>, Remedy) {
+    let detail = wording::UNREACHED_DETAIL.into_iter().map(hint).collect();
+    (TextLine::new(wording::UNREACHED, Tone::Warning), detail, Remedy::Retry)
+}
+
+/// Nothing heard yet, on a link that may still be opening ([`Cause::Silent`]). So over Bluetooth
+/// the line does not say it is connected ([`unreached`]). Over USB it says what a link up does
+/// ([`not_answering`]).
+fn silent(over: Option<LinkOver>) -> (TextLine, Vec<TextLine>, Remedy) {
+    match over {
+        Some(LinkOver::Usb) => not_answering(over),
+        Some(LinkOver::Bluetooth | LinkOver::Simulated) | None => unreached(),
+    }
+}
+
 /// A link up and no announcement yet, so nothing to tap. Over Bluetooth a USB host may hold the
 /// device. Over USB this phone is that host, and the transport says soon if the device is silent.
+/// A round that names nothing does not know the link is up: it is [`silent`]'s.
 fn not_answering(over: Option<LinkOver>) -> (TextLine, Vec<TextLine>, Remedy) {
     let warning = |text| TextLine::new(text, Tone::Warning);
     match over {
@@ -992,7 +1040,7 @@ mod tests {
     use std::time::Instant;
 
     use wartui_app::settings::Link;
-    use wartui_app::view::{Fault, LinkFault, LinkFaultKind};
+    use wartui_app::view::Note;
     use wartui_bridge::reasons::{ANSWERED, NOT_ATTACHED, USB_DROPPED};
     use wartui_bridge::{BridgeCore, BridgeInfo, TransportError};
     use wartui_core::engine::{
@@ -1126,6 +1174,84 @@ mod tests {
         assert_eq!(card.firmware.text, "firmware 0.7.0");
         assert_eq!(card.uptime.text, "up 2 h 14 min");
         assert_eq!((card.bonds, card.bonds_max), (1, 4));
+    }
+
+    /// `DEVICE` announced, its link down as `cause` says, and rows lost beside it.
+    fn dropped(cause: DisconnectCause) -> View {
+        let mut snapshot = snapshot(NodeBoard::Carrier14, &[]);
+        snapshot.link_up = false;
+        snapshot.link_error = Some("the transport's account".to_owned());
+        snapshot.link_cause = Some(cause);
+        let mut view = view(&snapshot);
+        view.faults.push(Fault::StoreDropped { rows: 3 });
+        view.notes.push(Note::DeafCycled { node: "N4".to_owned(), channels: vec![6] });
+        view
+    }
+
+    fn header(view: &View) -> TextLine {
+        wording::link_line(Some(LinkOver::Bluetooth), Some(view), None)
+    }
+
+    #[test]
+    fn device_model_leaves_why_the_link_is_down_to_the_header_when_a_fault_names_it() {
+        let view = dropped(DisconnectCause::StaleBond);
+        let why = wording::fault(&view.faults[0]);
+        assert_eq!(header(&view), TextLine::new(why, Tone::Fault));
+
+        let shown = shown(Stage::Idle, &view, None);
+        assert_eq!(texts(&shown.faults), [wording::fault(&Fault::StoreDropped { rows: 3 })]);
+        assert_eq!(shown.notes.len(), view.notes.len(), "{:?}", shown.notes);
+        let link = shown.bridge.expect("a device card").link;
+        assert_eq!(link, TextLine::new(wording::RECONNECTING, Tone::Warning));
+    }
+
+    #[test]
+    fn device_model_leaves_usb_holding_the_device_to_the_header_when_link_is_down() {
+        let view = dropped(DisconnectCause::UsbTookBridge);
+        let why = wording::note(&Note::UsbHoldsBridge);
+        assert_eq!(header(&view), TextLine::new(why.clone(), Tone::Warning));
+
+        let shown = shown(Stage::Idle, &view, None);
+        let told = texts(&shown.notes);
+        assert!(!told.contains(&why.as_str()), "{told:?}");
+        assert_eq!(told.len(), view.notes.len() - 1, "{told:?}");
+        assert_eq!(shown.faults.len(), view.faults.len());
+        let link = shown.bridge.expect("a device card").link;
+        assert_eq!(link, TextLine::new(wording::RECONNECTING, Tone::Warning));
+    }
+
+    #[test]
+    fn device_model_keeps_what_the_header_does_not_say_when_link_is_down() {
+        // The header says only `link down` for each.
+        for cause in [DisconnectCause::AwaitingPairing, DisconnectCause::AwaitingReady] {
+            let view = dropped(cause);
+            assert_eq!(header(&view).text, wording::LINK_DOWN);
+            let shown = shown(Stage::Idle, &view, None);
+            assert_eq!(shown.notes.len(), view.notes.len(), "{cause:?}");
+            assert_eq!(shown.faults.len(), view.faults.len(), "{cause:?}");
+        }
+
+        let mut snapshot = snapshot(NodeBoard::Carrier14, &[]);
+        let NotReady::Incompatible(core) =
+            incompatible(Version::new(0, 1, 0), Standing::Apart { older: End::Bridge })
+        else {
+            unreachable!("built incompatible")
+        };
+        (snapshot.link_up, snapshot.bridge, snapshot.incompatible) = (false, None, Some(core));
+        let view = view(&snapshot);
+        assert_eq!(header(&view).text, wording::LINK_DOWN);
+        let shown = shown(Stage::Idle, &view, None);
+        assert_eq!(texts(&shown.faults), [wording::fault(&view.faults[0])]);
+        assert_eq!(shown.bridge, None, "a device this app cannot read has no card");
+    }
+
+    #[test]
+    fn device_card_does_not_say_reconnecting_when_the_transport_has_ended() {
+        for cause in [DisconnectCause::NoBond, DisconnectCause::PairingNotAccepted] {
+            let shown = shown(Stage::Stopping, &dropped(cause), None);
+            let link = shown.bridge.expect("a device card").link;
+            assert_eq!(link, TextLine::new(wording::LINK_DOWN, Tone::Fault), "{cause:?}");
+        }
     }
 
     #[test]
@@ -1326,15 +1452,79 @@ mod tests {
     fn device_model_says_a_usb_host_may_hold_the_bridge_when_it_does_not_answer() {
         let waiting = down("connected, waiting", DisconnectCause::AwaitingReady);
         let silent = NotReady::SilentAfterPairing;
-        let causes =
-            [Cause::Silent, Cause::Through, Cause::NotReady(&waiting), Cause::NotReady(&silent)];
+        let taken = down("taken", DisconnectCause::UsbTookBridge);
+        // The link is up in each.
+        let causes = [
+            Cause::Through,
+            Cause::NotReady(&waiting),
+            Cause::NotReady(&taken),
+            Cause::NotReady(&silent),
+        ];
         for cause in causes {
             let problem = problem(cause, None, Some(LinkOver::Bluetooth)).expect("a problem");
-            assert_eq!(problem.line.text, wording::NOT_ANSWERING);
-            assert_eq!(problem.remedy, Remedy::Wait);
+            assert_eq!(problem.line.text, wording::NOT_ANSWERING, "{cause:?}");
+            assert_eq!(problem.remedy, Remedy::Wait, "{cause:?}");
             let detail = texts(&problem.detail);
-            assert_eq!(detail, ["it may be in use over USB: it answers 15 s after USB stops"]);
+            assert_eq!(detail, ["if it is in use over USB, disconnect USB and wait 15 s"]);
         }
+    }
+
+    #[test]
+    fn device_model_does_not_say_connected_when_a_round_names_nothing() {
+        // The link may still be opening, or be up with the device held over USB.
+        for over in [Some(LinkOver::Bluetooth), Some(LinkOver::Simulated), None] {
+            let problem = problem(Cause::Silent, None, over).expect("a problem");
+            let line = TextLine::new("the device is not answering", Tone::Warning);
+            assert_eq!(problem.line, line, "{over:?}");
+            assert_eq!(problem.remedy, Remedy::Retry, "{over:?}");
+            let detail = texts(&problem.detail);
+            assert_eq!(
+                detail,
+                [
+                    "check it is powered and in range",
+                    "if another phone or computer is using it, disconnect it there",
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn device_model_gives_one_problem_when_device_is_not_reached() {
+        let label = "02:00:5E:10:44:C0";
+        let failed = wartui_bridge::reasons::connect_failed(label);
+        let timed_out = wartui_bridge::reasons::connect_timed_out(label, 10, false, false);
+        let not_found = TransportError::NotFound { bridge: Some("44:C0".to_owned()), secs: 12 };
+        let ends = [
+            (failed, DisconnectCause::Other),
+            (timed_out, DisconnectCause::Other),
+            (not_found.to_string(), DisconnectCause::NotAdvertising),
+        ];
+        let over = Some(LinkOver::Bluetooth);
+        let bridge = || Some("44:C0".to_owned());
+        let silent = problem(Cause::Silent, bridge(), over).expect("a problem");
+        for (reason, cause) in ends {
+            for why in [
+                NotReady::Down { reason: reason.clone(), cause },
+                NotReady::Retried { reason: reason.clone(), cause },
+            ] {
+                let problem = problem(Cause::NotReady(&why), bridge(), over).expect("a problem");
+                assert_eq!(problem, silent, "{why:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn device_model_says_none_advertising_when_operators_search_hears_no_device() {
+        let problem = problem(Cause::NoneHeard, None, None).expect("a problem");
+        assert_eq!(problem.line, fault("no wartui device is advertising"));
+        assert_eq!(
+            texts(&problem.detail),
+            [
+                "power it and come closer",
+                "another phone or computer may already be connected to it"
+            ]
+        );
+        assert_eq!(problem.remedy, Remedy::Retry);
     }
 
     #[test]
@@ -1441,7 +1631,7 @@ mod tests {
                     NotReady::Down { reason: reason.clone(), cause },
                     NotReady::Retried { reason: reason.clone(), cause },
                 ] {
-                    // The notice, and the waiting line after `link down: `.
+                    // The notice.
                     phone_plain(&wording::not_ready(&why));
                     for over in [LinkOver::Bluetooth, LinkOver::Usb] {
                         let Some(problem) = problem(Cause::NotReady(&why), None, Some(over)) else {
@@ -1455,7 +1645,7 @@ mod tests {
             }
             for kind in EVERY_KIND {
                 let link = LinkFault { kind, detail: reason.clone() };
-                // The fault list, and the device card's link line.
+                // The fault, and the header's link line.
                 phone_plain(&wording::fault(&Fault::LinkDown(link.clone())));
                 let mut down = base.clone();
                 down.link.up = false;

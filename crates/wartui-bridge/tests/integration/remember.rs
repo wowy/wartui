@@ -44,6 +44,18 @@ fn bridge_memory_keeps_both_addresses_when_port_is_forgotten() {
 }
 
 #[test]
+fn bridge_memory_keeps_address_and_port_when_bluetooth_is_forgotten() {
+    let memory = BridgeMemory::holding(Some(address()))
+        .on_port(Some("AAAAAAAAAA".to_owned()))
+        .on_bluetooth(Some(BLUETOOTH.to_owned()));
+    memory.forget_bluetooth();
+    assert!(memory.matches(Some(address()), Some("AAAAAAAAAA"), None));
+    // A connection over USB learns nothing of Bluetooth.
+    memory.remember_on(address(), Some("AAAAAAAAAA".to_owned()));
+    assert_eq!(memory.recall_bluetooth(), None);
+}
+
+#[test]
 fn bridge_memory_recalls_nothing_when_disabled() {
     let memory = BridgeMemory::none();
     memory.set_enabled(false);

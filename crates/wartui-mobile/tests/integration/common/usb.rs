@@ -30,6 +30,8 @@ pub struct FakePorts {
     /// so a pipe from before a replug stays dead.
     plugged: Mutex<Option<Arc<AtomicBool>>>,
     opens: AtomicUsize,
+    /// Every write is lost, once set.
+    deaf: Arc<AtomicBool>,
     /// The device every open reaches, when it stays powered across a replug.
     powered: Option<Powered>,
 }
@@ -99,6 +101,7 @@ impl FakePorts {
             answers,
             plugged: Mutex::default(),
             opens: AtomicUsize::new(0),
+            deaf: Arc::default(),
             powered: None,
         }
     }
@@ -113,6 +116,11 @@ impl FakePorts {
         if let Some(plugged) = self.held().take() {
             plugged.store(false, Ordering::Relaxed);
         }
+    }
+
+    /// Lose every write from now on: nothing sent reaches the device.
+    pub fn deafen(&self) {
+        self.deaf.store(true, Ordering::Relaxed);
     }
 
     /// How many times the port has been opened.
@@ -140,7 +148,8 @@ impl Ports for FakePorts {
             let (bytes, arrived) = channel();
             *to.lock().unwrap_or_else(PoisonError::into_inner) = Some(bytes);
             let reader = Reader { arrived, left: Vec::new(), plugged: Arc::clone(&plugged) };
-            return Ok(Box::new(Pipe { reader, writer: Writer { down: down.clone(), plugged } }));
+            let writer = Writer { down: down.clone(), plugged, deaf: Arc::clone(&self.deaf) };
+            return Ok(Box::new(Pipe { reader, writer }));
         }
         let _inside = self.runtime.enter();
         let sim = WireSim::start(
@@ -158,7 +167,8 @@ impl Ports for FakePorts {
             }
         });
         let reader = Reader { arrived, left: Vec::new(), plugged: Arc::clone(&plugged) };
-        Ok(Box::new(Pipe { reader, writer: Writer { down, plugged } }))
+        let writer = Writer { down, plugged, deaf: Arc::clone(&self.deaf) };
+        Ok(Box::new(Pipe { reader, writer }))
     }
 }
 
@@ -201,6 +211,7 @@ impl Read for Reader {
 struct Writer {
     down: WireDown,
     plugged: Arc<AtomicBool>,
+    deaf: Arc<AtomicBool>,
 }
 
 impl Write for Writer {
@@ -208,7 +219,9 @@ impl Write for Writer {
         if !self.plugged.load(Ordering::Relaxed) {
             return Err(gone());
         }
-        self.down.write(buf);
+        if !self.deaf.load(Ordering::Relaxed) {
+            self.down.write(buf);
+        }
         Ok(buf.len())
     }
 

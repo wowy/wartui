@@ -95,8 +95,7 @@ fun ScanScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         when (state) {
-            is ScanUiState.NoBridge -> {
-                StatusLine(state.headline)
+            ScanUiState.NoBridge -> {
                 BlockButton(text = stringResource(R.string.scan_open_device), onClick = onOpenDevice)
             }
 
@@ -487,7 +486,7 @@ private fun ScanPreview(state: ScanUiState) {
 @Preview(widthDp = 411, heightDp = 860)
 @Composable
 private fun ScanNoBridgePreview() {
-    ScanPreview(ScanUiState.NoBridge(line("no device", CoreTone.HINT)))
+    ScanPreview(ScanUiState.NoBridge)
 }
 
 @Preview(widthDp = 411, heightDp = 860)

@@ -52,9 +52,10 @@ pub struct ScanModel {
     pub nodes_total: u32,
     /// `13 of 14 ok   N4 stale`.
     pub nodes_line: TextLine,
-    /// Every fault, most urgent first.
+    /// Every fault, most urgent first, except why the link is down, which the header's line says.
     pub faults: Vec<TextLine>,
-    /// What the operator should know that is no fault, in the view's order.
+    /// What the operator should know that is no fault, in the view's order, except what the
+    /// header's line says.
     pub notes: Vec<TextLine>,
     /// Each receiver on the phone beside the nodes, in the view's order: `phone Wi-Fi 1,204`, or
     /// why it records nothing. Empty when only the nodes scan.
@@ -230,12 +231,8 @@ pub fn model(
             wording::nodes_line(ok, total, &others),
             if others.is_empty() { Tone::Text } else { Tone::Warning },
         ),
-        faults: view.map_or_else(Vec::new, |view| {
-            view.faults.iter().map(|f| TextLine::new(wording::fault(f), Tone::Fault)).collect()
-        }),
-        notes: view.map_or_else(Vec::new, |view| {
-            view.notes.iter().map(|n| TextLine::new(wording::note(n), Tone::Hint)).collect()
-        }),
+        faults: view.map_or_else(Vec::new, wording::faults),
+        notes: view.map_or_else(Vec::new, wording::notes),
         sources: view
             .map_or_else(Vec::new, |view| view.sources.iter().map(wording::source_line).collect()),
         fix_wait: view.filter(|_| stage == Stage::WaitingForFix).map(|view| FixWaitModel {
@@ -347,10 +344,10 @@ mod tests {
 
     use wartui_app::settings::Link;
     use wartui_app::view::{
-        Augmentation, FixShown, PositionView, ReceiverPort, ReceiverStatus, ReceiverSummary,
+        Augmentation, FixShown, Note, PositionView, ReceiverPort, ReceiverStatus, ReceiverSummary,
         ReceiverView, ScanShown,
     };
-    use wartui_bridge::BridgeInfo;
+    use wartui_bridge::{BridgeInfo, DisconnectCause};
     use wartui_core::engine::{EngineConfig, FleetEngine, Now, PlatformView, Snapshot, StoreStats};
     use wartui_core::gps::{GpsCounters, GpsStatus, GpsView};
     use wartui_core::nmea::Sky;
@@ -393,6 +390,31 @@ mod tests {
         let shown = model(Stage::Idle, Some(&view), None, Units::default());
         assert_eq!(shown.can_start.map(|line| line.text), Some(wording::NO_NODE_READY.to_owned()));
         assert_eq!(shown.headline.text, "idle - waiting for nodes");
+    }
+
+    #[test]
+    fn scan_model_leaves_the_link_to_the_header_when_the_header_says_why_it_is_down() {
+        let fault = Fault::StoreDropped { rows: 3 };
+        let note = Note::DeafCycled { node: "N4".to_owned(), channels: vec![6] };
+        let causes =
+            [DisconnectCause::Other, DisconnectCause::StaleBond, DisconnectCause::UsbTookBridge];
+        for cause in causes {
+            let mut snapshot = snapshot();
+            snapshot.link_up = false;
+            snapshot.link_error = Some("the transport's account".to_owned());
+            snapshot.link_cause = Some(cause);
+            let mut view = View::of(&snapshot, Link::Bluetooth);
+            // Only the link's own line, a fault or a note, then one of each beside it.
+            view.faults.retain(|fault| matches!(fault, Fault::LinkDown(_)));
+            view.notes.retain(|note| matches!(note, Note::UsbHoldsBridge));
+            assert_eq!(view.faults.len() + view.notes.len(), 1, "{cause:?}");
+            view.faults.push(fault.clone());
+            view.notes.push(note.clone());
+
+            let shown = model(Stage::Scanning, Some(&view), None, Units::default());
+            assert_eq!(shown.faults, [TextLine::new(wording::fault(&fault), Tone::Fault)]);
+            assert_eq!(shown.notes, [TextLine::new(wording::note(&note), Tone::Hint)]);
+        }
     }
 
     #[test]

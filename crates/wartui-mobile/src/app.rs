@@ -79,12 +79,21 @@
 //! **The problem is the connect's, kept until replaced.** Each round of the wait for the device
 //! ends at its first news (`link`'s `//!`) and sets it from that: a notice, or a failure. A round
 //! that ends naming nothing sets it only when none is held, so a named cause is not lost to a
-//! round that ran out while the transport waited to retry. A survey sets it from how it failed,
-//! or when it heard no device, whether or not it was to connect one. One whose scan wanted
-//! location sets that problem though the picker is filled with the devices the phone lists: the
-//! list alone would read as a search that worked, and since nothing heard those devices, a survey
-//! to connect connects none of them. `FindBridges`, `Connect`,
-//! `ConnectUsb`, the launch's connect and the device's announcement clear it.
+//! round that ran out while the transport waited to retry. Over Bluetooth it then says only that
+//! the device is not answering: a silent round cannot tell a link still being opened from a device
+//! that is connected and silent. A connect that does not reach the device, and a scan that does not
+//! hear it, set that same problem to a word: the operator does the same for each, and a box that
+//! changes at every retry reads as new trouble. A survey sets it from how it failed, or when it
+//! heard no device, whether or not it was to connect one. One whose scan wanted location sets that
+//! problem though the picker is filled with the devices the phone lists: the list alone would read
+//! as a search that worked, and since nothing heard those devices, a survey to connect connects
+//! none of them. `FindBridges`, `Connect`, `ConnectUsb`, the launch's connect and the device's
+//! announcement clear it.
+//!
+//! **Until the device first answers, only the problem names a failure.** The header's link line says
+//! the app is connecting, or the wait's last notice, whatever failure the transport retries. No link
+//! was up to go down, and a second wording of one failure on every tab reads as a second failure.
+//! Once a view arrives, the link line says why a link is down.
 //!
 //! **A phone that forgot the device is told so on the no-device screen.** The transport ends,
 //! rather than pair, when a try it started by itself finds this phone holds no pairing
@@ -113,6 +122,11 @@
 //! - Over USB or the simulator the link stays. The first newer status that reads no pairing says
 //!   every pairing went. One that reads a pairing left is believed only from the second, since
 //!   the first may answer a poll the device ran before the clear.
+//! - Over USB, every pairing gone also forgets the device's Bluetooth address, which is what makes
+//!   the launch connect: this phone's pairing went with the rest, and that connect may not pair.
+//!   The watch saves it, over USB as the link used last, so no launch connects until this phone
+//!   reaches the device over Bluetooth again. The device itself stays remembered. The simulator's
+//!   device is not the one remembered, so it forgets nothing here.
 //!
 //! A close, an open or a stage that leaves `Idle` and `Summary` stops listening.
 //!
@@ -121,11 +135,21 @@
 //! know and show. So with no port offered the notice says so, and the stage, a survey and a link
 //! being opened stay as they are.
 //!
-//! **A remembered device connects at launch**: with a radio, a device remembered and `[device]
-//! link` saved as `bluetooth`, the task feeds the flow its launch before it takes anything else.
-//! That connects as `Connect` does, except that the phone may not pair: the operator asked for
-//! nothing (`flow`'s `//!`). The watch saves the link and the device once one announces itself, as
-//! `run` does, so a device last reached over USB starts no Bluetooth connect.
+//! **A device reached over Bluetooth before connects at launch.** With a radio, the task feeds the
+//! flow its launch before it takes anything else, when either holds:
+//!
+//! - A Bluetooth address is remembered, whichever link was used last. Only a Bluetooth connection
+//!   sets it (`wartui_bridge::remember`), and forgetting every pairing over USB clears it.
+//! - A device is remembered with no Bluetooth address, and `[device] link` is saved as
+//!   `bluetooth`. Turning `remember device` off and on over Bluetooth leaves that: off forgets the
+//!   device, and on remembers the one connected by its own address alone. The transport scans for
+//!   it.
+//!
+//! So a device reached only over USB, which this phone may hold no pairing with, starts no connect.
+//! The launch connects as `Connect` does, except that the phone may not pair: the operator asked
+//! for nothing (`flow`'s `//!`). The core does not know at launch whether a cable is in, and need
+//! not: a `ConnectUsb` replaces a link being opened. The watch saves the link and the device once
+//! one announces itself, as `run` does.
 //!
 //! **The Settings tab's form follows the device after every step**, before each publish, and is
 //! seeded again whatever is staged when the device's first view arrives or the link closes. A live
@@ -779,7 +803,8 @@ struct Core {
     over: Option<LinkOver>,
     /// The watch's or the capture's latest view.
     view: Option<View>,
-    /// What the wait for the bridge last said, for the link line until a view arrives.
+    /// The wait's last notice, for the link line until a view arrives or the try it came from
+    /// fails. Never a failure, which is the problem's to say.
     waiting: Option<TextLine>,
     /// The bridge the wait heard announce itself, for the first watch.
     announced: Option<BridgeInfo>,
@@ -1194,12 +1219,16 @@ impl Core {
         self.spawn_territory(job);
     }
 
-    /// At launch, connect to the device remembered when the saved link is Bluetooth, over a link
-    /// that may not pair (the module's `//!`).
+    /// At launch, connect to the device remembered when this phone has reached it over Bluetooth,
+    /// over a link that may not pair. A Bluetooth address remembered says it has, whichever link
+    /// was used last. So does a device remembered without one when the saved link is Bluetooth, as
+    /// after `remember device` goes off and on over Bluetooth (the module's `//!`).
     async fn launch(&mut self) {
-        let remembered = self.settings.memory().recall().is_some();
-        let bluetooth = self.settings.saved().bridge.link == Some(Link::Bluetooth);
-        if self.radio.is_some() && remembered && bluetooth {
+        let memory = self.settings.memory();
+        let reached = memory.recall_bluetooth().is_some()
+            || (memory.recall().is_some()
+                && self.settings.saved().bridge.link == Some(Link::Bluetooth));
+        if self.radio.is_some() && reached {
             tracing::info!("connecting to the device remembered");
             self.connect.asked();
             self.feed(Event::Launch).await;
@@ -1473,10 +1502,10 @@ impl Core {
                 self.connect.problem = self.problem(Cause::NotReady(&why));
                 self.feed(Event::GaveUp).await;
             }
-            // The transport retries: say why, and wait again.
+            // The transport retries, and logs why: the problem says it, and the wait goes on. A
+            // notice from before the failure is over (the module's `//!`).
             Err(why) => {
-                let text = format!("link down: {}", wording::not_ready(&why));
-                self.waiting = Some(TextLine::new(text, Tone::Warning));
+                self.waiting = None;
                 let several = matches!(
                     why,
                     NotReady::Down { cause: DisconnectCause::SeveralAdvertising, .. }
@@ -1766,6 +1795,10 @@ impl Core {
             }
             Forgot::Forgotten => {
                 self.forgetting = None;
+                // The simulator's device is not the one remembered.
+                if self.over == Some(LinkOver::Usb) {
+                    self.settings.memory().forget_bluetooth();
+                }
                 self.say(TextLine::new(wording::FORGOTTEN_ALL, Tone::Ok));
                 false
             }

@@ -20,7 +20,9 @@ use tokio::sync::watch;
 use tokio::time::timeout;
 use wartui_app::disk::testing::FakeDisk;
 use wartui_app::session::HostBuild;
-use wartui_app::settings::{ApiKeys, Config, SecretStore, Settings, SettingsStore, Split, load};
+use wartui_app::settings::{
+    ApiKeys, Bridge, Config, SecretStore, Settings, SettingsStore, Split, load,
+};
 use wartui_app::update::release::Releases;
 use wartui_app::upload::Endpoints;
 use wartui_app::upload::testing::{EPOCH_MS, dated_capture, sighting};
@@ -36,7 +38,7 @@ use wartui_core::record::{Observation, Origin, Record};
 use wartui_core::space::WARN;
 use wartui_core::store::{CaptureInfo, Checkpoint, Store, StoreConfig, open_readonly};
 use wartui_core::trail::{self, TrailBuilder, TrailPoint, TrailRules, TrailSegment};
-use wartui_mobile::{App, AppModel, Deps, Dirs, Numbered, SpaceOf, TrailDelta};
+use wartui_mobile::{App, AppModel, Deps, Dirs, Numbered, SpaceOf, TrailDelta, wording};
 use wartui_proto::bus::{RecordKind, Security, Slot};
 use wartui_proto::link::HostToBridge;
 
@@ -119,6 +121,51 @@ impl Radio for Quiet {
         _peer: &'a str,
         _may_pair: bool,
     ) -> BoxFuture<'a, Result<Connected, RadioError>> {
+        Box::pin(std::future::pending())
+    }
+
+    fn abandon<'a>(&'a self, _peer: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
+}
+
+/// A phone's Bluetooth that knows the device by its address, with the device off: a connect goes
+/// straight to the address and never answers, and a scan hears nothing. It counts the connects and
+/// the scans.
+#[derive(Debug, Default)]
+pub struct Recalling {
+    pub connects: AtomicUsize,
+    pub scans: AtomicUsize,
+}
+
+impl Radio for Recalling {
+    fn traits(&self) -> RadioTraits {
+        Quiet.traits()
+    }
+
+    fn recall<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<Recalled>, RadioError>> {
+        Box::pin(async { Ok(Some(Recalled { peer: key.to_owned(), octets: None })) })
+    }
+
+    fn scan(&self) -> BoxFuture<'_, Result<BoxStream<'static, Sighting>, RadioError>> {
+        self.scans.fetch_add(1, Ordering::Relaxed);
+        Quiet.scan()
+    }
+
+    fn stop_scan(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+
+    fn known(&self) -> BoxFuture<'_, Result<Vec<Sighting>, RadioError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn connect<'a>(
+        &'a self,
+        _peer: &'a str,
+        _may_pair: bool,
+    ) -> BoxFuture<'a, Result<Connected, RadioError>> {
+        self.connects.fetch_add(1, Ordering::Relaxed);
         Box::pin(std::future::pending())
     }
 
@@ -247,11 +294,12 @@ impl SecretStore for Kept {
 }
 
 /// What an app is given: captures in `dir`, no Bluetooth, and the settings loaded from `file`
-/// with their API keys in `keychain`, as a phone keeps them.
+/// with their API keys in `keychain`, as a phone keeps them, the device they remember included.
 pub fn deps_kept(dir: &Path, file: &Arc<Kept>, keychain: &Arc<Kept>) -> Deps {
     let store: Arc<dyn SettingsStore> = Arc::new(Split::new(file.clone(), keychain.clone()));
     let saved = load(&*store).expect("the settings load");
-    Deps { settings: Settings::new(Some(store), saved, BridgeMemory::default()), ..deps(dir, None) }
+    let memory = saved.bridge.memory();
+    Deps { settings: Settings::new(Some(store), saved, memory), ..deps(dir, None) }
 }
 
 /// Two positioned Wi-Fi sightings.
@@ -575,4 +623,29 @@ impl Held {
     pub fn reaches(&self, point: TrailPoint) -> bool {
         self.closed.iter().chain(&self.open).any(|segment| segment.points.contains(&point))
     }
+}
+
+/// Waits until the device behind `app` has reported its status. The simulated device reports no
+/// pairing, so a status still on its way when the clear is sent, with none read before it, would
+/// read as the clear's.
+pub async fn reported(app: &App) {
+    until(app, |model| {
+        model.device.bridge.as_ref().is_some_and(|card| card.uptime.text != wording::UPTIME_UNKNOWN)
+    })
+    .await;
+}
+
+/// The `[device]` table `file` holds once `seen` holds for it. A save follows what it saves.
+pub async fn until_saved(file: &Kept, seen: impl Fn(&Bridge) -> bool) -> Bridge {
+    timeout(WAIT, async {
+        loop {
+            let bridge = load(file).expect("the settings load").bridge;
+            if seen(&bridge) {
+                return bridge;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("a save in time")
 }

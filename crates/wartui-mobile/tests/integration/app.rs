@@ -13,7 +13,8 @@ use tokio::sync::watch;
 use tokio::time::timeout;
 use wartui_app::capture::dated_path;
 use wartui_app::disk::testing::FakeDisk;
-use wartui_app::settings::{Bridge, Config, Link, Settings};
+use wartui_app::settings::form::Row;
+use wartui_app::settings::{Bridge, Config, Link, Settings, load};
 use wartui_app::view::PairingShown;
 use wartui_bridge::LinkHandle;
 use wartui_bridge::pipe::{RadioError, RadioErrorKind};
@@ -24,11 +25,15 @@ use wartui_core::space::{RESERVE, WARN};
 use wartui_core::store::{EndedBy, ended_by, open_readonly};
 use wartui_mobile::{
     App, AppModel, Deps, DeviceIntent, Intent, LinkOver, Problem, Rejected, Remedy, ScanIntent,
-    Stage, TextLine, Tone, wording,
+    SettingsIntent, Stage, TextLine, Tone, wording,
 };
 
 use crate::common::forgetting::Forgetting;
-use crate::common::{Quiet, Unlocated, WAIT, captures, deps, fleet, on, relayed, unstopped, until};
+use crate::common::usb::SERIAL;
+use crate::common::{
+    Kept, Quiet, Recalling, Unlocated, WAIT, captures, deps, deps_kept, fleet, on, relayed,
+    reported, unstopped, until, until_saved,
+};
 
 fn simulate(nodes: u8) -> Intent {
     Intent::Device(DeviceIntent::Simulate { nodes })
@@ -313,9 +318,15 @@ async fn app_keeps_capture_when_link_drops_and_returns() {
     let dropped = until(&app, |model| !model.link.up).await.value;
     assert_eq!(dropped.stage, Stage::Scanning, "the capture runs on");
     assert_eq!(dropped.link.line.text, "link down: the device disconnected");
+    // The header is on every tab, so neither tab repeats it.
+    let told = [&dropped.device.faults, &dropped.scan.faults];
+    assert!(!told.into_iter().flatten().any(|line| *line == dropped.link.line), "{told:?}");
+    let card = dropped.device.bridge.expect("the device's card");
+    assert_eq!(card.link.text, wording::RECONNECTING);
 
     down.send_replace(false);
-    until(&app, |model| model.link.up).await;
+    let back = until(&app, |model| model.link.up).await.value;
+    assert_eq!(back.device.bridge.expect("the device's card").link.text, "simulated");
     let after = until(&app, |model| model.scan.wifi_sightings > before.scan.wifi_sightings + 100)
         .await
         .value;
@@ -465,22 +476,31 @@ async fn app_says_every_pairing_forgotten_when_forget_pairings_runs_over_simulat
     app.shutdown().await;
 }
 
+#[tokio::test(start_paused = true)]
+async fn app_keeps_bluetooth_address_when_simulated_device_forgets_every_pairing() {
+    // The device remembered is another, which keeps its pairings.
+    let dir = tempfile::tempdir().expect("temp dir");
+    let memory = BridgeMemory::holding(Some([0x02, 0x00, 0x5E, 0x10, 0x44, 0xC0]))
+        .on_bluetooth(Some(BLUETOOTH_ADDRESS.to_owned()));
+    let settings = Settings::new(None, Config::default(), memory.clone());
+    let deps = Deps { settings, ..deps(dir.path(), None) };
+    let app = App::start_with_simulator(deps, |nodes| Ok(fleet(nodes)));
+    app.send(simulate(3)).expect("the app takes it");
+    until(&app, |model| model.stage == Stage::Idle && model.link.up).await;
+
+    app.send(Intent::Device(DeviceIntent::ForgetPairings)).expect("the app takes it");
+    let told = until(&app, |model| model.notice.is_some()).await.value;
+    assert_eq!(told.notice.expect("a notice").line.text, wording::FORGOTTEN_ALL);
+    assert_eq!(memory.recall_bluetooth().as_deref(), Some(BLUETOOTH_ADDRESS));
+    app.shutdown().await;
+}
+
 /// An app linked over Bluetooth through `radio`, idle.
 async fn linked(dir: &Path, radio: &Arc<Forgetting>) -> App {
     let app = App::start(Deps { radio: Some(radio.clone()), ..deps(dir, None) });
     app.send(Intent::Device(DeviceIntent::Connect { bridge: None })).expect("the app takes it");
     until(&app, |model| model.stage == Stage::Idle && model.link.up).await;
     app
-}
-
-/// Waits until the device behind `app` has reported its status. The simulated device reports no
-/// pairing, so a status still on its way when the clear is sent, with none read before it, would
-/// read as the clear's.
-async fn reported(app: &App) {
-    until(app, |model| {
-        model.device.bridge.as_ref().is_some_and(|card| card.uptime.text != wording::UPTIME_UNKNOWN)
-    })
-    .await;
 }
 
 /// Asserts `model` is at no device, with the problem a forget-all leaves.
@@ -743,6 +763,194 @@ async fn app_does_not_say_device_refused_when_bonded_link_drops_before_subscript
     assert_ne!(problem.line.text, wording::MAY_HAVE_REFUSED);
 }
 
+/// The Bluetooth address a phone holds for a device it has reached over Bluetooth.
+const BLUETOOTH_ADDRESS: &str = "02:00:5E:10:44:C1";
+
+/// An app opened over `radio` after a session over USB, holding `memory`.
+fn launched_after_usb(dir: &Path, radio: &Arc<Forgetting>, memory: BridgeMemory) -> App {
+    let bridge = Bridge { link: Some(Link::Usb), ..Bridge::default() };
+    let config = Config { bridge, ..Config::default() };
+    let settings = Settings::new(None, config, memory);
+    App::start(Deps { radio: Some(radio.clone()), settings, ..deps(dir, None) })
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_connects_over_bluetooth_at_launch_when_last_link_was_usb() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let radio = Forgetting::new(2);
+    let memory = BridgeMemory::holding(Some(radio.mac()))
+        .on_port(Some(SERIAL.to_owned()))
+        .on_bluetooth(Some(BLUETOOTH_ADDRESS.to_owned()));
+    let app = launched_after_usb(dir.path(), &radio, memory);
+
+    let model = until(&app, |model| model.stage == Stage::Idle).await.value;
+    assert_eq!(model.link.kind, Some(LinkOver::Bluetooth));
+    // The operator asked for nothing, so no connect may raise a pairing request.
+    let connects = radio.connects();
+    assert!(!connects.is_empty());
+    assert!(connects.iter().all(|may_pair| !may_pair), "{connects:?}");
+    app.shutdown().await;
+}
+
+/// Asserts an app opened with `memory` connects to nothing in its first minute, and names no
+/// problem.
+async fn assert_launch_connects_nothing(radio: &Arc<Forgetting>, memory: BridgeMemory) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let app = launched_after_usb(dir.path(), radio, memory);
+    assert_connects_nothing(&app, radio).await;
+    app.shutdown().await;
+}
+
+/// Asserts `app`, just started, connects to nothing in its first minute, and names no problem.
+async fn assert_connects_nothing(app: &App, radio: &Forgetting) {
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    let model = app.model().value;
+    assert_eq!(model.stage, Stage::NoBridge);
+    assert_eq!(model.device.connect.problem, None);
+    assert!(radio.connects().is_empty(), "{:?}", radio.connects());
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_connects_nothing_at_launch_when_device_was_reached_only_over_usb() {
+    // The phone may hold no pairing with it, and a connect that finds none would show a problem
+    // nobody asked about.
+    let radio = Forgetting::new(2);
+    let memory = BridgeMemory::holding(Some(radio.mac())).on_port(Some(SERIAL.to_owned()));
+    assert_launch_connects_nothing(&radio, memory).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_connects_nothing_at_launch_when_remembering_is_off() {
+    let radio = Forgetting::new(2);
+    let memory = BridgeMemory::holding(Some(radio.mac()));
+    memory.set_enabled(false);
+    // Turning it off cleared the memory. The address goes back in, so only the switch hides it.
+    let memory = memory.on_bluetooth(Some(BLUETOOTH_ADDRESS.to_owned()));
+    assert_launch_connects_nothing(&radio, memory).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_connects_nothing_at_launch_when_remembering_is_off_and_last_link_was_bluetooth() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let radio = Forgetting::new(2);
+    let file = Kept::holding("[device]\nremember = false\nlink = \"bluetooth\"\n");
+    let kept = deps_kept(dir.path(), &file, &Arc::default());
+    let app = App::start(Deps { radio: Some(radio.clone()), ..kept });
+    assert_connects_nothing(&app, &radio).await;
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_connects_at_launch_when_remembering_went_off_and_on_over_bluetooth() {
+    // Off forgets the device. On remembers the one connected by its address alone: its Bluetooth
+    // address comes with the next connection.
+    let dir = tempfile::tempdir().expect("temp dir");
+    let file: Arc<Kept> = Arc::default();
+    let radio = Forgetting::new(2);
+    let kept = deps_kept(dir.path(), &file, &Arc::default());
+    let app = App::start(Deps { radio: Some(radio.clone()), ..kept });
+    app.send(Intent::Device(DeviceIntent::Connect { bridge: None })).expect("the app takes it");
+    until(&app, |model| model.stage == Stage::Idle).await;
+    until_saved(&file, |saved| {
+        saved.bluetooth_address.is_some() && saved.link == Some(Link::Bluetooth)
+    })
+    .await;
+    let flip = || Intent::Settings(SettingsIntent::Step { row: Row::RememberBridge, delta: 1 });
+    app.send(flip()).expect("the app takes it");
+    until_saved(&file, |saved| saved.remember == Some(false)).await;
+    app.send(flip()).expect("the app takes it");
+    until_saved(&file, |saved| saved.mac.is_some()).await;
+    app.shutdown().await;
+
+    let saved = load(&*file).expect("the settings load").bridge;
+    assert_eq!(saved.mac, Some(radio.mac()));
+    assert_eq!(saved.link, Some(Link::Bluetooth));
+    assert_eq!(saved.bluetooth_address, None);
+
+    // The app opens again, over a radio that has connected to nothing.
+    let radio = Forgetting::new(2);
+    assert_eq!(saved.mac, Some(radio.mac()), "the same device");
+    let kept = deps_kept(dir.path(), &file, &Arc::default());
+    let app = App::start(Deps { radio: Some(radio.clone()), ..kept });
+    let model = until(&app, |model| model.stage == Stage::Idle).await.value;
+    assert_eq!(model.link.kind, Some(LinkOver::Bluetooth));
+    let connects = radio.connects();
+    assert!(!connects.is_empty());
+    assert!(connects.iter().all(|may_pair| !may_pair), "{connects:?}");
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_shows_one_unchanging_problem_at_launch_when_device_is_off() {
+    // A silent round of the wait comes first, then the direct connect's timeout, then a scan that
+    // hears nothing: one situation, so the box reads the same through all three.
+    const DEVICE: [u8; 6] = [0x02, 0x00, 0x5E, 0x10, 0x44, 0xC0];
+    let dir = tempfile::tempdir().expect("temp dir");
+    let radio = Arc::new(Recalling::default());
+    let memory =
+        BridgeMemory::holding(Some(DEVICE)).on_bluetooth(Some(BLUETOOTH_ADDRESS.to_owned()));
+    let settings = Settings::new(None, Config::default(), memory);
+    let app = App::start(Deps { radio: Some(radio.clone()), settings, ..deps(dir.path(), None) });
+    let hint = |text: &str| TextLine::new(text, Tone::Hint);
+    let off = Problem {
+        line: TextLine::new("the device is not answering", Tone::Warning),
+        detail: vec![
+            hint("check it is powered and in range"),
+            hint("if another phone or computer is using it, disconnect it there"),
+        ],
+        remedy: Remedy::Retry,
+        bridge: Some("44:C0".to_owned()),
+        over: Some(LinkOver::Bluetooth),
+    };
+
+    let mut model = until(&app, |model| model.device.connect.problem.is_some()).await;
+    // The direct connect is still under way.
+    assert_eq!(radio.connects.load(Ordering::Relaxed), 1);
+    assert_eq!(radio.scans.load(Ordering::Relaxed), 0);
+    // The transport scans only once the direct connect has failed, and scans again only once the
+    // first scan has. Each model is looked at for a minute past the second failure.
+    let began = tokio::time::Instant::now();
+    let mut until_at = None;
+    loop {
+        assert!(began.elapsed() < 2 * WAIT, "the transport never scanned twice");
+        assert_eq!(model.value.device.connect.problem.as_ref(), Some(&off));
+        assert_eq!(model.value.link.line, hint(wording::CONNECTING));
+        if until_at.is_none() && radio.scans.load(Ordering::Relaxed) >= 2 {
+            until_at = Some(tokio::time::Instant::now() + Duration::from_secs(60));
+        }
+        if until_at.is_some_and(|at| tokio::time::Instant::now() >= at) {
+            break;
+        }
+        // A model that changed, or the same one a second on.
+        let next = timeout(Duration::from_secs(1), app.next_model(model.seq)).await;
+        model = next.map_or_else(|_| app.model(), |next| next.expect("the app is running"));
+    }
+    assert_eq!(radio.connects.load(Ordering::Relaxed), 1, "every later try scanned");
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_link_line_says_connecting_when_a_connect_fails_after_a_pairing_notice() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let radio = Forgetting::new(2);
+    // Past the transport's notice, 3 s in.
+    let failed = RadioError::new(RadioErrorKind::PairingFailed, POISON);
+    radio.fail_subscriptions_after(Duration::from_secs(5), failed);
+    let app = App::start(Deps { radio: Some(radio.clone()), ..deps(dir.path(), None) });
+    app.send(Intent::Device(DeviceIntent::Connect { bridge: None })).expect("the app takes it");
+    let told = |model: &AppModel, line: &str| {
+        model.device.connect.problem.as_ref().is_some_and(|problem| problem.line.text == line)
+    };
+
+    let model = until(&app, |model| told(model, wording::ACCEPT_PAIRING)).await.value;
+    let notice = wartui_bridge::reasons::pairing_notice(&radio.key(), false);
+    assert_eq!(model.link.line, TextLine::new(notice, Tone::Hint));
+
+    let model = until(&app, |model| told(model, wording::MAY_HAVE_REFUSED)).await.value;
+    assert_eq!(model.link.line, TextLine::new(wording::CONNECTING, Tone::Hint));
+    app.shutdown().await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn app_offers_to_pair_again_when_launch_finds_phone_forgot_device() {
     // The device is remembered, and the phone forgot it while the app was closed. The launch's
@@ -752,7 +960,9 @@ async fn app_offers_to_pair_again_when_launch_finds_phone_forgot_device() {
     radio.forget();
     let bridge = Bridge { link: Some(Link::Bluetooth), ..Bridge::default() };
     let config = Config { bridge, ..Config::default() };
-    let settings = Settings::new(None, config, BridgeMemory::holding(Some(radio.mac())));
+    let memory =
+        BridgeMemory::holding(Some(radio.mac())).on_bluetooth(Some(BLUETOOTH_ADDRESS.to_owned()));
+    let settings = Settings::new(None, config, memory);
     let deps = Deps { radio: Some(radio.clone()), settings, ..deps(dir.path(), None) };
     let app = App::start(deps);
 

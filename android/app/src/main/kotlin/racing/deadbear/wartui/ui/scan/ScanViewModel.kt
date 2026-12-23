@@ -240,7 +240,7 @@ private fun ScanUiState.shownRemedy(): LocationRemedy? =
     when (this) {
         is ScanUiState.Idle -> remedy
         is ScanUiState.FixWait -> remedy
-        is ScanUiState.NoBridge, is ScanUiState.Scanning, ScanUiState.Stopping, is ScanUiState.Summary -> null
+        ScanUiState.NoBridge, is ScanUiState.Scanning, ScanUiState.Stopping, is ScanUiState.Summary -> null
     }
 
 private fun scanUiState(
@@ -263,7 +263,7 @@ private fun scanUiState(
         }
     return when (model.stage) {
         Stage.NO_BRIDGE, Stage.CONNECTING -> {
-            ScanUiState.NoBridge(scan.headline)
+            ScanUiState.NoBridge
         }
 
         Stage.IDLE, Stage.UPDATING -> {
