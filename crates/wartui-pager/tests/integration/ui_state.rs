@@ -1706,7 +1706,7 @@ fn ui_state_cancels_settings_when_b_is_pressed() {
     assert_eq!(wifi_row(&reopened), PagerWifiMode::Off, "dropped");
 }
 
-/// The `keep radius` row's value on the settings `ui` has up.
+/// The `offline radius` row's value on the settings `ui` has up.
 fn keep_radius_row(ui: &UiState) -> PagerKeepRadius {
     let Screen::Settings { keep_radius, .. } = &ui.screen else { panic!("settings open") };
     *keep_radius

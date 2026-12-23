@@ -280,7 +280,7 @@ pub(crate) enum Said {
     LinkClosed,
     /// The transport ended, and the capture was saved.
     LinkClosedCaptureSaved,
-    /// A capture task panicked, so the capture may not have closed out.
+    /// A capture task panicked, so the capture may not have saved completely.
     StopFailed,
     /// The watch failed to stop at Start, so no capture started.
     CaptureNotStarted,

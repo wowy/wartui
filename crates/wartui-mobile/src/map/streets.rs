@@ -258,12 +258,12 @@ pub struct StreetsKeepModel {
     pub progress: Option<KeepProgress>,
     /// How the last keep ended, until the next starts or the streets are turned off.
     pub told: Option<TextLine>,
-    /// The areas the phone reports it holds, together: `3 of 5 areas kept for offline, 112.4 MB`.
+    /// The areas the phone reports it holds, together: `3 of 5 offline areas saved, 112.4 MB`.
     /// `None` for none.
     pub total: Option<TextLine>,
     /// Each area the phone holds, newest first.
     pub areas: Vec<StreetsArea>,
-    /// What a keep around the phone does to the areas: `a keep here adds an area`. `None` with no
+    /// What a keep around the phone does to the areas: `saving here adds an area`. `None` with no
     /// position, or with the streets off.
     pub next: Option<TextLine>,
     /// The download to run, while a keep runs.
@@ -275,7 +275,7 @@ pub struct StreetsKeepModel {
 pub struct StreetsArea {
     /// The phone's region id, which a removal names.
     pub id: u64,
-    /// `kept 3 days ago, 50 mi, 2,475 tiles to zoom 13, 31.2 MB, here`.
+    /// `saved 3 days ago, 50 mi, 2,475 tiles to zoom 13, 31.2 MB, here`.
     pub line: TextLine,
 }
 

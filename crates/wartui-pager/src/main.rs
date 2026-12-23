@@ -112,7 +112,7 @@
 //! removes. The streets' job reads the free space on their disk as it starts, and refuses to
 //! keep without room for a capture beside it.
 //!
-//! **A kept area is removed from Kept areas** (`wartui_pager::ui`), only while no keep runs. The
+//! **A kept area is removed from Saved areas** (`wartui_pager::ui`), only while no keep runs. The
 //! removal runs on a blocking thread through the streets' guard, as a keep's writes do, then the
 //! areas are read again for the page, and the Map's streets read their missing tiles again.
 //!
@@ -411,7 +411,7 @@ fn with_pager(args: &Args) -> ExitCode {
 }
 
 /// The Pager's own rows in force at launch: `screen`, `territories`, `streets`, `saved streets` and
-/// `keep radius`.
+/// `offline radius`.
 type Own = (PagerScreen, bool, bool, PagerSavedStreets, PagerKeepRadius);
 
 /// A running capture, its snapshots, and what it borrowed to run.
@@ -1475,7 +1475,7 @@ fn territory_keep(
 }
 
 /// Remove the area kept for offline `id` under the streets' directory `dir`, through the streets'
-/// guard, on a blocking thread; then Kept areas lists what is left, and the Map's streets read
+/// guard, on a blocking thread; then Saved areas lists what is left, and the Map's streets read
 /// their missing tiles again. A failure is logged by its kind, and the page says so.
 async fn remove_area(dir: Option<PathBuf>, id: u64, ui: &mut UiState, streets: &mut Streets) {
     let Some(root) = dir else { return };
@@ -1507,7 +1507,7 @@ async fn remove_area(dir: Option<PathBuf>, id: u64, ui: &mut UiState, streets: &
 }
 
 /// Read the areas kept for offline under the streets' directory `dir` on a blocking thread, for
-/// Kept areas. With no streets' directory, none is kept.
+/// Saved areas. With no streets' directory, none is kept.
 async fn read_areas(dir: Option<PathBuf>, ui: &mut UiState) {
     let Some(root) = dir else {
         ui.kept_areas(Vec::new());

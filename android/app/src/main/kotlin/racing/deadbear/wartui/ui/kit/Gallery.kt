@@ -83,7 +83,7 @@ fun Gallery(modifier: Modifier = Modifier) {
                 )
                 SwitchRow(label = "remember this device", on = remembered, onToggle = { remembered = it })
                 SegmentedChoice(
-                    label = "keep for offline",
+                    label = "save for offline",
                     options = listOf(Choice(50, "50 mi"), Choice(100, "100 mi"), Choice(250, "250 mi")),
                     chosen = distance,
                     onChoose = { distance = it },

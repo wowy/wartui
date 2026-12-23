@@ -240,6 +240,13 @@ fn wording_names_node_channels_and_remedy_when_node_is_deaf() {
 }
 
 #[test]
+fn wording_says_when_bluetooth_returns_when_usb_takes_the_device() {
+    let taken = wording::note(&Note::UsbHoldsBridge);
+    assert_eq!(taken, "link down: the device is in use over USB; back 15 s after USB stops");
+    assert_plain(&taken);
+}
+
+#[test]
 fn wording_names_cause_and_rows_when_writes_fail() {
     let said = |rows, failure| wording::fault(&Fault::WriteFailed { rows, failure });
     assert_eq!(said(1_204, WriteFailure::Full), "disk full: 1,204 rows not saved");
@@ -651,7 +658,10 @@ fn bluetooth_wording_never_says_jargon_when_it_is_any_fixed_text() {
             assert_plain_bluetooth(wording::home_item(item, link, bluetooth));
         }
     }
-    assert_eq!(wording::LINK_UNSAVED, "the link is kept for this run only: it could not be saved");
+    assert_eq!(
+        wording::LINK_UNSAVED,
+        "this link choice lasts only until you exit: it could not be saved"
+    );
     assert_plain_bluetooth(wording::LINK_UNSAVED);
 }
 
@@ -984,7 +994,7 @@ fn wording_is_plain_when_keep_page_and_map_line_are_shown() {
     }
     assert_eq!(
         wording::keep_ended(keep::End::Capped { tiles: 1_200, of: 2_480 }),
-        "kept 1,200 of 2,480 tiles; stopped at 50 MB"
+        "saved 1,200 of 2,480 tiles; stopped at 50 MB"
     );
     for part in [keep::Part::Starting, keep::Part::Territories, keep::Part::Streets] {
         for (on, of) in [(0, 0), (340, 2_480)] {
@@ -1011,7 +1021,7 @@ fn wording_is_plain_when_keep_page_and_map_line_are_shown() {
         "streets: zoom 9-14, 0 of 2,480 to fetch"
     );
     assert_eq!(wording::keep_streets(false, size, Some((0, 0))), "streets: off in Settings");
-    assert_eq!(wording::keep_streets(true, None, None), "streets: none to keep here");
+    assert_eq!(wording::keep_streets(true, None, None), "streets: none to save here");
     let survey = |keyed, requests| {
         let (areas, free, fetch, unkept) = (Vec::new(), None, None, None);
         Some(keep::Survey { keyed, requests, areas, free, fetch, unkept })
@@ -1020,7 +1030,7 @@ fn wording_is_plain_when_keep_page_and_map_line_are_shown() {
         (true, survey(true, Some(12)), "territories: 12 requests"),
         (true, survey(true, Some(1)), "territories: 1 request"),
         (true, survey(true, Some(0)), "territories: up to date"),
-        (true, survey(true, None), "territories: none to keep here"),
+        (true, survey(true, None), "territories: none to save here"),
         (true, survey(false, None), "territories: no WDGWars key in wartui.toml"),
         (true, None, "territories: checking..."),
         (false, survey(true, Some(12)), "territories: off in Settings"),
@@ -1029,13 +1039,13 @@ fn wording_is_plain_when_keep_page_and_map_line_are_shown() {
         assert_plain(said);
     }
     let kept = [kept_area(1, (10.0, 20.0), 0, 31_249_999), kept_area(2, (0.0, 0.0), 0, 81_200_000)];
-    assert_eq!(wording::keep_held(&kept[..1]), "kept now: 1 of 5 areas, 31.2 MB");
-    assert_eq!(wording::keep_held(&kept), "kept now: 2 of 5 areas, 112.4 MB");
+    assert_eq!(wording::keep_held(&kept[..1]), "saved now: 1 of 5 areas, 31.2 MB");
+    assert_eq!(wording::keep_held(&kept), "saved now: 2 of 5 areas, 112.4 MB");
     for (age, said) in [
-        (Duration::from_secs(59 * 60), "kept under an hour ago"),
-        (Duration::from_secs(3_600), "kept 1 hour ago"),
-        (Duration::from_secs(47 * 3_600), "kept 47 hours ago"),
-        (Duration::from_secs(3 * 86_400), "kept 3 days ago"),
+        (Duration::from_secs(59 * 60), "saved under an hour ago"),
+        (Duration::from_secs(3_600), "saved 1 hour ago"),
+        (Duration::from_secs(47 * 3_600), "saved 47 hours ago"),
+        (Duration::from_secs(3 * 86_400), "saved 3 days ago"),
     ] {
         assert_eq!(wording::keep_age(age), said);
         assert_plain(said);
@@ -1073,23 +1083,23 @@ fn wording_says_what_keep_does_to_areas_when_page_is_surveyed() {
     let far = |id, days| kept_area(id, (f64::from(u8::try_from(id).unwrap()) * -5.0, 0.0), days, 1);
     let full: Vec<keep::AreaNow> = (1..=5).map(|id| far(id, 20 - id)).collect();
     let cases = [
-        (survey(Vec::new(), None), "a keep here adds an area".to_owned()),
-        (survey(vec![far(1, 2)], Some(keep::ROOM_NEEDED)), "a keep here adds an area".to_owned()),
+        (survey(Vec::new(), None), "saving here adds an area".to_owned()),
+        (survey(vec![far(1, 2)], Some(keep::ROOM_NEEDED)), "saving here adds an area".to_owned()),
         (
             survey(vec![far(1, 2), near], None),
-            "a keep here replaces the area kept 3 days ago".to_owned(),
+            "saving here replaces the area saved 3 days ago".to_owned(),
         ),
         (
             survey(full.clone(), None),
-            "5 areas kept; a keep here replaces the oldest, kept 19 days ago".to_owned(),
+            "5 areas saved; saving here replaces the oldest, saved 19 days ago".to_owned(),
         ),
         (
             survey(full, Some(280_400_000)),
-            "not enough space: 280 MB free, a keep needs 319 MB".to_owned(),
+            "not enough space: 280 MB free, saving needs 319 MB".to_owned(),
         ),
         (
             survey(Vec::new(), Some(keep::ROOM_NEEDED - 1)),
-            "not enough space: 318 MB free, a keep needs 319 MB".to_owned(),
+            "not enough space: 318 MB free, saving needs 319 MB".to_owned(),
         ),
     ];
     for (surveyed, said) in cases {
@@ -1104,8 +1114,8 @@ fn wording_words_kept_area_row_when_here_or_away() {
     let here = kept_area(1, (10.1, 20.0), 3, 31_200_000);
     let away = keep::AreaNow { meters: 400_000, ..kept_area(2, (0.0, 20.0), 0, 50_000_000) };
     let rows = [
-        (wording::area_row(&here, at), "kept 3 days ago, 80 km, 31.2 MB, here"),
-        (wording::area_row(&away, at), "kept under an hour ago, 400 km, 50.0 MB, 1,112 km away"),
+        (wording::area_row(&here, at), "saved 3 days ago, 80 km, 31.2 MB, here"),
+        (wording::area_row(&away, at), "saved under an hour ago, 400 km, 50.0 MB, 1,112 km away"),
     ];
     for (row, said) in rows {
         assert_eq!(row, said);

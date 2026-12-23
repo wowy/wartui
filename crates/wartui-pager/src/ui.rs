@@ -34,9 +34,9 @@
 //! | Map, live | tapped: follow the position again; held: keep for offline | the capture menu, on Map |
 //! | Map, a finished capture | tapped: fit its whole trail; held: keep for offline | the capture's actions, on Map |
 //! | Map, from Home | tapped: follow the position again; held: keep for offline | Home, on Map, once the receiver is let go and the Pager's settings given back |
-//! | Keep for offline | once its read is in, keep around the map's center; while a keep runs, cancel it; once one for its area ended kept, or all is up to date, ok: the Map; right: Kept areas | the Map, its camera as it was, with any trail report since |
-//! | Kept areas | ask to remove the area picked; up and down pick; nothing while a keep runs | Keep for offline, read again |
-//! | Kept areas, remove confirm | remove it, then the list read again | the list, nothing removed |
+//! | Save for offline | once its read is in, keep around the map's center; while a keep runs, cancel it; once one for its area ended kept, or all is up to date, ok: the Map; right: Saved areas | the Map, its camera as it was, with any trail report since |
+//! | Saved areas | ask to remove the area picked; up and down pick; nothing while a keep runs | Save for offline, read again |
+//! | Saved areas, remove confirm | remove it, then the list read again | the list, nothing removed |
 //! | Settings | apply, then the menu | the menu, nothing applied |
 //! | Settings, from Home | save, then Home | Home, nothing applied |
 //! | Settings, from Home, on "Open-source licenses" | open the licenses page, once the loop has read it | Home, nothing applied |
@@ -108,13 +108,13 @@
 //!
 //! On Settings, up and down move between rows and left and right step the row, as
 //! `wartui_app::settings::form::Form::step` does. The first six rows, `screen`, `territories`,
-//! `streets`, `keep radius`, `saved streets` and `Pager Wi-Fi`, are the Pager's alone and so are no
-//! rows of the shared form: the screen holds their edited values. [`UiState::pager_screen`],
+//! `streets`, `offline radius`, `saved streets` and `Pager Wi-Fi`, are the Pager's alone and so are
+//! no rows of the shared form: the screen holds their edited values. [`UiState::pager_screen`],
 //! [`UiState::pager_territories`], [`UiState::pager_streets`], [`UiState::pager_keep_radius`] and
 //! [`UiState::pager_saved_streets`] hold the ones in force, which `crate::steer` moves once an
 //! apply goes through; a Map reads `territories` as it opens, the loop follows `streets` and `saved
-//! streets` at once, and the next keep for offline reads `keep radius`. `Pager Wi-Fi` is in force
-//! from the next capture's start, which reads it from the saved settings.
+//! streets` at once, and the next keep for offline reads `offline radius`. `Pager Wi-Fi` is in
+//! force from the next capture's start, which reads it from the saved settings.
 //!
 //! **A notice too long for Home's lines opens as a page of its own** ([`Screen::HomeNotice`]), so
 //! its remedy is read rather than cut with `...`. Home holds 7 items over Bluetooth, which leave a
@@ -129,8 +129,8 @@
 //! needs a connected device, then a last row, "Open-source licenses", which a capture's Settings
 //! lacks. Both screens step a row with the same code. A from Home asks the loop to save the six
 //! rows ([`Effect::SaveOwnSettings`]): with no device to tell, `crate::steer::save_own` saves them
-//! and puts `screen`, `territories`, `streets`, `keep radius` and `saved streets` in force, by the
-//! rules an apply follows.
+//! and puts `screen`, `territories`, `streets`, `offline radius` and `saved streets` in force, by
+//! the rules an apply follows.
 //!
 //! **A on the licenses row asks the loop to read the payload's licenses file**
 //! ([`Effect::OpenLicenses`]) and leaves Settings up. The loop reads it at once and hands the page
@@ -154,10 +154,10 @@
 //! screen the loop puts up in its place leaves none running.
 //!
 //! **A acts on its release on the Map**, so a tap and a hold can differ. Released before
-//! [`KEEP_HOLD_MS`] it re-centers; held that long it opens Keep for offline ([`Screen::Keep`])
+//! [`KEEP_HOLD_MS`] it re-centers; held that long it opens Save for offline ([`Screen::Keep`])
 //! around the map's center, wherever it is panned, and its release does nothing. A map with no
-//! center yet, such as Home's before a fix, says on its bottom line that there is no position to
-//! keep around.
+//! center yet, such as Home's before a fix, says on its bottom line that there is no position, so
+//! nothing to save.
 //!
 //! **The Keep page acts only on what it knows.** The loop reads what a keep takes, the key
 //! included, on a blocking thread, and tags the read with the page's generation, one more on each
@@ -170,7 +170,7 @@
 //! keep would fetch nothing new. A page opened afresh offers a keep again. With the free space
 //! known and short of a keep's (`crate::keep::ROOM_NEEDED`), A starts no keep of the streets.
 //!
-//! **Kept areas lists the areas, newest first**, from right on the d-pad ([`Screen::KeptAreas`]).
+//! **Saved areas lists the areas, newest first**, from right on the d-pad ([`Screen::KeptAreas`]).
 //! It reads them as it opens, whatever the Keep page read, since that page's read may not be in
 //! yet: until the loop hands them over ([`UiState::kept_areas`]) it says it is reading, and A does
 //! nothing. The loop awaits that read before the next button, so no generation tags it. A removal
@@ -299,9 +299,9 @@ pub enum Screen {
     Gps,
     /// A capture's trail on a map: the running one's, or a finished one's.
     Map(Box<MapScreen>),
-    /// Keep for offline, around the center of the map it was opened from.
+    /// Save for offline, around the center of the map it was opened from.
     Keep(Box<KeepPage>),
-    /// The areas kept for offline use, opened from Keep for offline.
+    /// The areas kept for offline use, opened from Save for offline.
     KeptAreas(Box<KeptAreasPage>),
     /// The settings, as edited since they opened. Boxed, since a form is large.
     Settings {
@@ -314,7 +314,7 @@ pub enum Screen {
         /// The `saved streets` row: how much of the streets the map has shown stays saved once
         /// applied.
         saved_streets: PagerSavedStreets,
-        /// The `keep radius` row: how far the next keep for offline reaches once applied.
+        /// The `offline radius` row: how far the next keep for offline reaches once applied.
         keep_radius: PagerKeepRadius,
         /// The `Pager Wi-Fi` row: what the next capture takes from the Pager's own Wi-Fi radio.
         wifi: PagerWifiMode,
@@ -493,7 +493,7 @@ impl MapScreen {
     }
 }
 
-/// The Keep for offline page: the map it returns to, the center it keeps around, and what the loop
+/// The Save for offline page: the map it returns to, the center it keeps around, and what the loop
 /// read for it. Its `Debug` prints the survey alone: the center says where the operator is.
 #[derive(Clone, PartialEq, Eq)]
 pub struct KeepPage {
@@ -511,8 +511,8 @@ impl std::fmt::Debug for KeepPage {
     }
 }
 
-/// The Kept areas page: the Keep page it returns to, the areas, the one picked, and whether it asks
-/// to remove that one. Its `Debug` prints no center.
+/// The Saved areas page: the Keep page it returns to, the areas, the one picked, and whether it
+/// asks to remove that one. Its `Debug` prints no center.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeptAreasPage {
     /// The Keep page B returns to.
@@ -580,7 +580,7 @@ impl Seen {
 struct Hold {
     /// [`Buttons::UP`], [`Buttons::DOWN`] or [`Buttons::A`].
     button: Buttons,
-    /// When it next zooms, or opens Keep for offline, in the input's milliseconds.
+    /// When it next zooms, or opens Save for offline, in the input's milliseconds.
     due_ms: u64,
     /// It has zoomed, so its release does nothing.
     zoomed: bool,
@@ -589,7 +589,7 @@ struct Hold {
 /// How long up or down is held on the Map before it zooms rather than pans, in milliseconds.
 pub const HOLD_MS: u64 = 500;
 
-/// How long A is held on the Map before it opens Keep for offline rather than re-centers, in
+/// How long A is held on the Map before it opens Save for offline rather than re-centers, in
 /// milliseconds.
 pub const KEEP_HOLD_MS: u64 = 1_000;
 
@@ -750,13 +750,13 @@ pub enum Effect {
     OpenHomeMap,
     /// Map on Home is down: let go of its receiver, and give `pineapd` back.
     CloseHomeMap,
-    /// Keep for offline is up: read what its page shows.
+    /// Save for offline is up: read what its page shows.
     OpenKeep,
     /// Start a keep for offline around the Keep page's center.
     StartKeep,
     /// Cancel the keep for offline that runs.
     CancelKeep,
-    /// Kept areas is up: read the areas it lists.
+    /// Saved areas is up: read the areas it lists.
     OpenKeptAreas,
     /// Remove the area kept for offline with this id, then read the areas again.
     RemoveArea(u64),
@@ -1923,7 +1923,7 @@ impl UiState {
     }
 
     /// The time `now_ms`, by the input's clock, has come: a held up or down that is due zooms, a
-    /// held A that is due opens Keep for offline, and the bottom line's word whose time is up goes.
+    /// held A that is due opens Save for offline, and the bottom line's word whose time is up goes.
     pub fn on_tick(&mut self, now_ms: u64) -> Effect {
         let Screen::Map(map) = &mut self.screen else {
             self.hold = None;
@@ -1964,7 +1964,7 @@ impl UiState {
         }
     }
 
-    /// A held A on the Map, at `now_ms` by the input's clock: Keep for offline around its center,
+    /// A held A on the Map, at `now_ms` by the input's clock: Save for offline around its center,
     /// or, with none yet, the bottom line saying so.
     fn open_keep(&mut self, now_ms: u64) -> Effect {
         let Screen::Map(map) = &self.screen else { return Effect::None };
@@ -2048,8 +2048,9 @@ impl UiState {
         self.pager_territories && page.survey.as_ref().is_some_and(|survey| survey.keyed)
     }
 
-    /// The loop read the areas kept, as Kept areas opened, after a removal or at a keep's end: Kept
-    /// areas lists `list`, the pick kept in it, and asks nothing. Nothing on any other screen.
+    /// The loop read the areas kept, as Saved areas opened, after a removal or at a keep's end:
+    /// Saved areas lists `list`, the pick kept in it, and asks nothing. Nothing on any other
+    /// screen.
     pub fn kept_areas(&mut self, list: Vec<AreaNow>) {
         if let Screen::KeptAreas(page) = &mut self.screen {
             page.cursor = page.cursor.min(list.len().saturating_sub(1));
@@ -2082,7 +2083,7 @@ impl UiState {
         self.told = Some((Told::Ended(end), now_ms + NOTICE_MS.unsigned_abs()));
     }
 
-    /// What the Map's bottom line says of keeping for offline: a keep's progress while it runs,
+    /// What the Map's bottom line says of saving for offline: a keep's progress while it runs,
     /// else, until [`Self::on_tick`] finds its time up, how it ended or that a held A found no
     /// center.
     #[must_use]

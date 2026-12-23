@@ -50,7 +50,7 @@ cargo install --locked --features cli cargo-about@0.9.3
 | The Bluetooth pairings | `/root/.local/state/wartui/bluetooth-bonds.json`, readable by root alone, since it holds their keys |
 | The WDGWars territories | `/root/.local/state/wartui/territories.db`, a cache ([§ "WDGWars territories"](#wdgwars-territories)) |
 | The saved streets | `/root/.local/state/wartui/streets/`, a cache ([§ "Streets"](#streets)) |
-| The streets kept for offline use | `/root/.local/state/wartui/streets/kept/<n>/`, an area each ([§ "Keep for offline"](#keep-for-offline)) |
+| The streets saved for offline use | `/root/.local/state/wartui/streets/kept/<n>/`, an area each ([§ "Save for offline"](#save-for-offline)) |
 | The open-source licenses | `/root/payloads/user/reconnaissance/wartui/licenses.txt`, shown by Settings on Home's last row |
 
 ## Running it
@@ -109,11 +109,11 @@ while the app runs and is not saved, so the app opens on WiFi.
 | Node | up and down: the previous or next node | power-cycle it, after a confirm | nodes |
 | Capture menu | move | pick: GPS, Map, Settings, Faults and notes, Stop capture | nodes |
 | GPS | nothing | nothing | capture menu |
-| Map, live | left and right: pan; up and down: tap to pan, hold to zoom ([below](#the-map)) | tap: follow the position again; hold 1 s: Keep for offline ([below](#keep-for-offline)) | capture menu |
-| Map, a finished capture | as on the live map | tap: fit the whole trail; hold 1 s: Keep for offline | the capture's actions |
-| Map, from Home | as on the live map | tap: follow the position again; hold 1 s: Keep for offline | Home, on Map, once the Pager's settings are given back |
-| Keep for offline | right: Kept areas | keep, once the page has read what it takes; while a keep runs, cancel it; once it ended kept or at 50 MB, or with nothing due, `ok`: the Map, as it was | the Map, as it was |
-| Kept areas | up and down: pick an area | remove the pick, after a confirm; nothing while a keep runs or before the areas are read | Keep for offline, read afresh |
+| Map, live | left and right: pan; up and down: tap to pan, hold to zoom ([below](#the-map)) | tap: follow the position again; hold 1 s: Save for offline ([below](#save-for-offline)) | capture menu |
+| Map, a finished capture | as on the live map | tap: fit the whole trail; hold 1 s: Save for offline | the capture's actions |
+| Map, from Home | as on the live map | tap: follow the position again; hold 1 s: Save for offline | Home, on Map, once the Pager's settings are given back |
+| Save for offline | right: Saved areas | save, once the page has read what it takes; while a download runs, cancel it; once it ended saved or at 50 MB, or with nothing due, `ok`: the Map, as it was | the Map, as it was |
+| Saved areas | up and down: pick an area | remove the pick, after a confirm; nothing while a download runs or before the areas are read | Save for offline, read afresh |
 | Settings | up and down: row; left and right: change | apply and save | capture menu, nothing applied |
 | Settings, from Home | up and down: row; left and right: change | apply and save, Home | Home, nothing applied |
 | Settings, from Home, on Open-source licenses | up and down: row | the licenses page | Home, nothing applied |
@@ -155,7 +155,7 @@ WiFi + BT shows 0 until it hears some.
 
 The settings are the terminal's settings modal, less the API keys and excluded SSIDs, which are kept
 as the file has them, with the Pager's own rows first: `screen` ("The screen" below), `territories`
-("WDGWars territories" below), `streets` ("Streets" below), `keep radius` ("Keep for offline"
+("WDGWars territories" below), `streets` ("Streets" below), `offline radius` ("Save for offline"
 below), `saved streets` ("Streets" below) and `Pager Wi-Fi` ("Pager Wi-Fi" below).
 A row with nothing to change says why, in the terminal's words. Home's Settings opens with no
 capture running, and holds only the Pager's own rows, then Open-source licenses, a page of the
@@ -164,7 +164,7 @@ from the payload says to install the payload again.
 
 | Rows | Changed on |
 |---|---|
-| `screen`, `territories`, `streets`, `keep radius`, `saved streets`, `Pager Wi-Fi` | Home's Settings, or a capture's |
+| `screen`, `territories`, `streets`, `offline radius`, `saved streets`, `Pager Wi-Fi` | Home's Settings, or a capture's |
 | every other row | a capture's Settings only, since it needs the device connected |
 
 Each press that does something says so on the bottom line for 10 s.
@@ -342,7 +342,7 @@ frame logs a `frame painted` line with its item count and milliseconds, and noth
 | `off` | `false` |
 
 The row is on Home's Settings and on a capture's. A on either Settings puts the row in force at
-once, and saves it. Turned off, the saved streets are deleted, and the streets kept for offline use
+once, and saves it. Turned off, the saved streets are deleted, and the streets saved for offline use
 with them.
 
 | `saved streets` | `[pager] saved-streets` in `wartui.toml` |
@@ -353,109 +353,109 @@ with them.
 
 The row is on Home's Settings and on a capture's. A on either Settings puts it in force at once, and
 saves it: a smaller size trims the saved streets to it at once, the tiles shown longest ago first.
-The streets kept for offline use are outside it.
+The streets saved for offline use are outside it.
 
-## Keep for offline
+## Save for offline
 
 The Pager rarely has a network on a drive, so the streets and territories of a drive's area can be
 fetched before it, on any network. Hold A for a second on any map, live, finished or from Home, to
-open Keep for offline around the map's center, wherever it is panned. A map with no center yet, such
-as Home's before a fix, says `no position to keep around`. B goes back to the map as it was.
+open Save for offline around the map's center, wherever it is panned. A map with no center yet, such
+as Home's before a fix, says `no position, so nothing to save`. B goes back to the map as it was.
 
-The page says what a keep takes, what is kept now, and what a keep here does to the areas kept:
+The page says what a download takes, what is saved now, and what saving here does to the areas
+saved:
 
 | Line | Says |
 |---|---|
-| `within 80 km (50 mi) of the map's center` | the circle, from the `keep radius` row |
-| `streets: zoom 9-13, 12 of 996 to fetch` | the zooms, and the tiles the Pager lacks fresh: `996 tiles to fetch`; `0 of 996 to fetch` when the Pager holds the rest, which a keep links in; `996 tiles, up to date` when the area a keep here replaces holds them all; or `off in Settings` |
+| `within 80 km (50 mi) of the map's center` | the circle, from the `offline radius` row |
+| `streets: zoom 9-13, 12 of 996 to fetch` | the zooms, and the tiles the Pager lacks fresh: `996 tiles to fetch`; `0 of 996 to fetch` when the Pager holds the rest, which a download links in; `996 tiles, up to date` when the area saving here replaces holds them all; or `off in Settings` |
 | `territories: 12 requests` | the WDGWars requests, `up to date`, `no WDGWars key in wartui.toml`, or `off in Settings` |
-| `kept now: 3 of 5 areas, 112.4 MB` | the areas kept and their size, or `nothing` |
-| `a keep here adds an area` | what a keep does: adds an area; `replaces the area kept 3 days ago`, the one near here; `5 areas kept; a keep here replaces the oldest, kept 12 days ago`; or `not enough space: 280 MB free, a keep needs 319 MB`, and A starts nothing |
+| `saved now: 3 of 5 areas, 112.4 MB` | the areas saved and their size, or `nothing` |
+| `saving here adds an area` | what saving does: adds an area; `replaces the area saved 3 days ago`, the one near here; `5 areas saved; saving here replaces the oldest, saved 12 days ago`; or `not enough space: 280 MB free, saving needs 319 MB`, and A starts nothing |
 
-A starts the keep, once the page has read what it takes: until then the hint reads
+A starts the download, once the page has read what it takes: until then the hint reads
 `> areas  B back`. It runs whatever the screen, until it ends or the app exits, and the map's bottom
-line shows it: `keeping territories: 3 of 12`, then `keeping for offline: 340 of 2,480`, the
+line shows it: `saving territories: 3 of 12`, then `saving for offline: 340 of 2,480`, the
 tiles fetched of those to fetch. Holding A
 on a map opens the page with its progress, and A there cancels it. Once it ends, the page for its
 area and the map's bottom line say how, the line for 10 s or until the next pan or zoom. A page
-around another center, or at another radius, offers its own keep:
+around another center, or at another radius, offers its own download:
 
-| Line | The keep |
+| Line | The download |
 |---|---|
-| `kept for offline: 2,480 tiles and territories` | kept everything planned |
-| `kept 1,200 of 2,480 tiles; stopped at 50 MB` | stopped at OpenFreeMap's byte cap |
-| `keep stopped: no network` | reached no host |
-| `keep stopped: key refused; check wartui.toml` | WDGWars refused the key |
-| `keep stopped by WDGWars; try later` | WDGWars answered otherwise |
-| `keep stopped by the map host; try later` | the tile host refused it, or answered no tiles |
-| `keep not saved; check the Pager's free space` | could not save the tiles |
-| `keep canceled; kept streets unchanged` | was canceled, or the streets turned off |
+| `saved for offline: 2,480 tiles, territories` | saved everything planned |
+| `saved 1,200 of 2,480 tiles; stopped at 50 MB` | stopped at OpenFreeMap's byte cap |
+| `download stopped: no network` | reached no host |
+| `stopped: key refused; check wartui.toml` | WDGWars refused the key |
+| `download stopped by WDGWars; try later` | WDGWars answered otherwise |
+| `download stopped by the map server; try later` | the tile host refused it, or answered no tiles |
+| `download not saved; check the free space` | could not save the tiles |
+| `download canceled; saved areas unchanged` | was canceled, or the streets turned off |
+| `download stopped: not enough space on the Pager` | found too little free space to start |
 
-| `keep stopped: not enough space on the Pager` | found too little free space to start |
+Once the page shows a download that ended saved or at 50 MB, or the area near here and the
+territories both up to date, its hint reads `A ok  > areas  B back`, and A goes back to the map as B
+does: a download would fetch nothing new. After any other end, A starts a new one. Holding A on a
+map again opens the page afresh.
 
-Once the page shows a keep that ended kept or at 50 MB, or the area near here and the territories
-both up to date, its hint reads `A ok  > areas  B back`, and A goes back to the map as B does: a
-keep would fetch nothing new. After any other end, A starts a new keep. Holding A on a map again
-opens the page afresh.
-
-Right on the page opens Kept areas, which reads the areas as it opens and says
+Right on the page opens Saved areas, which reads the areas as it opens and says
 `reading the areas...` until they are in: a row an area, newest first, measured from the page's
-center, such as `kept 3 days ago, 80 km, 31.2 MB, here` or
-`kept 10 days ago, 80 km, 12.0 MB, 120 km away`: its age, its radius, its size, and `here` when the
+center, such as `saved 3 days ago, 80 km, 31.2 MB, here` or
+`saved 10 days ago, 80 km, 12.0 MB, 120 km away`: its age, its radius, its size, and `here` when the
 center is near the area's own. A on an area asks
-`Remove this area?`, and A again deletes its tiles; B backs out. While a keep runs, nothing is
-removed and the page says `an area can be removed once the keep ends`. B goes back to Keep for
+`Remove this area?`, and A again deletes its tiles; B backs out. While a download runs, nothing is
+removed and the page says `an area can be removed once the download ends`. B goes back to Save for
 offline, which reads the areas afresh.
 
-- **Five areas**: the Pager keeps up to five areas, one a keep. A keep whose center lies within a
-  quarter of an area's radius of that area's center replaces that area, whatever the new radius.
-  Any other keep adds an area, and with five kept it replaces the one kept longest ago. Either
-  replacement happens only once the new keep ends kept or at 50 MB, so a keep that fails leaves all
-  five. Five full areas hold 250 MB, beside the `saved streets` cap.
-- **Room for a capture**: a keep of streets starts only with 319 MB free, the 256 MiB a capture
-  needs to start and a whole keep's 50 MB. A keep of territories alone needs no more than a capture
-  does.
+- **Five areas**: the Pager saves up to five areas, one a download. A download whose center lies
+  within a quarter of an area's radius of that area's center replaces that area, whatever the new
+  radius. Any other download adds an area, and with five saved it replaces the one saved longest
+  ago. Either replacement happens only once the new download ends saved or at 50 MB, so one that
+  fails leaves all five. Five full areas hold 250 MB, beside the `saved streets` cap.
+- **Room for a capture**: a download of streets starts only with 319 MB free, the 256 MiB a capture
+  needs to start and a whole area's 50 MB. A download of territories alone needs no more than a
+  capture does.
 
 - **The limits, and why**: OpenFreeMap's terms allow one download the operator starts, of at most
-  3,000 tiles and 50 MB, made with at most four requests at once. So a keep plans the zooms the map
-  draws, 9 to 14, over the circle's box, and the top zoom falls until the plan fits 3,000 tiles: a
-  wider circle keeps less detail. It asks for three tiles at a time, lower zooms first and nearest
-  the center first, so a keep cut short holds the whole area from afar and the center's detail,
-  less perhaps a few tiles still being fetched. The map's own fetch may run beside it: four
-  requests at most. It asks for a tile only while that tile and those being fetched fit under
-  50 MB, and drops one that would pass it, so a kept area never holds more.
+  3,000 tiles and 50 MB, made with at most four requests at once. So a download plans the zooms the
+  map draws, 9 to 14, over the circle's box, and the top zoom falls until the plan fits 3,000 tiles:
+  a wider circle keeps less detail. It asks for three tiles at a time, lower zooms first and nearest
+  the center first, so a download cut short holds the whole area from afar and the center's detail,
+  less perhaps a few tiles still being fetched. The map's own fetch may run beside it: four requests
+  at most. It asks for a tile only while that tile and those being fetched fit under 50 MB, and
+  drops one that would pass it, so a saved area never holds more.
 - **The territories** come first, for the whole circle, and only with a WDGWars key and the
   `territories` row on. Meanwhile the map's own territories wait, so WDGWars sees one request at a
   time.
 - **What ends it**: no network ends it. A tile answered 429, 403 or 401 ends it at once, since
   the host has said stop. A tile not found, a 5xx, a body cut short, or an answer that is no tile,
   such as a captive portal's page, is skipped and counted, and not asked for again; three in a row
-  end the keep, as `keep stopped by the map host`.
-- **The kept streets** sit in `streets/kept/`, an area a directory, apart from the saved streets,
+  end the download, as `download stopped by the map server`.
+- **The offline streets** sit in `streets/kept/`, an area a directory, apart from the saved streets,
   so the `saved streets` trim never takes them. A map draws a saved tile first, else one from the
-  newest area that holds it. A keep fills its own directory and becomes an area, or replaces one,
-  only once it ends kept or at 50 MB with at least one tile kept; a keep that fails, is refused or
-  is canceled leaves every area, and so does one whose swap fails or is cut short: the area it
+  newest area that holds it. A download fills its own directory and becomes an area, or replaces
+  one, only once it ends saved or at 50 MB with at least one tile saved; one that fails, is refused
+  or is canceled leaves every area, and so does one whose swap fails or is cut short: the area it
   replaces goes back in place, at once or at the next launch. Turning `streets` off deletes them
   all.
-- **Fresh tiles are not fetched again**: a tile the Pager holds, kept or saved, no older than 30
-  days, the map's own refresh age, goes into the keep from that copy, its age with it, from any
-  area. So a second keep of an area asks only for the tiles it lacks or that passed 30 days, and a
-  keep around a drive's saved streets fetches only the rest. The 50 MB counts every tile the area
-  holds, the reused ones too.
-- **The log**: one line as a keep starts and one as it ends, `keep for offline started: streets zoom
-  9-14, 2480 tiles, 12 to fetch, area 2 of 5, adds, territories 12 requests`, with how it ended and
-  the tiles kept, reused, fetched and skipped, the requests and the bytes. Each request logs its own
-  `map request:` line, and a removal logs the area's number. None names a place or a tile.
+- **Fresh tiles are not fetched again**: a tile the Pager holds, in an area or the `saved streets`,
+  no older than 30 days, the map's own refresh age, goes into the download from that copy, its age
+  with it, from any area. So a second download of an area asks only for the tiles it lacks or that
+  passed 30 days, and a download around a drive's saved streets fetches only the rest. The 50 MB
+  counts every tile the area holds, the reused ones too.
+- **The log**: one line as a download starts and one as it ends, `keep for offline started: streets
+  zoom 9-14, 2480 tiles, 12 to fetch, area 2 of 5, adds, territories 12 requests`, with how it ended
+  and the tiles kept, reused, fetched and skipped, the requests and the bytes. Each request logs its
+  own `map request:` line, and a removal logs the area's number. None names a place or a tile.
 
-| `keep radius` | `[pager] keep-radius` in `wartui.toml` |
+| `offline radius` | `[pager] keep-radius` in `wartui.toml` |
 |---|---|
 | `80 km (50 mi)` | absent, or `"80km"` |
 | `160 km (100 mi)` | `"160km"` |
 | `400 km (250 mi)` | `"400km"` |
 
 The row is on Home's Settings and on a capture's. A on either Settings puts it in force for the next
-keep, and saves it.
+download, and saves it.
 
 ## GPS
 
@@ -801,7 +801,7 @@ Elsewhere:
 | Line | Where |
 |---|---|
 | `the Pager's Bluetooth failed; try again` · `could not pair with 9D:6C; try again` | Pair device |
-| `the link is kept for this run only: it could not be saved` | Home's Link |
+| `this link choice lasts only until you exit: it could not be saved` | Home's Link |
 | `could not start the simulator` · `could not read the captures` | Home |
 | `deleted 5 of 7 captures: wartui-2026-12-05-14-30-07.db was not deleted` | Captures, after a delete |
 | `settings applied, not saved` | either Settings, after A: the rows are applied, and `wartui.toml` could not be written |

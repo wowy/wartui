@@ -353,7 +353,7 @@ fn radio(reason: &str) -> Option<&'static str> {
 
 /// Why the link is down while a USB host holds the device, and when it comes back.
 fn usb_took() -> String {
-    format!("{USB_TOOK_DEVICE}; back {HOST_SILENCE_SECS} s after USB goes quiet")
+    format!("{USB_TOOK_DEVICE}; Bluetooth returns {HOST_SILENCE_SECS} s after USB stops")
 }
 
 /// The phone gives the app no precise location, which places rows and which its search for the
@@ -370,7 +370,7 @@ pub const fn feed_loss(loss: FeedLoss) -> &'static str {
         FeedLoss::Denied => "location permission refused",
         FeedLoss::Approximate => PRECISE_LOCATION_NEEDED,
         FeedLoss::Disabled => PHONE_LOCATION_OFF,
-        FeedLoss::Unavailable => "the phone cannot place itself",
+        FeedLoss::Unavailable => "the phone cannot find its location",
     }
 }
 
@@ -457,7 +457,10 @@ pub fn fault(fault: &Fault) -> String {
         }
         Fault::StoreDropped { rows } => format!("not saved {}", thousands(*rows)),
         Fault::Unswept { pool, channels } => {
-            format!("channels {pool}: {} unswept, no node can tune them", channel_list(channels))
+            format!(
+                "channels {pool}: {} not scanned, no node can tune to them",
+                channel_list(channels)
+            )
         }
         // `wartui_core::gps` logs the reason as it fails.
         Fault::GpsUnreadable { reason: _ } => GPS_UNREADABLE.to_owned(),
@@ -807,10 +810,11 @@ pub(crate) fn said(said: Said, file: Option<&str>) -> TextLine {
         Said::CaptureSaved => TextLine::new(saved("disconnected"), Tone::Ok),
         Said::LinkClosed => TextLine::new("the link closed", Tone::Warning),
         Said::LinkClosedCaptureSaved => TextLine::new(saved("the link closed"), Tone::Warning),
-        Said::StopFailed => TextLine::new("the capture may not have closed out", Tone::Fault),
-        Said::CaptureNotStarted => {
-            TextLine::new("the capture did not start: the watch on the device failed", Tone::Fault)
-        }
+        Said::StopFailed => TextLine::new("the capture may not have saved completely", Tone::Fault),
+        Said::CaptureNotStarted => TextLine::new(
+            "the capture did not start: connect to the device and try again",
+            Tone::Fault,
+        ),
         Said::Updating => TextLine::new(update::STOP_IT_FIRST, Tone::Warning),
         Said::UpdateFailed => TextLine::new(update::STOPPED_UNEXPECTEDLY, Tone::Fault),
     }
@@ -856,7 +860,7 @@ pub const FORGOT_ALL_DETAIL: &str =
 
 /// The notice when a second status after FORGET ALL PAIRINGS, over USB or the simulator, still
 /// reads a pairing.
-pub const NOT_FORGOTTEN: &str = "the device still keeps a pairing: try again";
+pub const NOT_FORGOTTEN: &str = "the device still has a pairing: try again";
 
 /// The notice once the device reports every pairing forgotten, over USB or the simulator.
 pub const FORGOTTEN_ALL: &str = "every pairing forgotten: each phone and computer must forget the \
@@ -899,7 +903,7 @@ pub const NONE_ADVERTISING: &str = "no wartui device is advertising";
 
 /// What [`NONE_ADVERTISING`] asks of the operator, and what else it may mean.
 pub const NONE_ADVERTISING_DETAIL: [&str; 2] =
-    ["power it and come closer", "another host or a WardriveESP phone may hold its one connection"];
+    ["power it and come closer", "another phone or computer may already be connected to it"];
 
 /// A problem's line: the phone's own pairing request waits on the operator.
 pub const ACCEPT_PAIRING: &str = "accept the pairing request on this phone";
@@ -914,7 +918,7 @@ pub const NOT_ANSWERING: &str = "connected, but the device has not answered";
 /// What [`NOT_ANSWERING`] may mean: a USB host holds the device, which comes back on its own.
 #[must_use]
 pub fn usb_may_hold() -> String {
-    format!("a USB host may hold it: it answers {HOST_SILENCE_SECS} s after USB goes quiet")
+    format!("it may be in use over USB: it answers {HOST_SILENCE_SECS} s after USB stops")
 }
 
 /// A problem's line: the device refused a phone it holds no bond for.
@@ -1535,6 +1539,22 @@ mod tests {
     }
 
     #[test]
+    fn wording_says_what_failed_when_capture_does_not_start_or_stop() {
+        // The link is closed by then (`flow::step`), so the remedy is to connect.
+        let not_started = said(Said::CaptureNotStarted, None);
+        assert_eq!(
+            not_started.text,
+            "the capture did not start: connect to the device and try again"
+        );
+        let stop_failed = said(Said::StopFailed, None);
+        assert_eq!(stop_failed.text, "the capture may not have saved completely");
+        for line in [not_started, stop_failed] {
+            assert_eq!(line.tone, Tone::Fault);
+            assert_eq!(jargon_in(&line.text), None, "{}", line.text);
+        }
+    }
+
+    #[test]
     fn wording_names_link_fault_when_transport_names_its_kind() {
         let fault = LinkFault { kind: LinkFaultKind::NotAdvertising, detail: "x".to_owned() };
         assert_eq!(link_fault(&fault), "device out of range");
@@ -1548,7 +1568,7 @@ mod tests {
         let reason =
             "if this PC is not paired, pair once with `wartui bluetooth pair --device 9D:6C`";
         let usb = format!(
-            "the USB host took the device; back {HOST_SILENCE_SECS} s after USB goes quiet"
+            "the device is in use over USB; Bluetooth returns {HOST_SILENCE_SECS} s after USB stops"
         );
         let named = [
             (DisconnectCause::RadioFailed, RADIO_FAILED),

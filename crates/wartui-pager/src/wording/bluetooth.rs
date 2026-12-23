@@ -95,7 +95,7 @@ const NONE_NEAR: &str = "no device heard over Bluetooth: check it is powered and
 const SEVERAL_NEAR: &str = "several devices are near: power off the others";
 
 /// The notice when the link picked on Home could not be saved. It still applies to this run.
-pub const LINK_UNSAVED: &str = "the link is kept for this run only: it could not be saved";
+pub const LINK_UNSAVED: &str = "this link choice lasts only until you exit: it could not be saved";
 
 /// A device by the two octets on its label.
 fn octets(found: &Advertiser) -> String {
@@ -203,7 +203,7 @@ fn down(kind: LinkFaultKind) -> Option<String> {
             "the device is not paired with this Pager: pick Pair device on Home".to_owned()
         }
         LinkFaultKind::MaybeNotBonded => {
-            "the device dropped this Pager: if it keeps on, pick Pair device on Home".to_owned()
+            "the device dropped this Pager: if this continues, pick Pair device on Home".to_owned()
         }
         LinkFaultKind::NotAdvertising => NONE_NEAR.to_owned(),
         LinkFaultKind::SeveralAdvertising => SEVERAL_NEAR.to_owned(),

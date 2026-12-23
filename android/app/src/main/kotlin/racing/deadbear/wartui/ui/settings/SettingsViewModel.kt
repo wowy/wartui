@@ -61,12 +61,12 @@ import racing.deadbear.wartui.source.ScanThrottle
  * words in the streets model, and to remove one area once the operator confirms.
  * The territory overlay's switch and refresh after are phone preferences too, which
  * [racing.deadbear.wartui.platform.prefs.TerritorySync] sends on; the page draws the core's
- * territory model. Keep for offline's radius is one as well, but rides its REFRESH's intent
+ * territory model. Save for offline's radius is one as well, but rides its REFRESH's intent
  * rather than the overlay's preferences, so [refreshKept] reads it here. The streets' keep for
  * offline has a radius of its own, which [refreshKeptStreets] reads the same way.
  *
  * Each REFRESH centers on the phone's position, which with no device is the phone's own fix. The
- * core wants location while either keep for offline is on screen ([keepShown],
+ * core wants location while either save for offline is on screen ([keepShown],
  * [streetsKeepShown]), and REFRESH asks the [prompter], since a phone never asked feeds no fix.
  * The keep is sent whatever the answer.
  *
@@ -234,7 +234,7 @@ class SettingsViewModel(
     fun setKeepRadius(radius: KeepRadius) = updatePrefs { it.copy(keepRadius = radius) }
 
     /**
-     * Keep for offline's REFRESH: keep the territories within the saved radius of the phone. Before
+     * Save for offline's REFRESH: keep the territories within the saved radius of the phone. Before
      * the saved preferences are read it sends nothing, since the radius shown is only the default.
      */
     fun refreshKept() {
@@ -243,10 +243,10 @@ class SettingsViewModel(
         core.send(WartuiIntent.Map(MapIntent.KeepOffline(radius)))
     }
 
-    /** Keep for offline came on screen: the core wants the phone's location while it shows. */
+    /** Save for offline came on screen: the core wants the phone's location while it shows. */
     fun keepShown() = core.send(WartuiIntent.Map(MapIntent.KeepShown(true)))
 
-    /** Keep for offline left the screen. */
+    /** Save for offline left the screen. */
     fun keepHidden() = core.send(WartuiIntent.Map(MapIntent.KeepShown(false)))
 
     /** End the running keep. A tap once it has ended sends nothing. */
@@ -259,7 +259,7 @@ class SettingsViewModel(
     fun setStreetsKeepRadius(radius: KeepRadius) = updatePrefs { it.copy(streetsKeepRadius = radius) }
 
     /**
-     * The streets' keep for offline REFRESH: keep the streets within the saved radius of the phone.
+     * The streets' save for offline REFRESH: keep the streets within the saved radius of the phone.
      * Before the saved preferences are read it sends nothing, since the radius shown is only the
      * default. While a removal runs it sends nothing either: the core would place the keep against
      * the areas as they stood before it.
@@ -278,10 +278,10 @@ class SettingsViewModel(
         }
     }
 
-    /** The streets' keep for offline came on screen: the core wants the phone's location while it shows. */
+    /** The streets' save for offline came on screen: the core wants the phone's location while it shows. */
     fun streetsKeepShown() = core.send(WartuiIntent.Map(MapIntent.StreetsKeepShown(true)))
 
-    /** The streets' keep for offline left the screen. */
+    /** The streets' save for offline left the screen. */
     fun streetsKeepHidden() = core.send(WartuiIntent.Map(MapIntent.StreetsKeepShown(false)))
 
     /** The map page opened: read the saved streets' size, and what the phone holds of the kept ones. */

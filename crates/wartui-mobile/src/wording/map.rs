@@ -1,5 +1,5 @@
 //! The Map tab's wording: the title of the trail shown, the heat legend's steps, the WDGWars
-//! territory overlay's state, age, failures, tapped cell, KEEP FOR OFFLINE and what is stored, and
+//! territory overlay's state, age, failures, tapped cell, SAVE FOR OFFLINE and what is stored, and
 //! keeping the streets for offline use, with the areas kept.
 
 use wartui_app::openfreemap::{Placement, Why, distance_m};
@@ -86,15 +86,15 @@ pub fn territory_failed(error: &FetchError) -> String {
 pub const KEEP_STARTING: &str = "starting";
 
 /// A keep was canceled. What landed before stays.
-pub const KEEP_CANCELED: &str = "refreshing the territories for offline use was canceled";
+pub const KEEP_CANCELED: &str = "the territory download was canceled";
 
 /// A keep waits for a position to center it on.
 pub const KEEP_LOCATING: &str = "waiting for a position";
 
 /// A keep found no position to center it on within `locate::KEEP_LOCATE_FOR`, which a test holds
 /// to the minutes this names.
-pub const KEEP_NO_POSITION: &str =
-    "no position within 2 minutes to refresh the territories around; try again under open sky";
+pub const KEEP_NO_POSITION: &str = "no position found within 2 minutes, so no territories were \
+                                    downloaded; try again under open sky";
 
 /// A keep waiting for a position, and why the phone's location gives none, when it says:
 /// `waiting for a position: the phone's location is off`.
@@ -106,7 +106,7 @@ pub fn keep_locating(loss: Option<FeedLoss>) -> String {
     }
 }
 
-/// One of KEEP FOR OFFLINE's radii: `50 mi` with feet, `80 km` with meters.
+/// One of SAVE FOR OFFLINE's radii: `50 mi` with feet, `80 km` with meters.
 #[must_use]
 pub fn keep_radius(radius: KeepRadius, distance: Distance) -> String {
     let unit = match distance {
@@ -123,7 +123,7 @@ pub fn keep_progress(on: u32, of: u32) -> String {
 }
 
 /// A keep that ended with the circle's tiles holding `cells`, within `radius`, the radius worded:
-/// `refreshed 12,345 cells within 80 km`, as the keep-for-offline box's REFRESH reads it.
+/// `refreshed 12,345 cells within 80 km`, as the save-for-offline box's REFRESH reads it.
 #[must_use]
 pub fn keep_kept(cells: u32, radius: &str) -> String {
     format!("refreshed {} within {radius}", cells_worded(cells))
@@ -150,12 +150,12 @@ fn cells_worded(cells: u32) -> String {
 pub const STREETS_SIZE_LATER: &str = "the size shows once the phone has a position";
 
 /// Keeping the streets was canceled.
-pub const STREETS_CANCELED: &str = "keeping the streets for offline use was canceled";
+pub const STREETS_CANCELED: &str = "the street download was canceled";
 
 /// A streets keep found no position to center it on within `locate::KEEP_LOCATE_FOR`, which a
 /// test holds to the minutes this names.
 pub const STREETS_NO_POSITION: &str =
-    "no position within 2 minutes to keep the streets around; try again under open sky";
+    "no position found within 2 minutes, so no streets were downloaded; try again under open sky";
 
 /// The phone's download of the streets could not fetch them.
 pub const STREETS_UNFETCHED: &str =
@@ -178,40 +178,40 @@ pub fn streets_progress(tiles: u32, of: u32, bytes: u64) -> String {
 }
 
 /// A streets keep that kept every tile planned, within `radius`, the radius worded:
-/// `kept 2,475 street tiles to zoom 13 within 50 mi`.
+/// `saved 2,475 street tiles to zoom 13 within 50 mi`.
 #[must_use]
 pub fn streets_kept(tiles: u32, top_zoom: u8, radius: &str) -> String {
     let street = if tiles == 1 { "street tile" } else { "street tiles" };
-    format!("kept {} {street} to zoom {top_zoom} within {radius}", thousands(u64::from(tiles)))
+    format!("saved {} {street} to zoom {top_zoom} within {radius}", thousands(u64::from(tiles)))
 }
 
 /// A streets keep that stopped at the byte cap with `kept` of the `of` tiles planned. MapLibre
 /// fetches each zoom in turn, row by row, so the keep holds the lower zooms and part of the top
 /// one, and which part the core does not know: `stopped at 50 MB with 1,900 of 2,475 street tiles
-/// kept; part of the area may show less detail`.
+/// saved; part of the area may show less detail`.
 #[must_use]
 pub fn streets_capped(kept: u32, of: u32) -> String {
     let street = if of == 1 { "street tile" } else { "street tiles" };
     format!(
-        "stopped at {} with {} of {} {street} kept; part of the area may show less detail",
+        "stopped at {} with {} of {} {street} saved; part of the area may show less detail",
         byte_cap(),
         thousands(u64::from(kept)),
         thousands(u64::from(of)),
     )
 }
 
-/// The areas the phone holds, together: `3 of 5 areas kept for offline, 112.4 MB`.
+/// The areas the phone holds, together: `3 of 5 offline areas saved, 112.4 MB`.
 #[must_use]
 pub fn streets_total(areas: usize, bytes: u64) -> String {
-    format!("{areas} of {STREETS_AREAS} areas kept for offline, {}", megabytes(bytes))
+    format!("{areas} of {STREETS_AREAS} offline areas saved, {}", megabytes(bytes))
 }
 
 /// A keep around the phone adds an area.
-pub const STREETS_ADDS: &str = "a keep here adds an area";
+pub const STREETS_ADDS: &str = "saving here adds an area";
 
-/// What a keep around the phone does to the areas `held`, as `placed` says, at `unix_now`: `a keep
-/// here adds an area`, `a keep here replaces the area kept 3 days ago`, or `5 areas kept; a keep
-/// here replaces the oldest, kept 12 days ago`.
+/// What a keep around the phone does to the areas `held`, as `placed` says, at `unix_now`: `saving
+/// here adds an area`, `saving here replaces the area saved 3 days ago`, or `5 areas saved; saving
+/// here replaces the oldest, saved 12 days ago`.
 #[must_use]
 pub fn streets_next(placed: Placement, held: &[StreetsHeld], unix_now: i64) -> String {
     let age_of = |id: u64| {
@@ -221,15 +221,15 @@ pub fn streets_next(placed: Placement, held: &[StreetsHeld], unix_now: i64) -> S
     match placed {
         Placement::Add => STREETS_ADDS.to_owned(),
         Placement::Replace { id, why: Why::Near } => {
-            format!("a keep here replaces the area {}", age_of(id))
+            format!("saving here replaces the area {}", age_of(id))
         }
         Placement::Replace { id, why: Why::Oldest } => {
-            format!("{} areas kept; a keep here replaces the oldest, {}", held.len(), age_of(id))
+            format!("{} areas saved; saving here replaces the oldest, {}", held.len(), age_of(id))
         }
     }
 }
 
-/// One area the phone holds, at `unix_now`, measured from `here` in `distance`'s units: `kept 3
+/// One area the phone holds, at `unix_now`, measured from `here` in `distance`'s units: `saved 3
 /// days ago, 50 mi, 2,475 tiles to zoom 13, 31.2 MB, here`, with fewer than planned `1,200 of
 /// 2,475 tiles`, `..., 120 mi away` when a keep here would not replace it, and with no position no
 /// place at all. On screen only: the distance says where the area lies.
@@ -269,16 +269,16 @@ pub fn streets_area(
     line
 }
 
-/// How long ago an area was kept, `secs` before now: `kept under an hour ago`, `kept 5 hours ago`,
-/// `kept 3 days ago`. A negative age, from a clock that moved back, reads as under an hour.
+/// How long ago an area was kept, `secs` before now: `saved under an hour ago`, `saved 5 hours
+/// ago`, `saved 3 days ago`. A negative age, from a clock that moved back, reads as under an hour.
 #[must_use]
 pub fn kept_ago(secs: i64) -> String {
     let hours = secs.max(0) / 3_600;
     match hours {
-        0 => "kept under an hour ago".to_owned(),
-        1 => "kept 1 hour ago".to_owned(),
-        2..48 => format!("kept {hours} hours ago"),
-        _ => format!("kept {} days ago", hours / 24),
+        0 => "saved under an hour ago".to_owned(),
+        1 => "saved 1 hour ago".to_owned(),
+        2..48 => format!("saved {hours} hours ago"),
+        _ => format!("saved {} days ago", hours / 24),
     }
 }
 

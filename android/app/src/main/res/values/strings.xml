@@ -167,8 +167,8 @@
     <!-- Why ALLOW BLUETOOTH shows on the Scan tab: phone Bluetooth is on without the grant. -->
     <string name="scan_bluetooth_not_allowed">The app does not have permission to use Bluetooth. Only Wi-Fi will be recorded.</string>
     <!-- The scan stops with the screen: no grant or USB link lets the capture's service run, or Android refused it. -->
-    <string name="scan_foreground_only">screen off stops this scan: grant location to keep it</string>
-    <string name="scan_foreground_refused">screen off stops this scan: Android refused to keep it running</string>
+    <string name="scan_foreground_only">This scan stops when the screen turns off. Allow location to keep it running.</string>
+    <string name="scan_foreground_refused">This scan stops when the screen turns off. Android did not allow it to run in the background.</string>
 
     <!-- The Captures tab: its frame, and the list with nothing in it. -->
     <string name="captures_title">captures</string>
@@ -274,7 +274,7 @@
     <string name="settings_refused_invalid">They break a rule: %1$s</string>
     <string name="settings_refused_place">file</string>
     <string name="settings_reset">RESET SETTINGS</string>
-    <string name="settings_reset_confirm">Reset the settings? The file is kept beside as wartui.toml.bad, the stored API keys are cleared, and Wartui starts on defaults.</string>
+    <string name="settings_reset_confirm">Reset the settings? The old file is saved as wartui.toml.bad, the stored API keys are cleared, and Wartui starts with the default settings.</string>
     <!-- The rules settings can break, in the file's own keys. -->
     <string name="settings_rule_gps_rate">gps.rate-hz = %1$d is outside the receiver\'s rates</string>
     <string name="settings_rule_forgotten_mac">device.mac is set while device.remember = false, which forgets it</string>
@@ -350,23 +350,23 @@
     <!-- CLEAR's confirmation, filled with a key's label: "Are you sure you want to clear the WiGLE token?" -->
     <string name="keys_clear_confirm">Are you sure you want to clear the %1$s?</string>
 
-    <!-- The map page: streets on the map (settings_streets), the saved streets' cap and size, the streets' keep for offline, and MapLibre's error lines. -->
+    <!-- The map page: streets on the map (settings_streets), the saved streets' cap and size, the streets' save for offline, and MapLibre's error lines. -->
     <string name="map_title">map</string>
     <string name="map_cache">saved streets</string>
     <string name="map_cache_50">50 MB</string>
     <string name="map_cache_100">100 MB</string>
     <string name="map_cache_200">200 MB</string>
-    <string name="map_cache_summary">The streets the map has shown are kept on this phone, up to this size, so a drive through them draws with no signal.</string>
+    <string name="map_cache_summary">The phone saves the streets you view on the map, up to this size, so they draw again with no signal.</string>
     <!-- The saved streets' size, to a tenth of a megabyte: "12.4 MB saved". -->
     <string name="map_saved">%1$.1f MB saved</string>
     <string name="map_saved_none">0 MB saved</string>
     <string name="map_clear">CLEAR</string>
-    <!-- The streets' keep for offline, under CLEAR: its label is map_keep, its button map_keep_refresh. -->
-    <string name="map_streets_keep_summary">REFRESH fetches the streets this far around the phone, to draw with no network: up to 3,000 tiles and 50 MB, with less detail the farther it reaches. The phone keeps up to five such areas. A keep near one replaces it, and with five kept it replaces the oldest, once the new streets are kept.</string>
+    <!-- The streets' save for offline, under CLEAR: its label is map_keep, its button map_keep_refresh. -->
+    <string name="map_streets_keep_summary">REFRESH downloads the streets within this distance of the phone, so the map draws them with no network. Each download takes up to 3,000 tiles and 50 MB, and a larger area has less detail. The phone holds up to five areas. A new one replaces an area close to it, or the oldest once there are five.</string>
     <!-- A kept area's row: the core's line beside it, and its confirmation, with the core's line under it. -->
     <string name="map_streets_remove">REMOVE</string>
     <string name="map_streets_remove_description">Remove the streets %1$s</string>
-    <string name="map_streets_remove_confirm">Remove these kept streets from the phone?</string>
+    <string name="map_streets_remove_confirm">Remove these offline streets from the phone?</string>
     <string name="map_errors">map errors in the log</string>
     <string name="map_errors_summary">Adds MapLibre\'s error lines to the phone\'s log. They can name the street tiles that failed, which show roughly where the map was looking.</string>
     <!-- The map page's WDGWars territories box: its title, which also labels the layers sheet's switch, and the box's switch. -->
@@ -384,8 +384,8 @@
     <string name="map_refresh_summary">Territories this phone holds are asked for again once older than this, while the map shows them.</string>
     <string name="map_territories_cancel">CANCEL</string>
     <string name="map_territories_keys">API KEYS</string>
-    <string name="map_keep">keep for offline</string>
-    <string name="map_keep_summary">REFRESH asks WDGWars for the territories this far around the phone, to draw them with no network. The map\'s street tiles are not part of it.</string>
+    <string name="map_keep">save for offline</string>
+    <string name="map_keep_summary">REFRESH downloads the WDGWars territories within this distance of the phone, so the map draws them with no network. It does not include the streets.</string>
     <string name="map_keep_refresh">REFRESH</string>
 
     <!-- The excluded SSIDs page. -->

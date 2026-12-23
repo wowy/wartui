@@ -481,7 +481,7 @@ async fn app_drops_staged_bridge_rows_when_bridge_is_lost() {
 
     app.send(Intent::Device(DeviceIntent::Disconnect)).expect("the app takes it");
 
-    let dropped = "staged device settings dropped: the device disconnected";
+    let dropped = "unsaved device settings were discarded: the device disconnected";
     let gone =
         until(&app, |model| model.stage == Stage::NoBridge && notice(model) == dropped).await.value;
     let pool = card(&gone, Row::Pool).expect("the pool row");

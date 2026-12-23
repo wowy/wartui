@@ -38,7 +38,7 @@ data class SettingsUiState(
     val map: MapPageState,
     /** The map's territory overlay, as the core gives it, for the map page's territories box. */
     val territory: TerritoryModel,
-    /** The streets' keep for offline, as the core gives it, for the map page. */
+    /** The streets' save for offline, as the core gives it, for the map page. */
     val streets: StreetsKeepModel,
     /**
      * Some message saying why before Android's dialog was answered NO THANKS, so the button that

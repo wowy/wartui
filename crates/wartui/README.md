@@ -1840,9 +1840,9 @@ The footer shows faults only once they happen, so a clean run has a clean footer
   `RUST_LOG=wartui_bridge=debug`, each one is logged as `undecodable frame` with its cause, its
   length, its place in the `read()` that delivered it, and its bytes as hex, which is what tells a
   truncated frame from a merged or reordered one.
-- **`channels All: 169-177 unswept, no node can tune them`**: channels the device holds that its plan
-  gives no node, because none in the plan can tune them, such as 5 GHz with only 2.4 GHz nodes.
-  `wartui status` and `wartui scan` print them as `unswept`.
+- **`channels All: 169-177 not scanned, no node can tune to them`**: channels the device holds that
+  its plan gives no node, because none in the plan can tune them, such as 5 GHz with only 2.4 GHz
+  nodes. `wartui status` and `wartui scan` print them as `unswept`.
 - **`N frames from an older firmware — update`**: nodes mid-upgrade, speaking a wire format this
   host does not, so it appears only here.
 - **`device dropped`**: frames lost since this host attached. `wartui status` reports the total
@@ -1939,14 +1939,14 @@ wartui bluetooth pair --device 44:C0
 3. **It proves the bond.** It connects once and asks the device whether this PC is encrypted and
    bonded, then prints `wartui XX:YY paired and bonded, N bonds stored`, naming the device as it
    advertises, or `device XX:YY` when the OS heard no name. Over USB first, the device serves it
-   15 s after the USB link goes quiet.
+   15 s after USB stops.
 
 A PC BlueZ already lists as paired is checked first. When the device refuses it as not paired,
 `pair` removes the pairing and pairs again, since BlueZ never does. A pairing the device refuses is
 removed too, and the run fails: `its pairing window is most likely closed` names both fixes, the
 USB cable or a power cycle. A device that only drops this PC, or does not serve it within 40 s,
-proves nothing about the bond: `pair` removes nothing, says `A USB host may hold the device`, and
-asks for another try. A failure of this PC's own Bluetooth reads `this PC's Bluetooth failed the
+proves nothing about the bond: `pair` removes nothing, says `It may be in use over USB`, and asks
+for another try. A failure of this PC's own Bluetooth reads `this PC's Bluetooth failed the
 pairing`, or `this PC's Bluetooth service did not answer; check it is running`, and BlueZ's words
 for it go to the log (`--log-file`). When the device has forgotten this PC, `pair --fresh` removes this PC's
 pairing first and pairs again; on other OSes, remove it in the system's Bluetooth settings. `pair` saves nothing to `wartui.toml`; the next `run --link bluetooth`
@@ -2001,7 +2001,7 @@ wartui bluetooth wardrive-esp on
   reads Wi-Fi, or Bluetooth after the app's `bt on`, which one node scans. No capture is written:
   wartui records none of it.
 - **USB takes the device from a phone**, as from a Bluetooth host. Any `wartui` command over USB
-  but `ports` drops the phone, and the app links again by itself 15 s after USB goes quiet.
+  but `ports` drops the phone, and the app links again by itself 15 s after USB stops.
 - **A linked phone keeps a Bluetooth wartui host out**, and the reverse: the device takes one
   Bluetooth connection.
 - **A phone that has linked to the device looks for it** whenever its Bluetooth is on, with the
@@ -2040,10 +2040,10 @@ after USB falls silent, and the view reconnects without being asked. Meanwhile t
 is red and its footer says, plain rather than in the fault box, since nothing is broken:
 
 ```
-  link down: the USB host took the device; back 15 s after USB goes quiet
+  link down: the device is in use over USB; back 15 s after USB stops
 ```
 
-`sniff` prints `# link down: the USB host took the device`, then `# device …, firmware …` once the
+`sniff` prints `# link down: the device is in use over USB`, then `# device …, firmware …` once the
 device hands it back. The pairing notice is a plain footer line of its own too, while the OS's
 dialog waits on the operator, and `sniff` prints it as `# pairing: …`. After the click and until
 the device answers, the footer and `sniff` show `waiting for XX:YY to answer` the same way. A
@@ -2069,8 +2069,8 @@ names the last one when its wait runs out. The OS's own words for a failure go t
 | Says                                                                  | Do                                                                   |
 |-----------------------------------------------------------------------|----------------------------------------------------------------------|
 | `no Bluetooth adapter is available`                                   | Turn the PC's Bluetooth on, and check its Bluetooth service runs     |
-| `device XX:YY did not advertise over Bluetooth in 12s`, or `no wartui device advertised` | Power the device, and come closer. Another host, or a linked phone, may hold the device's one connection: USB takes it from a phone |
-| `could not connect to XX:YY in 10s`                                   | Power the device, and come closer: a paired device is tried even when it is not heard. Another host, or a linked phone, may hold the device's one connection: USB takes it from a phone |
+| `device XX:YY did not advertise over Bluetooth in 12s`, or `no wartui device advertised` | Power the device, and come closer. Another phone or computer may already be connected to it: USB takes it from a phone |
+| `could not connect to XX:YY in 10s`                                   | Power the device, and come closer: a paired device is tried even when it is not heard. Another phone or computer may already be connected to it: USB takes it from a phone |
 | `could not connect to XX:YY in 10s, though it advertises`             | On a Mac. Come closer. If the device dropped this Mac's bond, as after `forget`, forget the device in System Settings → Bluetooth, then pair again inside the pairing window |
 | `several wartui devices advertise over Bluetooth`                     | Name one: `--device XX:YY`                                           |
 | `could not connect to XX:YY over Bluetooth; check the device is powered and in range` | Power the device, and come closer |
@@ -2080,13 +2080,13 @@ names the last one when its wait runs out. The OS's own words for a failure go t
 | `link down: the Bluetooth connection dropped`, or `link down: the device stopped answering over Bluetooth` | Nothing: the link comes back by itself when the device is in range |
 | `refused this PC over Bluetooth because they are not paired`          | `wartui bluetooth pair`; after `forget`, or a device that forgot this PC, `pair --fresh` |
 | `dropped this PC over Bluetooth before serving it`                    | Try again: an unpaired PC, a P4 reset and a weak signal read the same. Then `pair` |
-| `nothing has identified itself as a wartui device … over Bluetooth after …` | A USB host holds the device, or it is starting. Quit the USB program, or wait 15 s after it goes quiet. When this PC is not paired with the device, the message says so first: `wartui bluetooth pair`. When BlueZ holds a pairing the device may have forgotten, it says so: `wartui bluetooth pair --fresh` |
-| `link down: the USB host took the device`                             | Nothing: the device comes back 15 s after USB goes quiet             |
+| `nothing has identified itself as a wartui device … over Bluetooth after …` | The device is in use over USB, or it is starting. Quit the USB program, or wait 15 s after USB stops. When this PC is not paired with the device, the message says so first: `wartui bluetooth pair`. When BlueZ holds a pairing the device may have forgotten, it says so: `wartui bluetooth pair --fresh` |
+| `link down: the device is in use over USB`                             | Nothing: the device comes back 15 s after USB stops                  |
 | `link down: wartui fell too far behind the device over Bluetooth`     | Nothing: the link comes back by itself. What the device reported meanwhile is lost |
 | `pairing: click Connect if macOS shows a dialog for XX:YY`            | Click Connect within 30 s of connecting, inside the pairing window   |
-| `waiting for XX:YY to answer`                                         | Nothing: the device answers at once, or 15 s after a USB host goes quiet |
+| `waiting for XX:YY to answer`                                         | Nothing: the device answers at once, or 15 s after USB stops         |
 | `no answer after waiting on the OS's pairing dialog`                  | Run the command again, inside the pairing window                     |
-| `the device did not answer after the pairing`                         | Quit the USB program, or wait 15 s after it goes quiet, then run the command again |
+| `the device did not answer after the pairing`                         | Quit the USB program, or wait 15 s after USB stops, then run the command again |
 | A desktop pairing prompt                                              | Accept it, or decline it and run `wartui bluetooth pair`             |
 
 `status --link bluetooth` proves the link both ways. In its `bluetooth host` line,

@@ -1631,13 +1631,13 @@ async fn ble_link_reports_named_cause_when_search_radio_fails_as_a_kind_the_os_n
         (
             RadioErrorKind::PeerForgotBond,
             DisconnectCause::StaleBond,
-            "the device holds no pairing with this host; remove the device in the system's \
+            "the device has no pairing with this PC; remove the device in the system's \
              Bluetooth settings, then pair again",
         ),
         (
             RadioErrorKind::NoBond,
             DisconnectCause::NoBond,
-            "this host holds no pairing with the device; connect again to pair",
+            "this PC has no pairing with the device; connect again to pair",
         ),
     ];
     for (kind, want, line) in named_kinds {

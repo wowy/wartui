@@ -83,7 +83,7 @@ data class MapPageActions(
 
 /**
  * The map page: streets on the map, how much of them the phone keeps, their size now with CLEAR,
- * the streets' keep for offline, MapLibre's error lines, and the WDGWars territories box. Every row
+ * the streets' save for offline, MapLibre's error lines, and the WDGWars territories box. Every row
  * is a phone preference and takes effect at once.
  *
  * CLEAR asks nothing first: with streets on, the cache fills again from OpenFreeMap as the map is
@@ -91,7 +91,7 @@ data class MapPageActions(
  * page draws no notice of its own when a clear ends: the size changes, and notices are the app
  * core's. Its size counts the kept streets too, which CLEAR deletes with the saved ones.
  *
- * The streets' keep for offline follows CLEAR, while the streets are on: how far around the
+ * The streets' save for offline follows CLEAR, while the streets are on: how far around the
  * phone, what a keep there takes and does to the areas kept, and REFRESH, which asks the core to
  * keep the streets there, or CANCEL while one waits or runs. Under them come the areas' total and
  * a row for each area with REMOVE, which asks first, as [MapPageState.removeConfirm] says, and
@@ -104,10 +104,10 @@ data class MapPageActions(
  * age, what is in the way, and CANCEL while a fetch runs. Refresh after shows with the switch off
  * too, so it can be set before the map asks for anything.
  *
- * Keep for offline follows, while the overlay is on and a key is set: how far around the phone,
+ * Save for offline follows, while the overlay is on and a key is set: how far around the phone,
  * and REFRESH, which asks the core to keep that circle, or CANCEL while it runs. Its distances,
  * its progress and how it ended are the core's words. It is the overlay's only REFRESH: the map's
- * view asks again on its own as its tiles pass refresh after. While either keep for offline is on
+ * view asks again on its own as its tiles pass refresh after. While either save for offline is on
  * screen the page says so, through `onKeepShown` or `onStreetsKeepShown`, since its REFRESH
  * centers on the phone's fix and the core wants location only while something needs it.
  */
@@ -336,7 +336,7 @@ private fun AreaRow(
 }
 
 /**
- * Tells [onShown] while a keep for offline, the streets' or the territories', is on screen: as it
+ * Tells [onShown] while a save for offline, the streets' or the territories', is on screen: as it
  * enters composition on a started screen, and again as the app returns; false as it leaves, by
  * its switch going off, the key being cleared or the page closing, and as the app goes to the
  * background. Tying it to the part's composition rather than the page's route ends it however the
@@ -586,7 +586,7 @@ private fun MapPagePartlyMissingPreview() {
 
 private val SampleStored = TextLine("3,120 cells stored, the oldest 2 h old", Tone.HINT)
 
-/** The overlay on and ready, with keep for offline's [keepProgress] and [keepTold]. */
+/** The overlay on and ready, with save for offline's [keepProgress] and [keepTold]. */
 @Composable
 private fun KeepPreview(
     keepProgress: KeepProgress? = null,
@@ -654,7 +654,7 @@ private fun MapPageKeepNoPositionPreview() {
     KeepPreview(
         keepTold =
             TextLine(
-                "no position within 2 minutes to refresh the territories around; try again under open sky",
+                "no position found within 2 minutes, so no territories were downloaded; try again under open sky",
                 Tone.WARNING,
             ),
     )
@@ -680,18 +680,18 @@ private fun StreetsPreview(
 
 private val SampleAreas =
     listOf(
-        "kept 3 hours ago, 100 mi, 2,288 tiles to zoom 10, 31.2 MB, here",
-        "kept 3 days ago, 50 mi, 2,475 tiles to zoom 13, 31.2 MB, 120 mi away",
-        "kept 9 days ago, 250 mi, 1,904 of 2,890 tiles to zoom 9, 49.9 MB, 310 mi away",
-        "kept 12 days ago, 50 mi, 2,310 tiles to zoom 11, 38.6 MB, 85 mi away",
-        "kept 41 days ago, 100 mi, 2,288 tiles to zoom 10, 27.5 MB, 640 mi away",
+        "saved 3 hours ago, 100 mi, 2,288 tiles to zoom 10, 31.2 MB, here",
+        "saved 3 days ago, 50 mi, 2,475 tiles to zoom 13, 31.2 MB, 120 mi away",
+        "saved 9 days ago, 250 mi, 1,904 of 2,890 tiles to zoom 9, 49.9 MB, 310 mi away",
+        "saved 12 days ago, 50 mi, 2,310 tiles to zoom 11, 38.6 MB, 85 mi away",
+        "saved 41 days ago, 100 mi, 2,288 tiles to zoom 10, 27.5 MB, 640 mi away",
     ).mapIndexed { index, line -> StreetsArea(id = (index + 1).toULong(), line = TextLine(line, Tone.HINT)) }
 
 /** The first [count] of the sample areas, newest first, with their total. */
 private fun sampleKept(
     count: Int,
     total: String,
-    next: String? = "a keep here replaces the area kept 3 hours ago",
+    next: String? = "saving here replaces the area saved 3 hours ago",
     progress: KeepProgress? = null,
     told: TextLine? = null,
 ) = sampleStreets(
@@ -702,14 +702,14 @@ private fun sampleKept(
     next = next?.let { TextLine(it, Tone.HINT) },
 )
 
-private val ThreeKept = "3 of 5 areas kept for offline, 112.3 MB"
+private val ThreeKept = "3 of 5 offline areas saved, 112.3 MB"
 
-private val OneKept = "1 of 5 areas kept for offline, 31.2 MB"
+private val OneKept = "1 of 5 offline areas saved, 31.2 MB"
 
 @Preview(widthDp = 411, heightDp = 1200)
 @Composable
 private fun MapPageStreetsIdlePreview() {
-    StreetsPreview(sampleStreets(next = TextLine("a keep here adds an area", Tone.HINT)))
+    StreetsPreview(sampleStreets(next = TextLine("saving here adds an area", Tone.HINT)))
 }
 
 @Preview(widthDp = 411, heightDp = 1200)
@@ -755,7 +755,7 @@ private fun MapPageStreetsRunningPreview() {
 @Composable
 private fun MapPageStreetsKeptPreview() {
     StreetsPreview(
-        sampleKept(1, OneKept, told = TextLine("kept 2,288 street tiles to zoom 10 within 100 mi", Tone.OK)),
+        sampleKept(1, OneKept, told = TextLine("saved 2,288 street tiles to zoom 10 within 100 mi", Tone.OK)),
     )
 }
 
@@ -766,15 +766,15 @@ private fun MapPageStreetsCappedPreview() {
         sampleStreets(
             told =
                 TextLine(
-                    "stopped at 50 MB with 1,904 of 2,288 street tiles kept; part of the area may show less detail",
+                    "stopped at 50 MB with 1,904 of 2,288 street tiles saved; part of the area may show less detail",
                     Tone.HINT,
                 ),
-            total = TextLine("1 of 5 areas kept for offline, 49.9 MB", Tone.HINT),
+            total = TextLine("1 of 5 offline areas saved, 49.9 MB", Tone.HINT),
             areas =
                 listOf(
                     StreetsArea(
                         id = 4u,
-                        line = TextLine("kept under an hour ago, 100 mi, 1,904 of 2,288 tiles to zoom 10, 49.9 MB, here", Tone.HINT),
+                        line = TextLine("saved under an hour ago, 100 mi, 1,904 of 2,288 tiles to zoom 10, 49.9 MB, here", Tone.HINT),
                     ),
                 ),
         ),
@@ -815,8 +815,8 @@ private fun MapPageStreetsFiveAreasPreview() {
     StreetsPreview(
         sampleKept(
             5,
-            "5 of 5 areas kept for offline, 178.4 MB",
-            next = "5 areas kept; a keep here replaces the oldest, kept 41 days ago",
+            "5 of 5 offline areas saved, 178.4 MB",
+            next = "5 areas saved; saving here replaces the oldest, saved 41 days ago",
         ),
     )
 }

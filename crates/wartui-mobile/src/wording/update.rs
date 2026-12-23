@@ -33,8 +33,8 @@ pub const UPDATE_RUNNING: &str = "an update is running";
 pub const STOP_IT_FIRST: &str = "an update is running: stop it first";
 
 /// The confirm's warning for the nodes, under the offer's lines.
-pub const WARNING: &str =
-    "each node stops scanning and restarts into the new firmware; one that fails keeps its own";
+pub const WARNING: &str = "each node stops scanning and restarts into the new firmware; one \
+                           that fails stays on its current firmware";
 
 /// The confirm's warning for the device, ahead of the nodes'.
 pub const DEVICE_WARNING: &str = "the device restarts into its new firmware first, and one whose \
@@ -355,7 +355,7 @@ pub fn failed(failed: Failed) -> String {
         Failed::CacheLost => "the device lost the node firmware: nodes already confirmed keep it, \
                               and UPDATE again updates the rest"
             .to_owned(),
-        Failed::Canceled => "update stopped: each node keeps a firmware that runs".to_owned(),
+        Failed::Canceled => "update stopped: every node still has working firmware".to_owned(),
         Failed::Incompatible(core) => {
             super::incompatible(core.version, BRIDGE_VERSION, core.standing)
         }

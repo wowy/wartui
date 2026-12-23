@@ -187,7 +187,7 @@ mod tests {
         let parked = park(announcing(link, &plumbing, bridge(60_000)).await);
         // A cause the transport retries under a held subscription clears it as well.
         let taken = LinkEvent::Disconnected {
-            reason: "a USB host took the device".to_owned(),
+            reason: "the device is in use over USB".to_owned(),
             cause: DisconnectCause::UsbTookBridge,
         };
         plumbing.events.send(taken).await.expect("the link reads");

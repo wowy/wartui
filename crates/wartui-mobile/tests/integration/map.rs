@@ -1,6 +1,6 @@
 //! The Map tab driven through its intents and read through its model and the trail's stream: a
 //! saved capture's trail, and a running one's, placed by fixes pushed along a line; and the WDGWars
-//! territory overlay and KEEP FOR OFFLINE, against a local WDGWars; and keeping the streets for
+//! territory overlay and SAVE FOR OFFLINE, against a local WDGWars; and keeping the streets for
 //! offline use, the phone's download played by its intents.
 //!
 //! Every position is synthetic, near 0° N 0° E, or at 37° N 0° E for the streets. A row's time is
@@ -1548,7 +1548,7 @@ async fn territory_clears_selection_when_overlay_is_turned_off() {
     app.shutdown().await;
 }
 
-// KEEP FOR OFFLINE, against a local WDGWars. Every center is synthetic, in open ocean near 0° N
+// SAVE FOR OFFLINE, against a local WDGWars. Every center is synthetic, in open ocean near 0° N
 // 30° W, and every view near 0° N 20° W.
 
 /// Where the phone is when it keeps: inside the tile at 0° N 31° W.
@@ -1564,7 +1564,7 @@ fn keeping_app(dir: &Path, site: &Site, feed: &FixFeed) -> App {
     app
 }
 
-/// KEEP FOR OFFLINE at `radius`, the phone holding a fresh fix at [`SEA`].
+/// SAVE FOR OFFLINE at `radius`, the phone holding a fresh fix at [`SEA`].
 fn keep(app: &App, feed: &FixFeed, radius: KeepRadius) {
     push(feed, SEA);
     send(app, MapIntent::KeepOffline(radius));
@@ -1736,8 +1736,8 @@ async fn territory_keep_says_no_position_when_none_comes_within_two_minutes() {
     assert_eq!(
         model.keep_told,
         Some(TextLine::new(
-            "no position within 2 minutes to refresh the territories around; try again under open \
-             sky",
+            "no position found within 2 minutes, so no territories were downloaded; try again \
+             under open sky",
             Tone::Warning
         ))
     );
@@ -1765,7 +1765,7 @@ async fn app_wants_location_while_keep_waits_for_position() {
     assert_eq!(waiting.stage, Stage::NoBridge);
     assert_eq!(
         canceled.map.territory.keep_told,
-        Some(TextLine::new("refreshing the territories for offline use was canceled", Tone::Hint))
+        Some(TextLine::new("the territory download was canceled", Tone::Hint))
     );
     assert_eq!(site.asked(), 0);
     app.shutdown().await;
@@ -1806,7 +1806,7 @@ async fn territory_keep_keeps_landed_regions_when_canceled() {
 
     assert_eq!(
         model.keep_told,
-        Some(TextLine::new("refreshing the territories for offline use was canceled", Tone::Hint))
+        Some(TextLine::new("the territory download was canceled", Tone::Hint))
     );
     assert_eq!(model.revision, 1);
     assert_eq!(site.asked(), 2);
@@ -2141,7 +2141,8 @@ async fn streets_keep_says_no_position_when_none_comes_within_two_minutes() {
     assert_eq!(
         model.told,
         Some(TextLine::new(
-            "no position within 2 minutes to keep the streets around; try again under open sky",
+            "no position found within 2 minutes, so no streets were downloaded; try again under \
+             open sky",
             Tone::Warning
         ))
     );
@@ -2163,7 +2164,7 @@ async fn streets_keep_ignores_later_reports_when_canceled() {
     send(&app, MapIntent::StreetsEnded { id: order.id, end: StreetsEnd::Kept });
     let model = settled(&app, holding(10)).await;
 
-    let told = Some(TextLine::new("keeping the streets for offline use was canceled", Tone::Hint));
+    let told = Some(TextLine::new("the street download was canceled", Tone::Hint));
     assert_eq!((canceled.told, canceled.progress), (told.clone(), None));
     assert_eq!((model.told, model.progress, model.order), (told, None, None));
     app.shutdown().await;
@@ -2252,11 +2253,11 @@ async fn streets_keep_words_each_end_when_phone_reports_it() {
     let feed = FixFeed::new(DEFAULT_MAX_AGE);
     let app = streets_app(dir.path(), &feed);
     let ends = [
-        (StreetsEnd::Kept, "kept 2,475 street tiles to zoom 13 within 80 km", Tone::Ok),
+        (StreetsEnd::Kept, "saved 2,475 street tiles to zoom 13 within 80 km", Tone::Ok),
         // No progress before it: none counts as kept.
         (
             StreetsEnd::Capped,
-            "stopped at 50 MB with 0 of 2,475 street tiles kept; part of the area may show less \
+            "stopped at 50 MB with 0 of 2,475 street tiles saved; part of the area may show less \
              detail",
             Tone::Hint,
         ),
@@ -2295,7 +2296,7 @@ async fn streets_keep_words_tiles_last_reported_when_capped() {
     send(&app, MapIntent::StreetsEnded { id: order.id, end: StreetsEnd::Capped });
     let model = streets(&app, |model| model.order.is_none()).await;
 
-    let text = "stopped at 50 MB with 1,900 of 2,475 street tiles kept; part of the area may show \
+    let text = "stopped at 50 MB with 1,900 of 2,475 street tiles saved; part of the area may show \
                 less detail";
     assert_eq!(model.told, Some(TextLine::new(text, Tone::Hint)));
     app.shutdown().await;
@@ -2329,7 +2330,7 @@ async fn streets_model_words_total_and_rows_newest_first_when_areas_are_held() {
     let none = streets(&app, |model| model.total.is_none()).await;
 
     let line = |text: &str| TextLine::new(text, Tone::Hint);
-    assert_eq!(unplaced.total, Some(line("3 of 5 areas kept for offline, 93.6 MB")));
+    assert_eq!(unplaced.total, Some(line("3 of 5 offline areas saved, 93.6 MB")));
     let ids: Vec<u64> = metric.areas.iter().map(|area| area.id).collect();
     assert_eq!(ids, [2, 3, 1], "newest first");
     let rows = |model: &StreetsKeepModel| -> Vec<String> {
@@ -2339,9 +2340,9 @@ async fn streets_model_words_total_and_rows_newest_first_when_areas_are_held() {
     assert_eq!(
         rows(&unplaced),
         [
-            "kept 5 hours ago, 80 km, 2,475 tiles to zoom 13, 31.2 MB",
-            "kept 3 days ago, 80 km, 2,475 tiles to zoom 13, 31.2 MB",
-            "kept 12 days ago, 80 km, 1,200 of 2,475 tiles to zoom 13, 31.2 MB",
+            "saved 5 hours ago, 80 km, 2,475 tiles to zoom 13, 31.2 MB",
+            "saved 3 days ago, 80 km, 2,475 tiles to zoom 13, 31.2 MB",
+            "saved 12 days ago, 80 km, 1,200 of 2,475 tiles to zoom 13, 31.2 MB",
         ]
     );
     let away = |(lat, lon): (f64, f64), per: f64| {
@@ -2352,18 +2353,18 @@ async fn streets_model_words_total_and_rows_newest_first_when_areas_are_held() {
         rows(&metric),
         [
             format!(
-                "kept 5 hours ago, 80 km, 2,475 tiles to zoom 13, 31.2 MB, {} km away",
+                "saved 5 hours ago, 80 km, 2,475 tiles to zoom 13, 31.2 MB, {} km away",
                 away((0.0, 0.0), 1_000.0)
             ),
-            "kept 3 days ago, 80 km, 2,475 tiles to zoom 13, 31.2 MB, here".to_owned(),
+            "saved 3 days ago, 80 km, 2,475 tiles to zoom 13, 31.2 MB, here".to_owned(),
             format!(
-                "kept 12 days ago, 80 km, 1,200 of 2,475 tiles to zoom 13, 31.2 MB, {} km away",
+                "saved 12 days ago, 80 km, 1,200 of 2,475 tiles to zoom 13, 31.2 MB, {} km away",
                 away((10.0, 20.0), 1_000.0)
             ),
         ]
     );
     let miles = rows(&imperial);
-    assert_eq!(miles[1], "kept 3 days ago, 50 mi, 2,475 tiles to zoom 13, 31.2 MB, here");
+    assert_eq!(miles[1], "saved 3 days ago, 50 mi, 2,475 tiles to zoom 13, 31.2 MB, here");
     let far = format!(", {} mi away", away((10.0, 20.0), 1_609.344));
     assert!(miles[2].ends_with(&far), "{miles:?}");
     assert_eq!((none.total, none.areas), (None, Vec::new()));
@@ -2401,11 +2402,11 @@ async fn streets_model_says_what_keep_does_when_it_adds_replaces_or_has_no_posit
 
     let next = |model: StreetsKeepModel| model.next.map(|line| line.text);
     assert_eq!(next(unplaced), None, "no position");
-    assert_eq!(next(adds).as_deref(), Some("a keep here adds an area"));
-    assert_eq!(next(replaces).as_deref(), Some("a keep here replaces the area kept 3 days ago"));
+    assert_eq!(next(adds).as_deref(), Some("saving here adds an area"));
+    assert_eq!(next(replaces).as_deref(), Some("saving here replaces the area saved 3 days ago"));
     assert_eq!(
         next(oldest).as_deref(),
-        Some("5 areas kept; a keep here replaces the oldest, kept 20 days ago")
+        Some("5 areas saved; saving here replaces the oldest, saved 20 days ago")
     );
     assert_eq!(next(off), None, "the streets off");
     app.shutdown().await;
@@ -2560,7 +2561,7 @@ async fn app_wants_location_while_streets_keep_waits_for_position() {
     assert_eq!(waiting.value.map.streets.order, None);
     assert_eq!(
         canceled.map.streets.told,
-        Some(TextLine::new("keeping the streets for offline use was canceled", Tone::Hint))
+        Some(TextLine::new("the street download was canceled", Tone::Hint))
     );
     app.shutdown().await;
 }

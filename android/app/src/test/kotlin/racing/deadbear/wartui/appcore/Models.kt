@@ -372,7 +372,7 @@ fun mapModel(
         streets = streets,
     )
 
-/** The streets' keep for offline with no keep running, told or held, which a test changes where its case needs. */
+/** The streets' save for offline with no keep running, told or held, which a test changes where its case needs. */
 fun streetsKeepModel(
     radii: List<StreetsChoice> = emptyList(),
     progress: KeepProgress? = null,

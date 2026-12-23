@@ -467,7 +467,10 @@ pub fn fault(fault: &Fault) -> String {
         }
         Fault::StoreDropped { rows } => format!("not saved {}", thousands(*rows)),
         Fault::Unswept { pool, channels } => {
-            format!("channels {pool}: {} unswept, no node can tune them", channel_list(channels))
+            format!(
+                "channels {pool}: {} not scanned, no node can tune to them",
+                channel_list(channels)
+            )
         }
         // `wartui_core::gps` logs the reason as it fails.
         Fault::GpsUnreadable { reason: _ } => GPS_UNREADABLE.to_owned(),
@@ -564,7 +567,7 @@ pub fn note(note: &Note) -> String {
             format!("buffer full {}", figures.join("  "))
         }
         Note::UsbHoldsBridge => {
-            format!("link down: {USB_TOOK_DEVICE}; back {HOST_SILENCE_SECS} s after USB goes quiet")
+            format!("link down: {USB_TOOK_DEVICE}; back {HOST_SILENCE_SECS} s after USB stops")
         }
         Note::WaitingOnPairing { notice } | Note::WaitingOnReady { notice } => notice.clone(),
         Note::BridgeMinorApart { bridge, host, older: End::Bridge } => {
@@ -813,10 +816,10 @@ pub const fn pager_screen(screen: PagerScreen) -> &'static str {
     }
 }
 
-/// The `keep radius` row's label: how far a keep for offline reaches.
-pub const KEEP_RADIUS_ROW: &str = "keep radius";
+/// The `offline radius` row's label: how far a keep for offline reaches.
+pub const KEEP_RADIUS_ROW: &str = "offline radius";
 
-/// How far a keep for offline reaches, as the `keep radius` row and the Keep page say it.
+/// How far a keep for offline reaches, as the `offline radius` row and the Keep page say it.
 #[must_use]
 pub const fn keep_radius(radius: PagerKeepRadius) -> &'static str {
     match radius {
@@ -1014,10 +1017,10 @@ pub const MAP_NO_POSITIONS: &str = "no positions in this capture";
 /// atlas has no `©`, so it is drawn `(c)` ([`ascii`]).
 pub const MAP_ATTRIBUTION: &str = "© OpenStreetMap";
 
-/// The Keep for offline page's title.
-pub const KEEP_TITLE: &str = "Keep for offline";
-/// The Keep page's hint with something to keep. Right opens Kept areas.
-pub const KEEP_HINT: &str = "A keep  > areas  B back";
+/// The Save for offline page's title.
+pub const KEEP_TITLE: &str = "Save for offline";
+/// The Keep page's hint with something to keep. Right opens Saved areas.
+pub const KEEP_HINT: &str = "A save  > areas  B back";
 /// The Keep page's hint once a keep ended kept or at the byte cap: A goes back, as B does.
 pub const KEEP_OK_HINT: &str = "A ok  > areas  B back";
 /// The Keep page's hint while a keep runs.
@@ -1025,32 +1028,32 @@ pub const KEEP_CANCEL_HINT: &str = "A cancel  > areas  B back";
 /// The Keep page's hint with nothing to keep: the streets and territories off, no key, or no room.
 pub const KEEP_NOTHING_HINT: &str = "> areas  B back";
 /// The Map's bottom line once a held A found no center to keep around.
-pub const KEEP_NO_POSITION: &str = "no position to keep around";
+pub const KEEP_NO_POSITION: &str = "no position, so nothing to save";
 /// The Keep page's line on what is kept, with nothing kept.
-pub const KEEP_NOTHING_KEPT: &str = "kept now: nothing";
+pub const KEEP_NOTHING_KEPT: &str = "saved now: nothing";
 /// The Keep page's line on what a keep here does, when it adds an area.
-pub const KEEP_ADDS: &str = "a keep here adds an area";
+pub const KEEP_ADDS: &str = "saving here adds an area";
 
-/// The Kept areas page's title.
-pub const AREAS_TITLE: &str = "Kept areas";
-/// The Kept areas page with none kept.
-pub const AREAS_NONE: &str = "no areas kept";
-/// The Kept areas page until the loop has read the areas.
+/// The Saved areas page's title.
+pub const AREAS_TITLE: &str = "Saved areas";
+/// The Saved areas page with none kept.
+pub const AREAS_NONE: &str = "no areas saved";
+/// The Saved areas page until the loop has read the areas.
 pub const AREAS_READING: &str = "reading the areas...";
-/// The Kept areas page's hint with areas to remove.
+/// The Saved areas page's hint with areas to remove.
 pub const AREAS_HINT: &str = "up/down move  A remove  B back";
-/// The Kept areas page's hint while a keep runs, with none kept, or before the areas are read:
+/// The Saved areas page's hint while a keep runs, with none kept, or before the areas are read:
 /// nothing to remove.
 pub const AREAS_BACK_HINT: &str = "B back";
-/// The Kept areas page's line while a keep runs: removal waits for its end.
-pub const AREAS_KEEP_RUNS: &str = "an area can be removed once the keep ends";
-/// The Kept areas page's confirm's title.
+/// The Saved areas page's line while a keep runs: removal waits for its end.
+pub const AREAS_KEEP_RUNS: &str = "an area can be removed once the download ends";
+/// The Saved areas page's confirm's title.
 pub const AREA_REMOVE_TITLE: &str = "Remove this area?";
-/// The Kept areas page's confirm's hint.
+/// The Saved areas page's confirm's hint.
 pub const AREA_REMOVE_HINT: &str = "A remove  B back";
-/// The Kept areas page's line when a removal failed. The loop logs the error's kind.
+/// The Saved areas page's line when a removal failed. The loop logs the error's kind.
 pub const AREA_NOT_REMOVED: &str = "area not removed; try again";
-/// The Kept areas page's line when a removal's thread ended before it reported.
+/// The Saved areas page's line when a removal's thread ended before it reported.
 pub const AREA_REMOVE_STOPPED: &str = "removing the area stopped unexpectedly; try again";
 
 /// The Keep page's line on the area: `within 80 km (50 mi) of the map's center`.
@@ -1072,7 +1075,7 @@ pub fn keep_streets(
     due: Option<(u32, u32)>,
 ) -> String {
     let Some((zooms, tiles)) = size.filter(|_| on) else {
-        let why = if on { "none to keep here" } else { "off in Settings" };
+        let why = if on { "none to save here" } else { "off in Settings" };
         return format!("streets: {why}");
     };
     let (low, top) = (zooms.start(), zooms.end());
@@ -1099,7 +1102,7 @@ pub fn keep_territories(on: bool, survey: Option<&crate::keep::Survey>) -> Strin
         (true, None) => "checking...".to_owned(),
         (true, Some(survey)) if !survey.keyed => "no WDGWars key in wartui.toml".to_owned(),
         (true, Some(survey)) => match survey.requests {
-            None => "none to keep here".to_owned(),
+            None => "none to save here".to_owned(),
             Some(0) => "up to date".to_owned(),
             Some(1) => "1 request".to_owned(),
             Some(of) => format!("{} requests", thousands(u64::from(of))),
@@ -1108,8 +1111,8 @@ pub fn keep_territories(on: bool, survey: Option<&crate::keep::Survey>) -> Strin
     format!("territories: {state}")
 }
 
-/// The Keep page's line on the areas kept: `kept now: 3 of 5 areas, 112.4 MB`. Each area's age
-/// and size are on Kept areas ([`area_row`]).
+/// The Keep page's line on the areas kept: `saved now: 3 of 5 areas, 112.4 MB`. Each area's age
+/// and size are on Saved areas ([`area_row`]).
 #[must_use]
 pub fn keep_held(areas: &[crate::keep::AreaNow]) -> String {
     if areas.is_empty() {
@@ -1118,13 +1121,13 @@ pub fn keep_held(areas: &[crate::keep::AreaNow]) -> String {
     let bytes = areas.iter().map(|area| area.bytes).sum();
     let of = crate::keep::KEPT_AREAS;
     let noun = if of == 1 { "area" } else { "areas" };
-    format!("kept now: {} of {of} {noun}, {}", areas.len(), megabytes(bytes))
+    format!("saved now: {} of {of} {noun}, {}", areas.len(), megabytes(bytes))
 }
 
 /// The Keep page's line on what a keep of the streets around `center` does, given the `survey`:
-/// `a keep here adds an area`, `a keep here replaces the area kept 3 days ago`, `5 areas kept; a
-/// keep here replaces the oldest, kept 12 days ago`, or with too little free space, `not enough
-/// space: 280 MB free, a keep needs 319 MB`. Counts and ages alone.
+/// `saving here adds an area`, `saving here replaces the area saved 3 days ago`, `5 areas saved;
+/// saving here replaces the oldest, saved 12 days ago`, or with too little free space, `not enough
+/// space: 280 MB free, saving needs 319 MB`. Counts and ages alone.
 #[must_use]
 pub fn keep_next(survey: &crate::keep::Survey, center: crate::map::World) -> String {
     use wartui_app::openfreemap::{Placement, Why};
@@ -1132,7 +1135,7 @@ pub fn keep_next(survey: &crate::keep::Survey, center: crate::map::World) -> Str
         // Free rounded down and the need up, so the two never read as equal.
         let need = crate::keep::ROOM_NEEDED.div_ceil(1_000_000);
         let free = thousands(free / 1_000_000);
-        return format!("not enough space: {free} MB free, a keep needs {} MB", thousands(need));
+        return format!("not enough space: {free} MB free, saving needs {} MB", thousands(need));
     }
     let placed = crate::keep::placement(&survey.areas, center);
     let age_of = |id: u64| {
@@ -1142,17 +1145,17 @@ pub fn keep_next(survey: &crate::keep::Survey, center: crate::map::World) -> Str
     match placed {
         Placement::Add => KEEP_ADDS.to_owned(),
         Placement::Replace { id, why: Why::Near } => {
-            format!("a keep here replaces the area {}", age_of(id))
+            format!("saving here replaces the area {}", age_of(id))
         }
         Placement::Replace { id, why: Why::Oldest } => format!(
-            "{} areas kept; a keep here replaces the oldest, {}",
+            "{} areas saved; saving here replaces the oldest, {}",
             survey.areas.len(),
             age_of(id)
         ),
     }
 }
 
-/// One row of Kept areas, measured from `from`, the Keep page's center: `kept 3 days ago, 80 km,
+/// One row of Saved areas, measured from `from`, the Keep page's center: `saved 3 days ago, 80 km,
 /// 31.2 MB, here` when a keep at `from` would replace it, else `..., 120 km away`. The Pager's
 /// scale is metric, so the radius and the distance are in whole km.
 #[must_use]
@@ -1171,31 +1174,32 @@ pub fn area_row(area: &crate::keep::AreaNow, from: crate::map::World) -> String 
     )
 }
 
-/// How long ago an area was kept: `kept under an hour ago`, `kept 5 hours ago`, `kept 3 days ago`.
+/// How long ago an area was kept: `saved under an hour ago`, `saved 5 hours ago`, `saved 3 days
+/// ago`.
 #[must_use]
 pub fn keep_age(age: std::time::Duration) -> String {
     let hours = age.as_secs() / 3_600;
     match hours {
-        0 => "kept under an hour ago".to_owned(),
-        1 => "kept 1 hour ago".to_owned(),
-        2..48 => format!("kept {hours} hours ago"),
-        _ => format!("kept {} days ago", hours / 24),
+        0 => "saved under an hour ago".to_owned(),
+        1 => "saved 1 hour ago".to_owned(),
+        2..48 => format!("saved {hours} hours ago"),
+        _ => format!("saved {} days ago", hours / 24),
     }
 }
 
-/// A running keep, as the Map's bottom line and the Keep page say it: `keeping for offline: 340 of
+/// A running keep, as the Map's bottom line and the Keep page say it: `saving for offline: 340 of
 /// 2,480`.
 #[must_use]
 pub fn keep_progress(progress: crate::keep::Progress) -> String {
     use crate::keep::Part;
     let (on, of) = (thousands(u64::from(progress.on)), thousands(u64::from(progress.of)));
     match progress.part {
-        Part::Starting => "keeping for offline: starting".to_owned(),
+        Part::Starting => "saving for offline: starting".to_owned(),
         Part::Territories if progress.of == 0 => {
-            "keeping for offline: planning territories".to_owned()
+            "saving for offline: checking territories".to_owned()
         }
-        Part::Territories => format!("keeping territories: {on} of {of}"),
-        Part::Streets => format!("keeping for offline: {on} of {of}"),
+        Part::Territories => format!("saving territories: {on} of {of}"),
+        Part::Streets => format!("saving for offline: {on} of {of}"),
     }
 }
 
@@ -1207,26 +1211,26 @@ pub fn keep_ended(end: crate::keep::End) -> String {
     use crate::keep::{End, Site};
     match end {
         End::Kept { tiles: Some(tiles), territories: true } => {
-            format!("kept for offline: {} and territories", tiles_worded(tiles))
+            format!("saved for offline: {}, territories", tiles_worded(tiles))
         }
         End::Kept { tiles: Some(tiles), territories: false } => {
-            format!("kept for offline: {}", tiles_worded(tiles))
+            format!("saved for offline: {}", tiles_worded(tiles))
         }
-        End::Kept { tiles: None, .. } => "kept for offline: territories".to_owned(),
+        End::Kept { tiles: None, .. } => "saved for offline: territories".to_owned(),
         End::Capped { tiles, of } => format!(
-            "kept {} of {} tiles; stopped at {} MB",
+            "saved {} of {} tiles; stopped at {} MB",
             thousands(u64::from(tiles)),
             thousands(u64::from(of)),
             crate::keep::BYTE_CAP / 1_000_000
         ),
-        End::NoRoom => "keep stopped: not enough space on the Pager".to_owned(),
-        End::Unreached => "keep stopped: no network".to_owned(),
-        End::KeyRefused => "keep stopped: key refused; check wartui.toml".to_owned(),
-        End::Refused(Site::Territories) => "keep stopped by WDGWars; try later".to_owned(),
-        End::Refused(Site::Streets) => "keep stopped by the map host; try later".to_owned(),
-        End::Unsaved => "keep not saved; check the Pager's free space".to_owned(),
-        End::Stopped => "keep stopped unexpectedly; try again".to_owned(),
-        End::Canceled => "keep canceled; kept streets unchanged".to_owned(),
+        End::NoRoom => "download stopped: not enough space on the Pager".to_owned(),
+        End::Unreached => "download stopped: no network".to_owned(),
+        End::KeyRefused => "stopped: key refused; check wartui.toml".to_owned(),
+        End::Refused(Site::Territories) => "download stopped by WDGWars; try later".to_owned(),
+        End::Refused(Site::Streets) => "download stopped by the map server; try later".to_owned(),
+        End::Unsaved => "download not saved; check the free space".to_owned(),
+        End::Stopped => "download stopped unexpectedly; try again".to_owned(),
+        End::Canceled => "download canceled; saved areas unchanged".to_owned(),
     }
 }
 

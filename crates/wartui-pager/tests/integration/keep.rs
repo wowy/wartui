@@ -1,5 +1,5 @@
-//! Keep for offline: the streets' plan, the streets' keep against a local listener, the kept areas
-//! beside the saved tiles, a keep's run, its log lines, and its page, Kept areas and map line.
+//! Save for offline: the streets' plan, the streets' keep against a local listener, the kept areas
+//! beside the saved tiles, a keep's run, its log lines, and its page, Saved areas and map line.
 //! Every center is synthetic: [`DRIVE_END`], or round numbers away from any real place.
 
 use std::path::{Path, PathBuf};
@@ -963,11 +963,11 @@ fn ui_state_starts_or_cancels_keep_when_a_is_pressed_on_keep_page() {
 fn ui_state_shows_keep_progress_then_end_on_map_line_until_a_pan() {
     let mut ui = panned();
     ui.keep_progress(Progress { part: Part::Streets, on: 340, of: 2_480 });
-    assert_eq!(ui.keep_line().as_deref(), Some("keeping for offline: 340 of 2,480"));
+    assert_eq!(ui.keep_line().as_deref(), Some("saving for offline: 340 of 2,480"));
     let shown = texts(&screen::draw(&ui, None, &fonts()));
-    assert!(shown.contains(&"keeping for offline: 340 of 2,480".to_owned()), "{shown:?}");
+    assert!(shown.contains(&"saving for offline: 340 of 2,480".to_owned()), "{shown:?}");
     ui.keep_ended(End::Kept { tiles: Some(2_480), territories: true }, 5_000);
-    assert_eq!(ui.keep_line().as_deref(), Some("kept for offline: 2,480 tiles and territories"));
+    assert_eq!(ui.keep_line().as_deref(), Some("saved for offline: 2,480 tiles, territories"));
     assert_eq!(ui.hold_due(), Some(5_000 + NOTICE_MS.unsigned_abs()));
     assert_eq!(ui.on_input(Buttons::RIGHT, EventKind::Press, 6_000, None), Effect::Redraw);
     assert_eq!(ui.keep_line(), None, "a pan ends it");
@@ -1010,8 +1010,8 @@ fn screen_shows_keep_page_lines_when_keep_is_idle() {
         "within 80 km (50 mi) of the map's center",
         &streets,
         "territories: 12 requests",
-        "kept now: 1 of 5 areas, 31.2 MB",
-        "a keep here adds an area",
+        "saved now: 1 of 5 areas, 31.2 MB",
+        "saving here adds an area",
         wording::KEEP_HINT,
     ] {
         assert!(shown.iter().any(|text| text == line), "{line} in {shown:?}");
@@ -1039,7 +1039,7 @@ fn screen_shows_keep_progress_and_cancel_when_keep_runs() {
     let mut ui = keep_page(true);
     ui.keep_progress(Progress { part: Part::Territories, on: 3, of: 12 });
     let shown = page_texts(&ui);
-    for line in ["keeping territories: 3 of 12", wording::KEEP_CANCEL_HINT] {
+    for line in ["saving territories: 3 of 12", wording::KEEP_CANCEL_HINT] {
         assert!(shown.iter().any(|text| text == line), "{line} in {shown:?}");
     }
 }
@@ -1050,7 +1050,7 @@ fn screen_shows_how_keep_ended_when_it_ended() {
     start_keep(&mut ui, Progress { part: Part::Streets, on: 3, of: 10 });
     ui.keep_ended(End::Unreached, 0);
     let shown = page_texts(&ui).join(" ");
-    assert!(shown.contains("keep stopped: no network"), "{shown}");
+    assert!(shown.contains("download stopped: no network"), "{shown}");
     assert!(shown.contains(wording::KEEP_HINT), "another keep may start");
 }
 
@@ -1201,7 +1201,7 @@ fn keep_page_draws_every_line_whole_when_values_are_widest() {
         let shown = page_texts(&ui);
         assert!(shown.iter().all(|text| !text.ends_with("...")), "{shown:?}");
         assert!(shown.join(" ").contains(&said), "{said} in {shown:?}");
-        let oldest = "5 areas kept; a keep here replaces the oldest, kept 999 days ago";
+        let oldest = "5 areas saved; saving here replaces the oldest, saved 999 days ago";
         assert!(shown.join(" ").contains(oldest), "{shown:?}");
     }
 }
@@ -1685,13 +1685,13 @@ fn ui_state_offers_own_keep_when_keep_ended_for_another_center() {
         ui.surveyed(ui.keep_generation(), due_survey());
         if running {
             let shown = page_texts(&ui);
-            assert!(shown.iter().any(|text| text == "keeping for offline: 3 of 10"), "{shown:?}");
+            assert!(shown.iter().any(|text| text == "saving for offline: 3 of 10"), "{shown:?}");
             assert!(shown.iter().any(|text| text == wording::KEEP_CANCEL_HINT), "{shown:?}");
             ui.keep_ended(kept, 30_000);
         }
         let shown = page_texts(&ui);
         assert!(shown.iter().any(|text| text == wording::KEEP_HINT), "{running}: {shown:?}");
-        assert!(!shown.join(" ").contains("kept for offline"), "{running}: {shown:?}");
+        assert!(!shown.join(" ").contains("saved for offline"), "{running}: {shown:?}");
         assert_eq!(ui.on_button(Buttons::A, None), Effect::StartKeep, "{running}");
     }
 }
@@ -2050,7 +2050,7 @@ fn keep_streets_logs_no_center_when_keeps_add_and_replace_at_trace() {
     }
 }
 
-// The Keep page among areas, and Kept areas.
+// The Keep page among areas, and Saved areas.
 
 #[test]
 fn screen_shows_what_keep_does_when_it_adds_replaces_or_has_no_room() {
@@ -2059,18 +2059,18 @@ fn screen_shows_what_keep_does_when_it_adds_replaces_or_has_no_room() {
         (1..=5).map(|id| area_now(id, place(id as u32), 20 - id, (1, 1))).collect();
     let no_room = Survey { free: Some(280_400_000), ..surveyed_with(true, Vec::new()) };
     for (survey, line, hint) in [
-        (surveyed_with(true, Vec::new()), "a keep here adds an area", wording::KEEP_HINT),
+        (surveyed_with(true, Vec::new()), "saving here adds an area", wording::KEEP_HINT),
         (
             surveyed_with(true, vec![near]),
-            "a keep here replaces the area kept 3 days ago",
+            "saving here replaces the area saved 3 days ago",
             wording::KEEP_HINT,
         ),
         (
             surveyed_with(true, full),
-            "5 areas kept; a keep here replaces the oldest, kept 19 days ago",
+            "5 areas saved; saving here replaces the oldest, saved 19 days ago",
             wording::KEEP_HINT,
         ),
-        (no_room, "not enough space: 280 MB free, a keep needs 319 MB", wording::KEEP_NOTHING_HINT),
+        (no_room, "not enough space: 280 MB free, saving needs 319 MB", wording::KEEP_NOTHING_HINT),
     ] {
         let mut ui = keep_page_with(survey);
         let shown = page_texts(&ui);
@@ -2091,7 +2091,7 @@ fn ui_state_keeps_territories_alone_when_no_room_and_streets_are_off() {
     assert_eq!(ui.on_button(Buttons::A, None), Effect::StartKeep);
 }
 
-/// Kept areas, opened from the Keep page with `areas` surveyed, and `areas` read.
+/// Saved areas, opened from the Keep page with `areas` surveyed, and `areas` read.
 fn kept_areas_page(areas: Vec<AreaNow>) -> UiState {
     let mut ui = keep_page_with(surveyed_with(true, areas.clone()));
     assert_eq!(ui.on_button(Buttons::RIGHT, None), Effect::OpenKeptAreas);
@@ -2099,7 +2099,7 @@ fn kept_areas_page(areas: Vec<AreaNow>) -> UiState {
     ui
 }
 
-/// The Kept areas page `ui` shows.
+/// The Saved areas page `ui` shows.
 fn areas_of(ui: &UiState) -> &KeptAreasPage {
     let Screen::KeptAreas(page) = &ui.screen else { panic!("kept areas, not {:?}", ui.screen) };
     page
@@ -2118,10 +2118,10 @@ fn three_areas() -> Vec<AreaNow> {
 fn screen_shows_kept_areas_rows_when_areas_are_kept() {
     let ui = kept_areas_page(three_areas());
     let shown = page_texts(&ui);
-    let rows: Vec<&String> = shown.iter().filter(|text| text.starts_with("kept ")).collect();
+    let rows: Vec<&String> = shown.iter().filter(|text| text.starts_with("saved ")).collect();
     assert_eq!(rows.len(), 3, "{shown:?}");
-    assert_eq!(rows[0], "kept 3 days ago, 80 km, 31.2 MB, here");
-    assert!(rows[1].starts_with("kept 10 days ago, 80 km, 12.0 MB, "), "{shown:?}");
+    assert_eq!(rows[0], "saved 3 days ago, 80 km, 31.2 MB, here");
+    assert!(rows[1].starts_with("saved 10 days ago, 80 km, 12.0 MB, "), "{shown:?}");
     assert!(rows[1].ends_with(" km away"), "{shown:?}");
     for line in [wording::AREAS_TITLE, "1 of 3", wording::AREAS_HINT] {
         assert!(shown.iter().any(|text| text == line), "{line} in {shown:?}");
@@ -2136,13 +2136,13 @@ fn screen_shows_kept_areas_whole_when_five_are_kept_at_widest() {
         let shown = page_texts(&ui);
         assert!(shown.iter().all(|text| !text.ends_with("...")), "{shown:?}");
         assert!(shown.iter().any(|text| *text == format!("{} of 5", i + 1)), "{shown:?}");
-        let rows = shown.iter().filter(|text| text.starts_with("kept ")).count();
+        let rows = shown.iter().filter(|text| text.starts_with("saved ")).count();
         assert!(rows >= 4, "{rows} rows: {shown:?}");
         ui.on_button(Buttons::DOWN, None);
     }
 }
 
-/// Kept areas, opened from a Keep page whose survey is not in yet, the areas not read either.
+/// Saved areas, opened from a Keep page whose survey is not in yet, the areas not read either.
 fn kept_areas_unread() -> UiState {
     let mut ui = panned();
     ui.on_input(Buttons::A, EventKind::Press, 0, None);
@@ -2216,7 +2216,7 @@ fn ui_state_removes_picked_area_when_a_is_pressed_twice_on_kept_areas() {
     let shown = page_texts(&ui);
     assert!(shown.iter().any(|text| text == wording::AREA_REMOVE_TITLE), "{shown:?}");
     assert!(shown.iter().any(|text| text == wording::AREA_REMOVE_HINT), "{shown:?}");
-    assert!(shown.join(" ").contains("kept 10 days ago"), "the pick: {shown:?}");
+    assert!(shown.join(" ").contains("saved 10 days ago"), "the pick: {shown:?}");
     assert_eq!(ui.on_button(Buttons::DOWN, None), Effect::None, "the pick holds while asking");
     assert_eq!(ui.on_button(Buttons::B, None), Effect::Redraw);
     assert!(!areas_of(&ui).confirming);

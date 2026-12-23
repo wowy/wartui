@@ -1694,7 +1694,8 @@ mod tests {
         assert_eq!(
             notice.map(|line| line.text).as_deref(),
             Some(
-                "staged device settings dropped and SD card not formatted: the device disconnected"
+                "unsaved device settings were discarded and SD card not formatted: the device \
+                 disconnected"
             )
         );
     }

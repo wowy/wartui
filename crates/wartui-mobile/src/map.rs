@@ -29,7 +29,7 @@
 //! automatic requests after a failure or a CANCEL. A front end reads the cells for its view with
 //! [`App::territory_cells`](crate::App::territory_cells), outside the task, so a long read never
 //! holds up an intent. A tap ([`MapIntent::Tap`]) is read on `app`'s job channel, and the model
-//! carries the selected cell, worded. KEEP FOR OFFLINE ([`MapIntent::KeepOffline`]) fetches the
+//! carries the selected cell, worded. SAVE FOR OFFLINE ([`MapIntent::KeepOffline`]) fetches the
 //! territories around `here` in the same slot, whatever the map shows, and the model carries its
 //! radii, progress, how it ended and what the phone holds. The model wants the phone's location
 //! while the box is on screen ([`MapIntent::KeepShown`]), since with no device `here` is the
@@ -145,7 +145,7 @@ pub enum MapIntent {
     /// The map is on screen, or not. The trail is read, and territories asked for, only while it
     /// is.
     Visible(bool),
-    /// The keep-for-offline box is on screen, or not. The core wants the phone's location while it
+    /// The save-for-offline box is on screen, or not. The core wants the phone's location while it
     /// is, so REFRESH has a position to center on.
     KeepShown(bool),
     /// Show the capture with this file name, or with `None` return to the live map: the running
@@ -160,10 +160,10 @@ pub enum MapIntent {
     CancelTerritories,
     /// The operator tapped the map here: select the held cell there, or clear the selection.
     Tap(MapPoint),
-    /// KEEP FOR OFFLINE: fetch the territories within this radius of the phone's position, `here`,
+    /// SAVE FOR OFFLINE: fetch the territories within this radius of the phone's position, `here`,
     /// whatever the map shows.
     KeepOffline(KeepRadius),
-    /// End KEEP FOR OFFLINE. What it stored stays.
+    /// End SAVE FOR OFFLINE. What it stored stays.
     CancelKeepOffline,
     /// The phone's switch for the streets on the map: sent at start and on each change. Off ends a
     /// streets keep.

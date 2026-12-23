@@ -171,7 +171,7 @@ pub enum Refusal {
     },
 }
 
-/// A session's task panicked, so its capture may not have closed out, or a
+/// A session's task panicked, so its capture may not have saved completely, or a
 /// [`Watch`](crate::watch::Watch)'s did.
 #[derive(Debug, thiserror::Error)]
 #[error("a session task panicked")]

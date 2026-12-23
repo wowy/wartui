@@ -763,7 +763,7 @@ async fn app_update_cancels_every_session_when_stopped_during_nodes_step() {
     let (stage, outcome) = ended(&app).await;
 
     assert_eq!(stage, Stage::Idle);
-    assert_eq!(outcome.line.text, "update stopped: each node keeps a firmware that runs");
+    assert_eq!(outcome.line.text, "update stopped: every node still has working firmware");
     assert!(!outcome.failed.is_empty(), "{outcome:?}");
     for line in &outcome.failed {
         assert!(line.text.ends_with("  stopped"), "{outcome:?}");

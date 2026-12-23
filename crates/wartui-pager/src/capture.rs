@@ -193,7 +193,7 @@ pub struct Summary {
     pub dropped: u64,
     /// Ports still held after the stop.
     pub held: Vec<String>,
-    /// Whether a session task panicked, so the capture may not have closed out.
+    /// Whether a session task panicked, so the capture may not have saved completely.
     pub failed: bool,
     /// What may not have been given back, as the operator reads it.
     pub left: Option<String>,
