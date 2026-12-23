@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import racing.deadbear.wartui.platform.broadcasts
 import racing.deadbear.wartui.platform.location.locationServices
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -30,9 +31,9 @@ import java.util.concurrent.atomic.AtomicLong
  * It takes legacy advertisements alone, Android's default.
  *
  * Bluetooth can go off, or a grant be revoked, between the pump's check and any call here. The
- * platform then has no scanner or throws, and each reads as a scan that failed or a device not
- * bonded, so the lint for an unchecked permission is off. No address, no name and no exception's
- * message reaches the log.
+ * platform then has no scanner or throws, and each reads as a scan that failed or as bonded devices
+ * that cannot be read, so the lint for an unchecked permission is off. No address, no name and no
+ * exception's message reaches the log.
  */
 @SuppressLint("MissingPermission")
 class AndroidBluetoothScanner(
@@ -41,6 +42,9 @@ class AndroidBluetoothScanner(
     private val adapter: BluetoothAdapter? = context.getSystemService(BluetoothManager::class.java)?.adapter
 
     private val lost = AtomicLong()
+
+    /** Whether the last read of the bonded devices failed, so a run of failures logs one line. */
+    private val bondedUnread = AtomicBoolean()
 
     override val hasBluetooth: Boolean =
         adapter != null && context.packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE)
@@ -56,13 +60,25 @@ class AndroidBluetoothScanner(
 
     override fun locationEnabled(): Flow<Boolean> = context.locationServices()
 
-    override fun bonded(): Set<String> =
+    override fun bonded(): Set<String>? =
         try {
-            adapter?.bondedDevices.orEmpty().mapTo(HashSet()) { it.address.uppercase() }
+            val devices = adapter?.bondedDevices?.mapTo(HashSet()) { it.address.uppercase() }
+            // Android gives an empty set while Bluetooth is not on, whatever is bonded.
+            if (devices == null || (devices.isEmpty() && !isOn())) {
+                bondedNotRead("Bluetooth is off or gave none")
+            } else {
+                bondedUnread.set(false)
+                devices
+            }
         } catch (e: SecurityException) {
-            Log.w(TAG, "the bonded devices were refused (${e::class.simpleName})")
-            emptySet()
+            bondedNotRead("${e::class.simpleName}")
         }
+
+    /** Null, for [bonded] to give. The pump asks four times a second, so only the first is logged. */
+    private fun bondedNotRead(why: String): Set<String>? {
+        if (!bondedUnread.getAndSet(true)) Log.w(TAG, "the bonded devices could not be read ($why)")
+        return null
+    }
 
     override fun scan(mode: BluetoothScanMode): Flow<BluetoothScanEvent> =
         callbackFlow {

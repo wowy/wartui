@@ -30,9 +30,10 @@ interface BluetoothScanner {
 
     /**
      * The addresses of the devices bonded to the phone, in upper case. Android can report one by
-     * its permanent address, which names the operator's own device, so none is ever recorded.
+     * its permanent address, which names the operator's own device, so none is ever recorded. Null
+     * when they cannot be read, which is not the same as none.
      */
-    fun bonded(): Set<String>
+    fun bonded(): Set<String>?
 
     /**
      * What a scan in [mode] hears. Collecting it starts the scan, and cancelling the collection

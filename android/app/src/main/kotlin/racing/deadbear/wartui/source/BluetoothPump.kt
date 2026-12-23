@@ -39,8 +39,11 @@ data class BluetoothPacing(
      * link's own search for the device takes up to 4 of them.
      */
     val startsApart: Duration = 30.seconds,
-    /** How long the planned restart's scan may hear nothing and still read running. */
-    val restartQuiet: Duration = 30.seconds,
+    /**
+     * How long the phone may hear nothing and still read running, within one scan or across a
+     * planned restart. The engine gives the nodes Bluetooth back after 60 s of waiting.
+     */
+    val quietLimit: Duration = 30.seconds,
     /** A busy room sends over a hundred results a second, and each push crosses the binding. */
     val pushEvery: Duration = 250.milliseconds,
     val benchEvery: Duration = 10.seconds,
@@ -56,15 +59,20 @@ data class BluetoothPacing(
  * **State.** Running takes Bluetooth from the nodes, so it is reported only once a scan has heard
  * something. Without precise location or location services Android starts a scan that hears
  * nothing, and says nothing of it. Until a first result the source reads waiting, as it does
- * while a start is held back. The planned restart stays running through its gap, unless its scan
- * hears nothing for [BluetoothPacing.restartQuiet]. Each change is reported at once, and the
- * state again every [BluetoothPacing.reportEvery], or the runtime takes the source as silent.
+ * while a start is held back. Android can also stop giving a scan results without ending it, so
+ * the source reads waiting again once nothing has been heard for [BluetoothPacing.quietLimit], and
+ * running at the next advertisement. The planned restart stays running through its gap. Each
+ * change is reported at once, and the state again every [BluetoothPacing.reportEvery], or the
+ * runtime takes the source as silent.
  *
  * **Starts.** The last start is the pump's, not a capture's, so [BluetoothPacing.startsApart]
  * holds from one capture to the next and across Bluetooth switched off and on.
  *
  * **What is pushed.** Every advertisement but a bonded device's, which counts as heard: the scan
- * works, and the device is the operator's own. The engine deduplicates the rest.
+ * works, and the device is the operator's own. The bonded devices are read again for each batch, so
+ * one paired during a scan is left out from the next batch on. While they cannot be read, nothing
+ * is pushed and nothing counts as heard, so the nodes take Bluetooth back. The engine deduplicates
+ * the rest.
  *
  * [bench] carries counts and milliseconds alone: never an address, a name or a place.
  */
@@ -116,6 +124,9 @@ class BluetoothPump(
 
         private var window = Window(elapsedNowMicros(), scanner.dropped())
 
+        /** When an advertisement was last heard, in this scan or one before it. */
+        private var lastHeard = elapsedNowMicros()
+
         suspend fun run(): Unit =
             coroutineScope {
                 launch { state.collectLatest { sink.holdReporting(it, pacing.reportEvery) } }
@@ -148,24 +159,24 @@ class BluetoothPump(
                 lastStart = started
                 window.starts++
                 if (state.value != SourceReport.RUNNING) state.value = SourceReport.WAITING
-                val bonded = scanner.bonded()
                 // The scan's own bounded buffer, read here alone. This scope ends only once the
                 // scan has stopped, so the next never starts beside it.
                 val events = scanner.scan(pacing.mode).produceIn(this)
-                var heard = false
                 var end: ScanEnd? = null
                 try {
                     while (end == null) {
                         delay(pacing.pushEvery)
                         val batch = drain(events)
-                        if (batch.adverts.isNotEmpty()) {
-                            heard = true
-                            taken(batch.adverts, bonded)
+                        val heard = batch.adverts.isNotEmpty() && taken(batch.adverts)
+                        val now = elapsedNowMicros()
+                        if (heard) {
+                            lastHeard = now
                             state.value = SourceReport.RUNNING
+                        } else if ((now - lastHeard).microseconds >= pacing.quietLimit) {
+                            state.value = SourceReport.WAITING
                         }
-                        val ran = (elapsedNowMicros() - started).microseconds
-                        if (!heard && ran >= pacing.restartQuiet) state.value = SourceReport.WAITING
                         benchWhenDue()
+                        val ran = (now - started).microseconds
                         end = batch.end ?: ScanEnd.Due.takeIf { ran >= pacing.restartEvery }
                     }
                 } finally {
@@ -174,15 +185,19 @@ class BluetoothPump(
                 end
             }
 
-        private fun taken(
-            adverts: List<PlatformAdvert>,
-            bonded: Set<String>,
-        ) {
+        /** Push all but the bonded devices. False, with nothing pushed, when those cannot be read. */
+        private fun taken(adverts: List<PlatformAdvert>): Boolean {
+            val bonded = scanner.bonded()
             val now = elapsedNowMicros()
+            if (bonded == null) {
+                window.add(adverts, pushed = 0, bonded = 0, NO_TALLY, now)
+                return false
+            }
             val wall = wallNow()
             val others = adverts.filterNot { it.address.uppercase() in bonded }
             val tally = if (others.isEmpty()) NO_TALLY else sink.push(others.map { it.toResult(wall, now) })
-            window.add(adverts, pushed = others.size, tally, now)
+            window.add(adverts, pushed = others.size, bonded = adverts.size - others.size, tally, now)
+            return true
         }
 
         private fun benchWhenDue() {
@@ -229,7 +244,8 @@ private fun drain(events: ReceiveChannel<BluetoothScanEvent>): Batch {
 
 /**
  * What one bench line covers, from [since]. It holds addresses only to count them, and the next
- * line starts another.
+ * line starts another. Its results are the pushed, the bonded, and those left out because the
+ * bonded devices could not be read.
  */
 private class Window(
     val since: Long,
@@ -240,11 +256,13 @@ private class Window(
     private val advertisers = HashSet<String>()
     private val agesMs = ArrayList<Double>()
     private var pushed = 0
+    private var bonded = 0
     private var tally = NO_TALLY
 
     fun add(
         adverts: List<PlatformAdvert>,
         pushed: Int,
+        bonded: Int,
         of: SourceTally,
         now: Long,
     ) {
@@ -253,6 +271,7 @@ private class Window(
             agesMs += (now - it.timestampMicros) / MICROS_PER_MS.toDouble()
         }
         this.pushed += pushed
+        this.bonded += bonded
         tally =
             SourceTally(
                 taken = tally.taken + of.taken,
@@ -271,7 +290,7 @@ private class Window(
         return "bt span_ms=${(now - since) / MICROS_PER_MS} results=${ages.size} advertisers=${advertisers.size}" +
             " age_p50=${ms(ages.quantile(0.5))} age_p95=${ms(ages.quantile(0.95))} age_max=${ms(ages.lastOrNull())}" +
             " pushed=$pushed taken=${tally.taken} stale=${tally.stale} full=${tally.full} invalid=${tally.invalid}" +
-            " bonded=${ages.size - pushed} dropped=${dropped - droppedBefore} starts=$starts mode=${mode.key}"
+            " bonded=$bonded dropped=${dropped - droppedBefore} starts=$starts mode=${mode.key}"
     }
 }
 
