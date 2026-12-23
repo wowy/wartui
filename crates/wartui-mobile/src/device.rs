@@ -189,7 +189,8 @@ pub struct ConnectModel {
     pub searching: bool,
     /// A survey has finished since the app started.
     pub searched: bool,
-    /// The devices the last survey heard, by key.
+    /// The devices the last survey found, by key: heard, or listed by the phone. Beside a location
+    /// `problem` they are only listed, and may not be near.
     pub nearby: Vec<NearbyBridge>,
     /// The connect's steps, newest last: `connecting to 96:C4`.
     pub progress: Vec<TextLine>,
@@ -214,7 +215,7 @@ impl ConnectModel {
     }
 }
 
-/// A device a survey heard.
+/// A device a survey found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NearbyBridge {
     /// What the picker shows: `wartui 96:C4`.

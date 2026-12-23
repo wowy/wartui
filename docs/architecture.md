@@ -181,7 +181,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   band and reads its channel from its frequency with `wartui_core::source::channel`. The second
   checks each address and signal, and runs only in a capture started with Bluetooth, whose
   Bluetooth it then has in place of the fleet), `device` (the Device tab's
-  model: finding and connecting a device, one problem named by its cause with a remedy, the
+  model: finding and connecting a device, one problem named by its cause with a remedy, which
+  stands beside the devices the phone lists when a survey's scan wanted location, the
   device, node and receiver cards, and UPDATE's offer, progress and outcome, built purely), `captures` (the Captures tab's cards, what each
   locks and why, and an upload's model worded from the batch's stage), `scan_budget` (the phone's
   radio held to four scan starts per 30 s, through `pipe::Radio::scan_slot`), `link`
@@ -392,7 +393,9 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   scans through `BluetoothScanner` (`AndroidBluetoothScanner`) while the core's `BluetoothFeed`
   reads scanning: it reports running only once a scan has heard something, so the
   operator sees a scan that hears nothing, starts at most one scan in 30 s, restarts each after 4 minutes, before
-  Android slows it, and pushes in batches, never a device bonded to the phone. `platform/map` owns
+  Android slows it, and pushes in batches, never a device bonded to the phone. `CaptureBluetooth`
+  keeps, from the START tap, whether the capture takes its Bluetooth from the phone, so the Scan tab
+  can offer ALLOW BLUETOOTH whatever the switch says since. `platform/map` owns
   MapLibre's tile database, every call to it
   behind `OfflineRegions` (`MapLibreOfflineRegions`), so its rules run in JVM tests. `KeptStreets`
   is its one owner, so a keep's download and a clear never overlap. It holds the saved streets,

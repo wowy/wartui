@@ -180,12 +180,19 @@
 //! subscription or a write, is the link's and stays [`DisconnectCause::Other`].
 //!
 //! **A location problem stays the one reported.** While the OS refuses scans for want of
-//! location, every other try is a connect straight to the remembered bridge, and one that is off
-//! fails it. Reported in turn, the two would swap on the screen every few seconds, and only the
-//! location has a remedy that lets the search work. So once a scan has reported it, a direct
-//! connect that fails reports it again, paces the next try as it does, and logs its own failure at
-//! debug. That hides whatever ended the direct connect, a stale bond among them, until a scan
-//! runs and its try's own end replaces it.
+//! location, every other try is a connect straight to the remembered bridge. Reported in turn, the
+//! two failures would swap on the screen every few seconds, so one of them stands ([`Course`]):
+//!
+//! - A direct connect that failed plainly gives the operator nothing to act on but range and power
+//!   ([`yields_to_location`]), so the location problem stands: its remedy lets the search work.
+//! - A direct connect that ended on a cause with a remedy of its own, such as a stale bond, a
+//!   refusal or Bluetooth off, stands over the location failures of the scans between: it is why
+//!   the bridge this host knows cannot be reached, and allowing location would not fix it.
+//!
+//! What stands is set again by each direct connect's end, and nothing does once a scan works or
+//! fails another way, or a connection announces a bridge. Each try is still paced by its own end,
+//! and logged by it: the scans' location failure is one warning while it lasts, whichever stands,
+//! and a direct connect's is one until it ends another way.
 //!
 //! Each cause is retried as [`DisconnectCause::Other`] is, since the operator's remedy needs no
 //! restart, and the unbonded-drop timing reclassifies only an `Other`. [`DisconnectCause::NoBond`]
@@ -227,7 +234,9 @@
 //! AGAIN waits behind them. At the refusal's pace they make at most two starts in any 30 s. The
 //! ceiling still lands a retry inside the window a power-cycle opens, so the bridge pairs with no
 //! TRY AGAIN. Any other end goes back to the ordinary wait, from its start, and a connection that
-//! announced a bridge starts both over.
+//! announced a bridge starts both over. A scan that wants location waits the ordinary delay too,
+//! but ends no run of refusals: it never reached the bridge, and between two direct connects the
+//! bridge refused it would start their doubling over each time.
 //!
 //! **Closing.** Once the handle is gone the connection unsubscribes from Up and disconnects, and a
 //! scan, a connect, a service discovery, the subscription or a write under way stops, so the
@@ -241,8 +250,9 @@
 //! (`wartui_app::ops`), which pairs through a [`Pairer`](crate::pairer::Pairer).
 //! [`survey`] is a listen alone, for a phone's picker: every bridge heard or listed, none chosen.
 //! It fails with the radio's own error rather than a [`TransportError`], so a phone names the
-//! remedy by its kind and keeps its words for the log. Where the scan wants location, it gives
-//! the bridges the OS lists, which a phone can still connect to, and fails only with none.
+//! remedy by its kind and keeps its words for the log. Where the scan wants location and the OS
+//! lists bridges, which a phone can still connect to, it gives both ([`Survey`]): the bridges
+//! alone would read as a search that worked.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -968,30 +978,35 @@ struct Course {
     /// A connection straight to the remembered address failed, so every later try scans, until a
     /// scan fails for want of location.
     direct_failed: bool,
-    /// The location problem the last scan failed with, its line and cause, which a direct connect
-    /// that fails reports in place of its own (§ "A location problem stays the one reported").
-    location: Option<(String, DisconnectCause)>,
+    /// The location problem the last scan failed with.
+    location: Option<Told>,
+    /// How the last connect straight to the remembered address ended, when that has a remedy of
+    /// its own. It stands over `location` (§ "A location problem stays the one reported").
+    unreached: Option<Told>,
     /// A settled try timed out on macOS, so every later try scans for the settled bridge, and
     /// waits on the OS's pairing, until the bridge answers with a `Ready` (§ "A bond only this
     /// host holds is a timeout on macOS").
     scan_settled: bool,
 }
 
+/// What the operator is told of a link down: its line and cause.
+type Told = (String, DisconnectCause);
+
 impl Course {
     /// Take an unsettled search that ended the try as `end`. One that wants location sends the
     /// next try straight to the remembered address again, since no scan can find it.
     fn missed(&mut self, end: &End) {
-        self.location = match end {
+        match end {
             End::Over {
                 reason,
                 cause: cause @ (DisconnectCause::LocationRefused | DisconnectCause::LocationOff),
                 ..
             } => {
                 self.direct_failed = false;
-                Some((reason.clone(), *cause))
+                self.location = Some((reason.clone(), *cause));
             }
-            End::Over { .. } | End::HandleDropped => None,
-        };
+            End::Over { .. } | End::HandleDropped => self.nothing_stands(),
+        }
     }
 
     /// Take the peer an unsettled search gave. One a scan found shows that scans work.
@@ -999,8 +1014,54 @@ impl Course {
         if found.direct {
             self.direct_failed = true;
         } else {
-            self.location = None;
+            self.nothing_stands();
         }
+    }
+
+    /// Take the `end` of a connect straight to the remembered address.
+    fn direct_ended(&mut self, end: &End) {
+        self.unreached = match end {
+            End::Over { reason, cause, .. } if !yields_to_location(*cause) => {
+                Some((reason.clone(), *cause))
+            }
+            End::Over { .. } | End::HandleDropped => None,
+        };
+    }
+
+    /// No earlier try's end is reported in place of a later one's.
+    fn nothing_stands(&mut self) {
+        self.location = None;
+        self.unreached = None;
+    }
+
+    /// What the operator is told after a try that ended as `ended`: the problem that stands, or
+    /// that end.
+    fn told(&self, ended: Told) -> Told {
+        self.unreached.clone().or_else(|| self.location.clone()).unwrap_or(ended)
+    }
+}
+
+/// Whether a direct connect that ended with `cause` leaves the location problem the one reported:
+/// it names nothing the operator can fix but the bridge's power and range, or is that problem
+/// itself. Every other cause names what keeps the bridge from this host, in its own line on each
+/// front end.
+const fn yields_to_location(cause: DisconnectCause) -> bool {
+    match cause {
+        DisconnectCause::Other
+        | DisconnectCause::LocationRefused
+        | DisconnectCause::LocationOff => true,
+        DisconnectCause::RadioFailed
+        | DisconnectCause::UsbTookBridge
+        | DisconnectCause::AwaitingPairing
+        | DisconnectCause::AwaitingReady
+        | DisconnectCause::NotBonded
+        | DisconnectCause::MaybeNotBonded
+        | DisconnectCause::RadioOff
+        | DisconnectCause::NotAuthorized
+        | DisconnectCause::StaleBond
+        | DisconnectCause::NoBond
+        | DisconnectCause::NotAdvertising
+        | DisconnectCause::SeveralAdvertising => false,
     }
 }
 
@@ -1018,9 +1079,10 @@ fn transport_error(error: RadioError) -> TransportError {
 struct Backoff {
     /// The first ordinary wait: the transport's `reconnect_delay`.
     first: Duration,
-    /// The next ordinary wait.
+    /// The next ordinary wait, from `first` again after a refusal.
     ordinary: Duration,
-    /// The last wait after a refused try, while refusals repeat.
+    /// The last wait after a refused try, while refusals repeat with nothing between them but
+    /// scans that wanted location.
     refused: Option<Duration>,
 }
 
@@ -1037,7 +1099,8 @@ impl Backoff {
 
     /// The wait after a try that ended unannounced with `cause`. Refusals wait from
     /// [`REFUSED_RETRY_FIRST`], doubling to [`REFUSED_RETRY_MAX`]. Any other end waits the
-    /// ordinary delay, doubling to [`MAX_RETRY_DELAY`], from `first` again after a refusal.
+    /// ordinary delay, doubling to [`MAX_RETRY_DELAY`], from `first` again after a refusal, and
+    /// ends the refusals' doubling unless it wanted location (§ "Reconnecting").
     fn after(&mut self, cause: DisconnectCause) -> Duration {
         match cause {
             DisconnectCause::NotBonded | DisconnectCause::MaybeNotBonded => {
@@ -1045,8 +1108,10 @@ impl Backoff {
                     .refused
                     .map_or(REFUSED_RETRY_FIRST, |last| (last * 2).min(REFUSED_RETRY_MAX));
                 self.refused = Some(wait);
+                self.ordinary = self.first;
                 wait
             }
+            DisconnectCause::LocationRefused | DisconnectCause::LocationOff => self.ordinary(),
             DisconnectCause::Other
             | DisconnectCause::RadioFailed
             | DisconnectCause::UsbTookBridge
@@ -1054,20 +1119,21 @@ impl Backoff {
             | DisconnectCause::AwaitingReady
             | DisconnectCause::RadioOff
             | DisconnectCause::NotAuthorized
-            | DisconnectCause::LocationRefused
-            | DisconnectCause::LocationOff
             | DisconnectCause::StaleBond
             | DisconnectCause::NoBond
             | DisconnectCause::NotAdvertising
             | DisconnectCause::SeveralAdvertising => {
-                if self.refused.take().is_some() {
-                    self.ordinary = self.first;
-                }
-                let wait = self.ordinary;
-                self.ordinary = (wait * 2).min(MAX_RETRY_DELAY);
-                wait
+                self.refused = None;
+                self.ordinary()
             }
         }
+    }
+
+    /// The ordinary wait due, doubling the next.
+    fn ordinary(&mut self) -> Duration {
+        let wait = self.ordinary;
+        self.ordinary = (wait * 2).min(MAX_RETRY_DELAY);
+        wait
     }
 }
 
@@ -1077,7 +1143,9 @@ async fn supervise(transport: BleTransport, mut plumbing: LinkPlumbing) {
     let mut backoff = Backoff::new(transport.reconnect_delay);
     let mut course = Course::default();
     loop {
-        let unreported = previous.is_none();
+        // The location problem before this try, to log one that lasts once.
+        let stood = course.location.clone();
+        let unreported = previous.is_none() && stood.is_none();
         let end = attempt(&transport, &mut plumbing, &mut course, unreported);
         let (reason, cause, said) = match end.await {
             End::HandleDropped => return,
@@ -1103,7 +1171,7 @@ async fn supervise(transport: BleTransport, mut plumbing: LinkPlumbing) {
                     "Bluetooth link down"
                 );
                 previous = LastDown::default();
-                course.location = None;
+                course.nothing_stands();
                 let wait = backoff.reset();
                 let down = LinkEvent::Disconnected { reason, cause };
                 if plumbing.events.send(down).await.is_err() {
@@ -1117,10 +1185,14 @@ async fn supervise(transport: BleTransport, mut plumbing: LinkPlumbing) {
             End::Over { reason, cause, announced: false, said } => (reason, cause, said),
         };
         let said = said.as_deref();
-        // What the operator is told: this try's end, or the location problem it leaves standing.
-        let (told, told_cause) = course.location.clone().unwrap_or_else(|| (reason.clone(), cause));
-        let wait = backoff.after(told_cause);
-        if told_cause != cause || previous.repeats(&reason, said) {
+        let wait = backoff.after(cause);
+        // The location failures are told apart from the direct connects' between them, each of
+        // which would otherwise read as new after the other.
+        let repeated = match &course.location {
+            Some((_, wanted)) if *wanted == cause => stood == course.location,
+            _ => previous.repeats(&reason, said),
+        };
+        if repeated {
             tracing::debug!(reason = %reason, cause = ?cause, said, "Bluetooth link still down");
         } else {
             tracing::warn!(
@@ -1131,7 +1203,8 @@ async fn supervise(transport: BleTransport, mut plumbing: LinkPlumbing) {
                 "Bluetooth link down"
             );
         }
-        let down = LinkEvent::Disconnected { reason: told, cause: told_cause };
+        let (reason, cause) = course.told((reason, cause));
+        let down = LinkEvent::Disconnected { reason, cause };
         if plumbing.events.send(down).await.is_err() {
             return;
         }
@@ -1150,10 +1223,11 @@ async fn wait_unless_closed(plumbing: &LinkPlumbing, delay: Duration) -> bool {
 }
 
 /// One try: the peer, then the connection. A try that connects straight to the remembered
-/// address sets `direct_failed`. A scan that fails for want of location clears it
-/// ([`Course::missed`]), and a connection that announces a bridge makes it moot, since it settles
-/// the run. A settled try reconnects to the settled peer without a scan, unless
-/// `scan_settled` sends it through a scan for the settled bridge.
+/// address sets `direct_failed`, and its end may stand over the scans' ([`Course::direct_ended`]).
+/// A scan that fails for want of location clears `direct_failed` ([`Course::missed`]), and a
+/// connection that announces a bridge makes it moot, since it settles the run. A settled try
+/// reconnects to the settled peer without a scan, unless `scan_settled` sends it through a scan
+/// for the settled bridge.
 async fn attempt(
     transport: &BleTransport,
     plumbing: &mut LinkPlumbing,
@@ -1186,7 +1260,12 @@ async fn attempt(
             }
         }
     };
-    connect(transport, plumbing, course, unreported, found).await
+    let direct = found.direct;
+    let end = connect(transport, plumbing, course, unreported, found).await;
+    if direct {
+        course.direct_ended(&end);
+    }
+    end
 }
 
 /// Wait for `search` unless the handle goes first, which stops the scan it may have started. A
@@ -1389,20 +1468,32 @@ async fn timed<T>(
     })
 }
 
+/// What a [`survey`] found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Survey {
+    /// Every bridge heard or listed, sorted by octets.
+    pub found: Vec<Sighting>,
+    /// Why nothing was heard: the scan wanted location ([`RadioErrorKind::wants_location`]), so
+    /// `found` is what the OS lists alone, and none of it is known to be near.
+    pub unheard: Option<RadioError>,
+}
+
 /// Listen through `radio` for `listen_for` and list every bridge heard or listed, for a picker:
 /// the latest sighting of each peer the scan heard, then each the OS lists that it did not,
-/// sorted by octets. It takes no spec and chooses nothing. Where the scan wants location
-/// ([`RadioErrorKind::wants_location`]), it gives what the OS lists alone.
+/// sorted by octets. It takes no spec and chooses nothing. Where the scan wants location, it gives
+/// what the OS lists beside that failure ([`Survey::unheard`]).
 ///
 /// # Errors
 /// The radio's own failure, its kind kept, so a phone names the remedy: the scan's start or the
 /// OS's listing, or either not answering within [`SCAN_START_WITHIN`] or [`LIST_WITHIN`], or an
 /// adapter that stops reporting. A scan that wants location fails so only when the OS lists no
 /// bridge or its listing fails too. The scan is stopped on every way out.
-pub async fn survey(radio: &dyn Radio, listen_for: Duration) -> Result<Vec<Sighting>, RadioError> {
+pub async fn survey(radio: &dyn Radio, listen_for: Duration) -> Result<Survey, RadioError> {
     radio.scan_slot().await;
     let surveyed = match timed(SCAN_START_WITHIN, radio.scan(), "did not start a scan").await {
-        Ok(sightings) => gather(radio, sightings, listen_for).await,
+        Ok(sightings) => {
+            gather(radio, sightings, listen_for).await.map(|found| Survey { found, unheard: None })
+        }
         Err(error) if error.kind.wants_location() => listed_alone(radio, error).await,
         Err(error) => Err(error),
     };
@@ -1437,18 +1528,11 @@ async fn gather(
     with_listed(radio, heard).await
 }
 
-/// [`survey`]'s answer where the scan failed as `refused`, for want of location: what the OS lists,
-/// or `refused` when that is nothing.
-async fn listed_alone(radio: &dyn Radio, refused: RadioError) -> Result<Vec<Sighting>, RadioError> {
+/// [`survey`]'s answer where the scan failed as `refused`, for want of location: what the OS lists
+/// beside `refused`, or `refused` alone when that is nothing.
+async fn listed_alone(radio: &dyn Radio, refused: RadioError) -> Result<Survey, RadioError> {
     match with_listed(radio, Vec::new()).await {
-        Ok(listed) if !listed.is_empty() => {
-            tracing::info!(
-                kind = ?refused.kind,
-                said = %refused.text,
-                "no Bluetooth scan without location; giving the devices the OS lists"
-            );
-            Ok(listed)
-        }
+        Ok(found) if !found.is_empty() => Ok(Survey { found, unheard: Some(refused) }),
         Ok(_) => Err(refused),
         Err(error) => {
             tracing::warn!(kind = ?error.kind, said = %error.text, "the OS's listing failed");

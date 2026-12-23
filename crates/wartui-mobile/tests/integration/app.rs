@@ -3,6 +3,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
 use jiff::Timestamp;
@@ -27,7 +28,7 @@ use wartui_mobile::{
 };
 
 use crate::common::forgetting::Forgetting;
-use crate::common::{Quiet, WAIT, captures, deps, fleet, on, relayed, unstopped, until};
+use crate::common::{Quiet, Unlocated, WAIT, captures, deps, fleet, on, relayed, unstopped, until};
 
 fn simulate(nodes: u8) -> Intent {
     Intent::Device(DeviceIntent::Simulate { nodes })
@@ -575,6 +576,66 @@ async fn app_names_none_heard_when_find_devices_hears_no_device() {
     let problem = model.device.connect.problem.expect("a problem");
     assert_eq!(problem.line.text, wording::NONE_ADVERTISING);
     app.shutdown().await;
+}
+
+/// The model once `ask`'s survey ends, on a phone whose scan wants location as `kind` and that
+/// lists devices ending in `listed`, and the connects the phone was then asked for.
+async fn surveyed_unlocated(
+    kind: RadioErrorKind,
+    listed: &[[u8; 2]],
+    ask: DeviceIntent,
+) -> (AppModel, usize) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let radio =
+        Arc::new(Unlocated { kind, listed: listed.to_vec(), connects: AtomicUsize::new(0) });
+    let app = App::start(Deps { radio: Some(radio.clone()), ..deps(dir.path(), None) });
+    app.send(Intent::Device(ask)).expect("the app takes it");
+    until(&app, |model| model.device.connect.searched).await;
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    let model = app.model().value;
+    app.shutdown().await;
+    (model, radio.connects.load(Ordering::Relaxed))
+}
+
+/// Each kind a scan that wants location fails as, with its line and remedy.
+const WANT_LOCATION: [(RadioErrorKind, &str, Remedy); 2] = [
+    (
+        RadioErrorKind::LocationRefused,
+        wording::SEARCH_NEEDS_PRECISE_LOCATION,
+        Remedy::GrantLocation,
+    ),
+    (RadioErrorKind::LocationOff, wording::SEARCH_NEEDS_LOCATION_ON, Remedy::TurnLocationOn),
+];
+
+#[tokio::test(start_paused = true)]
+async fn app_shows_known_devices_and_location_problem_when_find_devices_wants_location() {
+    for (kind, line, remedy) in WANT_LOCATION {
+        // With none known, the problem alone.
+        for listed in [vec![[0x02, 0xAA], [0x02, 0xBB]], vec![[0x02, 0xAA]], vec![]] {
+            let (model, connects) =
+                surveyed_unlocated(kind, &listed, DeviceIntent::FindBridges).await;
+            let connect = model.device.connect;
+            let keys: Vec<&str> = connect.nearby.iter().map(|device| device.key.as_str()).collect();
+            assert_eq!(keys, ["02:AA", "02:BB"][..listed.len()], "{kind:?}");
+            let problem = connect.problem.expect("a problem");
+            assert_eq!((problem.line.text.as_str(), problem.remedy), (line, remedy));
+            assert_eq!((problem.bridge, problem.over), (None, None), "{kind:?}");
+            assert_eq!((model.stage, connects), (Stage::NoBridge, 0), "{kind:?}");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_connects_no_listed_device_when_connects_survey_wants_location() {
+    // The phone knows one device and heard none, so it may be anywhere.
+    for (kind, _, remedy) in WANT_LOCATION {
+        let ask = DeviceIntent::Connect { bridge: None };
+        let (model, connects) = surveyed_unlocated(kind, &[[0x02, 0xAA]], ask).await;
+        assert_eq!((model.stage, connects), (Stage::NoBridge, 0), "{kind:?}");
+        assert_eq!(model.device.connect.nearby.len(), 1, "{kind:?}");
+        assert!(model.device.connect.progress.is_empty(), "{kind:?}");
+        assert_eq!(model.device.connect.problem.expect("a problem").remedy, remedy);
+    }
 }
 
 #[tokio::test(start_paused = true)]

@@ -9,6 +9,7 @@ pub mod territory;
 pub mod usb;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -23,7 +24,9 @@ use wartui_app::settings::{ApiKeys, Config, SecretStore, Settings, SettingsStore
 use wartui_app::update::release::Releases;
 use wartui_app::upload::Endpoints;
 use wartui_app::upload::testing::{EPOCH_MS, dated_capture, sighting};
-use wartui_bridge::pipe::{Connected, Radio, RadioError, RadioTraits, Recalled, Sighting};
+use wartui_bridge::pipe::{
+    Connected, Radio, RadioError, RadioErrorKind, RadioTraits, Recalled, Sighting,
+};
 use wartui_bridge::remember::BridgeMemory;
 use wartui_bridge::sim::{SimConfig, SimTransport};
 use wartui_bridge::{DisconnectCause, LinkEvent, LinkHandle, link_pair};
@@ -116,6 +119,57 @@ impl Radio for Quiet {
         _peer: &'a str,
         _may_pair: bool,
     ) -> BoxFuture<'a, Result<Connected, RadioError>> {
+        Box::pin(std::future::pending())
+    }
+
+    fn abandon<'a>(&'a self, _peer: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
+}
+
+/// A radio whose scans want location, failing as `kind`, and that lists devices ending in
+/// `listed`. It counts the connects asked of it, which never complete.
+#[derive(Debug)]
+pub struct Unlocated {
+    pub kind: RadioErrorKind,
+    pub listed: Vec<[u8; 2]>,
+    pub connects: AtomicUsize,
+}
+
+impl Radio for Unlocated {
+    fn traits(&self) -> RadioTraits {
+        Quiet.traits()
+    }
+
+    fn recall<'a>(&'a self, _key: &'a str) -> BoxFuture<'a, Result<Option<Recalled>, RadioError>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn scan(&self) -> BoxFuture<'_, Result<BoxStream<'static, Sighting>, RadioError>> {
+        Box::pin(async { Err(RadioError::new(self.kind, "GATT status 257")) })
+    }
+
+    fn stop_scan(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+
+    fn known(&self) -> BoxFuture<'_, Result<Vec<Sighting>, RadioError>> {
+        let sighting = |octets: &[u8; 2]| Sighting {
+            peer: format!("peer-{:02x}{:02x}", octets[0], octets[1]),
+            octets: *octets,
+            name: None,
+            live: false,
+        };
+        let known = self.listed.iter().map(sighting).collect();
+        Box::pin(async { Ok(known) })
+    }
+
+    fn connect<'a>(
+        &'a self,
+        _peer: &'a str,
+        _may_pair: bool,
+    ) -> BoxFuture<'a, Result<Connected, RadioError>> {
+        self.connects.fetch_add(1, Ordering::Relaxed);
         Box::pin(std::future::pending())
     }
 

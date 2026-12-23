@@ -80,7 +80,10 @@
 //! ends at its first news (`link`'s `//!`) and sets it from that: a notice, or a failure. A round
 //! that ends naming nothing sets it only when none is held, so a named cause is not lost to a
 //! round that ran out while the transport waited to retry. A survey sets it from how it failed,
-//! or when it heard no device, whether or not it was to connect one. `FindBridges`, `Connect`,
+//! or when it heard no device, whether or not it was to connect one. One whose scan wanted
+//! location sets that problem though the picker is filled with the devices the phone lists: the
+//! list alone would read as a search that worked, and since nothing heard those devices, a survey
+//! to connect connects none of them. `FindBridges`, `Connect`,
 //! `ConnectUsb`, the launch's connect and the device's announcement clear it.
 //!
 //! **A phone that forgot the device is told so on the no-device screen.** The transport ends,
@@ -211,8 +214,8 @@ use wartui_app::upload::batch::{self, Batch, PrepareJob, Reported, SendJob};
 use wartui_app::upload::{self, Endpoints};
 use wartui_app::view::{Fault, LinkFault, LinkFaultKind, PairingShown, View};
 use wartui_app::watch::Watch;
-use wartui_bridge::ble;
-use wartui_bridge::pipe::{Ports, Radio, RadioError, Sighting};
+use wartui_bridge::ble::{self, Survey};
+use wartui_bridge::pipe::{Ports, Radio, RadioError};
 use wartui_bridge::{BridgeCore, BridgeInfo, DisconnectCause, LinkHandle};
 use wartui_core::engine::{Command, Snapshot};
 use wartui_core::feed::FixFeed;
@@ -629,7 +632,7 @@ enum Held {
     #[default]
     Nothing,
     /// A survey, with no link open. `connect_one`: connect the only device it hears.
-    Surveying { task: JoinHandle<Result<Vec<Sighting>, RadioError>>, connect_one: bool },
+    Surveying { task: JoinHandle<Result<Survey, RadioError>>, connect_one: bool },
     /// A link, waiting for the bridge, and the wait's notices as they come.
     Opening { link: LinkHandle, notices: Vec<ReadyNotice> },
     /// A link between a watch and a capture, with the bridge it still had announced.
@@ -654,7 +657,7 @@ enum Heard {
     /// The stop ended. Boxed: what a stop gives back is large.
     Stopped(Box<Result<Result<SessionEnd, Panicked>, JoinError>>),
     /// The survey ended.
-    Surveyed(Result<Result<Vec<Sighting>, RadioError>, JoinError>),
+    Surveyed(Result<Result<Survey, RadioError>, JoinError>),
     /// The update reported progress.
     UpdateProgress,
     /// The update's task ended. Boxed: what it gives back is large.
@@ -1376,7 +1379,9 @@ impl Core {
     }
 
     /// The survey ended: fill the picker, and with a survey to connect, connect the one heard.
-    async fn surveyed(&mut self, ended: Result<Result<Vec<Sighting>, RadioError>, JoinError>) {
+    /// Where the scan wanted location, the picker holds what the phone lists beside that problem,
+    /// and connects none of it (the module's `//!`).
+    async fn surveyed(&mut self, ended: Result<Result<Survey, RadioError>, JoinError>) {
         let connect_one = match std::mem::take(&mut self.held) {
             Held::Surveying { connect_one, .. } => connect_one,
             other => {
@@ -1386,10 +1391,14 @@ impl Core {
         };
         self.connect.searched = true;
         match ended {
-            Ok(Ok(sightings)) => {
-                let octets: Vec<[u8; 2]> =
-                    sightings.iter().map(|sighting| sighting.octets).collect();
+            Ok(Ok(Survey { found, unheard })) => {
+                let octets: Vec<[u8; 2]> = found.iter().map(|sighting| sighting.octets).collect();
                 self.connect.nearby = device::nearby(&octets, self.settings.memory().recall());
+                if let Some(error) = unheard {
+                    tracing::warn!(%error, listed = self.connect.nearby.len(), "survey");
+                    self.connect.problem = device::problem(Cause::Survey(&error), None, None);
+                    return;
+                }
                 tracing::info!(heard = self.connect.nearby.len(), "survey");
                 match self.connect.nearby.as_slice() {
                     [] => self.connect.problem = device::problem(Cause::NoneHeard, None, None),
