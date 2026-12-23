@@ -107,14 +107,16 @@
 //! launch opens on WiFi.
 //!
 //! On Settings, up and down move between rows and left and right step the row, as
-//! `wartui_app::settings::form::Form::step` does. The first six rows, `screen`, `territories`,
-//! `streets`, `offline radius`, `saved streets` and `Pager Wi-Fi`, are the Pager's alone and so are
-//! no rows of the shared form: the screen holds their edited values. [`UiState::pager_screen`],
-//! [`UiState::pager_territories`], [`UiState::pager_streets`], [`UiState::pager_keep_radius`] and
+//! `wartui_app::settings::form::Form::step` does. The first [`OWN_ROWS`] rows, `screen`,
+//! `territories`, `streets`, `map refresh`, `offline radius`, `saved streets` and `Pager Wi-Fi`,
+//! are the Pager's alone and so are no rows of the shared form: the screen holds their edited
+//! values. [`UiState::pager_screen`], [`UiState::pager_territories`], [`UiState::pager_streets`],
+//! [`UiState::pager_map_refresh`], [`UiState::pager_keep_radius`] and
 //! [`UiState::pager_saved_streets`] hold the ones in force, which `crate::steer` moves once an
-//! apply goes through; a Map reads `territories` as it opens, the loop follows `streets` and `saved
-//! streets` at once, and the next keep for offline reads `offline radius`. `Pager Wi-Fi` is in
-//! force from the next capture's start, which reads it from the saved settings.
+//! apply goes through; a Map reads `territories` as it opens, the loop follows `streets` and
+//! `saved streets` at once and paces a Map's redraws by `map refresh` (`crate::pace`), and the
+//! next keep for offline reads `offline radius`. `Pager Wi-Fi` is in force from the next capture's
+//! start, which reads it from the saved settings.
 //!
 //! **A notice too long for Home's lines opens as a page of its own** ([`Screen::HomeNotice`]), so
 //! its remedy is read rather than cut with `...`. Home holds 7 items over Bluetooth, which leave a
@@ -127,10 +129,9 @@
 //!
 //! **Home's Settings opens only the Pager's own rows** ([`settings_rows`]), since every other row
 //! needs a connected device, then a last row, "Open-source licenses", which a capture's Settings
-//! lacks. Both screens step a row with the same code. A from Home asks the loop to save the six
-//! rows ([`Effect::SaveOwnSettings`]): with no device to tell, `crate::steer::save_own` saves them
-//! and puts `screen`, `territories`, `streets`, `offline radius` and `saved streets` in force, by
-//! the rules an apply follows.
+//! lacks. Both screens step a row with the same code. A from Home asks the loop to save the Pager's
+//! own rows ([`Effect::SaveOwnSettings`]): with no device to tell, `crate::steer::save_own` saves
+//! them and puts all but `Pager Wi-Fi` in force, by the rules an apply follows.
 //!
 //! **A on the licenses row asks the loop to read the payload's licenses file**
 //! ([`Effect::OpenLicenses`]) and leaves Settings up. The loop reads it at once and hands the page
@@ -216,7 +217,9 @@ use wartui_app::capture::{CaptureRow, Exports};
 use wartui_app::follow::{Outcome, Report};
 use wartui_app::ops::{PairFailure, PairStep, Paired};
 use wartui_app::settings::form::{Form, Row};
-use wartui_app::settings::{Link, PagerKeepRadius, PagerSavedStreets, PagerScreen, PagerWifiMode};
+use wartui_app::settings::{
+    Link, PagerKeepRadius, PagerMapRefresh, PagerSavedStreets, PagerScreen, PagerWifiMode,
+};
 use wartui_app::view::{PowerCycle, RateShown, View, receiver_rate};
 use wartui_bridge::ble::Advertiser;
 use wartui_core::engine::{NO_CARRIER, Snapshot, power_cycled_text};
@@ -311,6 +314,9 @@ pub enum Screen {
         territories: bool,
         /// The `streets` row: whether the map draws streets once applied.
         streets: bool,
+        /// The `map refresh` row: how often the map redraws, at most, as the position moves, once
+        /// applied.
+        map_refresh: PagerMapRefresh,
         /// The `saved streets` row: how much of the streets the map has shown stays saved once
         /// applied.
         saved_streets: PagerSavedStreets,
@@ -841,6 +847,9 @@ pub enum SettingsRow {
     Territories,
     /// Whether the Pager's map draws streets, which no other front end has.
     Streets,
+    /// How often the Pager's map redraws, at most, as the position moves, which no other front end
+    /// has.
+    MapRefresh,
     /// How far the Pager's keep for offline reaches, which no other front end has.
     KeepRadius,
     /// How much of the streets the Pager's map has shown stays saved, which no other front end
@@ -856,10 +865,11 @@ pub enum SettingsRow {
 
 /// The settings screen's rows, in order: the Pager's own first. The API keys and the excluded
 /// SSIDs are not shown: the form carries them through from its seed.
-pub const ROWS: [SettingsRow; 16] = [
+pub const ROWS: [SettingsRow; 17] = [
     SettingsRow::Screen,
     SettingsRow::Territories,
     SettingsRow::Streets,
+    SettingsRow::MapRefresh,
     SettingsRow::KeepRadius,
     SettingsRow::SavedStreets,
     SettingsRow::Wifi,
@@ -876,13 +886,14 @@ pub const ROWS: [SettingsRow; 16] = [
 ];
 
 /// How many of [`ROWS`] are the Pager's own, the first ones: the rows Home's Settings changes.
-pub const OWN_ROWS: usize = 6;
+pub const OWN_ROWS: usize = 7;
 
 /// Home's Settings' rows: the Pager's own, then the licenses.
 pub const HOME_ROWS: [SettingsRow; OWN_ROWS + 1] = [
     SettingsRow::Screen,
     SettingsRow::Territories,
     SettingsRow::Streets,
+    SettingsRow::MapRefresh,
     SettingsRow::KeepRadius,
     SettingsRow::SavedStreets,
     SettingsRow::Wifi,
@@ -996,6 +1007,9 @@ pub struct UiState {
     pub pager_territories: bool,
     /// Whether the map draws streets now.
     pub pager_streets: bool,
+    /// How often the map redraws now, at most, as the position moves: the loop's pace
+    /// (`crate::pace`) and how often it reads the receiver of Map on Home.
+    pub pager_map_refresh: PagerMapRefresh,
     /// How much of the streets the map has shown stays saved now.
     pub pager_saved_streets: PagerSavedStreets,
     /// How far the next keep for offline reaches.
@@ -1061,6 +1075,7 @@ impl UiState {
             pager_screen: PagerScreen::Normal,
             pager_territories: true,
             pager_streets: true,
+            pager_map_refresh: PagerMapRefresh::Four,
             pager_saved_streets: PagerSavedStreets::Mb100,
             pager_keep_radius: PagerKeepRadius::Small,
             keeping: None,
@@ -1695,6 +1710,7 @@ impl UiState {
                     screen,
                     territories,
                     streets,
+                    map_refresh,
                     saved_streets,
                     keep_radius,
                     wifi,
@@ -1715,6 +1731,10 @@ impl UiState {
                     }
                     Some(SettingsRow::Streets) => {
                         *streets = !*streets;
+                        return Effect::Redraw;
+                    }
+                    Some(SettingsRow::MapRefresh) => {
+                        *map_refresh = map_refresh.step(next);
                         return Effect::Redraw;
                     }
                     Some(SettingsRow::SavedStreets) => {

@@ -21,7 +21,7 @@ use wartui_core::store::open_readonly;
 use wartui_pager::capture;
 use wartui_pager::source::{Bands, PAGER_WIFI, PagerWifi};
 use wartui_pager::steer::steer;
-use wartui_pager::ui::{Effect, MENU_SETTINGS, Screen, UiState};
+use wartui_pager::ui::{Effect, MENU_SETTINGS, OWN_ROWS, Screen, UiState};
 use wartui_proto::fleet::ScanMode;
 use wartui_proto::plan::ChannelPool;
 
@@ -65,14 +65,10 @@ async fn session_records_and_stops_capture_when_steered_from_buttons() {
     let shown = View::of(&snapshot, Link::Usb);
     let effect = ui.on_button(Buttons::A, Some(&shown));
     steer(&mut ui, effect, &controls, &snapshot);
-    // Past the screen, territories, streets, offline radius, saved streets and Pager Wi-Fi rows,
-    // which are the Pager's own.
-    assert_eq!(ui.on_button(Buttons::DOWN, Some(&shown)), Effect::Redraw);
-    assert_eq!(ui.on_button(Buttons::DOWN, Some(&shown)), Effect::Redraw);
-    assert_eq!(ui.on_button(Buttons::DOWN, Some(&shown)), Effect::Redraw);
-    assert_eq!(ui.on_button(Buttons::DOWN, Some(&shown)), Effect::Redraw);
-    assert_eq!(ui.on_button(Buttons::DOWN, Some(&shown)), Effect::Redraw);
-    assert_eq!(ui.on_button(Buttons::DOWN, Some(&shown)), Effect::Redraw);
+    // Past the Pager's own rows.
+    for _ in 0..OWN_ROWS {
+        assert_eq!(ui.on_button(Buttons::DOWN, Some(&shown)), Effect::Redraw);
+    }
     assert_eq!(ui.on_button(Buttons::RIGHT, Some(&shown)), Effect::Redraw);
     let effect = ui.on_button(Buttons::A, Some(&shown));
     steer(&mut ui, effect, &controls, &snapshot);

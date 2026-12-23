@@ -14,7 +14,9 @@ use wartui_app::capture::Deleted;
 use wartui_app::follow::Outcome;
 use wartui_app::ops::{NotReady, PairFailure};
 use wartui_app::settings::form::{Lock, Row};
-use wartui_app::settings::{Link, PagerKeepRadius, PagerSavedStreets, PagerScreen, PagerWifiMode};
+use wartui_app::settings::{
+    Link, PagerKeepRadius, PagerMapRefresh, PagerSavedStreets, PagerScreen, PagerWifiMode,
+};
 use wartui_app::territory::step::KeepOutcome;
 use wartui_app::territory::{AnswerError, FetchError};
 use wartui_app::upload::SiteError;
@@ -934,6 +936,16 @@ fn wording_draws_attribution_in_atlas_characters_when_streets_are_shown() {
     // The atlas has no `©`.
     assert_eq!(wording::ascii(wording::MAP_ATTRIBUTION), "(c) OpenStreetMap");
     assert_plain(&wording::ascii(wording::MAP_ATTRIBUTION));
+}
+
+#[test]
+fn wording_is_plain_when_map_refresh_row_is_shown() {
+    assert_plain(wording::MAP_REFRESH_ROW);
+    let said: Vec<&str> = PagerMapRefresh::ALL.into_iter().map(wording::map_refresh).collect();
+    assert_eq!(said, ["1 a second", "2 a second", "4 a second"]);
+    for value in said {
+        assert_plain(value);
+    }
 }
 
 #[test]

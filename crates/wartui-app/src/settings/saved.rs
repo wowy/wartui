@@ -56,8 +56,8 @@ use wartui_proto::plan::{ChannelPool, PlanSettings};
 use wartui_proto::sd::SdSpeed;
 
 use super::{
-    ApiKeys, Bridge, Config, Gps, Link, Pager, PagerKeepRadius, PagerSavedStreets, PagerScreen,
-    PagerWifiMode, SerializeError, SettingsStore, excluded_ssid_bytes, serialize,
+    ApiKeys, Bridge, Config, Gps, Link, Pager, PagerKeepRadius, PagerMapRefresh, PagerSavedStreets,
+    PagerScreen, PagerWifiMode, SerializeError, SettingsStore, excluded_ssid_bytes, serialize,
 };
 
 /// Why a save wrote nothing.
@@ -105,6 +105,9 @@ pub struct SettingsEdit {
     /// Whether the Pager's map draws streets, from the Pager app, or `None` to keep what is
     /// stored, as [`Self::pager_screen`].
     pub pager_streets: Option<bool>,
+    /// How often the Pager's map redraws as the position moves, from the Pager app, or `None` to
+    /// keep what is stored, as [`Self::pager_screen`].
+    pub pager_map_refresh: Option<PagerMapRefresh>,
     /// How far the Pager's keep for offline reaches, from the Pager app, or `None` to keep what is
     /// stored, as [`Self::pager_screen`].
     pub pager_keep_radius: Option<PagerKeepRadius>,
@@ -129,6 +132,8 @@ pub struct PagerRows {
     pub territories: bool,
     /// Whether the Pager's map draws streets.
     pub streets: bool,
+    /// How often the Pager's map redraws, at most, as the position moves.
+    pub map_refresh: PagerMapRefresh,
     /// How far the Pager's keep for offline reaches.
     pub keep_radius: PagerKeepRadius,
     /// How much the Pager keeps of the streets its map has shown.
@@ -279,9 +284,9 @@ impl Settings {
         self.write(pending?)
     }
 
-    /// Save the Pager's `screen`, `territories`, `streets`, `keep-radius`, `saved-streets` and
-    /// `wifi` rows as `[pager]`, over the settings as last saved. Nothing else changes. An unmoved
-    /// key keeps its stored spelling, as an apply's does.
+    /// Save the Pager's `screen`, `territories`, `streets`, `map-refresh`, `keep-radius`,
+    /// `saved-streets` and `wifi` rows as `[pager]`, over the settings as last saved. Nothing else
+    /// changes. An unmoved key keeps its stored spelling, as an apply's does.
     ///
     /// # Errors
     /// Why nothing was saved.
@@ -290,17 +295,26 @@ impl Settings {
         let pending = {
             let state = self.lock();
             let mut written = state.saved.clone();
-            let PagerRows { screen, territories, streets, keep_radius, saved_streets, wifi } =
-                pager;
-            written.pager = pager_written(
-                &state.saved.pager,
-                Some(screen),
-                Some(territories),
-                Some(streets),
-                Some(keep_radius),
-                Some(saved_streets),
-                Some(wifi),
-            );
+            let PagerRows {
+                screen,
+                territories,
+                streets,
+                map_refresh,
+                keep_radius,
+                saved_streets,
+                wifi,
+            } = pager;
+            let edit = SettingsEdit {
+                pager_screen: Some(screen),
+                pager_territories: Some(territories),
+                pager_streets: Some(streets),
+                pager_map_refresh: Some(map_refresh),
+                pager_keep_radius: Some(keep_radius),
+                pager_saved_streets: Some(saved_streets),
+                pager_wifi: Some(wifi),
+                ..SettingsEdit::default()
+            };
+            written.pager = pager_written(&state.saved.pager, &edit);
             state.prepare(written)
         };
         self.write(pending?)
@@ -499,15 +513,7 @@ impl State {
                 ..Bridge::default()
             },
             gps: Gps { rate_hz, wait_for_fix },
-            pager: pager_written(
-                &self.saved.pager,
-                edit.pager_screen,
-                edit.pager_territories,
-                edit.pager_streets,
-                edit.pager_keep_radius,
-                edit.pager_saved_streets,
-                edit.pager_wifi,
-            ),
+            pager: pager_written(&self.saved.pager, edit),
             api_keys: edit.api_keys.trimmed(),
         };
         self.prepare(written)
@@ -557,43 +563,46 @@ const fn wait_for_fix_key(wait: bool) -> Option<bool> {
     if wait { None } else { Some(false) }
 }
 
-/// `[pager]` as written for `screen`, `territories`, `streets`, `keep_radius`, `saved_streets` and
-/// `wifi` over `saved`: `None`, or a value equal to the saved one, keeps the saved key's spelling,
-/// and only a moved key is rewritten.
-fn pager_written(
-    saved: &Pager,
-    screen: Option<PagerScreen>,
-    territories: Option<bool>,
-    streets: Option<bool>,
-    keep_radius: Option<PagerKeepRadius>,
-    saved_streets: Option<PagerSavedStreets>,
-    wifi: Option<PagerWifiMode>,
-) -> Pager {
-    let screen = match screen {
+/// `[pager]` as written for the Pager's own rows in `edit` over `saved`: `None`, or a value equal
+/// to the saved one, keeps the saved key's spelling, and only a moved key is rewritten.
+fn pager_written(saved: &Pager, edit: &SettingsEdit) -> Pager {
+    let screen = match edit.pager_screen {
         Some(screen) if screen != saved.screen() => pager_screen_key(screen),
         _ => saved.screen,
     };
-    let territories = match territories {
+    let territories = match edit.pager_territories {
         Some(on) if on != saved.territories() => pager_on_key(on),
         _ => saved.territories,
     };
-    let streets = match streets {
+    let streets = match edit.pager_streets {
         Some(on) if on != saved.streets() => pager_on_key(on),
         _ => saved.streets,
     };
-    let keep_radius = match keep_radius {
+    let map_refresh = match edit.pager_map_refresh {
+        Some(rate) if rate != saved.map_refresh() => pager_map_refresh_key(rate),
+        _ => saved.map_refresh,
+    };
+    let keep_radius = match edit.pager_keep_radius {
         Some(radius) if radius != saved.keep_radius() => pager_keep_radius_key(radius),
         _ => saved.keep_radius,
     };
-    let saved_streets = match saved_streets {
+    let saved_streets = match edit.pager_saved_streets {
         Some(size) if size != saved.saved_streets() => pager_saved_streets_key(size),
         _ => saved.saved_streets,
     };
-    let wifi = match wifi {
+    let wifi = match edit.pager_wifi {
         Some(mode) if mode != saved.wifi() => pager_wifi_key(mode),
         _ => saved.wifi,
     };
-    Pager { screen, territories, streets, keep_radius, saved_streets, wifi }
+    Pager { screen, territories, streets, map_refresh, keep_radius, saved_streets, wifi }
+}
+
+/// `[pager] map-refresh` as written for `rate`: absent for four a second, the default.
+const fn pager_map_refresh_key(rate: PagerMapRefresh) -> Option<PagerMapRefresh> {
+    match rate {
+        PagerMapRefresh::Four => None,
+        PagerMapRefresh::One | PagerMapRefresh::Two => Some(rate),
+    }
 }
 
 /// `[pager] keep-radius` as written for `radius`: absent for the smallest, the default.

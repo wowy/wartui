@@ -155,8 +155,9 @@ WiFi + BT shows 0 until it hears some.
 
 The settings are the terminal's settings modal, less the API keys and excluded SSIDs, which are kept
 as the file has them, with the Pager's own rows first: `screen` ("The screen" below), `territories`
-("WDGWars territories" below), `streets` ("Streets" below), `offline radius` ("Save for offline"
-below), `saved streets` ("Streets" below) and `Pager Wi-Fi` ("Pager Wi-Fi" below).
+("WDGWars territories" below), `streets` ("Streets" below), `map refresh` ("The map" below),
+`offline radius` ("Save for offline" below), `saved streets` ("Streets" below) and `Pager Wi-Fi`
+("Pager Wi-Fi" below).
 A row with nothing to change says why, in the terminal's words. Home's Settings opens with no
 capture running, and holds only the Pager's own rows, then Open-source licenses, a page of the
 payload's `licenses.txt`: the font's, the map data's and the Rust crates' licenses. A file missing
@@ -164,7 +165,7 @@ from the payload says to install the payload again.
 
 | Rows | Changed on |
 |---|---|
-| `screen`, `territories`, `streets`, `offline radius`, `saved streets`, `Pager Wi-Fi` | Home's Settings, or a capture's |
+| `screen`, `territories`, `streets`, `map refresh`, `offline radius`, `saved streets`, `Pager Wi-Fi` | Home's Settings, or a capture's |
 | every other row | a capture's Settings only, since it needs the device connected |
 
 Each press that does something says so on the bottom line for 10 s.
@@ -243,6 +244,23 @@ The scale bar is at the bottom left. Between it and the zoom ticks, a line says 
 territories wait on ([§ "WDGWars territories"](#wdgwars-territories)).
 
 The trail is read only while the map is up, every two seconds on a running capture.
+
+`map refresh` sets how often a map redraws, at most, as the position, the trail and the stats bar
+change. Each redraw shows the newest of them. A button redraws the map at once at any setting, and
+so do streets and territories as they arrive and a download's progress. A lower rate is meant to
+save battery and CPU on a long drive.
+
+| `map refresh` | `[pager] map-refresh` in `wartui.toml` |
+|---|---|
+| `1 a second` | `"1hz"` |
+| `2 a second` | `"2hz"` |
+| `4 a second` | absent, or `"4hz"` |
+
+Map on Home reads the GPS receiver at this rate too, but moves no faster than the receiver's own
+fixes.
+
+The row is on Home's Settings and on a capture's. A on either Settings puts it in force at once, and
+saves it.
 
 ## WDGWars territories
 

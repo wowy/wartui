@@ -276,7 +276,9 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   `screen` lays out each screen as plain data and `ui` moves between them, both pure, the Map
   included: `ui` tells a tap from a hold by the input's own times, and `map` is its camera on Web
   Mercator, whole zoom steps in one range, and the trail projected once per publish of
-  `wartui_app::follow`, which the loop runs only while the Map is up; `territory` draws WDGWars'
+  `wartui_app::follow`, which the loop runs only while the Map is up; `pace`, pure, holds a Map's
+  redraws to `[pager] map-refresh` as the position moves, ahead of the layout, while a button's draw
+  at once, and the loop reads Map on Home's receiver at the same rate; `territory` draws WDGWars'
   territories on every Map while a key is set and `[pager] territories` allows: its `Overlay`, pure,
   says when the view asks for a read of the cache and for a fetch through `wartui_app::territory`,
   one at a time on blocking threads that report to the loop, and a read projects the cells in

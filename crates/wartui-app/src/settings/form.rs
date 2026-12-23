@@ -384,6 +384,7 @@ impl Form {
             pager_screen: None,
             pager_territories: None,
             pager_streets: None,
+            pager_map_refresh: None,
             pager_keep_radius: None,
             pager_saved_streets: None,
             pager_wifi: None,

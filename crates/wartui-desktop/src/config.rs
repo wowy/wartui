@@ -272,8 +272,9 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use wartui_app::settings::{
-        ApiKeys, Bridge, Config, Gps, Link, Pager, PagerKeepRadius, PagerSavedStreets, PagerScreen,
-        PagerWifiMode, SettingsError, SettingsStore, load, serialize,
+        ApiKeys, Bridge, Config, Gps, Link, Pager, PagerKeepRadius, PagerMapRefresh,
+        PagerSavedStreets, PagerScreen, PagerWifiMode, SettingsError, SettingsStore, load,
+        serialize,
     };
 
     use super::{ConfigFile, default_path_in, state_dir_in};
@@ -397,6 +398,7 @@ mod tests {
                 screen: Some(PagerScreen::AwakeDimmed),
                 territories: Some(false),
                 streets: Some(false),
+                map_refresh: Some(PagerMapRefresh::Two),
                 keep_radius: Some(PagerKeepRadius::Large),
                 saved_streets: Some(PagerSavedStreets::Mb200),
                 wifi: Some(PagerWifiMode::SixGhzOnly),
