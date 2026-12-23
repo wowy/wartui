@@ -247,8 +247,9 @@ The trail is read only while the map is up, every two seconds on a running captu
 
 `map refresh` sets how often a map redraws, at most, as the position, the trail and the stats bar
 change. Each redraw shows the newest of them. A button redraws the map at once at any setting, and
-so do streets and territories as they arrive and a download's progress. A lower rate is meant to
-save battery and CPU on a long drive.
+so do streets and territories as they arrive and a download's progress. A lower rate uses less of
+the CPU ([what a bench measured](../../docs/pager-findings.md#the-maps-redraws-at-each-map-refresh--bench-2026-12-23)).
+How much battery it saves has not been measured.
 
 | `map refresh` | `[pager] map-refresh` in `wartui.toml` |
 |---|---|

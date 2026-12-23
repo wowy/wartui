@@ -1120,3 +1120,36 @@ them `[OPEN]` since this bench; on 6 GHz, which admits no open network, no bits 
 - **A drive.** At the desk all channels adds 51 BSSIDs to the fleet's 178. Moving, the fleet's hop and
   the Pager's differ more.
 - **Someone else's `uci commit` during a capture**, which tests cover and the bench did not.
+
+## The map's redraws at each `map refresh` — bench, 2026-12-23
+
+Does a Map hold the rate `[pager] map-refresh` sets while it follows, and what does each rate cost
+(#827)? The Pager ran `wartui-pager` over SSH at `5ce65d0b`, with a throwaway patch that opened the
+Map by itself and moved the position north-east at about 30 m/s through San Francisco. The live map
+ran on `--sim 14`, Map on Home with the CP2104 receiver on the USB-A port. Streets were on and
+already saved, and territories off, with no key set. Each figure is one 30 s window, begun 8 s after
+the first full frame, at step 12 with about 2,700 to 2,800 items a frame.
+
+**It holds each rate, and a lower one costs wartui less of the CPU.**
+
+| Map | `map refresh` | Frames a second | Between frames, least to most | CPU, wartui |
+| --- | --- | --- | --- | --- |
+| Live | `4 a second` | 3.99 | 208–298 ms | 18.2% |
+| Live | `2 a second` | 2.00 | 462–544 ms | 11.2% |
+| Live | `1 a second` | 1.00 | 934–1,069 ms | 7.4% |
+| Home | `4 a second` | 3.96 | 153–366 ms | 14.4% |
+| Home | `2 a second` | 2.00 | 481–542 ms | 7.3% |
+| Home | `1 a second` | 1.01 | 920–1,051 ms | 3.9% |
+
+- **`4 a second` stays the default.** A frame showed in 19 ms on average on the live map at that
+  rate, 40 ms at worst, and in 26 ms on Home's, 103 ms at worst.
+- **One live run at `4 a second` was dropped and run again.** A button was pressed during the live
+  runs, and that one drew 3.01 frames a second with a gap of 1.5 s. The live run at `1 a second`
+  was repeated too, and gave the same rate and 7.5% against 7.4%.
+- **`pineapd` had its GPS setting back** after the runs of Map on Home.
+
+### What this does not settle
+
+- **The battery.** Nothing measured it.
+- **A real drive**: a receiver's own fixes, streets fetched on the way, and a device's fleet.
+- **A denser view**, such as step 14 or one near the 8,000 lines and spans a map draws.
