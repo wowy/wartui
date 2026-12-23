@@ -360,11 +360,14 @@ async fn app_shows_settings_rows_when_simulated_bridge_is_idle() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn app_connects_to_remembered_bridge_when_started_with_one_saved() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let saved = "[device]\nmac = \"02:00:00:00:BB:01\"\nlink = \"bluetooth\"\n";
-    let settings = Settings::open(Memory::holding(saved), None).expect("the settings load");
+    let saved = format!(
+        "[device]\nmac = \"02:00:00:00:BB:01\"\nbluetooth-address = \"{PEER}\"\nlink = \"usb\"\n"
+    );
+    let settings = Settings::open(Memory::holding(&saved), None).expect("the settings load");
     let app = app_with(dir.path(), Some(Loopback::radio()), settings);
 
-    // No intent is sent: the app connects to the device it remembers.
+    // No intent is sent: the app connects to the device it has reached over Bluetooth before,
+    // though the last link was USB.
     let model =
         until_model(&app, |model| model.stage == Stage::Idle && model.scan.nodes_ok == 3).await;
 
@@ -376,7 +379,7 @@ async fn app_connects_to_remembered_bridge_when_started_with_one_saved() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn app_starts_no_bluetooth_connect_when_saved_link_is_usb() {
+async fn app_starts_no_bluetooth_connect_when_device_was_reached_only_over_usb() {
     let dir = tempfile::tempdir().expect("temp dir");
     let saved = "[device]\nmac = \"02:00:00:00:BB:01\"\nlink = \"usb\"\n";
     let settings = Settings::open(Memory::holding(saved), None).expect("the settings load");

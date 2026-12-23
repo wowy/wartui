@@ -121,11 +121,14 @@
 //! know and show. So with no port offered the notice says so, and the stage, a survey and a link
 //! being opened stay as they are.
 //!
-//! **A remembered device connects at launch**: with a radio, a device remembered and `[device]
-//! link` saved as `bluetooth`, the task feeds the flow its launch before it takes anything else.
-//! That connects as `Connect` does, except that the phone may not pair: the operator asked for
-//! nothing (`flow`'s `//!`). The watch saves the link and the device once one announces itself, as
-//! `run` does, so a device last reached over USB starts no Bluetooth connect.
+//! **A device reached over Bluetooth before connects at launch**: with a radio and a Bluetooth
+//! address remembered, the task feeds the flow its launch before it takes anything else, whichever
+//! link was used last. That connects as `Connect` does, except that the phone may not pair: the
+//! operator asked for nothing (`flow`'s `//!`). Only a Bluetooth connection sets that address
+//! (`wartui_bridge::remember`), so a device reached only over USB, which this phone may hold no
+//! pairing with, starts no connect. The core does not know at launch whether a cable is in, and
+//! need not: a `ConnectUsb` replaces a link being opened. The watch saves the link and the device
+//! once one announces itself, as `run` does.
 //!
 //! **The Settings tab's form follows the device after every step**, before each publish, and is
 //! seeded again whatever is staged when the device's first view arrives or the link closes. A live
@@ -1194,12 +1197,10 @@ impl Core {
         self.spawn_territory(job);
     }
 
-    /// At launch, connect to the device remembered when the saved link is Bluetooth, over a link
-    /// that may not pair (the module's `//!`).
+    /// At launch, connect to the device remembered when this phone has reached it over Bluetooth,
+    /// whichever link was used last, over a link that may not pair (the module's `//!`).
     async fn launch(&mut self) {
-        let remembered = self.settings.memory().recall().is_some();
-        let bluetooth = self.settings.saved().bridge.link == Some(Link::Bluetooth);
-        if self.radio.is_some() && remembered && bluetooth {
+        if self.radio.is_some() && self.settings.memory().recall_bluetooth().is_some() {
             tracing::info!("connecting to the device remembered");
             self.connect.asked();
             self.feed(Event::Launch).await;

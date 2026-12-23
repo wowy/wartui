@@ -28,6 +28,7 @@ use wartui_mobile::{
 };
 
 use crate::common::forgetting::Forgetting;
+use crate::common::usb::SERIAL;
 use crate::common::{Quiet, Unlocated, WAIT, captures, deps, fleet, on, relayed, unstopped, until};
 
 fn simulate(nodes: u8) -> Intent {
@@ -743,6 +744,67 @@ async fn app_does_not_say_device_refused_when_bonded_link_drops_before_subscript
     assert_ne!(problem.line.text, wording::MAY_HAVE_REFUSED);
 }
 
+/// The Bluetooth address a phone holds for a device it has reached over Bluetooth.
+const BLUETOOTH_ADDRESS: &str = "02:00:5E:10:44:C1";
+
+/// An app opened over `radio` after a session over USB, holding `memory`.
+fn launched_after_usb(dir: &Path, radio: &Arc<Forgetting>, memory: BridgeMemory) -> App {
+    let bridge = Bridge { link: Some(Link::Usb), ..Bridge::default() };
+    let config = Config { bridge, ..Config::default() };
+    let settings = Settings::new(None, config, memory);
+    App::start(Deps { radio: Some(radio.clone()), settings, ..deps(dir, None) })
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_connects_over_bluetooth_at_launch_when_last_link_was_usb() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let radio = Forgetting::new(2);
+    let memory = BridgeMemory::holding(Some(radio.mac()))
+        .on_port(Some(SERIAL.to_owned()))
+        .on_bluetooth(Some(BLUETOOTH_ADDRESS.to_owned()));
+    let app = launched_after_usb(dir.path(), &radio, memory);
+
+    let model = until(&app, |model| model.stage == Stage::Idle).await.value;
+    assert_eq!(model.link.kind, Some(LinkOver::Bluetooth));
+    // The operator asked for nothing, so no connect may raise a pairing request.
+    let connects = radio.connects();
+    assert!(!connects.is_empty());
+    assert!(connects.iter().all(|may_pair| !may_pair), "{connects:?}");
+    app.shutdown().await;
+}
+
+/// Asserts an app opened with `memory` connects to nothing in its first minute, and names no
+/// problem.
+async fn assert_launch_connects_nothing(radio: &Arc<Forgetting>, memory: BridgeMemory) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let app = launched_after_usb(dir.path(), radio, memory);
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    let model = app.model().value;
+    assert_eq!(model.stage, Stage::NoBridge);
+    assert_eq!(model.device.connect.problem, None);
+    assert!(radio.connects().is_empty(), "{:?}", radio.connects());
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_connects_nothing_at_launch_when_device_was_reached_only_over_usb() {
+    // The phone may hold no pairing with it, and a connect that finds none would show a problem
+    // nobody asked about.
+    let radio = Forgetting::new(2);
+    let memory = BridgeMemory::holding(Some(radio.mac())).on_port(Some(SERIAL.to_owned()));
+    assert_launch_connects_nothing(&radio, memory).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_connects_nothing_at_launch_when_remembering_is_off() {
+    let radio = Forgetting::new(2);
+    let memory = BridgeMemory::holding(Some(radio.mac()));
+    memory.set_enabled(false);
+    // Turning it off cleared the memory. The address goes back in, so only the switch hides it.
+    let memory = memory.on_bluetooth(Some(BLUETOOTH_ADDRESS.to_owned()));
+    assert_launch_connects_nothing(&radio, memory).await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn app_offers_to_pair_again_when_launch_finds_phone_forgot_device() {
     // The device is remembered, and the phone forgot it while the app was closed. The launch's
@@ -752,7 +814,9 @@ async fn app_offers_to_pair_again_when_launch_finds_phone_forgot_device() {
     radio.forget();
     let bridge = Bridge { link: Some(Link::Bluetooth), ..Bridge::default() };
     let config = Config { bridge, ..Config::default() };
-    let settings = Settings::new(None, config, BridgeMemory::holding(Some(radio.mac())));
+    let memory =
+        BridgeMemory::holding(Some(radio.mac())).on_bluetooth(Some(BLUETOOTH_ADDRESS.to_owned()));
+    let settings = Settings::new(None, config, memory);
     let deps = Deps { radio: Some(radio.clone()), settings, ..deps(dir.path(), None) };
     let app = App::start(deps);
 

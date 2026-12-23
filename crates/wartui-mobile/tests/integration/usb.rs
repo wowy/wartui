@@ -8,7 +8,7 @@ use std::time::Duration;
 use tokio::time::timeout;
 use wartui_app::settings::{Config, Settings};
 use wartui_app::update::release::Releases;
-use wartui_bridge::pipe::Ports;
+use wartui_bridge::pipe::{Ports, Radio};
 use wartui_bridge::remember::BridgeMemory;
 use wartui_bridge::sim::{SimBoot, SimBridgeUpdate, SimConfig, minor_behind};
 use wartui_mobile::{
@@ -18,7 +18,7 @@ use wartui_proto::link::BRIDGE_VERSION;
 
 use crate::common::release;
 use crate::common::usb::{FakePorts, SERIAL};
-use crate::common::{Kept, WAIT, captures, deps, deps_kept, fleet, until};
+use crate::common::{Kept, Quiet, WAIT, captures, deps, deps_kept, fleet, until};
 
 const CONNECT_USB: Intent = Intent::Device(DeviceIntent::ConnectUsb);
 
@@ -131,10 +131,52 @@ async fn app_says_check_the_data_port_when_no_bridge_answers_on_usb() {
     app.shutdown().await;
 }
 
+/// A device remembered, and its Bluetooth address.
+const DEVICE: [u8; 6] = [0x02, 0x00, 0x5E, 0x10, 0x44, 0xC0];
+const BLUETOOTH: &str = "02:00:5E:10:44:C1";
+
+/// An app opened with the cable in on a phone that has reached [`DEVICE`] over Bluetooth, where
+/// the launch's Bluetooth connect never completes.
+fn launched_with_cable(dir: &Path) -> App {
+    let memory = BridgeMemory::holding(Some(DEVICE)).on_bluetooth(Some(BLUETOOTH.to_owned()));
+    let settings = Settings::new(None, Config::default(), memory);
+    let radio = Some(Arc::new(Quiet) as Arc<dyn Radio>);
+    App::start(Deps { radio, settings, ..over(dir, &FakePorts::bridge()) })
+}
+
+/// Asserts `app` ends idle over USB, with no problem left from a Bluetooth connect.
+async fn assert_idle_over_usb(app: &App) {
+    let model = until(app, |model| model.stage == Stage::Idle && model.link.up).await.value;
+    assert_eq!(model.link.kind, Some(LinkOver::Usb));
+    assert_eq!(model.device.connect.problem, None);
+}
+
+#[tokio::test]
+async fn app_connects_over_usb_when_connect_usb_comes_right_after_launch() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let app = launched_with_cable(dir.path());
+    // Queued before the app's task runs, which launches before it takes an intent. No model is
+    // sure to show the Bluetooth connect between the two, so the next test waits for one.
+    app.send(CONNECT_USB).expect("the app takes it");
+    assert_idle_over_usb(&app).await;
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn app_replaces_launch_bluetooth_connect_when_connect_usb_comes() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let app = launched_with_cable(dir.path());
+    // The launch's connect is under way, and nothing but the cable ends it.
+    let model = until(&app, |model| model.stage == Stage::Connecting).await.value;
+    assert_eq!(model.link.kind, Some(LinkOver::Bluetooth));
+
+    app.send(CONNECT_USB).expect("the app takes it");
+    assert_idle_over_usb(&app).await;
+    app.shutdown().await;
+}
+
 #[tokio::test]
 async fn app_keeps_bluetooth_way_back_when_remembered_device_is_silent_on_usb() {
-    const DEVICE: [u8; 6] = [0x02, 0x00, 0x5E, 0x10, 0x44, 0xC0];
-    const BLUETOOTH: &str = "02:00:5E:10:44:C1";
     let dir = tempfile::tempdir().expect("temp dir");
     let memory = BridgeMemory::holding(Some(DEVICE))
         .on_port(Some(SERIAL.to_owned()))
