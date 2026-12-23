@@ -902,11 +902,36 @@ async fn app_does_not_say_connected_when_launch_connect_is_still_under_way() {
     let model = until(&app, |model| {
         model.device.connect.problem.as_ref().is_some_and(|problem| problem.line != first.line)
     });
-    let failed = model.await.value.device.connect.problem.expect("a problem");
+    let model = model.await.value;
+    let failed = model.device.connect.problem.expect("a problem");
     let text = &failed.line.text;
     assert!(text.starts_with("could not connect to "), "{text}");
     assert!(text.ends_with(" in 10s; check the device is powered and in range"), "{text}");
     assert_eq!((failed.line.tone, failed.remedy), (Tone::Fault, Remedy::Retry));
+    // The Device tab alone says why: no link was up, so the header names none down.
+    assert_eq!(model.link.line, TextLine::new(wording::CONNECTING, Tone::Hint));
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_link_line_says_connecting_when_a_connect_fails_after_a_pairing_notice() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let radio = Forgetting::new(2);
+    // Past the transport's notice, 3 s in.
+    let failed = RadioError::new(RadioErrorKind::PairingFailed, POISON);
+    radio.fail_subscriptions_after(Duration::from_secs(5), failed);
+    let app = App::start(Deps { radio: Some(radio.clone()), ..deps(dir.path(), None) });
+    app.send(Intent::Device(DeviceIntent::Connect { bridge: None })).expect("the app takes it");
+    let told = |model: &AppModel, line: &str| {
+        model.device.connect.problem.as_ref().is_some_and(|problem| problem.line.text == line)
+    };
+
+    let model = until(&app, |model| told(model, wording::ACCEPT_PAIRING)).await.value;
+    let notice = wartui_bridge::reasons::pairing_notice(&radio.key(), false);
+    assert_eq!(model.link.line, TextLine::new(notice, Tone::Hint));
+
+    let model = until(&app, |model| told(model, wording::MAY_HAVE_REFUSED)).await.value;
+    assert_eq!(model.link.line, TextLine::new(wording::CONNECTING, Tone::Hint));
     app.shutdown().await;
 }
 

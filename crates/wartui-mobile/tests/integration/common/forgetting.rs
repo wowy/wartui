@@ -6,6 +6,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use futures_util::stream::{self, BoxStream};
@@ -33,8 +34,8 @@ pub struct Forgetting {
     forgotten: AtomicBool,
     /// Set when the device is forgotten, which drops the link.
     dropped: watch::Sender<bool>,
-    /// How every subscription fails, once set.
-    subscriptions_fail: Mutex<Option<RadioError>>,
+    /// How every subscription fails, once set, and how long after it is asked for.
+    subscriptions_fail: Mutex<Option<(RadioError, Duration)>>,
     /// Every write is lost, once set.
     deaf: Arc<AtomicBool>,
     /// The device dropped the phone's pairing: every connect meets the stale one.
@@ -98,7 +99,14 @@ impl Forgetting {
     /// Fail every subscription from now on with `error`. Each connect then leaves the device's
     /// halves alone, so every retry fails the same way.
     pub fn fail_subscriptions(&self, error: RadioError) {
-        *self.subscriptions_fail.lock().unwrap_or_else(PoisonError::into_inner) = Some(error);
+        self.fail_subscriptions_after(Duration::ZERO, error);
+    }
+
+    /// [`Self::fail_subscriptions`], each `after` it is asked for, as one that waited on the
+    /// phone's pairing request does.
+    pub fn fail_subscriptions_after(&self, after: Duration, error: RadioError) {
+        let fails = Some((error, after));
+        *self.subscriptions_fail.lock().unwrap_or_else(PoisonError::into_inner) = fails;
     }
 
     /// Whether each connect asked for so far might pair, in order.
@@ -147,8 +155,9 @@ impl Radio for Forgetting {
                 return Err(RadioError::new(RadioErrorKind::NoBond, "no pairing with the device"));
             }
             let fails = self.subscriptions_fail.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(error) = fails.clone() {
-                return Ok(Connected { connection: Box::new(Failing(error)), made: true });
+            if let Some((error, after)) = fails.clone() {
+                let connection = Box::new(Failing { error, after });
+                return Ok(Connected { connection, made: true });
             }
             drop(fails);
             let wire = self.wire.lock().unwrap_or_else(PoisonError::into_inner).take();
@@ -226,7 +235,10 @@ impl Connection for Link {
 }
 
 /// A link whose subscription fails with its error ([`Forgetting::fail_subscriptions`]).
-struct Failing(RadioError);
+struct Failing {
+    error: RadioError,
+    after: Duration,
+}
 
 impl Connection for Failing {
     fn discover(&mut self) -> BoxFuture<'_, Result<(), RadioError>> {
@@ -234,8 +246,12 @@ impl Connection for Failing {
     }
 
     fn subscribe(&mut self) -> BoxFuture<'_, Result<BoxStream<'static, Incoming>, RadioError>> {
-        let error = self.0.clone();
-        async move { Err(error) }.boxed()
+        let (error, after) = (self.error.clone(), self.after);
+        async move {
+            tokio::time::sleep(after).await;
+            Err(error)
+        }
+        .boxed()
     }
 
     fn mtu(&self) -> u16 {
@@ -247,7 +263,7 @@ impl Connection for Failing {
         _bytes: &'a [u8],
         _kind: WriteKind,
     ) -> BoxFuture<'a, Result<(), RadioError>> {
-        let error = self.0.clone();
+        let error = self.error.clone();
         async move { Err(error) }.boxed()
     }
 

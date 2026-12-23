@@ -88,6 +88,11 @@
 //! `FindBridges`, `Connect`, `ConnectUsb`, the launch's connect and the device's announcement clear
 //! it.
 //!
+//! **Until the device first answers, only the problem names a failure.** The header's link line says
+//! the app is connecting, or the wait's last notice, whatever failure the transport retries. No link
+//! was up to go down, and a second wording of one failure on every tab reads as a second failure.
+//! Once a view arrives, the link line says why a link is down.
+//!
 //! **A phone that forgot the device is told so on the no-device screen.** The transport ends,
 //! rather than pair, when a try it started by itself finds this phone holds no pairing
 //! (`wartui_bridge::ble`, § "Only the operator's Connect pairs"). In the wait for the device that
@@ -791,7 +796,8 @@ struct Core {
     over: Option<LinkOver>,
     /// The watch's or the capture's latest view.
     view: Option<View>,
-    /// What the wait for the bridge last said, for the link line until a view arrives.
+    /// The wait's last notice, for the link line until a view arrives or the try it came from
+    /// fails. Never a failure, which is the problem's to say.
     waiting: Option<TextLine>,
     /// The bridge the wait heard announce itself, for the first watch.
     announced: Option<BridgeInfo>,
@@ -1489,10 +1495,10 @@ impl Core {
                 self.connect.problem = self.problem(Cause::NotReady(&why));
                 self.feed(Event::GaveUp).await;
             }
-            // The transport retries: say why, and wait again.
+            // The transport retries, and logs why: the problem says it, and the wait goes on. A
+            // notice from before the failure is over (the module's `//!`).
             Err(why) => {
-                let text = format!("link down: {}", wording::not_ready(&why));
-                self.waiting = Some(TextLine::new(text, Tone::Warning));
+                self.waiting = None;
                 let several = matches!(
                     why,
                     NotReady::Down { cause: DisconnectCause::SeveralAdvertising, .. }

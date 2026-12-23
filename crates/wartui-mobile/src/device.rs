@@ -1484,7 +1484,7 @@ mod tests {
                     NotReady::Down { reason: reason.clone(), cause },
                     NotReady::Retried { reason: reason.clone(), cause },
                 ] {
-                    // The notice, and the waiting line after `link down: `.
+                    // The notice.
                     phone_plain(&wording::not_ready(&why));
                     for over in [LinkOver::Bluetooth, LinkOver::Usb] {
                         let Some(problem) = problem(Cause::NotReady(&why), None, Some(over)) else {

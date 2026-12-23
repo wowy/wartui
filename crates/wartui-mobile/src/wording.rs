@@ -733,8 +733,9 @@ pub fn nodes_line(ok: u32, total: u32, others: &[(String, NodeStatus)]) -> Strin
     line
 }
 
-/// The header's link line: `BT 96:C4 up`, `SIM up`, `no device`, or `link down: {why}`. `waiting`
-/// is what the wait for the bridge last said, shown until a view arrives.
+/// The header's link line: `BT 96:C4 up`, `SIM up`, `no device`, or `link down: {why}`. Until a
+/// view arrives it is `waiting`, the wait's last notice, else [`CONNECTING`]. It names no failure
+/// then: the Device tab's problem does.
 #[must_use]
 pub fn link_line(
     over: Option<LinkOver>,
