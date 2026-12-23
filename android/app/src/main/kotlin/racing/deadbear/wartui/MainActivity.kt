@@ -141,6 +141,7 @@ class MainActivity : ComponentActivity() {
                     app.bluetooth,
                     app.notifications,
                     app.phonePrefs,
+                    app.captureBluetooth,
                     app.serviceStarter.refused,
                 )
             }

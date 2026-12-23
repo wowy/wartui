@@ -20,6 +20,9 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.CsvSource
+import org.junit.jupiter.params.provider.EnumSource
 import org.mockito.Mock
 import org.mockito.junit.jupiter.MockitoExtension
 import org.mockito.kotlin.any
@@ -63,6 +66,7 @@ import racing.deadbear.wartui.platform.permissions.SkippedMessages
 import racing.deadbear.wartui.platform.permissions.SystemScreens
 import racing.deadbear.wartui.platform.prefs.PhonePrefs
 import racing.deadbear.wartui.platform.prefs.PhonePrefsState
+import racing.deadbear.wartui.source.CaptureBluetooth
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @ExtendWith(MockitoExtension::class)
@@ -93,6 +97,9 @@ class ScanViewModelTest {
     private lateinit var prefs: PhonePrefs
 
     private val saved = MutableStateFlow<PhonePrefsState?>(PhonePrefsState())
+
+    /** The app's, so it outlives a view model. */
+    private val capture = CaptureBluetooth()
 
     /** The prompters the last [viewModel] took, so a test can answer their messages. */
     private lateinit var location: LocationPrompter
@@ -129,10 +136,29 @@ class ScanViewModelTest {
             bluetooth,
             notifications,
             prefs,
+            capture,
             serviceRefused,
             utcOffsetS = { OFFSET_S },
         )
     }
+
+    private fun bluetoothReads(grant: Grant) {
+        permissions.value = PermissionState(grant, Grant.Granted, Grant.Granted)
+    }
+
+    /** A capture at [stage], started with Bluetooth unless [bluetooth] is false. */
+    private fun capturing(
+        stage: Stage,
+        bluetooth: Boolean = true,
+    ) = appModel(stage = stage, scan = scanModel().copy(scansBluetooth = bluetooth))
+
+    private fun ScanViewModel.offersBluetooth(): Boolean =
+        when (val state = uiState.value) {
+            is ScanUiState.Idle -> state.allowBluetooth
+            is ScanUiState.FixWait -> state.allowBluetooth
+            is ScanUiState.Scanning -> state.allowBluetooth
+            is ScanUiState.NoBridge, ScanUiState.Stopping, is ScanUiState.Summary -> false
+        }
 
     private fun locationReads(grant: Grant) {
         permissions.value = PermissionState(Grant.Granted, grant, Grant.Granted)
@@ -336,6 +362,176 @@ class ScanViewModelTest {
             assertFalse(bluetooth.explaining.value)
         }
 
+    @ParameterizedTest
+    @CsvSource(
+        // The switch, the grant, whether its message was skipped, and what idle offers.
+        "true, Denied, false, true",
+        "true, DeniedForGood, false, true",
+        "true, NotAsked, true, true",
+        // START asks by itself.
+        "true, NotAsked, false, false",
+        "true, Granted, false, false",
+        "true, Granted, true, false",
+        "false, Denied, false, false",
+        "false, NotAsked, true, false",
+    )
+    fun `scan view model offers bluetooth while idle when phone bluetooth is on and start would not ask`(
+        on: Boolean,
+        grant: Grant,
+        skips: Boolean,
+        offers: Boolean,
+    ) = runTest(dispatcher) {
+        saved.value = PhonePrefsState(phoneBluetooth = on)
+        bluetoothReads(grant)
+        if (skips) held.value = setOf(AppPermission.Bluetooth)
+
+        val model = viewModel(idle)
+        // The first frame, before any flow is collected, says the same.
+        assertEquals(offers, model.offersBluetooth())
+        advanceUntilIdle()
+
+        assertEquals(offers, model.offersBluetooth())
+    }
+
+    @ParameterizedTest
+    @EnumSource(Stage::class, names = ["WAITING_FOR_FIX", "SCANNING"])
+    fun `scan view model offers bluetooth in capture when it was started with phone bluetooth on`(stage: Stage) =
+        runTest(dispatcher) {
+            saved.value = PhonePrefsState(phoneBluetooth = true)
+            bluetoothReads(Grant.Denied)
+            val models = MutableStateFlow(idle)
+            val model = viewModel(models)
+            model.startWifiBt()
+            models.value = capturing(stage)
+            // The switch holds from the next Start, so this capture still wants the grant.
+            saved.value = PhonePrefsState(phoneBluetooth = false)
+            advanceUntilIdle()
+
+            assertTrue(model.offersBluetooth())
+            // The activity went and came back while the capture ran.
+            val next = viewModel(models)
+            advanceUntilIdle()
+            assertTrue(next.offersBluetooth())
+        }
+
+    @ParameterizedTest
+    @EnumSource(Stage::class, names = ["WAITING_FOR_FIX", "SCANNING"])
+    fun `scan view model offers no bluetooth in capture when phone bluetooth was off at its start`(stage: Stage) =
+        runTest(dispatcher) {
+            bluetoothReads(Grant.Denied)
+            val models = MutableStateFlow(idle)
+            val model = viewModel(models)
+            model.startWifiBt()
+            models.value = capturing(stage)
+            saved.value = PhonePrefsState(phoneBluetooth = true)
+            advanceUntilIdle()
+
+            assertFalse(model.offersBluetooth())
+        }
+
+    @Test
+    fun `scan view model offers no bluetooth in capture when it was started on wifi alone`() =
+        runTest(dispatcher) {
+            saved.value = PhonePrefsState(phoneBluetooth = true)
+            bluetoothReads(Grant.Denied)
+            val models = MutableStateFlow(idle)
+            val model = viewModel(models)
+            advanceUntilIdle()
+            assertTrue(model.offersBluetooth())
+
+            model.startWifi()
+            models.value = capturing(Stage.SCANNING, bluetooth = false)
+            advanceUntilIdle()
+
+            assertFalse(model.offersBluetooth())
+        }
+
+    @Test
+    fun `scan view model offers no bluetooth in wifi capture when wifi bt was tapped after its start`() =
+        runTest(dispatcher) {
+            saved.value = PhonePrefsState(phoneBluetooth = true)
+            bluetoothReads(Grant.Denied)
+            val models = MutableStateFlow(idle)
+            val model = viewModel(models)
+            // The core takes the first Start and refuses the second.
+            model.startWifi()
+            model.startWifiBt()
+            models.value = capturing(Stage.SCANNING, bluetooth = false)
+            advanceUntilIdle()
+
+            assertFalse(model.offersBluetooth())
+        }
+
+    @Test
+    fun `scan view model offers bluetooth only once start has asked when it was never asked`() =
+        runTest(dispatcher) {
+            saved.value = PhonePrefsState(phoneBluetooth = true)
+            permissions.value = PermissionState(Grant.NotAsked, Grant.NotAsked, Grant.Granted)
+            val models = MutableStateFlow(idle)
+            val model = viewModel(models)
+            model.startWifiBt()
+            models.value = capturing(Stage.SCANNING)
+            advanceUntilIdle()
+            assertTrue(location.explaining.value)
+            assertFalse(model.offersBluetooth())
+
+            location.dismissed()
+            advanceUntilIdle()
+            assertTrue(bluetooth.explaining.value)
+            assertFalse(model.offersBluetooth())
+
+            // Swiped away, it leaves the capture without Bluetooth and nothing else to ask.
+            bluetooth.dismissed()
+            advanceUntilIdle()
+            assertTrue(model.offersBluetooth())
+        }
+
+    @Test
+    fun `scan view model offers no bluetooth once it is granted`() =
+        runTest(dispatcher) {
+            saved.value = PhonePrefsState(phoneBluetooth = true)
+            bluetoothReads(Grant.Denied)
+            val models = MutableStateFlow(idle)
+            val model = viewModel(models)
+            model.startWifiBt()
+            models.value = capturing(Stage.SCANNING)
+            advanceUntilIdle()
+            assertTrue(model.offersBluetooth())
+
+            bluetoothReads(Grant.Granted)
+            advanceUntilIdle()
+
+            assertFalse(model.offersBluetooth())
+        }
+
+    @ParameterizedTest
+    @EnumSource(Grant::class, names = ["Denied", "NotAsked"])
+    fun `scan view model asks android for bluetooth when allow bluetooth is tapped`(grant: Grant) =
+        runTest(dispatcher) {
+            bluetoothReads(grant)
+            whenever { gate.request(AppPermission.Bluetooth) }.thenReturn(Grant.Granted)
+
+            viewModel(idle).allowBluetooth()
+            advanceUntilIdle()
+
+            // The button names the permission, so no message comes first.
+            assertFalse(bluetooth.explaining.value)
+            verifyBlocking(gate) { request(AppPermission.Bluetooth) }
+            verifyNoInteractions(screens)
+        }
+
+    @Test
+    fun `scan view model opens app settings when allow bluetooth is tapped after a refusal for good`() =
+        runTest(dispatcher) {
+            bluetoothReads(Grant.DeniedForGood)
+
+            viewModel(idle).allowBluetooth()
+            advanceUntilIdle()
+
+            verify(screens).appSettings()
+            verifyBlocking(gate, never()) { request(any()) }
+        }
+
     @Test
     fun `scan view model asks for location when remedy is grant`() =
         runTest(dispatcher) {
@@ -416,7 +612,8 @@ class ScanViewModelTest {
             advanceUntilIdle()
 
             assertEquals(
-                ScanUiState.FixWait(line, 12UL, LocationRemedy.GRANT, confirmingStop = false, foregroundOnly = null),
+                ScanUiState
+                    .FixWait(line, 12UL, LocationRemedy.GRANT, allowBluetooth = false, confirmingStop = false, foregroundOnly = null),
                 model.uiState.value,
             )
         }
@@ -453,7 +650,8 @@ class ScanViewModelTest {
             models.value = appModel(stage = Stage.WAITING_FOR_FIX, scan = scanModel().copy(fixWait = FixWaitModel(line, waitedS = 12UL)))
             advanceUntilIdle()
             assertEquals(
-                ScanUiState.FixWait(line, 12UL, LocationRemedy.GRANT, confirmingStop = false, foregroundOnly = null),
+                ScanUiState
+                    .FixWait(line, 12UL, LocationRemedy.GRANT, allowBluetooth = false, confirmingStop = false, foregroundOnly = null),
                 model.uiState.value,
             )
 
@@ -473,7 +671,10 @@ class ScanViewModelTest {
             val model = viewModel(idle)
             advanceUntilIdle()
 
-            assertEquals(ScanUiState.Idle(idle.scan.headline, idle.scan.position, startLock = null, remedy = null), model.uiState.value)
+            assertEquals(
+                ScanUiState.Idle(idle.scan.headline, idle.scan.position, startLock = null, remedy = null, allowBluetooth = false),
+                model.uiState.value,
+            )
         }
 
     @Test
@@ -484,7 +685,10 @@ class ScanViewModelTest {
             val model = viewModel(appModel(stage = Stage.IDLE, scan = scan))
             advanceUntilIdle()
 
-            assertEquals(ScanUiState.Idle(scan.headline, scan.position, startLock = why, remedy = null), model.uiState.value)
+            assertEquals(
+                ScanUiState.Idle(scan.headline, scan.position, startLock = why, remedy = null, allowBluetooth = false),
+                model.uiState.value,
+            )
         }
 
     @Test
@@ -495,7 +699,10 @@ class ScanViewModelTest {
             val model = viewModel(appModel(stage = Stage.UPDATING, scan = scan))
             advanceUntilIdle()
 
-            assertEquals(ScanUiState.Idle(scan.headline, scan.position, startLock = why, remedy = null), model.uiState.value)
+            assertEquals(
+                ScanUiState.Idle(scan.headline, scan.position, startLock = why, remedy = null, allowBluetooth = false),
+                model.uiState.value,
+            )
         }
 
     @Test
@@ -507,7 +714,7 @@ class ScanViewModelTest {
             advanceUntilIdle()
 
             assertEquals(
-                ScanUiState.FixWait(line, 12UL, remedy = null, confirmingStop = false, foregroundOnly = null),
+                ScanUiState.FixWait(line, 12UL, remedy = null, allowBluetooth = false, confirmingStop = false, foregroundOnly = null),
                 model.uiState.value,
             )
         }

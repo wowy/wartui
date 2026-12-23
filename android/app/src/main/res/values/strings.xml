@@ -63,7 +63,7 @@
     <string name="notice_dismiss">Dismiss</string>
 
     <!-- The Device tab: finding a device. SIMULATE shows in a debug build only. -->
-    <string name="device_nearby_title">devices nearby</string>
+    <string name="device_nearby_title">devices</string>
     <string name="device_unsearched">tap FIND DEVICES to look for a wartui device</string>
     <string name="device_find">FIND DEVICES</string>
     <string name="device_searching">SEARCHING</string>
@@ -164,6 +164,8 @@
     <string name="scan_grant_location">GRANT LOCATION</string>
     <string name="scan_turn_on_location">TURN ON LOCATION</string>
     <string name="scan_allow_precise_location">ALLOW PRECISE LOCATION</string>
+    <!-- Why ALLOW BLUETOOTH shows on the Scan tab: phone Bluetooth is on without the grant. -->
+    <string name="scan_bluetooth_not_allowed">The app does not have permission to use Bluetooth. Only Wi-Fi will be recorded.</string>
     <!-- The scan stops with the screen: no grant or USB link lets the capture's service run, or Android refused it. -->
     <string name="scan_foreground_only">screen off stops this scan: grant location to keep it</string>
     <string name="scan_foreground_refused">screen off stops this scan: Android refused to keep it running</string>

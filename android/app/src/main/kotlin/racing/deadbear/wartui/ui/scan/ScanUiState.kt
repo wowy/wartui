@@ -19,24 +19,28 @@ sealed interface ScanUiState {
 
     /**
      * A device watched, no capture running. [startLock] says why Start is locked, when it is, and
-     * [remedy] what the operator can do about a lost location feed.
+     * [remedy] what the operator can do about a lost location feed. [allowBluetooth] offers the
+     * grant `phone Bluetooth` lacks, where START would not ask for it.
      */
     data class Idle(
         val headline: TextLine,
         val position: TextLine,
         val startLock: TextLine?,
         val remedy: LocationRemedy?,
+        val allowBluetooth: Boolean,
     ) : ScanUiState
 
     /**
      * A capture holding its scan for a fix. [line] and [waitedS] are absent while the capture has
-     * no view to word them from. [remedy] is as [Idle]'s. [foregroundOnly] says why the scan stops
+     * no view to word them from. [remedy] is as [Idle]'s. [allowBluetooth] offers the grant this
+     * capture lacks to take its Bluetooth from the phone. [foregroundOnly] says why the scan stops
      * with the screen, and is null while the capture's service can run.
      */
     data class FixWait(
         val line: TextLine?,
         val waitedS: ULong?,
         val remedy: LocationRemedy?,
+        val allowBluetooth: Boolean,
         val confirmingStop: Boolean,
         val foregroundOnly: ForegroundOnly?,
     ) : ScanUiState
@@ -46,7 +50,7 @@ sealed interface ScanUiState {
      * Wi-Fi, and is empty when only the nodes scan. [first] is the most urgent fault, or else the
      * first note, and [more] the rest of them in the same order, behind a "+N". [uniqueBluetooth] is
      * null when the capture scans Wi-Fi only, so no count stands at zero for a scan nobody asked
-     * for. [foregroundOnly] is as [FixWait]'s.
+     * for. [allowBluetooth] and [foregroundOnly] are as [FixWait]'s.
      */
     data class Scanning(
         val headline: TextLine,
@@ -56,6 +60,7 @@ sealed interface ScanUiState {
         val bars: List<ChannelBar>,
         val nodesLine: TextLine,
         val sources: List<TextLine>,
+        val allowBluetooth: Boolean,
         val first: TextLine?,
         val more: List<TextLine>,
         val confirmingStop: Boolean,

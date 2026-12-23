@@ -98,6 +98,7 @@ import racing.deadbear.wartui.source.AndroidWifiScanner
 import racing.deadbear.wartui.source.BluetoothPacing
 import racing.deadbear.wartui.source.BluetoothPump
 import racing.deadbear.wartui.source.BluetoothSink
+import racing.deadbear.wartui.source.CaptureBluetooth
 import racing.deadbear.wartui.source.ScanThrottle
 import racing.deadbear.wartui.source.WifiPacing
 import racing.deadbear.wartui.source.WifiPump
@@ -157,6 +158,9 @@ class WartuiApplication : Application() {
      */
     lateinit var bluetooth: BluetoothPrompter
         private set
+
+    /** Whether the capture running takes its Bluetooth from the phone, for the Scan tab. */
+    val captureBluetooth = CaptureBluetooth()
 
     /** The phone's own preferences. */
     lateinit var phonePrefs: PhonePrefs

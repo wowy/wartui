@@ -29,12 +29,13 @@ import racing.deadbear.wartui.platform.usb.UsbFailure
 @Immutable
 sealed interface DeviceUiState {
     /**
-     * No device: the devices nearby, and why the last survey or connect failed. [searched] is
-     * false until a survey finishes, and [retryInS] counts down while a find or a retry would be
-     * held. [locked] holds while a survey runs or [retryInS] counts down: the core would hold a
-     * scan start then, so FIND DEVICES, the nearby rows and [problem]'s buttons take no taps. A
-     * scan has no part in USB, so [locked] holds neither [usb]'s CONNECT nor a USB problem's
-     * buttons. [confirming] is the update's confirmation, which the problem's UPDATE opens.
+     * No device: the devices a survey heard or the phone lists as paired, and why the last survey or
+     * connect failed. Both hold at once where the scan wanted location. [searched] is false until a
+     * survey finishes, and [retryInS] counts down while a find or a retry would be held. [locked]
+     * holds while a survey runs or [retryInS] counts down: the core would hold a scan start then, so
+     * FIND DEVICES, the nearby rows and [problem]'s buttons take no taps. A scan has no part in USB,
+     * so [locked] holds neither [usb]'s CONNECT nor a USB problem's buttons. [confirming] is the
+     * update's confirmation, which the problem's UPDATE opens.
      */
     data class Finding(
         val nearby: List<NearbyBridge>,

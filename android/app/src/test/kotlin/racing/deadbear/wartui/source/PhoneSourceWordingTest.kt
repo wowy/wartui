@@ -31,7 +31,9 @@ class PhoneSourceWordingTest {
             "throttle_not_now",
             "location_why",
             "bluetooth_why",
+            "device_allow_bluetooth",
             "device_allow_precise_location",
+            "scan_bluetooth_not_allowed",
             "device_turn_on_location",
         ],
     )

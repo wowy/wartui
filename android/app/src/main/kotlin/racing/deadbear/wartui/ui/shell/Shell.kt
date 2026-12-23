@@ -289,6 +289,7 @@ private fun ScanRoute(
         onStartWifiBt = scan::startWifiBt,
         onStartWithoutFix = scan::startWithoutFix,
         onRemedy = scan::remedy,
+        onAllowBluetooth = scan::allowBluetooth,
         onStop = scan::stop,
         onConfirmStop = scan::confirmStop,
         onCancelStop = scan::cancelStop,
