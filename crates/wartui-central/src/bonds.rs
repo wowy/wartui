@@ -191,8 +191,11 @@ fn create_private(path: &Path) -> io::Result<File> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::PoisonError;
+    use std::sync::{OnceLock, PoisonError};
+    use std::thread;
 
+    use tracing::Dispatch;
+    use tracing::subscriber::NoSubscriber;
     use trouble_host::connection::SecurityLevel;
     use trouble_host::{Identity, IdentityResolvingKey, LongTermKey};
 
@@ -204,6 +207,11 @@ mod tests {
     /// Past what a JSON number holds as a float, so a round trip through one shows.
     const KEY: u128 = 0x0123_4567_89AB_CDEF_0123_4567_89AB_CDEF;
     const IRK: u128 = 0xFEDC_BA98_7654_3210_FEDC_BA98_7654_3210;
+
+    /// A dispatcher that wants no line, registered once and never dropped, so a thread with no
+    /// subscriber cannot have tracing cache a line as unwanted. `wartui-bridge`'s `log_capture`
+    /// says why.
+    static ANCHOR: OnceLock<Dispatch> = OnceLock::new();
 
     fn bond(peer: &str, key: u128) -> Bond {
         let addr = advert::address(&advert::peer(peer).unwrap());
@@ -284,13 +292,19 @@ mod tests {
         let quoted = serde_json::from_str::<Bonds>(&text).unwrap_err().to_string();
         assert!(quoted.contains(&format!("{KEY:032x}")), "the case proves nothing: {quoted}");
 
+        ANCHOR.get_or_init(|| Dispatch::new(NoSubscriber::default()));
         let log = Arc::new(Mutex::new(Vec::new()));
         let subscriber = tracing_subscriber::fmt().with_writer({
             let log = Arc::clone(&log);
             move || Log(Arc::clone(&log))
         });
-        let store =
-            tracing::subscriber::with_default(subscriber.finish(), || BondStore::open(&path));
+        let store = tracing::subscriber::with_default(subscriber.finish(), || {
+            // A thread with no subscriber reaches the warning first. Without the anchor, tracing
+            // caches it as unwanted for this thread too.
+            let uncaptured = path.clone();
+            thread::spawn(move || BondStore::open(uncaptured)).join().unwrap();
+            BondStore::open(&path)
+        });
         assert_eq!(store.peers(), Vec::<String>::new());
         let log = log.lock().unwrap_or_else(PoisonError::into_inner);
         let log = String::from_utf8_lossy(&log);

@@ -26,6 +26,9 @@ which bind code comments too.
 
   The name says what failed without opening the body; the *why* belongs in a comment inside
   the test, not in the name.
+- A test that captures the log with a scoped subscriber (`with_default`, `set_default`) registers
+  an anchor dispatcher first. Without it, a thread with no subscriber can have tracing cache a line
+  as unwanted, and the capture loses it. → `crates/wartui-bridge/src/log_capture.rs` `//!`
 - `clippy::all` and `unsafe_code` are denied in every crate and firmware. AGENTS.md §
   "Invariants that are easy to break" lists the approved `unsafe` sites, and any further one is
   the user's decision.

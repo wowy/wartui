@@ -512,6 +512,7 @@ pub fn logged(run: impl FnOnce()) -> String {
     BRIDGE.call_once(|| {
         let _ = tracing_log::LogTracer::init();
     });
+    super::anchor_log();
     let file = Captured::default();
     let layer = wartui_desktop::log::layer(Some("trace"), file.clone());
     let subscriber = tracing_subscriber::registry().with(layer);

@@ -114,6 +114,10 @@ mod tests {
     }
 
     /// What the log file holds when `RUST_LOG` is `rust_log` and `emit` logs.
+    ///
+    /// It needs no anchor dispatcher, which `wartui-bridge`'s `log_capture` explains. Only threads
+    /// inside a capture reach [`traced`]'s lines. A record bridged from `log` skips tracing's
+    /// callsite cache: `tracing-log` asks the thread's current dispatcher directly.
     fn logged_under(rust_log: &str, emit: fn()) -> String {
         let file = Captured::default();
         let subscriber = tracing_subscriber::registry().with(layer(Some(rust_log), file.clone()));
