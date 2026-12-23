@@ -32,7 +32,7 @@ use crate::common::forgetting::Forgetting;
 use crate::common::usb::SERIAL;
 use crate::common::{
     Kept, Quiet, Recalling, Unlocated, WAIT, captures, deps, deps_kept, fleet, on, relayed,
-    unstopped, until,
+    reported, unstopped, until, until_saved,
 };
 
 fn simulate(nodes: u8) -> Intent {
@@ -476,22 +476,31 @@ async fn app_says_every_pairing_forgotten_when_forget_pairings_runs_over_simulat
     app.shutdown().await;
 }
 
+#[tokio::test(start_paused = true)]
+async fn app_keeps_bluetooth_address_when_simulated_device_forgets_every_pairing() {
+    // The device remembered is another, which keeps its pairings.
+    let dir = tempfile::tempdir().expect("temp dir");
+    let memory = BridgeMemory::holding(Some([0x02, 0x00, 0x5E, 0x10, 0x44, 0xC0]))
+        .on_bluetooth(Some(BLUETOOTH_ADDRESS.to_owned()));
+    let settings = Settings::new(None, Config::default(), memory.clone());
+    let deps = Deps { settings, ..deps(dir.path(), None) };
+    let app = App::start_with_simulator(deps, |nodes| Ok(fleet(nodes)));
+    app.send(simulate(3)).expect("the app takes it");
+    until(&app, |model| model.stage == Stage::Idle && model.link.up).await;
+
+    app.send(Intent::Device(DeviceIntent::ForgetPairings)).expect("the app takes it");
+    let told = until(&app, |model| model.notice.is_some()).await.value;
+    assert_eq!(told.notice.expect("a notice").line.text, wording::FORGOTTEN_ALL);
+    assert_eq!(memory.recall_bluetooth().as_deref(), Some(BLUETOOTH_ADDRESS));
+    app.shutdown().await;
+}
+
 /// An app linked over Bluetooth through `radio`, idle.
 async fn linked(dir: &Path, radio: &Arc<Forgetting>) -> App {
     let app = App::start(Deps { radio: Some(radio.clone()), ..deps(dir, None) });
     app.send(Intent::Device(DeviceIntent::Connect { bridge: None })).expect("the app takes it");
     until(&app, |model| model.stage == Stage::Idle && model.link.up).await;
     app
-}
-
-/// Waits until the device behind `app` has reported its status. The simulated device reports no
-/// pairing, so a status still on its way when the clear is sent, with none read before it, would
-/// read as the clear's.
-async fn reported(app: &App) {
-    until(app, |model| {
-        model.device.bridge.as_ref().is_some_and(|card| card.uptime.text != wording::UPTIME_UNKNOWN)
-    })
-    .await;
 }
 
 /// Asserts `model` is at no device, with the problem a forget-all leaves.
@@ -829,21 +838,6 @@ async fn app_connects_nothing_at_launch_when_remembering_is_off_and_last_link_wa
     let app = App::start(Deps { radio: Some(radio.clone()), ..kept });
     assert_connects_nothing(&app, &radio).await;
     app.shutdown().await;
-}
-
-/// The `[device]` table `file` holds once `seen` holds for it. A save follows what it saves.
-async fn until_saved(file: &Kept, seen: impl Fn(&Bridge) -> bool) -> Bridge {
-    timeout(WAIT, async {
-        loop {
-            let bridge = load(file).expect("the settings load").bridge;
-            if seen(&bridge) {
-                return bridge;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await
-    .expect("a save in time")
 }
 
 #[tokio::test(start_paused = true)]

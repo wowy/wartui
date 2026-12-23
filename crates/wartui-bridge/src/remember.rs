@@ -13,7 +13,9 @@
 //! scan. Each writes the address and its own value on every connection, but it touches no file.
 //! The serial transport clears the handle when the remembered board opens and stays silent, or
 //! the serial number alone for a front end that asks
-//! (`SerialTransport::keep_address_when_silent`). Whoever seeds the handle
+//! (`SerialTransport::keep_address_when_silent`). A front end clears the Bluetooth address alone
+//! once the bridge has forgotten every pairing ([`BridgeMemory::forget_bluetooth`]): the address
+//! says this host can reach the bridge over Bluetooth, which takes a pairing. Whoever seeds the handle
 //! decides whether the values outlive the process: `wartui run` keeps them in
 //! `wartui.toml` as `[device] mac`, `serial` and `bluetooth-address`, and every other command lets them go at exit.
 //! `wartui update-device` writes that key too, for the board it found and flashed over USB, from
@@ -175,6 +177,12 @@ impl BridgeMemory {
     /// one still finds the bridge.
     pub fn forget_port(&self) {
         self.slot().serial = None;
+    }
+
+    /// Forget the Bluetooth address alone, once the bridge keeps no pairing with this host. The
+    /// bridge stays remembered, and the next Bluetooth connection learns the address again.
+    pub fn forget_bluetooth(&self) {
+        self.slot().bluetooth = None;
     }
 
     /// The slot, even after a panic elsewhere: each value is written whole, so a

@@ -20,7 +20,9 @@ use tokio::sync::watch;
 use tokio::time::timeout;
 use wartui_app::disk::testing::FakeDisk;
 use wartui_app::session::HostBuild;
-use wartui_app::settings::{ApiKeys, Config, SecretStore, Settings, SettingsStore, Split, load};
+use wartui_app::settings::{
+    ApiKeys, Bridge, Config, SecretStore, Settings, SettingsStore, Split, load,
+};
 use wartui_app::update::release::Releases;
 use wartui_app::upload::Endpoints;
 use wartui_app::upload::testing::{EPOCH_MS, dated_capture, sighting};
@@ -36,7 +38,7 @@ use wartui_core::record::{Observation, Origin, Record};
 use wartui_core::space::WARN;
 use wartui_core::store::{CaptureInfo, Checkpoint, Store, StoreConfig, open_readonly};
 use wartui_core::trail::{self, TrailBuilder, TrailPoint, TrailRules, TrailSegment};
-use wartui_mobile::{App, AppModel, Deps, Dirs, Numbered, SpaceOf, TrailDelta};
+use wartui_mobile::{App, AppModel, Deps, Dirs, Numbered, SpaceOf, TrailDelta, wording};
 use wartui_proto::bus::{RecordKind, Security, Slot};
 use wartui_proto::link::HostToBridge;
 
@@ -621,4 +623,29 @@ impl Held {
     pub fn reaches(&self, point: TrailPoint) -> bool {
         self.closed.iter().chain(&self.open).any(|segment| segment.points.contains(&point))
     }
+}
+
+/// Waits until the device behind `app` has reported its status. The simulated device reports no
+/// pairing, so a status still on its way when the clear is sent, with none read before it, would
+/// read as the clear's.
+pub async fn reported(app: &App) {
+    until(app, |model| {
+        model.device.bridge.as_ref().is_some_and(|card| card.uptime.text != wording::UPTIME_UNKNOWN)
+    })
+    .await;
+}
+
+/// The `[device]` table `file` holds once `seen` holds for it. A save follows what it saves.
+pub async fn until_saved(file: &Kept, seen: impl Fn(&Bridge) -> bool) -> Bridge {
+    timeout(WAIT, async {
+        loop {
+            let bridge = load(file).expect("the settings load").bridge;
+            if seen(&bridge) {
+                return bridge;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("a save in time")
 }

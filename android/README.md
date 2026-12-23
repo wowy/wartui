@@ -300,7 +300,8 @@ capture or update runs and the link is up.
   device in Bluetooth settings, then pair again` with BLUETOOTH SETTINGS. Forget the device there,
   then on the Device tab tap FIND DEVICES and the device, and accept the pairing request. Wartui
   cannot remove Android's pairing itself.
-- **Over USB**, the link stays, and the card's bonds read 0.
+- **Over USB**, the link stays, and the card's bonds read 0. Wartui then does not connect over
+  Bluetooth at launch until this phone pairs again.
 
 Every other phone and computer must forget the device in its own Bluetooth settings and pair again
 inside the pairing window. With no pairing kept, the window stays open until one pairs.

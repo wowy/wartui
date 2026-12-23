@@ -122,6 +122,11 @@
 //! - Over USB or the simulator the link stays. The first newer status that reads no pairing says
 //!   every pairing went. One that reads a pairing left is believed only from the second, since
 //!   the first may answer a poll the device ran before the clear.
+//! - Over USB, every pairing gone also forgets the device's Bluetooth address, which is what makes
+//!   the launch connect: this phone's pairing went with the rest, and that connect may not pair.
+//!   The watch saves it, over USB as the link used last, so no launch connects until this phone
+//!   reaches the device over Bluetooth again. The device itself stays remembered. The simulator's
+//!   device is not the one remembered, so it forgets nothing here.
 //!
 //! A close, an open or a stage that leaves `Idle` and `Summary` stops listening.
 //!
@@ -134,7 +139,7 @@
 //! flow its launch before it takes anything else, when either holds:
 //!
 //! - A Bluetooth address is remembered, whichever link was used last. Only a Bluetooth connection
-//!   sets it (`wartui_bridge::remember`).
+//!   sets it (`wartui_bridge::remember`), and forgetting every pairing over USB clears it.
 //! - A device is remembered with no Bluetooth address, and `[device] link` is saved as
 //!   `bluetooth`. Turning `remember device` off and on over Bluetooth leaves that: off forgets the
 //!   device, and on remembers the one connected by its own address alone. The transport scans for
@@ -1790,6 +1795,10 @@ impl Core {
             }
             Forgot::Forgotten => {
                 self.forgetting = None;
+                // The simulator's device is not the one remembered.
+                if self.over == Some(LinkOver::Usb) {
+                    self.settings.memory().forget_bluetooth();
+                }
                 self.say(TextLine::new(wording::FORGOTTEN_ALL, Tone::Ok));
                 false
             }
