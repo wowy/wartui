@@ -47,7 +47,7 @@ class PhoneSourceWordingTest {
     @CsvSource(
         delimiter = '|',
         value = [
-            "bluetooth_why | With phone Bluetooth on, the app finds the Wartui device and links to it over Bluetooth, " +
+            "bluetooth_why | With Bluetooth enabled, the app finds the Wartui device and links to it over Bluetooth, " +
                 "and can record the Bluetooth devices the phone hears during a wardrive. Android asks about this as " +
                 "Nearby devices. You may connect to the device over USB without it.",
             "location_why | This app requires Precise location permission in order to both scan for Bluetooth devices, " +
