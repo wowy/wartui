@@ -51,13 +51,17 @@
 //!   frame. An [`Inbox`] does both, bounded at [`QUEUE`] (`inbox.rs`).
 //! - [`RadioErrorKind::NotBonded`] is the peer's ATT Insufficient Authentication or Encryption
 //!   answer to a subscription or a write request.
-//! - [`RadioErrorKind::PoweredOff`], [`RadioErrorKind::Unauthorized`] and
+//! - [`RadioErrorKind::PoweredOff`], [`RadioErrorKind::Unauthorized`],
+//!   [`RadioErrorKind::LocationRefused`], [`RadioErrorKind::LocationOff`] and
 //!   [`RadioErrorKind::PeerForgotBond`] are for an adapter whose stack names them, from any call.
 //!   The driver reports each as its own cause, so a front end asks the operator for the remedy
-//!   (Bluetooth on, the app's permission, the bond forgotten in the OS's settings, or the device
-//!   paired again where wartui holds the bonds itself). [`RadioErrorKind::NoBond`] and
+//!   (Bluetooth on, the app's permission, precise location allowed or location on, the bond
+//!   forgotten in the OS's settings, or the device paired again where wartui holds the bonds
+//!   itself). An OS that gives a Bluetooth scan no results without the host's location, as
+//!   Android does, says nothing of it: the scan starts and hears nothing. So an adapter over one
+//!   checks before it scans, and fails [`Radio::scan`] as one of the two. [`RadioErrorKind::NoBond`] and
 //!   [`RadioErrorKind::PairingFailed`] are the next points'. Any other failure is
-//!   [`RadioErrorKind::Other`]: btleplug names none of these five, so the desktop's adapter never
+//!   [`RadioErrorKind::Other`]: btleplug names none of these seven, so the desktop's adapter never
 //!   reports them.
 //! - An adapter whose OS pairs on connect, and that can tell whether it holds a bond for `peer`,
 //!   fails a [`Radio::connect`] with `may_pair` false to a peer it holds no bond for as
@@ -189,6 +193,11 @@ pub enum RadioErrorKind {
     PoweredOff,
     /// The OS does not let this app use Bluetooth.
     Unauthorized,
+    /// The OS does not let this app have the host's precise location, without which its Bluetooth
+    /// scans hear nothing.
+    LocationRefused,
+    /// The host's location services are off, without which its Bluetooth scans hear nothing.
+    LocationOff,
     /// This host holds a bond for the peer, and the peer answers that it holds none
     /// (CoreBluetooth's "peer removed pairing information"). The remedy is the operator's: the
     /// bond forgotten in the OS's settings, or a new pairing where wartui holds the bonds itself.

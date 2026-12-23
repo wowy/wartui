@@ -77,4 +77,7 @@ pub use settings::{
     Confirm, Distance, Group, KeyName, KeysShown, RowCard, RowKind, SettingsIntent, SettingsModel,
     Temperature, Units,
 };
-pub use source::{PHONE_WIFI, PHONE_WIFI_MAX_AGE, PhoneWifi, Tally, WifiResult};
+pub use source::{
+    BLUETOOTH_NAME_MAX, BluetoothResult, PHONE_BLUETOOTH, PHONE_WIFI, PHONE_WIFI_MAX_AGE,
+    PhoneBluetooth, PhoneWifi, Tally, WifiResult,
+};

@@ -64,6 +64,7 @@ pub fn deps(dir: &Path, location: Option<FixFeed>) -> Deps {
         settings: Settings::default(),
         location,
         wifi: None,
+        bluetooth: None,
         health: None,
         space: on(&FakeDisk::with(WARN)),
         dirs: Dirs {

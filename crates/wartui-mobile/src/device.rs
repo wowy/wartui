@@ -250,6 +250,10 @@ pub enum Remedy {
     TurnBluetoothOn,
     /// Grant the app's Bluetooth permission.
     GrantBluetooth,
+    /// Allow the app precise location, which the phone's search for the device needs.
+    GrantLocation,
+    /// Turn the phone's location on, which its search for the device needs.
+    TurnLocationOn,
     /// Try again.
     Retry,
     /// Accept the phone's pairing request.
@@ -842,6 +846,8 @@ pub(crate) fn problem(
             RadioErrorKind::Unauthorized => {
                 (fault(wording::BLUETOOTH_REFUSED), vec![], Remedy::GrantBluetooth)
             }
+            RadioErrorKind::LocationRefused => location_refused(),
+            RadioErrorKind::LocationOff => location_off(),
             RadioErrorKind::NoAdapter => (fault(wording::NO_BLUETOOTH), vec![], Remedy::Wait),
             // `crate::app` logs the radio's words.
             RadioErrorKind::NotBonded
@@ -881,6 +887,8 @@ fn disconnect(
         DisconnectCause::NotAuthorized => {
             (fault(wording::BLUETOOTH_REFUSED), vec![], Remedy::GrantBluetooth)
         }
+        DisconnectCause::LocationRefused => location_refused(),
+        DisconnectCause::LocationOff => location_off(),
         DisconnectCause::NotAdvertising => none_advertising(),
         DisconnectCause::SeveralAdvertising => return None,
         DisconnectCause::AwaitingPairing => accept_pairing(),
@@ -909,6 +917,16 @@ fn disconnect(
         }
     };
     Some(Problem { line, detail, remedy, bridge, over })
+}
+
+/// The phone searches for the device only for an app allowed its precise location.
+fn location_refused() -> (TextLine, Vec<TextLine>, Remedy) {
+    (fault(wording::SEARCH_NEEDS_PRECISE_LOCATION), vec![], Remedy::GrantLocation)
+}
+
+/// The phone searches for the device only with its location on.
+fn location_off() -> (TextLine, Vec<TextLine>, Remedy) {
+    (fault(wording::SEARCH_NEEDS_LOCATION_ON), vec![], Remedy::TurnLocationOn)
 }
 
 /// No device heard advertising.
@@ -1234,6 +1252,8 @@ mod tests {
             DisconnectCause::RadioFailed,
             DisconnectCause::RadioOff,
             DisconnectCause::NotAuthorized,
+            DisconnectCause::LocationRefused,
+            DisconnectCause::LocationOff,
             DisconnectCause::StaleBond,
             DisconnectCause::NoBond,
             DisconnectCause::NotAdvertising,
@@ -1256,6 +1276,8 @@ mod tests {
             RadioErrorKind::NoService,
             RadioErrorKind::PoweredOff,
             RadioErrorKind::Unauthorized,
+            RadioErrorKind::LocationRefused,
+            RadioErrorKind::LocationOff,
             RadioErrorKind::PeerForgotBond,
             RadioErrorKind::NoBond,
             RadioErrorKind::PairingFailed,
@@ -1349,7 +1371,7 @@ mod tests {
     }
 
     /// Every `DisconnectCause`.
-    const EVERY_CAUSE: [DisconnectCause; 13] = [
+    const EVERY_CAUSE: [DisconnectCause; 15] = [
         DisconnectCause::Other,
         DisconnectCause::RadioFailed,
         DisconnectCause::UsbTookBridge,
@@ -1359,6 +1381,8 @@ mod tests {
         DisconnectCause::MaybeNotBonded,
         DisconnectCause::RadioOff,
         DisconnectCause::NotAuthorized,
+        DisconnectCause::LocationRefused,
+        DisconnectCause::LocationOff,
         DisconnectCause::StaleBond,
         DisconnectCause::NoBond,
         DisconnectCause::NotAdvertising,
@@ -1366,7 +1390,7 @@ mod tests {
     ];
 
     /// Every `LinkFaultKind`.
-    const EVERY_KIND: [LinkFaultKind; 10] = [
+    const EVERY_KIND: [LinkFaultKind; 12] = [
         LinkFaultKind::Other,
         LinkFaultKind::NotAdvertising,
         LinkFaultKind::NotBonded,
@@ -1374,6 +1398,8 @@ mod tests {
         LinkFaultKind::RadioFailed,
         LinkFaultKind::RadioOff,
         LinkFaultKind::NotAuthorized,
+        LinkFaultKind::LocationRefused,
+        LinkFaultKind::LocationOff,
         LinkFaultKind::StaleBond,
         LinkFaultKind::NoBond,
         LinkFaultKind::SeveralAdvertising,
@@ -1458,6 +1484,47 @@ mod tests {
         assert_eq!(problem.line.text, wording::BLUETOOTH_OFF);
         assert_eq!(problem.remedy, Remedy::TurnBluetoothOn);
         assert_eq!((problem.bridge, problem.over), (None, None));
+    }
+
+    #[test]
+    fn device_problem_asks_for_location_when_phone_cannot_search_without_it() {
+        let poison = "GATT status 257 CCCD D-Bus os error 16";
+        let cases = [
+            (
+                RadioErrorKind::LocationRefused,
+                DisconnectCause::LocationRefused,
+                "wartui needs precise location to find the device over Bluetooth",
+                Remedy::GrantLocation,
+            ),
+            (
+                RadioErrorKind::LocationOff,
+                DisconnectCause::LocationOff,
+                "location is off, so this phone cannot find the device over Bluetooth",
+                Remedy::TurnLocationOn,
+            ),
+        ];
+        for (kind, cause, line, remedy) in cases {
+            let error = RadioError::new(kind, poison);
+            let ended = down(poison, cause);
+            let retried = NotReady::Retried { reason: poison.to_owned(), cause };
+            for why in [Cause::Survey(&error), Cause::NotReady(&ended), Cause::NotReady(&retried)] {
+                let problem = problem(why, None, Some(LinkOver::Bluetooth)).expect("a problem");
+                assert_eq!(problem.line, fault(line), "{why:?}");
+                assert_eq!(problem.detail, [], "{why:?}");
+                assert_eq!(problem.remedy, remedy, "{why:?}");
+                phone_plain(&problem.line.text);
+            }
+            // The connected screen's fault and link line, which give no transport's words either.
+            let link = wording::link_fault(&LinkFault {
+                kind: match kind {
+                    RadioErrorKind::LocationOff => LinkFaultKind::LocationOff,
+                    _ => LinkFaultKind::LocationRefused,
+                },
+                detail: poison.to_owned(),
+            });
+            phone_plain(&link);
+            assert_eq!(link, wording::not_ready(&ended));
+        }
     }
 
     #[test]

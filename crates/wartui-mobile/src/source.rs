@@ -1,24 +1,38 @@
-//! The phone's own Wi-Fi scanner as a capture's source (`docs/sources.md`): 2.4, 5 and 6 GHz,
-//! whatever the phone's radio hears.
+//! The phone's own scanners as a capture's sources (`docs/sources.md`): its Wi-Fi, 2.4, 5 and
+//! 6 GHz, whatever its radio hears, and its Bluetooth, which takes the run's Bluetooth from the
+//! nodes while it runs.
 //!
-//! **One handle, a fresh feed per capture.** The phone's adapter pushes into [`PhoneWifi`] for the
-//! life of the app, and the app core installs a new `SightingFeed` as each capture starts and
-//! clears it as the capture ends. A feed's dropped and refused totals run from when it was made,
-//! and the runtime reads them as the run's, so a feed kept across captures would show the last
-//! capture's losses on the next.
+//! **One handle, a fresh feed per capture.** The phone's adapter pushes into [`PhoneWifi`] or
+//! [`PhoneBluetooth`] for the life of the app, and the app core installs a new `SightingFeed` as
+//! each capture starts and clears it as the capture ends. A feed's dropped and refused totals run
+//! from when it was made, and the runtime reads them as the run's, so a feed kept across captures
+//! would show the last capture's losses on the next. Both handles are one `Scanner`, so the two
+//! radios keep to one life.
 //!
 //! **A result with no feed installed is dropped uncounted.** Between captures nothing records, so
 //! there is no run to charge a loss to.
 //!
-//! **The adapter scans while the installed feed says so** ([`PhoneWifi::next_scanning`]), which
-//! follows both the runtime's flag and the slot: a cleared slot reads as not scanning.
+//! **The adapter scans while the installed feed says so** ([`PhoneWifi::next_scanning`],
+//! [`PhoneBluetooth::next_scanning`]), which follows both the runtime's flag and the slot: a
+//! cleared slot reads as not scanning.
 //!
-//! **A result is checked before it is a sighting.** A BSSID that is no address, or a frequency in
-//! no Wi-Fi band, is counted `invalid` and dropped. A band is read from the frequency
-//! (`.claude/rules/sources.md`), so a sighting the store could not place in one is never pushed.
+//! **A result is checked before it is a sighting.** One that is none is counted `invalid` and
+//! dropped:
 //!
-//! **No BSSID or SSID reaches a log**, at any level: a malformed result is counted, never logged
-//! with its value, and [`PhoneWifi`]'s and [`WifiResult`]'s `Debug` print neither.
+//! - An address that is no address, over either radio.
+//! - A frequency in no Wi-Fi band. A band is read from the frequency (`.claude/rules/sources.md`),
+//!   so a sighting the store could not place in one is never pushed.
+//! - A Bluetooth signal of [`NO_RSSI`], the Core Specification's "no reading". Taken as dBm it
+//!   would be the strongest sighting there is, and the export places a row by its strongest.
+//!
+//! **A Bluetooth name is kept whole up to [`BLUETOOTH_NAME_MAX`].** A node's parser drops one past
+//! 29 bytes, since no legacy advertisement holds a longer one and a node's record has no room for
+//! it. A phone hears extended advertisements, which carry longer names, and neither the store nor
+//! the export limits one. Past the longest name Bluetooth allows a device it is no name, and it is
+//! dropped to empty, as the node drops its own, with the sighting kept.
+//!
+//! **No address, SSID or name reaches a log**, at any level: a malformed result is counted, never
+//! logged with its value, and the `Debug` of neither handle and neither result prints one.
 
 use std::fmt;
 use std::sync::Arc;
@@ -34,6 +48,16 @@ use wartui_proto::mac;
 
 /// The phone's Wi-Fi source's row key. The fleet is 1.
 pub const PHONE_WIFI: SourceId = SourceId(2);
+
+/// The phone's Bluetooth source's row key.
+pub const PHONE_BLUETOOTH: SourceId = SourceId(3);
+
+/// The longest name a Bluetooth sighting keeps, in bytes: the Core Specification's limit on a
+/// device's name.
+pub const BLUETOOTH_NAME_MAX: usize = 248;
+
+/// The signal strength that means none was read (`wartui_proto::hci`, `AdvReport::has_rssi`).
+const NO_RSSI: i32 = 127;
 
 /// The oldest a phone Wi-Fi sighting may be when the engine takes it.
 ///
@@ -72,7 +96,33 @@ impl fmt::Debug for WifiResult {
     }
 }
 
-/// What [`PhoneWifi::push`] did with a batch of results.
+/// One advertisement the phone's Bluetooth scanner heard.
+#[derive(Clone, PartialEq, Eq)]
+pub struct BluetoothResult {
+    /// The advertiser's address, `aa:bb:cc:dd:ee:ff` in either case.
+    pub address: String,
+    /// The name it advertised, as its bytes, empty when it sent none.
+    pub name: Vec<u8>,
+    /// The Bluetooth SIG company identifier from its manufacturer data, when it sent one.
+    pub mfgr_id: Option<u16>,
+    /// Its signal strength, in dBm.
+    pub rssi: i32,
+    /// When it was heard, in Unix milliseconds on this device's clock.
+    pub heard_at_ms: i64,
+}
+
+impl fmt::Debug for BluetoothResult {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // The address and the name are a real device's, often a person's (the module's `//!`).
+        f.debug_struct("BluetoothResult")
+            .field("mfgr_id", &self.mfgr_id)
+            .field("rssi", &self.rssi)
+            .field("heard_at_ms", &self.heard_at_ms)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What a push did with a batch of results ([`PhoneWifi::push`], [`PhoneBluetooth::push`]).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Tally {
     /// Queued for the engine.
@@ -81,90 +131,52 @@ pub struct Tally {
     pub stale: u32,
     /// The feed was full, so dropped and counted.
     pub full: u32,
-    /// A BSSID that is no address, or a frequency in no Wi-Fi band.
+    /// Not a sighting: an address that is none, a Wi-Fi frequency in no band, or a Bluetooth
+    /// signal that was not read.
     pub invalid: u32,
 }
 
-/// The phone's Wi-Fi scanner as a source, shared by the phone's adapter and the app core. Cheap
-/// to clone.
-#[derive(Clone)]
-pub struct PhoneWifi {
-    inner: Arc<Inner>,
-}
-
-struct Inner {
+/// What both of the phone's scanners share: who the phone is, and the running capture's feed.
+struct Scanner {
     name: String,
     capabilities: String,
     /// The running capture's feed, if any.
     slot: watch::Sender<Option<SightingFeed>>,
 }
 
-impl fmt::Debug for PhoneWifi {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // A feed's `Debug` prints its queue, which holds BSSIDs and SSIDs.
-        f.debug_struct("PhoneWifi")
-            .field("installed", &self.inner.slot.borrow().is_some())
-            .finish_non_exhaustive()
-    }
-}
-
-impl PhoneWifi {
-    /// The scanner of a phone called `name`, its model, that hears `capabilities`, its bands
-    /// (`2.4 5 6 GHz`). No feed is installed.
-    #[must_use]
-    pub fn new(name: impl Into<String>, capabilities: impl Into<String>) -> Self {
-        Self {
-            inner: Arc::new(Inner {
-                name: name.into(),
-                capabilities: capabilities.into(),
-                slot: watch::Sender::new(None),
-            }),
-        }
+impl Scanner {
+    fn new(name: String, capabilities: String) -> Arc<Self> {
+        Arc::new(Self { name, capabilities, slot: watch::Sender::new(None) })
     }
 
-    /// Who the source is, for its `source` row.
-    #[must_use]
-    pub fn info(&self) -> SourceInfo {
-        SourceInfo::new(
-            PHONE_WIFI,
-            SourceKind::Phone,
-            SourceRadio::Wifi,
-            self.inner.name.clone(),
-            self.inner.capabilities.clone(),
-        )
-        .with_max_age(PHONE_WIFI_MAX_AGE)
+    /// Who the source `id` over `radio` is.
+    fn info(&self, id: SourceId, radio: SourceRadio) -> SourceInfo {
+        SourceInfo::new(id, SourceKind::Phone, radio, self.name.clone(), self.capabilities.clone())
     }
 
-    /// A fresh feed for a capture starting, installed in place of any before it, for
-    /// `SessionConfig.sources`.
-    #[must_use]
-    pub fn install(&self) -> SightingFeed {
-        let feed = SightingFeed::new(self.info());
-        self.inner.slot.send_replace(Some(feed.clone()));
+    /// A fresh feed for `info`'s source, in place of any before it.
+    fn install(&self, info: SourceInfo) -> SightingFeed {
+        let feed = SightingFeed::new(info);
+        self.slot.send_replace(Some(feed.clone()));
         feed
     }
 
-    /// The capture ended: results are dropped until the next [`Self::install`].
-    pub fn clear(&self) {
-        self.inner.slot.send_if_modified(|slot| slot.take().is_some());
+    fn clear(&self) {
+        self.slot.send_if_modified(|slot| slot.take().is_some());
     }
 
-    /// The feed installed, for a test to read its totals.
-    #[cfg(any(test, feature = "testing"))]
-    #[must_use]
-    pub fn installed(&self) -> Option<SightingFeed> {
-        self.inner.slot.borrow().clone()
+    fn installed(&self) -> Option<SightingFeed> {
+        self.slot.borrow().clone()
     }
 
-    /// Offer one scan's results, as of `now_ms` on this device's clock. Never blocks. With no
-    /// feed installed every result is dropped and the tally is zero.
-    pub fn push(&self, results: impl IntoIterator<Item = WifiResult>, now_ms: i64) -> Tally {
+    /// Push each result, a `None` counted invalid. With no feed installed the tally is zero.
+    fn push(&self, results: impl Iterator<Item = Option<Sighting>>, now_ms: i64) -> Tally {
         let mut tally = Tally::default();
-        let Some(feed) = self.inner.slot.borrow().clone() else {
+        let Some(feed) = self.installed() else {
             return tally;
         };
         for result in results {
-            let count = match sighting(result) {
+            let count = match result {
                 None => &mut tally.invalid,
                 Some(sighting) => match feed.push(sighting, now_ms) {
                     Pushed::Taken => &mut tally.taken,
@@ -174,29 +186,21 @@ impl PhoneWifi {
             };
             *count = count.saturating_add(1);
         }
-        if tally.invalid > 0 {
-            tracing::debug!(invalid = tally.invalid, "phone Wi-Fi results with no address or band");
-        }
         tally
     }
 
-    /// Report what the scanner is doing, to the installed feed. Nothing with none.
-    pub fn report(&self, state: SourceState) {
-        if let Some(feed) = self.inner.slot.borrow().as_ref() {
+    fn report(&self, state: SourceState) {
+        if let Some(feed) = self.slot.borrow().as_ref() {
             feed.report(state);
         }
     }
 
-    /// Whether the running capture wants the scanner scanning. `false` with no feed installed.
-    #[must_use]
-    pub fn scanning(&self) -> bool {
-        self.inner.slot.borrow().as_ref().is_some_and(|feed| *feed.scanning().borrow())
+    fn scanning(&self) -> bool {
+        self.slot.borrow().as_ref().is_some_and(|feed| *feed.scanning().borrow())
     }
 
-    /// Waits until [`Self::scanning`] differs from `was`, and returns it: the installed feed's
-    /// flag moves, or another feed is installed, or the slot is cleared.
-    pub async fn next_scanning(&self, was: bool) -> bool {
-        let mut slot = self.inner.slot.subscribe();
+    async fn next_scanning(&self, was: bool) -> bool {
+        let mut slot = self.slot.subscribe();
         loop {
             let feed = slot.borrow_and_update().clone();
             let Some(feed) = feed else {
@@ -225,14 +229,192 @@ impl PhoneWifi {
     }
 }
 
+/// A handle's `Debug`: whether a feed is installed. A feed's own prints its queue, which holds
+/// addresses and names.
+fn debug_handle(name: &str, scanner: &Scanner, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.debug_struct(name)
+        .field("installed", &scanner.slot.borrow().is_some())
+        .finish_non_exhaustive()
+}
+
+/// The phone's Wi-Fi scanner as a source, shared by the phone's adapter and the app core. Cheap
+/// to clone.
+#[derive(Clone)]
+pub struct PhoneWifi {
+    scanner: Arc<Scanner>,
+}
+
+impl fmt::Debug for PhoneWifi {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        debug_handle("PhoneWifi", &self.scanner, f)
+    }
+}
+
+impl PhoneWifi {
+    /// The scanner of a phone called `name`, its model, that hears `capabilities`, its bands
+    /// (`2.4 5 6 GHz`). No feed is installed.
+    #[must_use]
+    pub fn new(name: impl Into<String>, capabilities: impl Into<String>) -> Self {
+        Self { scanner: Scanner::new(name.into(), capabilities.into()) }
+    }
+
+    /// Who the source is, for its `source` row.
+    #[must_use]
+    pub fn info(&self) -> SourceInfo {
+        self.scanner.info(PHONE_WIFI, SourceRadio::Wifi).with_max_age(PHONE_WIFI_MAX_AGE)
+    }
+
+    /// A fresh feed for a capture starting, installed in place of any before it, for
+    /// `SessionConfig.sources`.
+    #[must_use]
+    pub fn install(&self) -> SightingFeed {
+        self.scanner.install(self.info())
+    }
+
+    /// The capture ended: results are dropped until the next [`Self::install`].
+    pub fn clear(&self) {
+        self.scanner.clear();
+    }
+
+    /// The feed installed, for a test to read its totals.
+    #[cfg(any(test, feature = "testing"))]
+    #[must_use]
+    pub fn installed(&self) -> Option<SightingFeed> {
+        self.scanner.installed()
+    }
+
+    /// Offer one scan's results, as of `now_ms` on this device's clock. Never blocks. With no
+    /// feed installed every result is dropped and the tally is zero.
+    pub fn push(&self, results: impl IntoIterator<Item = WifiResult>, now_ms: i64) -> Tally {
+        let tally = self.scanner.push(results.into_iter().map(wifi_sighting), now_ms);
+        if tally.invalid > 0 {
+            tracing::debug!(invalid = tally.invalid, "phone Wi-Fi results with no address or band");
+        }
+        tally
+    }
+
+    /// Report what the scanner is doing, to the installed feed. Nothing with none.
+    pub fn report(&self, state: SourceState) {
+        self.scanner.report(state);
+    }
+
+    /// Whether the running capture wants the scanner scanning. `false` with no feed installed.
+    #[must_use]
+    pub fn scanning(&self) -> bool {
+        self.scanner.scanning()
+    }
+
+    /// Waits until [`Self::scanning`] differs from `was`, and returns it: the installed feed's
+    /// flag moves, or another feed is installed, or the slot is cleared.
+    pub async fn next_scanning(&self, was: bool) -> bool {
+        self.scanner.next_scanning(was).await
+    }
+}
+
+/// The phone's Bluetooth scanner as a source, shared by the phone's adapter and the app core.
+/// Cheap to clone.
+#[derive(Clone)]
+pub struct PhoneBluetooth {
+    scanner: Arc<Scanner>,
+}
+
+impl fmt::Debug for PhoneBluetooth {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        debug_handle("PhoneBluetooth", &self.scanner, f)
+    }
+}
+
+impl PhoneBluetooth {
+    /// The scanner of a phone called `name`, its model, that hears `capabilities`
+    /// (`Bluetooth LE`). No feed is installed.
+    #[must_use]
+    pub fn new(name: impl Into<String>, capabilities: impl Into<String>) -> Self {
+        Self { scanner: Scanner::new(name.into(), capabilities.into()) }
+    }
+
+    /// Who the source is, for its `source` row.
+    #[must_use]
+    pub fn info(&self) -> SourceInfo {
+        self.scanner.info(PHONE_BLUETOOTH, SourceRadio::Bluetooth)
+    }
+
+    /// A fresh feed for a capture starting, installed in place of any before it, for
+    /// `SessionConfig.sources`, whose `bluetooth_source` is then [`PHONE_BLUETOOTH`].
+    #[must_use]
+    pub fn install(&self) -> SightingFeed {
+        self.scanner.install(self.info())
+    }
+
+    /// The capture ended: results are dropped until the next [`Self::install`].
+    pub fn clear(&self) {
+        self.scanner.clear();
+    }
+
+    /// The feed installed, for a test to read its totals.
+    #[cfg(any(test, feature = "testing"))]
+    #[must_use]
+    pub fn installed(&self) -> Option<SightingFeed> {
+        self.scanner.installed()
+    }
+
+    /// Offer the advertisements heard, as of `now_ms` on this device's clock. Never blocks. With
+    /// no feed installed every result is dropped and the tally is zero.
+    pub fn push(&self, results: impl IntoIterator<Item = BluetoothResult>, now_ms: i64) -> Tally {
+        let tally = self.scanner.push(results.into_iter().map(bluetooth_sighting), now_ms);
+        if tally.invalid > 0 {
+            tracing::debug!(
+                invalid = tally.invalid,
+                "phone Bluetooth results with no address or signal"
+            );
+        }
+        tally
+    }
+
+    /// Report what the scanner is doing, to the installed feed. Nothing with none.
+    pub fn report(&self, state: SourceState) {
+        self.scanner.report(state);
+    }
+
+    /// Whether the running capture wants the scanner scanning. `false` with no feed installed.
+    #[must_use]
+    pub fn scanning(&self) -> bool {
+        self.scanner.scanning()
+    }
+
+    /// Waits until [`Self::scanning`] differs from `was`, and returns it: the installed feed's
+    /// flag moves, or another feed is installed, or the slot is cleared.
+    pub async fn next_scanning(&self, was: bool) -> bool {
+        self.scanner.next_scanning(was).await
+    }
+}
+
 /// `result` as a sighting, or `None` when its BSSID or frequency is unreadable.
-fn sighting(result: WifiResult) -> Option<Sighting> {
+fn wifi_sighting(result: WifiResult) -> Option<Sighting> {
     let WifiResult { bssid, ssid, security, freq_mhz, rssi, heard_at_ms, rcoi } = result;
     let bssid = mac::parse(&bssid)?;
     let channel = channel(freq_mhz)?;
     let freq_mhz = u16::try_from(freq_mhz).ok()?;
-    let rssi = i16::try_from(rssi.clamp(i32::from(i16::MIN), i32::from(i16::MAX))).ok()?;
+    let rssi = dbm(rssi)?;
     Some(Sighting::Wifi { heard_at_ms, bssid, ssid, security, channel, freq_mhz, rssi, rcoi })
+}
+
+/// `result` as a sighting, or `None` when its address is unreadable or its signal was not read.
+fn bluetooth_sighting(result: BluetoothResult) -> Option<Sighting> {
+    let BluetoothResult { address, mut name, mfgr_id, rssi, heard_at_ms } = result;
+    let address = mac::parse(&address)?;
+    if rssi == NO_RSSI {
+        return None;
+    }
+    if name.len() > BLUETOOTH_NAME_MAX {
+        name.clear();
+    }
+    let rssi = dbm(rssi)?;
+    Some(Sighting::Bluetooth { heard_at_ms, address, name, rssi, mfgr_id })
+}
+
+/// `rssi` in the width a sighting carries.
+fn dbm(rssi: i32) -> Option<i16> {
+    i16::try_from(rssi.clamp(i32::from(i16::MIN), i32::from(i16::MAX))).ok()
 }
 
 #[cfg(test)]
@@ -345,5 +527,138 @@ mod tests {
         // Reporting with none installed reaches nothing.
         wifi.report(SourceState::Running);
         assert_eq!(feed.drain().reports, 0);
+    }
+    /// A locally administered address.
+    const ADDRESS: &str = "02:00:5E:10:44:C1";
+
+    fn advertised(name: &[u8]) -> BluetoothResult {
+        BluetoothResult {
+            address: ADDRESS.to_owned(),
+            name: name.to_vec(),
+            mfgr_id: Some(0x004C),
+            rssi: -70,
+            heard_at_ms: NOW_MS,
+        }
+    }
+
+    fn bluetooth() -> PhoneBluetooth {
+        PhoneBluetooth::new("Pixel 9", "Bluetooth LE")
+    }
+
+    #[test]
+    fn phone_bluetooth_names_itself_when_asked_for_its_source_row() {
+        let info = bluetooth().info();
+        assert_eq!((info.id, info.kind), (SourceId(3), SourceKind::Phone));
+        assert_eq!((info.radio, info.max_age), (SourceRadio::Bluetooth, DEFAULT_MAX_AGE));
+        assert_eq!((info.name.as_str(), info.capabilities.as_str()), ("Pixel 9", "Bluetooth LE"));
+        assert_ne!(PHONE_BLUETOOTH, PHONE_WIFI);
+    }
+
+    #[test]
+    fn phone_bluetooth_pushes_sighting_with_name_and_company_when_feed_installed() {
+        let bluetooth = bluetooth();
+        let feed = bluetooth.install();
+        assert_eq!(bluetooth.push([advertised(b"tag")], NOW_MS).taken, 1);
+        let heard = Sighting::Bluetooth {
+            heard_at_ms: NOW_MS,
+            address: [0x02, 0x00, 0x5E, 0x10, 0x44, 0xC1],
+            name: b"tag".to_vec(),
+            rssi: -70,
+            mfgr_id: Some(0x004C),
+        };
+        assert_eq!(feed.drain().sightings, [heard]);
+    }
+
+    #[test]
+    fn phone_bluetooth_counts_invalid_when_address_is_malformed_or_signal_was_not_read() {
+        let bluetooth = bluetooth();
+        let feed = bluetooth.install();
+        let malformed = BluetoothResult { address: "02:00:5E:10:44".to_owned(), ..advertised(b"") };
+        let unread = BluetoothResult { rssi: 127, ..advertised(b"") };
+        let tally = bluetooth.push([malformed, unread, advertised(b"")], NOW_MS);
+        assert_eq!(tally, Tally { taken: 1, invalid: 2, ..Tally::default() });
+        assert_eq!(feed.drain().sightings.len(), 1);
+    }
+
+    #[test]
+    fn phone_bluetooth_drops_name_to_empty_when_longer_than_bluetooth_allows() {
+        let bluetooth = bluetooth();
+        let feed = bluetooth.install();
+        // Past a legacy advertisement's 29 bytes, an extended one's name is kept whole.
+        let extended = [b'a'; BLUETOOTH_NAME_MAX];
+        let results = [advertised(&extended), advertised(&[b'b'; BLUETOOTH_NAME_MAX + 1])];
+        assert_eq!(bluetooth.push(results, NOW_MS).taken, 2);
+        let names: Vec<Vec<u8>> = feed
+            .drain()
+            .sightings
+            .into_iter()
+            .map(|sighting| match sighting {
+                Sighting::Bluetooth { name, .. } => name,
+                Sighting::Wifi { .. } => panic!("a Bluetooth sighting"),
+            })
+            .collect();
+        assert_eq!(names, [extended.to_vec(), Vec::new()]);
+    }
+
+    #[test]
+    fn phone_bluetooth_drops_results_when_no_feed_is_installed() {
+        let bluetooth = bluetooth();
+        assert_eq!(bluetooth.push([advertised(b"tag")], NOW_MS), Tally::default());
+        let feed = bluetooth.install();
+        bluetooth.clear();
+        assert_eq!(bluetooth.push([advertised(b"tag")], NOW_MS), Tally::default());
+        assert!(feed.drain().sightings.is_empty());
+        assert!(bluetooth.installed().is_none());
+    }
+
+    #[test]
+    fn phone_bluetooth_refuses_sighting_when_older_than_default_limit() {
+        let bluetooth = bluetooth();
+        let feed = bluetooth.install();
+        let old = BluetoothResult { heard_at_ms: NOW_MS - 5_001, ..advertised(b"tag") };
+        assert_eq!(bluetooth.push([old], NOW_MS).stale, 1);
+        assert_eq!(feed.drain().refused, 1);
+        assert_eq!(bluetooth.install().drain().refused, 0, "the losses start again");
+    }
+
+    #[tokio::test]
+    async fn phone_bluetooth_wakes_next_scanning_when_feed_starts_and_is_cleared() {
+        let bluetooth = bluetooth();
+        let feed = bluetooth.install();
+        for (was, turn) in [(false, "starts"), (true, "is cleared")] {
+            let waiting = {
+                let bluetooth = bluetooth.clone();
+                tokio::spawn(async move { bluetooth.next_scanning(was).await })
+            };
+            tokio::task::yield_now().await;
+            if was {
+                bluetooth.clear();
+            } else {
+                feed.set_scanning(true);
+            }
+            let woken = tokio::time::timeout(Duration::from_secs(5), waiting).await;
+            assert_eq!(woken.expect("woken in time").expect("no panic"), !was, "{turn}");
+            assert_eq!(bluetooth.scanning(), !was, "{turn}");
+        }
+        // Reporting with none installed reaches nothing.
+        bluetooth.report(SourceState::Running);
+        assert_eq!(feed.drain().reports, 0);
+    }
+
+    #[test]
+    fn phone_bluetooth_hides_address_and_name_when_debug_printed() {
+        let bluetooth = bluetooth();
+        let _feed = bluetooth.install();
+        let result = advertised(b"kitchen");
+        assert_eq!(bluetooth.push([result.clone()], NOW_MS).taken, 1);
+        let bytes = format!("{:?}", b"kitchen");
+        // An address prints as its text, or as its octets in decimal.
+        let bytes = bytes.trim_matches(['[', ']']);
+        for printed in [format!("{result:?}"), format!("{bluetooth:?}")] {
+            for hidden in [ADDRESS, "44:C1", "kitchen", bytes, "16, 68, 193"] {
+                assert!(!printed.contains(hidden), "{hidden} in {printed}");
+            }
+        }
+        assert_eq!(format!("{bluetooth:?}"), "PhoneBluetooth { installed: true, .. }");
     }
 }

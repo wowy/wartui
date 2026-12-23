@@ -72,7 +72,7 @@ use wartui_mobile::{
     UploadWhich, Wants,
 };
 
-use crate::feeds::{HealthFeed, LocationFeed, WifiFeed};
+use crate::feeds::{BluetoothFeed, HealthFeed, LocationFeed, WifiFeed};
 use crate::radio::Radio;
 use crate::runtime::{runtime, spawn};
 use crate::settings::Settings;
@@ -165,11 +165,14 @@ impl App {
     /// `location` and `health` where it gives neither. `usb` is the phone's USB port, which
     /// `ConnectUsb` opens, or `None` where the app offers none. `wifi` is the phone's Wi-Fi
     /// scanner, a source of each capture started with `SettingsIntent.SetPhoneWifi(true)`, or
-    /// `None` where the phone gives none.
+    /// `None` where the phone gives none. `bluetooth` is its Bluetooth scanner, on the same terms
+    /// after `SettingsIntent.SetPhoneBluetooth(true)`, in each capture started with Bluetooth.
     ///
     /// # Errors
     /// [`AppError::NoTempDir`] on Android when no temporary directory is set.
-    #[uniffi::constructor(default(usb = None, wifi = None))]
+    #[uniffi::constructor(default(usb = None, wifi = None, bluetooth = None))]
+    // Each is a thing the phone gives or lacks, and Kotlin and Swift name each at the call.
+    #[allow(clippy::too_many_arguments)]
     pub fn start(
         config: AppConfig,
         radio: Option<Arc<Radio>>,
@@ -178,9 +181,10 @@ impl App {
         health: Option<Arc<HealthFeed>>,
         usb: Option<Arc<UsbPorts>>,
         wifi: Option<Arc<WifiFeed>>,
+        bluetooth: Option<Arc<BluetoothFeed>>,
     ) -> Result<Arc<Self>, AppError> {
         let ends = Ends { endpoints: Endpoints::live(), releases: Releases::live() };
-        let phone = Phone { radio, usb, location, health, wifi };
+        let phone = Phone { radio, usb, location, health, wifi, bluetooth };
         starting(config, phone, &settings, ends)
     }
 
@@ -263,7 +267,7 @@ impl App {
             endpoints: Endpoints { wdgwars, wigle },
             releases: Releases { base: releases_base },
         };
-        let phone = Phone { radio, usb: None, location, health, wifi: None };
+        let phone = Phone { radio, usb: None, location, health, wifi: None, bluetooth: None };
         starting(config, phone, &settings, ends)
     }
 
@@ -327,7 +331,8 @@ impl App {
         + Sync
         + 'static,
     ) -> Result<Arc<Self>, AppError> {
-        let phone = Phone { radio: None, usb: None, location, health: None, wifi: None };
+        let phone =
+            Phone { radio: None, usb: None, location, health: None, wifi: None, bluetooth: None };
         let deps = deps(config, phone, settings, ends)?;
         // The app core spawns its tasks here.
         let handle =
@@ -351,6 +356,7 @@ struct Phone {
     location: Option<Arc<LocationFeed>>,
     health: Option<Arc<HealthFeed>>,
     wifi: Option<Arc<WifiFeed>>,
+    bluetooth: Option<Arc<BluetoothFeed>>,
 }
 
 /// Start the app core on the library's runtime, reaching the sites at `ends`.
@@ -378,7 +384,7 @@ fn deps(
     }
     let AppConfig { captures_dir, temp_dir, data_dir, build } = config;
     let Ends { endpoints, releases } = ends;
-    let Phone { radio, usb, location, health, wifi } = phone;
+    let Phone { radio, usb, location, health, wifi, bluetooth } = phone;
     let health = health.map(|feed| {
         let read: Arc<dyn Fn() -> Health + Send + Sync> = Arc::new(move || feed.latest());
         read
@@ -389,6 +395,7 @@ fn deps(
         settings: settings.app(),
         location: location.map(|feed| feed.feed()),
         wifi: wifi.map(|feed| feed.wifi()),
+        bluetooth: bluetooth.map(|feed| feed.bluetooth()),
         health,
         space: Arc::new(|capture| Box::new(DiskSpace::holding(capture))),
         dirs: Dirs {
@@ -679,6 +686,10 @@ pub enum Remedy {
     TurnBluetoothOn,
     /// Grant the app's Bluetooth permission.
     GrantBluetooth,
+    /// Allow the app precise location, which the phone's search for the device needs.
+    GrantLocation,
+    /// Turn the phone's location on, which its search for the device needs.
+    TurnLocationOn,
     /// Try again.
     Retry,
     /// Accept the phone's pairing request.
@@ -1835,6 +1846,9 @@ pub enum SettingsIntent {
     SetUnits(Units),
     /// Run the phone's Wi-Fi as a source of the captures started from now on.
     SetPhoneWifi(bool),
+    /// Run the phone's Bluetooth as the source of Bluetooth in the captures started with it from
+    /// now on.
+    SetPhoneBluetooth(bool),
     /// Put what is staged in force, and save it.
     Apply,
     /// Drop what is staged.

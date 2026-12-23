@@ -87,7 +87,7 @@ fn assert_plain(text: &str) {
 }
 
 /// Every cause a transport gives a link's end.
-const EVERY_CAUSE: [DisconnectCause; 13] = [
+const EVERY_CAUSE: [DisconnectCause; 15] = [
     DisconnectCause::Other,
     DisconnectCause::RadioFailed,
     DisconnectCause::UsbTookBridge,
@@ -97,6 +97,8 @@ const EVERY_CAUSE: [DisconnectCause; 13] = [
     DisconnectCause::MaybeNotBonded,
     DisconnectCause::RadioOff,
     DisconnectCause::NotAuthorized,
+    DisconnectCause::LocationRefused,
+    DisconnectCause::LocationOff,
     DisconnectCause::StaleBond,
     DisconnectCause::NoBond,
     DisconnectCause::NotAdvertising,
@@ -104,12 +106,14 @@ const EVERY_CAUSE: [DisconnectCause; 13] = [
 ];
 
 /// Every kind of a running capture's link fault.
-const EVERY_KIND: [LinkFaultKind; 10] = [
+const EVERY_KIND: [LinkFaultKind; 12] = [
     LinkFaultKind::NotBonded,
     LinkFaultKind::MaybeNotBonded,
     LinkFaultKind::RadioFailed,
     LinkFaultKind::RadioOff,
     LinkFaultKind::NotAuthorized,
+    LinkFaultKind::LocationRefused,
+    LinkFaultKind::LocationOff,
     LinkFaultKind::StaleBond,
     LinkFaultKind::NoBond,
     LinkFaultKind::NotAdvertising,
@@ -758,6 +762,18 @@ fn bluetooth_ends() -> Vec<(DisconnectCause, LinkFaultKind, String, &'static str
             LinkFaultKind::NotAuthorized,
             off,
             "the Pager's Bluetooth is off",
+        ),
+        (
+            DisconnectCause::LocationRefused,
+            LinkFaultKind::LocationRefused,
+            wartui_bridge::reasons::LOCATION_REFUSED.to_owned(),
+            "the Pager's Bluetooth failed",
+        ),
+        (
+            DisconnectCause::LocationOff,
+            LinkFaultKind::LocationOff,
+            wartui_bridge::reasons::LOCATION_OFF.to_owned(),
+            "the Pager's Bluetooth failed",
         ),
         (
             DisconnectCause::RadioFailed,

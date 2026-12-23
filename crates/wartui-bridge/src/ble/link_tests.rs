@@ -1171,13 +1171,15 @@ async fn ble_link_closes_without_unsubscribe_when_handle_is_dropped_before_subsc
 const POISON: &str = "GATT status 257 CCCD D-Bus btleplug";
 
 /// Every kind a radio call can fail as.
-const KINDS: [RadioErrorKind; 10] = [
+const KINDS: [RadioErrorKind; 12] = [
     RadioErrorKind::NoAdapter,
     RadioErrorKind::NotBonded,
     RadioErrorKind::Disconnected,
     RadioErrorKind::NoService,
     RadioErrorKind::PoweredOff,
     RadioErrorKind::Unauthorized,
+    RadioErrorKind::LocationRefused,
+    RadioErrorKind::LocationOff,
     RadioErrorKind::PeerForgotBond,
     RadioErrorKind::NoBond,
     RadioErrorKind::PairingFailed,
@@ -1281,6 +1283,8 @@ async fn ble_link_keeps_stack_words_out_of_reason_when_link_fails_while_up() {
             RadioErrorKind::PairingFailed,
             RadioErrorKind::PoweredOff,
             RadioErrorKind::Unauthorized,
+            RadioErrorKind::LocationRefused,
+            RadioErrorKind::LocationOff,
             RadioErrorKind::PeerForgotBond,
             RadioErrorKind::NoBond,
         ];
@@ -1316,6 +1320,16 @@ async fn ble_link_reports_named_cause_when_search_radio_fails_as_a_kind_the_os_n
             "this app is not allowed to use Bluetooth; allow it in the system's settings",
         ),
         (
+            RadioErrorKind::LocationRefused,
+            DisconnectCause::LocationRefused,
+            "the Bluetooth search needs precise location; allow it in the system's settings",
+        ),
+        (
+            RadioErrorKind::LocationOff,
+            DisconnectCause::LocationOff,
+            "the Bluetooth search needs location, which is off; turn it on",
+        ),
+        (
             RadioErrorKind::PeerForgotBond,
             DisconnectCause::StaleBond,
             "the device holds no pairing with this host; remove the device in the system's \
@@ -1331,7 +1345,12 @@ async fn ble_link_reports_named_cause_when_search_radio_fails_as_a_kind_the_os_n
         let fake = radio([bridge_a()]);
         fake.fails(Call::Scan, RadioError::new(kind, POISON));
         let mut handle = start(named(&fake));
-        assert_eq!(disconnected(&mut handle).await, (line.to_owned(), want), "{kind:?}");
+        let down = (line.to_owned(), want);
+        assert_eq!(disconnected(&mut handle).await, down, "{kind:?}");
+        // Every one but a bond this host lacks is retried, since its remedy needs no new link.
+        if kind != RadioErrorKind::NoBond {
+            assert_eq!(disconnected(&mut handle).await, down, "tried again, {kind:?}");
+        }
     }
 }
 

@@ -200,6 +200,27 @@ the fleet a node and add little.
 The three figures, 10 s, 30 s and 60 s, are the design's defaults. The issue that builds the first
 Bluetooth source benches them.
 
+### The phone's Bluetooth
+
+It runs in a capture started with Bluetooth and the phone's switch for it on
+(`crates/wartui-mobile/src/source.rs`). While it has the job the phone's headline still reads
+`scan wifi + bt`: the capture scans both, and the nodes scan Wi-Fi alone.
+
+A sighting keeps:
+
+| It keeps | As |
+|---|---|
+| The address | As Android gives it. A sighting whose address does not parse is dropped and counted |
+| The name | The advertised local name's bytes, up to 248, the longest Bluetooth allows. A node's stops at 29, which is all a legacy advertisement holds, and a phone hears extended ones too |
+| The company identifier | From the manufacturer data, when it sent some |
+| The signal | In dBm. A sighting with no reading is dropped and counted, since the value that says so, 127, would pass for the strongest |
+
+It has no `raw_body`, as no host source's row has.
+
+**The phone's adapter skips the operator's own bonded devices.** Android can report a bonded
+device under its permanent address rather than the random one it advertises, so a sighting would
+record an address that names the operator's own headphones or watch.
+
 ## In the export
 
 - **Every source competes for a network's best signal and position.** The fold has no source

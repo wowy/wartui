@@ -209,10 +209,15 @@ pub fn status(status: NodeStatus) -> String {
     }
 }
 
-/// What the bridge's planner scans: `scan wifi`, `scan wifi + bt`.
+/// What the capture scans: `scan wifi`, `scan wifi + bt`. `scan` is the nodes' half, which is
+/// Wi-Fi alone while a source on the phone has the Bluetooth (`source_has_bluetooth`), and the
+/// capture still scans both.
 #[must_use]
-pub fn scan(scan: &ScanShown) -> String {
+pub fn scan(scan: &ScanShown, source_has_bluetooth: bool) -> String {
     match scan {
+        ScanShown::Wifi | ScanShown::WifiBluetooth { .. } if source_has_bluetooth => {
+            "scan wifi + bt".to_owned()
+        }
         ScanShown::Unknown => "scan —".to_owned(),
         ScanShown::Stopped => "scan stopped".to_owned(),
         ScanShown::Wifi => "scan wifi".to_owned(),
@@ -249,6 +254,8 @@ pub fn link_fault(fault: &LinkFault) -> String {
         LinkFaultKind::RadioFailed => DisconnectCause::RadioFailed,
         LinkFaultKind::RadioOff => DisconnectCause::RadioOff,
         LinkFaultKind::NotAuthorized => DisconnectCause::NotAuthorized,
+        LinkFaultKind::LocationRefused => DisconnectCause::LocationRefused,
+        LinkFaultKind::LocationOff => DisconnectCause::LocationOff,
         LinkFaultKind::StaleBond => DisconnectCause::StaleBond,
         LinkFaultKind::NoBond => DisconnectCause::NoBond,
         LinkFaultKind::SeveralAdvertising => DisconnectCause::SeveralAdvertising,
@@ -266,6 +273,8 @@ pub fn disconnect_cause(cause: DisconnectCause, reason: &str) -> String {
         DisconnectCause::RadioFailed => RADIO_FAILED,
         DisconnectCause::RadioOff => "Bluetooth is off",
         DisconnectCause::NotAuthorized => "Bluetooth permission refused",
+        DisconnectCause::LocationRefused => PRECISE_LOCATION_NEEDED,
+        DisconnectCause::LocationOff => PHONE_LOCATION_OFF,
         DisconnectCause::NotAdvertising => "device out of range",
         DisconnectCause::SeveralAdvertising => "several devices nearby",
         DisconnectCause::NotBonded => "device not paired",
@@ -334,6 +343,8 @@ fn radio(reason: &str) -> Option<&'static str> {
         (reasons::NO_ADAPTER, NO_BLUETOOTH),
         (reasons::RADIO_OFF, BLUETOOTH_OFF),
         (reasons::NOT_ALLOWED, BLUETOOTH_REFUSED),
+        (reasons::LOCATION_REFUSED, SEARCH_NEEDS_PRECISE_LOCATION),
+        (reasons::LOCATION_OFF, SEARCH_NEEDS_LOCATION_ON),
         (reasons::DEVICE_FORGOT, FORGOT),
         (reasons::HOST_FORGOT, PHONE_FORGOT),
     ];
@@ -345,13 +356,20 @@ fn usb_took() -> String {
     format!("{USB_TOOK_DEVICE}; back {HOST_SILENCE_SECS} s after USB goes quiet")
 }
 
+/// The phone gives the app no precise location, which places rows and which its search for the
+/// device over Bluetooth needs.
+const PRECISE_LOCATION_NEEDED: &str = "precise location needed";
+
+/// The phone's location is off, which stops both too.
+const PHONE_LOCATION_OFF: &str = "the phone's location is off";
+
 /// Why the phone's location feed stopped.
 #[must_use]
 pub const fn feed_loss(loss: FeedLoss) -> &'static str {
     match loss {
         FeedLoss::Denied => "location permission refused",
-        FeedLoss::Approximate => "precise location needed",
-        FeedLoss::Disabled => "the phone's location is off",
+        FeedLoss::Approximate => PRECISE_LOCATION_NEEDED,
+        FeedLoss::Disabled => PHONE_LOCATION_OFF,
         FeedLoss::Unavailable => "the phone cannot place itself",
     }
 }
@@ -857,6 +875,14 @@ pub const RADIO_FAILED_DETAIL: &str = "turn Bluetooth off and on, then TRY AGAIN
 
 /// A problem's line: the app may not use Bluetooth.
 pub const BLUETOOTH_REFUSED: &str = "wartui needs Bluetooth permission to reach the device";
+
+/// A problem's line: the phone searches for the device only for an app allowed precise location.
+pub const SEARCH_NEEDS_PRECISE_LOCATION: &str =
+    "wartui needs precise location to find the device over Bluetooth";
+
+/// A problem's line: the phone searches for the device only with its location on.
+pub const SEARCH_NEEDS_LOCATION_ON: &str =
+    "location is off, so this phone cannot find the device over Bluetooth";
 
 /// A problem's line: the phone has no Bluetooth to use.
 pub const NO_BLUETOOTH: &str = "this phone has no Bluetooth";
@@ -1388,6 +1414,8 @@ mod tests {
             LinkFaultKind::RadioFailed,
             LinkFaultKind::RadioOff,
             LinkFaultKind::NotAuthorized,
+            LinkFaultKind::LocationRefused,
+            LinkFaultKind::LocationOff,
             LinkFaultKind::StaleBond,
             LinkFaultKind::NoBond,
             LinkFaultKind::NotAdvertising,
@@ -1513,6 +1541,8 @@ mod tests {
             (DisconnectCause::RadioFailed, RADIO_FAILED),
             (DisconnectCause::RadioOff, "Bluetooth is off"),
             (DisconnectCause::NotAuthorized, "Bluetooth permission refused"),
+            (DisconnectCause::LocationRefused, "precise location needed"),
+            (DisconnectCause::LocationOff, "the phone's location is off"),
             (DisconnectCause::NotAdvertising, "device out of range"),
             (DisconnectCause::SeveralAdvertising, "several devices nearby"),
             (DisconnectCause::NotBonded, "device not paired"),

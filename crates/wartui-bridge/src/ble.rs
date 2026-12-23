@@ -166,9 +166,10 @@
 //! Connect may pair.
 //!
 //! **Causes a front end acts on.** A phone asks the operator to turn Bluetooth on, to grant the
-//! app's permission, to forget a stale bond or to name a bridge, so a try that ends on what an OS
-//! names ([`RadioErrorKind::PoweredOff`], [`RadioErrorKind::Unauthorized`],
-//! [`RadioErrorKind::PeerForgotBond`]), or on a search that heard no bridge or several, reports
+//! app's permission, to allow or turn on location, to forget a stale bond or to name a bridge, so
+//! a try that ends on what an OS names ([`RadioErrorKind::PoweredOff`],
+//! [`RadioErrorKind::Unauthorized`], [`RadioErrorKind::LocationRefused`],
+//! [`RadioErrorKind::LocationOff`], [`RadioErrorKind::PeerForgotBond`]), or on a search that heard no bridge or several, reports
 //! its own cause (`cause_of`), and its reason is the cause's own line at any call: the call's
 //! line would send the operator to the device when the fix is this host's. A search the radio failed reports [`DisconnectCause::RadioFailed`] for any kind the OS
 //! does not name, and no adapter as well: this host's own Bluetooth failed, and each front end
@@ -837,6 +838,8 @@ const fn cause_of(ended: EndedOn<'_>) -> DisconnectCause {
     match ended {
         EndedOn::Radio(RadioErrorKind::PoweredOff) => DisconnectCause::RadioOff,
         EndedOn::Radio(RadioErrorKind::Unauthorized) => DisconnectCause::NotAuthorized,
+        EndedOn::Radio(RadioErrorKind::LocationRefused) => DisconnectCause::LocationRefused,
+        EndedOn::Radio(RadioErrorKind::LocationOff) => DisconnectCause::LocationOff,
         EndedOn::Radio(RadioErrorKind::PeerForgotBond) => DisconnectCause::StaleBond,
         EndedOn::Radio(RadioErrorKind::NoBond) => DisconnectCause::NoBond,
         EndedOn::Radio(RadioErrorKind::PairingFailed) => DisconnectCause::MaybeNotBonded,
@@ -855,6 +858,8 @@ const fn cause_of(ended: EndedOn<'_>) -> DisconnectCause {
         EndedOn::Search(TransportError::Radio { kind, .. }) => match kind {
             RadioErrorKind::PoweredOff => DisconnectCause::RadioOff,
             RadioErrorKind::Unauthorized => DisconnectCause::NotAuthorized,
+            RadioErrorKind::LocationRefused => DisconnectCause::LocationRefused,
+            RadioErrorKind::LocationOff => DisconnectCause::LocationOff,
             RadioErrorKind::PeerForgotBond => DisconnectCause::StaleBond,
             RadioErrorKind::NoBond => DisconnectCause::NoBond,
             RadioErrorKind::NoAdapter
@@ -915,6 +920,8 @@ impl Failure {
         let reason = match error.kind {
             RadioErrorKind::PoweredOff
             | RadioErrorKind::Unauthorized
+            | RadioErrorKind::LocationRefused
+            | RadioErrorKind::LocationOff
             | RadioErrorKind::PeerForgotBond
             | RadioErrorKind::NoBond => reasons::radio_failed(error.kind).to_owned(),
             RadioErrorKind::NoAdapter
@@ -1003,6 +1010,8 @@ impl Backoff {
             | DisconnectCause::AwaitingReady
             | DisconnectCause::RadioOff
             | DisconnectCause::NotAuthorized
+            | DisconnectCause::LocationRefused
+            | DisconnectCause::LocationOff
             | DisconnectCause::StaleBond
             | DisconnectCause::NoBond
             | DisconnectCause::NotAdvertising

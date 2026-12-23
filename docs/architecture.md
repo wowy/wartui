@@ -173,11 +173,14 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   `wartui_app::openfreemap::place`, and its progress, how it ended, and the areas the phone holds,
   their total and what a keep here does to them, worded; and `map::locate`, the wait for a position both keeps share), `scan`
   (the Scan tab's model, built purely from the stage and the `View`, a line per host source among
-  it, and the stopped capture's summary, from its `CaptureStats`), `source` (`PhoneWifi`, the
-  phone's Wi-Fi scanner as a capture's source: a handle the phone's adapter pushes into for the app's life, which installs a fresh `SightingFeed` as each capture
-  started with `SettingsIntent::SetPhoneWifi` on starts and clears it as the capture ends, checks
-  each result's BSSID and band and reads its channel from its frequency with
-  `wartui_core::source::channel`), `device` (the Device tab's
+  it, and the stopped capture's summary, from its `CaptureStats`), `source` (`PhoneWifi` and
+  `PhoneBluetooth`, the phone's Wi-Fi and Bluetooth scanners as a capture's sources: each a handle
+  the phone's adapter pushes into for the app's life, which installs a fresh `SightingFeed` as a
+  capture started with its switch on starts and clears it as the capture ends. The switches are
+  `SettingsIntent::SetPhoneWifi` and `SetPhoneBluetooth`. The first checks each result's BSSID and
+  band and reads its channel from its frequency with `wartui_core::source::channel`. The second
+  checks each address and signal, and runs only in a capture started with Bluetooth, whose
+  Bluetooth it then takes from the fleet), `device` (the Device tab's
   model: finding and connecting a device, one problem named by its cause with a remedy, the
   device, node and receiver cards, and UPDATE's offer, progress and outcome, built purely), `captures` (the Captures tab's cards, what each
   locks and why, and an upload's model worded from the batch's stage), `scan_budget` (the phone's
@@ -237,7 +240,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   calls but the phone's side: the radio, the USB port, the settings stores, the location and
   health feeds, the Wi-Fi scanner (`WifiFeed`, over the app core's `PhoneWifi`: a scan's results
   with their security on the node's ladder, the scanner's state, and whether a capture wants it
-  scanning) and the log. `AppConfig.dataDir` holds what the app keeps that is not a capture: the
+  scanning), the Bluetooth scanner (`BluetoothFeed`, over `PhoneBluetooth`, the same for the
+  advertisements heard) and the log. `AppConfig.dataDir` holds what the app keeps that is not a capture: the
   territory cache `territories.db`, and UPDATE's release images. The crate and its generator are
   the only crates that name UniFFI: the app's types stay free of it and cross as remote
   declarations here, which repeat each field list, so a field added on one side only fails to

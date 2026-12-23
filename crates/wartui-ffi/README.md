@@ -19,6 +19,7 @@ rules as the terminal (`crates/wartui-app/src/view/mod.rs`).
 | | `LocationFeed`: `push`, `lost`, `wanted`, `nextWanted`, `state` |
 | | `HealthFeed`: `set` |
 | | `WifiFeed`: `push`, `report`, `scanning`, `nextScanning` |
+| | `BluetoothFeed`: `push`, `report`, `scanning`, `nextScanning` |
 
 `linkUuids()` gives the link service's UUIDs. Both languages call the rule enum `Invalid`
 `BrokenRule`, since inside `SettingsException.Invalid` Kotlin would read `Invalid` as that variant
@@ -43,7 +44,7 @@ describes. `nextTrail` returns null once the app has shut down.
 
 | An app built on `WartuiApp` uses | It leaves to `WartuiApp` |
 |---|---|
-| `Radio` over its `RadioDriver`; `UsbPorts`, where the phone can be a USB host; `Settings.open` over its two stores; `LocationFeed`; `HealthFeed`; `WifiFeed`; `logTo`; `linkUuids`; `maxFixAccuracyM`; `sourceReportEveryMs` | The link, the captures, their exports and uploads, the updates, and saving the settings, through `SettingsIntent` |
+| `Radio` over its `RadioDriver`; `UsbPorts`, where the phone can be a USB host; `Settings.open` over its two stores; `LocationFeed`; `HealthFeed`; `WifiFeed`; `BluetoothFeed`; `logTo`; `linkUuids`; `maxFixAccuracyM`; `sourceReportEveryMs` | The link, the captures, their exports and uploads, the updates, and saving the settings, through `SettingsIntent` |
 
 The binding carries nothing else beside the `testing` feature's seams (§ "Smoke tests").
 `AppConfig.capturesDir` holds every capture, `tempDir` is where an upload's parts are built, and
@@ -268,6 +269,16 @@ of it is refused with a notice, and `AllNew` leaves it out.
   or a frequency in no band is counted `invalid`. `WartuiApp.start`'s `wifi` runs it with each
   capture started after `SettingsIntent.SetPhoneWifi(true)`: scan while `scanning` is true, and
   report the scanner's `SourceReport` at each change and at least every `sourceReportEveryMs()`.
+- **A Bluetooth result is stamped the same way**, in `BluetoothResult.heardAtMs`. An address that
+  is no address, or an `rssi` of 127, which is no reading, is counted `invalid`.
+  `WartuiApp.start`'s `bluetooth` runs it with each capture started with Bluetooth after
+  `SettingsIntent.SetPhoneBluetooth(true)`, scanned and reported by the same rules. `Running` takes
+  Bluetooth from the nodes, so report it only once a scan has heard something, and `Waiting` until then. Skip the operator's own
+  bonded devices ([`docs/sources.md`](../../docs/sources.md) § "The phone's Bluetooth").
+- **Refuse a scan the OS would give no results.** Android starts a Bluetooth scan without precise
+  location, or with location off, and reports nothing heard. So check before `startScan`, and
+  answer `Completion.Failed` with `RadioErrorKind.LocationRefused` or `LocationOff`: the app then
+  offers `Remedy.GrantLocation` or `Remedy.TurnLocationOn`.
 - **On Android, `altMsl` is `Location.getMslAltitudeMeters()`, API 34 and later.** Below it,
   leave `altMsl` out: `getAltitude()` is a height above the ellipsoid, not above sea level.
 - **With the phone's location in the chain, the device's receiver is a bonus.**
