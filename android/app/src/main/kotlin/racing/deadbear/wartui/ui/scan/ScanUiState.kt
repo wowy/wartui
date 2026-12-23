@@ -12,10 +12,11 @@ import racing.deadbear.wartui.ui.kit.ChannelBar
  */
 @Immutable
 sealed interface ScanUiState {
-    /** No device, or one not yet announced: the headline, and the way to the Device tab. */
-    data class NoBridge(
-        val headline: TextLine,
-    ) : ScanUiState
+    /**
+     * No device, or one still connecting: the way to the Device tab alone. The header's link line,
+     * right above, says how the link stands.
+     */
+    data object NoBridge : ScanUiState
 
     /**
      * A device watched, no capture running. [startLock] says why Start is locked, when it is, and

@@ -157,7 +157,7 @@ class ScanViewModelTest {
             is ScanUiState.Idle -> state.allowBluetooth
             is ScanUiState.FixWait -> state.allowBluetooth
             is ScanUiState.Scanning -> state.allowBluetooth
-            is ScanUiState.NoBridge, ScanUiState.Stopping, is ScanUiState.Summary -> false
+            ScanUiState.NoBridge, ScanUiState.Stopping, is ScanUiState.Summary -> false
         }
 
     private fun locationReads(grant: Grant) {
@@ -675,6 +675,13 @@ class ScanViewModelTest {
                 ScanUiState.Idle(idle.scan.headline, idle.scan.position, startLock = null, remedy = null, allowBluetooth = false),
                 model.uiState.value,
             )
+        }
+
+    @ParameterizedTest
+    @EnumSource(Stage::class, names = ["NO_BRIDGE", "CONNECTING"])
+    fun `scan view model shows only the way to device tab when no device is up`(stage: Stage) =
+        runTest(dispatcher) {
+            assertEquals(ScanUiState.NoBridge, viewModel(appModel(stage = stage)).uiState.value)
         }
 
     @Test
