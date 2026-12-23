@@ -65,7 +65,8 @@ pub const CONNECTING: &str = "connecting to the device";
 /// is locked then.
 pub const CONNECT_FIRST: &str = "connect a device first";
 
-/// Why Start is locked before the bridge has announced itself.
+/// Why Start is locked before the bridge has announced itself, and a problem's line when nothing
+/// says whether the link is up: a connect may still be under way.
 pub const NOT_ANSWERED: &str = "the device has not answered yet";
 
 /// Why Start is locked with the link down.
@@ -915,10 +916,14 @@ pub const ACCEPT_PAIRING: &str = "accept the pairing request on this phone";
 /// easy to miss, rather than a dialog.
 pub const PAIRING_MAY_NOTIFY: &str = "Android may show it as a notification: pull down to find it";
 
+/// What [`NOT_ANSWERED`] asks of the operator over Bluetooth, before [`usb_may_hold`].
+pub const NOT_ANSWERED_DETAIL: &str = "check it is powered and in range";
+
 /// A problem's line: the link is up and the device has not announced itself.
 pub const NOT_ANSWERING: &str = "connected, but the device has not answered";
 
-/// What [`NOT_ANSWERING`] may mean: a USB host holds the device, which comes back on its own.
+/// What [`NOT_ANSWERING`] may mean, and [`NOT_ANSWERED`] over Bluetooth: a USB host holds the
+/// device, which comes back on its own.
 #[must_use]
 pub fn usb_may_hold() -> String {
     format!("it may be in use over USB: it answers {HOST_SILENCE_SECS} s after USB stops")
@@ -1768,6 +1773,17 @@ mod tests {
             USB_NOT_LISTED,
         ];
         for text in texts {
+            assert_eq!(jargon_in(text), None, "{text}");
+            assert_eq!(reasons::desktop_words_in(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn wording_is_plain_when_device_is_not_heard_or_has_not_answered() {
+        let held = usb_may_hold();
+        let [power, taken] = NONE_ADVERTISING_DETAIL;
+        let lines = [NONE_ADVERTISING, NOT_ANSWERED, NOT_ANSWERED_DETAIL, NOT_ANSWERING, &held];
+        for text in lines.into_iter().chain([power, taken]) {
             assert_eq!(jargon_in(text), None, "{text}");
             assert_eq!(reasons::desktop_words_in(text), None, "{text}");
         }

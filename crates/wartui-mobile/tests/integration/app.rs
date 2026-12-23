@@ -31,7 +31,8 @@ use wartui_mobile::{
 use crate::common::forgetting::Forgetting;
 use crate::common::usb::SERIAL;
 use crate::common::{
-    Kept, Quiet, Unlocated, WAIT, captures, deps, deps_kept, fleet, on, relayed, unstopped, until,
+    Kept, Quiet, Recalling, Unlocated, WAIT, captures, deps, deps_kept, fleet, on, relayed,
+    unstopped, until,
 };
 
 fn simulate(nodes: u8) -> Intent {
@@ -876,6 +877,36 @@ async fn app_connects_at_launch_when_remembering_went_off_and_on_over_bluetooth(
     let connects = radio.connects();
     assert!(!connects.is_empty());
     assert!(connects.iter().all(|may_pair| !may_pair), "{connects:?}");
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_does_not_say_connected_when_launch_connect_is_still_under_way() {
+    // The device is off. A round of the wait ends before the connect gives up, and knows only
+    // that nothing answered.
+    const DEVICE: [u8; 6] = [0x02, 0x00, 0x5E, 0x10, 0x44, 0xC0];
+    let dir = tempfile::tempdir().expect("temp dir");
+    let radio = Arc::new(Recalling::default());
+    let memory =
+        BridgeMemory::holding(Some(DEVICE)).on_bluetooth(Some(BLUETOOTH_ADDRESS.to_owned()));
+    let settings = Settings::new(None, Config::default(), memory);
+    let app = App::start(Deps { radio: Some(radio.clone()), settings, ..deps(dir.path(), None) });
+
+    let model = until(&app, |model| model.device.connect.problem.is_some()).await.value;
+    assert_eq!(radio.connects.load(Ordering::Relaxed), 1, "the connect is under way");
+    let first = model.device.connect.problem.expect("a problem");
+    assert_eq!(first.line, TextLine::new(wording::NOT_ANSWERED, Tone::Warning));
+    assert_eq!((first.remedy, first.over), (Remedy::Wait, Some(LinkOver::Bluetooth)));
+
+    // The connect gives up, and the transport says what failed.
+    let model = until(&app, |model| {
+        model.device.connect.problem.as_ref().is_some_and(|problem| problem.line != first.line)
+    });
+    let failed = model.await.value.device.connect.problem.expect("a problem");
+    let text = &failed.line.text;
+    assert!(text.starts_with("could not connect to "), "{text}");
+    assert!(text.ends_with(" in 10s; check the device is powered and in range"), "{text}");
+    assert_eq!((failed.line.tone, failed.remedy), (Tone::Fault, Remedy::Retry));
     app.shutdown().await;
 }
 

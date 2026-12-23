@@ -272,6 +272,7 @@ When a connection fails, the `not connected` box says why
 | `no wartui device is advertising` | Power the device and come closer. Another phone or computer may already be connected to it. TRY AGAIN. |
 | `accept the pairing request on this phone` | Accept it, from the notification shade if Android put it there. |
 | `the pairing request was not accepted` | The request was declined, or left unanswered. TRY AGAIN, and accept it. Wartui does not ask again by itself. |
+| `the device has not answered yet` | Power the device and come closer. It may be in use over USB, and answers over Bluetooth 15 s after USB stops. |
 | `connected, but the device has not answered` | Wait: the device may be in use over USB, and answers over Bluetooth 15 s after USB stops. |
 | `the device refused this phone` | Power-cycle the device and connect within 2 minutes, or open its pairing window from a phone or computer on its DATA port. If this phone was paired before, forget the device in BLUETOOTH SETTINGS first. |
 | `the device may have refused this phone` | Come closer, then do as for `the device refused this phone`. The link dropped as the phone paired: a device outside its pairing window does that, and so does a loss of range. |

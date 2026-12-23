@@ -127,6 +127,48 @@ impl Radio for Quiet {
     }
 }
 
+/// A phone's Bluetooth that knows the device by its address, with the device off: a connect goes
+/// straight to the address and never answers, and a scan hears nothing. It counts the connects.
+#[derive(Debug, Default)]
+pub struct Recalling {
+    pub connects: AtomicUsize,
+}
+
+impl Radio for Recalling {
+    fn traits(&self) -> RadioTraits {
+        Quiet.traits()
+    }
+
+    fn recall<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<Recalled>, RadioError>> {
+        Box::pin(async { Ok(Some(Recalled { peer: key.to_owned(), octets: None })) })
+    }
+
+    fn scan(&self) -> BoxFuture<'_, Result<BoxStream<'static, Sighting>, RadioError>> {
+        Quiet.scan()
+    }
+
+    fn stop_scan(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+
+    fn known(&self) -> BoxFuture<'_, Result<Vec<Sighting>, RadioError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn connect<'a>(
+        &'a self,
+        _peer: &'a str,
+        _may_pair: bool,
+    ) -> BoxFuture<'a, Result<Connected, RadioError>> {
+        self.connects.fetch_add(1, Ordering::Relaxed);
+        Box::pin(std::future::pending())
+    }
+
+    fn abandon<'a>(&'a self, _peer: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
+}
+
 /// A radio whose scans want location, failing as `kind`, and that lists devices ending in
 /// `listed`. It counts the connects asked of it, which never complete.
 #[derive(Debug)]

@@ -414,7 +414,9 @@ pub(crate) enum Cause<'a> {
     Survey(&'a RadioError),
     /// A survey heard no device.
     NoneHeard,
-    /// A round of the wait ended with nothing to name.
+    /// A round of the wait ended with nothing to name. The transport names no step between
+    /// starting a connect and its end, so the link may still be opening, or be up with the device
+    /// silent, as one a USB host holds is.
     Silent,
     /// The phone's pairing request waits on the operator.
     Pairing,
@@ -861,7 +863,8 @@ pub(crate) fn problem(
             | RadioErrorKind::Other => (fault(wording::SEARCH_FAILED), vec![], Remedy::Retry),
         },
         Cause::NoneHeard => none_advertising(),
-        Cause::Silent | Cause::Through => not_answering(over),
+        Cause::Silent => silent(over),
+        Cause::Through => not_answering(over),
         Cause::Pairing => accept_pairing(),
         Cause::ForgotAll => (
             fault(wording::FORGOT),
@@ -953,8 +956,23 @@ fn accept_pairing() -> (TextLine, Vec<TextLine>, Remedy) {
     (line, vec![hint(wording::PAIRING_MAY_NOTIFY)], Remedy::AcceptPairing)
 }
 
+/// Nothing heard yet, on a link that may still be opening ([`Cause::Silent`]). So over Bluetooth
+/// the line does not say it is connected, and the detail serves both cases: a device off or out of
+/// range, and one a USB host holds. Over USB it says what a link up does ([`not_answering`]).
+fn silent(over: Option<LinkOver>) -> (TextLine, Vec<TextLine>, Remedy) {
+    match over {
+        Some(LinkOver::Usb) => not_answering(over),
+        Some(LinkOver::Bluetooth | LinkOver::Simulated) | None => {
+            let line = TextLine::new(wording::NOT_ANSWERED, Tone::Warning);
+            let detail = vec![hint(wording::NOT_ANSWERED_DETAIL), hint(wording::usb_may_hold())];
+            (line, detail, Remedy::Wait)
+        }
+    }
+}
+
 /// A link up and no announcement yet, so nothing to tap. Over Bluetooth a USB host may hold the
 /// device. Over USB this phone is that host, and the transport says soon if the device is silent.
+/// A round that names nothing does not know the link is up: it is [`silent`]'s.
 fn not_answering(over: Option<LinkOver>) -> (TextLine, Vec<TextLine>, Remedy) {
     let warning = |text| TextLine::new(text, Tone::Warning);
     match over {
@@ -1326,14 +1344,39 @@ mod tests {
     fn device_model_says_a_usb_host_may_hold_the_bridge_when_it_does_not_answer() {
         let waiting = down("connected, waiting", DisconnectCause::AwaitingReady);
         let silent = NotReady::SilentAfterPairing;
-        let causes =
-            [Cause::Silent, Cause::Through, Cause::NotReady(&waiting), Cause::NotReady(&silent)];
+        let taken = down("taken", DisconnectCause::UsbTookBridge);
+        // The link is up in each.
+        let causes = [
+            Cause::Through,
+            Cause::NotReady(&waiting),
+            Cause::NotReady(&taken),
+            Cause::NotReady(&silent),
+        ];
         for cause in causes {
             let problem = problem(cause, None, Some(LinkOver::Bluetooth)).expect("a problem");
-            assert_eq!(problem.line.text, wording::NOT_ANSWERING);
-            assert_eq!(problem.remedy, Remedy::Wait);
+            assert_eq!(problem.line.text, wording::NOT_ANSWERING, "{cause:?}");
+            assert_eq!(problem.remedy, Remedy::Wait, "{cause:?}");
             let detail = texts(&problem.detail);
             assert_eq!(detail, ["it may be in use over USB: it answers 15 s after USB stops"]);
+        }
+    }
+
+    #[test]
+    fn device_model_does_not_say_connected_when_a_round_names_nothing() {
+        // The link may still be opening, or be up with the device held over USB.
+        for over in [Some(LinkOver::Bluetooth), Some(LinkOver::Simulated), None] {
+            let problem = problem(Cause::Silent, None, over).expect("a problem");
+            let line = TextLine::new("the device has not answered yet", Tone::Warning);
+            assert_eq!(problem.line, line, "{over:?}");
+            assert_eq!(problem.remedy, Remedy::Wait, "{over:?}");
+            let detail = texts(&problem.detail);
+            assert_eq!(
+                detail,
+                [
+                    "check it is powered and in range",
+                    "it may be in use over USB: it answers 15 s after USB stops",
+                ]
+            );
         }
     }
 

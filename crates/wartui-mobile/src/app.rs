@@ -79,12 +79,14 @@
 //! **The problem is the connect's, kept until replaced.** Each round of the wait for the device
 //! ends at its first news (`link`'s `//!`) and sets it from that: a notice, or a failure. A round
 //! that ends naming nothing sets it only when none is held, so a named cause is not lost to a
-//! round that ran out while the transport waited to retry. A survey sets it from how it failed,
-//! or when it heard no device, whether or not it was to connect one. One whose scan wanted
-//! location sets that problem though the picker is filled with the devices the phone lists: the
-//! list alone would read as a search that worked, and since nothing heard those devices, a survey
-//! to connect connects none of them. `FindBridges`, `Connect`,
-//! `ConnectUsb`, the launch's connect and the device's announcement clear it.
+//! round that ran out while the transport waited to retry. Over Bluetooth it then says only that
+//! the device has not answered: a silent round cannot tell a link still being opened from a device
+//! that is connected and silent. A survey sets it from how it failed, or when it heard no device,
+//! whether or not it was to connect one. One whose scan wanted location sets that problem though
+//! the picker is filled with the devices the phone lists: the list alone would read as a search
+//! that worked, and since nothing heard those devices, a survey to connect connects none of them.
+//! `FindBridges`, `Connect`, `ConnectUsb`, the launch's connect and the device's announcement clear
+//! it.
 //!
 //! **A phone that forgot the device is told so on the no-device screen.** The transport ends,
 //! rather than pair, when a try it started by itself finds this phone holds no pairing
