@@ -15,7 +15,10 @@
 //! after it would queue a duplicate.
 //!
 //! - **A member** is a slot that is present, has heartbeated within [`HEARTBEAT_TIMEOUT_MS`], and
-//!   whose heartbeat speaks [`NODE_VERSION`](crate::bus::NODE_VERSION). A heartbeat counts as
+//!   whose heartbeat speaks [`NODE_VERSION`](crate::bus::NODE_VERSION) and does not say its radio
+//!   is off ([`Capabilities::radio_off`](crate::bus::Capabilities::radio_off)). A node with its
+//!   radio off scans nothing until it restarts, so its channels go to the others and it is never
+//!   the Bluetooth pick. A heartbeat counts as
 //!   presence: the P4 marks a slot present after one good transfer, and a heartbeat is one, so
 //!   [`Fleet::on_heartbeat`] sets the slot's bit and only [`Fleet::on_presence`] clears it. A
 //!   heartbeat from another MAC than the slot's last starts the entry afresh, and an absent slot's
@@ -66,7 +69,8 @@
 //!   boots stopped idles nodes still scanning from the P4's last life. A start that arrives before
 //!   that Stop was pulled replaces it with an Assign.
 //! - **No record goes to a node that does not speak this build's version**: its layouts are not
-//!   this build's, so it is never a member and never sent a Stop either.
+//!   this build's, so it is never a member and never sent a Stop either. Nor does one go to a node
+//!   whose radio is off: it has dropped its assignment itself and takes no other.
 //! - **Send ids are [`BRIDGE_ID`] or'd with a 15-bit counter**, so they never collide with the
 //!   host's, which stay below it.
 
@@ -190,7 +194,7 @@ pub fn next_epoch(last: &mut u64, held: Option<u8>) -> u64 {
 struct Entry {
     /// The MAC its last heartbeat named, or `None` since it was cleared.
     mac: Option<Mac>,
-    /// The last heartbeat speaks this build's version and decoded.
+    /// The last heartbeat decoded, speaks this build's version and does not say the radio is off.
     drivable: bool,
     /// When the last heartbeat arrived.
     heard_ms: u64,
@@ -361,7 +365,8 @@ impl<D: Dealer + PartialEq> Fleet<D> {
         entry.heard_ms = now_ms;
         match beat {
             Some(beat) => {
-                entry.drivable = beat.capabilities.version.compat_with_host().drivable();
+                entry.drivable = beat.capabilities.version.compat_with_host().drivable()
+                    && !beat.capabilities.radio_off;
                 let fell = entry.counter.is_some_and(|last| beat.counter < last);
                 entry.counter = Some(beat.counter);
                 entry.held = beat.epoch;
@@ -515,11 +520,11 @@ impl<D: Dealer + PartialEq> Fleet<D> {
         Report { mode: self.mode, pool: self.pool, shares, unreachable: self.unreachable }
     }
 
-    /// How many members the plan was last cut for, less any that left or stopped speaking this
-    /// build's version since.
+    /// How many members the plan was last cut for, less any that left, turned their radio off or
+    /// stopped speaking this build's version since.
     ///
-    /// A member whose heartbeat stops decoding stops counting at once, while its share stays in
-    /// [`Fleet::report`] until the cut [`REGROUP_MS`] later.
+    /// A member whose heartbeat stops decoding, or says its radio is off, stops counting at once,
+    /// while its share stays in [`Fleet::report`] until the cut [`REGROUP_MS`] later.
     #[must_use]
     pub fn member_count(&self) -> usize {
         slots_of(self.members)

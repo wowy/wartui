@@ -837,6 +837,7 @@ mod tests {
             board: Board::Esp32c5,
             five_ghz: true,
             trial: false,
+            radio_off: false,
         };
         let target =
             nodes::Target { node: [0x02, 0, 0, 0, 0, last], caps, slot: Slot::new(0, index) };

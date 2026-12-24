@@ -767,12 +767,14 @@ impl FleetEngine {
     /// Whether a node is one the P4 deals a share to, as far as this host can tell: for the view,
     /// which mirrors the P4's membership rule (`wartui_proto::fleet`).
     ///
-    /// Alive is not enough. A node that has not said what it is, or whose firmware does not speak
-    /// this build's layouts, heartbeats fine but is never dealt a share.
+    /// Alive is not enough. A node that has not said what it is, whose firmware does not speak
+    /// this build's layouts, or whose radio is off, heartbeats fine but is never dealt a share.
     #[must_use]
     pub fn is_assignable(&self, node: &NodeState, now: Now) -> bool {
         self.is_alive(node, now)
-            && node.capabilities.is_some_and(|caps| caps.version.compat_with_host().drivable())
+            && node
+                .capabilities
+                .is_some_and(|caps| caps.version.compat_with_host().drivable() && !caps.radio_off)
     }
 
     /// What the bridge last said its planner is asked to scan. `None` before it first says.

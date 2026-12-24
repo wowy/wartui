@@ -21,6 +21,7 @@
 //! | `starting` | a node first heard under two heartbeats ago |
 //! | `stale` | heartbeats have stopped, or the node is not yet drivable: no share |
 //! | `not found` | the device's `Status` shows the node's slot absent |
+//! | `radio off` | the node could not be sure its radio was silent, so it scans nothing: no share |
 //! | `no heartbeat` | sightings arrive and no heartbeat has |
 //! | `needs update` | the node runs an older major or minor |
 //! | `newer firmware` | the node runs a newer major or minor: update the app |

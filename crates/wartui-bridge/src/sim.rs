@@ -188,6 +188,12 @@ pub struct SimConfig {
     /// `None` by default. A test knob: no CLI flag sets it. The host shows such a node as
     /// `needs update`, and the bridge never assigns it.
     pub outdated_node: Option<u8>,
+    /// The index of one node that heartbeats with its radio off
+    /// ([`Capabilities::radio_off`]) and scans nothing, from every boot.
+    ///
+    /// `None` by default. A test knob: no CLI flag sets it. The host shows such a node as
+    /// `radio off`, and the bridge never assigns it.
+    pub radio_off_node: Option<u8>,
     /// The firmware version every node but [`Self::outdated_node`] heartbeats.
     /// [`NODE_VERSION`] by default; `wartui update-nodes --sim` sets an older one, so the fleet has
     /// something to update to.
@@ -286,6 +292,7 @@ impl Default for SimConfig {
             ble_chance: 0.15,
             sightings_per_address: None,
             outdated_node: None,
+            radio_off_node: None,
             fleet_version: NODE_VERSION,
             lossy_node: None,
             rejecting_node: None,
@@ -706,6 +713,7 @@ impl SimTransport {
             };
             let mut node = SimNode::new(index, version);
             node.rejecting = self.config.rejecting_node == Some(index);
+            node.radio_off = self.config.radio_off_node == Some(index);
             node.mute_verified = self.config.mute_verified_node == Some(index);
             node.present = Arc::clone(&present);
             node.deaf = self.config.deaf.filter(|deaf| deaf.node == index);
@@ -1440,6 +1448,8 @@ struct SimNode {
     update_heard: tokio::time::Instant,
     /// Running an image not yet confirmed, as each heartbeat says.
     trial: bool,
+    /// [`SimConfig::radio_off_node`]: its radio is off, as each heartbeat says.
+    radio_off: bool,
     /// [`SimConfig::rejecting_node`]: a trial image here is never confirmed.
     rejecting: bool,
     /// [`SimConfig::mute_verified_node`]: this node's `Verified` never reaches the host.
@@ -1485,6 +1495,7 @@ impl SimNode {
             slot: SimSlot::new(SLOT_CAPACITY),
             update_heard: tokio::time::Instant::now(),
             trial: false,
+            radio_off: false,
             rejecting: false,
             mute_verified: false,
             rollback: None,
@@ -1649,12 +1660,12 @@ impl SimNode {
     }
 
     /// Apply an assignment, but only when its epoch differs — the same `!=`
-    /// comparison the node firmware makes.
+    /// comparison the node firmware makes. A node with its radio off takes none.
     ///
     /// Resets `seen` first when the new share changes what this node scans or its
     /// Bluetooth flag, mirroring `Node::adopt`.
     fn apply(&mut self, assign: Assign) {
-        if assign.epoch == self.epoch {
+        if self.radio_off || assign.epoch == self.epoch {
             return;
         }
         if assign.channels != self.channels || assign.scan_ble() != self.scanning_ble() {
@@ -1909,12 +1920,16 @@ fn next_beat_after(deadline: tokio::time::Instant, speed: f64) -> tokio::time::I
 /// The counter tracks completed sweeps or scans on its own, so it advances
 /// whether or not this call goes out; this only ever reads it.
 async fn beat(events: &mpsc::Sender<Uplink>, node: &mut SimNode) -> Result<(), ()> {
+    // A node with its radio off has no PHY to read its rail and die through.
+    let (vdd, die_temp) =
+        if node.radio_off { (Vdd::NONE, DieTemp::NONE) } else { (node.vdd, node.die_temp) };
     // Capabilities are what tell the bridge and the host this is a node they can drive, so a
     // fleet without them is a fleet the planner ignores.
     let msg = Heartbeat {
         capabilities: Capabilities {
             version: node.version,
             trial: node.trial,
+            radio_off: node.radio_off,
             ..Capabilities::here(Board::Esp32c5)
         },
         mac: node.mac,
@@ -1925,8 +1940,8 @@ async fn beat(events: &mpsc::Sender<Uplink>, node: &mut SimNode) -> Result<(), (
         ble_refused: 0,
         // A simulated node boots only by being started.
         reset_cause: ResetCause::PowerOn,
-        vdd: node.vdd,
-        die_temp: node.die_temp,
+        vdd,
+        die_temp,
         heap_free: node.heap_free,
         heap_used: SIM_HEAP - node.heap_free,
         heap_high_water: SIM_HEAP - node.heap_free + SIM_HEAP_PEAK,
@@ -2285,6 +2300,16 @@ mod tests {
         node.roll_back_if_due();
         let capabilities = heartbeat_capabilities(&mut node).await;
         assert_eq!((capabilities.version, capabilities.trial), (old, false));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn sim_node_adopts_no_share_when_its_radio_is_off() {
+        let mut node = SimNode::new(0, NODE_VERSION);
+        node.radio_off = true;
+        node.apply(Assign { epoch: 3, flags: 0, channels: ChannelPool::All.channels() });
+        assert!(!node.assigned());
+        assert_eq!(node.epoch, 0);
+        assert!(heartbeat_capabilities(&mut node).await.radio_off);
     }
 
     /// Two sectors and a bit, so the upload ends on a partial sector.

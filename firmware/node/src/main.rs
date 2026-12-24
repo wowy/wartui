@@ -11,8 +11,9 @@
 //! only way to find out.
 //!
 //! `README.md` § "What it does differently" is the longer account of its design. In
-//! short: it *listens* rather than scanning, and sends no Wi-Fi at all; everything it says
-//! goes over the node bus ([`bus`]), so it hops from dwell to dwell with no channel to
+//! short: it *listens* rather than scanning, and sends no Wi-Fi at all, not even an
+//! acknowledgment, scanning nothing when it cannot be sure of that ([`silence`]); everything it
+//! says goes over the node bus ([`bus`]), so it hops from dwell to dwell with no channel to
 //! return to; an unassigned node idles rather than sweeping the whole table; the node
 //! given the Bluetooth scan sniffs nothing; and every heartbeat says what this build can
 //! do. Its messages are wartui's own in both directions — [`wartui_proto::bus`]. It takes
@@ -42,7 +43,7 @@ use static_cell::{ConstStaticCell, StaticCell};
 use wartui_firmware::{health, last_panic};
 use wartui_firmware::{reboot, reset_cause};
 use wartui_proto::bus::{
-    Assign, Board, Capabilities, DecodeError, DownMsg, Heartbeat, LISTEN_MAX, PANIC_MAX,
+    Assign, Board, Capabilities, DecodeError, DieTemp, DownMsg, Heartbeat, LISTEN_MAX, PANIC_MAX,
     PAYLOAD_MAX, PanicMsg, PanicStr, SIGHTINGS_PER_BATCH_MAX, SightingBatchWriter, SightingMsg,
     UpType, UpdateState, UpdateStatus, Vdd, records,
 };
@@ -95,6 +96,7 @@ macro_rules! note {
 
 mod bus;
 mod ota;
+mod silence;
 
 /// Granularity of the loops that wait on the bus: fine against the P4's millisecond gap
 /// between transfers, coarse enough not to spin the core.
@@ -180,6 +182,10 @@ struct Node {
     /// Whether this image is on trial, not yet confirmed by a record from the bridge. Every
     /// heartbeat carries it as [`Capabilities::trial`]; `ota` has the rest.
     trial: bool,
+    /// Whether the radio is off for the rest of this boot, because [`silence`] could not be sure
+    /// it was silent. The node then scans nothing and touches neither the radio nor the PHY. Every
+    /// heartbeat carries it as [`Capabilities::radio_off`].
+    radio_off: bool,
     /// The last life's panic text, until the P4 acknowledges it ([`send_panic`]).
     panic: Option<PanicStr>,
     /// The earliest next try at [`send_panic`] after one failed.
@@ -209,6 +215,7 @@ impl Node {
             // `main` replaces it before the first heartbeat.
             reset_cause: ResetCause::Unknown,
             trial: false,
+            radio_off: false,
             panic: None,
             panic_retry: None,
             listen: ListenTally::new(),
@@ -220,9 +227,12 @@ impl Node {
     ///
     /// Channels, or the Bluetooth scan. An empty mask with the flag clear counts as
     /// nothing rather than as an error: no assignment means "scan nothing", so this needs a
-    /// confused planner, and idling is the same answer as never having been told anything.
+    /// confused planner, and idling is the same answer as never having been told anything. A node
+    /// with its radio off idles whatever it holds.
     const fn assigned(&self, scanning: bool) -> bool {
-        self.version != 0 && (!self.channels.is_empty() || self.bluetooth_only(scanning))
+        !self.radio_off
+            && self.version != 0
+            && (!self.channels.is_empty() || self.bluetooth_only(scanning))
     }
 
     /// Whether this node's whole job is Bluetooth.
@@ -245,14 +255,15 @@ impl Node {
     /// Nothing is rejected: `ChannelSet` drops bits above [`NUM_SCAN_CHANNELS`]
     /// rather than refusing the record, because the bus has already acknowledged
     /// it and a node that quietly declined would leave the two sides disagreeing
-    /// with nothing to say so.
+    /// with nothing to say so. A node with its radio off is the exception: it takes none, and its
+    /// heartbeats say both that and epoch 0.
     ///
     /// Forgets every reported address first when the new share changes what this
     /// node scans or its Bluetooth flag: entries built under the old share describe
     /// a neighborhood this node no longer listens to. A first assignment after
     /// boot finds the ring already empty, so that case costs nothing.
     fn adopt(&mut self, assign: &Assign) -> bool {
-        if assign.epoch == self.version {
+        if self.radio_off || assign.epoch == self.version {
             return false;
         }
         if assign.channels != self.channels || assign.scan_ble() != self.ble {
@@ -278,6 +289,19 @@ impl Node {
         self.channels = ChannelSet::empty();
         self.ble = false;
         self.cursor = SweepCursor::new();
+    }
+
+    /// Whether the radio is still silent, asked before every dwell and Bluetooth scan. When it is
+    /// not, drop the assignment and turn the radio off for the rest of this boot.
+    fn still_silent(&mut self) -> bool {
+        if silence::holds() {
+            return true;
+        }
+        note!("the radio may answer frames; turning it off until a restart");
+        self.stop();
+        silence::radio_off();
+        self.radio_off = true;
+        false
     }
 
     /// Empty the dedup ring, so the next sweep reports this node's whole
@@ -353,10 +377,10 @@ fn main() -> ! {
     // country fixed: the node never associates, so no beacon it hears changes what it sweeps
     // (`README.md` § "The regulatory domain is set here").
     //
-    // Disconnected power management off, because the node never associates: the default
-    // lets the radio sleep whenever promiscuous mode is off, which is the whole of a
-    // Bluetooth node's scan. That scan then hears nothing while every command still
-    // succeeds (`docs/bluetooth-scan-findings.md`).
+    // Disconnected power management off: a station that never associates sleeps whenever
+    // promiscuous mode is off, which is the whole of a Bluetooth node's scan. That scan then
+    // hears nothing while every command still succeeds (`docs/bluetooth-scan-findings.md`).
+    // Only a station starts it, and `silence_radio` leaves none, but `new` starts one first.
     let mut controller = WifiController::new(
         peripherals.WIFI,
         ControllerConfig::default()
@@ -365,27 +389,18 @@ fn main() -> ! {
     )
     .expect("Wi-Fi controller");
 
-    // Without this, every 5 GHz channel in the pool is refused.
-    match controller.set_band_mode(esp_radio::wifi::BandMode::Auto) {
-        Ok(()) => {}
-        Err(err) => note!("could not enable dual band: {:?}", err),
-    }
-
-    // The node sends no Wi-Fi frames of its own. The cap holds anything the MAC answers in
-    // hardware, such as an ack to a frame addressed to this station, at 2 dBm, the lowest power
-    // `set_max_tx_power` accepts, in ESP-IDF's quarter-dBm units.
-    const MIN_TX_POWER_QUARTER_DBM: i8 = 8;
-    match controller.set_max_tx_power(MIN_TX_POWER_QUARTER_DBM) {
-        Ok(()) => {}
-        Err(err) => note!("could not cap transmit power: {:?}", err),
+    let silent = silence_radio(&mut controller);
+    if !silent {
+        silence::radio_off();
     }
 
     let mut sniffer = controller.sniffer();
     sniffer.set_receive_cb(sniff::on_frame);
 
     // Brought up before the loop rather than on demand: initializing a radio
-    // between two dwells is the kind of surprise to avoid.
-    let mut scanner = start_scanner(peripherals.BT);
+    // between two dwells is the kind of surprise to avoid. Not at all with the radio off: the
+    // controller would bring the PHY up again.
+    let mut scanner = if silent { start_scanner(peripherals.BT) } else { None };
     let scanning = scanner.is_some();
 
     // The node bus, on the XIAO's D7-D10 and D0 (`docs/node-bus.md`). Pulled up, so CS reads
@@ -405,6 +420,7 @@ fn main() -> ! {
     let node = NODE.take();
     node.reset_cause = cause;
     node.trial = trial;
+    node.radio_off = !silent;
     node.mac = esp_radio::wifi::Interface::station().mac_address();
     note!("wartui node {} v{}", mac::full(&node.mac), env!("CARGO_PKG_VERSION"));
     node.panic = last_panic::take(cause);
@@ -446,8 +462,11 @@ fn main() -> ! {
 
         if node.bluetooth_only(scanning) {
             // Bluetooth is this node's whole job, so it sniffs nothing and the Bluetooth
-            // controller has the shared 2.4 GHz antenna to itself.
-            //
+            // controller has the shared 2.4 GHz antenna to itself. Wi-Fi stays awake for it
+            // (`ble`), so the radio's silence is checked here too.
+            if !node.still_silent() {
+                continue;
+            }
             // One scan is this node's whole sweep, so the counter advances every
             // time regardless of whether a heartbeat goes out on this pass.
             //
@@ -478,6 +497,9 @@ fn main() -> ! {
             continue;
         };
         if radio::park(&mut controller, &sniffer, channel) {
+            if !node.still_silent() {
+                continue;
+            }
             sniff::arm(channel);
             CurrentThreadHandle::get().delay(Duration::from_millis(u64::from(CHANNEL_DWELL_MS)));
             sniff::disarm();
@@ -501,13 +523,46 @@ fn main() -> ! {
     }
 }
 
+/// How many times [`silence_radio`] tries each step.
+const SILENCE_TRIES: u32 = 3;
+
+/// The lowest power `set_max_tx_power` accepts, 2 dBm, in ESP-IDF's quarter-dBm units.
+const MIN_TX_POWER_QUARTER_DBM: i8 = 8;
+
+/// Make sure the radio transmits nothing, and set its bands: `false` when it cannot be sure, and
+/// the radio must go off.
+///
+/// The order matters: [`silence::receive_only`] restarts Wi-Fi, which resets the band mode and the
+/// cap. The cap bounds what the MAC would answer if the rest failed, so a node without it does not
+/// scan either. Out of line, to stay out of `main`'s frame.
+#[inline(never)]
+fn silence_radio(controller: &mut WifiController<'_>) -> bool {
+    if !(0..SILENCE_TRIES).any(|_| silence::receive_only()) {
+        note!("could not put Wi-Fi in receive-only mode; radio off");
+        return false;
+    }
+    // Without this, every 5 GHz channel in the pool is refused.
+    if let Err(err) = controller.set_band_mode(esp_radio::wifi::BandMode::Auto) {
+        note!("could not enable dual band: {:?}", err);
+    }
+    if !(0..SILENCE_TRIES).any(|_| controller.set_max_tx_power(MIN_TX_POWER_QUARTER_DBM).is_ok()) {
+        note!("could not cap transmit power; radio off");
+        return false;
+    }
+    if !silence::holds() {
+        note!("the radio may answer frames; radio off");
+        return false;
+    }
+    true
+}
+
 /// Bring up the Bluetooth scanner, or `None` when its controller would not start.
 ///
 /// The bridge cannot see either outcome: capabilities carry no Bluetooth bit, so they are facts
 /// only this node's own console knows. A controller that would not start leaves the node sniffing
 /// Wi-Fi as normal, and idling if handed the scan anyway. A refused command may be transient, so
-/// the node keeps the scanner and scans anyway. Out of line, so the scanner on its way into
-/// [`SCANNER`] stays out of `main`'s frame.
+/// the node keeps the scanner and scans anyway. Never called with the radio off. Out of line, so
+/// the scanner on its way into [`SCANNER`] stays out of `main`'s frame.
 #[inline(never)]
 fn start_scanner(bt: BT<'static>) -> Option<&'static mut ble::Scanner<'static>> {
     let Some(scanner) = ble::Scanner::new(bt) else {
@@ -626,23 +681,29 @@ fn next_beat_after(deadline: Instant) -> Instant {
 /// `node.version` is the epoch this node holds, which is how the bridge and the host tell
 /// adoption from a bus ack. Fire-and-forget: a newer heartbeat replaces one the P4 has not clocked
 /// (`bus::send`). The rail voltage, die temperature and heap are read between dwells, so
-/// the voltage read's PBUS excursion never lands in one. The bus counters are this node's own,
+/// the voltage read's PBUS excursion never lands in one. The voltage and temperature reads need the
+/// PHY up, so a node with its radio off sends neither. The bus counters are this node's own,
 /// since boot (`bus::counters`).
 fn heartbeat(node: &Node) {
     // Every heartbeat carries the capabilities, not just the first: sent once they
     // would be lost to a dropped beat or stale after a reflash, and they are
     // five bytes of sixty-three.
     let heap = esp_alloc::HEAP.stats();
+    let (vdd, die_temp) = if node.radio_off {
+        (Vdd::NONE, DieTemp::NONE)
+    } else {
+        (Vdd::from_mv(health::vdd_mv()), health::die_temp())
+    };
     let msg = Heartbeat {
-        capabilities: Capabilities { trial: node.trial, ..CAPABILITIES },
+        capabilities: Capabilities { trial: node.trial, radio_off: node.radio_off, ..CAPABILITIES },
         mac: node.mac,
         counter: node.counter,
         epoch: node.version,
         wifi_refused: sniff::refused(),
         ble_refused: ble::refused(),
         reset_cause: node.reset_cause,
-        vdd: Vdd::from_mv(health::vdd_mv()),
-        die_temp: health::die_temp(),
+        vdd,
+        die_temp,
         heap_free: heap.size.saturating_sub(heap.current_usage) as u32,
         heap_used: heap.current_usage as u32,
         heap_high_water: heap.max_usage as u32,

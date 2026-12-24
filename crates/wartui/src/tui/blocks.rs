@@ -371,7 +371,8 @@ fn version_label(firmware: Option<&FirmwareShown>) -> String {
 ///
 /// `stale`: sightings arrive, heartbeats do not. The device deals it no share. This
 /// differs from silence, which has other causes. `not found`: the device's `Status` shows the
-/// node's slot absent, so the node lost power, crashed or was unplugged. `deaf on 48`: the node
+/// node's slot absent, so the node lost power, crashed or was unplugged. `radio off`: the node
+/// could not be sure its radio was silent, so it scans nothing until it restarts. `deaf on 48`: the node
 /// hears strong frames on 48 and misses weak ones until it restarts.
 fn status_word(status: NodeStatus) -> String {
     match status {
@@ -380,6 +381,7 @@ fn status_word(status: NodeStatus) -> String {
         NodeStatus::Starting => "starting".to_owned(),
         NodeStatus::NoHeartbeat => "no heartbeat".to_owned(),
         NodeStatus::OffBus => "not found".to_owned(),
+        NodeStatus::RadioOff => "radio off".to_owned(),
         NodeStatus::Stale => "stale".to_owned(),
         NodeStatus::Deaf { channels } => {
             format!("deaf on {}", listed_channels(&channel_numbers(channels)))
@@ -906,6 +908,15 @@ mod tests {
     }
 
     #[test]
+    fn node_state_returns_radio_off_label_when_heartbeat_says_so() {
+        let mut view = node(0x84, 0, false);
+        view.state.capabilities =
+            Some(Capabilities { radio_off: true, ..Capabilities::here(Board::Esp32c5) });
+        assert_eq!(node_state(&view), ("radio off".to_owned(), Severity::Fault));
+        assert_eq!(state_fg(view, "radio off"), Some(Color::Red));
+    }
+
+    #[test]
     fn node_state_returns_no_heartbeat_label_when_node_is_only_heard_via_observations() {
         // Sightings have arrived but no heartbeat, so no window has opened to send
         // anything through.
@@ -1048,6 +1059,7 @@ mod tests {
             NodeStatus::Starting,
             NodeStatus::NoHeartbeat,
             NodeStatus::OffBus,
+            NodeStatus::RadioOff,
             NodeStatus::Stale,
             NodeStatus::Deaf { channels: deaf_on(&[48, 64]) },
             NodeStatus::Rebooted { times: 2 },
@@ -1059,6 +1071,7 @@ mod tests {
         }
         assert_eq!(status_word(NodeStatus::HostBehind), "newer firmware");
         assert_eq!(status_word(NodeStatus::OffBus), "not found");
+        assert_eq!(status_word(NodeStatus::RadioOff), "radio off");
         let mut hot = node(0x84, 0, true);
         hot.state.die_temp = DieTemp::from_c(90);
         for node in [node(0x84, 0, true), unannounced(0x85), ahead(0x86), outdated(0x87), hot] {

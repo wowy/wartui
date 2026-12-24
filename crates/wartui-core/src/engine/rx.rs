@@ -214,9 +214,14 @@ impl FleetEngine {
         // withdrew reports 0 as well, and the plan says so first: its report is a priority frame,
         // ahead of the heartbeats that follow it. A plan that has dealt the slot a new share since
         // is not that node's yet, so its 0 is the stop before the new share lands. A share's epoch
-        // is never 0, so holding it is holding a real one.
-        let epoch_rebooted =
-            live && heartbeat.epoch == 0 && current.is_some() && node.held_epoch == current;
+        // is never 0, so holding it is holding a real one. A node that turned its radio off
+        // dropped its share itself, ahead of the plan that takes it away, so its 0 is no restart.
+        let radio_off = heartbeat.capabilities.radio_off;
+        let epoch_rebooted = live
+            && heartbeat.epoch == 0
+            && !radio_off
+            && current.is_some()
+            && node.held_epoch == current;
         let rebooted = counter_rebooted || epoch_rebooted;
         // `seat` leaves `last_heartbeat` alone, so this is still the previous beat: `None` for the
         // slot's first heartbeat, or another board's.
@@ -270,6 +275,14 @@ impl FleetEngine {
             if node.deaf_cycle == DeafCycle::Asked {
                 node.deaf_cycle = DeafCycle::Done;
             }
+        }
+        // Once, as the flag comes on: every heartbeat of the boot carries it.
+        if radio_off && !node.capabilities.is_some_and(|caps| caps.radio_off) {
+            tracing::warn!(
+                mac = %mac::full(&src),
+                slot = %label,
+                "node radio is off: it scans nothing until it restarts"
+            );
         }
         node.capabilities = Some(heartbeat.capabilities);
         node.reset_cause = Some(heartbeat.reset_cause);

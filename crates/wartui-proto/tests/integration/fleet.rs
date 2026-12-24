@@ -30,8 +30,12 @@ fn mac(n: u8) -> Mac {
 }
 
 fn beat_body(mac: Mac, version: Version, counter: u32, epoch: u8) -> [u8; HEARTBEAT_LEN] {
+    beat_of(mac, Capabilities { version, ..Capabilities::here(Board::Esp32c5) }, counter, epoch)
+}
+
+fn beat_of(mac: Mac, capabilities: Capabilities, counter: u32, epoch: u8) -> [u8; HEARTBEAT_LEN] {
     Heartbeat {
-        capabilities: Capabilities { version, ..Capabilities::here(Board::Esp32c5) },
+        capabilities,
         mac,
         counter,
         epoch,
@@ -54,6 +58,7 @@ struct Node {
     mac: Mac,
     counter: u32,
     epoch: u8,
+    radio_off: bool,
 }
 
 struct Rig<D = PlanSettings> {
@@ -84,7 +89,8 @@ impl<D: Dealer + PartialEq> Rig<D> {
     }
 
     fn plug_holding(&mut self, byte: u8, n: u8, epoch: u8) {
-        self.nodes[usize::from(byte)] = Some(Node { mac: mac(n), counter: 1, epoch });
+        self.nodes[usize::from(byte)] =
+            Some(Node { mac: mac(n), counter: 1, epoch, radio_off: false });
     }
 
     fn unplug(&mut self, byte: u8) {
@@ -92,6 +98,13 @@ impl<D: Dealer + PartialEq> Rig<D> {
         let present =
             (0u8..14).filter(|b| self.nodes[usize::from(*b)].is_some()).fold(0, |m, b| m | 1 << b);
         self.fleet.on_presence(present, self.now);
+    }
+
+    /// The node at `byte` turns its radio off, dropping its assignment, as the firmware does.
+    fn turn_radio_off(&mut self, byte: u8) {
+        let node = self.nodes[usize::from(byte)].as_mut().expect("a node there");
+        node.radio_off = true;
+        node.epoch = 0;
     }
 
     fn node(&self, byte: u8) -> Node {
@@ -102,7 +115,9 @@ impl<D: Dealer + PartialEq> Rig<D> {
     fn beat(&mut self, byte: u8) -> Vec<ToSlot> {
         let node = self.nodes[usize::from(byte)].as_mut().expect("a node there");
         node.counter += 1;
-        let body = beat_body(node.mac, NODE_VERSION, node.counter, node.epoch);
+        let capabilities =
+            Capabilities { radio_off: node.radio_off, ..Capabilities::here(Board::Esp32c5) };
+        let body = beat_of(node.mac, capabilities, node.counter, node.epoch);
         self.fleet.on_heartbeat(slot(byte), &body, self.now);
         self.drain()
     }
@@ -804,6 +819,68 @@ fn fleet_withdraws_member_at_once_when_heartbeat_names_another_minor() {
     assert!(sends.iter().all(|send| send.slot == slot(0)), "nothing to the undrivable node");
     assert_eq!(rig.fleet.bluetooth(), None);
     assert_eq!(shares(&rig.report()), [(0, ChannelPool::All.channels(), false)]);
+}
+
+#[test]
+fn fleet_deals_channels_to_the_rest_when_member_turns_its_radio_off() {
+    let mut rig = Rig::started(false);
+    for byte in 0..3 {
+        rig.plug(byte, byte + 1);
+    }
+    rig.settle();
+    rig.turn_radio_off(1);
+    let mut sends = rig.beat(1);
+    assert_eq!(rig.fleet.member_count(), 2, "it stops counting at once");
+    sends.extend(rig.regroup());
+    assert!(sends.iter().all(|send| send.slot != slot(1)), "nothing to the silent node");
+    assert!(!rig.fleet.is_member(slot(1)));
+    let report = rig.report();
+    assert_eq!(shares(&report).iter().map(|(byte, ..)| *byte).collect::<Vec<_>>(), [0, 2]);
+    assert_partition(&report);
+}
+
+#[test]
+fn fleet_never_picks_node_for_bluetooth_when_its_radio_is_off() {
+    let mut rig = Rig::started(true);
+    for byte in 0..3 {
+        rig.plug(byte, byte + 1);
+    }
+    // The highest slot, which the pick would take.
+    rig.turn_radio_off(2);
+    rig.settle();
+    assert_eq!(rig.fleet.bluetooth(), Some(slot(1)));
+}
+
+#[test]
+fn fleet_moves_bluetooth_pick_when_picked_node_turns_its_radio_off() {
+    let mut rig = Rig::started(true);
+    for byte in 0..3 {
+        rig.plug(byte, byte + 1);
+    }
+    rig.settle();
+    let held = rig.fleet.bluetooth().expect("a pick").as_u8();
+    rig.turn_radio_off(held);
+    rig.settle();
+    let moved = rig.fleet.bluetooth().expect("another pick");
+    assert_ne!(moved, slot(held));
+    assert!(shares(&rig.report()).iter().all(|(byte, ..)| *byte != held));
+    assert_partition(&rig.report());
+}
+
+#[test]
+fn fleet_deals_to_node_again_when_heartbeat_says_its_radio_is_on() {
+    let mut rig = Rig::started(false);
+    rig.plug(0, 1);
+    rig.plug(1, 2);
+    rig.turn_radio_off(1);
+    rig.settle();
+    assert_eq!(shares(&rig.report()), [(0, ChannelPool::All.channels(), false)]);
+    // Restarted, with its radio on.
+    rig.plug(1, 2);
+    let sends = rig.settle();
+    assert!(assigns(&sends).iter().any(|(byte, _)| *byte == 1));
+    assert_eq!(rig.report().shares.len(), 2);
+    assert_partition(&rig.report());
 }
 
 #[test]

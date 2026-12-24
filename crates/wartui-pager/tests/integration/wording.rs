@@ -364,6 +364,7 @@ fn wording_never_says_jargon_when_given_any_node_status_or_planning() {
         NodeStatus::Starting,
         NodeStatus::NoHeartbeat,
         NodeStatus::OffBus,
+        NodeStatus::RadioOff,
         NodeStatus::Stale,
         NodeStatus::Deaf { channels: deaf_on(&[48, 64]) },
         NodeStatus::Rebooted { times: 2 },
@@ -391,6 +392,7 @@ fn wording_never_says_jargon_when_given_any_node_status_or_planning() {
     }
     assert_eq!(wording::status(NodeStatus::HostBehind), "newer firmware");
     assert_eq!(wording::status(NodeStatus::OffBus), "not found");
+    assert_eq!(wording::status(NodeStatus::RadioOff), "radio off");
 }
 
 #[test]

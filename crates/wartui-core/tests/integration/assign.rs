@@ -137,22 +137,17 @@ async fn drive_sends_new_epoch_when_second_node_narrows_share() {
     assert_eq!(covered.len() as u32, alone[0].len(), "and together the whole pool");
 }
 
-#[tokio::test(start_paused = true)]
-async fn drive_leaves_node_out_of_plan_when_it_needs_update() {
+/// Run the fleet of `config` until the node at index `out` has heartbeated twice and every other
+/// node has adopted its share, and return that view, in which `out` holds none.
+async fn settle_without(config: SimConfig, out: u8) -> Arc<Snapshot> {
     let dir = tempfile::tempdir().expect("temp dir");
-    let link = SimTransport::new(SimConfig {
-        node_count: 2,
-        speed: f64::from(SPEED),
-        outdated_node: Some(1),
-        ..Default::default()
-    })
-    .start()
-    .expect("starting the simulator");
+    let nodes = usize::from(config.node_count);
+    let link = SimTransport::new(config).start().expect("starting the simulator");
 
     let started = now();
     let info = CaptureInfo::default();
     let store =
-        Store::create(&StoreConfig::new(dir.path().join("outdated.db")), &info, started.unix_ms)
+        Store::create(&StoreConfig::new(dir.path().join("fleet.db")), &info, started.unix_ms)
             .expect("creating the store");
     let config = EngineConfig { auto_start: true, ..EngineConfig::default() };
     let engine = FleetEngine::new(config, started);
@@ -177,27 +172,59 @@ async fn drive_leaves_node_out_of_plan_when_it_needs_update() {
         .await
     });
 
-    let outdated = SimTransport::node_mac(1);
-    let settled =
-        until(&snapshot_rx, "the current node to adopt and the outdated one to show", |s| {
-            s.nodes.len() == 2
-                && s.nodes.iter().any(|n| n.state.mac != Some(outdated) && n.adopted)
-                && s.nodes.iter().any(|n| n.state.mac == Some(outdated) && n.state.heartbeats >= 2)
-        })
-        .await;
-
-    let node = settled.nodes.iter().find(|n| n.state.mac == Some(outdated)).expect("visible");
-    assert!(!node.assignable);
-    assert!(node.share.is_none(), "never dealt a share");
-    let current =
-        settled.nodes.iter().find(|n| n.state.mac != Some(outdated)).expect("the other node");
-    assert_eq!(
-        current.share.expect("adopted has one").channels,
-        ChannelPool::All.channels(),
-        "the current node shares the pool with nobody"
-    );
-    assert_eq!(settled.counters.incompatible, 0, "a named node, not an older record");
-
+    let out = SimTransport::node_mac(out);
+    let settled = until(&snapshot_rx, "the rest to adopt and the one left out to show", |s| {
+        s.nodes.len() == nodes
+            && s.nodes
+                .iter()
+                .all(|n| if n.state.mac == Some(out) { n.state.heartbeats >= 2 } else { n.adopted })
+    })
+    .await;
     stop_tx.send(()).expect("the capture is still running");
     capture.await.expect("the capture task should not panic");
+
+    let node = settled.nodes.iter().find(|n| n.state.mac == Some(out)).expect("visible");
+    assert!(!node.assignable);
+    assert!(node.share.is_none(), "never dealt a share");
+    settled
+}
+
+/// The channels the fleet holds, each once.
+fn held(snapshot: &Snapshot) -> ChannelSet {
+    let mut held = ChannelSet::empty();
+    for share in snapshot.nodes.iter().filter_map(|n| n.share) {
+        for idx in share.channels.indices() {
+            assert!(!held.contains(idx), "channel index {idx} dealt twice");
+            held.insert(idx);
+        }
+    }
+    held
+}
+
+#[tokio::test(start_paused = true)]
+async fn drive_leaves_node_out_of_plan_when_it_needs_update() {
+    let config = SimConfig {
+        node_count: 2,
+        speed: f64::from(SPEED),
+        outdated_node: Some(1),
+        ..Default::default()
+    };
+    let settled = settle_without(config, 1).await;
+    assert_eq!(held(&settled), ChannelPool::All.channels(), "the current node has the whole pool");
+    assert_eq!(settled.counters.incompatible, 0, "a named node, not an older record");
+}
+
+#[tokio::test(start_paused = true)]
+async fn drive_deals_every_channel_to_the_rest_when_one_node_has_its_radio_off() {
+    let config = SimConfig {
+        node_count: 3,
+        speed: f64::from(SPEED),
+        radio_off_node: Some(1),
+        ..Default::default()
+    };
+    let settled = settle_without(config, 1).await;
+    assert_eq!(held(&settled), ChannelPool::All.channels(), "the other two hold the whole pool");
+    let off = settled.nodes.iter().find(|n| !n.assignable).expect("the one with its radio off");
+    assert!(off.alive, "it heartbeats on");
+    assert!(off.state.capabilities.is_some_and(|caps| caps.radio_off));
 }
