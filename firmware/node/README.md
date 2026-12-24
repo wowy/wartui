@@ -92,9 +92,11 @@ need the radio up. The P4 gives its channels to the others, and the host shows i
 starting beside another can get it wrong. It then misses weak frames on most channels until it is
 calibrated again. So every node does it again once, 10 s after its own boot, between dwells or
 Bluetooth scans. It takes about 36 ms. The P4 powers the nodes 500 ms apart, so they also calibrate
-that far apart. An update puts it off until it is over, and a node with its radio off skips it. The
-console says how long it took, or that it did not run. `src/calibrate.rs` has the reasoning, and
-[`docs/deaf-calibration-findings.md`](../../docs/deaf-calibration-findings.md) the measurements.
+that far apart. The Bluetooth node holds its next scan to be on time. A node being updated when it is
+due skips it for that boot, since every node's update can end at once, and so does a node with its
+radio off. The console says how long it took, or that it did not run. `src/calibrate.rs` has the
+reasoning, and [`docs/deaf-calibration-findings.md`](../../docs/deaf-calibration-findings.md) the
+measurements.
 
 Listening also makes the rest possible. A node holds `WifiController::sniffer()` for the life of
 the program, and owns the channel: it parks where it chooses. A scan from `scan_async` hops channels on its own schedule,

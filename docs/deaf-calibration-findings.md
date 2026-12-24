@@ -189,6 +189,12 @@ The last evening figures judge each round against the other three.
   pairs differ by no more than the reference drifts. What it is for is the start that goes wrong
   anyway.
 
+**A Bluetooth scan is held back for it.** Those starts calibrated before any scan began. With a run
+already scanning when the 10 s came, the P4 gave Bluetooth to B1, in the middle of the start order,
+and a build that scanned on calibrated it 127 and 351 ms late. A scan lasts 500 ms, as long as the
+gap to the next node. 0.8.7 starts no scan in the last second, and was 1 to 2 ms late in three
+starts. Sweeping nodes were late by up to a dwell, 125 ms.
+
 As shipped, on P4 3.1.3, all 14 nodes took 0.8.7 over the bus and confirmed it. In the
 [bench check](../firmware/node/README.md#bench-check), the node holding Bluetooth reported
 advertisers, the other 13 reported networks on both bands, and no node turned its radio off.
@@ -197,6 +203,8 @@ advertisers, the other 13 reported networks on both bands, and no node turned it
 
 - Whether the transmit tone of the calibration at boot reaches the antenna, or the one without the
   I/Q step puts anything there.
+- An update running as the calibration comes due. The node then skips it, so that a cancelled update
+  does not have every node calibrate at once.
 - Any other device or room, a drive, or a cold car.
 - A rule that finds a bad table without knowing the node's healthy one.
 - Why nodes that calibrate at the same moment disturb each other: by radio, or through their shared

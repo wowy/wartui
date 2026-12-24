@@ -188,7 +188,8 @@ struct Node {
     /// it was silent. The node then scans nothing and touches neither the radio nor the PHY. Every
     /// heartbeat carries it as [`Capabilities::radio_off`].
     radio_off: bool,
-    /// Whether the receiver has had its one try at a second calibration ([`calibrate`]).
+    /// Whether the one try at a second calibration of the receiver is spent: made, or lost to an
+    /// update ([`calibrate`]).
     recalibrated: bool,
     /// The last life's panic text, until the P4 acknowledges it ([`send_panic`]).
     panic: Option<PanicStr>,
@@ -309,10 +310,15 @@ impl Node {
         false
     }
 
-    /// When the receiver is due its second calibration, or `None` once it has had it or while the
-    /// radio is off.
+    /// When the receiver is due its second calibration, or `None` once the try is spent or while
+    /// the radio is off.
     fn recalibrate_at(&self) -> Option<Instant> {
         (!self.radio_off && !self.recalibrated).then(|| Instant::EPOCH + calibrate::DELAY)
+    }
+
+    /// Whether that time has come.
+    fn recalibration_due(&self) -> bool {
+        self.recalibrate_at().is_some_and(|due| Instant::now() >= due)
     }
 
     /// Empty the dedup ring, so the next sweep reports this node's whole
@@ -448,6 +454,8 @@ fn main() -> ! {
             beat(node);
             listen(node, &mut ota, scanning, next_idle_beat());
             ota.expire();
+            // After `expire`, so a session that ends past the due time cannot leave it pending.
+            skip_recalibration_if_due(node);
             continue;
         }
 
@@ -479,6 +487,9 @@ fn main() -> ! {
         }
 
         if node.bluetooth_only(scanning) {
+            if hold_scan(node, &mut ota, scanning) {
+                continue;
+            }
             // Bluetooth is this node's whole job, so it sniffs nothing and the Bluetooth
             // controller has the shared 2.4 GHz antenna to itself. Wi-Fi stays awake for it
             // (`ble`), so the radio's silence is checked here too.
@@ -603,7 +614,7 @@ fn start_scanner(bt: BT<'static>) -> Option<&'static mut ble::Scanner<'static>> 
 /// goes off first, since a refused channel leaves it on. Out of line, to stay out of `main`'s frame.
 #[inline(never)]
 fn recalibrate_if_due(node: &mut Node, sniffer: &Sniffer) {
-    if node.recalibrate_at().is_none_or(|due| Instant::now() < due) {
+    if !node.recalibration_due() {
         return;
     }
     node.recalibrated = true;
@@ -616,6 +627,46 @@ fn recalibrate_if_due(node: &mut Node, sniffer: &Sniffer) {
     } else {
         note!("the receiver did not calibrate again; it keeps its calibration from boot");
     }
+}
+
+/// Spend the second calibration's one try if it comes due during an update.
+///
+/// A cancelled or silent update ends every node's session at once, so nodes that put the
+/// calibration off until then would all calibrate together ([`calibrate`]). Out of line, to stay out
+/// of `main`'s frame.
+#[inline(never)]
+fn skip_recalibration_if_due(node: &mut Node) {
+    if node.recalibration_due() {
+        node.recalibrated = true;
+        note!("not calibrating the receiver again: an update was running when it was due");
+    }
+}
+
+/// How long before the second calibration the Bluetooth node starts its last scan: the scan, and as
+/// long again to stop it and deliver what it heard.
+///
+/// A delivery the P4 does not acknowledge can take longer, and then the calibration is late. The
+/// hold is well under the 2 s that ends a run of back-to-back scans in [`ble`], so its counts of
+/// silent and refused scans carry across.
+const SCAN_HOLD: Duration = Duration::from_millis(2 * ble::SCAN_MS as u64);
+
+/// Hold the Bluetooth node's next scan if it might not be over when the second calibration is due,
+/// and service the bus instead. Returns whether it held.
+///
+/// A scan is as long as the gap the P4 leaves between nodes, so a node late by one would calibrate
+/// beside the next slot's ([`calibrate`]). Each pass sends a due heartbeat, then waits for the next
+/// one or the calibration, whichever is first, so it never spins: both are ahead, and the
+/// calibration spends the try that holds the scan. Out of line, to stay out of `main`'s frame.
+#[inline(never)]
+fn hold_scan(node: &mut Node, ota: &mut ota::Ota, scanning: bool) -> bool {
+    let Some(due) = node.recalibrate_at() else { return false };
+    if Instant::now() + SCAN_HOLD < due {
+        return false;
+    }
+    beat_if_due(node);
+    let until = node.next_beat.map_or(due, |beat| beat.min(due));
+    listen(node, ota, scanning, until);
+    true
 }
 
 /// When an unassigned or updating node next sends a heartbeat.

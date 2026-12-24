@@ -14,9 +14,15 @@
 //! spoils this calibration as it does the first. The P4 powers the nodes 500 ms apart, so the same
 //! delay after each one's own boot keeps them 500 ms apart, with nothing on the bus to arrange it.
 //! `main.rs` runs it between dwells or Bluetooth scans, with promiscuous mode off, and cuts an idle
-//! node's wait short so that it is on time. A sweeping node is late by up to a dwell, and the
-//! Bluetooth node by up to a scan. Nodes that lose power together also calibrate together, so the P4
-//! still restarts those in turn (`docs/node-bus.md`).
+//! node's wait short so that it is on time. A scan is as long as the gap between nodes, so the
+//! Bluetooth node starts none that might not be over by then. A sweeping node is late by up to a
+//! dwell. Nodes that lose power together also calibrate together, so the P4 still restarts those in
+//! turn (`docs/node-bus.md`).
+//!
+//! **An update running at that time uses up the try.** A cancelled or silent update ends every
+//! node's session at once, so nodes that waited for the end would calibrate together. The host's
+//! power-cycle remains for one that is deaf. A session that ends sooner changes nothing, and a
+//! finished update restarts the node, which calibrates after that boot.
 //!
 //! **How the library is made to do it.** `esp-phy` offers no way to ask, and the library ignores a
 //! second full calibration. But ESP-IDF calls `phy_param_track_tot` once a second to follow the
