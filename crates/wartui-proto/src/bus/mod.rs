@@ -70,8 +70,8 @@
 //!   does not know;
 //! - the heartbeat's identity: up type 1 opens with the prefix and the node's MAC
 //!   ([`HEARTBEAT_IDENTITY_LEN`], [`Heartbeat::identity`]), read from a body of at least those
-//!   11 bytes, at any length past them, with the [`Board`] codes, [`CAP_FLAG_5G`] and
-//!   [`CAP_FLAG_TRIAL`];
+//!   11 bytes, at any length past them, with the [`Board`] codes, [`CAP_FLAG_5G`],
+//!   [`CAP_FLAG_TRIAL`] and [`CAP_FLAG_RADIO_OFF`];
 //! - the update conversation: up type 3 and down types 3 to 7, their layouts, the
 //!   [`UpdateState`] codes, [`UPDATE_CHUNK`], and the receiver's side that [`crate::ota`]
 //!   describes;
@@ -138,8 +138,8 @@ pub use assign::{ASSIGN_FLAG_BLE, ASSIGN_LEN, Assign, STOP_LEN, Stop, wire_epoch
 pub use downlink::{Downlink, FLIGHT_MAX, Ids, RESEND_GAP_MS};
 pub use health::{DieTemp, Vdd};
 pub use heartbeat::{
-    Board, CAP_FLAG_5G, CAP_FLAG_TRIAL, Capabilities, HEARTBEAT_IDENTITY_LEN, HEARTBEAT_LEN,
-    HEARTBEAT_PREFIX_LEN, Heartbeat, NodeBus,
+    Board, CAP_FLAG_5G, CAP_FLAG_RADIO_OFF, CAP_FLAG_TRIAL, Capabilities, HEARTBEAT_IDENTITY_LEN,
+    HEARTBEAT_LEN, HEARTBEAT_PREFIX_LEN, Heartbeat, NodeBus,
 };
 pub use listen::{
     LISTEN_CHANNELS_MAX, LISTEN_HEADER, LISTEN_MAX, LISTEN_RECORD, ListenChannel, ListenMsg,

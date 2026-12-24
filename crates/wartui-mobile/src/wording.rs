@@ -202,6 +202,7 @@ pub fn status(status: NodeStatus) -> String {
         NodeStatus::Starting => "starting".to_owned(),
         NodeStatus::NoHeartbeat => "no heartbeat".to_owned(),
         NodeStatus::OffBus => "not found".to_owned(),
+        NodeStatus::RadioOff => "radio off".to_owned(),
         NodeStatus::Stale => "stale".to_owned(),
         NodeStatus::Deaf { channels } => {
             format!("deaf on {}", listed_channels(&channel_numbers(channels)))
@@ -1228,6 +1229,7 @@ const fn counted_as(status: NodeStatus) -> &'static str {
         NodeStatus::Starting => "starting",
         NodeStatus::Stale => "stale",
         NodeStatus::OffBus => "not found",
+        NodeStatus::RadioOff => "radio off",
         NodeStatus::NoHeartbeat => "no heartbeat",
         NodeStatus::NeedsUpdate => "needs update",
         NodeStatus::HostBehind => "newer firmware",
@@ -1235,13 +1237,14 @@ const fn counted_as(status: NodeStatus) -> &'static str {
 }
 
 /// The order the nodes line counts in.
-const COUNTED: [&str; 9] = [
+const COUNTED: [&str; 10] = [
     "ok",
     "deaf",
     "rebooted",
     "starting",
     "stale",
     "not found",
+    "radio off",
     "no heartbeat",
     "needs update",
     "newer firmware",
@@ -1387,12 +1390,13 @@ mod tests {
     };
 
     /// Every node status.
-    const EVERY_STATUS: [NodeStatus; 9] = [
+    const EVERY_STATUS: [NodeStatus; 10] = [
         NodeStatus::NeedsUpdate,
         NodeStatus::HostBehind,
         NodeStatus::Starting,
         NodeStatus::NoHeartbeat,
         NodeStatus::OffBus,
+        NodeStatus::RadioOff,
         NodeStatus::Stale,
         NodeStatus::Deaf { channels: DEAF_ON },
         NodeStatus::Rebooted { times: 2 },
@@ -1561,6 +1565,8 @@ mod tests {
             assert_eq!(jargon_in(text), None, "{text}");
         }
         assert_eq!(status_counts(&[NodeStatus::HostBehind; 3]), "3 newer firmware");
+        assert_eq!(status(NodeStatus::RadioOff), "radio off");
+        assert_eq!(status_counts(&[NodeStatus::Alive, NodeStatus::RadioOff]), "1 ok, 1 radio off");
     }
 
     #[test]

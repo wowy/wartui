@@ -482,12 +482,13 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   (`src/ble.rs`), and beside it the open WardriveESP service, which it frames for a phone while
   the P4 admits one. Each service advertises as its own set.
 - **`firmware/node`** — the nodes. Sniffs rather than scans, so it never transmits while looking,
-  and owns the channel (`firmware/node/README.md` § "What it does differently"). Hops from one
-  assigned channel to the next, reporting each dwell over the node bus, and idles servicing the
-  bus when it holds no assignment: from boot, and after a `Stop`. The P4 sends both. The node
-  given the Bluetooth scan sniffs nothing and runs one scan after another, back to back. Same rule
-  as the bridge: the logic lives in `wartui-proto`, and this crate is the conversation with the
-  radio and the bus. Its diagnostics go out of its USB port through `esp-hal`'s own driver
+  and owns the channel (`firmware/node/README.md` § "What it does differently"). Keeps the radio
+  from acknowledging frames in hardware too, and turns it off when it cannot be sure (`silence`).
+  Hops from one assigned channel to the next, reporting each dwell over the node bus, and idles
+  servicing the bus when it holds no assignment: from boot, and after a `Stop`. The P4 sends both.
+  The node given the Bluetooth scan sniffs nothing and runs one scan after another, back to back.
+  Same rule as the bridge: the logic lives in `wartui-proto`, and this crate is the conversation
+  with the radio and the bus. Its diagnostics go out of its USB port through `esp-hal`'s own driver
   (`console`).
 - **`firmware/c6-loader`** — a one-shot app for a factory P4-WIFI6's C6, landed through the OTA
   of ESP-Hosted, the firmware the C6 ships with. It writes what a wired flash of p4-radio writes,

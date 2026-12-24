@@ -21,6 +21,9 @@ pub const HEARTBEAT_PREFIX_LEN: usize = 5;
 pub const CAP_FLAG_5G: u8 = 1 << 0;
 /// [`Capabilities`] flags bit 1: the node is running an image on trial, not yet confirmed.
 pub const CAP_FLAG_TRIAL: u8 = 1 << 1;
+/// [`Capabilities`] flags bit 2: the node turned its radio off for the rest of this boot, because
+/// it could not be sure the radio was silent. It scans nothing.
+pub const CAP_FLAG_RADIO_OFF: u8 = 1 << 2;
 
 /// The board a firmware image was built for.
 ///
@@ -71,6 +74,7 @@ impl Board {
 /// speaks this build's version is a C5. It travels as its own flag rather than being read off
 /// `board`, so a board this build does not name still says what its radio reaches. Bluetooth is
 /// not a capability: every node can scan it, and [`ASSIGN_FLAG_BLE`] is the fleet planner's pick.
+/// The planner does read `radio_off`: such a node scans nothing, so it is given nothing.
 ///
 /// The prefix is the first [`HEARTBEAT_PREFIX_LEN`] bytes of the body
 /// ([`Capabilities::decode_prefix`]).
@@ -86,6 +90,8 @@ pub struct Capabilities {
     pub five_ghz: bool,
     /// The node runs an image it has not yet confirmed ([`CAP_FLAG_TRIAL`]).
     pub trial: bool,
+    /// The node's radio is off for the rest of this boot ([`CAP_FLAG_RADIO_OFF`]).
+    pub radio_off: bool,
 }
 
 impl Capabilities {
@@ -97,6 +103,7 @@ impl Capabilities {
             board,
             five_ghz: matches!(board, Board::Esp32c5),
             trial: false,
+            radio_off: false,
         }
     }
 
@@ -109,6 +116,9 @@ impl Capabilities {
         }
         if self.trial {
             flags |= CAP_FLAG_TRIAL;
+        }
+        if self.radio_off {
+            flags |= CAP_FLAG_RADIO_OFF;
         }
         flags
     }
@@ -125,6 +135,7 @@ impl Capabilities {
             board: Board::from_u8(board),
             five_ghz: flags & CAP_FLAG_5G != 0,
             trial: flags & CAP_FLAG_TRIAL != 0,
+            radio_off: flags & CAP_FLAG_RADIO_OFF != 0,
         }
     }
 
@@ -157,7 +168,8 @@ impl Capabilities {
 }
 
 /// The form logs and the store column show: `0.1.0;5g`, with `;trial` for an unconfirmed
-/// image. Only the prefix bytes travel; this is for reading.
+/// image and `;radio-off` for a radio that is off. Only the prefix bytes travel; this is for
+/// reading.
 impl fmt::Display for Capabilities {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.version)?;
@@ -166,6 +178,9 @@ impl fmt::Display for Capabilities {
         }
         if self.trial {
             f.write_str(";trial")?;
+        }
+        if self.radio_off {
+            f.write_str(";radio-off")?;
         }
         Ok(())
     }
@@ -206,10 +221,11 @@ pub struct Heartbeat {
     /// carries the same one.
     pub reset_cause: ResetCause,
     /// The chip's 3.3 V rail just before this heartbeat, or [`Vdd::NONE`] when the read
-    /// failed.
+    /// failed or the node's radio is off.
     pub vdd: Vdd,
     /// The die temperature in whole degrees just before this heartbeat, offset by 40, or
-    /// [`DieTemp::NONE`] when the read failed. The die runs well above the air around it.
+    /// [`DieTemp::NONE`] when the read failed or the node's radio is off. The die runs well above
+    /// the air around it.
     pub die_temp: DieTemp,
     /// Bytes free in the node's heap just before this heartbeat. Only the radio's blobs
     /// allocate, so a figure that falls steadily across a capture is a leak.

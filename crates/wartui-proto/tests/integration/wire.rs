@@ -277,6 +277,7 @@ fn heartbeat_serializes_byte_for_byte_when_encoded_and_decoded() {
             board: Board::Esp32c5,
             five_ghz: true,
             trial: false,
+            radio_off: false,
         },
         mac: [0x02, 0, 0, 0, 0x0D, 0x20],
         counter: 0x1234_5678,
@@ -303,6 +304,7 @@ fn heartbeat_serializes_epoch_zero_when_node_holds_no_assignment() {
             board: Board::Esp32c5,
             five_ghz: false,
             trial: true,
+            radio_off: false,
         },
         mac: [0x02, 0, 0, 0, 0x1A, 0x50],
         counter: 0x1234_5678,
@@ -1343,6 +1345,7 @@ fn heartbeat_identity_reads_pinned_prefix_and_mac_when_body_is_longer_than_this_
         board: Board::Esp32c5,
         five_ghz: true,
         trial: true,
+        radio_off: false,
     };
     assert_eq!(Heartbeat::identity(&body), Ok((caps, [0x02, 0x00, 0x00, 0x00, 0x4F, 0x98])));
     assert_eq!(Capabilities::decode_prefix(&body), Ok(caps));

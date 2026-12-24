@@ -1492,6 +1492,11 @@ fn outdated_capabilities() -> Capabilities {
     Capabilities { version, ..Capabilities::here(Board::Esp32c5) }
 }
 
+/// What a node of this build announces once it has turned its radio off.
+fn radio_off_capabilities() -> Capabilities {
+    Capabilities { radio_off: true, ..Capabilities::here(Board::Esp32c5) }
+}
+
 /// What a node a minor version ahead of this build announces.
 fn ahead_capabilities() -> Capabilities {
     let minor = NODE_VERSION.minor.checked_add(1).expect("a minor after this one");
@@ -1583,6 +1588,24 @@ fn engine_files_node_as_unassignable_when_heartbeat_names_a_newer_minor() {
     let node = engine.nodes().find(|n| n.slot == slot_of(NODE)).expect("the node is filed");
     assert_eq!(node.capabilities, Some(ahead_capabilities()));
     assert!(!engine.is_assignable(node, clock.at(1)));
+}
+
+#[test]
+fn engine_files_node_as_unassignable_when_its_radio_is_off() {
+    // Its heartbeats are this build's and are read whole; only a share is out of its reach.
+    let clock = Clock::new();
+    let mut engine = engine(EngineConfig::default(), &clock);
+    engine.handle(beat_at(NODE, 1, 0, radio_off_capabilities(), 0), clock.at(1));
+
+    let node = node_at(&engine, NODE);
+    assert_eq!((node.capabilities, node.counter), (Some(radio_off_capabilities()), Some(1)));
+    assert!(engine.is_alive(node, clock.at(1)));
+    assert!(!engine.is_assignable(node, clock.at(1)));
+    assert_eq!(counters(&engine).heartbeats, 1);
+
+    // Restarted, with its radio on.
+    engine.handle(heartbeat(NODE, 2), clock.at(2));
+    assert!(engine.is_assignable(node_at(&engine, NODE), clock.at(2)));
 }
 
 #[test]
@@ -3859,6 +3882,19 @@ fn engine_counts_reboot_when_node_holding_live_share_reports_epoch_zero() {
 }
 
 #[test]
+fn engine_counts_no_reboot_when_node_holding_live_share_turns_its_radio_off() {
+    // It drops its share itself, ahead of the bridge's cut, so its epoch 0 is no restart.
+    let clock = Clock::new();
+    let mut engine = engine(EngineConfig::default(), &clock);
+    holding_share(&mut engine, &clock, NODE, 7, 1);
+
+    engine.handle(beat_at(NODE, 2, 0, radio_off_capabilities(), 0), clock.at(2));
+
+    assert_eq!(engine.nodes().next().expect("the node").reboots, 0);
+    assert!(!view_of(&engine, NODE, clock.at(2)).adopted);
+}
+
+#[test]
 fn engine_counts_no_reboot_when_stopped_node_reports_epoch_zero() {
     // A stop idles every node at epoch 0. The bridge's report says so first, so a stopped
     // fleet is not read as a fleet of reboots.
@@ -5943,6 +5979,24 @@ fn engine_logs_slot_label_when_node_restarts_on_a_carrier() {
 
     assert!(lines[0].contains("message=node restarted"), "{lines:?}");
     assert!(lines[0].contains("slot=N8"), "{lines:?}");
+}
+
+#[test]
+fn engine_logs_radio_off_once_when_node_first_reports_it() {
+    let clock = Clock::new();
+    let mut engine = engine(EngineConfig::default(), &clock);
+    engine.handle(heartbeat(NODE, 1), clock.at(1));
+
+    let lines = Logs::during(|| {
+        for counter in 2..5 {
+            let beat = beat_at(NODE, counter, 0, radio_off_capabilities(), 0);
+            engine.handle(beat, clock.at(u64::from(counter)));
+        }
+    });
+
+    assert_eq!(lines.len(), 1, "logged once: {lines:?}");
+    assert!(lines[0].contains("message=node radio is off"), "{lines:?}");
+    assert!(lines[0].contains(&format!("slot={}", slot_of(NODE))), "{lines:?}");
 }
 
 #[test]

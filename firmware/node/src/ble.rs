@@ -15,11 +15,11 @@
 //! back, and nothing else wants the antenna: everything the node says goes over the
 //! node bus.
 //!
-//! The scan **needs Wi-Fi awake**. The two share one radio, and the node is a station
-//! that never associates, which `esp-radio` lets sleep by default whenever promiscuous
-//! mode is off. The Bluetooth node sniffs nothing, so its radio sleeps, and a
-//! controller whose radio is asleep acknowledges every command and reports nothing.
-//! `main.rs` turns that power management off (`docs/bluetooth-scan-findings.md`).
+//! The scan **needs Wi-Fi awake**. The two share one radio, and a controller whose radio is
+//! asleep acknowledges every command and reports nothing. `esp-radio` lets a station that never
+//! associates sleep by default whenever promiscuous mode is off, which on the Bluetooth node is
+//! always. `main.rs` turns that power management off (`docs/bluetooth-scan-findings.md`), and
+//! runs Wi-Fi with no interface, which leaves it awake too (`crate::silence`).
 //! [`Scanner::start_refusal`] and [`Sweep::refused`] name a command the controller
 //! refused, and [`Sweep::silent`] counts scans in a row that heard nothing, so
 //! `main.rs` can say both on the console. A refusal keeps the scanner: it may be

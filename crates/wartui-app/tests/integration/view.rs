@@ -87,6 +87,15 @@ fn outdated(last: u8) -> NodeView {
     view
 }
 
+/// A node heartbeating with its radio off: alive, never assignable.
+fn radio_off(last: u8) -> NodeView {
+    let mut view = node(last);
+    view.state.capabilities =
+        Some(Capabilities { radio_off: true, ..Capabilities::here(Board::Esp32c5) });
+    view.assignable = false;
+    view
+}
+
 /// `view` given `channels` under epoch 3, or the Bluetooth scan with none, adopted or not.
 fn give(view: &mut NodeView, channels: ChannelSet, adopted: bool) {
     let slot = view.state.slot;
@@ -285,6 +294,10 @@ fn view_ranks_node_status_in_precedence_order_when_several_hold() {
     view.state.last_heartbeat = Some(view.state.last_seen);
     assert_eq!(status(&view), NodeStatus::OffBus);
     view.on_bus = true;
+    view.alive = true;
+    view.state.capabilities = Some(Capabilities { radio_off: true, ..caps });
+    assert_eq!(status(&view), NodeStatus::RadioOff);
+    view.state.capabilities = Some(caps);
     assert_eq!(status(&view), NodeStatus::Stale);
     view.assignable = true;
     assert_eq!(status(&view), NodeStatus::Deaf { channels: channel_set(&[48]) });
@@ -390,6 +403,21 @@ fn view_names_node_stale_when_it_is_unassignable() {
     let mut stale = node(0x84);
     stale.assignable = false;
     let row = row_of(stale);
+    assert_eq!((row.status, row.severity), (NodeStatus::Stale, Severity::Warning));
+}
+
+#[test]
+fn view_names_node_radio_off_when_its_heartbeats_say_so() {
+    let off = radio_off(0x84);
+    let row = row_of(off);
+    assert_eq!((row.status, row.severity), (NodeStatus::RadioOff, Severity::Fault));
+}
+
+#[test]
+fn view_names_node_stale_when_its_radio_is_off_and_heartbeats_stopped() {
+    let mut silent = radio_off(0x84);
+    silent.alive = false;
+    let row = row_of(silent);
     assert_eq!((row.status, row.severity), (NodeStatus::Stale, Severity::Warning));
 }
 

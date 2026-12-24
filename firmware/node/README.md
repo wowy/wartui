@@ -71,9 +71,22 @@ A chunk carries up to 1024 bytes of image. § "Over-the-air updates" has the res
 never transmits while looking, including on the DFS channels, where the rules say listen and don't
 speak.
 
-**It sends no Wi-Fi frames of its own.** Everything it says goes over the node bus. What the radio
-answers in hardware, such as an acknowledgment to a frame addressed to this station, is capped at
-2 dBm, the lowest power `set_max_tx_power` accepts (`src/main.rs`).
+**It transmits no Wi-Fi, not even an acknowledgment.** Everything it says goes over the node bus.
+A Wi-Fi radio acknowledges a frame sent to its address in hardware, with no software involved, so
+sending nothing is not enough. `src/silence.rs` keeps the radio from answering:
+
+- Wi-Fi runs with no interface (`WIFI_MODE_NULL`), so there is no address to answer for.
+- `esp-radio` always starts a station first. The linker replaces the two driver functions that
+  would let it answer, so the node is silent from boot.
+- Transmit power is capped at 2 dBm, the lowest `set_max_tx_power` accepts, which also bounds what
+  the hardware could answer with.
+
+**It scans nothing unless it can prove that.** The node reads the radio's address filters back
+before every dwell and every Bluetooth scan. If a step above fails or a filter is on, it turns its
+radio off until it restarts. It then idles: it heartbeats every second with `;radio-off`, services
+the bus and takes updates, but takes no assignment, and sends no rail or die reading, since both
+need the radio up. The P4 gives its channels to the others, and the host shows it as `radio off`.
+[`docs/node-silence-findings.md`](../../docs/node-silence-findings.md) has the measurements.
 
 Listening also makes the rest possible. A node holds `WifiController::sniffer()` for the life of
 the program, and owns the channel: it parks where it chooses. A scan from `scan_async` hops channels on its own schedule,
@@ -110,7 +123,8 @@ board and a flags byte, shown by the host as:
 ```
 
 That is the firmware version, then `5g` for the C5's radio. The board byte is 1 for an ESP32-C5.
-Flag bit 1 marks an image on trial, shown as `;trial`.
+Flag bit 1 marks an image on trial, shown as `;trial`, and bit 2 a radio that is off, shown as
+`;radio-off`.
 Bluetooth isn't a capability. Every node can scan it, and the P4's `ASSIGN_FLAG_BLE` decides
 whether one does, off at every boot.
 
@@ -301,15 +315,16 @@ Two things keep the antenna where it belongs:
 - The node sniffs no Wi-Fi while it holds the scan, so the scan is the only thing that takes the
   antenna.
 
-The scan needs Wi-Fi awake. The two share one radio, and the node is a station that never
-associates, which `esp-radio` lets sleep by default whenever promiscuous mode is off. The node
-holding the scan sniffs nothing, so its radio sleeps: the controller acknowledges every command and
-hears nothing. `src/main.rs` turns disconnected power management off for that reason
-([`docs/bluetooth-scan-findings.md`](../../docs/bluetooth-scan-findings.md)).
+The scan needs Wi-Fi awake. The two share one radio, and with it asleep the controller acknowledges
+every command and hears nothing. `esp-radio` lets a station that never associates sleep by default
+whenever promiscuous mode is off, and the node holding the scan sniffs nothing. `src/main.rs` turns
+that disconnected power management off
+([`docs/bluetooth-scan-findings.md`](../../docs/bluetooth-scan-findings.md)). Only a station starts
+it, and the node runs none past start-up, but `esp-radio` starts one first.
 
-The controller comes up at boot on every build. Initializing a radio between two dwells is exactly
-the kind of surprise this firmware exists to avoid. It is initialized and never
-enabled: `HCI_LE_Set_Scan_Enable` is only ever sent from inside a scan. If the controller won't
+The controller comes up at boot on every build, unless the node's radio is off. Initializing a
+radio between two dwells is exactly the kind of surprise this firmware exists to avoid. It is
+initialized and never enabled: `HCI_LE_Set_Scan_Enable` is only ever sent from inside a scan. If the controller won't
 start, a node handed the scan idles, sniffs nothing, and says so on its own console. The host can't
 tell, since capabilities carry no Bluetooth bit to withhold. A controller that refuses a command is
 named on the console, and the node scans anyway.
@@ -375,7 +390,7 @@ its own console.
 
 ## Two things that are easy to get wrong
 
-**Setting the channel is not `set_channel` alone.** On an unassociated station interface, the
+**Setting the channel is not `set_channel` alone.** With no associated interface, the
 channel doesn't stick unless promiscuous mode is on across the change. `radio::park` does that on
 every hop. A node whose channel silently didn't change would report the right access points against
 the wrong frequency.

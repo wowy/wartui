@@ -532,6 +532,10 @@ fn log(ended: &Ended) {
             Outcome::Done(version) => {
                 tracing::info!(node = %wartui_proto::mac::short(node), %version, "updated")
             }
+            Outcome::RadioOff(version) => {
+                let node = wartui_proto::mac::short(node);
+                tracing::warn!(%node, %version, "updated, with its radio off");
+            }
             Outcome::Failed(failure) => {
                 tracing::warn!(node = %wartui_proto::mac::short(node), %failure, "not updated");
             }
@@ -611,7 +615,7 @@ impl Nodes {
                         line.done = matches!(outcome, Outcome::Done(_));
                         line.tone = match outcome {
                             Outcome::Done(_) => Tone::Ok,
-                            Outcome::Failed(_) => Tone::Fault,
+                            Outcome::RadioOff(_) | Outcome::Failed(_) => Tone::Fault,
                         };
                     }
                 }
@@ -837,6 +841,7 @@ mod tests {
             board: Board::Esp32c5,
             five_ghz: true,
             trial: false,
+            radio_off: false,
         };
         let target =
             nodes::Target { node: [0x02, 0, 0, 0, 0, last], caps, slot: Slot::new(0, index) };
@@ -865,6 +870,17 @@ mod tests {
         let ended = vec![([0x02, 0, 0, 0, 0, 1], Outcome::Done(Version::new(0, 2, 0)))];
         nodes.take(&Progress::FleetEnded { outcomes: ended });
         assert_eq!(notice(&mut nodes).as_deref(), Some("2 of 2 done"));
+    }
+
+    #[test]
+    fn nodes_line_faults_and_counts_no_node_done_when_its_radio_is_off() {
+        let mut nodes = Nodes::of(&[row(1, 0, Action::Update)], NodeBoard::Carrier14, None);
+        nodes.take(&node(1, Phase::RadioOff, 100));
+        assert_eq!(notice(&mut nodes).as_deref(), Some("0 of 1 done"));
+        let ended = vec![([0x02, 0, 0, 0, 0, 1], Outcome::RadioOff(Version::new(0, 2, 0)))];
+        nodes.take(&Progress::FleetEnded { outcomes: ended });
+        assert_eq!(notice(&mut nodes).as_deref(), Some("0 of 1 done"));
+        assert_eq!(nodes.lines[0].tone, Tone::Fault);
     }
 
     #[test]

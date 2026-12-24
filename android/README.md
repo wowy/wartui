@@ -411,8 +411,9 @@ The update runs on with the screen off. Its notification shows the step and how 
 (`updating 7 nodes`, `2 of 7 done, 41%`), and a tap opens the Device tab. It has no STOP: STOP is
 on the Device tab.
 
-The `update` box says how it ended, and stays until DISMISS. A device whose update failed and needs
-a computer says so: connect it to one at its DATA port and run `wartui update-device`
+The `update` box says how it ended, and stays until DISMISS. A node that ends `updated to 0.2.0, but
+its radio is off: restart the device` has the new firmware but scans nothing. A device whose update
+failed and needs a computer says so: connect it to one at its DATA port and run `wartui update-device`
 ([`crates/wartui/README.md` § "Updating"](../crates/wartui/README.md#updating)).
 
 ## Permissions

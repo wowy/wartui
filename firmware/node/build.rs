@@ -5,8 +5,18 @@
 
 fn main() {
     linker_be_nice();
+    silence_mac();
     // make sure linkall.x is the last linker script (otherwise might cause problems with flip-link)
     println!("cargo:rustc-link-arg=-Tlinkall.x");
+}
+
+/// Sends the Wi-Fi driver's calls to the two functions that let the MAC answer frames to
+/// `src/silence.rs`, whose `//!` says why. `--wrap` of a symbol the driver does not define is
+/// silent, so the wrappers refer to the originals, and the link fails without them.
+fn silence_mac() {
+    for function in ["hal_mac_set_addr", "hal_mac_rx_set_policy"] {
+        println!("cargo:rustc-link-arg-bin=wartui-node-fw=--wrap={function}");
+    }
 }
 
 fn linker_be_nice() {

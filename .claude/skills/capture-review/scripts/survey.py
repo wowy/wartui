@@ -574,9 +574,13 @@ def heartbeats(db, ctx):
                 p_rx, p_counter = prev[2], prev[3]
                 # As the engine reads a restart: the counter fell, or a live beat reports no
                 # epoch after a live beat reported the share the plan still gives its slot.
+                # A node that turns its radio off drops its share without a restart. No column
+                # says so, but it reads neither its rail nor its temperature, so both are NULL.
                 share = current_share(slot, rx)
+                radio_off = r[10] is None and r[11] is None
                 rebooted = ((counter - p_counter) % 2**32 >= 2**31
-                            or (live != 0 and epoch == 0 and share is not None and held == share))
+                            or (live != 0 and epoch == 0 and not radio_off
+                                and share is not None and held == share))
                 if rebooted:
                     reboots += 1
                     boot_start = i

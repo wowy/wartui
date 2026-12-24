@@ -128,6 +128,9 @@ pub enum NodeStatus {
     NoHeartbeat,
     /// The bridge's `Status` shows its slot absent.
     OffBus,
+    /// It heartbeats, and says its radio is off until it restarts: it scans nothing, and the bridge
+    /// deals it no share.
+    RadioOff,
     /// Heartbeats have stopped, or it is not yet drivable: the bridge deals it no share.
     Stale,
     /// It is deaf on these channels in this life: it hears strong frames there and misses weak
@@ -178,6 +181,10 @@ fn status(node: &NodeView) -> (NodeStatus, Severity) {
     }
     if !node.on_bus {
         return (NodeStatus::OffBus, Severity::Warning);
+    }
+    // Only while it says so: one whose heartbeats stopped is stale, whatever its last one said.
+    if node.alive && state.capabilities.is_some_and(|caps| caps.radio_off) {
+        return (NodeStatus::RadioOff, Severity::Fault);
     }
     if !node.assignable {
         return (NodeStatus::Stale, Severity::Warning);

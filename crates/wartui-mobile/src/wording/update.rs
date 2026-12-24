@@ -282,6 +282,7 @@ pub fn phase(progress: ota::Progress) -> (String, Option<u8>) {
         Phase::AwaitReboot => ("restarting".to_owned(), None),
         Phase::AwaitConfirm => ("confirming".to_owned(), None),
         Phase::Done => ("done".to_owned(), None),
+        Phase::RadioOff => ("radio off".to_owned(), None),
         Phase::Failed => ("failed".to_owned(), None),
     }
 }
@@ -300,6 +301,9 @@ fn percent(acked: u32, total: u32) -> u8 {
 pub fn node_outcome(outcome: &ota::Outcome) -> String {
     match outcome {
         ota::Outcome::Done(version) => format!("updated to {version}"),
+        ota::Outcome::RadioOff(version) => {
+            format!("updated to {version}, but its radio is off: restart the device")
+        }
         ota::Outcome::Failed(Failure::Canceled) => "stopped".to_owned(),
         ota::Outcome::Failed(failure) => format!("failed: {}", self::failure(failure)),
     }
@@ -359,7 +363,21 @@ pub fn failed(failed: Failed) -> String {
         Failed::Incompatible(core) => {
             super::incompatible(core.version, BRIDGE_VERSION, core.standing)
         }
-        Failed::Nodes { failed, total } => format!("{failed} of {} failed to update", nodes(total)),
+        Failed::Nodes { failed, radio_off, total } => nodes_failed(failed, radio_off, total),
+    }
+}
+
+/// How many of `total` nodes did not update, and how many did but have their radio off.
+fn nodes_failed(failed: usize, radio_off: usize, total: usize) -> String {
+    let off = match radio_off {
+        0 => return format!("{failed} of {} failed to update", nodes(total)),
+        1 => "1 has its radio off".to_owned(),
+        n => format!("{n} have their radios off"),
+    };
+    match (failed, total) {
+        (0, 1) => "1 node updated, but its radio is off".to_owned(),
+        (0, _) => format!("all {} updated, but {off}", nodes(total)),
+        _ => format!("{failed} of {} failed to update, and {off}", nodes(total)),
     }
 }
 
@@ -734,11 +752,13 @@ mod tests {
             Phase::AwaitReboot,
             Phase::AwaitConfirm,
             Phase::Done,
+            Phase::RadioOff,
             Phase::Failed,
         ];
         texts
             .extend(phases.map(|phase| self::phase(ota::Progress { phase, acked: 1, total: 2 }).0));
         texts.push(node_outcome(&ota::Outcome::Done(TO)));
+        texts.push(node_outcome(&ota::Outcome::RadioOff(TO)));
         for each in every_failure() {
             texts.push(failure(&each));
             texts.push(node_outcome(&ota::Outcome::Failed(each)));
@@ -758,7 +778,10 @@ mod tests {
             failed(Failed::CacheLost),
             failed(Failed::Canceled),
             failed(Failed::Incompatible(core())),
-            failed(Failed::Nodes { failed: 1, total: 7 }),
+            failed(Failed::Nodes { failed: 1, radio_off: 0, total: 7 }),
+            failed(Failed::Nodes { failed: 0, radio_off: 1, total: 1 }),
+            failed(Failed::Nodes { failed: 0, radio_off: 2, total: 7 }),
+            failed(Failed::Nodes { failed: 1, radio_off: 1, total: 7 }),
             cut_short(CutShort::BeforeStart, false),
             cut_short(CutShort::BeforeStart, true),
             cut_short(CutShort::CacheLost, false),
@@ -917,6 +940,20 @@ mod tests {
         assert_eq!(phase(streaming), ("41%".to_owned(), Some(41)));
         assert_eq!(action(Action::Same(TO), Some(TO)), "skipped: already 0.2.0");
         assert_eq!(node_outcome(&ota::Outcome::Failed(Failure::NoAnswer)), "failed: no answer");
+    }
+
+    #[test]
+    fn wording_update_never_says_node_failed_to_update_when_only_its_radio_is_off() {
+        assert_eq!(
+            node_outcome(&ota::Outcome::RadioOff(TO)),
+            "updated to 0.2.0, but its radio is off: restart the device"
+        );
+        let text =
+            |failed, radio_off, total| super::failed(Failed::Nodes { failed, radio_off, total });
+        assert_eq!(text(0, 1, 1), "1 node updated, but its radio is off");
+        assert_eq!(text(0, 1, 7), "all 7 nodes updated, but 1 has its radio off");
+        assert_eq!(text(0, 2, 7), "all 7 nodes updated, but 2 have their radios off");
+        assert_eq!(text(1, 1, 7), "1 of 7 nodes failed to update, and 1 has its radio off");
     }
 
     #[test]

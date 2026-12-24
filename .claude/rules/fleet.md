@@ -43,14 +43,14 @@ the pointer before changing the rule.
   `is_assignable`). `stale`, `not found`, `no heartbeat` and
   silence are deliberately distinct states, and `SCAN_CHANNELS` order is load-bearing: never sort
   or deduplicate it, because those indices *are* the wire format.
-- **A node is only in the plan once it has said what it is.** The P4 makes a slot a member only
-  on a heartbeat that decodes and speaks `bus::NODE_VERSION` (its major and minor). A body that
-  does not decode is read for its MAC alone and leaves the slot out at once, and a heartbeat from
-  another MAC than the slot's last starts the slot afresh. `FleetEngine::is_assignable` mirrors
-  this for the view, and also refuses a node whose heartbeats carry no `bus::Capabilities` yet:
-  `None` means only that nothing but a sighting has been heard from that slot — an ordinary
-  few seconds in the life of a node about to be perfectly drivable. A share cut for a node that
-  has not said what it is is a share that may be nobody's.
+- **A node is only in the plan once it has said what it is.** The P4 makes a slot a member only on a
+  heartbeat that decodes, speaks `bus::NODE_VERSION` (its major and minor) and does not say its
+  radio is off (`Capabilities::radio_off`). A body that does not decode is read for its MAC alone
+  and leaves the slot out at once, and a heartbeat from another MAC than the slot's last starts the
+  slot afresh. `FleetEngine::is_assignable` mirrors this for the view, and also refuses a node whose
+  heartbeats carry no `bus::Capabilities` yet: `None` means only that nothing but a sighting has
+  been heard from that slot — an ordinary few seconds in the life of a node about to be perfectly
+  drivable. A share cut for a node that has not said what it is is a share that may be nobody's.
 - **Fourteen nodes maximum** (`plan::MAX_NODES`), the node bus's slots (`bus::MAX_SLOTS`): seven
   per bus on the 14-node carrier, and none without a carrier (`bus::NodeBoard`). The P4 plans by
   slot (`bus::Slot`, `A1` to `B7`). The host keys a node's run state by its slot, which every frame

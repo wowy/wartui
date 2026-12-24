@@ -80,8 +80,17 @@ cargo clippy --release --features esp32p4,gps --target riscv32imafc-unknown-none
 - **Setting a node's channel is not `set_channel` alone** — without promiscuous mode on across the
   change it does not stick, and a node whose channel silently did not change reads as a dead node
   rather than a bug. → `firmware/node/src/radio.rs`, `park`
+- **A node never transmits Wi-Fi, and scans nothing if it cannot prove that.** A MAC with an address
+  to match acknowledges frames in hardware, so the node runs Wi-Fi in `WIFI_MODE_NULL` with address
+  matching off, and reads the match bits back before every dwell and every Bluetooth scan. If it
+  cannot reach that state, cannot cap its transmit power or finds a bit set, it turns its radio off
+  until it restarts, stays on the bus and says so in its heartbeats. Once off, nothing may touch
+  the radio or the PHY: no `radio::*`, no scan, no `silence::holds`, no rail or die read. → `firmware/node/src/silence.rs` `//!`,
+  `docs/node-silence-findings.md`
 - **A node turns off Wi-Fi's disconnected-station power management**, because the radio Bluetooth
-  shares sleeps without it, and a Bluetooth scan succeeds at every command and hears nothing.
+  shares sleeps with it on, and a Bluetooth scan then succeeds at every command and hears nothing.
+  Only a station starts it, and `WifiController::new` starts one before the node leaves station
+  mode.
   → `firmware/node/src/main.rs`, `firmware/node/src/ble.rs` `//!`, `docs/bluetooth-scan-findings.md`
 - **A node's promiscuous callback runs in the Wi-Fi task, on a buffer that dies when it returns.**
   It cannot capture state and must not block. → `firmware/node/src/sniff.rs` `//!`

@@ -31,7 +31,7 @@ air" have the detail. The phone app's UPDATE does the same, in the same order.
 | channels            | The Wi-Fi channels the device splits across its nodes: `all`, `us` or `eu`               |
 | share               | The channels one node holds                                                               |
 | DATA, POWER, QWIIC  | The device's ports, by their labels on the case                                           |
-| node state          | `alive`, `stale`, `not found`, `starting`, `no heartbeat`, `needs update`, `newer firmware`, `deaf on 48` or `rebooted xN`; "Reading the node blocks" says what each means |
+| node state          | `alive`, `stale`, `not found`, `radio off`, `starting`, `no heartbeat`, `needs update`, `newer firmware`, `deaf on 48` or `rebooted xN`; "Reading the node blocks" says what each means |
 | source              | A receiver on the host beside the nodes, such as `phone Wi-Fi` or `Pager Bluetooth`; "Reading the node blocks" says what the footer shows of it |
 
 ## Commands
@@ -873,13 +873,15 @@ the device has checked its SHA-256.
 **Each node then gets a progress line**: how much of the image it holds, the rate, and the phase
 (`waiting for the node`, `sending`, `verifying`, `rebooting`, `confirming`). On a terminal the lines
 are redrawn in place; otherwise each node gets a line at each phase change. Each ends `done 0.1.1
-(confirmed)` or `failed:` with the reason. A node that fails leaves the others updating, and keeps
-its old image. A node that reboots mid-transfer is picked up again on its next heartbeat, and the
-image starts over from the beginning. Any failure makes the run exit non-zero, and ctrl-c aborts
-every node still updating and stops. So does a device that loses the image mid-run, by rebooting
-or by not hearing the host for 15 s. With `--log-file` and `RUST_LOG=wartui_core=debug`, the log
-holds every frame sent, every send result, every status from a node and every phase change, as
-`key=value` fields.
+(confirmed)`, `failed:` with the reason, or `on 0.1.1, but its radio is off; restart the device`.
+That last node runs the new image and keeps it, but scans nothing (["Reading the node
+blocks"](#reading-the-node-blocks)). It makes the run exit non-zero, as a failure does. A node that
+fails leaves the others updating, and keeps its old image. A node that reboots mid-transfer is
+picked up again on its next heartbeat, and the image starts over from the beginning. Any failure
+makes the run exit non-zero, and ctrl-c aborts every node still updating and stops. So does a device
+that loses the image mid-run, by rebooting or by not hearing the host for 15 s. With `--log-file`
+and `RUST_LOG=wartui_core=debug`, the log holds every frame sent, every send result, every status
+from a node and every phase change, as `key=value` fields.
 
 **How long it takes.** The upload to the device is bounded by its link, about 386 KB/s over
 USB, so it takes a few seconds. Over Bluetooth it runs at about 17 KB/s from a PC at a 30 ms
@@ -928,6 +930,7 @@ update whose confirmation went unheard leaves it, is only confirmed (`confirm`).
 | `no heartbeat from the new image within 60 s` | Power-cycle it; after three boots unconfirmed it returns to the old image        |
 | `still running …`, `rolled back to …`         | The new image did not run on that node, which is back on the old one             |
 | `the new image was never confirmed; …`        | It returns to the old image after three boots; a started scan confirms it        |
+| `on 0.1.1, but its radio is off; …`           | The update is on the node. Restart the device, and see if `run` shows it `alive` |
 
 ### Power-cycling a node
 
@@ -1219,8 +1222,8 @@ heap once the C6 has reported. A `heartbeat` line names the node by slot and add
 | `#412`                            | The heartbeat counter, from the node's boot                              |
 | `e7`                              | The assignment epoch it holds, `e0` for none                             |
 | `power_on`                        | Why the node booted                                                      |
-| `0.7.0;5g`                        | Its firmware, `;5g` for a 5 GHz radio, `;trial` for an unconfirmed image |
-| `3.30 V`, `52 °C`                 | Its 3.3 V rail and die, `—` for a failed reading                         |
+| `0.7.0;5g`                        | Its firmware, `;5g` for a 5 GHz radio, `;trial` for an unconfirmed image, `;radio-off` for a radio that is off |
+| `3.30 V`, `52 °C`                 | Its 3.3 V rail and die, `—` for a failed reading or a radio that is off  |
 | `refused 3/0`                     | Wi-Fi and Bluetooth sightings a full buffer turned away since boot       |
 | `heap 61K used 39K free 68K peak` | Its heap in KiB: in use, free, and the most in use since boot            |
 
@@ -1687,6 +1690,7 @@ The state is spelled out as well, so color is never the only signal.
 | `alive`          | Heartbeating, so it can be given channels                                                                                            |
 | `stale`          | Still being heard, but not heartbeating, so it cannot be given channels                                                              |
 | `not found`      | The device no longer hears its slot on the node bus: it lost power, crashed or was unplugged                                         |
+| `radio off`      | Could not be sure its radio was silent, so it scans nothing until it restarts; see below                                             |
 | `starting`       | Seen in the last 10 s, with its first heartbeat still to come; a node's sightings come first at every run start                      |
 | `no heartbeat`   | Seen, but has never completed a sweep                                                                                                |
 | `needs update`   | Runs an older major or minor of the node firmware, so wartui cannot read its frames; update it with `wartui update-nodes`            |
@@ -1707,7 +1711,7 @@ The channel lines' color shows where an assignment stands
 
 The line under the grid shows the selected node's slot, its last two address octets, its
 firmware and its latest die reading: `N1 57:84  v0.1.0  41 °C`, with `—` for a node that has
-sent none or whose read failed. The address reads `—` until the node's first heartbeat. `supply drop` follows it when the node's supply has fallen, and
+sent none, whose read failed or whose radio is off. The address reads `—` until the node's first heartbeat. `supply drop` follows it when the node's supply has fallen, and
 `lost N` when the node has lost batches. It is the one place the main screen shows a node's
 address, which `flash-nodes --skip` and the OS's device names go by.
 
@@ -1760,12 +1764,18 @@ and 2.980 V. So the first reading since wartui started is that node's baseline, 
 and the warning clears if the reading recovers. A node already low at its first heartbeat cannot be
 seen this way.
 
-A `stale`, `not found`, `no heartbeat`, `needs update`, or `newer firmware` node is out of
-the plan: nothing sent would reach it, it has not yet said what it is, or its frames are not this
-build's, so its share might be nobody's. Its state names which, because the fix differs: wait for a heartbeat, find out why heartbeats stopped, check the node's power and seat,
-update the node with `update-nodes`, or update wartui. Heartbeats from a `needs update` or `newer firmware`
-node are not counted among the footer's frames from an older firmware. Once its heartbeat has
-named its version, its sighting batches are, since none of them is recorded.
+A `stale`, `not found`, `radio off`, `no heartbeat`, `needs update`, or `newer firmware` node is out
+of the plan: nothing sent would reach it, it scans nothing, it has not yet said what it is, or its
+frames are not this build's, so its share might be nobody's. Its state names which, because the fix
+differs: wait for a heartbeat, find out why heartbeats stopped, check the node's power and seat,
+restart the device, update the node with `update-nodes`, or update wartui. Heartbeats from a
+`needs update` or `newer firmware` node are not counted among the footer's frames from an older firmware.
+Once its heartbeat has named its version, its sighting batches are, since none of them is recorded.
+
+**A `radio off` node could not be sure its radio was silent**, so it scans nothing: a node must
+never transmit Wi-Fi ([docs/node-silence-findings.md](../../docs/node-silence-findings.md)). Its
+channels go to the other nodes. It still heartbeats and takes updates. Restart the device, and
+update the node with `wartui update-nodes` if it comes back.
 
 `stale` and `no heartbeat` are deliberately distinct from silence and from each other. wartui keeps
 two clocks, so a node that streams observations but loses heartbeats doesn't age out and churn every

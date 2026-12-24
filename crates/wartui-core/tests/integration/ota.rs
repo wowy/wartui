@@ -112,6 +112,8 @@ struct Node {
     rejecting: bool,
     /// Reports `Verified` and stays on the old image.
     cannot_switch: bool,
+    /// Heartbeats with its radio off.
+    radio_off: bool,
 }
 
 impl Node {
@@ -123,11 +125,12 @@ impl Node {
             trial: false,
             rejecting: false,
             cannot_switch: false,
+            radio_off: false,
         }
     }
 
     fn heartbeat(&self) -> Vec<u8> {
-        heartbeat(self.version, self.trial)
+        heartbeat_with(NODE, self.version, self.trial, self.radio_off)
     }
 
     /// Take a record from the host, returning the status the node sends back.
@@ -166,8 +169,12 @@ fn heartbeat(version: Version, trial: bool) -> Vec<u8> {
 }
 
 fn heartbeat_of(mac: Mac, version: Version, trial: bool) -> Vec<u8> {
+    heartbeat_with(mac, version, trial, false)
+}
+
+fn heartbeat_with(mac: Mac, version: Version, trial: bool, radio_off: bool) -> Vec<u8> {
     Heartbeat {
-        capabilities: Capabilities { version, trial, ..Capabilities::here(BOARD) },
+        capabilities: Capabilities { version, trial, radio_off, ..Capabilities::here(BOARD) },
         mac,
         counter: 1,
         epoch: 0,
@@ -834,6 +841,22 @@ fn ota_session_confirms_trial_node_when_started_to_confirm() {
     let beat = heartbeat(NEW, false);
     session.handle(now(1000), beat_from(SLOT, &beat));
     assert_eq!(session.outcome(), Some(&Outcome::Done(NEW)));
+}
+
+#[test]
+fn ota_session_confirms_and_ends_radio_off_when_new_image_keeps_its_radio_off() {
+    let mut bench = Bench::new(&image(NEW));
+    bench.node.radio_off = true;
+    bench.run(&mut deliver, Duration::from_secs(30), |b| {
+        b.session.progress().phase == Phase::AwaitConfirm
+    });
+    assert_eq!((bench.node.version, bench.node.trial), (NEW, true));
+    // Confirmed all the same: a rollback could return the node to an image that transmits.
+    assert_eq!(bench.run_to_end(&mut deliver), Outcome::RadioOff(NEW));
+    assert!(bench.count(Out::Confirm) >= 1, "{:?}", bench.sent);
+    assert!(!bench.node.trial);
+    let progress = bench.session.progress();
+    assert_eq!((progress.phase, progress.acked), (Phase::RadioOff, IMAGE_LEN as u32));
 }
 
 #[test]
