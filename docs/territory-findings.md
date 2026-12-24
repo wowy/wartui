@@ -524,8 +524,8 @@ file. The tablet's loading fetches of up to 36 tiles waited 381 to 962 ms on the
 
 The overlay above was one GeoJSON text per padded view. #767 compared it with three ways to hand
 MapLibre the cells tile by tile, and the app draws the last of them. Measured on 2026-12-23 on the
-TCL Tab 8 alone, the slowest of the four devices, over the densest window, the plain grid basemap
-and MapLibre 13.8.0.
+TCL Tab 8, the slowest of the four devices, over the densest window, the plain grid basemap and
+MapLibre 13.8.0. [The Pixel 8](#on-the-pixel-8) then ran the app as built.
 
 | Way | What it is |
 | --- | --- |
@@ -590,6 +590,23 @@ site's wait and 26 ms of import. The new revision's four tiles were built within
 commit. In a screen recording of 407 frames the old cells stayed until the new ones took their place
 in one frame, with no blank and no flash.
 
+### On the Pixel 8
+
+The app as built, on the same day, over the same window. The phone was in airplane mode, so a rest
+asked the site for nothing, and over the streets basemap with few of its tiles held. The GeoJSON
+column is § "Rest to screen"'s, over the plain grid.
+
+| Zoom | GeoJSON | As built, median | As built, range |
+| --- | --- | --- | --- |
+| 6 | 344 to 579 ms | 97 ms | 56 to 126 ms |
+| 7 | 242 to 399 ms | 127 ms | 76 to 179 ms |
+| 8 | 258 to 376 ms | 90 ms | 66 to 115 ms |
+| 9 | 92 to 216 ms | 67 ms | 47 to 79 ms |
+| 10 | 60 to 104 ms | 57 ms | 49 to 96 ms |
+
+Each is over 7 or 8 jumps. The overlay added 13 MiB of PSS at zoom 6 over 10 pans, and the longest
+frame of a pan at zoom 6 or 8 took 6.8 ms, inside the 8.3 ms of a 120 Hz refresh.
+
 ### What it changes
 
 - **No cell cap and no padding.** A view holds the tiles in it, each read in a median of 4 ms and
@@ -599,5 +616,6 @@ in one frame, with no blank and no flash.
 
 ### Not measured
 
-- **The phones.** Each is faster than the tablet.
+- **The Galaxy S20 FE and Z Flip8.** Each was faster than the tablet and the Pixel 8 with GeoJSON.
+- **A live fetch, and a network's return, on a phone.** Both were checked on the tablet.
 - **iOS.**
