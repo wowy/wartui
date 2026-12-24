@@ -11,7 +11,7 @@ workspace = true
 
 [dependencies]
 # BlueZ over D-Bus on Linux, which links libdbus; CoreBluetooth on macOS.
-btleplug = "0.13.6"
+btleplug = "0.13.7"
 futures-util = "0.3.34"
 jiff = { version = "1.1.1", default-features = false, features = ["std"] }
 serialport = "4.10.1"
@@ -49,6 +49,7 @@ log = "0.4.34"
 tempfile = "3.27.0"
 # The Bluetooth queue's tests, on a paused clock.
 tokio = { version = "1.53.1", features = ["test-util"] }
-# Its `BroadcastStream` is the one btleplug hands notifications over through, lag swallowed.
+# Its `BroadcastStream` is the one btleplug hands notifications over through. A reader that
+# lags loses the oldest, and hears of it only in the log.
 tokio-stream = { version = "0.1.19", features = ["sync"] }
 tracing-log = "0.2.0"

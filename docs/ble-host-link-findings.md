@@ -838,6 +838,30 @@ connect takes. The 578 KB pulls alternated, three of each.
   each logged `Error dispatching event` once Bluetooth was allowed.
 - **Not run:** Linux, a saturated link, the queue filling, and refusing the permission dialog.
 
+### btleplug 0.13.7
+
+Measured on 2026-12-23 on E6:A0, a carrier-10 on firmware 3.1.2 with its scan stopped, from the bench
+PC on BlueZ 5.88. The builds are `main` at `8a6b8e31` on btleplug 0.13.6 and the same tree on 0.13.7,
+interleaved. No Mac has run it yet.
+
+| Check, over Bluetooth | 0.13.6 | 0.13.7 |
+| --- | --- | --- |
+| `status`, 28 of each | All served | All served |
+| Start to the id heard, median and worst | 0.06 and 0.99 s | 0.06 and 0.78 s |
+| Runs whose first connect failed with `le-connection-abort-by-local` and was retried | 8 | 11 |
+| Ctrl-c 0, 0.15 and 0.5 s into a connect, two of each | Exit within 2.7 s, BlueZ left disconnected | Exit within 1.9 s, BlueZ left disconnected |
+| `bluetoothctl disconnect` under a `sniff`, three of each | Subscribed again in 3.7, 7.2 and 9.2 s | 2.3, 3.4 and 12.1 s |
+| `reset --link usb` under a `sniff`, two of each | Subscribed again in 4.8 and 6.1 s | 2.1 and 7.4 s |
+
+- **Nothing here tells the two apart.** The spread in the last two rows is how many connects each
+  took, two to five, and both builds have it.
+- **The aborted first connect is not 0.13.7's.** Both builds have it. What aborts it was not traced.
+- **0.13.7 cancels a dropped connect itself,** beside the disconnect wartui's `abandon` sends. The two
+  together left no link behind.
+- **It scans for LE alone,** where 0.13.6 asks for classic Bluetooth as well. The id came as fast on
+  both, with the device beside the PC.
+- **Not run:** a connect that times out at 10 s, a device at the edge of range, and a saturated link.
+
 ## What this settles
 
 - The production link passes every check the PC can run, on D0:1C with its ten nodes.

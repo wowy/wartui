@@ -28,8 +28,8 @@
 //! bridge costs a few reads. [`Radio::known`] reads the OS's listing against the same rationing as
 //! the scan under way.
 //!
-//! **A task reads the notifications**, not the driver, which stops reading for seconds at a time
-//! while btleplug holds 16 (`incoming.rs`).
+//! **A task reads the notifications**, not the driver, which stops reading for seconds at a time. On
+//! macOS btleplug holds 256, under half a second of a full link (`incoming.rs`).
 
 mod incoming;
 

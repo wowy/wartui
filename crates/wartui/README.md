@@ -2044,8 +2044,7 @@ this PC over Bluetooth because they are not paired`: run the command again insid
 click. A bonded Mac sees no dialog and no notice. A Mac that still holds a bond the device has
 dropped cannot connect at all, and reads `could not connect to XX:YY in 10s, though it
 advertises`, a message that names the fix: forget the device in System Settings → Bluetooth, then
-pair again inside the window. Every disconnect on macOS logs `Shouldn't get anything but Ok!` from
-btleplug at error level; it is harmless.
+pair again inside the window.
 
 On a desktop with a Bluetooth agent, the first `--link bluetooth` connection inside the pairing
 window may raise the desktop's own pairing prompt. Accepting it pairs the PC. `wartui bluetooth

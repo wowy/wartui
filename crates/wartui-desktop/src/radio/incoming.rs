@@ -1,25 +1,26 @@
 //! The task between btleplug's streams and the link's driver.
 //!
-//! **btleplug drops what is read late, and says nothing.** On macOS it hands notifications over
-//! through a broadcast channel of 16 slots, and its stream filters out the error that says a reader
-//! fell behind and lost the oldest. Up is a byte stream, so one lost notification cuts a frame or
-//! more. The driver reads nothing while a write waits for its answer, up to [`WRITE_WITHIN`], or
-//! while the engine's queue is full, and 16 notifications are about 25 ms of a full link. So a task
-//! of its own reads both streams, from before the subscription is asked for, into an [`Inbox`],
-//! and the driver reads from that. On Linux both streams wait in unbounded queues under btleplug,
-//! and come through this one too. The inbox's bound, its reserved last slot and [`QUEUE`]'s size
-//! are `wartui_bridge::pipe`'s (`inbox.rs`).
+//! **btleplug drops what is read late, and tells its reader nothing.** On macOS it hands
+//! notifications over through a broadcast channel of 256 slots. A reader that falls behind loses the
+//! oldest, and the stream logs a warning with the count and carries on. Up is a byte stream, so one
+//! lost notification cuts a frame or more, and wartui's rule is that a full queue ends the link
+//! rather than leave a gap. The driver reads nothing while a write waits for its answer, up to
+//! [`WRITE_WITHIN`], or while the engine's queue is full, and 256 notifications are about 0.4 s of a
+//! full link. So a task of its own reads both streams, from before the subscription is asked for,
+//! into an [`Inbox`], and the driver reads from that. On Linux both streams wait in unbounded queues
+//! under btleplug, and come through this one too. The inbox's bound, its reserved last slot and
+//! [`QUEUE`]'s size are `wartui_bridge::pipe`'s (`inbox.rs`).
 //!
 //! **A notification ready beside the drop goes first**, as the adapter contract asks, so the task
 //! polls the notifications before the adapter's events.
 //!
-//! **The adapter's events are read here too**, since they sit in 16 slots of their own, where later
-//! events push a disconnect out. That loss would cost only time: the driver asks every 2 s whether
-//! the link is up.
+//! **The adapter's events are read here too**, since they sit in 1,024 slots of their own, where
+//! later events push a disconnect out. That loss would cost only time: the driver asks every 2 s
+//! whether the link is up.
 //!
 //! **What this cannot reach:** btleplug's own task forwards every notification waiting for it
-//! without yielding. More than 16 piled up ahead of that task are lost before any reader on the
-//! runtime runs, and show as garbled frames or gaps in the batches.
+//! without yielding. If it forwards more than 256 before this task runs, the oldest are lost. They
+//! show as btleplug's warning in the log, and as garbled frames or gaps in the batches.
 //!
 //! [`WRITE_WITHIN`]: wartui_bridge::ble::WRITE_WITHIN
 //! [`QUEUE`]: wartui_bridge::pipe::QUEUE
@@ -107,13 +108,15 @@ mod tests {
 
     use super::queued;
 
-    /// The slots in each of btleplug's broadcast channels.
-    const BTLEPLUG_SLOTS: usize = 16;
+    /// The slots in btleplug's broadcast channel of notifications.
+    const BTLEPLUG_SLOTS: usize = 256;
+    /// The slots in its channel of adapter events.
+    const BTLEPLUG_EVENT_SLOTS: usize = 1024;
 
     const PEER: &str = "peer";
     const MAC: Mac = [0x02, 0x00, 0x5E, 0x10, 0x44, 0xC0];
 
-    /// A broadcast channel read as btleplug reads its own, lag filtered out.
+    /// A broadcast channel read as btleplug reads its own: lag is filtered out, and only logged.
     fn lossy<T: Clone + Send + 'static>(
         sender: &broadcast::Sender<T>,
     ) -> impl Stream<Item = T> + Send + 'static + use<T> {
@@ -307,15 +310,16 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn ble_incoming_delivers_every_byte_when_driver_stalls_past_sixteen_notifications() {
+    async fn ble_incoming_delivers_every_byte_when_driver_stalls_past_what_btleplug_holds() {
         let fake = FakeRadio::new(QUEUE);
         let mut handle = stalled(&fake).await;
 
         // Frames span notifications, as the C6 cuts them, so one lost breaks two frames or more.
-        let sent = numbered(2400);
+        let sent = numbered(9000);
         let bytes: Vec<u8> = sent.iter().flat_map(frame).collect();
         let notifications = bytes.chunks(179);
-        assert!(notifications.len() >= 200, "{}", notifications.len());
+        assert!(notifications.len() > 2 * BTLEPLUG_SLOTS, "{}", notifications.len());
+        assert!(notifications.len() <= QUEUE, "{}", notifications.len());
         let stalled_at = Instant::now();
         for value in notifications {
             fake.notify(value).await;
@@ -383,14 +387,14 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn ble_incoming_reports_drop_when_sixteen_adapter_events_follow_it() {
+    async fn ble_incoming_reports_drop_when_more_events_follow_it_than_btleplug_holds() {
         // The adapter's events: the drop, or any other, `None`, such as a neighbor's advertisement.
-        let (events, _) = broadcast::channel(BTLEPLUG_SLOTS);
+        let (events, _) = broadcast::channel(BTLEPLUG_EVENT_SLOTS);
         let drops = lossy(&events).filter_map(|event| async move { event });
         let incoming = queued(stream::pending(), drops, QUEUE);
 
         // The driver reads nothing meanwhile, so enough events follow to push the drop out.
-        let others = std::iter::repeat_n(None, 2 * BTLEPLUG_SLOTS);
+        let others = std::iter::repeat_n(None, 2 * BTLEPLUG_EVENT_SLOTS);
         for event in std::iter::once(Some(gone())).chain(others) {
             // The task stops listening once it has the drop.
             let _ = events.send(event);
