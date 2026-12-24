@@ -32,6 +32,8 @@ that fails or a firmware that panics, so read its bullet before moving it.
   `__esp_radio_printf` that fat LTO refuses, or a second `esp-alloc` whose `HEAP` nothing fills,
   which builds and then panics on the first task the radio spawns. The node and the C6 are the firmwares
   that link `esp-radio`; Dependabot ignores them and each firmware's CI job counts the versions; a new `esp-radio` moves all of them at once, by hand.
+  The node's `build.rs` also refuses any `esp-wifi-sys-esp32c5` but 0.4.0, until the offsets in
+  `firmware/node/src/calibrate.rs` are checked against the new one.
   → `firmware/p4-radio/README.md` § "Dependency versions"
 - **`colorgrad` is held at the version `tui-bar-graph` resolves.** `BarGraph::with_gradient` takes
   that copy's `Gradient` trait, so a higher `colorgrad` is a second copy whose gradients do not

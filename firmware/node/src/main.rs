@@ -37,6 +37,7 @@ use esp_hal::spi::Mode;
 use esp_hal::spi::slave::Spi;
 use esp_hal::time::{Duration, Instant};
 use esp_hal::timer::timg::TimerGroup;
+use esp_radio::wifi::sniffer::Sniffer;
 use esp_radio::wifi::{ControllerConfig, CountryInfo, WifiController};
 use esp_rtos::CurrentThreadHandle;
 use static_cell::{ConstStaticCell, StaticCell};
@@ -56,6 +57,7 @@ use wartui_proto::plan::{ChannelSet, NUM_SCAN_CHANNELS, SCAN_CHANNELS};
 use wartui_proto::reset::ResetCause;
 
 mod ble;
+mod calibrate;
 mod console;
 mod radio;
 mod sniff;
@@ -186,6 +188,8 @@ struct Node {
     /// it was silent. The node then scans nothing and touches neither the radio nor the PHY. Every
     /// heartbeat carries it as [`Capabilities::radio_off`].
     radio_off: bool,
+    /// Whether the receiver has had its one try at a second calibration ([`calibrate`]).
+    recalibrated: bool,
     /// The last life's panic text, until the P4 acknowledges it ([`send_panic`]).
     panic: Option<PanicStr>,
     /// The earliest next try at [`send_panic`] after one failed.
@@ -216,6 +220,7 @@ impl Node {
             reset_cause: ResetCause::Unknown,
             trial: false,
             radio_off: false,
+            recalibrated: false,
             panic: None,
             panic_retry: None,
             listen: ListenTally::new(),
@@ -302,6 +307,12 @@ impl Node {
         silence::radio_off();
         self.radio_off = true;
         false
+    }
+
+    /// When the receiver is due its second calibration, or `None` once it has had it or while the
+    /// radio is off.
+    fn recalibrate_at(&self) -> Option<Instant> {
+        (!self.radio_off && !self.recalibrated).then(|| Instant::EPOCH + calibrate::DELAY)
     }
 
     /// Empty the dedup ring, so the next sweep reports this node's whole
@@ -435,10 +446,13 @@ fn main() -> ! {
             // throughout. It heartbeats every second whatever the assignment, so the host
             // sees it alive, and keeps that assignment to return to.
             beat(node);
-            listen(node, &mut ota, scanning, IDLE_BEAT_MS);
+            listen(node, &mut ota, scanning, next_idle_beat());
             ota.expire();
             continue;
         }
+
+        // Every state but an update passes here, between dwells and between Bluetooth scans.
+        recalibrate_if_due(node, &sniffer);
 
         if !node.assigned(scanning) {
             // Idle: servicing the bus the whole time, collecting nothing. Heartbeat first
@@ -448,7 +462,11 @@ fn main() -> ! {
             // too.
             beat(node);
             node.counter = node.counter.wrapping_add(1).max(1);
-            listen(node, &mut ota, scanning, IDLE_BEAT_MS);
+            // Cut short when the second calibration is due: a node a second late would calibrate
+            // beside its neighbors ([`calibrate`]).
+            let next = next_idle_beat();
+            let until = node.recalibrate_at().map_or(next, |due| due.min(next));
+            listen(node, &mut ota, scanning, until);
             // An assignment adopted mid-listen: this node has just heartbeated, so its
             // next one is a whole interval out from here rather than immediate. Set every
             // time, since a stale deadline from before this node last went idle would
@@ -577,6 +595,32 @@ fn start_scanner(bt: BT<'static>) -> Option<&'static mut ble::Scanner<'static>> 
         );
     }
     Some(SCANNER.init(scanner))
+}
+
+/// Give the receiver its second calibration, once it is due ([`calibrate`]).
+///
+/// One try, whatever comes of it: a node still deaf is the host's to power-cycle. Promiscuous mode
+/// goes off first, since a refused channel leaves it on. Out of line, to stay out of `main`'s frame.
+#[inline(never)]
+fn recalibrate_if_due(node: &mut Node, sniffer: &Sniffer) {
+    if node.recalibrate_at().is_none_or(|due| Instant::now() < due) {
+        return;
+    }
+    node.recalibrated = true;
+    radio::quiet(sniffer);
+    let started = Instant::now();
+    let calibrated = calibrate::recalibrate();
+    let took = started.elapsed().as_millis();
+    if calibrated {
+        note!("calibrated the receiver again in {} ms", took);
+    } else {
+        note!("the receiver did not calibrate again; it keeps its calibration from boot");
+    }
+}
+
+/// When an unassigned or updating node next sends a heartbeat.
+fn next_idle_beat() -> Instant {
+    Instant::now() + Duration::from_millis(u64::from(IDLE_BEAT_MS))
 }
 
 /// Send a heartbeat if an assigned node's deadline has passed, and set the next one.
@@ -901,12 +945,11 @@ fn report_ble(node: &mut Node, scanner: &mut ble::Scanner<'_>) {
     }
 }
 
-/// Service the bus for `ms`, acting on whatever the P4 sends.
+/// Service the bus until `until`, acting on whatever the P4 sends.
 ///
 /// Returns early when update mode starts or ends, or the node gains or loses an
 /// assignment, so the main loop changes mode at once.
-fn listen(node: &mut Node, ota: &mut ota::Ota, scanning: bool, ms: u32) {
-    let until = Instant::now() + Duration::from_millis(u64::from(ms));
+fn listen(node: &mut Node, ota: &mut ota::Ota, scanning: bool, until: Instant) {
     let updating = ota.updating();
     let assigned = node.assigned(scanning);
     loop {

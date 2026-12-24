@@ -5,7 +5,9 @@
 
 fn main() {
     linker_be_nice();
+    check_phy_version();
     silence_mac();
+    wrap_calibration();
     // make sure linkall.x is the last linker script (otherwise might cause problems with flip-link)
     println!("cargo:rustc-link-arg=-Tlinkall.x");
 }
@@ -17,6 +19,41 @@ fn silence_mac() {
     for function in ["hal_mac_set_addr", "hal_mac_rx_set_policy"] {
         println!("cargo:rustc-link-arg-bin=wartui-node-fw=--wrap={function}");
     }
+}
+
+/// Sends the PHY library's calls to its receive I/Q calibration to `src/calibrate.rs`, which skips
+/// it while it calibrates the receiver again. The wrapper refers to the original, as above.
+fn wrap_calibration() {
+    println!("cargo:rustc-link-arg-bin=wartui-node-fw=--wrap=phy_set_rx_gain_cal_iq");
+}
+
+/// The `esp-wifi-sys-esp32c5` whose PHY library `src/calibrate.rs` was read from.
+const PHY_VERSION: &str = "0.4.0";
+
+/// Fails the build unless `Cargo.lock` holds one `esp-wifi-sys-esp32c5`, at [`PHY_VERSION`].
+/// `src/calibrate.rs` writes to the PHY library's own state by offset, and nothing else would
+/// notice the library changing under it.
+fn check_phy_version() {
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=Cargo.lock");
+    let lock = std::fs::read_to_string("Cargo.lock").expect("Cargo.lock is readable");
+    let versions: Vec<&str> = lock
+        .split("[[package]]")
+        .filter(|package| {
+            package.lines().any(|line| line.trim() == r#"name = "esp-wifi-sys-esp32c5""#)
+        })
+        .filter_map(|package| {
+            package.lines().find_map(|line| line.trim().strip_prefix("version = "))
+        })
+        .map(|version| version.trim_matches('"'))
+        .collect();
+    assert!(
+        versions == [PHY_VERSION],
+        "Cargo.lock resolves esp-wifi-sys-esp32c5 to {versions:?}, and src/calibrate.rs holds for \
+         {PHY_VERSION} alone. Disassemble the new libphy.a and check the phy_param offsets, the \
+         30-unit gate and the arguments of phy_set_rx_gain_cal_iq against src/calibrate.rs, then \
+         change PHY_VERSION in build.rs."
+    );
 }
 
 fn linker_be_nice() {

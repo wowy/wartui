@@ -1,12 +1,16 @@
 # Deaf calibration findings
 
-Bench record for [#843](https://github.com/wowy/wartui/issues/843), 2026-12-24: is a node that is
+Bench record for [#843](https://github.com/wowy/wartui/issues/843) and
+[#885](https://github.com/wowy/wartui/issues/885), 2026-12-24: is a node that is
 [deaf on a channel](../crates/wartui/README.md#a-node-deaf-on-a-channel) badly calibrated, and does
 calibrating it again cure it?
 
 **Yes to both. A deaf node holds a wrong receive DC-offset table from boot. Calibrating again, with
 no reboot, brought back 61 of 64 deaf nodes. Restarting Wi-Fi alone, or doing nothing, brought back
 none of 76.**
+
+**Node 0.8.7 does this once, 10 s after its own boot, without the step that starts a transmit
+tone.** [That bench](#calibrating-once-after-every-boot) is the second half of this record.
 
 ## The bench
 
@@ -112,18 +116,89 @@ minutes. They warmed by 16 to 28 °C and leveled off at 53 to 64 °C.
   `phy_param[0x400]` 60 units from the current one opens the gate for the next call. It needs the
   receiver idle, so it goes between dwells.
 
+`firmware/node/src/calibrate.rs` does the last of these from the node itself, with no patch.
+
 These offsets were read by disassembly and hold for `esp-wifi-sys-esp32c5` 0.4.0 only.
 
 After every treatment the MAC still matched no address (`silence::holds`), so the node acknowledges
 no frame. That says nothing of the calibration itself: its I/Q step starts a transmit tone
 (`phy_start_tx_tone_step`), as the one at boot does.
 
+## Calibrating once after every boot
+
+The second bench, for #885, ran on the same device the same day. The nodes swept the same 12
+channels and started 100 ms apart unless a row says otherwise. Each start was judged before and
+after the treatment, as above.
+
+### The transmit tone is not needed
+
+The tracking's calibration starts its tone in one step, `phy_set_rx_gain_cal_iq`. A linker wrapper
+can skip it. In 12 starts, every node had each treatment four times, by schedule:
+
+| Treatment | Deaf nodes | Back to healthy | Still deaf |
+| --- | --- | --- | --- |
+| Without the I/Q step | 37 | 37 | 0 |
+| With it | 37 | 36 | 0 |
+| None | 40 | 0 | 38 |
+
+Without the step it took 32 to 45 ms, and with it 44 to 61 ms. By disassembly, nothing else the call
+reaches starts a tone.
+
+### Nodes must not calibrate at the same moment
+
+| Treatment | Nodes calibrate | Deaf nodes | Back to healthy | Still deaf |
+| --- | --- | --- | --- | --- |
+| Without the I/Q step | 500 ms apart | 109 | 101 | 1 |
+| With it | 500 ms apart | 58 | 55 | 0 |
+| Without it | within 28 ms | 37 | 19 | 10 |
+| With it | within 25 ms | 43 | 16 | 13 |
+
+The first two rows hold every spaced run, the 12 starts above included. No healthy node of 23 went
+deaf in them. The one node still deaf had a new table that was wrong too. When all calibrated at
+once, healthy nodes also lost channels: of 13, 4 stayed healthy, though none went deaf.
+
+So a node calibrates a fixed time after its own boot. The P4 powers the nodes 500 ms apart, which
+keeps their calibrations that far apart.
+
+### Bluetooth is not disturbed
+
+With the Bluetooth controller up on every node, the calibration cured 45 of 51 deaf nodes and left 1
+deaf. These are in the table above. The node scanning Bluetooth heard 92 to 100 advertisers before
+it and 92 to 98 after.
+
+### Node 0.8.7
+
+These runs had the shipped code, with one bench addition: every node swept the 12 channels. Each
+start was captured once, after the calibration was due. All 224 calibrations ran, 10.0 s after boot,
+in 33 to 47 ms, and `silence::holds` was true after each.
+
+A pair is judged against the same pair on nodes started alone. That reference drifts: nodes started
+alone in the evening scored 11.7% deaf against the morning's. So both are given:
+
+| Nodes | Started | Deaf nodes, morning reference | Evening | Deaf pairs, morning | Evening |
+| --- | --- | --- | --- | --- | --- |
+| 0.8.7 | 100 ms apart | 3 of 112 | 0 of 112 | 10.9% | 9.5% |
+| 0.8.7 | 500 ms apart | 0 of 112 | 0 of 112 | 11.6% | 11.9% |
+| Not calibrated again | 500 ms apart | 0 of 56 | 0 of 56 | 11.7% | 9.5% |
+| Not calibrated again | alone | 1 of 56 | 1 of 56 | 11.7% | 7.8% |
+
+The last evening figures judge each round against the other three.
+
+- **At 100 ms it cures nearly every node.** Without it, 114 of 168 were deaf the same way.
+- **At the shipped 500 ms it shows no gain here.** No node was deaf there without it either, and the
+  pairs differ by no more than the reference drifts. What it is for is the start that goes wrong
+  anyway.
+
+As shipped, on P4 3.1.3, all 14 nodes took 0.8.7 over the bus and confirmed it. In the
+[bench check](../firmware/node/README.md#bench-check), the node holding Bluetooth reported
+advertisers, the other 13 reported networks on both bands, and no node turned its radio off.
+
 ## Not measured
 
-- Whether the calibration's transmit tone reaches the antenna. A node that calibrates during a
-  capture would play it then, and not only at boot.
+- Whether the transmit tone of the calibration at boot reaches the antenna, or the one without the
+  I/Q step puts anything there.
 - Any other device or room, a drive, or a cold car.
-- Whether a calibration beside 13 running nodes is quite as good as one made with them off.
 - A rule that finds a bad table without knowing the node's healthy one.
-- Bluetooth: the controller was off, so nothing says what calibrating does to a node that scans it.
+- Why nodes that calibrate at the same moment disturb each other: by radio, or through their shared
+  supply. They do it without the transmit tone too.
 - Channel 56 tells nothing here. One strong transmitter nearby drowns it.

@@ -59,6 +59,13 @@ const APPROVED: &[Approved] = &[
         4,
         "__wrap_hal_mac_rx_set_policy",
     ),
+    site("firmware/node/src/calibrate.rs", "recalibrate", 4, "calibrate::recalibrate"),
+    site(
+        "firmware/node/src/calibrate.rs",
+        "__wrap_phy_set_rx_gain_cal_iq",
+        4,
+        "__wrap_phy_set_rx_gain_cal_iq",
+    ),
     site("firmware/p4-bridge/src/cache.rs", "map", 1, "cache::map"),
     site(
         "firmware/p4-bridge/src/host_rx.rs",

@@ -1875,9 +1875,12 @@ The footer shows faults only once they happen, so a clean run has a clean footer
 
 ### A node deaf on a channel
 
-A node can start deaf on a channel: it hears strong frames there and misses weak ones until it
-restarts, so the capture loses that channel's distant networks. A run judges each node's channels
-from the counts it reports, and a node's block reads `deaf on 48` once one is judged deaf.
+A node can start deaf on a channel: it hears strong frames there and misses weak ones, so the
+capture loses that channel's distant networks. Each node readjusts its receiver once, about 10
+seconds after it starts, which cures most deaf nodes. The run's power-cycle covers the rest.
+
+A node still deaf after that stays so until it restarts. A run judges each node's channels from the
+counts it reports, and a node's block reads `deaf on 48` once one is judged deaf.
 
 | A channel is judged once it has | Deaf when its weakest frame is            |
 |---------------------------------|-------------------------------------------|
