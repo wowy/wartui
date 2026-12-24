@@ -1,0 +1,119 @@
+# Deaf calibration findings
+
+Bench record for [#843](https://github.com/wowy/wartui/issues/843), 2026-12-24: is a node that is
+[deaf on a channel](../crates/wartui/README.md#a-node-deaf-on-a-channel) badly calibrated, and does
+calibrating it again cure it?
+
+**Yes to both. A deaf node holds a wrong receive DC-offset table from boot. Calibrating again, with
+no reboot, brought back 61 of 64 deaf nodes. Restarting Wi-Fi alone, or doing nothing, brought back
+none of 76.**
+
+## The bench
+
+- One 14-node device (`9D:6C`) in one room on one day, with throwaway builds of P4 3.1.3 and node
+  0.8.6, `esp-phy` 0.4.0 and `esp-wifi-sys-esp32c5` 0.4.0. None of them is in the tree.
+- **Together:** the P4 switched every node off for 5 s, then on 100 ms apart. **Alone:** one
+  `power-cycle` at a time. `update-nodes --force` does not make deaf nodes on its own, because the
+  device restarts the nodes in turn after it (#657).
+- Every node swept the same 12 channels, so each start gave a map of the whole node. The Bluetooth
+  controller stayed off, since it holds the PHY up while Wi-Fi restarts.
+- A round was a start, a 75 s capture with `--keep-deaf`, a treatment, and another 75 s. The nodes
+  were treated a second apart, so none calibrated beside another.
+- Each node sent its calibration to the capture as `Panic` records.
+- A pair is one node on one channel. It is deaf by #652's rule: its weakest frame 6 dB or more above
+  its median when started alone, no frame at all, or under 30% of its beacons. A node is deaf with 5
+  or more of its 9 to 12 countable pairs deaf, and healthy with 2 or fewer.
+
+Stock firmware does the same: 12 and 13 of 25 pairs were deaf after two starts together, 1 and 3
+after two alone.
+
+## Starting together makes whole nodes deaf
+
+| Start | Pairs deaf | Nodes deaf |
+| --- | --- | --- |
+| Alone | 33 of 608 (5%) | 0 of 56 |
+| Together | 1,020 of 1,976 (52%) | 140 of 182 |
+
+A drive shows a deaf pair because each node holds a few channels. Swept across 12, a deaf node is
+deaf on most of them.
+
+## Calibrating again cures it
+
+| Treatment | Time | Deaf nodes | Back to healthy | Still deaf |
+| --- | --- | --- | --- | --- |
+| Wi-Fi restarted with a full calibration | 567 to 613 ms | 46 | 44 | 0 |
+| Wi-Fi restarted alone | 6 to 7 ms | 40 | 0 | 36 |
+| The tracking's calibration, Wi-Fi left running | 44 to 58 ms | 18 | 17 | 0 |
+| The tracking called with nothing to do | under 1 ms | 36 | 0 | 33 |
+
+The nodes in neither column had 3 or 4 deaf pairs. No healthy node went deaf after any treatment.
+
+The first two arms were drawn at random, and every node had both. The random draw failed in the
+first three tracking rounds, giving some nodes the control every time. The last two fixed the arms
+by slot to cross them over. One node, B3, never had the tracking's calibration.
+
+## What is wrong is the receive DC-offset table
+
+The PHY library keeps its state in `phy_param`. From `0x138` it holds the receiver's DC offsets as
+I/Q pairs around a mid-scale of 256, nine gain steps to a block: two blocks for 2.4 GHz, then the
+5 GHz sub-bands from `0x180`.
+
+- **The top gain step is off.** In every one of the first 68 deaf states, the entry at `0x1a0`, the
+  highest gain of the first 5 GHz block, was outside that node's healthy range. In the 93 healthy
+  ones it never was. The rule was then fixed and tried on four new rounds: it flagged 56 of 57 deaf
+  states and 2 of 41 healthy ones.
+- **Some calibrations never converged.** In 43 of the 68, all 36 entries of the 2.4 GHz blocks were
+  exactly 256. No healthy state had more than 21. It is no rule by itself, since other deaf states
+  had none.
+- **Each band's deafness follows its own block.** This is how well a block's distance from healthy
+  separates deaf from healthy pairs, where 0.5 is chance and 1 is perfect:
+
+  | Channel | Its best block | Separation |
+  | --- | --- | --- |
+  | 1, 6, 11 | `0x138` | 0.92, 0.91, 0.97 |
+  | 36, 40, 44 | `0x180` | 0.95, 1.00, 0.98 |
+  | 149 | `0x210` | 0.94 |
+  | 157 | `0x234` | 0.98 |
+
+- **The cure puts it back.** The `0x1a0` entry ended a median of 1 count from healthy after a full
+  calibration and 0.5 after the tracking's, against 25 after the controls.
+- **The DC offsets alone are enough on 2.4 GHz.** The tracking does not redo the 2.4 GHz I/Q
+  calibration, and it still cured 12 of 12 deaf pairs there, against 6 of 28 in its control.
+
+A wrong offset matters most at the highest gain, which weak frames need. That fits a node that still
+decodes strong frames and reports a normal noise floor.
+
+## Tracking the PHY as ESP-IDF does would rarely help
+
+`phy_param_track_tot` calibrates again only once the die is 30 units from its last calibration. The
+units move roughly as the die temperature does in °C.
+
+The nodes started together, half of them called it once a second, and the fan was off for 23
+minutes. They warmed by 16 to 28 °C and leveled off at 53 to 64 °C.
+
+- **One of the seven tracking nodes reached the gate.** Its table was redone in 46 ms, and it went
+  from 5 to 7 deaf channels to 1.
+- **The other six stayed as they were**, as did the seven that never called it.
+- The one node that started fully healthy stayed so while it warmed by 17 °C on its boot
+  calibration.
+
+## Calibrating again takes a patch
+
+- **`esp-phy` has no way to ask.** Its `calibrated` flag is private.
+- **The library ignores a second full calibration.** `register_chipv7_phy` skips the receive steps
+  while its own flag, `phy_param[0x23]`, is set. A call that leaves it set returns success and
+  calibrates nothing.
+- **The tracking's calibration is the smaller change.** Moving the stored temperature at
+  `phy_param[0x400]` 60 units from the current one opens the gate for the next call. It needs the
+  receiver idle, so it goes between dwells.
+
+These offsets were read by disassembly and hold for `esp-wifi-sys-esp32c5` 0.4.0 only. The node
+stayed silent through every treatment (`silence::holds`).
+
+## Not measured
+
+- Any other device or room, a drive, or a cold car.
+- Whether a calibration beside 13 running nodes is quite as good as one made with them off.
+- A rule that finds a bad table without knowing the node's healthy one.
+- Bluetooth: the controller was off, so nothing says what calibrating does to a node that scans it.
+- Channel 56 tells nothing here. One strong transmitter nearby drowns it.
