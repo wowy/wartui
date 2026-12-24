@@ -64,7 +64,12 @@ impl ReceiverPorts for SerialPorts {
     }
 
     fn open(&self, path: &str, baud: u32) -> io::Result<Box<dyn ReceiverPort>> {
-        Ok(Box::new(open_port(path, baud, gps::READ_TIMEOUT)?))
+        let port = open_port(path, baud, gps::READ_TIMEOUT)?;
+        // Here rather than in `open_port`, which the host link shares; `gps` has why.
+        if let Err(e) = port.clear_input() {
+            tracing::debug!(port = %path, error = %e, "could not clear the GPS port's input");
+        }
+        Ok(Box::new(port))
     }
 }
 
@@ -148,6 +153,11 @@ mod tty {
         /// Empty the port's output queue.
         pub(super) fn clear_output(&self) -> serialport::Result<()> {
             self.0.clear(serialport::ClearBuffer::Output)
+        }
+
+        /// Discard what has arrived on the port and not been read.
+        pub(super) fn clear_input(&self) -> serialport::Result<()> {
+            self.0.clear(serialport::ClearBuffer::Input)
         }
     }
 
@@ -507,5 +517,32 @@ mod tests {
         assert_eq!(&sent, b"ok");
         // As above: this shows the reader answers as a quiet port, not that it cannot block.
         assert_eq!(read_once(parts.reader).unwrap_err().kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn desktop_ports_read_only_later_bytes_when_input_is_cleared() {
+        use serialport::SerialPort;
+
+        /// Wait until `count` bytes are ready to read at `tty`.
+        fn wait_for(tty: &serialport::TTYPort, count: u32) {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while tty.bytes_to_read().expect("the bytes waiting") < count {
+                assert!(std::time::Instant::now() < until, "the bytes never reached the slave");
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+
+        let (mut master, slave) = serialport::TTYPort::pair().expect("a pty pair");
+        let waiting = slave.try_clone_native().expect("a second handle on the slave");
+        let mut port = super::tty::port_from(slave).expect("the slave as a port");
+        master.write_all(b"stale").expect("a write before the clear");
+        wait_for(&waiting, 5);
+        port.clear_input().expect("the input cleared");
+        master.write_all(b"live").expect("a write after the clear");
+        wait_for(&waiting, 4);
+        let mut read = [0; 16];
+        let count = port.read(&mut read).expect("a read");
+        assert_eq!(&read[..count], b"live");
     }
 }

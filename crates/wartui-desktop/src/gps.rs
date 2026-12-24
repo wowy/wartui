@@ -49,6 +49,10 @@
 //!
 //! - `open` opens at the baud asked for with no flow control, and **never sets DTR or RTS**:
 //!   moving one modem line without the other resets a board ([`wartui_bridge::ports`] has why).
+//! - `open` discards the input waiting once the port is configured. Stale bytes can be readable as
+//!   soon as a port opens, and `serialport` does not discard them: on macOS its own flush comes
+//!   before it sets the line rate, and elsewhere it has none. A failed flush does not fail the
+//!   open. A first line that is still bad is not counted ([`Gps::reset_stream`]).
 //! - A write returns within about `READ_TIMEOUT`, failing with [`ErrorKind::TimedOut`] when the
 //!   port takes nothing.
 //! - A read returns within about `READ_TIMEOUT`, failing with [`ErrorKind::TimedOut`] when
@@ -1359,6 +1363,38 @@ mod tests {
         ports.replug("/dev/ttyACM0");
         let twice = [once.as_slice(), &once].concat();
         assert!(eventually(|| ports.written_to("/dev/ttyACM0") == twice), "{:?}", gps.view());
+        gps.stop();
+    }
+
+    /// The start of one sentence run into a later whole one, as an open can deliver first, then
+    /// [`talk`].
+    fn spliced_talk() -> Vec<u8> {
+        [&GGA[..24], GGA, b"\r\n", &talk()].concat()
+    }
+
+    #[test]
+    fn gps_reader_counts_no_rejected_line_when_stream_opens_on_a_spliced_line() {
+        let ports = FakePorts::default();
+        ports.script("/dev/ttyACM0", Script::Quiet(spliced_talk()));
+        let gps = spawn_on(GpsConfig::pinned("/dev/ttyACM0").at_baud(9_600), ports.shared());
+        assert!(eventually(|| gps.view().counters.fixes == 2), "{:?}", gps.view());
+        assert_eq!(gps.view().counters.rejected, 0);
+        gps.stop();
+    }
+
+    #[test]
+    fn gps_reader_counts_no_rejected_line_when_port_reopens_on_a_spliced_line() {
+        let ports = FakePorts::default();
+        ports.script("/dev/ttyACM0", Script::Quiet(spliced_talk()));
+        let gps = spawn_on(GpsConfig::pinned("/dev/ttyACM0").at_baud(9_600), ports.shared());
+        assert!(eventually(|| gps.view().counters.fixes == 2), "{:?}", gps.view());
+
+        ports.unplug("/dev/ttyACM0");
+        assert!(eventually(|| matches!(gps.view().status, GpsStatus::Failed(_))));
+        ports.replug("/dev/ttyACM0");
+        // Each open yields two fixes, so the third and fourth come from the second one.
+        assert!(eventually(|| gps.view().counters.fixes == 4), "{:?}", gps.view());
+        assert_eq!(gps.view().counters.rejected, 0);
         gps.stop();
     }
 

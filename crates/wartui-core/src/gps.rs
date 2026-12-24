@@ -31,6 +31,11 @@
 //! stream counts toward standing down, so a reconnect does not stand the puck down on what the
 //! bridge said before it. The retained fix still serves the chain until it ages out.
 //!
+//! **The first line after a restart is not counted when it fails** ([`GpsCounters::rejected`]). A
+//! host port's open and a reconnect both join the stream mid-sentence, and an open can also run the
+//! start of a sentence from before it into the live stream. A first line that parses is used like
+//! any other. Only the one line is excused, so a wrong baud rate still adds up.
+//!
 //! **Arrival time is stamped as each line is fed**, by the reader, the only thing that knows when
 //! a byte turned up. [`crate::PositionChain`] decides whether that age is too much.
 //! Diagnostics use the same age limit, including on read timeouts, without changing the retained
@@ -116,8 +121,9 @@ pub struct GpsCounters {
     pub sentences: u64,
     /// Positions taken from them.
     pub fixes: u64,
-    /// Lines that failed a checksum or a field. One or two at start-up is the reader
-    /// joining a stream mid-sentence; a steady flow is the wrong baud rate.
+    /// Lines that failed a checksum or a field, except the first line after a stream restart
+    /// ([`Gps::reset_stream`]), which can be the reader joining mid-sentence. A steady flow is the
+    /// wrong baud rate.
     pub rejected: u64,
 }
 
@@ -194,6 +200,8 @@ struct Inner {
     lines: Lines,
     /// Whether a sentence has parsed since the stream last restarted ([`Gps::reset_stream`]).
     heard_in_stream: bool,
+    /// Whether the next line is the first since [`Gps::reset_stream`], so not counted if it fails.
+    first_line_due: bool,
     /// The receiver's last answer to its rate, so a repeated answer is logged once.
     valset: Option<ValsetReply>,
     /// Whether the receiver has said its transmit buffer is full, so that is logged once.
@@ -356,6 +364,7 @@ impl Inner {
 
     /// [`Self::feed`] without the tick, for a batch of lines that has already ticked once.
     fn feed_line(&mut self, line: &[u8], now_ms: i64) {
+        let first = std::mem::take(&mut self.first_line_due);
         let parsed = self.nmea.parse(line);
         if parsed.is_ok() {
             self.heard_ms = Some(now_ms);
@@ -415,7 +424,9 @@ impl Inner {
                 self.note_txt(line);
             }
             Err(NmeaError::NotASentence | NmeaError::Checksum | NmeaError::Malformed) => {
-                self.counters.rejected += 1;
+                if !first {
+                    self.counters.rejected += 1;
+                }
             }
         }
     }
@@ -458,6 +469,7 @@ impl Gps {
                 demux: Demux::new(),
                 lines: Lines::default(),
                 heard_in_stream: false,
+                first_line_due: false,
                 valset: None,
                 txbuf_full: false,
                 want_rate: None,
@@ -558,13 +570,14 @@ impl Gps {
 
     /// Start the stream over, at the bridge's reconnect or a host port's open: drop a partial line
     /// or UBX packet, so bytes from before it never join the next stream, and require a new
-    /// sentence before [`Self::is_talking`] holds. The retained fix and the sky stay, as the chain
-    /// and the view age them.
+    /// sentence before [`Self::is_talking`] holds. The first line after it is not counted as
+    /// rejected if it fails. The retained fix and the sky stay, as the chain and the view age them.
     pub fn reset_stream(&self) {
         let mut inner = self.lock();
         inner.demux = Demux::new();
         inner.lines = Lines::default();
         inner.heard_in_stream = false;
+        inner.first_line_due = true;
     }
 
     /// Let `GSA` and `GSV` build the satellites and fix mode when `on`, as the host turns those
@@ -1430,6 +1443,42 @@ mod tests {
         sentence.extend_from_slice(b"\r\n");
         let _ = gps.feed_bytes(&sentence, 3_000);
         assert_eq!(gps.view().counters.fixes, 1);
+    }
+
+    /// The start of one sentence run into a later whole one, terminated: what a host port's open
+    /// can deliver first.
+    fn spliced() -> Vec<u8> {
+        streamed(&[&GGA[..24], GGA].concat())
+    }
+
+    #[test]
+    fn gps_counts_no_rejected_line_when_first_line_after_reset_is_spliced() {
+        let gps = Gps::detached();
+        gps.reset_stream();
+        let _ = gps.feed_bytes(&spliced(), 1_000);
+        let counters = gps.view().counters;
+        assert_eq!(counters, GpsCounters::default(), "neither rejected nor parsed");
+    }
+
+    #[test]
+    fn gps_counts_rejected_when_second_line_after_reset_is_corrupt() {
+        // Only the first line is excused, so a wrong baud rate still adds up.
+        let gps = Gps::detached();
+        gps.reset_stream();
+        let _ = gps.feed_bytes(&[spliced(), spliced()].concat(), 1_000);
+        assert_eq!(gps.view().counters.rejected, 1);
+    }
+
+    #[test]
+    fn gps_uses_first_line_after_reset_when_it_is_valid() {
+        let gps = Gps::detached();
+        gps.reset_stream();
+        let _ = gps.feed_bytes(&streamed(GGA), 1_000);
+        assert_eq!(gps.view().counters.fixes, 1);
+        assert_eq!(gps.latest().map(|(_, at_ms)| at_ms), Some(1_000));
+        // The valid line was the stream's first, so this one is not excused.
+        let _ = gps.feed_bytes(&spliced(), 2_000);
+        assert_eq!(gps.view().counters.rejected, 1);
     }
 
     #[test]
