@@ -162,9 +162,10 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   named by epoch and rev; and `map::territory`, the WDGWars territory overlay's pure state, which says
   when the camera's view asks `wartui_app::territory` for a region, one fetch at a time on `app`'s
   job channel, publishes the draw, merge, tap and last tile zooms, reads a tapped cell on the same channel
-  and words its state, age, failures and selected cell, and runs SAVE FOR OFFLINE in the same
-  slot: `wartui_app::territory::step::keep`, which fetches the circle around `here` region by
-  region, its progress, how it ended and what the cache holds worded in the model;
+  and, while no view's fetch may start, what is stored in view, words its state, age, failures and
+  selected cell, and runs SAVE FOR OFFLINE in the same slot:
+  `wartui_app::territory::step::keep`, which fetches the circle around `here` region by region,
+  its progress, how it ended and what the cache holds worded in the model;
   `App::territory_tile` gives a front end's map the overlay one web-mercator tile at a time,
   outside the task and on the map's own threads: `map::territory::tile` reads the tile's cells and
   stored 1° tiles, merges, grids and clips them, and `map::territory::tile::mvt` writes them as a

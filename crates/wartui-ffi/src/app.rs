@@ -1357,9 +1357,9 @@ pub enum TerritoryState {
     ZoomedOut,
     /// A fetch runs, or one is about to for a tile never stored.
     Fetching,
-    /// Every tile in view is stored.
+    /// Every tile in view is stored, or the view is not read yet and no fetch is about to.
     Ready,
-    /// A tile in view was never stored, and nothing can ask for it now.
+    /// The view was read, a tile in it was never stored, and nothing can ask for it now.
     PartlyMissing,
 }
 

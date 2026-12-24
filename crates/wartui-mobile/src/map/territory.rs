@@ -5,7 +5,7 @@
 //! a tile's age, so a test on the paused clock decides both. `app` holds it, spawns the [`Job`] it
 //! returns, and hands back the [`Report`] or [`KeepReport`]. [`fetch`] and [`keep`] are the jobs'
 //! bodies, on the blocking pool; [`keep`] is `wartui_app::territory::step`'s, which the Pager's
-//! keep runs too.
+//! keep runs too. [`read_view`] and [`pick`] are the bodies of the reads that take no job's slot.
 //!
 //! **It asks only while the map is visible, the overlay on, a WDGWars key set and the camera at
 //! [`MIN_ZOOM`] or closer.** Below it the site sends no cells. A change that breaks any of these
@@ -21,15 +21,25 @@
 //! in [`REPLAN_EVERY`], as tiles age past the setting. A camera that moves during a job is planned
 //! for when the job reports.
 //!
-//! **A job's reading of the view holds only for the tiles it was read for.** The state and the age
-//! come from the last job's reading, tagged with the tiles covering its view. A camera over other
-//! tiles reads as unknown, part missing and no age, until a job reads it; one that moves within the
-//! same tiles keeps the reading, so the age does not flicker on each small pan.
+//! **A reading of the view holds only for the tiles it was read for.** The state and the age come
+//! from the last reading, a job's or a look's, tagged with the tiles covering its view. A camera
+//! over other tiles is unread, which is not missing: it gives no age, and no line but the one that
+//! says a job is planned or runs. One that moves within the same tiles keeps the reading, so the
+//! age does not flicker on each small pan.
+//!
+//! **While no view's job may start, a [`Look`] reads the view.** That is during a hold or with the
+//! map hidden, when nothing else would say what is stored there. It asks the site for nothing and
+//! takes no slot, so a hold stops only the fetch. `app` polls [`Overlay::look`] after each event.
+//! One runs at a time, and one whose tiles the camera has left, or that a commit overtook, is
+//! dropped and the next poll asks for the current view. A reading is tagged with its revision too,
+//! so a keep's commit has the view read again. The older reading stays shown until then, so the
+//! line does not flicker.
 //!
 //! **A failure holds automatic requests for [`FAILED_HOLD`]**, so a site that is down is not asked
 //! again on every pan, and says why until a commit, a key change or the overlay turned off. CANCEL
 //! holds as a failure does, without a reason, or the next plan would restart the fetch the operator
-//! just stopped. A canceled or failed fetch commits nothing, so the stored data stays drawn.
+//! just stopped. A canceled or failed fetch commits nothing, so the stored data stays drawn, and a
+//! view the camera moves to during the hold is still read.
 //!
 //! **A key change cancels the running job**, whose request carries the old key, and holds nothing.
 //! A canceled job's failure, from CANCEL, the overlay turned off or a key change, reads as the
@@ -93,10 +103,10 @@
 //!
 //! **The camera's bounds and a keep's center never reach a log.** They say where the operator is.
 //! [`MapCamera`]'s `Debug` prints the zoom alone, [`MapPoint`]'s prints nothing of where it is, an
-//! [`Ask`], a [`KeepAsk`], a waiting keep and a [`Pick`] have no `Debug`, and the jobs and the
-//! tiles' reads log only counts, bytes, durations and a tile's zoom, so a phone bench reads them at
-//! `debug`. A view's fetch also names its plan's [`Cause`] and the time from the
-//! camera's rest, or from the plan for a replan, to the commit.
+//! [`Ask`], a [`KeepAsk`], a waiting keep, a [`Look`] and a [`Pick`] have no `Debug`, and the jobs
+//! and the tiles' reads log only counts, bytes, durations and a tile's zoom, so a phone bench reads
+//! them at `debug`. A view's fetch also names its plan's [`Cause`] and the time from the camera's
+//! rest, or from the plan for a replan, to the commit.
 
 use std::fmt;
 use std::path::Path;
@@ -401,9 +411,9 @@ pub enum TerritoryState {
     ZoomedOut,
     /// A fetch runs, or one is about to for a tile never stored.
     Fetching,
-    /// Every tile in view is stored.
+    /// Every tile in view is stored, or the view is not read yet and no fetch is about to.
     Ready,
-    /// A tile in view was never stored, and nothing can ask for it now.
+    /// The view was read, a tile in it was never stored, and nothing can ask for it now.
     PartlyMissing,
 }
 
@@ -499,8 +509,18 @@ pub(crate) struct ViewSummary {
 }
 
 impl ViewSummary {
-    /// A view no job has read: nothing in it is known to be stored.
-    const UNKNOWN: Self = Self { oldest: None, missing: true };
+    /// A view with no tile stored, as a read that failed also gives.
+    pub(crate) const NOTHING_STORED: Self = Self { oldest: None, missing: true };
+}
+
+/// A read of what is stored in the camera's view, while no view's job may start. It asks the
+/// site for nothing and takes no slot. No `Debug`: it holds the view.
+pub(crate) struct Look {
+    view: Bounds,
+    /// The tiles covering `view`.
+    tiles: Vec<Region>,
+    /// The revision it was asked at.
+    revision: u64,
 }
 
 /// The job running.
@@ -584,11 +604,16 @@ pub(crate) struct Overlay {
     origin: Origin,
     /// Automatic requests wait until then.
     held_until: Option<Instant>,
-    /// The last job's reading of its view.
+    /// The last reading of a view, a job's or a look's. [`Self::summary()`] gives it only for the
+    /// tiles it was read for.
     summary: ViewSummary,
-    /// The tiles covering the view [`Self::summary`] was read for. Beside it, not in it:
-    /// [`ViewSummary`]'s `Debug` would print where the view is.
+    /// The tiles covering the view [`Self::summary`] was read for, empty before the first reading.
+    /// Beside it, not in it: [`ViewSummary`]'s `Debug` would print where the view is.
     summary_tiles: Vec<Region>,
+    /// The revision [`Self::summary`] was read at.
+    summary_at: u64,
+    /// A [`Look`] is in flight.
+    looking: bool,
     revision: u64,
     told: Option<TextLine>,
     /// The cell the operator tapped, as last read.
@@ -608,10 +633,9 @@ pub(crate) struct Overlay {
 }
 
 impl Overlay {
-    /// The overlay off, with a WDGWars key set or not. Before a job reports, nothing in view is
-    /// known to be stored.
+    /// The overlay off, with a WDGWars key set or not, and no view read.
     pub(crate) fn new(key_set: bool) -> Self {
-        Self { key_set, summary: ViewSummary::UNKNOWN, ..Self::default() }
+        Self { key_set, ..Self::default() }
     }
 
     /// The camera rested at `camera`. Below [`DRAW_ZOOM`], it clears the selection and drops a
@@ -930,6 +954,33 @@ impl Overlay {
         self.due(now)
     }
 
+    /// The read of the camera's view to run now: while no view's job may start, when it was not
+    /// read for the tiles in view at the current revision. One at a time. The task polls this after
+    /// every event, so the covering tiles are worked out last.
+    pub(crate) fn look(&mut self, now: Instant) -> Option<Look> {
+        if self.looking || !self.prefs.shown || !self.key_set || !self.jobs_barred(now) {
+            return None;
+        }
+        let (view, _) = self.view()?;
+        let tiles = Region::covering(view);
+        if self.summary_at == self.revision && self.summary_tiles == tiles {
+            return None;
+        }
+        self.looking = true;
+        Some(Look { view, tiles, revision: self.revision })
+    }
+
+    /// `look` found `summary`. Applies it when the camera is still over its tiles and no commit
+    /// came during the read; otherwise [`Self::look`] next asks for the current view.
+    pub(crate) fn looked(&mut self, look: Look, summary: ViewSummary) {
+        self.looking = false;
+        if look.revision == self.revision && self.tiles().as_ref() == Some(&look.tiles) {
+            self.summary = summary;
+            self.summary_tiles = look.tiles;
+            self.summary_at = look.revision;
+        }
+    }
+
     /// A read of the whole file found `stored`. Only the first read at start applies: every job
     /// reads it again as it ends.
     pub(crate) fn stored_read(&mut self, stored: Stored) {
@@ -1012,10 +1063,6 @@ impl Overlay {
         if let Some(stored) = report.stored {
             self.stored = Some(stored);
         }
-        if let (Some(view), Some(job)) = (report.view, job) {
-            self.summary = view;
-            self.summary_tiles = job.tiles;
-        }
         let outcome = match report.outcome {
             // The request may fail before the job reads its cancel.
             Outcome::Failed(_) if canceled => Outcome::Failed(FetchError::Canceled),
@@ -1048,6 +1095,12 @@ impl Overlay {
                 self.hold(now + FAILED_HOLD)
             }
         };
+        if let (Some(view), Some(job)) = (report.view, job) {
+            self.summary = view;
+            self.summary_tiles = job.tiles;
+            // The job read the view after its commit, which moved the revision above.
+            self.summary_at = self.revision;
+        }
         // Something asked for a plan during the job, such as a camera: plan for it, though not
         // inside a hold.
         let next = match self.plan_at {
@@ -1063,7 +1116,7 @@ impl Overlay {
         let state = self.state(now);
         let age = match state {
             TerritoryState::Fetching | TerritoryState::Ready | TerritoryState::PartlyMissing => {
-                self.summary().oldest.map(|oldest| {
+                self.summary().and_then(|summary| summary.oldest).map(|oldest| {
                     let past = tile_due(unix_now, Some(oldest), self.prefs.refresh.age());
                     let tone = if past { Tone::Warning } else { Tone::Hint };
                     TextLine::new(words::territory_age(unix_now.saturating_sub(oldest)), tone)
@@ -1139,12 +1192,13 @@ impl Overlay {
         if self.job.as_ref().is_some_and(|job| job.fetching && !job.canceled) {
             return TerritoryState::Fetching;
         }
-        if !self.summary().missing {
+        let summary = self.summary();
+        if summary.is_some_and(|summary| !summary.missing) {
             return TerritoryState::Ready;
         }
-        let held = self.held_until.is_some_and(|end| end > now);
-        if !self.visible || held {
-            TerritoryState::PartlyMissing
+        if self.jobs_barred(now) {
+            // Unread, a look is about to say, and a warning until then would flash on each pan.
+            if summary.is_some() { TerritoryState::PartlyMissing } else { TerritoryState::Ready }
         } else if self.plan_at.is_some() || self.job.is_some() {
             TerritoryState::Fetching
         } else {
@@ -1167,13 +1221,16 @@ impl Overlay {
         self.view().map(|(view, _)| Region::covering(view))
     }
 
-    /// The last job's reading, when it was read for the camera's tiles; unknown otherwise.
-    fn summary(&self) -> ViewSummary {
-        if self.tiles().as_ref() == Some(&self.summary_tiles) {
-            self.summary
-        } else {
-            ViewSummary::UNKNOWN
-        }
+    /// The last reading, when it was read for the camera's tiles; `None` when the view is unread.
+    /// One read at an older revision still counts: it stays shown until the next lands.
+    fn summary(&self) -> Option<ViewSummary> {
+        (self.tiles().as_ref() == Some(&self.summary_tiles)).then_some(self.summary)
+    }
+
+    /// Whether no view's job may start now, whatever is planned: the map is hidden, or a hold
+    /// stands.
+    fn jobs_barred(&self, now: Instant) -> bool {
+        !self.visible || self.held_until.is_some_and(|end| end > now)
     }
 
     /// Whether the overlay asks: visible, on, a key set and the camera close enough.
@@ -1294,6 +1351,12 @@ pub(crate) fn pick(path: &Path, lat: f64, lon: f64) -> Option<Held> {
     }
 }
 
+/// What the territories at `path` hold of `look`'s view. Blocking. A missing file, or one that
+/// cannot be read, holds none.
+pub(crate) fn read_view(path: &Path, look: &Look) -> ViewSummary {
+    summary(look.view, &stored_in(path, look.view))
+}
+
 /// What `stored`, read for `view`, comes to.
 fn summary(view: Bounds, stored: &[Tile]) -> ViewSummary {
     let tiles: u32 = Region::covering(view).iter().map(|region| region.tiles()).sum();
@@ -1386,23 +1449,207 @@ mod tests {
         assert_eq!(overlay.wake_at(), Some(now + FAILED_HOLD));
     }
 
+    /// A camera two degrees east of [`camera`]'s: over another tile.
+    fn elsewhere() -> MapCamera {
+        MapCamera { south: 0.2, west: 2.2, north: 0.4, east: 2.4, zoom: 10.0 }
+    }
+
+    /// [`asking`]'s overlay, its view's reading `oldest` and `missing`, held by a failed fetch.
+    fn holding(now: Instant, oldest: Option<i64>, missing: bool) -> Overlay {
+        let mut overlay = asking(now);
+        let _ask = overlay.due(now + SETTLE).expect("a plan");
+        overlay.fetching();
+        let failed = report(oldest, missing, Outcome::Failed(FetchError::RegionTooLarge));
+        assert!(overlay.reported(failed, now).is_none(), "held");
+        overlay
+    }
+
     #[test]
-    fn territory_reads_partly_missing_without_age_when_camera_moves_to_other_tiles_in_a_hold() {
+    fn territory_shows_age_when_a_look_finds_the_view_stored_in_a_hold() {
+        let now = Instant::now();
+        let mut overlay = holding(now, Some(0), false);
+        overlay.camera(elsewhere(), now);
+
+        // Not read yet: nothing says a tile is missing, and the last reading is of another view.
+        let unread = overlay.model(now, 7200, METRIC);
+        assert_eq!((unread.state, unread.line), (TerritoryState::Ready, None));
+        assert_eq!(unread.age, None);
+
+        let look = overlay.look(now).expect("a look");
+        overlay.looked(look, ViewSummary { oldest: Some(3600), missing: false });
+        let model = overlay.model(now, 7200, METRIC);
+        assert_eq!((model.state, model.line), (TerritoryState::Ready, None));
+        assert_eq!(model.age, Some(TextLine::new("1 h old", Tone::Hint)));
+        assert_eq!(overlay.wake_at(), Some(now + FAILED_HOLD), "the hold stands");
+    }
+
+    #[test]
+    fn territory_reads_partly_missing_when_a_look_finds_a_tile_not_stored_in_a_hold() {
+        let now = Instant::now();
+        let mut overlay = holding(now, Some(0), false);
+        overlay.camera(elsewhere(), now);
+        let look = overlay.look(now).expect("a look");
+        overlay.looked(look, ViewSummary { oldest: Some(3600), missing: true });
+
+        let model = overlay.model(now, 7200, METRIC);
+        assert_eq!(model.state, TerritoryState::PartlyMissing);
+        assert_eq!(model.line, Some(TextLine::new(words::TERRITORY_PART_MISSING, Tone::Warning)));
+        assert_eq!(model.age, Some(TextLine::new("1 h old", Tone::Hint)));
+    }
+
+    #[test]
+    fn territory_looks_at_the_new_view_when_camera_moved_during_a_fetch_that_fails() {
         let now = Instant::now();
         let mut overlay = asking(now);
         let _ask = overlay.due(now + SETTLE).expect("a plan");
         overlay.fetching();
-        // The view's tile is stored but stale, and the refetch fails.
-        let failed = report(Some(0), false, Outcome::Failed(FetchError::RegionTooLarge));
+        overlay.camera(elsewhere(), now);
+        assert!(overlay.look(now).is_none(), "nothing holds jobs yet");
+
+        // The job read the tiles the camera has left.
+        let failed = report(Some(0), true, Outcome::Failed(FetchError::RegionTooLarge));
         assert!(overlay.reported(failed, now).is_none(), "held");
-        assert_eq!(overlay.model(now, 3600, METRIC).state, TerritoryState::Ready);
+        assert_eq!(overlay.model(now, 7200, METRIC).line, None);
+        let look = overlay.look(now).expect("a look");
+        overlay.looked(look, ViewSummary { oldest: Some(3600), missing: false });
 
-        // Two degrees east: another tile, never read.
-        overlay.camera(MapCamera { south: 0.2, west: 2.2, north: 0.4, east: 2.4, zoom: 8.0 }, now);
-        let model = overlay.model(now, 3600, METRIC);
+        let model = overlay.model(now, 7200, METRIC);
+        assert_eq!(model.state, TerritoryState::Ready);
+        assert_eq!(model.age, Some(TextLine::new("1 h old", Tone::Hint)));
+    }
 
-        assert_eq!(model.state, TerritoryState::PartlyMissing);
-        assert_eq!(model.age, None, "the last reading is of another view");
+    #[test]
+    fn territory_looks_at_the_view_when_canceled_before_a_job_reads_it() {
+        let now = Instant::now();
+        let mut overlay = asking(now);
+        let _ask = overlay.due(now + SETTLE).expect("a plan");
+        overlay.fetching();
+        overlay.cancel(now);
+
+        let look = overlay.look(now).expect("a look");
+        overlay.looked(look, ViewSummary { oldest: Some(3600), missing: false });
+        let model = overlay.model(now, 7200, METRIC);
+        assert_eq!(model.state, TerritoryState::Ready);
+        assert_eq!(model.age, Some(TextLine::new("1 h old", Tone::Hint)));
+    }
+
+    #[test]
+    fn territory_drops_a_look_when_camera_has_left_its_tiles() {
+        let now = Instant::now();
+        let mut overlay = holding(now, Some(0), false);
+        overlay.camera(elsewhere(), now);
+        let left = overlay.look(now).expect("a look");
+        let third = MapCamera { south: 4.2, north: 4.4, ..elsewhere() };
+        overlay.camera(third, now);
+        assert!(overlay.look(now).is_none(), "one at a time");
+
+        overlay.looked(left, ViewSummary { oldest: Some(0), missing: true });
+        let model = overlay.model(now, 7200, METRIC);
+        assert_eq!((model.state, model.age), (TerritoryState::Ready, None), "nothing applied");
+        let look = overlay.look(now).expect("the current view's look");
+        assert!(look.tiles == Region::covering(overlay.view().expect("a view").0));
+        overlay.looked(look, ViewSummary { oldest: Some(3600), missing: false });
+        let age = overlay.model(now, 7200, METRIC).age;
+        assert_eq!(age, Some(TextLine::new("1 h old", Tone::Hint)));
+    }
+
+    #[test]
+    fn territory_keeps_its_reading_when_camera_returns_before_a_look_lands() {
+        let now = Instant::now();
+        let mut overlay = holding(now, Some(0), false);
+        overlay.camera(elsewhere(), now);
+        let look = overlay.look(now).expect("a look");
+        overlay.camera(camera(10.0), now);
+
+        overlay.looked(look, ViewSummary { oldest: None, missing: true });
+        let model = overlay.model(now, 7200, METRIC);
+        assert_eq!(model.state, TerritoryState::Ready);
+        assert_eq!(model.age, Some(TextLine::new("2 h old", Tone::Hint)));
+        assert!(overlay.look(now).is_none(), "still read");
+    }
+
+    #[test]
+    fn territory_drops_a_look_when_a_keep_commits_during_it() {
+        let now = Instant::now();
+        let mut overlay = holding(now, Some(0), false);
+        let job = overlay.keep(KeepRadius::Small, Some(HERE), Distance::Meters, now);
+        assert!(is_keep(job.as_ref()), "a hold does not stop a keep");
+        overlay.camera(elsewhere(), now);
+        let before = overlay.look(now).expect("a look");
+        assert!(overlay.keep_committed().is_none());
+
+        overlay.looked(before, ViewSummary { oldest: Some(0), missing: true });
+        let model = overlay.model(now, 7200, METRIC);
+        assert_eq!((model.state, model.age), (TerritoryState::Ready, None), "nothing applied");
+        assert!(overlay.look(now).is_some(), "read again");
+    }
+
+    #[test]
+    fn territory_reads_the_view_again_when_a_keep_commits_in_a_hold() {
+        let now = Instant::now();
+        let mut overlay = holding(now, None, true);
+        let _keep = overlay.keep(KeepRadius::Small, Some(HERE), Distance::Meters, now);
+        assert!(overlay.look(now).is_none(), "read by the job");
+        assert!(overlay.keep_committed().is_none());
+
+        // The reading stands until the next lands, so the line does not flicker.
+        let look = overlay.look(now).expect("a look");
+        assert_eq!(overlay.model(now, 60, METRIC).state, TerritoryState::PartlyMissing);
+        overlay.looked(look, ViewSummary { oldest: Some(0), missing: false });
+        let model = overlay.model(now, 60, METRIC);
+        assert_eq!((model.state, model.line), (TerritoryState::Ready, None));
+        assert!(overlay.look(now).is_none(), "read at this revision");
+    }
+
+    #[test]
+    fn territory_asks_no_look_when_a_job_may_start() {
+        let now = Instant::now();
+        let mut overlay = asking(now);
+        assert!(overlay.look(now).is_none(), "a plan is pending");
+        assert_eq!(overlay.model(now, 0, METRIC).state, TerritoryState::Fetching);
+        let _ask = overlay.due(now + SETTLE).expect("a plan");
+        assert!(overlay.look(now).is_none(), "a job runs");
+
+        let mut overlay = holding(now, Some(0), false);
+        overlay.camera(elsewhere(), now);
+        assert!(overlay.look(now + FAILED_HOLD).is_none(), "the hold ended");
+        assert!(overlay.look(now).is_some());
+    }
+
+    #[test]
+    fn territory_asks_no_look_when_overlay_off_no_key_or_zoomed_out() {
+        // Hidden, no job may start.
+        let now = Instant::now();
+        let shown = TerritoryPrefs { shown: true, ..TerritoryPrefs::default() };
+        let mut overlay = Overlay::new(true);
+        overlay.camera(camera(10.0), now);
+        assert!(overlay.look(now).is_none(), "off");
+        overlay.prefs(shown, now);
+        overlay.key(false, now);
+        assert!(overlay.look(now).is_none(), "no key");
+        overlay.key(true, now);
+        overlay.camera(camera(DRAW_ZOOM - 0.01), now);
+        assert!(overlay.look(now).is_none(), "zoomed out");
+        overlay.camera(camera(DRAW_ZOOM), now);
+        assert!(overlay.look(now).is_some(), "nothing in the way");
+    }
+
+    #[test]
+    fn territory_asks_no_look_when_the_view_is_read() {
+        let now = Instant::now();
+        let mut overlay = holding(now, Some(0), false);
+        assert!(overlay.look(now).is_none(), "the job read it");
+        overlay.camera(elsewhere(), now);
+        let look = overlay.look(now).expect("a look");
+        overlay.looked(look, ViewSummary::NOTHING_STORED);
+        assert!(overlay.look(now).is_none(), "nothing stored is a reading");
+
+        // A job reads the view after its commit, at the revision the commit gives.
+        let mut overlay = asking(now);
+        let _ask = overlay.due(now + SETTLE).expect("a plan");
+        let _next = overlay.reported(report(Some(0), false, Outcome::Fetched), now);
+        overlay.visible(false, now);
+        assert!(overlay.look(now).is_none(), "the commit's job read it");
     }
 
     #[test]

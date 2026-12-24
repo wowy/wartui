@@ -923,6 +923,32 @@ async fn territory_holds_automatic_requests_when_a_fetch_fails() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn territory_reads_the_view_when_camera_moves_to_stored_tiles_in_a_hold() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (path, now) = (cache(dir.path()), unix_now());
+    seed(&path, Region::new(0, 0, 1, 1).expect("a region"), now - 2 * 3600);
+    seed(&path, Region::new(0, 2, 1, 3).expect("a region"), now - 5 * 3600);
+    let site = Site::answering();
+    site.fail_next("500 Internal Server Error");
+    let app = overlay(dir.path(), &site, RefreshAge::OneHour);
+
+    send(&app, over(0.0, 0.0));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let failed = territory(&app, |model| model.told.is_some()).await;
+    assert_eq!(failed.age, Some(TextLine::new("2 h old", Tone::Warning)));
+
+    send(&app, over(0.0, 2.0));
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    let moved = app.model().value.map.territory;
+
+    assert_eq!((moved.state, moved.line), (TerritoryState::Ready, None));
+    assert_eq!(moved.age, Some(TextLine::new("5 h old", Tone::Warning)));
+    assert_eq!(moved.told, failed.told, "the failure stays told");
+    assert_eq!(site.asked(), 1, "the hold stands");
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn territory_asks_with_new_key_at_once_when_key_is_replaced_during_a_fetch() {
     let dir = tempfile::tempdir().expect("temp dir");
     let site = Site::holding();
