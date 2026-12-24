@@ -19,6 +19,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -38,7 +39,6 @@ import racing.deadbear.wartui.core.EmptyWhy
 import racing.deadbear.wartui.core.Heat
 import racing.deadbear.wartui.core.HeatStep
 import racing.deadbear.wartui.core.Here
-import racing.deadbear.wartui.core.TerritoryBand
 import racing.deadbear.wartui.core.TextLine
 import racing.deadbear.wartui.core.Tone
 import racing.deadbear.wartui.core.TrailState
@@ -95,8 +95,8 @@ class MapActions(
  *
  * The lines and LAYERS share the map's top edge in one row, the lines taking what LAYERS leaves,
  * so they never overlap on a narrow phone: the trail's line, then the WDGWars territories' line
- * under it when the map is zoomed out past them, part of the view has no data or the view holds
- * more than a read returns, then the box that names the tapped territory cell's gang and AP count.
+ * under it when the map is zoomed out past them or part of the view has no data, then the box that
+ * names the tapped territory cell's gang and AP count.
  * The box sits under the lines, not over the cell: it never covers the outline the operator just
  * tapped.
  *
@@ -263,9 +263,9 @@ private fun ZoomLine(
 ) {
     val band =
         when (readout.band) {
-            TerritoryBand.CELLS -> R.string.map_bench_cells
-            TerritoryBand.MERGED -> R.string.map_bench_merged
-            TerritoryBand.HIDDEN -> R.string.map_bench_hidden
+            TerritoryBand.Cells -> R.string.map_bench_cells
+            TerritoryBand.Merged -> R.string.map_bench_merged
+            TerritoryBand.Hidden -> R.string.map_bench_hidden
         }
     val zoom = String.format(Locale.ROOT, "%.2f", readout.zoom)
     val line = if (readout.taps) R.string.map_bench_zoom_tap else R.string.map_bench_zoom
@@ -300,11 +300,13 @@ private fun TrailMap(
     val styleLoaded by rememberUpdatedState(onStyleLoaded)
     val cameraRest by rememberUpdatedState(onCameraRest)
     var loaded by remember { mutableStateOf<Basemap?>(null) }
+    val scope = rememberCoroutineScope()
     val surface =
         remember {
             MapLibreSurface(
                 context,
                 colors,
+                scope,
                 onStyleLoaded = {
                     loaded = it
                     styleLoaded(it)
@@ -426,16 +428,6 @@ private fun MapScreenTerritoryPartlyMissingPreview() {
     )
 }
 
-/** The view holds more cells than a read returns, so the map draws none and the core's line says to zoom in. */
-@Preview(widthDp = 320, heightDp = 640)
-@Composable
-private fun MapScreenTerritoryTooManyNarrowPreview() {
-    TerritoryMapPreview(
-        territory = NoTerritory.copy(mapLine = TextLine("too many WDGWars territories in view: zoom in", Tone.HINT)),
-        trail = TrailState.Live,
-    )
-}
-
 /** No position and zoomed out: the territories' line sits under the trail's, both beside LAYERS. */
 @Preview(widthDp = 320, heightDp = 640)
 @Composable
@@ -531,7 +523,7 @@ private fun MapScreenBenchZoomNarrowPreview() {
                     trail = TrailState.Live,
                     basemap = Basemap.Streets,
                     territory = NoTerritory.copy(mapLine = TextLine("zoom in to see WDGWars territories", Tone.HINT)),
-                    zoomReadout = ZoomReadout(zoom = 9.4567, band = TerritoryBand.MERGED, taps = true),
+                    zoomReadout = ZoomReadout(zoom = 9.4567, band = TerritoryBand.Merged, taps = true),
                 ),
             actions = NoMapActions,
             modifier = Modifier.weight(1f),

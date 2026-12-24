@@ -50,6 +50,12 @@
         on, and for anything the app core fetches or sends. It is not a runtime permission.
     -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!--
+        Whether the phone has a network, for the map: MapLibre waits for one before it asks for a
+        tile, and with the territories on the app watches for one to return, to ask again for the
+        street tiles that failed. MapLibre's own manifest asks for it too.
+    -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <!-- The device over USB, where the phone can host it. Bluetooth reaches it from one that cannot. -->
     <uses-feature

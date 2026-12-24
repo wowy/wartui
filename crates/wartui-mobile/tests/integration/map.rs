@@ -20,16 +20,15 @@ use wartui_core::position::DEFAULT_MAX_AGE;
 use wartui_core::territory::Region;
 use wartui_core::trail::TrailPoint;
 use wartui_mobile::{
-    App, AppModel, CELL_CAP, CapturesIntent, DeleteWhat, Deps, DeviceIntent, Distance, EmptyWhy,
-    GridStep, Here, Intent, JobModel, KeepRadius, KeyName, MapBounds, MapCamera, MapIntent,
-    MapPoint, RefreshAge, ScanIntent, SelectedCell, SettingsIntent, Stage, StoredTile, StreetsEnd,
-    StreetsFault, StreetsHeld, StreetsKeepModel, StreetsOrder, StreetsPlan, TerritoryBand,
-    TerritoryCells, TerritoryModel, TerritoryPrefs, TerritoryState, TerritoryView, TextLine, Tone,
-    TrailState, Units,
+    App, AppModel, CapturesIntent, DeleteWhat, Deps, DeviceIntent, Distance, EmptyWhy, Here,
+    Intent, JobModel, KeepRadius, KeyName, MapCamera, MapIntent, MapPoint, RefreshAge, ScanIntent,
+    SelectedCell, SettingsIntent, Stage, StreetsEnd, StreetsFault, StreetsHeld, StreetsKeepModel,
+    StreetsOrder, StreetsPlan, TerritoryPrefs, TerritoryState, TextLine, Tone, TrailState, Units,
 };
 
 use crate::common::territory::{
-    SEED_COLOR, SEED_GANG, Site, answer_of, cache, held, seed, seed_cells, stored, unix_now,
+    KEY, SEED_COLOR, SEED_GANG, Site, answer_of, cache, held, keyed_app, on, overlay, overlay_on,
+    seed, seed_cells, send, stored, territory, unix_now,
 };
 use crate::common::{
     Held, Kept, WAIT, deps, deps_kept, deps_with, fleet, north, trail_capture, trail_of, until,
@@ -48,10 +47,6 @@ fn name(stamp: &str) -> String {
 
 fn captures_dir(dir: &Path) -> PathBuf {
     dir.join("captures")
-}
-
-fn send(app: &App, intent: MapIntent) {
-    app.send(Intent::Map(intent)).expect("the app takes it");
 }
 
 fn show(app: &App, stamp: Option<&str>) {
@@ -725,9 +720,6 @@ async fn app_ends_trail_when_shut_down() {
 
 // The WDGWars territory overlay, against a local WDGWars. Every box is synthetic, near 0° N 0° E.
 
-/// An obviously fake WDGWars key.
-const KEY: &str = "fake-wdgwars-key-7Q9";
-
 /// Another obviously fake WDGWars key, which replaces [`KEY`].
 const NEW_KEY: &str = "fake-wdgwars-key-8R2";
 
@@ -739,30 +731,6 @@ fn camera(south: f64, west: f64, north: f64, east: f64, zoom: f64) -> MapIntent 
 /// A camera at zoom 10 inside the tile whose south-west corner is `lat`, `lng`.
 fn over(lat: f64, lng: f64) -> MapIntent {
     camera(lat + 0.2, lng + 0.2, lat + 0.4, lng + 0.4, 10.0)
-}
-
-/// The overlay on, with `refresh`.
-fn overlay_on(refresh: RefreshAge) -> MapIntent {
-    MapIntent::Territories(TerritoryPrefs { shown: true, refresh })
-}
-
-/// An app with its files in `dir`, WDGWars at `site`, and the WDGWars key `key`.
-fn keyed_app(dir: &Path, site: &Site, key: &str) -> App {
-    let keys = ApiKeys { wdgwars: key.to_owned(), ..ApiKeys::default() };
-    App::start(deps_with(dir, keys, site.endpoints()))
-}
-
-/// [`keyed_app`] with [`KEY`], the map visible and the overlay on with `refresh`.
-fn overlay(dir: &Path, site: &Site, refresh: RefreshAge) -> App {
-    let app = keyed_app(dir, site, KEY);
-    send(&app, MapIntent::Visible(true));
-    send(&app, overlay_on(refresh));
-    app
-}
-
-/// Wait for a territory model `seen` holds for, and return it.
-async fn territory(app: &App, seen: impl Fn(&TerritoryModel) -> bool) -> TerritoryModel {
-    until(app, |model| seen(&model.map.territory)).await.value.map.territory
 }
 
 /// When the tile whose south-west corner is `lat`, `lng` was fetched, as stored in `dir`'s cache.
@@ -914,7 +882,10 @@ async fn territory_asks_nothing_when_zoomed_out_past_six() {
     let model = app.model().value.map.territory;
     assert_eq!(site.asked(), 0);
     assert_eq!(model.state, TerritoryState::ZoomedOut);
-    assert_eq!((model.draw_zoom, model.merge_zoom, model.tap_zoom), (6.0, 7.5, 9.0));
+    assert_eq!(
+        (model.draw_zoom, model.merge_zoom, model.tap_zoom, model.tile_max_zoom),
+        (6.0, 7.5, 9.0, 14)
+    );
     assert_eq!(model.line, Some(TextLine::new("zoom in to see WDGWars territories", Tone::Hint)));
     app.shutdown().await;
 }
@@ -1089,9 +1060,8 @@ async fn territory_debug_prints_neither_key_nor_camera_when_formatted() {
     let app = overlay(dir.path(), &site, RefreshAge::ThreeHours);
     let intent = Intent::Map(camera(0.123_457, 0.234_567, 0.345_679, 0.456_789, 9.5));
     let tap = Intent::Map(MapIntent::Tap(MapPoint { lat: 0.123_457, lon: 0.234_567 }));
-    let bounds = MapBounds { south: 0.123_457, west: 0.234_567, north: 0.345_679, east: 0.456_789 };
 
-    let shown = format!("{intent:?} {tap:?} {bounds:?} {:?}", app.model());
+    let shown = format!("{intent:?} {tap:?} {:?}", app.model());
 
     for secret in [KEY, "0.123457", "0.234567", "0.345679", "0.456789"] {
         assert!(!shown.contains(secret), "{secret} in {shown}");
@@ -1100,7 +1070,7 @@ async fn territory_debug_prints_neither_key_nor_camera_when_formatted() {
     app.shutdown().await;
 }
 
-// The cells a view reads, and the tapped cell. Every cell is synthetic, in the tile at 0° N 0° E.
+// The tapped cell. Every cell is synthetic, in the tile at 0° N 0° E.
 
 /// A cell's side, in micro-degrees: the site's 0.02°.
 const STEP: i32 = 20_000;
@@ -1126,50 +1096,11 @@ fn inside((lat, lng): (i32, i32)) -> MapPoint {
     MapPoint { lat: deg(lat + STEP / 4), lon: deg(lng + STEP / 4) }
 }
 
-/// A box inside the tile at 0° N 0° E.
-fn home_view() -> MapBounds {
-    MapBounds { south: 0.2, west: 0.2, north: 0.8, east: 0.8 }
-}
-
 /// Cells A, crediting 3 APs, and B, crediting 12, stored in `dir`'s cache as fetched at
 /// `fetched_at`.
 fn seed_a_and_b(dir: &Path, fetched_at: i64) {
     let cells = [held(A.0, A.1, 3), held(B.0, B.1, 12)];
     seed_cells(&cache(dir), home_tile(), &cells, fetched_at);
-}
-
-/// The view `cells` holds, failing on `Off` or a refusal.
-fn view_of(cells: TerritoryCells) -> TerritoryView {
-    match cells {
-        TerritoryCells::View(view) => view,
-        other => panic!("a view, not {other:?}"),
-    }
-}
-
-/// The text of a view holding nothing.
-const EMPTY: &str = r#"{"type":"FeatureCollection","features":[]}"#;
-
-/// The GeoJSON of one cell each, of [`SEED_GANG`], at `corners`, as [`App::territory_cells`]
-/// writes it.
-fn cells_at(corners: &[(i32, i32)]) -> String {
-    let features: Vec<String> = corners
-        .iter()
-        .map(|&(lat, lng)| {
-            let (w, s, e, n) = (deg(lng), deg(lat), deg(lng + STEP), deg(lat + STEP));
-            format!(
-                r##"{{"type":"Feature","geometry":{{"type":"Polygon","coordinates":[[[{w},{s}],[{e},{s}],[{e},{n}],[{w},{n}],[{w},{s}]]]}},"properties":{{"color":"#{SEED_COLOR:06x}"}}}}"##
-            )
-        })
-        .collect();
-    format!(r#"{{"type":"FeatureCollection","features":[{}]}}"#, features.join(","))
-}
-
-/// The GeoJSON of one run of `cells` seed cells eastward from the south-west corner `corner`.
-fn run_at((lat, lng): (i32, i32), cells: i32) -> String {
-    let (w, s, e, n) = (deg(lng), deg(lat), deg(lng + cells * STEP), deg(lat + STEP));
-    format!(
-        r##"{{"type":"FeatureCollection","features":[{{"type":"Feature","geometry":{{"type":"Polygon","coordinates":[[[{w},{s}],[{e},{s}],[{e},{n}],[{w},{n}],[{w},{s}]]]}},"properties":{{"color":"#{SEED_COLOR:06x}"}}}}]}}"##
-    )
 }
 
 fn tap(app: &App, point: MapPoint) {
@@ -1195,180 +1126,6 @@ async fn tapping(dir: &Path, site: &Site, refresh: RefreshAge) -> App {
     send(&app, over(0.0, 0.0));
     territory(&app, |model| model.state != TerritoryState::ZoomedOut).await;
     app
-}
-
-/// Wait for the overlay to be on, in the model [`App::territory_cells`] reads.
-async fn on(app: &App) {
-    territory(app, |model| model.state != TerritoryState::Off).await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn territory_cells_returns_cells_and_step_when_overlay_is_on() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let fetched_at = unix_now() - 60;
-    seed_a_and_b(dir.path(), fetched_at);
-    let site = Site::answering();
-    let app = overlay(dir.path(), &site, RefreshAge::ThreeHours);
-    on(&app).await;
-
-    let view = view_of(app.territory_cells(home_view(), 10.0).await);
-
-    assert_eq!(view.revision, 0);
-    assert_eq!(view.band, TerritoryBand::Cells);
-    assert_eq!(view.step, Some(GridStep { lat: 0.02, lng: 0.02 }));
-    assert_eq!((view.geojson, view.runs, view.cells), (cells_at(&[A, B]), 2, 2));
-    assert_eq!(view.tiles, [StoredTile { south: 0, west: 0, fetched_at }]);
-    assert_eq!(site.asked(), 0);
-    app.shutdown().await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn territory_cells_returns_nothing_when_overlay_is_off() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    seed_a_and_b(dir.path(), unix_now() - 60);
-    let site = Site::answering();
-    let app = keyed_app(dir.path(), &site, KEY);
-    send(&app, MapIntent::Visible(true));
-
-    let cells = app.territory_cells(home_view(), 10.0).await;
-
-    assert_eq!(cells, TerritoryCells::Off);
-    app.shutdown().await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn territory_cells_reads_off_until_model_leaves_off_when_overlay_is_turned_on() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    // Fresh, so nothing is due and no commit moves the revision.
-    seed_a_and_b(dir.path(), unix_now() - 60);
-    let site = Site::answering();
-    let app = keyed_app(dir.path(), &site, KEY);
-    send(&app, MapIntent::Visible(true));
-    send(&app, over(0.0, 0.0));
-    territory(&app, |model| model.state == TerritoryState::Off).await;
-
-    // The task has not yet taken the intent, so the model still shows the overlay off.
-    send(&app, overlay_on(RefreshAge::ThreeHours));
-    let early = app.territory_cells(home_view(), 10.0).await;
-    on(&app).await;
-    let view = view_of(app.territory_cells(home_view(), 10.0).await);
-
-    assert_eq!(early, TerritoryCells::Off);
-    assert_eq!((view.revision, view.geojson), (0, cells_at(&[A, B])));
-    assert_eq!(app.model().value.map.territory.revision, 0);
-    assert_eq!(site.asked(), 0);
-    app.shutdown().await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn territory_cells_returns_no_step_when_nothing_is_stored() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let site = Site::answering();
-    let app = overlay(dir.path(), &site, RefreshAge::ThreeHours);
-    on(&app).await;
-
-    let view = view_of(app.territory_cells(home_view(), 10.0).await);
-
-    assert_eq!(view.band, TerritoryBand::Cells);
-    assert_eq!(
-        (view.step, view.geojson.as_str(), view.runs, view.tiles),
-        (None, EMPTY, 0, Vec::new())
-    );
-    app.shutdown().await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn territory_cells_reads_old_set_during_a_fetch_and_new_set_with_new_revision_after_commit() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    seed_cells(&cache(dir.path()), home_tile(), &[held(A.0, A.1, 3)], unix_now() - 2 * 3600);
-    let site = Site::holding_mid_body();
-    site.answer_with(&answer_of(&[(deg(B.0), deg(B.1), 12)]));
-    let app = overlay(dir.path(), &site, RefreshAge::OneHour);
-
-    send(&app, over(0.0, 0.0));
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    site.until_asked(1).await;
-    territory(&app, |model| model.state == TerritoryState::Fetching).await;
-    // The answer's head and gangs are in, and the import's transaction open.
-    real_pause(Duration::from_millis(200)).await;
-    let during = view_of(app.territory_cells(home_view(), 10.0).await);
-    assert_eq!((during.revision, during.geojson), (0, cells_at(&[A])));
-
-    site.release();
-    territory(&app, |model| model.revision == 1).await;
-    let after = view_of(app.territory_cells(home_view(), 10.0).await);
-
-    assert_eq!((after.revision, after.geojson), (1, cells_at(&[B])));
-    app.shutdown().await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn territory_cells_refuses_when_view_holds_more_than_the_cap() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    // Rows of 250 cells, 5° wide, from 0° N 0° E.
-    let cells: Vec<_> = (0..=CELL_CAP)
-        .map(|i| {
-            let (row, col) = (i32::try_from(i / 250).expect("a row"), i32::try_from(i % 250));
-            held(row * STEP, col.expect("a column") * STEP, 1)
-        })
-        .collect();
-    let region = Region::new(0, 0, 5, 5).expect("a region");
-    seed_cells(&cache(dir.path()), region, &cells, unix_now() - 60);
-    let site = Site::answering();
-    let app = overlay(dir.path(), &site, RefreshAge::ThreeHours);
-    on(&app).await;
-
-    let view = MapBounds { south: 0.0, west: 0.0, north: 4.99, east: 4.99 };
-    let refused = app.territory_cells(view, 6.0).await;
-
-    let line = TextLine::new("too many WDGWars territories in view: zoom in", Tone::Hint);
-    assert_eq!(refused, TerritoryCells::TooMany { revision: 0, line });
-    app.shutdown().await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn territory_cells_lists_only_stored_tiles_when_view_spans_an_unstored_tile() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let fetched_at = unix_now() - 60;
-    seed_a_and_b(dir.path(), fetched_at);
-    let site = Site::answering();
-    let app = overlay(dir.path(), &site, RefreshAge::ThreeHours);
-    on(&app).await;
-
-    // Over the tile at 0° N 0° E, stored, and the one at 0° N 1° E, never stored.
-    let wide = MapBounds { south: 0.2, west: 0.2, north: 0.8, east: 1.5 };
-    let view = view_of(app.territory_cells(wide, 10.0).await);
-
-    assert_eq!(view.tiles, [StoredTile { south: 0, west: 0, fetched_at }]);
-    assert_eq!((view.geojson, view.runs, view.cells), (cells_at(&[A, B]), 2, 2));
-    app.shutdown().await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn territory_cells_reads_each_band_when_zoom_crosses_each_boundary() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    seed_a_and_b(dir.path(), unix_now() - 60);
-    let site = Site::answering();
-    let app = overlay(dir.path(), &site, RefreshAge::ThreeHours);
-    on(&app).await;
-
-    let below = view_of(app.territory_cells(home_view(), 5.99).await);
-    let merged = view_of(app.territory_cells(home_view(), 6.0).await);
-    let merged_last = view_of(app.territory_cells(home_view(), 7.49).await);
-    let cells = view_of(app.territory_cells(home_view(), 7.5).await);
-
-    assert_eq!(below.band, TerritoryBand::Hidden);
-    assert_eq!((below.step, below.geojson.as_str(), below.tiles), (None, EMPTY, Vec::new()));
-    // One gang's neighbors are one run of two cells from the draw boundary to the merge one.
-    for view in [&merged, &merged_last] {
-        assert_eq!(view.band, TerritoryBand::Merged);
-        assert_eq!((view.runs, view.cells), (1, 2));
-        assert_eq!(view.geojson, run_at(A, 2));
-    }
-    // From the merge boundary every run is one cell.
-    assert_eq!(cells.band, TerritoryBand::Cells);
-    assert_eq!((cells.geojson, cells.runs, cells.cells), (cells_at(&[A, B]), 2, 2));
-    app.shutdown().await;
 }
 
 #[tokio::test(start_paused = true)]

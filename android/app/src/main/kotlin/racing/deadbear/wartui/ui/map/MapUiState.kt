@@ -3,7 +3,6 @@ package racing.deadbear.wartui.ui.map
 import androidx.compose.runtime.Immutable
 import racing.deadbear.wartui.core.HeatStep
 import racing.deadbear.wartui.core.Here
-import racing.deadbear.wartui.core.TerritoryBand
 import racing.deadbear.wartui.core.TextLine
 import racing.deadbear.wartui.core.TrailState
 import racing.deadbear.wartui.ui.NoTerritory
@@ -46,8 +45,8 @@ data class MapUiState(
     val territory: TerritoryLines = NoTerritory,
     /** The layers sheet is up. */
     val layersOpen: Boolean = false,
-    /** The WDGWars territories to draw, compared by id alone. */
-    val territoryDrawing: TerritoryDrawing = TerritoryDrawing.None,
+    /** The WDGWars territories to draw, null while the overlay is off. */
+    val territoryTiles: TerritoryTiles? = null,
     /** The territory cell the operator tapped, outlined on the map and named in a box over it. */
     val selected: SelectedCellBox? = null,
     /** The bench build's zoom readout, null in any other build and before the camera's first rest. */
@@ -86,3 +85,15 @@ data class ZoomReadout(
     val band: TerritoryBand,
     val taps: Boolean,
 )
+
+/** Which of the territories' layers draw at a zoom, for the bench build's readout. */
+enum class TerritoryBand {
+    /** Below the draw zoom: none. */
+    Hidden,
+
+    /** From the draw zoom: the cells' fill alone. */
+    Merged,
+
+    /** From the merge zoom: the grid and the outlines too. */
+    Cells,
+}

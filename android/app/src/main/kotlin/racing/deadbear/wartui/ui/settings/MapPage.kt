@@ -442,6 +442,7 @@ internal fun sampleTerritory(
     age = age,
     drawZoom = 6.0,
     mergeZoom = 6.0,
+    tileMaxZoom = 14u,
     tapZoom = 6.0,
     revision = 0UL,
     line = line,

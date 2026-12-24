@@ -2,11 +2,15 @@ package racing.deadbear.wartui.ui.map
 
 import android.content.Context
 import android.hardware.display.DisplayManager
+import android.os.Handler
+import android.os.Looper
 import android.view.Display
 import android.view.View
 import androidx.compose.ui.graphics.toArgb
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import kotlinx.coroutines.CoroutineScope
+import okhttp3.Call
 import okhttp3.Dispatcher
 import okhttp3.HttpUrl
 import okhttp3.Interceptor
@@ -35,7 +39,9 @@ import org.maplibre.android.style.sources.GeoJsonSource
 import org.maplibre.android.tile.TileOperation
 import racing.deadbear.wartui.BuildConfig
 import racing.deadbear.wartui.appcore.AppLog
+import racing.deadbear.wartui.appcore.LogcatBenchLog
 import racing.deadbear.wartui.appcore.LogcatLog
+import racing.deadbear.wartui.appcore.NoBenchLog
 import racing.deadbear.wartui.core.Here
 import racing.deadbear.wartui.platform.map.KEEP_ROOM
 import racing.deadbear.wartui.platform.prefs.MapCache
@@ -44,20 +50,21 @@ import racing.deadbear.wartui.ui.theme.WartuiColors
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
-import kotlin.time.TimeMark
 
 /**
- * [MapSurface] on MapLibre: the one class that draws the map, and with [MapLibreSetup] the only
- * code in the tab that names MapLibre.
+ * [MapSurface] on MapLibre: the class that draws the map. With [MapLibreTerritories],
+ * [MapLibreStreets], [MapLibreConnection] and [MapLibreSetup] it is the only code in the tab that names MapLibre.
  *
  * Loading a style drops every source and layer added at run time, so the surface keeps what it
  * was last given and draws all of it again on each style it loads. Calls made before a style has
  * loaded are kept the same way.
  *
- * The WDGWars territories sit under the trail and "here": the gray grid, then each cell's fill,
- * then its outline. Their text is handed to MapLibre whole, which parses and tiles it on its own
- * worker thread, and each layer starts at the core's boundary, so a pinch out hides them at once,
- * before the rest that empties their sources.
+ * The WDGWars territories sit under the trail and "here" ([MapLibreTerritories]). MapLibre asks for
+ * their tiles as the view moves, and drops those that leave it, so a camera that moves calls
+ * nothing here. [TerritorySwap] replaces them when their revision moves, its wait in [scope], and
+ * MapLibre is held online while they are up ([OnlineHold]). Street tiles then fail with no network,
+ * and [FailedStreets] has them asked for again as one returns, and for a minute after. With the
+ * overlay off the style holds no source for the territories, so they take no memory.
  *
  * A tap reports its place through [onTap] and nothing more: the core finds the cell under it by
  * arithmetic, so no rendered feature is queried, and a layer's order or start zoom cannot change
@@ -77,13 +84,13 @@ import kotlin.time.TimeMark
  * unless the move names a zoom. A fit stops at [FIT_ZOOM_MAX], so a short trail does not fill the
  * screen down to the curb.
  *
- * A bench build passes [bench], which times each territory set, each frame MapLibre finishes and
- * each parse of the territory cells' tiles.
- * Any other build passes null, and the surface registers nothing for it.
+ * A bench build passes [bench], which times each frame MapLibre finishes and each parse of the
+ * territories' tiles. Any other build passes null, and the surface registers nothing for it.
  */
 class MapLibreSurface(
     context: Context,
     private val colors: WartuiColors,
+    scope: CoroutineScope,
     private val onStyleLoaded: (Basemap) -> Unit,
     private val onDrag: () -> Unit,
     private val onCameraRest: (CameraView) -> Unit,
@@ -107,11 +114,14 @@ class MapLibreSurface(
     private var closed: List<DrawnSegment> = emptyList()
     private var open: DrawnSegment? = null
     private var here: Here? = null
-    private var territory: TerritoryDrawing = TerritoryDrawing.None
     private var selected: SelectedOutline? = null
+    private val territories = MapLibreTerritories(colors, above = TERRITORY_SELECTED_LINE)
+    private val swap = TerritorySwap(territories, scope)
+    private val streets = MapLibreStreets()
+    private val failedStreets = FailedStreets(streets, scope)
 
-    /** The zooms the territory layers start at, null until a style has them. */
-    private var territoryZooms: TerritoryZooms? = null
+    /** The territories' source [bench] was last told of. */
+    private var benched: Int? = null
     private var waitingRestore: CameraView? = null
     private var waitingMove: CameraTarget? = null
     private var awaitingLayout = false
@@ -123,33 +133,41 @@ class MapLibreSurface(
     /** Each frame's stats to [bench], in a bench build alone. */
     private val frames: MapView.OnDidFinishRenderingFrameWithStatsListener? =
         bench?.let { bench ->
-            MapView.OnDidFinishRenderingFrameWithStatsListener { fully, stats ->
-                bench.frame(fully, stats.encodingTime, stats.renderingTime, stats.numDrawCalls, stats.memBuffers)
+            MapView.OnDidFinishRenderingFrameWithStatsListener { _, stats ->
+                bench.frame(stats.encodingTime, stats.renderingTime, stats.numDrawCalls, stats.memBuffers)
             }
         }
 
-    /** The territory cells' tile parses to [bench], in a bench build alone; any other source's are dropped. */
-    private val tiles: MapView.OnTileActionListener? =
-        bench?.let { bench ->
-            MapView.OnTileActionListener { op, x, y, z, wrap, overscaledZ, sourceId ->
-                if (sourceId != TERRITORY) return@OnTileActionListener
-                val parse =
-                    when (op) {
-                        TileOperation.StartParse -> TileParse.Start
-
-                        TileOperation.EndParse -> TileParse.End
-
-                        TileOperation.Error, TileOperation.Cancelled -> TileParse.Dropped
-
-                        TileOperation.RequestedFromCache,
-                        TileOperation.RequestedFromNetwork,
-                        TileOperation.LoadFromNetwork,
-                        TileOperation.LoadFromCache,
-                        TileOperation.NullOp,
-                        -> null
-                    } ?: return@OnTileActionListener
-                bench.tile(parse, BenchTile(x, y, z, wrap, overscaledZ))
+    /**
+     * The territories' tiles as they load, to [swap] and [bench]. It hears of every source's tiles, so
+     * it tells the streets' by the source's id, and of theirs passes on the failures alone.
+     */
+    private val tiles =
+        MapView.OnTileActionListener { op, x, y, z, wrap, overscaledZ, sourceId ->
+            val source = MapLibreTerritories.sourceOf(sourceId)
+            if (source == null) {
+                if (op == TileOperation.Error) failedStreets.failed()
+                return@OnTileActionListener
             }
+            val step =
+                when (op) {
+                    TileOperation.RequestedFromCache, TileOperation.RequestedFromNetwork -> TileStep.Requested
+                    TileOperation.StartParse -> TileStep.ParseStarted
+                    TileOperation.EndParse -> TileStep.ParseEnded
+                    TileOperation.Error -> TileStep.Failed
+                    TileOperation.Cancelled -> TileStep.Canceled
+                    TileOperation.LoadFromNetwork, TileOperation.LoadFromCache, TileOperation.NullOp, null -> null
+                } ?: return@OnTileActionListener
+            val tile = TileId(x, y, z, wrap, overscaledZ)
+            swap.tile(source, step, tile)
+            if (source == swap.newest) bench?.tile(step, tile)
+        }
+
+    /** Each frame's end to [swap] and [failedStreets], which drop it at once unless they wait for one. */
+    private val finished =
+        MapView.OnDidFinishRenderingFrameListener { fully, _, _ ->
+            swap.frame(fully)
+            failedStreets.frame()
         }
 
     init {
@@ -169,7 +187,8 @@ class MapLibreSurface(
         mapView = MapView(context, options)
         mapView.onCreate(null)
         frames?.let(mapView::addOnDidFinishRenderingFrameListener)
-        tiles?.let(mapView::addOnTileActionListener)
+        mapView.addOnTileActionListener(tiles)
+        mapView.addOnDidFinishRenderingFrameListener(finished)
         bench?.let { bench ->
             val display = context.getSystemService(DisplayManager::class.java)?.getDisplay(Display.DEFAULT_DISPLAY)
             if (display != null) bench.display(display.refreshRate, display.supportedModes.map { it.refreshRate })
@@ -195,7 +214,11 @@ class MapLibreSurface(
         waitingRestore = null
         waitingMove = null
         frames?.let(mapView::removeOnDidFinishRenderingFrameListener)
-        tiles?.let(mapView::removeOnTileActionListener)
+        mapView.removeOnTileActionListener(tiles)
+        mapView.removeOnDidFinishRenderingFrameListener(finished)
+        // The style goes with the view, and a swap still waiting would reach for it.
+        dropStyle()
+        MapLibreSetup.dropOnline(this)
         bench?.released()
         pause()
         stop()
@@ -240,6 +263,7 @@ class MapLibreSurface(
             // The map's own handling of the tap goes on.
             false
         }
+        bench?.let { bench -> ready.addOnCameraMoveStartedListener { bench.moveStarted() } }
         ready.addOnCameraIdleListener {
             bench?.idle()
             drawGrid()
@@ -269,28 +293,26 @@ class MapLibreSurface(
         source(HERE)?.setGeoJson(GeoJson.here(here))
     }
 
-    override fun setTerritory(drawing: TerritoryDrawing) = showTerritory(drawing, drawing.rest)
-
-    /**
-     * Hands [drawing] to the style, timed from [rest] in a bench build. A style's load hands the
-     * drawing again with no rest: its rest may be long past, as on a return to the tab.
-     */
-    private fun showTerritory(
-        drawing: TerritoryDrawing,
-        rest: TimeMark?,
-    ) {
-        territory = drawing
-        val style = style ?: return
-        val cells = timed { source(TERRITORY)?.setGeoJson(drawing.cells) }
-        val grid = timed { source(TERRITORY_GRID)?.setGeoJson(drawing.grid) }
-        bench?.territorySet(cells, grid, drawing, rest = rest)
-        val zooms = TerritoryZooms(drawing)
-        if (zooms != territoryZooms) {
-            territoryZooms = zooms
-            style.getLayer(TERRITORY_FILL)?.minZoom = zooms.fill
-            style.getLayer(TERRITORY_OUTLINE)?.minZoom = zooms.outline
-            style.getLayer(TERRITORY_GRID)?.minZoom = zooms.grid
+    override fun setTerritories(tiles: TerritoryTiles?) {
+        if (tiles != null) {
+            // Before the source, whose requests MapLibre would otherwise park with no network.
+            MapLibreSetup.holdOnline(this, returned = failedStreets::returned)
+        } else {
+            MapLibreSetup.dropOnline(this)
+            // Nothing tells this map of a network from here, so what failed is asked for now: with no
+            // network MapLibre parks the requests, and sends them as one returns.
+            failedStreets.askAgain()
         }
+        swap.set(tiles)
+        tellBench()
+    }
+
+    /** Tells [bench] of a new source for the territories, whose tiles are the ones it counts from here. */
+    private fun tellBench() {
+        val newest = swap.newest
+        if (newest == benched) return
+        benched = newest
+        bench?.territories(drawn = newest != null)
     }
 
     override fun setSelected(outline: SelectedOutline?) {
@@ -387,67 +409,48 @@ class MapLibreSurface(
         val map = map ?: return
         val load = ++loads
         // The outgoing style's sources go with it: nothing is drawn until the next has loaded.
-        style = null
+        dropStyle()
         map.setStyle(Style.Builder().fromUri(basemap.uri)) { loaded ->
             if (load != loads) return@setStyle
-            // Added first, so every territory layer lies under the trail's.
-            addTerritory(loaded)
+            // Added first, so it and every territory layer lie under the trail's.
+            addSelected(loaded)
             addTrail(loaded)
             style = loaded
+            territories.style = loaded
+            streets.styleLoaded(map, loaded)
+            swap.styleLoaded()
+            tellBench()
             setClosed(closed)
             setOpen(open)
             setHere(here)
-            showTerritory(territory, rest = null)
             setSelected(selected)
             drawGrid()
             onStyleLoaded(basemap)
         }
     }
 
+    private fun dropStyle() {
+        style = null
+        swap.styleGone()
+        territories.style = null
+        failedStreets.styleGone()
+        streets.styleGone()
+    }
+
     /**
-     * The territories' sources and layers, over the basemap's and under the trail's: the gray grid,
-     * then the cells' fill and outline in their gang's color, as the site draws them, then the
-     * selected cell's outline in the warning color, which no gang's color can hide. The cells'
-     * outline and the grid draw only in the closest band: further out a cell is a dot or two across.
+     * The selected cell's outline, in the warning color, which no gang's color can hide. Every
+     * territory layer goes under it.
      */
-    private fun addTerritory(style: Style) {
-        style.addSource(GeoJsonSource(TERRITORY_GRID, GeoJson.EMPTY))
-        style.addSource(GeoJsonSource(TERRITORY, GeoJson.EMPTY))
+    private fun addSelected(style: Style) {
         style.addSource(GeoJsonSource(TERRITORY_SELECTED, GeoJson.EMPTY))
-        val color = Expression.toColor(Expression.get(GeoJson.COLOR))
-        val zooms = TerritoryZooms(territory)
-        style.addLayer(
-            LineLayer(TERRITORY_GRID, TERRITORY_GRID)
-                .withProperties(
-                    PropertyFactory.lineColor(colors.hint.toArgb()),
-                    PropertyFactory.lineWidth(GRID_WIDTH),
-                    PropertyFactory.lineOpacity(GRID_OPACITY),
-                ).apply { minZoom = zooms.grid },
-        )
-        style.addLayer(
-            FillLayer(TERRITORY_FILL, TERRITORY)
-                .withProperties(
-                    PropertyFactory.fillColor(color),
-                    PropertyFactory.fillOpacity(CELL_FILL_OPACITY),
-                ).apply { minZoom = zooms.fill },
-        )
-        style.addLayer(
-            LineLayer(TERRITORY_OUTLINE, TERRITORY)
-                .withProperties(
-                    PropertyFactory.lineColor(color),
-                    PropertyFactory.lineWidth(CELL_LINE_WIDTH),
-                    PropertyFactory.lineOpacity(CELL_LINE_OPACITY),
-                ).apply { minZoom = zooms.outline },
-        )
         style.addLayer(
             LineLayer(TERRITORY_SELECTED_LINE, TERRITORY_SELECTED)
                 .withProperties(
                     PropertyFactory.lineColor(colors.warning.toArgb()),
                     PropertyFactory.lineWidth(SELECTED_WIDTH),
                     PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
-                ).apply { minZoom = (selected?.fromZoom ?: NO_OUTLINE_ZOOM).toFloat() },
+                ).apply { minZoom = (selected?.fromZoom ?: NEVER_ZOOM).toFloat() },
         )
-        territoryZooms = zooms
     }
 
     /** The trail's, the open segment's and "here"'s sources and layers, over the basemap's. */
@@ -548,7 +551,10 @@ class MapLibreSurface(
             }
 
             is CameraTarget.Jump -> {
+                val jump = bench?.jumping()
                 map.moveCamera(CameraUpdateFactory.newLatLngZoom(LatLng(to.at.lat, to.at.lon), to.zoom))
+                // MapLibre posts the jump's move start and idles to this queue as it moves, so this comes after them.
+                if (jump != null) Handler(Looper.getMainLooper()).post { bench.jumped(jump) }
             }
 
             is CameraTarget.Sweep -> {
@@ -564,10 +570,6 @@ class MapLibreSurface(
         const val HERE = "wartui-here"
         const val HERE_RING = "wartui-here-ring"
         const val HERE_DOT = "wartui-here-dot"
-        const val TERRITORY = "wartui-territory"
-        const val TERRITORY_GRID = "wartui-territory-grid"
-        const val TERRITORY_FILL = "wartui-territory-fill"
-        const val TERRITORY_OUTLINE = "wartui-territory-outline"
         const val TERRITORY_SELECTED = "wartui-territory-selected"
         const val TERRITORY_SELECTED_LINE = "wartui-territory-selected-line"
 
@@ -575,13 +577,6 @@ class MapLibreSurface(
         const val GRID = "grid"
 
         const val RING_OPACITY = 0.15f
-
-        /** The site's own fill and outline for another gang's cell. */
-        const val CELL_FILL_OPACITY = 0.58f
-        const val CELL_LINE_WIDTH = 0.7f
-        const val CELL_LINE_OPACITY = 0.55f
-        const val GRID_WIDTH = 0.5f
-        const val GRID_OPACITY = 0.5f
 
         /** The selected cell's outline: wide enough to find at a glance over its gang's fill. */
         const val SELECTED_WIDTH = 2.5f
@@ -595,19 +590,6 @@ class MapLibreSurface(
         const val EASE_MS = 500
         const val FIT_PADDING_DP = 48
     }
-}
-
-/** The zooms the territory layers start at for a drawing: its fill, its outlines and its grid. */
-private data class TerritoryZooms(
-    val fill: Float,
-    val outline: Float,
-    val grid: Float,
-) {
-    constructor(drawing: TerritoryDrawing) : this(
-        fill = drawing.drawZoom.toFloat(),
-        outline = drawing.outlineZoom.toFloat(),
-        grid = drawing.mergeZoom.toFloat(),
-    )
 }
 
 /** The style each basemap loads; a streets keep downloads the streets' style's tiles. */
@@ -634,8 +616,11 @@ const val MAP_LOG_TAG = "wartui-map"
  *
  * [onSetUp] hears once the setup is done, so the kept streets are read only once MapLibre runs.
  *
- * [dispatcher] runs every request, so a streets keep narrows its per-host limit to the number
- * OpenFreeMap's terms allow one download, and [restoreRequests] widens it again.
+ * [dispatcher] runs every request to a real host, so a streets keep narrows its per-host limit to
+ * the number OpenFreeMap's terms allow one download, and [restoreRequests] widens it again.
+ *
+ * The WDGWars territories' tiles are answered in the app ([calls]), through [territories]. MapLibre's
+ * client outlives every map, so it asks for the reader at each tile and holds no core.
  */
 internal object MapLibreSetup {
     /** The application, once MapLibre is set up. */
@@ -650,6 +635,17 @@ internal object MapLibreSetup {
     var onSetUp: (() -> Unit)? = null
     private var errorsLogged = false
 
+    /**
+     * Reads the territories' tiles, null until the app sets it. OkHttp's threads read it. A tile
+     * asked for with no reader is one that could not be read, and MapLibre does not ask for it again
+     * while it stays in view. The app sets the reader before any map is made.
+     */
+    @Volatile
+    var territories: TerritoryTileReader? = null
+
+    /** Null until MapLibre is set up, since every map sets it up first. */
+    private var online: OnlineHold? = null
+
     /** The most requests in flight to one host, as MapLibre's own client allows. */
     private const val PER_HOST = 20
 
@@ -659,7 +655,7 @@ internal object MapLibreSetup {
     /** The longest [restoreRequests] waits for them, against the 150–290 ms an emulator takes. */
     private val SETTLE_WITHIN = 5.seconds
 
-    /** OkHttp's dispatcher for every map request. */
+    /** OkHttp's dispatcher for every map request that reaches the network. */
     private val dispatcher = Dispatcher().apply { maxRequestsPerHost = PER_HOST }
 
     fun ensure(context: Context) {
@@ -671,14 +667,40 @@ internal object MapLibreSetup {
         // Before the HTTP settings, whose user agent reads it.
         MapLibre.getInstance(app)
         applyLog()
-        HttpRequestUtil.setOkHttpClient(client())
+        online = OnlineHold(MapLibreConnection(app))
+        HttpRequestUtil.setOkHttpClient(calls())
         applyCache(app)
         onSetUp?.invoke()
     }
 
     /**
-     * The client every map request goes through, with [first] ahead of the app's own interceptor:
-     * the emulator test's, which sends each request to a local server.
+     * Holds MapLibre online for [holder], whatever Android says, until [dropOnline], and calls
+     * [returned] at each network that comes meanwhile ([OnlineHold]).
+     */
+    fun holdOnline(
+        holder: Any,
+        returned: () -> Unit,
+    ) {
+        online?.hold(holder, returned)
+    }
+
+    fun dropOnline(holder: Any) {
+        online?.drop(holder)
+    }
+
+    /** What MapLibre makes each request through: the territories' tiles from the core, the rest through [client]. */
+    fun calls(): Call.Factory =
+        TerritoryCalls(
+            others = client(),
+            reader = { z, x, y -> territories?.read(z, x, y) },
+            log = LogcatLog(MAP_LOG_TAG),
+            // A release ships a debug build, so only the bench flag keeps the bench's lines out of it.
+            bench = if (BuildConfig.BENCH) LogcatBenchLog() else NoBenchLog,
+        )
+
+    /**
+     * The client every request to a real host goes through, with [first] ahead of the app's own
+     * interceptor: the emulator test's, which sends each request to a local server.
      */
     fun client(vararg first: Interceptor): OkHttpClient =
         OkHttpClient

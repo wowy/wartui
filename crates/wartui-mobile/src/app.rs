@@ -184,7 +184,7 @@
 //! `territories.db` lives in [`Dirs::data`]: it is not a capture, so it stays out of the captures'
 //! directory, and the phone's cache directory may be emptied under an open connection. Neither the
 //! camera nor a region reaches a log: every intent is logged at `debug`, and `MapCamera`'s `Debug`
-//! prints the zoom alone, as `MapPoint`'s and `MapBounds`' print no coordinate.
+//! prints the zoom alone, as `MapPoint`'s prints no coordinate.
 //!
 //! **SAVE FOR OFFLINE shares the territory slot** with a view's jobs: a keep waits for a view's
 //! fetch to end, and the view's plan waits for the keep. Its job plans the circle around `here`
@@ -199,14 +199,11 @@
 //! task hears reads the selected cell again. The overlay numbers each read, so only the latest
 //! applies, and one tagged with an older revision is read again.
 //!
-//! **[`App::territory_cells`] reads outside the task**, on the blocking pool with its own read-only
-//! connection, so neither a fetch nor the task's queue holds it up. It takes the overlay's state and
-//! revision from the last model before it reads: a commit between the two leaves the data newer
-//! than its tag, which costs one more read when the new revision arrives. The other order could
-//! tag old data with the new revision, and the phone would keep it. A model that shows the overlay
-//! off answers `TerritoryCells::Off`, untagged: the phone may read before the task publishes the
-//! overlay turned on, and with nothing due no commit would move the revision. The phone reads
-//! again when the revision moves past the tag, or when the state leaves `Off`.
+//! **[`App::territory_tile`] reads outside the task**, on the thread that calls it, with its own
+//! read-only connection, so neither a fetch nor the task's queue holds it up, and a map's worker
+//! threads read several tiles at once. It takes only the overlay's state, on or off, from the last
+//! model. A tile is not tagged with the revision: the model carries that, and the map asks again
+//! for its tiles when it moves.
 //!
 //! **Counts move each second without a report.** The device reports its pairing window every few
 //! seconds; the task anchors each report and counts it down, and wakes at each whole second while
@@ -254,7 +251,7 @@ use wartui_core::record::SourceId;
 use wartui_core::source::SightingFeed;
 use wartui_core::space::FreeSpace;
 use wartui_core::store::{self, StoreConfig, UploadSite};
-use wartui_core::territory::{Bounds, Held as TerritoryHeld};
+use wartui_core::territory::Held as TerritoryHeld;
 use wartui_core::ubx;
 use wartui_proto::bus::Slot;
 use wartui_proto::link::BRIDGE_VERSION;
@@ -272,10 +269,7 @@ use crate::intent::Intent;
 use crate::link::{self, Simulator};
 use crate::map::streets::StreetsKeep;
 use crate::map::territory::{self, Overlay, Pick};
-use crate::map::{
-    self, Follow, MapBounds, MapIntent, Outcome, TerritoryBand, TerritoryCells, TerritoryState,
-    TerritoryView, Trail, TrailDelta,
-};
+use crate::map::{self, Follow, MapIntent, Outcome, TerritoryState, Trail, TrailDelta};
 use crate::model::{AppModel, LinkModel, LinkOver, Notice, Numbered, TextLine, Tone, Wants};
 use crate::scan::{self, ScanIntent, SummaryModel};
 use crate::scan_budget::Budgeted;
@@ -385,7 +379,7 @@ pub struct App {
     shut: AtomicBool,
     task: Mutex<Option<JoinHandle<()>>>,
     follower: Mutex<Option<JoinHandle<()>>>,
-    /// The territory cache, which [`Self::territory_cells`] reads.
+    /// The territory cache, which [`Self::territory_tile`] reads.
     territories: PathBuf,
 }
 
@@ -505,42 +499,23 @@ impl App {
         }
     }
 
-    /// The held cells and the stored tiles in `bounds` at `zoom`, tagged with the revision the
-    /// read began at. [`TerritoryCells::Off`] while the last model shows the overlay off; an empty
-    /// view below [`DRAW_ZOOM`](map::DRAW_ZOOM) or for bounds that are not a box;
-    /// [`TerritoryCells::TooMany`] past [`CELL_CAP`](map::CELL_CAP). It reads on the blocking
-    /// pool, outside the task.
-    pub async fn territory_cells(&self, bounds: MapBounds, zoom: f64) -> TerritoryCells {
-        // Before the read (the module's `//!`): the data may be newer than its tag, never older.
-        let (shown, revision) = {
-            let model = self.models.borrow();
-            let territory = &model.value.map.territory;
-            (territory.state != TerritoryState::Off, territory.revision)
-        };
-        if !shown {
-            return TerritoryCells::Off;
+    /// The WDGWars territory overlay's web-mercator tile `z`/`x`/`y`, as a Mapbox Vector Tile with
+    /// the layers [`CELLS_LAYER`](map::CELLS_LAYER) and [`GRID_LAYER`](map::GRID_LAYER).
+    ///
+    /// It blocks on the read, and needs no tokio context: call it on a map's own worker threads,
+    /// several at once, and never on a thread that draws or on the runtime's.
+    ///
+    /// Empty when there is nothing to draw there: the last model shows the overlay off, `z` is
+    /// below [`DRAW_ZOOM`](map::DRAW_ZOOM) or past [`TILE_MAX_ZOOM`](map::TILE_MAX_ZOOM), the
+    /// address is off the zoom's range, or nothing is stored there. `None` when the read failed:
+    /// call it once more, then answer the map with an error. MapLibre does not ask again for a tile
+    /// that failed while it stays in view.
+    #[must_use]
+    pub fn territory_tile(&self, z: u8, x: u32, y: u32) -> Option<Vec<u8>> {
+        if self.models.borrow().value.map.territory.state == TerritoryState::Off {
+            return Some(Vec::new());
         }
-        let band = map::band(zoom);
-        let empty = TerritoryCells::View(TerritoryView::empty(revision, band));
-        let MapBounds { south, west, north, east } = bounds;
-        let Some(view) = Bounds::from_degrees(south, west, north, east) else {
-            return empty;
-        };
-        if band == TerritoryBand::Hidden {
-            return empty;
-        }
-        let path = self.territories.clone();
-        let merge = band == TerritoryBand::Merged;
-        let read = tokio::task::spawn_blocking(move || {
-            territory::read_view(&path, view, map::CELL_CAP, merge, revision, band)
-        });
-        match read.await {
-            Ok(cells) => cells,
-            Err(error) => {
-                tracing::error!(%error, "reading the WDGWars territory cells panicked");
-                empty
-            }
-        }
+        territory::tile::read(&self.territories, z, x, y)
     }
 
     /// Stop a capture, committing its last batch, close the link, publish the shut-down model and

@@ -3,8 +3,10 @@
 What the territory database (`crates/wartui-core/src/territory.rs`) costs to fill and to read, on
 the machines wartui runs on, and why its primary key is `(band, lng, lat)` with no R-tree. Measured
 on 2026-12-15. [The overlay on a phone](#the-overlay-on-a-phone) follows the database into the app:
-what the Map tab's territories cost to draw on four Android devices, and the zoom limits and cell
-cap set from it, measured on 2026-12-16.
+what the Map tab's territories cost to draw on four Android devices as one GeoJSON text, and the
+zoom limits set from it, measured on 2026-12-16. [The overlay as vector
+tiles](#the-overlay-as-vector-tiles) compares that with tiles, which the app draws, measured on
+2026-12-23.
 
 The question behind it: the map asks for the held cells in its view, and the answer has to come back
 fast on a low-powered device with nothing in the page cache. A desktop's timing says little about
@@ -516,4 +518,86 @@ file. The tablet's loading fetches of up to 36 tiles waited 381 to 962 ms on the
 - **Mobile data on more than one device**, and Wi-Fi on the Pixel 8.
 - **Minnesota, and the Netherlands and the Ruhr**, beyond loading them: every sweep was over the
   densest window.
+- **iOS.**
+
+## The overlay as vector tiles
+
+The overlay above was one GeoJSON text per padded view. #767 compared it with three ways to hand
+MapLibre the cells tile by tile, and the app draws the last of them. Measured on 2026-12-23 on the
+TCL Tab 8 alone, the slowest of the four devices, over the densest window, the plain grid basemap
+and MapLibre 13.8.0.
+
+| Way | What it is |
+| --- | --- |
+| GeoJSON | The overlay above: a padded window's text, set again for each rest that leaves it |
+| Custom, a shape per cell | MapLibre's `CustomGeometrySource`, its features built in Kotlin from packed cells |
+| Custom, a shape per color | The same, with each gang's cells in a tile as one multi-polygon |
+| Vector tiles | A `VectorSource` whose tiles the core encodes as Mapbox Vector Tiles, answered inside the app |
+
+### Rest to screen, tile by tile
+
+Medians from the camera's rest to the first frame after the last tile parsed, over 14 to 16 jumps of
+a view's width or more at each zoom. One build switched between the first four, in two runs of
+opposite order. The last column is the app as built, over 8 to 16 jumps.
+
+| Zoom | GeoJSON | Custom, per cell | Custom, per color | Vector tiles | As built |
+| --- | --- | --- | --- | --- | --- |
+| 6 | 1,460 ms | 303 ms | 161 ms | 119 ms | 121 ms |
+| 7 | 640 ms | 501 ms | 240 ms | 192 ms | 188 ms |
+| 8 | 523 ms | 258 ms | 122 ms | 75 ms | 86 ms |
+| 9 | 213 ms | 94 ms | 55 ms | 53 ms | 57 ms |
+| 10 | 103 ms | 52 ms | 38 ms | 46 ms | 48 ms |
+
+The bar was half of GeoJSON's time at zooms 6 to 8. A custom source with a shape per cell misses it
+at zoom 7. One shape per color meets it, but MapLibre unites a feature's touching polygons, so the
+lines between one gang's cells are lost. It runs that union on every source but a version 2 vector
+tile, which is part of why vector tiles are the fastest.
+
+### Memory and frames
+
+| | GeoJSON | Custom, per cell | Custom, per color | Vector tiles | As built |
+| --- | --- | --- | --- | --- | --- |
+| PSS the overlay adds at zoom 6, over 10 pans | 129 MiB | 44 MiB | 24 MiB | 18 MiB | 18 MiB |
+| The same at zoom 8 | 43 MiB | 5 MiB | about 0 | about 0 | |
+
+Turning the overlay off gives the memory back. No frame of a pan at zoom 6 or 8 took 16.7 ms in any
+of them. In the jumps, GeoJSON's worst frame was 202 ms, and the tiles' about 30 ms.
+
+### With no network, and as one returns
+
+- **MapLibre parks every HTTP request while Android reports no network**, the territories' too, so
+  the app tells it the phone is online while they are on. In airplane mode every jump at zoom 8 then
+  drew, in 78 to 115 ms.
+- **MapLibre asks for a tile once.** Its loader drops the request with the first answer, an error
+  included. Held online with no network, it failed each street tile in view and sent no request more
+  in the 40 s after, 15 of them with the network back.
+- **So the app has it ask again** as a network returns, by hiding the streets for a moment. They
+  were asked for within 2 s of airplane mode's end, and after a return with the app in the
+  background, as it was opened. In a screen recording the streets were gone for one frame, 25 ms,
+  and the territories stayed. With no failed tile, a network's return asked for nothing.
+- **One ask at the return is not enough.** With names not resolving for the first 11 s of the
+  returned network, and with connections that hung for the first 12 s, the tiles just asked for
+  failed again. The app asks again after a growing delay for a minute, and the streets then loaded
+  within 1 s and 12 s of the network working. A hung request takes its 10 s to fail first.
+- **A streets download slows vector tiles**, which share MapLibre's limit on requests in flight: at
+  zoom 8 one run's median was 320 ms, and the slowest jump took 731 ms. A custom source's times did
+  not move.
+
+### New data in view
+
+One refresh of a zoom 9.5 view with cells drawn, by one request for 2 stored tiles: 751 ms of the
+site's wait and 26 ms of import. The new revision's four tiles were built within 80 ms of the
+commit. In a screen recording of 407 frames the old cells stayed until the new ones took their place
+in one frame, with no blank and no flash.
+
+### What it changes
+
+- **No cell cap and no padding.** A view holds the tiles in it, each read in a median of 4 ms and
+  at most 41 ms, so `CELL_CAP` and `PAD` in § "The limits" are the GeoJSON overlay's alone.
+- **Zoom 7 to 7.5 draws single cells.** A tile of zoom 7 is drawn to zoom 8, so it holds what zoom 8
+  needs. The outlines and the grid still start at `MERGE_ZOOM`.
+
+### Not measured
+
+- **The phones.** Each is faster than the tablet.
 - **iOS.**

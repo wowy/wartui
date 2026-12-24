@@ -2,7 +2,6 @@ package racing.deadbear.wartui.ui.map
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -14,13 +13,12 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import racing.deadbear.wartui.BuildConfig
 import racing.deadbear.wartui.appcore.AppCore
-import racing.deadbear.wartui.appcore.BenchLog
-import racing.deadbear.wartui.appcore.NoBenchLog
+import racing.deadbear.wartui.core.MapCamera
 import racing.deadbear.wartui.core.MapIntent
 import racing.deadbear.wartui.core.MapModel
 import racing.deadbear.wartui.core.MapPoint
 import racing.deadbear.wartui.core.TerritoryModel
-import racing.deadbear.wartui.core.TextLine
+import racing.deadbear.wartui.core.TerritoryState
 import racing.deadbear.wartui.core.TrailState
 import racing.deadbear.wartui.core.WartuiIntent
 import racing.deadbear.wartui.platform.map.TileCache
@@ -44,30 +42,26 @@ import racing.deadbear.wartui.ui.territoryLines
  * cleared it, and once the grid has loaded the streets' sources are gone with their requests.
  *
  * The layers sheet's switch saves the phone's preference, which
- * [racing.deadbear.wartui.platform.prefs.TerritorySync] sends on to the core. [TerritoryFollower]
- * reads the territories for each rest and builds their grid on [build]; it runs while the tab
- * is hidden too, so a commit while away is drawn on the return. Its line for a view past the cell
- * cap goes over the map, in the territories' line.
+ * [racing.deadbear.wartui.platform.prefs.TerritorySync] sends on to the core. The map reads the
+ * territories from the core itself, a tile at a time: all it needs is [MapUiState.territoryTiles],
+ * whose revision moves with each commit, while the tab is hidden too.
  *
  * A tap on the map goes to the core as its place alone, whatever the overlay's state: the core
  * finds the cell, applies the toggle and ignores a tap below its tap zoom. The selected cell comes
  * back in the model, and a tap leaves following alone.
  *
  * [bench] adds the bench build's [ZoomReadout]: a release ships a debug build, so `DEBUG` cannot
- * keep it out. A bench build also passes [benchLog], which the territory reads log their counts
- * and times to, and [fetchWatch], which counts what each territory fetch brought.
+ * keep it out. A bench build also passes [fetchWatch], which counts what each territory fetch
+ * brought.
  */
 class MapViewModel(
     private val core: AppCore,
     private val prefs: PhonePrefs,
     private val tiles: TileCache,
-    build: CoroutineDispatcher,
     private val bench: Boolean = BuildConfig.BENCH,
-    benchLog: BenchLog = NoBenchLog,
     fetchWatch: TerritoryFetchWatch? = null,
 ) : ViewModel() {
     private val follower = TrailFollower(core)
-    private val territories = TerritoryFollower(core, build, benchLog)
 
     private val fold = MutableStateFlow(Fold(model = core.models.value.map))
 
@@ -78,13 +72,6 @@ class MapViewModel(
 
     init {
         viewModelScope.launch { follower.run() }
-        viewModelScope.launch { territories.run() }
-        viewModelScope.launch {
-            territories.drawing.collect { drawing -> fold.update { it.copy(territoryDrawing = drawing) } }
-        }
-        viewModelScope.launch {
-            territories.refused.collect { line -> fold.update { it.copy(territoryRefused = line) } }
-        }
         viewModelScope.launch {
             follower.trail.filterNotNull().collect { trail -> fold.update { it.copy(trail = trail).settled() } }
         }
@@ -152,10 +139,16 @@ class MapViewModel(
     /** The operator dragged the map, so it stops following. */
     fun dragged() = fold.update { it.copy(following = false) }
 
-    /** The camera came to rest at [view], after whichever move was published last. */
+    /**
+     * The camera came to rest at [view], after whichever move was published last. The core is told
+     * on every rest, the overlay off and zoomed out included: it decides what to fetch from it, and
+     * a tap's zoom is read from it.
+     */
     fun cameraRested(view: CameraView) {
         fold.update { it.copy(resting = Resting(view, afterMove = it.camera?.id ?: 0L)) }
-        territories.rested(view)
+        val bounds = view.bounds
+        val at = MapCamera(south = bounds.south, west = bounds.west, north = bounds.north, east = bounds.east, zoom = view.zoom)
+        core.send(WartuiIntent.Map(MapIntent.Camera(at)))
     }
 
     /** The operator tapped LAYERS. */
@@ -195,9 +188,6 @@ private data class Fold(
     val resting: Resting? = null,
     val territoriesOn: Boolean? = null,
     val layersOpen: Boolean = false,
-    val territoryDrawing: TerritoryDrawing = TerritoryDrawing.None,
-    /** The core's line for the view past the cell cap, while it stands refused. */
-    val territoryRefused: TextLine? = null,
 )
 
 private fun Fold.settled(): Fold {
@@ -286,9 +276,9 @@ private fun Fold.ui(bench: Boolean): MapUiState {
         trail = shown?.state ?: TrailState.Loading,
         pinned = shown?.pinned ?: false,
         territoriesOn = territoriesOn,
-        territory = territoryLines(model.territory, refused = territoryRefused),
+        territory = territoryLines(model.territory),
         layersOpen = layersOpen,
-        territoryDrawing = territoryDrawing,
+        territoryTiles = territoryTiles(model.territory),
         selected =
             model.territory.selected?.let {
                 SelectedCellBox(
@@ -301,12 +291,34 @@ private fun Fold.ui(bench: Boolean): MapUiState {
     )
 }
 
+/** The territories to draw, null while the overlay is off: the map then holds no source for them. */
+private fun territoryTiles(territory: TerritoryModel): TerritoryTiles? =
+    when (territory.state) {
+        TerritoryState.OFF -> {
+            null
+        }
+
+        TerritoryState.NEEDS_KEY,
+        TerritoryState.FETCHING,
+        TerritoryState.READY,
+        TerritoryState.ZOOMED_OUT,
+        TerritoryState.PARTLY_MISSING,
+        -> {
+            TerritoryTiles(territory.revision, territory.drawZoom, territory.mergeZoom, territory.tileMaxZoom.toInt())
+        }
+    }
+
 /** The band by the model's boundaries, and the tap by its tap zoom and the core's rule, `taps_at`: no boundary is written in Kotlin. */
 private fun zoomReadout(
     zoom: Double,
     territory: TerritoryModel,
 ) = ZoomReadout(
     zoom = zoom,
-    band = territory.inputs().band(zoom),
+    band =
+        when {
+            !zoom.isFinite() || zoom < territory.drawZoom -> TerritoryBand.Hidden
+            zoom < territory.mergeZoom -> TerritoryBand.Merged
+            else -> TerritoryBand.Cells
+        },
     taps = zoom.isFinite() && zoom >= territory.tapZoom,
 )

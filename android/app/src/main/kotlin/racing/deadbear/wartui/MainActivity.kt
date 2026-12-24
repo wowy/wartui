@@ -15,14 +15,12 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import racing.deadbear.wartui.appcore.AppCore
 import racing.deadbear.wartui.appcore.LogcatBenchLog
-import racing.deadbear.wartui.appcore.NoBenchLog
 import racing.deadbear.wartui.core.SettingsException
 import racing.deadbear.wartui.platform.net.TrafficRxBytes
 import racing.deadbear.wartui.platform.permissions.PermissionGate
@@ -149,9 +147,8 @@ class MainActivity : ComponentActivity() {
         val map =
             viewModel {
                 // A release ships a debug build, so only the bench flag keeps the bench's tools out of it.
-                val benchLog = if (BuildConfig.BENCH) LogcatBenchLog() else NoBenchLog
-                val fetchWatch = if (BuildConfig.BENCH) TerritoryFetchWatch(TrafficRxBytes(), benchLog) else null
-                MapViewModel(core, app.phonePrefs, app.tileCache, Dispatchers.Default, benchLog = benchLog, fetchWatch = fetchWatch)
+                val fetchWatch = if (BuildConfig.BENCH) TerritoryFetchWatch(TrafficRxBytes(), LogcatBenchLog()) else null
+                MapViewModel(core, app.phonePrefs, app.tileCache, fetchWatch = fetchWatch)
             }
         val settings =
             viewModel {

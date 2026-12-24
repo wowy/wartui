@@ -161,12 +161,14 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   model, and the trail `wartui_app::follow` publishes, streamed by `App::next_trail` as deltas
   named by epoch and rev; and `map::territory`, the WDGWars territory overlay's pure state, which says
   when the camera's view asks `wartui_app::territory` for a region, one fetch at a time on `app`'s
-  job channel, publishes the draw, merge and tap zoom boundaries, reads a tapped cell on the same channel
+  job channel, publishes the draw, merge, tap and last tile zooms, reads a tapped cell on the same channel
   and words its state, age, failures and selected cell, and runs SAVE FOR OFFLINE in the same
   slot: `wartui_app::territory::step::keep`, which fetches the circle around `here` region by
-  region, its progress, how it ended and what the cache holds worded in the model; `App::territory_cells` reads a view's
-  cells, as GeoJSON text `map::territory::geojson` writes from micro-degrees, and its stored
-  tiles outside the task, refusing past a cell cap with a line to show; `map::streets`, keeping
+  region, its progress, how it ended and what the cache holds worded in the model;
+  `App::territory_tile` gives a front end's map the overlay one web-mercator tile at a time,
+  outside the task and on the map's own threads: `map::territory::tile` reads the tile's cells and
+  stored 1° tiles, merges, grids and clips them, and `map::territory::tile::mvt` writes them as a
+  Mapbox Vector Tile; `map::streets`, keeping
   the map's street tiles for offline use: the box and zooms planned within OpenFreeMap's limits,
   counted by `wartui_app::openfreemap`, whose caps it re-exports under its own names,
   the order the phone's MapLibre download runs from, with the region it replaces by
@@ -237,7 +239,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   download and the region it replaces, its reports back as `streetsProgress`, `streetsEnded` and
   `streetsHeld`, every area the phone holds, and the model's `streets.areas`, a row each by the
   region's id, which the phone removes itself), and asks
-  for the territory cells in its map view with `territoryCells`. It carries nothing else an app
+  for the territory overlay's vector tiles with `territoryTile`, which blocks the map's thread that
+  calls it. It carries nothing else an app
   calls but the phone's side: the radio, the USB port, the settings stores, the location and
   health feeds, the Wi-Fi scanner (`WifiFeed`, over the app core's `PhoneWifi`: a scan's results
   with their security on the node's ladder, the scanner's state, and whether a capture wants it
@@ -342,11 +345,17 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   `ui/scan` the Scan tab, `ui/device` the Device tab (finding and connecting a device, its card
   and the device settings page its gear opens, with the device's staged rows and its pairing, its nodes and its receiver, and a debug build's
   simulator), `ui/map` the Map tab (the trail the core streams, followed by `TrailFollower`, and
-  the WDGWars territories, read for each camera rest
-  by `TerritoryFollower`, held by `MapViewModel` and drawn by `MapBinder` onto a `MapSurface`,
-  whose one implementation, `MapLibreSurface`, is the only UI code that names MapLibre; its street
-  tiles come from OpenFreeMap through an OkHttp client whose `wartui-map` log line names each
-  request's kind and host, never its tile), `ui/settings` the Settings tab (the
+  the WDGWars territories, whose revision and zooms `MapViewModel` passes on and `MapBinder` sets on
+  a `MapSurface`; its one implementation, `MapLibreSurface`, draws them as a vector source whose
+  tiles MapLibre asks for by a URL that `TerritoryCalls` answers from the core, on no network.
+  `TerritorySwap` replaces them at each revision without a blank, through `TerritoryLayers`, and
+  `OnlineHold` keeps MapLibre asking for them with no network, through `MapConnection`, and hears a
+  network return, on which `FailedStreets` has the street tiles that failed asked for again, and for
+  a minute those that still fail, through `StreetsLayers`, since MapLibre does not ask for a failed
+  tile again while it stays in view. The three name no MapLibre type, and `MapLibreTerritories`,
+  `MapLibreConnection` and `MapLibreStreets` are their MapLibre halves. The street tiles come from
+  OpenFreeMap through an OkHttp client whose `wartui-map` log line names each request's kind and
+  host, never its tile), `ui/settings` the Settings tab (the
   phone's settings, the way to the device settings page, the map page, the API keys, the excluded SSIDs and the
   licenses: `res/raw/licenses.txt`, kept by hand, then the Rust crates' notices the AAR carries as
   an asset (`crates/wartui-ffi/package/licenses.sh`), in a lazy list),

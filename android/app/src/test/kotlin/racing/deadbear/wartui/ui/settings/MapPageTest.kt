@@ -134,30 +134,6 @@ class MapPageTest {
     }
 
     @Test
-    fun `territory map line shows the refused line over the core line when a view is past the cell cap`() {
-        val tooMany = TextLine("too many WDGWars territories in view: zoom in", Tone.HINT)
-        listOf(
-            territoryModel(TerritoryState.NEEDS_KEY, line = needsKey),
-            territoryModel(TerritoryState.FETCHING, line = fetching),
-            territoryModel(TerritoryState.READY, told = failed),
-            territoryModel(TerritoryState.ZOOMED_OUT, line = zoomIn),
-            territoryModel(TerritoryState.PARTLY_MISSING, line = partMissing),
-        ).forEach { model ->
-            val lines = territoryLines(model, refused = tooMany)
-            assertEquals(tooMany, lines.mapLine, "${model.state}")
-            // The page and the sheet keep the core's own lines.
-            assertEquals(territoryLines(model).lines, lines.lines, "${model.state}")
-        }
-    }
-
-    @Test
-    fun `territory map line shows no refused line when the overlay is off`() {
-        val tooMany = TextLine("too many WDGWars territories in view: zoom in", Tone.HINT)
-
-        assertEquals(NoTerritory, territoryLines(territoryModel(TerritoryState.OFF), refused = tooMany))
-    }
-
-    @Test
     fun `territory lines show no line when ready`() {
         val lines = territoryLines(territoryModel(TerritoryState.READY))
 

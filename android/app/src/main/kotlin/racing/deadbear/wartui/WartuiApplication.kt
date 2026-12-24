@@ -105,6 +105,7 @@ import racing.deadbear.wartui.source.WifiPump
 import racing.deadbear.wartui.source.WifiSink
 import racing.deadbear.wartui.ui.map.MAP_LOG_TAG
 import racing.deadbear.wartui.ui.map.MapLibreSetup
+import racing.deadbear.wartui.ui.map.TerritoryTileReader
 import java.io.File
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -281,6 +282,8 @@ class WartuiApplication : Application() {
                     },
                 io = Dispatchers.IO,
             )
+        // Asked for at each tile: the core starts once the settings open, on a thread of its own.
+        MapLibreSetup.territories = TerritoryTileReader { z, x, y -> openCore()?.territoryTile(z, x, y) }
         // Before the core starts, so the gate's first reading of the port comes before any link.
         usbHost = AndroidUsbHost(this, LogcatLog())
         usb = PlatformUsbGate(usbHost, BindingPortsSink(usbPorts), prompts, ::linkIsUsb, scope)
@@ -342,10 +345,10 @@ class WartuiApplication : Application() {
     }
 
     /** Whether the app core's link is over USB, up or down. Not while no core runs. */
-    private fun linkIsUsb(): Boolean {
-        val open = settings.state.value as? SettingsGateState.Open ?: return false
-        return open.core.models.value.link.kind == LinkOver.USB
-    }
+    private fun linkIsUsb(): Boolean = openCore()?.let { it.models.value.link.kind == LinkOver.USB } ?: false
+
+    /** The app core, null while none runs. */
+    private fun openCore(): AppCore? = (settings.state.value as? SettingsGateState.Open)?.core
 
     private fun startCore(
         scope: CoroutineScope,

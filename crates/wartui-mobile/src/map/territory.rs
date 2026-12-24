@@ -42,22 +42,19 @@
 //! fetched for a view that would not be drawn.
 //!
 //! **A cell is merged into a row run only where it cannot be told apart.** The overlay shows where
-//! to drive to take one cell, so from [`MERGE_ZOOM`] in every record is one cell. Between
-//! [`DRAW_ZOOM`] and [`MERGE_ZOOM`] adjacent cells of one gang are read as one run: there a cell's
-//! outline reads as noise, and runs about halve the polygons the map parses. Both are published in
-//! [`TerritoryModel`], so Android and iOS draw the same bands. `docs/territory-findings.md` §
-//! "The overlay on a phone" holds the bench behind each boundary.
+//! to drive to take one cell, so from [`MERGE_ZOOM`] in every cell is drawn alone. Between
+//! [`DRAW_ZOOM`] and [`MERGE_ZOOM`] adjacent cells of one gang may be drawn as one run: there a
+//! cell's outline reads as noise, and runs about halve the polygons the map parses. A map tile is
+//! drawn across a whole zoom, so one is merged only when all of that zoom is below [`MERGE_ZOOM`].
+//! `docs/territory-findings.md` § "The overlay on a phone" holds the bench behind each boundary.
 //!
-//! **A front end reads the cells for its view itself** ([`read_view`], outside the task), as
-//! GeoJSON text the core builds ([`geojson`]), so Android and iOS draw from one builder and the
-//! binding carries one string. The answer carries the revision read before it: a commit between
-//! the two can only make the tag older than the data, which costs one more read when the newer
-//! revision arrives, never a stale draw left standing. A read begun while the model shows the
-//! overlay off answers [`TerritoryCells::Off`], not an empty view: the phone may read before the
-//! task publishes the overlay turned on, and with every tile fresh no commit would move the
-//! revision to prompt a second read. So a front end reads again when the revision moves past the
-//! tag, or when the state leaves `Off`. Past [`CELL_CAP`] the answer is a refusal, never a part of
-//! the view, and carries its line, so Android and iOS word it alike.
+//! **A front end's map asks for the overlay itself, tile by tile** ([`tile`], outside the task), as
+//! vector tiles the core encodes, so Android and iOS draw the same shapes and a view costs only the
+//! tiles it shows. The zooms are published in [`TerritoryModel`], so both ask for the same ones. A
+//! tile carries no revision: the map asks again when the model's revision moves. A read begun while
+//! the model shows the overlay off gives an empty tile, and the phone may ask before the task
+//! publishes the overlay turned on, so the map asks again when the state leaves `Off` too: with
+//! every tile fresh, no commit would move the revision.
 //!
 //! **The tapped cell is found by arithmetic on the point and one key read** ([`pick`], on the job
 //! channel), not from what is drawn. Each tap takes the next pick number, so only the latest read
@@ -95,10 +92,10 @@
 //! fetch: the cells and the oldest tile's age.
 //!
 //! **The camera's bounds and a keep's center never reach a log.** They say where the operator is.
-//! [`MapCamera`]'s `Debug` prints the zoom alone, [`MapBounds`]' and [`MapPoint`]'s print nothing
-//! of where they are, an [`Ask`], a [`KeepAsk`], a waiting keep and a [`Pick`] have no `Debug`, and
-//! the jobs and the view's read log only counts, bytes, durations and the band, so a phone bench
-//! reads them at `debug`. A view's fetch also names its plan's [`Cause`] and the time from the
+//! [`MapCamera`]'s `Debug` prints the zoom alone, [`MapPoint`]'s prints nothing of where it is, an
+//! [`Ask`], a [`KeepAsk`], a waiting keep and a [`Pick`] have no `Debug`, and the jobs and the
+//! tiles' reads log only counts, bytes, durations and a tile's zoom, so a phone bench reads them at
+//! `debug`. A view's fetch also names its plan's [`Cause`] and the time from the
 //! camera's rest, or from the plan for a replan, to the commit.
 
 use std::fmt;
@@ -116,7 +113,7 @@ use wartui_app::territory::{
     Client, FetchError, KeepPlan, MIN_ZOOM, Step, due as tile_due, fetch_next, stored_in,
 };
 use wartui_core::feed::FeedLoss;
-use wartui_core::territory::{Bounds, CellsIn, Held, Reader, Region, Tile, ViewIn};
+use wartui_core::territory::{Bounds, Held, Reader, Region, Tile};
 
 #[cfg(test)]
 use super::locate::KEEP_LOCATE_FOR;
@@ -125,7 +122,9 @@ use crate::model::{TextLine, Tone};
 use crate::settings::{Distance, Units};
 use crate::wording::map as words;
 
-mod geojson;
+pub(crate) mod tile;
+
+pub use tile::{CELLS_LAYER, COLOR_PROPERTY, GRID_LAYER};
 
 /// How long the camera rests before a plan.
 pub const SETTLE: Duration = Duration::from_secs(1);
@@ -141,79 +140,30 @@ pub use wartui_app::territory::{FAILED_HOLD, REPLAN_EVERY};
 /// a phone".
 pub const DRAW_ZOOM: f64 = MIN_ZOOM;
 
-/// The zoom from which every cell is read alone. Below it, down to [`DRAW_ZOOM`], adjacent cells
-/// of one gang in one row are read as one run: there the grid and a cell's outline read as noise,
+/// The zoom from which every cell is drawn alone. A tile drawn only below it holds adjacent cells of
+/// one gang in one row as one run, and no grid: there the grid and a cell's outline read as noise,
 /// and runs about halve the polygons the map parses. See `docs/territory-findings.md` § "The
 /// overlay on a phone".
 pub const MERGE_ZOOM: f64 = 7.5;
+
+/// The last zoom the overlay's tiles come in; the first is [`DRAW_ZOOM`]. Past it the map draws
+/// these larger. At it a coordinate rounds by about a quarter of a dp as drawn at zoom 16, and a
+/// closer zoom would only add tiles that each hold a cell or two.
+pub const TILE_MAX_ZOOM: u8 = 14;
 
 /// The zoom from which a tap selects a cell. Below it a tap does nothing: the operator cannot aim
 /// at one cell there. At it a cell is about 15 dp, and aimed taps landed at least 9 of 10 on each
 /// phone and tablet tried. See `docs/territory-findings.md` § "The overlay on a phone".
 pub const TAP_ZOOM: f64 = 9.0;
 
-/// The most cells one view's read returns. Past it the read refuses with
-/// [`TerritoryCells::TooMany`]. It is at least 1.25 times the densest padded view benched at
-/// [`DRAW_ZOOM`], rounded up for room as the data grows. See `docs/territory-findings.md` § "The
-/// overlay on a phone".
-pub const CELL_CAP: usize = 60_000;
-
-/// What the overlay draws at a zoom.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TerritoryBand {
-    /// Below [`DRAW_ZOOM`], or a zoom that is not finite: nothing is asked, read or drawn.
-    Hidden,
-    /// From [`DRAW_ZOOM`] to below [`MERGE_ZOOM`]: cells are read as row runs.
-    Merged,
-    /// [`MERGE_ZOOM`] or closer: every run is one cell.
-    Cells,
-}
-
-/// The band `zoom` falls in.
-#[must_use]
-pub fn band(zoom: f64) -> TerritoryBand {
-    band_between(zoom, DRAW_ZOOM, MERGE_ZOOM)
-}
-
-/// The band `zoom` falls in, between a draw boundary `draw` and a merge boundary `merge`.
-fn band_between(zoom: f64, draw: f64, merge: f64) -> TerritoryBand {
-    if !zoom.is_finite() || zoom < draw {
-        TerritoryBand::Hidden
-    } else if zoom < merge {
-        TerritoryBand::Merged
-    } else {
-        TerritoryBand::Cells
-    }
-}
-
-/// Whether a tap at `zoom` selects a cell, given a tap boundary `tap`.
-fn taps_at(zoom: f64, tap: f64) -> bool {
-    zoom.is_finite() && zoom >= tap
+/// Whether `zoom` is at `boundary` or closer. A zoom that is not finite is at none.
+fn reaches(zoom: f64, boundary: f64) -> bool {
+    zoom.is_finite() && zoom >= boundary
 }
 
 /// `here`, when a keep of `meters` can be planned around it.
 fn placed(here: Option<(f64, f64)>, meters: f64) -> Option<(f64, f64)> {
     here.filter(|&(lat, lon)| KeepPlan::new(lat, lon, meters).is_some())
-}
-
-/// A map view's box, in degrees. Its `Debug` prints none of its edges: they say where the operator
-/// looks.
-#[derive(Clone, Copy, PartialEq)]
-pub struct MapBounds {
-    /// The south edge.
-    pub south: f64,
-    /// The west edge: east of `east` when the view crosses the antimeridian.
-    pub west: f64,
-    /// The north edge.
-    pub north: f64,
-    /// The east edge.
-    pub east: f64,
-}
-
-impl fmt::Debug for MapBounds {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("MapBounds").finish_non_exhaustive()
-    }
 }
 
 /// A point on the map, in degrees. Its `Debug` prints neither coordinate.
@@ -229,83 +179,6 @@ impl fmt::Debug for MapPoint {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MapPoint").finish_non_exhaustive()
     }
-}
-
-/// What a view's read of the stored territories found. Read again when the model's revision moves
-/// past the tag, or when its territory state leaves [`TerritoryState::Off`].
-#[derive(Debug, Clone, PartialEq)]
-pub enum TerritoryCells {
-    /// The cells and stored tiles in view.
-    View(TerritoryView),
-    /// The overlay was off when the read began: draw none, and read again once the model's
-    /// territory state leaves [`TerritoryState::Off`].
-    Off,
-    /// More than [`CELL_CAP`] cells meet the view: draw none, and show `line` in the map's
-    /// territory line while the view stands.
-    TooMany {
-        /// The revision the read was made at.
-        revision: u64,
-        /// The refusal worded: zoom in.
-        line: TextLine,
-    },
-}
-
-/// The cells and stored tiles in a view, read at one revision.
-#[derive(Debug, Clone, PartialEq)]
-pub struct TerritoryView {
-    /// The model's revision when the read began. The data may be newer, never older.
-    pub revision: u64,
-    /// The band the zoom falls in.
-    pub band: TerritoryBand,
-    /// A cell's size, or `None` when nothing is stored.
-    pub step: Option<GridStep>,
-    /// The held cells as a GeoJSON FeatureCollection: one Polygon per run, south to north, then
-    /// west to east, its gang's color in `color` as `#rrggbb`. Exactly
-    /// `{"type":"FeatureCollection","features":[]}` when no cell is held.
-    pub geojson: String,
-    /// How many runs `geojson` holds.
-    pub runs: u32,
-    /// How many cells the runs hold.
-    pub cells: u64,
-    /// The stored tiles that meet the view. A part of the view with none has no data, which is not
-    /// the same as unheld.
-    pub tiles: Vec<StoredTile>,
-}
-
-impl TerritoryView {
-    /// A view with nothing in it, at `revision` and in `band`.
-    #[must_use]
-    pub fn empty(revision: u64, band: TerritoryBand) -> Self {
-        Self {
-            revision,
-            band,
-            step: None,
-            geojson: geojson::EMPTY.to_owned(),
-            runs: 0,
-            cells: 0,
-            tiles: Vec::new(),
-        }
-    }
-}
-
-/// A cell's height and width, in degrees.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct GridStep {
-    /// Its height.
-    pub lat: f64,
-    /// Its width.
-    pub lng: f64,
-}
-
-/// A stored 1° tile.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct StoredTile {
-    /// Its south edge, in whole degrees.
-    pub south: i32,
-    /// Its west edge, in whole degrees.
-    pub west: i32,
-    /// When it was fetched, in Unix seconds.
-    pub fetched_at: i64,
 }
 
 /// The cell the operator tapped, and the gang that holds it.
@@ -427,10 +300,13 @@ pub struct TerritoryModel {
     pub state: TerritoryState,
     /// How old the oldest stored tile in view is: a hint, a warning once past the setting.
     pub age: Option<TextLine>,
-    /// The lowest zoom the overlay asks, reads and draws at: [`DRAW_ZOOM`].
+    /// The lowest zoom the overlay asks, reads and draws at, and its first tile zoom:
+    /// [`DRAW_ZOOM`].
     pub draw_zoom: f64,
-    /// The zoom from which every cell is read alone: [`MERGE_ZOOM`].
+    /// The zoom from which every cell is drawn alone: [`MERGE_ZOOM`].
     pub merge_zoom: f64,
+    /// The overlay's last tile zoom: [`TILE_MAX_ZOOM`].
+    pub tile_max_zoom: u8,
     /// The zoom from which a tap selects a cell: [`TAP_ZOOM`].
     pub tap_zoom: f64,
     /// Moves on each commit to the stored territories, and only then.
@@ -742,7 +618,7 @@ impl Overlay {
     /// read in flight.
     pub(crate) fn camera(&mut self, camera: MapCamera, now: Instant) {
         self.camera = Some(camera);
-        if band(camera.zoom) == TerritoryBand::Hidden {
+        if !reaches(camera.zoom, DRAW_ZOOM) {
             self.deselect();
         }
         self.plan_at = self.asks().then(|| (now + SETTLE).max(self.after_hold(now)));
@@ -829,10 +705,10 @@ impl Overlay {
             return None;
         }
         let zoom = self.camera?.zoom;
-        if !taps_at(zoom, DRAW_ZOOM) {
+        if !reaches(zoom, DRAW_ZOOM) {
             return None;
         }
-        if !taps_at(zoom, TAP_ZOOM)
+        if !reaches(zoom, TAP_ZOOM)
             || self.selected.as_ref().is_some_and(|held| held.contains(lat, lon))
         {
             self.deselect();
@@ -1207,6 +1083,7 @@ impl Overlay {
             age,
             draw_zoom: DRAW_ZOOM,
             merge_zoom: MERGE_ZOOM,
+            tile_max_zoom: TILE_MAX_ZOOM,
             tap_zoom: TAP_ZOOM,
             revision: self.revision,
             line: line.map(|(text, tone)| TextLine::new(text, tone)),
@@ -1278,7 +1155,7 @@ impl Overlay {
     /// The camera's view and zoom, when it is at [`DRAW_ZOOM`] or closer and its bounds are a box.
     fn view(&self) -> Option<(Bounds, f64)> {
         let camera = self.camera?;
-        if band(camera.zoom) == TerritoryBand::Hidden {
+        if !reaches(camera.zoom, DRAW_ZOOM) {
             return None;
         }
         let view = Bounds::from_degrees(camera.south, camera.west, camera.north, camera.east)?;
@@ -1417,100 +1294,6 @@ pub(crate) fn pick(path: &Path, lat: f64, lon: f64) -> Option<Held> {
     }
 }
 
-/// The cells and stored tiles in `view` from the territories at `path`, tagged `revision` and
-/// `band`, at most `cap` cells, merged into runs with `merge`. Blocking. A missing file, or one no
-/// import has filled, gives an empty view with no step; a read that fails is logged, without the
-/// view, and gives an empty view. Each read logs its time and counts at `debug`.
-pub(crate) fn read_view(
-    path: &Path,
-    view: Bounds,
-    cap: usize,
-    merge: bool,
-    revision: u64,
-    band: TerritoryBand,
-) -> TerritoryCells {
-    let began = std::time::Instant::now();
-    let read_ms = || millis(began.elapsed());
-    let empty = TerritoryCells::View(TerritoryView::empty(revision, band));
-    let nothing = || {
-        tracing::debug!(
-            read_ms = read_ms(),
-            "read no WDGWars territory cells in view: none stored"
-        );
-    };
-    if !path.exists() {
-        nothing();
-        return empty;
-    }
-    let read = match Reader::open(path).and_then(|reader| reader.view_in(view, cap, merge)) {
-        Ok(read) => read,
-        Err(error) => {
-            tracing::warn!(%error, "reading the WDGWars territory cells in view");
-            return empty;
-        }
-    };
-    let ViewIn { cells, tiles } = read;
-    let view = match cells {
-        CellsIn::NoData => {
-            nothing();
-            return empty;
-        }
-        CellsIn::OverCap => {
-            tracing::debug!(
-                read_ms = read_ms(),
-                ?band,
-                merge,
-                cap,
-                "read WDGWars territory cells in view: past the cap"
-            );
-            return too_many(revision);
-        }
-        CellsIn::View(view) => view,
-    };
-    let read_ms = read_ms();
-    let built = std::time::Instant::now();
-    let geojson = geojson::collection(&view);
-    let geojson_ms = millis(built.elapsed());
-    // At most `cap` runs, far inside a `u32`.
-    let runs = u32::try_from(view.runs.len()).unwrap_or(u32::MAX);
-    let cells = view.runs.iter().map(|run| u64::from(run.cells)).sum::<u64>();
-    let tiles: Vec<StoredTile> = tiles
-        .iter()
-        .map(|tile| StoredTile {
-            south: i32::from(tile.lat),
-            west: i32::from(tile.lng),
-            fetched_at: tile.fetched_at,
-        })
-        .collect();
-    let step =
-        GridStep { lat: degrees(i64::from(view.lat_step)), lng: degrees(i64::from(view.lng_step)) };
-    tracing::debug!(
-        read_ms,
-        geojson_ms,
-        geojson_bytes = geojson.len(),
-        ?band,
-        merge,
-        runs,
-        cells,
-        tiles = tiles.len(),
-        "read WDGWars territory cells in view"
-    );
-    TerritoryCells::View(TerritoryView {
-        revision,
-        band,
-        step: Some(step),
-        geojson,
-        runs,
-        cells,
-        tiles,
-    })
-}
-
-/// The refusal of a view past the cap, read at `revision`.
-fn too_many(revision: u64) -> TerritoryCells {
-    TerritoryCells::TooMany { revision, line: TextLine::new(words::TERRITORY_TOO_MANY, Tone::Hint) }
-}
-
 /// What `stored`, read for `view`, comes to.
 fn summary(view: Bounds, stored: &[Tile]) -> ViewSummary {
     let tiles: u32 = Region::covering(view).iter().map(|region| region.tiles()).sum();
@@ -1521,7 +1304,6 @@ fn summary(view: Bounds, stored: &[Tile]) -> ViewSummary {
 #[cfg(test)]
 mod tests {
     use wartui_app::upload::SiteError;
-    use wartui_core::territory::Territories;
 
     use super::*;
     use crate::settings::Temperature;
@@ -1686,46 +1468,16 @@ mod tests {
     }
 
     #[test]
-    fn territory_band_reads_each_side_of_each_boundary_when_boundaries_differ() {
-        let cases = [
-            (5.99, TerritoryBand::Hidden),
-            (6.0, TerritoryBand::Merged),
-            (7.99, TerritoryBand::Merged),
-            (8.0, TerritoryBand::Cells),
-            (20.0, TerritoryBand::Cells),
-        ];
-        for (zoom, expected) in cases {
-            assert_eq!(band_between(zoom, 6.0, 8.0), expected, "{zoom}");
-        }
-    }
-
-    #[test]
-    fn territory_band_reads_hidden_when_zoom_is_not_finite() {
-        for zoom in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            assert_eq!(band(zoom), TerritoryBand::Hidden, "{zoom}");
-            assert_eq!(band_between(zoom, 6.0, 8.0), TerritoryBand::Hidden, "{zoom}");
-        }
-    }
-
-    #[test]
-    fn territory_band_reads_each_band_when_zoom_crosses_published_boundaries() {
+    fn territory_zoom_boundaries_hold_their_order_when_published() {
         // The site sends no cells below `MIN_ZOOM`, and merging starts no sooner than drawing.
         const { assert!(DRAW_ZOOM >= MIN_ZOOM) };
         const { assert!(MERGE_ZOOM >= DRAW_ZOOM) };
-        // A tap selects only a cell that is drawn.
+        // A tap selects only a cell that is drawn, where every cell is drawn alone.
         const { assert!(TAP_ZOOM >= DRAW_ZOOM) };
-        // A tap selects one cell, so it acts only where every cell is drawn alone.
         const { assert!(TAP_ZOOM >= MERGE_ZOOM) };
-        let cases = [
-            (5.99, TerritoryBand::Hidden),
-            (6.0, TerritoryBand::Merged),
-            (7.49, TerritoryBand::Merged),
-            (7.5, TerritoryBand::Cells),
-            (20.0, TerritoryBand::Cells),
-        ];
-        for (zoom, expected) in cases {
-            assert_eq!(band(zoom), expected, "{zoom}");
-        }
+        // The first tile zoom is a whole one, and the tiles the map enlarges hold single cells.
+        const { assert!(DRAW_ZOOM == DRAW_ZOOM as u8 as f64) };
+        const { assert!(TILE_MAX_ZOOM as f64 >= MERGE_ZOOM) };
     }
 
     #[test]
@@ -1747,10 +1499,12 @@ mod tests {
     }
 
     #[test]
-    fn territory_cell_cap_holds_benched_value() {
-        // `docs/territory-findings.md` § "The overlay on a phone": at least 1.25 times the densest
-        // padded view benched at zoom 6, 40,556 cells.
-        assert_eq!(CELL_CAP, 60_000);
+    fn territory_tile_max_zoom_holds_chosen_value() {
+        // A tile is 512 dp wide at its own zoom and 4,096 units: at zoom 16 half a unit, the most
+        // a coordinate rounds by, is a quarter of a dp.
+        assert_eq!(TILE_MAX_ZOOM, 14);
+        let dp_a_unit = 512.0 / 4096.0 * f64::from(1 << (16 - TILE_MAX_ZOOM));
+        assert_eq!(dp_a_unit / 2.0, 0.25);
     }
 
     #[test]
@@ -1760,20 +1514,22 @@ mod tests {
     }
 
     #[test]
-    fn territory_taps_at_reads_false_when_zoom_is_below_tap_boundary() {
+    fn territory_reaches_reads_false_when_zoom_is_below_boundary() {
         let cases = [(7.99, false), (8.0, true), (12.0, true)];
         for (zoom, expected) in cases {
-            assert_eq!(taps_at(zoom, 8.0), expected, "{zoom}");
+            assert_eq!(reaches(zoom, 8.0), expected, "{zoom}");
         }
         for zoom in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            assert!(!taps_at(zoom, 8.0), "{zoom}");
+            assert!(!reaches(zoom, 8.0), "{zoom}");
         }
     }
 
     #[test]
-    fn territory_taps_at_reads_true_from_published_tap_zoom() {
-        assert!(!taps_at(8.99, TAP_ZOOM));
-        assert!(taps_at(9.0, TAP_ZOOM));
+    fn territory_reaches_reads_true_when_zoom_is_at_published_boundary() {
+        assert!(!reaches(8.99, TAP_ZOOM));
+        assert!(reaches(9.0, TAP_ZOOM));
+        assert!(!reaches(5.99, DRAW_ZOOM));
+        assert!(reaches(6.0, DRAW_ZOOM));
     }
 
     #[test]
@@ -1918,257 +1674,6 @@ mod tests {
         assert_eq!((center.lat, center.lon), (0.51, 0.51));
         assert!(overlay.picked(center, None).is_none());
         assert_eq!(overlay.model(now, 0, METRIC).selected, None, "the commit dropped the cell");
-    }
-
-    /// A file at `path` holding two rows of three cells of one gang near 0° N 0° E.
-    fn six_cells(path: &Path) {
-        use wartui_core::territory::{Cell, Color, Gang, Grid};
-
-        let mut territories = Territories::open(path).expect("the cache opens");
-        let region = Region::new(0, 0, 1, 1).expect("a region");
-        let mut import = territories.import(region).expect("an import");
-        let color = Color::from_hex("#123456").expect("a color");
-        let gang = Gang { id: 7, name: "Synthetic Gang".to_owned(), color, logo: None };
-        import.gang(&gang).expect("a gang");
-        for row in 0..2 {
-            for col in 0..3 {
-                let (lat, lng) = (500_000 + row * 20_000, 500_000 + col * 20_000);
-                let cell =
-                    Cell { lat, lng, gang: 7, count: 1, users: 1, user_id: 2, relay: 0, towers: 0 };
-                assert!(import.cell(&cell).expect("a cell"));
-            }
-        }
-        let grid = Grid {
-            through: "2026-01-01 00:00:00".to_owned(),
-            fetched_at: 1_767_225_600,
-            lat_step: 20_000,
-            lng_step: 20_000,
-        };
-        import.finish(&grid).expect("the import commits");
-    }
-
-    #[test]
-    fn territory_read_view_refuses_when_cells_pass_the_cap() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let path = dir.path().join("territories.db");
-        six_cells(&path);
-        let view = Bounds::from_degrees(0.2, 0.2, 0.8, 0.8).expect("a box");
-
-        let refused = read_view(&path, view, 5, false, 3, TerritoryBand::Cells);
-        let line = TextLine::new("too many WDGWars territories in view: zoom in", Tone::Hint);
-        assert_eq!(refused, TerritoryCells::TooMany { revision: 3, line });
-        let TerritoryCells::View(read) = read_view(&path, view, 6, false, 3, TerritoryBand::Cells)
-        else {
-            panic!("a view at the cap");
-        };
-        assert_eq!((read.runs, read.cells), (6, 6));
-        assert_eq!(read.step, Some(GridStep { lat: 0.02, lng: 0.02 }));
-        assert_eq!(read.tiles, [StoredTile { south: 0, west: 0, fetched_at: 1_767_225_600 }]);
-        let TerritoryCells::View(merged) =
-            read_view(&path, view, 6, true, 3, TerritoryBand::Merged)
-        else {
-            panic!("a view at the cap");
-        };
-        assert_eq!((merged.runs, merged.cells), (2, 6));
-        assert_eq!(
-            polygons(&merged.geojson),
-            [
-                (vec![(0.5, 0.5), (0.56, 0.5), (0.56, 0.52), (0.5, 0.52), (0.5, 0.5)], "#123456"),
-                (
-                    vec![(0.5, 0.52), (0.56, 0.52), (0.56, 0.54), (0.5, 0.54), (0.5, 0.52)],
-                    "#123456"
-                ),
-            ]
-            .map(|(ring, color)| (ring, color.to_owned()))
-        );
-    }
-
-    #[test]
-    fn territory_read_view_reads_empty_without_step_when_file_is_missing() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let view = Bounds::from_degrees(0.2, 0.2, 0.8, 0.8).expect("a box");
-        let read = read_view(&dir.path().join("none.db"), view, 5, false, 2, TerritoryBand::Cells);
-        assert_eq!(read, TerritoryCells::View(TerritoryView::empty(2, TerritoryBand::Cells)));
-    }
-
-    #[test]
-    fn territory_view_holds_empty_collection_when_empty() {
-        // The text a front end compares against to draw nothing.
-        let view = TerritoryView::empty(0, TerritoryBand::Cells);
-        assert_eq!(view.geojson, r#"{"type":"FeatureCollection","features":[]}"#);
-        assert_eq!((view.runs, view.cells), (0, 0));
-    }
-
-    /// The step every synthetic file holds: 0.02°.
-    const STEP: i32 = 20_000;
-
-    /// A file at `path` whose `region` holds `cells`, each `(lat, lng, gang)` in micro-degrees, of
-    /// gangs `(id, 0xRRGGBB)`, on a 0.02° grid.
-    fn holding(path: &Path, region: Region, gangs: &[(u32, u32)], cells: &[(i32, i32, u32)]) {
-        use wartui_core::territory::{Cell, Color, Gang, Grid};
-
-        let mut territories = Territories::open(path).expect("the cache opens");
-        let mut import = territories.import(region).expect("an import");
-        for &(id, rgb) in gangs {
-            let color = Color::from_hex(&format!("#{rgb:06x}")).expect("a color");
-            let gang = Gang { id, name: format!("Synthetic Gang {id}"), color, logo: None };
-            import.gang(&gang).expect("a gang");
-        }
-        for &(lat, lng, gang) in cells {
-            let cell = Cell { lat, lng, gang, count: 1, users: 1, user_id: 2, relay: 0, towers: 0 };
-            assert!(import.cell(&cell).expect("a cell"));
-        }
-        let grid = Grid {
-            through: "2026-01-01 00:00:00".to_owned(),
-            fetched_at: 1_767_225_600,
-            lat_step: STEP,
-            lng_step: STEP,
-        };
-        import.finish(&grid).expect("the import commits");
-    }
-
-    /// The GeoJSON `read_view` gives for `cells` of `gangs` held in `region`, read over the whole
-    /// region with merging on.
-    fn text_of(region: Region, gangs: &[(u32, u32)], cells: &[(i32, i32, u32)]) -> String {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let path = dir.path().join("territories.db");
-        holding(&path, region, gangs, cells);
-        let view = Bounds::from_degrees(-2.0, -2.0, 2.0, 2.0).expect("a box");
-        match read_view(&path, view, CELL_CAP, true, 0, TerritoryBand::Merged) {
-            TerritoryCells::View(view) => view.geojson,
-            other => panic!("a view, not {other:?}"),
-        }
-    }
-
-    /// `text`'s polygons, each its ring as `(lon, lat)` and its color, parsed as JSON.
-    fn polygons(text: &str) -> Vec<(Vec<(f64, f64)>, String)> {
-        let json: serde_json::Value = serde_json::from_str(text).expect("valid JSON");
-        assert_eq!(json["type"], "FeatureCollection");
-        let features = json["features"].as_array().expect("features");
-        features
-            .iter()
-            .map(|feature| {
-                assert_eq!(feature["type"], "Feature");
-                assert_eq!(feature["geometry"]["type"], "Polygon");
-                let rings = feature["geometry"]["coordinates"].as_array().expect("rings");
-                assert_eq!(rings.len(), 1, "one ring");
-                let ring = rings[0]
-                    .as_array()
-                    .expect("a ring")
-                    .iter()
-                    .map(|at| {
-                        let lon = at[0].as_f64().expect("a longitude");
-                        let lat = at[1].as_f64().expect("a latitude");
-                        (lon, lat)
-                    })
-                    .collect();
-                let color = feature["properties"]["color"].as_str().expect("a color").to_owned();
-                (ring, color)
-            })
-            .collect()
-    }
-
-    /// One feature's text: a ring from `[w,s]` round to it, in `color`.
-    fn feature(w: &str, s: &str, e: &str, n: &str, color: &str) -> String {
-        format!(
-            r#"{{"type":"Feature","geometry":{{"type":"Polygon","coordinates":[[[{w},{s}],[{e},{s}],[{e},{n}],[{w},{n}],[{w},{s}]]]}},"properties":{{"color":"{color}"}}}}"#
-        )
-    }
-
-    /// `features` as a collection's text.
-    fn collection_of(features: &[String]) -> String {
-        format!(r#"{{"type":"FeatureCollection","features":[{}]}}"#, features.join(","))
-    }
-
-    #[test]
-    fn territory_read_view_writes_one_polygon_when_one_cell_is_held() {
-        let text = text_of(home(), &[(7, 0x12_3456)], &[(500_000, 500_000, 7)]);
-        let expected = feature("0.5", "0.5", "0.52", "0.52", "#123456");
-        assert_eq!(text, collection_of(&[expected]));
-    }
-
-    #[test]
-    fn territory_read_view_writes_one_polygon_three_steps_wide_when_three_cells_run() {
-        let cells = [(500_000, 500_000, 7), (500_000, 520_000, 7), (500_000, 540_000, 7)];
-        let text = text_of(home(), &[(7, 0x12_3456)], &cells);
-        let expected = feature("0.5", "0.5", "0.56", "0.52", "#123456");
-        assert_eq!(text, collection_of(&[expected]));
-    }
-
-    #[test]
-    fn territory_read_view_writes_a_polygon_per_gang_when_two_gangs_adjoin() {
-        let gangs = [(7, 0x12_3456), (8, 0xab_cdef)];
-        let text = text_of(home(), &gangs, &[(500_000, 500_000, 7), (500_000, 520_000, 8)]);
-        let expected = [
-            feature("0.5", "0.5", "0.52", "0.52", "#123456"),
-            feature("0.52", "0.5", "0.54", "0.52", "#abcdef"),
-        ];
-        assert_eq!(text, collection_of(&expected));
-    }
-
-    #[test]
-    fn territory_read_view_writes_signs_when_cell_is_south_and_west() {
-        let region = Region::new(-1, -2, 0, -1).expect("a region");
-        let text = text_of(region, &[(7, 0x12_3456)], &[(-500_000, -1_520_000, 7)]);
-        let expected = feature("-1.52", "-0.5", "-1.5", "-0.48", "#123456");
-        assert_eq!(text, collection_of(&[expected]));
-    }
-
-    #[test]
-    fn territory_read_view_writes_whole_degrees_without_fraction_when_edges_land_on_them() {
-        let region = Region::new(0, 1, 1, 2).expect("a region");
-        let text = text_of(region, &[(7, 0x12_3456)], &[(980_000, 1_980_000, 7)]);
-        let expected = feature("1.98", "0.98", "2", "1", "#123456");
-        assert_eq!(text, collection_of(&[expected]));
-    }
-
-    #[test]
-    fn territory_read_view_pads_color_when_it_has_leading_zeros() {
-        let text = text_of(home(), &[(7, 0x00_000a)], &[(500_000, 500_000, 7)]);
-        let expected = feature("0.5", "0.5", "0.52", "0.52", "#00000a");
-        assert_eq!(text, collection_of(&[expected]));
-    }
-
-    #[test]
-    fn territory_read_view_writes_edges_matching_cell_layout_when_parsed() {
-        // A run, a lone cell and a cell south-west of 0°: each ring is where `degrees` puts the
-        // cell's corners, as the tapped cell reads them.
-        let cells = [
-            (-20_000, -20_000, 7),
-            (0, 980_000, 8),
-            (400_000, 120_000, 7),
-            (400_000, 140_000, 7),
-            (400_000, 160_000, 7),
-        ];
-        let region = Region::new(-1, -1, 1, 1).expect("a region");
-        let text = text_of(region, &[(7, 0x12_3456), (8, 0x00_00ff)], &cells);
-
-        let corner = |lat: i32, lng: i32, wide: i32| {
-            let (s, w) = (i64::from(lat), i64::from(lng));
-            let (n, e) = (s + i64::from(STEP), w + i64::from(wide * STEP));
-            let at = |lng: i64, lat: i64| (degrees(lng), degrees(lat));
-            vec![at(w, s), at(e, s), at(e, n), at(w, n), at(w, s)]
-        };
-        let expected = [
-            (corner(-20_000, -20_000, 1), "#123456"),
-            (corner(0, 980_000, 1), "#0000ff"),
-            (corner(400_000, 120_000, 3), "#123456"),
-        ];
-        let read = polygons(&text);
-        assert_eq!(read.len(), expected.len());
-        for ((ring, color), (want, want_color)) in read.iter().zip(&expected) {
-            assert_eq!(color, want_color);
-            assert_eq!(ring.len(), want.len());
-            for (&(lon, lat), &(want_lon, want_lat)) in ring.iter().zip(want) {
-                assert!((lon - want_lon).abs() < 1e-9, "{lon} against {want_lon}");
-                assert!((lat - want_lat).abs() < 1e-9, "{lat} against {want_lat}");
-            }
-        }
-    }
-
-    /// The tile at 0° N 0° E.
-    fn home() -> Region {
-        Region::new(0, 0, 1, 1).expect("a region")
     }
 
     /// A synthetic point in open ocean, near 0° N 30° W.
@@ -2659,10 +2164,9 @@ mod tests {
     }
 
     #[test]
-    fn map_bounds_and_point_debug_print_no_coordinate_when_formatted() {
-        let bounds = MapBounds { south: 0.25, west: 0.5, north: 0.75, east: 1.25 };
+    fn map_point_debug_prints_no_coordinate_when_formatted() {
         let point = MapPoint { lat: 0.125, lon: 0.375 };
-        assert_eq!(format!("{bounds:?} {point:?}"), "MapBounds { .. } MapPoint { .. }");
+        assert_eq!(format!("{point:?}"), "MapPoint { .. }");
     }
 
     #[test]

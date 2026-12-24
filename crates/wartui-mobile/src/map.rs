@@ -26,9 +26,9 @@
 //! state, worded, how old the view's data is, and a revision that moves on each commit. It asks
 //! the site only while the map is visible, the overlay on, a key set and the camera close enough;
 //! it waits for the camera to rest, runs one fetch at a time on `app`'s job channel, and holds
-//! automatic requests after a failure or a CANCEL. A front end reads the cells for its view with
-//! [`App::territory_cells`](crate::App::territory_cells), outside the task, so a long read never
-//! holds up an intent. A tap ([`MapIntent::Tap`]) is read on `app`'s job channel, and the model
+//! automatic requests after a failure or a CANCEL. A front end's map draws it from vector tiles it
+//! asks for with [`App::territory_tile`](crate::App::territory_tile), outside the task, so a long
+//! read never holds up an intent. A tap ([`MapIntent::Tap`]) is read on `app`'s job channel, and the model
 //! carries the selected cell, worded. SAVE FOR OFFLINE ([`MapIntent::KeepOffline`]) fetches the
 //! territories around `here` in the same slot, whatever the map shows, and the model carries its
 //! radii, progress, how it ended and what the phone holds. The model wants the phone's location
@@ -63,9 +63,9 @@ pub use streets::{
     StreetsOrder, StreetsPlan,
 };
 pub use territory::{
-    CELL_CAP, DRAW_ZOOM, GridStep, KeepChoice, KeepProgress, KeepRadius, MERGE_ZOOM, MapBounds,
-    MapCamera, MapPoint, RefreshAge, SelectedCell, StoredTile, TAP_ZOOM, TerritoryBand,
-    TerritoryCells, TerritoryModel, TerritoryPrefs, TerritoryState, TerritoryView, band,
+    CELLS_LAYER, COLOR_PROPERTY, DRAW_ZOOM, GRID_LAYER, KeepChoice, KeepProgress, KeepRadius,
+    MERGE_ZOOM, MapCamera, MapPoint, RefreshAge, SelectedCell, TAP_ZOOM, TILE_MAX_ZOOM,
+    TerritoryModel, TerritoryPrefs, TerritoryState,
 };
 
 /// What the Map tab shows.
