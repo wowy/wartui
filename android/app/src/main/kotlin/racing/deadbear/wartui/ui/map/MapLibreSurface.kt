@@ -63,8 +63,8 @@ import kotlin.time.Duration.Companion.seconds
  * their tiles as the view moves, and drops those that leave it, so a camera that moves calls
  * nothing here. [TerritorySwap] replaces them when their revision moves, its wait in [scope], and
  * MapLibre is held online while they are up ([OnlineHold]). Street tiles then fail with no network,
- * and [FailedStreets] has them asked for again as one returns. With the overlay off the style holds
- * no source for the territories, so they take no memory.
+ * and [FailedStreets] has them asked for again as one returns, and for a minute after. With the
+ * overlay off the style holds no source for the territories, so they take no memory.
  *
  * A tap reports its place through [onTap] and nothing more: the core finds the cell under it by
  * arithmetic, so no rendered feature is queried, and a layer's order or start zoom cannot change
@@ -296,7 +296,7 @@ class MapLibreSurface(
     override fun setTerritories(tiles: TerritoryTiles?) {
         if (tiles != null) {
             // Before the source, whose requests MapLibre would otherwise park with no network.
-            MapLibreSetup.holdOnline(this, returned = failedStreets::askAgain)
+            MapLibreSetup.holdOnline(this, returned = failedStreets::returned)
         } else {
             MapLibreSetup.dropOnline(this)
             // Nothing tells this map of a network from here, so what failed is asked for now: with no

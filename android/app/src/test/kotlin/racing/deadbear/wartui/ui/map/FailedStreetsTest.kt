@@ -19,7 +19,9 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.verifyNoMoreInteractions
 import org.mockito.kotlin.whenever
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @ExtendWith(MockitoExtension::class)
@@ -39,7 +41,7 @@ class FailedStreetsTest {
         whenever(layers.all()).thenReturn(listOf(roads, unseen, names))
         val streets = streets()
         streets.failed()
-        streets.askAgain()
+        streets.returned()
         verifyHidden()
         clearInvocations(layers)
         return streets
@@ -58,9 +60,34 @@ class FailedStreetsTest {
 
     private fun verifyStillHidden() = verify(layers, never()).startAt(any(), any())
 
-    private fun TestScope.passBound() {
-        advanceTimeBy(FailedStreets.HIDDEN_WITHIN)
+    private fun TestScope.pass(time: Duration) {
+        advanceTimeBy(time)
         runCurrent()
+    }
+
+    private fun TestScope.passBound() = pass(FailedStreets.HIDDEN_WITHIN)
+
+    /** The network returned with nothing failed. */
+    private fun TestScope.returned(): FailedStreets {
+        val streets = streets()
+        streets.returned()
+        verifyNoInteractions(layers)
+        whenever(layers.all()).thenReturn(listOf(roads, unseen, names))
+        return streets
+    }
+
+    /** Checks that the map is asked [wait] from now and not before, and lets the ask run its course. */
+    private fun TestScope.verifyAskedAfter(
+        streets: FailedStreets,
+        wait: Duration,
+    ) {
+        clearInvocations(layers)
+        pass(wait - 1.milliseconds)
+        verifyNoInteractions(layers)
+        pass(1.milliseconds)
+        verifyHidden()
+        repeat(2) { streets.frame() }
+        clearInvocations(layers)
     }
 
     @Test
@@ -68,7 +95,7 @@ class FailedStreetsTest {
         runTest {
             val streets = streets()
 
-            streets.askAgain()
+            streets.returned()
             streets.frame()
 
             verifyNoInteractions(layers)
@@ -122,7 +149,7 @@ class FailedStreetsTest {
             repeat(2) { streets.frame() }
             clearInvocations(layers)
 
-            streets.askAgain()
+            streets.returned()
 
             verifyNoInteractions(layers)
         }
@@ -134,7 +161,7 @@ class FailedStreetsTest {
             repeat(2) { streets.frame() }
             streets.failed()
 
-            streets.askAgain()
+            streets.returned()
 
             verifyHidden()
         }
@@ -152,11 +179,11 @@ class FailedStreetsTest {
             runCurrent()
 
             verifyRestored()
-            // Hiding at every late frame would keep a slow map blinking: the next return tries again.
+            // Hiding at every late frame would keep a slow map blinking: a delayed ask tries again.
             clearInvocations(layers)
             streets.frame()
             verifyNoInteractions(layers)
-            streets.askAgain()
+            pass(1.seconds)
             verifyHidden()
         }
 
@@ -180,7 +207,7 @@ class FailedStreetsTest {
             val streets = hidden()
             streets.frame()
 
-            streets.askAgain()
+            streets.returned()
             streets.frame()
 
             val order = inOrder(layers)
@@ -201,7 +228,7 @@ class FailedStreetsTest {
             streets.styleGone()
             passBound()
             streets.frame()
-            streets.askAgain()
+            streets.returned()
 
             // The next style's layers start shown and its tiles unasked.
             verifyNoInteractions(layers)
@@ -215,11 +242,184 @@ class FailedStreetsTest {
             val streets = streets()
             streets.failed()
 
-            streets.askAgain()
+            streets.returned()
             streets.frame()
             passBound()
 
             verify(layers).all()
             verifyNoMoreInteractions(layers)
+        }
+
+    @Test
+    fun `failed streets asks a moment after a tile fails when the network had returned before`() =
+        runTest {
+            val streets = returned()
+            // A request from the dead spot, timed out.
+            pass(10.seconds)
+
+            streets.failed()
+
+            verifyAskedAfter(streets, 1.seconds)
+        }
+
+    @Test
+    fun `failed streets waits longer each time when the tiles fail again after an ask`() =
+        runTest {
+            val streets = returned()
+
+            for (wait in listOf(1, 2, 4, 8, 16, 16)) {
+                streets.failed()
+                verifyAskedAfter(streets, wait.seconds)
+            }
+        }
+
+    @Test
+    fun `failed streets asks once when a view's tiles fail together`() =
+        runTest {
+            val streets = returned()
+            repeat(3) { streets.failed() }
+            pass(500.milliseconds)
+            streets.failed()
+
+            verifyAskedAfter(streets, 500.milliseconds)
+            pass(FailedStreets.ASKS_WITHIN)
+
+            verifyNoInteractions(layers)
+        }
+
+    @Test
+    fun `failed streets asks no more when the tiles load after an ask`() =
+        runTest {
+            val streets = returned()
+            streets.failed()
+            verifyAskedAfter(streets, 1.seconds)
+
+            pass(FailedStreets.ASKS_WITHIN)
+            streets.frame()
+
+            verifyNoInteractions(layers)
+        }
+
+    @Test
+    fun `failed streets waits for the next return when a tile fails past the window`() =
+        runTest {
+            val streets = returned()
+            pass(FailedStreets.ASKS_WITHIN)
+
+            streets.failed()
+            pass(FailedStreets.ASKS_WITHIN)
+            streets.frame()
+            verifyNoInteractions(layers)
+
+            streets.returned()
+            verifyHidden()
+        }
+
+    @Test
+    fun `failed streets still asks when the window ends before the delay does`() =
+        runTest {
+            val streets = returned()
+            pass(FailedStreets.ASKS_WITHIN - 500.milliseconds)
+
+            streets.failed()
+
+            verifyAskedAfter(streets, 1.seconds)
+        }
+
+    @Test
+    fun `failed streets starts the delays and the window over when another network returns`() =
+        runTest {
+            val streets = returned()
+            for (wait in listOf(1, 2, 4)) {
+                streets.failed()
+                verifyAskedAfter(streets, wait.seconds)
+            }
+            pass(40.seconds)
+            streets.returned()
+            // Past the first return's window.
+            pass(30.seconds)
+
+            streets.failed()
+
+            verifyAskedAfter(streets, 1.seconds)
+        }
+
+    @Test
+    fun `failed streets asks at once and once when a network returns with an ask waiting`() =
+        runTest {
+            val streets = returned()
+            streets.failed()
+            pass(500.milliseconds)
+
+            streets.returned()
+
+            verifyHidden()
+            repeat(2) { streets.frame() }
+            clearInvocations(layers)
+            pass(FailedStreets.ASKS_WITHIN)
+            verifyNoInteractions(layers)
+        }
+
+    /** A style load and a release both drop the style. */
+    @Test
+    fun `failed streets drops the ask and the window when the style goes with an ask waiting`() =
+        runTest {
+            val streets = streets()
+            streets.returned()
+            streets.failed()
+
+            streets.styleGone()
+            pass(2.seconds)
+            // The next style's own failure, with no return since.
+            streets.failed()
+            pass(FailedStreets.ASKS_WITHIN)
+
+            verifyNoInteractions(layers)
+        }
+
+    @Test
+    fun `failed streets asks at once and keeps the window when the overlay goes off`() =
+        runTest {
+            val streets = returned()
+            streets.failed()
+
+            streets.askAgain()
+
+            verifyHidden()
+            repeat(2) { streets.frame() }
+            streets.failed()
+            verifyAskedAfter(streets, 2.seconds)
+        }
+
+    @Test
+    fun `failed streets asks at once when the overlay goes off with no return before`() =
+        runTest {
+            whenever(layers.all()).thenReturn(listOf(roads, unseen, names))
+            val streets = streets()
+            streets.failed()
+
+            streets.askAgain()
+
+            verifyHidden()
+            repeat(2) { streets.frame() }
+            clearInvocations(layers)
+            streets.failed()
+            pass(FailedStreets.ASKS_WITHIN)
+            verifyNoInteractions(layers)
+        }
+
+    @Test
+    fun `failed streets waits for a frame and not a delay when the map drew none in the bound`() =
+        runTest {
+            val streets = hidden()
+            passBound()
+            clearInvocations(layers)
+
+            streets.failed()
+            pass(FailedStreets.ASKS_WITHIN)
+            verifyNoInteractions(layers)
+
+            streets.frame()
+            verifyHidden()
         }
 }

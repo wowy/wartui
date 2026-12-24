@@ -348,11 +348,12 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   tiles MapLibre asks for by a URL that `TerritoryCalls` answers from the core, on no network.
   `TerritorySwap` replaces them at each revision without a blank, through `TerritoryLayers`, and
   `OnlineHold` keeps MapLibre asking for them with no network, through `MapConnection`, and hears a
-  network return, on which `FailedStreets` has the street tiles that failed asked for again, through
-  `StreetsLayers`, since MapLibre does not ask for a failed tile again while it stays in view. The
-  three name no MapLibre type, and `MapLibreTerritories`, `MapLibreConnection` and `MapLibreStreets`
-  are their MapLibre halves. The street tiles come from OpenFreeMap through an OkHttp client whose `wartui-map` log line names each
-  request's kind and host, never its tile), `ui/settings` the Settings tab (the
+  network return, on which `FailedStreets` has the street tiles that failed asked for again, and for
+  a minute those that still fail, through `StreetsLayers`, since MapLibre does not ask for a failed
+  tile again while it stays in view. The three name no MapLibre type, and `MapLibreTerritories`,
+  `MapLibreConnection` and `MapLibreStreets` are their MapLibre halves. The street tiles come from
+  OpenFreeMap through an OkHttp client whose `wartui-map` log line names each request's kind and
+  host, never its tile), `ui/settings` the Settings tab (the
   phone's settings, the way to the device settings page, the map page, the API keys, the excluded SSIDs and the
   licenses: `res/raw/licenses.txt`, kept by hand, then the Rust crates' notices the AAR carries as
   an asset (`crates/wartui-ffi/package/licenses.sh`), in a lazy list),

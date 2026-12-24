@@ -618,7 +618,8 @@ What the Map tab draws:
 - **With no network**, every territory the phone holds, whatever its age. The map reads them from the
   phone itself. Street tiles the phone has not saved fail meanwhile, and MapLibre, which draws the
   map, does not ask for a failed tile again by itself. So when a network returns, the app has it ask
-  again, and the streets blink as it does.
+  again, and for the next minute again for any that still fail, after 1 s and then less and less
+  often. The streets blink each time.
 - **A tap on a held cell**, from zoom 9 in, outlines it in yellow and shows its gang and AP count
   in a box over the map, under its lines. A second tap on that cell hides them, and so does a tap
   on an unheld cell or where the phone holds no territories. Further out a tap selects nothing,

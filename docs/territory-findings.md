@@ -575,6 +575,10 @@ of them. In the jumps, GeoJSON's worst frame was 202 ms, and the tiles' about 30
   were asked for within 2 s of airplane mode's end, and after a return with the app in the
   background, as it was opened. In a screen recording the streets were gone for one frame, 25 ms,
   and the territories stayed. With no failed tile, a network's return asked for nothing.
+- **One ask at the return is not enough.** With names not resolving for the first 11 s of the
+  returned network, and with connections that hung for the first 12 s, the tiles just asked for
+  failed again. The app asks again after a growing delay for a minute, and the streets then loaded
+  within 1 s and 12 s of the network working. A hung request takes its 10 s to fail first.
 - **A streets download slows vector tiles**, which share MapLibre's limit on requests in flight: at
   zoom 8 one run's median was 320 ms, and the slowest jump took 731 ms. A custom source's times did
   not move.
