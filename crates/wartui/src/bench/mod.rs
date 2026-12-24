@@ -788,7 +788,7 @@ fn mib(bytes: u64) -> f64 {
 
 #[allow(clippy::cast_precision_loss)]
 fn ratio(count: u64, per: f64) -> Option<f64> {
-    (per > 0.0).then(|| count as f64 / per)
+    (per > 0.0).then_some(count as f64 / per)
 }
 
 /// One benchmark's figures, in order, rendered either for a person or for `jq`.
