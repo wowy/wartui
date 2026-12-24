@@ -24,8 +24,11 @@ none of 76.**
   its median when started alone, no frame at all, or under 30% of its beacons. A node is deaf with 5
   or more of its 9 to 12 countable pairs deaf, and healthy with 2 or fewer.
 
-Stock firmware does the same: 12 and 13 of 25 pairs were deaf after two starts together, 1 and 3
-after two alone.
+**These rates are not the shipped ones.** 100 ms apart is a bench setting that makes deaf nodes on
+demand. The shipped P4 powers the nodes 500 ms apart, where #649 measured 3 of 76 pairs deaf (4%).
+
+The bench node build is not the cause. Stock 0.8.6 nodes under the same bench P4 had 12 and 13 of 25
+pairs deaf after two starts together, and 1 and 3 after two alone.
 
 ## Starting together makes whole nodes deaf
 
@@ -77,8 +80,10 @@ I/Q pairs around a mid-scale of 256, nine gain steps to a block: two blocks for 
 
 - **The cure puts it back.** The `0x1a0` entry ended a median of 1 count from healthy after a full
   calibration and 0.5 after the tracking's, against 25 after the controls.
-- **The DC offsets alone are enough on 2.4 GHz.** The tracking does not redo the 2.4 GHz I/Q
-  calibration, and it still cured 12 of 12 deaf pairs there, against 6 of 28 in its control.
+- **The 2.4 GHz I/Q calibration is not needed for the cure.** The tracking does not redo it, and it
+  still cured 12 of 12 deaf pairs there, against 6 of 28 in its control. The same pass also redoes
+  the ADC's DC calibration, writes the gain table and retunes the channel, so the bench does not
+  show that new DC offsets alone would do.
 
 A wrong offset matters most at the highest gain, which weak frames need. That fits a node that still
 decodes strong frames and reports a normal noise floor.
@@ -107,11 +112,16 @@ minutes. They warmed by 16 to 28 °C and leveled off at 53 to 64 °C.
   `phy_param[0x400]` 60 units from the current one opens the gate for the next call. It needs the
   receiver idle, so it goes between dwells.
 
-These offsets were read by disassembly and hold for `esp-wifi-sys-esp32c5` 0.4.0 only. The node
-stayed silent through every treatment (`silence::holds`).
+These offsets were read by disassembly and hold for `esp-wifi-sys-esp32c5` 0.4.0 only.
+
+After every treatment the MAC still matched no address (`silence::holds`), so the node acknowledges
+no frame. That says nothing of the calibration itself: its I/Q step starts a transmit tone
+(`phy_start_tx_tone_step`), as the one at boot does.
 
 ## Not measured
 
+- Whether the calibration's transmit tone reaches the antenna. A node that calibrates during a
+  capture would play it then, and not only at boot.
 - Any other device or room, a drive, or a cold car.
 - Whether a calibration beside 13 running nodes is quite as good as one made with them off.
 - A rule that finds a bad table without knowing the node's healthy one.
