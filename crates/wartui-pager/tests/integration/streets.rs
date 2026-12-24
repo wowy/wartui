@@ -770,6 +770,18 @@ fn tile_path(tile: TileId) -> String {
 }
 
 #[test]
+fn logged_drops_timestamp_when_line_starts_with_one() {
+    let log = logged(|| tracing::info!("two lines\n10.0 20.0 is a place"));
+
+    let lines: Vec<&str> = log.lines().collect();
+    assert_eq!(lines.len(), 2, "{log}");
+    assert!(lines[0].trim_start().starts_with("INFO"), "{log}");
+    assert!(lines[0].ends_with("two lines"), "{log}");
+    // A line with no timestamp stays whole, so a test still catches a place that starts one.
+    assert_eq!(lines[1], "10.0 20.0 is a place", "{log}");
+}
+
+#[test]
 fn fetch_saves_tile_gzipped_and_logs_kind_and_host_when_host_answers() {
     let camera = camera(13);
     let body = street_tile(3, false);

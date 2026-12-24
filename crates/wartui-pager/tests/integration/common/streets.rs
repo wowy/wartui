@@ -482,7 +482,8 @@ pub fn real_read(source: &Path, cache_dir: &Path, camera: &Camera) -> Streets {
 }
 
 /// What a log file holds as `run` runs: everything at `trace`, through the log file's own layer
-/// and the `log` bridge `ureq` logs through.
+/// and the `log` bridge `ureq` logs through. Each line's time is left out: its digits can match a
+/// coordinate a test checks the log for.
 pub fn logged(run: impl FnOnce()) -> String {
     use tracing_subscriber::layer::SubscriberExt as _;
 
@@ -517,7 +518,16 @@ pub fn logged(run: impl FnOnce()) -> String {
     let layer = wartui_desktop::log::layer(Some("trace"), file.clone());
     let subscriber = tracing_subscriber::registry().with(layer);
     tracing::subscriber::with_default(subscriber, run);
-    String::from_utf8(file.0.lock().unwrap().clone()).unwrap()
+    let log = String::from_utf8(file.0.lock().unwrap().clone()).unwrap();
+    log.split_inclusive('\n').map(without_time).collect()
+}
+
+/// `line` without the timestamp it starts with, or whole when it starts with none.
+fn without_time(line: &str) -> &str {
+    match line.split_once(' ') {
+        Some((time, rest)) if time.ends_with('Z') && time.find('T') == Some(10) => rest,
+        _ => line,
+    }
 }
 
 /// A TileJSON naming `base`'s tiles under a versioned path.
