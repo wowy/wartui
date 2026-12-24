@@ -1095,6 +1095,11 @@ impl Overlay {
                 self.hold(now + FAILED_HOLD)
             }
         };
+        // The camera may have left the job's tiles for a view already read, by a look after a
+        // CANCEL for one. That reading stays.
+        let tiles = self.tiles();
+        let read = tiles.as_ref() == Some(&self.summary_tiles);
+        let job = job.filter(|job| !read || tiles.as_ref() == Some(&job.tiles));
         if let (Some(view), Some(job)) = (report.view, job) {
             self.summary = view;
             self.summary_tiles = job.tiles;
@@ -1531,6 +1536,26 @@ mod tests {
         let model = overlay.model(now, 7200, METRIC);
         assert_eq!(model.state, TerritoryState::Ready);
         assert_eq!(model.age, Some(TextLine::new("1 h old", Tone::Hint)));
+    }
+
+    #[test]
+    fn territory_keeps_the_look_when_a_canceled_job_reports_tiles_the_camera_left() {
+        let now = Instant::now();
+        let mut overlay = asking(now);
+        let _ask = overlay.due(now + SETTLE).expect("a plan");
+        overlay.fetching();
+        overlay.cancel(now);
+        overlay.camera(elsewhere(), now);
+        let look = overlay.look(now).expect("a look");
+        overlay.looked(look, ViewSummary { oldest: Some(3600), missing: false });
+
+        // The canceled request returns after the look landed.
+        let late = report(Some(0), true, Outcome::Failed(FetchError::Canceled));
+        assert!(overlay.reported(late, now).is_none(), "held");
+        let model = overlay.model(now, 7200, METRIC);
+        assert_eq!(model.state, TerritoryState::Ready);
+        assert_eq!(model.age, Some(TextLine::new("1 h old", Tone::Hint)));
+        assert!(overlay.look(now).is_none(), "still read");
     }
 
     #[test]
