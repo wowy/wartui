@@ -873,13 +873,15 @@ the device has checked its SHA-256.
 **Each node then gets a progress line**: how much of the image it holds, the rate, and the phase
 (`waiting for the node`, `sending`, `verifying`, `rebooting`, `confirming`). On a terminal the lines
 are redrawn in place; otherwise each node gets a line at each phase change. Each ends `done 0.1.1
-(confirmed)` or `failed:` with the reason. A node that fails leaves the others updating, and keeps
-its old image. A node that reboots mid-transfer is picked up again on its next heartbeat, and the
-image starts over from the beginning. Any failure makes the run exit non-zero, and ctrl-c aborts
-every node still updating and stops. So does a device that loses the image mid-run, by rebooting
-or by not hearing the host for 15 s. With `--log-file` and `RUST_LOG=wartui_core=debug`, the log
-holds every frame sent, every send result, every status from a node and every phase change, as
-`key=value` fields.
+(confirmed)`, `failed:` with the reason, or `on 0.1.1, but its radio is off; restart the device`.
+That last node runs the new image and keeps it, but scans nothing (["Reading the node
+blocks"](#reading-the-node-blocks)). It makes the run exit non-zero, as a failure does. A node that
+fails leaves the others updating, and keeps its old image. A node that reboots mid-transfer is
+picked up again on its next heartbeat, and the image starts over from the beginning. Any failure
+makes the run exit non-zero, and ctrl-c aborts every node still updating and stops. So does a device
+that loses the image mid-run, by rebooting or by not hearing the host for 15 s. With `--log-file`
+and `RUST_LOG=wartui_core=debug`, the log holds every frame sent, every send result, every status
+from a node and every phase change, as `key=value` fields.
 
 **How long it takes.** The upload to the device is bounded by its link, about 386 KB/s over
 USB, so it takes a few seconds. Over Bluetooth it runs at about 17 KB/s from a PC at a 30 ms
@@ -928,6 +930,7 @@ update whose confirmation went unheard leaves it, is only confirmed (`confirm`).
 | `no heartbeat from the new image within 60 s` | Power-cycle it; after three boots unconfirmed it returns to the old image        |
 | `still running …`, `rolled back to …`         | The new image did not run on that node, which is back on the old one             |
 | `the new image was never confirmed; …`        | It returns to the old image after three boots; a started scan confirms it        |
+| `on 0.1.1, but its radio is off; …`           | The update is on the node. Restart the device, and see if `run` shows it `alive` |
 
 ### Power-cycling a node
 

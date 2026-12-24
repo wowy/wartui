@@ -621,7 +621,8 @@ pub struct NodeUpdate {
 pub struct UpdateOutcome {
     /// What happened: `7 nodes updated`, `could not download the release: …`.
     pub line: TextLine,
-    /// A line for each node that did not update: `N9  failed: no answer`.
+    /// A line for each node that did not update, or did and has its radio off:
+    /// `N9  failed: no answer`.
     pub failed: Vec<TextLine>,
     /// What the operator should know of an update that ended: the nodes' restart.
     pub warnings: Vec<TextLine>,

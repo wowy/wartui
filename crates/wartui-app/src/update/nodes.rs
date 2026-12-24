@@ -323,7 +323,8 @@ pub enum CutShort {
 /// How a run that did not update every chosen node failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum Failed {
-    /// The bridge did not take the node image, after `done` nodes were updated.
+    /// The bridge did not take the node image, after `done` nodes were updated, one left with its
+    /// radio off included.
     #[error("the device did not take the node image ({failure:?}); {done} done before it")]
     Upload { failure: update::Failure, done: usize },
     /// The bridge lost the node image.
@@ -335,24 +336,28 @@ pub enum Failed {
     /// The bridge shares only the frozen core with this host, which carries no node update.
     #[error("the device runs other firmware, {}: update it", .0.version)]
     Incompatible(BridgeCore),
-    /// `failed` of `total` nodes did not update.
-    #[error("{failed} of {total} nodes failed")]
-    Nodes { failed: usize, total: usize },
+    /// Of `total` nodes, `failed` did not update, and `radio_off` run the new image with their
+    /// radio off. Either may be 0, never both.
+    #[error("{failed} of {total} nodes failed, {radio_off} updated with the radio off")]
+    Nodes { failed: usize, radio_off: usize, total: usize },
 }
 
 impl Ended {
-    /// `Ok` when every node with an outcome updated. A cut short upload names how many updated
-    /// before it, and a stop or any canceled session is [`Failed::Canceled`].
+    /// `Ok` when every node with an outcome updated and has its radio. A cut short upload names how
+    /// many updated before it, and a stop or any canceled session is [`Failed::Canceled`].
     ///
     /// # Errors
     /// How the run failed.
     pub fn verdict(&self) -> Result<(), Failed> {
-        let done =
-            || self.outcomes.iter().filter(|(_, outcome)| matches!(outcome, Outcome::Done(_)));
+        let count = |of: fn(&Outcome) -> bool| {
+            self.outcomes.iter().filter(|(_, outcome)| of(outcome)).count()
+        };
+        let radio_off = count(|outcome| matches!(outcome, Outcome::RadioOff(_)));
         match self.cut_short {
             Some(CutShort::BeforeStart) => return Err(Failed::Canceled),
             Some(CutShort::Upload(failure)) => {
-                return Err(Failed::Upload { failure, done: done().count() });
+                let done = count(|outcome| matches!(outcome, Outcome::Done(_))) + radio_off;
+                return Err(Failed::Upload { failure, done });
             }
             Some(CutShort::CacheLost) => return Err(Failed::CacheLost),
             Some(CutShort::Incompatible(core)) => return Err(Failed::Incompatible(core)),
@@ -361,9 +366,9 @@ impl Ended {
         if self.outcomes.iter().any(|(_, outcome)| *outcome == Outcome::Failed(Failure::Canceled)) {
             return Err(Failed::Canceled);
         }
-        let failed = self.outcomes.len() - done().count();
-        if failed > 0 {
-            return Err(Failed::Nodes { failed, total: self.outcomes.len() });
+        let failed = count(|outcome| matches!(outcome, Outcome::Failed(_)));
+        if failed + radio_off > 0 {
+            return Err(Failed::Nodes { failed, radio_off, total: self.outcomes.len() });
         }
         Ok(())
     }
@@ -510,6 +515,7 @@ const fn rebooted(outcome: &Outcome) -> bool {
     matches!(
         outcome,
         Outcome::Done(_)
+            | Outcome::RadioOff(_)
             | Outcome::Failed(
                 Failure::NoReboot
                     | Failure::StillOld(_)
@@ -781,8 +787,25 @@ mod tests {
     #[test]
     fn update_nodes_counts_failed_nodes_when_some_did_not_update() {
         let outcomes = vec![Outcome::Done(NEW), Outcome::Failed(Failure::NoAnswer)];
-        assert_eq!(ended(outcomes, None).verdict(), Err(Failed::Nodes { failed: 1, total: 2 }));
+        assert_eq!(
+            ended(outcomes, None).verdict(),
+            Err(Failed::Nodes { failed: 1, radio_off: 0, total: 2 })
+        );
         assert_eq!(ended(vec![Outcome::Done(NEW); 3], None).verdict(), Ok(()));
+    }
+
+    #[test]
+    fn update_nodes_counts_radio_off_apart_from_failed_when_a_node_keeps_its_radio_off() {
+        let off = Outcome::RadioOff(NEW);
+        let verdict = ended(vec![Outcome::Done(NEW), off.clone()], None).verdict();
+        assert_eq!(verdict, Err(Failed::Nodes { failed: 0, radio_off: 1, total: 2 }));
+        let outcomes = vec![Outcome::Failed(Failure::NoAnswer), off.clone(), Outcome::Done(NEW)];
+        let verdict = ended(outcomes, None).verdict();
+        assert_eq!(verdict, Err(Failed::Nodes { failed: 1, radio_off: 1, total: 3 }));
+        // It runs the new image, so a later upload's failure counts it updated.
+        let failure = update::Failure::Silent;
+        let verdict = ended(vec![off], Some(CutShort::Upload(failure))).verdict();
+        assert_eq!(verdict, Err(Failed::Upload { failure, done: 1 }));
     }
 
     /// How much faster than real time the fake fleet runs.
@@ -850,7 +873,18 @@ mod tests {
         for i in [0, 1, 3] {
             assert_eq!(got[i], Outcome::Done(NODE_VERSION), "node {i}");
         }
-        assert_eq!(ended.verdict(), Err(Failed::Nodes { failed: 1, total: 4 }));
+        assert_eq!(ended.verdict(), Err(Failed::Nodes { failed: 1, radio_off: 0, total: 4 }));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn update_nodes_ends_node_radio_off_when_its_new_image_keeps_the_radio_off() {
+        let config = SimConfig { radio_off_node: Some(1), ..sim_config(3, None) };
+        let (ended, said, asked) = restarts(config, sim_image(3), false).await;
+        let done = Outcome::Done(NODE_VERSION);
+        assert_eq!(outcomes(&ended), [done.clone(), Outcome::RadioOff(NODE_VERSION), done]);
+        let verdict = ended.verdict();
+        assert_eq!(verdict, Err(Failed::Nodes { failed: 0, radio_off: 1, total: 3 }));
+        assert_eq!((said, asked), (vec![Progress::Restarting, Progress::Restarted], 1));
     }
 
     #[tokio::test(start_paused = true)]
@@ -1079,6 +1113,7 @@ mod tests {
         let failed = Outcome::Failed;
         let after = [
             Outcome::Done(NEW),
+            Outcome::RadioOff(NEW),
             failed(Failure::NoReboot),
             failed(Failure::StillOld(NEW)),
             failed(Failure::RolledBack(NEW)),

@@ -153,7 +153,8 @@ pub struct NodeUpdate {
 pub struct UpdateOutcome {
     /// What happened: `7 nodes updated`, `could not download the release: …`.
     pub line: TextLine,
-    /// A line for each node that did not update: `N9  failed: no answer`.
+    /// A line for each node that did not update, or did and has its radio off:
+    /// `N9  failed: no answer`.
     pub failed: Vec<TextLine>,
     /// What the operator should know of an update that ended: the nodes' restart.
     pub warnings: Vec<TextLine>,
@@ -556,7 +557,7 @@ pub(crate) fn outcome(
             let label = labels.get(node).cloned().unwrap_or_else(|| mac::short(node).to_string());
             let tone = match outcome {
                 Outcome::Failed(Failure::Canceled) => Tone::Warning,
-                Outcome::Done(_) | Outcome::Failed(_) => Tone::Fault,
+                Outcome::Done(_) | Outcome::RadioOff(_) | Outcome::Failed(_) => Tone::Fault,
             };
             TextLine::new(format!("{label}  {}", update_words::node_outcome(outcome)), tone)
         })
@@ -1976,6 +1977,18 @@ mod tests {
         let failed: Vec<&str> = outcome.failed.iter().map(|line| line.text.as_str()).collect();
         assert_eq!(failed, ["9D:24  failed: no answer"]);
         assert_eq!(outcome.warnings.len(), 1);
+    }
+
+    #[test]
+    fn device_model_faults_updated_node_when_its_radio_is_off() {
+        let (done, off) = ([0x02, 0, 0, 0, 0, 1], [0x02, 0, 0, 0, 0, 2]);
+        let outcomes = vec![(done, Outcome::Done(TO)), (off, Outcome::RadioOff(TO))];
+        let labels = HashMap::from([(done, "N1".to_owned()), (off, "N2".to_owned())]);
+        let outcome = outcome(&Ended { outcomes, cut_short: None }, None, &labels, None);
+        assert_eq!(outcome.line.text, "all 2 nodes updated, but 1 has its radio off");
+        assert_eq!(outcome.line.tone, Tone::Fault);
+        let line = format!("N2  updated to {TO}, but its radio is off: restart the device");
+        assert_eq!(outcome.failed, [TextLine::new(line, Tone::Fault)]);
     }
 
     #[test]

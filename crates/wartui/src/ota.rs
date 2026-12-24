@@ -277,12 +277,26 @@ fn failed_text(failed: Failed) -> String {
                               rest from the start"
             .to_owned(),
         Failed::Canceled => "canceled".to_owned(),
-        Failed::Nodes { failed, total } => format!("{failed} of {total} nodes failed to update"),
+        Failed::Nodes { failed, radio_off, total } => nodes_text(failed, radio_off, total),
         Failed::Incompatible(core) => crate::text::incompatible_text(
             core.version,
             wartui_proto::link::BRIDGE_VERSION,
             core.standing,
         ),
+    }
+}
+
+/// How many of `total` nodes did not update, and how many did but keep their radio off.
+fn nodes_text(failed: usize, radio_off: usize, total: usize) -> String {
+    let off = match radio_off {
+        0 => return format!("{failed} of {total} nodes failed to update"),
+        1 => "1 has its radio off".to_owned(),
+        n => format!("{n} have their radios off"),
+    };
+    match (failed, total) {
+        (0, 1) => "the node updated, but its radio is off".to_owned(),
+        (0, _) => format!("all {total} nodes updated, but {off}"),
+        _ => format!("{failed} of {total} nodes failed to update, and {off}"),
     }
 }
 
@@ -487,7 +501,9 @@ impl FleetView {
             if changed || due {
                 self.redraw(now);
             }
-        } else if changed && !matches!(progress.phase, Phase::Done | Phase::Failed) {
+        } else if changed
+            && !matches!(progress.phase, Phase::Done | Phase::RadioOff | Phase::Failed)
+        {
             // `finish` says how it ended.
             println!("{}", line.render(progress, now));
         }
@@ -567,6 +583,9 @@ impl ProgressLine {
             (Some(outcome), _) => {
                 let result = match outcome {
                     Outcome::Done(version) => format!("done {version} (confirmed)"),
+                    Outcome::RadioOff(version) => {
+                        format!("on {version}, but its radio is off; restart the device")
+                    }
                     Outcome::Failed(failure) => format!("failed: {failure}"),
                 };
                 format!("{:<7}  {result}", self.node)
@@ -776,8 +795,16 @@ mod tests {
         let error = failed_text(Failed::CacheLost);
         assert!(error.starts_with("the device lost the node image;"), "{error}");
         assert_eq!(failed_text(Failed::Canceled), "canceled");
-        let error = failed_text(Failed::Nodes { failed: 1, total: 4 });
-        assert_eq!(error, "1 of 4 nodes failed to update");
+        let nodes = |failed, radio_off, total| {
+            let line = failed_text(Failed::Nodes { failed, radio_off, total });
+            assert_eq!(crate::text::poisoned(&line), None, "{line}");
+            line
+        };
+        assert_eq!(nodes(1, 0, 4), "1 of 4 nodes failed to update");
+        assert_eq!(nodes(0, 1, 1), "the node updated, but its radio is off");
+        assert_eq!(nodes(0, 1, 4), "all 4 nodes updated, but 1 has its radio off");
+        assert_eq!(nodes(0, 2, 4), "all 4 nodes updated, but 2 have their radios off");
+        assert_eq!(nodes(1, 1, 4), "1 of 4 nodes failed to update, and 1 has its radio off");
     }
 
     #[test]
@@ -852,6 +879,15 @@ mod tests {
             texts,
             ["N1       done 0.1.1 (confirmed)", "N2       failed: rolled back to 0.0.9"]
         );
+    }
+
+    #[test]
+    fn ota_cmd_says_radio_is_off_when_node_runs_the_new_image_without_it() {
+        let mut line = ProgressLine::new("N1".to_owned());
+        line.outcome = Some(Outcome::RadioOff(NEW));
+        let text = line.text(Instant::now());
+        assert_eq!(text, "N1       on 0.1.1, but its radio is off; restart the device");
+        assert_eq!(crate::text::poisoned(&text), None, "{text}");
     }
 
     #[test]

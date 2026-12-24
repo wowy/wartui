@@ -60,6 +60,10 @@
 //! record from the bridge it decodes; [`UpdateConfirm`] goes out on each heartbeat still showing `trial`,
 //! and one with the new version and no `trial` is done.
 //!
+//! **A new image that keeps its radio off is confirmed like any other**, and the session ends
+//! [`Outcome::RadioOff`]. It is never left to roll back: the old image may be one that transmits,
+//! which is worse than a node that scans nothing.
+//!
 //! The prefix carries no boot counter, and a node on another minor has no layout this host
 //! reads beyond it, so "not rebooted yet" is told from "rolled back" by time. The old image
 //! heartbeats for a moment after `Verified`: the switch and reboot take milliseconds, but
@@ -150,6 +154,8 @@ pub enum Phase {
     AwaitConfirm,
     /// Confirmed on the new image.
     Done,
+    /// Confirmed on the new image, which keeps its radio off; see [`Outcome::RadioOff`].
+    RadioOff,
     /// Given up; see [`Failure`].
     Failed,
 }
@@ -163,6 +169,7 @@ impl fmt::Display for Phase {
             Self::AwaitReboot => "rebooting",
             Self::AwaitConfirm => "confirming",
             Self::Done => "done",
+            Self::RadioOff => "radio off",
             Self::Failed => "failed",
         })
     }
@@ -244,7 +251,11 @@ impl fmt::Display for Failure {
 pub enum Outcome {
     /// The node runs the new image, confirmed.
     Done(Version),
-    /// It does not.
+    /// The node runs the new image, confirmed, with its radio off
+    /// ([`Capabilities::radio_off`]), so it scans nothing. The image is on the node, but the
+    /// update did not succeed.
+    RadioOff(Version),
+    /// It does not run the new image, or was not seen to.
     Failed(Failure),
 }
 
@@ -541,7 +552,9 @@ impl OtaSession {
     pub fn progress(&self) -> Progress {
         let acked = match self.phase {
             Phase::Begin | Phase::Streaming | Phase::Committing | Phase::Failed => self.reported,
-            Phase::AwaitReboot | Phase::AwaitConfirm | Phase::Done => self.begin.len,
+            Phase::AwaitReboot | Phase::AwaitConfirm | Phase::Done | Phase::RadioOff => {
+                self.begin.len
+            }
         };
         Progress { phase: self.phase, acked, total: self.begin.len }
     }
@@ -573,7 +586,7 @@ impl OtaSession {
     fn on_heartbeat(&mut self, now: Instant, caps: Capabilities, out: &mut Vec<HostToBridge>) {
         let new = self.begin.version;
         match (self.new_image(caps), self.phase) {
-            (_, Phase::Done | Phase::Failed) => {}
+            (_, Phase::Done | Phase::RadioOff | Phase::Failed) => {}
             (Some(true), _) => {
                 if self.phase != Phase::AwaitConfirm {
                     self.enter(now, Phase::AwaitConfirm);
@@ -582,6 +595,7 @@ impl OtaSession {
             }
             // Confirmed: by our confirm, or in `Committing` and `AwaitReboot` by the commits
             // resent after a lost `Verified`, which the new image heard.
+            (Some(false), _) if caps.radio_off => self.finish(now, Outcome::RadioOff(new)),
             (Some(false), _) => self.finish(now, Outcome::Done(new)),
             (None, Phase::Begin) => self.send_begin(now, out),
             (None, Phase::Streaming | Phase::Committing) => {}
@@ -606,7 +620,14 @@ impl OtaSession {
         }
         match (self.phase, status.state) {
             (Phase::AwaitReboot, UpdateState::FlashError) => self.fail(now, Failure::SwitchFailed),
-            (Phase::AwaitReboot | Phase::AwaitConfirm | Phase::Done | Phase::Failed, _) => {}
+            (
+                Phase::AwaitReboot
+                | Phase::AwaitConfirm
+                | Phase::Done
+                | Phase::RadioOff
+                | Phase::Failed,
+                _,
+            ) => {}
             (Phase::Begin, UpdateState::Idle) => {}
             (Phase::Begin, UpdateState::FlashError) => self.fail(now, Failure::Refused),
             (_, UpdateState::WrongBoard) => self.fail(now, Failure::WrongBoard),
@@ -849,7 +870,11 @@ impl OtaSession {
     }
 
     fn finish(&mut self, now: Instant, outcome: Outcome) {
-        let phase = if matches!(outcome, Outcome::Done(_)) { Phase::Done } else { Phase::Failed };
+        let phase = match outcome {
+            Outcome::Done(_) => Phase::Done,
+            Outcome::RadioOff(_) => Phase::RadioOff,
+            Outcome::Failed(_) => Phase::Failed,
+        };
         self.enter(now, phase);
         self.outcome = Some(outcome);
     }
