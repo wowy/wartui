@@ -10,7 +10,6 @@ import racing.deadbear.wartui.core.Confirm
 import racing.deadbear.wartui.core.ConnectModel
 import racing.deadbear.wartui.core.DeviceModel
 import racing.deadbear.wartui.core.Distance
-import racing.deadbear.wartui.core.GridStep
 import racing.deadbear.wartui.core.Heat
 import racing.deadbear.wartui.core.HeatStep
 import racing.deadbear.wartui.core.Here
@@ -37,16 +36,13 @@ import racing.deadbear.wartui.core.SettingsGroup
 import racing.deadbear.wartui.core.SettingsModel
 import racing.deadbear.wartui.core.SettingsRow
 import racing.deadbear.wartui.core.Stage
-import racing.deadbear.wartui.core.StoredTile
 import racing.deadbear.wartui.core.StreetsArea
 import racing.deadbear.wartui.core.StreetsChoice
 import racing.deadbear.wartui.core.StreetsKeepModel
 import racing.deadbear.wartui.core.StreetsOrder
 import racing.deadbear.wartui.core.Temperature
-import racing.deadbear.wartui.core.TerritoryBand
 import racing.deadbear.wartui.core.TerritoryModel
 import racing.deadbear.wartui.core.TerritoryState
-import racing.deadbear.wartui.core.TerritoryView
 import racing.deadbear.wartui.core.TextLine
 import racing.deadbear.wartui.core.Tone
 import racing.deadbear.wartui.core.TrailDelta
@@ -393,6 +389,7 @@ fun territoryModel(
     revision: ULong = 0UL,
     drawZoom: Double = 6.0,
     mergeZoom: Double = 6.0,
+    tileMaxZoom: UByte = 14u,
     tapZoom: Double = 6.0,
     selected: SelectedCell? = null,
     keepRadii: List<KeepChoice> = emptyList(),
@@ -405,6 +402,7 @@ fun territoryModel(
         age = age,
         drawZoom = drawZoom,
         mergeZoom = mergeZoom,
+        tileMaxZoom = tileMaxZoom,
         tapZoom = tapZoom,
         revision = revision,
         line = line,
@@ -415,33 +413,6 @@ fun territoryModel(
         keepTold = keepTold,
         stored = stored,
     )
-
-/**
- * A read of the view in [band] at [revision], its cells' text as the core writes it: one quarter
- * degree cell at 0.5° N 0.5° E for each of [colors], each `#rrggbb`. It holds as many runs and
- * cells as colors, over one stored tile.
- */
-fun territoryView(
-    vararg colors: String,
-    revision: ULong = 0UL,
-    band: TerritoryBand = TerritoryBand.CELLS,
-): TerritoryView =
-    TerritoryView(
-        revision = revision,
-        band = band,
-        step = GridStep(0.25, 0.25),
-        geojson = territoryText(*colors),
-        runs = colors.size.toUInt(),
-        cells = colors.size.toULong(),
-        tiles = listOf(StoredTile(0, 0, 0L)),
-    )
-
-/** A FeatureCollection as the core writes one, a quarter degree cell at 0.5° N 0.5° E for each of [colors]. */
-fun territoryText(vararg colors: String): String =
-    colors.joinToString(separator = ",", prefix = """{"type":"FeatureCollection","features":[""", postfix = "]}") { color ->
-        """{"type":"Feature","geometry":{"type":"Polygon","coordinates":[[[0.5,0.5],[0.75,0.5],[0.75,0.75],[0.5,0.75],[0.5,0.5]]]},""" +
-            """"properties":{"color":"$color"}}"""
-    }
 
 /** A segment numbered [seq] through [points], each a latitude and longitude pair. */
 fun trailSegment(

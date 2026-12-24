@@ -150,29 +150,30 @@ app's lines are under the `wartui-bench` tag, an event word and then `key=value`
 
 | Event | What it measures |
 |---|---|
-| `read`, `build`, `drawn` | each read of the cells in view: the call's time (`read_ms`), which holds the core's read, its GeoJSON text and that text's copy into the app; the padded window or the bare view, the band, runs, cells and tiles; the grid's build time (`build_ms`), and the cells' and the grid's text lengths; the time from the camera's rest to the drawing |
-| `kept`, `refused`, `off`, `dropped` | a rest the padded window already covers; a view past the cell cap; the overlay off; an answer a newer read overtook |
-| `set`, `set_selected` | the main thread's time handing the GeoJSON to the map |
-| `rendered` | a lower bound on the time to screen: from the set, and from the rest the drawing answers when it answers one, to the first frame after it (`set_to_frame_ms`, `rest_to_frame_ms`) and to the first fully rendered frame (`set_to_rendered_ms`, `rest_to_rendered_ms`) |
-| `shown` | the time to screen: from the set to the end of the last parse of the cells' tiles (`set_to_parsed_ms`), and from the set, and from the rest when the drawing answers one, to the first frame after it (`set_to_shown_ms`, `rest_to_shown_ms`); the tiles parsed, and the longest frame from the set to that one and the frames of 33.3 ms or more among them. `shown superseded` is a set the next one replaced mid-parse, and `shown unparsed` one whose tiles never parsed, as when the zoom hides the cells. A line ending `overlapped` is a set made while the one before still waited: a parse of the earlier data may be counted in it, so the summary leaves it out |
+| `tile` | each territory tile answered to the map: its zoom (`z`), the call into the library (`core_ms`), which holds the read, the encoding and the copy into the app, and its size (`bytes`), 0 for one with nothing to draw. It never says which tile |
+| `arrived` | the time to screen: from a jump of the camera to the last territory tile parsed (`jump_to_parsed_ms`) and to the first frame after it (`jump_to_shown_ms`), and from the camera's rest to that frame (`rest_to_shown_ms`); the tiles parsed, and the longest frame up to that one and the frames of 33.3 ms or more among them. A rest after a drag or a sweep has the last of the three times alone. It is logged once the camera moves again or the map goes. `arrived none` is a rest that parsed no tile, and a line ending `unfinished` one that ended with a tile still to parse or show |
+| `set_selected` | the main thread's time handing the selected cell's outline to the map |
 | `frames` | at each camera idle, the frames since the last: count, p50, p90 and p99, frames of 16.7 and 33.3 ms or more, the longest, the most draw calls, buffer memory. A frame's time is MapLibre's CPU time to encode and render it. |
 | `display` | the display's refresh rate, at the map's start |
 | `wifi` | each Wi-Fi results broadcast while a capture scans: whether the results were updated (`updated`) and whether the app's own scan was outstanding (`own`), the results Android holds and the new ones among them, the new ones' ages at arrival (`age_min`, `age_p50`, `age_p95`, `age_max`), their count and p95 age per band (`g24`, `g5`, `g6`, `g24_p95`, …), whether scans are throttled, and what the feed took or refused as stale or invalid. A line carries counts and milliseconds only, never a network or a place |
 | `bt` | about every 10 s while the phone scans Bluetooth: the span (`span_ms`), the results that arrived and the distinct advertisers among them, the results' ages as they are read (`age_p50`, `age_p95`, `age_max`), how many were pushed and what the feed took or refused (`taken`, `stale`, `full`, `invalid`), those skipped as bonded to the phone, those dropped with the app's buffer full, the scans started, and the scan mode. A line carries counts and milliseconds only, never an address, a name or a place |
 | `fetching` | how long the overlay's state stayed fetching, from entering it to leaving it, and the bytes the app received over that span. The span holds the settle wait, the plan and every region the view's fetch covers, and the bytes include any map tile fetched meanwhile: a view's time and bytes, not one region's. The library's `fetched WDGWars territories` line times each region. |
 
-`rendered` is a lower bound: MapLibre converts the GeoJSON and parses its tiles on workers, and
-until the new data reaches the map it counts the old as fully rendered, so both of its frames often
-come before any new cell does. `shown` waits for the cells' tiles to parse. The fully rendered frame
-also waits for the basemap's tiles, so measure over the grid basemap: turn `streets on the map` off
-in Settings' `map` page, and the map draws a plain grid that loads no tiles. A `frames` line's
-`territory=drawn` means the drawing holds a cell; an empty view's frames count as `territory=none`,
-with the overlay's off ones.
+No event says a view's last tile has parsed, so `arrived` takes the last one before the camera moves
+again. A tile with nothing to draw may never parse, and is then not in the count. When a commit moves
+the territories' revision, `arrived` counts the new revision's tiles alone, from the same rest, so
+its times then hold the fetch too. Measure over the grid basemap, whose frames hold the territories
+alone: turn `streets on the map` off in Settings' `map` page, and the map draws a plain grid that
+loads no tiles. A `frames` line's `territory=drawn` means the overlay is on and its layers are on
+the map, whether or not a held cell is in view.
 
-The library logs at debug: `fetched WDGWars territories` and `read WDGWars territory cells in view`
-carry the fetch's and the read's times. The read's line also gives the time and size of the cells'
-GeoJSON text (`geojson_ms`, `geojson_bytes`). No line carries a coordinate: the library logs a camera
-by its zoom alone, and a tap and a keep without their place (`crates/wartui-mobile/src/map/territory.rs`).
+The zoom's band is the layers that draw there: `merged` up to zoom 7.5 is the fill alone, though each
+cell is drawn by itself from zoom 7.
+
+The library logs at debug: `fetched WDGWars territories` carries a fetch's times, and `built WDGWars
+territory tile` a tile's read (`read_ms`) and encoding (`encode_ms`), its size, its cells or runs and
+its grid lines. No line carries a coordinate: the library logs a camera and a tile by the zoom alone,
+and a tap and a keep without their place (`crates/wartui-mobile/src/map/territory.rs`).
 
 adb places the camera and sets the switch. Each extra is optional, but a place needs all three of
 `lat`, `lon` and `zoom`, and a sweep both `to_zoom` and `ms`:
@@ -191,11 +192,12 @@ build ignores these extras.
 `tools/android/territory-bench.sh -s SERIAL -o OUTDIR` then pans the camera (`-m pans`), sweeps the
 zoom (`-m zoom`) or waits while you pinch (`-m idle`). Run it over the grid basemap, with no WDGWars
 key set: the stored cells still draw, and a camera that rests over a tile never stored asks the
-site for nothing. It sets `log.tag.wartui_mobile::map::territory` to `D` first: a device that
-ships `log.tag=I`, as a TCL Tab 8 does, drops the library's debug lines otherwise, and a reboot
-clears the property. It samples the app's memory up to four times a second, which disturbs frame
-times: `-M` turns that off for a frame run. It keeps `gfxinfo.txt`, `bench.log` and
-`meminfo.csv`, and prints each time's median and p90. `-h` lists its options.
+site for nothing. It sets `log.tag.wartui_mobile::map::territory`, and the same with `::tile`
+after it, to `D` first: a device that ships `log.tag=I`, as a TCL Tab 8 does, drops the library's
+debug lines otherwise, and a reboot clears the properties. It samples the app's memory up to four
+times a second, which disturbs frame times: `-M` turns that off for a frame run. It keeps
+`gfxinfo.txt`, `bench.log` and `meminfo.csv`, and prints each time's median and p90. `-h` lists its
+options.
 
 ### On an emulator
 
@@ -209,7 +211,7 @@ device. A simulated capture is test data: no site takes it.
 |---|---|
 | Device | With no device, the devices found nearby or paired with the phone, FIND DEVICES, the device on the phone's USB port with CONNECT ([§ "Over USB"](#over-usb)), and why the last attempt failed, with its remedy ([§ "Pairing a device"](#pairing-a-device)); an incompatible device's offers UPDATE. Once connected, the device's card (link, firmware, uptime, temperature, fan, SD card, bonds, UPDATE with what it brings up to date, and a gear that opens the device settings page), a tile per node slot (tap one for its card and POWER-CYCLE), the GPS receiver and its satellites, the faults and notes, and DISCONNECT. While the link is down, the card says `reconnecting`, its uptime and bonds read `unknown`, and only the line at the top of every tab says why. While an update runs, its progress shows with STOP, and its outcome stays until DISMISS ([§ "Updating the device"](#updating-the-device)). While a USB link is down with the cable in, the device on USB shows here too, with CONNECT. The device settings page takes the tab's place until BACK or the system back gesture, and stays open while a scan starts or stops. At its top it shows the device on USB with CONNECT, and an update's progress with STOP and its outcome with DISMISS, as the tab does; below them the device's rows (`channels`, `scan plan`, `sparse nodes`, `fan`, `wardrive esp`, `sd debug log`, `sd speed`, `update rate`), its SD card and FORMAT SD CARD, behind a confirm, then the pairing box: the bonds the device holds and, over USB, ALLOW A NEW PAIRING, which opens the device's pairing window for 2 minutes; over Bluetooth this phone holds the device's one connection, so the page says to disconnect this phone and power-cycle the device instead; and FORGET ALL PAIRINGS, which forgets every pairing the device keeps, behind a confirm ([§ "Forgetting every pairing"](#forgetting-every-pairing)). A row that takes no tap says why, such as `no device` with the link down. |
 | Scan | START WIFI or START WIFI + BT. With `wait for gps` on, the scan waits for a fix, and START WITHOUT A FIX skips the wait. While it runs: the unique AP count, the unique BLE count when it was started with Bluetooth, the channel bars, the nodes, a line per receiver on the phone that records beside them, such as `phone Wi-Fi 1,204` or why it records nothing (`phone Bluetooth not allowed`), and the first fault or note, except why the link is down, which the line at the top of the tab says. With only the device's nodes scanning, no receiver line shows. STOP asks first, then the summary: the unique counts, the unique APs per band, how long it ran, the Wi-Fi and BLE sightings, a line per receiver on the phone, such as `phone Wi-Fi 1,204 sightings`, the file, and the rows written and dropped. A capture started with START WIFI shows no BLE figure. The summary's UPLOAD opens the Captures tab with that capture's upload sheet, and nothing is sent until the sheet's own UPLOAD ([§ "Captures"](#captures)); locked, it is dim and says why under it, such as `test data`. The summary stays until DONE. With under 1 GB of storage free, a note says `storage 812 MB free: the capture stops at 256 MB`. Under 256 MB the scan stops itself and shows the summary, which says why, with the device still connected, and START starts nothing and says `not enough space`. The tab says when the scan stops with the screen, and offers GRANT LOCATION, ALLOW PRECISE LOCATION or TURN ON LOCATION when the phone's location is lost. |
-| Map | A live map that follows the phone: the running capture's trail, each stretch colored by how many Wi-Fi networks it heard, the phone's position, and the unique AP count. With no scan running it shows the phone's position alone. Dragging the map stops it following; RE-CENTER puts it back on the phone. A saved capture opens from the Captures tab's MAP and shows until LIVE VIEW, a tap on Map from another tab, or a scan's start. A capture that stops while the map is up stays on it. LAYERS opens a sheet with the WDGWars territories switch and the line that says what is in the way, with API KEYS when no WDGWars key is set. With the switch on, each held cell is filled and outlined in its gang's color under the trail, unheld cells are outlined by a gray grid, and a line over the map says when to zoom in, that part of the view has no data or that the view holds too many territories ([§ "WDGWars territories"](#wdgwars-territories)). |
+| Map | A live map that follows the phone: the running capture's trail, each stretch colored by how many Wi-Fi networks it heard, the phone's position, and the unique AP count. With no scan running it shows the phone's position alone. Dragging the map stops it following; RE-CENTER puts it back on the phone. A saved capture opens from the Captures tab's MAP and shows until LIVE VIEW, a tap on Map from another tab, or a scan's start. A capture that stops while the map is up stays on it. LAYERS opens a sheet with the WDGWars territories switch and the line that says what is in the way, with API KEYS when no WDGWars key is set. With the switch on, each held cell is filled and outlined in its gang's color under the trail, unheld cells are outlined by a gray grid, and a line over the map says when to zoom in or that part of the view has no data ([§ "WDGWars territories"](#wdgwars-territories)). |
 | Captures | Every capture, newest first: its size, `+ csv` once exported, each site's last upload, and a `running`, `test data` or `unreadable` mark. A row opens to MAP, UPLOAD, EXPORT, SHARE, SAVE TO, DELETE and DELETE EXPORT. The running capture's UPLOAD and DELETE are locked, and its database cannot be shared or saved, until it ends. Over the list, UPLOAD ALL NEW, which sends every capture not yet uploaded but the running one, and DELETE…. |
 | Settings | The phone's rows (`wait for gps`, `remember device`, `keep screen on`, `vibrate on link drop`, `phone Wi-Fi` ([§ "Phone Wi-Fi"](#phone-wi-fi)), `phone Bluetooth` ([§ "Phone Bluetooth"](#phone-bluetooth)), `units`) and pages (`map`, `api keys`, `excluded ssids`), and SHOW SKIPPED MESSAGES AGAIN, which brings back each message answered NO THANKS ([§ "Permissions"](#permissions)); `device settings`, which opens the Device tab's device settings page while a device is connected, and with none is dim and says `connect a device to change its settings`; About, with the version and OPEN-SOURCE LICENSES: the hand-kept list (`res/raw/licenses.txt`: the fonts, the Android and Kotlin libraries and the map data), then the notices of the Rust crates the library links, which the AAR carries as an asset. The `map` page holds the streets' choices, the streets' `save for offline` while streets are on (its distance and what a download there takes, what it does to the areas saved, REFRESH, its progress with CANCEL while it runs, how the last one ended, the areas the phone holds and a row for each with REMOVE, [§ "The map's basemap"](#the-maps-basemap)), and the WDGWars territories box: the switch, `refresh after`, the data's age, a running fetch's line and CANCEL, and the line when something is in the way, which leads to `api keys` when no WDGWars key is set. With the switch on and a key set, the box holds `save for offline` too: its distance, REFRESH, its progress with CANCEL while it runs, how the last one ended, and what the phone holds ([§ "WDGWars territories"](#wdgwars-territories)). |
 
@@ -430,6 +432,7 @@ with nobody having acted, so that asks for nothing.
 | `WAKE_LOCK` | The service's partial wake lock while a capture or an update runs. | Never: granted at install. |
 | `VIBRATE` | The buzz when the link to the device drops during a capture, and when it returns. | Never: granted at install. |
 | `INTERNET` | Street tiles, WDGWars territories and uploads. | Never: it is not a runtime permission. |
+| `ACCESS_NETWORK_STATE` | Whether the phone has a network, so the map asks again for the tiles it lacks as one returns. | Never: granted at install. |
 
 An action asks only until the operator answers: a dismissed dialog answers nothing, so the next
 action asks again. The messages before each dialog work the same way when swiped away. NO THANKS
@@ -571,6 +574,8 @@ page holds the choices.
 - **The log**: each request reaching the network logs one line under the tag `wartui-map`,
   `map request: tile from tiles.openfreemap.org`, naming its kind and host and never its tile.
   `map errors in the log`, off by default, adds MapLibre's own error lines, which can name a tile.
+  The territories' tiles come from the phone, so they log no such line. While the territories are on,
+  the map asks for street tiles with no network too, and each try logs its line.
 
 ## WDGWars territories
 
@@ -601,16 +606,19 @@ the Settings tab's `map` page or under the map's LAYERS.
 What the Map tab draws:
 
 - **From zoom 6 in**, each held cell as a translucent fill in its gang's color, under the trail and
-  the phone's position. Below zoom 7.5 a gang's adjacent cells in a row are drawn as one run.
-- **From zoom 7.5 in**, each cell alone, with a thin outline in its gang's color, and unheld cells
+  the phone's position. Below zoom 7 a gang's adjacent cells in a row are drawn as one run, and from
+  zoom 7 in each cell is drawn alone.
+- **From zoom 7.5 in**, a thin outline around each cell in its gang's color, and unheld cells
   outlined by a light gray grid.
 - **Zoomed out past zoom 6**, nothing, and a line over the map says to zoom in.
-- **A view that holds too many territories** to draw, nothing, and a line over the map says so and
-  to zoom in. It clears once a view's territories draw.
 - **Where the phone holds no territories**, nothing, not even the gray grid, and a line over the
   map says part of the view has no data.
-- **While a fetch runs**, the cells already drawn. The new ones replace them when it lands.
-- **With no network**, every territory the phone holds, whatever its age.
+- **While a fetch runs**, the cells already drawn. The new ones replace them once it lands and the
+  map has loaded them, with no blank between.
+- **With no network**, every territory the phone holds, whatever its age. The map reads them from the
+  phone itself. Street tiles the phone has not saved fail meanwhile, and MapLibre, which draws the
+  map, does not ask for a failed tile again by itself. So when a network returns, the app has it ask
+  again, and the streets blink as it does.
 - **A tap on a held cell**, from zoom 9 in, outlines it in yellow and shows its gang and AP count
   in a box over the map, under its lines. A second tap on that cell hides them, and so does a tap
   on an unheld cell or where the phone holds no territories. Further out a tap selects nothing,

@@ -24,9 +24,9 @@ use wartui_ffi::{
     UsbError, UsbPorts,
 };
 use wartui_mobile::{
-    AppModel, DeviceIntent, Group, Intent, KeepRadius, LinkOver, MapBounds, MapCamera, MapIntent,
-    MapPoint, RefreshAge, RowCard, ScanIntent, Stage, StreetsEnd, StreetsHeld, TerritoryBand,
-    TerritoryCells, TerritoryPrefs, TerritoryState, Tone, TrailDelta, TrailState,
+    AppModel, DeviceIntent, Group, Intent, KeepRadius, LinkOver, MapCamera, MapIntent, MapPoint,
+    RefreshAge, RowCard, ScanIntent, Stage, StreetsEnd, StreetsHeld, TerritoryPrefs,
+    TerritoryState, Tone, TrailDelta, TrailState,
 };
 use wartui_proto::bus::{Board, NODE_VERSION};
 
@@ -522,20 +522,22 @@ async fn with_one_cell(dir: &Path) -> Arc<App> {
 }
 
 #[tokio::test]
-async fn app_returns_territory_cells_when_overlay_is_on() {
+async fn app_returns_territory_tile_when_overlay_is_on() {
     let dir = tempfile::tempdir().expect("temp dir");
     let app = with_one_cell(dir.path()).await;
+    let territory = app.model().value.map.territory;
+    assert_eq!((territory.draw_zoom, territory.tile_max_zoom), (6.0, 14));
 
-    let bounds = MapBounds { south: 0.2, west: 0.2, north: 0.8, east: 0.8 };
-    let TerritoryCells::View(view) = app.territory_cells(bounds, 10.0).await else {
-        panic!("a view");
-    };
+    // The zoom 7 tile north-east of 0° N 0° E, on a thread that holds no tokio context, as a map's
+    // own. `wartui-mobile`'s tests decode the tiles.
+    let asked = Arc::clone(&app);
+    let tile = std::thread::spawn(move || asked.territory_tile(7, 64, 63)).join().expect("a read");
 
-    assert_eq!((view.revision, view.band), (1, TerritoryBand::Cells));
-    let cell = r##"{"type":"Feature","geometry":{"type":"Polygon","coordinates":[[[0.5,0.5],[0.52,0.5],[0.52,0.52],[0.5,0.52],[0.5,0.5]]]},"properties":{"color":"#123456"}}"##;
-    let collection = format!(r#"{{"type":"FeatureCollection","features":[{cell}]}}"#);
-    assert_eq!((view.geojson, view.runs, view.cells), (collection, 1, 1));
-    assert_eq!(view.tiles.len(), 1);
+    let tile = tile.expect("the read succeeds");
+    for text in ["cells", "color", "#123456", "grid"] {
+        assert!(tile.windows(text.len()).any(|bytes| bytes == text.as_bytes()), "{text}");
+    }
+    assert_eq!(app.territory_tile(5, 16, 15), Some(Vec::new()), "a zoom below the first");
     app.shutdown().await;
 }
 

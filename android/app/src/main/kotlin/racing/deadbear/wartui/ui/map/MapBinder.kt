@@ -8,7 +8,7 @@ package racing.deadbear.wartui.ui.map
  * reset to a trail of the same length moves the epoch. A surface it has not seen is fresh, and is
  * given the whole state: the camera's last rest, then the latest camera move if it is newer than
  * the rest. A rest on a surface already seen came from that surface, so it calls nothing. The
- * territories are sent only when the drawing's id moves: a map parses their text whole each time.
+ * territories are sent only when they change: each send makes the map load their tiles again.
  * The selected cell is sent only when its outline moves: its count and words are the box's, not the
  * map's.
  */
@@ -27,7 +27,7 @@ class MapBinder {
         if (last == null || last.epoch != state.epoch || last.closed.size != state.closed.size) to.setClosed(state.closed)
         if (last == null || last.open != state.open) to.setOpen(state.open)
         if (last == null || last.here != state.here) to.setHere(state.here)
-        if (last == null || last.territoryDrawing.id != state.territoryDrawing.id) to.setTerritory(state.territoryDrawing)
+        if (last == null || last.territoryTiles != state.territoryTiles) to.setTerritories(state.territoryTiles)
         if (last == null || last.selected?.outline != state.selected?.outline) to.setSelected(state.selected?.outline)
         if (last == null && state.resting != null) to.restore(state.resting.view)
         val camera = state.camera ?: return

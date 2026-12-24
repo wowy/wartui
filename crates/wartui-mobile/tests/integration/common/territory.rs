@@ -4,7 +4,7 @@
 //! releases it. No test reaches the real site.
 //!
 //! It also seeds the territory cache with tiles fetched at a chosen time, with synthetic held
-//! cells or none, and reads it back.
+//! cells or none, and reads it back, and it starts an app with the overlay on over both.
 
 use std::collections::VecDeque;
 use std::io::{ErrorKind, Read as _, Write as _};
@@ -14,10 +14,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use wartui_app::settings::ApiKeys;
 use wartui_app::upload::Endpoints;
 use wartui_core::territory::{Bounds, Cell, Color, Gang, Grid, Reader, Region, Territories, Tile};
+use wartui_mobile::{
+    App, Intent, MapIntent, RefreshAge, TerritoryModel, TerritoryPrefs, TerritoryState,
+};
 
-use super::NOWHERE;
+use super::{NOWHERE, deps_with, until};
+
+/// An obviously fake WDGWars key.
+pub const KEY: &str = "fake-wdgwars-key-7Q9";
 
 /// An answer that holds no cell, on the site's 0.02° grid.
 const EMPTY: &str = r#"{"ok":true,"grid_lat":0.02,"grid_lng":0.02,"grid_through":"2026-01-01 00:00:00","gangs":{},"cells":[]}"#;
@@ -256,11 +263,25 @@ pub fn held(lat: i32, lng: i32, count: u32) -> Cell {
 /// Store the tiles of `region` in the cache at `path`, holding `cells` of [`SEED_GANG`], as
 /// fetched at `fetched_at` (Unix seconds).
 pub fn seed_cells(path: &Path, region: Region, cells: &[Cell], fetched_at: i64) {
+    seed_gangs(path, region, &[(7, SEED_COLOR)], cells, fetched_at);
+}
+
+/// [`seed_cells`] with cells of `gangs`, each an id and its color as `0xRRGGBB`.
+pub fn seed_gangs(
+    path: &Path,
+    region: Region,
+    gangs: &[(u32, u32)],
+    cells: &[Cell],
+    fetched_at: i64,
+) {
     std::fs::create_dir_all(path.parent().expect("a directory")).expect("creating it");
     let mut territories = Territories::open(path).expect("the cache opens");
     let mut import = territories.import(region).expect("an import");
-    let color = Color::from_hex(&format!("#{SEED_COLOR:06x}")).expect("a color");
-    import.gang(&Gang { id: 7, name: SEED_GANG.to_owned(), color, logo: None }).expect("a gang");
+    for &(id, rgb) in gangs {
+        let color = Color::from_hex(&format!("#{rgb:06x}")).expect("a color");
+        let gang = Gang { id, name: SEED_GANG.to_owned(), color, logo: None };
+        import.gang(&gang).expect("a gang");
+    }
     for cell in cells {
         assert!(import.cell(cell).expect("a cell"), "the region owns each seeded cell");
     }
@@ -292,4 +313,37 @@ pub fn answer_of(cells: &[(f64, f64, u32)]) -> String {
 pub fn stored(path: &Path, south: f64, west: f64, north: f64, east: f64) -> Vec<Tile> {
     let bounds = Bounds::from_degrees(south, west, north, east).expect("a box");
     Reader::open(path).expect("the cache reads").tiles_in(bounds).expect("its tiles")
+}
+
+pub fn send(app: &App, intent: MapIntent) {
+    app.send(Intent::Map(intent)).expect("the app takes it");
+}
+
+/// The overlay on, with `refresh`.
+pub fn overlay_on(refresh: RefreshAge) -> MapIntent {
+    MapIntent::Territories(TerritoryPrefs { shown: true, refresh })
+}
+
+/// An app with its files in `dir`, WDGWars at `site`, and the WDGWars key `key`.
+pub fn keyed_app(dir: &Path, site: &Site, key: &str) -> App {
+    let keys = ApiKeys { wdgwars: key.to_owned(), ..ApiKeys::default() };
+    App::start(deps_with(dir, keys, site.endpoints()))
+}
+
+/// [`keyed_app`] with [`KEY`], the map visible and the overlay on with `refresh`.
+pub fn overlay(dir: &Path, site: &Site, refresh: RefreshAge) -> App {
+    let app = keyed_app(dir, site, KEY);
+    send(&app, MapIntent::Visible(true));
+    send(&app, overlay_on(refresh));
+    app
+}
+
+/// Wait for a territory model `seen` holds for, and return it.
+pub async fn territory(app: &App, seen: impl Fn(&TerritoryModel) -> bool) -> TerritoryModel {
+    until(app, |model| seen(&model.map.territory)).await.value.map.territory
+}
+
+/// Wait for the overlay to be on, in the model a tile's read goes by.
+pub async fn on(app: &App) {
+    territory(app, |model| model.state != TerritoryState::Off).await;
 }

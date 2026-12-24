@@ -4,6 +4,7 @@
 //! trail along a line, and the waits on its models and its trail.
 
 pub mod forgetting;
+pub mod mvt;
 pub mod release;
 pub mod territory;
 pub mod usb;

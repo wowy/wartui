@@ -1,9 +1,7 @@
 package racing.deadbear.wartui.appcore
 
 import racing.deadbear.wartui.core.AppModelNumbered
-import racing.deadbear.wartui.core.MapBounds
 import racing.deadbear.wartui.core.Rejected
-import racing.deadbear.wartui.core.TerritoryCells
 import racing.deadbear.wartui.core.TrailDelta
 import racing.deadbear.wartui.core.WartuiApp
 import racing.deadbear.wartui.core.WartuiIntent
@@ -22,10 +20,11 @@ class BindingCoreHandle(
         rev: ULong,
     ): TrailDelta? = app.nextTrail(epoch, afterSeq, rev)
 
-    override suspend fun territoryCells(
-        bounds: MapBounds,
-        zoom: Double,
-    ): TerritoryCells = app.territoryCells(bounds, zoom)
+    override fun territoryTile(
+        z: UByte,
+        x: UInt,
+        y: UInt,
+    ): ByteArray? = app.territoryTile(z, x, y)
 
     override fun send(intent: WartuiIntent): Sent =
         try {

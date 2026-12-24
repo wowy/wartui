@@ -19,11 +19,13 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.EnumSource
 import org.mockito.Mock
 import org.mockito.junit.jupiter.MockitoExtension
-import org.mockito.kotlin.any
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.doSuspendableAnswer
+import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.verifyNoInteractions
@@ -32,7 +34,6 @@ import racing.deadbear.wartui.appcore.AppCore
 import racing.deadbear.wartui.appcore.appModel
 import racing.deadbear.wartui.appcore.mapModel
 import racing.deadbear.wartui.appcore.territoryModel
-import racing.deadbear.wartui.appcore.territoryView
 import racing.deadbear.wartui.appcore.trailDelta
 import racing.deadbear.wartui.appcore.trailSegment
 import racing.deadbear.wartui.core.Here
@@ -41,8 +42,6 @@ import racing.deadbear.wartui.core.MapIntent
 import racing.deadbear.wartui.core.MapModel
 import racing.deadbear.wartui.core.MapPoint
 import racing.deadbear.wartui.core.SelectedCell
-import racing.deadbear.wartui.core.TerritoryBand
-import racing.deadbear.wartui.core.TerritoryCells
 import racing.deadbear.wartui.core.TerritoryState
 import racing.deadbear.wartui.core.TextLine
 import racing.deadbear.wartui.core.Tone
@@ -83,7 +82,7 @@ class MapViewModelTest {
     private fun TestScope.viewModel(bench: Boolean = false): MapViewModel {
         whenever(core.models).thenReturn(models)
         whenever(prefs.state).thenReturn(saved)
-        return MapViewModel(core, prefs, tiles, dispatcher, bench).also { advanceUntilIdle() }
+        return MapViewModel(core, prefs, tiles, bench).also { advanceUntilIdle() }
     }
 
     /** The core answers the follower's first ask with [delta], then holds the next ask open. */
@@ -528,15 +527,21 @@ class MapViewModelTest {
     /** A view near 0° N 0° E, open ocean, at zoom 10. */
     private val ocean = CameraView(LatLon(0.5, 0.5), zoom = 10.0, bounds = ViewBounds(0.25, 0.25, 0.75, 0.75))
 
-    @Test
-    fun `map view model sends the camera when the camera rests`() =
+    /** The overlay's state decides nothing: the core plans its fetches and reads a tap's zoom from each rest. */
+    @ParameterizedTest
+    @EnumSource(TerritoryState::class, names = ["OFF", "READY"])
+    fun `map view model sends the camera on each rest`(state: TerritoryState) =
         runTest(dispatcher) {
+            show(mapModel(territory = territoryModel(state)))
             val map = viewModel()
 
             map.cameraRested(ocean)
+            map.cameraRested(ocean.copy(zoom = 5.0))
             advanceUntilIdle()
 
-            verify(core).send(WartuiIntent.Map(MapIntent.Camera(MapCamera(0.25, 0.25, 0.75, 0.75, 10.0))))
+            val order = inOrder(core)
+            order.verify(core).send(WartuiIntent.Map(MapIntent.Camera(MapCamera(0.25, 0.25, 0.75, 0.75, 10.0))))
+            order.verify(core).send(WartuiIntent.Map(MapIntent.Camera(MapCamera(0.25, 0.25, 0.75, 0.75, 5.0))))
         }
 
     @Test
@@ -585,98 +590,39 @@ class MapViewModelTest {
         }
 
     @Test
-    fun `map view model shows the territory drawing when a read lands`() =
+    fun `map view model draws the territories' newest revision when the model's moves`() =
         runTest(dispatcher) {
-            show(mapModel(territory = territoryModel(TerritoryState.READY)))
-            val view = territoryView("#ff0000")
-            whenever { core.territoryCells(any(), any()) }.thenReturn(TerritoryCells.View(view))
+            show(mapModel(territory = territoryModel(TerritoryState.READY, revision = 3UL, drawZoom = 6.0, mergeZoom = 7.5)))
             val map = viewModel()
+            assertEquals(TerritoryTiles(3UL, drawZoom = 6.0, mergeZoom = 7.5, tileMaxZoom = 14), map.uiState.value.territoryTiles)
 
-            map.cameraRested(ocean)
+            show(mapModel(territory = territoryModel(TerritoryState.FETCHING, revision = 4UL, drawZoom = 6.0, mergeZoom = 7.5)))
             advanceUntilIdle()
 
-            val drawing = map.uiState.value.territoryDrawing
-            assertTrue(drawing.id != 0L, "a drawing is published")
-            assertEquals(view.geojson, drawing.cells)
+            assertEquals(TerritoryTiles(4UL, drawZoom = 6.0, mergeZoom = 7.5, tileMaxZoom = 14), map.uiState.value.territoryTiles)
         }
 
-    /** The core's refusal of a view past the cell cap, worded as the core words it. */
-    private val tooManyLine = TextLine("too many WDGWars territories in view: zoom in", Tone.HINT)
-    private val tooMany = TerritoryCells.TooMany(0UL, tooManyLine)
-
-    @Test
-    fun `map view model shows the core's line over the map when the view is past the cell cap`() =
+    @ParameterizedTest
+    @EnumSource(TerritoryState::class)
+    fun `map view model draws the territories in every state but off`(state: TerritoryState) =
         runTest(dispatcher) {
-            show(mapModel(territory = territoryModel(TerritoryState.READY)))
-            whenever { core.territoryCells(any(), any()) }.thenReturn(tooMany)
+            show(mapModel(territory = territoryModel(state)))
             val map = viewModel()
 
-            map.cameraRested(ocean)
-            advanceUntilIdle()
-
-            assertEquals(tooManyLine, map.uiState.value.territory.mapLine)
-            assertEquals(TerritoryDrawing.None, map.uiState.value.territoryDrawing)
+            assertEquals(state != TerritoryState.OFF, map.uiState.value.territoryTiles != null)
         }
 
     @Test
-    fun `map view model shows the refused line over the model's map line when both stand`() =
-        runTest(dispatcher) {
-            val partMissing = TextLine("no WDGWars territory data for part of the view", Tone.WARNING)
-            show(mapModel(territory = territoryModel(TerritoryState.PARTLY_MISSING, line = partMissing)))
-            whenever { core.territoryCells(any(), any()) }.thenReturn(tooMany)
-            val map = viewModel()
-
-            map.cameraRested(ocean)
-            advanceUntilIdle()
-
-            assertEquals(tooManyLine, map.uiState.value.territory.mapLine)
-            // The sheet and the page keep the model's own lines.
-            assertEquals(listOf(partMissing), map.uiState.value.territory.lines)
-        }
-
-    @Test
-    fun `map view model clears the refused line when a later read draws`() =
+    fun `map view model draws no territories when the overlay turns off`() =
         runTest(dispatcher) {
             show(mapModel(territory = territoryModel(TerritoryState.READY)))
-            whenever { core.territoryCells(any(), any()) }.thenReturn(tooMany, tooMany, TerritoryCells.View(territoryView("#ff0000")))
             val map = viewModel()
-            map.cameraRested(ocean)
-            advanceUntilIdle()
-
-            map.cameraRested(ocean.copy(zoom = 11.0))
-            advanceUntilIdle()
-
-            assertNull(map.uiState.value.territory.mapLine)
-        }
-
-    @Test
-    fun `map view model clears the refused line when the overlay turns off`() =
-        runTest(dispatcher) {
-            show(mapModel(territory = territoryModel(TerritoryState.READY)))
-            whenever { core.territoryCells(any(), any()) }.thenReturn(tooMany)
-            val map = viewModel()
-            map.cameraRested(ocean)
-            advanceUntilIdle()
 
             show(mapModel(territory = territoryModel(TerritoryState.OFF)))
             advanceUntilIdle()
 
+            assertNull(map.uiState.value.territoryTiles)
             assertEquals(NoTerritory, map.uiState.value.territory)
-        }
-
-    @Test
-    fun `map view model clears the refused line when the camera rests below the draw zoom`() =
-        runTest(dispatcher) {
-            show(mapModel(territory = territoryModel(TerritoryState.READY)))
-            whenever { core.territoryCells(any(), any()) }.thenReturn(tooMany)
-            val map = viewModel()
-            map.cameraRested(ocean)
-            advanceUntilIdle()
-
-            map.cameraRested(ocean.copy(zoom = 5.0))
-            advanceUntilIdle()
-
-            assertNull(map.uiState.value.territory.mapLine)
         }
 
     @Test
@@ -740,11 +686,11 @@ class MapViewModelTest {
             show(mapModel(territory = boundaries))
             val map = viewModel(bench = true)
 
-            assertEquals(TerritoryBand.HIDDEN, restedAt(map, 5.9)?.band)
-            assertEquals(TerritoryBand.MERGED, restedAt(map, 6.0)?.band)
-            assertEquals(TerritoryBand.MERGED, restedAt(map, 7.9)?.band)
-            assertEquals(TerritoryBand.CELLS, restedAt(map, 8.0)?.band)
-            assertEquals(TerritoryBand.CELLS, restedAt(map, 12.0)?.band)
+            assertEquals(TerritoryBand.Hidden, restedAt(map, 5.9)?.band)
+            assertEquals(TerritoryBand.Merged, restedAt(map, 6.0)?.band)
+            assertEquals(TerritoryBand.Merged, restedAt(map, 7.9)?.band)
+            assertEquals(TerritoryBand.Cells, restedAt(map, 8.0)?.band)
+            assertEquals(TerritoryBand.Cells, restedAt(map, 12.0)?.band)
         }
 
     @Test
@@ -767,6 +713,6 @@ class MapViewModelTest {
             show(mapModel(territory = territoryModel(drawZoom = 6.0, mergeZoom = 7.0, tapZoom = 7.0)))
             advanceUntilIdle()
 
-            assertEquals(ZoomReadout(zoom = 7.0, band = TerritoryBand.CELLS, taps = true), map.uiState.value.zoomReadout)
+            assertEquals(ZoomReadout(zoom = 7.0, band = TerritoryBand.Cells, taps = true), map.uiState.value.zoomReadout)
         }
 }

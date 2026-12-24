@@ -11,7 +11,7 @@ rules as the terminal (`crates/wartui-app/src/view/mod.rs`).
 | The phone implements | The phone calls |
 |---|---|
 | `RadioDriver` | `Radio`: `heard`, `completed`, `notified`, `dropped` |
-| (nothing) | `WartuiApp`: `start`, `send`, `model`, `nextModel`, `nextTrail`, `territoryCells`, `shutdown` |
+| (nothing) | `WartuiApp`: `start`, `send`, `model`, `nextModel`, `nextTrail`, `territoryTile`, `shutdown` |
 | | `UsbPorts`: `attach`, `detach`, the phone's USB port, which `WartuiApp` opens |
 | `SettingsStore` | `Settings`: `open`, `unsaved`, `place` |
 | `SecretStore` | |
@@ -56,8 +56,8 @@ app sets `SQLITE_TMPDIR` (§ "Packaging").
 
 The Map tab's WDGWars territories ride `MapModel.territory`: the overlay's `state`, a `line`
 wording it when something is in the way, the oldest stored tile's `age` in view, the `told` last
-failure, the `drawZoom` and `mergeZoom` bands, the `tapZoom` from which a tap selects a cell, the
-`selected` cell, and a `revision` that moves on each commit. The phone sends
+failure, the `drawZoom`, `mergeZoom` and `tileMaxZoom` its tiles go by, the `tapZoom` from which a
+tap selects a cell, the `selected` cell, and a `revision` that moves on each commit. The phone sends
 `MapIntent.territories` with the overlay's preferences at start and on each change,
 `MapIntent.camera` each time the camera rests, `MapIntent.tap` where the operator taps, and
 `cancelTerritories` for the operator's CANCEL. The core asks WDGWars only while the map is
@@ -122,25 +122,37 @@ the operator confirms, then send `streetsHeld` again.
 | `next` | what a keep around the phone does: `saving here adds an area`, `saving here replaces the area saved 3 days ago`, or `5 areas saved; saving here replaces the oldest, saved 12 days ago`; none with no position or the streets off |
 | `order` | the download to run, while a keep runs |
 
-`WartuiApp.territoryCells(bounds, zoom)` reads what to draw: the held cells in view as `geojson`,
-a FeatureCollection a map source takes as it is, with how many `runs` and `cells` it holds, the
-grid `step`, the zoom's `band`, the stored `tiles` and the `revision` it read at. Each run is one
-Polygon, its ring `[lon,lat]` from the south-west corner, its gang's color in the `color` property
-as `#rrggbb`; with no cell held the text is `{"type":"FeatureCollection","features":[]}`. The core
-writes it, so Android and iOS draw the same shapes, and it crosses the binding as one string.
-Draw the gray grid only over the stored tiles: a part of the view with none has no data, which is not the
-same as unheld. The revision may be older than the data, never newer, so read again when the
-model's revision moves past it, or when its territory state leaves `Off`. While the model shows
-the overlay off it answers `Off`: a read sent just after the overlay is turned on can arrive
-before the model shows it on. Past the cell cap it answers `TooMany`: draw nothing, and show its
-`line` in the map's territory line slot while that view stands refused. Below `drawZoom` it
-answers an empty view.
+`WartuiApp.territoryTile(z, x, y)` gives what to draw, a web-mercator tile at a time, as a
+[Mapbox Vector Tile](https://github.com/mapbox/vector-tile-spec/tree/master/2.1) of version 2. Give
+the map a vector source that asks for its tiles here, with `drawZoom` as its least zoom and
+`tileMaxZoom` as its greatest. Past the greatest, the map draws those tiles larger.
 
-| Band | Zoom | Cells |
+| Layer | Geometry | Property |
 |---|---|---|
-| `Hidden` | below `drawZoom` | none asked, read or drawn |
-| `Merged` | `drawZoom` to below `mergeZoom` | adjacent cells of one gang in a row are one run |
-| `Cells` | `mergeZoom` or closer | every run is one cell |
+| `cells` | a polygon per held cell, or per run of adjacent cells of one gang in a row | `color`, the gang's, a string as `#rrggbb` |
+| `grid` | the gray grid's lines over the stored 1° tiles, an edge two of them share drawn once | none |
+
+| Tile zoom | Holds |
+|---|---|
+| below `drawZoom`, or past `tileMaxZoom` | nothing |
+| from `drawZoom`, while `z + 1` is at most `mergeZoom` | runs, and no grid |
+| up to `tileMaxZoom` | single cells, and the grid |
+
+Where a tile of single cells has no grid, nothing is stored, which is not the same as unheld. Each
+tile reaches a little past its edges, across the antimeridian too, so no stroke is cut at one.
+
+It blocks on the read. Call it on the map's own worker threads, several at once, never on the main
+thread.
+
+| Answer | Means | Do |
+|---|---|---|
+| bytes | a tile to draw | give them to the map |
+| empty bytes | nothing to draw there: the overlay off, a zoom or an address out of range, or nothing stored | give the map an empty tile |
+| none | the read failed, and the log says why | read it once more, then answer the map with an error: MapLibre does not ask again for a failed tile while it stays in view |
+
+A tile carries no revision. Have the map ask for its tiles again when the model's `revision` moves,
+and when its `state` leaves `Off`: a tile asked for just after the overlay is turned on can come
+back empty, before the model shows it on.
 
 [`docs/territory-findings.md`](../../docs/territory-findings.md) § "The overlay on a phone" holds
 the bench behind each boundary, `tapZoom` included. A tap selects the held cell under it, and the

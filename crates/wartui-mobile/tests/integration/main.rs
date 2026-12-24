@@ -8,5 +8,6 @@ mod captures;
 mod map;
 mod settings;
 mod source;
+mod territory_tile;
 mod update;
 mod usb;

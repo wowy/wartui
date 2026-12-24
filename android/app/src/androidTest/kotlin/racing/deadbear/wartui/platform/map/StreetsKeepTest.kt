@@ -115,7 +115,7 @@ class StreetsKeepTest {
         scope.cancel()
         runBlocking {
             keeper.clear()
-            withContext(Dispatchers.Main) { HttpRequestUtil.setOkHttpClient(MapLibreSetup.client()) }
+            withContext(Dispatchers.Main) { HttpRequestUtil.setOkHttpClient(MapLibreSetup.calls()) }
         }
         server.close()
         assertEquals(emptyList<String>(), strangers.toList())

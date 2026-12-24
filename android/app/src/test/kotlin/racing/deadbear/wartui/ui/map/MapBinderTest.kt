@@ -135,42 +135,50 @@ class MapBinderTest {
         verifyNoInteractions(surface)
     }
 
-    private fun drawing(id: Long) =
-        TerritoryDrawing(id, cells = GeoJson.EMPTY, grid = GeoJson.EMPTY, drawZoom = 6.0, mergeZoom = 6.0, closest = true)
+    private fun tiles(revision: ULong) = TerritoryTiles(revision, drawZoom = 6.0, mergeZoom = 7.5, tileMaxZoom = 14)
 
     @Test
-    fun `map binder sets the territory drawing when given a fresh surface`() {
-        val drawn = state.copy(territoryDrawing = drawing(3L))
+    fun `map binder sets the territories when given a fresh surface`() {
+        val drawn = state.copy(territoryTiles = tiles(3u))
         val binder = MapBinder()
         binder.bind(drawn, surface)
 
         binder.bind(drawn, fresh)
 
-        verify(fresh).setTerritory(drawing(3L))
+        verify(fresh).setTerritories(tiles(3u))
     }
 
     @Test
-    fun `map binder sets the territory drawing when its id moves`() {
+    fun `map binder sets the territories when their revision moves`() {
         val binder = MapBinder()
-        binder.bind(state.copy(territoryDrawing = drawing(1L)), surface)
+        binder.bind(state.copy(territoryTiles = tiles(1u)), surface)
 
-        binder.bind(state.copy(territoryDrawing = drawing(2L)), surface)
+        binder.bind(state.copy(territoryTiles = tiles(2u)), surface)
 
         val order = inOrder(surface)
-        order.verify(surface).setTerritory(drawing(1L))
-        order.verify(surface).setTerritory(drawing(2L))
+        order.verify(surface).setTerritories(tiles(1u))
+        order.verify(surface).setTerritories(tiles(2u))
     }
 
     @Test
-    fun `map binder leaves the territory drawing alone when another field changes or it repeats`() {
+    fun `map binder clears the territories when the overlay goes off`() {
         val binder = MapBinder()
-        val drawn = state.copy(territoryDrawing = drawing(1L))
-        binder.bind(drawn, surface)
+        binder.bind(state.copy(territoryTiles = tiles(1u)), surface)
 
-        binder.bind(drawn.copy(here = Here(10.001, 20.0, 5.0)), surface)
-        binder.bind(drawn.copy(here = Here(10.001, 20.0, 5.0)), surface)
+        binder.bind(state, surface)
 
-        verify(surface, times(1)).setTerritory(any())
+        verify(surface).setTerritories(null)
+    }
+
+    @Test
+    fun `map binder leaves the territories alone when another field changes`() {
+        val binder = MapBinder()
+        binder.bind(state.copy(territoryTiles = tiles(1u)), surface)
+
+        // An equal value, made again as each state is.
+        binder.bind(state.copy(territoryTiles = tiles(1u), here = Here(10.001, 20.0, 5.0)), surface)
+
+        verify(surface, times(1)).setTerritories(any())
     }
 
     private fun box(

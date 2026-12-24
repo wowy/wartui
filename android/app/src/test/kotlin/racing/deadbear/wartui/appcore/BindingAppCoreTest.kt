@@ -2,6 +2,7 @@ package racing.deadbear.wartui.appcore
 
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
+import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Test
@@ -12,10 +13,6 @@ import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import racing.deadbear.wartui.core.DeviceIntent
-import racing.deadbear.wartui.core.MapBounds
-import racing.deadbear.wartui.core.TerritoryCells
-import racing.deadbear.wartui.core.TextLine
-import racing.deadbear.wartui.core.Tone
 import racing.deadbear.wartui.core.WartuiIntent
 
 @ExtendWith(MockitoExtension::class)
@@ -41,16 +38,15 @@ class BindingAppCoreTest {
         }
 
     @Test
-    fun `territory cells come from the handle when asked`() =
+    fun `binding app core gives the handle's territory tile when asked`() =
         runTest {
             whenever(handle.model()).thenReturn(numbered(1UL))
-            val bounds = MapBounds(south = -0.5, west = -0.5, north = 0.5, east = 0.5)
-            val cells = TerritoryCells.TooMany(revision = 3UL, line = TextLine("too many WDGWars territories in view: zoom in", Tone.HINT))
-            whenever(handle.territoryCells(bounds, 12.0)).thenReturn(cells)
+            val tile = byteArrayOf(1, 2, 3)
+            whenever(handle.territoryTile(7u, 64u, 63u)).thenReturn(tile)
             val repository = ModelRepository(handle, backgroundScope, StandardTestDispatcher(testScheduler))
 
-            val read = BindingAppCore(handle, repository, log).territoryCells(bounds, 12.0)
+            val read = BindingAppCore(handle, repository, log).territoryTile(7u, 64u, 63u)
 
-            assertEquals(cells, read)
+            assertArrayEquals(tile, read)
         }
 }

@@ -8,8 +8,8 @@ import kotlin.math.sin
 /**
  * The trail, "here", the selected cell's outline and lines as GeoJSON text, which a map source
  * parses in native code. Kept apart from the map's own types so the shapes are plain functions.
- * The territories' cells are not built here: the core writes their text, so Android and iOS draw
- * the same shapes.
+ * The territories are not built here: the core writes their tiles, so Android and iOS draw the same
+ * shapes.
  */
 internal object GeoJson {
     /** The property a trail feature carries its heat in, which the line layer's color matches on. */
@@ -31,9 +31,6 @@ internal object GeoJson {
         return collection(listOfNotNull(ring, feature(point(at)))) { it }
     }
 
-    /** The property the core's territory polygons carry their gang's color in, as `#rrggbb`. */
-    const val COLOR = "color"
-
     /** The selected cell's closed ring, south-west first, as one line: the map outlines it over the cells. */
     fun cell(bounds: CellBounds?): String {
         if (bounds == null) return EMPTY
@@ -48,7 +45,7 @@ internal object GeoJson {
         return collection(listOf(ring)) { feature(lineString(it)) }
     }
 
-    /** Lines, as the graticule and the territories' grid draw them. */
+    /** Lines, as the graticule draws them. */
     fun lines(lines: List<List<LatLon>>): String = collection(lines) { feature(lineString(it)) }
 
     const val EMPTY = """{"type":"FeatureCollection","features":[]}"""

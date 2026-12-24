@@ -2,7 +2,6 @@ package racing.deadbear.wartui.ui.map
 
 import racing.deadbear.wartui.core.Here
 import racing.deadbear.wartui.ui.kit.Heat
-import kotlin.time.TimeMark
 
 /**
  * What the Map tab asks of a map. MapLibre implements it; tests mock it.
@@ -31,8 +30,8 @@ interface MapSurface {
     /** Loads [basemap]'s style. The trail, "here" and the territories are drawn again once it has loaded. */
     fun setBasemap(basemap: Basemap)
 
-    /** The WDGWars territories, which replace the ones drawn. */
-    fun setTerritory(drawing: TerritoryDrawing)
+    /** The WDGWars territories, which replace the ones drawn once their tiles have loaded; null draws none. */
+    fun setTerritories(tiles: TerritoryTiles?)
 
     /** The selected cell's outline, which replaces the one drawn; null clears it. */
     fun setSelected(outline: SelectedOutline?)
@@ -97,7 +96,7 @@ data class CameraMove(
 /**
  * The camera as it rests: [MapSurface]'s owner reports each rest, so a surface made after the tab
  * was left opens where the operator left it rather than at the world view. A restore uses only
- * [center] and [zoom]; [bounds] is what the territories are read for.
+ * [center] and [zoom]; [bounds] is what the core fetches the territories for.
  */
 data class CameraView(
     val center: LatLon,
@@ -126,7 +125,7 @@ data class CellBounds(
 
 /**
  * The selected cell's edges and the zoom its outline starts at: the core's draw boundary, from the
- * model, so the outline does not follow a drawing emptied below that boundary, whose zoom is 0.
+ * model.
  */
 data class SelectedOutline(
     val bounds: CellBounds,
@@ -134,49 +133,22 @@ data class SelectedOutline(
 )
 
 /**
- * The WDGWars territories as GeoJSON text, made off the main thread: [cells], the core's polygon
- * per held record, and [grid], the gray grid's lines over the stored tiles. [drawZoom] and [mergeZoom] are
- * the core's boundaries, the zooms the fill and the outlines and grid start at. [closest] says the
- * cells were read in the closest band, one cell per record: only those are outlined. [rest] is when
- * the camera's rest this drawing answers came, null when a change to the overlay alone read it: a
- * bench build times the rendered frame from it, so no rest a drawing did not serve is timed.
+ * The WDGWars territories as the map asks for them, tile by tile: at [revision], from [drawZoom], with
+ * the grid and the outlines from [mergeZoom], and no tile past [tileMaxZoom], whose tiles the map
+ * draws larger. The zooms are the core's boundaries. The tiles themselves never pass through the app's
+ * state: MapLibre reads them from the core ([TerritoryCalls]).
  *
- * Two drawings are equal when their [id]s are: [MapUiState] is compared on every update and the
- * text can run to megabytes, so a comparison never reads it. A new drawing takes a new id.
+ * A tile names no revision, so a new [revision] is what makes the map ask for each again.
  */
-class TerritoryDrawing(
-    val id: Long,
-    val cells: String,
-    val grid: String,
+data class TerritoryTiles(
+    val revision: ULong,
     val drawZoom: Double,
     val mergeZoom: Double,
-    val closest: Boolean,
-    val rest: TimeMark? = null,
-) {
-    /**
-     * The zoom the cells' outlines start at. Runs read further out are outlined from no zoom the
-     * map reaches: a pinch into the closest band would otherwise outline them whole until the
-     * rest's read lands with one cell per record.
-     */
-    val outlineZoom: Double
-        get() = if (closest) mergeZoom else NO_OUTLINE_ZOOM
-
-    override fun equals(other: Any?): Boolean = other is TerritoryDrawing && other.id == id
-
-    override fun hashCode(): Int = id.hashCode()
-
-    // The text holds cells' places, which no log line shows.
-    override fun toString(): String = "TerritoryDrawing(id=$id)"
-
-    companion object {
-        /** Nothing drawn: the overlay off, below the draw boundary, or refused past the cell cap. */
-        val None =
-            TerritoryDrawing(id = 0L, cells = GeoJson.EMPTY, grid = GeoJson.EMPTY, drawZoom = 0.0, mergeZoom = 0.0, closest = false)
-    }
-}
+    val tileMaxZoom: Int,
+)
 
 /** Past the deepest zoom MapLibre's camera reaches, 25.5: a layer that starts here never draws. */
-const val NO_OUTLINE_ZOOM = 26.0
+const val NEVER_ZOOM = 26.0
 
 /** The most a fit zooms in: a short trail is shown at street scale, not down to the curb. */
 const val FIT_ZOOM_MAX = 16.0
