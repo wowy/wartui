@@ -88,6 +88,16 @@ the bus and takes updates, but takes no assignment, and sends no rail or die rea
 need the radio up. The P4 gives its channels to the others, and the host shows it as `radio off`.
 [`docs/node-silence-findings.md`](../../docs/node-silence-findings.md) has the measurements.
 
+**It calibrates its receiver twice.** The radio calibrates the receiver as it starts, and a node
+starting beside another can get it wrong. It then misses weak frames on most channels until it is
+calibrated again. So every node does it again once, 10 s after its own boot, between dwells or
+Bluetooth scans. It takes about 36 ms. The P4 powers the nodes 500 ms apart, so they also calibrate
+that far apart. The Bluetooth node holds its next scan to be on time. A node being updated when it is
+due skips it for that boot, since every node's update can end at once, and so does a node with its
+radio off. The console says how long it took, or that it did not run. `src/calibrate.rs` has the
+reasoning, and [`docs/deaf-calibration-findings.md`](../../docs/deaf-calibration-findings.md) the
+measurements.
+
 Listening also makes the rest possible. A node holds `WifiController::sniffer()` for the life of
 the program, and owns the channel: it parks where it chooses. A scan from `scan_async` hops channels on its own schedule,
 sends probe requests unless asked to be passive, and returns an `AccessPointInfo` per network with
@@ -372,7 +382,8 @@ a repository.
 
 ## Bench check
 
-Run this before merging a change to the node's radio start-up, `src/ble.rs` or an `esp-*` version.
+Run this before merging a change to the node's radio start-up, `src/calibrate.rs`, `src/ble.rs` or
+an `esp-*` version.
 No CI job can check it: a Bluetooth scan whose radio sleeps succeeds at every command.
 
 On a fleet of at least two nodes:
@@ -406,6 +417,9 @@ would fill with copies of the loudest network and drop the ones not yet seen.
 
 Same set as the device's C6, pinned by the same thing. See
 [`firmware/p4-radio/README.md`](../p4-radio/README.md#dependency-versions).
+
+`build.rs` fails the build on any `esp-wifi-sys-esp32c5` but 0.4.0. `src/calibrate.rs` writes to that
+version's PHY library by offset, so check it against a new one first.
 
 The console adds nothing to that set. It prints through `esp-hal`'s own USB Serial/JTAG driver
 (`src/console.rs`), with no logging crate.

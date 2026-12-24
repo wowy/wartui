@@ -484,6 +484,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
 - **`firmware/node`** — the nodes. Sniffs rather than scans, so it never transmits while looking,
   and owns the channel (`firmware/node/README.md` § "What it does differently"). Keeps the radio
   from acknowledging frames in hardware too, and turns it off when it cannot be sure (`silence`).
+  Calibrates the receiver again once, 10 s after boot, which cures most nodes that start deaf
+  (`calibrate`).
   Hops from one assigned channel to the next, reporting each dwell over the node bus, and idles
   servicing the bus when it holds no assignment: from boot, and after a `Stop`. The P4 sends both.
   The node given the Bluetooth scan sniffs nothing and runs one scan after another, back to back.

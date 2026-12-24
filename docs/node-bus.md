@@ -133,10 +133,12 @@ Driving a port high powers its node:
   drives no slot.
 - **A power-cycle holds one node off for 1 s**, then powers it again. The host asks for it with `p`
   in the fleet view or `wartui power-cycle`. A node with its own USB plugged in stays powered.
-- **Nodes that start together can stay deaf on some channels until they restart**, so the P4
-  restarts every node in turn when they may have. It writes every node port low and holds them for
-  2 s, so that a running node loses power and its slot reads as absent. Then it powers them as at a
-  cold boot, trying first the slots that were present. It does this in three cases:
+- **Nodes that start together can stay deaf on some channels.** Each calibrates its receiver again
+  10 s after its boot, but these do it together too, which often fails to cure them. So the P4
+  restarts every node in turn when they may have started together. It writes every node port low and
+  holds them for 2 s, so that a running node loses power and its slot reads as absent. Then it
+  powers them as at a cold boot, trying first the slots that were present. It does this in three
+  cases:
   - **Two or more present nodes dropping at once, and none left, read as a lost node supply**,
     unless the host was power-cycling them. The P4 cannot sense the carrier's node supply and stays
     up on its own USB-C, with every node port high, so a returning supply starts every node at once.

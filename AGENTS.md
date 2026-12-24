@@ -91,8 +91,8 @@ synthetic fixture, never the real site.
 Each firmware, and `firmware/common` beside them, is a **separate workspace**
 (`exclude = ["firmware"]`): different target, own toolchain pin, own lockfile. `cargo test --workspace` never touches them.
 
-A change to the node's radio start-up, `src/ble.rs` or an `esp-*` version also needs the fleet
-check in `firmware/node/README.md` § "Bench check", which no CI job can run.
+A change to the node's radio start-up, `src/calibrate.rs`, `src/ble.rs` or an `esp-*` version also
+needs the fleet check in `firmware/node/README.md` § "Bench check", which no CI job can run.
 
 The commands of one area are in its file:
 
@@ -218,10 +218,14 @@ is here rather than only in a `//!`.
   serial port (`crates/wartui-desktop/src/serial.rs`, `update_status_flags`) and the adoption of a USB
   descriptor by its number (`crates/wartui-usb/src/fd.rs`, `adopt_vetted`, which `adopt` calls). `firmware/common` allows two more for the node's heartbeat and the C6's health, both PHY blob reads:
   the rail voltage (`health::vdd_mv`) and the die temperature (`health::die_temp_c`).
-  `firmware/node` allows five, which keep its radio silent (`firmware/node/src/silence.rs`):
+  `firmware/node` allows seven. Five keep its radio silent (`firmware/node/src/silence.rs`):
   starting Wi-Fi with no interface (`silence::receive_only`), reading the MAC's address filters
   back (`silence::holds`), stopping Wi-Fi (`silence::radio_off`), and the two functions the linker
   puts in place of the driver's (`__wrap_hal_mac_set_addr`, `__wrap_hal_mac_rx_set_policy`).
+  Two calibrate its receiver again, which no crate offers (`firmware/node/src/calibrate.rs`): moving
+  the PHY library's stored temperature and running its tracking (`calibrate::recalibrate`), and the
+  function the linker puts in place of the library's I/Q step, to skip its transmit tone
+  (`__wrap_phy_set_rx_gain_cal_iq`).
   `firmware/p4-bridge` allows two: the slice over its mapped PSRAM (`cache::map`) and the
   `DmaRxBuffer` impl that hands the host UART's receive ring to UHCI
   (`impl DmaRxBuffer for host_rx::Ring`). `firmware/c6-loader` allows two: esp-hal's flash erase
