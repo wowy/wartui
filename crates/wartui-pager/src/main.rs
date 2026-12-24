@@ -120,8 +120,14 @@
 //! trail. Opening it borrows `pineapd`'s GPS through the helper, as a USB start does, then puts
 //! the Map up and starts the search (`capture::HomeGps`). B gives it back in a stop's order, as
 //! does the loop's end. The take and the give-back each have the screen a USB capture's has. While
-//! the Map is up the loop reads the receiver every [`HOME_GPS_EVERY`] and hands the Map what it
-//! reports.
+//! the Map is up the loop reads the receiver as often as `[pager] map-refresh` says and hands the
+//! Map what it reports.
+//!
+//! **A Map redraws as `[pager] map-refresh` says while the position moves** (`wartui_pager::pace`,
+//! whose `//!` says why here). A snapshot, a running capture's trail and Map on Home's receiver
+//! do all their other work at once, the LED, the camera, and the territories' and streets' reads
+//! included; only laying out and sending the frame waits, for a timer the loop runs beside the
+//! buttons. Every other event draws at once, a keep's end that such an event brings included.
 //!
 //! **At launch the loop removes any `.upload` directory a killed upload left in the loot**
 //! (`upload::remove_leftovers`), after the first frame and before the first button is read, when
@@ -157,8 +163,8 @@ use wartui_app::follow::{FIRST_EPOCH, Follow, Trail, follow};
 use wartui_app::ops::{self, NotReady};
 use wartui_app::session::Session;
 use wartui_app::settings::{
-    self, Config, Link, PagerKeepRadius, PagerSavedStreets, PagerScreen, PagerWifiMode, Settings,
-    SettingsStore,
+    self, Config, Link, PagerKeepRadius, PagerMapRefresh, PagerSavedStreets, PagerScreen,
+    PagerWifiMode, Settings, SettingsStore,
 };
 use wartui_app::territory::Client;
 use wartui_app::territory::step::{KeepAsk, KeepOutcome, KeepReport};
@@ -184,6 +190,7 @@ use wartui_pager::fonts::Fonts;
 use wartui_pager::keep;
 use wartui_pager::lights::Lights;
 use wartui_pager::map::{Projected, World};
+use wartui_pager::pace::Pace;
 use wartui_pager::pairing::{News, Pairing, Wanted};
 use wartui_pager::screen;
 use wartui_pager::source::PagerWifi;
@@ -206,9 +213,6 @@ const BLUETOOTH_READY_WITHIN: Duration = Duration::from_secs(60);
 
 /// The longest the app goes on giving back through the helper once a stop signal interrupts it.
 const SIGNAL_REST_WITHIN: Duration = Duration::from_millis(500);
-
-/// How often Map on Home reads its receiver.
-const HOME_GPS_EVERY: Duration = Duration::from_secs(1);
 
 /// Presses and releases queued for the loop.
 const BUTTON_QUEUE: usize = 16;
@@ -379,27 +383,28 @@ fn with_pager(args: &Args) -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
-    let (screen, territories, streets, saved_streets, keep_radius) = match load_saved(args) {
+    let pager: Own = match load_saved(args) {
         Ok((saved, _)) => {
             let pager = &saved.pager;
             (
                 pager.screen(),
                 pager.territories(),
                 pager.streets(),
+                pager.map_refresh(),
                 pager.saved_streets(),
                 pager.keep_radius(),
             )
         }
         Err(error) => {
             tracing::warn!(error, "the screen stays the Pager's own");
+            let map_refresh = PagerMapRefresh::default();
             let (saved_streets, keep_radius) =
                 (PagerSavedStreets::default(), PagerKeepRadius::default());
-            (PagerScreen::Normal, true, true, saved_streets, keep_radius)
+            (PagerScreen::Normal, true, true, map_refresh, saved_streets, keep_radius)
         }
     };
     // Held after the runtime, so a panic's unwind gives the level back before it waits on anything.
-    let awake = Awake::start(screen);
-    let pager = (screen, territories, streets, saved_streets, keep_radius);
+    let awake = Awake::start(pager.0);
     let clean = runtime.block_on(run(args, &fonts, &device, &awake, pager, buttons));
     awake.stop();
     device.stop();
@@ -410,9 +415,9 @@ fn with_pager(args: &Args) -> ExitCode {
     if clean { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
 
-/// The Pager's own rows in force at launch: `screen`, `territories`, `streets`, `saved streets` and
-/// `offline radius`.
-type Own = (PagerScreen, bool, bool, PagerSavedStreets, PagerKeepRadius);
+/// The Pager's own rows in force at launch: `screen`, `territories`, `streets`, `map refresh`,
+/// `saved streets` and `offline radius`.
+type Own = (PagerScreen, bool, bool, PagerMapRefresh, PagerSavedStreets, PagerKeepRadius);
 
 /// A running capture, its snapshots, and what it borrowed to run.
 struct Running {
@@ -518,15 +523,15 @@ impl Phase {
 
 /// The loop: draw, then wait for a press, a new snapshot, the device or a stop signal. `screen` is
 /// what `awake` keeps the Pager's screen at as it starts, `territories` whether a Map shows
-/// WDGWars territories, `streets` whether it draws streets, `saved_streets` how much of them stays
-/// saved, and `keep_radius` how far a keep for offline reaches. Returns whether every capture
-/// stopped cleanly.
+/// WDGWars territories, `streets` whether it draws streets, `map_refresh` how often it redraws as
+/// the position moves, `saved_streets` how much of the streets stays saved, and `keep_radius` how
+/// far a keep for offline reaches. Returns whether every capture stopped cleanly.
 async fn run(
     args: &Args,
     fonts: &Fonts,
     device: &Device,
     awake: &Awake,
-    (screen, territories, streets, saved_streets, keep_radius): Own,
+    (screen, territories, streets, map_refresh, saved_streets, keep_radius): Own,
     mut buttons: mpsc::Receiver<Event>,
 ) -> bool {
     // Built once, before the loop, so no signal falls between two streams (`Terminate`'s `//!`).
@@ -541,6 +546,7 @@ async fn run(
     ui.pager_screen = screen;
     ui.pager_territories = territories;
     ui.pager_streets = streets;
+    ui.pager_map_refresh = map_refresh;
     ui.pager_saved_streets = saved_streets;
     ui.pager_keep_radius = keep_radius;
     let mut phase = Phase::Idle;
@@ -601,8 +607,10 @@ async fn run(
         territories: territory.path.clone(),
         news: keep_news_tx,
     };
-    let mut home_gps = tokio::time::interval(HOME_GPS_EVERY);
-    home_gps.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    // When Map on Home's receiver is read, and when a Map redraws as the position moves (the
+    // module's `//!`).
+    let mut home_gps = home_gps_timer(ui.pager_map_refresh);
+    let mut pace = Pace::default();
     // A link picked on Home that could not be saved.
     let mut unsaved = None;
     ui.link = shown_link(args, unsaved, ui.link);
@@ -624,6 +632,11 @@ async fn run(
             ui.hold_due().map(|ms| tokio::time::Instant::from_std(device.instant_at(ms)));
         let map_up = matches!(ui.screen, Screen::Map(_));
         let mapping = map_up && matches!(phase, Phase::Mapping(_));
+        // Off once drawn: the arm falls through to the draw below, which pays what is owed.
+        let map_due = if map_up { pace.due(ui.pager_map_refresh.interval()) } else { None };
+        let map_due = map_due.map(|ms| tokio::time::Instant::from_std(device.instant_at(ms)));
+        // Whether what is heard moves the Map only as the position does: its redraw is paced.
+        let mut paced = false;
         let territory_due = overlay.wake_at().map(tokio::time::Instant::from_std);
         let street_due = street_overlay.wake_at().map(tokio::time::Instant::from_std);
         tokio::select! {
@@ -633,7 +646,7 @@ async fn run(
                     reading = false;
                     continue;
                 };
-                let before = ui.pager_screen;
+                let before = (ui.pager_screen, ui.pager_map_refresh);
                 match ui.on_input(event.button, event.kind, event.ms, view.as_ref()) {
                     Effect::None => continue,
                     Effect::Redraw => {}
@@ -795,8 +808,11 @@ async fn run(
                         }
                     }
                 }
-                if ui.pager_screen != before {
+                if ui.pager_screen != before.0 {
                     awake.set(ui.pager_screen);
+                }
+                if ui.pager_map_refresh != before.1 {
+                    home_gps = home_gps_timer(ui.pager_map_refresh);
                 }
             }
             heard = heard(&mut phase) => match heard {
@@ -806,6 +822,7 @@ async fn run(
                     ui.power_answer(&snapshot);
                     ui.rate_of(&snapshot);
                     view = Some(lit(View::of(&snapshot, running.link), &mut lights, device));
+                    paced = true;
                 }
                 // The engine stopped on its own: the same stop as the button's.
                 Heard::Snapshot(Err(_)) => {
@@ -907,6 +924,7 @@ async fn run(
                     _ => {}
                 }
             }
+            () = sleep_until(map_due), if map_due.is_some() => {}
             Some(said) = keep_news.recv() => {
                 let ended = keeping.heard(said, &mut ui, &mut overlay, &mut street_overlay);
                 if let Some(end) = ended {
@@ -924,6 +942,7 @@ async fn run(
                 if !ui.heard(gps.gps(), jiff::Timestamp::now().as_millisecond()) {
                     continue;
                 }
+                paced = true;
             }
             Some(said) = news.recv() => match said {
                 territory::News::Fetching => overlay.fetching(),
@@ -960,6 +979,8 @@ async fn run(
                 }
                 let trail = trails.borrow_and_update();
                 projected.update(trail.epoch(), trail.closed(), trail.open());
+                // A finished capture's trail is read once: it shows as it arrives.
+                paced = matches!(phase, Phase::Running(_));
             }
             () = terminate.recv() => {
                 tracing::info!("stop signal received");
@@ -989,6 +1010,7 @@ async fn run(
         if let Some(end) = keeping.steer(&ui, overlay.busy(), (&street_overlay, &street.client)) {
             keeping.end(end, &mut overlay);
             ui.keep_ended(end, device.input_ms());
+            paced = false;
         }
         territory.steer(args, &ui, &mut overlay);
         street.steer(&ui, &mut street_overlay);
@@ -1000,6 +1022,13 @@ async fn run(
         at_home = home;
         match &ui.screen {
             Screen::Map(map) => {
+                // Read before the layout, so the interval does not grow by what a frame takes.
+                let now = device.input_ms();
+                // A Map that was not up before is drawn at once, whatever put it up.
+                if map_up && paced && !pace.moved(now, ui.pager_map_refresh.interval()) {
+                    continue;
+                }
+                pace.drew(now);
                 let line = ui.keep_line();
                 let frame = screen::draw_map_with(
                     map,
@@ -1011,7 +1040,10 @@ async fn run(
                 );
                 device.send(Request::Frame(frame));
             }
-            _ => draw(&mut ui, view.as_ref()),
+            _ => {
+                pace.reset();
+                draw(&mut ui, view.as_ref());
+            }
         }
     }
     // Dropped, its request channel ends the follower, which drops any read under way.
@@ -1519,6 +1551,14 @@ async fn read_areas(dir: Option<PathBuf>, ui: &mut UiState) {
         Ok(list) => ui.kept_areas(list),
         Err(error) => tracing::error!(%error, "the kept areas' read's thread ended"),
     }
+}
+
+/// The timer Map on Home reads its receiver by, as often as `rate` redraws the Map. Reads missed
+/// while no such Map is up are skipped.
+fn home_gps_timer(rate: PagerMapRefresh) -> tokio::time::Interval {
+    let mut timer = tokio::time::interval(rate.interval());
+    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    timer
 }
 
 /// Sleep until `due`, or forever with none: the select's branch is off then.

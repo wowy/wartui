@@ -28,7 +28,7 @@ use wartui_app::follow::Outcome;
 use wartui_app::ops::{self, NotReady, PairFailure, PairStep, Paired};
 use wartui_app::settings::form::Form;
 use wartui_app::settings::{
-    Link, PagerKeepRadius, PagerSavedStreets, PagerScreen, PagerWifiMode, Settings,
+    Link, PagerKeepRadius, PagerMapRefresh, PagerSavedStreets, PagerScreen, PagerWifiMode, Settings,
 };
 use wartui_app::territory::FetchError;
 use wartui_app::upload::{Prepare, Refusal, SendError, SiteError};
@@ -128,6 +128,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             screen,
             territories: true,
             streets: true,
+            map_refresh: PagerMapRefresh::Four,
             keep_radius: PagerKeepRadius::Small,
             saved_streets: PagerSavedStreets::Mb100,
             wifi,
@@ -142,6 +143,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             screen: PagerScreen::AwakeDimmed,
             territories: true,
             streets: true,
+            map_refresh: PagerMapRefresh::Four,
             keep_radius: PagerKeepRadius::Small,
             saved_streets: PagerSavedStreets::Mb100,
             wifi,
@@ -459,10 +461,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("home-settings-saved", own_saved(true), None),
         ("home-settings-unsaved", own_saved(false), None),
         ("own-settings", own_settings(PagerWifiMode::Off, 0), None),
-        ("own-settings-keep-radius", own_settings(PagerWifiMode::Off, 3), None),
-        ("own-settings-saved-streets", own_settings(PagerWifiMode::Off, 4), None),
-        ("own-settings-wifi-all-channels", own_settings(PagerWifiMode::AllChannels, 5), None),
-        ("own-settings-wifi-6ghz-only", own_settings(PagerWifiMode::SixGhzOnly, 5), None),
+        ("own-settings-map-refresh", own_settings(PagerWifiMode::Off, 3), None),
+        ("own-settings-keep-radius", own_settings(PagerWifiMode::Off, 4), None),
+        ("own-settings-saved-streets", own_settings(PagerWifiMode::Off, 5), None),
+        ("own-settings-wifi-all-channels", own_settings(PagerWifiMode::AllChannels, 6), None),
+        ("own-settings-wifi-6ghz-only", own_settings(PagerWifiMode::SixGhzOnly, 6), None),
         ("own-settings-licenses", own_settings(PagerWifiMode::Off, OWN_ROWS), None),
         ("licenses", licenses(licenses_page.clone(), 0), None),
         (

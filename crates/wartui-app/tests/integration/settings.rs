@@ -8,9 +8,9 @@ use tokio::sync::mpsc;
 use wartui_app::session::Controls;
 use wartui_app::settings::form::Form;
 use wartui_app::settings::{
-    ApiKeys, Bridge, Config, Gps, Link, Pager, PagerKeepRadius, PagerRows, PagerSavedStreets,
-    PagerScreen, PagerWifiMode, SaveError, SecretStore, Settings, SettingsEdit, SettingsError,
-    SettingsStore, Split, excluded_ssid_bytes, load, parse, serialize,
+    ApiKeys, Bridge, Config, Gps, Link, Pager, PagerKeepRadius, PagerMapRefresh, PagerRows,
+    PagerSavedStreets, PagerScreen, PagerWifiMode, SaveError, SecretStore, Settings, SettingsEdit,
+    SettingsError, SettingsStore, Split, excluded_ssid_bytes, load, parse, serialize,
 };
 use wartui_app::view::View;
 use wartui_bridge::remember::BridgeMemory;
@@ -77,6 +77,7 @@ fn full() -> Config {
             screen: Some(PagerScreen::AwakeDimmed),
             territories: Some(false),
             streets: Some(false),
+            map_refresh: Some(PagerMapRefresh::Two),
             keep_radius: Some(PagerKeepRadius::Large),
             saved_streets: Some(PagerSavedStreets::Mb200),
             wifi: Some(PagerWifiMode::SixGhzOnly),
@@ -487,10 +488,115 @@ const fn defaults() -> PagerRows {
         screen: PagerScreen::Normal,
         territories: true,
         streets: true,
+        map_refresh: PagerMapRefresh::Four,
         keep_radius: PagerKeepRadius::Small,
         saved_streets: PagerSavedStreets::Mb100,
         wifi: PagerWifiMode::Off,
     }
+}
+
+#[test]
+fn settings_serialize_writes_pager_map_refresh_that_reloads_when_set() {
+    for (rate, written) in [
+        (PagerMapRefresh::One, "1hz"),
+        (PagerMapRefresh::Two, "2hz"),
+        (PagerMapRefresh::Four, "4hz"),
+    ] {
+        let pager = Pager { map_refresh: Some(rate), ..Pager::default() };
+        let config = Config { pager, ..Config::default() };
+        assert_eq!(round_trip(&config), config);
+        assert_eq!(round_trip(&config).pager.map_refresh(), rate);
+        let text = serialize(&config).unwrap();
+        assert!(text.contains(&format!("[pager]\nmap-refresh = \"{written}\"")), "{text}");
+    }
+}
+
+#[test]
+fn settings_parse_reads_pager_map_refresh_four_a_second_when_absent() {
+    assert_eq!(parse("").unwrap().pager.map_refresh(), PagerMapRefresh::Four);
+    let slow = parse("[pager]\nmap-refresh = \"1hz\"\n").unwrap();
+    assert_eq!(slow.pager.map_refresh(), PagerMapRefresh::One);
+    assert!(parse("[pager]\nmap-refresh = \"5hz\"\n").is_err(), "not a rate it offers");
+    assert!(parse("[pager]\nmap-refresh = 4\n").is_err(), "not its spelling");
+}
+
+#[test]
+fn settings_save_writes_pager_map_refresh_when_edit_moves_it() {
+    let store = Fake::empty();
+    let settings = kept(&store, Config::default(), &BridgeMemory::default());
+    let edit =
+        |rate| SettingsEdit { pager_map_refresh: Some(rate), ..unmoved(&Config::default(), true) };
+
+    settings.save(&edit(PagerMapRefresh::Four), None).unwrap();
+    assert_eq!(store.config().pager.map_refresh, None, "the default, unmoved: absent");
+
+    settings.save(&edit(PagerMapRefresh::Two), None).unwrap();
+    assert_eq!(store.config().pager.map_refresh, Some(PagerMapRefresh::Two));
+
+    settings.save(&edit(PagerMapRefresh::Four), None).unwrap();
+    assert_eq!(store.config().pager.map_refresh, None, "back to the default, the key drops out");
+}
+
+#[test]
+fn settings_apply_writes_pager_map_refresh_when_edit_moves_it() {
+    let store = Fake::empty();
+    let settings = kept(&store, Config::default(), &BridgeMemory::default());
+    let (tx, _rx) = mpsc::channel(4);
+    let edit = SettingsEdit {
+        pager_map_refresh: Some(PagerMapRefresh::One),
+        ..unmoved(&Config::default(), true)
+    };
+
+    let applied = controls(&tx, &settings).apply(&edit, &snapshot(Some(BRIDGE))).unwrap();
+
+    assert!(applied.saved.is_ok(), "{:?}", applied.saved);
+    assert_eq!(store.config().pager.map_refresh, Some(PagerMapRefresh::One));
+}
+
+#[test]
+fn settings_save_keeps_pager_map_refresh_when_edit_holds_none() {
+    // A save from the terminal or a phone, which have no row for it.
+    let pager = Pager { map_refresh: Some(PagerMapRefresh::Two), ..Pager::default() };
+    let held = Config { pager, ..Config::default() };
+    let store = Fake::holding(&serialize(&held).unwrap());
+    let settings = kept(&store, held.clone(), &held.bridge.memory());
+
+    settings.save(&SettingsEdit { wait_for_fix: false, ..unmoved(&held, true) }, None).unwrap();
+
+    assert_eq!(store.config().pager.map_refresh, Some(PagerMapRefresh::Two));
+}
+
+#[test]
+fn settings_save_pager_writes_map_refresh_that_loads_when_moved() {
+    let store = Fake::empty();
+    let settings = kept(&store, Config::default(), &BridgeMemory::default());
+    settings.save_pager(defaults()).unwrap();
+    assert_eq!(store.config().pager.map_refresh, None, "unmoved: absent");
+
+    for rate in [PagerMapRefresh::One, PagerMapRefresh::Two] {
+        settings.save_pager(PagerRows { map_refresh: rate, ..defaults() }).unwrap();
+        assert_eq!(load(store.as_ref()).unwrap().pager.map_refresh(), rate);
+        assert_eq!(settings.saved().pager.map_refresh(), rate);
+    }
+
+    settings.save_pager(defaults()).unwrap();
+    assert_eq!(store.config().pager.map_refresh, None, "back to the default, the key drops out");
+}
+
+#[test]
+fn settings_map_refresh_steps_through_every_rate_when_wrapping() {
+    let mut rate = PagerMapRefresh::One;
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        seen.push(rate);
+        rate = rate.step(true);
+    }
+    assert_eq!(seen, PagerMapRefresh::ALL);
+    assert_eq!(rate, PagerMapRefresh::One, "past the last, the first");
+    assert_eq!(PagerMapRefresh::One.step(false), PagerMapRefresh::Four);
+    let ms: Vec<u128> =
+        PagerMapRefresh::ALL.iter().map(|rate| rate.interval().as_millis()).collect();
+    assert_eq!(ms, [1_000, 500, 250]);
 }
 
 #[test]
@@ -1066,6 +1172,7 @@ fn settings_saves_only_pager_table_when_save_pager_is_called() {
             screen: PagerScreen::AwakeDimmed,
             territories: false,
             streets: true,
+            map_refresh: PagerMapRefresh::One,
             keep_radius: PagerKeepRadius::Medium,
             saved_streets: PagerSavedStreets::Mb50,
             wifi: PagerWifiMode::SixGhzOnly,
@@ -1077,6 +1184,7 @@ fn settings_saves_only_pager_table_when_save_pager_is_called() {
         screen: Some(PagerScreen::AwakeDimmed),
         territories: Some(false),
         streets: None,
+        map_refresh: Some(PagerMapRefresh::One),
         keep_radius: Some(PagerKeepRadius::Medium),
         saved_streets: Some(PagerSavedStreets::Mb50),
         wifi: Some(PagerWifiMode::SixGhzOnly),
@@ -1088,7 +1196,7 @@ fn settings_saves_only_pager_table_when_save_pager_is_called() {
 #[test]
 fn settings_keeps_hand_written_pager_spelling_when_save_pager_moves_nothing() {
     let hand = "[pager]\nscreen = \"normal\"\nterritories = true\nstreets = true\n\
-                keep-radius = \"80km\"\nsaved-streets = \"100MB\"\nwifi = \"off\"\n";
+                map-refresh = \"4hz\"\nkeep-radius = \"80km\"\nsaved-streets = \"100MB\"\nwifi = \"off\"\n";
     let store = Fake::holding(hand);
     let saved = load(store.as_ref()).unwrap();
     let settings = kept(&store, saved, &BridgeMemory::default());
@@ -1098,6 +1206,7 @@ fn settings_keeps_hand_written_pager_spelling_when_save_pager_moves_nothing() {
         screen: Some(PagerScreen::Normal),
         territories: Some(true),
         streets: Some(true),
+        map_refresh: Some(PagerMapRefresh::Four),
         keep_radius: Some(PagerKeepRadius::Small),
         saved_streets: Some(PagerSavedStreets::Mb100),
         wifi: Some(PagerWifiMode::Off),
@@ -1123,6 +1232,7 @@ fn settings_saves_nothing_when_save_pager_has_no_store() {
         screen: PagerScreen::AwakeFull,
         territories: false,
         streets: false,
+        map_refresh: PagerMapRefresh::Two,
         keep_radius: PagerKeepRadius::Large,
         saved_streets: PagerSavedStreets::Mb200,
         wifi: PagerWifiMode::SixGhzOnly,

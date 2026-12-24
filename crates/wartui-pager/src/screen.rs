@@ -36,7 +36,9 @@
 use pagerctl::Color;
 use wartui_app::capture::CaptureRow;
 use wartui_app::settings::form::Form;
-use wartui_app::settings::{Link, PagerKeepRadius, PagerSavedStreets, PagerScreen, PagerWifiMode};
+use wartui_app::settings::{
+    Link, PagerKeepRadius, PagerMapRefresh, PagerSavedStreets, PagerScreen, PagerWifiMode,
+};
 use wartui_app::view::{
     CaptureStats, NodeRow, Planning, RateShown, ReceiverSummary, ScanShown, Severity, ShareShown,
     Totals, View, WifiBandTotals, approx,
@@ -317,6 +319,7 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
                 screen,
                 territories,
                 streets,
+                map_refresh,
                 saved_streets,
                 keep_radius,
                 wifi,
@@ -325,7 +328,15 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
             },
             _,
         ) => {
-            let own = (*screen, *territories, *streets, *saved_streets, *keep_radius, *wifi);
+            let own = (
+                *screen,
+                *territories,
+                *streets,
+                *map_refresh,
+                *saved_streets,
+                *keep_radius,
+                *wifi,
+            );
             settings(&mut canvas, own, None, *cursor);
             bottom(&mut canvas, notice, 1);
         }
@@ -369,6 +380,7 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
                 screen,
                 territories,
                 streets,
+                map_refresh,
                 saved_streets,
                 keep_radius,
                 wifi,
@@ -377,7 +389,15 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
             },
             Some(view),
         ) => {
-            let own = (*screen, *territories, *streets, *saved_streets, *keep_radius, *wifi);
+            let own = (
+                *screen,
+                *territories,
+                *streets,
+                *map_refresh,
+                *saved_streets,
+                *keep_radius,
+                *wifi,
+            );
             settings(&mut canvas, own, Some((form, view)), *cursor);
             bottom(&mut canvas, notice, 1);
         }
@@ -1124,12 +1144,13 @@ fn page_lines(canvas: &mut Canvas<'_>, page: &Page, scroll: usize) {
 }
 
 /// Settings: a row each, the cursor's kept on screen, a locked row saying why. `own` is the Pager's
-/// own rows, `screen`, `territories`, `streets`, `offline radius`, `saved streets` and `Pager
-/// Wi-Fi`. `device` is the form and the view now, which the SD rows' locks read, or `None` when
-/// opened from Home: then only the Pager's own rows show, and a note says where the device's are.
+/// own rows, `screen`, `territories`, `streets`, `map refresh`, `offline radius`, `saved streets`
+/// and `Pager Wi-Fi`. `device` is the form and the view now, which the SD rows' locks read, or
+/// `None` when opened from Home: then only the Pager's own rows show, and a note says where the
+/// device's are.
 fn settings(
     canvas: &mut Canvas<'_>,
-    (screen, territories, streets, saved_streets, keep_radius, wifi): Own,
+    (screen, territories, streets, map_refresh, saved_streets, keep_radius, wifi): Own,
     device: Option<(&Form, &View)>,
     cursor: usize,
 ) {
@@ -1156,6 +1177,9 @@ fn settings(
             }
             SettingsRow::Streets => {
                 (wording::STREETS_ROW, Ok(wording::streets(streets).to_owned()))
+            }
+            SettingsRow::MapRefresh => {
+                (wording::MAP_REFRESH_ROW, Ok(wording::map_refresh(map_refresh).to_owned()))
             }
             SettingsRow::SavedStreets => {
                 (wording::SAVED_STREETS_ROW, Ok(wording::saved_streets(saved_streets).to_owned()))
@@ -1205,8 +1229,8 @@ fn settings(
     }
     if device.is_none() {
         // The device's rows need a connected device, so they are a capture's. Half a row below
-        // the rows, or nearer when that would reach the hint: seven rows leave it right under
-        // the last, its box in the hint's leading.
+        // the rows, or nearer when that would reach the hint: the seven rows that fit leave it
+        // right under the last, its box in the hint's leading.
         let note = wording::DEVICE_SETTINGS_ELSEWHERE;
         let at = (y + body / 2).min(HEIGHT - 2 * small - 2).max(y);
         canvas.text(x, at, LINE_W, note, palette::HINT, Fonts::SMALL);
@@ -1218,9 +1242,11 @@ fn settings(
     });
 }
 
-/// The Pager's own Settings rows: `screen`, `territories`, `streets`, `offline radius`,
-/// `saved streets` and `Pager Wi-Fi`. The tuple holds them in the order the screen names them.
-type Own = (PagerScreen, bool, bool, PagerSavedStreets, PagerKeepRadius, PagerWifiMode);
+/// The Pager's own Settings rows: `screen`, `territories`, `streets`, `map refresh`,
+/// `offline radius`, `saved streets` and `Pager Wi-Fi`. The tuple holds them in the order the
+/// screen names them.
+type Own =
+    (PagerScreen, bool, bool, PagerMapRefresh, PagerSavedStreets, PagerKeepRadius, PagerWifiMode);
 
 /// Save for offline: the area, what a keep takes of the streets and the territories, what is kept
 /// now, what a keep here does to the areas kept, and a running keep's progress or how the last

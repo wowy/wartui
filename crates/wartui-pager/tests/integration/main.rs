@@ -10,6 +10,7 @@ mod captures;
 mod device;
 mod keep;
 mod map;
+mod pace;
 mod pairing;
 mod screen;
 mod session;

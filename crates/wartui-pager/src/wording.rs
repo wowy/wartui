@@ -37,7 +37,9 @@ use std::path::Path;
 use wartui_app::capture::{CaptureRow, Deleted};
 use wartui_app::ops::NotReady;
 use wartui_app::settings::form::{Form, Lock, Row};
-use wartui_app::settings::{Link, PagerKeepRadius, PagerSavedStreets, PagerScreen, PagerWifiMode};
+use wartui_app::settings::{
+    Link, PagerKeepRadius, PagerMapRefresh, PagerSavedStreets, PagerScreen, PagerWifiMode,
+};
 use wartui_app::view::{
     Augmentation, Fault, FirmwareShown, FixShown, HostShown, NodeStatus, Note, Planning, RateShown,
     ReceiverPort, ReceiverStatus, ReceiverSummary, ReceiverView, RejectsFrom, ScanShown,
@@ -791,6 +793,19 @@ pub const STREETS_ROW: &str = "streets";
 #[must_use]
 pub const fn streets(on: bool) -> &'static str {
     if on { "on" } else { "off" }
+}
+
+/// The `map refresh` row's label: how often the map redraws, at most, as the position moves.
+pub const MAP_REFRESH_ROW: &str = "map refresh";
+
+/// How often the map redraws as the position moves, as the `map refresh` row says it.
+#[must_use]
+pub const fn map_refresh(rate: PagerMapRefresh) -> &'static str {
+    match rate {
+        PagerMapRefresh::One => "1 a second",
+        PagerMapRefresh::Two => "2 a second",
+        PagerMapRefresh::Four => "4 a second",
+    }
 }
 
 /// The `saved streets` row's label: how much of the streets the map has shown stays saved.

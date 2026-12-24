@@ -30,6 +30,7 @@ mod secret;
 
 use std::fmt;
 use std::ops::RangeInclusive;
+use std::time::Duration;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use wartui_bridge::remember::BridgeMemory;
@@ -158,10 +159,10 @@ impl Gps {
 
 /// The `[pager]` table: what `wartui-pager` does on the WiFi Pineapple Pager, and nothing any other
 /// front end reads. `screen` absent means [`PagerScreen::Normal`], `territories` and `streets`
-/// absent mean on, `keep-radius` absent means [`PagerKeepRadius::Small`], `saved-streets` absent
-/// means [`PagerSavedStreets::Mb100`], and `wifi` absent means [`PagerWifiMode::Off`]. It sits in
-/// the one schema so the terminal reads a file the Pager wrote, and a save from any front end
-/// keeps it.
+/// absent mean on, `map-refresh` absent means [`PagerMapRefresh::Four`], `keep-radius` absent means
+/// [`PagerKeepRadius::Small`], `saved-streets` absent means [`PagerSavedStreets::Mb100`], and
+/// `wifi` absent means [`PagerWifiMode::Off`]. It sits in the one schema so the terminal reads a
+/// file the Pager wrote, and a save from any front end keeps it.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Pager {
@@ -173,6 +174,9 @@ pub struct Pager {
     /// Whether the Pager's map draws streets.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub streets: Option<bool>,
+    /// How often the Pager's map redraws, at most, as the position moves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub map_refresh: Option<PagerMapRefresh>,
     /// How far around the map's center the Pager's keep for offline reaches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_radius: Option<PagerKeepRadius>,
@@ -203,6 +207,12 @@ impl Pager {
         self.streets.unwrap_or(true)
     }
 
+    /// How often the Pager's map redraws as the position moves: absent means four a second.
+    #[must_use]
+    pub fn map_refresh(&self) -> PagerMapRefresh {
+        self.map_refresh.unwrap_or_default()
+    }
+
     /// How far the Pager's keep for offline reaches: absent means the smallest radius.
     #[must_use]
     pub fn keep_radius(&self) -> PagerKeepRadius {
@@ -226,6 +236,7 @@ impl Pager {
         self.screen.is_none()
             && self.territories.is_none()
             && self.streets.is_none()
+            && self.map_refresh.is_none()
             && self.keep_radius.is_none()
             && self.saved_streets.is_none()
             && self.wifi.is_none()
@@ -248,6 +259,44 @@ pub enum PagerScreen {
 impl PagerScreen {
     /// Every value, in the order a settings row steps through.
     pub const ALL: [Self; 3] = [Self::Normal, Self::AwakeDimmed, Self::AwakeFull];
+}
+
+/// How often the Pager's map redraws, at most, as the position moves: `[pager] map-refresh`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub enum PagerMapRefresh {
+    /// Once a second.
+    #[serde(rename = "1hz")]
+    One,
+    /// Twice a second.
+    #[serde(rename = "2hz")]
+    Two,
+    /// Four times a second, as often as a capture publishes a snapshot.
+    #[default]
+    #[serde(rename = "4hz")]
+    Four,
+}
+
+impl PagerMapRefresh {
+    /// Every value, in the order a settings row steps through.
+    pub const ALL: [Self; 3] = [Self::One, Self::Two, Self::Four];
+
+    /// The least time between two redraws.
+    #[must_use]
+    pub const fn interval(self) -> Duration {
+        Duration::from_millis(match self {
+            Self::One => 1_000,
+            Self::Two => 500,
+            Self::Four => 250,
+        })
+    }
+
+    /// The value before or, with `next`, after this one in [`Self::ALL`], wrapping past either end.
+    #[must_use]
+    pub fn step(self, next: bool) -> Self {
+        let len = Self::ALL.len();
+        let index = Self::ALL.iter().position(|&rate| rate == self).unwrap_or(0);
+        Self::ALL[if next { index + 1 } else { index + len - 1 } % len]
+    }
 }
 
 /// How far around the map's center the Pager's keep for offline reaches: `[pager] keep-radius`.
