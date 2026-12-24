@@ -199,6 +199,10 @@
 //! task hears reads the selected cell again. The overlay numbers each read, so only the latest
 //! applies, and one tagged with an older revision is read again.
 //!
+//! **What is stored in view is read there too while no view's job may start**, during a hold or
+//! with the map hidden. The task asks the overlay for that read after each event, before it
+//! publishes.
+//!
 //! **[`App::territory_tile`] reads outside the task**, on the thread that calls it, with its own
 //! read-only connection, so neither a fetch nor the task's queue holds it up, and a map's worker
 //! threads read several tiles at once. It takes only the overlay's state, on or off, from the last
@@ -268,7 +272,7 @@ use crate::flow::{self, At, Effect, Event, Refusal, Stage};
 use crate::intent::Intent;
 use crate::link::{self, Simulator};
 use crate::map::streets::StreetsKeep;
-use crate::map::territory::{self, Overlay, Pick};
+use crate::map::territory::{self, Look, Overlay, Pick, ViewSummary};
 use crate::map::{self, Follow, MapIntent, Outcome, TerritoryState, Trail, TrailDelta};
 use crate::model::{AppModel, LinkModel, LinkOver, Notice, Numbered, TextLine, Tone, Wants};
 use crate::scan::{self, ScanIntent, SummaryModel};
@@ -589,6 +593,7 @@ async fn run(
             () = started(core.scans.as_deref()) => {}
         }
         core.locate_keep();
+        core.look_at_view();
         core.follow_form();
         publish_changed(&publish, &mut seq, &mut last, core.model());
     }
@@ -716,6 +721,8 @@ enum Done {
     TerritoryStored(Option<territory::Stored>),
     /// A tapped cell's read ended.
     Picked(Pick, Result<Option<TerritoryHeld>, Unwound>),
+    /// A read of what is stored in view ended.
+    Looked(Look, Result<ViewSummary, Unwound>),
 }
 
 /// A job panicked before it reported.
@@ -2590,6 +2597,17 @@ impl Core {
         });
     }
 
+    /// Read what is stored in view, on the blocking pool, when the overlay asks for it, reporting
+    /// on the job channel.
+    fn look_at_view(&mut self) {
+        let Some(look) = self.overlay.look(Instant::now()) else { return };
+        let (path, jobs) = (self.territories.clone(), self.jobs.clone());
+        tokio::task::spawn_blocking(move || {
+            let read = catch_unwind(AssertUnwindSafe(|| territory::read_view(&path, &look)));
+            let _ = jobs.send(Done::Looked(look, read.map_err(|_| Unwound)));
+        });
+    }
+
     /// Start the territory job the overlay's plan is due for.
     fn territory_due(&mut self) {
         let ask = self.overlay.due(Instant::now());
@@ -2754,6 +2772,14 @@ impl Core {
                 });
                 let again = self.overlay.picked(pick, held);
                 self.spawn_pick(again);
+            }
+            Done::Looked(look, summary) => {
+                // Read as nothing stored, a view whose read panics is not asked for again.
+                let summary = summary.unwrap_or_else(|Unwound| {
+                    tracing::error!("reading what is stored in the map's view panicked");
+                    ViewSummary::NOTHING_STORED
+                });
+                self.overlay.looked(look, summary);
             }
             Done::Trail(report) => {
                 if report.epoch == self.map.epoch {
