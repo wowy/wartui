@@ -1165,3 +1165,126 @@ the first full frame, at step 12 with about 2,700 to 2,800 items a frame.
 - **The battery.** Nothing measured it.
 - **A real drive**: a receiver's own fixes, streets fetched on the way, and a device's fleet.
 - **A denser view**, such as step 14 or one near the 8,000 lines and spans a map draws.
+
+## Bluetooth sightings from the Pager's adapter — spike, 2026-12-24
+
+The spike for #752: can the Pager's Bluetooth adapter scan for a capture, so the fleet's Bluetooth
+node goes back to Wi-Fi? It ran over SSH on the same Pager, on firmware 2.1.0 Stable, at a desk,
+with D0:1C (P4 3.1.3, radio 0.1.0, ten nodes).
+
+**It can, over either link.**
+
+- **In a USB capture, Hak5's `blue5` scans, and the daemon serves what it hears.** Reading it
+  changes nothing on the Pager.
+- **In a Bluetooth capture, the adapter scans while it holds the link.** Eight runs had no lost and
+  no garbled frame, and the link carried as much as without the scan.
+
+### A USB capture: reading `blue5`
+
+`blue5` keeps its results in memory. The `pineapple` daemon serves them on `/tmp/api.sock`, the
+socket the Wi-Fi source reads:
+
+| Request | What it gives |
+| --- | --- |
+| `GET /api/recon/bluetooth/devices?sort=last&pagesize=N&page=K` | The devices, newest first, with the server's time. `pagesize` is 1 to 500 |
+| `GET /api/recon/bluetooth/status` | Whether `blue5` runs, its adapter, and whether it scans LE and classic |
+
+Without `sort=last` the order is strongest first, which mixes in devices last heard minutes ago.
+`blue5`'s own database is written only while its logging is on, and it is off by default.
+
+| A device carries | |
+| --- | --- |
+| `mac`, `type` | The address, and `LE-P` (public), `LE-R` (random), `DUAL` or `BR` (classic alone) |
+| `rssi` | The latest packet's signal. It moved only when `packets` did. Every device had one |
+| `last_seen`, `packets` | When it was last heard, in whole Unix seconds, and how many of its packets were |
+| `name`, `company` | When known. `blue5` scans passively by default, so few have a name |
+
+| Read once a second, 60 polls at `pagesize=100` | |
+| --- | --- |
+| Answered | 60 of 60, 0.09 s each at the median and 0.14 s at most |
+| Age of a device that had moved, at the read | 0 to 2 s: 1,863 at 0, 1,004 at 1 and 9 at 2 |
+| Devices that moved between two polls | 51 at the median, 64 at most, so one page held them |
+| Heard in the minute | 82 over LE, 7 of them named, and one classic alone |
+
+| Processor, about 22 s each | Not read | `pagesize=50` | `pagesize=100` |
+| --- | --- | --- | --- |
+| `pineapple` | 1.8% | About 6% | About 9% |
+| `blue5` | 1.8% | About 2% | About 3% |
+
+**`blue5` hears most of what the fleet's node hears, and hears it weaker.** A USB capture ran in
+WiFi + BT, with N10 on Bluetooth, while the API was read beside it for 315 s:
+
+| Addresses heard | The fleet's node | Of those, `blue5` |
+| --- | --- | --- |
+| All | 108 | 89 |
+| At -80 dBm or stronger, by the node | 85 | 84 |
+| At -70 dBm or stronger, by the node | 55 | 55 |
+
+`blue5` heard no LE address the node did not. Its strongest signal for an address was 14 dB under
+the node's at the median. `blue5` heard 82 of its 89 in the first minute. The capture's own reading
+of the Pager's Wi-Fi ran beside it, and `blue5` and btusb were untouched.
+
+### A Bluetooth capture: scanning while linked
+
+TrouBLE and `wartui-central` both take a scan while a link is up. A throwaway patch, not committed,
+had `examples/link.rs` do so and count every advertising report. `wartui-pager --hold-adapter` took
+the adapter for each batch and gave it back, so nothing else changed `blue5` or btusb.
+
+Each run held the link for 60 s with the device scanning Wi-Fi. It then stopped that scan and kept 4
+status requests outstanding for 10 s, which measures the link apart from what the fleet hears. The
+scan was passive and legacy, with a 60 ms interval, and listened for all, half or a quarter of it.
+The runs were interleaved, and each figure is both runs of its kind:
+
+| | No scan | 25% | 50% | 100% |
+| --- | --- | --- | --- | --- |
+| Frames in 60 s | 614, 621 | 618, 612 | 608, 611 | 604, 598 |
+| Status replies in 10 s | 213, 215 | 204, 206 | 212, 208 | 205, 217 |
+| Round trip under load, median | 180, 179 ms | 198, 180 ms | 180, 180 ms | 183, 179 ms |
+| Undecodable frames, drops, lost requests | 0 | 0 | 0 | 0 |
+| Processor, the bench program | 0.8%, 0.8% | 4.5%, 4.2% | 7.8%, 7.6% | 11.6%, 11.1% |
+| Advertising reports a second | | 56, 52 | 110, 104 | 165, 158 |
+| Addresses in 60 s | | 75, 77 | 77, 76 | 76, 72 |
+| Addresses in the 10 s of load | | 62, 67 | 72, 65 | 70, 71 |
+
+- **The scan costs the link at most a few percent.** Listening all the time took 2.7% of the frames
+  and 1.4% of the replies, and a quarter took 0.4% and 4.2%. The order is not the listening's, so
+  most of it is the spread between runs.
+- **It hears what `blue5` does.** Read for a minute between the two batches, `blue5` heard 72 LE
+  addresses.
+- **Listening less costs little at a desk.** A quarter of the time found as many addresses in a
+  minute, and slightly fewer in 10 s.
+- **The controller starts a scan in 2 to 16 ms** on a held link, and every report had a signal.
+- **A connect ends the scan.** `CentralRadio` stops it first, since the controller refuses a connect
+  while it scans. A second link on the same radio connected in 0.8 s, and the scan started again on
+  it. The driver's own search for a device takes the one stream a scan yields to, so a source needs
+  one of its own.
+- **`refused packets` at a close is not the scan's.** One run logged that TrouBLE refused 2 packets
+  as its link closed with requests outstanding. So did 1 of 9 short runs with no scan. No frame was
+  garbled in either.
+
+### The Pager afterward
+
+`blue5`'s and `pineapd`'s settings read as before the first run, btusb held both interfaces and
+`blue5` was scanning. `uci changes` lists `pineapgps` `0` then `1` once more for each time the helper
+took it, as captures leave it, and `1` is the value in flash. The bench's files were removed from
+`/tmp`.
+
+### What this settles
+
+- **A capture can take Bluetooth from the Pager over either link**, by two routes: the daemon's API
+  over USB, and wartui's own scan over Bluetooth, where `blue5` is off the adapter.
+- **The feed's 5 s limit holds** over USB, on ages of 0 to 2 s. Over Bluetooth a report arrives as
+  it is heard.
+- **A USB capture's source gives nothing back**, since it only reads. A Bluetooth capture's is
+  covered by the adapter's own give-back.
+- **#894 holds the source's plan.**
+
+### What this does not settle
+
+- **A drive.** Passing an advertiser gives it less time to be heard, so the 14 dB and a shorter
+  listening may cost more than at a desk.
+- **Whether the node freed for Wi-Fi is worth the addresses `blue5` misses.** No run compared the
+  Wi-Fi.
+- **A long capture**, and the battery.
+- **A `DUAL` device's signal**, which may be from a classic packet.
+- **A link that drops by itself while the adapter scans.** Each here was closed.
