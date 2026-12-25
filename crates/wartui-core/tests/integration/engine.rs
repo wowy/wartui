@@ -6624,20 +6624,220 @@ fn listening(src: Mac, channels: &[ListenChannel]) -> Event {
     rx(src, UpType::Listen, &body[..len])
 }
 
-/// A capture's engine under `config`, its scan running on a 14-node carrier, with [`NODE`]
-/// heartbeating.
-fn scanning_with(config: EngineConfig, clock: &Clock) -> FleetEngine {
-    let mut engine = FleetEngine::new(config, clock.at(0));
-    engine.handle(connected_board(OTHER, NodeBoard::Carrier14), clock.at(0));
+/// Give `feed` a fix `north_m` meters north of 0, 0, a place nobody drives, good to 5 m.
+///
+/// It is dated an hour past [`EPOCH_MS`], and pushed as of then, so it is ahead of the test's
+/// clock throughout. The chain reads a negative age as fresh, so one fix places the device until
+/// the next, and a test need not push one a second.
+fn place(feed: &FixFeed, north_m: f64) {
+    let at_ms = EPOCH_MS + 3_600_000;
+    let fix = LocationFix {
+        lat: north_m / 111_195.0,
+        lon: 0.0,
+        alt_msl: None,
+        accuracy_m: Some(5.0),
+        at_ms,
+        mock: false,
+    };
+    assert_eq!(feed.push(fix, at_ms), Pushed::Taken);
+}
+
+/// A capture's engine under `config`, on a bridge that says `hello`, its scan running and its
+/// device placed by `position` as of 1 s, with [`NODE`] heartbeating.
+fn scanning_at(
+    position: PositionChain,
+    hello: Event,
+    config: EngineConfig,
+    clock: &Clock,
+) -> FleetEngine {
+    let mut engine = FleetEngine::new(EngineConfig { position, ..config }, clock.at(0));
+    engine.handle(hello, clock.at(0));
     engine.handle(scan_status(ScanMode::Stopped), clock.at(0));
     engine.handle(heartbeat(NODE, 1), clock.at(1));
+    engine.handle(Event::Tick, clock.at(1));
     engine
 }
 
-/// A capture that power-cycles deaf nodes, its scan running.
+/// [`scanning_at`] on a moving device: 100 m on from where the tick at 1 s placed it, so every
+/// `Listen` in the next minute counts toward a verdict.
+fn moving_on(hello: Event, config: EngineConfig, clock: &Clock) -> FleetEngine {
+    let feed = FixFeed::new(DEFAULT_MAX_AGE);
+    place(&feed, 0.0);
+    let engine = scanning_at(chain(vec![Tier::fixes(feed.clone())]), hello, config, clock);
+    place(&feed, 100.0);
+    engine
+}
+
+/// A capture's engine under `config`, its scan running on a moving 14-node carrier, with [`NODE`]
+/// heartbeating.
+fn scanning_with(config: EngineConfig, clock: &Clock) -> FleetEngine {
+    moving_on(connected_board(OTHER, NodeBoard::Carrier14), config, clock)
+}
+
+/// A capture that power-cycles deaf nodes, its scan running, on a moving device.
 fn recovering(clock: &Clock) -> FleetEngine {
     let config = EngineConfig { auto_start: true, recover_deaf: true, ..EngineConfig::default() };
     scanning_with(config, clock)
+}
+
+/// [`recovering`], on a device placed by `position`, which the test moves.
+fn recovering_at(position: PositionChain, clock: &Clock) -> FleetEngine {
+    let config = EngineConfig { auto_start: true, recover_deaf: true, ..EngineConfig::default() };
+    scanning_at(position, connected_board(OTHER, NodeBoard::Carrier14), config, clock)
+}
+
+/// Assert that `batch` holds no deaf pair and no power-cycle, and that `engine` has judged none of
+/// `channels`.
+fn assert_unjudged(engine: &FleetEngine, batch: &ActionBatch, channels: &[u8]) {
+    assert!(cycles(batch).is_empty() && deaf_pairs(batch).is_empty(), "{batch:?}");
+    for &channel in channels {
+        let pair = node_at(engine, NODE).deaf.pair(channel).expect("in the table");
+        assert_eq!((pair.dwells, pair.frames, pair.verdict), (0, 0, None), "{channel}");
+    }
+}
+
+/// Strong frames past both tiers: channel 48 the first, 36 the quiet one.
+const STRONG: [(u8, u16, u32, i8); 2] = [(48, 1_000, 50, -80), (36, 2_000, 5, -80)];
+
+/// [`STRONG`] as a `Listen` from [`NODE`].
+fn strong() -> Event {
+    listening(
+        NODE,
+        &STRONG.map(|(channel, dwells, frames, rssi)| heard(channel, dwells, frames, rssi)),
+    )
+}
+
+#[test]
+fn engine_leaves_pairs_unjudged_when_device_is_parked() {
+    let clock = Clock::new();
+    let feed = FixFeed::new(DEFAULT_MAX_AGE);
+    place(&feed, 0.0);
+    let mut engine = recovering_at(chain(vec![Tier::fixes(feed.clone())]), &clock);
+    // Under 50 m of wander.
+    place(&feed, 30.0);
+
+    let batch = engine.handle(strong(), clock.at(2));
+
+    assert_unjudged(&engine, &batch, &[36, 48]);
+    assert!(node_at(&engine, NODE).deaf_channels().is_empty());
+    assert_eq!(listens(&batch).len(), 1, "the record is stored as ever");
+}
+
+#[test]
+fn engine_flags_deaf_pairs_when_device_is_moving() {
+    // The same counts as the parked device's.
+    let clock = Clock::new();
+    let feed = FixFeed::new(DEFAULT_MAX_AGE);
+    place(&feed, 0.0);
+    let mut engine = recovering_at(chain(vec![Tier::fixes(feed.clone())]), &clock);
+    place(&feed, 60.0);
+
+    let batch = engine.handle(strong(), clock.at(2));
+
+    assert_eq!(node_at(&engine, NODE).deaf_channels(), [36, 48]);
+    assert_eq!(cycles(&batch), [slot_of(NODE)]);
+    let tiers: Vec<_> = deaf_pairs(&batch).iter().map(|pair| (pair.channel, pair.tier)).collect();
+    assert_eq!(tiers, [(48, DeafTier::Frames), (36, DeafTier::FewFrames)]);
+}
+
+#[test]
+fn engine_judges_pair_healthy_when_weak_frame_was_heard_while_parked() {
+    // A weak frame shows the node hears, moving or not.
+    let clock = Clock::new();
+    let feed = FixFeed::new(DEFAULT_MAX_AGE);
+    place(&feed, 0.0);
+    let mut engine = recovering_at(chain(vec![Tier::fixes(feed.clone())]), &clock);
+    engine.handle(listening(NODE, &[heard(48, 1_000, 50, -90)]), clock.at(2));
+    let parked = *node_at(&engine, NODE).deaf.pair(48).expect("in the table");
+    assert_eq!((parked.dwells, parked.weakest_rssi, parked.verdict), (0, Some(-90), None));
+    place(&feed, 100.0);
+
+    let batch = engine.handle(listening(NODE, &[heard(48, 1_000, 50, -80)]), clock.at(7));
+
+    let pair = *node_at(&engine, NODE).deaf.pair(48).expect("in the table");
+    assert_eq!((pair.dwells, pair.frames), (1_000, 50), "the moving record's alone");
+    assert_eq!((pair.weakest_rssi, pair.verdict), (Some(-90), Some(Verdict::Healthy)));
+    assert!(cycles(&batch).is_empty() && deaf_pairs(&batch).is_empty());
+}
+
+#[test]
+fn engine_leaves_pairs_unjudged_when_there_is_no_fix() {
+    let clock = Clock::new();
+    let feed = FixFeed::new(DEFAULT_MAX_AGE);
+    let mut engine = recovering_at(chain(vec![Tier::fixes(feed)]), &clock);
+
+    let batch = engine.handle(strong(), clock.at(2));
+
+    assert_unjudged(&engine, &batch, &[36, 48]);
+}
+
+#[test]
+fn engine_leaves_pairs_unjudged_when_position_is_static() {
+    let clock = Clock::new();
+    let mut engine = recovering_at(chain(vec![Tier::fixed(0.0, 0.0, None)]), &clock);
+
+    let batch = engine.handle(strong(), clock.at(2));
+
+    assert_unjudged(&engine, &batch, &[36, 48]);
+}
+
+#[test]
+fn engine_leaves_pairs_unjudged_when_position_falls_back_to_static() {
+    // The typed-in position is a kilometer from the last fix, and the device has not moved there.
+    let clock = Clock::new();
+    let feed = FixFeed::new(DEFAULT_MAX_AGE);
+    let far = Tier::fixed(1_000.0 / 111_195.0, 0.0, None);
+    let mut engine = recovering_at(chain(vec![Tier::fixes(feed.clone()), far]), &clock);
+    // Held for its 5 s, then aged out.
+    let at_ms = clock.at(2).unix_ms;
+    let here = LocationFix { lat: 0.0, lon: 0.0, ..phone_fix(at_ms) };
+    assert_eq!(feed.push(here, at_ms), Pushed::Taken);
+    engine.handle(Event::Tick, clock.at(2));
+
+    let batch = engine.handle(strong(), clock.at(10));
+
+    assert_unjudged(&engine, &batch, &[36, 48]);
+}
+
+#[test]
+fn engine_judges_movement_the_same_when_host_clock_steps() {
+    // Between the tick that placed the device and the records. Movement is timed by the monotonic
+    // clock, so a parked device stays parked and a moving one keeps moving, whichever way the step
+    // goes. Forward, it stays short of the hour `place` dates its fixes ahead.
+    let parked: (f64, &[u8]) = (30.0, &[]);
+    let moving: (f64, &[u8]) = (100.0, &[36, 48]);
+    for ((north_m, deaf), step_ms) in
+        [(parked, -3_600_000), (moving, -3_600_000), (parked, 1_800_000), (moving, 1_800_000)]
+    {
+        let clock = Clock::new();
+        let feed = FixFeed::new(DEFAULT_MAX_AGE);
+        place(&feed, 0.0);
+        let mut engine = recovering_at(chain(vec![Tier::fixes(feed.clone())]), &clock);
+        let stepped = |secs| {
+            let now = clock.at(secs);
+            Now { unix_ms: now.unix_ms + step_ms, ..now }
+        };
+        engine.handle(Event::Tick, stepped(6));
+        place(&feed, north_m);
+
+        engine.handle(strong(), stepped(7));
+
+        assert_eq!(node_at(&engine, NODE).deaf_channels(), deaf, "{north_m} m, {step_ms} ms");
+    }
+}
+
+#[test]
+fn engine_leaves_pairs_unjudged_when_movement_is_over_a_minute_old() {
+    let clock = Clock::new();
+    let feed = FixFeed::new(DEFAULT_MAX_AGE);
+    place(&feed, 0.0);
+    let mut engine = recovering_at(chain(vec![Tier::fixes(feed.clone())]), &clock);
+    place(&feed, 100.0);
+
+    // Asked with no tick since the one at 1 s placed the device.
+    let batch = engine.handle(strong(), clock.at(62));
+
+    assert_unjudged(&engine, &batch, &[36, 48]);
 }
 
 /// The power-cycles a batch asks for.
@@ -6964,6 +7164,7 @@ fn engine_sends_no_power_cycle_when_it_drives_no_capture() {
 
     let batch = engine.handle(listening(NODE, &[heard(48, 1_000, 50, -80)]), clock.at(2));
 
+    assert_eq!(node_at(&engine, NODE).deaf_channels(), [48], "judged all the same");
     assert!(cycles(&batch).is_empty());
     assert!(!EngineConfig::default().recover_deaf, "off unless a capture turns it on");
 }
@@ -6981,6 +7182,9 @@ fn engine_sends_no_power_cycle_when_scan_has_not_started() {
 
     let batch = engine.handle(listening(NODE, &[heard(48, 1_000, 50, -80)]), clock.at(2));
 
+    // The device is placed, but no tick has seen the fix held for `FIX_WAIT`, so the start waits.
+    assert!(awaiting_fix(&engine, &clock));
+    assert_eq!(node_at(&engine, NODE).deaf_channels(), [48], "judged, so the scan is why");
     assert!(cycles(&batch).is_empty());
 }
 
@@ -6992,6 +7196,7 @@ fn engine_sends_no_power_cycle_when_link_is_down() {
 
     let batch = engine.handle(listening(NODE, &[heard(48, 1_000, 50, -80)]), clock.at(2));
 
+    assert_eq!(node_at(&engine, NODE).deaf_channels(), [48], "judged all the same");
     assert!(cycles(&batch).is_empty());
 }
 
@@ -6999,13 +7204,11 @@ fn engine_sends_no_power_cycle_when_link_is_down() {
 fn engine_sends_no_power_cycle_when_device_has_no_carrier() {
     let clock = Clock::new();
     let config = EngineConfig { auto_start: true, recover_deaf: true, ..EngineConfig::default() };
-    let mut engine = FleetEngine::new(config, clock.at(0));
-    engine.handle(connected(), clock.at(0));
-    engine.handle(scan_status(ScanMode::Stopped), clock.at(0));
-    engine.handle(heartbeat(NODE, 1), clock.at(1));
+    let mut engine = moving_on(connected(), config, &clock);
 
     let batch = engine.handle(listening(NODE, &[heard(48, 1_000, 50, -80)]), clock.at(2));
 
+    assert_eq!(node_at(&engine, NODE).deaf_channels(), [48], "judged, so the carrier is why");
     assert!(cycles(&batch).is_empty());
 }
 

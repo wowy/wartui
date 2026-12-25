@@ -232,11 +232,11 @@ pub struct DeafPair {
     pub node_mac: Mac,
     /// The channel number.
     pub channel: u8,
-    /// Dwells in this life when it was judged.
+    /// Dwells in this life when it was judged, counted while the device moved.
     pub dwells: u32,
-    /// Frames in this life when it was judged.
+    /// Frames in this life when it was judged, counted while the device moved.
     pub frames: u64,
-    /// The weakest frame's RSSI in this life, in dBm.
+    /// The weakest frame's RSSI in this life, in dBm, moving or not.
     pub weakest_rssi: Option<i8>,
     /// The tier its counts reached.
     pub tier: DeafTier,

@@ -17,14 +17,31 @@
 //! slot. A re-deal keeps it: the node's power-on goes on. The record names the tier, so a review
 //! can weigh a quiet-channel verdict apart.
 //!
-//! **The numbers are measured.** Replayed over four drives' `listen` rows, starting the tally at
-//! every heartbeat in turn, the two tiers caught all 36 deaf pairs and tripped no healthy pair in
-//! about 52,700 starts. The first tier alone caught 27, a median 6.5 minutes in. 500 dwells caught
-//! them sooner but tripped two healthy 2.4 GHz pairs. A healthy 2.4 GHz pair can sit at exactly
-//! −92 dBm for 1,000 dwells, so the 2.4 GHz floor is −91, one above the capture-review survey's
-//! line, which judges a whole life afterward. Deaf 2.4 GHz pairs stop at −76 to −91, so −91 still
-//! catches them. On older drives with no dwell counts, no deaf pair ever has a sighting at or below
-//! −86 dBm, and every healthy 5 GHz pair has one within a minute.
+//! **Dwells and frames count only while the device moves** (`motion.rs`), 50 m or more within a
+//! minute. A node's weakest frame says how well it hears only while the device passes new
+//! networks. Parked, a node hears the same few over and over, and a weak one may never come:
+//! judged on every dwell, a 7.5-minute desk capture has 7 deaf pairs, six of them on 8 networks or
+//! fewer, and cycles five nodes. Requiring more frames does not help, since one near network sends
+//! thousands. The weakest frame counts moving or not, since a weak frame shows the node hears.
+//! With no fix, or on a typed-in position, nothing is judged: such a capture is not known to be a
+//! drive. The cost is that a really deaf node is left alone while the device is parked. That is
+//! rare, since each node calibrates again about 10 s after it boots.
+//!
+//! Replayed over seven captures, all 36 deaf pairs on three drives of 32 to 70 minutes are judged
+//! the same, later than on every dwell by a median of 85, 180 and 117 s, and 1,130 s at worst.
+//! Three more drives, of 31 to 85 minutes, stay at none, and a parked 12-minute capture goes from
+//! 17 to none. A drive counts as moving for 91 to 97% of its records. The 7.5-minute one, replayed
+//! under a plain 50 m in a minute, goes from 7 to none.
+//!
+//! **The tiers are measured**, on every dwell of a drive, moving or not, so the times here and
+//! below are before the wait for movement. Replayed over four drives' `listen` rows, starting the
+//! tally at every heartbeat in turn, the two tiers caught all 36 deaf pairs and tripped no healthy
+//! pair in about 52,700 starts. The first tier alone caught 27, a median 6.5 minutes in. 500
+//! dwells caught them sooner but tripped two healthy 2.4 GHz pairs. A healthy 2.4 GHz pair can sit
+//! at exactly −92 dBm for 1,000 dwells, so the 2.4 GHz floor is −91, one above the capture-review
+//! survey's line, which judges a whole life afterward. Deaf 2.4 GHz pairs stop at −76 to −91, so
+//! −91 still catches them. On older drives with no dwell counts, no deaf pair ever has a sighting
+//! at or below −86 dBm, and every healthy 5 GHz pair has one within a minute.
 //!
 //! **The quiet tier catches deaf quiet channels.** The 9 pairs the first tier missed were one
 //! sparse node, N9, on its quiet channels in two power-ons: 5 to 49 frames over 2,500 to 4,100
@@ -143,14 +160,15 @@ fn dwelt_on(channel: u8) -> bool {
     index_of(channel).is_some_and(|idx| idx != UNSUPPORTED_INDEX)
 }
 
-/// One channel's counts over a node's life.
+/// One channel's counts over a node's life. Its dwells and frames are those of the records that
+/// arrived while the device moved.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PairTally {
-    /// Dwells, saturating.
+    /// Dwells while moving, saturating.
     pub dwells: u32,
-    /// Frames of any type, saturating.
+    /// Frames of any type while moving, saturating.
     pub frames: u64,
-    /// The weakest frame's RSSI, in dBm. `None` before a frame.
+    /// The weakest frame's RSSI, in dBm, moving or not. `None` before a frame.
     pub weakest_rssi: Option<i8>,
     /// The first verdict, which stands for the life. `None` until the pair is judged.
     pub verdict: Option<Verdict>,
@@ -161,13 +179,14 @@ pub struct PairTally {
 pub struct Judged {
     /// The channel number.
     pub channel: u8,
-    /// Its counts as judged.
+    /// Its counts as judged: dwells and frames while moving, and the life's weakest frame.
     pub tally: PairTally,
     /// The tier its counts reached.
     pub tier: DeafTier,
 }
 
-/// What a node heard on each channel in this life, indexed like [`SCAN_CHANNELS`].
+/// What a node heard on each channel in this life that counts toward a verdict, indexed like
+/// [`SCAN_CHANNELS`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeafTally {
     pairs: [PairTally; NUM_SCAN_CHANNELS as usize],
@@ -180,16 +199,21 @@ impl Default for DeafTally {
 }
 
 impl DeafTally {
-    /// Add one channel's record. `Some` when it settles the pair deaf.
-    pub fn add(&mut self, record: &ListenChannel) -> Option<Judged> {
+    /// Add one channel's record, which arrived with the device `moving` or not. `Some` when it
+    /// settles the pair deaf. One that arrived while it was not adds its weakest frame alone, and
+    /// settles nothing.
+    pub fn add(&mut self, record: &ListenChannel, moving: bool) -> Option<Judged> {
         let idx = index_of(record.channel).filter(|idx| *idx != UNSUPPORTED_INDEX)?;
         let pair = &mut self.pairs[usize::from(idx)];
-        pair.dwells = pair.dwells.saturating_add(u32::from(record.dwells));
-        pair.frames = pair.frames.saturating_add(u64::from(record.frames));
         pair.weakest_rssi = match (pair.weakest_rssi, record.weakest_rssi) {
             (Some(held), Some(new)) => Some(held.min(new)),
             (held, new) => held.or(new),
         };
+        if !moving {
+            return None;
+        }
+        pair.dwells = pair.dwells.saturating_add(u32::from(record.dwells));
+        pair.frames = pair.frames.saturating_add(u64::from(record.frames));
         if pair.verdict.is_some() {
             return None;
         }
@@ -251,12 +275,14 @@ impl FleetEngine {
     ) {
         let may_cycle = self.may_cycle_deaf();
         let label = self.slot_label(slot);
+        let moving = self.track.moving(&self.config.position.resolve(now.unix_ms), now.mono);
         // Filed only under the board that made the counts. A heartbeat seats the board before its
         // `Listen` arrives.
         let Some(node) = self.nodes.get_mut(&slot).filter(|node| node.mac == Some(src)) else {
             return;
         };
-        let judged: Vec<Judged> = channels.iter().filter_map(|c| node.deaf.add(c)).collect();
+        let judged: Vec<Judged> =
+            channels.iter().filter_map(|c| node.deaf.add(c, moving)).collect();
         let deaf = node.deaf.deaf_channels();
         let cycle = may_cycle && node.deaf_cycle == DeafCycle::None && !deaf.is_empty();
         for Judged { channel, tally, tier } in &judged {

@@ -1045,7 +1045,7 @@ mod tests {
                 noise_floor_min: None,
                 noise_floor_max: None,
             };
-            deaf.state.deaf.add(&heard);
+            deaf.state.deaf.add(&heard, true);
         }
         assert_eq!(node_state(&deaf), ("deaf on 48, 64".to_owned(), Severity::Warning));
         assert_eq!(state_fg(deaf, "deaf on 48, 64"), Some(Color::Yellow));

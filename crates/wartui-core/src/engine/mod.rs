@@ -36,7 +36,8 @@
 //! [`Command::PowerCycle`] asks the bridge's carrier to switch one node off and on, and the answer
 //! reaches the operator as [`Snapshot::power_answer`]. The engine asks the same itself, once per
 //! node per run, for a node its `Listen` records show deaf on a channel (`deaf.rs`), in the batch
-//! of the record that showed it, so the ask is ordered against heartbeats as a command is.
+//! of the record that showed it, so the ask is ordered against heartbeats as a command is. Only
+//! what a node hears while the device moves counts toward that (`motion.rs`).
 //! [`Command::SetFanDuty`] sets the carrier's lid fan, whose duty the bridge keeps.
 //! [`Command::SetWardriveEsp`] sets whether a phone may link to the bridge as a WardriveESP
 //! board, which the bridge keeps too.
@@ -81,6 +82,7 @@ mod dedup;
 mod event;
 mod heard;
 mod lag;
+mod motion;
 mod node;
 mod rx;
 mod scan;
@@ -134,6 +136,7 @@ use crate::space::RESERVE;
 use crate::ubx;
 use heard::Heard;
 use lag::Arrivals;
+use motion::Track;
 use rx::{FromNode, LastBatch};
 use scan::{FixWait, Startup};
 use source::HostSource;
@@ -202,6 +205,8 @@ pub struct FleetEngine {
     fix_wait: Option<FixWait>,
     /// How far behind the bridge this host reads (`lag.rs`).
     arrivals: Arrivals,
+    /// Where the device was over the last minute, for whether it is moving (`motion.rs`).
+    track: Track,
     /// The bridge's last answer to a power-cycle.
     power_answer: Option<PowerAnswer>,
     /// The bridge's last answer to a format of its microSD card.
@@ -277,6 +282,7 @@ impl FleetEngine {
             fix_wait: (config.auto_start && config.wait_for_fix).then(FixWait::default),
             // Caught up, as on `Connected`.
             arrivals: Arrivals::default(),
+            track: Track::default(),
             power_answer: None,
             sd_answer: None,
             host: Health::default(),
@@ -473,6 +479,7 @@ impl FleetEngine {
     }
 
     fn on_tick(&mut self, now: Now, batch: &mut ActionBatch) {
+        self.track.note(&self.config.position.resolve(now.unix_ms), now.mono);
         self.note_departures(now);
         self.check_fix_wait(now, batch);
         let due = self
