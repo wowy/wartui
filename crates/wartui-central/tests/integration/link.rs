@@ -490,11 +490,15 @@ async fn radio_lists_no_device_and_reaches_none_when_the_key_is_malformed() {
 
 /// Fail unless the radio's task sleeps through half a second in which nothing happens.
 ///
-/// It is polled a few times at rest, and tens of thousands when it wakes itself, which only an
-/// optimized build shows (`src/waker.rs`). A slow host polls no more often. It has some tries:
-/// embassy's timer queue is one to a process, and a host that runs many tests at once can fill it
-/// with their live tasks, which wakes them all early. Those end and take their timers with them,
-/// and a task that wakes itself does not.
+/// It is polled a few times at rest, and tens of thousands when it wakes itself. A task does that
+/// when its waker does not equal its own clones: embassy's wait slots and timer queue keep a clone
+/// of the last poll's waker, and wake it when the next poll's differs. Wakers compare by the
+/// address of their vtable, of which an optimized build may keep several copies, so only an
+/// optimized build shows it.
+///
+/// A slow host polls no more often. It has some tries: embassy's timer queue is one to a process,
+/// and a host that runs many tests at once can fill it with their live tasks, which wakes them all
+/// early. Those end and take their timers with them, and a task that wakes itself does not.
 async fn rests(rig: &Rig) {
     assert!(rig.controller.polls() > 0, "nothing counts the polls");
     let mut busy = Vec::new();

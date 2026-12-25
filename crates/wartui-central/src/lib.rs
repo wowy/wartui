@@ -74,7 +74,6 @@ mod bonds;
 mod error;
 mod link;
 mod radio;
-mod waker;
 
 // The same two that `tests/integration` joins the radio with, for the tests that need its clock.
 #[cfg(test)]
