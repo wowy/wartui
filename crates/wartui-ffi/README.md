@@ -459,7 +459,8 @@ file. The script fails on:
 ## Smoke tests
 
 ```sh
-crates/wartui-ffi/smoke/run.sh [kotlin|swift|all] [GRADLE_OPTION...]    # default all; prints OK <language>
+crates/wartui-ffi/smoke/run.sh [kotlin|all] [GRADLE_OPTION...]    # default all; prints OK <language>
+crates/wartui-ffi/smoke/run.sh swift
 ```
 
 It builds the library with the `testing` feature, which adds `WireSim`, a simulated device at the
@@ -481,8 +482,9 @@ language:
 It needs a JDK's `java`, or `swiftc`, on `PATH`. The Kotlin program is a Gradle build of its own,
 `smoke/kotlin`, which `run.sh` runs with `android/`'s wrapper. It takes its versions, the Kotlin
 compiler's included, from `android/gradle/libs.versions.toml`, and checks what it fetches against
-`android/gradle/verification-metadata.xml`. It needs no Android SDK. Options after the language go
-to Gradle. CI runs it on macOS when the binding changes (`.github/workflows/bindings.yml`).
+`android/gradle/verification-metadata.xml`. It needs no Android SDK. Options after `kotlin` or
+`all` go to Gradle, and the script fails when one keeps the program from running. CI runs it on
+macOS when the binding changes (`.github/workflows/bindings.yml`).
 
 Swift written against the binding needs Swift 6.4 or later, and the smoke program compiles in the
 Swift 6 language mode. The generated file itself keeps UniFFI's checks for older compilers.
