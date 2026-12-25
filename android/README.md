@@ -660,11 +660,14 @@ so each fails until it is regenerated on its branch and committed. With the bind
 ./gradlew --write-verification-metadata sha256 \
   :app:assembleDebug :app:testDebugUnitTest :app:assembleDebugAndroidTest \
   :wartui-core:assembleRelease :wartui-core:assembleDebugAndroidTest ktlintCheck
+../crates/wartui-ffi/smoke/run.sh kotlin --write-verification-metadata sha256
 ```
 
-That resolves everything CI builds, the previews included. Run it over the committed file, never
-in place of it: Gradle adds what is new and keeps the rest, and AGP's `aapt2` jar is per platform,
-so a Mac records only the macOS one, and the file also holds the Linux one CI needs.
+That resolves everything CI builds, the previews included. The second command is for the binding's
+Kotlin smoke test, a build of its own that checks against the same file and, outside AGP, resolves
+some Kotlin artifacts the first does not. Run both over the committed file, never in place of it:
+Gradle adds what is new and keeps the rest, and AGP's `aapt2` jar is per platform, so a Mac records
+only the macOS one, and the file also holds the Linux one CI needs.
 
 A new AGP version brings a new `aapt2`, and a Mac does not record its Linux jar, so add that by
 hand. The `aapt2` component's version is the AGP version and a build number, `9.5.3-16666295`
@@ -677,7 +680,7 @@ maven=https://dl.google.com/dl/android/maven2/com/android/tools/build/aapt2
 curl -sSfL "$maven/$v/aapt2-$v-linux.jar" | shasum -a 256
 ```
 
-Run it on a cold Gradle cache, `GRADLE_USER_HOME=$(mktemp -d)` before `./gradlew`. A cache that
+Run both on a cold Gradle cache, with `GRADLE_USER_HOME=$(mktemp -d)` set. A cache that
 already holds the new versions, after a `--dependency-verification lenient` run say, skips the
 parent POMs and BOMs it has already parsed, so the file misses them and CI, whose cache is cold,
 fails on them. The same holds for removing versions nothing uses any more: list what is needed

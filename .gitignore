@@ -64,6 +64,7 @@ wartui-*.csv.gz
 /android/local.properties
 /android/*/build/
 /android/wartui-core/generated/
+/crates/wartui-ffi/smoke/kotlin/build/
 /crates/wartui-ffi/swift/.build/
 /crates/wartui-ffi/swift/.swiftpm/
 /crates/wartui-ffi/swift/Sources/WartuiCore/WartuiCore.swift

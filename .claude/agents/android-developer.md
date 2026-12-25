@@ -48,7 +48,7 @@ cd android
 ../tools/android/previews.sh OUT_DIR                 # when the app's UI changed: look at the PNGs
 ```
 
-If `crates/wartui-ffi/smoke/kotlin/Smoke.kt` changed, also run `crates/wartui-ffi/smoke/run.sh`.
+If anything under `crates/wartui-ffi/smoke/kotlin` changed, also run `crates/wartui-ffi/smoke/run.sh`.
 The emulator tests (`connectedAndroidTest`) need a running emulator and the packaged binaries: run
 them only when the plan says to, and otherwise report them as not run.
 

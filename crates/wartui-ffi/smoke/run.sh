@@ -2,18 +2,20 @@
 # The binding's smoke tests: build the library, generate its Kotlin and Swift bindings, and run a
 # program in each language that captures through it.
 #
-#   crates/wartui-ffi/smoke/run.sh [kotlin|swift|all]    # default all
+#   crates/wartui-ffi/smoke/run.sh [kotlin|swift|all] [GRADLE_OPTION...]    # default all
 #
-# Prints `OK <language>` for each that passes, and exits non-zero on any failure. Needs `kotlinc`
-# and `java` for Kotlin, and `swiftc` 6.4 or later for Swift. Everything it makes stays under
-# `target/ffi-smoke/`.
+# Prints `OK <language>` for each that passes, and exits non-zero on any failure. Needs `java` for
+# Kotlin, a JDK that Gradle runs on, and `swiftc` 6.4 or later for Swift. Everything it makes stays
+# under `target/ffi-smoke/`.
 set -euo pipefail
 
 which=${1:-all}
+shift $(($# > 0))
+gradle_options=("$@")
 case "$which" in
   kotlin | swift | all) ;;
   *)
-    echo "usage: $0 [kotlin|swift|all]" >&2
+    echo "usage: $0 [kotlin|swift|all] [GRADLE_OPTION...]" >&2
     exit 2
     ;;
 esac
@@ -47,9 +49,9 @@ need() {
 }
 
 case "$which" in
-  kotlin) need cargo kotlinc java ;;
+  kotlin) need cargo java ;;
   swift) need cargo swiftc ;;
-  all) need cargo kotlinc java swiftc ;;
+  all) need cargo java swiftc ;;
 esac
 
 (cd "$root" && cargo build -p wartui-ffi --features testing --locked)
@@ -64,43 +66,14 @@ generate() {
     --out-dir "$out/$language" --no-format)
 }
 
-# JNA and kotlinx-coroutines from Maven Central, each checked against its pinned digest.
-jar() {
-  local path=$1 name=$2 sum=$3
-  local file=$out/jars/$name
-  mkdir -p "$out/jars"
-  if [[ ! -f $file ]]; then
-    curl --fail --silent --show-error --location --output "$file.part" \
-      "https://repo1.maven.org/maven2/$path/$name"
-    mv "$file.part" "$file"
-  fi
-  local got
-  if command -v sha256sum > /dev/null; then
-    got=$(sha256sum "$file" | cut -d' ' -f1)
-  else
-    got=$(shasum -a 256 "$file" | cut -d' ' -f1)
-  fi
-  if [[ $got != "$sum" ]]; then
-    echo "$name has SHA-256 $got, not the pinned $sum" >&2
-    rm -f "$file"
-    exit 1
-  fi
-  echo "$file"
-}
-
+# Gradle compiles the binding and the program with the Kotlin `android/` builds with, and runs them.
+# Its caches for this build would otherwise land beside the source.
 kotlin() {
   generate kotlin
-  local jna coroutines
-  jna=$(jar net/java/dev/jna/jna/5.19.1 jna-5.19.1.jar \
-    4fb141dd8ef6b0585ffceea4bc49602fbc6312fa977e2c488794ea3e6aafecae)
-  coroutines=$(jar org/jetbrains/kotlinx/kotlinx-coroutines-core-jvm/1.11.0 \
-    kotlinx-coroutines-core-jvm-1.11.0.jar \
-    d1d75aa01dffbb4d1c520e67e4c4e7f5f6174718e7cb4632412503f2f0e604fa)
-  local classpath=$jna:$coroutines
-  kotlinc -nowarn -classpath "$classpath" -include-runtime -d "$out/kotlin/smoke.jar" \
-    "$out/kotlin/racing/deadbear/wartui/core/wartui_ffi.kt" "$here/kotlin/Smoke.kt"
-  java -Djna.library.path="$(dirname "$library")" -classpath "$out/kotlin/smoke.jar:$classpath" \
-    SmokeKt
+  "$root/android/gradlew" --project-dir "$here/kotlin" --project-cache-dir "$out/gradle" \
+    -Pkotlin.project.persistent.dir="$out/kotlin-state" \
+    -Psmoke.out="$out" -Psmoke.library="$(dirname "$library")" \
+    ${gradle_options[@]+"${gradle_options[@]}"} run
   echo "OK kotlin"
 }
 
