@@ -196,13 +196,13 @@ const GET_GENCMD_RESULT: u32 = 0x0003_0080;
 #[cfg(any(target_os = "linux", test))]
 const RESPONSE_SUCCESS: u32 = 0x8000_0000;
 
-// Left unguarded so the assert below checks this number on every 64-bit host.
-/// `_IOWR(100, 0, char *)`: direction read|write (3) in bits 30–31, the argument size
-/// (a pointer) in bits 16–29, type 100 (`0x64`) in bits 8–15, number 0 in bits 0–7.
-const MAILBOX_PROPERTY: u32 = (3 << 30) | ((size_of::<*mut u8>() as u32) << 16) | (100 << 8);
+/// `_IOWR(100, 0, char *)`, the ioctl number the `/dev/vcio_gencmd` driver answers.
+#[cfg(target_os = "linux")]
+const MAILBOX_PROPERTY: libc::Ioctl = libc::_IOWR::<*mut std::ffi::c_char>(100, 0);
 
-#[cfg(target_pointer_width = "64")]
-const _: () = assert!(MAILBOX_PROPERTY == 0xC008_6400);
+// The cast is there for musl, whose `Ioctl` is a `c_int`: the number is negative in it.
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+const _: () = assert!(MAILBOX_PROPERTY == 0xC008_6400_u32 as libc::Ioctl);
 
 /// A property-mailbox message asking the firmware to run `command`, as `vcgencmd` builds
 /// it. A command longer than the buffer allows is cut short to keep its terminating NUL.
@@ -265,9 +265,7 @@ fn mailbox_call(device: &std::fs::File, message: &mut [u32; WORDS]) -> bool {
     // argument is a pointer to `message` itself, which the driver reads and writes for
     // the byte count in its word 0, set just above to exactly the array's size. The
     // exclusive borrow keeps the array alive and unaliased until the ioctl returns.
-    let status = unsafe {
-        libc::ioctl(device.as_raw_fd(), MAILBOX_PROPERTY as libc::Ioctl, message.as_mut_ptr())
-    };
+    let status = unsafe { libc::ioctl(device.as_raw_fd(), MAILBOX_PROPERTY, message.as_mut_ptr()) };
     status >= 0
 }
 
