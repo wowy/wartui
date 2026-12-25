@@ -109,7 +109,7 @@ const fn boot_offset(chip: Chip) -> usize {
 
 /// Whether `spec` could name this attached board. A tail can match several, which each caller
 /// refuses before acting on any of them.
-fn matches(spec: &BridgeSpec, candidate: &PortCandidate) -> bool {
+pub(crate) fn matches(spec: &BridgeSpec, candidate: &PortCandidate) -> bool {
     match spec {
         BridgeSpec::Path(path) => *path == candidate.path || *path == candidate.device,
         BridgeSpec::Mac(_) | BridgeSpec::Tail(_) => {
@@ -120,7 +120,7 @@ fn matches(spec: &BridgeSpec, candidate: &PortCandidate) -> bool {
 
 /// A path named as the bridge, as the device node it resolves to, so a `by-id` link and the
 /// node it points at are recognized as one board.
-fn canonical(spec: BridgeSpec) -> BridgeSpec {
+pub(crate) fn canonical(spec: BridgeSpec) -> BridgeSpec {
     match spec {
         BridgeSpec::Path(path) => match std::fs::canonicalize(&path) {
             Ok(device) => BridgeSpec::Path(device.to_string_lossy().into_owned()),
@@ -561,18 +561,18 @@ fn espflash<S: AsRef<std::ffi::OsStr>>(args: &[S]) -> Ran {
 
 /// Fixtures the tests of every flashing command share.
 #[cfg(test)]
-mod testing {
+pub(crate) mod testing {
     use std::io::{self, ErrorKind, Read, Write};
     use std::sync::{Arc, Mutex};
 
-    pub(super) use wartui_app::update::testing::{C5_HEADER, C6_HEADER, P4_APP_HEADER};
+    pub(in crate::flash) use wartui_app::update::testing::{C5_HEADER, C6_HEADER, P4_APP_HEADER};
     use wartui_bridge::TransportError;
     use wartui_bridge::pipe::{Ports, SerialParts, SerialPipe};
     use wartui_bridge::ports::{
         CH343_PID, CH343_VID, ESPRESSIF_VID, PortCandidate, SERIAL_JTAG_PID, candidate,
     };
     use wartui_bridge::serial::Probed;
-    use wartui_proto::bus::NodeBoard;
+    use wartui_proto::bus::{NodeBoard, Version};
     use wartui_proto::link::{
         BRIDGE_VERSION, BridgeToHost, LoopPhase, MAX_FRAME, Ready, ReadyCore, ReadyRest, ShortStr,
         Trial, encode_frame,
@@ -582,11 +582,11 @@ mod testing {
 
     use super::Ran;
 
-    pub(super) const BRIDGE_MAC: Mac = [0x02, 0x00, 0x5E, 0x10, 0x44, 0xC0];
-    pub(super) const NODE_MAC: Mac = [0x02, 0x00, 0x5E, 0x10, 0xA1, 0xB0];
+    pub(crate) const BRIDGE_MAC: Mac = [0x02, 0x00, 0x5E, 0x10, 0x44, 0xC0];
+    pub(crate) const NODE_MAC: Mac = [0x02, 0x00, 0x5E, 0x10, 0xA1, 0xB0];
 
     /// `espflash board-info` 4.6 against a C5, laid out as `print_board_info` writes it.
-    pub(super) const BOARD_INFO: &str = "\
+    pub(crate) const BOARD_INFO: &str = "\
 [2026-09-29T16:13:37Z INFO ] Serial port: '/dev/ttyACM1'
 [2026-09-29T16:13:37Z INFO ] Connecting...
 [2026-09-29T16:13:38Z INFO ] Using flash stub
@@ -603,40 +603,45 @@ Key Purposes: [0, 0, 0, 0, 0, 0, 12]
 Chip ID: 23
 ";
 
-    pub(super) fn board(device: &str, address: Option<&Mac>) -> PortCandidate {
+    pub(crate) fn board(device: &str, address: Option<&Mac>) -> PortCandidate {
         let serial = address.map(|a| mac::full(a).to_string());
         candidate(device, Some(ESPRESSIF_VID), Some(SERIAL_JTAG_PID), serial.as_deref())
     }
 
     /// A CH343 as the OS lists it, with a serial number of its own.
-    pub(super) fn ch343(device: &str) -> PortCandidate {
+    pub(crate) fn ch343(device: &str) -> PortCandidate {
         candidate(device, Some(CH343_VID), Some(CH343_PID), Some(device))
     }
 
     /// A CH343 whose probe answered as the bridge `address`.
-    pub(super) fn bridge(device: &str, address: &Mac) -> Probed {
-        Probed { candidate: ch343(device), opened: true, mac: Some(*address) }
+    pub(crate) fn bridge(device: &str, address: &Mac) -> Probed {
+        Probed {
+            candidate: ch343(device),
+            refused: None,
+            mac: Some(*address),
+            version: Some(BRIDGE_VERSION),
+        }
     }
 
     /// A CH343 whose probe heard nothing: a blank P4, or another device.
-    pub(super) fn silent(device: &str) -> Probed {
-        Probed { candidate: ch343(device), opened: true, mac: None }
+    pub(crate) fn silent(device: &str) -> Probed {
+        Probed { candidate: ch343(device), refused: None, mac: None, version: None }
     }
 
     /// Attached ports that answer a probe as each [`Probed`] says, and record every path opened.
     #[derive(Debug)]
-    pub(super) struct FakePorts {
+    pub(crate) struct FakePorts {
         attached: Vec<Probed>,
         opened: Mutex<Vec<String>>,
     }
 
     impl FakePorts {
-        pub(super) fn new(attached: impl Into<Vec<Probed>>) -> Arc<Self> {
+        pub(crate) fn new(attached: impl Into<Vec<Probed>>) -> Arc<Self> {
             Arc::new(Self { attached: attached.into(), opened: Mutex::default() })
         }
 
         /// Every path opened, in order.
-        pub(super) fn opened(&self) -> Vec<String> {
+        pub(crate) fn opened(&self) -> Vec<String> {
             self.opened.lock().unwrap().clone()
         }
     }
@@ -653,7 +658,9 @@ Chip ID: 23
             else {
                 return Err(TransportError::open(port, &ErrorKind::NotFound.into()));
             };
-            Ok(Box::new(FakePipe(io::Cursor::new(board.mac.map(ready).unwrap_or_default()))))
+            Ok(Box::new(FakePipe(io::Cursor::new(
+                board.mac.zip(board.version).map(ready).unwrap_or_default(),
+            ))))
         }
     }
 
@@ -689,16 +696,10 @@ Chip ID: 23
         }
     }
 
-    /// The `Ready` of a bridge at `mac`, framed.
-    fn ready(mac: Mac) -> Vec<u8> {
+    /// The `Ready` of a bridge at `mac` on `version`, framed.
+    fn ready((mac, version): (Mac, Version)) -> Vec<u8> {
         let message = BridgeToHost::Ready(Ready {
-            core: ReadyCore {
-                mac,
-                image: [0; 32],
-                version: BRIDGE_VERSION,
-                trial: Trial::Settled,
-                uptime_ms: 0,
-            },
+            core: ReadyCore { mac, image: [0; 32], version, trial: Trial::Settled, uptime_ms: 0 },
             rest: Some(ReadyRest {
                 fw_version: ShortStr::new(),
                 reset_cause: ResetCause::PowerOn,
@@ -712,26 +713,26 @@ Chip ID: 23
         frame[..len].to_vec()
     }
 
-    pub(super) fn c5_image() -> Vec<u8> {
+    pub(crate) fn c5_image() -> Vec<u8> {
         let mut image = vec![0xFF; 0x2000];
         image.extend_from_slice(&C5_HEADER);
         image.extend_from_slice(&[0x13; 64]);
         image
     }
 
-    pub(super) fn p4_app_image() -> Vec<u8> {
+    pub(crate) fn p4_app_image() -> Vec<u8> {
         let mut image = P4_APP_HEADER.to_vec();
         image.extend_from_slice(&[0x13; 64]);
         image
     }
 
-    pub(super) fn c6_image() -> Vec<u8> {
+    pub(crate) fn c6_image() -> Vec<u8> {
         let mut image = C6_HEADER.to_vec();
         image.extend_from_slice(&[0x13; 64]);
         image
     }
 
-    pub(super) fn ran(ok: bool, stdout: &str) -> Ran {
+    pub(in crate::flash) fn ran(ok: bool, stdout: &str) -> Ran {
         Ran { ok, stdout: stdout.to_owned(), stderr: String::new() }
     }
 }

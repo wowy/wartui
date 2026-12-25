@@ -634,7 +634,7 @@ mod tests {
     use wartui_bridge::ports::{CH343_PID, CH343_VID, candidate};
     use wartui_bridge::serial::Probed;
     use wartui_bridge::spec::BridgeSpec;
-    use wartui_proto::link::{BluetoothStatus, PairWindow};
+    use wartui_proto::link::{BRIDGE_VERSION, BluetoothStatus, PairWindow};
 
     use super::{
         OS_PAIRS_NOTICE, OnUsb, Window, failure, is_this_bridge, paired_line, step_line,
@@ -655,12 +655,12 @@ mod tests {
 
     fn answered(device: &str, mac: [u8; 6]) -> Probed {
         let ch343 = candidate(device, Some(CH343_VID), Some(CH343_PID), Some(device));
-        Probed { candidate: ch343, opened: true, mac: Some(mac) }
+        Probed { candidate: ch343, refused: None, mac: Some(mac), version: Some(BRIDGE_VERSION) }
     }
 
     fn silent(device: &str) -> Probed {
         let ch343 = candidate(device, Some(CH343_VID), Some(CH343_PID), Some(device));
-        Probed { candidate: ch343, opened: true, mac: None }
+        Probed { candidate: ch343, refused: None, mac: None, version: None }
     }
 
     #[test]

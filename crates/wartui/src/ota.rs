@@ -5,12 +5,20 @@
 //! updates at once, and why the scan stops first. This command adds the flags, the link and the
 //! bridge, where each board's image comes from, the table, the question, the drawing and the exit.
 //!
-//! **It listens for `--listen` seconds**, 12 by default: long enough for an assigned node, which
-//! beats every 5 s, to be heard once, and for the last of 14 nodes, which is up about 10.5 s after
-//! the device is switched on (`ops::FLEET_BOOT`).
+//! **The device is chosen first** (`crate::pick`): over USB, the one that answers or the operator's
+//! pick from a list, unless `--device` names it, which the transport then finds. `--yes` leaves
+//! nobody to pick, so nothing is guessed. The port chosen is opened by its path, and the device
+//! that announces itself there must be the one chosen. `wartui.toml` is read for the remembered
+//! device and never written.
+//!
+//! **It listens for up to `--listen` seconds**, and stops once every node the device counts has
+//! been heard (`nodes::listen`). The default, 12, is long enough for an assigned node, which beats
+//! every 5 s, to be heard once, and for the last of 14 nodes, which is up about 10.5 s after the
+//! device is switched on (`ops::FLEET_BOOT`).
 //!
 //! **The table is shown before anything is sent**, and nothing is sent until the operator says
-//! yes, or `--yes` said it already.
+//! yes, or `--yes` said it already. The link is read while the question waits
+//! (`crate::pick::confirmed`).
 //!
 //! **The link is picked as every command picks it** (`crate::link_for`): `--link`, else a
 //! `--device` path's USB, else `[device] link`. Over Bluetooth the bridge is the one named or
@@ -18,15 +26,15 @@
 //! the image. The upload and every session's records go through the one `LinkHandle` as over USB,
 //! more slowly.
 //!
-//! **A ctrl-c ends the run through `main`, which closes a Bluetooth link.** While connecting,
-//! listening, finding images, asking and stopping the scan, it ends the run at once
-//! ([`unless_stopped`]); once sessions run, it cancels them, so each node is told before the run
-//! ends. While the nodes restart in turn after their update, it ends the wait, and the run ends as
-//! their updates did.
+//! **A ctrl-c ends the run through `main`, which closes a Bluetooth link.** While choosing the
+//! device, connecting, listening, finding images, asking and stopping the scan, it ends the run at
+//! once ([`unless_stopped`]); once sessions run, it cancels them, so each node is told before the
+//! run ends. While the nodes restart in turn after their update, it ends the wait, and the run ends
+//! as their updates did.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
-use std::io::{BufRead, IsTerminal, Write};
+use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -40,6 +48,9 @@ use wartui_app::update::nodes::{
     Target,
 };
 use wartui_bridge::LinkHandle;
+use wartui_bridge::ports::PortCandidate;
+use wartui_bridge::remember::BridgeMemory;
+use wartui_bridge::serial::{PROBE_WAIT, Probed};
 use wartui_bridge::sim::{SimConfig, SimTransport, minor_behind};
 
 use crate::config::Link;
@@ -50,11 +61,13 @@ use wartui_proto::mac::{self, Mac};
 use wartui_proto::radio_link::update;
 
 use crate::flash::app::{self, board_name};
+use crate::pick::{self, NOBODY_ANSWERS, NOTHING_UPDATED, Picked, Searching};
 
 #[derive(ClapArgs)]
 pub struct Args {
     /// The device, as a serial port's path, its address, or the end of it (`00:08`). If
-    /// omitted, detected over USB, and over Bluetooth the one remembered there.
+    /// omitted, over USB the one that answers, or the one picked from a list when several do, and
+    /// over Bluetooth the one remembered there.
     #[arg(long = "device", value_name = "PATH|MAC")]
     bridge: Option<String>,
 
@@ -81,7 +94,8 @@ pub struct Args {
     #[arg(long, value_name = "DIR")]
     firmware_dir: Option<PathBuf>,
 
-    /// How long to listen for heartbeats before choosing, in seconds.
+    /// The longest to listen for heartbeats before choosing, in seconds. Listening ends sooner
+    /// once every node the device counts, or every `--node`, has been heard.
     #[arg(long, value_name = "SECS", default_value_t = 12)]
     listen: u64,
 
@@ -89,7 +103,8 @@ pub struct Args {
     #[arg(long)]
     force: bool,
 
-    /// Update without asking.
+    /// Update without asking. Without `--device`, over USB, the device is the one remembered, or
+    /// the only one that answers when none is.
     #[arg(long, short)]
     yes: bool,
 
@@ -144,23 +159,38 @@ fn select_text(error: SelectError, board: NodeBoard, listened: Duration) -> Stri
 
 pub async fn run(args: Args) -> Result<()> {
     if !args.yes && !std::io::stdin().is_terminal() {
-        bail!("standard input is not a terminal, so nothing can answer; pass --yes to update");
+        bail!("{NOBODY_ANSWERS}");
     }
-    let (mut link, over, bridge) = open(&args)?;
     // Leaving without releasing the port is what costs a replug. See `wartui_desktop::Terminate`.
     let mut terminate = wartui_desktop::Terminate::new();
     let stop = terminate.recv();
     tokio::pin!(stop);
+    let Some(Opened { mut link, over, bridge, picked }) =
+        unless_stopped(&mut stop, open(&args)).await??
+    else {
+        println!("{NOTHING_UPDATED}");
+        return Ok(());
+    };
+    // Over USB the transport asks each port which device it is, to find the one `--device` names.
+    let searching =
+        (over == Link::Usb && picked.is_none() && args.sim.is_none()).then(Searching::start);
     let ready = crate::status::wait_for_ready(&mut link, over, super::connect_wait(over));
-    let Some(info) = unless_stopped(&mut stop, ready).await?? else {
+    let ready = unless_stopped(&mut stop, ready).await;
+    drop(searching);
+    let Some(info) = ready?? else {
         bail!("{}", super::no_bridge_notice(bridge.as_deref(), over).await)
     };
+    if let Some(picked) = picked
+        && picked != info.mac
+    {
+        bail!("{}", another_text(picked));
+    }
     let board = info.node_board;
     let named = slots_named(board, &args.nodes).map_err(anyhow::Error::msg)?;
     println!("device  {}, firmware {}", mac::full(&info.mac), info.fw_version);
-    println!("listening {} s for heartbeats", args.listen);
+    println!("listening up to {} s for heartbeats", args.listen);
     let listen_for = Duration::from_secs(args.listen);
-    let heard = unless_stopped(&mut stop, nodes::listen(&mut link, listen_for))
+    let heard = unless_stopped(&mut stop, nodes::listen(&mut link, listen_for, &named))
         .await?
         .map_err(|nodes::LinkClosed| anyhow!("the link closed"))?;
     let targets = nodes::select(&heard, &named)
@@ -179,11 +209,14 @@ pub async fn run(args: Args) -> Result<()> {
         return Ok(());
     }
     if !args.yes {
-        let asked = tokio::task::spawn_blocking(confirm);
-        if !unless_stopped(&mut stop, asked).await?.context("asking")?? {
-            println!("nothing updated");
+        let label = mac::short(&info.mac).to_string();
+        let asked = pick::confirm(question(plan.chosen(), &label));
+        let asked = pick::confirmed(link, &label, asked);
+        let Some(confirmed) = unless_stopped(&mut stop, asked).await?? else {
+            println!("{NOTHING_UPDATED}");
             return Ok(());
-        }
+        };
+        link = confirmed;
     }
 
     let mut view: Option<FleetView> = None;
@@ -224,6 +257,20 @@ pub async fn run(args: Args) -> Result<()> {
         return Err(crate::Interrupted.into());
     }
     ended.verdict().map_err(|failed| anyhow!(failed_text(failed)))
+}
+
+/// The question put to the operator before `chosen` nodes of the device `label` are updated.
+fn question(chosen: usize, label: &str) -> String {
+    let nodes = if chosen == 1 { "1 node".to_owned() } else { format!("{chosen} nodes") };
+    format!("Update {nodes} on device {label}? [y/N] ")
+}
+
+/// Why the run stopped when the port of the device chosen, at `picked`, brought another.
+fn another_text(picked: Mac) -> String {
+    format!(
+        "another device answered where {} did, so nothing was updated; run update-nodes again",
+        mac::short(&picked)
+    )
 }
 
 /// What the operator reads of restarting the nodes after their update, `None` for the rest of a
@@ -320,9 +367,19 @@ fn cache_failure(failure: update::Failure) -> String {
     }
 }
 
-/// Open the simulator, or the bridge [`reach`] picks. Returns the handle, the link and the bridge
-/// it was named by, if any.
-fn open(args: &Args) -> Result<(LinkHandle, Link, Option<String>)> {
+/// The link the run opened.
+struct Opened {
+    link: LinkHandle,
+    over: Link,
+    /// The bridge as it was named to the transport, if it was.
+    bridge: Option<String>,
+    /// The device chosen, which must be the one that announces itself.
+    picked: Option<Mac>,
+}
+
+/// Open the simulator, the bridge [`reach`] names, or, when it names none, the one chosen among
+/// those that answer over USB. `None` when the operator was shown several and chose none.
+async fn open(args: &Args) -> Result<Option<Opened>> {
     if let Some(node_count) = args.sim {
         let config = SimConfig {
             node_count,
@@ -330,12 +387,39 @@ fn open(args: &Args) -> Result<(LinkHandle, Link, Option<String>)> {
             ..SimConfig::default()
         };
         let link = SimTransport::new(config).start().context("starting the simulator")?;
-        return Ok((link, Link::Usb, None));
+        return Ok(Some(Opened { link, over: Link::Usb, bridge: None, picked: None }));
     }
     let remembered = crate::config::remembered_bridge(args.config.as_deref());
     let (over, bridge) = reach(args, &remembered)?;
+    if over == Link::Usb && bridge.is_none() {
+        let ports = wartui_desktop::serial_ports();
+        let device = match pick::pick(&ports, None, &remembered, !args.yes).await? {
+            Picked::Device(device) => device,
+            Picked::Declined => return Ok(None),
+            Picked::Nobody { refusal, probed } => bail!("{}", nobody_text(refusal, &probed)),
+        };
+        // By path: asking has settled which device is on it.
+        let path = device.board.path;
+        let link = super::open(Some(&path), None, over, BridgeMemory::none())?;
+        return Ok(Some(Opened { link, over, bridge: Some(path), picked: Some(device.mac) }));
+    }
     let link = super::open(bridge.as_deref(), None, over, super::unsaved_memory(&remembered))?;
-    Ok((link, over, bridge))
+    Ok(Some(Opened { link, over, bridge, picked: None }))
+}
+
+/// Why no device was chosen among the ports `probed`: `refusal`, which names those that answered.
+/// When none did, it is why the ports would not open, or else what a silent port means.
+fn nobody_text(refusal: String, probed: &[Probed]) -> String {
+    if probed.iter().any(|board| board.mac.is_some()) {
+        return refusal;
+    }
+    let unopened: Vec<&str> = probed.iter().filter_map(|board| board.refused.as_deref()).collect();
+    if unopened.is_empty() {
+        let asked: Vec<PortCandidate> =
+            probed.iter().map(|board| board.candidate.clone()).collect();
+        return super::silence_notice(None, &asked, PROBE_WAIT);
+    }
+    format!("no wartui device answered: {}", unopened.join("; "))
 }
 
 /// The link `crate::link_for` picks, given the `[device]` table `wartui.toml` holds, and the
@@ -423,15 +507,6 @@ fn table(plan: &[Row], names: &HashMap<Mac, String>) -> Vec<String> {
         ));
     }
     lines
-}
-
-/// Ask on the terminal. `run` has already refused when standard input is not one.
-fn confirm() -> Result<bool> {
-    eprint!("Update these nodes? [y/N] ");
-    std::io::stderr().flush().context("writing the question")?;
-    let mut answer = String::new();
-    std::io::stdin().lock().read_line(&mut answer).context("reading the answer")?;
-    Ok(matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes"))
 }
 
 /// The upload into the bridge's cache, and every node's progress: on a terminal, a line each
@@ -617,6 +692,7 @@ impl ProgressLine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::flash::testing::{bridge, silent};
 
     use wartui_app::update::nodes::Heard;
     use wartui_bridge::spec::BridgeSpec;
@@ -683,7 +759,7 @@ mod tests {
         assert!(refused.contains("--device XX:YY"), "{refused}");
         let (over, bridge) = reach(&args(Some("44:C0"), None), &usb_only).unwrap();
         assert_eq!((over, bridge.as_deref()), (Link::Bluetooth, Some("44:C0")), "named");
-        // Over USB the transport's own choice stands.
+        // Over USB `open` chooses among the devices that answer.
         let (over, bridge) = reach(&args(None, Some(Link::Usb)), &usb_only).unwrap();
         assert_eq!((over, bridge), (Link::Usb, None));
     }
@@ -699,6 +775,37 @@ mod tests {
         let (over, bridge) = reach(&args(None, None), &remembered).unwrap();
         let mac = BridgeSpec::Mac(BRIDGE).to_string();
         assert_eq!((over, bridge), (Link::Bluetooth, Some(mac)));
+    }
+
+    #[test]
+    fn ota_cmd_counts_nodes_and_names_device_when_asking() {
+        assert_eq!(question(1, "44:C0"), "Update 1 node on device 44:C0? [y/N] ");
+        assert_eq!(question(10, "44:C0"), "Update 10 nodes on device 44:C0? [y/N] ");
+    }
+
+    #[test]
+    fn ota_cmd_says_why_no_device_was_chosen_when_none_or_several_answer() {
+        let silent = silent("/dev/ttyACM0");
+        let refused = wartui_bridge::TransportError::Open {
+            port: "/dev/ttyACM1".to_owned(),
+            busy: true,
+            said: crate::text::POISON.to_owned(),
+        };
+        let held = Probed { refused: Some(refused.to_string()), ..silent.clone() };
+        let answered = [silent.clone(), bridge("/dev/ttyACM2", &BRIDGE)];
+        let refusal = || "name one with --device".to_owned();
+
+        assert_eq!(nobody_text(refusal(), &answered), refusal(), "it lists those that answered");
+        let text = nobody_text(refusal(), &[silent.clone(), held]);
+        assert_eq!(text, format!("no wartui device answered: {refused}"));
+        assert_eq!(crate::text::poisoned(&text), None, "{text}");
+        // As long as each port was asked, not as long as a link is waited for.
+        let text = nobody_text(refusal(), &[silent]);
+        assert!(text.contains("nothing has identified itself"), "{text}");
+        assert!(text.contains(&format!("after {}s", PROBE_WAIT.as_secs())), "{text}");
+        assert!(nobody_text(refusal(), &[]).contains("nothing was opened"));
+        let text = another_text(BRIDGE);
+        assert!(text.contains("44:C0") && text.contains("nothing was updated"), "{text}");
     }
 
     fn caps(version: Version, trial: bool) -> Capabilities {

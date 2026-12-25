@@ -6,6 +6,7 @@ use wartui_bridge::ports::{
 };
 use wartui_bridge::serial::{self, Probed};
 use wartui_bridge::spec::BridgeSpec;
+use wartui_proto::link::BRIDGE_VERSION;
 use wartui_proto::mac;
 
 /// A P4 bridge on this bench, a second P4 bridge beside it, and a node, on adjacent device nodes
@@ -28,12 +29,17 @@ fn ch343(device: &str, serial: &str) -> PortCandidate {
 
 /// A CH343 that a probe found answering as the bridge `mac`.
 fn answered(device: &str, mac: &str) -> Probed {
-    Probed { candidate: ch343(device, device), opened: true, mac: mac::parse(mac) }
+    Probed {
+        candidate: ch343(device, device),
+        refused: None,
+        mac: mac::parse(mac),
+        version: Some(BRIDGE_VERSION),
+    }
 }
 
 /// A CH343 that a probe opened and heard nothing from.
 fn silent(device: &str) -> Probed {
-    Probed { candidate: ch343(device, device), opened: true, mac: None }
+    Probed { candidate: ch343(device, device), refused: None, mac: None, version: None }
 }
 
 #[test]

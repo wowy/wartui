@@ -74,8 +74,9 @@ use crate::device::{self, NodeUpdate, UpdateOutcome, UpdateRunning};
 use crate::model::{TextLine, Tone};
 use crate::wording::update as words;
 
-/// How long the update listens for the nodes before it plans: an assigned node beats every 5 s,
-/// and the last of 14 is up about 10.5 s after power-on (`crates/wartui/src/ota.rs`).
+/// The longest the update listens for the nodes before it plans, when a slot stays silent
+/// ([`nodes::listen`]): an assigned node beats every 5 s, and the last of 14 is up about 10.5 s
+/// after power-on (`crates/wartui/src/ota.rs`).
 pub(crate) const LISTEN_FOR: Duration = Duration::from_secs(12);
 
 /// How long the update waits for the device on a link opened again to pin it.
@@ -287,7 +288,7 @@ pub(crate) async fn run(
         running.notice_line = None;
     });
     let heard = tokio::select! {
-        heard = nodes::listen(&mut link, LISTEN_FOR) => heard,
+        heard = nodes::listen(&mut link, LISTEN_FOR, &[]) => heard,
         () = stopped(&mut stop) => {
             return give_back(link, bridge, said(words::stopped_early(device_ran), Tone::Warning));
         }
@@ -352,7 +353,7 @@ async fn device_step(
             bridge::Progress::Line(bridge::Line::Fault(text)) => {
                 tracing::warn!(text, "the device said");
             }
-            bridge::Progress::Line(bridge::Line::Log(text)) => {
+            bridge::Progress::Line(bridge::Line::Radio(text) | bridge::Line::Log(text)) => {
                 tracing::info!(text, "the device said");
             }
             _ => {}

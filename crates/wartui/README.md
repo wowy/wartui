@@ -491,9 +491,10 @@ The waiting-for-GPS pop-up's box writes `[gps] wait-for-fix = false` when ticked
 key when unticked.
 `run` writes `[device] mac`, `serial` and `bluetooth-address` when the device it remembers
 changes, and `link` once the device answers over it; see "Keyboard commands", "When nothing
-arrives" and "The Bluetooth link". `update-device` writes both for a board it found and flashed;
-see "Updating the device". When the file is missing, `run` creates it holding only the three
-empty `[api-keys]` keys, except under `--sim`. A new file is readable only by its owner.
+arrives" and "The Bluetooth link". `update-device` writes `mac` and `serial` for a device it found
+and updated, when no other is remembered; see "Updating the device". When the file is missing,
+`run` creates it holding only the three empty `[api-keys]` keys, except under `--sim`. A new file
+is readable only by its owner.
 
 A Wi-Fi sighting whose SSID equals an `excluded-ssids` entry is dropped before wartui counts or
 records it, so it never reaches the capture, an export, or an upload. An SSID
@@ -654,42 +655,72 @@ wartui update-device --link bluetooth --device 44:C0
 | `--image BIN`           | —               | Send this app-only image rather than building or fetching one                |
 | `--firmware-dir DIR`    | the checkout's  | Build the image from the device firmware here                                |
 | `--dry-run`             | off             | Report the board, a setup and the sources; write nothing. Resets a silent P4 |
+| `--yes`, `-y`           | off             | Update without asking. Does not agree to set up a blank P4                   |
 | `--first-flash`         | off             | Set up a blank P4 without asking; see "Setting up a main board"              |
 | `--loader BIN`          | —               | The merged P4 C6 loader for a blank P4; a rehearsal one stops after the C6   |
 
-**Over USB, the board is chosen before any image is sent.** The run asks a USB serial port which
-device it is, as `wartui ports` asks, and only the ports it needs:
+**Over USB, the device is chosen first.** Without `--device`, the run asks every USB serial port that
+could be a device which one it is, as `wartui ports` asks, and shows `Searching for devices...`
+meanwhile. A node beside the device changes nothing.
 
-| `--device`                                                              | Ports asked                                                                 |
-|-------------------------------------------------------------------------|-----------------------------------------------------------------------------|
-| A path                                                                  | That one. None when it is not a USB serial port that could be the device    |
-| The remembered device's whole address, or omitted with one remembered   | The port it last answered on; the others only when it does not answer there |
-| The end of an address, another address, or omitted with none remembered | Every one that could be the device                                          |
+- **One answers**: the run goes on with it.
+- **Several answer**: pick one from the list by its number.
 
-The end of an address asks every port because two devices can share it. The choice is made among the
-devices that answered, from the first that applies. A node beside the device changes nothing.
+```
+these wartui devices are connected:
+  1  02:00:5E:10:44:C0  /dev/ttyACM1  3.1.0   remembered
+  2  02:00:5E:10:71:F4  /dev/ttyACM0  3.2.0
+Which device? [1]
+```
 
-1. The board `--device` names.
-2. The device remembered in `wartui.toml`, which must answer.
-3. With none remembered, the only device that answered.
+The device remembered in `wartui.toml` is 1, and Enter picks it. When it does not answer, the run says
+so first, and lists the others with no default. Ending the input (ctrl-d) picks none, and nothing is
+updated.
+
+**With `--yes`, or without a terminal, nothing is guessed.** The device is the remembered one, or the
+only one that answers when none is remembered.
+
+The run asks only the ports it needs:
+
+| `--device`                                                          | Ports asked                                                                |
+|---------------------------------------------------------------------|----------------------------------------------------------------------------|
+| Omitted                                                             | Every one that could be the device                                         |
+| A path                                                              | That one. None when it is not a USB serial port that could be the device   |
+| The remembered device's whole address                               | The port it last answered on; the others only when it does not answer there |
+| Omitted with one remembered, under `--yes` or without a terminal    | The same                                                                   |
+| The end of an address, or another address                           | Every one that could be the device                                         |
+
+The end of an address asks every port because two devices can share it.
 
 The run is refused when:
 
-- The remembered device does not answer, because the device present is known not to be it.
-- The remembered address is a node's. Name the device with `--device`.
 - `--device` is a path that is not a USB serial port that could be the device, such as a node's.
   Nothing is opened, and the refusal lists the ports that could be.
 - `--device` is an address that matches no device that answered, or several. A node's address is the
   first of these.
-- Several devices answer and none is known. The refusal lists their addresses; pick one with
-  `--device`.
 - No device answers, and no silent USB serial port is left to set up ("Setting up a main board"). A
   path whose port is silent and is no blank main board is refused for that port alone.
+- Under `--yes` or without a terminal, the remembered device does not answer, or a node carries its
+  address, whatever else is connected; or several devices answer and none is remembered. Name the
+  device with `--device`.
 
-A board found without `--device` is saved to `wartui.toml` as the device once updated, so `run` and
-the next `update-device` open it first; with `remember device` off, nothing is saved. A board
-named with `--device` is not saved, since one flashed by name is often some other board. When the
-save fails, the update still succeeds and a line says why.
+**Then it asks.** Once the image is built or downloaded and the device has answered, the question
+names both versions, and only `y` or `yes` sends anything:
+
+```
+Update device 44:C0 from 3.1.0 to 3.2.0? [y/N]
+```
+
+An image of the version the device runs, but not the same one, reads
+`from 3.2.0 to another build of 3.2.0`. A device already on this very image is left alone with no
+question. `--yes` updates without asking; without a terminal the run is refused unless `--yes` or
+`--dry-run` is given. `--first-flash` agrees to a setup alone, so with it and no terminal a blank
+board is set up and a device that answers is refused.
+
+A device chosen without `--device` is saved to `wartui.toml` once updated when none is remembered, so
+`run` and the next `update-device` find it first. Another remembered device is never replaced. With
+`remember device` off, nothing is saved, nor is a device named with `--device`. When the save fails,
+the update still succeeds and a line says why.
 
 A blank main board is set up by the same command; see "Setting up a main board".
 
@@ -699,37 +730,40 @@ The image comes from the same three sources as `flash-nodes`'s, with `firmware/p
 `esp32p4` and whose descriptor names `wartui-p4-bridge-fw`, its checksum and appended SHA-256 hold,
 and it fits the P4's app slot of 0x7F0000 bytes, about 7.9 MiB.
 
-The run opens the device, checks it answers as a P4 with the chosen address, and sends the image.
-The P4 checks it, switches slots and reboots into it on trial. The connection holds through the
-reboot, and the run asks the P4 to announce itself every second, since a rebooted P4 says nothing
-until it hears a host. It waits up to 120 s for the P4 to come back, and the first frame after the
-C6 answers confirms the image. Each announcement names the image the P4 runs and whether it is
-still on trial, and the run reads the outcome from them. Each line the device repeats with its
-announcement is printed once. When the new image carries a new C6 image, the P4 then updates its
-C6, and the run prints that progress for up to 30 s. A P4 already running the image is left alone.
+The run opens the device, checks it answers as a P4 with the chosen address, asks, and sends the
+image. The P4 checks it, switches slots and reboots into it on trial. The connection holds through
+the reboot, and the run asks the P4 to announce itself every second, since a rebooted P4 says
+nothing until it hears a host. It waits up to 120 s for the P4 to come back, and the first frame
+after the C6 answers confirms the image. Each announcement names the image the P4 runs and whether
+it is still on trial, and the run reads the outcome from them. A fault the device repeats with its
+announcement is printed once. Its GPS receiver's faults and its other log lines are not printed,
+since they say nothing of the update; `--log-file` keeps them. When the new image carries a new C6
+image, the P4 then updates its C6, and the run prints that progress for up to 30 s. A P4 already
+running the image is left alone.
 
 **A device on another major, or another build of this one, is updated all the same.** Every other
 command refuses it ("Another major or build" below), and `update-device` is the fix: its update
-travels in the part of the link every build shares, so it first prints what it found,
-`runs other firmware, device firmware 1.0.0, newer than wartui 0.1.0; updating it`, then
-updates as above. An image that brings the device onto another major is judged the same way; the
-C6's progress is not printed for it, since this build does not read that device's lines. When the
-device already runs the image being sent, the run fails instead, with `already runs this image`:
-sending it again changes nothing, and the remedy is a wartui built from the tree the image came
-from, or another image.
+travels in the part of the link every build shares, so it first prints what it found, `runs other
+firmware, device firmware 1.0.0, newer than wartui 0.1.0, which this wartui only updates or resets`,
+then asks and updates as above. An image that brings the device onto another major is judged the
+same way; the C6's progress is not printed for it, since this build does not read that device's
+lines. When the device already runs the image being sent, the run fails instead, with `already runs
+this image`: sending it again changes nothing, and the remedy is a wartui built from the tree the
+image came from, or another image.
 
-A ctrl-c while the image is sent stops the run: it ends the update on the P4, which keeps its
-image, prints `stopped before the install; … keeps its image`, and exits 130, as an interrupted
-command does. Once `installing` is printed the run goes on to the outcome, since only a host
-confirms the new image; a second ctrl-c exits at once. The board prints, by its last two octets:
+A ctrl-c before the image is sent ends the run with nothing updated. One while it is sent stops the
+run: it ends the update on the P4, which keeps its image, prints `stopped before the install; …
+keeps its image`, and exits 130, as an interrupted command does. Once `installing` is printed the
+run goes on to the outcome, since only a host confirms the new image; a second ctrl-c exits at once.
+The board prints, by its last two octets:
 
 | Line                                               | Meaning                                                  |
 |----------------------------------------------------|----------------------------------------------------------|
 | `n%  sending`                                      | The image is on its way                                  |
 | `installing; waiting for the device to come back`  | The P4 holds the whole image and is rebooting into it    |
 | `installed and confirmed`                          | The P4 came back on the new image and confirmed it       |
-| `fault  …`                                         | A fault the device sent                                  |
-| `Info  …`                                          | A line the device sent, such as its C6's update progress |
+| `fault  …`                                         | A fault the device sent, other than its GPS receiver's   |
+| `Info  …`                                          | Its C6's update progress, or `last boot panicked: …`     |
 | `already runs this image`                          | Nothing was sent                                         |
 | `stopping; ending the device's update session`     | A ctrl-c while sending; the run ends                     |
 | `installing, so the update runs to its outcome; …` | A ctrl-c after the install; a second one exits           |
@@ -765,11 +799,12 @@ saying why). The image then rolls back unless a host confirms it: run `update-de
 #### Over Bluetooth
 
 The device is the one `--device` names, by address, or the one remembered over Bluetooth in
-`wartui.toml`; never one a scan merely hears. Nothing is probed, and nothing is saved. With neither,
-the run is refused and asks for `--device XX:YY`. The run stops the device's scan before it sends,
-saying so when the device does not report it stopped; the P4 boots stopped either way. Toward a
-device on another major or build it sends no stop: the P4 stops its own scan when it takes the
-update.
+`wartui.toml`; never one a scan merely hears. Nothing is probed or listed, and nothing is saved.
+With neither, the run is refused and asks for `--device XX:YY`. With `link = "bluetooth"` saved,
+pass `--link usb` to pick among the devices plugged in. The question is the same. Once it is
+answered, the run stops the device's scan before it sends, saying so when the device does not report
+it stopped; the P4 boots stopped either way. Toward a device on another major or build it sends no
+stop: the P4 stops its own scan when it takes the update.
 
 The P4's reboot resets its C6, which drops the link, and when the new image carries a new C6 image
 the C6's update drops it again. The transport reconnects each time, and the run reads the outcome
@@ -805,12 +840,17 @@ a partly sent image.
 
 `update-nodes` updates the nodes' firmware through the device, with no USB cable to them. It reaches the
 device over the link every command picks ("The Bluetooth link"); over Bluetooth it is slower than
-over USB, and a link that drops fails each node's update as a pulled cable does. Over Bluetooth the
-device is the one `--device` names or the one remembered over Bluetooth in `wartui.toml`, never one
-a scan merely hears; with neither, the run is refused and asks for `--device XX:YY`. It listens for
-heartbeats, shows what it would do with each node, asks, then updates every chosen node at once
-while it uploads the image into the device's node image cache. Nothing else may hold the device
-meanwhile, so stop `run` first.
+over USB, and a link that drops fails each node's update as a pulled cable does. Over USB without
+`--device` it picks the device as `update-device` does, list and all ("Updating the device"), and never
+saves it. Over Bluetooth the device is the one `--device` names or the one remembered over Bluetooth in
+`wartui.toml`, never one a scan merely hears; with neither, the run is refused and asks for
+`--device XX:YY`. It listens for heartbeats, shows what it would do with each node, asks, then updates
+every chosen node at once while it uploads the image into the device's node image cache. Nothing else
+may hold the device meanwhile, so stop `run` first.
+
+It listens for up to 12 s (`--listen`), and goes on as soon as every node the device counts, or every
+`--node`, has been heard. A silent node takes the whole time. So does a device switched on less than
+12 s ago, until it has been up that long, since it is still powering its nodes.
 
 ```sh
 wartui update-nodes                                    # every node heard
@@ -820,12 +860,12 @@ wartui update-nodes --image wartui-node-app-esp32c5.bin --yes
 
 | Flag                    | Default          | What it is                                                    |
 |-------------------------|------------------|---------------------------------------------------------------|
-| `--device PATH\|MAC`    | detected         | The device, by path, address or `00:08`                       |
+| `--device PATH\|MAC`    | asked for        | The device, by path, address or `00:08`                       |
 | `--link usb\|bluetooth` | `[device] link`  | How to reach it; see "The Bluetooth link"                     |
 | `--node SLOT`           | every node heard | A node to update, by the name its node block shows (`N3`)     |
 | `--image BIN`           | —                | Send this app-only image, to the nodes of the board it is for |
 | `--firmware-dir DIR`    | the checkout's   | Build the image from the node firmware here                   |
-| `--listen SECS`         | `12`             | How long to gather heartbeats before choosing                 |
+| `--listen SECS`         | `12`             | The longest to gather heartbeats before choosing              |
 | `--force`               | off              | Also update a node on the image's version, or a newer one     |
 | `--yes`, `-y`           | off              | Update without asking                                         |
 | `--sim N`               | —                | Update fake nodes, running an older version, instead          |
@@ -843,7 +883,7 @@ is sent. Each board gets its own image, from the first source that applies:
 - The release this binary was built for: `wartui-node-app-esp32c5.bin`, checked against its
   `SHA256SUMS` and kept under `images/<tag>/` like `flash-nodes`'s.
 
-**The table comes first.** Each node heard, or each one `--node` names, gets a line, by its slot:
+**The table comes first.** Each node heard, or each one `--node` names, gets a line, in slot order:
 
 ```
 node     board      version   image     action
@@ -865,7 +905,8 @@ way.
 
 Only the heartbeat's version, board and flags are read, so a node `run` shows as `needs update` is
 one `update-nodes` reaches. `update-nodes` and `flash-nodes` update only an ESP32-C5: `update-nodes` refuses any other board,
-and `flash-nodes` skips it. Without `--yes`, `update-nodes` asks `[y/N]` before sending anything.
+and `flash-nodes` skips it. Without `--yes`, `update-nodes` asks once before sending anything:
+`Update 10 nodes on device 44:C0? [y/N]`.
 
 **The image goes to the device once**, however many nodes take it, and the `cache` line says how
 long that took. It goes beside each node's update request, and no node gets a byte of it before
@@ -2127,7 +2168,8 @@ those counts that rose.
 turn, and never a node, and keeps the first that answers as a wartui device. `run` saves that address
 to `wartui.toml` as `[device] mac`, and the port's USB serial number as `serial`, so later runs open
 only that port. A capture given `--device` saves the named board once it answers, since naming it
-for a capture is choosing it. `update-device` over USB saves the board it found and flashed.
+for a capture is choosing it. `update-device` over USB saves the device it found and updated, when no
+other is remembered.
 `status`, `sniff`, `reset`, `power-cycle`, `fan`, `channels`, `sd` and `update-nodes` read it and
 save nothing, so questioning a board changes nothing later, and `flash-nodes` never reads it. An
 answering board is held for the run: unplug the device to reflash a node, and wartui waits rather
@@ -2322,7 +2364,7 @@ loader.
 The prompt names the board by its path and the last two octets of its P4's address, and says the
 setup replaces both chips' firmware, takes about two minutes, clears the board's settings and
 Bluetooth bonds, and leaves the device known by its C6's address. A terminal is asked `[y/N]`, and
-`--first-flash` answers yes; with neither, the run is refused.
+`--first-flash` answers yes; with neither, the run is refused. `--yes` does not answer it.
 
 1. It writes the P4 C6 loader, which pushes the C6 its own loader through ESP-Hosted. Lines
    prefixed `C6` are the C6 loader's.

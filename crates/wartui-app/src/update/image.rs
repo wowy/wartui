@@ -15,10 +15,10 @@
 //! and a reboot to find out.
 //!
 //! **The P4 bridge's image is checked the same way, and more**: the P4's chip, an app-only
-//! layout, the descriptor's project name ([`BRIDGE_PROJECT`]), the segment checksum and appended
-//! SHA-256, the size of the P4's app slot ([`BRIDGE_SLOT_LEN`]), and the appended digest, which
-//! names the image to the P4. The P4's receiver checks only that the bytes arrived whole, so a
-//! wrong or damaged file would otherwise cost a transfer, a reboot and a rollback.
+//! layout, the descriptor's project name ([`BRIDGE_PROJECT`]) and version, the segment checksum and
+//! appended SHA-256, the size of the P4's app slot ([`BRIDGE_SLOT_LEN`]), and the appended digest,
+//! which names the image to the P4. The P4's receiver checks only that the bytes arrived whole, so
+//! a wrong or damaged file would otherwise cost a transfer, a reboot and a rollback.
 //!
 //! **A checked image is the only kind there is.** [`NodeImage`] and [`BridgeImage`] keep their
 //! fields private, so the only way to hold one is its `parse`, and no unchecked image reaches a
@@ -273,30 +273,35 @@ pub struct BridgeImage {
     bytes: Vec<u8>,
     sha256: [u8; DIGEST_LEN],
     digest: [u8; DIGEST_LEN],
+    version: Version,
 }
 
 impl BridgeImage {
     /// Check `bytes` as the P4 bridge's app-only image.
     ///
     /// # Errors
-    /// When the bytes are not one: not built for the P4, not app-only, another project, a failed
-    /// checksum or SHA-256, more than the P4's app slot holds, or no appended digest.
+    /// When the bytes are not one: not built for the P4, not app-only, another project, a version
+    /// that is not `x.y.z`, a failed checksum or SHA-256, more than the P4's app slot holds, or no
+    /// appended digest.
     pub fn parse(bytes: Vec<u8>) -> Result<Self, ImageError> {
         let at = find_header(&bytes, Chip::Esp32p4)?;
         if at != 0 {
             return Err(ImageError::NotAtStart { at });
         }
-        let project = descriptor(&bytes)?.project;
+        let Descriptor { project, version } = descriptor(&bytes)?;
         if project != BRIDGE_PROJECT {
             return Err(ImageError::Project { project, of: ImageOf::Bridge });
         }
+        let Some(version) = parse_version(&version) else {
+            return Err(ImageError::Version { version });
+        };
         check_integrity(&bytes)?;
         if bytes.len() > BRIDGE_SLOT_LEN {
             return Err(ImageError::TooLarge { len: bytes.len(), of: ImageOf::Bridge });
         }
         let sha256 = Sha256::digest(&bytes).into();
         let digest = appended_digest_of(&bytes).ok_or(ImageError::NoAppendedDigest)?;
-        Ok(Self { bytes, sha256, digest })
+        Ok(Self { bytes, sha256, digest, version })
     }
 
     /// The image, as the P4's app slot holds it.
@@ -315,6 +320,12 @@ impl BridgeImage {
     #[must_use]
     pub const fn digest(&self) -> [u8; DIGEST_LEN] {
         self.digest
+    }
+
+    /// The device firmware version it carries.
+    #[must_use]
+    pub const fn version(&self) -> Version {
+        self.version
     }
 }
 
@@ -631,6 +642,7 @@ mod tests {
         let image = BridgeImage::parse(p4_app(BRIDGE_PROJECT, 0x1000)).unwrap();
         assert_eq!(image.sha256(), <[u8; 32]>::from(Sha256::digest(image.bytes())));
         assert_eq!(Some(image.digest()), appended_digest_of(image.bytes()));
+        assert_eq!(image.version(), Version::new(0, 1, 0));
         BridgeImage::parse(p4_app(BRIDGE_PROJECT, BRIDGE_SLOT_LEN)).unwrap();
     }
 
@@ -639,6 +651,13 @@ mod tests {
         let refused = BridgeImage::parse(p4_app("wartui-node-esp32c6", 0x1000));
         let project = "wartui-node-esp32c6".to_owned();
         assert_eq!(refused, Err(ImageError::Project { project, of: ImageOf::Bridge }));
+    }
+
+    #[test]
+    fn update_image_refuses_bridge_image_when_version_is_not_three_numbers() {
+        let image = fixture_with(P4_APP_HEADER, BRIDGE_PROJECT, "0.1", 0x1000);
+        let refused = BridgeImage::parse(image);
+        assert_eq!(refused, Err(ImageError::Version { version: "0.1".to_owned() }));
     }
 
     #[test]

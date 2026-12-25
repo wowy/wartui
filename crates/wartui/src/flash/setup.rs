@@ -161,10 +161,10 @@ pub(super) fn choose(
     }
 }
 
-/// Whether the operator has agreed to the setup.
+/// Whether the operator has agreed to a setup or an update.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Consent {
-    /// `--first-flash` said so.
+    /// The flag said so.
     Given,
     /// Ask on the terminal.
     Ask,
@@ -172,9 +172,10 @@ pub(super) enum Consent {
     Refused,
 }
 
-/// How consent is had, given `--first-flash` and whether stdin is a terminal.
-pub(super) fn consent(first_flash: bool, terminal: bool) -> Consent {
-    match (first_flash, terminal) {
+/// How consent is had, given the flag that gives it and whether stdin is a terminal: for a setup
+/// `--first-flash`, and for an update `--yes`.
+pub(super) fn consent(flag: bool, terminal: bool) -> Consent {
+    match (flag, terminal) {
         (true, _) => Consent::Given,
         (false, true) => Consent::Ask,
         (false, false) => Consent::Refused,

@@ -362,8 +362,9 @@ mod tests {
                 .zip(macs)
                 .map(|(candidate, mac)| Probed {
                     candidate,
-                    opened: true,
+                    refused: None,
                     mac: mac.and_then(mac::parse),
+                    version: mac.map(|_| BRIDGE_VERSION),
                 })
                 .collect();
             std::future::ready(probed)

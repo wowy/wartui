@@ -26,6 +26,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use tokio::sync::{mpsc, watch};
+use wartui_proto::bus::Version;
 use wartui_proto::link::{
     BridgeToHost, FrameAccumulator, HostToBridge, MAX_FRAME, MAX_HOST_FRAME, Reads, decode_frame,
 };
@@ -189,7 +190,7 @@ pub fn bridges_among(mut listed: Vec<PortCandidate>) -> Vec<PortCandidate> {
 /// Longer than the P4's boot silence: it announces nothing until its C6 answers or
 /// `wartui_proto::split::RADIO_WAIT_MS` (2 s) passes, behind about 250 ms of bootloader. A
 /// probe right after a reset or a replug would otherwise read a booting bridge as absent.
-const PROBE_WAIT: Duration = Duration::from_secs(3);
+pub const PROBE_WAIT: Duration = Duration::from_secs(3);
 
 /// How often a connection asks and how long it waits, which only a test sets to other than
 /// [`IDENTIFY_INTERVAL`], [`KEEPALIVE`] and [`PROBE_WAIT`].
@@ -211,10 +212,12 @@ impl Default for Cadence {
 pub struct Probed {
     /// The port as the OS listed it.
     pub candidate: PortCandidate,
-    /// The port opened, as against refused, held or absent.
-    pub opened: bool,
+    /// Why the port did not open, as the transport words it, or `None` when it opened.
+    pub refused: Option<String>,
     /// The address its `Ready` named, when one came.
     pub mac: Option<Mac>,
+    /// The device firmware's version its `Ready` named, when one came.
+    pub version: Option<Version>,
 }
 
 impl Probed {
@@ -264,11 +267,13 @@ async fn probe_with(
     let asking = candidate.clone();
     let asked =
         tokio::task::spawn_blocking(move || probe_port(ports.as_ref(), &asking, wait, every)).await;
-    match asked {
-        Ok(Ok(mac)) => (Probed { candidate, opened: true, mac }, None),
-        Ok(Err(error)) => (Probed { candidate, opened: false, mac: None }, Some(error)),
-        Err(_) => (Probed { candidate, opened: false, mac: None }, None),
-    }
+    let (answer, refused, error) = match asked {
+        Ok(Ok(answer)) => (answer, None, None),
+        Ok(Err(error)) => (None, Some(error.to_string()), Some(error)),
+        Err(_) => (None, Some(reasons::unusable(&candidate.path)), None),
+    };
+    let (mac, version) = answer.unzip();
+    (Probed { candidate, refused, mac, version }, error)
 }
 
 /// [`probe_all`], waiting up to `wait` on each and asking every `every`.
@@ -285,30 +290,31 @@ async fn probe_each(
     probed
 }
 
-/// [`probe`]'s blocking half: the address the port answered with, or why it did not open.
+/// [`probe`]'s blocking half: the address and version the port answered with, or why it did not
+/// open.
 fn probe_port(
     ports: &dyn Ports,
     candidate: &PortCandidate,
     wait: Duration,
     every: Duration,
-) -> Result<Option<Mac>, TransportError> {
+) -> Result<Option<(Mac, Version)>, TransportError> {
     let mut port = ports.open(candidate)?;
-    let mac = identify(&mut *port, wait, every);
-    if mac.is_none() {
+    let answer = identify(&mut *port, wait, every);
+    if answer.is_none() {
         tracing::debug!(port = %candidate.path, "probed, and nothing answered");
     }
-    Ok(mac)
+    Ok(answer)
 }
 
 /// Write `Identify` into `port`, the first behind a lone `0x00` and again every `every`, and
-/// read for up to `wait` until a `Ready` names an address.
+/// read for up to `wait` until a `Ready` names an address and a version.
 ///
 /// Generic over the port only so a test can stand in for one.
 fn identify<P: Read + Write + ?Sized>(
     port: &mut P,
     wait: Duration,
     every: Duration,
-) -> Option<Mac> {
+) -> Option<(Mac, Version)> {
     let mut frame = [0u8; MAX_HOST_FRAME + 1];
     let first = encode_for_wire(&HostToBridge::Identify, true, &mut frame).ok()?;
     port.write_all(&frame[..first]).ok()?;
@@ -331,10 +337,10 @@ fn identify<P: Read + Write + ?Sized>(
         };
         for &byte in &buf[..read] {
             let Some(frame) = acc.push(byte) else { continue };
-            // Whatever decodes ahead of the `Ready` was sent before this question. The address
-            // is in the frozen core, so a bridge on any build names itself.
+            // Whatever decodes ahead of the `Ready` was sent before this question. The address and
+            // the version are in the frozen core, so a bridge on any build names both.
             if let Ok(Some(BridgeToHost::Ready(ready))) = decode_frame(frame, Reads::Core) {
-                return Some(ready.core.mac);
+                return Some((ready.core.mac, ready.core.version));
             }
         }
     }
@@ -702,7 +708,7 @@ async fn sweep(
                 })
                 .collect();
             let probed: Vec<Probed> = asked.into_iter().map(|(board, _)| board).collect();
-            opened += probed.iter().filter(|board| board.opened).count();
+            opened += probed.iter().filter(|board| board.refused.is_none()).count();
             match named_board(&probed, spec) {
                 Ok(board) => {
                     // The board named answered, so the others' failures end nothing.
@@ -2009,7 +2015,7 @@ mod tests {
     #[test]
     fn serial_probe_returns_ready_mac_when_bridge_answers() {
         let mut port = FakePort::answering(frame(&ready()));
-        assert_eq!(identify(&mut port, WAIT, WAIT), Some([1, 2, 3, 4, 5, 6]));
+        assert_eq!(identify(&mut port, WAIT, WAIT), Some(([1, 2, 3, 4, 5, 6], BRIDGE_VERSION)));
         // One question, behind the lone `0x00`, and nothing more.
         let mut asked = [0u8; MAX_HOST_FRAME + 1];
         let n = encode_for_wire(&HostToBridge::Identify, true, &mut asked).unwrap();
@@ -2018,10 +2024,10 @@ mod tests {
 
     #[test]
     fn serial_probe_names_bridge_when_ready_is_from_another_major() {
-        // The address is in the frozen core, so a bridge on any build names itself.
+        // The address and the version are in the frozen core, so a bridge on any build names both.
         let mac = [0x02, 0x00, 0x5E, 0x10, 0x44, 0xC0];
         let mut port = FakePort::answering(frame(&up(NEXT_MAJOR, mac, 0)));
-        assert_eq!(identify(&mut port, WAIT, WAIT), Some(mac));
+        assert_eq!(identify(&mut port, WAIT, WAIT), Some((mac, NEXT_MAJOR)));
     }
 
     #[test]
@@ -2033,7 +2039,7 @@ mod tests {
         reply.extend(frame(&rx(40)));
         reply.extend(frame(&ready()));
         let mut port = FakePort::answering(reply);
-        assert_eq!(identify(&mut port, WAIT, WAIT), Some([1, 2, 3, 4, 5, 6]));
+        assert_eq!(identify(&mut port, WAIT, WAIT), Some(([1, 2, 3, 4, 5, 6], BRIDGE_VERSION)));
     }
 
     /// A P4 booting behind its CH343: the first `Identify` reaches the bootloader and is lost,
@@ -2070,8 +2076,8 @@ mod tests {
     #[test]
     fn serial_probe_returns_ready_mac_when_bridge_misses_first_identify() {
         let mut port = BootingPort { writes: 0, reply: std::io::Cursor::new(frame(&ready())) };
-        let mac = identify(&mut port, Duration::from_secs(2), Duration::from_millis(10));
-        assert_eq!(mac, Some([1, 2, 3, 4, 5, 6]));
+        let answer = identify(&mut port, Duration::from_secs(2), Duration::from_millis(10));
+        assert_eq!(answer, Some(([1, 2, 3, 4, 5, 6], BRIDGE_VERSION)));
         assert_eq!(port.writes, 2, "asked again, and not after the answer");
     }
 

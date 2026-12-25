@@ -167,7 +167,9 @@ pub enum Progress {
 pub enum Line {
     /// An `Error` message, other than the radio update's progress.
     Fault(String),
-    /// A `Log` message, or the radio update's progress, which the P4 sends as an `Error`.
+    /// The radio update's progress, which the P4 sends as an `Error`.
+    Radio(String),
+    /// A `Log` message.
     Log(String),
 }
 
@@ -710,9 +712,9 @@ impl Said {
     fn line(&mut self, message: &BridgeToHost, say: &mut (dyn FnMut(Progress) + Send)) {
         let line = match message {
             // The P4 sends its C6's update progress as an error so the TUI shows it in its fault
-            // footer; here it is always shown as progress, never as a fault.
+            // footer; here it is progress, never a fault.
             BridgeToHost::Error { message } if message.starts_with(RADIO_UPDATING) => {
-                Line::Log(message.to_string())
+                Line::Radio(message.to_string())
             }
             BridgeToHost::Error { message } => Line::Fault(message.to_string()),
             BridgeToHost::Log { message } => Line::Log(message.to_string()),
@@ -1063,7 +1065,7 @@ mod tests {
     }
 
     #[test]
-    fn update_bridge_says_radio_update_as_log_when_bridge_sends_it_as_error() {
+    fn update_bridge_says_radio_update_as_progress_when_bridge_sends_it_as_error() {
         let mut said = Said::default();
         let mut lines = Vec::new();
         let mut say = |progress| lines.push(progress);
@@ -1075,7 +1077,7 @@ mod tests {
         let fault = Progress::Line(Line::Fault("no GPS receiver".to_owned()));
         assert_eq!(
             lines,
-            [Progress::Line(Line::Log(progress)), Progress::Line(Line::Log(installing)), fault]
+            [Progress::Line(Line::Radio(progress)), Progress::Line(Line::Radio(installing)), fault]
         );
     }
 
