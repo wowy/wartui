@@ -16,7 +16,7 @@ jna = "5.19.1"
 coroutines = "1.11.0"
 annotation = "1.11.0"
 # The app's FileProvider. Compose asks for 1.19.0, and this is that release's patch.
-androidx-core = "1.19.1"
+androidx-core = "1.20.0"
 # JUnit 5: JUnit 6 under the `android-junit` plugin needs API 35 or later on the device, and
 # minSdk and CI's emulator are API 33. Dependabot holds its majors.
 jupiter = "5.14.5"
