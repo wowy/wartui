@@ -17,8 +17,8 @@
 //! that lists them.
 //!
 //! **`--device` settles it for `update-device`, at the terminal or not.** A path is the only port
-//! asked, and one that names no CH343 opens nothing. The remembered device's whole address is
-//! asked for on its own port first. Any other address, and the end of one, asks every CH343: another
+//! asked, and one that names no CH343 opens nothing. The remembered device's whole address is asked
+//! for on its own port first. Any other address, and the end of one, asks every CH343: another
 //! device may share an ending, even the remembered device's, and stopping at the first match would
 //! update one of the two on a guess. `update-nodes` leaves a `--device` to the transport.
 //!
@@ -128,7 +128,8 @@ pub(crate) async fn pick(
         Found::Several(menu) => menu,
     };
     let chosen = tokio::task::spawn_blocking(move || {
-        menu.ask(&mut io::stdin().lock(), &mut io::stderr().lock())
+        // Standard error is not locked (`confirm`).
+        menu.ask(&mut io::stdin().lock(), &mut io::stderr())
     });
     let chosen = crate::interruptible(async { chosen.await.context("asking")? }).await?;
     Ok(chosen.map_or(Picked::Declined, Picked::Device))
@@ -400,7 +401,9 @@ fn yes(question: &str, input: &mut impl BufRead, out: &mut impl Write) -> Result
 /// one.
 pub(crate) async fn confirm(question: String) -> Result<bool> {
     tokio::task::spawn_blocking(move || {
-        yes(&question, &mut io::stdin().lock(), &mut io::stderr().lock())
+        // Each write locks standard error for itself alone. A ctrl-c abandons this thread in its
+        // read, and a lock held there would block what `main` prints on its way out.
+        yes(&question, &mut io::stdin().lock(), &mut io::stderr())
     })
     .await
     .context("asking")?

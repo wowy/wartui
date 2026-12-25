@@ -13,9 +13,9 @@
 //! `status`, `reset`, `power-cycle`, `fan`, `channels`, `scan`, `sd`, `bluetooth` and
 //! `gps-cold-start` stop at one, `update-device` once it has a device to update, and `sniff`,
 //! `update-nodes` and `run`'s view watch for one themselves (`wartui_desktop::Terminate`), the view
-//! also reading a typed one as a key. Watching installs tokio's handler for the rest of the process,
-//! and `update-device`'s setup of a new board blocks its task, so nothing before a setup watches;
-//! until then a ctrl-c ends the process at once.
+//! also reading a typed one as a key. Watching installs tokio's handler for the rest of the
+//! process, and `update-device`'s setup of a new board blocks its task, so nothing before a setup
+//! watches; until then a ctrl-c ends the process at once.
 //!
 //! **A command's error is printed the moment it returns, and nothing at exit waits unbounded.**
 //! A serial port thread the kernel holds in `write` or `close` never ends (`serial` § `connect`),

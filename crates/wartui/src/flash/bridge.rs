@@ -17,12 +17,12 @@
 //! (`wartui_bridge::RECOVERY_ADDRESS`).
 //!
 //! **A device picked here is remembered only when no other is.** `update-device` saves its address
-//! and its CH343's serial number to `wartui.toml` as `[device] mac` and `serial`, the way `run` does
-//! once it connects, so `run` and the next `update-device` open that board first. It refreshes the
-//! remembered device's own port the same way. It never replaces another device: updating a second
-//! one from the list says nothing about which of them `run` should open. Nothing is saved with
-//! remembering off, for a device named with `--device`, or when the operator declines. A save that
-//! fails leaves the update a success, and says so.
+//! and its CH343's serial number to `wartui.toml` as `[device] mac` and `serial`, the way `run`
+//! does once it connects, so `run` and the next `update-device` open that board first. It refreshes
+//! the remembered device's own port the same way. It never replaces another device: updating a
+//! second one from the list says nothing about which of them `run` should open. Nothing is saved
+//! with remembering off, for a device named with `--device`, or when the operator declines. A save
+//! that fails leaves the update a success, and says so.
 //!
 //! **The device is updated over its own link** (`super::p4`), picked as every command picks one
 //! (`crate::link_for`): `--link`, else a `--device` path's USB, else `[device] link`, else USB.
