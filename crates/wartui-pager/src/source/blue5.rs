@@ -21,6 +21,19 @@
 //! forgotten [`FORGET_AFTER_S`] behind the newest server time, so the map holds what was heard
 //! lately, never a capture's length. A device stamped that far behind is never pushed.
 //!
+//! **A server time more than [`WATERMARK_BACK_S`] behind the newest is the Pager's clock stepping
+//! back**, as a time sync does. The reading starts again from that page. Every new stamp would
+//! otherwise sit behind the watermark until the clock caught up, and nothing would be pushed while
+//! the source reports `Running`. A smaller step costs at most that long and is left alone.
+//!
+//! **A device stamped ahead of its page's server time is noted, not pushed.** The daemon still lists
+//! what the old clock stamped, and the feed takes a stamp ahead of the clock as fresh
+//! (`wartui_core::source::is_stale`). Noted, it is not taken as just heard when the clock reaches
+//! its stamp. Heard again, it has a stamp on the new clock and is pushed.
+//!
+//! Those devices sort first, so a poll pages past them. More than [`MAX_PAGES`] × [`PAGE_SIZE`] of
+//! them leave the newly heard ones unread until the clock catches up.
+//!
 //! **A sighting's time is its stamp's floor**, so the age the feed measures is never understated.
 //!
 //! **What it says about itself** ([`SourceState`]): `Off` while the run does not want it, and
@@ -164,11 +177,13 @@ impl fmt::Debug for Device {
 /// A run's reading of the devices (the module's `//!`). A new run starts a new one.
 #[derive(Default)]
 pub struct Heard {
-    /// Nothing stamped before it is pushed. Set by the run's first page.
+    /// Nothing stamped before it is pushed. Set by the run's first page, and by the first after the
+    /// clock steps back.
     watermark: Option<i64>,
-    /// The newest server time seen.
+    /// The newest server time seen since the watermark was set.
     newest: i64,
-    /// Each device's stamp and packet count as last pushed.
+    /// Each device's stamp and packet count as last pushed, or as noted when stamped ahead of the
+    /// server time.
     pushed: HashMap<Mac, (i64, u64)>,
     /// Pages read in this poll.
     read: usize,
@@ -208,16 +223,21 @@ impl Heard {
         self.watermark
     }
 
-    /// How many devices it remembers pushing.
+    /// How many devices it remembers pushing or noting.
     #[must_use]
     pub fn remembered(&self) -> usize {
         self.pushed.len()
     }
 
     /// The LE devices of `page` heard since they were last pushed and since the watermark, as
-    /// sightings, noting each as pushed. Counts the page as read in this poll.
+    /// sightings, noting each. Counts the page as read in this poll. Starts the reading
+    /// again when the page says the clock stepped back.
     pub fn take(&mut self, page: &Page) -> Vec<Sighting> {
         self.read += 1;
+        if self.watermark.is_some() && page.time < self.newest - WATERMARK_BACK_S {
+            // `read` is kept, so `MAX_PAGES` still bounds this poll.
+            *self = Self { read: self.read, ..Self::default() };
+        }
         let watermark = *self.watermark.get_or_insert(page.time - WATERMARK_BACK_S);
         self.newest = self.newest.max(page.time);
         let forget_before = self.newest - FORGET_AFTER_S;
@@ -233,7 +253,7 @@ impl Heard {
                 continue;
             }
             let now = (device.last_seen, device.packets);
-            if self.pushed.insert(address, now) == Some(now) {
+            if self.pushed.insert(address, now) == Some(now) || device.last_seen > page.time {
                 continue;
             }
             let name = device.name.as_deref().unwrap_or_default().as_bytes();

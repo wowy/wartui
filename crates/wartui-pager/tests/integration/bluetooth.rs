@@ -199,6 +199,67 @@ fn blue5_reads_on_only_when_the_page_ends_since_the_poll_before() {
     assert!(!reading.next_page(&last), "there is no page 3");
 }
 
+/// How far the Pager's clock steps back in a time sync, in seconds.
+const STEP: i64 = 600;
+
+#[test]
+fn blue5_pushes_a_device_when_it_is_heard_after_the_clock_stepped_back() {
+    let mut reading = Heard::new();
+    reading.begin();
+    reading.take(&page(0, 1, T, vec![device(A, "LE-P", 1, T)]));
+    reading.begin();
+    // What the old clock stamped sorts first, so the device just heard is on the page after.
+    let first = page(0, 2, T - STEP, vec![device(A, "LE-P", 1, T)]);
+    reading.take(&first);
+    assert!(reading.next_page(&first));
+    let second = page(1, 2, T - STEP, vec![device(B, "LE-P", 1, T - STEP)]);
+    assert_eq!(heard(&reading.take(&second)), [(B_MAC, Vec::new())]);
+    // The poll after reads on past the old stamps too.
+    reading.begin();
+    let first = page(0, 2, T - STEP + 1, vec![device(A, "LE-P", 1, T)]);
+    reading.take(&first);
+    assert!(reading.next_page(&first));
+    let second = page(1, 2, T - STEP + 1, vec![device(B, "LE-P", 2, T - STEP + 1)]);
+    assert_eq!(heard(&reading.take(&second)), [(B_MAC, Vec::new())]);
+}
+
+#[test]
+fn blue5_skips_a_device_when_its_stamp_is_from_before_the_clock_stepped_back() {
+    let mut reading = Heard::new();
+    let mut take = |packets, last_seen, time| {
+        reading.take(&page(0, 1, time, vec![device(A, "LE-P", packets, last_seen)])).len()
+    };
+    assert_eq!(take(1, T, T), 1);
+    for later in 0..3 {
+        assert_eq!(take(1, T, T - STEP + later), 0, "{later}");
+    }
+    assert_eq!(take(2, T - STEP + 3, T - STEP + 3), 1, "heard again on the new clock");
+}
+
+#[test]
+fn blue5_pushes_a_device_once_when_the_clock_catches_up_with_its_old_stamp() {
+    let mut reading = Heard::new();
+    let mut pushed = Vec::new();
+    for time in std::iter::once(T).chain(T - STEP..=T + FORGET_AFTER_S + 1) {
+        reading.begin();
+        // Listed all along, and never heard again.
+        let taken = reading.take(&page(0, 1, time, vec![device(A, "LE-P", 1, T)]));
+        pushed.extend(taken.iter().map(|_| time - T));
+    }
+    assert_eq!(pushed, [0]);
+    assert_eq!(reading.remembered(), 0);
+}
+
+#[test]
+fn blue5_pushes_nothing_again_when_the_clock_steps_back_a_second() {
+    let mut reading = Heard::new();
+    let mut take = |time| reading.take(&page(0, 1, time, vec![device(A, "LE-P", 1, T)])).len();
+    assert_eq!(take(T), 1);
+    for time in [T - 1, T, T + 1] {
+        assert_eq!(take(time), 0, "{time}");
+    }
+}
+
 /// The source over a daemon whose `blue5` scans LE, its run wanting it.
 struct Bench {
     feed: SightingFeed,
