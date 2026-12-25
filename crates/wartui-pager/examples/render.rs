@@ -132,6 +132,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             keep_radius: PagerKeepRadius::Small,
             saved_streets: PagerSavedStreets::Mb100,
             wifi,
+            bluetooth: false,
             form: Some(Box::new(Form::open(&fleet, &Settings::default()))),
             cursor,
         })
@@ -147,9 +148,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             keep_radius: PagerKeepRadius::Small,
             saved_streets: PagerSavedStreets::Mb100,
             wifi,
+            bluetooth: false,
             form: None,
             cursor,
         })
+    };
+    // Either Settings with its `Pager Bluetooth` row on.
+    let with_bluetooth = |mut ui: UiState| {
+        if let Screen::Settings { bluetooth, .. } = &mut ui.screen {
+            *bluetooth = true;
+        }
+        ui
     };
     // The licenses page over the Settings it came from, as `UiState::licenses` puts it up: the
     // hand-kept list, as the payload's file starts, from its top, scrolled, and unread.
@@ -466,6 +475,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("own-settings-saved-streets", own_settings(PagerWifiMode::Off, 5), None),
         ("own-settings-wifi-all-channels", own_settings(PagerWifiMode::AllChannels, 6), None),
         ("own-settings-wifi-6ghz-only", own_settings(PagerWifiMode::SixGhzOnly, 6), None),
+        ("own-settings-bluetooth-off", own_settings(PagerWifiMode::Off, 7), None),
+        ("own-settings-bluetooth-on", with_bluetooth(own_settings(PagerWifiMode::Off, 7)), None),
         ("own-settings-licenses", own_settings(PagerWifiMode::Off, OWN_ROWS), None),
         ("licenses", licenses(licenses_page.clone(), 0), None),
         (
@@ -548,6 +559,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             settings_with(PagerScreen::Normal, PagerWifiMode::SixGhzOnly, 3),
             Some(&fleet),
         ),
+        ("settings-bluetooth-on", with_bluetooth(settings(PagerScreen::Normal, 7)), Some(&fleet)),
         ("settings-scrolled", settings(PagerScreen::Normal, ROWS.len() - 1), Some(&fleet)),
         ("settings-busy", busy, Some(&fleet)),
         ("gps", UiState::at(Screen::Gps), Some(&sky)),

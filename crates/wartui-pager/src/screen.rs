@@ -323,6 +323,7 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
                 saved_streets,
                 keep_radius,
                 wifi,
+                bluetooth,
                 form: None,
                 cursor,
             },
@@ -336,6 +337,7 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
                 *saved_streets,
                 *keep_radius,
                 *wifi,
+                *bluetooth,
             );
             settings(&mut canvas, own, None, *cursor);
             bottom(&mut canvas, notice, 1);
@@ -384,6 +386,7 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
                 saved_streets,
                 keep_radius,
                 wifi,
+                bluetooth,
                 form: Some(form),
                 cursor,
             },
@@ -397,6 +400,7 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
                 *saved_streets,
                 *keep_radius,
                 *wifi,
+                *bluetooth,
             );
             settings(&mut canvas, own, Some((form, view)), *cursor);
             bottom(&mut canvas, notice, 1);
@@ -1144,13 +1148,13 @@ fn page_lines(canvas: &mut Canvas<'_>, page: &Page, scroll: usize) {
 }
 
 /// Settings: a row each, the cursor's kept on screen, a locked row saying why. `own` is the Pager's
-/// own rows, `screen`, `territories`, `streets`, `map refresh`, `offline radius`, `saved streets`
-/// and `Pager Wi-Fi`. `device` is the form and the view now, which the SD rows' locks read, or
-/// `None` when opened from Home: then only the Pager's own rows show, and a note says where the
-/// device's are.
+/// own rows, `screen`, `territories`, `streets`, `map refresh`, `offline radius`, `saved streets`,
+/// `Pager Wi-Fi` and `Pager Bluetooth`. `device` is the form and the view now, which the SD rows'
+/// locks read, or `None` when opened from Home: then only the Pager's own rows show, and a note
+/// says where the device's are.
 fn settings(
     canvas: &mut Canvas<'_>,
-    (screen, territories, streets, map_refresh, saved_streets, keep_radius, wifi): Own,
+    (screen, territories, streets, map_refresh, saved_streets, keep_radius, wifi, bluetooth): Own,
     device: Option<(&Form, &View)>,
     cursor: usize,
 ) {
@@ -1188,6 +1192,9 @@ fn settings(
                 (wording::KEEP_RADIUS_ROW, Ok(wording::keep_radius(keep_radius).to_owned()))
             }
             SettingsRow::Wifi => (wording::WIFI_ROW, Ok(wording::wifi_mode(wifi).to_owned())),
+            SettingsRow::Bluetooth => {
+                (wording::BLUETOOTH_ROW, Ok(wording::on_off(bluetooth).to_owned()))
+            }
             // A row that opens a page, with no value: its label takes the width.
             SettingsRow::Licenses => {
                 if i == cursor {
@@ -1243,10 +1250,18 @@ fn settings(
 }
 
 /// The Pager's own Settings rows: `screen`, `territories`, `streets`, `map refresh`,
-/// `offline radius`, `saved streets` and `Pager Wi-Fi`. The tuple holds them in the order the
-/// screen names them.
-type Own =
-    (PagerScreen, bool, bool, PagerMapRefresh, PagerSavedStreets, PagerKeepRadius, PagerWifiMode);
+/// `offline radius`, `saved streets`, `Pager Wi-Fi` and `Pager Bluetooth`. The tuple holds them in
+/// the order the screen names them.
+type Own = (
+    PagerScreen,
+    bool,
+    bool,
+    PagerMapRefresh,
+    PagerSavedStreets,
+    PagerKeepRadius,
+    PagerWifiMode,
+    bool,
+);
 
 /// Save for offline: the area, what a keep takes of the streets and the territories, what is kept
 /// now, what a keep here does to the areas kept, and a running keep's progress or how the last

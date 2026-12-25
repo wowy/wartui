@@ -228,7 +228,9 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   a GATT central over any `bt_hci_transport::Transport`, on a thread of its own, behind
   `pipe::Radio` (`CentralRadio`), so `wartui-bridge`'s `ble` driver runs on it unchanged. It pairs
   (`CentralRadio::pair`, and as a `Pairer`) and keeps the bonds in a file its caller names
-  (`BondStore`). Its tests join it to a TrouBLE peripheral over two virtual controllers
+  (`BondStore`). While a link is up it can listen beside it, for a capture's Bluetooth
+  (`CentralRadio::listen`), its scan ended before the next connect (`src/scan.rs`). Its
+  tests join it to a TrouBLE peripheral over two virtual controllers
   (`tests/support`). It is the only host crate that names `trouble-host`, and no phone crate depends
   on it. `wartui-pager` runs on it over `UsbHci`, as its bench check does, `examples/link.rs`.
 - **`crates/wartui-ffi`** — the library a phone app loads: `wartui-mobile`, the app core, through
@@ -322,7 +324,11 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   its backlight behind `Panel`; `source` reads `pineapd`'s recon from the same daemon with `GET`
   requests into a `SightingFeed` while `[pager] wifi` is not off, every band in all channels and
   6 GHz alone in 6 GHz only, changing nothing on the Pager, its paging and security mapping pure (`source::recon`, `source::security`) and its rules
-  stepped on a clock the caller gives (`Poller`);
+  stepped on a clock the caller gives (`Poller`), and while `[pager] bluetooth` is on takes a
+  WiFi + BT capture's Bluetooth from the Pager's adapter (`source::bluetooth`): over USB what
+  `blue5` hears, from the same daemon (`source::blue5`), and over Bluetooth what
+  `wartui-central` hears beside the link, the daemon's client and a reader's rules shared
+  (`source::daemon`);
   `device` gives the `Pager` to a paint thread and reads its buttons' presses and releases on
   another; `wording` is its
   own, in

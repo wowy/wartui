@@ -1288,3 +1288,55 @@ took it, as captures leave it, and `1` is the value in flash. The bench's files 
 - **A long capture**, and the battery.
 - **A `DUAL` device's signal**, which may be from a classic packet.
 - **A link that drops by itself while the adapter scans.** Each here was closed.
+
+## The Pager's Bluetooth as a source — bench, 2026-12-25
+
+The desk bench for #894: the source itself, in the payload built from `cf4dd14c`, run from the
+Payloads menu on the same Pager with D0:1C (P4 3.1.3, ten nodes on 0.8.7). `Pager Bluetooth` and the
+6 GHz `Pager Wi-Fi` were on, and each capture was WiFi + BT with no GPS fix.
+
+**It works over either link, and no node was put on Bluetooth.**
+
+| | USB | Bluetooth |
+| --- | --- | --- |
+| Length | 7.5 minutes | 7.8 minutes, one link drop among them |
+| Read from | `blue5` | wartui's own scan |
+| `Pager Bluetooth` sightings stored | 653 | 643 |
+| Addresses | 118 | 90 |
+| Signal | -103 to -42 dBm | -103 to -51 dBm |
+| Sightings with a name | 61 | 74 |
+| Rows and batches lost, garbled or undecodable frames | 0 | 0 |
+
+- **Sightings came for the whole of each.** Over USB each full minute had 78 to 96. The two captures
+  ran one after the other, so their address counts do not compare the routes.
+- **A dropped link recovered with nothing pressed.** The device was power-cycled during the
+  Bluetooth capture. The source went to `Waiting` with the link, a first connect timed out after
+  10 s with the device off, and the second had the link and the scan back 22 s after the drop. All
+  ten nodes were back 7 s later.
+- **TrouBLE refused 1 packet as that link dropped**, as the spike saw at a close.
+
+### The Pager afterward
+
+| After | `blue5.main.hci` | btusb | `blue5` and `pineapd` settings |
+| --- | --- | --- | --- |
+| A quit from the USB capture | 0 | both interfaces | as before |
+| A quit from the Bluetooth capture | 0 | both interfaces | as before |
+| `kill -9` during a Bluetooth capture | 0 | both interfaces | as before, within 4 s |
+
+The kill was to the app alone, 40 s into a capture. The helper gave the adapter back about 1 s
+later, then `pineapd`'s GPS and bands, and exited. `blue5` was scanning on `hci0` again. The capture
+opened clean, with Bluetooth sightings to within 3 s of the kill, and has no end time.
+
+### Nodes judged deaf in the USB capture
+
+Five nodes were power-cycled as deaf on seven 2.4 GHz channels, their weakest frames at -88 to -91
+dBm. The device's four captures of the day before had none. **They were probably not deaf.** The
+nodes' mean noise floor was about 1.5 dB above the last of those captures on both bands from the
+first minute, and the cycles did not lower it. The source is an unlikely cause, since over USB it
+only reads the daemon, but no capture was run with it off to show that. A higher noise floor hides
+weak frames, which is what the deaf verdict looks for.
+
+### What this does not settle
+
+- **A long capture**, and the battery.
+- **A drive.** None is planned: the source is off by default and is not the main use.

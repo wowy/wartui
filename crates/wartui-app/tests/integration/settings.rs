@@ -81,6 +81,7 @@ fn full() -> Config {
             keep_radius: Some(PagerKeepRadius::Large),
             saved_streets: Some(PagerSavedStreets::Mb200),
             wifi: Some(PagerWifiMode::SixGhzOnly),
+            bluetooth: Some(true),
         },
         api_keys: ApiKeys {
             wdgwars: "abc123def456".to_owned(),
@@ -327,6 +328,52 @@ fn settings_save_keeps_pager_wifi_when_edit_carries_none() {
 }
 
 #[test]
+fn settings_round_trips_pager_bluetooth_when_set() {
+    for on in [true, false] {
+        let pager = Pager { bluetooth: Some(on), ..Pager::default() };
+        let config = Config { pager, ..Config::default() };
+        let text = serialize(&config).unwrap();
+        assert!(text.contains(&format!("[pager]\nbluetooth = {on}\n")), "{text}");
+        assert_eq!(parse(&text).unwrap(), config);
+        assert_eq!(parse(&text).unwrap().pager.bluetooth(), on);
+    }
+    assert!(!parse("").unwrap().pager.bluetooth(), "absent is off");
+}
+
+#[test]
+fn settings_parse_refuses_pager_bluetooth_when_value_is_no_switch() {
+    for text in ["bluetooth = \"on\"", "bluetooth = 1", "blue-tooth = true"] {
+        assert!(parse(&format!("[pager]\n{text}\n")).is_err(), "{text}");
+    }
+}
+
+#[test]
+fn settings_save_writes_pager_bluetooth_when_edit_moves_it() {
+    let store = Fake::empty();
+    let settings = kept(&store, Config::default(), &BridgeMemory::default());
+    let edit = |on| SettingsEdit { pager_bluetooth: Some(on), ..unmoved(&Config::default(), true) };
+
+    settings.save(&edit(true), None).unwrap();
+    assert_eq!(store.config().pager.bluetooth, Some(true));
+
+    settings.save(&edit(false), None).unwrap();
+    assert_eq!(store.config().pager.bluetooth, None, "off again, the key drops out");
+}
+
+#[test]
+fn settings_save_keeps_pager_bluetooth_when_edit_carries_none() {
+    let store = Fake::holding("[pager]\nbluetooth = true\n");
+    let saved = load(store.as_ref()).unwrap();
+    let settings = kept(&store, saved.clone(), &BridgeMemory::default());
+
+    // Another row moves, so the whole copy is rewritten.
+    let edit = SettingsEdit { wait_for_fix: false, ..unmoved(&saved, true) };
+    settings.save(&edit, None).unwrap();
+
+    assert_eq!(store.config().pager.bluetooth, Some(true));
+}
+
+#[test]
 fn settings_save_keeps_pager_screen_when_edit_carries_none() {
     for screen in ["normal", "awake-dimmed", "awake-full"] {
         let store = Fake::holding(&format!("[pager]\nscreen = \"{screen}\"\n"));
@@ -492,6 +539,7 @@ const fn defaults() -> PagerRows {
         keep_radius: PagerKeepRadius::Small,
         saved_streets: PagerSavedStreets::Mb100,
         wifi: PagerWifiMode::Off,
+        bluetooth: false,
     }
 }
 
@@ -1176,6 +1224,7 @@ fn settings_saves_only_pager_table_when_save_pager_is_called() {
             keep_radius: PagerKeepRadius::Medium,
             saved_streets: PagerSavedStreets::Mb50,
             wifi: PagerWifiMode::SixGhzOnly,
+            bluetooth: true,
         })
         .unwrap();
 
@@ -1188,6 +1237,7 @@ fn settings_saves_only_pager_table_when_save_pager_is_called() {
         keep_radius: Some(PagerKeepRadius::Medium),
         saved_streets: Some(PagerSavedStreets::Mb50),
         wifi: Some(PagerWifiMode::SixGhzOnly),
+        bluetooth: Some(true),
     };
     assert_eq!(store.config(), expected, "every other key, the API key included, as written");
     assert_eq!(settings.saved(), expected, "the saved copy follows");
@@ -1196,7 +1246,8 @@ fn settings_saves_only_pager_table_when_save_pager_is_called() {
 #[test]
 fn settings_keeps_hand_written_pager_spelling_when_save_pager_moves_nothing() {
     let hand = "[pager]\nscreen = \"normal\"\nterritories = true\nstreets = true\n\
-                map-refresh = \"4hz\"\nkeep-radius = \"80km\"\nsaved-streets = \"100MB\"\nwifi = \"off\"\n";
+                map-refresh = \"4hz\"\nkeep-radius = \"80km\"\nsaved-streets = \"100MB\"\nwifi = \"off\"\n\
+                bluetooth = false\n";
     let store = Fake::holding(hand);
     let saved = load(store.as_ref()).unwrap();
     let settings = kept(&store, saved, &BridgeMemory::default());
@@ -1210,6 +1261,7 @@ fn settings_keeps_hand_written_pager_spelling_when_save_pager_moves_nothing() {
         keep_radius: Some(PagerKeepRadius::Small),
         saved_streets: Some(PagerSavedStreets::Mb100),
         wifi: Some(PagerWifiMode::Off),
+        bluetooth: Some(false),
     };
     assert_eq!(store.config().pager, hand, "as written by hand");
 
@@ -1236,6 +1288,7 @@ fn settings_saves_nothing_when_save_pager_has_no_store() {
         keep_radius: PagerKeepRadius::Large,
         saved_streets: PagerSavedStreets::Mb200,
         wifi: PagerWifiMode::SixGhzOnly,
+        bluetooth: true,
     });
     assert!(matches!(saved, Err(SaveError::Nowhere)), "{saved:?}");
     assert_eq!(settings.saved(), Config::default(), "nothing saved, nothing changed");

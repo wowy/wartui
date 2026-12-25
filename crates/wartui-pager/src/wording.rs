@@ -859,6 +859,10 @@ pub const fn wifi_mode(mode: PagerWifiMode) -> &'static str {
     }
 }
 
+/// The `Pager Bluetooth` row's label: whether the Pager's own Bluetooth takes a WiFi + BT
+/// capture's Bluetooth.
+pub const BLUETOOTH_ROW: &str = "Pager Bluetooth";
+
 /// A switch's value, as a row says it.
 #[must_use]
 pub const fn on_off(on: bool) -> &'static str {

@@ -58,6 +58,20 @@
 //! and one more ends the stream with the reason, `reasons::FELL_BEHIND`, behind those held: the
 //! driver closes the link and reconnects. A notification is never dropped to make room.
 //!
+//! # Listening beside the link
+//!
+//! [`listen`](CentralRadio::listen) hands a capture what the adapter hears while the link is up,
+//! which is when the driver needs no scan of its own. It is passive, so it transmits nothing, and
+//! it listens for half of the time.
+//!
+//! **The driver always comes first.** The controller refuses a connect while it scans, so the
+//! listener's scan ends with the link and is seen to its end before the next command is read, and a
+//! search the driver asks for takes its place. Neither is left halfway when the link ends first
+//! (`scan.rs`). A scan that does not start is tried again after a pause.
+//!
+//! **A listener is called from the stack's receive loop**, so it must not wait: whatever it holds
+//! up, the link's own packets wait behind.
+//!
 //! # The bonds
 //!
 //! [`BondStore`] is one JSON file, readable by its owner alone. **No key reaches a log**, at any
@@ -74,6 +88,7 @@ mod bonds;
 mod error;
 mod link;
 mod radio;
+mod scan;
 
 // The same two that `tests/integration` joins the radio with, for the tests that need its clock.
 #[cfg(test)]
@@ -89,8 +104,9 @@ mod vctrl;
 use critical_section as _;
 
 pub use actor::{STOP_WITHIN, Transport};
+pub use advert::Advert;
 pub use bonds::{Bond, BondStore};
-pub use radio::{CentralRadio, PairError};
+pub use radio::{CentralRadio, ListenState, Listening, PairError};
 
 /// The queue sizes the [crate docs](crate) rely on. They are cargo features and environment
 /// variables, so a default or a stray variable could shrink one unseen.

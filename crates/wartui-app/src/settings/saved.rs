@@ -117,6 +117,9 @@ pub struct SettingsEdit {
     /// What a capture takes from the Pager's own Wi-Fi radio, from the Pager app, or `None` to keep
     /// what is stored: no other front end has a row for it.
     pub pager_wifi: Option<PagerWifiMode>,
+    /// Whether the Pager's own Bluetooth takes a WiFi + BT capture's Bluetooth, from the Pager app,
+    /// or `None` to keep what is stored, as [`Self::pager_wifi`].
+    pub pager_bluetooth: Option<bool>,
     /// The keys as typed, which are trimmed before they are saved.
     pub api_keys: ApiKeys,
     /// The list in force, which is saved and not sent.
@@ -140,6 +143,8 @@ pub struct PagerRows {
     pub saved_streets: PagerSavedStreets,
     /// What a capture takes from the Pager's own Wi-Fi radio.
     pub wifi: PagerWifiMode,
+    /// Whether the Pager's own Bluetooth takes a WiFi + BT capture's Bluetooth.
+    pub bluetooth: bool,
 }
 
 /// What [`Controls::apply`](crate::session::Controls::apply) did beyond sending the edit's moved
@@ -285,8 +290,8 @@ impl Settings {
     }
 
     /// Save the Pager's `screen`, `territories`, `streets`, `map-refresh`, `keep-radius`,
-    /// `saved-streets` and `wifi` rows as `[pager]`, over the settings as last saved. Nothing else
-    /// changes. An unmoved key keeps its stored spelling, as an apply's does.
+    /// `saved-streets`, `wifi` and `bluetooth` rows as `[pager]`, over the settings as last saved.
+    /// Nothing else changes. An unmoved key keeps its stored spelling, as an apply's does.
     ///
     /// # Errors
     /// Why nothing was saved.
@@ -303,6 +308,7 @@ impl Settings {
                 keep_radius,
                 saved_streets,
                 wifi,
+                bluetooth,
             } = pager;
             let edit = SettingsEdit {
                 pager_screen: Some(screen),
@@ -312,6 +318,7 @@ impl Settings {
                 pager_keep_radius: Some(keep_radius),
                 pager_saved_streets: Some(saved_streets),
                 pager_wifi: Some(wifi),
+                pager_bluetooth: Some(bluetooth),
                 ..SettingsEdit::default()
             };
             written.pager = pager_written(&state.saved.pager, &edit);
@@ -594,7 +601,11 @@ fn pager_written(saved: &Pager, edit: &SettingsEdit) -> Pager {
         Some(mode) if mode != saved.wifi() => pager_wifi_key(mode),
         _ => saved.wifi,
     };
-    Pager { screen, territories, streets, map_refresh, keep_radius, saved_streets, wifi }
+    let bluetooth = match edit.pager_bluetooth {
+        Some(on) if on != saved.bluetooth() => pager_bluetooth_key(on),
+        _ => saved.bluetooth,
+    };
+    Pager { screen, territories, streets, map_refresh, keep_radius, saved_streets, wifi, bluetooth }
 }
 
 /// `[pager] map-refresh` as written for `rate`: absent for four a second, the default.
@@ -640,6 +651,11 @@ const fn pager_wifi_key(mode: PagerWifiMode) -> Option<PagerWifiMode> {
         PagerWifiMode::Off => None,
         PagerWifiMode::AllChannels | PagerWifiMode::SixGhzOnly => Some(mode),
     }
+}
+
+/// `[pager] bluetooth` as written for `on`: absent for off.
+const fn pager_bluetooth_key(on: bool) -> Option<bool> {
+    if on { Some(true) } else { None }
 }
 
 /// What `[device] link` says once `link` is saved over `saved`: absent stays absent for USB,

@@ -12,9 +12,9 @@ use tokio::time::Instant;
 use wartui_bridge::pipe::{Radio as _, RadioErrorKind};
 
 use super::*;
-use crate::CentralRadio;
 use crate::device::Device;
 use crate::vctrl::{self, Controller as Virtual};
+use crate::{CentralRadio, ListenState};
 
 const ADDRESS: Mac = [0xC2, 0x00, 0x5E, 0x10, 0x57, 0x84];
 const PEER: &str = "C2:00:5E:10:57:84";
@@ -173,6 +173,52 @@ async fn radio_stops_when_a_connect_is_encrypting() {
         let (connected, ()) = tokio::join!(within(rig.radio.connect(PEER, true)), stopping);
         assert_eq!(connected.unwrap_err().text, "the Bluetooth radio stopped");
         assert!(!rig.controller.linked());
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn radio_connects_again_when_the_link_ends_while_a_listeners_scan_starts() {
+    local(async {
+        let rig = Rig::paired().await;
+        let listening = rig.radio.listen(|_| {});
+        rig.controller.hold_scan();
+        let connection = within(rig.radio.connect(PEER, true)).await.unwrap().connection;
+        until(|| rig.controller.holds_scan()).await;
+        // The controller scans, and the start that says so is never answered to whoever asked.
+        rig.controller.drop_link(FADED);
+        drop(connection);
+        let answer = async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            assert!(!rig.controller.connecting(), "it connects with the scan unsettled");
+            rig.controller.release_scan();
+        };
+        tokio::join!(rig.serves(), answer);
+        until(|| !rig.controller.scanning()).await;
+        // And the next link is listened beside again.
+        let _connection = within(rig.radio.connect(PEER, true)).await.unwrap().connection;
+        let mut state = listening.watch();
+        within(state.wait_for(|&state| state == ListenState::Running)).await.unwrap();
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn listening_tries_again_after_a_pause_when_the_scan_does_not_start() {
+    local(async {
+        let rig = Rig::paired().await;
+        let listening = rig.radio.listen(|_| {});
+        rig.controller.refuse_scans(true);
+        let connection = within(rig.radio.connect(PEER, true)).await.unwrap().connection;
+        let before = rig.controller.scans();
+        tokio::time::sleep(4 * LISTEN_AGAIN + Duration::from_secs(1)).await;
+        assert_eq!(rig.controller.scans() - before, 4, "one each pause");
+        assert_eq!(*listening.watch().borrow(), ListenState::Waiting);
+        assert!(connection.is_connected().await);
+
+        rig.controller.refuse_scans(false);
+        let mut state = listening.watch();
+        within(state.wait_for(|&state| state == ListenState::Running)).await.unwrap();
     })
     .await;
 }

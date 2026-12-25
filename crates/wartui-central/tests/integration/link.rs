@@ -25,13 +25,13 @@ use wartui_proto::reset::ResetCause;
 use crate::device::{Answers, Device};
 use crate::vctrl::{self, Controller, REMOTE_USER};
 
-const ADDRESS: Mac = [0xC2, 0x00, 0x5E, 0x10, 0x57, 0x84];
-const PEER: &str = "C2:00:5E:10:57:84";
+pub const ADDRESS: Mac = [0xC2, 0x00, 0x5E, 0x10, 0x57, 0x84];
+pub const PEER: &str = "C2:00:5E:10:57:84";
 
-struct Rig {
-    radio: CentralRadio,
-    controller: Arc<Controller>,
-    device: Device,
+pub struct Rig {
+    pub radio: CentralRadio,
+    pub controller: Arc<Controller>,
+    pub device: Device,
     bonds: BondStore,
 }
 
@@ -48,14 +48,14 @@ impl Rig {
         Self { radio, controller, device, bonds }
     }
 
-    async fn paired() -> Self {
+    pub async fn paired() -> Self {
         let rig = Self::new();
         within(rig.radio.pair(PEER)).await.unwrap();
         rig
     }
 
     /// A link with Up and Down found.
-    async fn connect(&self) -> Box<dyn Connection> {
+    pub async fn connect(&self) -> Box<dyn Connection> {
         let connected = within(self.radio.connect(PEER, true)).await.unwrap();
         assert!(connected.made);
         let mut connection = connected.connection;
@@ -65,12 +65,12 @@ impl Rig {
 }
 
 /// `future`, which a broken link would leave pending for good.
-async fn within<T>(future: impl Future<Output = T>) -> T {
+pub async fn within<T>(future: impl Future<Output = T>) -> T {
     tokio::time::timeout(Duration::from_secs(20), future).await.expect("it finishes")
 }
 
 /// Wait for `reached`, which another thread brings about.
-async fn until(reached: impl Fn() -> bool) {
+pub async fn until(reached: impl Fn() -> bool) {
     within(async {
         while !reached() {
             tokio::time::sleep(Duration::from_millis(1)).await;
@@ -79,7 +79,7 @@ async fn until(reached: impl Fn() -> bool) {
     .await;
 }
 
-async fn next(incoming: &mut BoxStream<'static, Incoming>) -> Option<Incoming> {
+pub async fn next(incoming: &mut BoxStream<'static, Incoming>) -> Option<Incoming> {
     within(incoming.next()).await
 }
 
@@ -499,7 +499,7 @@ async fn radio_lists_no_device_and_reaches_none_when_the_key_is_malformed() {
 /// A slow host polls no more often. It has some tries: embassy's timer queue is one to a process,
 /// and a host that runs many tests at once can fill it with their live tasks, which wakes them all
 /// early. Those end and take their timers with them, and a task that wakes itself does not.
-async fn rests(rig: &Rig) {
+pub async fn rests(rig: &Rig) {
     assert!(rig.controller.polls() > 0, "nothing counts the polls");
     let mut busy = Vec::new();
     for _ in 0..10 {

@@ -54,8 +54,13 @@
 //! (`wartui_pager::source`), and not in the simulator's. A save on Home's Settings, or an apply on
 //! a capture's, saves the row and leaves any running capture as it is. The source only reads, and
 //! 6 GHz only's narrowing is the helper's, asked for with the rest at the start, so a stop drops
-//! the source only once `capture::stop` or `capture::commit` has returned, and its end waits a
+//! the source only once `capture::release` or `capture::commit` has returned, and its end waits a
 //! quarter second at most.
+//!
+//! **The Pager's Bluetooth source runs with a WiFi + BT capture when `[pager] bluetooth` is on as it
+//! starts** (`wartui_pager::source::bluetooth`), and not in the simulator's. It has the capture's
+//! Bluetooth, and the nodes scan Wi-Fi alone. Over USB it reads Hak5's `blue5`, and over Bluetooth
+//! it listens on the borrowed adapter, so a stop drops it between the commit and the give-back.
 //!
 //! **The screen is kept as `[pager] screen` says from launch** ([`Awake`]), on Home and Captures
 //! too, and a save on Home's Settings or an apply on a capture's changes it. A config file that
@@ -193,7 +198,7 @@ use wartui_pager::map::{Projected, World};
 use wartui_pager::pace::Pace;
 use wartui_pager::pairing::{News, Pairing, Wanted};
 use wartui_pager::screen;
-use wartui_pager::source::PagerWifi;
+use wartui_pager::source::{PagerBluetooth, PagerWifi};
 use wartui_pager::steer::{self, steer};
 use wartui_pager::streets::{self, Streets};
 use wartui_pager::territory::{self, Fetch, Overlay};
@@ -435,6 +440,9 @@ struct Running {
     /// The Pager's Wi-Fi source, when `[pager] wifi` was not off at the start. A stop drops it
     /// after the capture's stop, so it never delays the commit.
     wifi: Option<PagerWifi>,
+    /// The Pager's Bluetooth source, when `[pager] bluetooth` was on at the start of a WiFi + BT
+    /// capture. A stop drops it once the capture has committed, ahead of the adapter's give-back.
+    bluetooth: Option<PagerBluetooth>,
 }
 
 /// A capture waiting for the device to announce itself.
@@ -1058,9 +1066,13 @@ async fn run(
         Phase::Running(running) => {
             ui.screen = Screen::Stopping;
             draw(&mut ui, None);
-            let Running { session, path, borrowed, receiver, wifi, .. } = *running;
+            let Running { session, path, borrowed, receiver, wifi, bluetooth, .. } = *running;
             drop(receiver);
-            let summary = capture::stop(session, &path, borrowed, signal).await;
+            let (mut summary, link) = capture::commit(session, &path).await;
+            // It may listen on the adapter that goes back next.
+            drop(bluetooth);
+            capture::release(&mut summary, link, borrowed, signal).await;
+            // Last: its thread may be mid-request, and a signal leaves a second for all of it.
             drop(wifi);
             clean &= !summary.failed;
         }
@@ -1815,15 +1827,15 @@ async fn stop(
     draw: &impl Fn(&mut UiState, Option<&View>),
     waits: Waits<'_>,
 ) -> (Summary, bool) {
-    let Running { session, path, borrowed, receiver, wifi, .. } = running;
+    let Running { session, path, borrowed, receiver, wifi, bluetooth, .. } = running;
     drop(receiver);
     let Some(borrow) = borrowed.as_ref().map(borrows) else {
         let summary = capture::stop(session, &path, borrowed, false).await;
-        drop(wifi);
+        drop((wifi, bluetooth));
         return (summary, false);
     };
     let (mut summary, link) = capture::commit(session, &path).await;
-    drop(wifi);
+    drop((wifi, bluetooth));
     ui.screen = Screen::Returning(borrow);
     draw(ui, None);
     let rest = capture::release(&mut summary, link, borrowed, false);
@@ -1989,6 +2001,13 @@ fn start(
     // Dropped on the way out when the capture does not start.
     let receiver = (!sim).then(capture::receiver);
     let wifi = if sim { None } else { PagerWifi::start(saved.pager.wifi()) };
+    let bluetooth_source =
+        (!sim && bluetooth && saved.pager.bluetooth()).then(|| match &borrowed {
+            Some(Borrowed::Adapter(adapter)) => PagerBluetooth::over_bluetooth(adapter.radio()),
+            _ => PagerBluetooth::over_usb(),
+        });
+    let sources = wifi.iter().map(PagerWifi::feed);
+    let sources = sources.chain(bluetooth_source.iter().map(PagerBluetooth::feed)).collect();
     let planned = match capture::session_config(
         Path::new(LOOT_DIR),
         zone::now(),
@@ -1996,7 +2015,7 @@ fn start(
         sim,
         bluetooth,
         receiver.as_ref().map(Receiver::gps),
-        wifi.iter().map(PagerWifi::feed).collect(),
+        sources,
     ) {
         Ok(planned) => planned,
         Err(why) => {
@@ -2011,7 +2030,9 @@ fn start(
             ui.started();
             let snapshots = session.snapshots();
             let link = over;
-            let running = Running { session, snapshots, path, borrowed, link, receiver, wifi };
+            let bluetooth = bluetooth_source;
+            let running =
+                Running { session, snapshots, path, borrowed, link, receiver, wifi, bluetooth };
             Phase::Running(Box::new(running))
         }
         Err(NotStarted { why, link }) => {

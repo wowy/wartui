@@ -347,6 +347,7 @@ fn wording_never_says_jargon_when_given_any_settings_row_or_lock() {
     for mode in PagerWifiMode::ALL {
         assert_plain(wording::wifi_mode(mode));
     }
+    assert_plain(wording::BLUETOOTH_ROW);
     for on in [true, false] {
         assert_plain(wording::on_off(on));
     }

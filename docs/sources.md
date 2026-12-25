@@ -213,6 +213,35 @@ It has no `raw_body`, as no host source's row has.
 device under its permanent address rather than the random one it advertises, so a sighting would
 record an address that names the operator's own headphones or watch.
 
+### The Pager's Bluetooth
+
+It runs in a WiFi + BT capture started with `[pager] bluetooth` on, which it is not by default
+(`crates/wartui-pager/src/source/bluetooth.rs`). It is an option and not the main way: a device with
+external antennas hears more. Each link reads the Pager's one adapter its own way:
+
+| Link | Who holds the adapter | The source |
+|---|---|---|
+| USB | Hak5's `blue5` | Reads what `blue5` hears from the `pineapple` daemon, each second, with `GET` alone (`source/blue5.rs`) |
+| Bluetooth | The capture, for its link | Listens on it beside the link, a passive scan for half of the time (`wartui_central::CentralRadio::listen`) |
+
+- **Over USB it is `Radio off`** when `blue5` does not run, scans no LE or has no adapter up, or
+  three polls in a row fail.
+- **Over Bluetooth it is `Waiting`** while no link is up and while the driver searches for the
+  device, which always comes first, and `Radio off` once the adapter has failed.
+
+A sighting keeps:
+
+| It keeps | As |
+|---|---|
+| The address | As advertised. One that does not parse is skipped. Over Bluetooth, so is one the adapter resolved to a bonded device's identity |
+| The name | Its bytes, when it is known. Over USB one past 248 bytes is dropped to empty, and over Bluetooth it is read as a node reads its own |
+| The company identifier | From the manufacturer data, when it sent some |
+| The signal | In dBm. A sighting with no reading is skipped |
+| The time | Over USB `blue5`'s stamp, in whole seconds. Over Bluetooth the moment it was heard |
+
+**Only LE is taken.** `blue5` lists classic devices too, which no node hears, and one heard both
+ways, whose signal may be a classic packet's. Both are skipped.
+
 ## In the export
 
 - **Every source competes for a network's best signal and position.** The fold has no source
