@@ -14,8 +14,9 @@ use serde_json::{Value, json};
 use wartui_app::settings::PagerWifiMode;
 use wartui_core::source::{Sighting, SightingFeed, SourceState};
 use wartui_pager::shell::Shell;
-use wartui_pager::source::recon::{Bands, FORGET_AFTER_S, MAX_PAGES, Page, Recon};
+use wartui_pager::source::recon::{Bands, Page, Recon};
 use wartui_pager::source::security::security;
+use wartui_pager::source::window::{FORGET_AFTER_S, MAX_PAGES};
 use wartui_pager::source::{
     ANSWER_CAP, Answer, Api, CHECK_EVERY, Daemon, INTERFACES, PagerWifi, Poller, REPORT_EVERY,
     lists_6ghz, recon_path,
@@ -267,6 +268,92 @@ fn recon_pushes_nothing_again_when_unmoved_entry_is_forgotten() {
         assert!(recon.take(&heard(T + later)).is_empty(), "pushed again {later} s later");
     }
     assert_eq!(recon.remembered(), 0);
+}
+
+/// How far the Pager's clock steps back in a time sync, in seconds.
+const STEP: i64 = 600;
+
+#[test]
+fn recon_pushes_an_entry_when_it_is_heard_after_the_clock_stepped_back() {
+    let mut recon = Recon::new(Bands::SixGhz);
+    let old = || device(AP1, T, vec![beacon("net6", 6135, T)]);
+    recon.begin();
+    recon.take(&page(0, 1, T, vec![old()]));
+    // What the old clock stamped sorts first, so the entry just heard is on the page after. The
+    // poll after reads on past the old stamps too.
+    for now in [T - STEP, T - STEP + 1] {
+        recon.begin();
+        let first = page(0, 2, now, vec![old()]);
+        assert!(recon.take(&first).is_empty(), "{now}");
+        assert!(recon.next_page(&first), "{now}");
+        let second = page(1, 2, now, vec![device(AP2, now, vec![beacon("new6", 6135, now)])]);
+        let ssids: Vec<_> = heard(&recon.take(&second)).into_iter().map(|(_, s, _)| s).collect();
+        assert_eq!(ssids, [b"new6".to_vec()], "{now}");
+    }
+}
+
+#[test]
+fn recon_skips_an_entry_when_its_stamp_is_from_before_the_clock_stepped_back() {
+    let mut recon = Recon::new(Bands::SixGhz);
+    let mut take = |stamp, now| {
+        let entry = device(AP1, stamp, vec![beacon("net6", 6135, stamp)]);
+        recon.take(&page(0, 1, now, vec![entry])).len()
+    };
+    assert_eq!(take(T, T), 1);
+    for later in 0..3 {
+        assert_eq!(take(T, T - STEP + later), 0, "{later}");
+    }
+    // The new stamp is lower than the one noted, which does not hold it back.
+    assert_eq!(take(T - STEP + 3, T - STEP + 3), 1, "heard again on the new clock");
+    assert_eq!(take(T - STEP + 3, T - STEP + 4), 0, "not heard since");
+}
+
+#[test]
+fn recon_pushes_an_entry_once_a_stamp_when_its_twin_keeps_an_old_stamp() {
+    // One BSSID and SSID can have two entries. The one the old clock stamped is noted without
+    // displacing the stamp the other was pushed with, whichever the page lists first.
+    for old_first in [true, false] {
+        let mut recon = Recon::new(Bands::SixGhz);
+        recon.take(&page(0, 1, T, vec![device(AP1, T, vec![beacon("net6", 6135, T)])]));
+        let mut take = |stamp, now| {
+            let mut twins = vec![beacon("net6", 6135, T), beacon("net6", 5955, stamp)];
+            if !old_first {
+                twins.reverse();
+            }
+            recon.take(&page(0, 1, now, vec![device(AP1, T, twins)])).len()
+        };
+        assert_eq!(take(T - STEP, T - STEP), 1, "old first: {old_first}");
+        assert_eq!(take(T - STEP, T - STEP + 1), 0, "old first: {old_first}");
+        assert_eq!(take(T - STEP + 2, T - STEP + 2), 1, "old first: {old_first}");
+    }
+}
+
+#[test]
+fn recon_pushes_an_entry_once_when_the_clock_catches_up_with_its_old_stamp() {
+    let mut recon = Recon::new(Bands::SixGhz);
+    let mut pushed = Vec::new();
+    for now in std::iter::once(T).chain(T - STEP..=T + FORGET_AFTER_S + 1) {
+        recon.begin();
+        // Listed all along, and never heard again.
+        let entry = device(AP1, T, vec![beacon("net6", 6135, T)]);
+        let taken = recon.take(&page(0, 1, now, vec![entry]));
+        pushed.extend(taken.iter().map(|_| now - T));
+    }
+    assert_eq!(pushed, [0]);
+    assert_eq!(recon.remembered(), 0);
+}
+
+#[test]
+fn recon_pushes_nothing_again_when_the_clock_steps_back_a_second() {
+    let mut recon = Recon::new(Bands::SixGhz);
+    let mut take = |now| {
+        let entry = device(AP1, T, vec![beacon("net6", 6135, T)]);
+        recon.take(&page(0, 1, now, vec![entry])).len()
+    };
+    assert_eq!(take(T), 1);
+    for now in [T - 1, T, T + 1] {
+        assert_eq!(take(now), 0, "{now}");
+    }
 }
 
 #[test]

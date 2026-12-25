@@ -9,10 +9,9 @@ use tokio::sync::watch;
 use wartui_central::{Advert, ListenState};
 use wartui_core::record::{SourceKind, SourceRadio};
 use wartui_core::source::{DEFAULT_MAX_AGE, Sighting, SightingFeed, SourceState};
-use wartui_pager::source::blue5::{
-    Blue5, FORGET_AFTER_S, Heard, MAX_PAGES, NAME_MAX, Page, Poller, STATUS, devices_path,
-};
+use wartui_pager::source::blue5::{Blue5, Heard, NAME_MAX, Page, Poller, STATUS, devices_path};
 use wartui_pager::source::bluetooth::{Beside, Hear};
+use wartui_pager::source::window::{FORGET_AFTER_S, MAX_PAGES};
 use wartui_pager::source::{
     Answer, CHECK_EVERY, Daemon, PAGER_BLUETOOTH, PagerBluetooth, REPORT_EVERY,
 };
