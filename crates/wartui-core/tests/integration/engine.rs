@@ -6629,6 +6629,9 @@ fn listening(src: Mac, channels: &[ListenChannel]) -> Event {
 /// It is dated an hour past [`EPOCH_MS`], and pushed as of then, so it is ahead of the test's
 /// clock throughout. The chain reads a negative age as fresh, so one fix places the device until
 /// the next, and a test need not push one a second.
+///
+/// The feed's loss follows, which ends its fix run and leaves the fix placing the device: a run that
+/// waits for a fix keeps waiting, however many ticks place it.
 fn place(feed: &FixFeed, north_m: f64) {
     let at_ms = EPOCH_MS + 3_600_000;
     let fix = LocationFix {
@@ -6640,17 +6643,26 @@ fn place(feed: &FixFeed, north_m: f64) {
         mock: false,
     };
     assert_eq!(feed.push(fix, at_ms), Pushed::Taken);
+    feed.lost(FeedLoss::Unavailable);
 }
 
 /// A capture's engine under `config`, on a bridge that says `hello`, its scan running and its
-/// device placed by `position` as of 1 s, with [`NODE`] heartbeating.
+/// device placed by `position` twice, 5 s before the test's clock starts and at 1 s, with [`NODE`]
+/// heartbeating. Two, since a move is judged from no fewer.
 fn scanning_at(
     position: PositionChain,
     hello: Event,
     config: EngineConfig,
     clock: &Clock,
 ) -> FleetEngine {
-    let mut engine = FleetEngine::new(EngineConfig { position, ..config }, clock.at(0));
+    let start = clock.at(0);
+    let ago = Duration::from_secs(5);
+    let before = Now {
+        mono: start.mono.checked_sub(ago).expect("this machine has been up 5 s"),
+        unix_ms: start.unix_ms - 5_000,
+    };
+    let mut engine = FleetEngine::new(EngineConfig { position, ..config }, before);
+    engine.handle(Event::Tick, before);
     engine.handle(hello, clock.at(0));
     engine.handle(scan_status(ScanMode::Stopped), clock.at(0));
     engine.handle(heartbeat(NODE, 1), clock.at(1));
@@ -6658,8 +6670,8 @@ fn scanning_at(
     engine
 }
 
-/// [`scanning_at`] on a moving device: 100 m on from where the tick at 1 s placed it, so every
-/// `Listen` in the next minute counts toward a verdict.
+/// [`scanning_at`] on a moving device: 100 m on from where the ticks placed it, so every
+/// `Listen` in the next 50 s counts toward a verdict.
 fn moving_on(hello: Event, config: EngineConfig, clock: &Clock) -> FleetEngine {
     let feed = FixFeed::new(DEFAULT_MAX_AGE);
     place(&feed, 0.0);
@@ -6721,6 +6733,23 @@ fn engine_leaves_pairs_unjudged_when_device_is_parked() {
     assert_unjudged(&engine, &batch, &[36, 48]);
     assert!(node_at(&engine, NODE).deaf_channels().is_empty());
     assert_eq!(listens(&batch).len(), 1, "the record is stored as ever");
+}
+
+#[test]
+fn engine_leaves_pairs_unjudged_when_parked_device_has_one_stray_fix() {
+    let clock = Clock::new();
+    let feed = FixFeed::new(DEFAULT_MAX_AGE);
+    place(&feed, 0.0);
+    let mut engine = recovering_at(chain(vec![Tier::fixes(feed.clone())]), &clock);
+    // A tick keeps the stray, and the next fix is back where the device is parked.
+    place(&feed, 500.0);
+    engine.handle(Event::Tick, clock.at(6));
+    place(&feed, 0.0);
+
+    for secs in [7, 30, 60] {
+        let batch = engine.handle(strong(), clock.at(secs));
+        assert_unjudged(&engine, &batch, &[36, 48]);
+    }
 }
 
 #[test]
@@ -6788,13 +6817,15 @@ fn engine_leaves_pairs_unjudged_when_position_falls_back_to_static() {
     let feed = FixFeed::new(DEFAULT_MAX_AGE);
     let far = Tier::fixed(1_000.0 / 111_195.0, 0.0, None);
     let mut engine = recovering_at(chain(vec![Tier::fixes(feed.clone()), far]), &clock);
-    // Held for its 5 s, then aged out.
-    let at_ms = clock.at(2).unix_ms;
-    let here = LocationFix { lat: 0.0, lon: 0.0, ..phone_fix(at_ms) };
-    assert_eq!(feed.push(here, at_ms), Pushed::Taken);
-    engine.handle(Event::Tick, clock.at(2));
+    // Two positions kept, the last held for its 5 s and then aged out.
+    for secs in [2, 7] {
+        let at_ms = clock.at(secs).unix_ms;
+        let here = LocationFix { lat: 0.0, lon: 0.0, ..phone_fix(at_ms) };
+        assert_eq!(feed.push(here, at_ms), Pushed::Taken);
+        engine.handle(Event::Tick, clock.at(secs));
+    }
 
-    let batch = engine.handle(strong(), clock.at(10));
+    let batch = engine.handle(strong(), clock.at(15));
 
     assert_unjudged(&engine, &batch, &[36, 48]);
 }
@@ -6834,7 +6865,7 @@ fn engine_leaves_pairs_unjudged_when_movement_is_over_a_minute_old() {
     let mut engine = recovering_at(chain(vec![Tier::fixes(feed.clone())]), &clock);
     place(&feed, 100.0);
 
-    // Asked with no tick since the one at 1 s placed the device.
+    // Asked with no tick since the one at 1 s last placed the device.
     let batch = engine.handle(strong(), clock.at(62));
 
     assert_unjudged(&engine, &batch, &[36, 48]);
@@ -7182,7 +7213,7 @@ fn engine_sends_no_power_cycle_when_scan_has_not_started() {
 
     let batch = engine.handle(listening(NODE, &[heard(48, 1_000, 50, -80)]), clock.at(2));
 
-    // The device is placed, but no tick has seen the fix held for `FIX_WAIT`, so the start waits.
+    // The device is placed, but its feed holds no fix run, so the start waits.
     assert!(awaiting_fix(&engine, &clock));
     assert_eq!(node_at(&engine, NODE).deaf_channels(), [48], "judged, so the scan is why");
     assert!(cycles(&batch).is_empty());

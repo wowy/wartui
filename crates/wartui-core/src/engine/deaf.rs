@@ -18,19 +18,19 @@
 //! can weigh a quiet-channel verdict apart.
 //!
 //! **Dwells and frames count only while the device moves** (`motion.rs`), 50 m or more within a
-//! minute. A node's weakest frame says how well it hears only while the device passes new
-//! networks. Parked, a node hears the same few over and over, and a weak one may never come:
-//! judged on every dwell, a 7.5-minute desk capture has 7 deaf pairs, six of them on 8 networks or
-//! fewer, and cycles five nodes. Requiring more frames does not help, since one near network sends
-//! thousands. The weakest frame counts moving or not, since a weak frame shows the node hears.
-//! With no fix, or on a typed-in position, nothing is judged: such a capture is not known to be a
-//! drive. The cost is that a really deaf node is left alone while the device is parked. That is
-//! rare, since each node calibrates again about 10 s after it boots.
+//! minute, by more than one stray fix. A node's weakest frame says how well it hears only while
+//! the device passes new networks. Parked, a node hears the same few over and over, and a weak one
+//! may never come: judged on every dwell, a 7.5-minute desk capture has 7 deaf pairs, six of them
+//! on 8 networks or fewer, and cycles five nodes. Requiring more frames does not help, since one
+//! near network sends thousands. The weakest frame counts moving or not, since a weak frame shows
+//! the node hears. With no fix, or on a typed-in position, nothing is judged: such a capture is
+//! not known to be a drive. The cost is that a really deaf node is left alone while the device is
+//! parked. That is rare, since each node calibrates again about 10 s after it boots.
 //!
 //! Replayed over seven captures, all 36 deaf pairs on three drives of 32 to 70 minutes are judged
-//! the same, later than on every dwell by a median of 85, 180 and 117 s, and 1,130 s at worst.
+//! the same, later than on every dwell by a median of 85, 185 and 117 s, and 1,135 s at worst.
 //! Three more drives, of 31 to 85 minutes, stay at none, and a parked 12-minute capture goes from
-//! 17 to none. A drive counts as moving for 91 to 97% of its records. The 7.5-minute one, replayed
+//! 17 to none. A drive counts as moving for 90 to 96% of its records. The 7.5-minute one, replayed
 //! under a plain 50 m in a minute, goes from 7 to none.
 //!
 //! **The tiers are measured**, on every dwell of a drive, moving or not, so the times here and

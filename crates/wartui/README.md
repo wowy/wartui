@@ -1884,10 +1884,10 @@ A node still deaf after that stays so until it restarts. A run judges each node'
 counts it reports, and a node's block reads `deaf on 48` once one is judged deaf.
 
 A channel's dwells and frames count only while the device moves: 50 m or more within a minute, or
-further when the position is less exact than that. A parked node hears the same few networks over
-and over, so strong frames alone say nothing about it. A weak frame shows the node hears, so the
-weakest frame always counts. Nothing is judged while the device is parked, with no GPS fix, or on
-`--lat`/`--lon`.
+further when the positions are less exact. One stray fix does not count as moving. A parked node
+hears the same few networks over and over, so strong frames alone say nothing about it. A weak frame
+shows the node hears, so the weakest frame always counts. Nothing is judged while the device is
+parked, with no GPS fix, or on `--lat`/`--lon`.
 
 | A channel is judged once it has, while moving | Deaf when its weakest frame is            |
 |-----------------------------------------------|-------------------------------------------|
