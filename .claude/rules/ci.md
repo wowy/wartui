@@ -37,3 +37,12 @@ saves alternates between a full copy and one without hundreds of POM and module 
 restores the stripped copy fetches them all again from Maven Central, which answers shared runners
 with 429, and one failed request fails the build. Longer retries do not get past that limit: a run
 that retried the same 429 five times over 30 s was refused each time.
+
+The app's job ends by deleting Kotlin's snapshots of our own modules from Gradle's transforms cache.
+They differ on every run, and `setup-gradle` saves a full copy of an entry, hundreds of megabytes,
+when anything in it changes. Keep that step last. The transforms of libraries stay cached.
+
+With cleanup off, a dependency bump leaves the old version in the dependency entry. When a job's
+`gradle-dependencies` entry passes 600 MB, set `GRADLE_BUILD_ACTION_CACHE_KEY_PREFIX` to a new value
+for that job, which starts its cache afresh at the price of one cold run. Read the sizes with
+`gh api 'repos/wowy/wartui/actions/caches?sort=size_in_bytes'`.
