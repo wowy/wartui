@@ -4,3 +4,5 @@ package racing.deadbear.wartui
 class TempProbe {
     fun first() = 1
 }
+
+fun tempProbeSecond(name: String) = name.length
