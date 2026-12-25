@@ -81,9 +81,11 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      # The runner image carries Java and Swift; kotlinc comes from Homebrew when it is missing.
-      - name: Install kotlinc
-        run: command -v kotlinc || brew install kotlin
+      # The runner image carries Java and Swift, and Gradle fetches the Kotlin compiler. No cleanup,
+      # so the cache `main` saves stays whole: `.claude/rules/ci.md`.
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-cleanup: never
 
       - name: Run the smoke tests
         run: crates/wartui-ffi/smoke/run.sh all

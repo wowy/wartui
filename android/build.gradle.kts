@@ -22,8 +22,8 @@ tasks.register<Delete>("clean") {
 }
 
 // ktlint formats the hand-written Kotlin, on its defaults: this project's, its build scripts,
-// and the binding's smoke test in `crates/wartui-ffi/smoke`. `generated/` is the packaging
-// scripts' output.
+// and the binding's smoke test in `crates/wartui-ffi/smoke`, a build of its own. `generated/` is
+// the packaging scripts' output.
 // No module applies a Kotlin plugin for a ktlint plugin to attach to, so these run its CLI.
 // Its classpath asks for what a JVM program runs on, so each library its CLI pulls in, Kotlin's
 // analysis API among them, resolves to one variant. External bundling takes the CLI's own jar and
@@ -51,6 +51,7 @@ val kotlinSources =
         "android/**/src/**/*.kt",
         "android/**/*.kts",
         "crates/wartui-ffi/smoke/kotlin/**/*.kt",
+        "crates/wartui-ffi/smoke/kotlin/**/*.kts",
         "!**/build/**",
         "!**/generated/**",
     )

@@ -1,4 +1,5 @@
-# Every version the Android library and the app build with, each named once.
+# Every version the Android library, the app and the binding's Kotlin smoke test
+# (`crates/wartui-ffi/smoke/kotlin`) build with, each named once.
 # `tools/android/ndk.sh` reads `minSdk`, for the clang every Android build links with, and
 # `crates/wartui-ffi/package/build.sh` reads `kotlin`, for the binding it generates.
 [versions]
