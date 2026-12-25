@@ -328,7 +328,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   WiFi + BT capture's Bluetooth from the Pager's adapter (`source::bluetooth`): over USB what
   `blue5` hears, from the same daemon (`source::blue5`), and over Bluetooth what
   `wartui-central` hears beside the link, the daemon's client and a reader's rules shared
-  (`source::daemon`);
+  (`source::daemon`), and which entries are new to a run and how far a poll reads shared by the two
+  that read the daemon's lists (`source::window`);
   `device` gives the `Pager` to a paint thread and reads its buttons' presses and releases on
   another; `wording` is its
   own, in

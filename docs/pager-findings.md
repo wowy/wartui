@@ -1330,11 +1330,22 @@ opened clean, with Bluetooth sightings to within 3 s of the kill, and has no end
 ### Nodes judged deaf in the USB capture
 
 Five nodes were power-cycled as deaf on seven 2.4 GHz channels, their weakest frames at -88 to -91
-dBm. The device's four captures of the day before had none. **They were probably not deaf.** The
-nodes' mean noise floor was about 1.5 dB above the last of those captures on both bands from the
-first minute, and the cycles did not lower it. The source is an unlikely cause, since over USB it
-only reads the daemon, but no capture was run with it off to show that. A higher noise floor hides
-weak frames, which is what the deaf verdict looks for.
+dBm. **They were probably not deaf. The device was parked, among few networks and none weak
+enough.**
+
+- **The weak networks were louder, not missing.** Of the 40 that averaged -88 dBm or below in a
+  10-minute parked capture the night before, which judged no node deaf, 34 were heard again, about 7
+  dB stronger. The device had probably been moved. A deaf node would have missed them.
+- **The channels had 551 to 12,081 frames, from few networks.** Six of the seven had 1 to 8.
+- **It came back after fresh starts.** In the Bluetooth capture six of the seven heard nothing below
+  -91 dBm. Its power-cycle cleared the counts, so no node was judged.
+- **One node may have been deaf.** N1 heard down to -95 dBm after its cycle. The other four ran for
+  about a minute after theirs, too short to tell.
+- **Noise is not enough to explain it.** The noise floor was about 1.5 dB above the night before,
+  and the weakest frames 3 to 9 dB, on the five of those channels the same node held in both.
+
+The source is an unlikely cause, since over USB it only reads the daemon, but no capture was run
+with it off to show that. #902 proposes judging a node only while the device moves.
 
 ### What this does not settle
 

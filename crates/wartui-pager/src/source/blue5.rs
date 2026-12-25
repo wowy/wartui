@@ -11,28 +11,12 @@
 //! **LE alone is taken**, `LE-P` and `LE-R`. A node hears no classic Bluetooth, so `BR` is no
 //! sighting of a capture's, and the signal of a `DUAL` device may be a classic packet's.
 //!
-//! **Only what is heard during the run is pushed**, as [`super::recon`] does it. The daemon lists
-//! every device since `blue5` started, newest first. The first page's server time, less
-//! [`WATERMARK_BACK_S`], is the run's watermark. A poll reads on only while a page's last device was
-//! heard since the poll before, and [`MAX_PAGES`] bounds a poll after a gap.
+//! **Only what is heard during the run is pushed**, a poll reads on only past what the poll before
+//! read, and a clock that steps back starts the reading again ([`super::window`]). The daemon lists
+//! every device since `blue5` started.
 //!
 //! **A device is pushed each time its packet count or its stamp moves.** The stamp is whole
-//! seconds, so a packet in the same second moves the count alone. Both are kept per address and
-//! forgotten [`FORGET_AFTER_S`] behind the newest server time, so the map holds what was heard
-//! lately, never a capture's length. A device stamped that far behind is never pushed.
-//!
-//! **A server time more than [`WATERMARK_BACK_S`] behind the newest is the Pager's clock stepping
-//! back**, as a time sync does. The reading starts again from that page. Every new stamp would
-//! otherwise sit behind the watermark until the clock caught up, and nothing would be pushed while
-//! the source reports `Running`. A smaller step costs at most that long and is left alone.
-//!
-//! **A device stamped ahead of its page's server time is noted, not pushed.** The daemon still lists
-//! what the old clock stamped, and the feed takes a stamp ahead of the clock as fresh
-//! (`wartui_core::source::is_stale`). Noted, it is not taken as just heard when the clock reaches
-//! its stamp. Heard again, it has a stamp on the new clock and is pushed.
-//!
-//! Those devices sort first, so a poll pages past them. More than [`MAX_PAGES`] × [`PAGE_SIZE`] of
-//! them leave the newly heard ones unread until the clock catches up.
+//! seconds, so a packet in the same second moves the count alone. Both are kept per address.
 //!
 //! **A sighting's time is its stamp's floor**, so the age the feed measures is never understated.
 //!
@@ -53,23 +37,16 @@ use wartui_core::record::SourceRadio;
 use wartui_core::source::{Sighting, SightingFeed, SourceState};
 use wartui_proto::mac::{self, Mac};
 
-use super::daemon::{CHECK_EVERY, Daemon, Failures, Polled, Polling, Reporter, fetch};
+use super::daemon::{
+    CHECK_EVERY, Daemon, Failures, Polled, Polling, Reporter, fetch, log_step_back,
+};
+use super::window::Window;
 
 /// Whether `blue5` runs, and what it scans.
 pub const STATUS: &str = "/api/recon/bluetooth/status";
 
 /// The devices asked for in one page.
 pub const PAGE_SIZE: u32 = 100;
-
-/// The most pages read in one poll.
-pub const MAX_PAGES: usize = 4;
-
-/// How far the watermark sits behind the first page's server time, in seconds: the stamp's whole
-/// second, and one more.
-pub const WATERMARK_BACK_S: i64 = 2;
-
-/// How far behind the newest server time a device is forgotten, in seconds.
-pub const FORGET_AFTER_S: i64 = 30;
 
 /// The longest name a sighting keeps, in bytes: the Core Specification's limit on a device's name,
 /// and the phone's (`wartui_mobile::source`). A longer one is no name, and is dropped to empty.
@@ -177,29 +154,17 @@ impl fmt::Debug for Device {
 /// A run's reading of the devices (the module's `//!`). A new run starts a new one.
 #[derive(Default)]
 pub struct Heard {
-    /// Nothing stamped before it is pushed. Set by the run's first page, and by the first after the
-    /// clock steps back.
-    watermark: Option<i64>,
-    /// The newest server time seen since the watermark was set.
-    newest: i64,
-    /// Each device's stamp and packet count as last pushed, or as noted when stamped ahead of the
-    /// server time.
+    window: Window,
+    /// Each device's stamp and packet count as last pushed, or as noted when
+    /// [`Window::is_old`].
     pushed: HashMap<Mac, (i64, u64)>,
-    /// Pages read in this poll.
-    read: usize,
-    /// Where this poll's paging stops: the poll before's newest server time, less
-    /// [`WATERMARK_BACK_S`]. `None` until a page has been read.
-    cursor: Option<i64>,
 }
 
 impl fmt::Debug for Heard {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Heard")
-            .field("watermark", &self.watermark)
-            .field("newest", &self.newest)
+            .field("window", &self.window)
             .field("pushed", &self.pushed.len())
-            .field("read", &self.read)
-            .field("cursor", &self.cursor)
             .finish()
     }
 }
@@ -213,14 +178,13 @@ impl Heard {
 
     /// Start a poll: no page read yet, and paging stops at what the poll before read.
     pub fn begin(&mut self) {
-        self.read = 0;
-        self.cursor = self.watermark.map(|_| self.newest - WATERMARK_BACK_S);
+        self.window.begin();
     }
 
     /// The watermark, once the first page has set it, in Unix seconds.
     #[must_use]
     pub const fn watermark(&self) -> Option<i64> {
-        self.watermark
+        self.window.watermark()
     }
 
     /// How many devices it remembers pushing or noting.
@@ -233,14 +197,10 @@ impl Heard {
     /// sightings, noting each. Counts the page as read in this poll. Starts the reading
     /// again when the page says the clock stepped back.
     pub fn take(&mut self, page: &Page) -> Vec<Sighting> {
-        self.read += 1;
-        if self.watermark.is_some() && page.time < self.newest - WATERMARK_BACK_S {
-            // `read` is kept, so `MAX_PAGES` still bounds this poll.
-            *self = Self { read: self.read, ..Self::default() };
+        // What is kept from before a step still says which entries have not moved since.
+        if let Some(seconds) = self.window.read(page.time) {
+            log_step_back(SourceRadio::Bluetooth, seconds);
         }
-        let watermark = *self.watermark.get_or_insert(page.time - WATERMARK_BACK_S);
-        self.newest = self.newest.max(page.time);
-        let forget_before = self.newest - FORGET_AFTER_S;
         let mut taken = Vec::new();
         for device in &page.devices {
             if !matches!(device.kind.as_str(), "LE-P" | "LE-R") {
@@ -249,11 +209,12 @@ impl Heard {
             let Some(address) = mac::parse(&device.mac) else { continue };
             let Some(rssi) = device.rssi.filter(|&rssi| rssi != NO_RSSI) else { continue };
             let Ok(rssi) = i16::try_from(rssi) else { continue };
-            if device.last_seen < watermark.max(forget_before) {
+            if !self.window.takes(device.last_seen) {
                 continue;
             }
             let now = (device.last_seen, device.packets);
-            if self.pushed.insert(address, now) == Some(now) || device.last_seen > page.time {
+            let old = self.window.is_old(device.last_seen);
+            if self.pushed.insert(address, now) == Some(now) || old {
                 continue;
             }
             let name = device.name.as_deref().unwrap_or_default().as_bytes();
@@ -266,19 +227,15 @@ impl Heard {
                 mfgr_id: device.company,
             });
         }
-        self.pushed.retain(|_, &mut (stamp, _)| stamp >= forget_before);
+        self.pushed.retain(|_, &mut (stamp, _)| self.window.remembers(stamp));
         taken
     }
 
-    /// Whether the page after `page` is worth asking for in this poll: its last device was heard no
-    /// earlier than the watermark or the poll before's newest, there is a next page, and fewer than
-    /// [`MAX_PAGES`] were read.
+    /// Whether the page after `page` is worth asking for in this poll ([`Window::next_page`]).
     #[must_use]
     pub fn next_page(&self, page: &Page) -> bool {
-        let Some(watermark) = self.watermark else { return false };
-        let since = self.cursor.map_or(watermark, |cursor| cursor.max(watermark));
-        let recent = page.devices.last().is_some_and(|device| device.last_seen >= since);
-        recent && page.page.saturating_add(1) < page.pages && self.read < MAX_PAGES
+        let last = page.devices.last().map(|device| device.last_seen);
+        self.window.next_page(page.page, page.pages, last)
     }
 }
 

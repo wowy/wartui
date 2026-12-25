@@ -42,7 +42,8 @@
 //! logged.
 //!
 //! **What it shares with the Pager's Bluetooth** ([`bluetooth`], its own source) is in [`daemon`]:
-//! the socket, the count of failures, the reports and the thread.
+//! the socket, the count of failures, the reports and the thread. Which entries are new and how far
+//! a poll reads, for this source and `blue5`'s, are in [`window`].
 //!
 //! [`Poller`] is the rules, stepped with a clock the caller gives, so tests drive it without
 //! sleeping. [`PagerWifi`] runs one on a thread of its own.
@@ -52,6 +53,7 @@ pub mod bluetooth;
 pub mod daemon;
 pub mod recon;
 pub mod security;
+pub mod window;
 
 use std::collections::HashMap;
 use std::fmt;
