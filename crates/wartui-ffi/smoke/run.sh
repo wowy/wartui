@@ -2,22 +2,27 @@
 # The binding's smoke tests: build the library, generate its Kotlin and Swift bindings, and run a
 # program in each language that captures through it.
 #
-#   crates/wartui-ffi/smoke/run.sh [kotlin|swift|all] [GRADLE_OPTION...]    # default all
+#   crates/wartui-ffi/smoke/run.sh [kotlin|all] [GRADLE_OPTION...]    # default all
+#   crates/wartui-ffi/smoke/run.sh swift
 #
-# Prints `OK <language>` for each that passes, and exits non-zero on any failure. Needs `java` for
-# Kotlin, a JDK that Gradle runs on, and `swiftc` 6.4 or later for Swift. Everything it makes stays
-# under `target/ffi-smoke/`.
+# Prints `OK <language>` for each that passes, and exits non-zero on any failure, a Gradle option
+# that keeps the Kotlin program from running included. Needs `java` for Kotlin, a JDK that Gradle
+# runs on, and `swiftc` 6.4 or later for Swift. What it makes stays under `target/ffi-smoke/`, except
+# Gradle's report of a checksum that fails, which goes in `smoke/kotlin/build/`.
 set -euo pipefail
 
 which=${1:-all}
 shift $(($# > 0))
 gradle_options=("$@")
+usage() {
+  echo "usage: $0 [kotlin|all] [GRADLE_OPTION...]" >&2
+  echo "       $0 swift" >&2
+  exit 2
+}
 case "$which" in
-  kotlin | swift | all) ;;
-  *)
-    echo "usage: $0 [kotlin|swift|all] [GRADLE_OPTION...]" >&2
-    exit 2
-    ;;
+  kotlin | all) ;;
+  swift) (($# == 0)) || usage ;;
+  *) usage ;;
 esac
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -67,13 +72,20 @@ generate() {
 }
 
 # Gradle compiles the binding and the program with the Kotlin `android/` builds with, and runs them.
-# Its caches for this build would otherwise land beside the source.
+# Its caches for this build would otherwise land beside the source. Gradle also succeeds when an
+# option such as `--dry-run` skips the program, so the `run` task leaves a file once it has passed.
 kotlin() {
+  local passed=$out/kotlin-passed
+  rm -f "$passed"
   generate kotlin
   "$root/android/gradlew" --project-dir "$here/kotlin" --project-cache-dir "$out/gradle" \
     -Pkotlin.project.persistent.dir="$out/kotlin-state" \
     -Psmoke.out="$out" -Psmoke.library="$(dirname "$library")" \
     ${gradle_options[@]+"${gradle_options[@]}"} run
+  if [[ ! -f $passed ]]; then
+    echo "Gradle succeeded without running the Kotlin smoke test" >&2
+    exit 1
+  fi
   echo "OK kotlin"
 }
 

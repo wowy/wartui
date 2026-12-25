@@ -51,4 +51,7 @@ tasks.register<JavaExec>("run") {
     mainClass = "SmokeKt"
     systemProperty("jna.library.path", library.path)
     workingDir = out
+    // `run.sh` reports a pass only when this file is there.
+    val passed = out.resolve("kotlin-passed")
+    doLast { passed.writeText("") }
 }

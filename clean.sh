@@ -10,6 +10,8 @@
 # - `./gradlew --no-daemon clean` removes each `build/` under android/ and each module's
 #   `generated/`, which its clean task names. With neither `ANDROID_HOME` nor
 #   `ANDROID_SDK_ROOT` set, `ANDROID_HOME` defaults to the SDK's usual directory.
+# - `rm` removes crates/wartui-ffi/smoke/kotlin's `build/`, where Gradle reports a checksum that
+#   fails. The rest of that build's output is under `target/`.
 # - `swift package clean` empties crates/wartui-ffi/swift's `.build/`, the editor's `index-build/`
 #   included, when it holds a directory. `.build/` itself stays with SwiftPM's `CACHEDIR.TAG` in it.
 # - sccache's local disk cache is emptied, when sccache is on PATH. sccache has no command that
@@ -21,8 +23,9 @@
 # What stays, because no build tool's clean removes it: the loader's `sdkconfig` and the
 # `main/c6-loader.bin` that espflash wrote, the xcframework, `Sources/WartuiCore/WartuiCore.swift`
 # and `Sources/WartuiCore/Resources/` that package/build.sh wrote, android/.gradle/,
-# android/.kotlin/ and crates/wartui-ffi/swift/.swiftpm/. The loader's `managed_components/` may
-# stay too: whether fullclean removes it is unverified.
+# android/.kotlin/, the same two under crates/wartui-ffi/smoke/kotlin/, and
+# crates/wartui-ffi/swift/.swiftpm/. The loader's `managed_components/` may stay too: whether
+# fullclean removes it is unverified.
 #
 #   ./clean.sh
 #
@@ -78,6 +81,11 @@ if $built; then
         esac
     fi
     step "$android" "$android" ./gradlew --no-daemon clean
+fi
+
+smoke=crates/wartui-ffi/smoke/kotlin
+if [[ -d $root/$smoke/build ]]; then
+    step "$smoke" "$smoke" rm -rf build
 fi
 
 swift=crates/wartui-ffi/swift
