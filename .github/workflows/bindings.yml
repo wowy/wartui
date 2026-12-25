@@ -276,3 +276,26 @@ jobs:
           else
             echo "the emulator never started, so it wrote no log"
           fi
+
+  # Each build above saves a full new Rust cache when the lockfile or the toolchain changes. This
+  # keeps the newest copy of each: `.claude/rules/ci.md`. It runs after a failed build too, since
+  # the others may have saved. The app's workflow shares the Android cache, and a copy it saves
+  # after this job is pruned by the next run.
+  prune-caches:
+    name: Prune the Rust caches
+    needs: [smoke, package-ios, package-android]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: tools/ci
+      - name: Delete the older copies
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: python3 -I tools/ci/prune_rust_caches.py --apply

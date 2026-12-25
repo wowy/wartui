@@ -46,3 +46,11 @@ With cleanup off, a dependency bump leaves the old version in the dependency ent
 `gradle-dependencies` entry passes 600 MB, set `GRADLE_BUILD_ACTION_CACHE_KEY_PREFIX` to a new value
 for that job, which starts its cache afresh at the price of one cold run. Read the sizes with
 `gh api 'repos/wowy/wartui/actions/caches?sort=size_in_bytes'`.
+
+The phone workflows' Rust caches (`android-binding`, `package-ios`, `smoke`) save a full new copy,
+hundreds of megabytes, whenever `Cargo.lock` or the Rust toolchain changes. The last job of
+`bindings.yml` on `main` keeps the newest copy of each and deletes the rest
+(`tools/ci/prune_rust_caches.py`; without `--apply` it only prints). `rust-cache` prunes `target/` by
+crate name, not version, so each copy also carries the old builds of every bumped crate. Past 800 MB
+the script deletes the newest copy too, and the next run on `main` that builds it saves a clean one
+at the price of one cold build. A new cache in these workflows needs its name in the script's `KEY`.
