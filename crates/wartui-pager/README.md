@@ -145,10 +145,10 @@ shows the link, the GPS receiver and which one it is (["GPS"](#gps) below), `pos
 get no position, the Pager's temperature as its About menu shows it, and its battery charge, green
 above 30%, yellow down to 10%, red below. The capture menu shows the link, the scan, the planner and
 the sightings beside its items. Under them, a row for each of the Pager's own radios scanning beside
-the nodes, such as `Pager Wi-Fi 1,204`: its sightings in green while it records, or in yellow why it
-does not (`waiting`, `not answering`, `radio off`, `not allowed`, `no radio`), and `off` in gray
-when it is not turned on. Its sightings count in the unique counts and matching band estimate too.
-With only the nodes scanning there is no such row.
+the nodes, such as `Pager Wi-Fi 1,204` or `Pager Bluetooth 86`: its sightings in green while it
+records, or in yellow why it does not (`waiting`, `not answering`, `radio off`, `not allowed`, `no
+radio`), and `off` in gray when it is not turned on. Its sightings count in the unique counts and
+matching band estimate too. With only the nodes scanning there is no such row.
 
 A capture started in WiFi shows no Bluetooth count or sightings on any screen. One started in
 WiFi + BT shows 0 until it hears some.
@@ -156,8 +156,8 @@ WiFi + BT shows 0 until it hears some.
 The settings are the terminal's settings modal, less the API keys and excluded SSIDs, which are kept
 as the file has them, with the Pager's own rows first: `screen` ("The screen" below), `territories`
 ("WDGWars territories" below), `streets` ("Streets" below), `map refresh` ("The map" below),
-`offline radius` ("Save for offline" below), `saved streets` ("Streets" below) and `Pager Wi-Fi`
-("Pager Wi-Fi" below).
+`offline radius` ("Save for offline" below), `saved streets` ("Streets" below), `Pager Wi-Fi`
+("Pager Wi-Fi" below) and `Pager Bluetooth` ("Pager Bluetooth" below).
 A row with nothing to change says why, in the terminal's words. Home's Settings opens with no
 capture running, and holds only the Pager's own rows, then Open-source licenses, a page of the
 payload's `licenses.txt`: the font's, the map data's and the Rust crates' licenses. A file missing
@@ -165,7 +165,7 @@ from the payload says to install the payload again.
 
 | Rows | Changed on |
 |---|---|
-| `screen`, `territories`, `streets`, `map refresh`, `offline radius`, `saved streets`, `Pager Wi-Fi` | Home's Settings, or a capture's |
+| `screen`, `territories`, `streets`, `map refresh`, `offline radius`, `saved streets`, `Pager Wi-Fi`, `Pager Bluetooth` | Home's Settings, or a capture's |
 | every other row | a capture's Settings only, since it needs the device connected |
 
 Each press that does something says so on the bottom line for 10 s.
@@ -574,7 +574,7 @@ Keeping the screen on uses more of the battery. How much has not been measured.
 ## Pager Wi-Fi
 
 The Pager's own Wi-Fi can scan beside the nodes, and it hears 6 GHz, which the nodes cannot. The
-settings' fourth row, `Pager Wi-Fi`, picks what a capture takes from it:
+settings' `Pager Wi-Fi` row picks what a capture takes from it:
 
 | `Pager Wi-Fi` | `[pager] wifi` in `wartui.toml` | A capture takes |
 |---|---|---|
@@ -602,6 +602,38 @@ does not hop or does not list `6` is left as it is.
 
 The capture menu's `Pager Wi-Fi` line says `radio off` when no interface hops what the mode takes,
 or `pineapd`'s daemon does not answer, and `no radio` when the Pager has no radio for it.
+
+## Pager Bluetooth
+
+The Pager's own Bluetooth can take a WiFi + BT capture's Bluetooth, so every node scans Wi-Fi. **It
+is off by default, and an option, not the main way.** A device with external antennas hears more: at
+a desk the Pager heard 89 of the 108 addresses a node heard, 14 dB weaker at the median
+([`docs/pager-findings.md`](../../docs/pager-findings.md)).
+
+| `Pager Bluetooth` | `[pager] bluetooth` in `wartui.toml` | A WiFi + BT capture's Bluetooth comes from |
+|---|---|---|
+| `off` | absent, or `false` | one of the nodes |
+| `on` | `true` | the Pager, and the nodes scan Wi-Fi alone |
+
+Change it on Home's Settings or a capture's. A saves the row, and it holds from the next capture: a
+running one is left as it started. A WiFi capture takes no Bluetooth from either.
+
+- **Over USB**, wartui reads what Hak5's `blue5` hears, once a second. It changes nothing on the
+  Pager.
+- **Over Bluetooth**, the capture has borrowed the adapter for its link
+  ([§ "Hak5's Bluetooth"](#hak5s-bluetooth)), and wartui listens on it for half of the time while
+  the link is up. It hears nothing while the link is down.
+
+In such a capture the menu's scan line reads `scan wifi`, which is what the nodes scan, with the
+`Pager Bluetooth` line under it.
+
+It records Bluetooth LE alone, as the nodes do. Its rows are stored under the Pager's own source and
+placed as the nodes' are.
+
+**A Pager that hears nothing does not hand Bluetooth back to the nodes.** The capture menu's `Pager
+Bluetooth` line says why: `radio off` when `blue5` does not scan or does not answer, or the adapter
+failed, and `waiting` while the link is down. Turn the row off and start the capture again to use a
+node.
 
 ## Stopping
 
@@ -742,7 +774,9 @@ Hak5's `blue5` scans on the Pager's one Bluetooth adapter, and the kernel's driv
 data to a device ([`docs/pager-findings.md`](../../docs/pager-findings.md)). A pairing or a capture
 over Bluetooth borrows the adapter: it points `blue5` at one that is not there
 (`uci set blue5.main.hci=1`, left uncommitted) and restarts it, then unbinds the kernel's driver.
-**Hak5's own Bluetooth scanning stops meanwhile.** A USB capture leaves the adapter alone. A
+**Hak5's own Bluetooth scanning stops meanwhile.** A USB capture leaves the adapter alone, and
+reads what `blue5` hears on it when `Pager Bluetooth` is on
+([§ "Pager Bluetooth"](#pager-bluetooth)). A
 Bluetooth capture changes `pineapd` too, last, and gives it back last (above).
 
 The app starts a second process, `wartui-pager --hold-adapter`, which makes those changes and undoes

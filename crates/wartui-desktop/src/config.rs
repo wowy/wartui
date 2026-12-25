@@ -402,6 +402,7 @@ mod tests {
                 keep_radius: Some(PagerKeepRadius::Large),
                 saved_streets: Some(PagerSavedStreets::Mb200),
                 wifi: Some(PagerWifiMode::SixGhzOnly),
+                bluetooth: Some(true),
             },
             api_keys: ApiKeys {
                 wdgwars: "abc123def456".to_owned(),

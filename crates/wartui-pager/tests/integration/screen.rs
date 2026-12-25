@@ -97,6 +97,7 @@ fn settings_with(view: &View, screen: PagerScreen, cursor: usize) -> Screen {
         keep_radius,
         saved_streets,
         wifi,
+        bluetooth: false,
         form,
         cursor,
     }
@@ -126,6 +127,7 @@ fn own_settings_sized(
         keep_radius,
         saved_streets,
         wifi,
+        bluetooth: false,
         form: None,
         cursor,
     }
@@ -141,6 +143,7 @@ fn label(row: SettingsRow) -> &'static str {
         SettingsRow::KeepRadius => wording::KEEP_RADIUS_ROW,
         SettingsRow::SavedStreets => wording::SAVED_STREETS_ROW,
         SettingsRow::Wifi => wording::WIFI_ROW,
+        SettingsRow::Bluetooth => wording::BLUETOOTH_ROW,
         SettingsRow::Shared(row) => wording::row(row),
         SettingsRow::Licenses => wording::LICENSES_ROW,
     }
@@ -1266,7 +1269,7 @@ fn screen_shows_each_row_and_lock_when_settings_are_up() {
         "< 80 km (50 mi) >",
         "  100 MB",
         "< 100 MB >",
-        "1 of 17",
+        "1 of 18",
     ] {
         assert!(seen.contains(expected), "{expected} in {seen}");
     }
@@ -1305,6 +1308,7 @@ fn screen_shows_wifi_row_under_saved_streets_row_when_it_holds_each_value() {
             keep_radius,
             saved_streets,
             wifi,
+            bluetooth: false,
             form,
             cursor: 6,
         };
@@ -1318,12 +1322,30 @@ fn screen_shows_wifi_row_under_saved_streets_row_when_it_holds_each_value() {
 }
 
 #[test]
+fn screen_shows_bluetooth_row_under_wifi_row_when_it_holds_each_value() {
+    let view = view(&fleet_of(7, wartui_proto::bus::NodeBoard::Carrier14));
+    // On a capture's Settings and on Home's.
+    for screen in [settings(&view, 7), own_settings(PagerWifiMode::Off, 7)] {
+        for (on, value) in [(false, "off"), (true, "on")] {
+            let mut screen = screen.clone();
+            if let Screen::Settings { bluetooth, .. } = &mut screen {
+                *bluetooth = on;
+            }
+            let shown = texts(&drawn(screen, &view)).join("\n");
+            // Whole, so the label is not cut.
+            let expected = format!("Pager Wi-Fi\n  off\n>\nPager Bluetooth\n< {value} >");
+            assert!(shown.contains(&expected), "{shown}");
+        }
+    }
+}
+
+#[test]
 fn screen_keeps_cursor_row_on_screen_when_settings_scroll() {
     let view = view(&fleet_of(7, wartui_proto::bus::NodeBoard::Carrier14));
     let last = ROWS[ROWS.len() - 1];
     let frame = drawn(settings(&view, ROWS.len() - 1), &view);
     assert!(texts(&frame).contains(&label(last)), "{:?}", texts(&frame));
-    assert!(texts(&frame).contains(&"17 of 17"), "{:?}", texts(&frame));
+    assert!(texts(&frame).contains(&"18 of 18"), "{:?}", texts(&frame));
 }
 
 #[test]
@@ -2088,7 +2110,7 @@ fn screen_shows_only_own_rows_and_note_when_settings_open_from_home() {
         "  100 MB",
         wording::WIFI_ROW,
         "  off",
-        "1 of 8",
+        "1 of 9",
         wording::DEVICE_SETTINGS_ELSEWHERE,
         "up/down row  left/right change  A apply  B cancel",
     ] {
@@ -2104,9 +2126,12 @@ fn screen_shows_only_own_rows_and_note_when_settings_open_from_home() {
         _ => None,
     });
     assert_eq!(note, Some(screen::palette::HINT));
+    // The last own row is one past the seven that fit, so the first scrolls off.
+    assert!(!shown.contains(wording::BLUETOOTH_ROW), "{shown}");
     let last = UiState::at(own_settings(PagerWifiMode::SixGhzOnly, OWN_ROWS - 1));
     let last = texts(&screen::draw(&last, None, &fonts())).join("\n");
-    assert!(last.contains("Pager Wi-Fi\n< 6 GHz only >") && last.contains("7 of 8"), "{last}");
+    let rows = "Pager Wi-Fi\n  6 GHz only\n>\nPager Bluetooth\n< off >";
+    assert!(last.contains(rows) && last.contains("8 of 9"), "{last}");
 }
 
 #[test]
@@ -2115,12 +2140,12 @@ fn screen_shows_licenses_row_whole_with_its_hint_when_cursor_is_on_it() {
     let frame = screen::draw(&ui, None, &fonts());
     let shown = joined(&frame);
     assert!(shown.contains(&format!(">\n{}", wording::LICENSES_ROW)), "{shown}");
-    assert!(shown.contains("8 of 8") && shown.contains(wording::LICENSES_ROW_HINT), "{shown}");
-    // The rows scroll by one, and the note sits between the last row and the hint. Seven rows
+    assert!(shown.contains("9 of 9") && shown.contains(wording::LICENSES_ROW_HINT), "{shown}");
+    // The rows scroll by two, and the note sits between the last row and the hint. Seven rows
     // shown leave the note's box reaching a few pixels into the hint's leading, clear of its
     // glyphs.
-    assert!(!shown.contains(wording::SCREEN_ROW), "{shown}");
-    assert!(shown.contains(wording::TERRITORIES_ROW), "{shown}");
+    assert!(!shown.contains(wording::TERRITORIES_ROW), "{shown}");
+    assert!(shown.contains(&format!("\n{}\n", wording::STREETS_ROW)), "{shown}");
     let note = text_boxes(&frame, wording::DEVICE_SETTINGS_ELSEWHERE);
     let hint = text_boxes(&frame, wording::LICENSES_ROW_HINT);
     let ([(_, note_y, _, note_h, ..)], [(_, hint_y, ..)]) = (&note[..], &hint[..]) else {
@@ -2266,8 +2291,8 @@ fn screen_shows_saved_streets_row_under_keep_radius_row_when_it_holds_each_value
         let ui = UiState::at(own_settings_sized(size, PagerWifiMode::Off, 5));
         let shown = texts(&screen::draw(&ui, None, &fonts())).join("\n");
         let expected = format!("offline radius\n  80 km (50 mi)\n>\nsaved streets\n< {value} >");
-        assert!(shown.contains(&expected) && shown.contains("6 of 8"), "{shown}");
-        // The Pager's own rows fit without scrolling, with the note under them.
+        assert!(shown.contains(&expected) && shown.contains("6 of 9"), "{shown}");
+        // The rows down to `Pager Wi-Fi` fit without scrolling, with the note under them.
         assert!(shown.contains(wording::DEVICE_SETTINGS_ELSEWHERE), "{shown}");
         assert!(shown.contains(wording::SCREEN_ROW), "{shown}");
     }

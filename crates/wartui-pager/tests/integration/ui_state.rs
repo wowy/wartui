@@ -1658,7 +1658,7 @@ fn ui_state_keeps_settings_open_with_edits_when_engine_is_busy() {
     drop(rx);
     let mut ui = settings_open(&snapshot, &controls);
     // The screen, the territories, the streets and the map refresh, which are the Pager's own, then
-    // past `Pager Wi-Fi` to the channels, which go to the engine.
+    // past `Pager Bluetooth` to the channels, which go to the engine.
     let keys = [
         Buttons::RIGHT,
         Buttons::DOWN,
@@ -1667,6 +1667,7 @@ fn ui_state_keeps_settings_open_with_edits_when_engine_is_busy() {
         Buttons::RIGHT,
         Buttons::DOWN,
         Buttons::RIGHT,
+        Buttons::DOWN,
         Buttons::DOWN,
         Buttons::DOWN,
         Buttons::DOWN,
@@ -1882,6 +1883,49 @@ fn ui_state_saves_wifi_for_the_next_capture_when_settings_are_applied() {
     steer(&mut ui, Effect::Apply, &controls, &snapshot);
     assert_eq!(controls.settings().saved().pager.wifi, None);
     assert_eq!(ui.notice_in(Some(snapshot.now_ms)), SAVED);
+}
+
+/// The `Pager Bluetooth` row's value on the settings `ui` has up.
+fn bluetooth_row(ui: &UiState) -> bool {
+    let Screen::Settings { bluetooth, .. } = &ui.screen else { panic!("settings open") };
+    *bluetooth
+}
+
+#[test]
+fn ui_state_switches_bluetooth_row_when_left_or_right_is_pressed() {
+    let snapshot = unlocked();
+    let (controls, _rx) = controls(Settings::default());
+    let mut ui = settings_open(&snapshot, &controls);
+    assert!(!bluetooth_row(&ui), "absent is off");
+    press(&mut ui, &[Buttons::DOWN; 7], Some(&view(&snapshot)));
+    for (button, on) in [(Buttons::RIGHT, true), (Buttons::LEFT, false), (Buttons::LEFT, true)] {
+        assert_eq!(ui.on_button(button, Some(&view(&snapshot))), Effect::Redraw);
+        assert_eq!(bluetooth_row(&ui), on);
+    }
+    assert_eq!(wifi_row(&ui), PagerWifiMode::Off, "the Wi-Fi row stays");
+}
+
+#[test]
+fn ui_state_saves_bluetooth_for_the_next_capture_when_settings_are_applied() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let snapshot = unlocked();
+    let (controls, mut rx) = controls(kept_in(&dir, "wartui.toml"));
+    let mut ui = settings_open(&snapshot, &controls);
+    press(&mut ui, &[Buttons::DOWN; 7], Some(&view(&snapshot)));
+    press(&mut ui, &[Buttons::RIGHT], Some(&view(&snapshot)));
+    steer(&mut ui, Effect::Apply, &controls, &snapshot);
+
+    assert_eq!(controls.settings().saved().pager.bluetooth, Some(true));
+    assert!(sent(&mut rx).is_empty(), "nothing goes to the engine");
+    assert_eq!(ui.notice_in(Some(snapshot.now_ms)), SAVED);
+
+    // Opened again, the row holds what was saved, and off again the key drops out.
+    let mut ui = reopened(ui, &snapshot, &controls);
+    assert!(bluetooth_row(&ui));
+    press(&mut ui, &[Buttons::DOWN; 7], Some(&view(&snapshot)));
+    press(&mut ui, &[Buttons::LEFT], Some(&view(&snapshot)));
+    steer(&mut ui, Effect::Apply, &controls, &snapshot);
+    assert_eq!(controls.settings().saved().pager.bluetooth, None);
 }
 
 /// The `screen` row's value on the settings `ui` has up.
@@ -2139,6 +2183,7 @@ fn ui_state_says_not_saved_alone_when_capture_settings_store_fails_in_stack_word
         Buttons::DOWN,
         Buttons::DOWN,
         Buttons::DOWN,
+        Buttons::DOWN,
         Buttons::RIGHT,
     ];
     press(&mut ui, &keys, Some(&view(&snapshot)));
@@ -2162,6 +2207,7 @@ fn settings_rows_lists_only_pager_rows_and_licenses_when_no_device_is_connected(
         SettingsRow::KeepRadius,
         SettingsRow::SavedStreets,
         SettingsRow::Wifi,
+        SettingsRow::Bluetooth,
         SettingsRow::Licenses,
     ];
     assert_eq!(settings_rows(false), home);
@@ -2216,6 +2262,7 @@ fn own_open(saved: &Config, in_force: PagerScreen) -> UiState {
 fn steer_opens_own_rows_from_saved_and_in_force_when_home_settings_is_picked() {
     let mut saved = Config::default();
     saved.pager.wifi = Some(PagerWifiMode::SixGhzOnly);
+    saved.pager.bluetooth = Some(true);
     let ui = own_open(&saved, PagerScreen::AwakeFull);
     let wifi = PagerWifiMode::SixGhzOnly;
     let screen = PagerScreen::AwakeFull;
@@ -2229,6 +2276,7 @@ fn steer_opens_own_rows_from_saved_and_in_force_when_home_settings_is_picked() {
         keep_radius,
         saved_streets,
         wifi,
+        bluetooth: true,
         form: None,
         cursor: 0,
     };
@@ -2243,9 +2291,14 @@ fn ui_state_stops_cursor_at_licenses_row_when_settings_are_open_from_home() {
         assert_eq!(ui.on_button(Buttons::DOWN, None), Effect::Redraw);
     }
     assert_eq!(ui.on_button(Buttons::DOWN, None), Effect::None);
-    assert!(matches!(ui.screen, Screen::Settings { cursor: 7, .. }), "{:?}", ui.screen);
+    assert!(matches!(ui.screen, Screen::Settings { cursor: OWN_ROWS, .. }), "{:?}", ui.screen);
     assert_eq!(ui.on_button(Buttons::UP, None), Effect::Redraw);
-    assert!(matches!(ui.screen, Screen::Settings { cursor: 6, .. }), "{:?}", ui.screen);
+    let last = OWN_ROWS - 1;
+    assert!(
+        matches!(ui.screen, Screen::Settings { cursor, .. } if cursor == last),
+        "{:?}",
+        ui.screen
+    );
 }
 
 /// A licenses page of `n` one-line lines.
@@ -2405,6 +2458,11 @@ fn ui_state_steps_own_rows_when_left_or_right_is_pressed_from_home() {
     assert_eq!(wifi_row(&ui), PagerWifiMode::AllChannels);
     assert_eq!(ui.on_button(Buttons::LEFT, None), Effect::Redraw);
     assert_eq!(wifi_row(&ui), PagerWifiMode::Off);
+    ui.on_button(Buttons::DOWN, None);
+    assert_eq!(ui.on_button(Buttons::RIGHT, None), Effect::Redraw);
+    assert!(bluetooth_row(&ui));
+    assert_eq!(ui.on_button(Buttons::RIGHT, None), Effect::Redraw);
+    assert!(!bluetooth_row(&ui));
     assert_eq!(ui.pager_screen, PagerScreen::Normal, "nothing in force until A");
     assert!(ui.pager_territories, "nothing in force until A");
     assert!(ui.pager_streets, "nothing in force until A");
@@ -2432,6 +2490,8 @@ fn steer_saves_own_rows_and_goes_home_when_a_is_pressed_from_home() {
         Buttons::RIGHT,
         Buttons::DOWN,
         Buttons::LEFT,
+        Buttons::DOWN,
+        Buttons::RIGHT,
     ];
     press(&mut ui, &keys, None);
     assert_eq!(ui.on_button(Buttons::A, None), Effect::SaveOwnSettings);
@@ -2439,7 +2499,8 @@ fn steer_saves_own_rows_and_goes_home_when_a_is_pressed_from_home() {
 
     let text = std::fs::read_to_string(dir.path().join("wartui.toml")).expect("the file");
     let pager = "[pager]\nscreen = \"awake-dimmed\"\nterritories = false\nstreets = false\n\
-                 map-refresh = \"1hz\"\nkeep-radius = \"160km\"\nsaved-streets = \"200MB\"\nwifi = \"6ghz-only\"";
+                 map-refresh = \"1hz\"\nkeep-radius = \"160km\"\nsaved-streets = \"200MB\"\n\
+                 wifi = \"6ghz-only\"\nbluetooth = true\n";
     assert!(text.contains(pager), "{text}");
     assert_eq!(ui.pager_screen, PagerScreen::AwakeDimmed);
     assert!(!ui.pager_territories);
@@ -2462,6 +2523,7 @@ fn steer_saves_own_rows_and_goes_home_when_a_is_pressed_from_home() {
     assert_eq!(rows, (PagerScreen::AwakeDimmed, false, false, PagerWifiMode::SixGhzOnly));
     assert_eq!(map_refresh_row(&ui), PagerMapRefresh::One);
     assert_eq!(saved_streets_row(&ui), PagerSavedStreets::Mb200);
+    assert!(bluetooth_row(&ui));
     ui.on_button(Buttons::A, None);
     steer::save_own(&mut ui, &settings);
     assert_eq!(ui.notice_in(None), SAVED);

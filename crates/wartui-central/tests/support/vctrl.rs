@@ -113,6 +113,15 @@ struct Side {
     advertises_random: bool,
     data: Vec<u8>,
     scanning: bool,
+    /// The parameters of the last scan it was asked for, as HCI lays them out.
+    scan_parameters: Vec<u8>,
+    /// How many scans it was asked to start.
+    scans: usize,
+    /// Whether it refuses to start a scan.
+    refuses_scans: bool,
+    /// Whether it starts the next scan and holds its answer, and the opcode of the one it holds.
+    holds_scan: bool,
+    held_scan: Option<u16>,
     /// Whether it takes commands and data and answers none.
     silent: bool,
     /// The address kind and address it is connecting to.
@@ -139,6 +148,11 @@ pub fn pair() -> [Arc<Controller>; 2] {
             advertises_random: false,
             data: Vec::new(),
             scanning: false,
+            scan_parameters: Vec::new(),
+            scans: 0,
+            refuses_scans: false,
+            holds_scan: false,
+            held_scan: None,
             silent: false,
             connecting: None,
         };
@@ -241,6 +255,56 @@ impl Controller {
         self.air().sides[self.side].scanning
     }
 
+    /// Let this one hear an advertiser that is neither of the two, `address` in display order, and
+    /// say whether it scans.
+    pub fn hear(&self, kind: u8, address: [u8; 6], data: &[u8], rssi: i8) -> bool {
+        let air = self.air();
+        if !air.sides[self.side].scanning {
+            return false;
+        }
+        let mut event = vec![0x02, 1, 3, kind];
+        event.extend(address.iter().rev());
+        event.push(data.len() as u8);
+        event.extend(data);
+        event.extend(rssi.to_le_bytes());
+        air.event(self.side, 0x3E, &event);
+        true
+    }
+
+    /// The parameters of the last scan asked for: its type, interval, window, own address type and
+    /// filter policy, then whether it filters duplicates.
+    pub fn scan_parameters(&self) -> Vec<u8> {
+        self.air().sides[self.side].scan_parameters.clone()
+    }
+
+    /// How many scans this one was asked to start.
+    pub fn scans(&self) -> usize {
+        self.air().sides[self.side].scans
+    }
+
+    /// Refuse to start a scan, or stop refusing.
+    pub fn refuse_scans(&self, refuse: bool) {
+        self.air().sides[self.side].refuses_scans = refuse;
+    }
+
+    /// Start the next scan and hold the answer to it.
+    pub fn hold_scan(&self) {
+        self.air().sides[self.side].holds_scan = true;
+    }
+
+    /// Whether the answer to a scan's start is held.
+    pub fn holds_scan(&self) -> bool {
+        self.air().sides[self.side].held_scan.is_some()
+    }
+
+    /// Give the held answer.
+    pub fn release_scan(&self) {
+        let mut air = self.air();
+        if let Some(opcode) = air.sides[self.side].held_scan.take() {
+            air.complete(self.side, opcode, &[0]);
+        }
+    }
+
     /// How often a read of this one has been polled. The stack always has one waiting, and its
     /// runner goes first, so that is how often the stack's task has run.
     pub fn polls(&self) -> usize {
@@ -332,10 +396,10 @@ impl Air {
                 let (local, remote) = (LOCAL_HOST, p[2]);
                 if side == 0 { self.end_link(local, remote) } else { self.end_link(remote, local) }
             }
-            // Reset, the event masks, the host's buffers, the filter, scan response, scan
-            // parameters, and the resolving list, which is kept empty.
-            0x0C03 | 0x0C01 | 0x0C63 | 0x0C33 | 0x2001 | 0x2009 | 0x200B | 0x2010 | 0x2011
-            | 0x2027 | 0x2028 | 0x2029 | 0x202D | 0x202E | 0x204E => {
+            // Reset, the event masks, the host's buffers, the filter, scan response, and the
+            // resolving list, which is kept empty.
+            0x0C03 | 0x0C01 | 0x0C63 | 0x0C33 | 0x2001 | 0x2009 | 0x2010 | 0x2011 | 0x2027
+            | 0x2028 | 0x2029 | 0x202D | 0x202E | 0x204E => {
                 self.complete(side, opcode, &[0]);
             }
             // Read BD_ADDR.
@@ -371,10 +435,31 @@ impl Air {
                 self.complete(side, opcode, &[0]);
                 self.advertise();
             }
+            // LE Set Scan Parameters.
+            0x200B => {
+                let scanning = self.sides[side].scanning;
+                if !scanning {
+                    self.sides[side].scan_parameters = p.to_vec();
+                }
+                self.complete(side, opcode, &[if scanning { DISALLOWED } else { 0 }]);
+            }
             // LE Set Scan Enable.
             0x200C => {
-                self.sides[side].scanning = p[0] == 1;
-                self.complete(side, opcode, &[0]);
+                let starts = p[0] == 1;
+                let scanner = &mut self.sides[side];
+                if starts {
+                    scanner.scans += 1;
+                    scanner.scan_parameters.push(p[1]);
+                    if scanner.refuses_scans {
+                        return self.complete(side, opcode, &[DISALLOWED]);
+                    }
+                }
+                scanner.scanning = starts;
+                if starts && std::mem::take(&mut scanner.holds_scan) {
+                    scanner.held_scan = Some(opcode);
+                } else {
+                    self.complete(side, opcode, &[0]);
+                }
                 self.advertise();
             }
             // LE Create Connection.

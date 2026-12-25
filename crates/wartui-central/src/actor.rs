@@ -17,17 +17,18 @@ use bt_hci::param::LeAdvReportsIter;
 use bt_hci_transport::{PacketToController, PacketToHost, ReadHciError, Transport as Hci};
 use embassy_time::Duration as Ticks;
 use embedded_io::ErrorType;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::time::Instant;
 use trouble_host::connection::{ConnectConfig, RequestedConnParams, ScanConfig};
 use trouble_host::gatt::GattClient;
-use trouble_host::prelude::{Central, DefaultPacketPool, EventHandler, Scanner};
-use trouble_host::scan::ScanSession;
+use trouble_host::prelude::{Central, DefaultPacketPool, EventHandler};
 use trouble_host::{Address, BleHostError, Error, HostResources, IoCapabilities, Stack};
 use wartui_bridge::pipe::{Connected, RadioError, Sighting};
 use wartui_proto::mac::Mac;
 
 use crate::link::{self, Facts};
 use crate::radio::{Command, PairError, Reply, Seat, Shared};
+use crate::scan::{For, Scan};
 use crate::{BondStore, advert, error};
 
 /// Bluetooth commands in flight at once.
@@ -44,6 +45,12 @@ pub(crate) type Client<'a, T> = GattClient<'a, Controller<T>, Pool, 4>;
 
 /// Listening without a gap, at the pace the scan was benched.
 const SCAN_WINDOW: Ticks = Ticks::from_millis(60);
+/// What a [`Listening`](crate::Listening) scans while a link is up: half of the time, in pieces the
+/// link's connection events fit between.
+const LISTEN_WINDOW: Ticks = Ticks::from_millis(30);
+const LISTEN_INTERVAL: Ticks = Ticks::from_millis(60);
+/// How long a listener waits after a scan that did not start.
+const LISTEN_AGAIN: Duration = Duration::from_secs(5);
 /// How long a device that vanished holds the link. The C6 asks for the same.
 const SUPERVISION_TIMEOUT: Ticks = Ticks::from_secs(4);
 /// The link's parameters. TrouBLE's own are an 80 ms interval, which holds the stream to a third
@@ -65,7 +72,7 @@ const CANCEL_AGAIN: Duration = Duration::from_millis(20);
 
 /// How long the controller may take to start a scan, and to stop one. The driver allows a start
 /// 5 s, and one may have the scan before it to stop first.
-const SCAN_WITHIN: Duration = Duration::from_secs(2);
+pub(crate) const SCAN_WITHIN: Duration = Duration::from_secs(2);
 /// How long a link's encryption or pairing is seen through once its caller gave it up. Past the
 /// supervision timeout, so the link of a device that went away has ended by itself.
 const SEE_THROUGH_WITHIN: Duration = Duration::from_secs(5);
@@ -175,7 +182,8 @@ async fn host<T: Transport>(
         bonds,
         commands,
         parked: VecDeque::new(),
-        scan: None,
+        scan: Scan::new(&stack),
+        listener: Wanted { held: shared.wanted(), after: None, failing: false },
     };
     tokio::select! {
         biased;
@@ -184,11 +192,15 @@ async fn host<T: Transport>(
     }
 }
 
-/// Hands each advertising report to the scan under way.
+/// Hands each advertising report to whoever the scan under way is for.
 struct Reports(Arc<Shared>);
 
 impl EventHandler for Reports {
     fn on_adv_reports(&self, reports: LeAdvReportsIter<'_>) {
+        if let Some(hear) = self.0.listener() {
+            reports.flatten().filter_map(|report| advert::advert(&report)).for_each(|a| hear(a));
+            return;
+        }
         for report in reports.flatten() {
             if let Some((peer, sighting)) =
                 advert::sighting(report.addr_kind, &report.addr, report.data)
@@ -199,12 +211,6 @@ impl EventHandler for Reports {
     }
 }
 
-struct Scan<'a> {
-    session: ScanSession<'a, false>,
-    /// Tells when the driver let go of the stream.
-    sightings: mpsc::Sender<Sighting>,
-}
-
 pub(crate) struct Actor<'a, 'r, T: Transport> {
     stack: &'a Host<'r, T>,
     central: Central<'a, Controller<T>, Pool>,
@@ -213,7 +219,18 @@ pub(crate) struct Actor<'a, 'r, T: Transport> {
     commands: mpsc::UnboundedReceiver<Command>,
     /// What waits for the connection being made, or for the link that is closing.
     parked: VecDeque<Command>,
-    scan: Option<Scan<'a>>,
+    scan: Scan<'a, 'r, T>,
+    listener: Wanted,
+}
+
+/// What a listener's scan goes by.
+struct Wanted {
+    /// Whether a [`Listening`](crate::Listening) is held.
+    held: watch::Receiver<bool>,
+    /// When a scan may be tried again, after one that did not start.
+    after: Option<Instant>,
+    /// Whether the last one did not start, which is logged once.
+    failing: bool,
 }
 
 /// What only an idle radio does.
@@ -246,7 +263,7 @@ fn busy() -> RadioError {
     error::other("the Bluetooth radio is busy with another link")
 }
 
-impl<'a, T: Transport> Actor<'a, '_, T> {
+impl<'a, 'r, T: Transport> Actor<'a, 'r, T> {
     async fn serve(&mut self) {
         loop {
             let stopping = match self.attend(None).await {
@@ -276,19 +293,11 @@ impl<'a, T: Transport> Actor<'a, '_, T> {
             let command = match parked {
                 Some(command) => Some(command),
                 None => {
-                    let let_go = async {
-                        match &self.scan {
-                            Some(scan) => scan.sightings.closed().await,
-                            None => std::future::pending().await,
-                        }
-                    };
+                    let tending = tend(&mut self.scan, &self.shared, &mut self.listener, closing);
                     tokio::select! {
                         biased;
                         command = self.commands.recv() => command,
-                        () = let_go => {
-                            self.end_scan().await;
-                            continue;
-                        }
+                        never = tending => match never {},
                     }
                 }
             };
@@ -296,7 +305,9 @@ impl<'a, T: Transport> Actor<'a, '_, T> {
                 None | Some(Command::Stop) => return Next::Stop,
                 Some(Command::Scan { sightings, reply }) => self.start_scan(sightings, reply).await,
                 Some(Command::StopScan { done }) => {
-                    self.end_scan().await;
+                    if matches!(self.scan.is_for(), Some(For::Driver(_))) {
+                        self.end_scan().await;
+                    }
                     let _ = done.send(());
                 }
                 Some(Command::Abandon { peer, done }) => {
@@ -326,38 +337,19 @@ impl<'a, T: Transport> Actor<'a, '_, T> {
         self.end_scan().await;
         // Before the scan starts, so its first report has somewhere to go.
         self.shared.begin_scan(sightings.clone());
-        let config = ScanConfig {
-            active: false,
-            interval: SCAN_WINDOW,
-            window: SCAN_WINDOW,
-            ..ScanConfig::default()
-        };
-        let mut scanner = Scanner::new(&mut self.central);
-        let started = tokio::time::timeout(SCAN_WITHIN, scanner.scan(&config)).await;
-        let started = started
-            .map_err(|_| error::other("the Bluetooth adapter did not answer"))
-            .and_then(|started| started.map_err(|error| error::radio(&error)));
-        let answer = match started {
-            Ok(session) => {
-                self.scan = Some(Scan { session, sightings });
-                Ok(())
-            }
-            Err(error) => {
-                self.shared.end_scan();
-                Err(error)
-            }
-        };
-        let _ = reply.send(answer);
+        let started = self.scan.start(For::Driver(sightings), SCAN_WINDOW, SCAN_WINDOW).await;
+        if started.is_err() {
+            self.shared.end_scan();
+        }
+        let _ = reply.send(started);
     }
 
-    /// End the stream, then wait for the controller to stop: it refuses a connect while it scans.
+    /// End the scan under way, whoever it is for: the stream first, then the controller's, which
+    /// refuses a connect while it scans.
     async fn end_scan(&mut self) {
         self.shared.end_scan();
-        if let Some(scan) = self.scan.take()
-            && tokio::time::timeout(SCAN_WITHIN, scan.session.stop()).await.is_err()
-        {
-            tracing::warn!("the Bluetooth adapter did not stop its scan in time");
-        }
+        self.shared.listens(false);
+        self.scan.stop().await;
     }
 
     /// Connect to `peer`, hand the link over and hold it until it ends. Whether the radio is
@@ -405,11 +397,17 @@ impl<'a, T: Transport> Actor<'a, '_, T> {
         let _ = reply.send(Ok(Connected { connection: Box::new(link), made: true }));
         let closing = Cell::new(false);
         let stack = self.stack;
-        held.serve(stack, &connection, client, bonded, &closing, async {
-            // Returns only to stop: a connect is parked or refused while the link is up.
-            while !matches!(self.attend(Some(&closing)).await, Next::Stop) {}
-        })
-        .await
+        let stopping = held
+            .serve(stack, &connection, client, bonded, &closing, async {
+                // Returns only to stop: a connect is parked or refused while the link is up.
+                while !matches!(self.attend(Some(&closing)).await, Next::Stop) {}
+            })
+            .await;
+        // A listener's scan goes with the link. The driver's own goes on.
+        if matches!(self.scan.is_for(), Some(For::Listener)) {
+            self.end_scan().await;
+        }
+        stopping
     }
 
     /// Pair with `peer` and keep the bond. Whether the radio is stopping.
@@ -516,6 +514,76 @@ impl<'a, T: Transport> Actor<'a, '_, T> {
             link::hang_up(&connection, &mut Facts::default()).await;
         }
         Err(unmade)
+    }
+}
+
+/// Look after the scan under way while nothing is asked: end the driver's once it let go of the
+/// stream, and while a link is up and not `closing`, run one for a listener that wants it.
+///
+/// It may be dropped at any point and called again. What it had begun is in `scan`.
+async fn tend<T: Transport>(
+    scan: &mut Scan<'_, '_, T>,
+    shared: &Shared,
+    listener: &mut Wanted,
+    closing: Option<&Cell<bool>>,
+) -> Infallible {
+    loop {
+        // A stop whose caller was dropped.
+        if scan.is_stopping() {
+            scan.stop().await;
+        }
+        match scan.is_for() {
+            Some(For::Driver(sightings)) => {
+                sightings.closed().await;
+                shared.end_scan();
+                scan.stop().await;
+            }
+            Some(For::Listener) => match scan.started().await {
+                Ok(()) => {
+                    listener.failing = false;
+                    shared.listens(true);
+                    listener.until(false).await;
+                    shared.listens(false);
+                    scan.stop().await;
+                }
+                Err(error) => listener.put_off(&error),
+            },
+            None => {
+                listener.until(true).await;
+                if let Some(after) = listener.after {
+                    tokio::time::sleep_until(after).await;
+                    listener.after = None;
+                    // It may have been let go of meanwhile.
+                    continue;
+                }
+                if closing.is_none_or(Cell::get) {
+                    std::future::pending::<()>().await;
+                }
+                let started = scan.start(For::Listener, LISTEN_INTERVAL, LISTEN_WINDOW).await;
+                if let Err(error) = started {
+                    listener.put_off(&error);
+                }
+            }
+        }
+    }
+}
+
+impl Wanted {
+    /// Wait until a listener is `held` or not.
+    async fn until(&mut self, held: bool) {
+        if self.held.wait_for(|&now| now == held).await.is_err() {
+            // `Shared` tells it, and the thread holds that for as long as it runs.
+            std::future::pending::<()>().await;
+        }
+    }
+
+    /// A scan did not start for `error`, so the next is tried after a pause.
+    fn put_off(&mut self, error: &RadioError) {
+        if !self.failing {
+            tracing::warn!(%error, "the Bluetooth adapter did not start a scan beside the link");
+        }
+        self.failing = true;
+        self.after = Some(Instant::now() + LISTEN_AGAIN);
     }
 }
 

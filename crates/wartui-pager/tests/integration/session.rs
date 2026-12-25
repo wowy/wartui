@@ -19,7 +19,7 @@ use wartui_core::source::SightingFeed;
 use wartui_core::space::RESERVE;
 use wartui_core::store::open_readonly;
 use wartui_pager::capture;
-use wartui_pager::source::{Bands, PAGER_WIFI, PagerWifi};
+use wartui_pager::source::{Bands, PAGER_BLUETOOTH, PAGER_WIFI, PagerBluetooth, PagerWifi};
 use wartui_pager::steer::steer;
 use wartui_pager::ui::{Effect, MENU_SETTINGS, OWN_ROWS, Screen, UiState};
 use wartui_proto::fleet::ScanMode;
@@ -274,6 +274,24 @@ fn session_config_carries_sources_when_given() {
     let ids: Vec<_> = planned.config.sources.iter().map(SightingFeed::id).collect();
     assert_eq!(ids, [PAGER_WIFI]);
     assert_eq!(planned.config.bluetooth_source, None, "6 GHz takes no Bluetooth");
+}
+
+#[test]
+fn session_config_names_the_bluetooth_source_when_the_capture_scans_bluetooth() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let now = date(2026, 12, 5).at(9, 20, 0, 0);
+    for (bluetooth, named) in [(true, Some(PAGER_BLUETOOTH)), (false, None)] {
+        let sources = vec![
+            SightingFeed::new(PagerWifi::info(Bands::All)),
+            SightingFeed::new(PagerBluetooth::info("blue5")),
+        ];
+        let saved = Config::default();
+        let planned =
+            capture::session_config(dir.path(), now, &saved, false, bluetooth, None, sources)
+                .expect("planned");
+        assert_eq!(planned.config.bluetooth_source, named, "{bluetooth}");
+        assert_eq!(planned.config.sources.len(), 2);
+    }
 }
 
 #[tokio::test(start_paused = true)]

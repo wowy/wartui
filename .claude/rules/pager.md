@@ -8,7 +8,7 @@ paths:
 # The Pager
 
 The WiFi Pineapple Pager's commands, and the invariants of what a capture borrows from it and of
-its Wi-Fi source. Each is enforced in one place and explained there at length. The claim is here so
+its own sources. Each is enforced in one place and explained there at length. The claim is here so
 an edit stops; follow the pointer before changing the rule.
 
 ## Commands
@@ -59,3 +59,12 @@ cargo-about 0.9.3 (`cargo install --locked --features cli cargo-about@0.9.3`).
   `wlan0mon` keeps its bands. The Wi-Fi source itself only reads, `pineapd`'s recon with `GET`
   requests on the daemon's socket and `iw`'s radios, so in all channels the Pager is unchanged.
   → `crates/wartui-pager/src/pineapd.rs`, `survey`; `src/source.rs` `//!`
+- **The Bluetooth source borrows nothing of its own, and is off by default.** Over USB it only sends
+  `GET`s to the daemon that serves `blue5`'s results, and never touches `blue5`, btusb or uci. Over
+  Bluetooth it listens on the adapter the capture borrowed, so every stop drops it before the
+  adapter goes back. → `crates/wartui-pager/src/source/bluetooth.rs` `//!`, `src/source/blue5.rs`
+  `//!`
+- **Listening beside the link never costs the link a connect.** The controller refuses a connect
+  while it scans, so the listener's scan is seen to its end before the next one, a start or a stop
+  is never dropped halfway, and what is called with each advertisement never waits.
+  → `crates/wartui-central/src/scan.rs` `//!`, `src/lib.rs` § "Listening beside the link"

@@ -17,7 +17,7 @@ use wartui_bridge::pipe::{
 use wartui_proto::mac::Mac;
 
 use crate::actor::{self, Transport};
-use crate::{BondStore, advert, error};
+use crate::{Advert, BondStore, advert, error};
 
 /// The devices one scan keeps. Any advertiser can claim to be one, so past it a new one is
 /// ignored.
@@ -83,6 +83,80 @@ pub(crate) struct Shared {
     /// Why the radio serves no more. Set once.
     over: OnceLock<RadioError>,
     heard: Mutex<Heard>,
+    ears: Mutex<Ears>,
+    /// Whether [`Ears`] hold a listener, for the thread to wait on.
+    wanted: watch::Sender<bool>,
+}
+
+/// What a [`Listening`] gave to be called with.
+type Hear = Arc<dyn Fn(Advert) + Send + Sync>;
+
+/// Who listens beside the link.
+#[derive(Default)]
+struct Ears {
+    listener: Option<Listener>,
+    /// Whether the controller scans for one.
+    listens: bool,
+    /// How many there have been, which numbers them.
+    held: u64,
+}
+
+struct Listener {
+    number: u64,
+    hear: Hear,
+    state: watch::Sender<ListenState>,
+}
+
+impl fmt::Debug for Ears {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Ears")
+            .field("listener", &self.listener.is_some())
+            .field("listens", &self.listens)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Ears {
+    const fn state(&self) -> ListenState {
+        if self.listens { ListenState::Running } else { ListenState::Waiting }
+    }
+}
+
+/// Whether a [`Listening`] is hearing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListenState {
+    /// No link is up, the driver searches, or the adapter did not start the scan.
+    Waiting,
+    /// The adapter scans for it.
+    Running,
+}
+
+/// A [`CentralRadio::listen`] under way. Dropping it ends it, without waiting for the adapter to
+/// stop. A call that is under way as it drops still finishes.
+#[derive(Debug)]
+pub struct Listening {
+    number: u64,
+    shared: Arc<Shared>,
+    state: watch::Receiver<ListenState>,
+}
+
+impl Listening {
+    /// Whether it is hearing, now and at each change. It closes once it never will again: the
+    /// radio is over, or another [`CentralRadio::listen`] took its place.
+    #[must_use]
+    pub fn watch(&self) -> watch::Receiver<ListenState> {
+        self.state.clone()
+    }
+}
+
+impl Drop for Listening {
+    fn drop(&mut self) {
+        let mut ears = self.shared.ears();
+        if ears.listener.as_ref().is_some_and(|listener| listener.number == self.number) {
+            ears.listener = None;
+            self.shared.wanted.send_replace(false);
+        }
+    }
 }
 
 /// The scan's hearing.
@@ -100,6 +174,49 @@ impl Shared {
     pub fn end(&self, error: RadioError) {
         let _ = self.over.set(error);
         self.end_scan();
+        self.ears().listener = None;
+    }
+
+    /// Call `hear` with each advertisement the listener's scan hears, in place of any before it.
+    fn listen(self: &Arc<Self>, hear: Hear) -> Listening {
+        let mut ears = self.ears();
+        ears.held += 1;
+        let number = ears.held;
+        let (state, watched) = watch::channel(ears.state());
+        // Read under the lock `end` takes after it sets it, so none is left behind by either.
+        if self.over.get().is_none() {
+            ears.listener = Some(Listener { number, hear, state });
+            self.wanted.send_replace(true);
+        }
+        Listening { number, shared: Arc::clone(self), state: watched }
+    }
+
+    /// Whether a listener is held, now and at each change.
+    pub fn wanted(&self) -> watch::Receiver<bool> {
+        self.wanted.subscribe()
+    }
+
+    /// Whether the controller scans for a listener.
+    pub fn listens(&self, listens: bool) {
+        let mut ears = self.ears();
+        ears.listens = listens;
+        let now = ears.state();
+        if let Some(listener) = &ears.listener {
+            listener.state.send_if_modified(|state| std::mem::replace(state, now) != now);
+        }
+    }
+
+    /// What to call with an advertisement, while the controller scans for a listener. The lock is
+    /// not held across the call.
+    pub fn listener(&self) -> Option<Hear> {
+        let ears = self.ears();
+        let listener = ears.listener.as_ref().filter(|_| ears.listens)?;
+        Some(Arc::clone(&listener.hear))
+    }
+
+    fn ears(&self) -> MutexGuard<'_, Ears> {
+        // As with `heard`.
+        self.ears.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Why a call went unanswered.
@@ -208,6 +325,16 @@ impl CentralRadio {
         let (reply, answer) = oneshot::channel();
         self.send(Command::Pair { peer, reply });
         answer.await.unwrap_or_else(|_| Err(self.shared.ended().into()))
+    }
+
+    /// Call `hear` with each advertisement the adapter hears while a link is up, until what is
+    /// returned is dropped. The scan is passive and comes after everything the driver asks for
+    /// (the [crate docs](crate)). A second listener takes the first one's place.
+    ///
+    /// `hear` is called from within the stack's receive loop, so it must never wait.
+    #[must_use = "it listens until it is dropped"]
+    pub fn listen(&self, hear: impl Fn(Advert) + Send + Sync + 'static) -> Listening {
+        self.shared.listen(Arc::new(hear))
     }
 
     /// Close any link, end the thread, and wait until it has dropped the transport. Every later

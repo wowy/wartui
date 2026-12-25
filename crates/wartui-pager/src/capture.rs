@@ -63,6 +63,7 @@ use wartui_app::view::CaptureStats;
 use wartui_bridge::{BridgeInfo, LinkHandle};
 use wartui_core::engine::StopReason;
 use wartui_core::gps::Gps;
+use wartui_core::record::SourceRadio;
 use wartui_core::source::SightingFeed;
 use wartui_core::store::StoreConfig;
 use wartui_core::ubx;
@@ -202,8 +203,9 @@ pub struct Summary {
 /// A capture named for `now` in `dir`, created first, from the saved settings `saved`, scanning
 /// Bluetooth beside Wi-Fi when `bluetooth`. `fallback` is the receiver that places rows until the
 /// device's holds a fix. `sources` are the Pager's own radios the capture takes sightings from
-/// beside the nodes (`crate::source`). `sim` is the simulator's capture: test data, over no link,
-/// whose device has no receiver to wait for.
+/// beside the nodes (`crate::source`). One whose radio is Bluetooth has the capture's Bluetooth in
+/// the nodes' place, for a capture that scans it. `sim` is the simulator's capture: test data, over
+/// no link, whose device has no receiver to wait for.
 ///
 /// # Errors
 /// When `dir` cannot be created: the operator's line, the error logged.
@@ -223,6 +225,9 @@ pub fn session_config(
     let path = dir.join(wartui_app::capture::dated_path(now));
     let bridge = Some(Gps::bridged(GPS_MAX_AGE));
     let positions = Sources { bridge, fallback, ..Sources::default() };
+    let hears_bluetooth =
+        |source: &&SightingFeed| bluetooth && source.info().radio == SourceRadio::Bluetooth;
+    let bluetooth_source = sources.iter().find(hears_bluetooth).map(SightingFeed::id);
     let config = SessionConfig {
         store: StoreConfig::new(&path),
         space: Box::new(DiskSpace::holding(&path)),
@@ -246,7 +251,7 @@ pub fn session_config(
             release_tag: option_env!("WARTUI_RELEASE_TAG").map(str::to_owned),
         }),
         sources,
-        bluetooth_source: None,
+        bluetooth_source,
     };
     Ok(Planned { config, path })
 }

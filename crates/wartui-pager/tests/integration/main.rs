@@ -6,6 +6,7 @@ mod common;
 
 mod adapter;
 mod awake;
+mod bluetooth;
 mod captures;
 mod device;
 mod keep;

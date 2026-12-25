@@ -1,8 +1,8 @@
 //! The settings an operator wants to stop typing every run, and the rules any stored copy follows.
 //!
 //! [`Config`] is everything the settings hold: the excluded SSIDs, the `[device]` remembered and
-//! the link that reaches it, the `[gps]` rate and wait, the `[pager]` app's screen and 6 GHz
-//! source, and the `[api-keys]`. Every table denies unknown fields, so a typo is caught rather than
+//! the link that reaches it, the `[gps]` rate and wait, the `[pager]` app's screen and
+//! sources, and the `[api-keys]`. Every table denies unknown fields, so a typo is caught rather than
 //! silently ignored.
 //!
 //! **The operator's own decision**, so a mistake is refused rather than absorbed: [`parse`]
@@ -160,9 +160,9 @@ impl Gps {
 /// The `[pager]` table: what `wartui-pager` does on the WiFi Pineapple Pager, and nothing any other
 /// front end reads. `screen` absent means [`PagerScreen::Normal`], `territories` and `streets`
 /// absent mean on, `map-refresh` absent means [`PagerMapRefresh::Four`], `keep-radius` absent means
-/// [`PagerKeepRadius::Small`], `saved-streets` absent means [`PagerSavedStreets::Mb100`], and
-/// `wifi` absent means [`PagerWifiMode::Off`]. It sits in the one schema so the terminal reads a
-/// file the Pager wrote, and a save from any front end keeps it.
+/// [`PagerKeepRadius::Small`], `saved-streets` absent means [`PagerSavedStreets::Mb100`], `wifi`
+/// absent means [`PagerWifiMode::Off`], and `bluetooth` absent means off. It sits in the one schema
+/// so the terminal reads a file the Pager wrote, and a save from any front end keeps it.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Pager {
@@ -186,6 +186,10 @@ pub struct Pager {
     /// What a capture takes from the Pager's own Wi-Fi radio, from its next start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wifi: Option<PagerWifiMode>,
+    /// Whether the Pager's own Bluetooth takes a WiFi + BT capture's Bluetooth from the nodes, from
+    /// its next start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bluetooth: Option<bool>,
 }
 
 impl Pager {
@@ -231,6 +235,13 @@ impl Pager {
         self.wifi.unwrap_or_default()
     }
 
+    /// Whether the Pager's own Bluetooth takes a WiFi + BT capture's Bluetooth: absent means the
+    /// nodes keep it.
+    #[must_use]
+    pub fn bluetooth(&self) -> bool {
+        self.bluetooth.unwrap_or(false)
+    }
+
     /// Whether no key is set, so [`serialize`] writes no `[pager]` table at all.
     fn is_empty(&self) -> bool {
         self.screen.is_none()
@@ -240,6 +251,7 @@ impl Pager {
             && self.keep_radius.is_none()
             && self.saved_streets.is_none()
             && self.wifi.is_none()
+            && self.bluetooth.is_none()
     }
 }
 

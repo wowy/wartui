@@ -404,7 +404,7 @@ fn lists_6ghz_finds_channel_when_iw_lists_one_enabled() {
 
 /// What the fake daemon answers each path with, and what it was asked.
 #[derive(Default)]
-struct Answers {
+pub struct Answers {
     /// Not answering at all.
     down: bool,
     bodies: HashMap<String, Value>,
@@ -413,18 +413,18 @@ struct Answers {
 
 /// The fake daemon, shared with the test.
 #[derive(Clone, Default)]
-struct FakeDaemon(Rc<RefCell<Answers>>);
+pub struct FakeDaemon(Rc<RefCell<Answers>>);
 
 impl FakeDaemon {
-    fn answer(&self, path: &str, body: Value) {
+    pub fn answer(&self, path: &str, body: Value) {
         self.0.borrow_mut().bodies.insert(path.to_owned(), body);
     }
 
-    fn down(&self, down: bool) {
+    pub fn down(&self, down: bool) {
         self.0.borrow_mut().down = down;
     }
 
-    fn asked(&self) -> usize {
+    pub fn asked(&self) -> usize {
         self.0.borrow().asked.len()
     }
 }

@@ -108,15 +108,15 @@
 //!
 //! On Settings, up and down move between rows and left and right step the row, as
 //! `wartui_app::settings::form::Form::step` does. The first [`OWN_ROWS`] rows, `screen`,
-//! `territories`, `streets`, `map refresh`, `offline radius`, `saved streets` and `Pager Wi-Fi`,
-//! are the Pager's alone and so are no rows of the shared form: the screen holds their edited
-//! values. [`UiState::pager_screen`], [`UiState::pager_territories`], [`UiState::pager_streets`],
-//! [`UiState::pager_map_refresh`], [`UiState::pager_keep_radius`] and
+//! `territories`, `streets`, `map refresh`, `offline radius`, `saved streets`, `Pager Wi-Fi` and
+//! `Pager Bluetooth`, are the Pager's alone and so are no rows of the shared form: the screen holds
+//! their edited values. [`UiState::pager_screen`], [`UiState::pager_territories`],
+//! [`UiState::pager_streets`], [`UiState::pager_map_refresh`], [`UiState::pager_keep_radius`] and
 //! [`UiState::pager_saved_streets`] hold the ones in force, which `crate::steer` moves once an
 //! apply goes through; a Map reads `territories` as it opens, the loop follows `streets` and
 //! `saved streets` at once and paces a Map's redraws by `map refresh` (`crate::pace`), and the
-//! next keep for offline reads `offline radius`. `Pager Wi-Fi` is in force from the next capture's
-//! start, which reads it from the saved settings.
+//! next keep for offline reads `offline radius`. `Pager Wi-Fi` and `Pager Bluetooth` are in force
+//! from the next capture's start, which reads them from the saved settings.
 //!
 //! **A notice too long for Home's lines opens as a page of its own** ([`Screen::HomeNotice`]), so
 //! its remedy is read rather than cut with `...`. Home holds 7 items over Bluetooth, which leave a
@@ -131,7 +131,8 @@
 //! needs a connected device, then a last row, "Open-source licenses", which a capture's Settings
 //! lacks. Both screens step a row with the same code. A from Home asks the loop to save the Pager's
 //! own rows ([`Effect::SaveOwnSettings`]): with no device to tell, `crate::steer::save_own` saves
-//! them and puts all but `Pager Wi-Fi` in force, by the rules an apply follows.
+//! them and puts all but `Pager Wi-Fi` and `Pager Bluetooth` in force, by the rules an apply
+//! follows.
 //!
 //! **A on the licenses row asks the loop to read the payload's licenses file**
 //! ([`Effect::OpenLicenses`]) and leaves Settings up. The loop reads it at once and hands the page
@@ -324,6 +325,9 @@ pub enum Screen {
         keep_radius: PagerKeepRadius,
         /// The `Pager Wi-Fi` row: what the next capture takes from the Pager's own Wi-Fi radio.
         wifi: PagerWifiMode,
+        /// The `Pager Bluetooth` row: whether the Pager's own Bluetooth takes the next WiFi + BT
+        /// capture's Bluetooth.
+        bluetooth: bool,
         /// The rows every front end has, or `None` when opened from Home: then only the Pager's own
         /// rows show, since the rest need a connected device.
         form: Option<Box<Form>>,
@@ -857,6 +861,8 @@ pub enum SettingsRow {
     SavedStreets,
     /// What the next capture takes from the Pager's own Wi-Fi radio, which no other front end has.
     Wifi,
+    /// Whether the Pager's own Bluetooth takes a WiFi + BT capture's Bluetooth: `Pager Bluetooth`.
+    Bluetooth,
     /// A row of the form every front end shares.
     Shared(Row),
     /// Opens the open-source licenses: on Home's Settings alone, and it holds no value.
@@ -865,7 +871,7 @@ pub enum SettingsRow {
 
 /// The settings screen's rows, in order: the Pager's own first. The API keys and the excluded
 /// SSIDs are not shown: the form carries them through from its seed.
-pub const ROWS: [SettingsRow; 17] = [
+pub const ROWS: [SettingsRow; 18] = [
     SettingsRow::Screen,
     SettingsRow::Territories,
     SettingsRow::Streets,
@@ -873,6 +879,7 @@ pub const ROWS: [SettingsRow; 17] = [
     SettingsRow::KeepRadius,
     SettingsRow::SavedStreets,
     SettingsRow::Wifi,
+    SettingsRow::Bluetooth,
     SettingsRow::Shared(Row::Pool),
     SettingsRow::Shared(Row::Planner),
     SettingsRow::Shared(Row::SparseNodes),
@@ -886,7 +893,7 @@ pub const ROWS: [SettingsRow; 17] = [
 ];
 
 /// How many of [`ROWS`] are the Pager's own, the first ones: the rows Home's Settings changes.
-pub const OWN_ROWS: usize = 7;
+pub const OWN_ROWS: usize = 8;
 
 /// Home's Settings' rows: the Pager's own, then the licenses.
 pub const HOME_ROWS: [SettingsRow; OWN_ROWS + 1] = [
@@ -897,6 +904,7 @@ pub const HOME_ROWS: [SettingsRow; OWN_ROWS + 1] = [
     SettingsRow::KeepRadius,
     SettingsRow::SavedStreets,
     SettingsRow::Wifi,
+    SettingsRow::Bluetooth,
     SettingsRow::Licenses,
 ];
 
@@ -1714,6 +1722,7 @@ impl UiState {
                     saved_streets,
                     keep_radius,
                     wifi,
+                    bluetooth,
                     form,
                     cursor,
                 },
@@ -1747,6 +1756,10 @@ impl UiState {
                     }
                     Some(SettingsRow::Wifi) => {
                         *wifi = wifi.step(next);
+                        return Effect::Redraw;
+                    }
+                    Some(SettingsRow::Bluetooth) => {
+                        *bluetooth = !*bluetooth;
                         return Effect::Redraw;
                     }
                     Some(SettingsRow::Licenses) | None => return Effect::None,
