@@ -1883,14 +1883,21 @@ seconds after it starts, which cures most deaf nodes. The run's power-cycle cove
 A node still deaf after that stays so until it restarts. A run judges each node's channels from the
 counts it reports, and a node's block reads `deaf on 48` once one is judged deaf.
 
-| A channel is judged once it has | Deaf when its weakest frame is            |
-|---------------------------------|-------------------------------------------|
-| 1,000 dwells and 50 frames      | −85 dBm or stronger on 5 GHz, −91 on 2.4  |
-| 2,000 dwells and 5 frames       | −85 dBm or stronger on 5 GHz, −91 on 2.4  |
+A channel's dwells and frames count only while the device moves: 50 m or more within a minute, or
+further when the positions are less exact. One stray fix does not count as moving. A parked node
+hears the same few networks over and over, so strong frames alone say nothing about it. A weak frame
+shows the node hears, so the weakest frame always counts. Nothing is judged while the device is
+parked, with no GPS fix, or on `--lat`/`--lon`.
+
+| A channel is judged once it has, while moving | Deaf when its weakest frame is            |
+|-----------------------------------------------|-------------------------------------------|
+| 1,000 dwells and 50 frames                    | −85 dBm or stronger on 5 GHz, −91 on 2.4  |
+| 2,000 dwells and 5 frames                     | −85 dBm or stronger on 5 GHz, −91 on 2.4  |
 
 A channel that hears no frame is never judged, and a quiet one is judged at 2,000 dwells. On real
-drives a deaf channel is caught 4 to 11 minutes in, and a quiet one on a node holding eight
-channels in about 34.
+drives a deaf channel reaches its counts 4 to 11 minutes in, and a quiet one on a node holding eight
+channels in about 34. Counting only while the device moves adds a median of 1.5 to 3 minutes, and
+19 at worst.
 
 A run with its scan started power-cycles a deaf node once, which cures it almost every time. The
 node's channels go unswept for a few seconds and the device deals them again twice. The footer
@@ -1898,13 +1905,15 @@ then reads `N10 was deaf on 48; power-cycled`. A node deaf again after it gets n
 the footer reads `N10 still deaf on 48 after a power-cycle; select it and press p`. A device with
 no node slots cannot switch node power, so it leaves a deaf node as it is.
 
-`wartui run --keep-deaf` leaves a deaf node as it is, for a bench that measures deaf nodes. The
-block still reads `deaf on 48`, and the footer `N10 deaf on 48; select it and press p to
-power-cycle it`. The Pager and the phone always power-cycle a deaf node once.
+`wartui run --keep-deaf` leaves a deaf node as it is, for a bench that measures deaf nodes. On a
+drive the block still reads `deaf on 48`, and the footer `N10 deaf on 48; select it and press p to
+power-cycle it`. On a parked bench neither ever does, but the capture's `listen` rows still hold
+every count. The Pager and the phone always power-cycle a deaf node once.
 
-The capture keeps a `deaf_pair` row for each channel judged deaf, its `tier` naming the row of the
-table that judged it (`frames` or `few_frames`), and a `power_cycle` row for each power-cycle the
-device answered, with who asked: `deaf` for the run, `operator` for `p`.
+The capture keeps a `deaf_pair` row for each channel judged deaf, with the counts made while moving
+and a `tier` naming the row of the table that judged it (`frames` or `few_frames`). It keeps a
+`power_cycle` row for each power-cycle the device answered, with who asked: `deaf` for the run,
+`operator` for `p`.
 `capture.recover_deaf` says whether the run power-cycled deaf nodes.
 
 ## The Bluetooth link

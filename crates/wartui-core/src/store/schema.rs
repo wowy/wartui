@@ -363,13 +363,15 @@ CREATE TABLE IF NOT EXISTS listen (
   noise_floor_max INTEGER
 );
 
--- One row per channel a node was judged deaf on, once per pair in a node's life: from the
--- `Listen` that settled it, its life's `dwells`, `frames` and `weakest_rssi` (dBm, NULL with no
--- frame) as judged. `tier` is the tier those counts reached: `frames` (1,000 dwells and 50
--- frames) or `few_frames` (2,000 dwells and 5 frames, short of 50). `action` is `power_cycle`
--- when the engine asked for the node's power-cycle in that moment, and `none` when it asked for
--- nothing: the node's one cycle of the run was used, the run kept deaf nodes
--- (`capture.recover_deaf`), or the scan, the link or the carrier was not there.
+-- One row per channel a node was judged deaf on, once per pair in a node's life: from the `Listen`
+-- that settled it, its life's `dwells`, `frames` and `weakest_rssi` (dBm, NULL with no frame) as
+-- judged. `dwells` and `frames` count only the records that arrived while the device moved, so the
+-- life's `listen` rows can sum to more; `weakest_rssi` covers them all. `tier` is the tier those
+-- counts reached: `frames` (1,000 dwells and 50 frames) or `few_frames` (2,000 dwells and 5
+-- frames, short of 50). `action` is `power_cycle` when the engine asked for the node's power-cycle
+-- in that moment, and `none` when it asked for nothing: the node's one cycle of the run was used,
+-- the run kept deaf nodes (`capture.recover_deaf`), or the scan, the link or the carrier was not
+-- there.
 CREATE TABLE IF NOT EXISTS deaf_pair (
   id INTEGER PRIMARY KEY,
   rx_at INTEGER NOT NULL,

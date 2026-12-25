@@ -9,6 +9,8 @@ use wartui_bridge::sim::{SimConfig, SimDeaf, SimTransport};
 use wartui_core::engine::{
     DeafCycle, EngineConfig, FleetEngine, NodeState, Snapshot, StoreStats, Verdict,
 };
+use wartui_core::feed::{FixFeed, LocationFix};
+use wartui_core::position::{DEFAULT_MAX_AGE, PositionChain, Tier};
 use wartui_core::runtime::{drive, now};
 use wartui_core::store::{CaptureInfo, Store, StoreConfig, open_readonly};
 
@@ -21,9 +23,32 @@ const PATIENCE: Duration = Duration::from_secs(600);
 /// A `deaf_pair` row on [`DEAF_ON`]: its action, tier and frames.
 type PairRow = (String, String, i64);
 
-/// What a capture over a one-node simulated fleet, its node deaf on [`DEAF_ON`] for `boots`
-/// boots, near-total deaf if `near_total`, shows once `done` holds of the node: the node's state,
-/// the capture's `deaf_pair` rows and its `power_cycle` outcomes and reasons.
+/// Drive north from 0, 0, a place nobody drives, at 20 m a second of the paused clock, giving
+/// `feed` a fix each second until the task is aborted. A verdict needs the device to move. The fix
+/// is dated by the real clock, which is what [`now`] reads the wall time from.
+async fn drive_north(feed: FixFeed) {
+    let mut each_second = tokio::time::interval(Duration::from_secs(1));
+    let mut north_m = 0.0;
+    loop {
+        each_second.tick().await;
+        north_m += 20.0;
+        let at_ms = now().unix_ms;
+        let fix = LocationFix {
+            lat: north_m / 111_195.0,
+            lon: 0.0,
+            alt_msl: None,
+            accuracy_m: Some(5.0),
+            at_ms,
+            mock: false,
+        };
+        // Refused only if the real clock steps back, and the next one is taken.
+        let _ = feed.push(fix, at_ms);
+    }
+}
+
+/// What a capture over a one-node simulated fleet on a moving device, its node deaf on [`DEAF_ON`]
+/// for `boots` boots, near-total deaf if `near_total`, shows once `done` holds of the node: the
+/// node's state, the capture's `deaf_pair` rows and its `power_cycle` outcomes and reasons.
 async fn deaf_capture(
     boots: u32,
     near_total: bool,
@@ -47,7 +72,11 @@ async fn deaf_capture(
     let info = CaptureInfo { recover_deaf: true, ..CaptureInfo::default() };
     let store = Store::create(&StoreConfig::new(&path), &info, started.unix_ms)
         .expect("creating the store");
-    let config = EngineConfig { auto_start: true, recover_deaf: true, ..Default::default() };
+    let feed = FixFeed::new(DEFAULT_MAX_AGE);
+    let position = PositionChain::new(vec![Tier::fixes(feed.clone())], DEFAULT_MAX_AGE);
+    let moving = tokio::spawn(drive_north(feed));
+    let config =
+        EngineConfig { auto_start: true, recover_deaf: true, position, ..Default::default() };
     let engine = FleetEngine::new(config, started);
     let (snapshot_tx, mut snapshots) =
         watch::channel(Arc::new(engine.snapshot(started, StoreStats::default())));
@@ -81,6 +110,7 @@ async fn deaf_capture(
     assert!(reached, "the node never got there: {state:?}");
     stop_tx.send(()).expect("the capture is still running");
     capture.await.expect("the capture task should not panic");
+    moving.abort();
 
     let conn = open_readonly(&path).expect("reopening the capture");
     let pairs = conn

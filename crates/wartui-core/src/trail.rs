@@ -384,7 +384,7 @@ fn read_batch(conn: &Connection, into: &mut TrailBuilder, limit: u32) -> rusqlit
 
 /// Meters between two points, by the equirectangular approximation: close enough at a trail's
 /// lengths, where a segment spans meters to a few hundred.
-fn distance_m(a: TrailPoint, b: TrailPoint) -> f64 {
+pub(crate) fn distance_m(a: TrailPoint, b: TrailPoint) -> f64 {
     let mean_lat = ((a.lat + b.lat) / 2.0).to_radians();
     // The short way round, so a step across the antimeridian is short too.
     let dlon = (b.lon - a.lon + 540.0).rem_euclid(360.0) - 180.0;

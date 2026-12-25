@@ -319,7 +319,7 @@ fn make_deaf(view: &mut NodeView, channels: &[u8]) {
             noise_floor_min: None,
             noise_floor_max: None,
         };
-        view.state.deaf.add(&heard);
+        view.state.deaf.add(&heard, true);
     }
 }
 
