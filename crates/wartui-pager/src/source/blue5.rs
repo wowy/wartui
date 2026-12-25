@@ -37,7 +37,9 @@ use wartui_core::record::SourceRadio;
 use wartui_core::source::{Sighting, SightingFeed, SourceState};
 use wartui_proto::mac::{self, Mac};
 
-use super::daemon::{CHECK_EVERY, Daemon, Failures, Polled, Polling, Reporter, fetch};
+use super::daemon::{
+    CHECK_EVERY, Daemon, Failures, Polled, Polling, Reporter, fetch, log_step_back,
+};
 use super::window::Window;
 
 /// Whether `blue5` runs, and what it scans.
@@ -153,8 +155,8 @@ impl fmt::Debug for Device {
 #[derive(Default)]
 pub struct Heard {
     window: Window,
-    /// Each device's stamp and packet count as last pushed, or as noted when stamped ahead of the
-    /// server time.
+    /// Each device's stamp and packet count as last pushed, or as noted when
+    /// [`Window::is_old`].
     pushed: HashMap<Mac, (i64, u64)>,
 }
 
@@ -195,8 +197,9 @@ impl Heard {
     /// sightings, noting each. Counts the page as read in this poll. Starts the reading
     /// again when the page says the clock stepped back.
     pub fn take(&mut self, page: &Page) -> Vec<Sighting> {
-        if self.window.read(page.time) {
-            self.pushed.clear();
+        // What is kept from before a step still says which entries have not moved since.
+        if let Some(seconds) = self.window.read(page.time) {
+            log_step_back(SourceRadio::Bluetooth, seconds);
         }
         let mut taken = Vec::new();
         for device in &page.devices {
@@ -210,7 +213,8 @@ impl Heard {
                 continue;
             }
             let now = (device.last_seen, device.packets);
-            if self.pushed.insert(address, now) == Some(now) || device.last_seen > page.time {
+            let old = self.window.is_old(device.last_seen);
+            if self.pushed.insert(address, now) == Some(now) || old {
                 continue;
             }
             let name = device.name.as_deref().unwrap_or_default().as_bytes();

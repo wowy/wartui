@@ -25,6 +25,8 @@ const T: i64 = 1_797_524_648;
 /// Synthetic addresses.
 const A: &str = "02:00:5E:10:44:C0";
 const B: &str = "02:00:5E:10:44:C1";
+const C: &str = "02:00:5E:10:44:C2";
+const D: &str = "02:00:5E:10:44:C3";
 const A_MAC: [u8; 6] = [0x02, 0x00, 0x5E, 0x10, 0x44, 0xC0];
 const B_MAC: [u8; 6] = [0x02, 0x00, 0x5E, 0x10, 0x44, 0xC1];
 
@@ -212,7 +214,8 @@ fn blue5_pushes_a_device_when_it_is_heard_after_the_clock_stepped_back() {
     reading.take(&first);
     assert!(reading.next_page(&first));
     let second = page(1, 2, T - STEP, vec![device(B, "LE-P", 1, T - STEP)]);
-    assert_eq!(heard(&reading.take(&second)), [(B_MAC, Vec::new())]);
+    // Either clock could have given that stamp, so the poll that finds the step pushes nothing.
+    assert!(reading.take(&second).is_empty());
     // The poll after reads on past the old stamps too.
     reading.begin();
     let first = page(0, 2, T - STEP + 1, vec![device(A, "LE-P", 1, T)]);
@@ -226,6 +229,7 @@ fn blue5_pushes_a_device_when_it_is_heard_after_the_clock_stepped_back() {
 fn blue5_skips_a_device_when_its_stamp_is_from_before_the_clock_stepped_back() {
     let mut reading = Heard::new();
     let mut take = |packets, last_seen, time| {
+        reading.begin();
         reading.take(&page(0, 1, time, vec![device(A, "LE-P", packets, last_seen)])).len()
     };
     assert_eq!(take(1, T, T), 1);
@@ -250,13 +254,115 @@ fn blue5_pushes_a_device_once_when_the_clock_catches_up_with_its_old_stamp() {
 }
 
 #[test]
-fn blue5_pushes_nothing_again_when_the_clock_steps_back_a_second() {
-    let mut reading = Heard::new();
-    let mut take = |time| reading.take(&page(0, 1, time, vec![device(A, "LE-P", 1, T)])).len();
-    assert_eq!(take(T), 1);
-    for time in [T - 1, T, T + 1] {
-        assert_eq!(take(time), 0, "{time}");
+fn blue5_pushes_nothing_again_when_the_clock_steps_back_two_seconds_or_less() {
+    for step in 1..=2 {
+        let mut reading = Heard::new();
+        let mut take = |time| {
+            reading.begin();
+            reading.take(&page(0, 1, time, vec![device(A, "LE-P", 1, T)])).len()
+        };
+        assert_eq!(take(T), 1);
+        for time in T - step..=T + 1 {
+            assert_eq!(take(time), 0, "{step}: {time}");
+        }
     }
+}
+
+#[test]
+fn blue5_pushes_a_device_at_once_when_it_is_stamped_a_second_ahead_with_no_step() {
+    // The daemon read its time, a second began, and it read its list.
+    let mut reading = Heard::new();
+    let mut take = |devices, time| {
+        reading.begin();
+        reading.take(&page(0, 1, time, devices)).len()
+    };
+    assert_eq!(take(vec![], T), 0);
+    assert_eq!(take(vec![device(A, "LE-P", 1, T + 2)], T + 1), 1);
+    assert_eq!(take(vec![device(A, "LE-P", 1, T + 2)], T + 2), 0, "not heard since");
+    // Nor is it the old clock's after a step.
+    let new = T - STEP;
+    assert_eq!(take(vec![], new), 0);
+    assert_eq!(take(vec![device(A, "LE-P", 2, new + 2)], new + 1), 1);
+    assert_eq!(take(vec![device(A, "LE-P", 2, new + 2)], new + 2), 0, "not heard since the step");
+}
+
+#[test]
+fn blue5_pushes_nothing_again_when_a_later_page_finds_the_step() {
+    let mut reading = Heard::new();
+    let listed = || vec![device(A, "LE-P", 1, T), device(B, "LE-P", 1, T - 1)];
+    reading.begin();
+    assert_eq!(reading.take(&page(0, 2, T, listed())).len(), 2);
+    assert!(reading.take(&page(1, 2, T - 3, vec![])).is_empty());
+    for time in T - 2..=T + 1 {
+        reading.begin();
+        assert!(reading.take(&page(0, 1, time, listed())).is_empty(), "{time}");
+    }
+}
+
+#[test]
+fn blue5_skips_a_device_when_the_old_clock_stamped_it_near_the_new_time() {
+    let new = T - STEP;
+    // Whether the poll that finds the step lists it, or stops short of it.
+    let listed = (-2..=2).map(|offset| (offset, true));
+    let missed = (-2..=0).map(|offset| (offset, false));
+    for (offset, on_the_first) in listed.chain(missed) {
+        let mut reading = Heard::new();
+        let mut take = |packets, last_seen, time, listed| {
+            let devices = if listed { vec![device(A, "LE-P", packets, last_seen)] } else { vec![] };
+            reading.begin();
+            reading.take(&page(0, 1, time, devices)).len()
+        };
+        let stamp = new + offset;
+        assert_eq!(take(1, stamp, T, true), 0, "{offset}: before the run");
+        for later in 0..=5 {
+            let listed = later > 0 || on_the_first;
+            assert_eq!(take(1, stamp, new + later, listed), 0, "{offset}: {later}");
+        }
+        assert_eq!(take(2, new + 6, new + 6, true), 1, "{offset}: heard again");
+    }
+}
+
+#[test]
+fn blue5_skips_old_stamps_when_the_clock_stepped_back_before_the_run() {
+    let mut reading = Heard::new();
+    // The run's first page is on the new clock, so no page shows the step.
+    for time in T - STEP..=T + FORGET_AFTER_S + 1 {
+        let again = time - (T - STEP);
+        let mut devices = vec![device(A, "LE-P", 1, T), device(B, "LE-P", 1, T - 1)];
+        if again >= 5 {
+            devices[1] = device(B, "LE-P", 2, T - STEP + 5);
+        }
+        reading.begin();
+        let expected = if again == 5 { vec![(B_MAC, Vec::new())] } else { vec![] };
+        assert_eq!(heard(&reading.take(&page(0, 1, time, devices))), expected, "{again}");
+    }
+}
+
+#[test]
+fn blue5_pushes_only_what_is_heard_again_when_the_clock_steps_back_twice() {
+    let (second, third) = (T - STEP, T - 2 * STEP);
+    let mut reading = Heard::new();
+    let mut take = |devices, time| {
+        reading.begin();
+        heard(&reading.take(&page(0, 1, time, devices)))
+    };
+    let first_clock = || device(A, "LE-P", 1, T);
+    let second_clock = || device(B, "LE-P", 1, second + 5);
+    // Stamped by the first clock, and at the third's time when it starts.
+    let near = || device(C, "LE-P", 1, third);
+    // Stamped by the first clock too, and on no page read before the second step.
+    let unread = || device(D, "LE-P", 1, T - 1);
+    assert_eq!(take(vec![first_clock()], T).len(), 1);
+    assert!(take(vec![near()], second).is_empty());
+    assert_eq!(take(vec![second_clock(), near()], second + 5).len(), 1);
+    assert!(take(vec![second_clock(), near()], third).is_empty());
+    // The first clock's stamp is still known for one after the second step.
+    for time in third + 1..=T + FORGET_AFTER_S + 1 {
+        let listed = vec![first_clock(), unread(), second_clock(), near()];
+        assert!(take(listed, time).is_empty(), "{time}");
+    }
+    let now = T + FORGET_AFTER_S + 2;
+    assert_eq!(take(vec![device(A, "LE-P", 2, now)], now).len(), 1, "heard again");
 }
 
 /// The source over a daemon whose `blue5` scans LE, its run wanting it.

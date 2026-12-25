@@ -30,6 +30,7 @@ const T: i64 = 1_797_524_648;
 const AP1: &str = "02:00:5E:10:44:C0";
 const AP2: &str = "02:00:5E:10:44:C1";
 const AP3: &str = "02:00:5E:10:44:C2";
+const AP4: &str = "02:00:5E:10:44:C3";
 const AP1_MAC: [u8; 6] = [0x02, 0x00, 0x5E, 0x10, 0x44, 0xC0];
 
 /// WPA3-SAE with CCMP-128, as `pineapd` gave it.
@@ -279,16 +280,17 @@ fn recon_pushes_an_entry_when_it_is_heard_after_the_clock_stepped_back() {
     let old = || device(AP1, T, vec![beacon("net6", 6135, T)]);
     recon.begin();
     recon.take(&page(0, 1, T, vec![old()]));
-    // What the old clock stamped sorts first, so the entry just heard is on the page after. The
-    // poll after reads on past the old stamps too.
-    for now in [T - STEP, T - STEP + 1] {
+    // What the old clock stamped sorts first, so the entry just heard is on the page after. Either
+    // clock could have stamped it on the poll that finds the step, which pushes nothing. The poll
+    // after reads on past the old stamps too.
+    for (now, pushed) in [(T - STEP, vec![]), (T - STEP + 1, vec![b"new6".to_vec()])] {
         recon.begin();
         let first = page(0, 2, now, vec![old()]);
         assert!(recon.take(&first).is_empty(), "{now}");
         assert!(recon.next_page(&first), "{now}");
         let second = page(1, 2, now, vec![device(AP2, now, vec![beacon("new6", 6135, now)])]);
         let ssids: Vec<_> = heard(&recon.take(&second)).into_iter().map(|(_, s, _)| s).collect();
-        assert_eq!(ssids, [b"new6".to_vec()], "{now}");
+        assert_eq!(ssids, pushed, "{now}");
     }
 }
 
@@ -296,6 +298,7 @@ fn recon_pushes_an_entry_when_it_is_heard_after_the_clock_stepped_back() {
 fn recon_skips_an_entry_when_its_stamp_is_from_before_the_clock_stepped_back() {
     let mut recon = Recon::new(Bands::SixGhz);
     let mut take = |stamp, now| {
+        recon.begin();
         let entry = device(AP1, stamp, vec![beacon("net6", 6135, stamp)]);
         recon.take(&page(0, 1, now, vec![entry])).len()
     };
@@ -320,10 +323,12 @@ fn recon_pushes_an_entry_once_a_stamp_when_its_twin_keeps_an_old_stamp() {
             if !old_first {
                 twins.reverse();
             }
+            recon.begin();
             recon.take(&page(0, 1, now, vec![device(AP1, T, twins)])).len()
         };
-        assert_eq!(take(T - STEP, T - STEP), 1, "old first: {old_first}");
-        assert_eq!(take(T - STEP, T - STEP + 1), 0, "old first: {old_first}");
+        assert_eq!(take(T - STEP, T - STEP), 0, "old first: {old_first}, the step is found");
+        assert_eq!(take(T - STEP + 1, T - STEP + 1), 1, "old first: {old_first}");
+        assert_eq!(take(T - STEP + 1, T - STEP + 1), 0, "old first: {old_first}");
         assert_eq!(take(T - STEP + 2, T - STEP + 2), 1, "old first: {old_first}");
     }
 }
@@ -344,16 +349,143 @@ fn recon_pushes_an_entry_once_when_the_clock_catches_up_with_its_old_stamp() {
 }
 
 #[test]
-fn recon_pushes_nothing_again_when_the_clock_steps_back_a_second() {
+fn recon_pushes_nothing_again_when_the_clock_steps_back_two_seconds_or_less() {
+    for step in 1..=2 {
+        let mut recon = Recon::new(Bands::SixGhz);
+        let mut take = |now| {
+            // One BSSID and SSID can have two entries.
+            let twins = vec![beacon("net6", 6135, T), beacon("net6", 5955, T - 1)];
+            recon.begin();
+            recon.take(&page(0, 1, now, vec![device(AP1, T, twins)])).len()
+        };
+        assert_eq!(take(T), 1);
+        for now in T - step..=T + 1 {
+            assert_eq!(take(now), 0, "{step}: {now}");
+        }
+    }
+}
+
+#[test]
+fn recon_pushes_no_old_twin_when_the_clock_catches_up_with_its_stamp() {
+    // One BSSID and SSID with three entries: two the old clock stamped, each in its own second, and
+    // one heard all along.
     let mut recon = Recon::new(Bands::SixGhz);
-    let mut take = |now| {
-        let entry = device(AP1, T, vec![beacon("net6", 6135, T)]);
+    let mut pushed = Vec::new();
+    for now in std::iter::once(T).chain(T - STEP..=T + FORGET_AFTER_S + 1) {
+        let twins =
+            vec![beacon("net6", 6135, T), beacon("net6", 6155, T - 1), beacon("net6", 5955, now)];
+        recon.begin();
+        let taken = recon.take(&page(0, 1, now, vec![device(AP1, now, twins)]));
+        pushed.extend(heard(&taken).into_iter().map(|(_, _, freq)| freq));
+    }
+    // The first page lists the first twin first, at the same stamp as the third.
+    let old: Vec<_> = pushed.iter().filter(|&&freq| freq != 5955).collect();
+    assert_eq!(old, [&6135], "none again");
+    // The third at each poll after the one that found the step, but for the two seconds whose
+    // stamps the old clock also gave.
+    let polls = usize::try_from(STEP + FORGET_AFTER_S + 1).expect("a few");
+    assert_eq!(pushed.len() - old.len(), polls - 2);
+}
+
+#[test]
+fn recon_pushes_an_entry_at_once_when_it_is_stamped_a_second_ahead_with_no_step() {
+    // The daemon read its time, a second began, and it read its list.
+    let mut recon = Recon::new(Bands::SixGhz);
+    let mut take = |stamp, now| {
+        recon.begin();
+        let entry = device(AP1, stamp, vec![beacon("net6", 6135, stamp)]);
         recon.take(&page(0, 1, now, vec![entry])).len()
     };
-    assert_eq!(take(T), 1);
-    for now in [T - 1, T, T + 1] {
-        assert_eq!(take(now), 0, "{now}");
+    assert_eq!(take(T - 10, T), 0, "before the run");
+    assert_eq!(take(T + 2, T + 1), 1);
+    assert_eq!(take(T + 2, T + 2), 0, "not heard since");
+    // Nor is it the old clock's after a step.
+    let new = T - STEP;
+    assert_eq!(take(T + 2, new), 0);
+    assert_eq!(take(new + 2, new + 1), 1);
+    assert_eq!(take(new + 2, new + 2), 0, "not heard since the step");
+}
+
+#[test]
+fn recon_pushes_nothing_again_when_a_later_page_finds_the_step() {
+    let mut recon = Recon::new(Bands::SixGhz);
+    let entry = |mac, stamp| device(mac, stamp, vec![beacon("net6", 6135, stamp)]);
+    let listed = || vec![entry(AP1, T), entry(AP2, T - 1)];
+    recon.begin();
+    assert_eq!(recon.take(&page(0, 2, T, listed())).len(), 2);
+    assert!(recon.take(&page(1, 2, T - 3, vec![])).is_empty());
+    for now in T - 2..=T + 1 {
+        recon.begin();
+        assert!(recon.take(&page(0, 1, now, listed())).is_empty(), "{now}");
     }
+}
+
+#[test]
+fn recon_skips_an_entry_when_the_old_clock_stamped_it_near_the_new_time() {
+    let new = T - STEP;
+    // Whether the poll that finds the step lists it, or stops short of it.
+    let listed = (-2..=2).map(|offset| (offset, true));
+    let missed = (-2..=0).map(|offset| (offset, false));
+    for (offset, on_the_first) in listed.chain(missed) {
+        let mut recon = Recon::new(Bands::SixGhz);
+        let mut take = |stamp, now, listed| {
+            let entry = device(AP1, stamp, vec![beacon("net6", 6135, stamp)]);
+            recon.begin();
+            recon.take(&page(0, 1, now, if listed { vec![entry] } else { vec![] })).len()
+        };
+        let stamp = new + offset;
+        assert_eq!(take(stamp, T, true), 0, "{offset}: before the run");
+        for later in 0..=5 {
+            let listed = later > 0 || on_the_first;
+            assert_eq!(take(stamp, new + later, listed), 0, "{offset}: {later}");
+        }
+        assert_eq!(take(new + 6, new + 6, true), 1, "{offset}: heard again");
+    }
+}
+
+#[test]
+fn recon_skips_old_stamps_when_the_clock_stepped_back_before_the_run() {
+    let mut recon = Recon::new(Bands::SixGhz);
+    let entry = |mac, ssid, stamp| device(mac, stamp, vec![beacon(ssid, 6135, stamp)]);
+    // The run's first page is on the new clock, so no page shows the step.
+    for now in T - STEP..=T + FORGET_AFTER_S + 1 {
+        let again = now - (T - STEP);
+        let stamp = if again >= 5 { T - STEP + 5 } else { T - 1 };
+        let listed = vec![entry(AP1, "old6", T), entry(AP2, "net6", stamp)];
+        recon.begin();
+        let taken = heard(&recon.take(&page(0, 1, now, listed)));
+        let ssids: Vec<_> = taken.into_iter().map(|(_, ssid, _)| ssid).collect();
+        let expected = if again == 5 { vec![b"net6".to_vec()] } else { vec![] };
+        assert_eq!(ssids, expected, "{again}");
+    }
+}
+
+#[test]
+fn recon_pushes_only_what_is_heard_again_when_the_clock_steps_back_twice() {
+    let (second, third) = (T - STEP, T - 2 * STEP);
+    let mut recon = Recon::new(Bands::SixGhz);
+    let mut take = |devices, now| {
+        recon.begin();
+        heard(&recon.take(&page(0, 1, now, devices)))
+    };
+    let entry = |mac, stamp| device(mac, stamp, vec![beacon("net6", 6135, stamp)]);
+    let first_clock = || entry(AP1, T);
+    let second_clock = || entry(AP2, second + 5);
+    // Stamped by the first clock, and at the third's time when it starts.
+    let near = || entry(AP3, third);
+    // Stamped by the first clock too, and on no page read before the second step.
+    let unread = || entry(AP4, T - 1);
+    assert_eq!(take(vec![first_clock()], T).len(), 1);
+    assert!(take(vec![near()], second).is_empty());
+    assert_eq!(take(vec![second_clock(), near()], second + 5).len(), 1);
+    assert!(take(vec![second_clock(), near()], third).is_empty());
+    // The first clock's stamp is still known for one after the second step.
+    for now in third + 1..=T + FORGET_AFTER_S + 1 {
+        let listed = vec![first_clock(), unread(), second_clock(), near()];
+        assert!(take(listed, now).is_empty(), "{now}");
+    }
+    let now = T + FORGET_AFTER_S + 2;
+    assert_eq!(take(vec![entry(AP1, now)], now).len(), 1, "heard again");
 }
 
 #[test]

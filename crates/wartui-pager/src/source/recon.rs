@@ -10,9 +10,10 @@
 //! can have two entries in a page, so a stamp no newer than the one kept is skipped. Skipping only
 //! an equal one would push the two in turn at each poll.
 //!
-//! **A kept stamp ahead of the server's time is the old clock's, and holds nothing back.** Heard
-//! again, the entry has a lower stamp, on the new clock, which must still be pushed. Nor does noting
-//! an old stamp displace one kept from the new clock, or that one's entry would be pushed again.
+//! **An old clock's stamps are kept apart from the last pushed** ([`Kept`]). They are higher than
+//! any the new clock gives, so among the pushed they would skip an entry heard again. They are
+//! compared for equality alone, each on its own, since one BSSID and SSID can have an old entry
+//! beside one still heard, or several old ones.
 //!
 //! **A sighting's time is its stamp's floor.** The stamp is whole seconds, so the age the feed
 //! measures is never understated.
@@ -36,10 +37,12 @@ use std::ops::RangeInclusive;
 
 use serde::Deserialize;
 use wartui_app::settings::PagerWifiMode;
+use wartui_core::record::SourceRadio;
 use wartui_core::source::{Sighting, channel};
 use wartui_proto::beacon::visible_ssid;
 use wartui_proto::mac::{self, Mac};
 
+use super::daemon::log_step_back;
 use super::security::security;
 use super::window::Window;
 
@@ -162,13 +165,22 @@ impl fmt::Debug for Beacon {
     }
 }
 
+/// The stamps kept for one BSSID and SSID.
+#[derive(Default)]
+struct Kept {
+    /// The last pushed since the clock last stepped back.
+    pushed: Option<i64>,
+    /// Those an old clock gave ([`Window::is_old`]).
+    old: Vec<i64>,
+}
+
 /// A run's reading of recon (the module's `//!`). A new run starts a new one.
 pub struct Recon {
     /// Which entries it takes.
     bands: Bands,
     window: Window,
-    /// The last stamp pushed per BSSID and SSID, or noted when ahead of the server's time.
-    pushed: HashMap<(Mac, Vec<u8>), i64>,
+    /// What is kept per BSSID and SSID.
+    kept: HashMap<(Mac, Vec<u8>), Kept>,
 }
 
 impl fmt::Debug for Recon {
@@ -176,7 +188,7 @@ impl fmt::Debug for Recon {
         f.debug_struct("Recon")
             .field("bands", &self.bands)
             .field("window", &self.window)
-            .field("pushed", &self.pushed.len())
+            .field("kept", &self.kept.len())
             .finish()
     }
 }
@@ -185,7 +197,7 @@ impl Recon {
     /// A run's reading of `bands`, with no watermark yet.
     #[must_use]
     pub fn new(bands: Bands) -> Self {
-        Self { bands, window: Window::default(), pushed: HashMap::new() }
+        Self { bands, window: Window::default(), kept: HashMap::new() }
     }
 
     /// Start a poll: no page read yet, and paging stops at what the poll before read.
@@ -202,15 +214,18 @@ impl Recon {
     /// How many entries it remembers pushing or noting.
     #[must_use]
     pub fn remembered(&self) -> usize {
-        self.pushed.len()
+        self.kept.len()
     }
 
     /// The entries of `page` on its bands heard since they were last pushed and since the
     /// watermark, as sightings, noting each. Counts the page as read in this poll. Starts the
     /// reading again when the page says the clock stepped back.
     pub fn take(&mut self, page: &Page) -> Vec<Sighting> {
-        if self.window.read(page.time) {
-            self.pushed.clear();
+        if let Some(seconds) = self.window.read(page.time) {
+            log_step_back(SourceRadio::Wifi, seconds);
+            for kept in self.kept.values_mut() {
+                kept.old.extend(kept.pushed.take());
+            }
         }
         let mut taken = Vec::new();
         for device in &page.devices {
@@ -232,16 +247,15 @@ impl Recon {
                 let Ok(rssi) = i16::try_from(rssi) else { continue };
                 let Ok(freq_mhz) = u16::try_from(freq) else { continue };
                 let ssid = visible_ssid(&raw).to_vec();
-                let ahead = time > page.time;
-                let last = self.pushed.entry((bssid, ssid.clone())).or_insert(i64::MAX);
-                // One ahead of the server's time is the old clock's, or none yet.
-                if *last <= page.time && (ahead || *last >= time) {
+                let kept = self.kept.entry((bssid, ssid.clone())).or_default();
+                if kept.old.contains(&time) || kept.pushed >= Some(time) {
                     continue;
                 }
-                *last = time;
-                if ahead {
+                if self.window.is_old(time) {
+                    kept.old.push(time);
                     continue;
                 }
+                kept.pushed = Some(time);
                 taken.push(Sighting::Wifi {
                     heard_at_ms: time.saturating_mul(1000),
                     bssid,
@@ -254,7 +268,11 @@ impl Recon {
                 });
             }
         }
-        self.pushed.retain(|_, &mut time| self.window.remembers(time));
+        self.kept.retain(|_, kept| {
+            kept.pushed = kept.pushed.filter(|&time| self.window.remembers(time));
+            kept.old.retain(|&time| self.window.remembers(time));
+            kept.pushed.is_some() || !kept.old.is_empty()
+        });
         taken
     }
 

@@ -184,6 +184,11 @@ const fn named(radio: SourceRadio) -> &'static str {
     }
 }
 
+/// Log that the Pager's clock stepped back by `seconds`, as the source of `radio` found.
+pub(super) fn log_step_back(radio: SourceRadio, seconds: i64) {
+    tracing::info!(seconds, "the Pager's clock stepped back, found by its {}", named(radio));
+}
+
 /// What one poll pushed, for its log line.
 #[derive(Debug, Default)]
 pub(super) struct Polled {
