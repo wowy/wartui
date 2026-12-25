@@ -188,3 +188,18 @@ jobs:
           name: wartui-app-previews
           path: ${{ runner.temp }}/previews
           if-no-files-found: error
+
+      # Kotlin snapshots the classes of our own modules into Gradle's transforms cache, which then
+      # differs on every run, so `main` would save a full copy of it each time:
+      # `.claude/rules/ci.md`. Last, since `setup-gradle` saves after the job's steps.
+      - name: Drop our own modules' snapshots from the Gradle cache
+        if: always()
+        run: |
+          if [[ -d ~/.gradle/caches ]]; then
+            find ~/.gradle/caches -mindepth 5 -maxdepth 5 -path '*/transforms/*/transformed/*' \
+              \( -name classes_jar-snapshot.bin -o -name R_jar-snapshot.bin \) -print |
+              while IFS= read -r snapshot; do
+                echo "$snapshot"
+                rm -rf "${snapshot%/transformed/*}"
+              done
+          fi
