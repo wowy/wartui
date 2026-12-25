@@ -38,9 +38,7 @@ internal fun ThrottleSheet(
     val notNow = stringResource(R.string.throttle_not_now)
     val detail: @Composable () -> Unit = {
         when (screen) {
-            ThrottleScreen.DeveloperOptions -> {
-                Unit
-            }
+            ThrottleScreen.DeveloperOptions -> {}
 
             ThrottleScreen.AboutPhone -> {
                 Text(
