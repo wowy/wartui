@@ -14,14 +14,20 @@
 //! parked receiver's fix far off for a moment, and its accuracy, worked out from HDOP, does not
 //! show it. Were one position enough, a kept stray would read as movement for a whole minute.
 //! Positions are kept [`SAMPLE_EVERY`] apart, so one stray among good fixes is kept once. It costs
-//! a drive about 5 s at its start. A stray still reads as movement while it is the current
-//! position, 5 s at most by default ([`crate::position::DEFAULT_MAX_AGE`]), which is accepted: a
-//! verdict takes minutes.
+//! a drive about 5 s at its start.
+//!
+//! **Some false movement is accepted.** A stray reads as movement while it is the current position,
+//! 5 s at most by default ([`crate::position::DEFAULT_MAX_AGE`]). Fixes that stay off for longer
+//! are kept twice, and read as movement for up to a minute. A node's counts add up for its whole
+//! life, so enough of either in a long parked capture could still judge a healthy node deaf. None
+//! has been seen: over six parked captures, 9.5 hours in all, no fix is more than 22 m from the
+//! middle one, and none reads as moving. Asking for more positions would miss a slow walk.
 //!
 //! **Inexact positions must be further apart: by the sum of their accuracies**, when that is over
 //! [`MOVED_M`]. A phone's feed takes fixes good to 100 m ([`crate::feed::MAX_ACCURACY_M`]), and a
 //! parked phone's two can be off in opposite directions. The sum is not a bound, since a platform
-//! is only about 68% sure of the figure it gives.
+//! is only about 68% sure of the figure it gives. A slow walk on fixes worse than about 35 m can
+//! stay under the sum, and then nothing is judged.
 //!
 //! **Only a live position counts**, from a receiver or a platform's location services. A typed-in
 //! one never moves, and falling back to it when a fix is lost would read as a jump. With no
