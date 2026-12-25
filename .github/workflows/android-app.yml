@@ -79,9 +79,6 @@ jobs:
       - uses: gradle/actions/setup-gradle@v6
         with:
           cache-cleanup: never
-          cache-read-only: false
-      - name: TEMP mark the restored cache
-        run: sleep 1; touch "$RUNNER_TEMP/restored"
 
       # From the cache `main` saved when no crate it builds from has changed since, so an
       # app-only change compiles no Rust; built otherwise.
@@ -191,14 +188,6 @@ jobs:
           name: wartui-app-previews
           path: ${{ runner.temp }}/previews
           if-no-files-found: error
-
-      - name: TEMP list the transforms this run added
-        if: always()
-        run: |
-          cd ~/.gradle/caches
-          find . -mindepth 3 -maxdepth 3 -path '*/transforms/*' -type d -newer "$RUNNER_TEMP/restored" | wc -l
-          find . -mindepth 5 -maxdepth 5 -path '*/transforms/*/transformed/*' -newer "$RUNNER_TEMP/restored" -printf 'ADDED %s %p\n' | sort -k3
-          find . -mindepth 3 -maxdepth 3 -path '*/transforms/*' -type d | wc -l
 
       # Kotlin snapshots the classes of our own modules into Gradle's transforms cache, which then
       # differs on every run, so `main` would save a full copy of it each time:
