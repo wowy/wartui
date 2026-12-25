@@ -37,7 +37,7 @@ datastore = "1.3.0"
 # The Map tab's map, in its OpenGL ES build: CI's emulator is headless, and GLES is the renderer
 # that draws there. MapLibre asks for OkHttp 4; the app names 5, which keeps the `okhttp3` API its
 # HTTP client calls, since the app hands MapLibre a client of its own.
-maplibre = "13.8.0"
+maplibre = "13.8.1"
 okhttp = "5.5.1"
 # The formatter `ktlintCheck` and `ktlintFormat` run, on its own defaults. Its 2.x CLI is published
 # under `io.github.ktlint.core`.
