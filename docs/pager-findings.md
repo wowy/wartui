@@ -767,9 +767,21 @@ blue5, and blue5 scanning.
 The first build took 94.5% of the Pager's one core and left it 0% idle. The waker tokio's
 `block_on` polls with can differ from its own clone by vtable address in an optimized build.
 embassy compares wakers with `will_wake`, read each poll's waker as a new one, and woke the thread
-again: about 10,000 polls a second. With `crates/wartui-central/src/waker.rs` the app takes 4 to
-5% and leaves the Pager 80 to 86% idle, scan running or not. The earlier benches of the central did
-not measure the processor.
+again: about 10,000 polls a second. Polled with a clone of that waker, which equals its own clones,
+the app takes 4 to 5% and leaves the Pager 80 to 86% idle, scan running or not. The earlier benches
+of the central did not measure the processor.
+
+**tokio 1.55.0 needs no such clone.** Its `block_on` waker has one static vtable
+(tokio-rs/tokio#8819). Measured on 2026-12-24 with D0:1C on 3.1.3 and 10 nodes, from the
+`v0.4.0-113-gc3a47f7d` payload, which polls with tokio's own waker, in windows of 10 s:
+
+| Of the one core | The app | Its Bluetooth threads | The Pager idle |
+| --- | --- | --- | --- |
+| Linked, before the first sighting, 2 windows | 3.0 and 4.2% | 0.4 and 0.6% | 83 and 75% |
+| Scanning, 13 windows | 2.1 to 3.9% | 0.1 to 0.4% | 68 to 82% |
+| No wartui running | | | 84 and 86% |
+
+The capture also took sightings from the Pager's own Wi-Fi, in 6 GHz only.
 
 ### Do not press the Pager's buttons from a script
 

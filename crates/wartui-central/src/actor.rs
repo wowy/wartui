@@ -28,7 +28,6 @@ use wartui_proto::mac::Mac;
 
 use crate::link::{self, Facts};
 use crate::radio::{Command, PairError, Reply, Seat, Shared};
-use crate::waker::with_steady_waker;
 use crate::{BondStore, advert, error};
 
 /// Bluetooth commands in flight at once.
@@ -119,14 +118,14 @@ impl<T: Hci> Hci for Shareable<T> {
 /// is dropped before `seat` says the radio has finished.
 pub(crate) fn run<T: Transport>(seat: Seat, transport: Arc<T>) {
     match tokio::runtime::Builder::new_current_thread().enable_time().build() {
-        Ok(runtime) => runtime.block_on(Box::pin(with_steady_waker(async {
+        Ok(runtime) => runtime.block_on(Box::pin(async {
             serve(seat, transport).await;
             // TrouBLE leaves a timer years out in embassy's queue, which is one to a process and
             // has no cancel. Enough of them fill it, and the live tasks then wake each other
             // without end. The queue keeps one timer to a waker, the earlier, so one already due
             // on this waker takes it out.
             embassy_time::Timer::at(embassy_time::Instant::MIN).await;
-        }))),
+        })),
         Err(error) => seat.shared.end(error::other(format!("no Bluetooth runtime: {error}"))),
     }
 }
