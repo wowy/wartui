@@ -98,9 +98,7 @@ private class Seen {
             }
 
             // `[ESS]`, `[IBSS]`, `[WPS]`, `[MFPC]` and the rest say nothing of the security.
-            else -> {
-                Unit
-            }
+            else -> {}
         }
     }
 
