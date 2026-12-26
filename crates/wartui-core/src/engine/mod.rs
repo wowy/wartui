@@ -345,6 +345,8 @@ impl FleetEngine {
                 self.bridge = Some(info);
                 self.link_up = true;
                 self.link_up_since = Some(now.mono);
+                // Any node may have restarted while the link was down.
+                self.calibrations.note_boot(now.mono);
                 // A new connection means a new baseline, whether or not the bridge rebooted.
                 self.dropped_baseline = None;
                 self.on_connected_scan(&mut batch);

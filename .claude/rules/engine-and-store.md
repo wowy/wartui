@@ -109,15 +109,18 @@ the operator's. `territory::SCHEMA_VERSION` names its shape and moves with it.
 
 ## Invariants
 
-- **The engine asks a deaf node to calibrate its receiver again once per run, from inside
-  `handle`, and never power-cycles one.** Only the operator does that. The `Recalibrate` goes in the
-  batch of the `Listen` that found the node deaf, or at the first tick that nothing holds it back.
-  It goes only in a run with `EngineConfig::recover_deaf`, the scan started and the link up, so a
-  watch asks no node. Calibrations at the same moment spoil each other, so one request is out at a
-  time, 1 s or more after the last and 12 s after any node's join or restart. An answer that it
-  calibrated clears the node's tally. A refusal, a failed delivery, 5 s with no answer, a link
-  change or a restart uses the try up, and a restart gives no second one: a node deaf after its try
-  stays so and the view says so. → `crates/wartui-core/src/engine/deaf.rs` `//!`
+- **The engine asks a deaf node to calibrate its receiver again once per run, from inside `handle`,
+  and never power-cycles one.** Only the operator does that. The `Recalibrate` goes in the batch of
+  the `Listen` that found the node deaf, or at the first tick that nothing holds it back. It goes
+  only in a run with `EngineConfig::recover_deaf`, the scan started and the link up, so a watch asks
+  no node. Calibrations at the same moment spoil each other, so one request is out at a time, 1 s or
+  more after the last and 12 s after any node's join or restart. A connect counts as every node's
+  restart. Only an assignable node is asked: an owed one that is off the bus or silent keeps its
+  try, and the next goes ahead of it. An answer that it calibrated clears the node's tally. A
+  refusal, a failed delivery, 5 s with no answer, a link change or a restart uses the try up, and a
+  restart gives no second one: a node deaf after its try stays so and the view says so. The view
+  also names a node whose try has been owed for a minute, and the 12 s is never relaxed for it. →
+  `crates/wartui-core/src/engine/deaf.rs` `//!`
 - **A channel is judged in windows, never over a node's whole life**, so a node that goes deaf
   mid-run is caught and a channel's memory is fixed. One deaf window settles it, or
   `DEAF_WINDOWS_AFTER_HEALTHY` in a row once a window has been healthy since the node's restart or
