@@ -45,6 +45,8 @@ data class SettingsUiState(
      * shows it again takes a tap.
      */
     val skippedMessages: Boolean,
+    /** The phone has a cellular radio, so the `phone cell` switch shows. */
+    val cellRadio: Boolean,
     /** The sheet about Android's Wi-Fi scan throttling, while it is up. */
     val throttleSheet: ThrottleScreen? = null,
     /** `phone Wi-Fi` and Android's Wi-Fi scan throttling are both on, so the note shows. */

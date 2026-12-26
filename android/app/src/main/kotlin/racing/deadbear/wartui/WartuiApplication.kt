@@ -21,6 +21,8 @@ import racing.deadbear.wartui.appcore.NoBenchLog
 import racing.deadbear.wartui.core.AppConfig
 import racing.deadbear.wartui.core.BluetoothFeed
 import racing.deadbear.wartui.core.BluetoothResult
+import racing.deadbear.wartui.core.CellFeed
+import racing.deadbear.wartui.core.CellResult
 import racing.deadbear.wartui.core.FeedLoss
 import racing.deadbear.wartui.core.Health
 import racing.deadbear.wartui.core.HealthFeed
@@ -94,11 +96,15 @@ import racing.deadbear.wartui.service.LinkBuzzer
 import racing.deadbear.wartui.service.ServiceNotifications
 import racing.deadbear.wartui.service.ServiceNotifier
 import racing.deadbear.wartui.source.AndroidBluetoothScanner
+import racing.deadbear.wartui.source.AndroidCellScanner
 import racing.deadbear.wartui.source.AndroidWifiScanner
 import racing.deadbear.wartui.source.BluetoothPacing
 import racing.deadbear.wartui.source.BluetoothPump
 import racing.deadbear.wartui.source.BluetoothSink
 import racing.deadbear.wartui.source.CaptureBluetooth
+import racing.deadbear.wartui.source.CellPacing
+import racing.deadbear.wartui.source.CellPump
+import racing.deadbear.wartui.source.CellSink
 import racing.deadbear.wartui.source.ScanThrottle
 import racing.deadbear.wartui.source.WifiPacing
 import racing.deadbear.wartui.source.WifiPump
@@ -116,11 +122,12 @@ import kotlin.time.Duration.Companion.milliseconds
  * down, so a capture outlives a rotation. It starts only once the settings open ([settings]),
  * over the phone's Bluetooth as its radio, a `Radio` over [GattDriver], whose queue runs in the
  * process's scope, over the phone's USB port, which [usb] offers a device on, and over the phone's
- * location, health, Wi-Fi scans and Bluetooth scans, which the pumps feed once it runs.
+ * location, health, Wi-Fi scans, Bluetooth scans and cell towers, which the pumps feed once it runs.
  * Once it runs, the capture service follows its model, the link-drop buzz watches it, the
- * operator's units, `phone Wi-Fi`, `phone Bluetooth`, streets switch and territory preferences are
- * sent to it, the streets keep it orders runs, and a device on USB that Android already lets the app
- * use is connected. The saved and kept street tiles are deleted whenever streets are off.
+ * operator's units, `phone Wi-Fi`, `phone Bluetooth`, `phone cell`, streets switch and territory
+ * preferences are sent to it, the streets keep it orders runs, and a device on USB that Android
+ * already lets the app use is connected. The saved and kept street tiles are deleted whenever
+ * streets are off.
  */
 class WartuiApplication : Application() {
     /** The settings, and the app core once they open, for the activity. */
@@ -188,6 +195,10 @@ class WartuiApplication : Application() {
 
     /** Android's Wi-Fi scan throttle, for the Settings tab's `phone Wi-Fi`. */
     lateinit var scanThrottle: ScanThrottle
+        private set
+
+    /** Whether the phone has a cellular radio, for the Settings tab. Fixed for the phone's life. */
+    var cellRadio: Boolean = false
         private set
 
     /** The system's own screens, for every ViewModel that opens one. */
@@ -267,6 +278,10 @@ class WartuiApplication : Application() {
         scanThrottle = wifiScanner
         val wifi = WifiFeed(Build.MODEL, wifiScanner.bands())
         val bluetoothFeed = BluetoothFeed(Build.MODEL, "Bluetooth LE")
+        val cellScanner = AndroidCellScanner(this)
+        cellRadio = cellScanner.hasCellular
+        // With no radio the core gets no cell source, so no capture shows or stores one.
+        val cell = if (cellRadio) CellFeed(Build.MODEL, cellScanner.technologies()) else null
         val secrets = KeystoreSecretStore(File(filesDir, "api-keys"), KEY_ALIAS, LogcatLog())
         val store = FileSettingsStore(File(filesDir, SETTINGS_FILE), LogcatLog())
         settings =
@@ -278,7 +293,7 @@ class WartuiApplication : Application() {
                         override fun settings(): Settings = Settings.open(store, secrets)
 
                         override fun core(settings: Settings): AppCore =
-                            startCore(scope, captures, settings, location, health, usbPorts, wifi, bluetoothFeed)
+                            startCore(scope, captures, settings, location, health, usbPorts, wifi, bluetoothFeed, cell)
                     },
                 io = Dispatchers.IO,
             )
@@ -325,6 +340,18 @@ class WartuiApplication : Application() {
                 pacing = BluetoothPacing(reportEvery),
                 scope = scope,
             )
+            if (cell != null) {
+                CellPump(
+                    scanner = cellScanner,
+                    sink = cell.asSink(),
+                    permissions = gate.state,
+                    wallNow = System::currentTimeMillis,
+                    elapsedNowMs = SystemClock::elapsedRealtime,
+                    bench = bench,
+                    pacing = CellPacing(reportEvery),
+                    scope = scope,
+                )
+            }
             HealthPump(HealthReader(AndroidBatterySource(this@WartuiApplication)), health.asSink(), core.models, scope)
             CaptureServiceController(
                 models = core.models,
@@ -359,6 +386,7 @@ class WartuiApplication : Application() {
         usb: UsbPorts,
         wifi: WifiFeed,
         bluetooth: BluetoothFeed,
+        cell: CellFeed?,
     ): AppCore {
         val uuids = linkUuids()
         val driver =
@@ -385,6 +413,7 @@ class WartuiApplication : Application() {
                 usb = usb,
                 wifi = wifi,
                 bluetooth = bluetooth,
+                cell = cell,
             )
         val handle = BindingCoreHandle(app)
         val repository = ModelRepository(handle, scope, Dispatchers.Default)
@@ -430,6 +459,18 @@ private fun BluetoothFeed.asSink() =
     object : BluetoothSink {
         // As the Wi-Fi feed's: the tally and the counts say what became of each push.
         override fun push(results: List<BluetoothResult>): SourceTally = this@asSink.push(results)
+
+        override fun report(state: SourceReport) = this@asSink.report(state)
+
+        override fun scanning(): Boolean = this@asSink.scanning()
+
+        override suspend fun nextScanning(was: Boolean): Boolean = this@asSink.nextScanning(was)
+    }
+
+private fun CellFeed.asSink() =
+    object : CellSink {
+        // As the Wi-Fi feed's: the tally and the counts say what became of each push.
+        override fun push(results: List<CellResult>): SourceTally = this@asSink.push(results)
 
         override fun report(state: SourceReport) = this@asSink.report(state)
 

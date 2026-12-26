@@ -409,17 +409,24 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   `HealthFeed`). `platform/files` takes a capture's files off the phone: the share sheet over the
   `FileProvider`, and the Storage Access Framework's pickers for Save to, so the app asks for no
   storage permission. `platform/prefs` keeps the phone's own preferences, which Rust never stores,
-  in DataStore, and sends the core the operator's units, `phone Wi-Fi` and `phone Bluetooth`
-  (`PhoneSourcesSync`), the streets switch (`StreetsSync`) and the territory overlay's preferences.
-  Package `source` is the phone's Wi-Fi and Bluetooth as a capture's sources, each a pump over a
-  scanner interface that names no Android type and a sink over the binding's feed (`SourceSink`).
+  in DataStore, and sends the core the operator's units, `phone Wi-Fi`, `phone Bluetooth` and
+  `phone cell` (`PhoneSourcesSync`), the streets switch (`StreetsSync`) and the territory overlay's
+  preferences.
+  Package `source` is the phone's Wi-Fi, Bluetooth and cell towers as a capture's sources, each a
+  pump over a scanner interface that names no Android type and a sink over the binding's feed
+  (`SourceSink`).
   `WifiPump` scans through `WifiScanner` (`AndroidWifiScanner`) while the core's `WifiFeed` reads
   scanning, at Android's throttled pace when it holds, pushes each result once, and reports its
   state; `securityOf` maps Android's security description onto the node's ladder. `BluetoothPump`
   scans through `BluetoothScanner` (`AndroidBluetoothScanner`) while the core's `BluetoothFeed`
   reads scanning: it reports running only once a scan has heard something, so the
   operator sees a scan that hears nothing, starts at most one scan in 30 s, restarts each after 4 minutes, before
-  Android slows it, and pushes in batches, never a device bonded to the phone. `CaptureBluetooth`
+  Android slows it, and pushes in batches, never a device bonded to the phone. `CellPump` asks
+  `CellScanner` (`AndroidCellScanner`) for the cells the modem hears every 2 s while the core's
+  `CellFeed` reads scanning, one request at a time, pushes each once per stamp, and reads waiting
+  after 10 s with no answer. On a phone with no cellular radio there is no `CellFeed` and no
+  `CellPump`. `platformCell` maps the values of Android's cell types, and
+  `PlatformCell` prints no identity. `CaptureBluetooth`
   keeps, from the START tap, whether the capture takes its Bluetooth from the phone, so the Scan tab
   can offer ALLOW BLUETOOTH whatever the switch says since. `platform/map` owns
   MapLibre's tile database, every call to it

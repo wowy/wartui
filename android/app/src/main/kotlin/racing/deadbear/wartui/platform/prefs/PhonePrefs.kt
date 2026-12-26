@@ -30,6 +30,8 @@ data class PhonePrefsState(
     val phoneWifi: Boolean = false,
     /** The phone's Bluetooth in each capture started with Bluetooth: off until the operator turns it on. */
     val phoneBluetooth: Boolean = false,
+    /** The cell towers the phone hears in each capture: on until the operator turns them off. */
+    val phoneCell: Boolean = true,
 )
 
 /**

@@ -7,7 +7,7 @@ import racing.deadbear.wartui.core.SourceReport
 import racing.deadbear.wartui.core.SourceTally
 import kotlin.time.Duration
 
-/** What the binding's feeds for the phone's two scanners share, as a pump uses one. */
+/** What the binding's feeds for the phone's receivers share, as a pump uses one. */
 interface SourceSink {
     fun report(state: SourceReport)
 

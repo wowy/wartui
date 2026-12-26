@@ -240,7 +240,8 @@ record an address that names the operator's own headphones or watch.
 ### The phone's cell towers
 
 It runs in every capture started with the phone's switch for it on, Wi-Fi alone or with Bluetooth
-(`crates/wartui-mobile/src/source.rs`). It takes no job from the nodes, which hear no cell.
+(`crates/wartui-mobile/src/source.rs`). It takes no job from the nodes, which hear no cell. A phone
+with no cellular radio has no such source and no switch for one.
 
 A sighting keeps:
 
@@ -257,8 +258,8 @@ Two kinds of result are dropped and counted as invalid:
 - **A cell with no signal reading**, or one outside -200 to 0 dBm. Android gives the largest `int`
   for a signal it does not know, which would pass for the strongest.
 
-Almost every scan has some, so they are counted and never logged. The feed keeps the 5 s age limit
-until a bench says how old Android's cell results arrive.
+They are ordinary, so they are counted and never logged. The feed keeps the 5 s age limit: on the
+bench no cell arrived older than 2 s (`docs/android-app-findings.md` § "Phone cell towers").
 
 ### The Pager's Bluetooth
 

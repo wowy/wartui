@@ -41,7 +41,7 @@
     <string name="permission_no_thanks">no thanks</string>
 
     <!-- Why Wartui asks for location, shown before Android's dialog. -->
-    <string name="location_why">This app requires <b>Precise</b> location permission in order to both scan for Bluetooth devices, and record location data during a wardrive. Choosing the Approximate option is not enough.</string>
+    <string name="location_why">This app requires <b>Precise</b> location permission in order to scan for Bluetooth devices, hear cell towers, and record location data during a wardrive. Choosing the Approximate option is not enough.</string>
 
     <!-- Why Wartui asks for Bluetooth, shown before Android's dialog. -->
     <string name="bluetooth_why">With Bluetooth enabled, the app finds the Wartui device and links to it over Bluetooth, and can record the Bluetooth devices the phone hears during a wardrive. Android asks about this as Nearby devices. You may connect to the device over USB without it.</string>
@@ -147,6 +147,11 @@
     <string name="scan_count">~%1$,d</string>
     <string name="scan_count_wifi">unique APs</string>
     <string name="scan_count_bluetooth">unique BLE</string>
+    <!-- The cell towers the phone heard, an estimate too, on a line under the counts. -->
+    <plurals name="scan_cells">
+        <item quantity="one">~%1$,d cell</item>
+        <item quantity="other">~%1$,d cells</item>
+    </plurals>
     <!-- The faults and notes past the first, behind a toggle. -->
     <string name="scan_more">+%1$d</string>
     <!-- The summary: the unique APs per band, estimates too, and what the capture recorded. -->
@@ -156,6 +161,8 @@
     <string name="scan_summary_time">time</string>
     <string name="scan_summary_wifi_sightings">Wi-Fi sightings</string>
     <string name="scan_summary_bluetooth_sightings">BLE sightings</string>
+    <string name="scan_summary_cells">unique cells</string>
+    <string name="scan_summary_cell_sightings">cell sightings</string>
     <string name="scan_summary_file">file</string>
     <string name="scan_summary_written">rows written</string>
     <string name="scan_summary_dropped">rows dropped</string>
@@ -311,6 +318,9 @@
     <!-- The phone's own Bluetooth as a capture's source, which the core reads at each Start. -->
     <string name="settings_phone_bluetooth">phone Bluetooth</string>
     <string name="settings_phone_bluetooth_hint">In a WIFI + BT capture, the phone scans Bluetooth and every node scans Wi-Fi. Takes effect the next time you start a capture.</string>
+    <!-- The cell towers the phone hears as a capture's source, which the core reads at each Start. -->
+    <string name="settings_phone_cell">phone cell</string>
+    <string name="settings_phone_cell_hint">Adds the cell towers the phone hears to each capture. Takes effect the next time you start a capture.</string>
     <!-- The sheet that turning phone Wi-Fi on raises while Android throttles the scans. -->
     <string name="throttle_line">Android lets Wartui scan Wi-Fi about 4 times every 2 minutes. At driving speed, it misses the networks between scans and places the rest less well. Turn off Wi-Fi scan throttling in Developer options, under Networking, and the phone scans as often as it can.</string>
     <string name="throttle_hidden">Developer options show once you tap Build number 7 times in About phone.</string>

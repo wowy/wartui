@@ -51,13 +51,14 @@ sealed interface ScanUiState {
      * Wi-Fi, and is empty when only the nodes scan. [first] is the most urgent fault, or else the
      * first note, and [more] the rest of them in the same order, behind a "+N". [uniqueBluetooth] is
      * null when the capture scans Wi-Fi only, so no count stands at zero for a scan nobody asked
-     * for. [allowBluetooth] and [foregroundOnly] are as [FixWait]'s.
+     * for. [uniqueCells] is null when nothing on the phone hears cell towers. [allowBluetooth] and [foregroundOnly] are as [FixWait]'s.
      */
     data class Scanning(
         val headline: TextLine,
         val elapsedS: ULong?,
         val uniqueWifi: ULong,
         val uniqueBluetooth: ULong?,
+        val uniqueCells: ULong?,
         val bars: List<ChannelBar>,
         val nodesLine: TextLine,
         val sources: List<TextLine>,

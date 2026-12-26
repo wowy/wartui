@@ -21,12 +21,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import racing.deadbear.wartui.R
 import racing.deadbear.wartui.core.BluetoothTotals
+import racing.deadbear.wartui.core.CellTotals
 import racing.deadbear.wartui.core.LocationRemedy
 import racing.deadbear.wartui.core.SourceTotal
 import racing.deadbear.wartui.core.SummaryModel
@@ -51,6 +53,7 @@ import racing.deadbear.wartui.ui.kit.Tone as KitTone
 object ScanTags {
     const val COUNT_WIFI = "scan_count_wifi"
     const val COUNT_BLUETOOTH = "scan_count_bluetooth"
+    const val COUNT_CELLS = "scan_count_cells"
     const val START_WIFI_BT = "scan_start_wifi_bt"
     const val START_WITHOUT_FIX = "scan_start_without_fix"
     const val ALLOW_BLUETOOTH = "scan_allow_bluetooth"
@@ -60,6 +63,8 @@ object ScanTags {
     const val SUMMARY_BANDS = "scan_summary_bands"
     const val SUMMARY_WIFI_SIGHTINGS = "scan_summary_wifi_sightings"
     const val SUMMARY_BLUETOOTH_SIGHTINGS = "scan_summary_bluetooth_sightings"
+    const val SUMMARY_CELLS = "scan_summary_cells"
+    const val SUMMARY_CELL_SIGHTINGS = "scan_summary_cell_sightings"
     const val UPLOAD = "scan_upload"
     const val UPLOAD_LOCK = "scan_upload_lock"
     const val DONE = "scan_done"
@@ -174,6 +179,7 @@ private fun Scanning(state: ScanUiState.Scanning) {
         state.elapsedS?.let { StatusLine(clock(it), KitTone.Text) }
     }
     Counts(state.uniqueWifi, state.uniqueBluetooth)
+    state.uniqueCells?.let { CellCount(it) }
     ChannelBars(state.bars)
     StatusLine(state.nodesLine)
     state.sources.forEach { StatusLine(it, maxLines = Int.MAX_VALUE) }
@@ -206,7 +212,21 @@ private fun Counts(
     }
 }
 
-/** What a stopped capture heard, then its file and rows. Without Bluetooth, no Bluetooth line shows. */
+/** The cell towers the phone heard, a line and never a big count: the APs and BLE stay the glance. */
+@Composable
+private fun CellCount(cells: ULong) {
+    val quantity = cells.coerceAtMost(Int.MAX_VALUE.toULong()).toInt()
+    StatusLine(
+        text = pluralStringResource(R.plurals.scan_cells, quantity, cells.toLong()),
+        tone = KitTone.Text,
+        modifier = Modifier.testTag(ScanTags.COUNT_CELLS),
+    )
+}
+
+/**
+ * What a stopped capture heard, then its file and rows. Without Bluetooth, no Bluetooth line shows,
+ * and with nothing hearing cell towers, no cell line.
+ */
 @Composable
 private fun Report(capture: SummaryModel) {
     capture.reason?.let {
@@ -225,6 +245,18 @@ private fun Report(capture: SummaryModel) {
             R.string.scan_summary_bluetooth_sightings,
             number(it.sightings),
             Modifier.testTag(ScanTags.SUMMARY_BLUETOOTH_SIGHTINGS),
+        )
+    }
+    capture.cells?.let {
+        SummaryRow(
+            R.string.scan_summary_cells,
+            stringResource(R.string.scan_count, it.unique.toLong()),
+            Modifier.testTag(ScanTags.SUMMARY_CELLS),
+        )
+        SummaryRow(
+            R.string.scan_summary_cell_sightings,
+            number(it.sightings),
+            Modifier.testTag(ScanTags.SUMMARY_CELL_SIGHTINGS),
         )
     }
     capture.sources.forEach { SummaryRow(it.name, it.line.text, tone = it.line.tone.toKit()) }
@@ -406,6 +438,7 @@ private val SampleScanning =
         elapsedS = 3723UL,
         uniqueWifi = 1204UL,
         uniqueBluetooth = 312UL,
+        uniqueCells = null,
         bars =
             listOf(1 to 0.9f, 6 to 1f, 11 to 0.7f, 36 to 0.3f, 40 to 0.2f, 44 to 0.1f, 149 to 0.4f, 157 to 0.05f)
                 .map { (channel, height) -> ChannelBar(channel.toString(), height) },
@@ -446,7 +479,12 @@ private val SampleReport =
         uniqueWifiByBand = WifiBandTotals(ghz24 = 9707UL, ghz5 = 5824UL, ghz6 = 844UL),
         wifiSightings = 812345UL,
         bluetooth = BluetoothTotals(unique = 5824UL, sightings = 45210UL),
-        sources = listOf(SourceTotal("phone Wi-Fi", line("1,204 sightings"))),
+        sources =
+            listOf(
+                SourceTotal("phone Wi-Fi", line("1,204 sightings")),
+                SourceTotal("phone cell", line("431 sightings")),
+            ),
+        cells = CellTotals(unique = 87UL, sightings = 431UL),
     )
 
 private val SampleWifiReport =
@@ -455,6 +493,7 @@ private val SampleWifiReport =
         uniqueWifiByBand = SampleReport.uniqueWifiByBand.copy(ghz6 = 0UL),
         bluetooth = null,
         sources = emptyList(),
+        cells = null,
     )
 
 @Composable
@@ -616,11 +655,25 @@ private fun ScanScanningPreview() {
 private fun ScanScanningSourcesPreview() {
     ScanPreview(
         SampleScanning.copy(
+            uniqueCells = 12UL,
             sources =
                 listOf(
                     line("phone Wi-Fi 1,204", CoreTone.OK),
                     line("phone Bluetooth can't scan: Bluetooth or location is off", CoreTone.WARNING),
+                    line("phone cell 31", CoreTone.OK),
                 ),
+        ),
+    )
+}
+
+/** At 360 dp and a large font, a single cell, with the phone unable to hear more. */
+@Preview(widthDp = 360, heightDp = 860, fontScale = 1.3f)
+@Composable
+private fun ScanScanningCellLargeFontPreview() {
+    ScanPreview(
+        SampleScanning.copy(
+            uniqueCells = 1UL,
+            sources = listOf(line("phone cell can't scan: airplane mode is on or location is off", CoreTone.WARNING)),
         ),
     )
 }
@@ -686,7 +739,7 @@ private fun ScanStoppingPreview() {
     ScanPreview(ScanUiState.Stopping)
 }
 
-/** Every line a summary can hold but a reason: both radios, and a receiver on the phone. */
+/** Every line a summary can hold but a reason: both radios, the cell towers, and receivers on the phone. */
 @Preview(widthDp = 411, heightDp = 860)
 @Composable
 private fun ScanSummaryPreview() {

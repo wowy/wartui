@@ -288,6 +288,7 @@ private fun scanUiState(
                 elapsedS = scan.elapsedS,
                 uniqueWifi = scan.uniqueWifi,
                 uniqueBluetooth = scan.uniqueBluetooth.takeIf { scan.scansBluetooth },
+                uniqueCells = scan.cells?.unique,
                 bars = bars(scan.chart),
                 nodesLine = scan.nodesLine,
                 sources = scan.sources,

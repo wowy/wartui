@@ -225,3 +225,87 @@ not save, and bytes resynced or dropped on the link.
 - **The scan never stopped by itself.** In the 59-minute capture no two of the phone's sightings
   were more than 20 s apart. A scan that falls silent without an error was not seen, and could not
   be brought about.
+
+## Phone cell towers
+
+Measured on 2026-12-25 and 2026-12-26 for #908 with the bench build, on the same Pixel 8 (Android
+17) with one SIM, and on a Galaxy S20 FE (Android 13) with none. Both lay still on a desk,
+except on one 32-minute drive with the Pixel 8 and device `9D:6C`, fourteen nodes, in WIFI. The
+link's figures come from captures against device `E6:A0`, ten nodes, over Bluetooth. The rest
+needs only the phone's own radio, and some of it was run over the app's simulated link. The
+figures come from the bench's `cell` lines, one per request, and from the captures' rows. They are
+counts, technologies and milliseconds, never a cell.
+
+### How often Android has a new cell
+
+The app asks every 2 s. A request answered from Android's cache brings no new stamp.
+
+| Phone | Power | Screen | Requests | With a new stamp | Gap between new stamps, p50 / max | Age at arrival, p50 / max |
+|---|---|---|---|---|---|---|
+| Pixel 8 | charging | on | 26 | 21 | 2.0 / 4.0 s | 16 / 1,553 ms |
+| Pixel 8, driving | charging | on | 948 | 744 | 2.0 / 10.0 s | 16 / 180 ms |
+| Pixel 8 | charging | off | 26 | 5 | 10.0 / 10.1 s | 20 / 22 ms |
+| Pixel 8 | battery | on | 48 | 10 | 10.0 / 10.0 s | 17 / 22 ms |
+| Pixel 8 | battery | off, 6 min | 181 | 36 | 10.0 / 11.9 s | 19 / 734 ms |
+| S20 FE, no SIM | charging | on | 26 | 19 | 2.0 / 4.0 s | 6 / 789 ms |
+
+- **Android refreshes its cells every 2 s only while charging with the screen on**, and every 10 s
+  otherwise.
+- **The app asks every 2 s all the same.** An answer from the cache takes a few milliseconds, and
+  asking often is what brings a new cell in soon after its stamp at the slow rate.
+- **No result arrived older than 2 s**, and none was refused as stale, so the feed keeps its 5 s
+  limit (`PHONE_CELL_MAX_AGE`). The oldest, 1.9 s, came as airplane mode went off.
+- **Deep idle does not stop it.** The Pixel was in deep idle by the end of the 6 minutes on
+  battery with its screen off, and the rate had held throughout.
+
+### Which cells have a full identity
+
+- **The registered cell did, every time**, and it was on LTE in every answer.
+- **No neighbor did**, LTE or 5G, on either phone, so a parked phone records one cell. The drive's
+  answers held up to 13 neighbors each, 1,047 in all, and none had one.
+- **A phone with no SIM hears cells too.** The S20 FE camped on one tower and recorded it, placed
+  and with its operator's name.
+- **GSM, WCDMA and a registered 5G cell were not heard**, so none was measured. Nor were two SIMs.
+
+### What it does to the link
+
+One 3-minute WIFI + BT capture each, with `phone Wi-Fi` on, on battery with the screen on:
+
+| `phone cell` | Frames | Lag, median of 5 s peaks | Lag, worst | Lost |
+|---|---|---|---|---|
+| On | 1,279 | 119 ms | 252 ms | 0 |
+| Off | 1,199 | 115 ms | 272 ms | 0 |
+
+"Lost" is as in [§ "What the scan does to the link"](#what-the-scan-does-to-the-link). The source
+costs the link nothing that shows.
+
+### What a capture stores
+
+Parked, a capture stores its one cell about once a minute: 4 rows in 4 minutes, 60 to 64 s apart,
+each placed and each with its operator's name.
+
+The drive stored 75 rows for 9 cells over about 29 km, 2.4 a minute, each placed and named: 9 first
+sightings, 23 after the 60 s window, and 43 for a cell 5 dB stronger
+(`HOST_DEDUP_GAIN_CELL_DB`). The same rows under a wider margin:
+
+| Margin | Rows | Cells whose exported position moves | Farthest move |
+|---|---|---|---|
+| 5 dB | 75 | - | - |
+| 6 dB | 63 | 2 of 9 | 281 m |
+| 8 dB | 50 | 5 of 9 | 394 m |
+| 10 dB | 49 | 3 of 9 | 281 m |
+| None, the window alone | 35 | 6 of 9 | 1,348 m |
+
+- **The margin stays 5 dB.** A wider one saves at most 40 rows in 32 minutes, beside 50,275 Wi-Fi
+  sightings, and exports some cells from where they were heard weaker.
+- **A narrower one was not measured**, since the capture holds only what 5 dB let through. It could
+  export a cell from a sighting at most 4 dB stronger than the window's best row.
+- **A long stop was not measured with the phone in a car.** The drive was under 5 km/h for 12 s in
+  all. On the desk no row came sooner than the 60 s window.
+
+### When the phone cannot hear
+
+- **Airplane mode, and location off, each show as `can't scan` in the Scan tab's line**, and the
+  source ran again once each was back.
+- **After airplane mode the modem took 12 s to answer.** Its requests failed until then, and the
+  line read `waiting` for the last 2 s.

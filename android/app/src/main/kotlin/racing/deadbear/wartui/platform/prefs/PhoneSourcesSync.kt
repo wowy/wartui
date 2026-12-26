@@ -11,9 +11,9 @@ import racing.deadbear.wartui.core.SettingsIntent
 import racing.deadbear.wartui.core.WartuiIntent
 
 /**
- * Sends the app core the operator's `phone Wi-Fi` and `phone Bluetooth` switches, which the phone
- * keeps and the core reads at each capture's start. Each is sent when it changes, not when the
- * other does.
+ * Sends the app core the operator's `phone Wi-Fi`, `phone Bluetooth` and `phone cell` switches,
+ * which the phone keeps and the core reads at each capture's start. Each is sent when it changes,
+ * not when another does.
  *
  * It runs in the app's scope, as [UnitsSync] does, so a capture started before the Settings tab
  * first opens takes the switches as saved. Nothing is sent until the preferences have been read: a
@@ -29,6 +29,7 @@ class PhoneSourcesSync(
         scope.launch {
             launch { follow(PhonePrefsState::phoneWifi, SettingsIntent::SetPhoneWifi) }
             launch { follow(PhonePrefsState::phoneBluetooth, SettingsIntent::SetPhoneBluetooth) }
+            launch { follow(PhonePrefsState::phoneCell, SettingsIntent::SetPhoneCell) }
         }
 
     private suspend fun follow(
