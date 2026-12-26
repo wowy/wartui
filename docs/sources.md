@@ -77,9 +77,10 @@ the same thing.
 - **An entry expires 60 s after its address was last recorded.** The next sighting of it is
   recorded. A node's ring uses the same figure (`wartui_proto::dedup`).
 - **A sighting markedly stronger than any recorded for its address is recorded at once**: 5 dB
-  for Wi-Fi and 10 dB for Bluetooth, the node's margins, and 5 dB for a cell. No node hears a cell,
-  so its margin is Wi-Fi's, to confirm on the bench. The export writes the strongest
-  sighting's position, so a host driving toward a network has a better one to offer.
+  for Wi-Fi and 10 dB for Bluetooth, the node's margins, and 5 dB for a cell. The export
+  writes the strongest sighting's position, so a host driving toward a network has a better one to
+  offer. No node hears a cell, so its margin is Wi-Fi's. A drive kept it: the few rows a wider one
+  saves cost some cells their best position.
 - **A full table evicts its oldest-inserted entry**, as the node's ring does. An evicted address
   is recorded at its next sighting, so a busy neighborhood turns the table over faster than the
   timer.

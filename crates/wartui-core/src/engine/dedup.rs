@@ -39,8 +39,8 @@ pub const HOST_DEDUP_ADDRESSES: usize = 1024;
 pub const HOST_DEDUP_REFRESH: Duration = Duration::from_secs(60);
 
 /// How much stronger a cell's sighting is than any recorded in its window to be recorded at once,
-/// in dB. It is Wi-Fi's margin, to confirm on the bench: no node hears a cell, so the node's rule
-/// has none for one.
+/// in dB. No node hears a cell, so the node's rule has none for one, and this is Wi-Fi's. A drive
+/// kept it (`docs/sources.md` § "Deduplication").
 pub const HOST_DEDUP_GAIN_CELL_DB: i8 = DEDUP_RSSI_GAIN_WIFI_DB;
 
 /// How many names an entry keeps. One a full entry lacks is no reason to record: an advertiser
