@@ -59,6 +59,7 @@ data class SettingsActions(
     val onVibrate: (Boolean) -> Unit,
     val onPhoneWifi: (Boolean) -> Unit,
     val onPhoneBluetooth: (Boolean) -> Unit,
+    val onPhoneCell: (Boolean) -> Unit,
     val onOpenThrottleScreen: () -> Unit,
     val onCloseThrottleSheet: () -> Unit,
     val onDistance: (Distance) -> Unit,
@@ -145,6 +146,13 @@ private fun PhoneBox(
             on = shown.phoneBluetooth,
             loaded = loaded,
             onToggle = actions.onPhoneBluetooth,
+        )
+        PhoneSourceRow(
+            label = stringResource(R.string.settings_phone_cell),
+            hint = stringResource(R.string.settings_phone_cell_hint),
+            on = shown.phoneCell,
+            loaded = loaded,
+            onToggle = actions.onPhoneCell,
         )
         UnitsRow(shown.units, loaded, actions.onDistance, actions.onTemperature)
         PageRow(stringResource(R.string.settings_map), actions.onOpenMap)
@@ -446,6 +454,7 @@ internal val NoSettingsActions =
         onVibrate = {},
         onPhoneWifi = {},
         onPhoneBluetooth = {},
+        onPhoneCell = {},
         onOpenThrottleScreen = {},
         onCloseThrottleSheet = {},
         onDistance = {},
@@ -482,8 +491,8 @@ private fun SettingsNoDevicePreview() {
     )
 }
 
-// The phone box alone, with both of the phone's radios on while Android throttles its Wi-Fi scans.
-@Preview(widthDp = 411, heightDp = 960)
+// The phone box alone, with every one of the phone's radios on while Android throttles its Wi-Fi scans.
+@Preview(widthDp = 411, heightDp = 1100)
 @Composable
 private fun SettingsPhoneRadiosPreview() {
     SettingsPreview(

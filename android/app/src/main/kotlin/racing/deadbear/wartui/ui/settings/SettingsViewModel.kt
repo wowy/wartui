@@ -73,7 +73,7 @@ import racing.deadbear.wartui.source.ScanThrottle
  * The messages saying why before Android's permission dialogs are the phone's too: a NO THANKS on
  * one holds in [skipped] until [showSkippedMessages] clears them all.
  *
- * `phone Wi-Fi` and `phone Bluetooth` are phone preferences too, which
+ * `phone Wi-Fi`, `phone Bluetooth` and `phone cell` are phone preferences too, which
  * [racing.deadbear.wartui.platform.prefs.PhoneSourcesSync] sends on. Android's Wi-Fi scan
  * throttle, which [throttle] reads, holds the phone's Wi-Fi scans to about one every 30 s, and
  * only the operator can turn it off, in Developer options. So turning `phone Wi-Fi` on while it
@@ -192,6 +192,8 @@ class SettingsViewModel(
     }
 
     fun setPhoneBluetooth(on: Boolean) = updatePrefs { it.copy(phoneBluetooth = on) }
+
+    fun setPhoneCell(on: Boolean) = updatePrefs { it.copy(phoneCell = on) }
 
     /** The sheet's button: the screen it names. The sheet closes. */
     fun openThrottleScreen() {

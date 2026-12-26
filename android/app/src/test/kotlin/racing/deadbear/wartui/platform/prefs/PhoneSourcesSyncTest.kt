@@ -30,8 +30,10 @@ class PhoneSourcesSyncTest {
 
     private fun phoneBluetooth(on: Boolean) = WartuiIntent.Settings(SettingsIntent.SetPhoneBluetooth(on))
 
+    private fun phoneCell(on: Boolean) = WartuiIntent.Settings(SettingsIntent.SetPhoneCell(on))
+
     @Test
-    fun `phone sources sync sends both switches when preferences have loaded`() =
+    fun `phone sources sync sends every switch when preferences have loaded`() =
         runTest {
             whenever(prefs.state).thenReturn(saved)
             PhoneSourcesSync(prefs, core, backgroundScope)
@@ -45,6 +47,7 @@ class PhoneSourcesSyncTest {
 
             verify(core).send(phoneWifi(false))
             verify(core).send(phoneBluetooth(true))
+            verify(core).send(phoneCell(true))
             verifyNoMoreInteractions(core)
         }
 
@@ -65,12 +68,16 @@ class PhoneSourcesSyncTest {
             runCurrent()
             saved.value = PhonePrefsState(phoneWifi = true, phoneBluetooth = true)
             runCurrent()
+            saved.value = PhonePrefsState(phoneWifi = true, phoneBluetooth = true, phoneCell = false)
+            runCurrent()
 
             inOrder(core) {
                 verify(core).send(phoneWifi(false))
                 verify(core).send(phoneBluetooth(false))
+                verify(core).send(phoneCell(true))
                 verify(core).send(phoneWifi(true))
                 verify(core).send(phoneBluetooth(true))
+                verify(core).send(phoneCell(false))
             }
             verifyNoMoreInteractions(core)
         }

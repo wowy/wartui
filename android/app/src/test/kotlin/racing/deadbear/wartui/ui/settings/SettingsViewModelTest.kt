@@ -911,6 +911,20 @@ class SettingsViewModelTest {
         }
 
     @Test
+    fun `settings view model saves phone cell when the switch is flipped`() =
+        runTest(dispatcher) {
+            val settings = viewModel()
+
+            settings.setPhoneCell(false)
+            advanceUntilIdle()
+
+            val change = argumentCaptor<(PhonePrefsState) -> PhonePrefsState>()
+            verifyBlocking(prefs) { update(change.capture()) }
+            assertEquals(PhonePrefsState(phoneCell = false), change.firstValue(PhonePrefsState()))
+            verify(core, never()).send(any())
+        }
+
+    @Test
     fun `settings view model offers developer options when phone wifi turns on while throttled`() =
         runTest(dispatcher) {
             whenever(throttle.throttled()).thenReturn(true)

@@ -62,6 +62,7 @@ class DataStorePhonePrefsTest {
             streetsKeepRadius = KeepRadius.MEDIUM,
             phoneWifi = true,
             phoneBluetooth = true,
+            phoneCell = false,
         )
 
     /** A scope of the test's own, which closes a store on it when cancelled. */
@@ -259,6 +260,23 @@ class DataStorePhonePrefsTest {
             val read = prefs.state.filterNotNull().first()
             assertTrue(read.phoneWifi)
             assertFalse(read.phoneBluetooth)
+            job.cancelAndJoin()
+        }
+
+    @Test
+    fun `phone prefs read phone cell on when the file was saved before it`() =
+        runTest {
+            val (scope, job) = storeScope()
+            val store = phonePrefsStore(scope) { file }
+            store.edit { saved -> saved[booleanPreferencesKey("phone_wifi")] = true }
+            val prefs = DataStorePhonePrefs(store, scope, log)
+
+            assertTrue(
+                prefs.state
+                    .filterNotNull()
+                    .first()
+                    .phoneCell,
+            )
             job.cancelAndJoin()
         }
 

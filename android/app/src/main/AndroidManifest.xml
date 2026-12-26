@@ -12,9 +12,10 @@
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
 
     <!--
-        The phone's location, which places a capture's rows where the bridge has no receiver, and
-        which Android's Bluetooth and Wi-Fi scan results need. Asked for together; only the fine
-        one feeds the capture or a scan. The app runs no location in the background.
+        The phone's location, which places a capture's rows where the bridge has no receiver. Without
+        it Android gives the app no Bluetooth or Wi-Fi scan results, and none of the cell towers the
+        phone hears, which "phone cell" records. Asked for together; only the fine one feeds the
+        capture, a scan or a request for cells. The app runs no location in the background.
     -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
@@ -32,8 +33,8 @@
         types follow the grants above and the link: location while precise location is held,
         connectedDevice while Bluetooth is, or while the link is over USB, where the operator's
         grant of the device stands in for a permission. Its location type, held whenever precise
-        location is, is also what keeps the phone's Wi-Fi and Bluetooth scans going with the screen
-        off.
+        location is, is also what keeps the phone's Wi-Fi and Bluetooth scans, and its requests
+        for cell towers, going with the screen off.
     -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />

@@ -24,6 +24,10 @@ class PhoneSourceWordingTest {
             "settings_phone_wifi_throttled",
             "settings_phone_bluetooth",
             "settings_phone_bluetooth_hint",
+            "settings_phone_cell",
+            "settings_phone_cell_hint",
+            "scan_summary_cells",
+            "scan_summary_cell_sightings",
             "throttle_line",
             "throttle_hidden",
             "throttle_open_developer_options",
@@ -71,9 +75,21 @@ class PhoneSourceWordingTest {
         assertEquals(listOf("Precise"), (0 until bold.length).map { bold.item(it).textContent })
     }
 
-    private fun string(name: String): Element {
+    @Test
+    fun `cell count reads as an estimate when shown`() {
+        val items = resource("plurals", "scan_cells").getElementsByTagName("item")
+
+        assertEquals(listOf("~%1$,d cell", "~%1$,d cells"), (0 until items.length).map { items.item(it).textContent })
+    }
+
+    private fun string(name: String): Element = resource("string", name)
+
+    private fun resource(
+        kind: String,
+        name: String,
+    ): Element {
         val strings = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(File("src/main/res/values/strings.xml"))
-        val nodes = strings.getElementsByTagName("string")
+        val nodes = strings.getElementsByTagName(kind)
         return (0 until nodes.length)
             .map { nodes.item(it) as Element }
             .single { it.getAttribute("name") == name }
@@ -83,6 +99,10 @@ class PhoneSourceWordingTest {
         val JARGON =
             listOf(
                 "WifiManager",
+                "TelephonyManager",
+                "CellInfo",
+                "\\b(MCC|MNC|LAC|TAC|ARFCN)\\b",
+                "\\b(GSM|WCDMA|LTE|NR)\\b",
                 "BluetoothLeScanner",
                 "startScan",
                 "ScanResult",

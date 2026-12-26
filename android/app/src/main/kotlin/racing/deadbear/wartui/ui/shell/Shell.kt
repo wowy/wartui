@@ -471,6 +471,7 @@ private fun SettingsRoute(
                 onVibrate = settings::setVibrate,
                 onPhoneWifi = settings::setPhoneWifi,
                 onPhoneBluetooth = settings::setPhoneBluetooth,
+                onPhoneCell = settings::setPhoneCell,
                 onOpenThrottleScreen = settings::openThrottleScreen,
                 onCloseThrottleSheet = settings::closeThrottleSheet,
                 onDistance = { settings.setUnits(it) },

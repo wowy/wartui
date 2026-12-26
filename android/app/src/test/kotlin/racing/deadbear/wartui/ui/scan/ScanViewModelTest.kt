@@ -23,6 +23,7 @@ import org.junit.jupiter.api.extension.ExtendWith
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.CsvSource
 import org.junit.jupiter.params.provider.EnumSource
+import org.junit.jupiter.params.provider.ValueSource
 import org.mockito.Mock
 import org.mockito.junit.jupiter.MockitoExtension
 import org.mockito.kotlin.any
@@ -43,6 +44,7 @@ import racing.deadbear.wartui.appcore.scanModel
 import racing.deadbear.wartui.core.AppModel
 import racing.deadbear.wartui.core.BluetoothTotals
 import racing.deadbear.wartui.core.CaptureCard
+import racing.deadbear.wartui.core.CellTotals
 import racing.deadbear.wartui.core.FixWaitModel
 import racing.deadbear.wartui.core.LinkModel
 import racing.deadbear.wartui.core.LinkOver
@@ -983,6 +985,40 @@ class ScanViewModelTest {
             assertEquals(none, model.report().capture.bluetooth)
         }
 
+    @ParameterizedTest
+    @ValueSource(longs = [0L, 12L])
+    fun `scan view model shows unique cells apart from other counts when phone hears cells`(unique: Long) =
+        runTest(dispatcher) {
+            val cells = CellTotals(unique = unique.toULong(), sightings = 31UL)
+            val scan = scanModel().copy(scansBluetooth = false, uniqueWifi = 1204UL, cells = cells)
+            val model = viewModel(appModel(stage = Stage.SCANNING, scan = scan))
+            advanceUntilIdle()
+
+            val shown = assertInstanceOf(ScanUiState.Scanning::class.java, model.uiState.value)
+            assertEquals(unique.toULong(), shown.uniqueCells)
+            assertEquals(1204UL, shown.uniqueWifi)
+            assertNull(shown.uniqueBluetooth)
+        }
+
+    @Test
+    fun `scan view model shows no cells when capture has no cell source`() =
+        runTest(dispatcher) {
+            val model = viewModel(appModel(stage = Stage.SCANNING, scan = scanModel().copy(cells = null)))
+            advanceUntilIdle()
+
+            assertNull(assertInstanceOf(ScanUiState.Scanning::class.java, model.uiState.value).uniqueCells)
+        }
+
+    @Test
+    fun `scan view model keeps cell totals in summary when phone heard cells`() =
+        runTest(dispatcher) {
+            val cells = CellTotals(unique = 12UL, sightings = 31UL)
+            val model = viewModel(stopped(summaryModel(cells = cells)))
+            advanceUntilIdle()
+
+            assertEquals(cells, model.report().capture.cells)
+        }
+
     @Test
     fun `scan view model shows no report or upload when model carries no summary`() =
         runTest(dispatcher) {
@@ -1031,6 +1067,7 @@ class ScanViewModelTest {
         reason: TextLine? = null,
         bluetooth: BluetoothTotals? = BluetoothTotals(unique = 312UL, sightings = 4521UL),
         sources: List<SourceTotal> = emptyList(),
+        cells: CellTotals? = null,
     ) = SummaryModel(
         file = CAPTURE,
         written = 120UL,
@@ -1042,6 +1079,7 @@ class ScanViewModelTest {
         wifiSightings = 8123UL,
         bluetooth = bluetooth,
         sources = sources,
+        cells = cells,
     )
 
     private fun ScanViewModel.report(): SummaryReport =
