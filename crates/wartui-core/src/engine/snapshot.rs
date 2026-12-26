@@ -23,12 +23,14 @@ use crate::source::SourceState;
 pub struct Counters {
     /// Node records the bridge forwarded.
     pub frames: u64,
-    /// Sightings recorded.
+    /// Wi-Fi and BLE sightings recorded. Cells are counted apart ([`Self::cell_observations`]).
     pub observations: u64,
     /// Of [`Self::observations`], the Wi-Fi sightings.
     pub wifi_observations: u64,
     /// Of [`Self::observations`], the BLE sightings.
     pub ble_observations: u64,
+    /// Cell sightings recorded, which only a host source makes. Not in [`Self::observations`].
+    pub cell_observations: u64,
     /// Records that parsed as heartbeats.
     pub heartbeats: u64,
     /// Records of an unknown type, or that would not parse.
@@ -206,6 +208,8 @@ pub struct Snapshot {
     pub unique_wifi_aps_by_band: WifiBandEstimates,
     /// Distinct BLE addresses seen this session, estimated the same way.
     pub unique_ble_aps: u64,
+    /// Distinct cells heard this session, estimated the same way.
+    pub unique_cells: u64,
     /// Wi-Fi sightings per entry of [`SCAN_CHANNELS`], indexed like the table. Index 13
     /// (channel 14) is never dealt and stays 0.
     pub wifi_by_channel: [u64; NUM_SCAN_CHANNELS as usize],
@@ -515,6 +519,7 @@ impl FleetEngine {
                 ghz6: self.heard.wifi_6.estimate(),
             },
             unique_ble_aps: self.heard.ble.estimate(),
+            unique_cells: self.heard.cells.estimate(),
             wifi_by_channel: self.heard.wifi_by_channel,
             counters: self.counters,
             sources: self.source_views(),

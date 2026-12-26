@@ -88,9 +88,9 @@ board, swapped while the device was off, and starts afresh.
 | `--scan wifi\|wifi-bt`  | asked       | The scan type, which holds for the run; see below      |
 | `--config PATH`         | per-OS path | See "Config file"                                      |
 
-`--sim` also runs two simulated host sources beside the fake nodes: 6 GHz Wi-Fi, which no node
-hears, and Bluetooth advertisers. In a `wifi-bt` run the Bluetooth source has the run's Bluetooth,
-so the fake nodes scan Wi-Fi alone.
+`--sim` also runs three simulated host sources beside the fake nodes: 6 GHz Wi-Fi and cell towers,
+which no node hears, and Bluetooth advertisers. In a `wifi-bt` run the Bluetooth source has the
+run's Bluetooth, so the fake nodes scan Wi-Fi alone.
 
 Without `--scan`, `run` asks for the scan type in a pop-up before it connects to the device or
 creates the capture file; see "Picking the scan". `wifi-bt` gives one node Bluetooth (see
@@ -170,9 +170,9 @@ error, led by the sightings and the rows they fold into and the files written,
 `812,345 sightings, 81,234 rows (deduped) written to wartui-2026-09-18-14-30-07.csv.gz`, or
 `written to 3 files:` and a line for each. Then come distinct Wi-Fi networks (per band) and
 Bluetooth devices, sightings of each, rows of each, sightings by position source, what each node
-heard, and the capture's span. These totals cover accepted Wi-Fi and BLE sightings, including those
-without a position. The bands are 2.4 and 5 GHz, then `6 GHz` and `other` only when a capture holds
-some: a source beside the nodes, such as a phone's Wi-Fi, can hear 6 GHz, and `other` counts
+heard, and the capture's span. These totals cover accepted Wi-Fi, BLE and cell sightings, including
+those without a position. The bands are 2.4 and 5 GHz, then `6 GHz` and `other` only when a capture
+holds some: a source beside the nodes, such as a phone's Wi-Fi, can hear 6 GHz, and `other` counts
 networks heard with no known frequency. A capture with such a source adds a `sources` block after
 the nodes, the sightings each source heard, the nodes first:
 
@@ -180,6 +180,12 @@ the nodes, the sightings each source heard, the nodes first:
   sources    nodes        wifi 3,900,112  ble 112,233
              phone Wi-Fi  wifi 1,204
 ```
+
+A capture that holds cell towers says how many of the rows are theirs,
+`81,234 rows (deduped), 120 from cells`, and adds a `Cell` line under `BLE`,
+`87 cells  1,430 sightings  120 rows`. A source that heard them shows `cell 1,430`. A cell's `MAC`
+column is its network, area and cell ID, `00101_1234_56789`, and its `Type` is `GSM`, `WCDMA`, `LTE`
+or `NR`.
 
 Every source competes for a network's row, so the strongest positioned sighting wins whoever heard
 it, and a network only a phone heard is exported like any other. A 6 GHz row's `Channel` is its own
@@ -355,12 +361,13 @@ wartui upload --db tonight.db -y  # another capture, without asking
 
 It prints each site's summary under the site's name, led by the sightings and the rows they fold
 into, `812,345 sightings, 81,234 rows (deduped)`. WiGLE's reads `143,789 sightings (no dedup)`, the
-sightings it is sent, unless `--recapture` is given. Either ends `, in 3 uploads` when it is split.
-Then come the same counts as `export`, the CSV's size and its compressed size. Then it asks once for
-every site with something to send: `Upload to WDGWars and WiGLE? [y/N]`, or the one site's name.
-Without a terminal to ask on, it refuses before building anything unless given `--yes`. A site with
-no positioned rows is not sent. A capture made with `--sim` or `--lat`/`--lon` is never uploaded to
-any site; `export` warns about such a capture too. Sizes are printed in decimal units.
+sightings it is sent, unless `--recapture` is given. Either adds `, 120 from cells` when some of the
+rows are cell towers, and ends `, in 3 uploads` when it is split. Then come the same counts as
+`export`, the CSV's size and its compressed size. Then it asks once for every site with something to
+send: `Upload to WDGWars and WiGLE? [y/N]`, or the one site's name. Without a terminal to ask on, it
+refuses before building anything unless given `--yes`. A site with no positioned rows is not sent. A
+capture made with `--sim` or `--lat`/`--lon` is never uploaded to any site; `export` warns about
+such a capture too. Sizes are printed in decimal units.
 
 The sites differ in two ways:
 
@@ -1760,24 +1767,25 @@ sent none, whose read failed or whose radio is off. The address reads `—` unti
 `lost N` when the node has lost batches. It is the one place the main screen shows a node's
 address, which `flash-nodes --skip` and the OS's device names go by.
 
-The strip above the grid is titled by every sighting the capture holds. At its left are the
-estimated unique access points and Bluetooth devices, in big digits at every screen size, each
-with its count of sightings (`1,204 wifi`, `318 bt`). A capture started on `wifi` alone shows no
-Bluetooth count, and one on `wifi + bt` shows 0 until it hears a device. Only a strip under four
-rows or 24 columns prints the counts as one line of text. At its right is the number of Wi-Fi
+The strip above the grid is titled by every Wi-Fi and Bluetooth sighting the capture holds. At its
+left are the estimated unique access points and Bluetooth devices, in big digits at every screen
+size, each with its count of sightings (`1,204 wifi`, `318 bt`). A capture started on `wifi` alone
+shows no Bluetooth count, and one on `wifi + bt` shows 0 until it hears a device. Only a strip under
+four rows or 24 columns prints the counts as one line of text. At its right is the number of Wi-Fi
 sightings on each channel, one bar per channel the device holds, in scan-table order, with a gap
-between the 2.4 GHz band and each 5 GHz run among them. A sighting on a channel outside them
-counts in the title but has no bar. Before the device reports its channels, the chart shows all
-of `all`. Where there is room, each channel's number is written downward under its bar, hundreds
-to ones; on a narrow screen, one row names each band's first channel, and the last where its
-label has room beside the band's. Channel 14 is not charted, since no setting holds it, and
-neither is Bluetooth, which has no channel.
+between the 2.4 GHz band and each 5 GHz run among them. A sighting on a channel outside them counts
+in the title but has no bar. Before the device reports its channels, the chart shows all of `all`.
+Where there is room, each channel's number is written downward under its bar, hundreds to ones; on a
+narrow screen, one row names each band's first channel, and the last where its label has room beside
+the band's. Channel 14 is not charted, since no setting holds it, and neither is Bluetooth, which
+has no channel.
 
 A capture can take sightings from receivers on the host beside the nodes, such as a phone's or the
-Pager's radios ([docs/sources.md](../../docs/sources.md)). Their sightings count in the big
-figures, and the footer gives them a line under its totals, which the grid gives up a row for:
-`simulated Wi-Fi 1,204 · simulated Bluetooth off` under `--sim`. Each names the receiver and its
-radio, then its sightings in green while it records, or in yellow why it does not:
+Pager's radios ([docs/sources.md](../../docs/sources.md)). Their Wi-Fi and Bluetooth sightings count
+in the big figures, and cell towers do not. The footer gives the receivers a line under its totals,
+which the grid gives up a row for:
+`simulated Wi-Fi 1,204 · simulated Bluetooth off · simulated cell 311` under `--sim`. Each names the
+receiver and its radio, then its sightings in green while it records, or in yellow why it does not:
 
 | State                        | Meaning                                                   |
 |------------------------------|-----------------------------------------------------------|
@@ -1789,7 +1797,8 @@ radio, then its sightings in green while it records, or in yellow why it does no
 | `off`                        | Not turned on, or not wanted by this run; plain           |
 
 With only the nodes scanning there is no such line, and the screen is as above. `--sim` runs a
-simulated Wi-Fi source and a Bluetooth one beside its nodes, the Bluetooth one `off` in a Wi-Fi run.
+simulated Wi-Fi source, a Bluetooth one and a cell one beside its nodes, the Bluetooth one `off` in
+a Wi-Fi run.
 
 The firmware is its version. A node on an older version than this build's adds an arrow and this
 build's version: `v0.1.2 ↑v0.1.3`. A different patch is still driven; an older major or minor is

@@ -173,15 +173,29 @@ pub(crate) fn note_unpositioned(summary: &ExportSummary) {
     }
 }
 
-/// Say how many sightings were left out for a kind that is neither Wi-Fi nor BLE, if any.
+/// Say how many sightings were left out for a kind that is neither Wi-Fi nor BLE, and how many
+/// cells for an identity this build cannot read, if any.
 pub(crate) fn note_unknown_kind(summary: &ExportSummary) {
-    if summary.unknown_kind > 0 {
-        eprintln!(
-            "warning: {} sightings were left out because their kind is neither Wi-Fi nor BLE. \
-             The capture holds a record this build cannot export.",
-            thousands(summary.unknown_kind)
-        );
+    eprint!("{}", unknown_warnings(summary));
+}
+
+/// What [`note_unknown_kind`] says: a line for each reason that left some out.
+fn unknown_warnings(summary: &ExportSummary) -> String {
+    let cells = summary.unknown_cells;
+    let mut text = String::new();
+    for (left_out, what, why) in [
+        (summary.unknown_kind.saturating_sub(cells), "sightings", "kind is neither Wi-Fi nor BLE"),
+        (cells, "cell sightings", "network, area or cell ID could not be read"),
+    ] {
+        if left_out > 0 {
+            text.push_str(&format!(
+                "warning: {} {what} were left out because their {why}. \
+                 The capture holds a record this build cannot export.\n",
+                thousands(left_out)
+            ));
+        }
     }
+    text
 }
 
 /// Say how many Wi-Fi sightings were left out for an excluded SSID, if any.
@@ -223,8 +237,9 @@ fn quality_warnings(summary: &ExportSummary) -> String {
     text
 }
 
-/// What the export wrote and what the capture held: the sightings and the rows they fold into,
-/// then the file, or the count of files and each on a line of its own, then [`details`].
+/// What the export wrote and what the capture held: the sightings and the rows they fold into, then
+/// how many of the rows are cells when any is, the file, or the count of files and each on a line
+/// of its own, then [`details`].
 fn report(summary: &ExportSummary, files: &[PathBuf], names: &NodeNames) -> String {
     let dest = match files {
         [file] => format!("{}\n", file.display()),
@@ -235,16 +250,27 @@ fn report(summary: &ExportSummary, files: &[PathBuf], names: &NodeNames) -> Stri
         }
     };
     format!(
-        "{} sightings, {} rows (deduped) written to {dest}{}",
+        "{} sightings, {} rows (deduped){} written to {dest}{}",
         thousands(summary.sightings()),
         thousands(summary.rows),
+        from_cells(summary),
         details(summary, names)
     )
 }
 
+/// How many of `summary`'s rows are cells, after the count of them: `, 120 from cells`, or nothing
+/// when none is.
+pub(crate) fn from_cells(summary: &ExportSummary) -> String {
+    match summary.cells.rows {
+        0 => String::new(),
+        rows => format!(", {} from cells", thousands(rows)),
+    }
+}
+
 /// Everything [`report`] says after its first line: what the capture held, by kind,
 /// position source, node, source and span. Nodes go by `names`, in slot order. The sources show
-/// only when the capture holds one beside the fleet, so a fleet-only report reads as it always has.
+/// only when the capture holds one beside the fleet, and the cells only when it holds some, so a
+/// report without either reads the same.
 pub(crate) fn details(summary: &ExportSummary, names: &NodeNames) -> String {
     use std::fmt::Write as _;
 
@@ -287,7 +313,19 @@ pub(crate) fn details(summary: &ExportSummary, names: &NodeNames) -> String {
         );
     }
 
-    let sightings = wifi.sightings + ble.sightings;
+    let cells = &summary.cells;
+    if cells.sightings > 0 {
+        let _ = writeln!(
+            text,
+            "  {:<9}{:>8} cells  {} sightings  {} rows",
+            "Cell",
+            thousands(cells.networks),
+            thousands(cells.sightings),
+            thousands(cells.rows),
+        );
+    }
+
+    let sightings = summary.sightings();
     if sightings == 0 {
         return text;
     }
@@ -316,7 +354,10 @@ pub(crate) fn details(summary: &ExportSummary, names: &NodeNames) -> String {
     if heard_ble > 0 {
         heard.push(format!("{heard_ble} heard Bluetooth"));
     }
-    let _ = writeln!(text, "  {:<11}{}", "nodes", heard.join(", "));
+    // A capture of cells alone has no node to name.
+    if !(heard.is_empty() && cells.sightings > 0) {
+        let _ = writeln!(text, "  {:<11}{}", "nodes", heard.join(", "));
+    }
     let labels: Vec<String> = summary.nodes.iter().map(|node| names.name(node.slot)).collect();
     let width = labels.iter().map(String::len).max().unwrap_or(0);
     for (node, label) in summary.nodes.iter().zip(labels) {
@@ -341,6 +382,9 @@ pub(crate) fn details(summary: &ExportSummary, names: &NodeNames) -> String {
             }
             if source.ble > 0 {
                 let _ = write!(line, "  ble {}", thousands(source.ble));
+            }
+            if source.cells > 0 {
+                let _ = write!(line, "  cell {}", thousands(source.cells));
             }
             let _ = writeln!(text, "{line}");
         }
@@ -469,6 +513,7 @@ mod tests {
             unpositioned: 0,
             wifi: KindStats { networks: 38_211, sightings: 3_900_112, rows: 41_002 },
             ble: KindStats { networks: 6_402, sightings: 112_233, rows: 6_950 },
+            cells: KindStats::default(),
             wifi_bands: Bands { ghz2_4: 30_100, ghz5: 9_804, ghz6: 0, other: 0 },
             positions: Positions { gps: 3_896_000, platform: 0, fixed: 0, none: 116_345 },
             nodes: vec![
@@ -481,6 +526,7 @@ mod tests {
             last_rx: Some(1_790_812_080_000),
             last_id: Some(4_012_345),
             unknown_kind: 0,
+            unknown_cells: 0,
             invalid_address: 0,
             excluded_ssid: 0,
             wifi_channel_zero: 0,
@@ -489,7 +535,8 @@ mod tests {
 
     /// The fleet's totals, its row written.
     fn fleet(wifi: u64, ble: u64) -> SourceStats {
-        SourceStats { id: SourceId::FLEET, kind: Some(SourceKind::Fleet), radio: None, wifi, ble }
+        let kind = Some(SourceKind::Fleet);
+        SourceStats { id: SourceId::FLEET, kind, radio: None, wifi, ble, cells: 0 }
     }
 
     #[test]
@@ -501,6 +548,7 @@ mod tests {
             radio: Some(SourceRadio::Wifi),
             wifi: 1_204,
             ble: 0,
+            cells: 0,
         });
         let text = report(&summary, &one(), &bus_names());
         assert!(
@@ -514,12 +562,70 @@ mod tests {
         );
     }
 
+    /// 1,430 sightings of 87 cells by a phone, in 120 rows.
+    fn phone_cells() -> (KindStats, SourceStats) {
+        let source = SourceStats {
+            id: SourceId(4),
+            kind: Some(SourceKind::Phone),
+            radio: Some(SourceRadio::Cellular),
+            wifi: 0,
+            ble: 0,
+            cells: 1_430,
+        };
+        (KindStats { networks: 87, sightings: 1_430, rows: 120 }, source)
+    }
+
+    #[test]
+    fn export_report_lists_cells_when_capture_holds_some() {
+        let mut summary = evening();
+        let (cells, source) = phone_cells();
+        summary.cells = cells;
+        summary.rows += cells.rows;
+        summary.positions.platform = cells.sightings;
+        summary.sources.push(source);
+        let text = report(&summary, &one(), &bus_names());
+        assert!(
+            text.starts_with(
+                "4,013,775 sightings, 48,072 rows (deduped), 120 from cells written to "
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains("\n  Cell           87 cells  1,430 sightings  120 rows\n"),
+            "{text}"
+        );
+        assert!(text.contains("  sources    nodes       wifi 3,900,112  ble 112,233\n"), "{text}");
+        assert!(text.contains("\n             phone cell  cell 1,430\n"), "{text}");
+    }
+
+    #[test]
+    fn export_report_names_no_nodes_when_capture_holds_cells_alone() {
+        let (cells, source) = phone_cells();
+        let summary = ExportSummary {
+            rows: 120,
+            cells,
+            positions: Positions { platform: 1_430, ..Positions::default() },
+            sources: vec![source],
+            first_rx: Some(1_790_794_920_000),
+            last_rx: Some(1_790_812_080_000),
+            ..ExportSummary::default()
+        };
+        let text = super::details(&summary, &bus_names());
+        assert_eq!(
+            text,
+            "  Cell           87 cells  1,430 sightings  120 rows\n  \
+             positions  gps 0.0%  static 0.0%  none 0.0%\n             platform 100.0%\n  \
+             sources    phone cell  cell 1,430\n  \
+             span       2026-09-30 19:02 – 23:48 UTC (4h 46m)\n"
+        );
+    }
+
     #[test]
     fn export_report_names_fleet_as_nodes_when_its_row_is_missing() {
         let mut summary = evening();
         summary.sources = vec![
             SourceStats { kind: None, ..fleet(3_900_112, 112_233) },
-            SourceStats { id: SourceId(2), kind: None, radio: None, wifi: 5, ble: 0 },
+            SourceStats { id: SourceId(2), kind: None, radio: None, wifi: 5, ble: 0, cells: 0 },
         ];
         let text = report(&summary, &one(), &bus_names());
         assert!(text.contains("  sources    nodes           wifi 3,900,112"), "{text}");
@@ -567,6 +673,20 @@ mod tests {
         assert!(text.contains("including any with invalid addresses"), "{text}");
         assert!(text.contains("BLE channel zero is not counted"), "{text}");
         assert!(text.contains("Otherwise valid sightings remain exportable"), "{text}");
+    }
+
+    #[test]
+    fn export_warns_of_each_reason_when_records_do_not_parse() {
+        assert_eq!(super::unknown_warnings(&ExportSummary::default()), "");
+        let kinds = ExportSummary { unknown_kind: 1_200, ..ExportSummary::default() };
+        let kind_line = "warning: 1,200 sightings were left out because their kind is neither \
+                         Wi-Fi nor BLE. The capture holds a record this build cannot export.\n";
+        assert_eq!(super::unknown_warnings(&kinds), kind_line);
+        let both = ExportSummary { unknown_kind: 1_203, unknown_cells: 3, ..kinds };
+        let cell_line = "warning: 3 cell sightings were left out because their network, area or \
+                         cell ID could not be read. The capture holds a record this build cannot \
+                         export.\n";
+        assert_eq!(super::unknown_warnings(&both), format!("{kind_line}{cell_line}"));
     }
 
     #[test]

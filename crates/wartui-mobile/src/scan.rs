@@ -7,9 +7,12 @@
 //! readable past its frozen core, and a node ready. [`ScanModel::can_start`] says which is missing,
 //! and the app refuses a Start it locks.
 
-use wartui_app::view::{CaptureStats, ChannelBar, Fault, NodeStatus, View, WifiBandTotals};
+use wartui_app::view::{
+    CaptureStats, ChannelBar, Fault, NodeStatus, SourceRow, Totals, View, WifiBandTotals,
+};
 use wartui_core::engine::StopReason;
 use wartui_core::feed::FeedLoss;
+use wartui_core::record::SourceRadio;
 use wartui_core::store::StoreReport;
 
 use crate::flow::Stage;
@@ -44,6 +47,8 @@ pub struct ScanModel {
     pub wifi_sightings: u64,
     /// Bluetooth sightings recorded.
     pub bluetooth_sightings: u64,
+    /// The cell towers heard, zeros included. `None` when the run has no cell source.
+    pub cells: Option<CellTotals>,
     /// Wi-Fi sightings per channel of the bridge's pool, in scan-table order.
     pub chart: Vec<ChannelBar>,
     /// Nodes alive and holding to the plan.
@@ -101,6 +106,8 @@ pub struct SummaryModel {
     pub wifi_sightings: u64,
     /// What it heard over Bluetooth, zeros included. `None` when it was started on Wi-Fi alone.
     pub bluetooth: Option<BluetoothTotals>,
+    /// The cell towers heard, zeros included. `None` when it ran with no cell source.
+    pub cells: Option<CellTotals>,
     /// Each receiver on the phone beside the nodes, in the view's order. Empty when only the nodes
     /// scanned.
     pub sources: Vec<SourceTotal>,
@@ -129,6 +136,7 @@ impl SummaryModel {
                 unique: totals.unique_bluetooth,
                 sightings: totals.bluetooth_sightings,
             }),
+            cells: cells(&stats.sources, &totals),
             sources: stats
                 .sources
                 .iter()
@@ -147,6 +155,15 @@ pub struct BluetoothTotals {
     /// Distinct Bluetooth advertisers, estimated. The phone draws the `~`.
     pub unique: u64,
     /// Bluetooth sightings recorded.
+    pub sightings: u64,
+}
+
+/// What a capture's cell source heard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CellTotals {
+    /// Distinct cells, estimated. The phone draws the `~`.
+    pub unique: u64,
+    /// Cell sightings recorded.
     pub sightings: u64,
 }
 
@@ -224,6 +241,7 @@ pub fn model(
         unique_bluetooth: totals.unique_bluetooth,
         wifi_sightings: totals.wifi_sightings,
         bluetooth_sightings: totals.bluetooth_sightings,
+        cells: view.and_then(|view| cells(&view.sources, &totals)),
         chart: view.map(|view| view.chart.clone()).unwrap_or_default(),
         nodes_ok: ok,
         nodes_total: total,
@@ -243,6 +261,14 @@ pub fn model(
         can_start: can_start(stage, view),
         location_remedy: view.and_then(|view| view.platform).and_then(|p| p.loss).and_then(remedy),
     }
+}
+
+/// The cells of a run with `sources`, from its `totals`, or `None` when no source hears cells.
+fn cells(sources: &[SourceRow], totals: &Totals) -> Option<CellTotals> {
+    sources
+        .iter()
+        .any(|source| source.radio == SourceRadio::Cellular)
+        .then_some(CellTotals { unique: totals.unique_cells, sightings: totals.cell_sightings })
 }
 
 /// Why Start is locked at `stage` with `view`, or `None` when a capture could start.

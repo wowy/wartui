@@ -87,7 +87,7 @@ async fn settings_keep_api_key_in_secret_store_when_key_is_set_through_app() {
     let dir = tempfile::tempdir().expect("temp dir");
     let (store, secrets) = (Arc::new(Memory::default()), Arc::new(Secrets::default()));
     let settings = Settings::open(store.clone(), Some(secrets.clone())).expect("opens empty");
-    let app = App::start(config(dir.path()), None, settings, None, None, None, None, None)
+    let app = App::start(config(dir.path()), None, settings, None, None, None, None, None, None)
         .expect("starts");
     // Obviously fake, and typed with the spaces a paste brings.
     let text = " AAAAAAAAAA ".to_owned();
@@ -103,7 +103,7 @@ async fn settings_keep_api_key_in_secret_store_when_key_is_set_through_app() {
     assert!(!text.contains("AAAAAAAAAA"), "{text}");
 
     let reopened = Settings::open(store, Some(secrets)).expect("reopens");
-    let app = App::start(config(dir.path()), None, reopened, None, None, None, None, None)
+    let app = App::start(config(dir.path()), None, reopened, None, None, None, None, None, None)
         .expect("starts");
     assert!(app.model().value.settings.keys.wdgwars.is_some(), "the key is read back");
     app.shutdown().await;

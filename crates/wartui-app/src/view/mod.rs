@@ -374,12 +374,14 @@ pub enum Planning {
 pub struct Totals {
     /// Node records the bridge forwarded.
     pub frames: u64,
-    /// Sightings recorded.
+    /// Wi-Fi and Bluetooth sightings recorded. Cells are counted apart.
     pub sightings: u64,
     /// Of them, Wi-Fi.
     pub wifi_sightings: u64,
     /// Of them, Bluetooth.
     pub bluetooth_sightings: u64,
+    /// Cell sightings recorded. Not in [`Self::sightings`].
+    pub cell_sightings: u64,
     /// Heartbeats.
     pub heartbeats: u64,
     /// Rows the store wrote.
@@ -394,6 +396,8 @@ pub struct Totals {
     pub wifi_by_band: WifiBandTotals,
     /// Distinct Bluetooth advertisers, estimated.
     pub unique_bluetooth: u64,
+    /// Distinct cells, estimated.
+    pub unique_cells: u64,
 }
 
 /// What a stopped capture counted, for the screen a front end shows as it ends.
@@ -576,6 +580,7 @@ fn totals(snapshot: &Snapshot) -> Totals {
         sightings: c.observations,
         wifi_sightings: c.wifi_observations,
         bluetooth_sightings: c.ble_observations,
+        cell_sightings: c.cell_observations,
         heartbeats: c.heartbeats,
         stored: snapshot.store.written,
         batches_lost: c.batches_lost,
@@ -587,6 +592,7 @@ fn totals(snapshot: &Snapshot) -> Totals {
             ghz6: snapshot.unique_wifi_aps_by_band.ghz6,
         },
         unique_bluetooth: snapshot.unique_ble_aps,
+        unique_cells: snapshot.unique_cells,
     }
 }
 

@@ -1,4 +1,4 @@
-SCHEMA_VERSION 16
+SCHEMA_VERSION 17
 
 CREATE TABLE assignment (
   id INTEGER PRIMARY KEY,
@@ -90,6 +90,26 @@ CREATE TABLE capture (
   link TEXT,
   notes TEXT,
   simulated INTEGER NOT NULL
+)
+
+CREATE TABLE cell_observation (
+  id INTEGER PRIMARY KEY,
+  rx_at INTEGER NOT NULL,
+  source INTEGER NOT NULL,
+  tech TEXT NOT NULL,
+  mcc TEXT NOT NULL,
+  mnc TEXT NOT NULL,
+  area INTEGER NOT NULL,
+  cell_id INTEGER NOT NULL,
+  arfcn INTEGER,
+  operator TEXT,
+  dbm INTEGER NOT NULL,
+  lat REAL,
+  lon REAL,
+  alt REAL,
+  accuracy REAL,
+  pos_source TEXT NOT NULL,
+  pos_at INTEGER
 )
 
 CREATE TABLE deaf_pair (

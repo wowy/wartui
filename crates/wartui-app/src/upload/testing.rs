@@ -7,10 +7,11 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
+use wartui_core::cell::{CellId, CellTech, OperatorName};
 use wartui_core::export::ExportSummary;
 use wartui_core::position::{Fix, PositionSource};
 use wartui_core::record::{
-    Observation, Origin, Record, SourceId, SourceKind, SourceRadio, SourceSeen,
+    CellObservation, Observation, Origin, Record, SourceId, SourceKind, SourceRadio, SourceSeen,
 };
 use wartui_core::store::{CaptureInfo, Store, StoreConfig, UploadSite};
 use wartui_proto::bus::{RecordKind, Security, Slot};
@@ -76,6 +77,31 @@ pub fn phone_sighting(bssid: [u8; 6], at_ms: i64, lat: Option<f64>) -> Record {
         obs.raw_body = None;
     }
     record
+}
+
+/// The source [`cell_sighting`] names: a phone's cellular radio.
+pub const PHONE_CELL: SourceId = SourceId(4);
+
+/// One sighting of the LTE cell `cell` on the test network that [`PHONE_CELL`] heard, positioned
+/// when `lat` is given.
+#[must_use]
+pub fn cell_sighting(cell: i64, at_ms: i64, lat: Option<f64>) -> Record {
+    Record::Cell(CellObservation {
+        rx_at_ms: at_ms,
+        source: PHONE_CELL,
+        cell: CellId::new(CellTech::Lte, "001", "01", 1_234, cell).expect("a full identity"),
+        arfcn: Some(5_110),
+        operator: OperatorName::new("Test Net"),
+        dbm: -95,
+        fix: Fix {
+            lat,
+            lon: lat.map(|_| -122.0),
+            alt: None,
+            accuracy: None,
+            source: PositionSource::Platform,
+            at_ms: None,
+        },
+    })
 }
 
 /// A capture at `dir/wartui.db` holding `records`.

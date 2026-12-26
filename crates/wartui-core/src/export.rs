@@ -22,6 +22,11 @@
 //! BLE addresses follow no Wi-Fi rule. Channel zero is reported, not filtered: the export does not
 //! confuse an advertised channel with the planner's pool of channels to listen on.
 //!
+//! A cell tower is folded the same way, in a second walk of its own table (`export/cells.rs`): its
+//! windows are keyed by its whole identity, and its rows go through the same sort, so the file is
+//! in one order whatever the capture holds. An excluded SSID is never matched against the name of a
+//! cell's operator.
+//!
 //! The fold is in Rust, not SQL, because the anchor rule is sequential: where one window ends
 //! decides where the next begins, which no window function computes without recursion. It streams
 //! sightings in address, kind, then time order, holding one window at a time.
@@ -61,11 +66,12 @@
 //! centimeters, because values derived from NMEA minutes and HDOP, and a phone's altitude, would
 //! otherwise print float noise.
 //!
-//! [`ExportFilter::after`] and [`ExportFilter::through`] narrow the walk to an id range, which is how
-//! an export too large for one file splits: part `n` covers `(c[n-1], c[n]]`. The fold restarts at
-//! each cut, so a network heard on both sides of one within the recapture width gets a row in each
-//! part, and WDGWars skips the second when scoring. [`bounds`] reads the range a filter covers in
-//! one snapshot, so a capture still being written splits at fixed ends.
+//! [`ExportFilter::after`] and [`ExportFilter::through`] narrow the walk to an id range, which is
+//! how an export too large for one file splits. Both sighting tables take their ids from one
+//! sequence, so a range means the same in each: part `n` covers `(c[n-1], c[n]]`. The fold restarts
+//! at each cut, so a network heard on both sides of one within the recapture width gets a row in
+//! each part, and WDGWars skips the second when scoring. [`bounds`] reads the range a filter covers
+//! in one snapshot, so a capture still being written splits at fixed ends.
 //!
 //! [`ExportFilter::excluded_ssids`] leaves out every Wi-Fi sighting of an excluded SSID, including
 //! what a network sent before it was excluded mid-run. The rows stay in the store, so removing the
@@ -84,6 +90,8 @@
 //! blank on purpose: WiGLE wants a Bluetooth class-of-device code there, which only an active
 //! inquiry produces, and a node never transmits while scanning.
 
+mod cells;
+
 use std::collections::HashSet;
 use std::io::Write;
 
@@ -93,6 +101,7 @@ use wartui_proto::beacon::{rcoi_text, visible_ssid};
 use wartui_proto::bus::{MAX_SLOTS, RecordKind, Slot};
 use wartui_proto::mac::{self, Mac};
 
+use crate::cell::CellTech;
 use crate::record::{SourceId, SourceKind, SourceRadio, ssid_text};
 use crate::store::{kind_name, parse_kind};
 use crate::wifi_band::{WifiBand, wifi_band};
@@ -129,7 +138,7 @@ pub struct ExportFilter {
     /// How long after a window opened a sighting still belongs to it, in seconds. `Some(0)` folds a
     /// network's whole capture into one row. `None` folds nothing: a row per positioned sighting.
     pub recapture_secs: Option<u64>,
-    /// Leave out sightings stored at or before this id.
+    /// Leave out sightings stored at or before this id, networks' and cells' alike.
     pub after: Option<i64>,
     /// Leave out sightings stored after this id.
     pub through: Option<i64>,
@@ -152,24 +161,27 @@ impl Default for ExportFilter {
 
 /// What an export did.
 ///
-/// Kind, band, position, slot, source and time-span totals cover accepted Wi-Fi and BLE sightings,
-/// including unpositioned ones. Skipped sightings count only in their diagnostic and `last_id`.
-/// Channel-zero diagnostics cover all Wi-Fi sightings, including invalid addresses, so diagnostic
-/// counts can overlap. Neither diagnostic counts CSV rows or distinct networks. Totaled over a
-/// split ([`Self::absorb`]), a network heard in two parts counts in each part's network and band
-/// totals.
+/// Kind, position, source and time-span totals cover accepted Wi-Fi, BLE and cell sightings,
+/// including unpositioned ones. Bands and slots cover the first two: a node hears no cell. Skipped
+/// sightings count only in their diagnostic and `last_id`. Channel-zero diagnostics cover all Wi-Fi
+/// sightings, including invalid addresses, so diagnostic counts can overlap. Neither diagnostic
+/// counts CSV rows or distinct networks. Totaled over a split ([`Self::absorb`]), a network or cell
+/// heard in two parts counts in each part's totals.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ExportSummary {
-    /// Rows written: one per network per window with a positioned sighting, or one per positioned
-    /// sighting when nothing is folded.
+    /// Rows written, cells' included: one per network per window with a positioned sighting, or one
+    /// per positioned sighting when nothing is folded.
     pub rows: u64,
     /// Rows left out because no sighting in their window had a position, or their one sighting when
     /// nothing is folded. Not an error, and not silent: the operator should know how much is
     /// waiting on a GPS.
     pub unpositioned: u64,
-    /// Sightings left out because their stored kind is neither Wi-Fi nor BLE. They count towards
-    /// nothing else here except [`Self::last_id`].
+    /// Sightings left out because their stored kind is neither Wi-Fi nor BLE, or because a cell's
+    /// stored identity is not one this build reads. They count towards nothing else here except
+    /// [`Self::last_id`].
     pub unknown_kind: u64,
+    /// Those of [`Self::unknown_kind`] that are cells whose stored identity did not read.
+    pub unknown_cells: u64,
     /// Wi-Fi sightings left out for a zero, broadcast or multicast address. BLE is not checked.
     pub invalid_address: u64,
     /// Wi-Fi sightings left out because their SSID is excluded. They count only here and in
@@ -182,6 +194,8 @@ pub struct ExportSummary {
     pub wifi: KindStats,
     /// Bluetooth devices, sightings and rows.
     pub ble: KindStats,
+    /// Cell towers, sightings and rows.
+    pub cells: KindStats,
     /// Wi-Fi networks per band.
     pub wifi_bands: Bands,
     /// Sightings by which tier of the position chain answered.
@@ -196,7 +210,7 @@ pub struct ExportSummary {
     pub first_rx: Option<i64>,
     /// The latest sighting's receive time, in unix milliseconds.
     pub last_rx: Option<i64>,
-    /// The highest observation id walked, whether or not it reached a row.
+    /// The highest sighting id walked, whether or not it reached a row.
     pub last_id: Option<i64>,
 }
 
@@ -208,11 +222,13 @@ impl ExportSummary {
         self.rows += other.rows;
         self.unpositioned += other.unpositioned;
         self.unknown_kind += other.unknown_kind;
+        self.unknown_cells += other.unknown_cells;
         self.invalid_address += other.invalid_address;
         self.excluded_ssid += other.excluded_ssid;
         self.wifi_channel_zero += other.wifi_channel_zero;
         self.wifi.absorb(other.wifi);
         self.ble.absorb(other.ble);
+        self.cells.absorb(other.cells);
         self.wifi_bands.ghz2_4 += other.wifi_bands.ghz2_4;
         self.wifi_bands.ghz5 += other.wifi_bands.ghz5;
         self.wifi_bands.ghz6 += other.wifi_bands.ghz6;
@@ -236,6 +252,7 @@ impl ExportSummary {
                     let mine = &mut self.sources[at];
                     mine.wifi += source.wifi;
                     mine.ble += source.ble;
+                    mine.cells += source.cells;
                     mine.kind = mine.kind.or(source.kind);
                     mine.radio = mine.radio.or(source.radio);
                 }
@@ -247,10 +264,10 @@ impl ExportSummary {
         self.last_id = self.last_id.max(other.last_id);
     }
 
-    /// Every accepted sighting, Wi-Fi and BLE, before the fold into rows.
+    /// Every accepted sighting, Wi-Fi, BLE and cell, before the fold into rows.
     #[must_use]
     pub fn sightings(&self) -> u64 {
-        self.wifi.sightings + self.ble.sightings
+        self.wifi.sightings + self.ble.sightings + self.cells.sightings
     }
 }
 
@@ -265,7 +282,8 @@ fn lowest(a: Option<i64>, b: Option<i64>) -> Option<i64> {
 /// One record kind's share of an export.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct KindStats {
-    /// Distinct addresses heard as this kind. One heard as both counts once in each.
+    /// Distinct addresses heard as this kind, or distinct cells. An address heard as both Wi-Fi and
+    /// BLE counts once in each.
     pub networks: u64,
     /// Sightings of this kind.
     pub sightings: u64,
@@ -333,6 +351,8 @@ pub struct SourceStats {
     pub wifi: u64,
     /// Bluetooth sightings it heard.
     pub ble: u64,
+    /// Cell sightings it heard.
+    pub cells: u64,
 }
 
 /// Write a WiGLE v1.6 CSV.
@@ -400,11 +420,9 @@ pub fn wigle_csv<W: Write>(
                 .is_none_or(|w| w.best.bssid != candidate.bssid || w.best.kind != candidate.kind);
             tally.see(&candidate, new_network, slot, source, pos_source, id);
             let opens_window = new_network
-                || window.as_ref().is_some_and(|w| match recapture_ms {
-                    // No fold: each sighting is a window of its own.
-                    None => true,
-                    Some(width) => width > 0 && candidate.rx_at - w.first_seen > width,
-                });
+                || window
+                    .as_ref()
+                    .is_some_and(|w| closes(recapture_ms, w.first_seen, candidate.rx_at));
             if opens_window {
                 close(&mut window, &mut insert, &mut tally.summary)?;
                 window = Some(Window { first_seen: candidate.rx_at, best: candidate });
@@ -420,10 +438,11 @@ pub fn wigle_csv<W: Write>(
             }
         }
         close(&mut window, &mut insert, &mut tally.summary)?;
+        cells::fold(&tx, filter, recapture_ms, &mut insert, &mut tally)?;
         if tally.summary.unknown_kind > 0 {
             tracing::warn!(
                 sightings = tally.summary.unknown_kind,
-                "left out sightings whose kind is neither wifi nor ble"
+                "left out sightings whose kind this build cannot export"
             );
         }
 
@@ -432,7 +451,11 @@ pub fn wigle_csv<W: Write>(
         let mut sorted = tx.prepare(SELECT_EXPORT_ROWS)?;
         let mut rows = sorted.query([])?;
         while let Some(row) = rows.next()? {
-            // Every row here was written by `close` with `kind_name`, so it parses.
+            if row.get_ref(10)?.as_str().is_ok_and(|kind| CellTech::parse(kind).is_some()) {
+                cells::write_row(row, out)?;
+                continue;
+            }
+            // Every other row was written by `close` with `kind_name`, so it parses.
             let Some(best) = Candidate::of(row)? else { continue };
             write_row(&Window { first_seen: row.get(14)?, best }, out)?;
         }
@@ -465,10 +488,11 @@ fn sources(
 
 /// Counts what the export walked over, for its [`ExportSummary`].
 ///
-/// Exact, because the fold walks networks (address and kind) in order and says where each begins.
-/// Memory is bounded by the bus and the capture's sources, not its sightings: one count pair per
-/// slot, one per source, of which a capture holds a handful, and band bits reset per network.
-/// Nothing allocates per sighting: a source's pair is pushed once, at its first sighting.
+/// Exact, because the fold walks networks (address and kind), then cells, in order and says where
+/// each begins. Memory is bounded by the bus and the capture's sources, not its sightings: one
+/// count pair per slot, one set of counts per source, of which a capture holds a handful, and band
+/// bits reset per network. Nothing allocates per sighting: a source's counts are pushed once, at
+/// its first sighting.
 #[derive(Default)]
 struct Tally {
     summary: ExportSummary,
@@ -476,8 +500,16 @@ struct Tally {
     bands: u8,
     /// Wi-Fi and BLE sightings per slot, indexed by [`Slot::as_u8`].
     slots: [(u64, u64); MAX_SLOTS],
-    /// Wi-Fi and BLE sightings per source, in the order each was first heard.
-    sources: Vec<(SourceId, u64, u64)>,
+    /// Sightings per source, in the order each was first heard.
+    sources: Vec<SourceCount>,
+}
+
+/// One source's sightings.
+struct SourceCount {
+    id: SourceId,
+    wifi: u64,
+    ble: u64,
+    cells: u64,
 }
 
 impl Tally {
@@ -512,12 +544,6 @@ impl Tally {
                 *count += 1;
             }
         }
-        match pos_source {
-            0 => summary.positions.gps += 1,
-            1 => summary.positions.fixed += 1,
-            3 => summary.positions.platform += 1,
-            _ => summary.positions.none += 1,
-        }
         if let Some(slot) = slot {
             let (wifi, ble_count) = &mut self.slots[usize::from(slot.as_u8())];
             if ble {
@@ -527,22 +553,57 @@ impl Tally {
             }
         }
         if let Some(source) = source {
-            let at = match self.sources.iter().position(|(id, ..)| *id == source) {
-                Some(at) => at,
-                None => {
-                    self.sources.push((source, 0, 0));
-                    self.sources.len() - 1
-                }
-            };
-            let (_, wifi, ble_count) = &mut self.sources[at];
+            let count = self.source(source);
             if ble {
-                *ble_count += 1;
+                count.ble += 1;
             } else {
-                *wifi += 1;
+                count.wifi += 1;
             }
         }
-        summary.first_rx = Some(summary.first_rx.map_or(c.rx_at, |t| t.min(c.rx_at)));
-        summary.last_rx = Some(summary.last_rx.map_or(c.rx_at, |t| t.max(c.rx_at)));
+        self.place(pos_source, c.rx_at, id);
+    }
+
+    /// Count one cell sighting, the first of its cell when `new_cell`, as [`Self::see`] counts a
+    /// network's. No node hears a cell, so there is no slot.
+    fn see_cell(
+        &mut self,
+        new_cell: bool,
+        source: Option<SourceId>,
+        pos_source: i64,
+        rx_at: i64,
+        id: i64,
+    ) {
+        let stats = &mut self.summary.cells;
+        stats.sightings += 1;
+        if new_cell {
+            stats.networks += 1;
+        }
+        if let Some(source) = source {
+            self.source(source).cells += 1;
+        }
+        self.place(pos_source, rx_at, id);
+    }
+
+    /// What `source` has heard so far, from none at its first sighting.
+    fn source(&mut self, source: SourceId) -> &mut SourceCount {
+        let at = self.sources.iter().position(|count| count.id == source).unwrap_or_else(|| {
+            self.sources.push(SourceCount { id: source, wifi: 0, ble: 0, cells: 0 });
+            self.sources.len() - 1
+        });
+        &mut self.sources[at]
+    }
+
+    /// Count an accepted sighting's position source, time and id, whatever its kind.
+    fn place(&mut self, pos_source: i64, rx_at: i64, id: i64) {
+        let summary = &mut self.summary;
+        match pos_source {
+            0 => summary.positions.gps += 1,
+            1 => summary.positions.fixed += 1,
+            3 => summary.positions.platform += 1,
+            _ => summary.positions.none += 1,
+        }
+        summary.first_rx = Some(summary.first_rx.map_or(rx_at, |t| t.min(rx_at)));
+        summary.last_rx = Some(summary.last_rx.map_or(rx_at, |t| t.max(rx_at)));
         self.walked(id);
     }
 
@@ -551,6 +612,12 @@ impl Tally {
     fn skip(&mut self, id: i64) {
         self.summary.unknown_kind += 1;
         self.walked(id);
+    }
+
+    /// Count a cell sighting stored as `id` whose identity did not parse.
+    fn skip_cell(&mut self, id: i64) {
+        self.summary.unknown_cells += 1;
+        self.skip(id);
     }
 
     /// Move [`ExportSummary::last_id`] up to a sighting stored as `id`, counted or left out.
@@ -572,7 +639,7 @@ impl Tally {
         summary.sources = self
             .sources
             .into_iter()
-            .map(|(id, wifi, ble)| {
+            .map(|SourceCount { id, wifi, ble, cells }| {
                 let row = known.iter().find(|(known, ..)| *known == id);
                 SourceStats {
                     id,
@@ -580,12 +647,19 @@ impl Tally {
                     radio: row.and_then(|(.., radio)| *radio),
                     wifi,
                     ble,
+                    cells,
                 }
             })
             .collect();
         summary.sources.sort_unstable_by_key(|source| source.id);
         summary
     }
+}
+
+/// Whether a sighting at `rx_at` falls past the window opened at `first_seen`, so it opens the
+/// next. `recapture_ms` of `None` folds nothing: each sighting is a window of its own.
+fn closes(recapture_ms: Option<i64>, first_seen: i64, rx_at: i64) -> bool {
+    recapture_ms.is_none_or(|width| width > 0 && rx_at - first_seen > width)
 }
 
 /// Retire the window in flight, submitting it to the table the rows are sorted in
@@ -649,8 +723,11 @@ WHERE o.id > COALESCE(?1, 0)
 ORDER BY o.bssid, o.kind, o.rx_at, o.id
 ";
 
-/// [`bounds`]' query: the walk's start, then its end, `?2` else the highest stored id.
-const BOUNDS: &str = "SELECT COALESCE(?1, 0), COALESCE(?2, (SELECT MAX(id) FROM observation), 0)";
+/// [`bounds`]' query: the walk's start, then its end, `?2` else the highest id stored in either
+/// table, so a capture whose last rows are cells still sends them. Each maximum is one seek.
+const BOUNDS: &str = "SELECT COALESCE(?1, 0),
+       COALESCE(?2, MAX(COALESCE((SELECT MAX(id) FROM observation), 0),
+                        COALESCE((SELECT MAX(id) FROM cell_observation), 0)))";
 
 /// The id range `filter` covers, `(after, through]`, read in one snapshot. `through` is
 /// [`ExportFilter::through`] when given, else the highest id stored now, so a capture still being
@@ -664,8 +741,9 @@ pub fn bounds(conn: &Connection, filter: &ExportFilter) -> Result<(i64, i64), Ex
 }
 
 /// Rows waiting for the sort by window start: a submitted sighting in [`SELECT_SIGHTINGS`]'s column
-/// order, for [`Candidate::of`] to read back, then its window's start. Dropped first in case an
-/// earlier export on this connection left one.
+/// order, for [`Candidate::of`] to read back, then its window's start. A cell's row goes in the
+/// same columns (`export/cells.rs`), its technology as `kind`. Dropped first in case an earlier
+/// export on this connection left one.
 const CREATE_EXPORT_ROWS: &str = r"
 DROP TABLE IF EXISTS temp.export_row;
 CREATE TEMP TABLE export_row (
@@ -681,6 +759,7 @@ const INSERT_EXPORT_ROW: &str = "INSERT INTO temp.export_row VALUES (?1, ?2, ?3,
 /// One address's Wi-Fi and BLE windows can open at the same instant, so `kind` breaks that tie.
 /// With nothing folded, two nodes can also hear one network in the same millisecond, a row each.
 /// `rowid` breaks that one: rows are inserted in fold order, time then `id`, so the order is total.
+/// A cell's key is text, which SQLite sorts ahead of an address's bytes, so a cell comes first.
 const SELECT_EXPORT_ROWS: &str = r"
 SELECT bssid, ssid, security, channel, freq_mhz, rssi, lat, lon, alt, accuracy, kind, rcoi,
        mfgr_id, rx_at, first_seen
@@ -777,10 +856,32 @@ impl Candidate {
     /// signal, then earlier. Position first keeps a network's one good weaker sighting from losing
     /// to a stronger unfixed one. The strongest signal is the closest to the transmitter.
     fn submits_over(&self, other: &Self) -> bool {
-        match (self.positioned(), other.positioned()) {
+        self.standing().over(other.standing())
+    }
+
+    const fn standing(&self) -> Standing {
+        Standing { positioned: self.positioned(), signal: self.rssi, rx_at: self.rx_at }
+    }
+}
+
+/// What picks the sighting a window submits, a network's or a cell's.
+#[derive(Clone, Copy)]
+struct Standing {
+    positioned: bool,
+    signal: i64,
+    rx_at: i64,
+}
+
+impl Standing {
+    /// The rule [`Candidate::submits_over`] words.
+    fn over(self, other: Self) -> bool {
+        match (self.positioned, other.positioned) {
             (true, false) => true,
             (false, true) => false,
-            _ => self.rssi > other.rssi || (self.rssi == other.rssi && self.rx_at < other.rx_at),
+            _ => {
+                self.signal > other.signal
+                    || (self.signal == other.signal && self.rx_at < other.rx_at)
+            }
         }
     }
 }
@@ -881,7 +982,7 @@ mod tests {
         wifi: u64,
         ble: u64,
     ) -> SourceStats {
-        SourceStats { id, kind, radio, wifi, ble }
+        SourceStats { id, kind, radio, wifi, ble, cells: 0 }
     }
 
     #[test]
@@ -912,6 +1013,7 @@ mod tests {
             rows: 2,
             excluded_ssid: 1,
             ble: KindStats { networks: 1, sightings: 4, rows: 2 },
+            cells: KindStats { networks: 2, sightings: 3, rows: 2 },
             positions: Positions { platform: 4, ..Positions::default() },
             wifi_bands: Bands { ghz2_4: 0, ghz5: 1, ghz6: 2, other: 1 },
             nodes: vec![
@@ -934,7 +1036,8 @@ mod tests {
         total.absorb(&second);
 
         assert_eq!((total.rows, total.unpositioned, total.excluded_ssid), (5, 1, 1));
-        assert_eq!(total.sightings(), 14);
+        assert_eq!(total.sightings(), 17);
+        assert_eq!(total.cells, KindStats { networks: 2, sightings: 3, rows: 2 });
         assert_eq!(total.ble, KindStats { networks: 1, sightings: 4, rows: 2 });
         assert_eq!(total.positions, Positions { gps: 9, platform: 4, fixed: 0, none: 1 });
         assert_eq!(total.wifi_bands, Bands { ghz2_4: 2, ghz5: 1, ghz6: 3, other: 1 });

@@ -11,14 +11,15 @@ use std::fmt::Write as _;
 use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension};
+use wartui_core::cell::{CellId, CellTech, OperatorName};
 use wartui_core::engine::{EngineConfig, FleetEngine, Now, StopReason, StorePeaks};
-use wartui_core::export::{Bands, ExportFilter, KindStats, SourceStats, wigle_csv};
+use wartui_core::export::{Bands, ExportFilter, KindStats, SourceStats, bounds, wigle_csv};
 use wartui_core::nmea::accuracy_from_hdop;
 use wartui_core::position::{Fix, PositionSource};
 use wartui_core::record::{
-    BatchGap, BridgeSeen, BridgeStatusSeen, CycleReason, DeafAction, DeafPair, DeafTier, Heartbeat,
-    HostLink, HostStatus, Listen, NodePanic, NodeSeen, Observation, Origin, PowerCycled, RawFrame,
-    Record, ShareChange, SourceId, SourceKind, SourceRadio, SourceSeen,
+    BatchGap, BridgeSeen, BridgeStatusSeen, CellObservation, CycleReason, DeafAction, DeafPair,
+    DeafTier, Heartbeat, HostLink, HostStatus, Listen, NodePanic, NodeSeen, Observation, Origin,
+    PowerCycled, RawFrame, Record, ShareChange, SourceId, SourceKind, SourceRadio, SourceSeen,
 };
 use wartui_core::store::{
     CaptureInfo, CaptureProvenance, Checkpoint, EndedBy, RECOVER_DEAF, SCHEMA_VERSION, Store,
@@ -3717,16 +3718,18 @@ fn export_counts_sightings_per_source_when_host_source_heard_some() {
                 kind: Some(SourceKind::Fleet),
                 radio: None,
                 wifi: 1,
-                ble: 1
+                ble: 1,
+                cells: 0
             },
             SourceStats {
                 id: PHONE,
                 kind: Some(SourceKind::Phone),
                 radio: Some(SourceRadio::Wifi),
                 wifi: 3,
-                ble: 0
+                ble: 0,
+                cells: 0
             },
-            SourceStats { id: unnamed, kind: None, radio: None, wifi: 1, ble: 0 },
+            SourceStats { id: unnamed, kind: None, radio: None, wifi: 1, ble: 0, cells: 0 },
         ]
     );
     let nodes: Vec<_> = summary.nodes.iter().map(|n| (n.slot, n.wifi, n.ble)).collect();
@@ -4063,4 +4066,316 @@ fn store_refuses_to_fold_when_file_is_not_a_database() {
     assert_eq!(std::fs::read(&path).expect("rereading"), vec![b'x'; 4096]);
     // Left for the caller, who shares it beside the file.
     assert_eq!(std::fs::read(&wal).expect("rereading the WAL"), vec![b'y'; 4096]);
+}
+
+/// The LTE cell `cell` on the test network's `mnc`.
+fn lte(mnc: &str, cell: i64) -> CellId {
+    CellId::new(CellTech::Lte, "001", mnc, 1_234, cell).expect("a full identity")
+}
+
+/// A phone's cellular radio.
+const PHONE_CELL: SourceId = SourceId(4);
+
+/// A sighting of `cell` that [`PHONE_CELL`] heard at `dbm`, its operator unnamed.
+fn cell_observation(cell: CellId, dbm: i16, at_ms: i64, fix: Fix) -> CellObservation {
+    CellObservation {
+        rx_at_ms: at_ms,
+        source: PHONE_CELL,
+        cell,
+        arfcn: Some(5_110),
+        operator: None,
+        dbm,
+        fix,
+    }
+}
+
+/// `seen`, on the network of an operator called `name`.
+fn on_network_of(seen: CellObservation, name: &str) -> Record {
+    Record::Cell(CellObservation { operator: OperatorName::new(name), ..seen })
+}
+
+/// The ids of `table`'s rows, in order.
+fn ids(conn: &Connection, table: &str) -> Vec<i64> {
+    conn.prepare(&format!("SELECT id FROM {table} ORDER BY id"))
+        .expect("the table")
+        .query_map([], |r| r.get(0))
+        .expect("its ids")
+        .collect::<Result<_, _>>()
+        .expect("integers")
+}
+
+#[test]
+fn store_writes_every_cell_column_when_cell_recorded() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let fix = Fix { accuracy: Some(4.5), at_ms: Some(EPOCH_MS - 200), ..fixed(37.0, -122.0) };
+    let conn = write(
+        &dir,
+        vec![on_network_of(cell_observation(lte("01", 56_789), -95, EPOCH_MS, fix), "Test Net")],
+    );
+    assert_insert_names_every_column(&conn, "cell_observation");
+
+    let (tech, mcc, mnc, operator): (String, String, String, String) = conn
+        .query_row("SELECT tech, mcc, mnc, operator FROM cell_observation", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })
+        .unwrap();
+    assert_eq!([tech, mcc, mnc, operator], ["lte", "001", "01", "Test Net"]);
+    let numbers: Vec<i64> = conn
+        .query_row(
+            "SELECT id, rx_at, source, area, cell_id, arfcn, dbm, pos_at FROM cell_observation",
+            [],
+            |r| (0..8).map(|n| r.get(n)).collect(),
+        )
+        .unwrap();
+    assert_eq!(numbers, [1, EPOCH_MS, 4, 1_234, 56_789, 5_110, -95, EPOCH_MS - 200]);
+    let (lat, lon, alt, accuracy, pos_source): (f64, f64, f64, f64, String) = conn
+        .query_row("SELECT lat, lon, alt, accuracy, pos_source FROM cell_observation", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })
+        .unwrap();
+    assert_eq!((lat, lon, alt, accuracy), (37.0, -122.0, 16.0, 4.5));
+    assert_eq!(pos_source, "static");
+}
+
+#[test]
+fn store_numbers_sightings_in_one_sequence_when_cells_and_networks_interleave() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let network = |n| observation(SLOT, [0x02, 0, 0, 0, 0, n], -60, EPOCH_MS, Fix::none());
+    let cell = |n| Record::Cell(cell_observation(lte("01", n), -95, EPOCH_MS, Fix::none()));
+    let conn = write(
+        &dir,
+        // A row of another table takes no number.
+        vec![network(1), cell(2), cell(3), raw_frame(), network(4), cell(5)],
+    );
+    assert_eq!(ids(&conn, "observation"), [1, 4]);
+    assert_eq!(ids(&conn, "cell_observation"), [2, 3, 5]);
+    let (_, summary) = export(&conn);
+    assert_eq!(summary.last_id, Some(5));
+}
+
+#[test]
+fn store_never_repeats_a_sighting_id_when_a_batch_fails() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("wartui.db");
+    let store = store(&dir);
+    refuse_raw_frames(&path);
+    let network = |n| observation(SLOT, [0x02, 0, 0, 0, 0, n], -60, EPOCH_MS, Fix::none());
+    let cell = |n| Record::Cell(cell_observation(lte("01", n), -95, EPOCH_MS, Fix::none()));
+    assert_eq!(store.submit(vec![network(1), cell(1)]), 0);
+    wait_for("the first batch", || store.stats().written == 2);
+    assert_eq!(store.submit(vec![network(2), cell(2), raw_frame()]), 0);
+    wait_for("a batch to fail", || store.stats().failed > 0);
+    assert_eq!(store.submit(vec![cell(3), network(3)]), 0);
+    let report = store.close();
+
+    let conn = open_readonly(&path).expect("reopening read-only");
+    let mut all = ids(&conn, "observation");
+    all.extend(ids(&conn, "cell_observation"));
+    let distinct: HashSet<i64> = all.iter().copied().collect();
+    assert_eq!(distinct.len(), all.len(), "{all:?}");
+    assert_eq!(all.len() as u64, report.written);
+    assert!(all.contains(&5) && all.contains(&6), "a failed batch's ids are not reused: {all:?}");
+}
+
+#[test]
+fn bounds_ends_at_last_cell_when_capture_ends_in_cells() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let conn = write(
+        &dir,
+        vec![
+            observation(SLOT, [0xAA; 6], -60, EPOCH_MS, fixed(37.0, -122.0)),
+            Record::Cell(cell_observation(lte("01", 1), -95, EPOCH_MS, fixed(37.0, -122.0))),
+            Record::Cell(cell_observation(lte("01", 2), -95, EPOCH_MS, fixed(37.0, -122.0))),
+        ],
+    );
+    let all = ExportFilter::default();
+    assert_eq!(bounds(&conn, &all).unwrap(), (0, 3));
+    let ranged = ExportFilter { after: Some(1), through: Some(2), ..all };
+    assert_eq!(bounds(&conn, &ranged).unwrap(), (1, 2));
+    // The range holds the first cell alone.
+    let (csv, summary) = export_with(&conn, &ranged);
+    assert_eq!((summary.rows, summary.cells.rows, summary.last_id), (1, 1, Some(2)), "{csv}");
+}
+
+#[test]
+fn bounds_ends_at_last_network_when_capture_ends_in_networks() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let conn = write(
+        &dir,
+        vec![
+            Record::Cell(cell_observation(lte("01", 1), -95, EPOCH_MS, Fix::none())),
+            observation(SLOT, [0xAA; 6], -60, EPOCH_MS, Fix::none()),
+        ],
+    );
+    assert_eq!(bounds(&conn, &ExportFilter::default()).unwrap(), (0, 2));
+}
+
+#[test]
+fn export_keeps_leading_zero_when_mnc_has_one() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let at = fixed(37.0, -122.0);
+    let conn = write(
+        &dir,
+        vec![
+            on_network_of(cell_observation(lte("01", 56_789), -95, EPOCH_MS, at), "Test Net"),
+            Record::Cell(CellObservation {
+                arfcn: None,
+                ..cell_observation(lte("001", 56_789), -90, EPOCH_MS, at)
+            }),
+        ],
+    );
+    let (csv, summary) = export(&conn);
+    let rows: Vec<&str> = csv.lines().skip(2).collect();
+    assert_eq!(
+        rows,
+        [
+            "001001_1234_56789,,LTE;001001,2026-05-01 13:34:37,,,-90,37,-122,16,0,,,LTE",
+            "00101_1234_56789,Test Net,LTE;00101,2026-05-01 13:34:37,5110,,-95,37,-122,16,0,,,LTE",
+        ]
+    );
+    assert_eq!(summary.cells, KindStats { networks: 2, sightings: 2, rows: 2 });
+}
+
+#[test]
+fn export_names_each_technology_when_cells_are_written() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let techs = [CellTech::Gsm, CellTech::Wcdma, CellTech::Lte, CellTech::Nr];
+    let records = techs
+        .into_iter()
+        .map(|tech| {
+            let cell = CellId::new(tech, "001", "01", 7, 8).expect("a full identity");
+            Record::Cell(cell_observation(cell, -95, EPOCH_MS, fixed(37.0, -122.0)))
+        })
+        .collect();
+    let (csv, _) = export(&write(&dir, records));
+    // One key for all four, so the technology is what tells them apart.
+    for word in ["GSM", "WCDMA", "LTE", "NR"] {
+        let rows = csv.lines().filter(|row| {
+            row.starts_with(&format!("00101_7_8,,{word};00101,"))
+                && row.ends_with(&format!(",{word}"))
+        });
+        assert_eq!(rows.count(), 1, "{word}: {csv}");
+    }
+}
+
+#[test]
+fn export_writes_strongest_placed_cell_when_window_folds() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let cell = lte("01", 56_789);
+    let hour = 3_600_000;
+    let conn = write(
+        &dir,
+        vec![
+            // The strongest has no position, so the stronger of the placed is sent, at the
+            // window's start.
+            Record::Cell(cell_observation(cell, -70, EPOCH_MS, Fix::none())),
+            Record::Cell(cell_observation(cell, -99, EPOCH_MS + 1_000, fixed(37.1, -122.1))),
+            Record::Cell(cell_observation(cell, -90, EPOCH_MS + 2_000, fixed(37.2, -122.2))),
+            // As strong, and later.
+            Record::Cell(cell_observation(cell, -90, EPOCH_MS + 3_000, fixed(37.3, -122.3))),
+            // Past the first window.
+            Record::Cell(cell_observation(cell, -101, EPOCH_MS + hour + 1, fixed(37.4, -122.4))),
+        ],
+    );
+    let (csv, summary) = export(&conn);
+    let rows: Vec<&str> = csv.lines().skip(2).collect();
+    assert_eq!(rows.len(), 2, "{csv}");
+    assert!(rows[0].contains(",2026-05-01 13:34:37,5110,,-90,37.2,-122.2,"), "{}", rows[0]);
+    assert!(rows[1].contains(",-101,37.4,-122.4,"), "{}", rows[1]);
+    assert_eq!(summary.cells, KindStats { networks: 1, sightings: 5, rows: 2 });
+    assert_eq!((summary.rows, summary.unpositioned, summary.sightings()), (2, 0, 5));
+    assert_eq!((summary.positions.fixed, summary.positions.none), (4, 1));
+    assert_eq!((summary.first_rx, summary.last_rx), (Some(EPOCH_MS), Some(EPOCH_MS + hour + 1)));
+
+    // WiGLE takes every placed sighting.
+    let unfolded = ExportFilter { recapture_secs: None, ..ExportFilter::default() };
+    let (csv, summary) = export_with(&conn, &unfolded);
+    assert_eq!(csv.lines().skip(2).count(), 4, "{csv}");
+    assert_eq!((summary.rows, summary.unpositioned), (4, 1));
+}
+
+#[test]
+fn export_takes_operator_from_window_when_submitted_cell_names_none() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let at = fixed(37.0, -122.0);
+    let (before, after) = (lte("01", 1), lte("01", 2));
+    let conn = write(
+        &dir,
+        vec![
+            on_network_of(cell_observation(before, -99, EPOCH_MS, at), "Before"),
+            Record::Cell(cell_observation(before, -90, EPOCH_MS + 1_000, at)),
+            Record::Cell(cell_observation(after, -90, EPOCH_MS, at)),
+            // From a sighting with no position too. A comma, a quote and a newline, which must
+            // not break the row.
+            on_network_of(
+                cell_observation(after, -99, EPOCH_MS + 1_000, Fix::none()),
+                "A, \"B\"\n",
+            ),
+            // The next window lends nothing back, and takes nothing.
+            Record::Cell(cell_observation(before, -90, EPOCH_MS + 7_200_000, at)),
+        ],
+    );
+    let (csv, _) = export(&conn);
+    let rows: Vec<&str> = csv.lines().skip(2).collect();
+    assert_eq!(rows.len(), 3, "{csv}");
+    assert!(rows[0].starts_with("00101_1234_1,Before,LTE;00101,"), "{csv}");
+    assert!(rows[1].starts_with("00101_1234_2,\"A, \"\"B\"\""), "{csv}");
+    assert!(rows[2].starts_with("00101_1234_1,,LTE;00101,"), "{csv}");
+}
+
+#[test]
+fn export_orders_rows_by_time_when_capture_holds_cells_and_networks() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let at = fixed(37.0, -122.0);
+    let network =
+        |n, secs: i64| observation(SLOT, [0x02, 0, 0, 0, 0, n], -60, EPOCH_MS + secs * 1_000, at);
+    let cell = |n, secs: i64| {
+        Record::Cell(cell_observation(lte("01", n), -95, EPOCH_MS + secs * 1_000, at))
+    };
+    let records = vec![
+        phone_source(EPOCH_MS),
+        network(1, 0),
+        cell(9, 1),
+        network(2, 2),
+        cell(3, 2),
+        cell(4, 3),
+    ];
+    let conn = write(&dir, records);
+    let (csv, summary) = export(&conn);
+    assert_eq!(
+        macs(&csv),
+        ["02:00:00:00:00:01", "00101_1234_9", "00101_1234_3", "02:00:00:00:00:02", "00101_1234_4"]
+    );
+    assert_eq!((summary.wifi.rows, summary.cells.rows, summary.rows), (2, 3, 5));
+    let cells: Vec<_> = summary.sources.iter().map(|s| (s.id, s.wifi, s.ble, s.cells)).collect();
+    assert_eq!(cells, [(SourceId::FLEET, 2, 0, 0), (PHONE_CELL, 0, 0, 3)]);
+}
+
+#[test]
+fn export_keeps_cell_when_its_operator_is_an_excluded_ssid() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let seen = cell_observation(lte("01", 1), -95, EPOCH_MS, fixed(37.0, -122.0));
+    let conn = write(&dir, vec![on_network_of(seen, "Test Net")]);
+    let (_, summary) = export_with(&conn, &excluding(b"Test Net"));
+    assert_eq!((summary.rows, summary.excluded_ssid), (1, 0));
+}
+
+#[test]
+fn export_counts_cell_as_unknown_when_its_identity_does_not_parse() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    drop(write(
+        &dir,
+        vec![Record::Cell(cell_observation(lte("01", 1), -95, EPOCH_MS, fixed(37.0, -122.0)))],
+    ));
+    let conn = open_readwrite(&dir.path().join("wartui.db")).expect("reopening");
+    conn.execute_batch(
+        "INSERT INTO cell_observation (id, rx_at, source, tech, mcc, mnc, area, cell_id, dbm,
+                                       lat, lon, pos_source)
+         VALUES (2, 1, 4, 'cdma', '001', '01', 1, 1, -90, 37, -122, 'static'),
+                (3, 1, 4, 'lte', '1,1', '01', 1, 1, -90, 37, -122, 'static')",
+    )
+    .expect("two rows no build writes");
+    let (csv, summary) = export(&conn);
+    assert_eq!((summary.rows, summary.unknown_kind, summary.unknown_cells), (1, 2, 2), "{csv}");
+    assert_eq!((summary.cells.sightings, summary.last_id), (1, Some(3)));
 }

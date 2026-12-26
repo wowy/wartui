@@ -684,7 +684,8 @@ to add them, naming the file read: `--config`'s, else the default `wartui.toml`.
 
 An upload asks once, on a confirm that shows what each site would take, and sends on A. For WDGWars
 that is the sightings and the rows they fold into (`WDGWars  812,345 sightings  81,234 deduped`).
-WiGLE is sent every sighting with a position (`WiGLE  143,789 sightings  no dedup`). "Upload all
+WiGLE is sent every sighting with a position (`WiGLE  143,789 sightings  no dedup`). A line under
+the site says how many rows are cell towers, when any is (`120 rows from cells`). "Upload all
 new" asks once for every capture. Nothing is sent before A. B on the confirm drops the upload. One
 that ends with its page closed says so on a notice: `upload finished`, `upload: WiGLE failed`, or
 `upload stopped: 2 captures not sent`. Captures then shows each site's new last upload, at once or
@@ -709,9 +710,9 @@ eMMC, not in the Pager's RAM-backed `/tmp`. A `SQLITE_TMPDIR` set in the payload
 overrides that for SQLite. `crates/wartui/README.md` § "Uploading" has each site's rules and what
 its replies mean.
 
-Export writes the capture's WiGLE CSV beside it, gzipped, as
-`wartui-2026-12-05-14-30-07.csv.gz`, leaving out the excluded SSIDs. Past 35 MB of CSV it is split
-into `-1`, `-2` files, as an upload is. The page shows the sightings and the rows they fold into,
+Export writes the capture's WiGLE CSV beside it, gzipped, as `wartui-2026-12-05-14-30-07.csv.gz`,
+leaving out the excluded SSIDs. Past 35 MB of CSV it is split into `-1`, `-2` files, as an upload
+is. The page shows the sightings and the rows they fold into, how many are cell towers when any is,
 then each file's path to copy off with `scp`. It refuses to write over an export that is there:
 `already exported`. It refuses, too, when the first split name is there, even for an export that
 would not split.

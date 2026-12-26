@@ -66,26 +66,29 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   what the file holds: its cells, tiles and oldest tile's fetch. It fetches nothing and parses no
   JSON. `store` keeps each sighting with the `source` row that heard it, its `slot` only for a
   node's, and `freq_mhz`, the frequency a Wi-Fi sighting was heard on
-  ([`sources.md`](sources.md) § "In the store"). It holds the file's shape and version
-  (`store/schema.rs`), the rows each record becomes (`store/rows.rs`), the thread that writes them
-  (`store/writer.rs`), the copy of the WAL back into the file (`store/checkpoint.rs`) and what was
-  uploaded where (`store/uploads.rs`). `runtime` runs the engine over a link for a capture and a
-  watch, keeps the history of a capture's settings (`runtime/settings.rs`) and drives a fleet's
-  update (`runtime/update.rs`).
+  ([`sources.md`](sources.md) § "In the store"). A cell tower is a `cell_observation` row, its id
+  from the same sequence. `cell` is a tower's identity, whole or none, and prints none of it.
+  `export` is the WiGLE CSV: the fold of networks, and that of cells beside it (`export/cells.rs`).
+  The store holds the file's shape and version (`store/schema.rs`), the rows each record becomes
+  (`store/rows.rs`), the thread that writes them (`store/writer.rs`), the copy of the WAL back into
+  the file (`store/checkpoint.rs`) and what was uploaded where (`store/uploads.rs`). `runtime` runs
+  the engine over a link for a capture and a watch, keeps the history of a capture's settings
+  (`runtime/settings.rs`) and drives a fleet's update (`runtime/update.rs`).
   [`sources.md`](sources.md) is the design for the sightings a capture takes from other receivers
   than its nodes. `source` is its feed: a `SightingFeed` a host source pushes typed sightings
   into, bounded and never blocking, which `runtime::drive` drains into the engine as
   `Event::Source` and `Event::SourceState`, with `source::channel`, the channel a Wi-Fi frequency
-  names, which the phone's and the Pager's Wi-Fi sources share, and `source::sim`, the two
-  simulated sources `--sim` runs, 6 GHz Wi-Fi and Bluetooth. The engine places and records a source's sightings
-  (`engine/source.rs`), deduplicates them in a table per source (`engine/dedup.rs`), and asks the
-  fleet for Wi-Fi alone in a run whose Bluetooth a source has (`engine/scan.rs`). `engine/deaf.rs` judges each
-  node's channels from its `Listen` records, counting dwells only while the device moves
-  (`engine/motion.rs`, the last minute of positions), and asks once per run for the power-cycle of a
-  node deaf on one; `store` keeps each verdict as a `deaf_pair` row and each power-cycle the bridge
-  answers as a `power_cycle` row. `wifi_band` shares export's frequency ranges; the engine keeps
-  fixed-memory approximate distinct-BSSID estimates per recognized band for each session, counting
-  the sightings the overall estimate counts (`engine/heard.rs`).
+  names, which the phone's and the Pager's Wi-Fi sources share, and `source::sim`, the three
+  simulated sources `--sim` runs, 6 GHz Wi-Fi, Bluetooth and cell towers. The engine places and
+  records a source's sightings (`engine/source.rs`), deduplicates them in a table per source
+  (`engine/dedup.rs`), and asks the fleet for Wi-Fi alone in a run whose Bluetooth a source has
+  (`engine/scan.rs`). `engine/deaf.rs` judges each node's channels from its `Listen` records,
+  counting dwells only while the device moves (`engine/motion.rs`, the last minute of positions),
+  and asks once per run for the power-cycle of a node deaf on one; `store` keeps each verdict as a
+  `deaf_pair` row and each power-cycle the bridge answers as a `power_cycle` row. `wifi_band` shares
+  export's frequency ranges; the engine keeps fixed-memory approximate distinct-BSSID estimates per
+  recognized band for each session, counting the sightings the overall estimate counts
+  (`engine/heard.rs`).
 - **`crates/wartui-app`** — the headless app layer a phone binds to, and the TUI too: `settings`
   (the schema of `wartui.toml` and its rules, the `SettingsStore` seam, `Split`, which keeps the API
   keys in a `SecretStore`, `Settings`, the one path that saves them, with a capture running or none,
@@ -107,8 +110,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   snapshot, decided once as plain data: the faults and their order, an incompatible bridge first,
   the notes, a bridge a minor apart among them, each node's state, the planner, the receiver and a
   phone's location feed, each host source's state and counts by its kind and radio, never its
-  own name, whether the run was started with Bluetooth, the overall and per-band Wi-Fi estimates
-  and the Bluetooth estimate, the settings in
+  own name, whether the run was started with Bluetooth, the overall and per-band Wi-Fi estimates,
+  the Bluetooth estimate and the cells', counted apart, the settings in
   force and the bridge's answers to a power-cycle and a
   format; beside it `receiver_rate`, the receiver's fix rate for the TUI's and the Pager's GPS
   screens) and `export` (a capture written as a
@@ -177,16 +180,18 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   `wartui_app::openfreemap::place`, and its progress, how it ended, and the areas the phone holds,
   their total and what a keep here does to them, worded; and `map::locate`, the wait for a position both keeps share), `scan`
   (the Scan tab's model, built purely from the stage and the `View`, a line per host source among
-  it, and the stopped capture's summary, from its `CaptureStats`), `source` (`PhoneWifi` and
-  `PhoneBluetooth`, the phone's Wi-Fi and Bluetooth scanners as a capture's sources: each a handle
+  it, the cells of a run with a cell source, and the stopped capture's summary, from its
+  `CaptureStats`), `source` (`PhoneWifi`, `PhoneBluetooth` and `PhoneCell`, the phone's Wi-Fi,
+  Bluetooth and cell scanners as a capture's sources: each a handle
   the phone's adapter pushes into for the app's life, which installs a fresh `SightingFeed` as a
   capture started with its switch on starts and clears it as the capture ends. The switches are
-  `SettingsIntent::SetPhoneWifi` and `SetPhoneBluetooth`. The first checks each result's BSSID and
-  band and reads its channel from its frequency with `wartui_core::source::channel`. The second
-  checks each address and signal, and runs only in a capture started with Bluetooth, whose
-  Bluetooth it then has in place of the fleet), `device` (the Device tab's
-  model: finding and connecting a device, one problem named by its cause with a remedy, which
-  stands beside the devices the phone lists when a survey's scan wanted location, the
+  `SettingsIntent::SetPhoneWifi`, `SetPhoneBluetooth` and `SetPhoneCell`. The first checks each
+  result's BSSID and band and reads its channel from its frequency with
+  `wartui_core::source::channel`. The second checks each address and signal, and runs only in a
+  capture started with Bluetooth, whose Bluetooth it then has in place of the fleet. The third keeps
+  a cell with a full identity and a signal, and runs in a capture of either scan type), `device`
+  (the Device tab's model: finding and connecting a device, one problem named by its cause with a
+  remedy, which stands beside the devices the phone lists when a survey's scan wanted location, the
   device, node and receiver cards, and UPDATE's offer, progress and outcome, built purely), `captures` (the Captures tab's cards, what each
   locks and why, and an upload's model worded from the batch's stage), `scan_budget` (the phone's
   radio held to four scan starts per 30 s, through `pipe::Radio::scan_slot`), `link`
@@ -249,7 +254,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   health feeds, the Wi-Fi scanner (`WifiFeed`, over the app core's `PhoneWifi`: a scan's results
   with their security on the node's ladder, the scanner's state, and whether a capture wants it
   scanning), the Bluetooth scanner (`BluetoothFeed`, over `PhoneBluetooth`, the same for the
-  advertisements heard) and the log. `AppConfig.dataDir` holds what the app keeps that is not a capture: the
+  advertisements heard), the cell scanner (`CellFeed`, over `PhoneCell`, the same for the cells
+  heard) and the log. `AppConfig.dataDir` holds what the app keeps that is not a capture: the
   territory cache `territories.db`, and UPDATE's release images. The crate and its generator are
   the only crates that name UniFFI: the app's types stay free of it and cross as remote
   declarations here, which repeat each field list, so a field added on one side only fails to

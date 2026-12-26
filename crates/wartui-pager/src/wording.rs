@@ -284,10 +284,13 @@ pub const fn source_name(kind: SourceKind, radio: SourceRadio) -> &'static str {
         (SourceKind::Fleet, _) => "nodes",
         (SourceKind::Pager, SourceRadio::Wifi) => "Pager Wi-Fi",
         (SourceKind::Pager, SourceRadio::Bluetooth) => "Pager Bluetooth",
+        (SourceKind::Pager, SourceRadio::Cellular) => "Pager cell",
         (SourceKind::Phone, SourceRadio::Wifi) => "phone Wi-Fi",
         (SourceKind::Phone, SourceRadio::Bluetooth) => "phone Bluetooth",
+        (SourceKind::Phone, SourceRadio::Cellular) => "phone cell",
         (SourceKind::Sim, SourceRadio::Wifi) => "simulated Wi-Fi",
         (SourceKind::Sim, SourceRadio::Bluetooth) => "simulated Bluetooth",
+        (SourceKind::Sim, SourceRadio::Cellular) => "simulated cell",
     }
 }
 

@@ -18,18 +18,23 @@
 //! rather than the nodes once it reports [`SourceReport::Running`] (`docs/sources.md` §
 //! "Bluetooth").
 //!
-//! Both feeds report what the scanner is doing as a [`SourceReport`], which has no `Silent`: only
-//! the runtime gives that. Both answer a push with a [`SourceTally`].
+//! [`CellFeed`] is the phone's cellular radio as a capture's source of cell towers, over the app
+//! core's `PhoneCell`, on the same terms, in a capture of either scan type. The phone passes each
+//! cell as the platform gave it, and the core drops one that names no tower.
+//!
+//! Each of the three reports what its scanner is doing as a [`SourceReport`], which has no
+//! `Silent`: only the runtime gives that. Each answers a push with a [`SourceTally`].
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use wartui_core::cell;
 use wartui_core::feed::{FeedLoss, FeedView, FixFeed, LocationFix, MAX_ACCURACY_M, Pushed};
 use wartui_core::health::Health;
 use wartui_core::position::DEFAULT_MAX_AGE;
 use wartui_core::runtime::now;
 use wartui_core::source::{REPORT_EVERY, SourceState};
-use wartui_mobile::source::{self, PhoneBluetooth, PhoneWifi, Tally};
+use wartui_mobile::source::{self, PhoneBluetooth, PhoneCell, PhoneWifi, Tally};
 use wartui_proto::bus::Security;
 
 /// One fix from the platform's location services.
@@ -287,9 +292,10 @@ impl From<WifiSecurity> for Security {
     }
 }
 
-/// What one of the phone's scanners says it is doing, its Wi-Fi's or its Bluetooth's. Report each
-/// change, and again at least every [`source_report_every_ms`]: a source silent for three times
-/// that is shown as not answering. No report moves the capture's Bluetooth to the nodes.
+/// What one of the phone's scanners says it is doing: its Wi-Fi's, its Bluetooth's or its cells'.
+/// Report each change, and again at least every [`source_report_every_ms`]: a source silent for
+/// three times that is shown as not answering. No report moves the capture's Bluetooth to the
+/// nodes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum SourceReport {
     /// The operator has not turned it on, or the capture does not want it.
@@ -300,9 +306,10 @@ pub enum SourceReport {
     /// Android held a scan back, as it does one asked for too often, a scan failed and is tried
     /// again, or a Bluetooth scan has heard nothing yet.
     Waiting,
-    /// The radio or its scanning, or location services, is switched off.
+    /// The radio or its scanning, or location services, is switched off. For cells, airplane mode
+    /// is on or location is off.
     RadioOff,
-    /// A permission its scan needs is not granted: precise location for either radio, and the
+    /// A permission its scan needs is not granted: precise location for any of them, and the
     /// Bluetooth scan permission for Bluetooth. The phone gives no results.
     Refused,
     /// The phone has no such radio.
@@ -322,7 +329,8 @@ impl From<SourceReport> for SourceState {
     }
 }
 
-/// What [`WifiFeed::push`] or [`BluetoothFeed::push`] did with the results given.
+/// What [`WifiFeed::push`], [`BluetoothFeed::push`] or [`CellFeed::push`] did with the results
+/// given.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
 pub struct SourceTally {
     /// Queued for the capture.
@@ -331,8 +339,9 @@ pub struct SourceTally {
     pub stale: u32,
     /// The feed was full, so dropped.
     pub full: u32,
-    /// Not a sighting: an address that is none, a Wi-Fi frequency in no band, or a Bluetooth
-    /// signal of 127, which is no reading.
+    /// Not a sighting: an address that is none, a Wi-Fi frequency in no band, a Bluetooth signal of
+    /// 127, which is no reading, or a cell with no full identity or no signal. Most cell scans hold
+    /// some of the last.
     pub invalid: u32,
 }
 
@@ -343,7 +352,7 @@ impl From<Tally> for SourceTally {
     }
 }
 
-/// The longest either of the phone's scanners goes without reporting its state, in milliseconds
+/// The longest any of the phone's scanners goes without reporting its state, in milliseconds
 /// (`wartui_core::source::REPORT_EVERY`).
 #[uniffi::export]
 #[must_use]
@@ -483,6 +492,124 @@ impl BluetoothFeed {
     }
 }
 
+/// The cellular technology a cell was heard on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum CellTech {
+    /// 2G.
+    Gsm,
+    /// 3G.
+    Wcdma,
+    /// 4G.
+    Lte,
+    /// 5G.
+    Nr,
+}
+
+impl From<CellTech> for cell::CellTech {
+    fn from(tech: CellTech) -> Self {
+        match tech {
+            CellTech::Gsm => Self::Gsm,
+            CellTech::Wcdma => Self::Wcdma,
+            CellTech::Lte => Self::Lte,
+            CellTech::Nr => Self::Nr,
+        }
+    }
+}
+
+/// One cell the phone's cellular radio heard, each field as the platform gave it. One with no full
+/// identity, as most neighboring cells are, is counted invalid. Kotlin's and Swift's generated text
+/// of one prints its identity, which says where the phone was, so a log never holds one.
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct CellResult {
+    /// Its technology.
+    pub tech: CellTech,
+    /// Its mobile country code, three digits. Empty when unknown.
+    pub mcc: String,
+    /// Its mobile network code, two or three digits, leading zeros kept. Empty when unknown.
+    pub mnc: String,
+    /// Its area code: the LAC on GSM and WCDMA, the TAC on LTE and NR. Pass on the platform's value
+    /// for an unknown one, which is out of range here and counted invalid.
+    pub area: i64,
+    /// Its cell ID: the CID, or the NCI on NR. An unknown one is passed on as `area`'s is.
+    pub cell_id: i64,
+    /// Its channel number: the ARFCN, UARFCN, EARFCN or NRARFCN. `None` when unknown.
+    pub arfcn: Option<u32>,
+    /// Its operator's name. `None`, or blank, when unknown.
+    pub operator: Option<String>,
+    /// Its signal strength, in dBm. `None`, or outside -200 to 0, is no reading, and is counted
+    /// invalid.
+    pub dbm: Option<i32>,
+    /// When it was heard, in Unix milliseconds on this device's clock: the wall clock less the
+    /// result's age on the monotonic clock.
+    pub heard_at_ms: i64,
+}
+
+impl std::fmt::Debug for CellResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The rest says which tower the phone was near, so no log holds it.
+        f.debug_struct("CellResult")
+            .field("tech", &self.tech)
+            .field("dbm", &self.dbm)
+            .field("heard_at_ms", &self.heard_at_ms)
+            .finish_non_exhaustive()
+    }
+}
+
+impl From<CellResult> for source::CellResult {
+    fn from(result: CellResult) -> Self {
+        let CellResult { tech, mcc, mnc, area, cell_id, arfcn, operator, dbm, heard_at_ms } =
+            result;
+        Self { tech: tech.into(), mcc, mnc, area, cell_id, arfcn, operator, dbm, heard_at_ms }
+    }
+}
+
+/// The phone's cellular radio, as a capture's source of cell towers. Results pushed while no
+/// capture takes them are dropped.
+#[derive(Debug, uniffi::Object)]
+pub struct CellFeed {
+    cell: PhoneCell,
+}
+
+#[uniffi::export]
+impl CellFeed {
+    /// The cellular radio of a phone called `name`, its model, that hears `capabilities`, its
+    /// technologies (`GSM, WCDMA, LTE, NR`). Both go into each capture's source row.
+    #[uniffi::constructor]
+    #[must_use]
+    pub fn new(name: String, capabilities: String) -> Arc<Self> {
+        Arc::new(Self { cell: PhoneCell::new(name, capabilities) })
+    }
+
+    /// The cells of one scan, as they arrive. The tally says what became of them; all zero while no
+    /// capture takes them.
+    pub fn push(&self, results: Vec<CellResult>) -> SourceTally {
+        self.cell.push(results.into_iter().map(Into::into), now().unix_ms).into()
+    }
+
+    /// What the scanner is doing.
+    pub fn report(&self, state: SourceReport) {
+        self.cell.report(state.into());
+    }
+
+    /// Whether the running capture wants the scanner scanning.
+    #[must_use]
+    pub fn scanning(&self) -> bool {
+        self.cell.scanning()
+    }
+
+    /// Waits until `scanning` differs from `was`, and returns it.
+    pub async fn next_scanning(&self, was: bool) -> bool {
+        self.cell.next_scanning(was).await
+    }
+}
+
+impl CellFeed {
+    /// The scanner, for the app core.
+    pub(crate) fn cell(&self) -> PhoneCell {
+        self.cell.clone()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -580,6 +707,75 @@ mod tests {
     fn bluetooth_result_hides_address_and_name_when_debug_printed() {
         let printed = format!("{:?}", BluetoothResult { heard_at_ms: 1, ..advertised() });
         assert_eq!(printed, "BluetoothResult { mfgr_id: Some(76), rssi: -70, heard_at_ms: 1, .. }");
+    }
+
+    /// A cell on the test network.
+    fn tower() -> CellResult {
+        CellResult {
+            tech: CellTech::Lte,
+            mcc: "001".to_owned(),
+            mnc: "01".to_owned(),
+            area: 1_234,
+            cell_id: 56_789,
+            arfcn: Some(5_110),
+            operator: Some("Example Mobile".to_owned()),
+            dbm: Some(-95),
+            heard_at_ms: now().unix_ms,
+        }
+    }
+
+    #[test]
+    fn cell_feed_pushes_sighting_and_tallies_when_capture_takes_it() {
+        let feed = CellFeed::new("Pixel 9".to_owned(), "GSM, WCDMA, LTE, NR".to_owned());
+        let none = SourceTally { taken: 0, stale: 0, full: 0, invalid: 0 };
+        assert_eq!(feed.push(vec![tower()]), none, "no capture runs");
+
+        let installed = feed.cell().install();
+        let neighbor = CellResult { mcc: String::new(), mnc: String::new(), ..tower() };
+        let old = CellResult { heard_at_ms: now().unix_ms - 60_000, ..tower() };
+        let tally = feed.push(vec![tower(), neighbor, old]);
+        assert_eq!(tally, SourceTally { taken: 1, stale: 1, full: 0, invalid: 1 });
+        feed.report(SourceReport::Running);
+
+        let drained = installed.drain();
+        assert_eq!(drained.state, SourceState::Running);
+        let [Sighting::Cell { cell, arfcn, operator, dbm, .. }] = drained.sightings.as_slice()
+        else {
+            panic!("one cell sighting: {}", drained.sightings.len());
+        };
+        assert_eq!((cell.tech(), cell.mcc(), cell.mnc()), (cell::CellTech::Lte, "001", "01"));
+        assert_eq!((cell.area(), cell.cell()), (1_234, 56_789));
+        assert_eq!((*arfcn, *dbm), (Some(5_110), -95));
+        assert_eq!(operator.as_ref().map(cell::OperatorName::as_str), Some("Example Mobile"));
+    }
+
+    #[tokio::test]
+    async fn cell_feed_wakes_next_scanning_when_capture_wants_it() {
+        let feed = CellFeed::new("Pixel 9".to_owned(), "LTE, NR".to_owned());
+        assert!(!feed.scanning());
+        let installed = feed.cell().install();
+        installed.set_scanning(true);
+        let woken = tokio::time::timeout(Duration::from_secs(5), feed.next_scanning(false)).await;
+        assert!(woken.expect("woken in time"));
+        assert!(feed.scanning());
+    }
+
+    #[test]
+    fn cell_tech_maps_onto_core_technology_when_any_variant_is_given() {
+        for (given, core) in [
+            (CellTech::Gsm, cell::CellTech::Gsm),
+            (CellTech::Wcdma, cell::CellTech::Wcdma),
+            (CellTech::Lte, cell::CellTech::Lte),
+            (CellTech::Nr, cell::CellTech::Nr),
+        ] {
+            assert_eq!(cell::CellTech::from(given), core, "{given:?}");
+        }
+    }
+
+    #[test]
+    fn cell_result_hides_identity_and_operator_when_debug_printed() {
+        let printed = format!("{:?}", CellResult { heard_at_ms: 7, ..tower() });
+        assert_eq!(printed, "CellResult { tech: Lte, dbm: Some(-95), heard_at_ms: 7, .. }");
     }
 
     #[test]

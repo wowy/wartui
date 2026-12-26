@@ -1,4 +1,5 @@
-//! How many distinct addresses a session has heard, in memory that does not grow with it.
+//! How many distinct addresses, or cells, a session has heard, in memory that does not grow with
+//! it.
 //!
 //! An exact answer means holding every address: about 18 bytes each, 9 MiB for a day's 500 k
 //! networks and 42 MiB for the burst `docs/store-io-findings.md` measured. The store cannot
@@ -22,8 +23,6 @@
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use wartui_proto::mac::Mac;
-
 /// Bits of the hash that choose a register.
 const PRECISION: u32 = 16;
 
@@ -33,7 +32,7 @@ pub const REGISTERS: usize = 1 << PRECISION;
 /// The highest rank a register holds: the bits left after the index, plus one.
 const MAX_RANK: u32 = u64::BITS - PRECISION + 1;
 
-/// A cardinality estimate over addresses, in fixed memory.
+/// A cardinality estimate over addresses or cell identities, in fixed memory.
 #[derive(Debug, Clone)]
 pub struct Distinct {
     registers: Box<[u8]>,
@@ -61,12 +60,12 @@ impl Distinct {
         }
     }
 
-    /// Note one address. Hearing it again changes nothing.
-    pub fn insert(&mut self, mac: &Mac) {
-        // `DefaultHasher::new()` has fixed keys, so an address always lands in the same register.
+    /// Note one address, or whatever else names a thing heard. Hearing it again changes nothing.
+    pub fn insert<T: Hash>(&mut self, item: &T) {
+        // `DefaultHasher::new()` has fixed keys, so an item always lands in the same register.
         // Nothing is persisted, so a hash change across Rust releases costs nothing.
         let mut hasher = DefaultHasher::new();
-        mac.hash(&mut hasher);
+        item.hash(&mut hasher);
         let hash = hasher.finish();
         let index = (hash >> (u64::BITS - PRECISION)) as usize;
         let rest = hash << PRECISION;
@@ -85,7 +84,7 @@ impl Distinct {
         }
     }
 
-    /// Roughly how many distinct addresses have been inserted.
+    /// Roughly how many distinct items have been inserted.
     #[must_use]
     pub fn estimate(&self) -> u64 {
         let m = REGISTERS as f64;
@@ -109,6 +108,8 @@ fn term(rank: u8) -> u128 {
 
 #[cfg(test)]
 mod tests {
+    use wartui_proto::mac::Mac;
+
     use super::*;
 
     /// A synthetic, locally-administered address for `n`.

@@ -226,6 +226,7 @@ pub(super) fn busy() -> Snapshot {
         unique_wifi_aps: 32,
         unique_wifi_aps_by_band: Default::default(),
         unique_ble_aps: 8,
+        unique_cells: 0,
         wifi_by_channel: {
             let mut by_channel = [0; NUM_SCAN_CHANNELS as usize];
             by_channel[0] = 280;
@@ -238,6 +239,7 @@ pub(super) fn busy() -> Snapshot {
             observations: 800,
             wifi_observations: 640,
             ble_observations: 160,
+            cell_observations: 0,
             heartbeats: 90,
             undecodable: 1,
             incompatible: 2,
@@ -329,6 +331,7 @@ pub(super) fn empty() -> Snapshot {
         tail: Vec::new(),
         unique_wifi_aps: 0,
         unique_ble_aps: 0,
+        unique_cells: 0,
         wifi_by_channel: [0; NUM_SCAN_CHANNELS as usize],
         counters: Counters::default(),
         sources: Vec::new(),

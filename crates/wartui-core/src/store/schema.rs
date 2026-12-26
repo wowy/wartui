@@ -23,7 +23,7 @@ use super::StoreError;
 /// cannot see a change in meaning or a pragma, so the author bumps for a change in meaning by hand.
 ///
 /// Captures stamped 1 span several shapes, so 1 names no shape and the count starts at 2.
-pub const SCHEMA_VERSION: i32 = 16;
+pub const SCHEMA_VERSION: i32 = 17;
 
 /// The schema, applied to every capture [`Store::create`] makes.
 pub(super) const SCHEMA: &str = r"
@@ -138,9 +138,9 @@ CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 
 -- One row per receiver the capture heard from: the fleet, and each source on the host
 -- (`docs/sources.md` § In the store). `kind` is `fleet`, `pager`, `phone` or `sim`. `radio` is
--- `wifi` or `bluetooth`, NULL for the fleet, whose nodes do both. `name` is what the source calls
--- itself, `capabilities` what it reported it can do, and `first_seen` when the capture first heard
--- from it.
+-- `wifi`, `bluetooth` or `cellular`, NULL for the fleet, whose nodes do Wi-Fi and Bluetooth. `name`
+-- is what the source calls itself, `capabilities` what it reported it can do, and `first_seen` when
+-- the capture first heard from it.
 CREATE TABLE IF NOT EXISTS source (
   id INTEGER PRIMARY KEY,
   kind TEXT NOT NULL,
@@ -150,10 +150,11 @@ CREATE TABLE IF NOT EXISTS source (
   first_seen INTEGER NOT NULL
 );
 
--- One row per sighting. `source` names its `source` row. It carries no foreign key: the writer
--- runs with `foreign_keys` on, and a sighting whose source row was not yet written would fail its
--- whole batch, which is lost. `slot` is the node's bus name for the fleet's rows, NULL for any
--- other source. `channel` is the number within its band, 0 for BLE, and names no band;
+-- One row per Wi-Fi or Bluetooth sighting. `id` is from the one sequence `cell_observation` shares,
+-- so a range of ids covers both tables. `source` names its `source` row. It carries no foreign key:
+-- the writer runs with `foreign_keys` on, and a sighting whose source row was not yet written would
+-- fail its whole batch, which is lost. `slot` is the node's bus name for the fleet's rows, NULL for
+-- any other source. `channel` is the number within its band, 0 for BLE, and names no band;
 -- `freq_mhz` is the center frequency a Wi-Fi sighting was heard on, NULL for BLE and for a node's
 -- channel outside the scan table. `raw_body` is a node record's own bytes, NULL for any other
 -- source.
@@ -180,6 +181,32 @@ CREATE TABLE IF NOT EXISTS observation (
 -- that made it and the signal it saw. Deduplicating at ingest would throw away the
 -- coverage data. Nor does the table have an index of any kind, though export groups by
 -- bssid: `docs/store-io-findings.md` has the measurements that took both of them out.
+
+-- One row per cell sighting, which only a source on the host makes. `id` is from the sequence
+-- `observation.id` uses, so no id is in both tables and an export's id range covers the two.
+-- `rx_at` is when the engine took it. `source` names its `source` row and carries no foreign key,
+-- as on `observation`. `tech` is `gsm`, `wcdma`, `lte` or `nr`. `mcc` and `mnc` are digits kept as
+-- text, since a leading zero is part of an MNC. `area` is the LAC of a GSM or WCDMA cell and the
+-- TAC of an LTE or NR one. With `cell_id` they are the cell's whole identity: a cell that lacks a
+-- part is never stored. `arfcn` is the channel number and `operator` the network's name, each NULL
+-- when unknown. `dbm` is the signal, which each technology measures its own way. The position
+-- columns are `observation`'s.
+CREATE TABLE IF NOT EXISTS cell_observation (
+  id INTEGER PRIMARY KEY,
+  rx_at INTEGER NOT NULL,
+  source INTEGER NOT NULL,
+  tech TEXT NOT NULL,
+  mcc TEXT NOT NULL,
+  mnc TEXT NOT NULL,
+  area INTEGER NOT NULL,
+  cell_id INTEGER NOT NULL,
+  arfcn INTEGER,
+  operator TEXT,
+  dbm INTEGER NOT NULL,
+  lat REAL, lon REAL, alt REAL, accuracy REAL,
+  pos_source TEXT NOT NULL,
+  pos_at INTEGER
+);
 
 -- One row per bridge status reply, which the host polls for every few seconds.
 -- `rx_count`, `dropped_tx`, `uptime_ms` and `rx_oversize` are the bridge's since-boot

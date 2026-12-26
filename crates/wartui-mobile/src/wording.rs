@@ -391,18 +391,23 @@ pub const fn source_name(kind: SourceKind, radio: SourceRadio) -> &'static str {
         (SourceKind::Fleet, _) => "nodes",
         (SourceKind::Pager, SourceRadio::Wifi) => "Pager Wi-Fi",
         (SourceKind::Pager, SourceRadio::Bluetooth) => "Pager Bluetooth",
+        (SourceKind::Pager, SourceRadio::Cellular) => "Pager cell",
         (SourceKind::Phone, SourceRadio::Wifi) => "phone Wi-Fi",
         (SourceKind::Phone, SourceRadio::Bluetooth) => "phone Bluetooth",
+        (SourceKind::Phone, SourceRadio::Cellular) => "phone cell",
         (SourceKind::Sim, SourceRadio::Wifi) => "simulated Wi-Fi",
         (SourceKind::Sim, SourceRadio::Bluetooth) => "simulated Bluetooth",
+        (SourceKind::Sim, SourceRadio::Cellular) => "simulated cell",
     }
 }
 
-/// What is switched off for a source over `radio`: a phone's scan needs its location on too.
+/// What the phone's settings hold back for a source over `radio`: every scan needs its location on
+/// too, and airplane mode is what turns the cellular radio off.
 const fn source_switched_off(radio: SourceRadio) -> &'static str {
     match radio {
         SourceRadio::Wifi => "Wi-Fi or location is off",
         SourceRadio::Bluetooth => "Bluetooth or location is off",
+        SourceRadio::Cellular => "airplane mode is on or location is off",
     }
 }
 
@@ -1453,6 +1458,13 @@ mod tests {
             line(SourceRadio::Wifi, SourceState::RadioOff),
             TextLine::new("phone Wi-Fi can't scan: Wi-Fi or location is off", Tone::Warning)
         );
+        assert_eq!(
+            line(SourceRadio::Cellular, SourceState::RadioOff),
+            TextLine::new(
+                "phone cell can't scan: airplane mode is on or location is off",
+                Tone::Warning
+            )
+        );
     }
 
     #[test]
@@ -1554,7 +1566,7 @@ mod tests {
         }
         let kinds = [SourceKind::Fleet, SourceKind::Pager, SourceKind::Phone, SourceKind::Sim];
         for kind in kinds {
-            for radio in [SourceRadio::Wifi, SourceRadio::Bluetooth] {
+            for radio in [SourceRadio::Wifi, SourceRadio::Bluetooth, SourceRadio::Cellular] {
                 for state in EVERY_SOURCE_STATE {
                     texts.push(source_line(&source(kind, radio, state)).text);
                     texts.push(source_total(&source(kind, radio, state)).text);

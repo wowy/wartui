@@ -35,6 +35,7 @@ use wartui_app::upload::{Prepare, Refusal, SendError, SiteError};
 use wartui_app::view::{CaptureStats, RateShown, ReceiverStatus, ReceiverSummary, SourceRow, View};
 use wartui_bridge::{DisconnectCause, TransportError, reasons};
 use wartui_core::engine::StopReason;
+use wartui_core::export::{ExportSummary, KindStats};
 use wartui_core::source::SourceState;
 use wartui_core::store::{UploadRecord, UploadSite};
 use wartui_core::trail::TrailPoint;
@@ -310,10 +311,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // As `upload.rs` builds it: each ready site, one of them split, and a capture already there.
     let sent = UploadRecord { jobs: "41".to_owned(), uploaded_at_ms: common::EPOCH_MS, rows: 9 };
     let already_sent = wording::not_sent(UploadSite::Wdgwars, &Prepare::AlreadySent(sent));
+    let cells = KindStats { networks: 87, sightings: 1_430, rows: 1_204 };
+    let cells = ExportSummary { cells, ..ExportSummary::default() };
     let confirm_page = Page {
         title: "Upload?".to_owned(),
         lines: vec![
             ("WDGWars  812,345 sightings  81,234 deduped".to_owned(), Tone::Text),
+            (wording::cell_rows(&cells).expect("cells"), Tone::Hint),
             (wording::uploads(3).expect("split"), Tone::Hint),
             ("WiGLE  798,120 sightings  no dedup".to_owned(), Tone::Text),
         ],

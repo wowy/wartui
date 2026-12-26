@@ -8,10 +8,15 @@
 //! 2. **Refused when older than the source's limit** at the event's `Now`. The wait in the feed
 //!    counts, since the sighting is placed where the host is now. One stamped ahead is taken as
 //!    heard now.
-//! 3. **Dropped when its SSID is excluded**, before it counts or is recorded, as a node's is.
+//! 3. **Dropped when its SSID is excluded**, before it counts or is recorded, as a node's is. Only
+//!    a Wi-Fi sighting has one: a cell's operator name is never matched.
 //! 4. **Placed** through the capture's chain, then **deduplicated** in the source's own table
 //!    (`dedup.rs`), which reads whether it was placed.
 //! 5. **Counted and recorded**, at the moment the engine took it: `rx_at` is never the heard time.
+//!
+//! A cell takes the same path, in a Wi-Fi run as in a Wi-Fi and Bluetooth one, and is recorded as a
+//! [`Record::Cell`]. Its operator's name is no reason to record it sooner: the name belongs to the
+//! network, not to what one frame happened to carry.
 //!
 //! Each source's `source` row is sent at its first event, state or sighting, so it goes ahead of
 //! the source's first row, and again with every host sample, as the fleet's is at each connect: the
@@ -23,9 +28,11 @@ use std::collections::BTreeMap;
 use wartui_proto::bus::{RecordKind, Security};
 use wartui_proto::dedup::{DEDUP_RSSI_GAIN_BLE_DB, DEDUP_RSSI_GAIN_WIFI_DB};
 
-use super::dedup::{HostDedup, Name};
+use super::dedup::{HOST_DEDUP_GAIN_CELL_DB, HostDedup, Key, Name};
 use super::{ActionBatch, EngineConfig, FleetEngine, Now};
-use crate::record::{Observation, Origin, Record, SourceId, SourceRadio, SourceSeen};
+use crate::record::{
+    CellObservation, Observation, Origin, Record, SourceId, SourceRadio, SourceSeen,
+};
 use crate::source::{Sighting, SourceInfo, SourceState, is_stale};
 
 /// What the engine keeps of one host source.
@@ -203,7 +210,7 @@ impl FleetEngine {
             return;
         }
         let fix = self.config.position.resolve(now.unix_ms);
-        let (address, rssi, gain_db, names) = match &sighting {
+        let (key, rssi, gain_db, names) = match &sighting {
             Sighting::Wifi { bssid, ssid, rssi, rcoi, .. } => {
                 let mut names = Vec::new();
                 if !ssid.is_empty() {
@@ -212,7 +219,7 @@ impl FleetEngine {
                 if let Some(rcoi) = rcoi.as_ref().filter(|rcoi| !rcoi.is_empty()) {
                     names.push(Name::Rcoi(rcoi.clone()));
                 }
-                (*bssid, *rssi, DEDUP_RSSI_GAIN_WIFI_DB, names)
+                (Key::Address(*bssid), *rssi, DEDUP_RSSI_GAIN_WIFI_DB, names)
             }
             Sighting::Bluetooth { address, name, rssi, mfgr_id, .. } => {
                 let mut names = Vec::new();
@@ -222,11 +229,14 @@ impl FleetEngine {
                 if let Some(id) = mfgr_id {
                     names.push(Name::Mfgr(*id));
                 }
-                (*address, *rssi, DEDUP_RSSI_GAIN_BLE_DB, names)
+                (Key::Address(*address), *rssi, DEDUP_RSSI_GAIN_BLE_DB, names)
+            }
+            Sighting::Cell { cell, dbm, .. } => {
+                (Key::Cell(*cell), *dbm, HOST_DEDUP_GAIN_CELL_DB, Vec::new())
             }
         };
         let placed = fix.is_located();
-        if !source.dedup.offer(address, rssi, i16::from(gain_db), &names, placed, now.mono) {
+        if !source.dedup.offer(key, rssi, i16::from(gain_db), &names, placed, now.mono) {
             source.deduplicated += 1;
             return;
         }
@@ -266,6 +276,20 @@ impl FleetEngine {
                     fix,
                     raw_body: None,
                 }
+            }
+            Sighting::Cell { cell, arfcn, operator, dbm, .. } => {
+                let rx_at_ms = now.unix_ms;
+                self.count_cell(&cell);
+                batch.records.push(Record::Cell(CellObservation {
+                    rx_at_ms,
+                    source: id,
+                    cell,
+                    arfcn,
+                    operator,
+                    dbm,
+                    fix,
+                }));
+                return;
             }
         };
         self.count_sighting(observation.kind, &observation.bssid, observation.freq_mhz);

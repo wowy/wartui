@@ -598,9 +598,11 @@ fn view_carries_totals_when_capture_counts_them() {
     let mut snapshot = running(Vec::new());
     let c = &mut snapshot.counters;
     (c.frames, c.observations, c.wifi_observations, c.ble_observations) = (900, 800, 640, 160);
+    c.cell_observations = 45;
     (c.heartbeats, c.batches_lost, c.duplicate_batches) = (90, 7, 3);
     snapshot.store.written = 799;
     (snapshot.unique_wifi_aps, snapshot.unique_ble_aps) = (32, 8);
+    snapshot.unique_cells = 6;
     snapshot.unique_wifi_aps_by_band = WifiBandEstimates { ghz2_4: 2, ghz5: 3, ghz6: u64::MAX };
     let t = usb(&snapshot).totals;
     assert_eq!(
@@ -609,6 +611,7 @@ fn view_carries_totals_when_capture_counts_them() {
     );
     assert_eq!((t.heartbeats, t.stored, t.batches_lost, t.duplicate_batches), (90, 799, 7, 3));
     assert_eq!((t.unique_wifi, t.unique_bluetooth), (32, 8));
+    assert_eq!((t.cell_sightings, t.unique_cells), (45, 6), "apart from the sightings");
     assert_eq!((t.wifi_by_band.ghz2_4, t.wifi_by_band.ghz5, t.wifi_by_band.ghz6), (2, 3, u64::MAX));
 }
 

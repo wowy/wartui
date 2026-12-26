@@ -59,19 +59,19 @@ use wartui_core::health::Health;
 use wartui_core::trail::{Heat, TrailPoint, TrailSegment};
 use wartui_mobile::{
     Allowed, AppModel, BluetoothTotals, BridgeCard, CaptureCard, CapturesIntent, CapturesModel,
-    Confirm, ConnectModel, DeleteWhat, Deps, DeviceIntent, DeviceModel, Dirs, Distance, EmptyWhy,
-    FixWaitModel, Group, HeatStep, Here, Intent, JobModel, KeepChoice, KeepProgress, KeepRadius,
-    KeyName, KeysShown, LinkModel, LinkOver, LocationRemedy, MapCamera, MapIntent, MapModel,
-    MapPoint, NearbyBridge, NodeCard, NodeUpdate, Notice, Numbered, Problem, ReceiverCard,
-    RefreshAge, Remedy, RowCard, RowKind, ScanIntent, ScanModel, SelectedCell, SettingsIntent,
-    SettingsModel, ShareTo, ShareWhat, SiteProgress, SiteSummary, SkyRow, SourceTotal, Stage,
-    StreetsArea, StreetsChoice, StreetsEnd, StreetsFault, StreetsHeld, StreetsKeepModel,
-    StreetsOrder, SummaryModel, Temperature, TerritoryModel, TerritoryPrefs, TerritoryState,
-    TextLine, Tone, TrailDelta, TrailState, Units, UpdateModel, UpdateOffer, UpdateOutcome,
-    UpdateRunning, UploadWhich, Wants,
+    CellTotals, Confirm, ConnectModel, DeleteWhat, Deps, DeviceIntent, DeviceModel, Dirs, Distance,
+    EmptyWhy, FixWaitModel, Group, HeatStep, Here, Intent, JobModel, KeepChoice, KeepProgress,
+    KeepRadius, KeyName, KeysShown, LinkModel, LinkOver, LocationRemedy, MapCamera, MapIntent,
+    MapModel, MapPoint, NearbyBridge, NodeCard, NodeUpdate, Notice, Numbered, Problem,
+    ReceiverCard, RefreshAge, Remedy, RowCard, RowKind, ScanIntent, ScanModel, SelectedCell,
+    SettingsIntent, SettingsModel, ShareTo, ShareWhat, SiteProgress, SiteSummary, SkyRow,
+    SourceTotal, Stage, StreetsArea, StreetsChoice, StreetsEnd, StreetsFault, StreetsHeld,
+    StreetsKeepModel, StreetsOrder, SummaryModel, Temperature, TerritoryModel, TerritoryPrefs,
+    TerritoryState, TextLine, Tone, TrailDelta, TrailState, Units, UpdateModel, UpdateOffer,
+    UpdateOutcome, UpdateRunning, UploadWhich, Wants,
 };
 
-use crate::feeds::{BluetoothFeed, HealthFeed, LocationFeed, WifiFeed};
+use crate::feeds::{BluetoothFeed, CellFeed, HealthFeed, LocationFeed, WifiFeed};
 use crate::radio::Radio;
 use crate::runtime::{runtime, spawn};
 use crate::settings::Settings;
@@ -166,10 +166,12 @@ impl App {
     /// scanner, a source of each capture started with `SettingsIntent.SetPhoneWifi(true)`, or
     /// `None` where the phone gives none. `bluetooth` is its Bluetooth scanner, on the same terms
     /// after `SettingsIntent.SetPhoneBluetooth(true)`, in each capture started with Bluetooth.
+    /// `cell` is its cellular radio, a source of the cell towers in each capture started after
+    /// `SettingsIntent.SetPhoneCell(true)`, with Bluetooth or without.
     ///
     /// # Errors
     /// [`AppError::NoTempDir`] on Android when no temporary directory is set.
-    #[uniffi::constructor(default(usb = None, wifi = None, bluetooth = None))]
+    #[uniffi::constructor(default(usb = None, wifi = None, bluetooth = None, cell = None))]
     // Each is a thing the phone gives or lacks, and Kotlin and Swift name each at the call.
     #[allow(clippy::too_many_arguments)]
     pub fn start(
@@ -181,9 +183,10 @@ impl App {
         usb: Option<Arc<UsbPorts>>,
         wifi: Option<Arc<WifiFeed>>,
         bluetooth: Option<Arc<BluetoothFeed>>,
+        cell: Option<Arc<CellFeed>>,
     ) -> Result<Arc<Self>, AppError> {
         let ends = Ends { endpoints: Endpoints::live(), releases: Releases::live() };
-        let phone = Phone { radio, usb, location, health, wifi, bluetooth };
+        let phone = Phone { radio, usb, location, health, wifi, bluetooth, cell };
         starting(config, phone, &settings, ends)
     }
 
@@ -264,7 +267,8 @@ impl App {
             endpoints: Endpoints { wdgwars, wigle },
             releases: Releases { base: releases_base },
         };
-        let phone = Phone { radio, usb: None, location, health, wifi: None, bluetooth: None };
+        let phone =
+            Phone { radio, usb: None, location, health, wifi: None, bluetooth: None, cell: None };
         starting(config, phone, &settings, ends)
     }
 
@@ -328,8 +332,15 @@ impl App {
         + Sync
         + 'static,
     ) -> Result<Arc<Self>, AppError> {
-        let phone =
-            Phone { radio: None, usb: None, location, health: None, wifi: None, bluetooth: None };
+        let phone = Phone {
+            radio: None,
+            usb: None,
+            location,
+            health: None,
+            wifi: None,
+            bluetooth: None,
+            cell: None,
+        };
         let deps = deps(config, phone, settings, ends)?;
         // The app core spawns its tasks here.
         let handle =
@@ -354,6 +365,7 @@ struct Phone {
     health: Option<Arc<HealthFeed>>,
     wifi: Option<Arc<WifiFeed>>,
     bluetooth: Option<Arc<BluetoothFeed>>,
+    cell: Option<Arc<CellFeed>>,
 }
 
 /// Start the app core on the library's runtime, reaching the sites at `ends`.
@@ -381,7 +393,7 @@ fn deps(
     }
     let AppConfig { captures_dir, temp_dir, data_dir, build } = config;
     let Ends { endpoints, releases } = ends;
-    let Phone { radio, usb, location, health, wifi, bluetooth } = phone;
+    let Phone { radio, usb, location, health, wifi, bluetooth, cell } = phone;
     let health = health.map(|feed| {
         let read: Arc<dyn Fn() -> Health + Send + Sync> = Arc::new(move || feed.latest());
         read
@@ -393,6 +405,7 @@ fn deps(
         location: location.map(|feed| feed.feed()),
         wifi: wifi.map(|feed| feed.wifi()),
         bluetooth: bluetooth.map(|feed| feed.bluetooth()),
+        cell: cell.map(|feed| feed.cell()),
         health,
         space: Arc::new(|capture| Box::new(DiskSpace::holding(capture))),
         dirs: Dirs {
@@ -857,6 +870,9 @@ pub struct ScanModel {
     pub wifi_sightings: u64,
     /// Bluetooth sightings recorded.
     pub bluetooth_sightings: u64,
+    /// The cell towers heard, zeros included. `None` when the run has no cell source.
+    #[uniffi(default = None)]
+    pub cells: Option<CellTotals>,
     /// Wi-Fi sightings per channel of the bridge's pool, in scan-table order.
     pub chart: Vec<ChannelBar>,
     /// Nodes alive and holding to the plan.
@@ -914,6 +930,9 @@ pub struct SummaryModel {
     pub wifi_sightings: u64,
     /// What it heard over Bluetooth, zeros included. `None` when it was started on Wi-Fi alone.
     pub bluetooth: Option<BluetoothTotals>,
+    /// The cell towers heard, zeros included. `None` when it ran with no cell source.
+    #[uniffi(default = None)]
+    pub cells: Option<CellTotals>,
     /// Each receiver on the phone beside the nodes, in the view's order. Empty when only the nodes
     /// scanned.
     pub sources: Vec<SourceTotal>,
@@ -925,6 +944,15 @@ pub struct BluetoothTotals {
     /// Distinct Bluetooth advertisers, estimated. The phone draws the `~`.
     pub unique: u64,
     /// Bluetooth sightings recorded.
+    pub sightings: u64,
+}
+
+/// What a capture's cell source heard.
+#[uniffi::remote(Record)]
+pub struct CellTotals {
+    /// Distinct cells, estimated. The phone draws the `~`.
+    pub unique: u64,
+    /// Cell sightings recorded.
     pub sightings: u64,
 }
 
@@ -1766,6 +1794,9 @@ pub enum SettingsIntent {
     /// Run the phone's Bluetooth as the source of Bluetooth in the captures started with it from
     /// now on.
     SetPhoneBluetooth(bool),
+    /// Record the cell towers the phone hears in the captures started from now on, with Bluetooth
+    /// or without. Off until the app says, so send the operator's saved choice at start.
+    SetPhoneCell(bool),
     /// Put what is staged in force, and save it.
     Apply,
     /// Drop what is staged.

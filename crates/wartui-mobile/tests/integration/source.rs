@@ -1,5 +1,5 @@
-//! The phone's Wi-Fi and Bluetooth as a capture's sources, driven through the app's intents over
-//! the simulated fleet on a paused clock.
+//! The phone's Wi-Fi, Bluetooth and cell towers as a capture's sources, driven through the app's
+//! intents over the simulated fleet on a paused clock.
 
 use std::path::Path;
 use std::time::Duration;
@@ -9,11 +9,13 @@ use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use wartui_app::disk::testing::FakeDisk;
 use wartui_app::settings::form::Row;
+use wartui_core::cell::CellTech;
 use wartui_core::runtime::now;
 use wartui_core::source::{REPORT_EVERY, SourceState};
 use wartui_mobile::{
-    App, AppModel, BluetoothResult, Deps, DeviceIntent, Intent, PhoneBluetooth, PhoneWifi,
-    ScanIntent, SettingsIntent, SourceTotal, Stage, TextLine, Tone, WifiResult,
+    App, AppModel, BluetoothResult, CellResult, CellTotals, Deps, DeviceIntent, Intent,
+    PhoneBluetooth, PhoneCell, PhoneWifi, ScanIntent, SettingsIntent, SourceTotal, Stage, TextLine,
+    Tone, WifiResult,
 };
 use wartui_proto::bus::Security;
 
@@ -37,10 +39,22 @@ async fn idle_with_both(dir: &Path) -> (App, PhoneWifi, PhoneBluetooth) {
     let bluetooth = PhoneBluetooth::new("Pixel 9", "Bluetooth LE");
     let deps =
         Deps { wifi: Some(wifi.clone()), bluetooth: Some(bluetooth.clone()), ..deps(dir, None) };
+    (idle_app(deps).await, wifi, bluetooth)
+}
+
+/// [`idle`], with the phone's cellular radio instead.
+async fn idle_with_cell(dir: &Path) -> (App, PhoneCell) {
+    let cell = PhoneCell::new("Pixel 9", "GSM, WCDMA, LTE, NR");
+    let deps = Deps { cell: Some(cell.clone()), ..deps(dir, None) };
+    (idle_app(deps).await, cell)
+}
+
+/// An app given `deps` over a simulated fleet of three, idle with every node ready.
+async fn idle_app(deps: Deps) -> App {
     let app = App::start_with_simulator(deps, |nodes| Ok(fleet(nodes)));
     app.send(Intent::Device(DeviceIntent::Simulate { nodes: 3 })).expect("the app takes it");
     until(&app, |model| model.stage == Stage::Idle && model.scan.nodes_ok == 3).await;
-    (app, wifi, bluetooth)
+    app
 }
 
 fn switch(on: bool) -> Intent {
@@ -487,5 +501,124 @@ async fn app_runs_phone_wifi_and_bluetooth_when_both_switches_are_on() {
         [TextLine::new("phone Wi-Fi 1", Tone::Ok), TextLine::new("phone Bluetooth 1", Tone::Ok)];
     let model = until(&app, |model| model.scan.sources == lines).await.value;
     assert_eq!(model.scan.headline.text, BOTH);
+    app.shutdown().await;
+}
+
+fn switch_cell(on: bool) -> Intent {
+    Intent::Settings(SettingsIntent::SetPhoneCell(on))
+}
+
+/// A cell on the test network, heard at `heard_at_ms`.
+fn tower(heard_at_ms: i64) -> CellResult {
+    CellResult {
+        tech: CellTech::Lte,
+        mcc: "001".to_owned(),
+        mnc: "01".to_owned(),
+        area: 1_234,
+        cell_id: 56_789,
+        arfcn: Some(5_110),
+        operator: None,
+        dbm: Some(-95),
+        heard_at_ms,
+    }
+}
+
+/// Waits until the phone's cellular radio reads `scanning`.
+async fn until_cell_scanning(cell: &PhoneCell, scanning: bool) {
+    let now = timeout(WAIT, cell.next_scanning(!scanning)).await.expect("in time");
+    assert_eq!(now, scanning);
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_starts_capture_without_phone_cell_when_setting_is_off() {
+    // As it is until the phone says, and once it has said off.
+    for said in [None, Some(false)] {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let (app, cell) = idle_with_cell(dir.path()).await;
+        if let Some(on) = said {
+            app.send(switch_cell(on)).expect("the app takes it");
+        }
+        app.send(start()).expect("the app takes it");
+        until(&app, |model| model.stage == Stage::Scanning && model.scan.wifi_sightings > 0).await;
+
+        let model = app.model().value;
+        assert!(model.scan.sources.is_empty(), "the fleet alone");
+        assert_eq!(model.scan.cells, None);
+        assert!(cell.installed().is_none());
+        app.send(Intent::Scan(ScanIntent::Stop)).expect("the app takes it");
+        let model = until(&app, |model| model.stage == Stage::Summary).await.value;
+        assert_eq!(model.scan.summary.expect("the summary is shown").cells, None);
+        app.shutdown().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_counts_phone_cells_when_capture_of_either_scan_type_starts_with_setting_on() {
+    for start in [start(), start_with_bluetooth(0)] {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let (app, cell) = idle_with_cell(dir.path()).await;
+        assert_eq!(app.model().value.scan.cells, None, "no capture runs");
+        app.send(switch_cell(true)).expect("the app takes it");
+        app.send(start).expect("the app takes it");
+        until_cell_scanning(&cell, true).await;
+        let none = Some(CellTotals { unique: 0, sightings: 0 });
+        until(&app, |model| model.stage == Stage::Scanning && model.scan.cells == none).await;
+
+        cell.report(SourceState::Running);
+        let at = now().unix_ms;
+        assert_eq!(cell.push([tower(at)], at).taken, 1);
+        let one = Some(CellTotals { unique: 1, sightings: 1 });
+        let line = TextLine::new("phone cell 1", Tone::Ok);
+        until(&app, |model| model.scan.cells == one && model.scan.sources == [line.clone()]).await;
+
+        app.send(Intent::Scan(ScanIntent::Stop)).expect("the app takes it");
+        until_cell_scanning(&cell, false).await;
+        let model = until(&app, |model| model.stage == Stage::Summary).await.value;
+        assert_eq!(model.scan.summary.expect("the summary is shown").cells, one);
+        assert!(cell.installed().is_none(), "a stop clears it");
+        assert_eq!(cell.push([tower(at)], at).taken, 0);
+        app.shutdown().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_summarizes_zero_cells_when_phone_heard_none() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (app, cell) = idle_with_cell(dir.path()).await;
+    app.send(switch_cell(true)).expect("the app takes it");
+    app.send(start()).expect("the app takes it");
+    until_cell_scanning(&cell, true).await;
+    cell.report(SourceState::RadioOff);
+    let said = "phone cell can't scan: airplane mode is on or location is off";
+    let line = TextLine::new(said, Tone::Warning);
+    until(&app, |model| model.scan.sources == [line.clone()]).await;
+
+    app.send(Intent::Scan(ScanIntent::Stop)).expect("the app takes it");
+    let model = until(&app, |model| model.stage == Stage::Summary).await.value;
+    let summary = model.scan.summary.expect("the summary is shown");
+    assert_eq!(summary.cells, Some(CellTotals { unique: 0, sightings: 0 }));
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_clears_phone_cell_when_session_refuses_start() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let cell = PhoneCell::new("Pixel 9", "LTE, NR");
+    // Too little room for a capture, so the session refuses it after the feed is installed.
+    let app = idle_app(Deps {
+        cell: Some(cell.clone()),
+        space: on(&FakeDisk::with(96 << 20)),
+        ..deps(dir.path(), None)
+    })
+    .await;
+
+    app.send(switch_cell(true)).expect("the app takes it");
+    app.send(start()).expect("the app takes it");
+    let refused = |model: &AppModel| {
+        let said = model.notice.as_ref().map_or("", |notice| notice.line.text.as_str());
+        said.starts_with("not enough space") && model.stage == Stage::Idle
+    };
+    until(&app, refused).await;
+    assert!(cell.installed().is_none());
     app.shutdown().await;
 }

@@ -20,6 +20,7 @@ rules as the terminal (`crates/wartui-app/src/view/mod.rs`).
 | | `HealthFeed`: `set` |
 | | `WifiFeed`: `push`, `report`, `scanning`, `nextScanning` |
 | | `BluetoothFeed`: `push`, `report`, `scanning`, `nextScanning` |
+| | `CellFeed`: `push`, `report`, `scanning`, `nextScanning` |
 
 `linkUuids()` gives the link service's UUIDs. Both languages call the rule enum `Invalid`
 `BrokenRule`, since inside `SettingsException.Invalid` Kotlin would read `Invalid` as that variant
@@ -44,7 +45,7 @@ describes. `nextTrail` returns null once the app has shut down.
 
 | An app built on `WartuiApp` uses | It leaves to `WartuiApp` |
 |---|---|
-| `Radio` over its `RadioDriver`; `UsbPorts`, where the phone can be a USB host; `Settings.open` over its two stores; `LocationFeed`; `HealthFeed`; `WifiFeed`; `BluetoothFeed`; `logTo`; `linkUuids`; `maxFixAccuracyM`; `sourceReportEveryMs` | The link, the captures, their exports and uploads, the updates, and saving the settings, through `SettingsIntent` |
+| `Radio` over its `RadioDriver`; `UsbPorts`, where the phone can be a USB host; `Settings.open` over its two stores; `LocationFeed`; `HealthFeed`; `WifiFeed`; `BluetoothFeed`; `CellFeed`; `logTo`; `linkUuids`; `maxFixAccuracyM`; `sourceReportEveryMs` | The link, the captures, their exports and uploads, the updates, and saving the settings, through `SettingsIntent` |
 
 The binding carries nothing else beside the `testing` feature's seams (§ "Smoke tests").
 `AppConfig.capturesDir` holds every capture, `tempDir` is where an upload's parts are built, and
@@ -296,6 +297,15 @@ of it is refused with a notice, and `AllNew` leaves it out.
   no Bluetooth in such a capture, whatever the scanner reports, so its state is all that tells the
   operator of a problem: report `Running` only once a scan has heard something, and `Waiting` until
   then. Skip the operator's own bonded devices ([`docs/sources.md`](../../docs/sources.md) § "The phone's Bluetooth").
+- **A cell result is stamped the same way**, in `CellResult.heardAtMs`, and each field is what the
+  platform gave, an unknown one included. The core counts `invalid` a cell with no full identity, as
+  most neighbors are, and one whose `dbm` is null or outside -200 to 0, so expect some in every
+  tally and log none. `WartuiApp.start`'s `cell` runs it with each capture, of either scan type,
+  started after `SettingsIntent.SetPhoneCell(true)`, scanned and reported by the same rules. Report
+  `RadioOff` when airplane mode is on or location is off. `ScanModel.cells` and
+  `SummaryModel.cells` are null in a capture without it, and zeros included in one with it. Never
+  log a `CellResult`: its generated text prints the cell's identity
+  ([`docs/sources.md`](../../docs/sources.md) § "The phone's cell towers").
 - **Refuse a scan the OS would give no results.** Android starts a Bluetooth scan without precise
   location, or with location off, and reports nothing heard. So check before `startScan`, and
   answer `Completion.Failed` with `RadioErrorKind.LocationRefused` or `LocationOff`: the app then

@@ -2,6 +2,11 @@
 //!
 //! Nobody waits on it while a capture runs, so no failure here can be returned. It is logged and
 //! counted into [`Stats`], and the thread carries on. [`rows`] says what each record writes.
+//!
+//! **Every sighting's id comes from one counter this thread keeps** ([`SightingIds`]), whichever
+//! table its row goes in. An upload splits at ids, and SQLite's own numbering would give each table
+//! its own, so one range would mean two things. The counter starts at 1 because a file holds one
+//! run, and it never goes back: a batch that fails leaves a gap, never an id used twice.
 
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
 use std::time::{Duration, Instant};
@@ -16,6 +21,17 @@ use super::{
 use crate::engine::{StoreStats, WriteFailure};
 use crate::record::Record;
 
+/// The next sighting's id, in `observation` or `cell_observation`.
+struct SightingIds(i64);
+
+impl SightingIds {
+    fn take(&mut self) -> i64 {
+        let id = self.0;
+        self.0 += 1;
+        id
+    }
+}
+
 /// Commit what `rx` brings until its senders are gone, then record the capture's end. `wake` is
 /// told of each commit, for the background checkpointer.
 pub(super) fn writer(
@@ -29,9 +45,10 @@ pub(super) fn writer(
     let mut pending: Vec<Record> = Vec::with_capacity(batch_rows);
     let mut last_flush = Instant::now();
     let mut report = StoreReport::default();
+    let mut ids = SightingIds(1);
     let mut flush = |conn: &mut Connection, pending: &mut Vec<Record>| {
         let committing = !pending.is_empty();
-        flush(conn, pending, stats, config.timings.then_some(&mut report));
+        flush(conn, pending, &mut ids, stats, config.timings.then_some(&mut report));
         // A full channel already has a wake-up waiting, and that one covers this commit.
         if committing && let Some(wake) = wake {
             let _ = wake.try_send(());
@@ -93,6 +110,7 @@ pub(super) fn writer(
 fn flush(
     conn: &mut Connection,
     pending: &mut Vec<Record>,
+    ids: &mut SightingIds,
     stats: &Stats,
     report: Option<&mut StoreReport>,
 ) {
@@ -101,7 +119,7 @@ fn flush(
     }
     let count = pending.len();
     let started = Instant::now();
-    match write_batch(conn, pending) {
+    match write_batch(conn, pending, ids) {
         Ok(commit) => {
             let batch_us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
             stats.commit_peak_us.fetch_max(batch_us, Ordering::Relaxed);
@@ -134,7 +152,11 @@ fn failure_of(error: &rusqlite::Error) -> WriteFailure {
 }
 
 /// Write one batch in one transaction, returning how long the commit alone took.
-fn write_batch(conn: &mut Connection, pending: &[Record]) -> Result<Duration, rusqlite::Error> {
+fn write_batch(
+    conn: &mut Connection,
+    pending: &[Record],
+    ids: &mut SightingIds,
+) -> Result<Duration, rusqlite::Error> {
     let tx = conn.transaction()?;
     for record in pending {
         match record {
@@ -143,7 +165,8 @@ fn write_batch(conn: &mut Connection, pending: &[Record]) -> Result<Duration, ru
                 rows::insert_capture_settings(&tx, *sequence, *at_ms, *settings)?;
             }
             Record::Heartbeat(hb) => rows::insert_heartbeat(&tx, hb)?,
-            Record::Observation(obs) => rows::insert_observation(&tx, obs)?,
+            Record::Observation(obs) => rows::insert_observation(&tx, ids.take(), obs)?,
+            Record::Cell(cell) => rows::insert_cell(&tx, ids.take(), cell)?,
             Record::Source(source) => rows::insert_source(&tx, source)?,
             Record::Bridge(bridge) => rows::insert_bridge(&tx, bridge)?,
             Record::Share(share) => rows::insert_share(&tx, share)?,

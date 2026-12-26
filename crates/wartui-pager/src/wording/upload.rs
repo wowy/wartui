@@ -20,7 +20,7 @@ use wartui_app::upload::{
     SiteRefusal,
 };
 use wartui_app::zone;
-use wartui_core::export::ExportError as CoreExportError;
+use wartui_core::export::{ExportError as CoreExportError, ExportSummary};
 use wartui_core::store::{UploadRecord, UploadSite};
 
 use super::thousands;
@@ -333,6 +333,15 @@ pub fn uploads(parts: usize) -> Option<String> {
     (parts > 1).then(|| format!("  in {parts} uploads"))
 }
 
+/// How many of a ready site's rows are cells, `  120 rows from cells`, or `None` when none is. A
+/// line of its own: the site's has no room for it.
+#[must_use]
+pub fn cell_rows(summary: &ExportSummary) -> Option<String> {
+    let rows = summary.cells.rows;
+    let plural = if rows == 1 { "" } else { "s" };
+    (rows > 0).then(|| format!("  {} row{plural} from cells", thousands(rows)))
+}
+
 /// A site's line while part `n` of `of`, a file of `bytes`, goes up, `sent` of it gone:
 /// `WDGWars 2/3 sending 9.2 / 18.4 MB`, or `WDGWars sending 9.2 / 18.4 MB` when it is the only one.
 /// With all of it gone the site has yet to answer, which can take a minute, so the line says that
@@ -533,8 +542,9 @@ pub fn upload_ended(failed: &[UploadSite], unsent: &[PathBuf]) -> String {
     }
 }
 
-/// What an export wrote: `812,345 sightings  81,234 deduped`, as the upload's confirm reads, the
-/// rows left out for want of a position, and each file's full path, to copy it off with `scp`.
+/// What an export wrote: `812,345 sightings  81,234 deduped`, as the upload's confirm reads, how
+/// many of the rows are cells when any is, the rows left out for want of a position, and each
+/// file's full path, to copy it off with `scp`.
 #[must_use]
 pub fn exported(done: &ExportDone) -> Vec<(String, Tone)> {
     let summary = &done.summary;
@@ -544,6 +554,7 @@ pub fn exported(done: &ExportDone) -> Vec<(String, Tone)> {
         thousands(summary.rows)
     );
     let mut lines = vec![(written, Tone::Ok)];
+    lines.extend(cell_rows(summary).map(|cells| (cells, Tone::Hint)));
     if summary.unpositioned > 0 {
         lines.push((
             format!("{} rows left out: no position", thousands(summary.unpositioned)),
@@ -796,6 +807,31 @@ mod tests {
         let sent = ExportSummary { rows: 143_789, unpositioned: 1, wifi, ..Default::default() };
         let ready = prepared(G, vec![part(412_345, 55_001, sent)]);
         assert_eq!(super::super::ready(&ready), "WiGLE  143,789 sightings  no dedup");
+    }
+
+    /// [`folded`]`(rows)`, and `cells` rows of cells more, from two sightings each.
+    fn with_cells(rows: u64, cells: u64) -> ExportSummary {
+        let mut summary = folded(rows);
+        summary.cells = KindStats { networks: cells, sightings: cells * 2, rows: cells };
+        summary.rows += cells;
+        summary
+    }
+
+    #[test]
+    fn upload_words_count_cells_when_some_rows_are() {
+        assert_eq!(cell_rows(&folded(9)), None);
+        assert_eq!(cell_rows(&with_cells(9, 1)).as_deref(), Some("  1 row from cells"));
+        assert_eq!(cell_rows(&with_cells(9, 1_200)).as_deref(), Some("  1,200 rows from cells"));
+
+        let files = vec![PathBuf::from("a.csv.gz")];
+        let lines = exported(&ExportDone { files, summary: with_cells(1_234, 120) });
+        assert_eq!(
+            lines[..2],
+            [
+                ("12,580 sightings  1,354 deduped".to_owned(), Tone::Ok),
+                ("  120 rows from cells".to_owned(), Tone::Hint),
+            ]
+        );
     }
 
     #[test]

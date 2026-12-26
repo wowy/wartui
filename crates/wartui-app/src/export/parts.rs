@@ -278,13 +278,14 @@ fn attempt(
 
 #[cfg(test)]
 mod tests {
+    use std::io::Read as _;
     use std::path::{Path, PathBuf};
 
     use wartui_core::export::ExportFilter;
     use wartui_core::store::open_readonly;
 
     use super::{PartsError, build_parts};
-    use crate::upload::testing::{EPOCH_MS, capture, sighting};
+    use crate::upload::testing::{EPOCH_MS, capture, cell_sighting, sighting};
 
     /// A cap that splits ten rows into several parts: the header and a few rows.
     const SMALL_CAP: u64 = 900;
@@ -341,6 +342,54 @@ mod tests {
         let rows: u64 = parts.iter().map(|part| part.summary().rows).sum();
         assert_eq!(rows, 10);
         assert_eq!(parts.last().unwrap().summary().last_id, Some(20));
+    }
+
+    #[test]
+    fn parts_hold_every_row_once_when_capture_with_cells_splits() {
+        // Networks and cells by turns, then cells alone: the last rows stored are all cells.
+        let dir = tempfile::tempdir().unwrap();
+        let records = (1..=20u8)
+            .map(|n| {
+                let at_ms = EPOCH_MS + i64::from(n) * 1_000;
+                if n % 2 == 0 && n <= 10 {
+                    sighting([0x02, 0, 0, 0, 0, n], at_ms, Some(37.0))
+                } else {
+                    cell_sighting(i64::from(n), at_ms, Some(37.0))
+                }
+            })
+            .collect();
+        let db = capture(dir.path(), records);
+        let out = tempfile::tempdir().unwrap();
+        let conn = open_readonly(&db).unwrap();
+
+        let (scratch, named) = (scratch(out.path()), named(out.path()));
+        let parts =
+            build_parts(&conn, &ExportFilter::default(), SMALL_CAP, &scratch, named, "test")
+                .unwrap();
+
+        assert!(parts.len() > 1, "{parts:?}");
+        let mut keys = Vec::new();
+        for part in &parts {
+            let mut csv = String::new();
+            let file = std::fs::File::open(part.path()).unwrap();
+            flate2::read::GzDecoder::new(file).read_to_string(&mut csv).unwrap();
+            keys.extend(csv.lines().skip(2).map(|row| row.split(',').next().unwrap().to_owned()));
+        }
+        let mut expected: Vec<String> = (1..=20u8)
+            .map(|n| {
+                if n % 2 == 0 && n <= 10 {
+                    format!("02:00:00:00:00:{n:02X}")
+                } else {
+                    format!("00101_1234_{n}")
+                }
+            })
+            .collect();
+        keys.sort();
+        expected.sort();
+        assert_eq!(keys, expected);
+        let cells: u64 = parts.iter().map(|part| part.summary().cells.rows).sum();
+        assert_eq!(cells, 15);
+        assert_eq!(parts.last().unwrap().summary().last_id, Some(20), "the last cell stored");
     }
 
     #[test]

@@ -357,7 +357,8 @@ impl NodeLoss {
 /// How fast sightings arrived.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PeakSummary {
-    /// Rows walked: every sighting the host stored, including those an export leaves out.
+    /// Rows walked: every Wi-Fi and BLE sighting the host stored, including those an export leaves
+    /// out.
     pub sightings: u64,
     /// Across every node and kind.
     pub total: Peak,
@@ -453,7 +454,8 @@ fn node_board(conn: &Connection) -> rusqlite::Result<NodeBoard> {
 }
 
 /// The most sightings that came over the link in any one second and any one minute, from every
-/// `observation` row, in total and per slot. The module doc says how the windows are counted.
+/// `observation` row, in total and per slot. This measures the device's link, so it leaves out
+/// cells, which only a receiver on the host hears. The module doc says how the windows are counted.
 pub fn peaks(conn: &Connection) -> rusqlite::Result<PeakSummary> {
     let mut stmt = conn.prepare("SELECT rx_at, slot, kind FROM observation ORDER BY id")?;
     let mut rows = stmt.query([])?;

@@ -181,6 +181,7 @@ const fn named(radio: SourceRadio) -> &'static str {
     match radio {
         SourceRadio::Wifi => "Wi-Fi",
         SourceRadio::Bluetooth => "Bluetooth",
+        SourceRadio::Cellular => "cell radio",
     }
 }
 
