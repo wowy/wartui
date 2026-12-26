@@ -15,7 +15,8 @@ use wartui_core::record::{SourceKind, SourceRadio};
 use wartui_core::source::SourceState;
 use wartui_core::space::{RESERVE, whole_mib};
 use wartui_proto::bus::{
-    Heartbeat, ListenMsg, NodeBoard, NodeBus, Slot, UpMsg, UpdateState, Version,
+    Heartbeat, ListenMsg, NodeBoard, NodeBus, Recalibrated, Recalibration, Slot, UpMsg,
+    UpdateState, Version,
 };
 use wartui_proto::link::{
     BridgeHealth, BridgeToHost, End, FRAME_VERSION, Ready, SdLogState, SdState, SdStatus, Standing,
@@ -221,6 +222,17 @@ pub(crate) fn listen_text(listen: &ListenMsg<'_>) -> String {
     channels.join(" ")
 }
 
+/// What came of a request to calibrate a node's receiver again: `calibrated in 45 ms`, `did not
+/// calibrate, 45 ms`, `radio off` or `updating`.
+pub(crate) fn recalibrated_text(answer: &Recalibrated) -> String {
+    match answer.result {
+        Recalibration::Calibrated => format!("calibrated in {} ms", answer.took_ms),
+        Recalibration::NotCalibrated => format!("did not calibrate, {} ms", answer.took_ms),
+        Recalibration::RadioOff => "radio off".to_owned(),
+        Recalibration::Updating => "updating".to_owned(),
+    }
+}
+
 /// A heartbeat past its node's MAC: counter, epoch, reset cause, capabilities, rail, die,
 /// refusals and heap, `#412 e7 power_on 0.7.0;5g · 3.30 V · 52 °C · refused 3/0 · heap 61K used
 /// 39K free 68K peak`. The refusals are Wi-Fi's then Bluetooth's as the node counts them, since
@@ -280,8 +292,9 @@ fn health_text(health: &BridgeHealth) -> String {
     format!(" · P4 {}{c6}", health.p4_die_temp)
 }
 
-/// A node's record: a heartbeat, a panic or listen counts this build reads, or its type and length. A heartbeat
-/// from another major or minor is not this build's layout past its prefix, even at this length.
+/// A node's record: a heartbeat, a panic, listen counts or a calibration's result this build reads,
+/// or its type and length. A heartbeat from another major or minor is not this build's layout past
+/// its prefix, even at this length.
 fn node_text(label: impl core::fmt::Display, kind: u8, body: &[u8]) -> (&'static str, String) {
     match UpMsg::decode(kind, body) {
         Ok(UpMsg::Heartbeat(hb)) if hb.capabilities.version.compat_with_host().drivable() => {
@@ -293,6 +306,10 @@ fn node_text(label: impl core::fmt::Display, kind: u8, body: &[u8]) -> (&'static
         Ok(UpMsg::Listen(listen)) => {
             ("listen", format!("{label} {} {}", mac::short(&listen.mac), listen_text(&listen)))
         }
+        Ok(UpMsg::Recalibrated(answer)) => (
+            "calibrate",
+            format!("{label} {} {}", mac::short(&answer.mac), recalibrated_text(&answer)),
+        ),
         _ => ("node", format!("{label} type {kind}, {} bytes", body.len())),
     }
 }
@@ -541,7 +558,7 @@ mod tests {
 
     use wartui_proto::bus::{
         Board, Capabilities, DieTemp, Heartbeat, LISTEN_MAX, ListenChannel, ListenMsg,
-        NODE_VERSION, NodeBus, PANIC_MAX, PanicMsg, UpType, Vdd,
+        NODE_VERSION, NodeBus, PANIC_MAX, PanicMsg, Recalibrated, Recalibration, UpType, Vdd,
     };
     use wartui_proto::link::{BridgeHealth, BridgeToHost, FromNodeBody};
     use wartui_proto::radio_link::RadioHealth;
@@ -789,6 +806,22 @@ mod tests {
             message_text(&from_node(UpType::Listen.as_u8(), &body[..len]), NodeBoard::Carrier14);
         assert_eq!(said.kind, "listen");
         assert_eq!(said.text, format!("N8 {} 1:900/8 44:0/8", wartui_proto::mac::short(&MAC)));
+    }
+
+    #[test]
+    fn message_text_says_what_came_of_it_when_node_answers_a_calibration_request() {
+        for (result, took_ms, want) in [
+            (Recalibration::Calibrated, 45, "calibrated in 45 ms"),
+            (Recalibration::NotCalibrated, 45, "did not calibrate, 45 ms"),
+            (Recalibration::RadioOff, 0, "radio off"),
+            (Recalibration::Updating, 0, "updating"),
+        ] {
+            let body = Recalibrated { mac: MAC, result, took_ms }.encode();
+            let said =
+                message_text(&from_node(UpType::Recalibrated.as_u8(), &body), NodeBoard::Carrier14);
+            assert_eq!(said.kind, "calibrate");
+            assert_eq!(said.text, format!("N8 {} {want}", wartui_proto::mac::short(&MAC)));
+        }
     }
 
     #[test]

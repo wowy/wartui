@@ -1032,8 +1032,8 @@ mod tests {
     }
 
     #[test]
-    fn blocks_say_deaf_on_its_channels_when_power_cycled_node_is_deaf_again() {
-        // Deaf comes ahead of the restart its power-cycle caused, and warns.
+    fn blocks_say_deaf_on_its_channels_when_restarted_node_is_deaf() {
+        // Deaf comes ahead of the restart, and warns.
         let mut deaf = node(0x84, 1, true);
         for channel in [48, 64] {
             let heard = ListenChannel {

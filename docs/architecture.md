@@ -84,10 +84,11 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   (`engine/dedup.rs`), and asks the fleet for Wi-Fi alone in a run whose Bluetooth a source has
   (`engine/scan.rs`). `engine/deaf.rs` judges each node's channels from its `Listen` records,
   counting dwells only while the device moves (`engine/motion.rs`, the last minute of positions),
-  and asks once per run for the power-cycle of a node deaf on one; `store` keeps each verdict as a
-  `deaf_pair` row and each power-cycle the bridge answers as a `power_cycle` row. `wifi_band` shares
-  export's frequency ranges; the engine keeps fixed-memory approximate distinct-BSSID estimates per
-  recognized band for each session, counting the sightings the overall estimate counts
+  and asks a node deaf on one, once per run, to calibrate its receiver again, spaced from other
+  nodes' calibrations; `store` keeps each verdict as a `deaf_pair` row, what came of each request as
+  a `calibration` row, and each power-cycle the bridge answers as a `power_cycle` row. `wifi_band`
+  shares export's frequency ranges; the engine keeps fixed-memory approximate distinct-BSSID
+  estimates per recognized band for each session, counting the sightings the overall estimate counts
   (`engine/heard.rs`).
 - **`crates/wartui-app`** — the headless app layer a phone binds to, and the TUI too: `settings`
   (the schema of `wartui.toml` and its rules, the `SettingsStore` seam, `Split`, which keeps the API
@@ -505,8 +506,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
 - **`firmware/node`** — the nodes. Sniffs rather than scans, so it never transmits while looking,
   and owns the channel (`firmware/node/README.md` § "What it does differently"). Keeps the radio
   from acknowledging frames in hardware too, and turns it off when it cannot be sure (`silence`).
-  Calibrates the receiver again once, 10 s after boot, which cures most nodes that start deaf
-  (`calibrate`).
+  Calibrates the receiver again once, 10 s after boot, which cures most nodes that start deaf, and
+  once more when the host asks (`calibrate`).
   Hops from one assigned channel to the next, reporting each dwell over the node bus, and idles
   servicing the bus when it holds no assignment: from boot, and after a `Stop`. The P4 sends both.
   The node given the Bluetooth scan sniffs nothing and runs one scan after another, back to back.

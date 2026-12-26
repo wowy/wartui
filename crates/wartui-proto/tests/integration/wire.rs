@@ -9,7 +9,8 @@ use wartui_proto::bus::{
     ASSIGN_FLAG_BLE, ASSIGN_LEN, Assign, Board, Capabilities, DecodeError, DieTemp, DownMsg,
     DownType, EXT_MAX, HEARTBEAT_IDENTITY_LEN, HEARTBEAT_LEN, HEARTBEAT_PREFIX_LEN, Heartbeat,
     LISTEN_CHANNELS_MAX, LISTEN_HEADER, LISTEN_MAX, LISTEN_RECORD, ListenChannel, ListenMsg,
-    NodeBus, PANIC_MAX, PANIC_MIN, PANIC_TEXT_MAX, PanicMsg, RecordKind, SIGHTING_BATCH_HEADER,
+    NodeBus, PANIC_MAX, PANIC_MIN, PANIC_TEXT_MAX, PanicMsg, RECALIBRATE_LEN, RECALIBRATED_LEN,
+    Recalibrate, Recalibrated, Recalibration, RecordKind, SIGHTING_BATCH_HEADER,
     SIGHTING_BATCH_MAX, SIGHTING_RECORD_MAX, SIGHTING_RECORD_MIN, SIGHTINGS_PER_BATCH_MAX,
     SSID_MAX, STOP_LEN, Security, SightingBatch, SightingBatchWriter, SightingMsg, Stop,
     UPDATE_ABORT_LEN, UPDATE_BEGIN_LEN, UPDATE_CHUNK, UPDATE_CHUNK_HEADER, UPDATE_CHUNK_MAX,
@@ -986,6 +987,7 @@ fn msg_decoder_dispatches_type_byte_to_corresponding_message_when_decoded() {
     assert!(matches!(up(UpType::UpdateStatus, OTA_STATUS), Ok(UpMsg::UpdateStatus(_))));
     assert!(matches!(up(UpType::Panic, PANIC), Ok(UpMsg::Panic(_))));
     assert!(matches!(up(UpType::Listen, LISTEN), Ok(UpMsg::Listen(_))));
+    assert!(matches!(up(UpType::Recalibrated, RECALIBRATED), Ok(UpMsg::Recalibrated(_))));
     assert!(matches!(down(DownType::Assign, ASSIGN), Ok(DownMsg::Assign(_))));
     assert!(matches!(down(DownType::Stop, STOP), Ok(DownMsg::Stop(_))));
     assert!(matches!(down(DownType::UpdateBegin, OTA_BEGIN), Ok(DownMsg::UpdateBegin(_))));
@@ -993,14 +995,21 @@ fn msg_decoder_dispatches_type_byte_to_corresponding_message_when_decoded() {
     assert!(matches!(down(DownType::UpdateCommit, OTA_COMMIT), Ok(DownMsg::UpdateCommit(_))));
     assert!(matches!(down(DownType::UpdateAbort, OTA_ABORT), Ok(DownMsg::UpdateAbort(_))));
     assert!(matches!(down(DownType::UpdateConfirm, OTA_CONFIRM), Ok(DownMsg::UpdateConfirm(_))));
+    assert!(matches!(down(DownType::Recalibrate, RECALIBRATE), Ok(DownMsg::Recalibrate(_))));
 }
 
 /// Up types 1 and 3 and down types 3 to 7 are the bus's frozen core. Their codes must never
 /// change, and no code is reused.
 #[test]
 fn msg_types_number_each_direction_from_one_when_pinned() {
-    let up =
-        [UpType::Heartbeat, UpType::Sightings, UpType::UpdateStatus, UpType::Panic, UpType::Listen];
+    let up = [
+        UpType::Heartbeat,
+        UpType::Sightings,
+        UpType::UpdateStatus,
+        UpType::Panic,
+        UpType::Listen,
+        UpType::Recalibrated,
+    ];
     for (byte, kind) in (1..).zip(up) {
         assert_eq!(kind.as_u8(), byte);
         assert_eq!(UpType::from_u8(byte), Some(kind));
@@ -1013,15 +1022,17 @@ fn msg_types_number_each_direction_from_one_when_pinned() {
         DownType::UpdateCommit,
         DownType::UpdateAbort,
         DownType::UpdateConfirm,
+        DownType::Recalibrate,
     ];
     for (byte, kind) in (1..).zip(down) {
         assert_eq!(kind.as_u8(), byte);
         assert_eq!(DownType::from_u8(byte), Some(kind));
-        assert_eq!(kind.is_update(), !matches!(kind, DownType::Assign | DownType::Stop));
+        let plain = matches!(kind, DownType::Assign | DownType::Stop | DownType::Recalibrate);
+        assert_eq!(kind.is_update(), !plain);
     }
     assert_eq!(UpType::from_u8(0), None);
-    assert_eq!(UpType::from_u8(6), None);
-    assert_eq!(DownType::from_u8(8), None);
+    assert_eq!(UpType::from_u8(7), None);
+    assert_eq!(DownType::from_u8(9), None);
 }
 
 /// A panic record: the MAC, then the text.
@@ -1078,6 +1089,86 @@ fn panic_msg_rejects_body_when_text_is_not_utf8() {
     // A lone continuation byte.
     body.push(0x80);
     assert_eq!(PanicMsg::decode(&body), Err(DecodeError::NotUtf8));
+}
+
+/// The host's request that a node calibrate its receiver again: no body.
+const RECALIBRATE: &[u8] = &[];
+
+/// A node's answer to it.
+const RECALIBRATED: &[u8] = &[
+    0x02, 0x00, 0x00, 0x00, 0x0D, 0x20, // mac 02:00:00:00:0D:20
+    0x01, // result: calibrated
+    0x2D, 0x01, // took_ms 301, little-endian
+];
+
+#[test]
+fn recalibrate_msg_round_trips_body_when_pinned() {
+    assert_eq!(RECALIBRATE.len(), RECALIBRATE_LEN);
+    let msg = DownMsg::decode(8, RECALIBRATE).expect("valid");
+    assert_eq!(msg, DownMsg::Recalibrate(Recalibrate));
+    assert_eq!(msg.kind(), DownType::Recalibrate);
+    assert_eq!(msg.encode_into(&mut [0u8; 1]), Some(0));
+}
+
+#[test]
+fn recalibrate_msg_rejects_body_when_not_empty() {
+    assert_eq!(
+        Recalibrate::decode(&[0]),
+        Err(DecodeError::BadLength { need: RECALIBRATE_LEN, got: 1 })
+    );
+}
+
+#[test]
+fn recalibrated_msg_round_trips_body_when_pinned() {
+    assert_eq!(RECALIBRATED.len(), RECALIBRATED_LEN);
+    let msg = Recalibrated::decode(RECALIBRATED).expect("valid");
+    let want = Recalibrated {
+        mac: [0x02, 0, 0, 0, 0x0D, 0x20],
+        result: Recalibration::Calibrated,
+        took_ms: 301,
+    };
+    assert_eq!(msg, want);
+    assert_eq!(msg.encode(), RECALIBRATED);
+    assert_eq!(UpMsg::decode(6, RECALIBRATED), Ok(UpMsg::Recalibrated(want)));
+    assert_eq!(UpMsg::Recalibrated(msg).kind(), UpType::Recalibrated);
+}
+
+#[test]
+fn recalibrated_msg_reads_each_result_when_byte_is_pinned() {
+    let results = [
+        (1, Recalibration::Calibrated),
+        (2, Recalibration::NotCalibrated),
+        (3, Recalibration::RadioOff),
+        (4, Recalibration::Updating),
+    ];
+    for (byte, result) in results {
+        let mut body = RECALIBRATED.to_vec();
+        body[6] = byte;
+        let msg = Recalibrated::decode(&body).expect("valid");
+        assert_eq!(msg.result, result);
+        assert_eq!(msg.encode(), body.as_slice());
+        assert_eq!(result.attempted(), byte <= 2, "{byte}");
+    }
+}
+
+#[test]
+fn recalibrated_msg_rejects_body_when_result_is_unknown() {
+    for byte in [0, 5, 0xFF] {
+        let mut body = RECALIBRATED.to_vec();
+        body[6] = byte;
+        assert_eq!(Recalibrated::decode(&body), Err(DecodeError::UnknownResult(byte)));
+    }
+}
+
+#[test]
+fn recalibrated_msg_rejects_body_when_length_is_wrong() {
+    let longer = [RECALIBRATED, &[0]].concat();
+    for body in [&RECALIBRATED[..RECALIBRATED_LEN - 1], &longer, &[]] {
+        assert_eq!(
+            Recalibrated::decode(body),
+            Err(DecodeError::BadLength { need: RECALIBRATED_LEN, got: body.len() })
+        );
+    }
 }
 
 /// A listen record of two channels, one that received nothing.

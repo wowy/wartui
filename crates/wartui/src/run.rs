@@ -122,8 +122,7 @@ pub struct Args {
     #[arg(long)]
     record_raw: bool,
 
-    /// Leave a node that goes deaf on a channel as it is, rather than power-cycle it once. For a
-    /// bench that measures deaf nodes.
+    /// Never recalibrate a node deaf on a channel. For a bench that measures deaf nodes.
     #[arg(long)]
     pub(crate) keep_deaf: bool,
 

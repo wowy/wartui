@@ -147,8 +147,8 @@ pub(super) fn note_line(note: &Note) -> String {
         Note::BridgeMinorApart { bridge, host, older } => {
             format!("  {}", minor_apart_text(*bridge, *host, *older))
         }
-        Note::DeafCycled { node, channels } => {
-            format!("  {node} was deaf on {}; power-cycled", listed_channels(channels))
+        Note::DeafRecalibrated { node, channels } => {
+            format!("  {node} was deaf on {}; recalibrated", listed_channels(channels))
         }
     }
 }
@@ -212,11 +212,11 @@ fn fault_line(fault: &Fault) -> String {
             let times = if *times > 1 { format!(" (×{times})") } else { String::new() };
             format!("{node} restarted: {cause}{times}")
         }
-        Fault::StillDeaf { node, channels, cycled: true } => format!(
-            "{node} still deaf on {} after a power-cycle; select it and press p",
+        Fault::StillDeaf { node, channels, recalibrated: true } => format!(
+            "{node} still deaf on {} after recalibrating; select it and press p",
             listed_channels(channels)
         ),
-        Fault::StillDeaf { node, channels, cycled: false } => format!(
+        Fault::StillDeaf { node, channels, recalibrated: false } => format!(
             "{node} deaf on {}; select it and press p to power-cycle it",
             listed_channels(channels)
         ),
@@ -468,8 +468,8 @@ mod tests {
             Fault::BridgeDropped { frames: 1 },
             Fault::FanStopped { duty_pct: 40 },
             Fault::NodeRestarted { node: "N4".to_owned(), cause: ResetCause::Brownout, times: 2 },
-            Fault::StillDeaf { node: "N10".to_owned(), channels: vec![48, 64], cycled: true },
-            Fault::StillDeaf { node: "N10".to_owned(), channels: vec![48], cycled: false },
+            Fault::StillDeaf { node: "N10".to_owned(), channels: vec![48, 64], recalibrated: true },
+            Fault::StillDeaf { node: "N10".to_owned(), channels: vec![48], recalibrated: false },
         ];
         let standings = [
             Standing::Same,
@@ -523,7 +523,7 @@ mod tests {
             Note::UsbHoldsBridge,
             Note::BridgeMinorApart { bridge: host, host, older: End::Bridge },
             Note::BridgeMinorApart { bridge: host, host, older: End::Host },
-            Note::DeafCycled { node: "N10".to_owned(), channels: vec![48] },
+            Note::DeafRecalibrated { node: "N10".to_owned(), channels: vec![48] },
         ];
         lines.extend(notes.iter().map(note_line));
         for line in lines {
@@ -535,13 +535,17 @@ mod tests {
 
     #[test]
     fn fault_line_names_node_channels_and_key_when_node_is_still_deaf() {
-        let still = Fault::StillDeaf { node: "N10".to_owned(), channels: vec![48], cycled: true };
+        let still =
+            Fault::StillDeaf { node: "N10".to_owned(), channels: vec![48], recalibrated: true };
         assert_eq!(
             fault_line(&still),
-            "N10 still deaf on 48 after a power-cycle; select it and press p"
+            "N10 still deaf on 48 after recalibrating; select it and press p"
         );
-        let kept =
-            Fault::StillDeaf { node: "N12".to_owned(), channels: vec![48, 64], cycled: false };
+        let kept = Fault::StillDeaf {
+            node: "N12".to_owned(),
+            channels: vec![48, 64],
+            recalibrated: false,
+        };
         assert_eq!(
             fault_line(&kept),
             "N12 deaf on 48, 64; select it and press p to power-cycle it"
@@ -549,9 +553,9 @@ mod tests {
     }
 
     #[test]
-    fn note_line_says_why_node_restarted_when_run_cycled_it_for_deafness() {
-        let note = Note::DeafCycled { node: "N10".to_owned(), channels: vec![48] };
-        assert_eq!(note_line(&note), "  N10 was deaf on 48; power-cycled");
+    fn note_line_names_node_and_channels_when_deaf_node_is_recalibrated() {
+        let note = Note::DeafRecalibrated { node: "N10".to_owned(), channels: vec![48] };
+        assert_eq!(note_line(&note), "  N10 was deaf on 48; recalibrated");
     }
 
     #[test]

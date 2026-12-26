@@ -407,8 +407,12 @@ pub fn every_fault() -> Vec<Fault> {
         Fault::BridgeRestarted { cause: ResetCause::Watchdog },
         Fault::FanStopped { duty_pct: 40 },
         Fault::NodeRestarted { node: "N14".to_owned(), cause: ResetCause::Brownout, times: 3 },
-        Fault::StillDeaf { node: "N14".to_owned(), channels: vec![48, 64, 100], cycled: true },
-        Fault::StillDeaf { node: "N14".to_owned(), channels: vec![48], cycled: false },
+        Fault::StillDeaf {
+            node: "N14".to_owned(),
+            channels: vec![48, 64, 100],
+            recalibrated: true,
+        },
+        Fault::StillDeaf { node: "N14".to_owned(), channels: vec![48], recalibrated: false },
     ]
 }
 
@@ -425,7 +429,7 @@ pub fn every_note() -> Vec<Note> {
             host: Version::new(0, 2, 0),
             older: End::Bridge,
         },
-        Note::DeafCycled { node: "N14".to_owned(), channels: vec![48, 64] },
+        Note::DeafRecalibrated { node: "N14".to_owned(), channels: vec![48, 64] },
     ]
 }
 
