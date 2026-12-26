@@ -39,7 +39,8 @@ class AndroidCellScanner(
     /** The failure last logged, or null once a request has been answered. */
     private val logged = AtomicReference<String?>()
 
-    override val hasCellular: Boolean =
+    /** Whether the phone has cellular radio access at all. Without it, no request can be made. */
+    val hasCellular: Boolean =
         telephony != null && context.packageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY_RADIO_ACCESS)
 
     override suspend fun request(): CellAnswer {

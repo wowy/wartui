@@ -43,6 +43,8 @@ data class CellPacing(
  * Feeds the cell towers the phone hears to the app core while a capture wants them, and tells it
  * what the radio is doing.
  *
+ * It is built only on a phone with a cellular radio: without one the core has no cell source.
+ *
  * It asks only while the [sink] reads scanning, which a capture started with `phone cell` on holds.
  * It never asks for a permission: Start asks for location, which is what lets Android give an app
  * the cells.
@@ -85,7 +87,6 @@ class CellPump(
 
     /** Ask while a capture wants it, until cancelled. */
     private suspend fun run() {
-        if (!scanner.hasCellular) sink.holdReporting(SourceReport.ABSENT, pacing.reportEvery)
         val since = elapsedNowMs()
         // Held across stretches, so airplane mode on and off again pushes no result twice.
         val pushed = PushedCells()

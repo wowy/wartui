@@ -424,7 +424,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   Android slows it, and pushes in batches, never a device bonded to the phone. `CellPump` asks
   `CellScanner` (`AndroidCellScanner`) for the cells the modem hears every 2 s while the core's
   `CellFeed` reads scanning, one request at a time, pushes each once per stamp, and reads waiting
-  after 10 s with no answer. `platformCell` maps the values of Android's cell types, and
+  after 10 s with no answer. On a phone with no cellular radio there is no `CellFeed` and no
+  `CellPump`. `platformCell` maps the values of Android's cell types, and
   `PlatformCell` prints no identity. `CaptureBluetooth`
   keeps, from the START tap, whether the capture takes its Bluetooth from the phone, so the Scan tab
   can offer ALLOW BLUETOOTH whatever the switch says since. `platform/map` owns

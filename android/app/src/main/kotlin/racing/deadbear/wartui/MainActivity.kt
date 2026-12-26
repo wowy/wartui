@@ -161,6 +161,7 @@ class MainActivity : ComponentActivity() {
                     app.skippedMessages,
                     app.scanThrottle,
                     app.screens,
+                    app.cellRadio,
                 )
             }
         val captures = viewModel { CapturesViewModel(core, app.androidFiles) }

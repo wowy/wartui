@@ -240,7 +240,8 @@ record an address that names the operator's own headphones or watch.
 ### The phone's cell towers
 
 It runs in every capture started with the phone's switch for it on, Wi-Fi alone or with Bluetooth
-(`crates/wartui-mobile/src/source.rs`). It takes no job from the nodes, which hear no cell.
+(`crates/wartui-mobile/src/source.rs`). It takes no job from the nodes, which hear no cell. A phone
+with no cellular radio has no such source and no switch for one.
 
 A sighting keeps:
 

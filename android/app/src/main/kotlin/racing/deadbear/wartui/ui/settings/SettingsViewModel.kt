@@ -80,6 +80,9 @@ import racing.deadbear.wartui.source.ScanThrottle
  * holds raises a sheet that leads there through [screens], and a note stays under the switch while
  * both are on. Android says nothing when the throttle changes, so it is read again as the tab
  * resumes ([onResume]): the note clears on the way back from Developer options.
+ *
+ * [cellRadio] is whether the phone has a cellular radio. Without one there is no `phone cell`
+ * switch: the core has no cell source for it to turn on.
  */
 class SettingsViewModel(
     private val core: AppCore,
@@ -90,6 +93,7 @@ class SettingsViewModel(
     private val skipped: SkippedMessages,
     private val throttle: ScanThrottle,
     private val screens: SystemScreens,
+    private val cellRadio: Boolean,
 ) : ViewModel() {
     private val clearConfirm = MutableStateFlow<KeyName?>(null)
 
@@ -100,7 +104,7 @@ class SettingsViewModel(
     val uiState: StateFlow<SettingsUiState> =
         combine(
             core.models.map { it.settings }.distinctUntilChanged(),
-            combine(prefs.state, skipped.skipped, wifi, ::PhoneOwn),
+            combine(prefs.state, skipped.skipped, wifi) { saved, held, throttle -> PhoneOwn(saved, held, throttle, cellRadio) },
             clearConfirm,
             mapPage,
             core.models.map { it.map.territory to it.map.streets }.distinctUntilChanged(),
@@ -110,7 +114,7 @@ class SettingsViewModel(
             SharingStarted.Eagerly,
             settingsUiState(
                 core.models.value.settings,
-                PhoneOwn(prefs.state.value, skipped.skipped.value, wifi.value),
+                PhoneOwn(prefs.state.value, skipped.skipped.value, wifi.value, cellRadio),
                 clearConfirm.value,
                 mapPage.value,
                 core.models.value.map.territory to core.models.value.map.streets,
@@ -368,13 +372,14 @@ class SettingsViewModel(
 }
 
 /**
- * What the phone keeps of its own: its preferences, the messages answered NO THANKS, and Android's
- * Wi-Fi scan throttle.
+ * What the phone keeps of its own: its preferences, the messages answered NO THANKS, Android's
+ * Wi-Fi scan throttle, and whether it has a cellular radio.
  */
 private data class PhoneOwn(
     val prefs: PhonePrefsState?,
     val skipped: Set<AppPermission>,
     val wifi: WifiThrottle,
+    val cellRadio: Boolean,
 )
 
 /** Android's Wi-Fi scan throttle as last read, and the sheet about it while it is up. */
@@ -409,6 +414,7 @@ private fun settingsUiState(
         territory = keeps.first,
         streets = keeps.second,
         skippedMessages = own.skipped.isNotEmpty(),
+        cellRadio = own.cellRadio,
         throttleSheet = own.wifi.sheet,
         throttleNote = own.prefs?.phoneWifi == true && own.wifi.throttled,
     )

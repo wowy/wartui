@@ -72,7 +72,6 @@ class CellPumpTest {
     /** A cellular radio that [airplane] and [locationOn] switch off. */
     private fun radio() {
         scanningFollowsWanted()
-        whenever(scanner.hasCellular).thenReturn(true)
         whenever(scanner.airplaneMode()).thenReturn(airplane)
         whenever(scanner.locationEnabled()).thenReturn(locationOn)
     }
@@ -348,18 +347,6 @@ class CellPumpTest {
 
             assertEquals(listOf(SourceReport.REFUSED, SourceReport.RUNNING), changes())
             assertEquals(listOf(0L), asked)
-        }
-
-    @Test
-    fun `cell pump reports absent and asks nothing when phone has no cellular radio`() =
-        runTest {
-            scanningFollowsWanted()
-            whenever(scanner.hasCellular).thenReturn(false)
-            pump()
-            pass(4_000)
-
-            assertEquals(listOf(SourceReport.ABSENT), changes())
-            verify(scanner, never()).request()
         }
 
     @Test

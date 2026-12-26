@@ -7,9 +7,6 @@ import racing.deadbear.wartui.core.SourceTally
 
 /** The phone's cellular radio. It names no Android type, so the pump's rules run in a JVM test. */
 interface CellScanner {
-    /** Whether the phone has cellular radio access at all. Without it, no request can be made. */
-    val hasCellular: Boolean
-
     /**
      * Ask the modem for the cells it hears now, and wait for its answer. Android may answer with
      * cells it gave before, under their old stamps, and may never answer.

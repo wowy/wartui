@@ -197,6 +197,10 @@ class WartuiApplication : Application() {
     lateinit var scanThrottle: ScanThrottle
         private set
 
+    /** Whether the phone has a cellular radio, for the Settings tab. Fixed for the phone's life. */
+    var cellRadio: Boolean = false
+        private set
+
     /** The system's own screens, for every ViewModel that opens one. */
     lateinit var screens: SystemScreens
         private set
@@ -275,7 +279,9 @@ class WartuiApplication : Application() {
         val wifi = WifiFeed(Build.MODEL, wifiScanner.bands())
         val bluetoothFeed = BluetoothFeed(Build.MODEL, "Bluetooth LE")
         val cellScanner = AndroidCellScanner(this)
-        val cell = CellFeed(Build.MODEL, cellScanner.technologies())
+        cellRadio = cellScanner.hasCellular
+        // With no radio the core gets no cell source, so no capture shows or stores one.
+        val cell = if (cellRadio) CellFeed(Build.MODEL, cellScanner.technologies()) else null
         val secrets = KeystoreSecretStore(File(filesDir, "api-keys"), KEY_ALIAS, LogcatLog())
         val store = FileSettingsStore(File(filesDir, SETTINGS_FILE), LogcatLog())
         settings =
@@ -334,16 +340,18 @@ class WartuiApplication : Application() {
                 pacing = BluetoothPacing(reportEvery),
                 scope = scope,
             )
-            CellPump(
-                scanner = cellScanner,
-                sink = cell.asSink(),
-                permissions = gate.state,
-                wallNow = System::currentTimeMillis,
-                elapsedNowMs = SystemClock::elapsedRealtime,
-                bench = bench,
-                pacing = CellPacing(reportEvery),
-                scope = scope,
-            )
+            if (cell != null) {
+                CellPump(
+                    scanner = cellScanner,
+                    sink = cell.asSink(),
+                    permissions = gate.state,
+                    wallNow = System::currentTimeMillis,
+                    elapsedNowMs = SystemClock::elapsedRealtime,
+                    bench = bench,
+                    pacing = CellPacing(reportEvery),
+                    scope = scope,
+                )
+            }
             HealthPump(HealthReader(AndroidBatterySource(this@WartuiApplication)), health.asSink(), core.models, scope)
             CaptureServiceController(
                 models = core.models,
@@ -378,7 +386,7 @@ class WartuiApplication : Application() {
         usb: UsbPorts,
         wifi: WifiFeed,
         bluetooth: BluetoothFeed,
-        cell: CellFeed,
+        cell: CellFeed?,
     ): AppCore {
         val uuids = linkUuids()
         val driver =

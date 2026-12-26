@@ -109,13 +109,17 @@ class SettingsViewModelTest {
         Dispatchers.resetMain()
     }
 
-    private fun TestScope.viewModel(model: AppModel = appModel()): SettingsViewModel {
+    private fun TestScope.viewModel(
+        model: AppModel = appModel(),
+        cellRadio: Boolean = true,
+    ): SettingsViewModel {
         models.value = model
         whenever(core.models).thenReturn(models)
         whenever(prefs.state).thenReturn(saved)
         whenever(skipped.skipped).thenReturn(held)
         location = LocationPrompter(gate, skipped)
-        return SettingsViewModel(core, prefs, tiles, keeper, location, skipped, throttle, screens).also { advanceUntilIdle() }
+        return SettingsViewModel(core, prefs, tiles, keeper, location, skipped, throttle, screens, cellRadio)
+            .also { advanceUntilIdle() }
     }
 
     /** The location grant reads [grant]; stubbed only where REFRESH runs, since strict stubs fail an unused one. */
@@ -922,6 +926,18 @@ class SettingsViewModelTest {
             verifyBlocking(prefs) { update(change.capture()) }
             assertEquals(PhonePrefsState(phoneCell = false), change.firstValue(PhonePrefsState()))
             verify(core, never()).send(any())
+        }
+
+    @Test
+    fun `settings view model shows phone cell when phone has a cellular radio`() =
+        runTest(dispatcher) {
+            assertTrue(viewModel(cellRadio = true).uiState.value.cellRadio)
+        }
+
+    @Test
+    fun `settings view model hides phone cell when phone has no cellular radio`() =
+        runTest(dispatcher) {
+            assertFalse(viewModel(cellRadio = false).uiState.value.cellRadio)
         }
 
     @Test

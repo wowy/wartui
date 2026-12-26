@@ -147,13 +147,15 @@ private fun PhoneBox(
             loaded = loaded,
             onToggle = actions.onPhoneBluetooth,
         )
-        PhoneSourceRow(
-            label = stringResource(R.string.settings_phone_cell),
-            hint = stringResource(R.string.settings_phone_cell_hint),
-            on = shown.phoneCell,
-            loaded = loaded,
-            onToggle = actions.onPhoneCell,
-        )
+        if (state.cellRadio) {
+            PhoneSourceRow(
+                label = stringResource(R.string.settings_phone_cell),
+                hint = stringResource(R.string.settings_phone_cell_hint),
+                on = shown.phoneCell,
+                loaded = loaded,
+                onToggle = actions.onPhoneCell,
+            )
+        }
         UnitsRow(shown.units, loaded, actions.onDistance, actions.onTemperature)
         PageRow(stringResource(R.string.settings_map), actions.onOpenMap)
         PageRow(stringResource(R.string.settings_api_keys), actions.onOpenKeys)
@@ -445,6 +447,7 @@ internal val SampleSettings =
         territory = sampleTerritory(TerritoryState.OFF),
         streets = sampleStreets(),
         skippedMessages = true,
+        cellRadio = true,
     )
 
 internal val NoSettingsActions =
@@ -473,13 +476,13 @@ private fun SettingsPreview(state: SettingsUiState) {
 }
 
 // The whole tab, in one image each: taller than a phone, which scrolls.
-@Preview(widthDp = 411, heightDp = 1300)
+@Preview(widthDp = 411, heightDp = 1400)
 @Composable
 private fun SettingsConnectedPreview() {
     SettingsPreview(SampleSettings)
 }
 
-@Preview(widthDp = 411, heightDp = 1300)
+@Preview(widthDp = 411, heightDp = 1400)
 @Composable
 private fun SettingsNoDevicePreview() {
     SettingsPreview(
@@ -498,6 +501,12 @@ private fun SettingsPhoneRadiosPreview() {
     SettingsPreview(
         SampleSettings.copy(prefs = PhonePrefsState(phoneWifi = true, phoneBluetooth = true), throttleNote = true),
     )
+}
+
+@Preview(widthDp = 411, heightDp = 1400)
+@Composable
+private fun SettingsNoCellRadioPreview() {
+    SettingsPreview(SampleSettings.copy(cellRadio = false))
 }
 
 @Preview(widthDp = 411, heightDp = 860)
