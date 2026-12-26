@@ -126,8 +126,9 @@ the operator's. `territory::SCHEMA_VERSION` names its shape and moves with it.
   `DEAF_WINDOWS_AFTER_HEALTHY` in a row once a window has been healthy since the node's restart or
   calibration. A deaf verdict stands for the rest of that life. A window fills only while the device
   moves, by live positions and the monotonic clock: parked, a healthy node can hear no weak frame.
-  Its weakest frame counts either way. → `crates/wartui-core/src/engine/deaf.rs` `//!`,
-  `crates/wartui-core/src/engine/motion.rs` `//!`
+  Its weakest frame counts either way. A window whose weakest frame is at or above `DEAF_CEILING`
+  heard only a near transmitter, and closes with no verdict. →
+  `crates/wartui-core/src/engine/deaf.rs` `//!`, `crates/wartui-core/src/engine/motion.rs` `//!`
 - **A heartbeat read behind the bridge is history.** A host that falls behind a busy fleet drains
   the bridge's queue late; the bridge's clock stamps run ahead of the host's, and the gap is the
   lag. How much lag counts as behind depends on the link: Bluetooth clumps delivery by its

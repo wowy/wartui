@@ -1950,10 +1950,15 @@ and the next starts from nothing:
 | 1,000 dwells and 50 frames | −85 dBm or stronger on 5 GHz, −91 on 2.4 |
 | 2,000 dwells and 5 frames  | −85 dBm or stronger on 5 GHz, −91 on 2.4 |
 
+A window whose weakest frame is −60 dBm or stronger is not judged. It heard only a transmitter in
+the car, such as a phone's hotspot or a dashcam, which says nothing about how well the node hears.
+
 | Since the node started or recalibrated | The channel is judged deaf after |
 |----------------------------------------|----------------------------------|
 | No window has been healthy             | One deaf window                  |
 | A window has been healthy              | Two deaf windows in a row        |
+
+A window that is not judged between two deaf ones does not break the row.
 
 A channel judged deaf stays so until the node recalibrates or restarts.
 

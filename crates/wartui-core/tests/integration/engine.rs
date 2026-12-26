@@ -7022,7 +7022,7 @@ fn engine_leaves_pair_unjudged_when_dwells_are_one_short() {
     let clock = Clock::new();
     let mut engine = recovering(&clock);
 
-    let batch = engine.handle(listening(NODE, &[heard(48, 999, 500, -60)]), clock.at(2));
+    let batch = engine.handle(listening(NODE, &[heard(48, 999, 500, -80)]), clock.at(2));
 
     let node = node_at(&engine, NODE);
     assert_eq!(node.deaf.pair(48).expect("in the table").verdict, None);
@@ -7035,7 +7035,7 @@ fn engine_leaves_pair_unjudged_when_frames_are_one_short() {
     let clock = Clock::new();
     let mut engine = recovering(&clock);
 
-    let batch = engine.handle(listening(NODE, &[heard(48, 1_999, 49, -60)]), clock.at(2));
+    let batch = engine.handle(listening(NODE, &[heard(48, 1_999, 49, -80)]), clock.at(2));
 
     assert_eq!(node_at(&engine, NODE).deaf.pair(48).expect("in the table").verdict, None);
     assert!(asks(&batch).is_empty());
@@ -7082,7 +7082,7 @@ fn engine_leaves_quiet_pair_unjudged_when_frames_are_one_short_of_second_tier() 
     let clock = Clock::new();
     let mut engine = recovering(&clock);
 
-    let batch = engine.handle(listening(NODE, &[heard(48, 5_000, 4, -60)]), clock.at(2));
+    let batch = engine.handle(listening(NODE, &[heard(48, 5_000, 4, -80)]), clock.at(2));
 
     assert_eq!(node_at(&engine, NODE).deaf.pair(48).expect("in the table").verdict, None);
     assert!(asks(&batch).is_empty() && deaf_pairs(&batch).is_empty());
@@ -7159,7 +7159,7 @@ fn engine_leaves_quiet_channel_unjudged_when_it_hears_few_frames() {
     let mut engine = recovering(&clock);
     let silent = ListenChannel { frames: 0, weakest_rssi: None, ..heard(144, 3_000, 0, 0) };
 
-    let batch = engine.handle(listening(NODE, &[heard(120, 3_000, 4, -60), silent]), clock.at(2));
+    let batch = engine.handle(listening(NODE, &[heard(120, 3_000, 4, -80), silent]), clock.at(2));
 
     let node = node_at(&engine, NODE);
     for channel in [120, 144] {
@@ -7954,8 +7954,8 @@ fn engine_records_deaf_pair_with_its_counts_when_judged() {
 
 #[test]
 fn verdict_judges_nothing_when_channel_is_outside_the_scan_table() {
-    assert_eq!(verdict(14, DEAF_MIN_DWELLS, DEAF_MIN_FRAMES, Some(-60)), None);
-    assert_eq!(verdict(200, DEAF_MIN_DWELLS, DEAF_MIN_FRAMES, Some(-60)), None);
+    assert_eq!(verdict(14, DEAF_MIN_DWELLS, DEAF_MIN_FRAMES, Some(-80)), None);
+    assert_eq!(verdict(200, DEAF_MIN_DWELLS, DEAF_MIN_FRAMES, Some(-80)), None);
     assert_eq!(
         verdict(48, DEAF_MIN_DWELLS, DEAF_MIN_FRAMES, Some(DEAF_FLOOR_5GHZ)),
         Some(Verdict::Deaf)
