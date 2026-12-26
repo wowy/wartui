@@ -18,9 +18,14 @@
 //! restarts, since `Ready.uptime_ms` is the C6's. While sending, a `Ready` naming the image the
 //! P4 ran before is that, and the send goes on: a P4 that did reboot dropped the session, which
 //! the sender notices. One naming another image means the P4 is no longer running the image the
-//! send began against, so the send stops. After `Install`, the next new life is the P4's
-//! (`on_ready`): over USB its CH343 stays on the bus, so the connection holds through the
-//! reboot, and the transport reports the new life by its uptime falling.
+//! send began against, so the send stops. After `Install`, a new life is the P4's once its uptime
+//! is younger than the install (`predates_install`). Over USB the CH343 stays on the bus through
+//! the reboot, so the connection usually holds and the transport reports the new life by its
+//! uptime falling. But a port that drops and reopens reports the first `Ready` it reads as a new
+//! life, and that one can be from before the install: the P4 has not taken it yet, or its answer
+//! waited in the CH343. So an older `Ready` ends nothing over USB: the polls and the repeated
+//! `Install` go on inside `COME_BACK`, since a P4 whose port was closed for under 15 s still
+//! holds its session.
 //!
 //! **`Ready`'s frozen core names the outcome** ([`verdict`]). The P4 installs and reboots into
 //! the new image on trial, which writes nothing until a host frame arrives. So from the install
@@ -37,6 +42,11 @@
 //! | the old digest, in a new life | any | rolled back |
 //! | the old digest, in the same life | any | not yet: the bridge has not rebooted |
 //! | any other digest | any | another image |
+//!
+//! **A forced update sends the image the bridge already runs**, so its old and new digests are the
+//! same and two outcomes cannot be told from an install. A rollback to that image reads as
+//! installed. So does a C6 that restarts alone just after the `Install` is queued, since its
+//! uptime is younger than the install though the P4 never rebooted.
 //!
 //! The P4's trial watchdog resets a hung image twice, and the third boot returns it to the old
 //! one, which is why the wait is `COME_BACK`. The bootloader's log after each reset arrives as
@@ -62,7 +72,7 @@
 //! - A `Ready` whose C6 is older than the install is the P4's life before it: the install never
 //!   reached the P4, which dropped its session with the link. The update ends at once. A C6 that
 //!   restarts alone at that moment comes back younger than the install, and the update reads that
-//!   as a rollback.
+//!   as a rollback, or as installed when it was forced.
 //! - Any other `Ready` is a life after the install, and the update is judged on the latest
 //!   answer's image and trial, so trial boots ending on the old image read as a rollback. Each
 //!   reconnect is answered with an `Identify` at once. The sender is pumped, `Install` again, only
@@ -89,8 +99,9 @@
 //! same.
 
 use std::collections::HashSet;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use tokio::time::Instant;
 use wartui_bridge::pace::{self, PacedSender};
 use wartui_bridge::{BridgeCore, LinkEvent, LinkHandle, SendError};
 use wartui_core::runtime::stop_scan;
@@ -167,7 +178,9 @@ pub enum Progress {
 pub enum Line {
     /// An `Error` message, other than the radio update's progress.
     Fault(String),
-    /// A `Log` message, or the radio update's progress, which the P4 sends as an `Error`.
+    /// The radio update's progress, which the P4 sends as an `Error`.
+    Radio(String),
+    /// A `Log` message.
     Log(String),
 }
 
@@ -235,6 +248,7 @@ pub enum Failed {
 /// Update the bridge on `link`, reached over `over`, to `image`. `running` is the image the
 /// bridge's `Ready` named: `BridgeInfo::image`, or `BridgeCore::image` from
 /// [`LinkHandle::reached`] for a bridge that announced nothing, which this host cannot read.
+/// `force` sends `image` even when it is the one `running` names.
 /// Opening the link and waiting for that `Ready` are the caller's. `stop` resolves when the caller
 /// wants the update stopped, which is taken only while the image is sent (the module's `//!`).
 /// `say` is `Send`, so a phone's app core runs the update as a task of its own.
@@ -246,12 +260,13 @@ pub async fn update(
     over: Link,
     running: Option<[u8; DIGEST_LEN]>,
     image: &BridgeImage,
+    force: bool,
     stop: impl Future<Output = ()> + Send,
     mut say: impl FnMut(Progress) + Send,
 ) -> Result<Updated, Failed> {
     let say: &mut (dyn FnMut(Progress) + Send) = &mut say;
     let digest = image.digest();
-    if running == Some(digest) {
+    if running == Some(digest) && !force {
         return Ok(Updated::AlreadyCurrent);
     }
     let bluetooth = over == Link::Bluetooth;
@@ -262,14 +277,15 @@ pub async fn update(
 
     let mut update = Update::new(image.bytes(), image.sha256(), &digest, running);
     update.send(link, stop, say).await?;
+    let installed_at = Instant::now();
     say(Progress::Installing);
     // From here the polls make the P4 repeat its announcement.
     update.said.once_per_life();
     if bluetooth {
-        update.settle_bluetooth(link, say).await?;
+        update.settle_bluetooth(link, installed_at, say).await?;
         return Ok(Updated::Installed);
     }
-    let back = update.come_back(link, say).await?;
+    let back = update.come_back(link, installed_at, say).await?;
     let settled = update.confirm(link, back, say).await?;
     say(Progress::Confirmed);
     // The C6's lines reach only a host that reads the new image's messages.
@@ -335,7 +351,7 @@ enum OnReady {
     Ignore,
     /// The P4 runs another image than the send began against; stop.
     Abort,
-    /// The life after the install.
+    /// The life after the install, unless it predates it ([`predates_install`]).
     Back,
 }
 
@@ -348,10 +364,17 @@ fn on_ready(
     match phase {
         Phase::Sending if image == before => OnReady::Ignore,
         Phase::Sending => OnReady::Abort,
-        // The transport reports a new life only when the uptime falls, and the P4 reboots on
-        // the `Install` it accepts, so this is its life after the install.
+        // The P4 reboots on the `Install` it accepts. A reopened port's first `Ready` can still be
+        // from before it, which `come_back` passes over by its uptime.
         Phase::Installing => OnReady::Back,
     }
+}
+
+/// Whether `core`, read at `now`, is from the P4's life before the `Install` queued at
+/// `installed_at`. The P4 resets its C6 at boot, so the C6's uptime bounds the P4's life: a C6 up
+/// for longer than the install is old belongs to a P4 that has not rebooted since.
+fn predates_install(core: &BridgeCore, installed_at: Instant, now: Instant) -> bool {
+    u128::from(core.uptime_ms) > now.duration_since(installed_at).as_millis()
 }
 
 /// One image on its way to the P4.
@@ -451,11 +474,12 @@ impl<'a> Update<'a> {
         Failed::Stopped
     }
 
-    /// Wait out the reboot: `Install` again until the new life's `Ready`, with an `Identify`
-    /// every [`POLL`] so the rebooted P4 hears a host. Returns the new life's core.
+    /// Wait out the reboot: `Install` again until the `Ready` of a life after `installed_at`, with
+    /// an `Identify` every [`POLL`] so the rebooted P4 hears a host. Returns the new life's core.
     async fn come_back(
         &mut self,
         link: &mut LinkHandle,
+        installed_at: Instant,
         say: &mut (dyn FnMut(Progress) + Send),
     ) -> Result<BridgeCore, Failed> {
         let wait = async {
@@ -475,11 +499,13 @@ impl<'a> Update<'a> {
                         Some(LinkEvent::Message(message)) => self.take(message, say),
                         // A new life, readable or not: another major installed comes back
                         // incompatible. A repeat is the life the install found, not yet rebooted:
-                        // `verdict`'s `NotYet`. The transport reopens the port on its own.
+                        // `verdict`'s `NotYet`. The transport reopens a dropped port on its own,
+                        // and may then report that same life as new.
                         Some(event) => {
                             if let Some((core, true)) = event.ready()
                                 && on_ready(Phase::Installing, self.before, core.image)
                                     == OnReady::Back
+                                && !predates_install(&core, installed_at, Instant::now())
                             {
                                 self.said.new_life();
                                 return Ok(core);
@@ -505,7 +531,7 @@ impl<'a> Update<'a> {
         back: BridgeCore,
         say: &mut (dyn FnMut(Progress) + Send),
     ) -> Result<BridgeCore, Failed> {
-        let deadline = tokio::time::Instant::now() + CONFIRM_WAIT;
+        let deadline = Instant::now() + CONFIRM_WAIT;
         let mut poll = tokio::time::interval(POLL);
         let mut reading = (back, true);
         loop {
@@ -539,19 +565,21 @@ impl<'a> Update<'a> {
         }
     }
 
-    /// Over Bluetooth, from the install until the outcome: the link drops as the P4 reboots and
-    /// again as its C6 restarts, and [`Settling`] reads the outcome across the reconnects. The
-    /// sender is pumped, `Install` again, while the link is up and until a new life answers.
+    /// Over Bluetooth, from the install at `installed_at` until the outcome: the link drops as the
+    /// P4 reboots and again as its C6 restarts, and [`Settling`] reads the outcome across the
+    /// reconnects. The sender is pumped, `Install` again, while the link is up and until a new life
+    /// answers.
     async fn settle_bluetooth(
         &mut self,
         link: &mut LinkHandle,
+        installed_at: Instant,
         say: &mut (dyn FnMut(Progress) + Send),
     ) -> Result<(), Failed> {
-        let mut settling = Settling::new(self.sent, self.before, Instant::now());
+        let mut settling = Settling::new(self.sent, self.before, installed_at);
         let mut tick = tokio::time::interval(TICK);
         let mut poll = tokio::time::interval(POLL);
         let mut written = link.written();
-        let mut deadline = tokio::time::Instant::now() + COME_BACK_BLUETOOTH;
+        let mut deadline = Instant::now() + COME_BACK_BLUETOOTH;
         let mut dropped = false;
         loop {
             match settling.settled(Instant::now(), false) {
@@ -610,7 +638,7 @@ impl<'a> Update<'a> {
                         let radio = settling.radio_updated();
                         settling.see(Seen::Ready { core, fresh }, Instant::now());
                         if !back && settling.came_back() {
-                            deadline = tokio::time::Instant::now() + SETTLE_BLUETOOTH;
+                            deadline = Instant::now() + SETTLE_BLUETOOTH;
                         } else if back && radio {
                             say(Progress::RadioRestarted);
                         }
@@ -628,8 +656,8 @@ impl<'a> Update<'a> {
         link: &mut LinkHandle,
         say: &mut (dyn FnMut(Progress) + Send),
     ) {
-        let deadline = tokio::time::Instant::now() + FOLLOW;
-        let mut quiet_until = tokio::time::Instant::now() + QUIET;
+        let deadline = Instant::now() + FOLLOW;
+        let mut quiet_until = Instant::now() + QUIET;
         let mut poll = tokio::time::interval(POLL);
         loop {
             let until = quiet_until.min(deadline);
@@ -642,7 +670,7 @@ impl<'a> Update<'a> {
             match event {
                 Some(LinkEvent::Message(message)) => {
                     if is_radio_update(&message) {
-                        quiet_until = tokio::time::Instant::now() + QUIET;
+                        quiet_until = Instant::now() + QUIET;
                     }
                     self.said.line(&message, say);
                 }
@@ -710,9 +738,9 @@ impl Said {
     fn line(&mut self, message: &BridgeToHost, say: &mut (dyn FnMut(Progress) + Send)) {
         let line = match message {
             // The P4 sends its C6's update progress as an error so the TUI shows it in its fault
-            // footer; here it is always shown as progress, never as a fault.
+            // footer; here it is progress, never a fault.
             BridgeToHost::Error { message } if message.starts_with(RADIO_UPDATING) => {
-                Line::Log(message.to_string())
+                Line::Radio(message.to_string())
             }
             BridgeToHost::Error { message } => Line::Fault(message.to_string()),
             BridgeToHost::Log { message } => Line::Log(message.to_string()),
@@ -734,7 +762,7 @@ fn identify(link: &LinkHandle) {
 async fn next_event(
     link: &mut LinkHandle,
     poll: &mut tokio::time::Interval,
-    until: tokio::time::Instant,
+    until: Instant,
 ) -> Option<Option<LinkEvent>> {
     loop {
         tokio::select! {
@@ -856,11 +884,9 @@ impl Settling {
                 self.up = true;
                 self.news = now;
                 self.radio = false;
-                // The P4 resets its C6 at boot, so a C6 older than the install is the P4's life
-                // before it, which dropped its update session when the link went.
-                let older =
-                    u128::from(core.uptime_ms) > now.duration_since(self.installed_at).as_millis();
-                if older && !self.came_back() {
+                // The P4's life before the install dropped its update session when the link went,
+                // so nothing is left to wait for.
+                if predates_install(&core, self.installed_at, now) && !self.came_back() {
                     self.lost = true;
                     return;
                 }
@@ -980,7 +1006,7 @@ mod tests {
 
     #[test]
     fn update_bridge_takes_ready_as_new_life_when_it_follows_install() {
-        // The connection holds through the reboot, so a new life is the only sign of it.
+        // Whatever image it names, the same one included.
         assert_eq!(on_ready(Phase::Installing, Some(OLD), Some(NEW)), OnReady::Back);
         assert_eq!(on_ready(Phase::Installing, Some(OLD), Some(OLD)), OnReady::Back);
     }
@@ -1063,7 +1089,7 @@ mod tests {
     }
 
     #[test]
-    fn update_bridge_says_radio_update_as_log_when_bridge_sends_it_as_error() {
+    fn update_bridge_says_radio_update_as_progress_when_bridge_sends_it_as_error() {
         let mut said = Said::default();
         let mut lines = Vec::new();
         let mut say = |progress| lines.push(progress);
@@ -1075,7 +1101,7 @@ mod tests {
         let fault = Progress::Line(Line::Fault("no GPS receiver".to_owned()));
         assert_eq!(
             lines,
-            [Progress::Line(Line::Log(progress)), Progress::Line(Line::Log(installing)), fault]
+            [Progress::Line(Line::Radio(progress)), Progress::Line(Line::Radio(installing)), fault]
         );
     }
 
@@ -1216,6 +1242,20 @@ mod tests {
     }
 
     #[test]
+    fn update_bridge_tells_lives_by_uptime_when_ready_names_the_image_sent_again() {
+        // A forced update: only the uptime says which side of the install the `Ready` is from.
+        let at = Instant::now();
+        let mut old = Settling::new(NEW, Some(NEW), at);
+        old.see(Seen::Down, after(at, 100));
+        old.see(fresh(NEW, Trial::Settled, 600_000), after(at, 3_000));
+        assert_eq!(old.settled(after(at, 3_000), false), Settled::Lost);
+        let mut new = Settling::new(NEW, Some(NEW), at);
+        new.see(Seen::Down, after(at, 100));
+        new.see(fresh(NEW, Trial::Settled, 1_500), after(at, 4_000));
+        assert_eq!(new.settled(after(at, 9_000), false), Settled::Installed);
+    }
+
+    #[test]
     fn update_bridge_reports_rolled_back_when_trial_boots_end_on_old_image() {
         // Each trial boot runs until the P4's 30 s watchdog, then the link takes a while to
         // drop and come back. Every answer says the image is on trial, and the third boot is the
@@ -1314,16 +1354,29 @@ mod tests {
         }
     }
 
+    /// What the P4 holds of the update once its host is back.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Holds {
+        /// The verified session: the host was gone for less than the P4's 15 s.
+        Session,
+        Nothing,
+    }
+
     /// How the scripted P4 behaves.
     #[derive(Clone)]
     struct Script {
         over: Link,
+        /// The image it runs before the install.
+        runs: [u8; DIGEST_LEN],
         /// The image it boots into on `Install`.
         boots: [u8; DIGEST_LEN],
         /// The trial each `Ready` after the reboot names, in turn; the last repeats.
         trials: Vec<Trial>,
         /// Lines behind every `Ready` after the reboot, as each announcement repeats them.
         lines: Vec<BridgeToHost>,
+        /// The link drops under the first `Install`, which the P4 never takes, and reconnects to
+        /// the same life, which still holds this.
+        drops: Option<Holds>,
         /// How many `Identify`s the life before answers, with the old image, before the P4 takes
         /// an `Install` it holds.
         old_answers: usize,
@@ -1346,9 +1399,11 @@ mod tests {
         fn new(over: Link, boots: [u8; DIGEST_LEN]) -> Self {
             Self {
                 over,
+                runs: OLD,
                 boots,
                 trials: vec![Trial::Settled],
                 lines: Vec::new(),
+                drops: None,
                 old_answers: 0,
                 closes: false,
                 per_command: Duration::ZERO,
@@ -1397,7 +1452,7 @@ mod tests {
         Other,
     }
 
-    type TookLog = Arc<Mutex<Vec<(Took, tokio::time::Instant)>>>;
+    type TookLog = Arc<Mutex<Vec<(Took, Instant)>>>;
 
     /// A P4 at the bridge's end of the link: it takes the update into a slot as its receiver
     /// does, and on `Install` reboots into the image `script` names. Over Bluetooth the link
@@ -1417,10 +1472,11 @@ mod tests {
             // `Identify`s the life before answered, and an `Install` held until they are enough.
             let mut answered = 0;
             let mut held = false;
+            let mut drops = script.drops;
             // Where the new life stands: when it began and how many `Ready`s it has sent.
-            let mut life: Option<(tokio::time::Instant, usize)> = None;
-            let started = tokio::time::Instant::now();
-            let note = |what| log.lock().unwrap().push((what, tokio::time::Instant::now()));
+            let mut life: Option<(Instant, usize)> = None;
+            let started = Instant::now();
+            let note = |what| log.lock().unwrap().push((what, Instant::now()));
             while let Some(cmd) = plumbing.commands.recv().await {
                 tokio::time::sleep(script.per_command).await;
                 plumbing.commands.done(1);
@@ -1436,11 +1492,15 @@ mod tests {
                             events.extend(script.lines.iter().cloned().map(LinkEvent::Message));
                         } else {
                             let up = u32::try_from(started.elapsed().as_millis()).unwrap();
-                            events.push(script.before(core(OLD, Trial::Settled, 600_000 + up)));
+                            events.push(script.before(core(
+                                script.runs,
+                                Trial::Settled,
+                                600_000 + up,
+                            )));
                             answered += 1;
                             if held && answered >= script.old_answers {
                                 held = false;
-                                life = Some(reboot(&script, &plumbing, &mut events));
+                                life = Some(reboot(&script, &plumbing, &mut events).await);
                             }
                         }
                     }
@@ -1457,19 +1517,27 @@ mod tests {
                                 {
                                     verified.notify_one();
                                 }
-                                let mut buf = [0u8; UPDATE_STATUS_MAX];
-                                let len = Op::Status(status).encode(&mut buf);
-                                let up = UpdateStatusBytes::from_slice(&buf[..len]).unwrap();
-                                events.push(LinkEvent::Message(BridgeToHost::Update(up)));
+                                events.push(status_event(status));
                                 if bytes[0] == 1 {
                                     let lines = script.sending_lines.iter().cloned();
                                     events.extend(lines.map(LinkEvent::Message));
                                 }
                             }
                             Received::Status(None) => {}
+                            Received::Install(_) if drops.is_some() => {
+                                if drops.take() == Some(Holds::Nothing) {
+                                    receiver.reset();
+                                }
+                                let up = u32::try_from(started.elapsed().as_millis()).unwrap();
+                                let core = core(script.runs, Trial::Settled, 600_000 + up);
+                                events.extend([dropped(), LinkEvent::Connected(ready(core))]);
+                            }
+                            Received::Install(_) if !receiver.is_verified() => {
+                                events.push(status_event(receiver.status()));
+                            }
                             Received::Install(_) if answered < script.old_answers => held = true,
                             Received::Install(_) => {
-                                life = Some(reboot(&script, &plumbing, &mut events));
+                                life = Some(reboot(&script, &plumbing, &mut events).await);
                             }
                         }
                     }
@@ -1490,29 +1558,41 @@ mod tests {
         took
     }
 
+    /// The P4's answer to an update op.
+    fn status_event(status: UpdateStatus) -> LinkEvent {
+        let mut buf = [0u8; UPDATE_STATUS_MAX];
+        let len = Op::Status(status).encode(&mut buf);
+        LinkEvent::Message(BridgeToHost::Update(
+            UpdateStatusBytes::from_slice(&buf[..len]).unwrap(),
+        ))
+    }
+
+    /// The link going down.
+    fn dropped() -> LinkEvent {
+        let reason = "the device disconnected".to_owned();
+        LinkEvent::Disconnected { reason, cause: DisconnectCause::Other }
+    }
+
     /// The scripted P4's reboot into its new life, as the link reports it: the new life's start
-    /// and the one `Ready` it has sent. The transport sets the send rule from that `Ready`.
-    fn reboot(
+    /// and the one `Ready` it has sent. The transport sets the send rule from that `Ready`. The
+    /// boot takes a second, and its C6 is up for the last 800 ms of it.
+    async fn reboot(
         script: &Script,
         plumbing: &LinkPlumbing,
         events: &mut Vec<LinkEvent>,
-    ) -> (tokio::time::Instant, usize) {
+    ) -> (Instant, usize) {
         let trial = script.trials[0];
-        let uptime_ms = if script.over == Link::Bluetooth {
-            let reason = "the device disconnected".to_owned();
-            let cause = DisconnectCause::Other;
-            events.push(LinkEvent::Disconnected { reason, cause });
-            0
-        } else {
-            800
-        };
-        let back = script.after(core(script.boots, trial, uptime_ms), true);
+        if script.over == Link::Bluetooth {
+            events.push(dropped());
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let back = script.after(core(script.boots, trial, 800), true);
         if let Some((core, _)) = back.ready() {
             plumbing.compatibility.heard(&core);
         }
         events.push(back);
         events.extend(script.lines.iter().cloned().map(LinkEvent::Message));
-        (tokio::time::Instant::now(), 1)
+        (Instant::now(), 1)
     }
 
     /// The P4 bridge's app image, a few sectors long.
@@ -1528,23 +1608,24 @@ mod tests {
         sending: usize,
     }
 
-    /// Update from `OLD` to [`bridge_image`] against a P4 that `script` makes of the image, until
-    /// `stop`.
+    /// Update to [`bridge_image`] against a P4 that `script` makes of the image, until `stop`,
+    /// forced when the P4 already runs it.
     async fn update_against(
         script: impl FnOnce(&BridgeImage) -> Script,
         stop: impl Future<Output = ()> + Send,
     ) -> (Result<Updated, Failed>, Heard, TookLog) {
         let image = bridge_image();
         let script = script(&image);
-        let over = script.over;
+        let (over, runs) = (script.over, script.runs);
+        let force = runs == image.digest();
         let (mut link, plumbing) = link_pair();
         let took = scripted_p4(plumbing, script);
         let mut heard = Heard::default();
-        let updated = update(&mut link, over, Some(OLD), &image, stop, |progress| match progress {
+        let say = |progress| match progress {
             Progress::Sending { .. } => heard.sending += 1,
             progress => heard.said.push(progress),
-        })
-        .await;
+        };
+        let updated = update(&mut link, over, Some(runs), &image, force, stop, say).await;
         (updated, heard, took)
     }
 
@@ -1553,6 +1634,11 @@ mod tests {
         script: impl FnOnce(&BridgeImage) -> Script,
     ) -> (Result<Updated, Failed>, Heard, TookLog) {
         update_against(script, std::future::pending()).await
+    }
+
+    /// How many `Install`s the P4 was sent.
+    fn installs(took: &TookLog) -> usize {
+        took.lock().unwrap().iter().filter(|(what, _)| *what == Took::Op(4)).count()
     }
 
     /// How many `Identify`s the P4 took after its reboot.
@@ -1624,6 +1710,58 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn update_bridge_installs_again_when_forced_and_bridge_already_runs_the_image() {
+        // The life before answers polls with the very image sent, and only the reboot ends it.
+        let (updated, heard, took) = update_with(|image| Script {
+            runs: image.digest(),
+            old_answers: 4,
+            ..Script::new(Link::Usb, image.digest())
+        })
+        .await;
+        assert_eq!(updated, Ok(Updated::Installed));
+        assert!(heard.sending > 0, "the image was sent");
+        assert_eq!(heard.said, [Progress::Installing, Progress::Confirmed]);
+        let took = took.lock().unwrap();
+        let before = took.iter().filter(|(what, _)| *what == Took::Identify { rebooted: false });
+        assert_eq!(before.count(), 4, "the life before answered");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn update_bridge_sends_install_again_when_port_reopens_on_the_life_before_it() {
+        // The reopened port's first `Ready` is a new life to the transport, and older than the
+        // install to the update.
+        for forced in [false, true] {
+            let (updated, heard, took) = update_with(|image| Script {
+                runs: if forced { image.digest() } else { OLD },
+                drops: Some(Holds::Session),
+                ..Script::new(Link::Usb, image.digest())
+            })
+            .await;
+            assert_eq!(updated, Ok(Updated::Installed), "forced: {forced}");
+            assert_eq!(heard.said, [Progress::Installing, Progress::Confirmed]);
+            assert!(installs(&took) >= 2, "forced: {forced}");
+            assert!(identifies_after_reboot(&took) >= 1, "it waited for the reboot: {forced}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn update_bridge_fails_no_come_back_when_only_the_life_before_install_answers() {
+        // The P4 dropped its session with its host, so it answers each `Install` with `Idle`.
+        for forced in [false, true] {
+            let (updated, heard, took) = update_with(|image| Script {
+                runs: if forced { image.digest() } else { OLD },
+                drops: Some(Holds::Nothing),
+                ..Script::new(Link::Usb, image.digest())
+            })
+            .await;
+            let secs = COME_BACK.as_secs();
+            assert_eq!(updated, Err(Failed::NoComeBack { over: Link::Usb, secs }), "{forced}");
+            assert_eq!(heard.said, [Progress::Installing]);
+            assert!(installs(&took) >= 2, "forced: {forced}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn update_bridge_says_each_line_once_when_announcement_repeats() {
         let trials = vec![Trial::OnTrial, Trial::OnTrial, Trial::Settled];
         let lines = vec![error("no GPS receiver answered"), log("carrier: 14 slots")];
@@ -1645,7 +1783,7 @@ mod tests {
     async fn update_bridge_sends_abort_and_waits_for_idle_when_stopped_while_sending() {
         // Each op takes 20 ms, so the image is part sent at the stop.
         let stop = tokio::time::sleep(Duration::from_millis(100));
-        let started = tokio::time::Instant::now();
+        let started = Instant::now();
         let (updated, heard, took) = update_against(
             |image| Script {
                 per_command: Duration::from_millis(20),
@@ -1654,7 +1792,7 @@ mod tests {
             stop,
         )
         .await;
-        let ended = tokio::time::Instant::now();
+        let ended = Instant::now();
         assert_eq!(updated, Err(Failed::Stopped));
         assert!(heard.sending > 0 && heard.said.is_empty(), "{heard:?}");
         let took = took.lock().unwrap();
@@ -1717,7 +1855,7 @@ mod tests {
         let stop = async {
             let _ = stop.await;
         };
-        let updated = update(&mut link, Link::Usb, Some(OLD), &image, stop, |progress| {
+        let updated = update(&mut link, Link::Usb, Some(OLD), &image, false, stop, |progress| {
             if progress == Progress::Installing {
                 // The caller stops as soon as the install goes out.
                 let _ = stopped.take().map(|stopped| stopped.send(()));
@@ -1734,12 +1872,9 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn update_bridge_installs_image_when_bluetooth_link_drops_and_comes_back_confirmed() {
-        // `Settling` reads `std::time::Instant`, which does not advance under a paused clock. So
-        // the new life's C6 is up 0 ms, since any more reads as older than the install and ends
-        // in `NeverTookInstall`, and the link is never quiet for `QUIET`: the update ends at the
-        // tokio deadline, `SETTLE_BLUETOOTH` after the new life, through `settled(now, true)`,
-        // which is `Installed` because the `Ready` says the image is settled. The script answers
-        // no `StopScan`, so the scan is not reported stopped first.
+        // The link comes back a second after the install on a C6 up 800 ms, and settles once it
+        // has been quiet for `QUIET`. The script answers no `StopScan`, so the scan is not
+        // reported stopped first.
         let (updated, heard, took) =
             update_with(|image| Script::new(Link::Bluetooth, image.digest())).await;
         assert_eq!(updated, Ok(Updated::Installed));
@@ -1818,7 +1953,8 @@ mod tests {
         let running = Some(image.digest());
         let pending = std::future::pending();
         let updated =
-            update(&mut link, Link::Bluetooth, running, &image, pending, |_| panic!("said")).await;
+            update(&mut link, Link::Bluetooth, running, &image, false, pending, |_| panic!("said"))
+                .await;
         assert_eq!(updated, Ok(Updated::AlreadyCurrent));
         assert!(plumbing.commands.try_recv().is_none());
     }

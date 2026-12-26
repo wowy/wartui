@@ -639,6 +639,7 @@ mod tests {
             DeviceProgress::RadioRestarted,
             DeviceProgress::RadioStillUpdating,
             DeviceProgress::Line(Line::Fault(POISON.to_owned())),
+            DeviceProgress::Line(Line::Radio(POISON.to_owned())),
             DeviceProgress::Line(Line::Log(POISON.to_owned())),
         ]
     }

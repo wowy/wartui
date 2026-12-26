@@ -30,10 +30,12 @@ pointer before changing the rule.
   nothing else, which means finding a bridge never writes to a node, and `wartui reset` — which
   transmits before anything has identified itself — never sweeps at all. A CH343 reports a serial
   number of its own, so the bridge's address is learned only by asking: any CH343 gets
-  `Identify` every 500 ms for up to 3 s (`serial::probe`), for `wartui ports`, `update-device` and
-  an address `--device` names, and the CH343's serial number is remembered beside the address so
-  a run opens that port first. `update-device` asks every CH343 only when neither a `--device` path
-  nor the remembered port settles which board it is (`crates/wartui/src/flash/bridge.rs` `//!`).
+  `Identify` every 500 ms for up to 3 s (`serial::probe`), for `wartui ports`, `update-device`,
+  `update-nodes` and an address `--device` names, and the CH343's serial number is remembered
+  beside the address so a run opens that port first. `update-device` and `update-nodes` ask every
+  CH343 when an operator at a terminal names no device, to list those that answer. Under `--yes` or
+  with no terminal they ask the remembered port first, and the others only when it does not settle
+  which board it is; a `--device` path is the only port asked (`crates/wartui/src/pick.rs` `//!`).
   The GPS search is the other side: it opens everything but the fleet's boards (any CH343 and any
   Espressif vendor ID), writes to none of them while searching, and only the rate configuration to
   the port it settles on. The Pager holds it to its USB-A port by USB

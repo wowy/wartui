@@ -11,12 +11,11 @@
 //! unsubscribe and disconnect once the command returns, by any route, so the bridge never keeps
 //! serving a host that has gone (`wartui_bridge::close_all`). A ctrl-c reaches that wait too:
 //! `status`, `reset`, `power-cycle`, `fan`, `channels`, `scan`, `sd`, `bluetooth` and
-//! `gps-cold-start` stop at one, `update-device` once its link is open, and `sniff`,
-//! `update-nodes` and
-//! `run`'s view watch for one themselves (`wartui_desktop::Terminate`), the view also reading a
-//! typed one as a key. Watching installs tokio's handler for the rest of the process, and
-//! `update-device`'s download or build blocks its task, so it watches only once the link is open;
-//! until then a ctrl-c ends the process at once.
+//! `gps-cold-start` stop at one, `update-device` once it has a device to update, and `sniff`,
+//! `update-nodes` and `run`'s view watch for one themselves (`wartui_desktop::Terminate`), the view
+//! also reading a typed one as a key. Watching installs tokio's handler for the rest of the
+//! process, and `update-device`'s setup of a new board blocks its task, so nothing before a setup
+//! watches; until then a ctrl-c ends the process at once.
 //!
 //! **A command's error is printed the moment it returns, and nothing at exit waits unbounded.**
 //! A serial port thread the kernel holds in `write` or `close` never ends (`serial` § `connect`),
@@ -59,6 +58,7 @@ mod fan;
 mod flash;
 mod gps_bench;
 mod ota;
+mod pick;
 mod power_cycle;
 mod reset;
 mod run;
@@ -382,11 +382,11 @@ async fn ports() -> Result<()> {
         println!("{}", candidate.path);
         let (address, product) = if is_ch343(&candidate) {
             let probed = serial::probe(&attached, candidate.clone()).await;
-            match (probed.mac, probed.opened) {
+            match (probed.mac, probed.refused) {
                 (Some(mac), _) => (mac::full(&mac).to_string(), "wartui device (DATA port)"),
                 // Only its USB IDs match: an unrelated adapter has the same ones.
-                (None, true) => ("not answering".to_owned(), "USB serial"),
-                (None, false) => ("busy or refused".to_owned(), "USB serial"),
+                (None, None) => ("not answering".to_owned(), "USB serial"),
+                (None, Some(_)) => ("busy or refused".to_owned(), "USB serial"),
             }
         } else {
             let address = candidate.mac().map_or_else(
@@ -657,6 +657,7 @@ pub async fn no_bridge_notice(bridge: Option<&str>, link: Link) -> String {
         Link::Usb => silence_notice(
             bridge,
             &serial::discover_bridges(wartui_desktop::serial_ports().as_ref()).unwrap_or_default(),
+            CONNECT_NOTICE_AFTER,
         ),
         Link::Bluetooth => bluetooth_silence_text(bridge, listing_here(bridge).await),
     }
@@ -772,8 +773,8 @@ const OPENED_SILENT: &str =
 /// firmware is a cause for a path and for nothing else. An address is matched by asking each
 /// CH343, so a silence there may be no CH343 answering with it, and the transport's reason
 /// says which.
-fn silence_notice(bridge: Option<&str>, bridges: &[PortCandidate]) -> String {
-    let seconds = CONNECT_NOTICE_AFTER.as_secs();
+fn silence_notice(bridge: Option<&str>, bridges: &[PortCandidate], within: Duration) -> String {
+    let seconds = within.as_secs();
     let named = bridge.map(spec);
     let by_path = matches!(named, Some(BridgeSpec::Path(_)));
     if bridges.is_empty() && !by_path {
@@ -831,9 +832,9 @@ mod tests {
     use wartui_bridge::{DisconnectCause, LinkEvent};
 
     use super::{
-        BridgeInfo, BridgeSpec, Command, Link, Listing, bluetooth_silence_text, connect_wait,
-        describe, error_line, error_text, last_reset_line, link_for, no_boards_notice, parse,
-        silence_notice, spec,
+        BridgeInfo, BridgeSpec, CONNECT_NOTICE_AFTER, Command, Link, Listing,
+        bluetooth_silence_text, connect_wait, describe, error_line, error_text, last_reset_line,
+        link_for, no_boards_notice, parse, silence_notice, spec,
     };
     use wartui_proto::link::LoopPhase;
     use wartui_proto::reset::ResetCause;
@@ -1312,6 +1313,26 @@ mod tests {
     }
 
     #[test]
+    fn cli_parser_accepts_update_device_when_given_yes() {
+        for given in [&["--yes"][..], &["-y"], &[]] {
+            let cli = parse([&["wartui", "update-device"][..], given].concat()).unwrap();
+            let Some(Command::FlashBridge(args)) = cli.command else { panic!("not update-device") };
+            assert_eq!(args.yes, !given.is_empty());
+            assert!(!args.first_flash, "a setup is agreed to by --first-flash alone");
+        }
+    }
+
+    #[test]
+    fn cli_parser_accepts_update_device_when_given_force() {
+        for given in [&["--force"][..], &[]] {
+            let cli = parse([&["wartui", "update-device"][..], given].concat()).unwrap();
+            let Some(Command::FlashBridge(args)) = cli.command else { panic!("not update-device") };
+            assert_eq!(args.force, !given.is_empty());
+            assert!(!args.yes, "the question is answered by --yes alone");
+        }
+    }
+
+    #[test]
     fn cli_parser_accepts_update_device_when_given_first_flash_and_loader() {
         let cli = parse([
             "wartui",
@@ -1595,7 +1616,7 @@ mod tests {
 
     #[test]
     fn cli_diagnostics_formats_named_bridge_notice_when_bridge_is_specified() {
-        let notice = silence_notice(Some("/dev/cu.usbmodem2101"), &[]);
+        let notice = silence_notice(Some("/dev/cu.usbmodem2101"), &[], CONNECT_NOTICE_AFTER);
         assert!(notice.contains("on /dev/cu.usbmodem2101 after 5s"), "{notice}");
         // The remedy has to be runnable as printed, which means carrying the
         // same board through rather than leaving the reader to fill it in.
@@ -1604,7 +1625,7 @@ mod tests {
 
     #[test]
     fn cli_diagnostics_names_wedge_and_holder_when_detected_p4_bridge_is_silent() {
-        let notice = silence_notice(None, &[p4_bridge("/dev/ttyACM0")]);
+        let notice = silence_notice(None, &[p4_bridge("/dev/ttyACM0")], CONNECT_NOTICE_AFTER);
         assert!(notice.contains("on the board that was detected"), "{notice}");
         assert!(notice.contains("The port opened"), "{notice}");
         assert!(notice.contains("wedged, which a reboot clears: wartui reset"), "{notice}");
@@ -1618,7 +1639,7 @@ mod tests {
 
     #[test]
     fn cli_diagnostics_says_nothing_opened_when_no_usb_serial_port_is_plugged_in() {
-        let notice = silence_notice(None, &[]);
+        let notice = silence_notice(None, &[], CONNECT_NOTICE_AFTER);
         assert!(
             notice.contains("could be the device is plugged in, so nothing was opened"),
             "{notice}"
@@ -1633,7 +1654,8 @@ mod tests {
 
     #[test]
     fn cli_diagnostics_omits_node_firmware_when_address_names_silent_p4_bridge() {
-        let notice = silence_notice(Some("44:C0"), &[p4_bridge("/dev/ttyACM0")]);
+        let notice =
+            silence_notice(Some("44:C0"), &[p4_bridge("/dev/ttyACM0")], CONNECT_NOTICE_AFTER);
         assert!(notice.contains("as 44:C0 after 5s"), "{notice}");
         assert!(notice.contains("none answered with that address"), "{notice}");
         assert!(notice.contains("wartui reset --device 44:C0"), "{notice}");
@@ -1642,7 +1664,7 @@ mod tests {
 
     #[test]
     fn cli_diagnostics_says_nothing_opened_when_address_is_named_and_no_port_is_plugged_in() {
-        let notice = silence_notice(Some("A1:B0"), &[]);
+        let notice = silence_notice(Some("A1:B0"), &[], CONNECT_NOTICE_AFTER);
         assert!(
             notice.contains("could be the device is plugged in, so nothing was opened"),
             "{notice}"
@@ -1682,7 +1704,7 @@ mod tests {
     fn cli_diagnostics_preserves_clean_formatting_when_generating_bridge_notice() {
         // A wrapped literal keeps the source's leading whitespace, which reads as
         // ragged gaps mid-sentence and is invisible here.
-        let notice = silence_notice(Some("/dev/x"), &[]);
+        let notice = silence_notice(Some("/dev/x"), &[], CONNECT_NOTICE_AFTER);
         for line in notice.lines() {
             // The bullets' own two-space indent is deliberate; a gap after the
             // text has started is the symptom being guarded against.
@@ -1694,7 +1716,7 @@ mod tests {
 
     #[test]
     fn cli_formatter_formats_bullet_points_when_rendering_help_or_diagnostics() {
-        let notice = silence_notice(Some("/dev/x"), &[]);
+        let notice = silence_notice(Some("/dev/x"), &[], CONNECT_NOTICE_AFTER);
         for line in notice.lines().filter(|l| l.starts_with(' ')) {
             assert!(line.starts_with("  - "), "unexpected indent: {line:?}");
         }
@@ -1703,7 +1725,7 @@ mod tests {
     #[test]
     fn cli_diagnostics_lists_node_firmware_when_bridge_is_named_by_path() {
         // A path is opened as given, so it can reach a node.
-        let notice = silence_notice(Some("/dev/x"), &[]);
+        let notice = silence_notice(Some("/dev/x"), &[], CONNECT_NOTICE_AFTER);
         for cause in ["node firmware", "wedged", "another program"] {
             assert!(notice.contains(cause), "missing {cause}: {notice}");
         }
@@ -1780,10 +1802,10 @@ mod tests {
     #[test]
     fn silence_notice_holds_no_stack_words_when_a_port_opened_and_stayed_silent() {
         for bridge in [Some("/dev/x"), Some("44:C0"), None] {
-            let notice = silence_notice(bridge, &[p4_bridge("/dev/ttyACM0")]);
+            let notice = silence_notice(bridge, &[p4_bridge("/dev/ttyACM0")], CONNECT_NOTICE_AFTER);
             assert_eq!(crate::text::poisoned(&notice), None, "{notice}");
         }
-        let notice = silence_notice(Some("/dev/x"), &[]);
+        let notice = silence_notice(Some("/dev/x"), &[], CONNECT_NOTICE_AFTER);
         assert!(
             notice.contains(
                 "The port opened, so a board is there, but it does not answer as a wartui device."

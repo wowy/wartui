@@ -1,10 +1,18 @@
 //! The node update: every chosen node over the node bus, all at once, through the bridge.
 //!
 //! **It listens before it acts.** A node is reached through the slot its heartbeat came from,
-//! and only a heartbeat says what board and version it is, so [`listen`] gathers them first, for
-//! as long as the caller gives it: long enough for an assigned node, which beats every 5 s, to be
-//! heard once. Only the heartbeat's frozen prefix is read, so a node a minor version behind,
-//! which a capture cannot drive, is exactly the node this reaches.
+//! and only a heartbeat says what board and version it is, so [`listen`] gathers them first. Only
+//! the heartbeat's frozen prefix is read, so a node a minor version behind, which a capture cannot
+//! drive, is exactly the node this reaches.
+//!
+//! **It stops once every node expected has been heard.** The bridge's `Status` names the slots it
+//! counts a node in by the bus transfers alone, whatever the node runs, so one a version behind is
+//! waited for too. The bridge is asked once a second. Two cases wait out the time the caller gives,
+//! which is long enough for an assigned node, beating every 5 s, to be heard once: a slot whose node
+//! never beats, and a bridge up for less than [`ops::FLEET_BOOT`], which is still powering nodes, so
+//! the slots it names may not be all of them. Slots the caller names are waited for instead, and
+//! nothing else is. A `GetStatus` is all the listen sends: the scan runs on and no node is told
+//! anything, since the operator has agreed to nothing yet.
 //!
 //! **The plan is the decision, and a front end shows it before anything is sent.** Each node's
 //! [`Action`] follows from its version and whether there is an image for its board. A node on
@@ -61,7 +69,7 @@ use wartui_bridge::{BridgeCore, LinkEvent, LinkHandle};
 use wartui_core::ota::{self, Failure, Ids, OtaImage, OtaSession, Outcome};
 use wartui_core::runtime::{FleetError, FleetReport, drive_fleet, now, stop_scan};
 use wartui_proto::bus::{Board, Capabilities, Heartbeat, Slot, UpType, Version};
-use wartui_proto::link::{BridgeToHost, PowerOutcome};
+use wartui_proto::link::{BridgeToHost, HostToBridge, PowerOutcome};
 use wartui_proto::mac::Mac;
 use wartui_proto::radio_link::update;
 
@@ -84,33 +92,76 @@ pub struct Heard {
     pub slots: HashMap<Mac, Slot>,
 }
 
+impl Heard {
+    /// Whether every node expected has been heard: one in each slot in `named` or, with none
+    /// named, in each slot of the mask `present`, once the bridge has named any.
+    fn all(&self, named: &[Slot], present: Option<u32>) -> bool {
+        let heard = self.slots.values().fold(0, |mask, slot| mask | slot.bit());
+        let expected = if named.is_empty() {
+            present.unwrap_or(0)
+        } else {
+            named.iter().fold(0, |mask, slot| mask | slot.bit())
+        };
+        expected != 0 && expected & !heard == 0
+    }
+}
+
 /// The link closed while a listen ran.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("the link closed")]
 pub struct LinkClosed;
 
-/// Every node heartbeating within `period`, and the slot each was heard in.
+/// How often [`listen`] asks the bridge which slots hold a node.
+const ASK_EVERY: Duration = Duration::from_secs(1);
+
+/// Every node heartbeating, and the slot each was heard in, for up to `within`. It ends sooner once
+/// every slot in `named` has heartbeated or, with none named, every slot the bridge counts a node
+/// in, on a bridge that has powered them all (the module's `//!`).
 ///
 /// # Errors
 /// The link closed.
-pub async fn listen(link: &mut LinkHandle, period: Duration) -> Result<Heard, LinkClosed> {
+pub async fn listen(
+    link: &mut LinkHandle,
+    within: Duration,
+    named: &[Slot],
+) -> Result<Heard, LinkClosed> {
     let mut heard = Heard::default();
-    let deadline = tokio::time::Instant::now() + period;
-    loop {
-        let event = match tokio::time::timeout_at(deadline, link.recv()).await {
-            Err(_) => return Ok(heard),
-            Ok(None) => return Err(LinkClosed),
-            Ok(Some(event)) => event,
+    // The slots the bridge's latest `Status` counts a node in, once it has powered every node.
+    let mut present = None;
+    let deadline = tokio::time::Instant::now() + within;
+    let mut ask = tokio::time::interval(ASK_EVERY);
+    while !heard.all(named, present) {
+        let event = tokio::select! {
+            () = tokio::time::sleep_until(deadline) => return Ok(heard),
+            _ = ask.tick() => {
+                // A queue that cannot take it is asked again in a second.
+                let _ = link.send_bulk(HostToBridge::GetStatus);
+                continue;
+            }
+            event = link.recv() => event.ok_or(LinkClosed)?,
         };
-        if let LinkEvent::Message(BridgeToHost::FromNode { slot, kind, body, .. }) = event
-            && kind == UpType::Heartbeat.as_u8()
-            && let Ok((caps, mac)) = Heartbeat::identity(&body)
-        {
-            heard.nodes.insert(mac, caps);
-            heard.slots.retain(|_, held| *held != slot);
-            heard.slots.insert(mac, slot);
+        match event {
+            LinkEvent::Message(BridgeToHost::FromNode { slot, kind, body, .. })
+                if kind == UpType::Heartbeat.as_u8() =>
+            {
+                if let Ok((caps, mac)) = Heartbeat::identity(&body) {
+                    heard.nodes.insert(mac, caps);
+                    heard.slots.retain(|_, held| *held != slot);
+                    heard.slots.insert(mac, slot);
+                }
+            }
+            LinkEvent::Message(BridgeToHost::Status { present: slots, uptime_ms, .. }) => {
+                let booted = Duration::from_millis(uptime_ms.into()) >= ops::FLEET_BOOT;
+                present = booted.then_some(slots);
+            }
+            // The bridge may come back in a new life, still powering its nodes.
+            LinkEvent::Disconnected { .. }
+            | LinkEvent::Connected(_)
+            | LinkEvent::Incompatible { .. } => present = None,
+            LinkEvent::Message(_) | LinkEvent::Again(_) | LinkEvent::Garbled(_) => {}
         }
     }
+    Ok(heard)
 }
 
 /// A node an update may go to: what it said it is, and the slot it was heard in.
@@ -132,8 +183,8 @@ pub enum SelectError {
     NoneInSlot(Slot),
 }
 
-/// The nodes heard in the `named` slots, or every one heard when none is named, in address
-/// order.
+/// The nodes heard in the `named` slots, or every one heard when none is named, in slot order,
+/// which is the order of the names on the case. A node with no slot goes last, by address.
 ///
 /// # Errors
 /// No node was heard, or none in a slot named.
@@ -146,10 +197,10 @@ pub fn select(heard: &Heard, named: &[Slot]) -> Result<Vec<Target>, SelectError>
         caps,
         slot: heard.slots.get(&node).copied(),
     };
-    if named.is_empty() {
-        return Ok(heard.nodes.iter().map(|(node, caps)| target((*node, *caps))).collect());
-    }
     let mut chosen = BTreeMap::new();
+    if named.is_empty() {
+        chosen.clone_from(&heard.nodes);
+    }
     for slot in named {
         let Some((node, caps)) = heard
             .slots
@@ -161,7 +212,9 @@ pub fn select(heard: &Heard, named: &[Slot]) -> Result<Vec<Target>, SelectError>
         };
         chosen.insert(node, caps);
     }
-    Ok(chosen.into_iter().map(target).collect())
+    let mut targets: Vec<Target> = chosen.into_iter().map(target).collect();
+    targets.sort_by_key(|target| (target.slot.is_none(), target.slot, target.node));
+    Ok(targets)
 }
 
 /// The boards among `targets` a node image exists for, each once.
@@ -599,10 +652,14 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU32, Ordering};
 
-    use wartui_bridge::link_pair;
     use wartui_bridge::sim::{SimConfig, SimTransport, minor_behind};
+    use wartui_bridge::{DisconnectCause, LinkPlumbing, link_pair};
     use wartui_proto::bus::{NODE_VERSION, UpdateState, UpdateStatus};
-    use wartui_proto::link::{BRIDGE_VERSION, HostToBridge, Standing, Trial};
+    use wartui_proto::fleet::ScanMode;
+    use wartui_proto::link::{
+        BRIDGE_VERSION, FromNodeBody, HostToBridge, QueueStats, RadioLinkStats, Standing, Trial,
+    };
+    use wartui_proto::plan::{ChannelPool, PlanSettings};
 
     use super::super::testing::fixture;
     use super::*;
@@ -739,6 +796,165 @@ mod tests {
     }
 
     #[test]
+    fn update_nodes_selects_in_slot_order_when_addresses_run_the_other_way() {
+        // N2, N10 and N1, their addresses in the reverse of their slots' order.
+        let slot = |n: u8| Slot::from_u8(n - 1).unwrap();
+        let heard = Heard {
+            nodes: (0..4).map(|i| (node(i), caps(NEW, false))).collect(),
+            slots: HashMap::from([(node(1), slot(10)), (node(2), slot(2)), (node(3), slot(1))]),
+        };
+        let slots = |named: &[Slot]| -> Vec<Option<Slot>> {
+            select(&heard, named).unwrap().iter().map(|target| target.slot).collect()
+        };
+        assert_eq!(slots(&[]), [Some(slot(1)), Some(slot(2)), Some(slot(10)), None]);
+        assert_eq!(slots(&[slot(10), slot(2), slot(10)]), [Some(slot(2)), Some(slot(10))]);
+    }
+
+    /// How long the listening tests listen for at most.
+    const WITHIN: Duration = Duration::from_secs(12);
+
+    /// An uptime at which the bridge has powered every node.
+    const BOOTED_MS: u32 = 60_000;
+
+    fn slot(index: u8) -> Slot {
+        Slot::from_u8(index).unwrap()
+    }
+
+    /// A status counting a node in each slot of `present`, `uptime_ms` after the bridge's boot.
+    fn status(present: &[u8], uptime_ms: u32) -> LinkEvent {
+        LinkEvent::Message(BridgeToHost::Status {
+            rx_count: 0,
+            dropped_tx: 0,
+            uptime_ms,
+            rx_oversize: 0,
+            queues: QueueStats::new(),
+            radio_link: RadioLinkStats::default(),
+            host_uart_errors: 0,
+            fan: None,
+            supply: None,
+            pool: ChannelPool::All,
+            planner: PlanSettings::DEFAULT,
+            scan: ScanMode::Stopped,
+            ble: None,
+            present: present.iter().fold(0, |mask, index| mask | slot(*index).bit()),
+            sd: None,
+            bluetooth: Default::default(),
+            health: Default::default(),
+        })
+    }
+
+    /// A heartbeat from the node in the slot at `index`, on a version this host cannot drive: its
+    /// frozen prefix alone.
+    fn beat(index: u8) -> LinkEvent {
+        let caps = caps(Version::new(0, 0, 9), false);
+        let body = [&caps.to_prefix()[..], &node(index)].concat();
+        LinkEvent::Message(BridgeToHost::FromNode {
+            slot: slot(index),
+            rx_us: 0,
+            kind: UpType::Heartbeat.as_u8(),
+            body: FromNodeBody::from_slice(&body).unwrap(),
+        })
+    }
+
+    /// What a [`listen`] for the `named` slots heard, and how long it ran, over a link that brings
+    /// each event at its millisecond. Every command it sent is a `GetStatus`.
+    async fn listened(named: &[Slot], script: Vec<(u64, LinkEvent)>) -> (usize, Duration) {
+        let (mut link, plumbing) = link_pair();
+        let LinkPlumbing { events, mut commands, .. } = plumbing;
+        let begun = tokio::time::Instant::now();
+        let playing = async {
+            for (at, event) in script {
+                tokio::time::sleep_until(begun + Duration::from_millis(at)).await;
+                let _ = events.send(event).await;
+            }
+            std::future::pending::<()>().await;
+        };
+        let heard = tokio::select! {
+            heard = listen(&mut link, WITHIN, named) => heard.expect("the link holds"),
+            () = playing => unreachable!("pending"),
+        };
+        let sent: Vec<HostToBridge> = std::iter::from_fn(|| commands.try_recv()).collect();
+        assert!(!sent.is_empty(), "asked at once");
+        assert!(sent.iter().all(|sent| *sent == HostToBridge::GetStatus), "{sent:?}");
+        (heard.nodes.len(), begun.elapsed())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn update_nodes_stops_listening_when_every_present_slot_has_beaten() {
+        let script = vec![
+            (100, status(&[0, 1], BOOTED_MS)),
+            (900, beat(1)),
+            (2_300, beat(0)),
+            (3_000, beat(2)),
+        ];
+        assert_eq!(listened(&[], script).await, (2, Duration::from_millis(2_300)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn update_nodes_stops_listening_at_status_when_every_node_beat_before_it() {
+        let script = vec![(100, beat(0)), (200, beat(1)), (400, status(&[0, 1], BOOTED_MS))];
+        assert_eq!(listened(&[], script).await, (2, Duration::from_millis(400)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn update_nodes_listens_to_the_end_when_a_present_node_is_silent() {
+        let script = vec![(100, status(&[0, 1], BOOTED_MS)), (900, beat(1))];
+        assert_eq!(listened(&[], script).await, (1, WITHIN));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn update_nodes_listens_to_the_end_when_no_slot_holds_a_node() {
+        assert_eq!(listened(&[], vec![(100, status(&[], BOOTED_MS))]).await, (0, WITHIN));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn update_nodes_keeps_listening_when_bridge_is_still_powering_nodes() {
+        // The one node up has beaten, and the rest have no power yet.
+        let script = vec![
+            (100, status(&[0], 3_000)),
+            (900, beat(0)),
+            (9_000, status(&[0, 1], 11_900)),
+            (9_100, beat(1)),
+            (10_000, status(&[0, 1], 12_900)),
+        ];
+        assert_eq!(listened(&[], script).await, (2, Duration::from_secs(10)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn update_nodes_forgets_present_slots_when_link_drops() {
+        // The bridge comes back in a life that has powered one node.
+        let dropped =
+            LinkEvent::Disconnected { reason: "gone".to_owned(), cause: DisconnectCause::Other };
+        let script = vec![
+            (100, status(&[0, 1], BOOTED_MS)),
+            (200, beat(0)),
+            (300, dropped),
+            (4_000, status(&[0], 2_000)),
+            (4_100, beat(1)),
+        ];
+        assert_eq!(listened(&[], script).await, (2, WITHIN));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn update_nodes_stops_listening_when_every_named_slot_has_beaten() {
+        // Whatever else is present, and however lately the bridge booted.
+        let script = vec![
+            (100, status(&[0, 1, 2], 3_000)),
+            (200, beat(0)),
+            (900, beat(2)),
+            (1_500, beat(1)),
+        ];
+        let named = [slot(2), slot(1), slot(2)];
+        assert_eq!(listened(&named, script).await, (3, Duration::from_millis(1_500)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn update_nodes_listens_to_the_end_when_a_named_slot_is_silent() {
+        let script = vec![(100, status(&[0], BOOTED_MS)), (200, beat(0))];
+        assert_eq!(listened(&[slot(1)], script).await, (1, WITHIN));
+    }
+
+    #[test]
     fn update_nodes_runs_a_fleet_per_board_with_confirms_first_when_boards_differ() {
         let c5 = Capabilities::here(Board::Esp32c5);
         let other = Capabilities::here(Board::Unknown(9));
@@ -818,7 +1034,7 @@ mod tests {
         let wait = Duration::from_secs(5);
         let waited = ops::ready(&mut link, Link::Usb, wait, wait, &mut |_| {}).await;
         waited.ready.expect("the simulator connects").expect("the simulator announces itself");
-        let heard = listen(&mut link, Duration::from_secs(1)).await.expect("listening");
+        let heard = listen(&mut link, Duration::from_secs(1), &[]).await.expect("listening");
         let nodes: Vec<Mac> = (0..count).map(SimTransport::node_mac).collect();
         assert!(nodes.iter().all(|node| heard.nodes.contains_key(node)), "every node heard");
         (link, heard)

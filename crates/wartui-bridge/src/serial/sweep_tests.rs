@@ -9,7 +9,7 @@
 use std::io::ErrorKind;
 use std::time::Duration;
 
-use wartui_proto::link::HostToBridge;
+use wartui_proto::link::{BRIDGE_VERSION, HostToBridge};
 use wartui_proto::mac::{self, Mac};
 
 use super::fake::{Behavior, FakePorts};
@@ -393,8 +393,8 @@ async fn serial_probe_names_bridge_when_ready_answers() {
     fake.attach(ch343(ACM0, SERIAL_A), bridge(1));
 
     let probed = probe(&fake.ports(), ch343(ACM0, SERIAL_A)).await;
-    assert!(probed.opened);
-    assert_eq!(probed.mac, Some(bridge_mac(1)));
+    assert_eq!(probed.refused, None);
+    assert_eq!((probed.mac, probed.version), (Some(bridge_mac(1)), Some(BRIDGE_VERSION)));
 }
 
 #[tokio::test]
@@ -403,7 +403,8 @@ async fn serial_probe_reports_port_unopened_when_open_is_refused() {
     fake.attach(ch343(ACM0, SERIAL_A), Behavior::Refused(ErrorKind::PermissionDenied));
 
     let probed = probe(&fake.ports(), ch343(ACM0, SERIAL_A)).await;
-    assert!(!probed.opened);
+    let error = TransportError::Forbidden { port: ACM0.to_owned() };
+    assert_eq!(probed.refused, Some(error.to_string()));
     assert_eq!(probed.mac, None);
 }
 

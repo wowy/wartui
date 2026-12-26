@@ -7,21 +7,35 @@
 //! reads.
 //!
 //! **The link is opened and its `Ready` waited for here**, and over USB the bridge that answers
-//! must be the one the probe chose. The port is opened by path: the probe that chose it has already
-//! asked, and the reboot leaves the CH343 where it is. A ctrl-c while the link opens ends the
-//! command. One while the image is sent is the update's stop: it ends the bridge's update session,
-//! and the bridge keeps its image; the command says so and exits as an interrupted one does. From
-//! the install on the update runs to its outcome, since only the host's frames confirm the new
-//! image, and a second ctrl-c exits without it. `main` closes the link. The download or build
-//! before it blocks the task, so it runs with no ctrl-c handler, and a ctrl-c there ends the
-//! process.
+//! must be the one chosen (`crate::pick`). The port is opened by path: the probe that chose it has
+//! already asked, and the reboot leaves the CH343 where it is.
+//!
+//! **The update is asked about last**, once the image is had and the device has answered: the
+//! question names the version it runs and the one it would run. A device already on the image is
+//! told so and not asked about, unless `--force` sends it again, and then the question says it is
+//! the same image. The link is read while the question waits (`crate::pick::confirmed`).
+//!
+//! **A ctrl-c ends the command until the image is sent**: while it is built or downloaded, on a
+//! thread of its own, while the link opens and while the question waits. One while the image is
+//! sent is the update's stop: it ends the bridge's update session, and the bridge keeps its image;
+//! the command says so and exits as an interrupted one does. From the install on the update runs to
+//! its outcome, since only the host's frames confirm the new image, and a second ctrl-c exits
+//! without it. `main` closes the link.
+//!
+//! **Only the device's lines that bear on the update are shown** (`shown`). An `Identify` makes the
+//! P4 repeat its announcement, whose log lines name each node, so an update that polls with it
+//! would print the fleet between its own steps, and a device with no GPS receiver would report a
+//! fault that is not the update's. So its log is left out, but for a panic of the boot before,
+//! which is how a new image that crashed says so. Its faults are shown, but for the GPS receiver's.
+//! The C6's update is part of this one, and its progress is shown. The transport logs every line a
+//! device sends (`wartui_bridge`'s gate), so `--log-file` holds what is left out.
 //!
 //! A failed update over Bluetooth is recovered over USB, by running `update-device` there.
 //!
 //! **A bridge this build reads only for its frozen core is updated all the same.** One on another
 //! major, or another build of this one, answers with a `Ready` whose rest this build does not
 //! read, which every other command refuses (`NotReady::Incompatible`). The core names its image,
-//! and the update needs nothing more, so this command says what it found and updates it. The
+//! and the update needs nothing more, so this command says what it found and asks to update it. The
 //! operator reads that as other firmware, as the incompatible fault words it, and never as the
 //! frozen core.
 //!
@@ -46,8 +60,8 @@ use wartui_bridge::remember::BridgeMemory;
 use wartui_bridge::serial::SerialTransport;
 use wartui_bridge::spec::BridgeSpec;
 use wartui_bridge::{BridgeCore, LinkHandle, RECOVERY_ADDRESS};
-use wartui_proto::bus::UpdateState;
-use wartui_proto::link::{BRIDGE_VERSION, End, Standing};
+use wartui_proto::bus::{UpdateState, Version};
+use wartui_proto::link::{BRIDGE_VERSION, End, GPS_BUS_REFUSED, NO_GPS_RECEIVER, Standing};
 use wartui_proto::mac::{self, Mac};
 use wartui_proto::ota::image::DIGEST_LEN;
 use wartui_proto::radio_link::update::Failure;
@@ -55,6 +69,8 @@ use wartui_proto::radio_link::update::Failure;
 use super::bridge::Args;
 use super::{Firmware, RELEASE_TAG, Source, app, espflash_present, obtain, read, source};
 use crate::config::Link;
+use crate::gps_bench::WRITE_REFUSED;
+use crate::pick::{self, NOTHING_UPDATED};
 
 /// The device's app-only image, which `update-device` sends it over its link. A board that is
 /// set up takes the merged one, [`P4_BRIDGE`], by wire.
@@ -100,8 +116,17 @@ impl Target {
     }
 }
 
-/// Update the P4 bridge `target` names, over its link.
-pub(super) async fn run(args: &Args, target: Target) -> Result<()> {
+/// How a run that did not fail ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Ran {
+    /// The device runs the image, updated or already on it.
+    Current,
+    /// Nothing was sent: a dry run, or the operator declined.
+    Untouched,
+}
+
+/// Update the P4 bridge `target` names, over its link, once the operator agrees or `--yes` has.
+pub(super) async fn run(args: &Args, target: Target) -> Result<Ran> {
     let label = target.label();
     let source =
         source(&P4_BRIDGE_APP, args.image.as_deref(), args.firmware_dir.as_deref(), RELEASE_TAG);
@@ -115,21 +140,60 @@ pub(super) async fn run(args: &Args, target: Target) -> Result<()> {
             Target::Usb { .. } => println!("{label:<6} would update over its link"),
             Target::Bluetooth { .. } => println!("{label:<6} would update over Bluetooth"),
         }
-        return Ok(());
+        return Ok(Ran::Untouched);
     }
+    // On a thread of its own: a list the operator chose from leaves ctrl-c handled, and a build
+    // that blocked this task would not see one.
+    let image = tokio::task::spawn_blocking(move || image_from(&source));
+    let image = crate::interruptible(async { image.await.context("finding the image")? }).await?;
+    let (link, over, core, label) = crate::interruptible(open(target, label)).await?;
+    let found =
+        before_update(&label, &core, &image.digest(), args.force).map_err(anyhow::Error::msg)?;
+    let same = core.image == Some(image.digest());
+    if same && !args.force {
+        println!("{label:<6} {ALREADY_CURRENT}");
+        return Ok(Ran::Current);
+    }
+    if let Some(found) = found {
+        println!("{label:<6} {found}");
+    }
+    let link = if args.yes {
+        link
+    } else {
+        let question = question(&label, core.version, image.version(), same);
+        let asked = pick::confirmed(link, &label, pick::confirm(question));
+        let Some(link) = crate::interruptible(asked).await? else {
+            println!("{NOTHING_UPDATED}");
+            return Ok(Ran::Untouched);
+        };
+        link
+    };
+    update_over_link(link, over, &core, &label, &image, args.force).await?;
+    Ok(Ran::Current)
+}
+
+/// What a device already on the image is said to do, without `--force`.
+const ALREADY_CURRENT: &str = "already runs this image (use --force to send it again)";
+
+/// Build, download or read the device's image from `source`, and check it.
+fn image_from(source: &Source) -> Result<BridgeImage> {
     if matches!(source, Source::Build(_)) {
         // It saves the built ELF as an image.
         espflash_present()?;
     }
-    let path = obtain(&P4_BRIDGE_APP, &source)?;
-    let image = app::checked(&path, BridgeImage::parse(read(&path)?))?;
-    let (link, over, core, label) = crate::interruptible(open(target, label)).await?;
-    if let Some(found) =
-        before_update(&label, &core, &image.digest()).map_err(anyhow::Error::msg)?
-    {
-        println!("{label:<6} {found}");
+    let path = obtain(&P4_BRIDGE_APP, source)?;
+    app::checked(&path, BridgeImage::parse(read(&path)?))
+}
+
+/// The question put to the operator before the device `label`, on `from`, is sent an image of
+/// `to`: the `same` one it runs, which `--force` sends again, or another. Another that shares its
+/// version is another build of it.
+fn question(label: &str, from: Version, to: Version, same: bool) -> String {
+    if same {
+        return format!("Update device {label} again, to the {to} image it already runs? [y/N] ");
     }
-    update_over_link(link, over, &core, &label, &image).await
+    let to = if from == to { format!("another build of {to}") } else { to.to_string() };
+    format!("Update device {label} from {from} to {to}? [y/N] ")
 }
 
 /// What to say before updating the bridge `label`, whose `Ready` carried `core`, to the image
@@ -137,17 +201,18 @@ pub(super) async fn run(args: &Args, target: Target) -> Result<()> {
 /// for its frozen core.
 ///
 /// # Errors
-/// That incompatible bridge already runs this image: sending it again changes nothing, and the
-/// remedy is a wartui that reads it, or another image.
+/// Without `force`, that incompatible bridge already runs this image: sending it again leaves it
+/// as unreadable as it is, and the remedy is a wartui that reads it, or another image.
 fn before_update(
     label: &str,
     core: &BridgeCore,
     digest: &[u8; DIGEST_LEN],
+    force: bool,
 ) -> Result<Option<String>, String> {
     if core.compatible() {
         return Ok(None);
     }
-    if core.image == Some(*digest) {
+    if core.image == Some(*digest) && !force {
         return Err(format!(
             "{label} already runs this image: device firmware {}, {}, which this wartui only \
              updates or resets. Use a wartui built from the tree the image came from, or send a \
@@ -170,9 +235,14 @@ fn against(core: &BridgeCore) -> String {
     }
 }
 
-/// What this command says of a bridge it reads only for its frozen core, before it updates it.
+/// What this command says of a bridge it reads only for its frozen core, before it asks to update
+/// it.
 fn found_text(core: &BridgeCore) -> String {
-    format!("runs other firmware, device firmware {}, {}; updating it", core.version, against(core))
+    format!(
+        "runs other firmware, device firmware {}, {}, which this wartui only updates or resets",
+        core.version,
+        against(core)
+    )
 }
 
 /// Open the link to the bridge `target` names and wait for its `Ready`: the link, which it is,
@@ -195,13 +265,15 @@ async fn open(target: Target, label: String) -> Result<(LinkHandle, Link, Bridge
 }
 
 /// Send `image` to the bridge whose `Ready` carried `core` on `link`, over `over`, to the
-/// outcome. The first ctrl-c is the update's stop, and a second exits.
+/// outcome; `force` sends one it already runs. The first ctrl-c is the update's stop, and a
+/// second exits.
 async fn update_over_link(
     mut link: LinkHandle,
     over: Link,
     core: &BridgeCore,
     label: &str,
     image: &BridgeImage,
+    force: bool,
 ) -> Result<()> {
     let progress = Mutex::new(ProgressLine::new(label.to_owned()));
     let line = || progress.lock().unwrap_or_else(PoisonError::into_inner);
@@ -210,7 +282,7 @@ async fn update_over_link(
         let _ = stopped.await;
     };
     let updated =
-        bridge::update(&mut link, over, core.image, image, stop, |said| line().take(said));
+        bridge::update(&mut link, over, core.image, image, force, stop, |said| line().take(said));
     tokio::pin!(updated);
     let mut stopping = Some(stopping);
     let updated = loop {
@@ -228,7 +300,7 @@ async fn update_over_link(
     };
     match updated {
         Ok(Updated::AlreadyCurrent) => {
-            println!("{label:<6} already runs this image");
+            println!("{label:<6} {ALREADY_CURRENT}");
             Ok(())
         }
         Ok(Updated::Installed) => Ok(()),
@@ -421,6 +493,25 @@ fn failure_text(failure: Failure, image_known: bool) -> String {
     }
 }
 
+/// What starts a P4 log line that says the boot before ended in a panic, and goes on with it
+/// (`firmware/p4-bridge/src/sd_log.rs`).
+const PANICKED: [&str; 2] = ["last boot panicked: ", "last boot panicked, cont.: "];
+
+/// A line the device sent during its update, as the operator reads it, or `None` for one that has
+/// nothing to do with the update (the module's `//!`).
+fn shown(line: &Line) -> Option<String> {
+    match line {
+        Line::Fault(text) => {
+            let gps = [NO_GPS_RECEIVER, GPS_BUS_REFUSED, WRITE_REFUSED].contains(&text.as_str());
+            (!gps).then(|| format!("fault  {text}"))
+        }
+        Line::Radio(text) => Some(format!("Info  {text}")),
+        Line::Log(text) => {
+            PANICKED.iter().any(|start| text.starts_with(start)).then(|| format!("Info  {text}"))
+        }
+    }
+}
+
 /// The update's progress, redrawn in place on a terminal and a line per tenth otherwise, and
 /// the bridge's lines between.
 struct ProgressLine {
@@ -502,8 +593,11 @@ impl ProgressLine {
             Progress::RadioStillUpdating => {
                 self.say("the radio's update is still running; `wartui status` shows its end");
             }
-            Progress::Line(Line::Fault(text)) => self.say(&format!("fault  {text}")),
-            Progress::Line(Line::Log(text)) => self.say(&format!("Info  {text}")),
+            Progress::Line(line) => {
+                if let Some(text) = shown(&line) {
+                    self.say(&text);
+                }
+            }
         }
     }
 }
@@ -571,6 +665,8 @@ mod tests {
             image: Some(path.clone()),
             firmware_dir: None,
             dry_run: true,
+            yes: false,
+            force: false,
             first_flash: false,
             loader: None,
         };
@@ -582,6 +678,43 @@ mod tests {
             path.display()
         );
         assert_eq!(format!("{refused:?}"), expected);
+    }
+
+    #[test]
+    fn flash_p4_names_both_versions_when_asking() {
+        let (from, to) = (Version::new(3, 1, 0), Version::new(3, 2, 0));
+        assert_eq!(
+            question("44:C0", from, to, false),
+            "Update device 44:C0 from 3.1.0 to 3.2.0? [y/N] "
+        );
+        assert_eq!(
+            question("44:C0", to, to, false),
+            "Update device 44:C0 from 3.2.0 to another build of 3.2.0? [y/N] "
+        );
+        assert_eq!(
+            question("44:C0", to, to, true),
+            "Update device 44:C0 again, to the 3.2.0 image it already runs? [y/N] "
+        );
+    }
+
+    #[test]
+    fn flash_p4_shows_only_lines_about_the_update_when_device_says_others() {
+        let fault = |text: &str| shown(&Line::Fault(text.to_owned()));
+        let log = |text: &str| shown(&Line::Log(text.to_owned()));
+        for gps in [NO_GPS_RECEIVER, GPS_BUS_REFUSED, WRITE_REFUSED] {
+            assert_eq!(fault(gps), None, "{gps}");
+        }
+        assert_eq!(
+            fault("the radio coprocessor is not answering").as_deref(),
+            Some("fault  the radio coprocessor is not answering")
+        );
+        assert_eq!(log("N3 (A1:B0) runs 0.1.1"), None);
+        assert_eq!(log("the node said: last boot panicked: x"), None, "a node's");
+        for panic in ["last boot panicked: at main.rs", "last boot panicked, cont.: :12"] {
+            assert_eq!(log(panic), Some(format!("Info  {panic}")));
+        }
+        let radio = "updating the radio to the bundled image (40%)";
+        assert_eq!(shown(&Line::Radio(radio.to_owned())), Some(format!("Info  {radio}")));
     }
 
     #[test]
@@ -648,7 +781,7 @@ mod tests {
                 standing,
             };
             lines.push(found_text(&core));
-            lines.push(before_update("44:C0", &core, &digest).expect_err("already runs it"));
+            lines.push(before_update("44:C0", &core, &digest, false).expect_err("already runs it"));
         }
         for state in [
             UpdateState::Idle,
@@ -728,7 +861,7 @@ mod tests {
             uptime_ms: 400,
             standing: Standing::of(version, BRIDGE_VERSION, false),
         };
-        let refused = before_update("44:C0", &core, &digest).expect_err("a failure");
+        let refused = before_update("44:C0", &core, &digest, false).expect_err("a failure");
         assert_eq!(
             refused,
             format!(
@@ -739,19 +872,23 @@ mod tests {
         );
 
         // Another image is sent, and a readable bridge is said nothing of.
-        let other = before_update("44:C0", &core, &[0x22; DIGEST_LEN]).expect("sent");
+        let other = before_update("44:C0", &core, &[0x22; DIGEST_LEN], false).expect("sent");
         assert_eq!(
             other.as_deref(),
             Some(
                 format!(
                     "runs other firmware, device firmware {version}, newer than wartui \
-                     {BRIDGE_VERSION}; updating it"
+                     {BRIDGE_VERSION}, which this wartui only updates or resets"
                 )
                 .as_str()
             )
         );
+        // `--force` sends the same image, saying what it found as for another.
+        assert_eq!(before_update("44:C0", &core, &digest, true), Ok(other));
         let readable = BridgeCore { version: BRIDGE_VERSION, standing: Standing::Same, ..core };
-        assert_eq!(before_update("44:C0", &readable, &digest), Ok(None));
+        for force in [false, true] {
+            assert_eq!(before_update("44:C0", &readable, &digest, force), Ok(None));
+        }
     }
 
     #[test]

@@ -34,7 +34,7 @@ const RESUME_WITHIN: Duration = Duration::from_secs(5);
 /// A UBX frame's bytes around its payload: sync, class, id, length and checksum.
 const UBX_OVERHEAD: usize = 8;
 /// The P4's error when the receiver refuses a write (`firmware/p4-bridge/src/gps.rs`).
-const WRITE_REFUSED: &str = "the GPS receiver refused a write";
+pub(crate) const WRITE_REFUSED: &str = "the GPS receiver refused a write";
 
 #[derive(ClapArgs)]
 pub struct Args {
