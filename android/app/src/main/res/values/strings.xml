@@ -41,7 +41,7 @@
     <string name="permission_no_thanks">no thanks</string>
 
     <!-- Why Wartui asks for location, shown before Android's dialog. -->
-    <string name="location_why">This app requires <b>Precise</b> location permission in order to both scan for Bluetooth devices, and record location data during a wardrive. Choosing the Approximate option is not enough.</string>
+    <string name="location_why">This app requires <b>Precise</b> location permission in order to scan for Bluetooth devices, hear cell towers, and record location data during a wardrive. Choosing the Approximate option is not enough.</string>
 
     <!-- Why Wartui asks for Bluetooth, shown before Android's dialog. -->
     <string name="bluetooth_why">With Bluetooth enabled, the app finds the Wartui device and links to it over Bluetooth, and can record the Bluetooth devices the phone hears during a wardrive. Android asks about this as Nearby devices. You may connect to the device over USB without it.</string>
