@@ -12,6 +12,10 @@ none of 76.**
 **Node 0.8.7 does this once, 10 s after its own boot, without the step that starts a transmit
 tone.** [That bench](#calibrating-once-after-every-boot) is the second half of this record.
 
+**Three drives on 0.8.7 showed no gain** over [one earlier drive](#three-drives-on-node-087): 2 of
+36 pairs read deaf on each. Of four power-cycles, three left the node deaf again, one of them
+marginally, and the fourth was not judged.
+
 ## The bench
 
 - One 14-node device (`9D:6C`) in one room on one day, with throwaway builds of P4 3.1.3 and node
@@ -42,7 +46,8 @@ pairs deaf after two starts together, and 1 and 3 after two alone.
 | Together | 1,020 of 1,976 (52%) | 140 of 182 |
 
 A drive shows a deaf pair because each node holds a few channels. Swept across 12, a deaf node is
-deaf on most of them.
+deaf on most of them. The [drives on 0.8.7](#three-drives-on-node-087) had another kind: nodes deaf
+on one or two channels and healthy on the rest they held.
 
 ## Calibrating again cures it
 
@@ -199,13 +204,97 @@ As shipped, on P4 3.1.3, all 14 nodes took 0.8.7 over the bus and confirmed it. 
 [bench check](../firmware/node/README.md#bench-check), the node holding Bluetooth reported
 advertisers, the other 13 reported networks on both bands, and no node turned its radio off.
 
+## Three drives on node 0.8.7
+
+For [#888](https://github.com/wowy/wartui/issues/888), 2026-12-25: three drives of 24, 34 and 67
+minutes on the same device (`9D:6C`), P4 3.1.3, every node on 0.8.7. A phone ran the captures and
+fed its own Wi-Fi sightings in beside the nodes'. The first two scanned Wi-Fi alone. In the third,
+N14 scanned Bluetooth, so the nodes held other channels.
+
+**The count of deaf pairs did not change.** Each drive had 2 of 36, as the 12-17 drive did on 0.8.3.
+That is one earlier drive, so it shows no gain rather than proving there is none.
+
+Two rules are used below:
+
+- **The count here** takes a pair's weakest frame over a whole power-on of 1,000 dwells or more. The
+  pair is deaf if that is -85 dBm or stronger (-91 on 2.4 GHz) in any power-on of the drive.
+- **The run's verdict** is the first one, at 1,000 or 2,000 dwells, and it stands. A pair judged
+  deaf can still hear a weaker frame later.
+
+| Drive | Pairs that read deaf |
+| --- | --- |
+| 12-17, node 0.8.3 | N10 (`4C:24`) on 48, N12 (`58:18`) on 64 |
+| 12-25, 24 min | the same two |
+| 12-25, 34 min | the same two |
+| 12-25, 67 min | N11 (`FD:10`) on 52 and 64 |
+
+Each deaf node heard its other channels normally, down to -90 to -97 dBm. The bench above cured
+whole nodes, deaf on 5 or more channels. Its pairs still read 8 to 12% deaf with or without the
+calibration, so a single deaf pair is not what it showed a cure for.
+
+### Most of the pairs are really deaf
+
+The phone gives a second opinion: of the networks it heard at -85 dBm or below on a channel, how
+many did the node on that channel hear? Nodes read about 10 dB stronger than the phone here, so a
+healthy node should hear nearly all of them.
+
+| Pair | Heard | A healthy pair to compare | Heard |
+| --- | --- | --- | --- |
+| N12 on 64, 34 min | 4 of 12 | N12 on 52, same drive | 37 of 39 |
+| N11 on 64, 67 min | 9 of 17 | N12 on 56 and N13 on 60, same drive | 17 of 17 |
+| N11 on 52, 67 min | 25 of 33 | N12 on 52, the other two drives | 51 of 53 |
+| N10 on 48, 24 and 34 min | 93 of 106 | N1 on 48, 67 min | 158 of 179 |
+
+- **64 and 52 are clear.** Chance gives a gap that wide less than 1 time in 100.
+- **N12 on 64 in the 24-minute drive is undecided.** The phone heard only 5 networks there, none at
+  -85 dBm or below, and the node heard all 5. Nearly all its 4,014 frames came in the first 6
+  minutes, from 6 networks, with the device parked or barely moving.
+- **N10 on 48 is milder.** The phone cannot tell it from N1 there. But only 2 to 5% of its networks
+  were at -82 dBm or below, against 23% for N1. It heard 1.4 to 1.6 networks for each one the phone
+  did, where its neighbors on 36, 40 and 44 heard 2.1 to 3.3. N1 heard 1.7, against 1.5 to 2.3.
+- **N10 also reads about 5 dB too strong on 48**, for strong networks as well as weak: 16 dB over
+  the phone, against 9 to 13 for the healthy nodes on 36 to 48, and 10 for itself on 153. So its
+  weakest frame of -83 overstates how deaf it is.
+- **The channels are not at fault everywhere.** On another device, healthy nodes reached -93 to -96
+  dBm on 48, 52 and 64 (12-18).
+
+### Counting only while moving did not cause them
+
+Replayed over the `listen` rows, the rule that counts dwells only while the device moves gives all
+nine stored verdicts, to the record. The rule before it, on every dwell, gives those nine and three
+more, all in the 24-minute drive, 20% of whose records arrived while it was not moving:
+
+- N10 on 9 and N7 on 5, both at -91 dBm. Both were healthy: they later heard down to -96 and -100.
+- N12 on 64, which is undecided, as above. It had too few frames while moving to be judged.
+
+### No power-cycle showed a cure
+
+| Cycled | Deaf on | After it |
+| --- | --- | --- |
+| N10, 24 min | 48 | deaf again |
+| N10, 34 min | 48 | deaf again at -84 dBm, marginally: it reached -86 21 minutes later |
+| N12, 34 min | 64 | not judged in the 12 minutes left; weakest still -82 dBm |
+| N11, 67 min | 52, 64 | deaf again on both |
+
+Each cost the node its share for up to 9 s, and 11 or 12 nodes were dealt new shares twice within 3
+s. The fleet's sighting rate moves more than that from one minute to the next.
+
+### What is not known
+
+- **Board, slot or channel.** `4C:24` was deaf on 48 in every capture where it held 48, back to
+  12-03, but always as the same slot where a slot was recorded. `58:18` heard 64 well on 12-03, so
+  that one is not a lasting fault of the board. No node on this device has heard 64 well since.
+- **Whether each calibration ran.** The node logs it to its own console, and nothing in a capture
+  shows it.
+- **Fewer than 500 ms between nodes.** These drives all used 500.
+
 ## Not measured
 
 - Whether the transmit tone of the calibration at boot reaches the antenna, or the one without the
   I/Q step puts anything there.
 - An update running as the calibration comes due. The node then skips it, so that a cancelled update
   does not have every node calibrate at once.
-- Any other device or room, a drive, or a cold car.
+- Any other device or room, or a cold car.
 - A rule that finds a bad table without knowing the node's healthy one.
 - Why nodes that calibrate at the same moment disturb each other: by radio, or through their shared
   supply. They do it without the transmit tone too.
