@@ -656,6 +656,7 @@ wartui update-device --link bluetooth --device 44:C0
 | `--firmware-dir DIR`    | the checkout's  | Build the image from the device firmware here                                |
 | `--dry-run`             | off             | Report the board, a setup and the sources; write nothing. Resets a silent P4 |
 | `--yes`, `-y`           | off             | Update without asking. Does not agree to set up a blank P4                   |
+| `--force`               | off             | Also send an image the device already runs. Still asks, unless `--yes`       |
 | `--first-flash`         | off             | Set up a blank P4 without asking; see "Setting up a main board"              |
 | `--loader BIN`          | —               | The merged P4 C6 loader for a blank P4; a rehearsal one stops after the C6   |
 
@@ -713,7 +714,8 @@ Update device 44:C0 from 3.1.0 to 3.2.0? [y/N]
 
 An image of the version the device runs, but not the same one, reads
 `from 3.2.0 to another build of 3.2.0`. A device already on this very image is left alone with no
-question. `--yes` updates without asking; without a terminal the run is refused unless `--yes` or
+question, unless `--force` sends it again: `Update device 44:C0 again, to the 3.2.0 image it already
+runs?`. `--yes` updates without asking; without a terminal the run is refused unless `--yes` or
 `--dry-run` is given. `--first-flash` agrees to a setup alone, so with it and no terminal a blank
 board is set up and a device that answers is refused.
 
@@ -739,7 +741,8 @@ it is still on trial, and the run reads the outcome from them. A fault the devic
 announcement is printed once. Its GPS receiver's faults and its other log lines are not printed,
 since they say nothing of the update; `--log-file` keeps them. When the new image carries a new C6
 image, the P4 then updates its C6, and the run prints that progress for up to 30 s. A P4 already
-running the image is left alone.
+running the image is left alone, unless `--force`. A forced run cannot tell a rollback from an
+install, since both leave the P4 on the same image.
 
 **A device on another major, or another build of this one, is updated all the same.** Every other
 command refuses it ("Another major or build" below), and `update-device` is the fix: its update
@@ -749,7 +752,7 @@ then asks and updates as above. An image that brings the device onto another maj
 same way; the C6's progress is not printed for it, since this build does not read that device's
 lines. When the device already runs the image being sent, the run fails instead, with `already runs
 this image`: sending it again changes nothing, and the remedy is a wartui built from the tree the
-image came from, or another image.
+image came from, or another image. `--force` sends it all the same.
 
 A ctrl-c before the image is sent ends the run with nothing updated. One while it is sent stops the
 run: it ends the update on the P4, which keeps its image, prints `stopped before the install; …
@@ -757,16 +760,16 @@ keeps its image`, and exits 130, as an interrupted command does. Once `installin
 run goes on to the outcome, since only a host confirms the new image; a second ctrl-c exits at once.
 The board prints, by its last two octets:
 
-| Line                                               | Meaning                                                  |
-|----------------------------------------------------|----------------------------------------------------------|
-| `n%  sending`                                      | The image is on its way                                  |
-| `installing; waiting for the device to come back`  | The P4 holds the whole image and is rebooting into it    |
-| `installed and confirmed`                          | The P4 came back on the new image and confirmed it       |
-| `fault  …`                                         | A fault the device sent, other than its GPS receiver's   |
-| `Info  …`                                          | Its C6's update progress, or `last boot panicked: …`     |
-| `already runs this image`                          | Nothing was sent                                         |
-| `stopping; ending the device's update session`     | A ctrl-c while sending; the run ends                     |
-| `installing, so the update runs to its outcome; …` | A ctrl-c after the install; a second one exits           |
+| Line                                                     | Meaning                                                |
+|----------------------------------------------------------|--------------------------------------------------------|
+| `n%  sending`                                            | The image is on its way                                |
+| `installing; waiting for the device to come back`        | The P4 holds the whole image and is rebooting into it  |
+| `installed and confirmed`                                | The P4 came back on the new image and confirmed it     |
+| `fault  …`                                               | A fault the device sent, other than its GPS receiver's |
+| `Info  …`                                                | Its C6's update progress, or `last boot panicked: …`   |
+| `already runs this image (use --force to send it again)` | Nothing was sent                                       |
+| `stopping; ending the device's update session`           | A ctrl-c while sending; the run ends                   |
+| `installing, so the update runs to its outcome; …`       | A ctrl-c after the install; a second one exits         |
 
 The P4 stops its scan as it takes the image, over either link. A run that fails leaves the scan
 stopped: `wartui run` or `wartui scan start` starts it again.

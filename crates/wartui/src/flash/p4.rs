@@ -11,9 +11,9 @@
 //! already asked, and the reboot leaves the CH343 where it is.
 //!
 //! **The update is asked about last**, once the image is had and the device has answered: the
-//! question names the version it runs and the one it would run, and a device already on the image
-//! is told so and not asked about. The link is read while the question waits
-//! (`crate::pick::confirmed`).
+//! question names the version it runs and the one it would run. A device already on the image is
+//! told so and not asked about, unless `--force` sends it again, and then the question says it is
+//! the same image. The link is read while the question waits (`crate::pick::confirmed`).
 //!
 //! **A ctrl-c ends the command until the image is sent**: while it is built or downloaded, on a
 //! thread of its own, while the link opens and while the question waits. One while the image is
@@ -147,8 +147,10 @@ pub(super) async fn run(args: &Args, target: Target) -> Result<Ran> {
     let image = tokio::task::spawn_blocking(move || image_from(&source));
     let image = crate::interruptible(async { image.await.context("finding the image")? }).await?;
     let (link, over, core, label) = crate::interruptible(open(target, label)).await?;
-    let found = before_update(&label, &core, &image.digest()).map_err(anyhow::Error::msg)?;
-    if core.image == Some(image.digest()) {
+    let found =
+        before_update(&label, &core, &image.digest(), args.force).map_err(anyhow::Error::msg)?;
+    let same = core.image == Some(image.digest());
+    if same && !args.force {
         println!("{label:<6} {ALREADY_CURRENT}");
         return Ok(Ran::Current);
     }
@@ -158,7 +160,7 @@ pub(super) async fn run(args: &Args, target: Target) -> Result<Ran> {
     let link = if args.yes {
         link
     } else {
-        let question = question(&label, core.version, image.version());
+        let question = question(&label, core.version, image.version(), same);
         let asked = pick::confirmed(link, &label, pick::confirm(question));
         let Some(link) = crate::interruptible(asked).await? else {
             println!("{NOTHING_UPDATED}");
@@ -166,12 +168,12 @@ pub(super) async fn run(args: &Args, target: Target) -> Result<Ran> {
         };
         link
     };
-    update_over_link(link, over, &core, &label, &image).await?;
+    update_over_link(link, over, &core, &label, &image, args.force).await?;
     Ok(Ran::Current)
 }
 
-/// What a device already on the image is said to do.
-const ALREADY_CURRENT: &str = "already runs this image";
+/// What a device already on the image is said to do, without `--force`.
+const ALREADY_CURRENT: &str = "already runs this image (use --force to send it again)";
 
 /// Build, download or read the device's image from `source`, and check it.
 fn image_from(source: &Source) -> Result<BridgeImage> {
@@ -184,8 +186,12 @@ fn image_from(source: &Source) -> Result<BridgeImage> {
 }
 
 /// The question put to the operator before the device `label`, on `from`, is sent an image of
-/// `to`. An image that shares its version is another build of it: the device's own is never sent.
-fn question(label: &str, from: Version, to: Version) -> String {
+/// `to`: the `same` one it runs, which `--force` sends again, or another. Another that shares its
+/// version is another build of it.
+fn question(label: &str, from: Version, to: Version, same: bool) -> String {
+    if same {
+        return format!("Update device {label} again, to the {to} image it already runs? [y/N] ");
+    }
     let to = if from == to { format!("another build of {to}") } else { to.to_string() };
     format!("Update device {label} from {from} to {to}? [y/N] ")
 }
@@ -195,17 +201,18 @@ fn question(label: &str, from: Version, to: Version) -> String {
 /// for its frozen core.
 ///
 /// # Errors
-/// That incompatible bridge already runs this image: sending it again changes nothing, and the
-/// remedy is a wartui that reads it, or another image.
+/// Without `force`, that incompatible bridge already runs this image: sending it again leaves it
+/// as unreadable as it is, and the remedy is a wartui that reads it, or another image.
 fn before_update(
     label: &str,
     core: &BridgeCore,
     digest: &[u8; DIGEST_LEN],
+    force: bool,
 ) -> Result<Option<String>, String> {
     if core.compatible() {
         return Ok(None);
     }
-    if core.image == Some(*digest) {
+    if core.image == Some(*digest) && !force {
         return Err(format!(
             "{label} already runs this image: device firmware {}, {}, which this wartui only \
              updates or resets. Use a wartui built from the tree the image came from, or send a \
@@ -258,13 +265,15 @@ async fn open(target: Target, label: String) -> Result<(LinkHandle, Link, Bridge
 }
 
 /// Send `image` to the bridge whose `Ready` carried `core` on `link`, over `over`, to the
-/// outcome. The first ctrl-c is the update's stop, and a second exits.
+/// outcome; `force` sends one it already runs. The first ctrl-c is the update's stop, and a
+/// second exits.
 async fn update_over_link(
     mut link: LinkHandle,
     over: Link,
     core: &BridgeCore,
     label: &str,
     image: &BridgeImage,
+    force: bool,
 ) -> Result<()> {
     let progress = Mutex::new(ProgressLine::new(label.to_owned()));
     let line = || progress.lock().unwrap_or_else(PoisonError::into_inner);
@@ -273,7 +282,7 @@ async fn update_over_link(
         let _ = stopped.await;
     };
     let updated =
-        bridge::update(&mut link, over, core.image, image, stop, |said| line().take(said));
+        bridge::update(&mut link, over, core.image, image, force, stop, |said| line().take(said));
     tokio::pin!(updated);
     let mut stopping = Some(stopping);
     let updated = loop {
@@ -657,6 +666,7 @@ mod tests {
             firmware_dir: None,
             dry_run: true,
             yes: false,
+            force: false,
             first_flash: false,
             loader: None,
         };
@@ -673,10 +683,17 @@ mod tests {
     #[test]
     fn flash_p4_names_both_versions_when_asking() {
         let (from, to) = (Version::new(3, 1, 0), Version::new(3, 2, 0));
-        assert_eq!(question("44:C0", from, to), "Update device 44:C0 from 3.1.0 to 3.2.0? [y/N] ");
         assert_eq!(
-            question("44:C0", to, to),
+            question("44:C0", from, to, false),
+            "Update device 44:C0 from 3.1.0 to 3.2.0? [y/N] "
+        );
+        assert_eq!(
+            question("44:C0", to, to, false),
             "Update device 44:C0 from 3.2.0 to another build of 3.2.0? [y/N] "
+        );
+        assert_eq!(
+            question("44:C0", to, to, true),
+            "Update device 44:C0 again, to the 3.2.0 image it already runs? [y/N] "
         );
     }
 
@@ -764,7 +781,7 @@ mod tests {
                 standing,
             };
             lines.push(found_text(&core));
-            lines.push(before_update("44:C0", &core, &digest).expect_err("already runs it"));
+            lines.push(before_update("44:C0", &core, &digest, false).expect_err("already runs it"));
         }
         for state in [
             UpdateState::Idle,
@@ -844,7 +861,7 @@ mod tests {
             uptime_ms: 400,
             standing: Standing::of(version, BRIDGE_VERSION, false),
         };
-        let refused = before_update("44:C0", &core, &digest).expect_err("a failure");
+        let refused = before_update("44:C0", &core, &digest, false).expect_err("a failure");
         assert_eq!(
             refused,
             format!(
@@ -855,7 +872,7 @@ mod tests {
         );
 
         // Another image is sent, and a readable bridge is said nothing of.
-        let other = before_update("44:C0", &core, &[0x22; DIGEST_LEN]).expect("sent");
+        let other = before_update("44:C0", &core, &[0x22; DIGEST_LEN], false).expect("sent");
         assert_eq!(
             other.as_deref(),
             Some(
@@ -866,8 +883,12 @@ mod tests {
                 .as_str()
             )
         );
+        // `--force` sends the same image, saying what it found as for another.
+        assert_eq!(before_update("44:C0", &core, &digest, true), Ok(other));
         let readable = BridgeCore { version: BRIDGE_VERSION, standing: Standing::Same, ..core };
-        assert_eq!(before_update("44:C0", &readable, &digest), Ok(None));
+        for force in [false, true] {
+            assert_eq!(before_update("44:C0", &readable, &digest, force), Ok(None));
+        }
     }
 
     #[test]

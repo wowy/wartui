@@ -91,6 +91,11 @@ pub struct Args {
     #[arg(long, short)]
     pub yes: bool,
 
+    /// Also send an image the device already runs. The update is still asked about: `--yes`
+    /// answers that.
+    #[arg(long)]
+    pub force: bool,
+
     /// Set up a P4 that does not answer without asking. A device that answers is not set up, and
     /// its update is still asked about.
     #[arg(long)]
@@ -320,6 +325,7 @@ mod tests {
             firmware_dir: None,
             dry_run: false,
             yes: false,
+            force: false,
             first_flash: false,
             loader: None,
         }

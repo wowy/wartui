@@ -1323,6 +1323,16 @@ mod tests {
     }
 
     #[test]
+    fn cli_parser_accepts_update_device_when_given_force() {
+        for given in [&["--force"][..], &[]] {
+            let cli = parse([&["wartui", "update-device"][..], given].concat()).unwrap();
+            let Some(Command::FlashBridge(args)) = cli.command else { panic!("not update-device") };
+            assert_eq!(args.force, !given.is_empty());
+            assert!(!args.yes, "the question is answered by --yes alone");
+        }
+    }
+
+    #[test]
     fn cli_parser_accepts_update_device_when_given_first_flash_and_loader() {
         let cli = parse([
             "wartui",

@@ -382,7 +382,8 @@ async fn device_step(
         let outcome = UpdateOutcome::said(TextLine::new(words::NODES_NOT_RUN, Tone::Warning));
         Box::new(outcome.with_device(Some(device)))
     };
-    let updated = match bridge::update(link, over, running, image, stopped(stop), say).await {
+    let updated = match bridge::update(link, over, running, image, false, stopped(stop), say).await
+    {
         Ok(updated) => updated,
         Err(error) => {
             tracing::warn!(%error, "the device's update failed");
