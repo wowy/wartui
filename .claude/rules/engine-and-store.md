@@ -119,9 +119,15 @@ the operator's. `territory::SCHEMA_VERSION` names its shape and moves with it.
   try, and the next goes ahead of it. An answer that it calibrated clears the node's tally. A
   refusal, a failed delivery, 5 s with no answer, a link change or a restart uses the try up, and a
   restart gives no second one: a node deaf after its try stays so and the view says so. The view
-  also names a node whose try has been owed for a minute, and the 12 s is never relaxed for it. A
-  node is judged only while the device moves, by live positions and the monotonic clock: parked, a
-  healthy node can hear no weak frame. Its weakest frame counts either way. →
+  also names a node whose try has been owed for a minute, and the 12 s is never relaxed for it. →
+  `crates/wartui-core/src/engine/deaf.rs` `//!`
+- **A channel is judged in windows, never over a node's whole life**, so a node that goes deaf
+  mid-run is caught and a channel's memory is fixed. One deaf window settles it, or
+  `DEAF_WINDOWS_AFTER_HEALTHY` in a row once a window has been healthy since the node's restart or
+  calibration. A deaf verdict stands for the rest of that life. A window fills only while the device
+  moves, by live positions and the monotonic clock: parked, a healthy node can hear no weak frame.
+  Its weakest frame counts either way. A window whose weakest frame is at or above `DEAF_CEILING`
+  heard only a near transmitter, and closes with no verdict. →
   `crates/wartui-core/src/engine/deaf.rs` `//!`, `crates/wartui-core/src/engine/motion.rs` `//!`
 - **A heartbeat read behind the bridge is history.** A host that falls behind a busy fleet drains
   the bridge's queue late; the bridge's clock stamps run ahead of the host's, and the gap is the

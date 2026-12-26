@@ -7022,7 +7022,7 @@ fn engine_leaves_pair_unjudged_when_dwells_are_one_short() {
     let clock = Clock::new();
     let mut engine = recovering(&clock);
 
-    let batch = engine.handle(listening(NODE, &[heard(48, 999, 500, -60)]), clock.at(2));
+    let batch = engine.handle(listening(NODE, &[heard(48, 999, 500, -80)]), clock.at(2));
 
     let node = node_at(&engine, NODE);
     assert_eq!(node.deaf.pair(48).expect("in the table").verdict, None);
@@ -7035,7 +7035,7 @@ fn engine_leaves_pair_unjudged_when_frames_are_one_short() {
     let clock = Clock::new();
     let mut engine = recovering(&clock);
 
-    let batch = engine.handle(listening(NODE, &[heard(48, 1_999, 49, -60)]), clock.at(2));
+    let batch = engine.handle(listening(NODE, &[heard(48, 1_999, 49, -80)]), clock.at(2));
 
     assert_eq!(node_at(&engine, NODE).deaf.pair(48).expect("in the table").verdict, None);
     assert!(asks(&batch).is_empty());
@@ -7082,7 +7082,7 @@ fn engine_leaves_quiet_pair_unjudged_when_frames_are_one_short_of_second_tier() 
     let clock = Clock::new();
     let mut engine = recovering(&clock);
 
-    let batch = engine.handle(listening(NODE, &[heard(48, 5_000, 4, -60)]), clock.at(2));
+    let batch = engine.handle(listening(NODE, &[heard(48, 5_000, 4, -80)]), clock.at(2));
 
     assert_eq!(node_at(&engine, NODE).deaf.pair(48).expect("in the table").verdict, None);
     assert!(asks(&batch).is_empty() && deaf_pairs(&batch).is_empty());
@@ -7159,7 +7159,7 @@ fn engine_leaves_quiet_channel_unjudged_when_it_hears_few_frames() {
     let mut engine = recovering(&clock);
     let silent = ListenChannel { frames: 0, weakest_rssi: None, ..heard(144, 3_000, 0, 0) };
 
-    let batch = engine.handle(listening(NODE, &[heard(120, 3_000, 4, -60), silent]), clock.at(2));
+    let batch = engine.handle(listening(NODE, &[heard(120, 3_000, 4, -80), silent]), clock.at(2));
 
     let node = node_at(&engine, NODE);
     for channel in [120, 144] {
@@ -7187,9 +7187,8 @@ fn engine_flags_deaf_pair_when_listens_add_up_to_the_guard() {
 }
 
 #[test]
-fn engine_keeps_first_verdict_when_a_weaker_frame_arrives_later() {
-    // The weakest frame only falls, so a healthy pair stays healthy; a deaf one is not cleared
-    // by a weak frame either, since its life's verdict is settled.
+fn engine_keeps_deaf_verdict_when_a_weaker_frame_arrives_later() {
+    // A pair settled deaf stays so for the node's life: a calibration or a restart clears it.
     let clock = Clock::new();
     let mut engine = recovering(&clock);
     engine.handle(listening(NODE, &[heard(48, 1_000, 50, -80)]), clock.at(2));
@@ -7197,6 +7196,103 @@ fn engine_keeps_first_verdict_when_a_weaker_frame_arrives_later() {
     engine.handle(listening(NODE, &[heard(48, 10, 5, -95)]), clock.at(7));
 
     assert_eq!(node_at(&engine, NODE).deaf_channels(), [48]);
+}
+
+/// [`recovering`] with [`NODE`] healthy on 48 in its first window, at 2 s, and then deaf there in
+/// one, at 7 s.
+fn deaf_once_after_healthy(clock: &Clock) -> FleetEngine {
+    let mut engine = recovering(clock);
+    let healthy = engine.handle(listening(NODE, &[heard(48, 1_000, 50, -95)]), clock.at(2));
+    let first = engine.handle(deaf_on(NODE, 48), clock.at(7));
+    for batch in [healthy, first] {
+        assert!(asks(&batch).is_empty() && deaf_pairs(&batch).is_empty(), "{batch:?}");
+    }
+    assert_eq!(deaf_try(&engine), DeafTry::None);
+    engine
+}
+
+#[test]
+fn engine_asks_for_one_calibration_when_node_goes_deaf_mid_run() {
+    let clock = Clock::new();
+    let mut engine = deaf_once_after_healthy(&clock);
+
+    let second = engine.handle(listening(NODE, &[heard(48, 1_200, 75, -82)]), clock.at(12));
+
+    assert_eq!(asks(&second), [slot_of(NODE)]);
+    let want = DeafPair {
+        rx_at_ms: clock.at(12).unix_ms,
+        slot: slot_of(NODE),
+        node_mac: NODE,
+        channel: 48,
+        dwells: 1_200,
+        frames: 75,
+        weakest_rssi: Some(-82),
+        tier: DeafTier::Frames,
+        action: DeafAction::Calibrate,
+    };
+    assert_eq!(deaf_pairs(&second), [want], "the settling window's counts");
+    let later = engine.handle(deaf_on(NODE, 48), clock.at(17));
+    assert!(asks(&later).is_empty() && deaf_pairs(&later).is_empty(), "settled once");
+}
+
+#[test]
+fn engine_settles_first_window_after_calibrating_when_node_had_been_healthy() {
+    // The calibration forgets that the pair was once healthy, so one deaf window is enough, and the
+    // node's one try is used.
+    let clock = Clock::new();
+    let mut engine = deaf_once_after_healthy(&clock);
+    engine.handle(deaf_on(NODE, 48), clock.at(12));
+    engine.handle(recalibrated(NODE, Recalibration::Calibrated), clock.at(13));
+    assert!(node_at(&engine, NODE).deaf_channels().is_empty());
+
+    let again = engine.handle(deaf_on(NODE, 48), clock.at(17));
+
+    assert_eq!(node_at(&engine, NODE).deaf_channels(), [48]);
+    let actions: Vec<_> = deaf_pairs(&again).iter().map(|pair| pair.action).collect();
+    assert_eq!(actions, [DeafAction::None]);
+    assert!(asks(&again).is_empty(), "one calibration a run");
+}
+
+#[test]
+fn engine_asks_no_second_time_when_calibrated_node_goes_deaf_mid_run() {
+    let clock = Clock::new();
+    let (mut engine, _) = asked(&clock);
+    engine.handle(recalibrated(NODE, Recalibration::Calibrated), clock.at(3));
+    engine.handle(listening(NODE, &[heard(48, 1_000, 50, -95)]), clock.at(7));
+    engine.handle(deaf_on(NODE, 48), clock.at(12));
+
+    let again = engine.handle(deaf_on(NODE, 48), clock.at(17));
+    let tick = engine.handle(Event::Tick, clock.at(30));
+
+    let actions: Vec<_> = deaf_pairs(&again).iter().map(|pair| pair.action).collect();
+    assert_eq!(actions, [DeafAction::None]);
+    assert!(asks(&again).is_empty() && asks(&tick).is_empty());
+    assert_eq!(deaf_try(&engine), DeafTry::Done);
+}
+
+#[test]
+fn engine_settles_nothing_when_device_parks_between_two_deaf_windows() {
+    let clock = Clock::new();
+    let feed = FixFeed::new(DEFAULT_MAX_AGE);
+    place(&feed, 0.0);
+    let mut engine = recovering_at(chain(vec![Tier::fixes(feed.clone())]), &clock);
+    place(&feed, 100.0);
+    engine.handle(listening(NODE, &[heard(48, 1_000, 50, -95)]), clock.at(2));
+    engine.handle(deaf_on(NODE, 48), clock.at(3));
+
+    // Back among the positions of the last minute.
+    place(&feed, 0.0);
+    for secs in [4, 9, 14] {
+        let parked = engine.handle(deaf_on(NODE, 48), clock.at(secs));
+        assert!(asks(&parked).is_empty() && deaf_pairs(&parked).is_empty(), "{parked:?}");
+    }
+    place(&feed, 100.0);
+    let moving = engine.handle(deaf_on(NODE, 48), clock.at(15));
+
+    assert_eq!(asks(&moving), [slot_of(NODE)]);
+    let counts: Vec<_> =
+        deaf_pairs(&moving).iter().map(|pair| (pair.dwells, pair.frames)).collect();
+    assert_eq!(counts, [(1_000, 50)], "the moving record's alone");
 }
 
 #[test]
@@ -7858,8 +7954,8 @@ fn engine_records_deaf_pair_with_its_counts_when_judged() {
 
 #[test]
 fn verdict_judges_nothing_when_channel_is_outside_the_scan_table() {
-    assert_eq!(verdict(14, DEAF_MIN_DWELLS, DEAF_MIN_FRAMES, Some(-60)), None);
-    assert_eq!(verdict(200, DEAF_MIN_DWELLS, DEAF_MIN_FRAMES, Some(-60)), None);
+    assert_eq!(verdict(14, DEAF_MIN_DWELLS, DEAF_MIN_FRAMES, Some(-80)), None);
+    assert_eq!(verdict(200, DEAF_MIN_DWELLS, DEAF_MIN_FRAMES, Some(-80)), None);
     assert_eq!(
         verdict(48, DEAF_MIN_DWELLS, DEAF_MIN_FRAMES, Some(DEAF_FLOOR_5GHZ)),
         Some(Verdict::Deaf)

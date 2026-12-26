@@ -9,15 +9,55 @@
 //! (`docs/deaf-calibration-findings.md`). A node still deaf after it is left to the operator, who
 //! can power-cycle it.
 //!
-//! **The verdict.** Each node keeps a tally per channel: dwells, frames and the weakest frame's
-//! RSSI. A pair is judged at the first of two tiers it reaches: [`DEAF_MIN_DWELLS`] and
+//! **The verdict.** Each node keeps a tally per channel, in windows: dwells, frames and the weakest
+//! frame's RSSI. A window closes at the first of two tiers it reaches: [`DEAF_MIN_DWELLS`] and
 //! [`DEAF_MIN_FRAMES`], or [`DEAF_QUIET_DWELLS`] and [`DEAF_QUIET_FRAMES`] for a quiet channel. At
 //! either it is deaf if its weakest frame is at or above [`DEAF_FLOOR_5GHZ`] on 5 GHz, or
-//! [`DEAF_FLOOR_2GHZ`] on 2.4 GHz, and healthy otherwise. The weakest frame only falls, so the
-//! first judgement settles the pair for the node's life. A restart ends that life and clears the
-//! tally, and so do a calibration, the bridge's answer that it power-cycled the node and another
-//! board in the slot. A re-deal keeps it: the node's power-on goes on. The record names the tier,
-//! so a review can weigh a quiet-channel verdict apart.
+//! [`DEAF_FLOOR_2GHZ`] on 2.4 GHz, and healthy otherwise. One whose weakest frame is at or above
+//! [`DEAF_CEILING`] closes with no verdict. The next record then opens another window from nothing.
+//! So a verdict is on what the node hears now, and a channel's memory is fixed however long the
+//! run. The record names the tier, so a review can weigh a quiet-channel verdict apart.
+//!
+//! **One deaf window settles a pair until a window has been healthy, and after that it takes
+//! [`DEAF_WINDOWS_AFTER_HEALTHY`] in a row.** A pair not yet heard to hear well is most likely deaf
+//! since the node started, and waiting for a second window would only lose networks. One that has
+//! heard well is probably still healthy, and one window can miss the weak frames by chance. A
+//! healthy window between two deaf ones starts the count again, and one with no verdict does not. A
+//! pair settled deaf stays so for the node's life, and is judged no more.
+//!
+//! A restart ends that life and clears the tally, and so do a calibration, the bridge's answer that
+//! it power-cycled the node and another board in the slot. The next window is then a first one
+//! again. A re-deal keeps the tally: the node's power-on goes on.
+//!
+//! **A node can go deaf mid-run**, with no restart. Replayed over eleven captures with `listen`
+//! rows:
+//!
+//! - On the 12-26 drive, N10 heard weak frames on 48 for about 2.4 minutes and then none for the
+//!   rest of the run. The rule settles it 13.5 minutes in.
+//! - On the 12-18 drive, N5 heard down to about −100 dBm on 3 and 9, then nothing under −86 from
+//!   about 20 minutes in. Its 48 and the other nodes' 2.4 GHz channels kept hearing weak frames.
+//!   The rule settles its 3 at 28.7 minutes.
+//! - Every pair whose first window is deaf is settled at that window.
+//! - One deaf window after a healthy one is not enough: it would judge N14's 165 deaf on the 12-26
+//!   drive, and that heard −93 dBm again a few minutes later.
+//! - Started mid-life at about 52,300 points on pairs whose first window is healthy, only N10's 48
+//!   and N5's 3 and 9 trip. A parked capture's 409 starts trip none.
+//! - Longer windows, of 100 frames, or of 1,500 or 2,000 dwells for the first tier, lose deaf pairs
+//!   that these tiers catch.
+//!
+//! That replay approximated the movement test from the observations' positions.
+//!
+//! **A window that hears only a near transmitter is not judged.** A phone hotspot or a dashcam in
+//! the car fills a window's frame count with nothing weak, which says nothing about how well the
+//! node hears. Such a window closes rather than staying open: left open, the first weaker frame
+//! would settle the pair on the transmitter's count. Over the same eleven captures, 670 pairs, all
+//! 46 settled pairs settle with a weakest frame of −77 to −91 dBm, so the ceiling is 17 dB above
+//! the strongest. It settles all 46 at the same moment as without it, and no other pair. With a
+//! made-up hotspot at −40 dBm and one frame a dwell added to the 624 pairs never settled, 21 are
+//! settled deaf without the ceiling and 6 with it. Those 6, on N12's 64 and N11's 64 and 52, heard
+//! nothing below −83 dBm in their whole life, so they are probably deaf, and the added frames only
+//! supplied the count. The limit: a transmitter in the car can still supply the count for a channel
+//! that hears a few networks, all above the floor.
 //!
 //! **Dwells and frames count only while the device moves** (`motion.rs`), 50 m or more within a
 //! minute, by more than one stray fix. A node's weakest frame says how well it hears only while
@@ -29,11 +69,11 @@
 //! not known to be a drive. The cost is that a really deaf node is left alone while the device is
 //! parked. That is rare, since each node calibrates again about 10 s after it boots.
 //!
-//! Replayed over seven captures, all 36 deaf pairs on three drives of 32 to 70 minutes are judged
-//! the same, later than on every dwell by a median of 85, 185 and 117 s, and 1,135 s at worst.
-//! Three more drives, of 31 to 85 minutes, stay at none, and a parked 12-minute capture goes from
-//! 17 to none. A drive counts as moving for 90 to 96% of its records. The 7.5-minute one, replayed
-//! under a plain 50 m in a minute, goes from 7 to none.
+//! Replayed over seven captures on first windows, all 36 deaf pairs on three drives of 32 to 70
+//! minutes are judged the same, later than on every dwell by a median of 85, 185 and 117 s, and
+//! 1,135 s at worst. Three more drives, of 31 to 85 minutes, stay at none, and a parked 12-minute
+//! capture goes from 17 to none. A drive counts as moving for 90 to 96% of its records. The
+//! 7.5-minute one, replayed under a plain 50 m in a minute, goes from 7 to none.
 //!
 //! **The tiers are measured**, on every dwell of a drive, moving or not, so the times here and
 //! below are before the wait for movement. Replayed over four drives' `listen` rows, starting the
@@ -48,9 +88,10 @@
 //! **The quiet tier catches deaf quiet channels.** The 9 pairs the first tier missed were one
 //! sparse node, N9, on its quiet channels in two power-ons: 5 to 49 frames over 2,500 to 4,100
 //! dwells, the weakest −79 to −83. The second tier catches all 9, about 34 minutes in on a node
-//! holding eight channels. It needs both numbers: at 1,500 dwells, an in-car transmitter's 6 to 9
-//! frames at −32 to −34 dBm judge a healthy pair deaf, and with 3 frames at 2,000 a healthy quiet
-//! pair's weakest sits 1 dB under the floor. With 5, the nearest healthy pair's sits 4 dB under.
+//! holding eight channels. It needs both numbers, measured without the ceiling: at 1,500 dwells, an
+//! in-car transmitter's 6 to 9 frames at −32 to −34 dBm judge a healthy pair deaf, and with 3 frames
+//! at 2,000 a healthy quiet pair's weakest sits 1 dB under the floor. With 5, the nearest healthy
+//! pair's sits 4 dB under.
 //!
 //! **Silence is not judged.** A pair with no frame has no weakest frame, so it is never deaf.
 //! Healthy busy 5 GHz pairs go 900 to 4,900 dwells with no frame while moving, the node's 2.4 GHz
@@ -76,10 +117,10 @@
 //! restart. A connect counts as every node's restart, since a restart during an outage shows only
 //! at the node's next heartbeat.
 //!
-//! **A node that calibrated is judged afresh.** Its tally goes, and a channel deaf again after it
-//! gets no second try: the view says so. Its next `Listen` can still hold a few seconds of dwells
-//! from before the calibration. That is harmless: a deaf node's weakest frame there is strong, and
-//! the tally keeps the minimum.
+//! **A node that calibrated is judged afresh.** Its tally goes, so its next window settles a
+//! channel still deaf at once. That channel gets no second try: the view says so. Its next `Listen`
+//! can still hold a few seconds of dwells from before the calibration. That is harmless: a deaf
+//! node's weakest frame there is strong, and the window keeps the minimum.
 //!
 //! **A request that comes to nothing uses the try up**: a node that refuses it or does not
 //! calibrate, a record the bridge could not deliver, no answer in [`ANSWER_WAIT`], a link change or
@@ -102,24 +143,34 @@ use super::{ActionBatch, FleetEngine, NodeState, Now};
 use crate::ota::Ids;
 use crate::record::{Calibration, CalibrationOutcome, DeafAction, DeafPair, PowerCycled, Record};
 
-/// The dwells a pair needs before it is judged.
+/// The dwells a window needs before it is judged.
 pub const DEAF_MIN_DWELLS: u32 = 1_000;
 
-/// The frames a pair needs before it is judged, so a quiet channel is not called deaf.
+/// The frames a window needs before it is judged, so a quiet channel is not called deaf.
 pub const DEAF_MIN_FRAMES: u64 = 50;
 
-/// The dwells a quiet pair, short of [`DEAF_MIN_FRAMES`], needs before it is judged.
+/// The dwells a quiet pair's window, short of [`DEAF_MIN_FRAMES`], needs before it is judged.
 pub const DEAF_QUIET_DWELLS: u32 = 2_000;
 
-/// The frames a quiet pair needs at [`DEAF_QUIET_DWELLS`], so a few strong frames from a
+/// The frames a quiet pair's window needs at [`DEAF_QUIET_DWELLS`], so a few strong frames from a
 /// transmitter in the car do not judge a quiet channel deaf.
 pub const DEAF_QUIET_FRAMES: u64 = 5;
 
-/// On 5 GHz, a pair whose weakest frame is at or above this, in dBm, is deaf.
+/// On 5 GHz, a window whose weakest frame is at or above this, in dBm, and below [`DEAF_CEILING`]
+/// is deaf.
 pub const DEAF_FLOOR_5GHZ: i8 = -85;
 
-/// On 2.4 GHz, a pair whose weakest frame is at or above this, in dBm, is deaf.
+/// On 2.4 GHz, a window whose weakest frame is at or above this, in dBm, and below [`DEAF_CEILING`]
+/// is deaf.
 pub const DEAF_FLOOR_2GHZ: i8 = -91;
+
+/// On either band, a window whose weakest frame is at or above this, in dBm, heard only a near
+/// transmitter, such as a phone in the car, and closes with no verdict.
+pub const DEAF_CEILING: i8 = -60;
+
+/// The deaf windows in a row that settle a pair deaf once a window in its life has been healthy.
+/// Before that, one does.
+pub const DEAF_WINDOWS_AFTER_HEALTHY: u8 = 2;
 
 /// What a pair's counts say.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,7 +181,7 @@ pub enum Verdict {
     Healthy,
 }
 
-/// Which tier's counts a pair reached when it was judged.
+/// Which tier's counts a window reached when it was judged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeafTier {
     /// [`DEAF_MIN_DWELLS`] and [`DEAF_MIN_FRAMES`].
@@ -163,8 +214,8 @@ pub fn tier(dwells: u32, frames: u64) -> Option<DeafTier> {
 }
 
 /// The verdict on `dwells` dwells and `frames` frames on `channel`, the weakest at `weakest_rssi`
-/// dBm. `None` while the pair reaches no [`tier`], and for a channel no node dwells on: one
-/// outside the scan table, or 14.
+/// dBm. `None` while they reach no [`tier`], when the weakest is at or above [`DEAF_CEILING`], and
+/// for a channel no node dwells on: one outside the scan table, or 14.
 #[must_use]
 pub fn verdict(channel: u8, dwells: u32, frames: u64, weakest_rssi: Option<i8>) -> Option<Verdict> {
     if tier(dwells, frames).is_none() || !dwelt_on(channel) {
@@ -174,7 +225,11 @@ pub fn verdict(channel: u8, dwells: u32, frames: u64, weakest_rssi: Option<i8>) 
         Band::Ghz5 => DEAF_FLOOR_5GHZ,
         Band::Ghz2_4 => DEAF_FLOOR_2GHZ,
     };
-    Some(if weakest_rssi? >= floor { Verdict::Deaf } else { Verdict::Healthy })
+    let weakest = weakest_rssi?;
+    if weakest >= DEAF_CEILING {
+        return None;
+    }
+    Some(if weakest >= floor { Verdict::Deaf } else { Verdict::Healthy })
 }
 
 /// Whether a node dwells on `channel`: in the scan table and not 14.
@@ -182,33 +237,50 @@ fn dwelt_on(channel: u8) -> bool {
     index_of(channel).is_some_and(|idx| idx != UNSUPPORTED_INDEX)
 }
 
-/// One channel's counts over a node's life. Its dwells and frames are those of the records that
-/// arrived while the device moved.
+/// One channel's counts in its latest window, and where it stands in the node's life.
+///
+/// `dwells`, `frames` and `weakest_rssi` are the open window's while `closed` is false. Once it has
+/// closed they are what it closed on, until the next record opens another. A pair settled deaf opens
+/// no more, so they stay those of the window that settled it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PairTally {
-    /// Dwells while moving, saturating.
+    /// The window's dwells while moving, saturating.
     pub dwells: u32,
-    /// Frames of any type while moving, saturating.
+    /// The window's frames of any type while moving, saturating.
     pub frames: u64,
-    /// The weakest frame's RSSI, in dBm, moving or not. `None` before a frame.
+    /// The window's weakest frame's RSSI, in dBm, moving or not. `None` before a frame.
     pub weakest_rssi: Option<i8>,
-    /// The first verdict, which stands for the life. `None` until the pair is judged.
+    /// Whether the window has reached a tier, and so ended, with a verdict or without one.
+    pub closed: bool,
+    /// Deaf windows in a row, up to the latest one judged. One closed with no verdict neither adds
+    /// to them nor starts them again.
+    pub deaf_windows: u8,
+    /// The pair's verdict in this life: `None` until a window is judged, `Healthy` from its first
+    /// healthy window, and `Deaf` once settled, which stands.
     pub verdict: Option<Verdict>,
 }
 
-/// A pair the latest record judged deaf: its channel, counts and tier.
+impl PairTally {
+    /// Open the next window: its counts start from nothing, and what the life has shown stays.
+    fn open_window(&mut self) {
+        *self = Self { deaf_windows: self.deaf_windows, verdict: self.verdict, ..Self::default() };
+    }
+}
+
+/// A pair the latest record settled deaf: its channel, and the counts and tier of the window that
+/// settled it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Judged {
     /// The channel number.
     pub channel: u8,
-    /// Its counts as judged: dwells and frames while moving, and the life's weakest frame.
+    /// Its counts as judged: the window's dwells and frames while moving, and its weakest frame.
     pub tally: PairTally,
-    /// The tier its counts reached.
+    /// The tier those counts reached.
     pub tier: DeafTier,
 }
 
-/// What a node heard on each channel in this life that counts toward a verdict, indexed like
-/// [`SCAN_CHANNELS`].
+/// What a node heard on each channel in its latest window, and each pair's verdict in this life,
+/// indexed like [`SCAN_CHANNELS`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeafTally {
     pairs: [PairTally; NUM_SCAN_CHANNELS as usize],
@@ -221,12 +293,18 @@ impl Default for DeafTally {
 }
 
 impl DeafTally {
-    /// Add one channel's record, which arrived with the device `moving` or not. `Some` when it
-    /// settles the pair deaf. One that arrived while it was not adds its weakest frame alone, and
-    /// settles nothing.
+    /// Add one channel's record, which arrived with the device `moving` or not. `Some` exactly when
+    /// it settles the pair deaf. One that arrived while the device was not moving adds its weakest
+    /// frame alone, and closes no window. A pair already settled deaf takes no more.
     pub fn add(&mut self, record: &ListenChannel, moving: bool) -> Option<Judged> {
         let idx = index_of(record.channel).filter(|idx| *idx != UNSUPPORTED_INDEX)?;
         let pair = &mut self.pairs[usize::from(idx)];
+        if pair.verdict == Some(Verdict::Deaf) {
+            return None;
+        }
+        if pair.closed {
+            pair.open_window();
+        }
         pair.weakest_rssi = match (pair.weakest_rssi, record.weakest_rssi) {
             (Some(held), Some(new)) => Some(held.min(new)),
             (held, new) => held.or(new),
@@ -236,14 +314,23 @@ impl DeafTally {
         }
         pair.dwells = pair.dwells.saturating_add(u32::from(record.dwells));
         pair.frames = pair.frames.saturating_add(u64::from(record.frames));
-        if pair.verdict.is_some() {
-            return None;
-        }
-        pair.verdict = verdict(record.channel, pair.dwells, pair.frames, pair.weakest_rssi);
-        if pair.verdict != Some(Verdict::Deaf) {
-            return None;
-        }
         let tier = tier(pair.dwells, pair.frames)?;
+        // Before the verdict, since a window with none closes too: left open, the first weaker frame
+        // would settle the pair on a near transmitter's count.
+        pair.closed = true;
+        let window = verdict(record.channel, pair.dwells, pair.frames, pair.weakest_rssi)?;
+        if window == Verdict::Healthy {
+            pair.deaf_windows = 0;
+            pair.verdict = Some(Verdict::Healthy);
+            return None;
+        }
+        pair.deaf_windows += 1;
+        // A pair with a verdict here has been healthy, since a deaf one returned above.
+        let settles = if pair.verdict.is_some() { DEAF_WINDOWS_AFTER_HEALTHY } else { 1 };
+        if pair.deaf_windows < settles {
+            return None;
+        }
+        pair.verdict = Some(Verdict::Deaf);
         Some(Judged { channel: record.channel, tally: *pair, tier })
     }
 
@@ -258,7 +345,7 @@ impl DeafTally {
             .collect()
     }
 
-    /// `channel`'s counts, `None` for a channel outside the scan table.
+    /// `channel`'s latest window and verdict, `None` for a channel outside the scan table.
     #[must_use]
     pub fn pair(&self, channel: u8) -> Option<&PairTally> {
         self.pairs.get(usize::from(index_of(channel)?))
@@ -558,8 +645,8 @@ impl FleetEngine {
     }
 
     /// The bridge's answer to the operator's power-cycle of `slot`, recorded. A node switched off
-    /// and on starts a new life, so its old one ends now rather than at the heartbeat that shows the
-    /// restart.
+    /// and on starts a new life, so its old one ends now rather than at the heartbeat that shows
+    /// the restart.
     pub(super) fn on_power_cycled(
         &mut self,
         slot: Slot,
@@ -578,5 +665,223 @@ impl FleetEngine {
             slot,
             outcome,
         }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A record of `channel`: its dwells, frames and weakest frame.
+    fn heard(channel: u8, dwells: u16, frames: u32, weakest: i8) -> ListenChannel {
+        ListenChannel {
+            channel,
+            dwells,
+            frames,
+            beacons: 0,
+            weakest_rssi: Some(weakest),
+            noise_floor_min: Some(-97),
+            noise_floor_max: Some(-92),
+        }
+    }
+
+    /// Add one window's worth of `channel`, the weakest at `weakest`, while moving.
+    fn window(tally: &mut DeafTally, channel: u8, weakest: i8) -> Option<Judged> {
+        tally.add(&heard(channel, 1_000, 50, weakest), true)
+    }
+
+    /// A tally whose first window on `channel` was healthy.
+    fn healthy_on(channel: u8) -> DeafTally {
+        let mut tally = DeafTally::default();
+        assert_eq!(window(&mut tally, channel, -95), None);
+        assert_eq!(verdict_of(&tally, channel), Some(Verdict::Healthy));
+        tally
+    }
+
+    fn verdict_of(tally: &DeafTally, channel: u8) -> Option<Verdict> {
+        tally.pair(channel).expect("in the table").verdict
+    }
+
+    #[test]
+    fn tally_settles_pair_deaf_when_two_deaf_windows_follow_a_healthy_one() {
+        let mut tally = healthy_on(48);
+
+        assert_eq!(tally.add(&heard(48, 1_100, 60, -70), true), None);
+        assert_eq!(verdict_of(&tally, 48), Some(Verdict::Healthy), "healthy until it is settled");
+        assert_eq!(tally.add(&heard(48, 700, 30, -75), true), None, "the window is still open");
+        let judged = tally.add(&heard(48, 500, 45, -80), true).expect("settled");
+
+        let PairTally { dwells, frames, weakest_rssi, verdict, .. } = judged.tally;
+        assert_eq!((judged.channel, judged.tier), (48, DeafTier::Frames));
+        assert_eq!((dwells, frames, weakest_rssi), (1_200, 75, Some(-80)), "the second window's");
+        assert_eq!(verdict, Some(Verdict::Deaf));
+        assert_eq!(tally.deaf_channels(), [48]);
+    }
+
+    #[test]
+    fn tally_keeps_pair_healthy_when_a_healthy_window_parts_two_deaf_ones() {
+        let mut tally = healthy_on(48);
+
+        for weakest in [-80, -95, -80, -95, -80] {
+            assert_eq!(window(&mut tally, 48, weakest), None);
+            assert_eq!(verdict_of(&tally, 48), Some(Verdict::Healthy));
+        }
+    }
+
+    #[test]
+    fn tally_settles_pair_deaf_at_once_when_its_first_window_is_deaf() {
+        let mut tally = DeafTally::default();
+
+        let judged = window(&mut tally, 48, -80).expect("settled");
+
+        assert_eq!((judged.tally.dwells, judged.tally.frames), (1_000, 50));
+        assert_eq!(tally.deaf_channels(), [48]);
+    }
+
+    #[test]
+    fn tally_keeps_deaf_verdict_and_its_counts_when_weak_windows_follow() {
+        let mut tally = DeafTally::default();
+        let judged = window(&mut tally, 48, -80).expect("settled");
+
+        for _ in 0..3 {
+            assert_eq!(window(&mut tally, 48, -95), None);
+        }
+        // Nor is it settled a second time.
+        assert_eq!(window(&mut tally, 48, -80), None);
+
+        assert_eq!(tally.pair(48), Some(&judged.tally));
+    }
+
+    #[test]
+    fn tally_judges_open_window_healthy_when_its_weak_frame_was_heard_parked() {
+        let mut tally = healthy_on(48);
+        window(&mut tally, 48, -80);
+
+        // The first record after a window closed opens the next one, parked or not.
+        assert_eq!(tally.add(&heard(48, 5_000, 500, -90), false), None);
+        assert_eq!(window(&mut tally, 48, -80), None, "healthy, by the parked frame");
+        assert_eq!(window(&mut tally, 48, -80), None, "deaf, the first in a row");
+
+        assert!(window(&mut tally, 48, -80).is_some(), "deaf, the second");
+    }
+
+    #[test]
+    fn tally_closes_no_window_when_parked() {
+        let mut tally = healthy_on(48);
+        window(&mut tally, 48, -80);
+        tally.add(&heard(48, 600, 30, -80), true);
+
+        for _ in 0..10 {
+            assert_eq!(tally.add(&heard(48, 5_000, 500, -80), false), None);
+        }
+
+        let pair = tally.pair(48).expect("in the table");
+        assert_eq!((pair.dwells, pair.frames, pair.closed), (600, 30, false));
+        assert_eq!((pair.deaf_windows, pair.verdict), (1, Some(Verdict::Healthy)));
+        assert!(tally.add(&heard(48, 400, 20, -80), true).is_some(), "the same window goes on");
+    }
+
+    #[test]
+    fn tally_applies_each_bands_floor_when_pair_has_been_healthy() {
+        for (channel, floor) in [(6, DEAF_FLOOR_2GHZ), (48, DEAF_FLOOR_5GHZ)] {
+            let mut under = healthy_on(channel);
+            let mut at = healthy_on(channel);
+            for _ in 0..3 {
+                assert_eq!(window(&mut under, channel, floor - 1), None, "{channel}");
+            }
+            assert_eq!(window(&mut at, channel, floor), None, "{channel}");
+            assert!(window(&mut at, channel, floor).is_some(), "{channel}");
+        }
+    }
+
+    #[test]
+    fn tally_settles_quiet_pair_deaf_when_it_has_been_healthy() {
+        let mut tally = healthy_on(48);
+        let quiet = |dwells, frames| heard(48, dwells, frames, -80);
+
+        assert_eq!(tally.add(&quiet(2_000, 5), true), None);
+        assert_eq!(tally.add(&quiet(1_999, 5), true), None, "one dwell short");
+        let judged = tally.add(&quiet(1, 0), true).expect("settled");
+
+        assert_eq!(judged.tier, DeafTier::FewFrames);
+        assert_eq!((judged.tally.dwells, judged.tally.frames), (2_000, 5));
+    }
+
+    #[test]
+    fn tally_leaves_first_window_unjudged_when_its_weakest_frame_is_at_the_ceiling() {
+        for channel in [6, 48] {
+            let mut at = DeafTally::default();
+            assert_eq!(window(&mut at, channel, DEAF_CEILING), None, "{channel}");
+            let pair = at.pair(channel).expect("in the table");
+            assert_eq!(
+                (pair.closed, pair.deaf_windows, pair.verdict),
+                (true, 0, None),
+                "{channel}"
+            );
+
+            let mut under = DeafTally::default();
+            assert!(window(&mut under, channel, DEAF_CEILING - 1).is_some(), "{channel}");
+            assert_eq!(verdict_of(&under, channel), Some(Verdict::Deaf), "{channel}");
+        }
+    }
+
+    #[test]
+    fn tally_judges_window_on_its_own_counts_when_it_follows_a_near_only_one() {
+        let mut tally = DeafTally::default();
+        assert_eq!(window(&mut tally, 48, -40), None);
+
+        // The near transmitter's 50 frames do not count toward this one's verdict.
+        assert_eq!(tally.add(&heard(48, 10, 1, -80), true), None);
+        let pair = tally.pair(48).expect("in the table");
+        assert_eq!((pair.dwells, pair.frames, pair.closed), (10, 1, false));
+
+        let judged = tally.add(&heard(48, 990, 49, -80), true).expect("settled");
+        assert_eq!((judged.tally.dwells, judged.tally.frames), (1_000, 50));
+    }
+
+    #[test]
+    fn tally_keeps_pair_healthy_when_only_near_only_windows_follow() {
+        let mut tally = healthy_on(48);
+
+        for _ in 0..10 {
+            assert_eq!(window(&mut tally, 48, -40), None);
+            let pair = tally.pair(48).expect("in the table");
+            assert_eq!((pair.deaf_windows, pair.verdict), (0, Some(Verdict::Healthy)));
+        }
+    }
+
+    #[test]
+    fn tally_settles_pair_deaf_when_a_near_only_window_parts_two_deaf_ones() {
+        let mut tally = healthy_on(48);
+
+        assert_eq!(window(&mut tally, 48, -80), None);
+        assert_eq!(window(&mut tally, 48, -40), None);
+
+        assert!(window(&mut tally, 48, -80).is_some());
+    }
+
+    #[test]
+    fn tally_leaves_quiet_window_unjudged_when_its_weakest_frame_is_at_the_ceiling() {
+        let mut tally = DeafTally::default();
+
+        assert_eq!(tally.add(&heard(48, 2_000, 5, DEAF_CEILING), true), None);
+        assert_eq!(verdict_of(&tally, 48), None);
+        assert_eq!(tally.add(&heard(48, 10, 1, -80), true), None, "a window of its own");
+        let judged = tally.add(&heard(48, 1_990, 4, DEAF_CEILING - 1), true).expect("settled");
+
+        assert_eq!(judged.tier, DeafTier::FewFrames);
+        assert_eq!((judged.tally.dwells, judged.tally.frames), (2_000, 5));
+
+        let mut under = DeafTally::default();
+        assert!(under.add(&heard(48, 2_000, 5, DEAF_CEILING - 1), true).is_some());
+    }
+
+    #[test]
+    fn tally_settles_first_window_at_once_when_cleared_after_a_healthy_one() {
+        let mut tally = healthy_on(48);
+
+        tally.clear();
+
+        assert!(window(&mut tally, 48, -80).is_some());
     }
 }

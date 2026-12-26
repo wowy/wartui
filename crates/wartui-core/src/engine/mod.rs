@@ -107,9 +107,10 @@ pub use aid::{
 };
 pub use config::{EngineConfig, SEND_TIMEOUT};
 pub use deaf::{
-    ANSWER_WAIT, ASK_GAP, BOOT_QUIET, DEAF_FLOOR_2GHZ, DEAF_FLOOR_5GHZ, DEAF_MIN_DWELLS,
-    DEAF_MIN_FRAMES, DEAF_QUIET_DWELLS, DEAF_QUIET_FRAMES, DeafTally, DeafTier, DeafTry, Judged,
-    PairTally, Verdict, tier, verdict,
+    ANSWER_WAIT, ASK_GAP, BOOT_QUIET, DEAF_CEILING, DEAF_FLOOR_2GHZ, DEAF_FLOOR_5GHZ,
+    DEAF_MIN_DWELLS, DEAF_MIN_FRAMES, DEAF_QUIET_DWELLS, DEAF_QUIET_FRAMES,
+    DEAF_WINDOWS_AFTER_HEALTHY, DeafTally, DeafTier, DeafTry, Judged, PairTally, Verdict, tier,
+    verdict,
 };
 pub use dedup::{
     HOST_DEDUP_ADDRESSES, HOST_DEDUP_GAIN_CELL_DB, HOST_DEDUP_NAMES, HOST_DEDUP_REFRESH,
@@ -649,8 +650,8 @@ impl FleetEngine {
                 self.power_answer = Some(PowerAnswer { id, slot: *slot, board, outcome: *outcome });
                 self.on_power_cycled(*slot, *outcome, now, batch);
             }
-            // The engine sends one kind of record to a node, so it reads only that one's failure: the
-            // node's own answer says it was delivered.
+            // The engine sends one kind of record to a node, so it reads only that one's failure:
+            // the node's own answer says it was delivered.
             BridgeToHost::Undelivered { id, .. } => self.on_undelivered(*id, now, batch),
             BridgeToHost::SdFormatted { outcome } => {
                 let text = sd_formatted_text(*outcome);
