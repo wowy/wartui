@@ -1932,8 +1932,9 @@ A node can be deaf on a channel: it hears strong frames there and misses weak on
 capture loses that channel's distant networks. Each node recalibrates its receiver once, about 10
 seconds after it starts, which cures most nodes that start deaf.
 
-A run judges each node's channels from the counts it reports, and a node's block reads `deaf on 48`
-once one is judged deaf.
+A run judges each node's channels from the counts it reports, for as long as it runs, and a node's
+block reads `deaf on 48` once one is judged deaf. So a node that goes deaf during a run is caught
+too.
 
 A channel's dwells and frames count only while the device moves: 50 m or more within a minute, or
 further when the positions are less exact. One stray fix does not count as moving. A parked node
@@ -1941,15 +1942,26 @@ hears the same few networks over and over, so strong frames alone say nothing ab
 shows the node hears, so the weakest frame always counts. Nothing is judged while the device is
 parked, with no GPS fix, or on `--lat`/`--lon`.
 
-| A channel is judged once it has, while moving | Deaf when its weakest frame is            |
-|-----------------------------------------------|-------------------------------------------|
-| 1,000 dwells and 50 frames                    | −85 dBm or stronger on 5 GHz, −91 on 2.4  |
-| 2,000 dwells and 5 frames                     | −85 dBm or stronger on 5 GHz, −91 on 2.4  |
+A channel is judged in windows. One closes when its counts, made while moving, reach either row,
+and the next starts from nothing:
+
+| A window closes at         | It is deaf when its weakest frame is     |
+|----------------------------|------------------------------------------|
+| 1,000 dwells and 50 frames | −85 dBm or stronger on 5 GHz, −91 on 2.4 |
+| 2,000 dwells and 5 frames  | −85 dBm or stronger on 5 GHz, −91 on 2.4 |
+
+| Since the node started or recalibrated | The channel is judged deaf after |
+|----------------------------------------|----------------------------------|
+| No window has been healthy             | One deaf window                  |
+| A window has been healthy              | Two deaf windows in a row        |
+
+A channel judged deaf stays so until the node recalibrates or restarts.
 
 A channel that hears no frame is never judged, and a quiet one is judged at 2,000 dwells. On real
-drives a deaf channel reaches its counts 4 to 11 minutes in, and a quiet one on a node holding eight
-channels in about 34. Counting only while the device moves adds a median of 1.5 to 3 minutes, and
-19 at worst.
+drives a channel deaf from the start reaches its counts 4 to 11 minutes in, and a quiet one on a
+node holding eight channels in about 34. Counting only while the device moves adds a median of 1.5
+to 3 minutes, and 19 at worst. A channel that goes deaf mid-run is caught at the end of its second
+full window after that.
 
 A run with its scan started asks a deaf node to recalibrate, once. That takes about 45 ms, and the
 node keeps its channels. The run asks one node at a time, and waits until 12 seconds after any node
@@ -1966,13 +1978,13 @@ drive the block still reads `deaf on 48`, and the footer `N10 deaf on 48; select
 power-cycle it`. On a parked bench neither ever does, but the capture's `listen` rows still hold
 every count. The Pager and the phone always recalibrate a deaf node once.
 
-The capture keeps a `deaf_pair` row for each channel judged deaf, with the counts made while moving
-and a `tier` naming the row of the table that judged it (`frames` or `few_frames`). Its `action` is
-`calibrate` when the run asked the node to recalibrate for it, and `none` when it did not. A
-`calibration` row says what came of each request: `calibrated`, `not_calibrated`, `radio_off`,
-`updating`, `undelivered`, `no_answer`, `link_lost` or `restarted`, and how long it took when the
-node tried. A `power_cycle` row holds the device's answer to each power-cycle you asked for.
-`capture.recover_deaf` says whether the run recalibrated deaf nodes.
+The capture keeps a `deaf_pair` row for each channel judged deaf, with the counts of the window that
+settled it and a `tier` naming the row of the first table that closed it (`frames` or `few_frames`).
+Its `action` is `calibrate` when the run asked the node to recalibrate for it, and `none` when it
+did not. A `calibration` row says what came of each request: `calibrated`, `not_calibrated`,
+`radio_off`, `updating`, `undelivered`, `no_answer`, `link_lost` or `restarted`, and how long it
+took when the node tried. A `power_cycle` row holds the device's answer to each power-cycle you
+asked for. `capture.recover_deaf` says whether the run recalibrated deaf nodes.
 
 ## The Bluetooth link
 

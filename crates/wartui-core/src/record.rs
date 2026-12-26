@@ -235,13 +235,13 @@ pub struct DeafPair {
     pub node_mac: Mac,
     /// The channel number.
     pub channel: u8,
-    /// Dwells in this life when it was judged, counted while the device moved.
+    /// Dwells in the window that settled it, counted while the device moved.
     pub dwells: u32,
-    /// Frames in this life when it was judged, counted while the device moved.
+    /// Frames in that window, counted while the device moved.
     pub frames: u64,
-    /// The weakest frame's RSSI in this life, in dBm, moving or not.
+    /// That window's weakest frame's RSSI, in dBm, moving or not.
     pub weakest_rssi: Option<i8>,
-    /// The tier its counts reached.
+    /// The tier that window's counts reached.
     pub tier: DeafTier,
     /// What the engine did about it in the same moment.
     pub action: DeafAction,
@@ -252,8 +252,8 @@ pub struct DeafPair {
 pub enum DeafAction {
     /// It asked, or will ask, the node to calibrate its receiver again.
     Calibrate,
-    /// It asks for nothing: the node's one try is used, the run keeps deaf nodes, or the scan or the
-    /// link was not there.
+    /// It asks for nothing: the node's one try is used, the run keeps deaf nodes, or the scan or
+    /// the link was not there.
     None,
 }
 

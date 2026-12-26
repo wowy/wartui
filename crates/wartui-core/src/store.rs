@@ -44,8 +44,8 @@
 //! came of asking it to calibrate again a `calibration` row (`engine/deaf.rs`). A review then tells
 //! a verdict on a few frames from one on many, and whether the node was deaf again after. Whether
 //! the run asks at all is `capture.recover_deaf`, written once at [`Store::create`]. Every bridge
-//! answer to a power-cycle is a `power_cycle` row, which tells a restart the operator asked for from
-//! a supply event.
+//! answer to a power-cycle is a `power_cycle` row, which tells a restart the operator asked for
+//! from a supply event.
 //!
 //! The version marker, [`SCHEMA_VERSION`], names a file's shape. [`check_version`] refuses any
 //! other marker, because queries against another shape fail or misread. There is no migration to
