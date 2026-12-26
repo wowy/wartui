@@ -228,48 +228,59 @@ not save, and bytes resynced or dropped on the link.
 
 ## Phone cell towers
 
-Measured on 2026-12-25 for #908, on the same Pixel 8 (Android 17) with the bench build, over the
-app's simulated link. The cells came from the phone's own radio and the nodes were simulated, so
-nothing here says what the source does to a Bluetooth link. The phone lay still on a desk with one
-SIM. The figures come from the bench's `cell` lines, one per request, and from one capture's rows.
-They are counts, technologies and milliseconds, never a cell.
-
-The phone was on AC power throughout. "Unplugged, simulated" is Android told it was
-(`dumpsys battery unplug`), which a real drive off the charger has yet to confirm.
+Measured on 2026-12-25 and 2026-12-26 for #908 with the bench build, on the same Pixel 8 (Android
+17) with one SIM, and on a Galaxy S20 FE (Android 13) with none. Both lay still on a desk. The
+link's figures come from captures against device `E6:A0`, ten nodes, over Bluetooth. The rest
+needs only the phone's own radio, and some of it was run over the app's simulated link. The
+figures come from the bench's `cell` lines, one per request, and from the captures' rows. They are
+counts, technologies and milliseconds, never a cell.
 
 ### How often Android has a new cell
 
 The app asks every 2 s. A request answered from Android's cache brings no new stamp.
 
-| Power | Screen | Requests | With a new stamp | Gap between new stamps, p50 / max | Age at arrival, p50 / max |
-|---|---|---|---|---|---|
-| Charging | on | 26 | 21 | 2.0 / 4.0 s | 16 / 1,553 ms |
-| Unplugged, simulated | on | 26 | 5 | 10.0 / 10.0 s | 16 / 27 ms |
-| Charging | off | 26 | 5 | 10.0 / 10.1 s | 20 / 22 ms |
-| Unplugged, simulated | off | 16 | 3 | 10.0 / 10.0 s | 22 / 27 ms |
-| Unplugged, simulated, Doze forced | off | 21 | 4 | 10.0 / 10.0 s | 20 / 33 ms |
+| Phone | Power | Screen | Requests | With a new stamp | Gap between new stamps, p50 / max | Age at arrival, p50 / max |
+|---|---|---|---|---|---|---|
+| Pixel 8 | charging | on | 26 | 21 | 2.0 / 4.0 s | 16 / 1,553 ms |
+| Pixel 8 | charging | off | 26 | 5 | 10.0 / 10.1 s | 20 / 22 ms |
+| Pixel 8 | battery | on | 48 | 10 | 10.0 / 10.0 s | 17 / 22 ms |
+| Pixel 8 | battery | off, 6 min | 181 | 36 | 10.0 / 11.9 s | 19 / 734 ms |
+| S20 FE, no SIM | charging | on | 26 | 19 | 2.0 / 4.0 s | 6 / 789 ms |
 
 - **Android refreshes its cells every 2 s only while charging with the screen on**, and every 10 s
   otherwise.
 - **The app asks every 2 s all the same.** An answer from the cache takes a few milliseconds, and
-  asking often is what brings a new cell in within 33 ms of its stamp at the slow rate.
-- **No result arrived older than 1.9 s**, and none of 64 was refused as stale, so the feed keeps its
-  5 s limit (`PHONE_CELL_MAX_AGE`).
-- **Each run lasted under a minute.** No long run with the screen off was made.
+  asking often is what brings a new cell in soon after its stamp at the slow rate.
+- **No result arrived older than 2 s**, and none was refused as stale, so the feed keeps its 5 s
+  limit (`PHONE_CELL_MAX_AGE`). The oldest, 1.9 s, came as airplane mode went off.
+- **Deep idle does not stop it.** The Pixel was in deep idle by the end of the 6 minutes on
+  battery with its screen off, and the rate had held throughout.
 
 ### Which cells have a full identity
 
-- **The registered cell did, every time.** It was on LTE in all 185 answers.
-- **No neighbor did.** Of 8 neighbor results, LTE and 5G, none had one, so a parked phone records
-  one cell.
-- **GSM, WCDMA and a registered 5G cell were not heard**, so none was measured. Nor were two SIMs, or
-  a phone with none.
+- **The registered cell did, every time**, and it was on LTE in every answer.
+- **No neighbor did**, LTE or 5G, on either phone, so a parked phone records one cell.
+- **A phone with no SIM hears cells too.** The S20 FE camped on one tower and recorded it, placed
+  and with its operator's name.
+- **GSM, WCDMA and a registered 5G cell were not heard**, so none was measured. Nor were two SIMs.
+
+### What it does to the link
+
+One 3-minute WIFI + BT capture each, with `phone Wi-Fi` on, on battery with the screen on:
+
+| `phone cell` | Frames | Lag, median of 5 s peaks | Lag, worst | Lost |
+|---|---|---|---|---|
+| On | 1,279 | 119 ms | 252 ms | 0 |
+| Off | 1,199 | 115 ms | 272 ms | 0 |
+
+"Lost" is as in [§ "What the scan does to the link"](#what-the-scan-does-to-the-link). The source
+costs the link nothing that shows.
 
 ### What a capture stores
 
-Parked for 4 minutes, a capture stored 4 rows for its one cell, 60 to 64 s apart, each placed and
-each with its operator's name. The 5 dB margin for recording a stronger cell sooner
-(`HOST_DEDUP_GAIN_CELL_DB`) is not settled by that: it needs a moving capture.
+Parked, a capture stores its one cell about once a minute: 4 rows in 4 minutes, 60 to 64 s apart,
+each placed and each with its operator's name. The 5 dB margin for recording a stronger cell
+sooner (`HOST_DEDUP_GAIN_CELL_DB`) is not settled by that: it needs a moving capture.
 
 ### When the phone cannot hear
 

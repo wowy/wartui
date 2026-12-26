@@ -258,7 +258,7 @@ Two kinds of result are dropped and counted as invalid:
   for a signal it does not know, which would pass for the strongest.
 
 They are ordinary, so they are counted and never logged. The feed keeps the 5 s age limit: on the
-bench no cell arrived older than 1.9 s (`docs/android-app-findings.md` § "Phone cell towers").
+bench no cell arrived older than 2 s (`docs/android-app-findings.md` § "Phone cell towers").
 
 ### The Pager's Bluetooth
 
