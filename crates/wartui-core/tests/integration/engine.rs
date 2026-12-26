@@ -7577,8 +7577,13 @@ fn owing(clock: &Clock) -> FleetEngine {
     assert!(asks(&batch).is_empty(), "{batch:?}");
     let actions: Vec<_> = deaf_pairs(&batch).iter().map(|pair| pair.action).collect();
     assert_eq!(actions, [DeafAction::Calibrate], "it will be asked");
-    assert_eq!(deaf_try(&engine), DeafTry::Owed);
+    assert_eq!(deaf_try(&engine), owed_at_3(clock));
     engine
+}
+
+/// [`NODE`]'s try in [`owing`], owed since the verdict.
+fn owed_at_3(clock: &Clock) -> DeafTry {
+    DeafTry::Owed { since_ms: clock.at(3).unix_ms }
 }
 
 /// When [`owing`]'s request may go: [`BOOT_QUIET`] past the join at 2 s.
@@ -7604,6 +7609,7 @@ fn engine_holds_request_when_another_node_restarted_moments_ago() {
     engine.handle(heartbeat(OTHER, 1), clock.at(20));
 
     let judged = engine.handle(deaf_on(NODE, 48), clock.at(21));
+    engine.handle(heartbeat(NODE, 2), clock.at(31));
     let held = engine.handle(Event::Tick, clock.at(31));
     let sent = engine.handle(Event::Tick, clock.at(32));
 
@@ -7648,12 +7654,76 @@ fn engine_holds_owed_request_when_link_is_down() {
     let lost = engine.handle(disconnected("link lost"), clock.at(4));
     let down = engine.handle(Event::Tick, clock.at(CLEAR_AT));
     assert!(calibrations(&lost).is_empty() && asks(&down).is_empty());
-    assert_eq!(deaf_try(&engine), DeafTry::Owed);
+    assert_eq!(deaf_try(&engine), owed_at_3(&clock));
 
-    engine.handle(connected_board(OTHER, NodeBoard::Carrier14), clock.at(CLEAR_AT + 1));
-    engine.handle(scan_status(ScanMode::Wifi), clock.at(CLEAR_AT + 1));
-    let back = engine.handle(Event::Tick, clock.at(CLEAR_AT + 2));
+    // Any node may have restarted meanwhile, so the hold starts over at the connect.
+    let connect = CLEAR_AT + 1;
+    engine.handle(connected_board(OTHER, NodeBoard::Carrier14), clock.at(connect));
+    engine.handle(scan_status(ScanMode::Wifi), clock.at(connect));
+    engine.handle(heartbeat(NODE, 41), clock.at(connect + 3));
+    let clear = connect + BOOT_QUIET.as_secs();
+    let held = engine.handle(Event::Tick, clock.at(clear - 1));
+    let back = engine.handle(Event::Tick, clock.at(clear));
+    assert!(asks(&held).is_empty());
     assert_eq!(asks(&back), [slot_of(NODE)]);
+}
+
+#[test]
+fn engine_gives_node_its_try_back_when_reconnect_shows_it_restarted() {
+    let clock = Clock::new();
+    let mut engine = owing(&clock);
+    engine.handle(disconnected("link lost"), clock.at(4));
+    engine.handle(connected_board(OTHER, NodeBoard::Carrier14), clock.at(20));
+    engine.handle(scan_status(ScanMode::Wifi), clock.at(20));
+
+    let before = engine.handle(Event::Tick, clock.at(21));
+    let restart = engine.handle(heartbeat(NODE, 1), clock.at(24));
+    assert!(asks(&before).is_empty(), "no heartbeat has said it restarted");
+    assert!(calibrations(&restart).is_empty(), "nothing was asked");
+    assert_eq!(deaf_try(&engine), DeafTry::None);
+
+    // Deaf in its new life, it is asked once its own calibration is past.
+    engine.handle(deaf_on(NODE, 48), clock.at(30));
+    engine.handle(heartbeat(NODE, 2), clock.at(30));
+    let sent = engine.handle(Event::Tick, clock.at(24 + BOOT_QUIET.as_secs()));
+    assert_eq!(asks(&sent), [slot_of(NODE)]);
+}
+
+#[test]
+fn engine_keeps_owed_request_when_node_has_left_the_bus() {
+    let clock = Clock::new();
+    let mut engine = owing(&clock);
+    engine.handle(heartbeat(OTHER, 40), clock.at(5));
+    BRIDGE_SCAN.set(ScanMode::Wifi);
+    engine.handle(slots_status(ChannelPool::Us, without(NODE)), clock.at(6));
+
+    let absent = engine.handle(Event::Tick, clock.at(CLEAR_AT));
+    assert!(asks(&absent).is_empty() && calibrations(&absent).is_empty());
+    assert_eq!(deaf_try(&engine), owed_at_3(&clock));
+
+    // Back on the bus in the same life, while another node's restart holds every request.
+    engine.handle(heartbeat(OTHER, 1), clock.at(15));
+    engine.handle(heartbeat(NODE, 41), clock.at(16));
+    let clear = 15 + BOOT_QUIET.as_secs();
+    let held = engine.handle(Event::Tick, clock.at(clear - 1));
+    let sent = engine.handle(Event::Tick, clock.at(clear));
+    assert!(asks(&held).is_empty());
+    assert_eq!(asks(&sent), [slot_of(NODE)]);
+}
+
+#[test]
+fn engine_asks_next_owed_node_when_the_first_has_left_the_bus() {
+    let clock = Clock::new();
+    let mut engine = owing(&clock);
+    assert!(slot_of(NODE) < slot_of(OTHER));
+    engine.handle(deaf_on(OTHER, 48), clock.at(5));
+    BRIDGE_SCAN.set(ScanMode::Wifi);
+    engine.handle(slots_status(ChannelPool::Us, without(NODE)), clock.at(6));
+
+    let sent = engine.handle(Event::Tick, clock.at(CLEAR_AT));
+
+    assert_eq!(asks(&sent), [slot_of(OTHER)]);
+    assert_eq!(deaf_try(&engine), owed_at_3(&clock), "still owed");
 }
 
 #[test]
@@ -7680,6 +7750,7 @@ fn engine_gives_node_its_try_back_when_it_restarts_before_the_request() {
     let idle = engine.handle(Event::Tick, clock.at(25));
     assert!(asks(&idle).is_empty(), "its verdict went with its counts");
 
+    engine.handle(heartbeat(NODE, 2), clock.at(26));
     let deaf = engine.handle(deaf_on(NODE, 36), clock.at(26));
     assert_eq!(asks(&deaf), [slot_of(NODE)]);
     assert_eq!(node_at(&engine, NODE).deaf_tried_on, [36]);

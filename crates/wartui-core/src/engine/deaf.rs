@@ -63,12 +63,18 @@
 //! so a watch asks no node. The request goes in the batch of the `Listen` that found the node deaf
 //! when nothing holds it back, and else at the first tick that nothing does. It is a
 //! [`Recalibrate`](wartui_proto::bus::Recalibrate) to the node, which the bridge passes on unread.
-//! An owed try outlives a link change, and a channel judged deaf meanwhile joins it.
+//! An owed try outlives a link change, and a channel judged deaf meanwhile joins it. It carries
+//! when it was first owed, so the view can name a deaf node whose request is held up for long.
+//!
+//! **Only a node that can hear is asked** ([`FleetEngine::is_assignable`]): the bridge refuses a
+//! record for an empty slot at once, which would use the try up. A node off the bus, silent or with
+//! its radio off stays owed, and the next owed node goes ahead of it.
 //!
 //! **Requests are spaced, because calibrations at the same moment spoil each other.** A node's own
 //! calibration, 10 s after its boot, is one of them. So no request goes while another node's is
 //! unanswered, within [`ASK_GAP`] of the last, or within [`BOOT_QUIET`] of any node's join or
-//! restart.
+//! restart. A connect counts as every node's restart, since a restart during an outage shows only
+//! at the node's next heartbeat.
 //!
 //! **A node that calibrated is judged afresh.** Its tally goes, and a channel deaf again after it
 //! gets no second try: the view says so. Its next `Listen` can still hold a few seconds of dwells
@@ -271,10 +277,11 @@ impl DeafTally {
 /// one's calibration.
 pub const ASK_GAP: Duration = Duration::from_secs(1);
 
-/// How long after any node's join or restart no request goes out.
+/// How long after any node's join or restart, or a connect, no request goes out.
 ///
 /// Every node calibrates itself 10 s after it boots, and its first heartbeat comes soon after the
-/// boot, so 12 s from that heartbeat is past it.
+/// boot, so 12 s from that heartbeat is past it. After a connect it also covers two heartbeats, so
+/// a node that restarted during the outage has said so.
 pub const BOOT_QUIET: Duration = Duration::from_secs(12);
 
 /// How long a request waits for its answer.
@@ -290,7 +297,10 @@ pub enum DeafTry {
     #[default]
     None,
     /// The node is deaf on a channel, and the request has yet to go out.
-    Owed,
+    Owed {
+        /// Unix milliseconds it was first owed.
+        since_ms: i64,
+    },
     /// The engine asked, and nothing has answered.
     Asked {
         /// The send id of the request.
@@ -311,7 +321,7 @@ pub(super) struct Calibrations {
     ids: Ids,
     /// When the last request went out.
     last_ask: Option<Instant>,
-    /// When any node last joined or restarted.
+    /// When any node last joined or restarted, or may have.
     last_boot: Option<Instant>,
 }
 
@@ -322,7 +332,7 @@ impl Default for Calibrations {
 }
 
 impl Calibrations {
-    /// A node joined or restarted.
+    /// A node joined or restarted, or the bridge connected and any may have.
     pub(super) fn note_boot(&mut self, now: Instant) {
         self.last_boot = Some(now);
     }
@@ -340,7 +350,7 @@ impl Calibrations {
 pub(super) fn end_life(node: &mut NodeState, now: Now, records: &mut Vec<Record>) {
     node.deaf.clear();
     match node.deaf_try {
-        DeafTry::Owed => {
+        DeafTry::Owed { .. } => {
             node.deaf_try = DeafTry::None;
             node.deaf_tried_on.clear();
         }
@@ -391,9 +401,9 @@ impl FleetEngine {
             channels.iter().filter_map(|c| node.deaf.add(c, moving)).collect();
         let deaf = node.deaf.deaf_channels();
         if may_ask && node.deaf_try == DeafTry::None && !deaf.is_empty() {
-            node.deaf_try = DeafTry::Owed;
+            node.deaf_try = DeafTry::Owed { since_ms: now.unix_ms };
         }
-        let owed = node.deaf_try == DeafTry::Owed;
+        let owed = matches!(node.deaf_try, DeafTry::Owed { .. });
         if owed {
             for channel in deaf {
                 if !node.deaf_tried_on.contains(&channel) {
@@ -449,8 +459,8 @@ impl FleetEngine {
         self.ask_owed(now, batch);
     }
 
-    /// Ask the lowest slot owed a calibration for it, when nothing holds it back: one request at a
-    /// time, clear of the last and of every node's own.
+    /// Ask the lowest slot owed a calibration that can hear for it, when nothing holds it back: one
+    /// request at a time, clear of the last and of every node's own.
     fn ask_owed(&mut self, now: Now, batch: &mut ActionBatch) {
         if !self.may_calibrate()
             || !self.calibrations.clear(now.mono)
@@ -459,9 +469,11 @@ impl FleetEngine {
             return;
         }
         let board = self.node_board();
-        let Some(node) = self.nodes.values_mut().find(|node| node.deaf_try == DeafTry::Owed) else {
-            return;
+        let owed = |node: &&NodeState| {
+            matches!(node.deaf_try, DeafTry::Owed { .. }) && self.is_assignable(node, now)
         };
+        let Some(slot) = self.nodes.values().find(owed).map(|node| node.slot) else { return };
+        let Some(node) = self.nodes.get_mut(&slot) else { return };
         let id = self.calibrations.ids.take();
         self.calibrations.last_ask = Some(now.mono);
         node.deaf_try = DeafTry::Asked { id, at: now.mono };

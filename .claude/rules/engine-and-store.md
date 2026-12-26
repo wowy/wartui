@@ -109,18 +109,20 @@ the operator's. `territory::SCHEMA_VERSION` names its shape and moves with it.
 
 ## Invariants
 
-- **The engine asks a deaf node to calibrate its receiver again once per run, from inside
-  `handle`, and never power-cycles one.** Only the operator does that. The `Recalibrate` goes in the
-  batch of the `Listen` that found the node deaf, or at the first tick that nothing holds it back.
-  It goes only in a run with `EngineConfig::recover_deaf`, the scan started and the link up, so a
-  watch asks no node. Calibrations at the same moment spoil each other, so one request is out at a
-  time, 1 s or more after the last and 12 s after any node's join or restart. An answer that it
-  calibrated clears the node's tally. A refusal, a failed delivery, 5 s with no answer, a link change
-  or a restart uses the try up, and a restart gives no second one: a node deaf after its try stays
-  so and the view says so. A node is judged only while the device moves, by live positions and the
-  monotonic clock: parked, a healthy node can hear no weak frame. Its weakest frame counts either
-  way. → `crates/wartui-core/src/engine/deaf.rs` `//!`,
-  `crates/wartui-core/src/engine/motion.rs` `//!`
+- **The engine asks a deaf node to calibrate its receiver again once per run, from inside `handle`,
+  and never power-cycles one.** Only the operator does that. The `Recalibrate` goes in the batch of
+  the `Listen` that found the node deaf, or at the first tick that nothing holds it back. It goes
+  only in a run with `EngineConfig::recover_deaf`, the scan started and the link up, so a watch asks
+  no node. Calibrations at the same moment spoil each other, so one request is out at a time, 1 s or
+  more after the last and 12 s after any node's join or restart. A connect counts as every node's
+  restart. Only an assignable node is asked: an owed one that is off the bus or silent keeps its
+  try, and the next goes ahead of it. An answer that it calibrated clears the node's tally. A
+  refusal, a failed delivery, 5 s with no answer, a link change or a restart uses the try up, and a
+  restart gives no second one: a node deaf after its try stays so and the view says so. The view
+  also names a node whose try has been owed for a minute, and the 12 s is never relaxed for it. A
+  node is judged only while the device moves, by live positions and the monotonic clock: parked, a
+  healthy node can hear no weak frame. Its weakest frame counts either way. →
+  `crates/wartui-core/src/engine/deaf.rs` `//!`, `crates/wartui-core/src/engine/motion.rs` `//!`
 - **A heartbeat read behind the bridge is history.** A host that falls behind a busy fleet drains
   the bridge's queue late; the bridge's clock stamps run ahead of the host's, and the gap is the
   lag. How much lag counts as behind depends on the link: Bluetooth clumps delivery by its

@@ -12,7 +12,9 @@
 //! **A deaf node that calibrated its receiver again is a note while it is deaf on nothing**
 //! ([`Note::DeafRecalibrated`]), held for the run so the operator learns it was. One still deaf after
 //! it, or one the run leaves deaf, is a fault ([`Fault::StillDeaf`]): its channels lose every weak
-//! network. One whose request is owed or unanswered is neither.
+//! network. One whose request is unanswered, or owed for under [`OWED_FAULT_AFTER_MS`], is neither.
+//! One owed for longer is a fault until the request goes out: something keeps holding it back, such
+//! as another node that restarts over and over.
 //!
 //! Counts a healthy capture also produces, such as refused sightings and duplicate batches, are
 //! not faults either, so a clean run has none.
@@ -37,6 +39,11 @@ use wartui_proto::reset::ResetCause;
 use super::NodeRow;
 #[cfg(doc)]
 use super::View;
+
+/// How long a request to calibrate a deaf node may be owed before the node is a fault, in
+/// milliseconds. The engine holds one back for 12 s after any node's start, so a minute is several
+/// starts in a row.
+pub const OWED_FAULT_AFTER_MS: i64 = 60_000;
 
 /// Something an operator should know that is no fault. [`View::notes`] lists them in the order a
 /// front end shows them.
@@ -179,8 +186,9 @@ pub enum Fault {
         /// How many fault restarts the host saw.
         times: u32,
     },
-    /// A node deaf on `channels` that the run will not ask to calibrate: deaf again after it did
-    /// (`recalibrated`), or one the run leaves deaf, its request failed or turned off.
+    /// A node deaf on `channels` that the run is not about to ask to calibrate: deaf again after it
+    /// did (`recalibrated`), or one still deaf, its request failed, turned off or held up for
+    /// [`OWED_FAULT_AFTER_MS`].
     StillDeaf {
         /// The node's name ([`NodeRow::name`]).
         node: String,
@@ -335,14 +343,24 @@ pub(super) fn of(snapshot: &Snapshot, nodes: &[NodeRow]) -> (Vec<Note>, Vec<Faul
         }
     }
     for (view, row) in snapshot.nodes.iter().zip(nodes) {
-        deaf(view.state.deaf_try, &view.state.deaf_tried_on, row, &mut notes, &mut faults);
+        let held = held_up(view.state.deaf_try, snapshot.now_ms);
+        deaf(view.state.deaf_try, held, &view.state.deaf_tried_on, row, &mut notes, &mut faults);
     }
     (notes, faults)
 }
 
-/// A deaf node's part. A request owed or not yet answered is neither: the run is acting on it.
+/// Whether a request is owed for [`OWED_FAULT_AFTER_MS`] or longer at `now_ms`. A clock stepped
+/// back past the time it was owed counts too, so a step cannot hide a deaf node.
+fn held_up(tried: DeafTry, now_ms: i64) -> bool {
+    matches!(tried, DeafTry::Owed { since_ms }
+        if !(0..OWED_FAULT_AFTER_MS).contains(&now_ms.saturating_sub(since_ms)))
+}
+
+/// A deaf node's part. A request owed or not yet answered is neither, since the run is acting on
+/// it, unless it is `held` up.
 fn deaf(
     tried: DeafTry,
+    held: bool,
     tried_on: &[u8],
     row: &NodeRow,
     notes: &mut Vec<Note>,
@@ -350,7 +368,8 @@ fn deaf(
 ) {
     let node = row.name().to_owned();
     match (tried, row.deaf.is_empty()) {
-        (DeafTry::Owed | DeafTry::Asked { .. }, _) => {}
+        (DeafTry::Owed { .. }, _) if !held => {}
+        (DeafTry::Asked { .. }, _) => {}
         (DeafTry::Done, true) => {
             notes.push(Note::DeafRecalibrated { node, channels: tried_on.to_vec() });
         }

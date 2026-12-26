@@ -1916,9 +1916,9 @@ The footer shows faults only once they happen, so a clean run has a clean footer
   at 20 % or more, where the fan always turns. Check the fan header. Below 20 % nothing is raised,
   since the fan may stop there by design.
 - **`N10 deaf on 48; select it and press p to power-cycle it`**: a node is deaf on those channels
-  and the run left it so: `--keep-deaf`, or the node did not recalibrate when asked. **`N10 still
-  deaf on 48 after recalibrating; select it and press p`** is a node deaf again after the run's one
-  try. See "A node deaf on a channel".
+  and the run left it so: `--keep-deaf`, the node did not recalibrate when asked, or the run has
+  waited a minute to ask it. **`N10 still deaf on 48 after recalibrating; select it and press p`**
+  is a node deaf again after the run's one try. See "A node deaf on a channel".
 - **`N10 was deaf on 48; recalibrated`**, a line of its own below the totals: the node recalibrated
   its receiver when the run asked, and is not judged deaf since. Not a fault.
 - **`N3 restarted: brownout`**, with `(×3)` after repeats: a node restarted during the run for a
@@ -1953,8 +1953,13 @@ channels in about 34. Counting only while the device moves adds a median of 1.5 
 
 A run with its scan started asks a deaf node to recalibrate, once. That takes about 45 ms, and the
 node keeps its channels. The run asks one node at a time, and waits until 12 seconds after any node
-joins or restarts, since two nodes recalibrating at the same moment spoil each other's result. The
+joins or restarts, or the device reconnects, since two nodes recalibrating at the same moment spoil
+each other's result. It asks a node that has left the bus or gone silent only once it is back. The
 footer then reads `N10 was deaf on 48; recalibrated`, and the node is judged afresh.
+
+When something holds the request back for a minute, such as another node restarting over and over,
+the footer reads `N10 deaf on 48; select it and press p to power-cycle it` until the request goes
+out.
 
 Whether this cures a deaf channel on a drive is not measured yet. A node deaf again after it gets no
 second try: the footer reads `N10 still deaf on 48 after recalibrating; select it and press p`. A
