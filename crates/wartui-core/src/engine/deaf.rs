@@ -1,11 +1,13 @@
-//! A node deaf on a channel, judged live from its `Listen` records, and the one power-cycle a run
-//! gives it.
+//! A node deaf on a channel, judged live from its `Listen` records, and the one calibration a run
+//! asks of it.
 //!
-//! A node can come up deaf on one channel after a cold start: it hears strong frames there and
-//! misses weak ones until it restarts. On one 14-node drive, N10 was deaf on 48 and N12 on 64 for
-//! the whole run, and 48 lost about 55 of 333 networks. A restart cures it about 96% of the time,
-//! and a single node's power-cycle costs its share for a few seconds and two re-deals, so the
-//! engine asks for one rather than leave the pair deaf for the run.
+//! A node can be deaf on one channel: it hears strong frames there and misses weak ones. On one
+//! 14-node drive, N10 was deaf on 48 and N12 on 64 for the whole run, and 48 lost about 55 of 333
+//! networks. So the engine asks such a node to calibrate its receiver again. That takes about 45 ms
+//! and costs the node none of its share, where a power-cycle costs up to 9 s of the share and two
+//! re-deals. Whether it cures a deaf channel on a drive is not measured
+//! (`docs/deaf-calibration-findings.md`). A node still deaf after it is left to the operator, who
+//! can power-cycle it.
 //!
 //! **The verdict.** Each node keeps a tally per channel: dwells, frames and the weakest frame's
 //! RSSI. A pair is judged at the first of two tiers it reaches: [`DEAF_MIN_DWELLS`] and
@@ -13,15 +15,15 @@
 //! either it is deaf if its weakest frame is at or above [`DEAF_FLOOR_5GHZ`] on 5 GHz, or
 //! [`DEAF_FLOOR_2GHZ`] on 2.4 GHz, and healthy otherwise. The weakest frame only falls, so the
 //! first judgement settles the pair for the node's life. A restart ends that life and clears the
-//! tally, and so do the bridge's answer that it power-cycled the node and another board in the
-//! slot. A re-deal keeps it: the node's power-on goes on. The record names the tier, so a review
-//! can weigh a quiet-channel verdict apart.
+//! tally, and so do a calibration, the bridge's answer that it power-cycled the node and another
+//! board in the slot. A re-deal keeps it: the node's power-on goes on. The record names the tier,
+//! so a review can weigh a quiet-channel verdict apart.
 //!
 //! **Dwells and frames count only while the device moves** (`motion.rs`), 50 m or more within a
 //! minute, by more than one stray fix. A node's weakest frame says how well it hears only while
 //! the device passes new networks. Parked, a node hears the same few over and over, and a weak one
 //! may never come: judged on every dwell, a 7.5-minute desk capture has 7 deaf pairs, six of them
-//! on 8 networks or fewer, and cycles five nodes. Requiring more frames does not help, since one
+//! on 8 networks or fewer, on five nodes. Requiring more frames does not help, since one
 //! near network sends thousands. The weakest frame counts moving or not, since a weak frame shows
 //! the node hears. With no fix, or on a typed-in position, nothing is judged: such a capture is
 //! not known to be a drive. The cost is that a really deaf node is left alone while the device is
@@ -56,29 +58,43 @@
 //! deaf busy pair, at about one frame in 25 dwells, still hears 50 strong frames and meets the
 //! first tier 4 to 14 minutes in.
 //!
-//! **One cycle per node per run, asked inside [`FleetEngine::handle`].** The engine pushes the
-//! `PowerCycle` in the batch of the `Listen` that found the node deaf, so it is ordered against
-//! every heartbeat as an operator's [`Command::PowerCycle`](super::Command::PowerCycle) is. It asks
-//! only in a run that recovers deaf nodes ([`EngineConfig::recover_deaf`]), with its scan running,
-//! the link up and a carrier to switch node power: a watch never cycles a node. The count does not
-//! reset when the node restarts, so a node deaf again after its cycle stays deaf, and the view says
-//! so. A cycle the carrier could not carry out uses it up too, since a second ask would meet the
-//! same switch, and so does one whose answer a link change lost, unless the node's restart shows
-//! it was carried out. The P4 serves power-cycles one at a time, each a second off, so two deaf nodes come
-//! back more than 500 ms apart.
+//! **One try per node per run.** A deaf verdict makes the node's try [`DeafTry::Owed`], in a run
+//! that recovers deaf nodes ([`EngineConfig::recover_deaf`]) with its scan running and the link up,
+//! so a watch asks no node. The request goes in the batch of the `Listen` that found the node deaf
+//! when nothing holds it back, and else at the first tick that nothing does. It is a
+//! [`Recalibrate`](wartui_proto::bus::Recalibrate) to the node, which the bridge passes on unread.
+//! An owed try outlives a link change, and a channel judged deaf meanwhile joins it.
+//!
+//! **Requests are spaced, because calibrations at the same moment spoil each other.** A node's own
+//! calibration, 10 s after its boot, is one of them. So no request goes while another node's is
+//! unanswered, within [`ASK_GAP`] of the last, or within [`BOOT_QUIET`] of any node's join or
+//! restart.
+//!
+//! **A node that calibrated is judged afresh.** Its tally goes, and a channel deaf again after it
+//! gets no second try: the view says so. Its next `Listen` can still hold a few seconds of dwells
+//! from before the calibration. That is harmless: a deaf node's weakest frame there is strong, and
+//! the tally keeps the minimum.
+//!
+//! **A request that comes to nothing uses the try up**: a node that refuses it or does not
+//! calibrate, a record the bridge could not deliver, no answer in [`ANSWER_WAIT`], a link change or
+//! the node's restart. A calibrated answer that comes late still counts. A restart before the
+//! request goes out leaves the node its try, since the verdict went with its counts.
 //!
 //! [`EngineConfig::recover_deaf`]: super::EngineConfig::recover_deaf
 
-use wartui_proto::bus::{ListenChannel, Slot};
-use wartui_proto::link::{HostToBridge, PowerOutcome};
+use std::time::{Duration, Instant};
+
+use wartui_proto::bus::{DownType, ListenChannel, Recalibrate, Recalibrated, Recalibration, Slot};
+use wartui_proto::link::{HostToBridge, PowerOutcome, ToNodeBody};
 use wartui_proto::mac::{self, Mac};
 use wartui_proto::plan::{
     Band, NUM_SCAN_CHANNELS, SCAN_CHANNELS, UNSUPPORTED_INDEX, channel_info, index_of,
 };
 
 use super::scan::Startup;
-use super::{ActionBatch, FleetEngine, Now};
-use crate::record::{CycleReason, DeafAction, DeafPair, PowerCycled, Record};
+use super::{ActionBatch, FleetEngine, NodeState, Now};
+use crate::ota::Ids;
+use crate::record::{Calibration, CalibrationOutcome, DeafAction, DeafPair, PowerCycled, Record};
 
 /// The dwells a pair needs before it is judged.
 pub const DEAF_MIN_DWELLS: u32 = 1_000;
@@ -248,23 +264,113 @@ impl DeafTally {
     }
 }
 
-/// Where a node stands on its one power-cycle of the run.
+/// The least time between two requests.
+///
+/// A node takes a request between dwells or Bluetooth scans, up to half a second after it lands,
+/// and calibrates for about 45 ms. So a second keeps a node whose answer was lost clear of the next
+/// one's calibration.
+pub const ASK_GAP: Duration = Duration::from_secs(1);
+
+/// How long after any node's join or restart no request goes out.
+///
+/// Every node calibrates itself 10 s after it boots, and its first heartbeat comes soon after the
+/// boot, so 12 s from that heartbeat is past it.
+pub const BOOT_QUIET: Duration = Duration::from_secs(12);
+
+/// How long a request waits for its answer.
+///
+/// The bridge gives up on a record the node does not acknowledge after 3 s, and the node answers
+/// within a scan and its own delivery, so 5 s covers both.
+pub const ANSWER_WAIT: Duration = Duration::from_secs(5);
+
+/// Where a node stands on its one calibration of the run.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum DeafCycle {
-    /// The engine has asked for none.
+pub enum DeafTry {
+    /// The engine wants none.
     #[default]
     None,
-    /// The engine asked, and the bridge has not answered.
-    Asked,
-    /// The bridge switched the node off and on.
+    /// The node is deaf on a channel, and the request has yet to go out.
+    Owed,
+    /// The engine asked, and nothing has answered.
+    Asked {
+        /// The send id of the request.
+        id: u16,
+        /// When it went out.
+        at: Instant,
+    },
+    /// The node calibrated its receiver again.
     Done,
-    /// The bridge could not: its answer was anything but done. The node's cycle is used.
+    /// The request came to nothing. The node's try is used.
     Failed,
 }
 
+/// What the engine keeps to space its requests.
+#[derive(Debug)]
+pub(super) struct Calibrations {
+    /// The engine is a run's only sender of records to nodes, so these ids are its own.
+    ids: Ids,
+    /// When the last request went out.
+    last_ask: Option<Instant>,
+    /// When any node last joined or restarted.
+    last_boot: Option<Instant>,
+}
+
+impl Default for Calibrations {
+    fn default() -> Self {
+        Self { ids: Ids::of(0, 1), last_ask: None, last_boot: None }
+    }
+}
+
+impl Calibrations {
+    /// A node joined or restarted.
+    pub(super) fn note_boot(&mut self, now: Instant) {
+        self.last_boot = Some(now);
+    }
+
+    /// Whether a request at `now` keeps clear of the last one and of any node's own calibration.
+    fn clear(&self, now: Instant) -> bool {
+        let past =
+            |at: Option<Instant>, gap| at.is_none_or(|at| now.saturating_duration_since(at) >= gap);
+        past(self.last_ask, ASK_GAP) && past(self.last_boot, BOOT_QUIET)
+    }
+}
+
+/// `node`'s life ended: its counts and verdicts go. A request it has not answered failed with it,
+/// and one not yet sent has nothing left to ask for.
+pub(super) fn end_life(node: &mut NodeState, now: Now, records: &mut Vec<Record>) {
+    node.deaf.clear();
+    match node.deaf_try {
+        DeafTry::Owed => {
+            node.deaf_try = DeafTry::None;
+            node.deaf_tried_on.clear();
+        }
+        DeafTry::Asked { .. } => fail(node, CalibrationOutcome::Restarted, now, records),
+        DeafTry::None | DeafTry::Done | DeafTry::Failed => {}
+    }
+}
+
+/// `node`'s request came to nothing: use its try up and record why.
+fn fail(node: &mut NodeState, outcome: CalibrationOutcome, now: Now, records: &mut Vec<Record>) {
+    node.deaf_try = DeafTry::Failed;
+    // Judged from the `Listen` of the slot's board, so it has named itself.
+    let Some(node_mac) = node.mac else { return };
+    tracing::warn!(
+        mac = %mac::full(&node_mac),
+        outcome = outcome.name(),
+        "a deaf node did not calibrate its receiver again"
+    );
+    records.push(Record::Calibration(Calibration {
+        rx_at_ms: now.unix_ms,
+        slot: node.slot,
+        node_mac,
+        outcome,
+        took_ms: None,
+    }));
+}
+
 impl FleetEngine {
-    /// Add a `Listen` from `slot`, naming the board `src`, to its node's tally, and ask for the
-    /// node's power-cycle when the node is deaf on a channel and may be cycled.
+    /// Add a `Listen` from `slot`, naming the board `src`, to its node's tally. A node deaf on a
+    /// channel is owed a calibration, which is asked for now if nothing holds it back.
     pub(super) fn judge_hearing(
         &mut self,
         slot: Slot,
@@ -273,7 +379,7 @@ impl FleetEngine {
         now: Now,
         batch: &mut ActionBatch,
     ) {
-        let may_cycle = self.may_cycle_deaf();
+        let may_ask = self.may_calibrate();
         let label = self.slot_label(slot);
         let moving = self.track.moving(&self.config.position.resolve(now.unix_ms), now.mono);
         // Filed only under the board that made the counts. A heartbeat seats the board before its
@@ -284,7 +390,18 @@ impl FleetEngine {
         let judged: Vec<Judged> =
             channels.iter().filter_map(|c| node.deaf.add(c, moving)).collect();
         let deaf = node.deaf.deaf_channels();
-        let cycle = may_cycle && node.deaf_cycle == DeafCycle::None && !deaf.is_empty();
+        if may_ask && node.deaf_try == DeafTry::None && !deaf.is_empty() {
+            node.deaf_try = DeafTry::Owed;
+        }
+        let owed = node.deaf_try == DeafTry::Owed;
+        if owed {
+            for channel in deaf {
+                if !node.deaf_tried_on.contains(&channel) {
+                    node.deaf_tried_on.push(channel);
+                }
+            }
+            node.deaf_tried_on.sort_by_key(|&channel| index_of(channel));
+        }
         for Judged { channel, tally, tier } in &judged {
             tracing::warn!(
                 mac = %mac::full(&src),
@@ -305,47 +422,132 @@ impl FleetEngine {
                 frames: tally.frames,
                 weakest_rssi: tally.weakest_rssi,
                 tier: *tier,
-                action: if cycle { DeafAction::PowerCycle } else { DeafAction::None },
+                action: if owed { DeafAction::Calibrate } else { DeafAction::None },
             }));
         }
-        if cycle {
-            tracing::warn!(
-                mac = %mac::full(&src),
-                slot = %label,
-                channels = ?deaf,
-                "power-cycling a node deaf on a channel"
-            );
-            node.deaf_cycle = DeafCycle::Asked;
-            node.deaf_cycled_on = deaf;
-            batch.bulk.push(HostToBridge::PowerCycle { slot });
-        }
+        self.ask_owed(now, batch);
     }
 
-    /// Whether this engine may power-cycle a deaf node now: a run that recovers them, its scan
-    /// running, and a connected bridge with a carrier to switch node power.
-    fn may_cycle_deaf(&self) -> bool {
+    /// Whether this engine may ask a deaf node to calibrate now: a run that recovers them, its scan
+    /// running, and a connected bridge.
+    fn may_calibrate(&self) -> bool {
         self.config.recover_deaf
             && self.wanted.is_some()
             && self.startup == Startup::Done
             && self.bridge_connected()
-            && self.node_board().is_carrier()
     }
 
-    /// A link change: an answer to a power-cycle still asked will not come, since the bridge clears
-    /// its host queue when a host connects. Each such cycle counts as failed, so the node's one
-    /// cycle is used and the view leaves a node still deaf to the operator. A restart heard before
-    /// this counts as the answer instead (`rx.rs`, `on_heartbeat`).
-    pub(super) fn lose_deaf_answers(&mut self) {
+    /// Give up on a request unanswered for [`ANSWER_WAIT`], then send the next one owed.
+    pub(super) fn tick_calibrations(&mut self, now: Now, batch: &mut ActionBatch) {
         for node in self.nodes.values_mut() {
-            if node.deaf_cycle == DeafCycle::Asked {
-                node.deaf_cycle = DeafCycle::Failed;
+            if let DeafTry::Asked { at, .. } = node.deaf_try
+                && now.mono.saturating_duration_since(at) >= ANSWER_WAIT
+            {
+                fail(node, CalibrationOutcome::NoAnswer, now, &mut batch.records);
+            }
+        }
+        self.ask_owed(now, batch);
+    }
+
+    /// Ask the lowest slot owed a calibration for it, when nothing holds it back: one request at a
+    /// time, clear of the last and of every node's own.
+    fn ask_owed(&mut self, now: Now, batch: &mut ActionBatch) {
+        if !self.may_calibrate()
+            || !self.calibrations.clear(now.mono)
+            || self.nodes.values().any(|node| matches!(node.deaf_try, DeafTry::Asked { .. }))
+        {
+            return;
+        }
+        let board = self.node_board();
+        let Some(node) = self.nodes.values_mut().find(|node| node.deaf_try == DeafTry::Owed) else {
+            return;
+        };
+        let id = self.calibrations.ids.take();
+        self.calibrations.last_ask = Some(now.mono);
+        node.deaf_try = DeafTry::Asked { id, at: now.mono };
+        tracing::warn!(
+            mac = node.mac.as_ref().map(|mac| tracing::field::display(mac::full(mac))),
+            slot = %board.label(node.slot),
+            channels = ?node.deaf_tried_on,
+            "asking a node deaf on a channel to calibrate its receiver again"
+        );
+        batch.bulk.push(HostToBridge::ToNode {
+            slot: node.slot,
+            id,
+            kind: DownType::Recalibrate.as_u8(),
+            // An empty body, which always fits.
+            body: ToNodeBody::from_slice(&Recalibrate.encode()).unwrap_or_default(),
+        });
+    }
+
+    /// The bridge could not deliver the record it was given as `id`.
+    pub(super) fn on_undelivered(&mut self, id: u16, now: Now, batch: &mut ActionBatch) {
+        for node in self.nodes.values_mut() {
+            if let DeafTry::Asked { id: asked, .. } = node.deaf_try
+                && asked == id
+            {
+                fail(node, CalibrationOutcome::Undelivered, now, &mut batch.records);
             }
         }
     }
 
-    /// The bridge's answer to a power-cycle of `slot`: record it, with whether the engine asked
-    /// for it, and settle the node's cycle. A node switched off and on starts a new life, whoever
-    /// asked, so its tally goes now rather than at the heartbeat that shows the restart.
+    /// A node's answer to a request, recorded whether or not this engine asked. One that calibrated
+    /// is judged afresh, and one whose request had failed for want of this answer did calibrate.
+    pub(super) fn on_recalibrated(
+        &mut self,
+        slot: Slot,
+        answer: Recalibrated,
+        now: Now,
+        batch: &mut ActionBatch,
+    ) {
+        let label = self.slot_label(slot);
+        let Some(node) = self.nodes.get_mut(&slot).filter(|node| node.mac == Some(answer.mac))
+        else {
+            return;
+        };
+        let outcome = CalibrationOutcome::from(answer.result);
+        let took_ms = answer.result.attempted().then_some(answer.took_ms);
+        let calibrated = answer.result == Recalibration::Calibrated;
+        let mac = mac::full(&answer.mac);
+        if calibrated {
+            tracing::info!(%mac, slot = %label, took_ms, "node calibrated its receiver again");
+            node.deaf.clear();
+        } else {
+            tracing::warn!(
+                %mac,
+                slot = %label,
+                outcome = outcome.name(),
+                "node did not calibrate its receiver again"
+            );
+        }
+        node.deaf_try = match (node.deaf_try, calibrated) {
+            (DeafTry::Asked { .. } | DeafTry::Failed, true) => DeafTry::Done,
+            (DeafTry::Asked { .. }, false) => DeafTry::Failed,
+            // Nobody asked, or the node answered twice.
+            (held, _) => held,
+        };
+        batch.records.push(Record::Calibration(Calibration {
+            rx_at_ms: now.unix_ms,
+            slot,
+            node_mac: answer.mac,
+            outcome,
+            took_ms,
+        }));
+    }
+
+    /// A link change: the answer to a request still unanswered will not come, since the bridge
+    /// clears its host queue when a host connects.
+    pub(super) fn lose_calibration_answer(&mut self, now: Now, batch: &mut ActionBatch) {
+        for node in self.nodes.values_mut() {
+            if matches!(node.deaf_try, DeafTry::Asked { .. }) {
+                fail(node, CalibrationOutcome::LinkLost, now, &mut batch.records);
+            }
+        }
+    }
+
+    /// The bridge's answer to the operator's power-cycle of `slot`, recorded. A node switched off
+    /// and on starts a new life, so its old one ends now rather than at the heartbeat that shows the
+    /// restart.
     pub(super) fn on_power_cycled(
         &mut self,
         slot: Slot,
@@ -353,22 +555,16 @@ impl FleetEngine {
         now: Now,
         batch: &mut ActionBatch,
     ) {
-        let node = self.nodes.get_mut(&slot);
-        let asked = node.as_ref().is_some_and(|node| node.deaf_cycle == DeafCycle::Asked);
-        if let Some(node) = node {
-            if asked {
-                node.deaf_cycle =
-                    if outcome == PowerOutcome::Done { DeafCycle::Done } else { DeafCycle::Failed };
-            }
-            if outcome == PowerOutcome::Done {
-                node.deaf.clear();
+        if outcome == PowerOutcome::Done {
+            self.calibrations.note_boot(now.mono);
+            if let Some(node) = self.nodes.get_mut(&slot) {
+                end_life(node, now, &mut batch.records);
             }
         }
         batch.records.push(Record::PowerCycle(PowerCycled {
             rx_at_ms: now.unix_ms,
             slot,
             outcome,
-            reason: if asked { CycleReason::Deaf } else { CycleReason::Operator },
         }));
     }
 }

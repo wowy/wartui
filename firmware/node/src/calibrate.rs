@@ -1,4 +1,4 @@
-//! Calibrates the receiver a second time, once per boot.
+//! Calibrates the receiver again: once per boot, and when the host asks.
 //!
 //! **Why.** The PHY library calibrates the receiver as the radio starts, and a neighbor that starts
 //! at the same time can spoil it. The receiver's DC-offset table is then wrong for the whole boot,
@@ -6,9 +6,17 @@
 //! node can read says so. Calibrating again cures almost every such node and harms no healthy one
 //! (`docs/deaf-calibration-findings.md`), so every node does it.
 //!
-//! **Once is enough**, because a good table lasts: a node that starts healthy stays so as it warms.
-//! It is one try. The host judges each channel from what the node hears, and power-cycles a node
-//! that is still deaf.
+//! **Once per boot is usually enough**, because a good table usually lasts: a node that starts
+//! healthy stays so as it warms. One node has been seen to go deaf on one channel mid-run, with no
+//! restart and the cause unknown: on 2026-12-26, N10 heard weak frames on 48 for 2.4 minutes, then
+//! none for the rest of the run (#888). So the boot's calibration is one try, and the host judges
+//! each channel from what the node hears.
+//!
+//! **The host asks for one more** of a node it finds deaf, with a
+//! [`Recalibrate`](wartui_proto::bus::Recalibrate). `main.rs` runs it where the boot's runs, answers
+//! with the result, and leaves the boot's try alone. A request that arrives before the boot's waits
+//! for it and takes its result. One that arrives with the radio off, or during an update, is refused
+//! at once. Keeping requests to different nodes apart is the host's job (`engine/deaf.rs`).
 //!
 //! **Why [`DELAY`] after boot, and not all together.** A neighbor calibrating at the same moment
 //! spoils this calibration as it does the first. The P4 powers the nodes 500 ms apart, so the same
@@ -20,9 +28,9 @@
 //! turn (`docs/node-bus.md`).
 //!
 //! **An update running at that time uses up the try.** A cancelled or silent update ends every
-//! node's session at once, so nodes that waited for the end would calibrate together. The host's
-//! power-cycle remains for one that is deaf. A session that ends sooner changes nothing, and a
-//! finished update restarts the node, which calibrates after that boot.
+//! node's session at once, so nodes that waited for the end would calibrate together. The host can
+//! still ask one that is deaf. A session that ends sooner changes nothing, and a finished update
+//! restarts the node, which calibrates after that boot.
 //!
 //! **How the library is made to do it.** `esp-phy` offers no way to ask, and the library ignores a
 //! second full calibration. But ESP-IDF calls `phy_param_track_tot` once a second to follow the

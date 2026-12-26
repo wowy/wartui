@@ -1209,7 +1209,7 @@ mod tests {
         snapshot.link_cause = Some(cause);
         let mut view = view(&snapshot);
         view.faults.push(Fault::StoreDropped { rows: 3 });
-        view.notes.push(Note::DeafCycled { node: "N4".to_owned(), channels: vec![6] });
+        view.notes.push(Note::DeafRecalibrated { node: "N4".to_owned(), channels: vec![6] });
         view
     }
 

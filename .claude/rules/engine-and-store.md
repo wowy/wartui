@@ -109,14 +109,17 @@ the operator's. `territory::SCHEMA_VERSION` names its shape and moves with it.
 
 ## Invariants
 
-- **The engine power-cycles a deaf node once per run, from inside `handle`.** The `PowerCycle`
-  goes in the batch of the `Listen` that found the node deaf, so it is ordered against heartbeats
-  as an operator's `p` is. It is asked only in a run with `EngineConfig::recover_deaf`, the scan
-  started, the link up and a carrier, so a watch never cycles a node. The count survives the
-  node's restart, and a cycle the carrier refused, or whose answer a link change lost, uses it up: a
-  node deaf after its cycle stays so and the view says so. A node is judged only while the device
-  moves, by live positions and the monotonic clock: parked, a healthy node can hear no weak frame.
-  Its weakest frame counts either way. → `crates/wartui-core/src/engine/deaf.rs` `//!`,
+- **The engine asks a deaf node to calibrate its receiver again once per run, from inside
+  `handle`, and never power-cycles one.** Only the operator does that. The `Recalibrate` goes in the
+  batch of the `Listen` that found the node deaf, or at the first tick that nothing holds it back.
+  It goes only in a run with `EngineConfig::recover_deaf`, the scan started and the link up, so a
+  watch asks no node. Calibrations at the same moment spoil each other, so one request is out at a
+  time, 1 s or more after the last and 12 s after any node's join or restart. An answer that it
+  calibrated clears the node's tally. A refusal, a failed delivery, 5 s with no answer, a link change
+  or a restart uses the try up, and a restart gives no second one: a node deaf after its try stays
+  so and the view says so. A node is judged only while the device moves, by live positions and the
+  monotonic clock: parked, a healthy node can hear no weak frame. Its weakest frame counts either
+  way. → `crates/wartui-core/src/engine/deaf.rs` `//!`,
   `crates/wartui-core/src/engine/motion.rs` `//!`
 - **A heartbeat read behind the bridge is history.** A host that falls behind a busy fleet drains
   the bridge's queue late; the bridge's clock stamps run ahead of the host's, and the gap is the

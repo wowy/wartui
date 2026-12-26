@@ -34,10 +34,10 @@
 //! [`Command::SetPlanner`] does the same for the planner and its sparse node count.
 //! [`Command::SetExcludedSsids`] changes which Wi-Fi networks are never captured.
 //! [`Command::PowerCycle`] asks the bridge's carrier to switch one node off and on, and the answer
-//! reaches the operator as [`Snapshot::power_answer`]. The engine asks the same itself, once per
-//! node per run, for a node its `Listen` records show deaf on a channel (`deaf.rs`), in the batch
-//! of the record that showed it, so the ask is ordered against heartbeats as a command is. Only
-//! what a node hears while the device moves counts toward that (`motion.rs`).
+//! reaches the operator as [`Snapshot::power_answer`]. The engine asks for none itself. It asks a
+//! node its `Listen` records show deaf on a channel to calibrate its receiver again, once per node
+//! per run (`deaf.rs`), the only record a run sends a node. Only what a node hears while the device
+//! moves counts toward that (`motion.rs`).
 //! [`Command::SetFanDuty`] sets the carrier's lid fan, whose duty the bridge keeps.
 //! [`Command::SetWardriveEsp`] sets whether a phone may link to the bridge as a WardriveESP
 //! board, which the bridge keeps too.
@@ -107,8 +107,9 @@ pub use aid::{
 };
 pub use config::{EngineConfig, SEND_TIMEOUT};
 pub use deaf::{
-    DEAF_FLOOR_2GHZ, DEAF_FLOOR_5GHZ, DEAF_MIN_DWELLS, DEAF_MIN_FRAMES, DEAF_QUIET_DWELLS,
-    DEAF_QUIET_FRAMES, DeafCycle, DeafTally, DeafTier, Judged, PairTally, Verdict, tier, verdict,
+    ANSWER_WAIT, ASK_GAP, BOOT_QUIET, DEAF_FLOOR_2GHZ, DEAF_FLOOR_5GHZ, DEAF_MIN_DWELLS,
+    DEAF_MIN_FRAMES, DEAF_QUIET_DWELLS, DEAF_QUIET_FRAMES, DeafTally, DeafTier, DeafTry, Judged,
+    PairTally, Verdict, tier, verdict,
 };
 pub use dedup::{
     HOST_DEDUP_ADDRESSES, HOST_DEDUP_GAIN_CELL_DB, HOST_DEDUP_NAMES, HOST_DEDUP_REFRESH,
@@ -209,6 +210,8 @@ pub struct FleetEngine {
     arrivals: Arrivals,
     /// Where the device was over the last minute, for whether it is moving (`motion.rs`).
     track: Track,
+    /// What spaces the requests to calibrate a deaf node (`deaf.rs`).
+    calibrations: deaf::Calibrations,
     /// The bridge's last answer to a power-cycle.
     power_answer: Option<PowerAnswer>,
     /// The bridge's last answer to a format of its microSD card.
@@ -285,6 +288,7 @@ impl FleetEngine {
             // Caught up, as on `Connected`.
             arrivals: Arrivals::default(),
             track: Track::default(),
+            calibrations: deaf::Calibrations::default(),
             power_answer: None,
             sd_answer: None,
             host: Health::default(),
@@ -337,7 +341,7 @@ impl FleetEngine {
                     capabilities: info.fw_version.clone(),
                     at_ms: now.unix_ms,
                 }));
-                self.reset_link();
+                self.reset_link(now, &mut batch);
                 self.bridge = Some(info);
                 self.link_up = true;
                 self.link_up_since = Some(now.mono);
@@ -349,7 +353,7 @@ impl FleetEngine {
                 self.poll_bridge(now, &mut batch);
             }
             Event::Link(LinkEvent::Disconnected { reason, cause }) => {
-                self.reset_link();
+                self.reset_link(now, &mut batch);
                 self.link_error = Some(reason);
                 self.link_cause = Some(cause);
             }
@@ -365,7 +369,7 @@ impl FleetEngine {
                         "the device shares only the frozen core with this host"
                     );
                 }
-                self.reset_link();
+                self.reset_link(now, &mut batch);
                 self.incompatible = Some(core);
                 self.bridge = None;
             }
@@ -401,7 +405,7 @@ impl FleetEngine {
     /// link is down after it, and the caller sets what the event brings.
     ///
     /// It keeps [`Self::bridge`] and [`Self::dropped_baseline`], which outlive a disconnect.
-    fn reset_link(&mut self) {
+    fn reset_link(&mut self, now: Now, batch: &mut ActionBatch) {
         self.incompatible = None;
         self.link_up = false;
         self.link_up_since = None;
@@ -411,7 +415,7 @@ impl FleetEngine {
         self.bridge_lacks_gps = false;
         self.forget_bus();
         self.aid.on_link_change();
-        self.lose_deaf_answers();
+        self.lose_calibration_answer(now, batch);
         // A connection starts caught up. Every record on it was produced after it began: the
         // bridge queues nothing for an absent host and clears its queue when one connects, and the
         // transport drops what was already past that queue, which decodes ahead of `Ready`
@@ -495,6 +499,7 @@ impl FleetEngine {
         }
         // After the rate, so it goes first and aiding waits out the gap behind it.
         self.tick_aid(now, batch);
+        self.tick_calibrations(now, batch);
     }
 
     /// Forget what the bridge said about the bus: one met again may have restarted, so heartbeats
@@ -642,6 +647,9 @@ impl FleetEngine {
                 self.power_answer = Some(PowerAnswer { id, slot: *slot, board, outcome: *outcome });
                 self.on_power_cycled(*slot, *outcome, now, batch);
             }
+            // The engine sends one kind of record to a node, so it reads only that one's failure: the
+            // node's own answer says it was delivered.
+            BridgeToHost::Undelivered { id, .. } => self.on_undelivered(*id, now, batch),
             BridgeToHost::SdFormatted { outcome } => {
                 let text = sd_formatted_text(*outcome);
                 tracing::info!(?outcome, "{text}");
@@ -731,13 +739,12 @@ impl FleetEngine {
                 self.aid.forget_receiver();
             }
             // `Ready` arrives as `LinkEvent::Connected`. An update status answers `update-device`,
-            // and a cache status, a send's outcome and the nodes' restart `update-nodes`, which
-            // `run` never is. GPS bytes are the runtime's, which feeds them to the position chain
-            // before the engine would see them. The SD log's files answer `wartui sd files`,
-            // outside a run.
+            // and a cache status and the nodes' restart `update-nodes`, which `run` never is. A
+            // delivered request to calibrate is answered by the node. GPS bytes are the runtime's,
+            // which feeds them to the position chain before the engine would see them. The SD log's
+            // files answer `wartui sd files`, outside a run.
             BridgeToHost::Ready { .. }
             | BridgeToHost::Delivered { .. }
-            | BridgeToHost::Undelivered { .. }
             | BridgeToHost::Log { .. }
             | BridgeToHost::Error { .. }
             | BridgeToHost::Gps { .. }

@@ -16,7 +16,7 @@ use wartui_app::view::{
 };
 use wartui_bridge::{BridgeCore, DisconnectCause, LinkEvent};
 use wartui_core::engine::{
-    DeafCycle, EngineConfig, Event, FleetEngine, NodeView, Now, PowerAnswer, SdAnswer, Snapshot,
+    DeafTry, EngineConfig, Event, FleetEngine, NodeView, Now, PowerAnswer, SdAnswer, Snapshot,
     SourceView, StoreStats, WifiBandEstimates, WriteFailure,
 };
 use wartui_core::feed::{FeedLoss, FixFeed};
@@ -335,7 +335,8 @@ fn channel_set(channels: &[u8]) -> ChannelSet {
 /// The deaf notes and faults of `node` alone in a running capture.
 fn deaf_lines(node: NodeView) -> (Vec<Note>, Vec<Fault>) {
     let view = usb(&running(vec![node]));
-    let notes = view.notes.into_iter().filter(|n| matches!(n, Note::DeafCycled { .. })).collect();
+    let notes =
+        view.notes.into_iter().filter(|n| matches!(n, Note::DeafRecalibrated { .. })).collect();
     let faults = view.faults.into_iter().filter(|f| matches!(f, Fault::StillDeaf { .. })).collect();
     (notes, faults)
 }
@@ -351,51 +352,52 @@ fn view_names_node_deaf_on_its_channels_when_pairs_are_judged_deaf() {
 }
 
 #[test]
-fn view_notes_power_cycle_when_deaf_node_is_not_deaf_after_it() {
+fn view_notes_calibration_when_deaf_node_is_not_deaf_after_it() {
     let mut cured = node(0x84);
-    cured.state.deaf_cycle = DeafCycle::Done;
-    cured.state.deaf_cycled_on = vec![48];
-    cured.state.reboots = 1;
+    cured.state.deaf_try = DeafTry::Done;
+    cured.state.deaf_tried_on = vec![48];
     let (notes, faults) = deaf_lines(cured);
-    assert_eq!(notes, [Note::DeafCycled { node: "N7".to_owned(), channels: vec![48] }]);
+    assert_eq!(notes, [Note::DeafRecalibrated { node: "N7".to_owned(), channels: vec![48] }]);
     assert!(faults.is_empty(), "{faults:?}");
 }
 
 #[test]
-fn view_names_still_deaf_fault_when_node_is_deaf_after_its_cycle() {
+fn view_names_still_deaf_fault_when_node_is_deaf_after_calibrating() {
     let mut again = node(0x84);
-    again.state.deaf_cycle = DeafCycle::Done;
-    again.state.deaf_cycled_on = vec![48];
+    again.state.deaf_try = DeafTry::Done;
+    again.state.deaf_tried_on = vec![48];
     make_deaf(&mut again, &[48]);
     let (notes, faults) = deaf_lines(again);
     assert!(notes.is_empty(), "{notes:?}");
-    let want = Fault::StillDeaf { node: "N7".to_owned(), channels: vec![48], cycled: true };
+    let want = Fault::StillDeaf { node: "N7".to_owned(), channels: vec![48], recalibrated: true };
     assert_eq!(faults, [want]);
 }
 
 #[test]
 fn view_names_deaf_fault_when_run_leaves_node_deaf() {
-    // The run keeps deaf nodes, or the device could not switch this one.
-    for cycle in [DeafCycle::None, DeafCycle::Failed] {
+    // The run keeps deaf nodes, or this one did not calibrate.
+    for tried in [DeafTry::None, DeafTry::Failed] {
         let mut deaf = node(0x84);
-        deaf.state.deaf_cycle = cycle;
+        deaf.state.deaf_try = tried;
         make_deaf(&mut deaf, &[48, 64]);
         let (notes, faults) = deaf_lines(deaf);
-        assert!(notes.is_empty(), "{cycle:?}: {notes:?}");
+        assert!(notes.is_empty(), "{tried:?}: {notes:?}");
         let want =
-            Fault::StillDeaf { node: "N7".to_owned(), channels: vec![48, 64], cycled: false };
-        assert_eq!(faults, [want], "{cycle:?}");
+            Fault::StillDeaf { node: "N7".to_owned(), channels: vec![48, 64], recalibrated: false };
+        assert_eq!(faults, [want], "{tried:?}");
     }
 }
 
 #[test]
-fn view_names_neither_note_nor_fault_when_cycle_is_asked_and_unanswered() {
-    let mut asked = node(0x84);
-    asked.state.deaf_cycle = DeafCycle::Asked;
-    asked.state.deaf_cycled_on = vec![48];
-    make_deaf(&mut asked, &[48]);
-    let (notes, faults) = deaf_lines(asked);
-    assert!(notes.is_empty() && faults.is_empty(), "{notes:?} {faults:?}");
+fn view_names_neither_note_nor_fault_when_request_is_owed_or_unanswered() {
+    for tried in [DeafTry::Owed, DeafTry::Asked { id: 1, at: Instant::now() }] {
+        let mut acting = node(0x84);
+        acting.state.deaf_try = tried;
+        acting.state.deaf_tried_on = vec![48];
+        make_deaf(&mut acting, &[48]);
+        let (notes, faults) = deaf_lines(acting);
+        assert!(notes.is_empty() && faults.is_empty(), "{tried:?}: {notes:?} {faults:?}");
+    }
 }
 
 #[test]

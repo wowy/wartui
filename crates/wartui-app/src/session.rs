@@ -96,7 +96,7 @@ pub struct SessionConfig {
     pub wait_for_fix: bool,
     /// Whether each bridge frame is stored raw beside what it decoded to.
     pub record_raw: bool,
-    /// Whether the run power-cycles a node found deaf on a channel, once per node
+    /// Whether the run asks a node found deaf on a channel to calibrate again, once per node
     /// ([`EngineConfig::recover_deaf`]). The Pager and the phone always do; `wartui run
     /// --keep-deaf` does not.
     pub recover_deaf: bool,

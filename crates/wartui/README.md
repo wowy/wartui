@@ -83,7 +83,7 @@ board, swapped while the device was off, and starts afresh.
 | `--gps-max-age S`       | `5`         | How old a fix may be before falling back               |
 | `--sim N`               | —           | Run fake nodes instead of a device; see below          |
 | `--record-raw`          | off         | Also keep the undecoded bytes of every frame           |
-| `--keep-deaf`           | off         | Never power-cycle a node deaf on a channel             |
+| `--keep-deaf`           | off         | Never recalibrate a node deaf on a channel             |
 | `--notes TEXT`          | —           | A note about this run, stored with the capture         |
 | `--scan wifi\|wifi-bt`  | asked       | The scan type, which holds for the run; see below      |
 | `--config PATH`         | per-OS path | See "Config file"                                      |
@@ -1001,8 +1001,7 @@ takes the slot labels, `N1` to `N10` or `N14`; another name is refused with the 
 is refused before anything is sent. A node with its own USB plugged in stays powered through a cycle.
 When the device takes the node supply to be lost, or to have dipped, it switches every node off and
 powers them again one at a time, as it does at the end of `update-nodes`
-([`docs/node-bus.md`](../../docs/node-bus.md#on-the-carrier-board)). A run also power-cycles a
-node it finds deaf on a channel, once ("A node deaf on a channel"). Otherwise nothing
+([`docs/node-bus.md`](../../docs/node-bus.md#on-the-carrier-board)). Otherwise nothing
 power-cycles a node on its own. Once the supply has been lost or has dipped, `wartui status` prints a `supply` line after `fan`:
 `supply     lost 2×, last 1h 3m ago, for 2.1 s`, or `out now` in place of how long it lasted while
 no node has answered. The supply is back once a node answers. A loss from before the radio last
@@ -1747,7 +1746,7 @@ The state is spelled out as well, so color is never the only signal.
 | `no heartbeat`   | Seen, but has never completed a sweep                                                                                                |
 | `needs update`   | Runs an older major or minor of the node firmware, so wartui cannot read its frames; update it with `wartui update-nodes`            |
 | `newer firmware` | Runs a newer major or minor of the node firmware than this wartui drives; update wartui                                              |
-| `deaf on 48`     | Hears strong frames on those channels and misses weak ones until it restarts; see "A node deaf on a channel"                        |
+| `deaf on 48`     | Hears strong frames on those channels and misses weak ones; see "A node deaf on a channel"                                          |
 | `rebooted xN`    | Its heartbeat counter fell, or its epoch went to 0 while it held its slot's share, so it has forgotten it; the device sends it again |
 
 The channel lines' color shows where an assignment stands
@@ -1917,11 +1916,11 @@ The footer shows faults only once they happen, so a clean run has a clean footer
   at 20 % or more, where the fan always turns. Check the fan header. Below 20 % nothing is raised,
   since the fan may stop there by design.
 - **`N10 deaf on 48; select it and press p to power-cycle it`**: a node is deaf on those channels
-  and the run left it so: `--keep-deaf`, or the device could not switch its power. **`N10 still
-  deaf on 48 after a power-cycle; select it and press p`** is a node deaf again after the run's one
-  power-cycle. See "A node deaf on a channel".
-- **`N10 was deaf on 48; power-cycled`**, a line of its own below the totals: the run power-cycled
-  a deaf node and it came back hearing. Not a fault.
+  and the run left it so: `--keep-deaf`, or the node did not recalibrate when asked. **`N10 still
+  deaf on 48 after recalibrating; select it and press p`** is a node deaf again after the run's one
+  try. See "A node deaf on a channel".
+- **`N10 was deaf on 48; recalibrated`**, a line of its own below the totals: the node recalibrated
+  its receiver when the run asked, and is not judged deaf since. Not a fault.
 - **`N3 restarted: brownout`**, with `(×3)` after repeats: a node restarted during the run for a
   fault, and the line stays for the run. `brownout` means check that node's supply; `software`, `watchdog` or `lockup` is the
   firmware; `unknown` is a cause this build cannot name. A power-on or a reset over USB is not
@@ -1929,12 +1928,12 @@ The footer shows faults only once they happen, so a clean run has a clean footer
 
 ### A node deaf on a channel
 
-A node can start deaf on a channel: it hears strong frames there and misses weak ones, so the
-capture loses that channel's distant networks. Each node readjusts its receiver once, about 10
-seconds after it starts, which cures most deaf nodes. The run's power-cycle covers the rest.
+A node can be deaf on a channel: it hears strong frames there and misses weak ones, so the
+capture loses that channel's distant networks. Each node recalibrates its receiver once, about 10
+seconds after it starts, which cures most nodes that start deaf.
 
-A node still deaf after that stays so until it restarts. A run judges each node's channels from the
-counts it reports, and a node's block reads `deaf on 48` once one is judged deaf.
+A run judges each node's channels from the counts it reports, and a node's block reads `deaf on 48`
+once one is judged deaf.
 
 A channel's dwells and frames count only while the device moves: 50 m or more within a minute, or
 further when the positions are less exact. One stray fix does not count as moving. A parked node
@@ -1952,22 +1951,28 @@ drives a deaf channel reaches its counts 4 to 11 minutes in, and a quiet one on 
 channels in about 34. Counting only while the device moves adds a median of 1.5 to 3 minutes, and
 19 at worst.
 
-A run with its scan started power-cycles a deaf node once, which cures it almost every time. The
-node's channels go unswept for a few seconds and the device deals them again twice. The footer
-then reads `N10 was deaf on 48; power-cycled`. A node deaf again after it gets no second cycle:
-the footer reads `N10 still deaf on 48 after a power-cycle; select it and press p`. A device with
-no node slots cannot switch node power, so it leaves a deaf node as it is.
+A run with its scan started asks a deaf node to recalibrate, once. That takes about 45 ms, and the
+node keeps its channels. The run asks one node at a time, and waits until 12 seconds after any node
+joins or restarts, since two nodes recalibrating at the same moment spoil each other's result. The
+footer then reads `N10 was deaf on 48; recalibrated`, and the node is judged afresh.
+
+Whether this cures a deaf channel on a drive is not measured yet. A node deaf again after it gets no
+second try: the footer reads `N10 still deaf on 48 after recalibrating; select it and press p`. A
+run never power-cycles a node itself. `p` holds the node off for a second, and its channels go
+unswept for a few more.
 
 `wartui run --keep-deaf` leaves a deaf node as it is, for a bench that measures deaf nodes. On a
 drive the block still reads `deaf on 48`, and the footer `N10 deaf on 48; select it and press p to
 power-cycle it`. On a parked bench neither ever does, but the capture's `listen` rows still hold
-every count. The Pager and the phone always power-cycle a deaf node once.
+every count. The Pager and the phone always recalibrate a deaf node once.
 
 The capture keeps a `deaf_pair` row for each channel judged deaf, with the counts made while moving
-and a `tier` naming the row of the table that judged it (`frames` or `few_frames`). It keeps a
-`power_cycle` row for each power-cycle the device answered, with who asked: `deaf` for the run,
-`operator` for `p`.
-`capture.recover_deaf` says whether the run power-cycled deaf nodes.
+and a `tier` naming the row of the table that judged it (`frames` or `few_frames`). Its `action` is
+`calibrate` when the run asked the node to recalibrate for it, and `none` when it did not. A
+`calibration` row says what came of each request: `calibrated`, `not_calibrated`, `radio_off`,
+`updating`, `undelivered`, `no_answer`, `link_lost` or `restarted`, and how long it took when the
+node tried. A `power_cycle` row holds the device's answer to each power-cycle you asked for.
+`capture.recover_deaf` says whether the run recalibrated deaf nodes.
 
 ## The Bluetooth link
 
@@ -2477,7 +2482,7 @@ The capture records the host build and its settings in SQLite metadata:
 | `capture.bus_version` | The node-bus version the host understands |
 | `capture.rows_write_failed` | Rows lost to failed writes, written as the capture ends, and only when there were any. A disk still full then cannot keep it, nor the capture's end time |
 | `capture.rows_queue_dropped` | Rows dropped because the write queue was full, 0 included. Written with `capture.rows_write_failed` and never without it; the two add up to every row lost |
-| `capture.recover_deaf` | `true` when the run power-cycles a node deaf on a channel, `false` under `--keep-deaf` |
+| `capture.recover_deaf` | `true` when the run recalibrates a node deaf on a channel, `false` under `--keep-deaf` |
 | `capture.ended_by` | Why wartui ended the capture itself: `low_space` or `disk_full`, written as the capture ends. Absent means unknown: a quit, a closed link, a capture cut off, or a disk still full then |
 | `capture.settings.initial` | Initial host settings, normalized by the engine |
 | `capture.settings.NNN` | Runtime's first settings snapshot and subsequent changes, in capture order |

@@ -512,11 +512,11 @@ pub fn fault(fault: &Fault) -> String {
             let times = if *times > 1 { format!(" (x{times})") } else { String::new() };
             format!("{node} restarted: {cause}{times}")
         }
-        Fault::StillDeaf { node, channels, cycled: true } => format!(
-            "{node} still deaf on {} after a power-cycle: power-cycle it from its node screen",
+        Fault::StillDeaf { node, channels, recalibrated: true } => format!(
+            "{node} still deaf on {} after recalibrating: power-cycle it from its node screen",
             listed_channels(channels)
         ),
-        Fault::StillDeaf { node, channels, cycled: false } => format!(
+        Fault::StillDeaf { node, channels, recalibrated: false } => format!(
             "{node} deaf on {}: power-cycle it from its node screen",
             listed_channels(channels)
         ),
@@ -583,8 +583,8 @@ pub fn note(note: &Note) -> String {
         Note::BridgeMinorApart { bridge, host, older: End::Host } => {
             format!("update wartui-pager: device {bridge} is newer than wartui {host}")
         }
-        Note::DeafCycled { node, channels } => {
-            format!("{node} was deaf on {}; power-cycled", listed_channels(channels))
+        Note::DeafRecalibrated { node, channels } => {
+            format!("{node} was deaf on {}; recalibrated", listed_channels(channels))
         }
     };
     ascii(&text)

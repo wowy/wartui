@@ -23,7 +23,7 @@ use super::StoreError;
 /// cannot see a change in meaning or a pragma, so the author bumps for a change in meaning by hand.
 ///
 /// Captures stamped 1 span several shapes, so 1 names no shape and the count starts at 2.
-pub const SCHEMA_VERSION: i32 = 17;
+pub const SCHEMA_VERSION: i32 = 18;
 
 /// The schema, applied to every capture [`Store::create`] makes.
 pub(super) const SCHEMA: &str = r"
@@ -129,7 +129,7 @@ CREATE TABLE IF NOT EXISTS assignment (
 );
 
 -- The capture's provenance (`capture.bus_version`, `capture.host_commit` and the like), whether
--- the run power-cycles a node deaf on a channel (`capture.recover_deaf`, `true` or `false`), its
+-- the run asks a deaf node to calibrate again (`capture.recover_deaf`, `true` or `false`), its
 -- settings history (`capture.settings.*`), and, written together at the close and only when a write
 -- failed, the rows lost to failed writes (`capture.rows_write_failed`) and to a full write queue
 -- (`capture.rows_queue_dropped`, 0 included). Why wartui ended the capture itself
@@ -395,10 +395,11 @@ CREATE TABLE IF NOT EXISTS listen (
 -- judged. `dwells` and `frames` count only the records that arrived while the device moved, so the
 -- life's `listen` rows can sum to more; `weakest_rssi` covers them all. `tier` is the tier those
 -- counts reached: `frames` (1,000 dwells and 50 frames) or `few_frames` (2,000 dwells and 5
--- frames, short of 50). `action` is `power_cycle` when the engine asked for the node's power-cycle
--- in that moment, and `none` when it asked for nothing: the node's one cycle of the run was used,
--- the run kept deaf nodes (`capture.recover_deaf`), or the scan, the link or the carrier was not
--- there.
+-- frames, short of 50). `action` is `calibrate` when the engine asked the node to calibrate its
+-- receiver again, in that moment or once the request was clear of other nodes' calibrations, and
+-- `none` when it asked for nothing: the node's one try of the run was used, the run kept deaf nodes
+-- (`capture.recover_deaf`), or the scan or the link was not there. A `calibration` row says what
+-- came of it. A calibration ends a life's counts as a restart does.
 CREATE TABLE IF NOT EXISTS deaf_pair (
   id INTEGER PRIMARY KEY,
   rx_at INTEGER NOT NULL,
@@ -414,14 +415,26 @@ CREATE TABLE IF NOT EXISTS deaf_pair (
 
 -- One row per answer the bridge gave this capture to a power-cycle of one node. `outcome` is
 -- `done`, `failed` (the carrier's switch did not answer), `not_driven` (no such slot) or
--- `no_carrier`. `reason` is `deaf` when the engine asked for a node deaf on a channel, and
--- `operator` when the operator did. A restart after a `done` row is that cycle's.
+-- `no_carrier`. Only the operator asks. A restart after a `done` row is that cycle's.
 CREATE TABLE IF NOT EXISTS power_cycle (
   id INTEGER PRIMARY KEY,
   rx_at INTEGER NOT NULL,
   slot TEXT NOT NULL,
+  outcome TEXT NOT NULL
+);
+
+-- One row per request that a node calibrate its receiver again, as it was settled, and one per
+-- answer nobody was waiting for: a late one, or a resend. `outcome` is the node's own answer,
+-- `calibrated`, `not_calibrated` (its receiver did not calibrate), `radio_off` or `updating` (it was
+-- taking an update), or why none came: `undelivered`, `no_answer` within 5 s, `link_lost` or
+-- `restarted`. `took_ms` is how long the calibration took, NULL unless the node attempted one.
+CREATE TABLE IF NOT EXISTS calibration (
+  id INTEGER PRIMARY KEY,
+  rx_at INTEGER NOT NULL,
+  slot TEXT NOT NULL,
+  node_mac BLOB NOT NULL,
   outcome TEXT NOT NULL,
-  reason TEXT NOT NULL
+  took_ms INTEGER
 );
 
 -- One row per node record, kept only with `--record-raw`: the slot it came from, its type

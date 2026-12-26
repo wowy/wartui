@@ -510,12 +510,12 @@ pub fn fault(fault: &Fault) -> String {
             let times = if *times > 1 { format!(" (×{times})") } else { String::new() };
             format!("{node} restarted: {cause}{times}")
         }
-        Fault::StillDeaf { node, channels, cycled: true } => format!(
-            "{node} still deaf on {} after a power-cycle: tap {node} on the Device tab and \
+        Fault::StillDeaf { node, channels, recalibrated: true } => format!(
+            "{node} still deaf on {} after recalibrating: tap {node} on the Device tab and \
              POWER-CYCLE",
             listed_channels(channels)
         ),
-        Fault::StillDeaf { node, channels, cycled: false } => format!(
+        Fault::StillDeaf { node, channels, recalibrated: false } => format!(
             "{node} deaf on {}: tap {node} on the Device tab and POWER-CYCLE",
             listed_channels(channels)
         ),
@@ -559,8 +559,8 @@ pub fn note(note: &Note) -> String {
         Note::BridgeMinorApart { bridge, host, older: End::Host } => {
             format!("update the app: device firmware {bridge} is newer than wartui {host}")
         }
-        Note::DeafCycled { node, channels } => {
-            format!("{node} was deaf on {}; power-cycled", listed_channels(channels))
+        Note::DeafRecalibrated { node, channels } => {
+            format!("{node} was deaf on {}; recalibrated", listed_channels(channels))
         }
     }
 }
@@ -1364,8 +1364,8 @@ mod tests {
             Fault::BridgeRestarted { cause: ResetCause::Watchdog },
             Fault::FanStopped { duty_pct: 60 },
             Fault::NodeRestarted { node: "N3".to_owned(), cause: ResetCause::Brownout, times: 2 },
-            Fault::StillDeaf { node: "N10".to_owned(), channels: vec![48, 64], cycled: true },
-            Fault::StillDeaf { node: "N10".to_owned(), channels: vec![48], cycled: false },
+            Fault::StillDeaf { node: "N10".to_owned(), channels: vec![48, 64], recalibrated: true },
+            Fault::StillDeaf { node: "N10".to_owned(), channels: vec![48], recalibrated: false },
         ]
     }
 
@@ -1378,7 +1378,7 @@ mod tests {
             Note::WaitingOnPairing { notice: "pairing".to_owned() },
             Note::WaitingOnReady { notice: "waiting".to_owned() },
             Note::BridgeMinorApart { bridge: APART, host: BRIDGE_VERSION, older: End::Host },
-            Note::DeafCycled { node: "N10".to_owned(), channels: vec![48] },
+            Note::DeafRecalibrated { node: "N10".to_owned(), channels: vec![48] },
         ]
     }
 
@@ -1584,16 +1584,20 @@ mod tests {
     #[test]
     fn wording_names_node_channels_and_remedy_when_node_is_deaf() {
         assert_eq!(super::status(NodeStatus::Deaf { channels: DEAF_ON }), "deaf on 48, 64");
-        let still = Fault::StillDeaf { node: "N10".to_owned(), channels: vec![48], cycled: true };
+        let still =
+            Fault::StillDeaf { node: "N10".to_owned(), channels: vec![48], recalibrated: true };
         assert_eq!(
             fault(&still),
-            "N10 still deaf on 48 after a power-cycle: tap N10 on the Device tab and POWER-CYCLE"
+            "N10 still deaf on 48 after recalibrating: tap N10 on the Device tab and POWER-CYCLE"
         );
-        let kept =
-            Fault::StillDeaf { node: "N12".to_owned(), channels: vec![48, 64], cycled: false };
+        let kept = Fault::StillDeaf {
+            node: "N12".to_owned(),
+            channels: vec![48, 64],
+            recalibrated: false,
+        };
         assert_eq!(fault(&kept), "N12 deaf on 48, 64: tap N12 on the Device tab and POWER-CYCLE");
-        let cycled = Note::DeafCycled { node: "N10".to_owned(), channels: vec![48] };
-        assert_eq!(note(&cycled), "N10 was deaf on 48; power-cycled");
+        let was = Note::DeafRecalibrated { node: "N10".to_owned(), channels: vec![48] };
+        assert_eq!(note(&was), "N10 was deaf on 48; recalibrated");
         let statuses = [NodeStatus::Alive, NodeStatus::Deaf { channels: DEAF_ON }];
         assert_eq!(status_counts(&statuses), "1 ok, 1 deaf");
     }

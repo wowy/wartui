@@ -48,9 +48,12 @@ transfer carries records, one message each:
   can still reach the host later, so the node drops the counts either way rather than count a
   dwell twice, and waits 30 s before the next try. The host keeps them as `listen` rows, to find
   a channel a node is deaf on.
+- **Recalibrated**: the answer to `Recalibrate`: the MAC, whether the receiver calibrated or why not,
+  and how long it took. Acknowledged by the P4, and dropped if it is not.
 - **Assign**: the assignment.
 - **Stop**: drops the assignment and empties the dedup ring. The node idles at epoch 0, as at
   boot, and adopts the next assignment whatever its epoch.
+- **Recalibrate**: the host's request that the node calibrate its receiver again.
 
 It also takes an image over the bus, in the update records:
 
@@ -88,15 +91,22 @@ the bus and takes updates, but takes no assignment, and sends no rail or die rea
 need the radio up. The P4 gives its channels to the others, and the host shows it as `radio off`.
 [`docs/node-silence-findings.md`](../../docs/node-silence-findings.md) has the measurements.
 
-**It calibrates its receiver twice.** The radio calibrates the receiver as it starts, and a node
-starting beside another can get it wrong. It then misses weak frames on most channels until it is
-calibrated again. So every node does it again once, 10 s after its own boot, between dwells or
-Bluetooth scans. It takes about 36 ms. The P4 powers the nodes 500 ms apart, so they also calibrate
-that far apart. The Bluetooth node holds its next scan to be on time. A node being updated when it is
-due skips it for that boot, since every node's update can end at once, and so does a node with its
-radio off. The console says how long it took, or that it did not run. `src/calibrate.rs` has the
-reasoning, and [`docs/deaf-calibration-findings.md`](../../docs/deaf-calibration-findings.md) the
-measurements.
+**It calibrates its receiver twice, and again when the host asks.** The radio calibrates the
+receiver as it starts, and a node starting beside another can get it wrong. It then misses weak
+frames on most channels until it is calibrated again. So every node does it again once, 10 s after
+its own boot, between dwells or Bluetooth scans. It takes about 36 ms. The P4 powers the nodes 500
+ms apart, so they also calibrate that far apart. The Bluetooth node holds its next scan to be on
+time. A node being updated when it is due skips it for that boot, since every node's update can end
+at once, and so does a node with its radio off. The console says how long it took, or that it did
+not run.
+
+A run asks a node it finds deaf on a channel to calibrate once more. The node does it in the same
+place, between dwells or Bluetooth scans, and answers with the result. A request that comes before
+the boot's own calibration waits for it and takes its result. One that comes during an update, or
+with the radio off, is refused at once.
+
+`src/calibrate.rs` has the reasoning, and
+[`docs/deaf-calibration-findings.md`](../../docs/deaf-calibration-findings.md) the measurements.
 
 Listening also makes the rest possible. A node holds `WifiController::sniffer()` for the life of
 the program, and owns the channel: it parks where it chooses. A scan from `scan_async` hops channels on its own schedule,

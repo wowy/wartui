@@ -14,36 +14,39 @@ use wartui_bridge::{BridgeCore, BridgeInfo, DisconnectCause, LinkEvent, USB_TOOK
 use wartui_core::ActionBatch;
 use wartui_core::aid::{AidFiles, SavedAid, SavedPosition};
 use wartui_core::engine::{
-    AidAction, AidEvent, Command, Counters, DEAF_FLOOR_2GHZ, DEAF_FLOOR_5GHZ, DEAF_MIN_DWELLS,
-    DEAF_MIN_FRAMES, DEAF_QUIET_DWELLS, DEAF_QUIET_FRAMES, DUMP_AFTER_FIX, DUMP_EVERY,
-    DUMP_GIVE_UP, DeafCycle, EngineConfig, Event, FleetEngine, HostSample, NO_CARRIER, NodeState,
-    NodeView, Now, POSITION_ACC_M, StopReason, StorePeaks, StoreStats, TIME_ACC, Verdict,
-    WriteFailure, board_text, power_cycled_text, sd_formatted_text, verdict,
+    ANSWER_WAIT, ASK_GAP, AidAction, AidEvent, BOOT_QUIET, Command, Counters, DEAF_FLOOR_2GHZ,
+    DEAF_FLOOR_5GHZ, DEAF_MIN_DWELLS, DEAF_MIN_FRAMES, DEAF_QUIET_DWELLS, DEAF_QUIET_FRAMES,
+    DUMP_AFTER_FIX, DUMP_EVERY, DUMP_GIVE_UP, DeafTry, EngineConfig, Event, FleetEngine,
+    HostSample, NO_CARRIER, NodeState, NodeView, Now, POSITION_ACC_M, StopReason, StorePeaks,
+    StoreStats, TIME_ACC, Verdict, WriteFailure, board_text, power_cycled_text, sd_formatted_text,
+    verdict,
 };
 use wartui_core::feed::{FeedLoss, FixFeed, LocationFix, Pushed};
 use wartui_core::gps::{Gps, GpsStatus};
 use wartui_core::health::Health;
 use wartui_core::position::{DEFAULT_MAX_AGE, PositionChain, PositionSource, StandDown, Tier};
 use wartui_core::record::{
-    BatchGap, BridgeStatusSeen, CycleReason, DeafAction, DeafPair, DeafTier, HostLink, HostStatus,
-    Listen, NodePanic, NodeSeen, Origin, PowerCycled, Record, ShareChange, SourceId, SourceKind,
+    BatchGap, BridgeStatusSeen, Calibration, CalibrationOutcome, DeafAction, DeafPair, DeafTier,
+    HostLink, HostStatus, Listen, NodePanic, NodeSeen, Origin, PowerCycled, Record, ShareChange,
+    SourceId, SourceKind,
 };
 use wartui_core::space::{RESERVE, WARN};
 use wartui_core::ubx::{
     AidReply, DEFAULT_RATE_HZ, Packet, mga_dbd_poll, mga_ini_pos_llh, mga_ini_time_utc, valset_rate,
 };
 use wartui_proto::bus::{
-    Board, Capabilities, DieTemp, Heartbeat as HeartbeatMsg, LISTEN_MAX, ListenChannel, ListenMsg,
-    MAX_SLOTS, NODE_VERSION, NodeBoard, NodeBus, PANIC_MAX, PanicMsg, RecordKind, Security,
-    SightingBatchWriter, SightingMsg, Slot, UpType, UpdateState, UpdateStatus, Vdd, Version,
+    Board, Capabilities, DieTemp, DownType, Heartbeat as HeartbeatMsg, LISTEN_MAX, ListenChannel,
+    ListenMsg, MAX_SLOTS, NODE_VERSION, NodeBoard, NodeBus, PANIC_MAX, PanicMsg, Recalibrated,
+    Recalibration, RecordKind, Security, SightingBatchWriter, SightingMsg, Slot, UpType,
+    UpdateState, UpdateStatus, Vdd, Version,
 };
 use wartui_proto::fan::{FanDuty, FanStats};
-use wartui_proto::fleet::{Report, ScanMode, Share};
+use wartui_proto::fleet::{BRIDGE_ID, Report, ScanMode, Share};
 use wartui_proto::link::{
     BluetoothStatus, BridgeHealth, BridgeToHost, Central, FromNodeBody, GPS_BUS_REFUSED,
     GPS_RECEIVER_ANSWERED, GPS_WRITE_MAX, HostOwner, HostToBridge, LinkError, LogStr, LoopPhase,
     NO_GPS_RECEIVER, PairWindow, PowerOutcome, QueueId, QueueStat, QueueStats, RadioLinkStats,
-    SdFormatOutcome, SdLog, SdLogState, SdState, SdStatus, Standing, SupplyStats,
+    SdFormatOutcome, SdLog, SdLogState, SdState, SdStatus, Standing, SupplyStats, Undelivered,
 };
 use wartui_proto::mac::Mac;
 use wartui_proto::node::ASSIGNED_BEAT_MS;
@@ -6601,7 +6604,8 @@ fn engine_drops_setting_command_when_bridge_is_incompatible() {
 }
 
 // ---------------------------------------------------------------------------
-// A node deaf on a channel: judged from its `Listen` records, and power-cycled once.
+// A node deaf on a channel: judged from its `Listen` records, and asked once to
+// calibrate its receiver again.
 // ---------------------------------------------------------------------------
 
 /// One channel's counts in a `Listen`.
@@ -6648,7 +6652,8 @@ fn place(feed: &FixFeed, north_m: f64) {
 
 /// A capture's engine under `config`, on a bridge that says `hello`, its scan running and its
 /// device placed by `position` twice, 5 s before the test's clock starts and at 1 s, with [`NODE`]
-/// heartbeating. Two, since a move is judged from no fewer.
+/// heartbeating. Two, since a move is judged from no fewer. The node joined 15 s before the clock
+/// starts, so its own calibration holds back no request.
 fn scanning_at(
     position: PositionChain,
     hello: Event,
@@ -6656,15 +6661,15 @@ fn scanning_at(
     clock: &Clock,
 ) -> FleetEngine {
     let start = clock.at(0);
-    let ago = Duration::from_secs(5);
-    let before = Now {
-        mono: start.mono.checked_sub(ago).expect("this machine has been up 5 s"),
-        unix_ms: start.unix_ms - 5_000,
+    let before = |secs: u64| Now {
+        mono: start.mono.checked_sub(Duration::from_secs(secs)).expect("up 15 s"),
+        unix_ms: start.unix_ms - i64::try_from(secs * 1_000).expect("a few seconds"),
     };
-    let mut engine = FleetEngine::new(EngineConfig { position, ..config }, before);
-    engine.handle(Event::Tick, before);
-    engine.handle(hello, clock.at(0));
-    engine.handle(scan_status(ScanMode::Stopped), clock.at(0));
+    let mut engine = FleetEngine::new(EngineConfig { position, ..config }, before(15));
+    engine.handle(hello, before(15));
+    engine.handle(scan_status(ScanMode::Stopped), before(15));
+    engine.handle(heartbeat(NODE, 1), before(15));
+    engine.handle(Event::Tick, before(5));
     engine.handle(heartbeat(NODE, 1), clock.at(1));
     engine.handle(Event::Tick, clock.at(1));
     engine
@@ -6686,7 +6691,7 @@ fn scanning_with(config: EngineConfig, clock: &Clock) -> FleetEngine {
     moving_on(connected_board(OTHER, NodeBoard::Carrier14), config, clock)
 }
 
-/// A capture that power-cycles deaf nodes, its scan running, on a moving device.
+/// A capture that asks deaf nodes to calibrate again, its scan running, on a moving device.
 fn recovering(clock: &Clock) -> FleetEngine {
     let config = EngineConfig { auto_start: true, recover_deaf: true, ..EngineConfig::default() };
     scanning_with(config, clock)
@@ -6698,10 +6703,10 @@ fn recovering_at(position: PositionChain, clock: &Clock) -> FleetEngine {
     scanning_at(position, connected_board(OTHER, NodeBoard::Carrier14), config, clock)
 }
 
-/// Assert that `batch` holds no deaf pair and no power-cycle, and that `engine` has judged none of
+/// Assert that `batch` holds no deaf pair and no request, and that `engine` has judged none of
 /// `channels`.
 fn assert_unjudged(engine: &FleetEngine, batch: &ActionBatch, channels: &[u8]) {
-    assert!(cycles(batch).is_empty() && deaf_pairs(batch).is_empty(), "{batch:?}");
+    assert!(asks(batch).is_empty() && deaf_pairs(batch).is_empty(), "{batch:?}");
     for &channel in channels {
         let pair = node_at(engine, NODE).deaf.pair(channel).expect("in the table");
         assert_eq!((pair.dwells, pair.frames, pair.verdict), (0, 0, None), "{channel}");
@@ -6764,7 +6769,7 @@ fn engine_flags_deaf_pairs_when_device_is_moving() {
     let batch = engine.handle(strong(), clock.at(2));
 
     assert_eq!(node_at(&engine, NODE).deaf_channels(), [36, 48]);
-    assert_eq!(cycles(&batch), [slot_of(NODE)]);
+    assert_eq!(asks(&batch), [slot_of(NODE)]);
     let tiers: Vec<_> = deaf_pairs(&batch).iter().map(|pair| (pair.channel, pair.tier)).collect();
     assert_eq!(tiers, [(48, DeafTier::Frames), (36, DeafTier::FewFrames)]);
 }
@@ -6786,7 +6791,7 @@ fn engine_judges_pair_healthy_when_weak_frame_was_heard_while_parked() {
     let pair = *node_at(&engine, NODE).deaf.pair(48).expect("in the table");
     assert_eq!((pair.dwells, pair.frames), (1_000, 50), "the moving record's alone");
     assert_eq!((pair.weakest_rssi, pair.verdict), (Some(-90), Some(Verdict::Healthy)));
-    assert!(cycles(&batch).is_empty() && deaf_pairs(&batch).is_empty());
+    assert!(asks(&batch).is_empty() && deaf_pairs(&batch).is_empty());
 }
 
 #[test]
@@ -6871,14 +6876,23 @@ fn engine_leaves_pairs_unjudged_when_movement_is_over_a_minute_old() {
     assert_unjudged(&engine, &batch, &[36, 48]);
 }
 
-/// The power-cycles a batch asks for.
-fn cycles(batch: &ActionBatch) -> Vec<Slot> {
+/// The nodes a batch asks to calibrate again. A deaf node never gets anything else.
+fn asks(batch: &ActionBatch) -> Vec<Slot> {
+    asks_by_id(batch).into_iter().map(|(slot, _)| slot).collect()
+}
+
+/// [`asks`], each with its send id.
+fn asks_by_id(batch: &ActionBatch) -> Vec<(Slot, u16)> {
     batch
         .bulk
         .iter()
         .chain(&batch.urgent)
         .filter_map(|cmd| match cmd {
-            HostToBridge::PowerCycle { slot } => Some(*slot),
+            HostToBridge::ToNode { slot, id, kind, body } => {
+                assert_eq!((*kind, body.as_slice()), (DownType::Recalibrate.as_u8(), &[][..]));
+                Some((*slot, *id))
+            }
+            HostToBridge::PowerCycle { slot } => panic!("{slot:?} power-cycled by the engine"),
             _ => None,
         })
         .collect()
@@ -6908,6 +6922,55 @@ fn cycle_answers(batch: &ActionBatch) -> Vec<PowerCycled> {
         .collect()
 }
 
+/// What a batch records of requests to calibrate.
+fn calibrations(batch: &ActionBatch) -> Vec<Calibration> {
+    batch
+        .records
+        .iter()
+        .filter_map(|record| match record {
+            Record::Calibration(row) => Some(*row),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A `calibration` row of [`NODE`]'s at `at_ms`, which took `took_ms`.
+fn calibration(at_ms: i64, outcome: CalibrationOutcome, took_ms: Option<u16>) -> Calibration {
+    Calibration { rx_at_ms: at_ms, slot: slot_of(NODE), node_mac: NODE, outcome, took_ms }
+}
+
+/// `src`'s answer to a request to calibrate, taking 45 ms if it attempted one.
+fn recalibrated(src: Mac, result: Recalibration) -> Event {
+    let took_ms = if result.attempted() { 45 } else { 0 };
+    rx(src, UpType::Recalibrated, &Recalibrated { mac: src, result, took_ms }.encode())
+}
+
+/// The bridge's word that it could not deliver the record sent as `id`.
+fn undelivered(id: u16) -> Event {
+    let reason = Undelivered::Timeout;
+    Event::Link(LinkEvent::Message(BridgeToHost::Undelivered { id, reason }))
+}
+
+/// `src`'s `Listen` of a pair past the guard, deaf on `channel`.
+fn deaf_on(src: Mac, channel: u8) -> Event {
+    listening(src, &[heard(channel, 1_000, 50, -80)])
+}
+
+/// Where [`NODE`] stands on its one calibration.
+fn deaf_try(engine: &FleetEngine) -> DeafTry {
+    node_at(engine, NODE).deaf_try
+}
+
+/// [`recovering`] with [`NODE`] found deaf on 48 and asked at 2 s, and the id of the request.
+fn asked(clock: &Clock) -> (FleetEngine, u16) {
+    let mut engine = recovering(clock);
+    let batch = engine.handle(deaf_on(NODE, 48), clock.at(2));
+    let [(slot, id)] = asks_by_id(&batch)[..] else { panic!("one request: {batch:?}") };
+    assert_eq!(slot, slot_of(NODE));
+    assert_eq!(deaf_try(&engine), DeafTry::Asked { id, at: clock.at(2).mono });
+    (engine, id)
+}
+
 /// The bridge's answer to a power-cycle of `slot`.
 fn power_cycled(slot: Slot, outcome: PowerOutcome) -> Event {
     Event::Link(LinkEvent::Message(BridgeToHost::PowerCycled { slot, outcome }))
@@ -6921,7 +6984,7 @@ fn engine_flags_deaf_pair_when_5ghz_weakest_frame_is_at_the_floor() {
     let batch = engine.handle(listening(NODE, &[heard(48, 1_000, 50, -85)]), clock.at(2));
 
     assert_eq!(node_at(&engine, NODE).deaf_channels(), [48]);
-    assert_eq!(cycles(&batch), [slot_of(NODE)]);
+    assert_eq!(asks(&batch), [slot_of(NODE)]);
 }
 
 #[test]
@@ -6932,7 +6995,7 @@ fn engine_flags_deaf_pair_when_2ghz_weakest_frame_is_at_the_floor() {
     let batch = engine.handle(listening(NODE, &[heard(6, 1_000, 50, -91)]), clock.at(2));
 
     assert_eq!(node_at(&engine, NODE).deaf_channels(), [6]);
-    assert_eq!(cycles(&batch), [slot_of(NODE)]);
+    assert_eq!(asks(&batch), [slot_of(NODE)]);
 }
 
 #[test]
@@ -6951,7 +7014,7 @@ fn engine_judges_pair_healthy_when_weakest_frame_is_below_the_floor() {
         let pair = node.deaf.pair(channel).expect("in the table");
         assert_eq!(pair.verdict, Some(Verdict::Healthy), "{channel}");
     }
-    assert!(cycles(&batch).is_empty() && deaf_pairs(&batch).is_empty());
+    assert!(asks(&batch).is_empty() && deaf_pairs(&batch).is_empty());
 }
 
 #[test]
@@ -6963,7 +7026,7 @@ fn engine_leaves_pair_unjudged_when_dwells_are_one_short() {
 
     let node = node_at(&engine, NODE);
     assert_eq!(node.deaf.pair(48).expect("in the table").verdict, None);
-    assert!(cycles(&batch).is_empty());
+    assert!(asks(&batch).is_empty());
 }
 
 #[test]
@@ -6975,7 +7038,7 @@ fn engine_leaves_pair_unjudged_when_frames_are_one_short() {
     let batch = engine.handle(listening(NODE, &[heard(48, 1_999, 49, -60)]), clock.at(2));
 
     assert_eq!(node_at(&engine, NODE).deaf.pair(48).expect("in the table").verdict, None);
-    assert!(cycles(&batch).is_empty());
+    assert!(asks(&batch).is_empty());
 }
 
 #[test]
@@ -6986,7 +7049,7 @@ fn engine_flags_deaf_pair_when_quiet_pair_reaches_second_tier() {
     let batch = engine.handle(listening(NODE, &[heard(48, 2_000, 5, -85)]), clock.at(2));
 
     assert_eq!(node_at(&engine, NODE).deaf_channels(), [48]);
-    assert_eq!(cycles(&batch), [slot_of(NODE)]);
+    assert_eq!(asks(&batch), [slot_of(NODE)]);
     let want = DeafPair {
         rx_at_ms: clock.at(2).unix_ms,
         slot: slot_of(NODE),
@@ -6996,7 +7059,7 @@ fn engine_flags_deaf_pair_when_quiet_pair_reaches_second_tier() {
         frames: DEAF_QUIET_FRAMES,
         weakest_rssi: Some(-85),
         tier: DeafTier::FewFrames,
-        action: DeafAction::PowerCycle,
+        action: DeafAction::Calibrate,
     };
     assert_eq!(deaf_pairs(&batch), [want]);
 }
@@ -7009,7 +7072,7 @@ fn engine_flags_deaf_pair_when_quiet_2ghz_pair_reaches_second_tier_at_the_floor(
     let batch = engine.handle(listening(NODE, &[heard(6, 2_000, 5, -91)]), clock.at(2));
 
     assert_eq!(node_at(&engine, NODE).deaf_channels(), [6]);
-    assert_eq!(cycles(&batch), [slot_of(NODE)]);
+    assert_eq!(asks(&batch), [slot_of(NODE)]);
     let tiers: Vec<DeafTier> = deaf_pairs(&batch).iter().map(|pair| pair.tier).collect();
     assert_eq!(tiers, [DeafTier::FewFrames]);
 }
@@ -7022,7 +7085,7 @@ fn engine_leaves_quiet_pair_unjudged_when_frames_are_one_short_of_second_tier() 
     let batch = engine.handle(listening(NODE, &[heard(48, 5_000, 4, -60)]), clock.at(2));
 
     assert_eq!(node_at(&engine, NODE).deaf.pair(48).expect("in the table").verdict, None);
-    assert!(cycles(&batch).is_empty() && deaf_pairs(&batch).is_empty());
+    assert!(asks(&batch).is_empty() && deaf_pairs(&batch).is_empty());
 }
 
 #[test]
@@ -7039,7 +7102,7 @@ fn engine_judges_quiet_pair_healthy_when_weakest_frame_is_below_the_floor() {
         let pair = node.deaf.pair(channel).expect("in the table");
         assert_eq!(pair.verdict, Some(Verdict::Healthy), "{channel}");
     }
-    assert!(cycles(&batch).is_empty() && deaf_pairs(&batch).is_empty());
+    assert!(asks(&batch).is_empty() && deaf_pairs(&batch).is_empty());
 }
 
 #[test]
@@ -7053,7 +7116,7 @@ fn engine_leaves_silent_pair_unjudged_when_busy_channel_hears_no_frame() {
     let batch = engine.handle(listening(NODE, &[silent]), clock.at(2));
 
     assert_eq!(node_at(&engine, NODE).deaf.pair(36).expect("in the table").verdict, None);
-    assert!(cycles(&batch).is_empty() && deaf_pairs(&batch).is_empty());
+    assert!(asks(&batch).is_empty() && deaf_pairs(&batch).is_empty());
 }
 
 #[test]
@@ -7065,8 +7128,8 @@ fn engine_flags_deaf_pair_when_quiet_listens_add_up_to_the_second_tier() {
     let second = engine.handle(listening(NODE, &[heard(48, 700, 1, -75)]), clock.at(7));
     let third = engine.handle(listening(NODE, &[heard(48, 500, 2, -80)]), clock.at(12));
 
-    assert!(cycles(&first).is_empty() && cycles(&second).is_empty());
-    assert_eq!(cycles(&third), [slot_of(NODE)]);
+    assert!(asks(&first).is_empty() && asks(&second).is_empty());
+    assert_eq!(asks(&third), [slot_of(NODE)]);
     let pair = deaf_pairs(&third);
     assert_eq!(pair.len(), 1);
     assert_eq!(
@@ -7085,7 +7148,7 @@ fn engine_records_first_tier_when_pair_reaches_50_frames_past_second_tiers_dwell
 
     let tiers: Vec<DeafTier> = deaf_pairs(&batch).iter().map(|pair| pair.tier).collect();
     assert_eq!(tiers, [DeafTier::Frames]);
-    assert_eq!(cycles(&batch), [slot_of(NODE)]);
+    assert_eq!(asks(&batch), [slot_of(NODE)]);
 }
 
 #[test]
@@ -7102,7 +7165,7 @@ fn engine_leaves_quiet_channel_unjudged_when_it_hears_few_frames() {
     for channel in [120, 144] {
         assert_eq!(node.deaf.pair(channel).expect("in the table").verdict, None, "{channel}");
     }
-    assert!(cycles(&batch).is_empty() && deaf_pairs(&batch).is_empty());
+    assert!(asks(&batch).is_empty() && deaf_pairs(&batch).is_empty());
 }
 
 #[test]
@@ -7113,8 +7176,8 @@ fn engine_flags_deaf_pair_when_listens_add_up_to_the_guard() {
     let first = engine.handle(listening(NODE, &[heard(48, 600, 30, -70)]), clock.at(2));
     let second = engine.handle(listening(NODE, &[heard(48, 400, 20, -80)]), clock.at(7));
 
-    assert!(cycles(&first).is_empty());
-    assert_eq!(cycles(&second), [slot_of(NODE)]);
+    assert!(asks(&first).is_empty());
+    assert_eq!(asks(&second), [slot_of(NODE)]);
     let pair = deaf_pairs(&second);
     assert_eq!(pair.len(), 1);
     assert_eq!(
@@ -7137,7 +7200,7 @@ fn engine_keeps_first_verdict_when_a_weaker_frame_arrives_later() {
 }
 
 #[test]
-fn engine_sends_one_power_cycle_when_two_channels_turn_deaf() {
+fn engine_asks_for_one_calibration_when_two_channels_turn_deaf() {
     let clock = Clock::new();
     let mut engine = recovering(&clock);
 
@@ -7146,19 +7209,19 @@ fn engine_sends_one_power_cycle_when_two_channels_turn_deaf() {
         clock.at(2),
     );
 
-    assert_eq!(cycles(&batch), [slot_of(NODE)]);
+    assert_eq!(asks(&batch), [slot_of(NODE)]);
     let pairs = deaf_pairs(&batch);
     assert_eq!(pairs.iter().map(|pair| pair.channel).collect::<Vec<_>>(), [36, 48]);
-    assert!(pairs.iter().all(|pair| pair.action == DeafAction::PowerCycle), "{pairs:?}");
+    assert!(pairs.iter().all(|pair| pair.action == DeafAction::Calibrate), "{pairs:?}");
     let node = node_at(&engine, NODE);
     assert_eq!(
-        (node.deaf_cycle, node.deaf_cycled_on.as_slice()),
-        (DeafCycle::Asked, &[36, 48][..])
+        (matches!(node.deaf_try, DeafTry::Asked { .. }), node.deaf_tried_on.as_slice()),
+        (true, &[36, 48][..])
     );
 }
 
 #[test]
-fn engine_sends_power_cycle_in_the_listen_batch_when_heartbeat_comes_first() {
+fn engine_asks_for_calibration_in_the_listen_batch_when_nothing_holds_it() {
     // The node's heartbeat and its `Listen` arrive together. The ask rides the `Listen`'s batch,
     // ordered behind the heartbeat as an operator's command would be.
     let clock = Clock::new();
@@ -7167,28 +7230,32 @@ fn engine_sends_power_cycle_in_the_listen_batch_when_heartbeat_comes_first() {
     let beat = engine.handle(heartbeat(NODE, 2), clock.at(6));
     let listen = engine.handle(listening(NODE, &[heard(48, 1_000, 50, -80)]), clock.at(6));
 
-    assert!(cycles(&beat).is_empty());
-    assert_eq!(listen.bulk, [HostToBridge::PowerCycle { slot: slot_of(NODE) }]);
+    assert!(asks(&beat).is_empty());
+    let [(slot, id)] = asks_by_id(&listen)[..] else { panic!("one request: {listen:?}") };
+    assert_eq!(slot, slot_of(NODE));
+    // Never 0, and below the bridge's own ids, whose outcomes go to its planner.
+    assert!((1..BRIDGE_ID).contains(&id), "{id}");
+    assert_eq!(listen.bulk.len(), 1, "{listen:?}");
     assert_eq!(listens(&listen).len(), 1, "the record is stored as ever");
 }
 
 #[test]
-fn engine_sends_no_power_cycle_when_recovery_is_off() {
+fn engine_asks_for_no_calibration_when_recovery_is_off() {
     let clock = Clock::new();
     let config = EngineConfig { auto_start: true, ..EngineConfig::default() };
     let mut engine = scanning_with(config, &clock);
 
     let batch = engine.handle(listening(NODE, &[heard(48, 1_000, 50, -80)]), clock.at(2));
 
-    assert!(cycles(&batch).is_empty());
+    assert!(asks(&batch).is_empty());
     assert_eq!(node_at(&engine, NODE).deaf_channels(), [48], "still judged, for the view");
     let pairs = deaf_pairs(&batch);
     assert_eq!(pairs.iter().map(|pair| pair.action).collect::<Vec<_>>(), [DeafAction::None]);
 }
 
 #[test]
-fn engine_sends_no_power_cycle_when_it_drives_no_capture() {
-    // A watch starts no scan, so it never cycles a node, whatever its configuration says.
+fn engine_asks_for_no_calibration_when_it_drives_no_capture() {
+    // A watch starts no scan, so it never asks a node, whatever its configuration says.
     let clock = Clock::new();
     let config = EngineConfig { recover_deaf: true, ..EngineConfig::default() };
     let mut engine = scanning_with(config, &clock);
@@ -7196,12 +7263,12 @@ fn engine_sends_no_power_cycle_when_it_drives_no_capture() {
     let batch = engine.handle(listening(NODE, &[heard(48, 1_000, 50, -80)]), clock.at(2));
 
     assert_eq!(node_at(&engine, NODE).deaf_channels(), [48], "judged all the same");
-    assert!(cycles(&batch).is_empty());
+    assert!(asks(&batch).is_empty());
     assert!(!EngineConfig::default().recover_deaf, "off unless a capture turns it on");
 }
 
 #[test]
-fn engine_sends_no_power_cycle_when_scan_has_not_started() {
+fn engine_asks_for_no_calibration_when_scan_has_not_started() {
     let clock = Clock::new();
     let config = EngineConfig {
         auto_start: true,
@@ -7216,11 +7283,11 @@ fn engine_sends_no_power_cycle_when_scan_has_not_started() {
     // The device is placed, but its feed holds no fix run, so the start waits.
     assert!(awaiting_fix(&engine, &clock));
     assert_eq!(node_at(&engine, NODE).deaf_channels(), [48], "judged, so the scan is why");
-    assert!(cycles(&batch).is_empty());
+    assert!(asks(&batch).is_empty());
 }
 
 #[test]
-fn engine_sends_no_power_cycle_when_link_is_down() {
+fn engine_asks_for_no_calibration_when_link_is_down() {
     let clock = Clock::new();
     let mut engine = recovering(&clock);
     engine.handle(disconnected("unplugged"), clock.at(2));
@@ -7228,23 +7295,23 @@ fn engine_sends_no_power_cycle_when_link_is_down() {
     let batch = engine.handle(listening(NODE, &[heard(48, 1_000, 50, -80)]), clock.at(2));
 
     assert_eq!(node_at(&engine, NODE).deaf_channels(), [48], "judged all the same");
-    assert!(cycles(&batch).is_empty());
+    assert!(asks(&batch).is_empty());
 }
 
 #[test]
-fn engine_sends_no_power_cycle_when_device_has_no_carrier() {
+fn engine_asks_for_calibration_when_device_has_no_carrier() {
+    // The request goes over the node bus, so no power switch is involved.
     let clock = Clock::new();
     let config = EngineConfig { auto_start: true, recover_deaf: true, ..EngineConfig::default() };
     let mut engine = moving_on(connected(), config, &clock);
 
-    let batch = engine.handle(listening(NODE, &[heard(48, 1_000, 50, -80)]), clock.at(2));
+    let batch = engine.handle(deaf_on(NODE, 48), clock.at(2));
 
-    assert_eq!(node_at(&engine, NODE).deaf_channels(), [48], "judged, so the carrier is why");
-    assert!(cycles(&batch).is_empty());
+    assert_eq!(asks(&batch), [slot_of(NODE)]);
 }
 
 #[test]
-fn engine_sends_power_cycle_on_a_later_listen_when_the_scan_starts_after_the_verdict() {
+fn engine_asks_for_calibration_on_a_later_listen_when_the_scan_starts_after_the_verdict() {
     // A verdict reached before the run's scan starts still asks, once the scan runs.
     let clock = Clock::new();
     let config = EngineConfig {
@@ -7259,7 +7326,7 @@ fn engine_sends_power_cycle_on_a_later_listen_when_the_scan_starts_after_the_ver
 
     let batch = engine.handle(listening(NODE, &[heard(48, 10, 5, -80)]), clock.at(7));
 
-    assert_eq!(cycles(&batch), [slot_of(NODE)]);
+    assert_eq!(asks(&batch), [slot_of(NODE)]);
     assert!(deaf_pairs(&batch).is_empty(), "the pair was recorded when it was judged");
 }
 
@@ -7276,7 +7343,7 @@ fn engine_clears_tally_when_node_restarts() {
 
     let pair = *node_at(&engine, NODE).deaf.pair(48).expect("in the table");
     assert_eq!((pair.dwells, pair.verdict), (600, None));
-    assert!(cycles(&batch).is_empty());
+    assert!(asks(&batch).is_empty());
 }
 
 #[test]
@@ -7309,109 +7376,392 @@ fn engine_ignores_listen_when_it_names_another_board_than_the_slots() {
         .handle(from_slot(slot_of(NODE), UpType::Listen.as_u8(), &body[..len], 0), clock.at(2));
 
     assert!(node_at(&engine, NODE).deaf_channels().is_empty());
-    assert!(cycles(&batch).is_empty());
+    assert!(asks(&batch).is_empty());
     assert_eq!(listens(&batch).len(), 1, "stored all the same");
 }
 
 #[test]
-fn engine_sends_no_second_power_cycle_when_node_is_deaf_again_after_its_cycle() {
+fn engine_judges_node_afresh_when_it_calibrated() {
     let clock = Clock::new();
-    let mut engine = recovering(&clock);
-    engine.handle(heartbeat(NODE, 40), clock.at(2));
-    engine.handle(listening(NODE, &[heard(48, 1_000, 50, -80)]), clock.at(2));
+    let (mut engine, _) = asked(&clock);
 
-    engine.handle(power_cycled(slot_of(NODE), PowerOutcome::Done), clock.at(3));
-    assert_eq!(node_at(&engine, NODE).deaf_cycle, DeafCycle::Done);
-    assert!(node_at(&engine, NODE).deaf_channels().is_empty(), "a new life");
-    engine.handle(heartbeat(NODE, 1), clock.at(5));
-    let again = engine.handle(listening(NODE, &[heard(48, 1_000, 50, -80)]), clock.at(10));
+    let answer = engine.handle(recalibrated(NODE, Recalibration::Calibrated), clock.at(3));
 
-    assert!(cycles(&again).is_empty());
+    let node = node_at(&engine, NODE);
+    assert_eq!((node.deaf_try, node.deaf_tried_on.as_slice()), (DeafTry::Done, &[48][..]));
+    let pair = node.deaf.pair(48).expect("in the table");
+    assert_eq!((pair.dwells, pair.weakest_rssi, pair.verdict), (0, None, None));
+    let want = calibration(clock.at(3).unix_ms, CalibrationOutcome::Calibrated, Some(45));
+    assert_eq!(calibrations(&answer), [want]);
+
+    engine.handle(listening(NODE, &[heard(48, 1_000, 50, -95)]), clock.at(7));
+    let pair = *node_at(&engine, NODE).deaf.pair(48).expect("in the table");
+    assert_eq!(pair.verdict, Some(Verdict::Healthy));
+}
+
+#[test]
+fn engine_asks_no_second_time_when_node_is_deaf_again_after_calibrating() {
+    let clock = Clock::new();
+    let (mut engine, _) = asked(&clock);
+    engine.handle(recalibrated(NODE, Recalibration::Calibrated), clock.at(3));
+
+    let again = engine.handle(deaf_on(NODE, 48), clock.at(10));
+    let tick = engine.handle(Event::Tick, clock.at(30));
+
+    assert!(asks(&again).is_empty() && asks(&tick).is_empty());
     let pairs = deaf_pairs(&again);
     assert_eq!(pairs.iter().map(|pair| pair.action).collect::<Vec<_>>(), [DeafAction::None]);
-    let node = node_at(&engine, NODE);
-    assert_eq!((node.deaf_channels(), node.deaf_cycle), (vec![48], DeafCycle::Done));
+    assert_eq!(node_at(&engine, NODE).deaf_channels(), [48]);
+    assert_eq!(deaf_try(&engine), DeafTry::Done);
 }
 
 #[test]
-fn engine_counts_failed_answer_as_the_nodes_one_cycle() {
+fn engine_counts_refusal_as_the_nodes_one_try_when_node_does_not_calibrate() {
+    for (result, outcome, took_ms) in [
+        (Recalibration::NotCalibrated, CalibrationOutcome::NotCalibrated, Some(45)),
+        (Recalibration::RadioOff, CalibrationOutcome::RadioOff, None),
+        (Recalibration::Updating, CalibrationOutcome::Updating, None),
+    ] {
+        let clock = Clock::new();
+        let (mut engine, _) = asked(&clock);
+
+        let answer = engine.handle(recalibrated(NODE, result), clock.at(3));
+        let later = engine.handle(deaf_on(NODE, 36), clock.at(7));
+
+        assert_eq!(calibrations(&answer), [calibration(clock.at(3).unix_ms, outcome, took_ms)]);
+        assert_eq!(deaf_try(&engine), DeafTry::Failed, "{result:?}");
+        assert_eq!(node_at(&engine, NODE).deaf_channels(), [36, 48], "nothing calibrated");
+        assert!(asks(&later).is_empty(), "{result:?}");
+    }
+}
+
+#[test]
+fn engine_counts_try_as_failed_when_bridge_could_not_deliver_the_request() {
+    let clock = Clock::new();
+    let (mut engine, id) = asked(&clock);
+
+    let other = engine.handle(undelivered(id + 1), clock.at(3));
+    assert!(calibrations(&other).is_empty(), "another record's failure");
+    assert!(matches!(deaf_try(&engine), DeafTry::Asked { .. }));
+
+    let failed = engine.handle(undelivered(id), clock.at(4));
+    let want = calibration(clock.at(4).unix_ms, CalibrationOutcome::Undelivered, None);
+    assert_eq!(calibrations(&failed), [want]);
+    assert_eq!(deaf_try(&engine), DeafTry::Failed);
+
+    let again = engine.handle(undelivered(id), clock.at(5));
+    assert!(calibrations(&again).is_empty(), "settled already");
+}
+
+#[test]
+fn engine_counts_try_as_failed_when_no_answer_comes_in_time() {
+    let clock = Clock::new();
+    let (mut engine, _) = asked(&clock);
+    let due = 2 + ANSWER_WAIT.as_secs();
+
+    let before = engine.handle(Event::Tick, clock.at(due - 1));
+    assert!(calibrations(&before).is_empty());
+    assert!(matches!(deaf_try(&engine), DeafTry::Asked { .. }));
+
+    let after = engine.handle(Event::Tick, clock.at(due));
+    let want = calibration(clock.at(due).unix_ms, CalibrationOutcome::NoAnswer, None);
+    assert_eq!(calibrations(&after), [want]);
+    assert_eq!(deaf_try(&engine), DeafTry::Failed);
+    assert_eq!(node_at(&engine, NODE).deaf_channels(), [48], "the same life");
+}
+
+#[test]
+fn engine_counts_late_answer_when_node_calibrated_after_the_wait() {
+    let clock = Clock::new();
+    let (mut engine, _) = asked(&clock);
+    engine.handle(Event::Tick, clock.at(7));
+    assert_eq!(deaf_try(&engine), DeafTry::Failed);
+
+    // A refusal that comes late changes nothing.
+    engine.handle(recalibrated(NODE, Recalibration::RadioOff), clock.at(8));
+    assert_eq!(deaf_try(&engine), DeafTry::Failed);
+
+    let late = engine.handle(recalibrated(NODE, Recalibration::Calibrated), clock.at(9));
+
+    assert_eq!(deaf_try(&engine), DeafTry::Done);
+    assert!(node_at(&engine, NODE).deaf_channels().is_empty());
+    let want = calibration(clock.at(9).unix_ms, CalibrationOutcome::Calibrated, Some(45));
+    assert_eq!(calibrations(&late), [want]);
+}
+
+#[test]
+fn engine_records_answer_when_nobody_asked() {
     let clock = Clock::new();
     let mut engine = recovering(&clock);
-    engine.handle(listening(NODE, &[heard(48, 1_000, 50, -80)]), clock.at(2));
+    engine.handle(listening(NODE, &[heard(48, 600, 30, -80)]), clock.at(2));
 
-    engine.handle(power_cycled(slot_of(NODE), PowerOutcome::Failed), clock.at(3));
-    let later = engine.handle(listening(NODE, &[heard(36, 1_000, 50, -80)]), clock.at(7));
+    let refused = engine.handle(recalibrated(NODE, Recalibration::RadioOff), clock.at(3));
+    let dwells =
+        |engine: &FleetEngine| node_at(engine, NODE).deaf.pair(48).expect("in the table").dwells;
+    assert_eq!((calibrations(&refused).len(), dwells(&engine)), (1, 600));
 
-    let node = node_at(&engine, NODE);
-    assert_eq!(node.deaf_cycle, DeafCycle::Failed);
-    assert_eq!(node.deaf_channels(), [36, 48], "not switched, so the same life");
-    assert!(cycles(&later).is_empty());
+    let calibrated = engine.handle(recalibrated(NODE, Recalibration::Calibrated), clock.at(4));
+    assert_eq!((calibrations(&calibrated).len(), dwells(&engine)), (1, 0), "judged afresh");
+    assert_eq!(deaf_try(&engine), DeafTry::None, "its one try is unused");
+
+    let deaf = engine.handle(deaf_on(NODE, 48), clock.at(7));
+    assert_eq!(asks(&deaf), [slot_of(NODE)]);
 }
 
 #[test]
-fn engine_counts_cycle_as_done_when_restart_comes_before_a_lost_answer() {
+fn engine_ignores_calibration_answer_when_it_names_another_board_than_the_slots() {
+    let clock = Clock::new();
+    let (mut engine, _) = asked(&clock);
+    let answer = Recalibrated { mac: THIRD, result: Recalibration::Calibrated, took_ms: 45 };
+
+    let batch = engine.handle(rx(NODE, UpType::Recalibrated, &answer.encode()), clock.at(3));
+
+    assert!(calibrations(&batch).is_empty());
+    assert!(matches!(deaf_try(&engine), DeafTry::Asked { .. }));
+}
+
+#[test]
+fn engine_counts_calibration_answer_incompatible_when_node_is_on_another_minor() {
+    let clock = Clock::new();
+    let mut engine = recovering(&clock);
+    engine.handle(beat_at(NODE, 2, 0, outdated_capabilities(), 0), clock.at(2));
+    let before = counters(&engine).incompatible;
+
+    let batch = engine.handle(recalibrated(NODE, Recalibration::Calibrated), clock.at(3));
+
+    assert!(calibrations(&batch).is_empty());
+    assert_eq!(counters(&engine).incompatible, before + 1);
+}
+
+#[test]
+fn engine_counts_try_as_failed_when_link_drops_before_the_answer() {
+    let clock = Clock::new();
+    let (mut engine, _) = asked(&clock);
+
+    let lost = engine.handle(disconnected("link lost"), clock.at(3));
+    engine.handle(connected_board(OTHER, NodeBoard::Carrier14), clock.at(4));
+    engine.handle(scan_status(ScanMode::Wifi), clock.at(4));
+    let later = engine.handle(listening(NODE, &[heard(48, 10, 1, -80)]), clock.at(6));
+
+    let want = calibration(clock.at(3).unix_ms, CalibrationOutcome::LinkLost, None);
+    assert_eq!(calibrations(&lost), [want]);
+    assert_eq!(deaf_try(&engine), DeafTry::Failed);
+    assert_eq!(node_at(&engine, NODE).deaf_channels(), [48], "no restart seen, so the same life");
+    assert!(asks(&later).is_empty(), "the node's one try is used");
+}
+
+#[test]
+fn engine_counts_try_as_failed_when_node_restarts_before_its_answer() {
     let clock = Clock::new();
     let mut engine = recovering(&clock);
     engine.handle(heartbeat(NODE, 40), clock.at(2));
-    engine.handle(listening(NODE, &[heard(48, 1_000, 50, -80)]), clock.at(2));
+    engine.handle(deaf_on(NODE, 48), clock.at(2));
 
-    // The answer never arrives, and the node's next heartbeat shows the restart.
-    engine.handle(heartbeat(NODE, 1), clock.at(5));
+    // The counter falls.
+    let restart = engine.handle(heartbeat(NODE, 1), clock.at(5));
+    let again = engine.handle(deaf_on(NODE, 48), clock.at(30));
 
-    let node = node_at(&engine, NODE);
-    assert_eq!(node.deaf_cycle, DeafCycle::Done);
-    assert!(node.deaf_channels().is_empty(), "a new life");
+    let want = calibration(clock.at(5).unix_ms, CalibrationOutcome::Restarted, None);
+    assert_eq!(calibrations(&restart), [want]);
+    assert_eq!(deaf_try(&engine), DeafTry::Failed);
+    assert!(asks(&again).is_empty(), "a restart gives no second try");
+}
+
+/// [`recovering`] with [`OTHER`] joining at 2 s and [`NODE`] found deaf on 48 at 3 s, so the
+/// request is owed until [`OTHER`]'s own calibration is past.
+fn owing(clock: &Clock) -> FleetEngine {
+    let mut engine = recovering(clock);
+    engine.handle(heartbeat(NODE, 40), clock.at(1));
+    engine.handle(heartbeat(OTHER, 1), clock.at(2));
+    let batch = engine.handle(deaf_on(NODE, 48), clock.at(3));
+    assert!(asks(&batch).is_empty(), "{batch:?}");
+    let actions: Vec<_> = deaf_pairs(&batch).iter().map(|pair| pair.action).collect();
+    assert_eq!(actions, [DeafAction::Calibrate], "it will be asked");
+    assert_eq!(deaf_try(&engine), DeafTry::Owed);
+    engine
+}
+
+/// When [`owing`]'s request may go: [`BOOT_QUIET`] past the join at 2 s.
+const CLEAR_AT: u64 = 2 + BOOT_QUIET.as_secs();
+
+#[test]
+fn engine_holds_request_when_another_node_joined_moments_ago() {
+    let clock = Clock::new();
+    let mut engine = owing(&clock);
+
+    let held = engine.handle(Event::Tick, clock.at(CLEAR_AT - 1));
+    let sent = engine.handle(Event::Tick, clock.at(CLEAR_AT));
+
+    assert!(asks(&held).is_empty());
+    assert_eq!(asks(&sent), [slot_of(NODE)]);
 }
 
 #[test]
-fn engine_counts_cycle_as_failed_when_link_drops_before_its_answer() {
+fn engine_holds_request_when_another_node_restarted_moments_ago() {
     let clock = Clock::new();
     let mut engine = recovering(&clock);
-    engine.handle(listening(NODE, &[heard(48, 1_000, 50, -80)]), clock.at(2));
+    engine.handle(heartbeat(OTHER, 40), clock.at(1));
+    engine.handle(heartbeat(OTHER, 1), clock.at(20));
 
-    // The bridge clears its host queue when a host connects, so the answer is gone.
-    engine.handle(disconnected("link lost"), clock.at(3));
-    engine.handle(connected_board(OTHER, NodeBoard::Carrier14), clock.at(4));
-    let later = engine.handle(listening(NODE, &[heard(48, 10, 1, -80)]), clock.at(6));
+    let judged = engine.handle(deaf_on(NODE, 48), clock.at(21));
+    let held = engine.handle(Event::Tick, clock.at(31));
+    let sent = engine.handle(Event::Tick, clock.at(32));
 
-    let node = node_at(&engine, NODE);
-    assert_eq!(node.deaf_cycle, DeafCycle::Failed);
-    assert_eq!(node.deaf_channels(), [48], "no restart seen, so the same life");
-    assert!(cycles(&later).is_empty(), "the node's one cycle is used");
+    assert!(asks(&judged).is_empty() && asks(&held).is_empty());
+    assert_eq!(asks(&sent), [slot_of(NODE)]);
 }
 
 #[test]
-fn engine_records_power_cycle_reason_when_bridge_answers() {
+fn engine_holds_request_when_another_minors_node_joined_moments_ago() {
+    // It calibrates itself after its boot as this build's nodes do.
+    let clock = Clock::new();
+    let mut engine = recovering(&clock);
+    engine.handle(beat_at(OTHER, 1, 0, outdated_capabilities(), 0), clock.at(2));
+
+    let judged = engine.handle(deaf_on(NODE, 48), clock.at(3));
+    engine.handle(beat_at(OTHER, 2, 0, outdated_capabilities(), 0), clock.at(12));
+    let sent = engine.handle(Event::Tick, clock.at(CLEAR_AT));
+
+    assert!(asks(&judged).is_empty());
+    assert_eq!(asks(&sent), [slot_of(NODE)], "its later heartbeats hold nothing");
+}
+
+#[test]
+fn engine_adds_channel_to_owed_request_when_it_turns_deaf_too() {
+    let clock = Clock::new();
+    let mut engine = owing(&clock);
+
+    let more = engine.handle(deaf_on(NODE, 36), clock.at(8));
+    let sent = engine.handle(Event::Tick, clock.at(CLEAR_AT));
+
+    let actions: Vec<_> = deaf_pairs(&more).iter().map(|pair| pair.action).collect();
+    assert_eq!(actions, [DeafAction::Calibrate]);
+    assert_eq!(node_at(&engine, NODE).deaf_tried_on, [36, 48], "in scan-table order");
+    assert_eq!(asks(&sent), [slot_of(NODE)], "one request for both");
+}
+
+#[test]
+fn engine_holds_owed_request_when_link_is_down() {
+    let clock = Clock::new();
+    let mut engine = owing(&clock);
+
+    let lost = engine.handle(disconnected("link lost"), clock.at(4));
+    let down = engine.handle(Event::Tick, clock.at(CLEAR_AT));
+    assert!(calibrations(&lost).is_empty() && asks(&down).is_empty());
+    assert_eq!(deaf_try(&engine), DeafTry::Owed);
+
+    engine.handle(connected_board(OTHER, NodeBoard::Carrier14), clock.at(CLEAR_AT + 1));
+    engine.handle(scan_status(ScanMode::Wifi), clock.at(CLEAR_AT + 1));
+    let back = engine.handle(Event::Tick, clock.at(CLEAR_AT + 2));
+    assert_eq!(asks(&back), [slot_of(NODE)]);
+}
+
+#[test]
+fn engine_holds_owed_request_when_run_stops_its_scan() {
+    // A quit stops the scan and reads on until the bridge says it stopped.
+    let clock = Clock::new();
+    let mut engine = owing(&clock);
+
+    engine.handle(Event::Command(Command::StopScan), clock.at(4));
+    let after = engine.handle(Event::Tick, clock.at(CLEAR_AT));
+
+    assert!(asks(&after).is_empty());
+}
+
+#[test]
+fn engine_gives_node_its_try_back_when_it_restarts_before_the_request() {
+    let clock = Clock::new();
+    let mut engine = owing(&clock);
+
+    let restart = engine.handle(heartbeat(NODE, 1), clock.at(5));
+    let node = node_at(&engine, NODE);
+    assert_eq!((node.deaf_try, node.deaf_tried_on.as_slice()), (DeafTry::None, &[][..]));
+    assert!(calibrations(&restart).is_empty(), "nothing was asked");
+    let idle = engine.handle(Event::Tick, clock.at(25));
+    assert!(asks(&idle).is_empty(), "its verdict went with its counts");
+
+    let deaf = engine.handle(deaf_on(NODE, 36), clock.at(26));
+    assert_eq!(asks(&deaf), [slot_of(NODE)]);
+    assert_eq!(node_at(&engine, NODE).deaf_tried_on, [36]);
+}
+
+#[test]
+fn engine_keeps_requests_apart_when_two_nodes_are_deaf() {
     let clock = Clock::new();
     let mut engine = recovering(&clock);
     engine.handle(heartbeat(OTHER, 1), clock.at(1));
-    engine.handle(listening(NODE, &[heard(48, 1_000, 50, -80)]), clock.at(2));
+    assert!(slot_of(NODE) < slot_of(OTHER));
+    engine.handle(deaf_on(OTHER, 48), clock.at(9));
+    engine.handle(deaf_on(NODE, 48), clock.at(10));
 
-    let deaf = engine.handle(power_cycled(slot_of(NODE), PowerOutcome::Done), clock.at(3));
-    engine.handle(Event::Command(Command::PowerCycle { slot: slot_of(OTHER) }), clock.at(4));
-    let operator =
-        engine.handle(power_cycled(slot_of(OTHER), PowerOutcome::NotDriven), clock.at(5));
-    // The deaf node's cycle is spent, so a later answer for its slot is the operator's.
-    let again = engine.handle(power_cycled(slot_of(NODE), PowerOutcome::Done), clock.at(6));
+    // Both are owed: the lower slot goes first, though it was judged second.
+    let first = engine.handle(Event::Tick, clock.at(13));
+    assert_eq!(asks(&first), [slot_of(NODE)]);
+    let waiting = engine.handle(Event::Tick, clock.at(15));
+    assert!(asks(&waiting).is_empty(), "the first is unanswered");
 
-    let want = |slot, outcome, reason, at: u64| PowerCycled {
-        rx_at_ms: clock.at(at).unix_ms,
-        slot,
-        outcome,
-        reason,
+    let answered = engine.handle(recalibrated(NODE, Recalibration::Calibrated), clock.at(16));
+    assert!(asks(&answered).is_empty());
+    let second = engine.handle(Event::Tick, clock.at(16));
+    assert_eq!(asks(&second), [slot_of(OTHER)]);
+}
+
+#[test]
+fn engine_leaves_gap_between_requests_when_the_first_is_answered_at_once() {
+    let clock = Clock::new();
+    let mut engine = recovering(&clock);
+    engine.handle(heartbeat(OTHER, 1), clock.at(1));
+    engine.handle(deaf_on(OTHER, 48), clock.at(9));
+    engine.handle(deaf_on(NODE, 48), clock.at(10));
+    let later = |ms: u64| {
+        let now = clock.at(13);
+        let unix_ms = now.unix_ms + i64::try_from(ms).expect("a second or so");
+        Now { mono: now.mono + Duration::from_millis(ms), unix_ms }
     };
-    assert_eq!(
-        cycle_answers(&deaf),
-        [want(slot_of(NODE), PowerOutcome::Done, CycleReason::Deaf, 3)]
-    );
-    assert_eq!(
-        cycle_answers(&operator),
-        [want(slot_of(OTHER), PowerOutcome::NotDriven, CycleReason::Operator, 5)]
-    );
-    assert_eq!(
-        cycle_answers(&again),
-        [want(slot_of(NODE), PowerOutcome::Done, CycleReason::Operator, 6)]
-    );
+    let gap = u64::try_from(ASK_GAP.as_millis()).expect("a second");
+
+    let first = asks_by_id(&engine.handle(Event::Tick, later(0)));
+    engine.handle(recalibrated(NODE, Recalibration::Calibrated), later(100));
+    let held = engine.handle(Event::Tick, later(gap - 1));
+    let second = asks_by_id(&engine.handle(Event::Tick, later(gap)));
+
+    assert!(asks(&held).is_empty());
+    let ([(one, id)], [(two, next)]) = (&first[..], &second[..]) else {
+        panic!("{first:?} {second:?}")
+    };
+    assert_eq!((*one, *two), (slot_of(NODE), slot_of(OTHER)));
+    assert_ne!(id, next, "each request its own id");
+}
+
+#[test]
+fn engine_ends_life_without_spending_the_try_when_operator_power_cycles_a_node() {
+    let clock = Clock::new();
+    let mut engine = owing(&clock);
+    let slot = slot_of(NODE);
+
+    let failed = engine.handle(power_cycled(slot, PowerOutcome::Failed), clock.at(4));
+    assert_eq!(node_at(&engine, NODE).deaf_channels(), [48], "not switched, so the same life");
+    let done = engine.handle(power_cycled(slot, PowerOutcome::Done), clock.at(5));
+
+    let want = |outcome, at: u64| PowerCycled { rx_at_ms: clock.at(at).unix_ms, slot, outcome };
+    assert_eq!(cycle_answers(&failed), [want(PowerOutcome::Failed, 4)]);
+    assert_eq!(cycle_answers(&done), [want(PowerOutcome::Done, 5)]);
+    let node = node_at(&engine, NODE);
+    assert!(node.deaf_channels().is_empty(), "a new life");
+    assert_eq!(node.deaf_try, DeafTry::None);
+}
+
+#[test]
+fn engine_keeps_done_try_when_operator_power_cycles_a_node_still_deaf() {
+    let clock = Clock::new();
+    let (mut engine, _) = asked(&clock);
+    engine.handle(recalibrated(NODE, Recalibration::Calibrated), clock.at(3));
+    engine.handle(deaf_on(NODE, 48), clock.at(10));
+
+    engine.handle(power_cycled(slot_of(NODE), PowerOutcome::Done), clock.at(11));
+
+    assert_eq!(deaf_try(&engine), DeafTry::Done);
+    assert!(node_at(&engine, NODE).deaf_channels().is_empty());
 }
 
 #[test]
@@ -7430,7 +7780,7 @@ fn engine_records_deaf_pair_with_its_counts_when_judged() {
         frames: 75,
         weakest_rssi: Some(-82),
         tier: DeafTier::Frames,
-        action: DeafAction::PowerCycle,
+        action: DeafAction::Calibrate,
     };
     assert_eq!(deaf_pairs(&batch), [want]);
 }

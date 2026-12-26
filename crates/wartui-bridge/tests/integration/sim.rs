@@ -9,10 +9,11 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use tokio::time::Instant;
-use wartui_bridge::sim::{SimConfig, SimTransport};
+use wartui_bridge::sim::{CALIBRATION_MS, SimConfig, SimTransport};
 use wartui_bridge::{LinkEvent, LinkHandle};
 use wartui_proto::bus::{
-    Assign, DecodeError, DownType, Heartbeat, NodeBoard, RecordKind, Slot, Stop, UpMsg, Version,
+    Assign, DecodeError, DownType, Heartbeat, NodeBoard, Recalibrate, Recalibrated, Recalibration,
+    RecordKind, Slot, Stop, UpMsg, Version,
 };
 use wartui_proto::fan::{FanDuty, FanStats};
 use wartui_proto::fleet::{Report, ScanMode, Share};
@@ -530,6 +531,42 @@ async fn sim_node_boots_afresh_when_power_cycled() {
         }
     }
     assert!(rebooted, "the node forgot its assignment, as a real reboot does");
+}
+
+/// The answer of the node at `index` to a request to calibrate its receiver again.
+async fn recalibrated(link: &mut LinkHandle, index: u8) -> Recalibrated {
+    let slot = SimTransport::node_slot(index);
+    let body = ToNodeBody::from_slice(&Recalibrate.encode()).expect("an empty body fits");
+    link.send_bulk(HostToBridge::ToNode { slot, id: 1, kind: DownType::Recalibrate.as_u8(), body })
+        .expect("queued");
+    loop {
+        let rec = next_frame(link).await;
+        if let Ok(UpMsg::Recalibrated(answer)) = rec.msg() {
+            assert_eq!(rec.slot, slot);
+            return answer;
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn sim_node_answers_with_its_result_when_asked_to_calibrate() {
+    let config = SimConfig {
+        node_count: 2,
+        ble_chance: 0.0,
+        radio_off_node: Some(1),
+        ..SimConfig::default()
+    };
+    let mut link = SimTransport::new(config).start().expect("starts");
+    let want = |index, result, took_ms| Recalibrated {
+        mac: SimTransport::node_mac(index),
+        result,
+        took_ms,
+    };
+
+    let healthy = recalibrated(&mut link, 0).await;
+    assert_eq!(healthy, want(0, Recalibration::Calibrated, CALIBRATION_MS));
+    let radio_off = recalibrated(&mut link, 1).await;
+    assert_eq!(radio_off, want(1, Recalibration::RadioOff, 0));
 }
 
 /// The presence mask the next `Status` reports.
