@@ -229,7 +229,8 @@ not save, and bytes resynced or dropped on the link.
 ## Phone cell towers
 
 Measured on 2026-12-25 and 2026-12-26 for #908 with the bench build, on the same Pixel 8 (Android
-17) with one SIM, and on a Galaxy S20 FE (Android 13) with none. Both lay still on a desk. The
+17) with one SIM, and on a Galaxy S20 FE (Android 13) with none. Both lay still on a desk,
+except on one 32-minute drive with the Pixel 8 and device `9D:6C`, fourteen nodes, in WIFI. The
 link's figures come from captures against device `E6:A0`, ten nodes, over Bluetooth. The rest
 needs only the phone's own radio, and some of it was run over the app's simulated link. The
 figures come from the bench's `cell` lines, one per request, and from the captures' rows. They are
@@ -242,6 +243,7 @@ The app asks every 2 s. A request answered from Android's cache brings no new st
 | Phone | Power | Screen | Requests | With a new stamp | Gap between new stamps, p50 / max | Age at arrival, p50 / max |
 |---|---|---|---|---|---|---|
 | Pixel 8 | charging | on | 26 | 21 | 2.0 / 4.0 s | 16 / 1,553 ms |
+| Pixel 8, driving | charging | on | 948 | 744 | 2.0 / 10.0 s | 16 / 180 ms |
 | Pixel 8 | charging | off | 26 | 5 | 10.0 / 10.1 s | 20 / 22 ms |
 | Pixel 8 | battery | on | 48 | 10 | 10.0 / 10.0 s | 17 / 22 ms |
 | Pixel 8 | battery | off, 6 min | 181 | 36 | 10.0 / 11.9 s | 19 / 734 ms |
@@ -259,7 +261,8 @@ The app asks every 2 s. A request answered from Android's cache brings no new st
 ### Which cells have a full identity
 
 - **The registered cell did, every time**, and it was on LTE in every answer.
-- **No neighbor did**, LTE or 5G, on either phone, so a parked phone records one cell.
+- **No neighbor did**, LTE or 5G, on either phone, so a parked phone records one cell. The drive's
+  answers held up to 13 neighbors each, 1,047 in all, and none had one.
 - **A phone with no SIM hears cells too.** The S20 FE camped on one tower and recorded it, placed
   and with its operator's name.
 - **GSM, WCDMA and a registered 5G cell were not heard**, so none was measured. Nor were two SIMs.
@@ -279,8 +282,26 @@ costs the link nothing that shows.
 ### What a capture stores
 
 Parked, a capture stores its one cell about once a minute: 4 rows in 4 minutes, 60 to 64 s apart,
-each placed and each with its operator's name. The 5 dB margin for recording a stronger cell
-sooner (`HOST_DEDUP_GAIN_CELL_DB`) is not settled by that: it needs a moving capture.
+each placed and each with its operator's name.
+
+The drive stored 75 rows for 9 cells over about 29 km, 2.4 a minute, each placed and named: 9 first
+sightings, 23 after the 60 s window, and 43 for a cell 5 dB stronger
+(`HOST_DEDUP_GAIN_CELL_DB`). The same rows under a wider margin:
+
+| Margin | Rows | Cells whose exported position moves | Farthest move |
+|---|---|---|---|
+| 5 dB | 75 | - | - |
+| 6 dB | 63 | 2 of 9 | 281 m |
+| 8 dB | 50 | 5 of 9 | 394 m |
+| 10 dB | 49 | 3 of 9 | 281 m |
+| None, the window alone | 35 | 6 of 9 | 1,348 m |
+
+- **The margin stays 5 dB.** A wider one saves at most 40 rows in 32 minutes, beside 50,275 Wi-Fi
+  sightings, and exports some cells from where they were heard weaker.
+- **A narrower one was not measured**, since the capture holds only what 5 dB let through. It could
+  export a cell from a sighting at most 4 dB stronger than the window's best row.
+- **A long stop was not measured with the phone in a car.** The drive was under 5 km/h for 12 s in
+  all. On the desk no row came sooner than the 60 s window.
 
 ### When the phone cannot hear
 
