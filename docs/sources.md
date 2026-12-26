@@ -257,8 +257,8 @@ Two kinds of result are dropped and counted as invalid:
 - **A cell with no signal reading**, or one outside -200 to 0 dBm. Android gives the largest `int`
   for a signal it does not know, which would pass for the strongest.
 
-Almost every scan has some, so they are counted and never logged. The feed keeps the 5 s age limit
-until a bench says how old Android's cell results arrive.
+They are ordinary, so they are counted and never logged. The feed keeps the 5 s age limit: on the
+bench no cell arrived older than 1.9 s (`docs/android-app-findings.md` § "Phone cell towers").
 
 ### The Pager's Bluetooth
 

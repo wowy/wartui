@@ -225,3 +225,55 @@ not save, and bytes resynced or dropped on the link.
 - **The scan never stopped by itself.** In the 59-minute capture no two of the phone's sightings
   were more than 20 s apart. A scan that falls silent without an error was not seen, and could not
   be brought about.
+
+## Phone cell towers
+
+Measured on 2026-12-25 for #908, on the same Pixel 8 (Android 17) with the bench build, over the
+app's simulated link. The cells came from the phone's own radio and the nodes were simulated, so
+nothing here says what the source does to a Bluetooth link. The phone lay still on a desk with one
+SIM. The figures come from the bench's `cell` lines, one per request, and from one capture's rows.
+They are counts, technologies and milliseconds, never a cell.
+
+The phone was on AC power throughout. "Unplugged, simulated" is Android told it was
+(`dumpsys battery unplug`), which a real drive off the charger has yet to confirm.
+
+### How often Android has a new cell
+
+The app asks every 2 s. A request answered from Android's cache brings no new stamp.
+
+| Power | Screen | Requests | With a new stamp | Gap between new stamps, p50 / max | Age at arrival, p50 / max |
+|---|---|---|---|---|---|
+| Charging | on | 26 | 21 | 2.0 / 4.0 s | 16 / 1,553 ms |
+| Unplugged, simulated | on | 26 | 5 | 10.0 / 10.0 s | 16 / 27 ms |
+| Charging | off | 26 | 5 | 10.0 / 10.1 s | 20 / 22 ms |
+| Unplugged, simulated | off | 16 | 3 | 10.0 / 10.0 s | 22 / 27 ms |
+| Unplugged, simulated, Doze forced | off | 21 | 4 | 10.0 / 10.0 s | 20 / 33 ms |
+
+- **Android refreshes its cells every 2 s only while charging with the screen on**, and every 10 s
+  otherwise.
+- **The app asks every 2 s all the same.** An answer from the cache takes a few milliseconds, and
+  asking often is what brings a new cell in within 33 ms of its stamp at the slow rate.
+- **No result arrived older than 1.9 s**, and none of 64 was refused as stale, so the feed keeps its
+  5 s limit (`PHONE_CELL_MAX_AGE`).
+- **Each run lasted under a minute.** No long run with the screen off was made.
+
+### Which cells have a full identity
+
+- **The registered cell did, every time.** It was on LTE in all 185 answers.
+- **No neighbor did.** Of 8 neighbor results, LTE and 5G, none had one, so a parked phone records
+  one cell.
+- **GSM, WCDMA and a registered 5G cell were not heard**, so none was measured. Nor were two SIMs, or
+  a phone with none.
+
+### What a capture stores
+
+Parked for 4 minutes, a capture stored 4 rows for its one cell, 60 to 64 s apart, each placed and
+each with its operator's name. The 5 dB margin for recording a stronger cell sooner
+(`HOST_DEDUP_GAIN_CELL_DB`) is not settled by that: it needs a moving capture.
+
+### When the phone cannot hear
+
+- **Airplane mode, and location off, each show as `can't scan` in the Scan tab's line**, and the
+  source ran again once each was back.
+- **After airplane mode the modem took 12 s to answer.** Its requests failed until then, and the
+  line read `waiting` for the last 2 s.

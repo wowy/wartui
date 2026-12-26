@@ -525,9 +525,10 @@ hears: 2G, 3G, 4G and 5G. The device's nodes hear none. The switch is on until y
 takes effect the next time you start a capture, with START WIFI or START WIFI + BT. The towers go
 with the capture's other rows, in its export and its uploads.
 
-It needs precise location granted and location on, and no permission of its own. Wartui asks the
-phone for its cells every 2 seconds. The phone also hears towers it cannot name, most of the
-neighbors of the one it uses, and those are not recorded.
+It needs precise location granted and location on, and no permission of its own. Android refreshes
+its cells about every 2 seconds while the phone charges with its screen on, and about every 10
+seconds otherwise, so keep both on for a drive. The phone also hears towers it cannot name, most of
+the neighbors of the one it uses, and those are not recorded.
 
 While a capture runs, the Scan tab shows how many different towers it has heard, an estimate, as a
 line such as `~12 cells` under the big counts. A tower adds nothing to the unique APs, the unique
