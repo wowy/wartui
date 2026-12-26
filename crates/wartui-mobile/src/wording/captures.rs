@@ -24,7 +24,7 @@ use wartui_app::upload::{
     SiteRefusal,
 };
 use wartui_app::zone;
-use wartui_core::export::ExportError as CoreExportError;
+use wartui_core::export::{ExportError as CoreExportError, ExportSummary};
 use wartui_core::store::UploadSite;
 
 use super::thousands;
@@ -270,15 +270,24 @@ pub fn not_sent(site: UploadSite, outcome: &Prepare) -> Option<String> {
 
 /// A ready site on the confirm: `WDGWars  812,345 sightings  81,234 deduped`, the sightings and
 /// the rows they fold into, or the sightings sent when nothing folds them,
-/// `WiGLE  143,789 sightings  no dedup`.
+/// `WiGLE  143,789 sightings  no dedup`. Then `  120 from cells` when some of what is sent is.
 #[must_use]
 pub fn ready(prepared: &Prepared) -> String {
     let (site, summary) = (site_name(prepared.site()), prepared.summary());
-    let rows = thousands(summary.rows);
+    let (rows, cells) = (thousands(summary.rows), from_cells(summary));
     if prepared.deduped() {
-        format!("{site}  {} sightings  {rows} deduped", thousands(summary.sightings()))
+        format!("{site}  {} sightings  {rows} deduped{cells}", thousands(summary.sightings()))
     } else {
-        format!("{site}  {rows} sightings  no dedup")
+        format!("{site}  {rows} sightings  no dedup{cells}")
+    }
+}
+
+/// How many of `summary`'s rows are cells, after the count of them: `  120 from cells`, or nothing
+/// when none is.
+fn from_cells(summary: &ExportSummary) -> String {
+    match summary.cells.rows {
+        0 => String::new(),
+        rows => format!("  {} from cells", thousands(rows)),
     }
 }
 
@@ -482,14 +491,16 @@ fn part_outcome(site: UploadSite, outcome: &PartOutcome) -> String {
 }
 
 /// What an export wrote: `812,345 sightings  81,234 deduped in 2 files`, as the upload's confirm
-/// reads, then the rows left out for want of a position, as a warning.
+/// reads, with how many are cells when any is, then the rows left out for want of a position, as a
+/// warning.
 #[must_use]
 pub fn exported(done: &ExportDone) -> TextLine {
     let summary = &done.summary;
     let mut line = format!(
-        "{} sightings  {} deduped in {}",
+        "{} sightings  {} deduped{} in {}",
         thousands(summary.sightings()),
         thousands(summary.rows),
+        from_cells(summary),
         counted(done.files.len(), "file")
     );
     if summary.unpositioned == 0 {
@@ -976,6 +987,22 @@ mod tests {
             assert_eq!(text, words, "{error:?}");
             plain(&text);
         }
+    }
+
+    #[test]
+    fn upload_words_count_cells_when_some_rows_are() {
+        let mut summary = folded(1_234);
+        summary.cells = KindStats { networks: 120, sightings: 240, rows: 120 };
+        summary.rows += 120;
+        let line = |site| super::ready(&prepared(site, vec![part(9, 9, summary.clone())]));
+        assert_eq!(line(W), "WDGWars  12,580 sightings  1,354 deduped  120 from cells");
+        assert_eq!(line(G), "WiGLE  1,354 sightings  no dedup  120 from cells");
+        plain(&line(W));
+        let files = vec![PathBuf::from("a.csv.gz")];
+        assert_eq!(
+            exported(&ExportDone { files, summary: summary.clone() }).text,
+            "12,580 sightings  1,354 deduped  120 from cells in 1 file"
+        );
     }
 
     #[test]

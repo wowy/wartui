@@ -38,7 +38,7 @@ NOT_FAULTS = ("power_on", "external")
 
 # Mirrors store::SCHEMA_VERSION in crates/wartui-core/src/store/schema.rs. The survey reads this
 # shape only, as the store does.
-SCHEMA_VERSION = 16
+SCHEMA_VERSION = 17
 
 # Mirrors plan::MAX_NODES in crates/wartui-proto/src/plan/mod.rs.
 MAX_NODES = 14
@@ -1757,25 +1757,31 @@ def channel_yield(db, ctx):
 def sources(db, ctx):
     section("sources")
     # One `source` row per receiver: the fleet's, and one per source on the host. A sighting names
-    # its row in `observation.source`, which carries no foreign key, so a row may name none.
-    print("  kind / radio / name: rows, wifi rows with no frequency")
+    # its row in `source`, which carries no foreign key, so a row may name none. A cell sighting is
+    # in `cell_observation`, and only its count is printed: with a time, a cell says where the
+    # operator was.
+    print("  kind / radio / name: rows, wifi rows with no frequency, cell rows")
     rows = db.q("SELECT s.id, s.kind, s.radio, s.name, COUNT(o.id), "
-                "COALESCE(SUM(o.kind = 'wifi' AND o.freq_mhz IS NULL), 0) "
+                "COALESCE(SUM(o.kind = 'wifi' AND o.freq_mhz IS NULL), 0), "
+                "(SELECT COUNT(*) FROM cell_observation c WHERE c.source = s.id) "
                 "FROM source s LEFT JOIN observation o ON o.source = s.id "
                 "GROUP BY s.id ORDER BY s.id")
-    for sid, kind, radio, name, n, no_freq in rows:
-        print(f"    {kind} / {radio or '-'} / {name}: {n}, {no_freq}")
+    for sid, kind, radio, name, n, no_freq, cells in rows:
+        print(f"    {kind} / {radio or '-'} / {name}: {n}, {no_freq}, {cells}")
         if kind != "fleet" and no_freq:
             flag("WARN", "sources", f"{kind} {name} stored {no_freq} wifi rows with no frequency: "
                  "a host source's wifi row always carries one",
                  "SELECT * FROM observation WHERE kind='wifi' AND freq_mhz IS NULL "
                  f"AND source={sid} LIMIT 20")
-    orphans = db.q("SELECT source, COUNT(*) FROM observation "
-                   "WHERE source NOT IN (SELECT id FROM source) GROUP BY 1")
-    for source, n in orphans:
-        flag("WARN", "sources", f"{n} observations name source {source}, which has no source row",
-             f"SELECT COUNT(*) FROM observation WHERE source={source}")
-    if not rows and db.one("SELECT COUNT(*) FROM observation"):
+    stored = 0
+    for table, what in (("observation", "observations"), ("cell_observation", "cell sightings")):
+        orphans = db.q(f"SELECT source, COUNT(*) FROM {table} "
+                       "WHERE source NOT IN (SELECT id FROM source) GROUP BY 1")
+        for source, n in orphans:
+            flag("WARN", "sources", f"{n} {what} name source {source}, which has no source row",
+                 f"SELECT COUNT(*) FROM {table} WHERE source={source}")
+        stored += db.one(f"SELECT COUNT(*) FROM {table}") or 0
+    if not rows and stored:
         flag("WARN", "sources", "observations stored but no source row",
              "SELECT * FROM source")
 

@@ -51,7 +51,7 @@ fn started(
     settings: Arc<Settings>,
     location: Option<Arc<LocationFeed>>,
 ) -> Arc<App> {
-    App::start(config(dir), radio, settings, location, None, None, None, None)
+    App::start(config(dir), radio, settings, location, None, None, None, None, None)
         .expect("the app starts")
 }
 
@@ -734,6 +734,7 @@ async fn usb_ports_list_nothing_when_none_is_attached() {
         None,
         None,
         Some(usb),
+        None,
         None,
         None,
     )

@@ -10,8 +10,9 @@
 //! path for a saved capture.
 //!
 //! Only Wi-Fi sightings with a position count. A BLE address rotates, so a count of them says
-//! little. Any other row is skipped whole: no point, no count, and no row to the gap clock. A Wi-Fi
-//! row whose BSSID cannot name an access point adds its point and no count, by export's rule.
+//! little. A cell is heard for kilometers around, and its table is not read. Any other row is
+//! skipped whole: no point, no count, and no row to the gap clock. A Wi-Fi row whose BSSID cannot
+//! name an access point adds its point and no count, by export's rule.
 //!
 //! Every time is the row's `rx_at`, never `pos_at`, which is null for a static position and can
 //! trail the row by seconds. The builder reads no clock: a segment closes when a later row arrives.

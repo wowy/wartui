@@ -16,7 +16,7 @@ use wartui_app::upload::{
 use wartui_core::export::ExportError;
 use wartui_core::store::{UploadRecord, UploadSite, open_readonly};
 
-use crate::export::details;
+use crate::export::{details, from_cells};
 use crate::text::thousands;
 
 /// What the bin crate says of a site.
@@ -77,7 +77,8 @@ pub(crate) fn describe(prepared: &Prepared, names: &NodeNames) -> String {
 }
 
 /// `812,345 sightings, 81,234 rows (deduped)`, so the fold's gain shows, or the sightings sent
-/// when nothing folds them, `143,789 sightings (no dedup)`. Then `, in 3 uploads` when it is split.
+/// when nothing folds them, `143,789 sightings (no dedup)`. Then `, 120 from cells` when some of
+/// what is sent is, and `, in 3 uploads` when it is split.
 fn rows_line(prepared: &Prepared) -> String {
     let summary = prepared.summary();
     let mut line = if prepared.deduped() {
@@ -89,6 +90,7 @@ fn rows_line(prepared: &Prepared) -> String {
     } else {
         format!("{} sightings (no dedup)", thousands(summary.rows))
     };
+    line.push_str(&from_cells(summary));
     let parts = prepared.parts().len();
     if parts > 1 {
         line.push_str(&format!(", in {parts} uploads"));
@@ -385,6 +387,25 @@ mod tests {
         let parts = [100_000, 43_000, 789].map(|n| part(10, 10, unfolded(n)));
         let split = describe(&prepared(G, parts.into()), &bus_names());
         assert!(split.starts_with("143,789 sightings (no dedup), in 3 uploads\n"), "{split}");
+    }
+
+    #[test]
+    fn upload_text_counts_cells_when_some_rows_are() {
+        let mut summary = two_rows();
+        summary.cells = KindStats { networks: 1, sightings: 1_300, rows: 1_200 };
+        summary.rows += 1_200;
+        let text = |site, parts: usize| {
+            let parts = (0..parts).map(|_| part(9, 9, summary.clone())).collect();
+            super::rows_line(&prepared(site, parts))
+        };
+        assert_eq!(
+            text(UploadSite::Wdgwars, 1),
+            "1,305 sightings, 1,202 rows (deduped), 1,200 from cells\n"
+        );
+        assert_eq!(
+            text(UploadSite::Wigle, 2),
+            "2,404 sightings (no dedup), 2,400 from cells, in 2 uploads\n"
+        );
     }
 
     #[test]

@@ -5,6 +5,9 @@
 //! What a node or a source heard on its own is counted where its sightings are taken (`rx.rs`,
 //! `source.rs`).
 //!
+//! A cell is counted on its own ([`FleetEngine::count_cell`]): it is no network or advertiser, and
+//! has no Wi-Fi channel or band, so no other count moves with it.
+//!
 //! A band and a channel are read from the frequency alone: a 6 GHz channel number is also a 2.4 or
 //! 5 GHz one.
 
@@ -15,10 +18,11 @@ use wartui_proto::plan::{NUM_SCAN_CHANNELS, SCAN_CHANNELS, channel_info};
 #[cfg(doc)]
 use super::Counters;
 use super::FleetEngine;
+use crate::cell::CellId;
 use crate::distinct::Distinct;
 use crate::wifi_band::{WifiBand, wifi_band};
 
-/// The distinct addresses heard, and the Wi-Fi sightings on each channel.
+/// The distinct addresses and cells heard, and the Wi-Fi sightings on each channel.
 #[derive(Debug)]
 pub(super) struct Heard {
     /// Wi-Fi addresses, whatever their band.
@@ -29,6 +33,8 @@ pub(super) struct Heard {
     pub(super) wifi_6: Distinct,
     /// Bluetooth addresses.
     pub(super) ble: Distinct,
+    /// Cells, by their whole identity.
+    pub(super) cells: Distinct,
     /// Wi-Fi sightings recorded per entry of [`SCAN_CHANNELS`], indexed like the table, for the
     /// view's channel histogram. Index 13 (channel 14) is never dealt, so it stays 0.
     pub(super) wifi_by_channel: [u64; NUM_SCAN_CHANNELS as usize],
@@ -42,6 +48,7 @@ impl Heard {
             wifi_5: Distinct::new(),
             wifi_6: Distinct::new(),
             ble: Distinct::new(),
+            cells: Distinct::new(),
             wifi_by_channel: [0; NUM_SCAN_CHANNELS as usize],
         }
     }
@@ -90,5 +97,11 @@ impl FleetEngine {
                 self.heard.ble.insert(address);
             }
         }
+    }
+
+    /// Count one recorded sighting of `cell`, apart from every other count.
+    pub(super) fn count_cell(&mut self, cell: &CellId) {
+        self.counters.cell_observations += 1;
+        self.heard.cells.insert(cell);
     }
 }

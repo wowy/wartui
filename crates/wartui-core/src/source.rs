@@ -34,6 +34,7 @@ use tokio::sync::watch;
 use wartui_proto::bus::Security;
 use wartui_proto::mac::Mac;
 
+use crate::cell::{CellId, OperatorName};
 use crate::record::{SourceId, SourceKind, SourceRadio};
 
 /// How many sightings a feed holds before a push drops one.
@@ -59,7 +60,7 @@ pub const REPORT_EVERY: Duration = Duration::from_secs(10);
 /// Three missed reports.
 pub const SILENT_AFTER: Duration = Duration::from_secs(30);
 
-/// One thing a source heard.
+/// One thing a source heard. Its `Debug` names no cell and no operator ([`crate::cell`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Sighting {
     /// An access point.
@@ -95,6 +96,20 @@ pub enum Sighting {
         /// The Bluetooth SIG company identifier from its manufacturer data, when it sent one.
         mfgr_id: Option<u16>,
     },
+    /// A cell tower. An adapter drops a cell with no full identity, or no signal reading, before
+    /// it gets here ([`CellId::new`]).
+    Cell {
+        /// When it was heard, in Unix milliseconds on the host's clock.
+        heard_at_ms: i64,
+        /// Which cell it is.
+        cell: CellId,
+        /// Its channel number, the ARFCN, UARFCN, EARFCN or NRARFCN, when known.
+        arfcn: Option<u32>,
+        /// Its operator's name, when known.
+        operator: Option<OperatorName>,
+        /// Its signal strength, in dBm. Each technology measures its own.
+        dbm: i16,
+    },
 }
 
 impl Sighting {
@@ -102,7 +117,9 @@ impl Sighting {
     #[must_use]
     pub const fn heard_at_ms(&self) -> i64 {
         match self {
-            Self::Wifi { heard_at_ms, .. } | Self::Bluetooth { heard_at_ms, .. } => *heard_at_ms,
+            Self::Wifi { heard_at_ms, .. }
+            | Self::Bluetooth { heard_at_ms, .. }
+            | Self::Cell { heard_at_ms, .. } => *heard_at_ms,
         }
     }
 }

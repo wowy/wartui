@@ -7,13 +7,14 @@ use std::time::Duration;
 use indexmap::IndexSet;
 use tokio::sync::{oneshot, watch};
 use wartui_bridge::sim::{SimConfig, SimTransport};
+use wartui_core::cell::{CellId, CellTech, OperatorName};
 use wartui_core::engine::{
     ActionBatch, Command, EngineConfig, Event, FleetEngine, HostSample, SourceView, StoreStats,
 };
 use wartui_core::feed::{FixFeed, LocationFix, Pushed as FixPushed};
 use wartui_core::position::{DEFAULT_MAX_AGE, PositionChain, PositionSource, Tier};
 use wartui_core::record::{
-    Observation, Origin, Record, SourceId, SourceKind, SourceRadio, SourceSeen,
+    CellObservation, Observation, Origin, Record, SourceId, SourceKind, SourceRadio, SourceSeen,
 };
 use wartui_core::runtime::{drive, now};
 use wartui_core::source::sim::SimSources;
@@ -34,6 +35,8 @@ const WIFI: SourceId = SourceId(2);
 const WIFI_TOO: SourceId = SourceId(3);
 /// The Bluetooth source, which a Wi-Fi + BT run may name for its Bluetooth.
 const BT: SourceId = SourceId(4);
+/// The cell source.
+const CELL: SourceId = SourceId(5);
 
 const AP: Mac = [0x02, 0x00, 0x5E, 0x10, 0x44, 0xC0];
 const TAG: Mac = [0x02, 0x00, 0x5E, 0x10, 0x44, 0xC1];
@@ -48,6 +51,7 @@ fn sources() -> Vec<SourceInfo> {
         info(WIFI, SourceRadio::Wifi),
         info(WIFI_TOO, SourceRadio::Wifi),
         info(BT, SourceRadio::Bluetooth),
+        info(CELL, SourceRadio::Cellular),
     ]
 }
 
@@ -819,7 +823,7 @@ async fn drive_stores_6_ghz_rows_when_sim_sources_attached() {
     let link = SimTransport::new(SimConfig { node_count: 3, ..Default::default() })
         .start()
         .expect("starting the simulator");
-    let sim = SimSources::spawn(SourceId(2), SourceId(3), 7);
+    let sim = SimSources::spawn(SourceId(2), SourceId(3), SourceId(4), 7);
     let config = EngineConfig {
         auto_start: true,
         start_bluetooth: true,
@@ -847,7 +851,7 @@ async fn drive_stores_6_ghz_rows_when_sim_sources_attached() {
     capture.await.expect("the capture task should not panic");
     assert!(!*sim.wifi.scanning().borrow(), "the sources stop with the capture");
     let ended_in: Vec<_> = snapshot_rx.borrow().sources.iter().map(|source| source.state).collect();
-    assert_eq!(ended_in, [SourceState::Running; 2], "the last snapshot says how they fared");
+    assert_eq!(ended_in, [SourceState::Running; 3], "the last snapshot says how they fared");
 
     let conn = open_readonly(&dir.path().join("wartui.db")).expect("reopening the capture");
     let (rows, lowest, highest, slotted): (i64, i64, i64, i64) = conn
@@ -869,14 +873,24 @@ async fn drive_stores_6_ghz_rows_when_sim_sources_attached() {
         )
         .expect("the Bluetooth source's rows");
     assert!(advertisers > 0);
+    let (cells, techs, test_network): (i64, i64, bool) = conn
+        .query_row(
+            "SELECT COUNT(*), COUNT(DISTINCT tech), MIN(mcc = '001' AND mnc = '01')
+             FROM cell_observation WHERE source = 4",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .expect("the cell source's rows");
+    assert!(cells > 0 && techs > 1, "{cells} sightings over {techs} technologies");
+    assert!(test_network, "every simulated cell is on the test network");
     let kinds: Vec<String> = conn
-        .prepare("SELECT kind FROM source WHERE id IN (2, 3) ORDER BY id")
+        .prepare("SELECT kind FROM source WHERE id IN (2, 3, 4) ORDER BY id")
         .expect("the source rows")
         .query_map([], |r| r.get(0))
         .expect("the source rows")
         .collect::<Result<_, _>>()
         .expect("the source rows");
-    assert_eq!(kinds, ["sim", "sim"]);
+    assert_eq!(kinds, ["sim", "sim", "sim"]);
 }
 
 #[test]
@@ -902,5 +916,195 @@ fn channel_reads_number_when_frequency_is_in_each_band() {
 fn channel_is_none_when_frequency_is_outside_every_band() {
     for freq_mhz in [0, 2407, 2413, 2477, 2500, 4900, 5000, 5900, 5930, 5950, 7120, 60_480] {
         assert_eq!(channel(freq_mhz), None, "{freq_mhz} MHz");
+    }
+}
+
+/// The LTE cell most tests below hear.
+fn tower() -> CellId {
+    CellId::new(CellTech::Lte, "001", "01", 1_234, 56_789).expect("a full identity")
+}
+
+/// A sighting of `cell` at `dbm`, its operator unnamed.
+fn cell_heard(cell: CellId, dbm: i16, heard_at_ms: i64) -> Sighting {
+    Sighting::Cell { heard_at_ms, cell, arfcn: Some(5_110), operator: None, dbm }
+}
+
+/// `sighting` from the cell source, taken at `secs`: the cell rows it records.
+fn take_cell(
+    engine: &mut FleetEngine,
+    clock: &Clock,
+    secs: u64,
+    sighting: Sighting,
+) -> Vec<CellObservation> {
+    let batch = engine.handle(drained(CELL, vec![sighting]), clock.at(secs));
+    batch
+        .records
+        .into_iter()
+        .filter_map(|record| match record {
+            Record::Cell(cell) => Some(cell),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn engine_records_cell_once_when_heard_twice_within_a_minute() {
+    let clock = Clock::new();
+    let mut engine = running(&clock);
+    // Heard two seconds before the engine takes it: the row carries the moment it was taken.
+    let sighting = Sighting::Cell {
+        heard_at_ms: clock.at(1).unix_ms,
+        cell: tower(),
+        arfcn: Some(5_110),
+        operator: OperatorName::new("Test Net"),
+        dbm: -95,
+    };
+    let first = take_cell(&mut engine, &clock, 3, sighting);
+    let [row] = first.as_slice() else { panic!("{first:?}") };
+    assert_eq!((row.source, row.cell, row.rx_at_ms), (CELL, tower(), clock.at(3).unix_ms));
+    assert_eq!((row.arfcn, row.dbm), (Some(5_110), -95));
+    assert_eq!(row.operator.as_ref().map(OperatorName::as_str), Some("Test Net"));
+
+    let again = take_cell(&mut engine, &clock, 62, cell_heard(tower(), -95, clock.at(62).unix_ms));
+    assert_eq!(again, []);
+    let shown = view(&engine, &clock, CELL);
+    assert_eq!((shown.recorded, shown.deduplicated), (1, 1));
+    let later = take_cell(&mut engine, &clock, 63, cell_heard(tower(), -95, clock.at(63).unix_ms));
+    assert_eq!(later.len(), 1, "a minute after the last recorded");
+}
+
+#[test]
+fn engine_records_no_cell_sooner_when_only_its_operator_is_new() {
+    // The name is the network's, and the export takes one from anywhere in the window.
+    let clock = Clock::new();
+    let mut engine = running(&clock);
+    take_cell(&mut engine, &clock, 1, cell_heard(tower(), -95, clock.at(1).unix_ms));
+    let named = Sighting::Cell {
+        heard_at_ms: clock.at(2).unix_ms,
+        cell: tower(),
+        arfcn: None,
+        operator: OperatorName::new("Test Net"),
+        dbm: -95,
+    };
+    assert_eq!(take_cell(&mut engine, &clock, 2, named), []);
+}
+
+#[test]
+fn engine_records_cell_again_when_markedly_stronger() {
+    let clock = Clock::new();
+    let mut engine = running(&clock);
+    let mut at = |secs, dbm| {
+        let sighting = cell_heard(tower(), dbm, clock.at(secs).unix_ms);
+        take_cell(&mut engine, &clock, secs, sighting).len()
+    };
+    assert_eq!(at(1, -95), 1);
+    assert_eq!(at(2, -91), 0, "4 dB is short of the margin");
+    assert_eq!(at(3, -90), 1, "5 dB is the margin");
+    assert_eq!(at(4, -90), 0);
+}
+
+#[test]
+fn engine_records_cell_again_when_first_placed_in_window() {
+    let clock = Clock::new();
+    let feed = FixFeed::new(DEFAULT_MAX_AGE);
+    let position = PositionChain::new(vec![Tier::fixes(feed.clone())], DEFAULT_MAX_AGE);
+    let mut engine = running_with(EngineConfig { position, ..EngineConfig::default() }, &clock);
+    let mut at = |secs| {
+        let sighting = cell_heard(tower(), -95, clock.at(secs).unix_ms);
+        take_cell(&mut engine, &clock, secs, sighting)
+    };
+    assert!(!at(1)[0].fix.is_located());
+
+    let fix = LocationFix {
+        lat: 37.7749,
+        lon: -122.4194,
+        alt_msl: None,
+        accuracy_m: Some(5.0),
+        at_ms: clock.at(2).unix_ms,
+        mock: false,
+    };
+    assert_eq!(feed.push(fix, clock.at(2).unix_ms), FixPushed::Taken);
+    let placed = at(2);
+    assert_eq!(placed.len(), 1, "the first placed sighting of the window");
+    assert_eq!(placed[0].fix.source, PositionSource::Platform);
+    assert_eq!(at(3), [], "one placed sighting is kept already");
+}
+
+#[test]
+fn engine_keeps_cells_apart_when_only_technology_differs() {
+    // And when only a leading zero of the MNC does.
+    let clock = Clock::new();
+    let mut engine = running(&clock);
+    let cells = [
+        (CellTech::Gsm, "01"),
+        (CellTech::Wcdma, "01"),
+        (CellTech::Lte, "01"),
+        (CellTech::Nr, "01"),
+        (CellTech::Lte, "001"),
+    ];
+    for (tech, mnc) in cells {
+        let cell = CellId::new(tech, "001", mnc, 1_234, 567).expect("a full identity");
+        let rows = take_cell(&mut engine, &clock, 1, cell_heard(cell, -95, clock.at(1).unix_ms));
+        assert_eq!(rows.len(), 1, "{tech:?} {mnc}");
+    }
+    assert_eq!(engine.snapshot(clock.at(1), StoreStats::default()).unique_cells, 5);
+}
+
+#[test]
+fn engine_records_cells_when_run_is_wifi_alone() {
+    let clock = Clock::new();
+    for start_bluetooth in [false, true] {
+        let config = EngineConfig { start_bluetooth, ..EngineConfig::default() };
+        let mut engine = running_with(config, &clock);
+        assert!(engine.source_scanning(CELL), "Bluetooth {start_bluetooth}");
+        let sighting = cell_heard(tower(), -95, clock.at(1).unix_ms);
+        assert_eq!(take_cell(&mut engine, &clock, 1, sighting).len(), 1);
+
+        engine.handle(Event::Command(Command::StopScan), clock.at(100));
+        let sighting = cell_heard(tower(), -95, clock.at(100).unix_ms);
+        assert_eq!(take_cell(&mut engine, &clock, 100, sighting), [], "nor after the stop");
+    }
+}
+
+#[test]
+fn engine_leaves_wifi_and_ble_counts_alone_when_cell_heard() {
+    let clock = Clock::new();
+    // An excluded SSID never matches an operator's name.
+    let excluded_ssids: IndexSet<Vec<u8>> = [b"Test Net".to_vec()].into_iter().collect();
+    let mut engine =
+        running_with(EngineConfig { excluded_ssids, ..EngineConfig::default() }, &clock);
+    let sighting = Sighting::Cell {
+        heard_at_ms: clock.at(1).unix_ms,
+        cell: tower(),
+        arfcn: Some(1),
+        operator: OperatorName::new("Test Net"),
+        dbm: -95,
+    };
+    assert_eq!(take_cell(&mut engine, &clock, 1, sighting).len(), 1);
+
+    let shown = engine.snapshot(clock.at(1), StoreStats::default());
+    let counts = shown.counters;
+    assert_eq!((counts.cell_observations, shown.unique_cells), (1, 1));
+    assert_eq!((counts.observations, counts.wifi_observations, counts.ble_observations), (0, 0, 0));
+    let bands = shown.unique_wifi_aps_by_band;
+    assert_eq!((shown.unique_wifi_aps, shown.unique_ble_aps), (0, 0));
+    assert_eq!((bands.ghz2_4, bands.ghz5, bands.ghz6), (0, 0, 0));
+    assert!(shown.wifi_by_channel.iter().all(|&count| count == 0));
+}
+
+#[test]
+fn sighting_prints_no_identity_when_debugged() {
+    let sighting = Sighting::Cell {
+        heard_at_ms: 0,
+        cell: CellId::new(CellTech::Nr, "001", "01", 12_345, 6_789_012).expect("full"),
+        arfcn: None,
+        operator: OperatorName::new("Example Mobile"),
+        dbm: -95,
+    };
+    let event = drained(CELL, vec![sighting.clone()]);
+    for text in [format!("{sighting:?}"), format!("{sighting:#?}"), format!("{event:?}")] {
+        for part in ["001", "01", "12345", "6789012", "Example"] {
+            assert!(!text.contains(part), "{part} in {text}");
+        }
     }
 }

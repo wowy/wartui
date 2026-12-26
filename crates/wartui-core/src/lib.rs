@@ -6,7 +6,8 @@
 //!
 //! [`engine`] is a pure state machine, [`runtime`] owns the clock and does what it asks, [`store`]
 //! is the system of record, and [`export`], [`analyze`] and [`trail`] are views of it.
-//! [`source`] takes sightings from receivers on the host beside the fleet's nodes.
+//! [`source`] takes sightings from receivers on the host beside the fleet's nodes, and [`cell`] is
+//! what names a cell tower one of them hears.
 //! [`territory`] is a cache of WDGWars' territories in a file of its own, apart from any capture.
 //!
 //! The P4 bridge plans the fleet and sends every node its assignment (`wartui_proto::fleet`); the
@@ -16,6 +17,7 @@
 
 pub mod aid;
 pub mod analyze;
+pub mod cell;
 pub mod distinct;
 pub mod engine;
 pub mod export;
@@ -36,6 +38,7 @@ pub mod trail;
 pub mod ubx;
 mod wifi_band;
 
+pub use cell::{CellId, CellTech, OperatorName};
 pub use engine::{
     ActionBatch, Command, Counters, Event, FleetEngine, NodeState, Now, Snapshot, WifiBandEstimates,
 };

@@ -70,7 +70,7 @@ fn heard(sightings: &[Sighting]) -> Vec<([u8; 6], Vec<u8>)> {
         .iter()
         .map(|sighting| match sighting {
             Sighting::Bluetooth { address, name, .. } => (*address, name.clone()),
-            Sighting::Wifi { .. } => panic!("a Bluetooth sighting"),
+            _ => panic!("a Bluetooth sighting"),
         })
         .collect()
 }

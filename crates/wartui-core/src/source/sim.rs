@@ -1,5 +1,6 @@
-//! Two simulated sources for `--sim`: 6 GHz Wi-Fi, which the nodes cannot hear, and Bluetooth
-//! advertisers, which the source scans in place of the fleet in a Wi-Fi and Bluetooth run.
+//! Three simulated sources for `--sim`: 6 GHz Wi-Fi and cell towers, which the nodes cannot hear,
+//! and Bluetooth advertisers, which the source scans in place of the fleet in a Wi-Fi and Bluetooth
+//! run.
 //!
 //! Each runs as a tokio task on tokio's clock, so a paused test drives it with the simulated
 //! fleet. It scans only while its feed's flag says the run wants it, reports its state every
@@ -7,7 +8,8 @@
 //! `Now`. A `--sim` capture is test data already, and is never uploaded.
 //!
 //! The neighborhood comes from a seed through a xorshift generator, as the simulated fleet's
-//! does, so a seeded run is reproducible and no dependency is added for it.
+//! does, so a seeded run is reproducible and no dependency is added for it. Its cells are on the
+//! test network, MCC 001 and MNC 01, which no operator runs.
 
 use std::time::Duration;
 
@@ -16,6 +18,7 @@ use wartui_proto::bus::Security;
 use wartui_proto::mac::Mac;
 
 use super::{Pushed, Sighting, SightingFeed, SourceInfo, SourceState};
+use crate::cell::{CellId, CellTech, OperatorName};
 use crate::record::{SourceId, SourceKind, SourceRadio};
 
 /// How often a simulated source reports its state: inside [`super::REPORT_EVERY`].
@@ -30,6 +33,16 @@ const WIFI_NETWORKS: usize = 40;
 /// How many Bluetooth advertisers it holds.
 const ADVERTISERS: usize = 30;
 
+/// The cells it holds: technology, area, cell ID, channel number and signal. All invented.
+const CELLS: [(CellTech, i64, i64, u32, i16); 6] = [
+    (CellTech::Lte, 1_001, 256_001, 5_110, -92),
+    (CellTech::Lte, 1_001, 256_002, 5_110, -101),
+    (CellTech::Lte, 1_002, 256_770, 66_586, -108),
+    (CellTech::Nr, 70_001, 4_294_967_301, 520_110, -88),
+    (CellTech::Nr, 70_001, 4_294_967_302, 520_110, -104),
+    (CellTech::Wcdma, 2_001, 131_072, 4_385, -97),
+];
+
 /// The simulated sources, running. Dropping this stops their tasks.
 #[derive(Debug)]
 pub struct SimSources {
@@ -37,14 +50,16 @@ pub struct SimSources {
     pub wifi: SightingFeed,
     /// The Bluetooth source's feed.
     pub bluetooth: SightingFeed,
+    /// The cell source's feed.
+    pub cell: SightingFeed,
     tasks: Vec<JoinHandle<()>>,
 }
 
 impl SimSources {
-    /// Start both sources, the Wi-Fi one as `wifi` and the Bluetooth one as `bluetooth`, with a
-    /// neighborhood drawn from `seed`. Call it inside a tokio runtime.
+    /// Start the sources, each as the id named for it, with a neighborhood drawn from `seed`. Call
+    /// it inside a tokio runtime.
     #[must_use]
-    pub fn spawn(wifi: SourceId, bluetooth: SourceId, seed: u64) -> Self {
+    pub fn spawn(wifi: SourceId, bluetooth: SourceId, cell: SourceId, seed: u64) -> Self {
         let wifi = SightingFeed::new(SourceInfo::new(
             wifi,
             SourceKind::Sim,
@@ -59,9 +74,17 @@ impl SimSources {
             "simulated Bluetooth",
             "LE",
         ));
+        let cell = SightingFeed::new(SourceInfo::new(
+            cell,
+            SourceKind::Sim,
+            SourceRadio::Cellular,
+            "simulated cell",
+            "WCDMA, LTE, NR",
+        ));
         let mut rng = Xorshift::new(seed);
         let networks = six_ghz_networks(&mut rng);
         let advertisers = advertisers(&mut rng);
+        let towers = towers();
         let tasks = vec![
             tokio::spawn(run(wifi.clone(), Xorshift::new(rng.next_u64()), move |rng, now_ms| {
                 let network = &networks[rng.below(networks.len())];
@@ -75,14 +98,18 @@ impl SimSources {
                     advertiser.heard(rng, now_ms)
                 },
             )),
+            tokio::spawn(run(cell.clone(), Xorshift::new(rng.next_u64()), move |rng, now_ms| {
+                let tower = &towers[rng.below(towers.len())];
+                tower.heard(rng, now_ms)
+            })),
         ];
-        Self { wifi, bluetooth, tasks }
+        Self { wifi, bluetooth, cell, tasks }
     }
 
-    /// Both feeds, for the session.
+    /// Every feed, for the session.
     #[must_use]
     pub fn feeds(&self) -> Vec<SightingFeed> {
-        vec![self.wifi.clone(), self.bluetooth.clone()]
+        vec![self.wifi.clone(), self.bluetooth.clone(), self.cell.clone()]
     }
 }
 
@@ -176,6 +203,37 @@ impl Advertiser {
             mfgr_id: self.mfgr_id,
         }
     }
+}
+
+/// A simulated cell.
+#[derive(Debug, Clone)]
+struct Tower {
+    cell: CellId,
+    arfcn: u32,
+    dbm: i16,
+}
+
+impl Tower {
+    /// A sighting of it now, its signal jittered as a network's is.
+    fn heard(&self, rng: &mut Xorshift, now_ms: i64) -> Sighting {
+        Sighting::Cell {
+            heard_at_ms: now_ms,
+            cell: self.cell,
+            arfcn: Some(self.arfcn),
+            operator: OperatorName::new("Simulated Mobile"),
+            dbm: self.dbm + jitter(rng),
+        }
+    }
+}
+
+/// [`CELLS`], on the test network.
+fn towers() -> Vec<Tower> {
+    CELLS
+        .into_iter()
+        .filter_map(|(tech, area, cell, arfcn, dbm)| {
+            CellId::new(tech, "001", "01", area, cell).map(|cell| Tower { cell, arfcn, dbm })
+        })
+        .collect()
 }
 
 /// The 6 GHz neighborhood: 20 MHz channels 1 to 233, centered at 5950 + 5 × channel MHz. WPA3, as

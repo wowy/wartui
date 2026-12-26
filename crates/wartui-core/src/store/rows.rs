@@ -18,12 +18,13 @@ use wartui_proto::reset::ResetCause;
 
 #[cfg(doc)]
 use super::SCHEMA_VERSION;
+use crate::cell::OperatorName;
 #[cfg(doc)]
 use crate::record::Record;
 use crate::record::{
-    BatchGap, BridgeSeen, BridgeStatusSeen, CaptureSettings, DeafPair, Heartbeat, HostStatus,
-    Listen, NodePanic, NodeSeen, Observation, PowerCycled, RawFrame, ShareChange, SourceRadio,
-    SourceSeen,
+    BatchGap, BridgeSeen, BridgeStatusSeen, CaptureSettings, CellObservation, DeafPair, Heartbeat,
+    HostStatus, Listen, NodePanic, NodeSeen, Observation, PowerCycled, RawFrame, ShareChange,
+    SourceRadio, SourceSeen,
 };
 
 /// The pool's name as stored, which is not its name on screen: `ChannelPool`'s `Display` says "US",
@@ -220,15 +221,19 @@ pub(super) fn insert_heartbeat(tx: &Transaction<'_>, hb: &Heartbeat) -> rusqlite
     Ok(())
 }
 
-/// One `observation` row.
-pub(super) fn insert_observation(tx: &Transaction<'_>, obs: &Observation) -> rusqlite::Result<()> {
+/// One `observation` row, `id` the next of the sequence `cell_observation` shares.
+pub(super) fn insert_observation(
+    tx: &Transaction<'_>,
+    id: i64,
+    obs: &Observation,
+) -> rusqlite::Result<()> {
     tx.prepare_cached(
         "INSERT INTO observation
            (rx_at, source, slot, bssid, ssid, security, channel, freq_mhz, rssi,
             kind, rcoi, mfgr_id, lat, lon, alt, accuracy, pos_source, pos_at,
-            raw_body)
+            raw_body, id)
          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,
-                 ?19)",
+                 ?19,?20)",
     )?
     .execute(params![
         obs.rx_at_ms,
@@ -250,6 +255,41 @@ pub(super) fn insert_observation(tx: &Transaction<'_>, obs: &Observation) -> rus
         obs.fix.source.as_str(),
         obs.fix.at_ms,
         obs.raw_body,
+        id,
+    ])?;
+    Ok(())
+}
+
+/// One `cell_observation` row, `id` the next of the sequence `observation` shares.
+pub(super) fn insert_cell(
+    tx: &Transaction<'_>,
+    id: i64,
+    seen: &CellObservation,
+) -> rusqlite::Result<()> {
+    tx.prepare_cached(
+        "INSERT INTO cell_observation
+           (id, rx_at, source, tech, mcc, mnc, area, cell_id, arfcn, operator, dbm,
+            lat, lon, alt, accuracy, pos_source, pos_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
+    )?
+    .execute(params![
+        id,
+        seen.rx_at_ms,
+        seen.source.0,
+        seen.cell.tech().as_str(),
+        seen.cell.mcc(),
+        seen.cell.mnc(),
+        seen.cell.area(),
+        seen.cell.cell(),
+        seen.arfcn,
+        seen.operator.as_ref().map(OperatorName::as_str),
+        seen.dbm,
+        seen.fix.lat,
+        seen.fix.lon,
+        seen.fix.alt,
+        seen.fix.accuracy,
+        seen.fix.source.as_str(),
+        seen.fix.at_ms,
     ])?;
     Ok(())
 }

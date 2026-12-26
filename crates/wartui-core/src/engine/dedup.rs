@@ -17,24 +17,44 @@
 //! also compiled into every node image, so widening it would move what a node builds from. The
 //! node's margins are read from `wartui_proto::dedup`, so the two rules cannot drift apart there.
 //!
+//! **A key is an address or a cell's whole identity** ([`Key`]). A cell has no address, and one
+//! cell ID can be used by another network, area or technology.
+//!
 //! The table runs in `std` with a hash index, on the engine's monotonic `Now`, so it tests against
 //! an invented clock.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+use wartui_proto::dedup::DEDUP_RSSI_GAIN_WIFI_DB;
 use wartui_proto::mac::Mac;
 
-/// How many addresses a host source's table holds, as the node's design gives
+use crate::cell::CellId;
+
+/// How many addresses or cells a host source's table holds, as the node's design gives
 /// (`docs/sources.md` § "Deduplication").
 pub const HOST_DEDUP_ADDRESSES: usize = 1024;
 
 /// How long after an address was last recorded its next sighting is recorded whatever it carries.
 pub const HOST_DEDUP_REFRESH: Duration = Duration::from_secs(60);
 
+/// How much stronger a cell's sighting is than any recorded in its window to be recorded at once,
+/// in dB. It is Wi-Fi's margin, to confirm on the bench: no node hears a cell, so the node's rule
+/// has none for one.
+pub const HOST_DEDUP_GAIN_CELL_DB: i8 = DEDUP_RSSI_GAIN_WIFI_DB;
+
 /// How many names an entry keeps. One a full entry lacks is no reason to record: an advertiser
 /// cycling names would otherwise be recorded at every advertisement.
 pub const HOST_DEDUP_NAMES: usize = 8;
+
+/// What a table suppresses repeats of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Key {
+    /// An access point's or an advertiser's address.
+    Address(Mac),
+    /// A cell, by its whole identity.
+    Cell(CellId),
+}
 
 /// Something a sighting names its network or advertiser by.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,8 +69,8 @@ pub(super) enum Name {
 
 #[derive(Debug)]
 struct Entry {
-    mac: Mac,
-    /// When this address was last recorded.
+    key: Key,
+    /// When this key was last recorded.
     at: Instant,
     /// The strongest signal recorded since the window opened.
     best_rssi: i16,
@@ -61,8 +81,8 @@ struct Entry {
 }
 
 impl Entry {
-    fn new(mac: Mac, rssi: i16, placed: bool, names: &[Name], at: Instant) -> Self {
-        let mut entry = Self { mac, at, best_rssi: rssi, placed, names: Vec::new() };
+    fn new(key: Key, rssi: i16, placed: bool, names: &[Name], at: Instant) -> Self {
+        let mut entry = Self { key, at, best_rssi: rssi, placed, names: Vec::new() };
         entry.add_names(names);
         entry
     }
@@ -81,37 +101,37 @@ impl Entry {
     }
 }
 
-/// One host source's table of recorded addresses.
+/// One host source's table of recorded addresses or cells.
 #[derive(Debug, Default)]
 pub(super) struct HostDedup {
     entries: Vec<Entry>,
     /// The oldest-inserted entry, which the next insert overwrites once the table is full.
     cursor: usize,
-    /// Where each held address sits in `entries`.
-    index: HashMap<Mac, usize>,
+    /// Where each held key sits in `entries`.
+    index: HashMap<Key, usize>,
 }
 
 impl HostDedup {
-    /// Whether a sighting of `mac` at `rssi`, carrying `names` and `placed` or not, is recorded at
-    /// `now`, noting it if so. `gain_db` is the node's margin for its kind.
+    /// Whether a sighting of `key` at `rssi`, carrying `names` and `placed` or not, is recorded at
+    /// `now`, noting it if so. `gain_db` is the margin for its kind.
     pub(super) fn offer(
         &mut self,
-        mac: Mac,
+        key: Key,
         rssi: i16,
         gain_db: i16,
         names: &[Name],
         placed: bool,
         now: Instant,
     ) -> bool {
-        let Some(&i) = self.index.get(&mac) else {
-            self.insert(Entry::new(mac, rssi, placed, names, now));
+        let Some(&i) = self.index.get(&key) else {
+            self.insert(Entry::new(key, rssi, placed, names, now));
             return true;
         };
         let entry = &mut self.entries[i];
         if now.saturating_duration_since(entry.at) >= HOST_DEDUP_REFRESH {
             // A new window: the host may have moved since. The entry keeps its place in the
             // eviction order.
-            *entry = Entry::new(mac, rssi, placed, names, now);
+            *entry = Entry::new(key, rssi, placed, names, now);
             return true;
         }
         let stronger = rssi >= entry.best_rssi.saturating_add(gain_db);
@@ -126,29 +146,29 @@ impl HostDedup {
         true
     }
 
-    /// Forget every address, so each is recorded at its next sighting.
+    /// Forget every key, so each is recorded at its next sighting.
     pub(super) fn clear(&mut self) {
         self.entries.clear();
         self.index.clear();
         self.cursor = 0;
     }
 
-    /// How many addresses are held.
+    /// How many keys are held.
     #[cfg(test)]
     pub(super) fn len(&self) -> usize {
         self.entries.len()
     }
 
     fn insert(&mut self, entry: Entry) {
-        let mac = entry.mac;
+        let key = entry.key;
         if self.entries.len() < HOST_DEDUP_ADDRESSES {
             self.entries.push(entry);
         } else {
-            // Unindex the evicted address first, or its slot would go on naming the newcomer.
-            self.index.remove(&self.entries[self.cursor].mac);
+            // Unindex the evicted key first, or its slot would go on naming the newcomer.
+            self.index.remove(&self.entries[self.cursor].key);
             self.entries[self.cursor] = entry;
         }
-        self.index.insert(mac, self.cursor);
+        self.index.insert(key, self.cursor);
         self.cursor = (self.cursor + 1) % HOST_DEDUP_ADDRESSES;
     }
 }

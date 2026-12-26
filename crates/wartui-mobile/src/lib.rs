@@ -72,13 +72,15 @@ pub use map::{
 };
 pub use model::{AppModel, LinkModel, LinkOver, Notice, Numbered, TextLine, Tone, Wants};
 pub use scan::{
-    BluetoothTotals, FixWaitModel, LocationRemedy, ScanIntent, ScanModel, SourceTotal, SummaryModel,
+    BluetoothTotals, CellTotals, FixWaitModel, LocationRemedy, ScanIntent, ScanModel, SourceTotal,
+    SummaryModel,
 };
 pub use settings::{
     Confirm, Distance, Group, KeyName, KeysShown, RowCard, RowKind, SettingsIntent, SettingsModel,
     Temperature, Units,
 };
 pub use source::{
-    BLUETOOTH_NAME_MAX, BluetoothResult, PHONE_BLUETOOTH, PHONE_WIFI, PHONE_WIFI_MAX_AGE,
-    PhoneBluetooth, PhoneWifi, Tally, WifiResult,
+    BLUETOOTH_NAME_MAX, BluetoothResult, CellResult, PHONE_BLUETOOTH, PHONE_CELL,
+    PHONE_CELL_MAX_AGE, PHONE_WIFI, PHONE_WIFI_MAX_AGE, PhoneBluetooth, PhoneCell, PhoneWifi,
+    Tally, WifiResult,
 };

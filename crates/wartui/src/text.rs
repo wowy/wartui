@@ -466,12 +466,15 @@ pub(crate) const fn source_name(
         (Some(SourceKind::Fleet), _) => "nodes",
         (Some(SourceKind::Phone), Some(SourceRadio::Wifi)) => "phone Wi-Fi",
         (Some(SourceKind::Phone), Some(SourceRadio::Bluetooth)) => "phone Bluetooth",
+        (Some(SourceKind::Phone), Some(SourceRadio::Cellular)) => "phone cell",
         (Some(SourceKind::Phone), None) => "phone",
         (Some(SourceKind::Pager), Some(SourceRadio::Wifi)) => "Pager Wi-Fi",
         (Some(SourceKind::Pager), Some(SourceRadio::Bluetooth)) => "Pager Bluetooth",
+        (Some(SourceKind::Pager), Some(SourceRadio::Cellular)) => "Pager cell",
         (Some(SourceKind::Pager), None) => "Pager",
         (Some(SourceKind::Sim), Some(SourceRadio::Wifi)) => "simulated Wi-Fi",
         (Some(SourceKind::Sim), Some(SourceRadio::Bluetooth)) => "simulated Bluetooth",
+        (Some(SourceKind::Sim), Some(SourceRadio::Cellular)) => "simulated cell",
         (Some(SourceKind::Sim), None) => "simulated source",
     }
 }
@@ -924,6 +927,10 @@ mod tests {
             super::source_name(Some(SourceKind::Pager), Some(SourceRadio::Bluetooth)),
             "Pager Bluetooth"
         );
+        assert_eq!(
+            super::source_name(Some(SourceKind::Phone), Some(SourceRadio::Cellular)),
+            "phone cell"
+        );
         assert_eq!(super::source_name(Some(SourceKind::Fleet), None), "nodes");
         assert_eq!(super::source_name(None, Some(SourceRadio::Wifi)), "another source");
         let kinds = [
@@ -933,7 +940,12 @@ mod tests {
             Some(SourceKind::Phone),
             Some(SourceKind::Sim),
         ];
-        let radios = [None, Some(SourceRadio::Wifi), Some(SourceRadio::Bluetooth)];
+        let radios = [
+            None,
+            Some(SourceRadio::Wifi),
+            Some(SourceRadio::Bluetooth),
+            Some(SourceRadio::Cellular),
+        ];
         for kind in kinds {
             for radio in radios {
                 let name = super::source_name(kind, radio);

@@ -34,16 +34,24 @@ changing the rule.
   orders it against a stop, drops an excluded SSID before it is recorded, places it and
   deduplicates it. A feed that wrote to the store would skip all four.
   → `docs/sources.md` § "Through the engine"
-- **No excluded SSID is recorded from any source.** → `docs/sources.md` § "Through the engine";
+- **No excluded SSID is recorded from any source.** A cell's operator name is not one, and is never
+  matched. → `docs/sources.md` § "Through the engine";
   AGENTS.md § "Invariants that are easy to break" for the log's half of the rule
-- **Host deduplication is the node's rule, per source**: 1,024 addresses, an entry that expires
-  60 s after its address was last recorded, a markedly stronger sighting recorded at once, and
-  the oldest-inserted entry evicted. It also records a placed sighting when none in the window
-  was, and one carrying a name or identifier none had, which the export relies on. Two sources
-  never deduplicate each other. → `docs/sources.md` § "Deduplication",
-  `crates/wartui-proto/src/dedup.rs` `//!`
+- **Host deduplication is the node's rule, per source**: 1,024 addresses, or cells by their whole
+  identity, an entry that expires 60 s after its address or cell was last recorded, a markedly
+  stronger sighting recorded at once, and the oldest-inserted entry evicted. It also records a
+  placed sighting when none in the window was, and one carrying a name or identifier none had, which
+  the export relies on. Two sources never deduplicate each other. → `docs/sources.md` §
+  "Deduplication", `crates/wartui-proto/src/dedup.rs` `//!`
 - **A host source writes no `slot` and no `raw_body`.** `slot` names a node, and `raw_body` is a
   node record that wartui's decoder can read again. → `docs/sources.md` § "In the store"
+- **A cell is kept only with its full identity, and no log holds one.** `CellId::new` is the one
+  check, for every adapter. The `Debug` of a cell's identity and of its operator's name leaves them
+  out, and no field on a type that holds one is logged another way.
+  → `crates/wartui-core/src/cell.rs` `//!`
+- **Every sighting's id comes from one counter the writer thread owns**, whichever table it goes in,
+  since an upload splits at ids. SQLite's own numbering would give each table its own.
+  → `crates/wartui-core/src/store/writer.rs` `//!`
 - **A band is read from `freq_mhz`, never from a channel number alone.** A 6 GHz channel number
   is also a 2.4 or 5 GHz one. A NULL frequency is no known band. That binds the export's columns and bands and the engine's
   per-channel count and band estimates. → `docs/sources.md` § "In the store"

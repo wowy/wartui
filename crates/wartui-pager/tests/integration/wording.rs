@@ -418,7 +418,7 @@ fn wording_never_says_jargon_when_given_any_source_in_any_state() {
         has_bluetooth: false,
     };
     for kind in kinds {
-        for radio in [SourceRadio::Wifi, SourceRadio::Bluetooth] {
+        for radio in [SourceRadio::Wifi, SourceRadio::Bluetooth, SourceRadio::Cellular] {
             for state in states {
                 let row = row(kind, radio, state);
                 for line in [wording::source_line(&row), wording::source_total(&row).0] {
@@ -431,6 +431,8 @@ fn wording_never_says_jargon_when_given_any_source_in_any_state() {
     let line = |radio, state| wording::source_line(&row(SourceKind::Pager, radio, state));
     assert_eq!(line(SourceRadio::Wifi, SourceState::Running), "Pager Wi-Fi 1,204");
     assert_eq!(line(SourceRadio::Bluetooth, SourceState::Refused), "Pager Bluetooth not allowed");
+    assert_eq!(line(SourceRadio::Cellular, SourceState::Running), "Pager cell 1,204");
+    assert_eq!(line(SourceRadio::Cellular, SourceState::RadioOff), "Pager cell radio off");
     // The radio is named once.
     assert_eq!(line(SourceRadio::Bluetooth, SourceState::RadioOff), "Pager Bluetooth radio off");
 

@@ -313,8 +313,8 @@ fn site_sending(send: &SiteSending) -> Vec<(String, Tone)> {
     }
 }
 
-/// A capture's sites: a ready one's rows and how many uploads a split takes, else why it is not
-/// sent.
+/// A capture's sites: a ready one's rows, how many are cells and how many uploads a split takes,
+/// else why it is not sent.
 fn site_lines(outcomes: &[(UploadSite, Prepare)]) -> Vec<(String, Tone)> {
     let mut lines = Vec::new();
     for (site, outcome) in outcomes {
@@ -327,6 +327,7 @@ fn push_site(lines: &mut Vec<(String, Tone)>, site: UploadSite, outcome: &Prepar
     match outcome {
         Prepare::Ready(prepared) => {
             lines.push((wording::ready(prepared), Tone::Text));
+            lines.extend(wording::cell_rows(prepared.summary()).map(|cells| (cells, Tone::Hint)));
             if let Some(uploads) = wording::uploads(prepared.parts().len()) {
                 lines.push((uploads, Tone::Hint));
             }

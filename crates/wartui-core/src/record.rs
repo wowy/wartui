@@ -18,6 +18,7 @@ use wartui_proto::mac::Mac;
 use wartui_proto::plan::{ChannelPool, ChannelSet, PlanSettings};
 use wartui_proto::reset::ResetCause;
 
+use crate::cell::{CellId, OperatorName};
 pub use crate::engine::DeafTier;
 use crate::position::Fix;
 
@@ -348,6 +349,8 @@ pub enum SourceRadio {
     Wifi,
     /// Bluetooth.
     Bluetooth,
+    /// A cellular radio, which hears cell towers.
+    Cellular,
 }
 
 impl SourceRadio {
@@ -357,13 +360,16 @@ impl SourceRadio {
         match self {
             Self::Wifi => "wifi",
             Self::Bluetooth => "bluetooth",
+            Self::Cellular => "cellular",
         }
     }
 
     /// The radio a `source.radio` token names, or `None` for a token this build does not write.
     #[must_use]
     pub fn parse(token: &str) -> Option<Self> {
-        [Self::Wifi, Self::Bluetooth].into_iter().find(|radio| radio.as_str() == token)
+        [Self::Wifi, Self::Bluetooth, Self::Cellular]
+            .into_iter()
+            .find(|radio| radio.as_str() == token)
     }
 }
 
@@ -450,6 +456,26 @@ pub struct Observation {
     /// later. `--record-raw` keeps whole records as [`RawFrame`]s. `None` for a host source,
     /// whose bytes wartui's decoder cannot read again.
     pub raw_body: Option<Vec<u8>>,
+}
+
+/// One cell a host source reported. Its `Debug` names no cell and no operator ([`crate::cell`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct CellObservation {
+    /// Unix milliseconds when the engine took it.
+    pub rx_at_ms: i64,
+    /// The host source that heard it. A node has no cellular radio.
+    pub source: SourceId,
+    /// Which cell it is.
+    pub cell: CellId,
+    /// The channel number: the ARFCN, UARFCN, EARFCN or NRARFCN by the cell's technology. `None`
+    /// when unknown.
+    pub arfcn: Option<u32>,
+    /// The name of the cell's operator. `None` when unknown.
+    pub operator: Option<OperatorName>,
+    /// Signal strength in dBm. Each technology measures its own.
+    pub dbm: i16,
+    /// Where the host believed it was when this arrived.
+    pub fix: Fix,
 }
 
 /// A node record exactly as it arrived, kept only when `--record-raw` is on.
@@ -580,6 +606,8 @@ pub enum Record {
     Heartbeat(Heartbeat),
     /// Append an observation.
     Observation(Observation),
+    /// Append a cell sighting.
+    Cell(CellObservation),
     /// Append an undecoded node record.
     Raw(RawFrame),
     /// Append a slot's share changing in the bridge's `Fleet` reports.
@@ -602,7 +630,35 @@ pub enum Record {
 
 #[cfg(test)]
 mod tests {
-    use super::ssid_text;
+    use super::*;
+    use crate::cell::CellTech;
+
+    #[test]
+    fn cell_record_prints_no_identity_when_debugged() {
+        // A log line that prints a record, or a batch of them, must not say where the operator was.
+        let cell = CellId::new(CellTech::Lte, "001", "01", 12_345, 6_789_012).expect("full");
+        let record = Record::Cell(CellObservation {
+            rx_at_ms: 0,
+            source: SourceId(2),
+            cell,
+            arfcn: None,
+            operator: OperatorName::new("Example Mobile"),
+            dbm: -95,
+            fix: Fix::none(),
+        });
+        for text in [format!("{record:?}"), format!("{record:#?}"), format!("{cell:?}")] {
+            for part in ["001", "01", "12345", "6789012", "Example"] {
+                assert!(!text.contains(part), "{part} in {text}");
+            }
+        }
+    }
+
+    #[test]
+    fn source_radio_parses_every_token_when_written() {
+        for radio in [SourceRadio::Wifi, SourceRadio::Bluetooth, SourceRadio::Cellular] {
+            assert_eq!(SourceRadio::parse(radio.as_str()), Some(radio));
+        }
+    }
 
     #[test]
     fn ssid_text_strips_padding_when_ssid_cloaked() {

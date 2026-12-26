@@ -277,9 +277,10 @@ pub async fn run(args: Args) -> Result<()> {
     let gps_aid_dir = (args.sim.is_none() && choice != GpsChoice::Off && !args.no_gps_aid)
         .then(wartui_desktop::config::gps_aid_dir)
         .flatten();
-    // Under `--sim`, a simulated 6 GHz source and a Bluetooth one beside the fleet, which has a
-    // Wi-Fi + BT run's Bluetooth. They stop when this is dropped, at the run's end.
-    let sim_sources = args.sim.map(|_| SimSources::spawn(SourceId(2), SourceId(3), 0x5EED));
+    // Under `--sim`, a simulated 6 GHz source, a Bluetooth one, which has a Wi-Fi + BT run's
+    // Bluetooth, and a cell one beside the fleet. They stop when this is dropped, at the run's end.
+    let sim_sources =
+        args.sim.map(|_| SimSources::spawn(SourceId(2), SourceId(3), SourceId(4), 0x5EED));
     let mut session = SessionConfig {
         store: StoreConfig::new(&db),
         space: Box::new(DiskSpace::holding(&db)),

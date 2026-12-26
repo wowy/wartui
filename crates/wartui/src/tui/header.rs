@@ -560,7 +560,7 @@ mod tests {
             SourceState::Silent,
         ];
         for kind in kinds {
-            for radio in [SourceRadio::Wifi, SourceRadio::Bluetooth] {
+            for radio in [SourceRadio::Wifi, SourceRadio::Bluetooth, SourceRadio::Cellular] {
                 for state in states {
                     let row = SourceRow {
                         id: SourceId(2),

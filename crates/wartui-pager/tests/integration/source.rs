@@ -98,7 +98,7 @@ fn heard(sightings: &[Sighting]) -> Vec<([u8; 6], Vec<u8>, u16)> {
         .iter()
         .map(|sighting| match sighting {
             Sighting::Wifi { bssid, ssid, freq_mhz, .. } => (*bssid, ssid.clone(), *freq_mhz),
-            Sighting::Bluetooth { .. } => panic!("a Wi-Fi sighting"),
+            _ => panic!("a Wi-Fi sighting"),
         })
         .collect()
 }
@@ -507,7 +507,7 @@ fn recon_derives_channel_from_frequency_when_beacon_has_no_channel() {
         .iter()
         .map(|sighting| match sighting {
             Sighting::Wifi { channel, .. } => *channel,
-            Sighting::Bluetooth { .. } => 0,
+            _ => 0,
         })
         .collect();
     assert_eq!(channels, [1, 2, 233]);
@@ -941,7 +941,7 @@ fn tuned(sightings: &[Sighting]) -> Vec<([u8; 6], u16, u16, Security)> {
             Sighting::Wifi { bssid, channel, freq_mhz, security, .. } => {
                 (*bssid, *channel, *freq_mhz, *security)
             }
-            Sighting::Bluetooth { .. } => panic!("a Wi-Fi sighting"),
+            _ => panic!("a Wi-Fi sighting"),
         })
         .collect()
 }

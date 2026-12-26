@@ -4,8 +4,8 @@ A capture takes sightings from the fleet's nodes, and from other receivers on th
 WiFi Pineapple Pager's radios and a phone's. Each is a source. This is the design every source is
 built against, and issue #744 lists the work that builds it.
 
-A source adds what the nodes cannot hear, such as 6 GHz Wi-Fi, or takes a job from them, such as
-Bluetooth, which otherwise costs the fleet a whole node.
+A source adds what the nodes cannot hear, such as 6 GHz Wi-Fi or a cell tower, or takes a job from
+them, such as Bluetooth, which otherwise costs the fleet a whole node.
 
 ## What a source is
 
@@ -56,10 +56,12 @@ sightings. A sighting never goes from a feed to the store directly.
 - **A sighting is ordered against the run.** The engine records a source's sighting only while
   the run wants a scan, so nothing is recorded after a stop.
 - **An excluded SSID is never captured, from any source.** The engine drops it before it counts
-  or is recorded, as it does a node's.
+  or is recorded, as it does a node's. A cell's operator name is not an SSID, and is never matched.
 - **The engine places it**, through the capture's `PositionChain`, as it places a node's.
 - **A count by channel takes the frequency.** A 6 GHz sighting never counts toward the 2.4 or
   5 GHz channel that shares its number.
+- **Cells are counted apart.** A cell adds to its own sighting count and its own estimate of
+  distinct cells, and to no Wi-Fi, Bluetooth, band or channel count.
 - **Counts are kept per source**: sightings, and what the feed dropped or refused. They reach
   every front end through the snapshot.
 
@@ -70,12 +72,13 @@ an access point at each scan and an advertiser at each advertisement. The engine
 host source's sightings by the node's rule (`wartui_proto::dedup`), so every source's rows mean
 the same thing.
 
-- **Each source has a table of 1,024 addresses.** An address in it was recorded, and is
-  suppressed.
+- **Each source has a table of 1,024 addresses, or cells by their whole identity.** One in it was
+  recorded, and is suppressed. The rules below say address for both.
 - **An entry expires 60 s after its address was last recorded.** The next sighting of it is
   recorded. A node's ring uses the same figure (`wartui_proto::dedup`).
 - **A sighting markedly stronger than any recorded for its address is recorded at once**: 5 dB
-  for Wi-Fi and 10 dB for Bluetooth, the node's margins. The export writes the strongest
+  for Wi-Fi and 10 dB for Bluetooth, the node's margins, and 5 dB for a cell. No node hears a cell,
+  so its margin is Wi-Fi's, to confirm on the bench. The export writes the strongest
   sighting's position, so a host driving toward a network has a better one to offer.
 - **A full table evicts its oldest-inserted entry**, as the node's ring does. An evicted address
   is recorded at its next sighting, so a busy neighborhood turns the table over faster than the
@@ -97,7 +100,8 @@ suppress:
 - **A sighting carrying an SSID, a roaming consortium or a manufacturer identifier that none
   recorded for its address has.** A hidden network names itself only in some frames, and an
   advertiser only in some advertisements, and the export fills a winner's blank column from the
-  window's other rows. A node's pending buffer merges these before it reports.
+  window's other rows. A node's pending buffer merges these before it reports. A cell's operator
+  name is no such reason: it names the network, not the cell.
 
 The fleet's sightings pass through no host deduplication.
 
@@ -111,6 +115,13 @@ The fleet's sightings pass through no host deduplication.
   adapter maps its platform's description onto it, and a mode the vocabulary lacks takes
   `[UNDEFINED]`, as the node gives OWE or a key management it does not read. A platform's own
   string is never stored.
+- **A cell tower is a kind of its own**: `Sighting::Cell`, stored in `cell_observation`. It is
+  recorded in a Wi-Fi run as in a Wi-Fi and Bluetooth one.
+- **A cell is kept only with its full identity**: its technology (GSM, WCDMA, LTE or NR), network
+  codes, area and cell ID. A platform often reports a neighbor by its physical ID alone, which names
+  no tower. `wartui_core::cell::CellId::new` is the one check, for every adapter.
+- **No log holds a cell's identity or its operator's name**, at any level: with a time, a cell says
+  where the operator was. Their `Debug` leaves them out.
 - **A new kind adds a feed variant and a table of its own.** A Meshtastic or Meshcore node, or an
   aircraft heard over ADS-B, is not a network: it has no BSSID, security or channel. It never adds
   columns to `observation`, and never a `RecordKind` value. Its source is still a `source` row.
@@ -121,7 +132,7 @@ The fleet's sightings pass through no host deduplication.
 |---|---|---|
 | `source` | `id` | The key `observation.source` names |
 | | `kind` | Who heard it: `fleet`, `pager`, `phone` or `sim` |
-| | `radio` | With what: `wifi` or `bluetooth`. NULL for the fleet, whose nodes do both |
+| | `radio` | With what: `wifi`, `bluetooth` or `cellular`. NULL for the fleet, whose nodes do both |
 | | `name` | What the source calls itself, such as the interface or the phone's model |
 | | `capabilities` | What it reported it can do, as text, such as its bands |
 | | `first_seen` | When the capture first heard from it |
@@ -130,10 +141,21 @@ The fleet's sightings pass through no host deduplication.
 | | `channel` | The channel number within its band, 0 for Bluetooth. It names no band |
 | | `freq_mhz` | The center frequency a Wi-Fi sighting was heard on. NULL for Bluetooth, and for a node's row whose channel is not in the scan table |
 | | `raw_body` | A node record's own bytes. NULL for any other source |
+| `cell_observation` | `source` | The row's source, always a host's. Never NULL |
+| | `tech` | `gsm`, `wcdma`, `lte` or `nr` |
+| | `mcc`, `mnc` | The network's codes, as text: `01` and `001` are two networks |
+| | `area` | The LAC of a GSM or WCDMA cell, the TAC of an LTE or NR one |
+| | `cell_id` | The cell within the network |
+| | `arfcn` | The channel number. NULL when unknown |
+| | `operator` | The operator's name. NULL when unknown |
+| | `dbm` | The signal, which each technology measures its own way |
 
 - **The fleet is one `source` row.** `observation.slot` and the `node` table already name the
   node.
-- **`observation.source` carries no foreign key.** The writer runs with `foreign_keys` on, and a
+- **Both sighting tables take their `id` from one sequence**, which the writer thread owns, so a
+  range of ids covers both. An upload splits at one id. A batch that fails leaves a gap, and no id
+  is used twice.
+- **Neither table's `source` carries a foreign key.** The writer runs with `foreign_keys` on, and a
   sighting whose `source` row had not been written would fail its whole batch, which is lost.
 - **A band is read from `freq_mhz`, never from a channel number alone.** A 6 GHz channel number
   is also a 2.4 or 5 GHz one. A host source's Wi-Fi row always carries the frequency. A node's
@@ -144,7 +166,6 @@ The fleet's sightings pass through no host deduplication.
 - **`raw_body` is for a re-parse by wartui's own decoder**, so only a node's record goes there.
   Bytes in another format would be misread as one.
 - **`rx_at` is when the engine took the sighting**, for every source.
-- The change moves `store::SCHEMA_VERSION` once.
 
 ## What a source says about itself
 
@@ -213,6 +234,29 @@ It has no `raw_body`, as no host source's row has.
 device under its permanent address rather than the random one it advertises, so a sighting would
 record an address that names the operator's own headphones or watch.
 
+### The phone's cell towers
+
+It runs in every capture started with the phone's switch for it on, Wi-Fi alone or with Bluetooth
+(`crates/wartui-mobile/src/source.rs`). It takes no job from the nodes, which hear no cell.
+
+A sighting keeps:
+
+| It keeps | As |
+|---|---|
+| The identity | Technology, network codes, area and cell ID, with the MNC's leading zeros |
+| The channel number | The ARFCN, UARFCN, EARFCN or NRARFCN, when known |
+| The operator's name | As the phone gives it. A blank one is none |
+| The signal | In dBm |
+
+Two kinds of result are dropped and counted as invalid:
+
+- **A cell with no full identity.** A phone knows most neighboring cells by their physical ID alone.
+- **A cell with no signal reading**, or one outside -200 to 0 dBm. Android gives the largest `int`
+  for a signal it does not know, which would pass for the strongest.
+
+Almost every scan has some, so they are counted and never logged. The feed keeps the 5 s age limit
+until a bench says how old Android's cell results arrive.
+
 ### The Pager's Bluetooth
 
 It runs in a WiFi + BT capture started with `[pager] bluetooth` on, which it is not by default
@@ -249,6 +293,21 @@ ways, whose signal may be a classic packet's. Both are skipped.
 - **A network only a host source heard is exported**, like any other.
 - **A band is read from `freq_mhz`**: 2,400 to 2,500 MHz is 2.4 GHz, 4,900 to 5,900 MHz is 5 GHz
   and 5,925 to 7,125 MHz is 6 GHz. NULL, or anything else, is no known band.
+- **A cell is folded as a network is**, by its identity: one row per window, its strongest
+  positioned sighting, or every positioned sighting when nothing folds. A row with no operator name
+  takes one from its window's other sightings. Cells and networks share one file, in one time order.
+- **A cell's row is written as WiGLE's Android app writes one** (`export/cells.rs`):
+
+  | Column | Holds | Example |
+  |---|---|---|
+  | `MAC` | `{mcc}{mnc}_{area}_{cell_id}` | `00101_1234_56789` |
+  | `SSID` | The operator's name, or blank | `Test Net` |
+  | `AuthMode` | `{type};{mcc}{mnc}` | `LTE;00101` |
+  | `Channel` | The channel number, or blank | `5110` |
+  | `RSSI` | The signal in dBm | `-95` |
+  | `Type` | `GSM`, `WCDMA`, `LTE` or `NR` | `LTE` |
+
+  `Frequency`, `RCOIs` and `MfgrId` are blank. The time and position columns are as any row's.
 - **A 6 GHz row's `Channel` is its own channel number, and its `Frequency` its center MHz**:
   `37` and `6135`. WiGLE's v1.6 format defines `Channel` as "Integer channel value for the
   observed signal" and `Frequency` as "Integer center frequency value in MHz for the observed

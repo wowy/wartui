@@ -8,6 +8,10 @@
 //! gaps are filed by slot too. The `node` table pairs the two: one row per slot and the board
 //! whose heartbeats came from it.
 //!
+//! A cell a host source heard is a `cell_observation` row. Its `id` and `observation.id` come from
+//! one sequence, which the writer thread owns, so a range of ids covers both tables and an export
+//! splits at one id (`docs/sources.md` § "In the store").
+//!
 //! One thread owns the connection: SQLite serializes writes anyway, so sharing one buys contention,
 //! not throughput. Writes are batched to [`StoreConfig::batch_rows`] or
 //! [`StoreConfig::batch_interval`], whichever comes first. A commit per row is an fsync per row, a

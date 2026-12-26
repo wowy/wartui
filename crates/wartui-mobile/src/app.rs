@@ -30,18 +30,21 @@
 //! UTC, the phone's word for which second it is, since `capture::dated_path` takes a local naive
 //! time. The directory is created first, as `Store::create` makes no parents.
 //!
-//! **The phone's Wi-Fi and Bluetooth each run with a capture started with its switch on**
-//! ([`PhoneWifi`], [`PhoneBluetooth`]). `SetPhoneWifi` and `SetPhoneBluetooth` are the phone's
-//! choices, sent at start and on change, and hold from the next capture's start: the running one
-//! keeps the sources it started with. `start_capture` is the only place a source is added, so a
-//! capture started with both switches off is a fleet's alone, and a watch runs none. Each start
+//! **The phone's Wi-Fi, Bluetooth and cell towers each run with a capture started with its switch
+//! on** ([`PhoneWifi`], [`PhoneBluetooth`], [`PhoneCell`]). `SetPhoneWifi`, `SetPhoneBluetooth` and
+//! `SetPhoneCell` are the phone's choices, sent at start and on change, and hold from the next
+//! capture's start: the running one keeps the sources it started with. `start_capture` is the only
+//! place a source is added, so a capture started with every switch off is a fleet's alone, and a
+//! watch runs none. Each is off here until the phone says, whatever the phone's saved choice
+//! defaults to: the cell towers' defaults to on, and the phone sends it at start. Each start
 //! installs a fresh feed, and every end of a capture clears it: the stop, the close, and a start
 //! the session refused.
 //!
 //! **The phone's Bluetooth runs only in a capture started with Bluetooth**, since a capture's scan
 //! type holds for the run. The session is then told that source has the run's Bluetooth, and the
 //! nodes scan Wi-Fi alone until the capture ends (`docs/sources.md` § "Bluetooth"). One that is
-//! refused or whose radio is off shows so in its line, and no node takes over.
+//! refused or whose radio is off shows so in its line, and no node takes over. Its Wi-Fi and its
+//! cell towers run in either scan type.
 //!
 //! **A capture's clock is trusted**: Android and iOS set their clocks from the network, so the
 //! bridge's receiver may be given the time with its database. No database is kept between runs.
@@ -278,7 +281,7 @@ use crate::model::{AppModel, LinkModel, LinkOver, Notice, Numbered, TextLine, To
 use crate::scan::{self, ScanIntent, SummaryModel};
 use crate::scan_budget::Budgeted;
 use crate::settings::{self, Applying, ListEdit, Put, SettingsIntent, Tab};
-use crate::source::{PHONE_BLUETOOTH, PhoneBluetooth, PhoneWifi};
+use crate::source::{PHONE_BLUETOOTH, PhoneBluetooth, PhoneCell, PhoneWifi};
 use crate::update::{self, DownloadError, Images, Pin, Reached, Updated};
 use crate::wording;
 use crate::wording::captures as words;
@@ -331,6 +334,8 @@ pub struct Deps {
     pub wifi: Option<PhoneWifi>,
     /// The phone's Bluetooth scanner, or `None` where it has none.
     pub bluetooth: Option<PhoneBluetooth>,
+    /// The phone's cellular radio, or `None` where it has none.
+    pub cell: Option<PhoneCell>,
     /// The phone's own battery and temperature, read once per host sample; `None` records nothing.
     pub health: Option<Arc<dyn Fn() -> Health + Send + Sync>>,
     /// The free space each capture stops itself by: `wartui_app::disk::DiskSpace` in a shipped app.
@@ -774,6 +779,11 @@ struct Core {
     bluetooth: Option<PhoneBluetooth>,
     /// The phone's switch for its Bluetooth as a source, off until the phone says.
     phone_bluetooth: bool,
+    /// The phone's cellular radio, a source of the captures started with `phone_cell` on.
+    cell: Option<PhoneCell>,
+    /// The phone's switch for its cell towers as a source, off until the phone says. Its saved
+    /// choice defaults to on, and is sent at start.
+    phone_cell: bool,
     health: Option<Arc<dyn Fn() -> Health + Send + Sync>>,
     space: SpaceOf,
     captures: PathBuf,
@@ -935,6 +945,8 @@ impl Core {
             phone_wifi: false,
             bluetooth: deps.bluetooth,
             phone_bluetooth: false,
+            cell: deps.cell,
+            phone_cell: false,
             health: deps.health,
             space: deps.space,
             captures: deps.dirs.captures,
@@ -2084,9 +2096,9 @@ impl Core {
         }
     }
 
-    /// The phone's sources for a capture starting, each with a fresh feed when its switch is on
-    /// and the phone has it: its Wi-Fi, and its Bluetooth in a capture started with `bluetooth`.
-    /// Beside them, the source that has the run's Bluetooth, if one does.
+    /// The phone's sources for a capture starting, each with a fresh feed when its switch is on and
+    /// the phone has it: its Wi-Fi, its Bluetooth in a capture started with `bluetooth`, and its
+    /// cell towers. Beside them, the source that has the run's Bluetooth, if one does.
     fn start_sources(&self, bluetooth: bool) -> (Vec<SightingFeed>, Option<SourceId>) {
         let wifi = self.wifi.as_ref().filter(|_| self.phone_wifi).map(PhoneWifi::install);
         let bluetooth = self
@@ -2095,7 +2107,8 @@ impl Core {
             .filter(|_| self.phone_bluetooth && bluetooth)
             .map(PhoneBluetooth::install);
         let bluetooth_source = bluetooth.as_ref().map(|_| PHONE_BLUETOOTH);
-        (wifi.into_iter().chain(bluetooth).collect(), bluetooth_source)
+        let cell = self.cell.as_ref().filter(|_| self.phone_cell).map(PhoneCell::install);
+        (wifi.into_iter().chain(bluetooth).chain(cell).collect(), bluetooth_source)
     }
 
     /// A capture ended: the phone's sources drop what they hear until the next starts.
@@ -2105,6 +2118,9 @@ impl Core {
         }
         if let Some(bluetooth) = &self.bluetooth {
             bluetooth.clear();
+        }
+        if let Some(cell) = &self.cell {
+            cell.clear();
         }
     }
 
@@ -2414,6 +2430,7 @@ impl Core {
             SettingsIntent::SetUnits(units) => self.tab.set_units(units),
             SettingsIntent::SetPhoneWifi(on) => self.phone_wifi = on,
             SettingsIntent::SetPhoneBluetooth(on) => self.phone_bluetooth = on,
+            SettingsIntent::SetPhoneCell(on) => self.phone_cell = on,
             SettingsIntent::Apply => self.apply_settings(),
             SettingsIntent::Discard => {
                 let seed = self.seed();
