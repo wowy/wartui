@@ -2,19 +2,19 @@
 //! already runs. It keeps [`Radio`]'s contract over BlueZ and CoreBluetooth, and holds every rule
 //! that is the OS's rather than the link's.
 //!
-//! **Each connect takes a fresh handle on macOS.** On every disconnect, btleplug drops the
-//! peripheral from all its CoreBluetooth tables. [`BleRadio`] still holds the handle from before,
-//! under the peer's key, and a settled run reconnects to that peer with no scan. That handle is
-//! dead. Its connect fails, or, once btleplug has built another handle for the device, its connect
-//! works and its notifications go to the other (`docs/ble-host-link-findings.md` § "macOS"). So
-//! every connect first asks CoreBluetooth for the peripheral by its identifier
-//! (`retrieve_peripherals`, in `fresh`), which gives the live handle btleplug holds, or builds one.
+//! **Each connect revives its handle on macOS.** btleplug drops a peripheral from its CoreBluetooth
+//! tables when it disconnects, and all of them at a clear, and connecting on a dropped one fails
+//! with `Peripheral no longer available` (`docs/ble-host-link-findings.md` § "macOS"). [`BleRadio`]
+//! holds one handle for each peer, and a settled run reconnects to that peer with no scan to find it
+//! again. So every connect first asks CoreBluetooth for the peripheral by its identifier
+//! (`retrieve_peripherals`, in `revive`). btleplug then tracks the device again and attaches it to
+//! the handle still held, so the result is that same handle and needs no keeping.
 //!
 //! A scan on macOS clears btleplug's tables before it starts. btleplug keeps a device's properties
 //! for as long as it holds the peripheral, and an RSSI left from an earlier scan would read as
 //! advertising now (`Read::live`). The clear leaves CoreBluetooth's listing empty, so
 //! [`Radio::recall`] finds nothing on macOS and the driver scans. BlueZ keeps its device object
-//! across a disconnect, so Linux needs neither the fresh handle nor the clear.
+//! across a disconnect, so Linux needs neither the revival nor the clear.
 //!
 //! **A scan reads what it hears.** Its listing is unfiltered, and in dense RF the OS hears
 //! hundreds of devices, so it reads the properties of a device only when the adapter reports it
@@ -28,8 +28,8 @@
 //! bridge costs a few reads. [`Radio::known`] reads the OS's listing against the same rationing as
 //! the scan under way.
 //!
-//! **A task reads the notifications**, not the driver, which stops reading for seconds at a time
-//! while btleplug holds 16 (`incoming.rs`).
+//! **A task reads the notifications**, not the driver, which stops reading for seconds at a time. On
+//! macOS btleplug holds 256, under half a second of a full link (`incoming.rs`).
 
 mod incoming;
 
@@ -130,7 +130,7 @@ impl Radio for BleRadio {
     fn recall<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<Recalled>, RadioError>> {
         async move {
             // Every scan clears CoreBluetooth's tables, so its listing holds nothing to recall
-            // (§ "Each connect takes a fresh handle on macOS").
+            // (§ "Each connect revives its handle on macOS").
             if cfg!(target_os = "macos") {
                 return Ok(None);
             }
@@ -154,7 +154,7 @@ impl Radio for BleRadio {
         async move {
             let adapter = self.adapter().await?;
             // An RSSI btleplug kept from an earlier scan would read as advertising now
-            // (§ "Each connect takes a fresh handle on macOS").
+            // (§ "Each connect revives its handle on macOS").
             if cfg!(target_os = "macos")
                 && let Err(e) = adapter.clear_peripherals().await
             {
@@ -204,12 +204,8 @@ impl Radio for BleRadio {
     ) -> BoxFuture<'a, Result<Connected, RadioError>> {
         async move {
             let adapter = self.adapter().await?;
-            let mut peripheral = self.peer(peer)?;
-            if cfg!(target_os = "macos") {
-                peripheral = fresh(&adapter, peripheral).await;
-                // So `abandon` reaches the handle this connect uses.
-                lock(&self.peers).insert(peer.to_owned(), peripheral.clone());
-            }
+            let peripheral = self.peer(peer)?;
+            revive(&adapter, &peripheral).await;
             let held = peripheral.is_connected().await.unwrap_or(false);
             if !held {
                 peripheral.connect().await.map_err(other)?;
@@ -262,29 +258,24 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// A live handle for `peripheral`. On macOS, CoreBluetooth is asked for it by its identifier:
-/// that returns the live handle btleplug holds, or a new one once a disconnect has dropped it
-/// (§ "Each connect takes a fresh handle on macOS"). Elsewhere, and when CoreBluetooth returns
-/// none, it is `peripheral` itself.
-async fn fresh(adapter: &Adapter, peripheral: Peripheral) -> Peripheral {
+/// On macOS, have btleplug track `peripheral` again if it dropped it, by asking CoreBluetooth for it
+/// by its identifier (§ "Each connect revives its handle on macOS"). When CoreBluetooth returns
+/// none, a dropped handle stays dead and its connect says so. Elsewhere, nothing.
+async fn revive(adapter: &Adapter, peripheral: &Peripheral) {
     if !cfg!(target_os = "macos") {
-        return peripheral;
+        return;
     }
     let id = peripheral.id();
     let options =
         RetrievePeripheralsOptions { identifiers: Some(vec![id.clone()]), services: None };
     match adapter.retrieve_peripherals(options).await {
-        // btleplug's handles carry no identity to compare, so every retrieval is logged.
-        Ok(retrieved) => match retrieved.into_iter().find(|p| p.id() == id) {
-            Some(found) => {
-                tracing::debug!(%id, "took the device's peripheral from CoreBluetooth");
-                return found;
-            }
-            None => tracing::debug!(%id, "CoreBluetooth does not know the device's peripheral"),
-        },
+        // Nothing tells whether btleplug had dropped it, so every retrieval is logged.
+        Ok(retrieved) if retrieved.iter().any(|p| p.id() == id) => {
+            tracing::debug!(%id, "CoreBluetooth knows the device's peripheral");
+        }
+        Ok(_) => tracing::debug!(%id, "CoreBluetooth does not know the device's peripheral"),
         Err(e) => tracing::debug!(error = %e, "could not retrieve the device's peripheral"),
     }
-    peripheral
 }
 
 /// How a peripheral is remembered: its address, or the OS's identifier where the address is

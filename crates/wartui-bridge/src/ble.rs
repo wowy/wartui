@@ -133,8 +133,8 @@
 //! for the settled bridge and connects to the peer the scan heard, until the bridge answers with
 //! a `Ready`. A run whose bond the bridge dropped gets the stale bond's text from its second
 //! timeout on. The first keeps the power-and-range wording, since nothing has been heard yet. A
-//! settled reconnect needs no scan, since the radio takes a fresh handle for it
-//! (`wartui-desktop`'s `radio.rs` § "Each connect takes a fresh handle on macOS"), and a scan
+//! settled reconnect needs no scan, since the radio revives its handle for it
+//! (`wartui-desktop`'s `radio.rs` § "Each connect revives its handle on macOS"), and a scan
 //! ahead of each would delay every ordinary reconnect. A connect that completes and then drops
 //! before any `Ready` has not shown that the bridge holds this host's bond, so the next try scans
 //! again. A `Ready` ends the rescanning. While it rescans, the run waits on the OS's pairing
