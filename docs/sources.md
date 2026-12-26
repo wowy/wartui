@@ -120,7 +120,9 @@ The fleet's sightings pass through no host deduplication.
   recorded in a Wi-Fi run as in a Wi-Fi and Bluetooth one.
 - **A cell is kept only with its full identity**: its technology (GSM, WCDMA, LTE or NR), network
   codes, area and cell ID. A platform often reports a neighbor by its physical ID alone, which names
-  no tower. `wartui_core::cell::CellId::new` is the one check, for every adapter.
+  no tower, and an area or cell ID can be a placeholder for one not known: 0, all ones, or the area
+  3GPP TS 23.003 reserves, one below all ones. `wartui_core::cell::CellId::new` is the one check, for
+  every adapter, and its module docs give the reasons.
 - **No log holds a cell's identity or its operator's name**, at any level: with a time, a cell says
   where the operator was. Their `Debug` leaves them out.
 - **A new kind adds a feed variant and a table of its own.** A Meshtastic or Meshcore node, or an

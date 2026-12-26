@@ -2,8 +2,17 @@
 //!
 //! [`CellId::new`] is the one rule for a full identity, so every adapter drops the same cells. A
 //! phone often knows a neighboring cell by its physical ID alone, which is reused and names no
-//! tower, and an area or cell ID of 0 names none either. The widths also refuse a platform's "not
-//! known": Android's are the largest `int` and `long`, past every field here.
+//! tower. A placeholder for "not known" names none either, and stored as a tower it would put
+//! sightings from unrelated places under one identity. These are refused:
+//!
+//! - **An area of 0, or of its field's maximum less one**: FFFE, or FFFFFE for a 5G TAC. 3GPP TS
+//!   23.003 (§ 4.1, § 19.4.2.3, § 28.6) reserves both for a phone with no valid area.
+//! - **An area of all ones.** The standard does not reserve it, but it is what a field with nothing
+//!   in it reads.
+//! - **A cell ID of 0 or of all ones.** The standard reserves neither. A real cell with one is
+//!   missed, at most two in an area, which costs less than a placeholder taken for a tower.
+//! - **Anything past its field's width**, which is where Android's "not known", the largest `int`
+//!   or `long`, falls.
 //!
 //! **The digits keep their length.** A leading zero is part of an MNC, so `01` and `001` are two
 //! networks and neither is a number.
@@ -49,14 +58,15 @@ impl CellTech {
             .find(|tech| tech.as_str() == token)
     }
 
-    /// The largest area code and cell ID the technology's fields hold.
+    /// The largest area code and cell ID that name one: below the field's top two values for an
+    /// area and its top one for a cell, which the module docs say are placeholders.
     const fn limits(self) -> (i64, i64) {
         let (area_bits, cell_bits) = match self {
             Self::Gsm => (16, 16),
             Self::Wcdma | Self::Lte => (16, 28),
             Self::Nr => (24, 36),
         };
-        ((1 << area_bits) - 1, (1 << cell_bits) - 1)
+        ((1 << area_bits) - 3, (1 << cell_bits) - 2)
     }
 }
 
@@ -76,7 +86,7 @@ pub struct CellId {
 impl CellId {
     /// The cell `cell` of area `area` on the network `mcc` and `mnc`, or `None` when that is no
     /// full identity: an MCC that is not three digits, an MNC that is not two or three, or an area
-    /// or cell ID that is 0, negative or wider than `tech`'s field.
+    /// or cell ID that is negative, wider than `tech`'s field or a placeholder for one not known.
     ///
     /// `area` is the LAC on GSM and WCDMA and the TAC on LTE and NR.
     #[must_use]
@@ -173,9 +183,9 @@ mod tests {
 
     #[test]
     fn cell_id_keeps_every_part_when_identity_is_full() {
-        let id = CellId::new(CellTech::Nr, "001", "01", 0xFF_FFFF, 0xF_FFFF_FFFF).expect("full");
+        let id = CellId::new(CellTech::Nr, "001", "01", 0xFF_FFFD, 0xF_FFFF_FFFE).expect("full");
         assert_eq!((id.tech(), id.mcc(), id.mnc()), (CellTech::Nr, "001", "01"));
-        assert_eq!((id.area(), id.cell()), (0xFF_FFFF, 0xF_FFFF_FFFF));
+        assert_eq!((id.area(), id.cell()), (0xFF_FFFD, 0xF_FFFF_FFFE));
     }
 
     #[test]
@@ -213,9 +223,10 @@ mod tests {
             (CellTech::Nr, 24, 36),
         ] {
             let of = |area, cell| CellId::new(tech, "001", "01", area, cell);
-            let (area, cell) = ((1 << area_bits) - 1, (1 << cell_bits) - 1);
-            assert!(of(1, 1).is_some() && of(area, cell).is_some(), "{tech:?}");
-            for (area, cell) in [(0, 1), (1, 0), (-1, 1), (1, -1), (area + 1, 1), (1, cell + 1)] {
+            let (past_area, past_cell) = (1 << area_bits, 1 << cell_bits);
+            let largest = of(past_area - 3, past_cell - 2);
+            assert!(of(1, 1).is_some() && largest.is_some(), "{tech:?}");
+            for (area, cell) in [(0, 1), (1, 0), (-1, 1), (1, -1), (past_area, 1), (1, past_cell)] {
                 assert_eq!(of(area, cell), None, "{tech:?} {area} {cell}");
             }
             // What Android gives for an area and a cell ID it does not know.
@@ -223,6 +234,29 @@ mod tests {
             // An NR cell ID is a `long` there, whose "not known" is the largest one.
             assert_eq!(of(1, i64::from(i32::MAX)).is_none(), tech != CellTech::Nr, "{tech:?}");
             assert_eq!(of(1, i64::MAX), None, "{tech:?}");
+        }
+    }
+
+    #[test]
+    fn cell_id_refuses_area_and_cell_when_a_placeholder() {
+        for (tech, reserved_area, ones_area, ones_cell) in [
+            (CellTech::Gsm, 0xFFFE, 0xFFFF, 0xFFFF),
+            (CellTech::Wcdma, 0xFFFE, 0xFFFF, 0xFFF_FFFF),
+            (CellTech::Lte, 0xFFFE, 0xFFFF, 0xFFF_FFFF),
+            (CellTech::Nr, 0xFF_FFFE, 0xFF_FFFF, 0xF_FFFF_FFFF),
+        ] {
+            let of = |area, cell| CellId::new(tech, "001", "01", area, cell);
+            assert_eq!(of(reserved_area, 1), None, "{tech:?}");
+            assert_eq!(of(ones_area, 1), None, "{tech:?}");
+            assert_eq!(of(1, ones_cell), None, "{tech:?}");
+        }
+    }
+
+    #[test]
+    fn cell_id_keeps_nr_area_when_a_placeholder_in_16_bits() {
+        // An NR TAC is 24 bits wide, so these are ordinary ones.
+        for area in [0xFFFE, 0xFFFF] {
+            assert!(CellId::new(CellTech::Nr, "001", "01", area, 1).is_some(), "{area}");
         }
     }
 
