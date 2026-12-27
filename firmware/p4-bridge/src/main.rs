@@ -461,8 +461,8 @@ impl Shared {
 
     /// Announce this bridge life: `Ready`, then the fault if the radio is not usable, the
     /// GPS fault if there is one, the C6's last panic if it reported one, the P4's own to the
-    /// first host told this boot, what the carrier and the node image cache have to say, and what
-    /// the P4's own image has to say.
+    /// first host told this boot, what the carrier, the node buses and the node image cache have to
+    /// say, and what the P4's own image has to say.
     ///
     /// Nothing while the pair is still waiting for the C6's first hello, since there is no
     /// `Ready` to lead with yet and the host drops what arrives before one. The life that ends
@@ -481,6 +481,7 @@ impl Shared {
         }
         sd_log::tell_host_panic(self);
         carrier::say(self);
+        bus::say(self);
         cache::say(self);
         fleet::say(self);
         self.flush_update_lines();
@@ -749,7 +750,7 @@ async fn main(_spawner: embassy_executor::Spawner) -> ! {
         irq: peripherals.GPIO28.into(),
         cs: cs_b,
     };
-    let (bus_a, bus_b) = bus::build(
+    let (bus_a, bus_b, bus_drive) = bus::build(
         carrier.board(),
         carrier.per_bus(),
         (peripherals.SPI2, peripherals.DMA_AXI_CH0, pins_a),
@@ -791,6 +792,7 @@ async fn main(_spawner: embassy_executor::Spawner) -> ! {
         let pair = pair.with_node_board(carrier.board());
         Shared::new(pair, host, updates, cache, &carrier, log, peripherals.TSENS)
     });
+    shared.nodes.set_drive(bus_drive);
     shared.tsens.say_calibration(shared);
     sd_log::say_panic(shared);
     let link_image = own_image.unwrap_or([0; DIGEST_LEN]);

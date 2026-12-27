@@ -77,8 +77,10 @@ use embassy_time::{Duration, Instant, Timer};
 use esp_hal::Async;
 use esp_hal::dma::aligned::InternalMemory;
 use esp_hal::dma::{CHUNK_SIZE, DmaDescriptor, DmaRxBuf, DmaTxBuf, descriptor_count};
-use esp_hal::gpio::{AnyPin, Event, Input, InputConfig, Level, Output, OutputConfig, Pull};
-use esp_hal::peripherals::{DMA_AXI_CH0, DMA_AXI_CH1, SPI2, SPI3};
+use esp_hal::gpio::{
+    AnyPin, DriveStrength, Event, Input, InputConfig, Level, Output, OutputConfig, Pin, Pull,
+};
+use esp_hal::peripherals::{DMA_AXI_CH0, DMA_AXI_CH1, IO_MUX, SPI2, SPI3};
 use esp_hal::spi::Mode;
 use esp_hal::spi::master::{Config, Spi, SpiDma};
 use esp_hal::time::Rate;
@@ -94,6 +96,9 @@ use crate::{Shared, fleet};
 
 /// The bus clock, measured on the carrier.
 pub const BUS_HZ: u32 = 8_000_000;
+/// The drive strength of SCLK and MOSI on both buses: the weakest the P4 has, since slower edges
+/// carry less high-frequency energy to radiate. `docs/node-bus-findings.md` has its soaks.
+pub const BUS_DRIVE: DriveStrength = DriveStrength::_5mA;
 /// Slots on one bus, as many as any board drives.
 pub const PER_BUS: usize = wartui_proto::bus::PER_BUS as usize;
 /// Slots across both buses.
@@ -165,6 +170,8 @@ pub struct Nodes {
     /// Node records longer than [`MAX_NODE_PAYLOAD`](wartui_proto::link::MAX_NODE_PAYLOAD),
     /// dropped.
     rx_oversize: Cell<u32>,
+    /// What [`build`] read back, once `main` hands it over.
+    drive: Cell<Option<DriveReadback>>,
 }
 
 impl Nodes {
@@ -178,7 +185,13 @@ impl Nodes {
             queued: [Signal::new(), Signal::new()],
             rx_count: Cell::new(0),
             rx_oversize: Cell::new(0),
+            drive: Cell::new(None),
         }
+    }
+
+    /// Keep what [`build`] read back, for [`say`].
+    pub fn set_drive(&self, drive: DriveReadback) {
+        self.drive.set(Some(drive));
     }
 
     /// The queues toward the nodes, for `Status`: one slot's capacity, the deepest any slot has
@@ -216,6 +229,36 @@ impl Nodes {
     fn driven(&self, slot: BusSlot) -> Option<usize> {
         (slot.index() < self.per_bus).then(|| usize::from(slot.as_u8()))
     }
+}
+
+/// The drive strength of each bus's SCLK and MOSI, read back from their pins.
+#[derive(Clone, Copy)]
+pub struct DriveReadback([(u8, u8); 4]);
+
+impl DriveReadback {
+    /// Read `pins`, given by GPIO number.
+    fn read(pins: [u8; 4]) -> Self {
+        let io_mux = IO_MUX::regs();
+        Self(pins.map(|n| (n, io_mux.gpio(usize::from(n)).read().fun_drv().bits())))
+    }
+}
+
+/// Tell the host which pins do not drive at [`BUS_DRIVE`], with every announcement. Nothing when
+/// all do.
+pub fn say(shared: &Shared) {
+    let Some(DriveReadback(pins)) = shared.nodes.drive.get() else { return };
+    let want = BUS_DRIVE as u8;
+    if pins.iter().all(|&(_, code)| code == want) {
+        return;
+    }
+    // Each code doubles the drive of the one before, from 5 mA.
+    let ma = |code: u8| 5u32 << code;
+    let mut line = LogStr::new();
+    let _ = write!(line, "node bus drive is not {} mA:", ma(want));
+    for (n, code) in pins.into_iter().filter(|&(_, code)| code != want) {
+        let _ = write!(line, " GPIO{n} {} mA", ma(code));
+    }
+    shared.push_error(&line);
 }
 
 /// Queue one record from the host for the node in `slot`, or answer at once why not. One of a
@@ -259,6 +302,7 @@ static CONTROLLER_B: StaticCell<Controller> = StaticCell::new();
 /// Called once: the buffers and controllers are statics.
 ///
 /// Every CS line goes high before either controller is built, so no node sees a transfer start.
+/// The drive of SCLK and MOSI is read back last, once nothing else sets up their pins.
 /// Out of line, so what it builds is on this frame rather than `main`'s.
 #[inline(never)]
 pub fn build(
@@ -266,7 +310,7 @@ pub fn build(
     per_bus: u8,
     (spi2, dma_a, a): (SPI2<'static>, DMA_AXI_CH0<'static>, Pins),
     (spi3, dma_b, b): (SPI3<'static>, DMA_AXI_CH1<'static>, Pins),
-) -> (&'static mut Controller, &'static mut Controller) {
+) -> (&'static mut Controller, &'static mut Controller, DriveReadback) {
     let high = |pin: Option<AnyPin<'static>>| {
         pin.map(|pin| Output::new(pin, Level::High, OutputConfig::default()))
     };
@@ -275,13 +319,20 @@ pub fn build(
     let cs_a = a.cs.map(high);
     let cs_b = b.cs.map(high);
     let pulled_up = |pin| Input::new(pin, InputConfig::default().with_pull(Pull::Up));
+    let drive_pins = [a.sck.number(), a.mosi.number(), b.sck.number(), b.mosi.number()];
+    // The SPI driver sets a bare pin to esp-hal's default drive. The signal an `Output` turns into
+    // is frozen, so its pin keeps this one. Low is mode 0's idle level.
+    let driven = |pin| {
+        let config = OutputConfig::default().with_drive_strength(BUS_DRIVE);
+        Output::new(pin, Level::Low, config).into_peripheral_output()
+    };
     let config = Config::default().with_frequency(Rate::from_hz(BUS_HZ)).with_mode(Mode::_0);
 
     let miso_a = pulled_up(a.miso);
     let spi_a = Spi::new(spi2, config)
         .expect("SPI2")
-        .with_sck(a.sck)
-        .with_mosi(a.mosi)
+        .with_sck(driven(a.sck))
+        .with_mosi(driven(a.mosi))
         .with_miso(miso_a.peripheral_input())
         .with_dma(dma_a)
         .into_async();
@@ -311,8 +362,8 @@ pub fn build(
     let miso_b = pulled_up(b.miso);
     let spi_b = Spi::new(spi3, config)
         .expect("SPI3")
-        .with_sck(b.sck)
-        .with_mosi(b.mosi)
+        .with_sck(driven(b.sck))
+        .with_mosi(driven(b.mosi))
         .with_miso(miso_b.peripheral_input())
         .with_dma(dma_b)
         .into_async();
@@ -338,7 +389,7 @@ pub fn build(
         irq_us_max: 0,
         irq_n: 0,
     });
-    (controller_a, controller_b)
+    (controller_a, controller_b, DriveReadback::read(drive_pins))
 }
 
 /// The controller and the buffers it hands back after each transfer.
