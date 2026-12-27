@@ -1141,6 +1141,55 @@ At the old rate, the 154 reboots would have left about three nodes deaf.
 `bus::start` now installs `on_cs` and only then listens on CS. An edge before `listen` misses one
 transfer, and the next edge collects it.
 
+## Weaker SCLK and MOSI drive on the carrier-14, 2026-12-27
+
+SCLK and MOSI went from esp-hal's default drive, 20 mA, to weaker ones, to slow their edges. The
+board is the Rev D carrier-14 (`9D:6C`), with fourteen nodes on 0.9.0. **Every soak at 20, 10 and
+5 mA counted no error at either end, at 8, 10 and 20 MHz.** `BUS_DRIVE` is now 5 mA, the weakest the
+P4 has. `BUS_HZ` stays at 8 MHz. Emissions and edge times were not measured, so this shows that the
+bus works with the weaker drive, not what it saves.
+
+The method was [the clock sweep's](#clock-sweep-on-the-carrier-14-2026-11-30), with these differences:
+
+- Each soak was 10 minutes of `wartui scan start` and `wartui sniff --verbose`.
+- The P4 also logged the drive it read back from all four pins, which was the one built for in every
+  soak.
+- The one USB console was on N14. The other nodes' counts came from their heartbeats.
+- `wartui update-nodes --force --yes`, to all fourteen nodes, followed each soak.
+
+| Drive | Clock | Shortest transfer | Transfers, 10 min soak | Errors, either end | IRQ to transfer, mean, bus A / B | Rate per node | Fourteen-node update |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 20 mA | 8 MHz | 1,066 µs | 60,463 | none | 8.0 / 7.4 ms | 44–46 KB/s | 35 s |
+| 20 mA | 10 MHz | 858 µs | 63,041 | none | 7.3 / 6.7 ms | 48–51 KB/s | 34 s |
+| 20 mA | 20 MHz | 440 µs | 64,691 | none | 5.1 / 4.7 ms | 61–65 KB/s | 33 s |
+| 10 mA | 8 MHz | 1,067 µs | 60,603 | none | 8.4 / 7.5 ms | 43–46 KB/s | 36 s |
+| 10 mA | 10 MHz | 858 µs | 62,734 | none | 7.5 / 6.5 ms | 48–51 KB/s | 34 s |
+| 10 mA | 20 MHz | 440 µs | 65,228 | none | 5.1 / 4.7 ms | 57–63 KB/s | 32 s |
+| 5 mA | 8 MHz | 1,067 µs | 60,318 | none | 8.3 / 7.3 ms | 44–46 KB/s | 36 s |
+| 5 mA | 10 MHz | 858 µs | 62,721 | none | 7.4 / 6.7 ms | 48–51 KB/s | 35 s |
+| 5 mA | 20 MHz | 440 µs | 66,046 | none | 5.2 / 4.8 ms | 61–64 KB/s | 30 s |
+| 5 mA | 10 MHz, 30 min | 858 µs | 189,520 | none | 7.4 / 6.6 ms | 48–52 KB/s | 34 s |
+
+- **Errors** are the clock sweep's, plus a rise in the nodes' `gaps` or `arm_failed`. No slot went
+  `gone`, no bus latched `stuck`, and every soak delivered every heartbeat, 12 per node per minute.
+- **The 30-minute soak bounds each node's bit error rate at ~3 × 10⁻⁸** in each direction, at 5 mA
+  and 10 MHz (95%, inferred from the count). Each node ran at least 12,636 clean transfers in it,
+  1.1 × 10⁸ bits each way.
+- **Where the weaker drive starts to fail is not known,** since 20 MHz was the fastest clock tried.
+- **The P4's few CRC errors around updates did not follow the drive.** The P4's counts after the
+  20 mA soaks' updates were not read, so six more updates ran at 20 mA, three at 8 MHz and three at
+  20 MHz. They counted two errors, on N13 and N1. The seven at 10 and 5 mA counted two, on N8 and
+  N12. The clock sweeps counted them too, mostly as a node rebooted. These were not timed.
+- **N14's console counted no CRC error** in any soak or update.
+- **All fourteen nodes confirmed in every update** onto the harness image, 17 of them, and none was
+  deaf after its reboot.
+
+### Restore
+
+P4 3.1.5, which sets 5 mA (6ccd43d1), and 0.9.0 went on without the harness: the update took 35 s at
+45–47 KB/s, with no CRC error. The P4 reported no pin off its drive. A 10-minute soak at 8 MHz then
+counted no error at either end, over 61,781 transfers, and delivered every heartbeat.
+
 ## Still open
 
 This list replaces the dated ones above.
@@ -1153,5 +1202,7 @@ This list replaces the dated ones above.
   node's counters, so a soak there answers it.
 - Why seq gaps during an update peak near 8 MHz.
 - Whether the P4's CRC errors at reboots come from a node resetting mid-transfer.
+- The 5 mA drive on a carrier-10, which has not run it.
+- What the weaker drive does to edge times and emissions, which needs a scope and a near-field probe.
 - A capture on the carrier-14 with its antennas fitted, for coverage.
 - Why node `6A:E0`'s output fails at a lower clock than its siblings', which needs a scope.

@@ -41,6 +41,10 @@ On the XIAO ESP32-C5:
   ([its sweep](node-bus-findings.md#the-weak-node-replaced-2026-11-30)), once one node was
   replaced. That node counted errors from 20 MHz, and failed at 26.67 MHz in both slots it was
   tried in ([the first sweep](node-bus-findings.md#clock-sweep-on-the-carrier-14-2026-11-30)).
+- **The P4 drives SCLK and MOSI at 5 mA**, its weakest setting, to slow their edges. A carrier-14
+  soaked clean at that drive at 8, 10 and 20 MHz
+  ([the drive sweep](node-bus-findings.md#weaker-sclk-and-mosi-drive-on-the-carrier-14-2026-12-27)).
+  The P4 reads the drive back at boot, and reports an error if a pin differs.
 - **No bus pin is a strapping pin** on either chip. The P4's are GPIO34–38 (ESP32-P4 datasheet
   v0.7). The C5's are GPIO2, 3, 7 and 25–28 (ESP32-C5 datasheet v1.5), which is why the node
   leaves D2 and D3 (GPIO25 and 7) unused. esp-hal's generated docs also flag the P4's GPIO32 and
