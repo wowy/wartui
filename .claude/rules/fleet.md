@@ -23,17 +23,17 @@ the pointer before changing the rule.
 
 - **The P4's planner is the only author of an assignment.** There is no operator override, no
   per-node mode and no flag: `wartui_proto::fleet::Fleet` decides what every node scans and sends
-  every `Assign` and `Stop`, and the host authors no node record but an update's. That is what
-  lets the fleet table and the store read a node's share as the plan's without asking who put it
-  there. It has four inputs, all the bridge's: the pool, kept in NVS and set by `SetPool`; the
-  planner and its sparse node count, kept in NVS and set by `SetPlanner`; the scan mode, set by
-  `StartScan { bluetooth }` and `StopScan`, or by a linked phone's session, in Wi-Fi or Bluetooth
-  mode, stopped too by a `Begin` the P4 takes for its own image, and kept nowhere; and a linked
-  phone's channel list, which outranks the pool while the phone holds it and is kept nowhere.
-  Which node scans Bluetooth is its pick, not an input. The host's `Command::SetPool`,
-  `SetPlanner` and `StopScan`, and a run's `StartScan`, only ask, and the engine believes what the
-  next `Status` or `Fleet` report says.
-  → `crates/wartui-proto/src/fleet.rs` `//!`; `crates/wartui-core/src/engine/scan.rs` `//!`
+  every `Assign` and `Stop`, and the host authors no node record but an update's and a run's
+  `Recalibrate` to a deaf node, neither of which touches the plan. That is what lets the fleet table
+  and the store read a node's share as the plan's without asking who put it there. It has four
+  inputs, all the bridge's: the pool, kept in NVS and set by `SetPool`; the planner and its sparse
+  node count, kept in NVS and set by `SetPlanner`; the scan mode, set by `StartScan { bluetooth }`
+  and `StopScan`, or by a linked phone's session, in Wi-Fi or Bluetooth mode, stopped too by a
+  `Begin` the P4 takes for its own image, and kept nowhere; and a linked phone's channel list, which
+  outranks the pool while the phone holds it and is kept nowhere. Which node scans Bluetooth is its
+  pick, not an input. The host's `Command::SetPool`, `SetPlanner` and `StopScan`, and a run's
+  `StartScan`, only ask, and the engine believes what the next `Status` or `Fleet` report says. →
+  `crates/wartui-proto/src/fleet.rs` `//!`; `crates/wartui-core/src/engine/scan.rs` `//!`
 - **Only heartbeating nodes are assignable or in the plan.** The P4 plans by slot: a member is a
   present slot that has heartbeated within `fleet::HEARTBEAT_TIMEOUT_MS` (20 s), and its
   assignment goes to that slot. A slot the P4 counts absent leaves the members at once, until its

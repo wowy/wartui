@@ -8,7 +8,9 @@
 use std::time::Duration;
 
 use wartui_proto::beacon::visible_ssid;
-use wartui_proto::bus::{ListenChannel, NodeBoard, NodeBus, RecordKind, Security, Slot};
+use wartui_proto::bus::{
+    ListenChannel, NodeBoard, NodeBus, Recalibration, RecordKind, Security, Slot,
+};
 use wartui_proto::fan::FanStats;
 use wartui_proto::fleet::ScanMode;
 use wartui_proto::link::{
@@ -248,10 +250,10 @@ pub struct DeafPair {
 /// What the engine did about a deaf pair.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeafAction {
-    /// It asked for the node's power-cycle.
-    PowerCycle,
-    /// It asked for nothing: the node's cycle is used, the run keeps deaf nodes, or the scan, the
-    /// link or the carrier was not there to cycle it.
+    /// It asked, or will ask, the node to calibrate its receiver again.
+    Calibrate,
+    /// It asks for nothing: the node's one try is used, the run keeps deaf nodes, or the scan or the
+    /// link was not there.
     None,
 }
 
@@ -260,7 +262,7 @@ impl DeafAction {
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
-            Self::PowerCycle => "power_cycle",
+            Self::Calibrate => "calibrate",
             Self::None => "none",
         }
     }
@@ -275,26 +277,69 @@ pub struct PowerCycled {
     pub slot: Slot,
     /// What happened.
     pub outcome: PowerOutcome,
-    /// Who asked.
-    pub reason: CycleReason,
 }
 
-/// Who asked for a power-cycle.
+/// What came of asking a node to calibrate its receiver again (`engine/deaf.rs`), or an answer from
+/// a node nobody asked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CycleReason {
-    /// The engine, for a node deaf on a channel.
-    Deaf,
-    /// The operator: `p`, or its Pager and phone counterparts.
-    Operator,
+pub struct Calibration {
+    /// Unix milliseconds of the answer, or of when the engine gave up on one.
+    pub rx_at_ms: i64,
+    /// The node-bus slot asked.
+    pub slot: Slot,
+    /// Which node, by its MAC.
+    pub node_mac: Mac,
+    /// What came of it.
+    pub outcome: CalibrationOutcome,
+    /// How long the calibration took, in milliseconds. `None` unless the node attempted one.
+    pub took_ms: Option<u16>,
 }
 
-impl CycleReason {
+/// What came of a request to calibrate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CalibrationOutcome {
+    /// The node's receiver calibrated.
+    Calibrated,
+    /// The node tried, and its receiver did not calibrate.
+    NotCalibrated,
+    /// The node's radio is off.
+    RadioOff,
+    /// The node was taking an update.
+    Updating,
+    /// The bridge could not deliver the request.
+    Undelivered,
+    /// Nothing answered in time.
+    NoAnswer,
+    /// The link changed before the answer.
+    LinkLost,
+    /// The node restarted before it answered.
+    Restarted,
+}
+
+impl CalibrationOutcome {
     /// The word the store keeps.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
-            Self::Deaf => "deaf",
-            Self::Operator => "operator",
+            Self::Calibrated => "calibrated",
+            Self::NotCalibrated => "not_calibrated",
+            Self::RadioOff => "radio_off",
+            Self::Updating => "updating",
+            Self::Undelivered => "undelivered",
+            Self::NoAnswer => "no_answer",
+            Self::LinkLost => "link_lost",
+            Self::Restarted => "restarted",
+        }
+    }
+}
+
+impl From<Recalibration> for CalibrationOutcome {
+    fn from(result: Recalibration) -> Self {
+        match result {
+            Recalibration::Calibrated => Self::Calibrated,
+            Recalibration::NotCalibrated => Self::NotCalibrated,
+            Recalibration::RadioOff => Self::RadioOff,
+            Recalibration::Updating => Self::Updating,
         }
     }
 }
@@ -624,6 +669,8 @@ pub enum Record {
     DeafPair(DeafPair),
     /// Append the bridge's answer to a power-cycle.
     PowerCycle(PowerCycled),
+    /// Append what came of a request that a node calibrate again.
+    Calibration(Calibration),
     /// Append a sample of the host's own state.
     HostStatus(HostStatus),
 }

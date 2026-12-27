@@ -87,15 +87,19 @@ cargo clippy --release --features esp32p4,gps --target riscv32imafc-unknown-none
   until it restarts, stays on the bus and says so in its heartbeats. Once off, nothing may touch
   the radio or the PHY: no `radio::*`, no scan, no `silence::holds`, no rail or die read. → `firmware/node/src/silence.rs` `//!`,
   `docs/node-silence-findings.md`
-- **A node calibrates its receiver again once per boot, 10 s after it, apart from its
-  neighbors.** A node that starts beside another can come up deaf to weak frames, and this cures most
-  of them. The delay runs from the node's own boot, so the P4's 500 ms between nodes keeps them
-  apart: do not move it onto a shared moment such as an assignment or the end of an update, or let
-  a node run late. An idle node cuts its wait short for it, the Bluetooth node holds its next scan,
-  and an update running when it is due uses it up. It runs between dwells or Bluetooth scans, never
-  with the radio off, and skips the library's I/Q step, which starts a transmit tone. Its offsets
-  into the PHY library hold for `esp-wifi-sys-esp32c5` 0.4.0 alone, and `build.rs` refuses any other.
-  → `firmware/node/src/calibrate.rs` `//!`, `docs/deaf-calibration-findings.md`
+- **A node calibrates its receiver again once per boot, 10 s after it, apart from its neighbors, and
+  once more when the host asks.** A node that starts beside another can come up deaf to weak frames,
+  and this cures most of them. The delay runs from the node's own boot, so the P4's 500 ms between
+  nodes keeps them apart: do not move it onto a shared moment such as an assignment or the end of an
+  update, or let a node run late. An idle node cuts its wait short for it, the Bluetooth node holds
+  its next scan, and an update running when it is due uses it up. A host's `Recalibrate` runs in the
+  same place and leaves the boot's try alone: one that comes before the boot's waits for it and
+  takes its result, and one that comes during an update or with the radio off is refused at once,
+  never kept. Keeping two nodes' requests apart is the host's job. It runs between dwells or
+  Bluetooth scans, never with the radio off, and skips the library's I/Q step, which starts a
+  transmit tone. Its offsets into the PHY library hold for `esp-wifi-sys-esp32c5` 0.4.0 alone, and
+  `build.rs` refuses any other. → `firmware/node/src/calibrate.rs` `//!`,
+  `docs/deaf-calibration-findings.md`
 - **A node turns off Wi-Fi's disconnected-station power management**, because the radio Bluetooth
   shares sleeps with it on, and a Bluetooth scan then succeeds at every command and hears nothing.
   Only a station starts it, and `WifiController::new` starts one before the node leaves station

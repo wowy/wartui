@@ -73,8 +73,9 @@ image cache need:
 | Writes | `Assign` and `Stop`: the planner decides what every node scans | [`crates/wartui-proto/src/fleet.rs`](../crates/wartui-proto/src/fleet.rs) |
 | Writes | `UpdateChunk`, built from the node image it caches for `wartui update-nodes` | [`firmware/p4-bridge/src/cache.rs`](../firmware/p4-bridge/src/cache.rs) |
 
-The host sends only the update conversation's records. A change to `Heartbeat`, `Assign` or `Stop`
-costs a P4 reflash as well as a node update; `UpdateChunk`'s layout is in the frozen core.
+The host sends only the update conversation's records and `Recalibrate`. A change to `Heartbeat`,
+`Assign` or `Stop` costs a P4 reflash as well as a node update; `UpdateChunk`'s layout is in the
+frozen core.
 
 | Up, node → P4 | Message | Body bytes | Down, P4 → node | Message | Body bytes |
 | --- | --- | --- | --- | --- | --- |
@@ -83,8 +84,9 @@ costs a P4 reflash as well as a node update; `UpdateChunk`'s layout is in the fr
 | 3 | `UpdateStatus` | 6 | 3 | `UpdateBegin` | 41 |
 | 4 | `Panic` | 6 to 246 | 4 | `UpdateChunk` | 6 to 1,029 |
 | 5 | `Listen` | 19 to 499 | 5 | `UpdateCommit` | 1 |
-| | | | 6 | `UpdateAbort` | 1 |
+| 6 | `Recalibrated` | 9 | 6 | `UpdateAbort` | 1 |
 | | | | 7 | `UpdateConfirm` | 0 |
+| | | | 8 | `Recalibrate` | 0 |
 
 `Listen` goes behind each heartbeat while the node has dwelt since the last one it tried: what
 its radio received on each channel, for the host's per-channel receive floor. The node's MAC, a
@@ -95,6 +97,23 @@ saturate. It is best-effort, as a sighting batch is: a failed delivery's record 
 host when the P4 next clocks, so the node drops the counts either way rather than count a dwell
 twice, and waits 30 s before the next try. Its layout is in
 [`bus/listen.rs`](../crates/wartui-proto/src/bus/listen.rs).
+
+`Recalibrate` asks a node to calibrate its receiver again, which a run does once for a node it finds
+deaf on a channel. The node does it between dwells or Bluetooth scans, and answers `Recalibrated`:
+its MAC, a result byte and the milliseconds it took.
+
+| Result | Means |
+| --- | --- |
+| 1 | The receiver calibrated. |
+| 2 | The PHY library did not calibrate it. |
+| 3 | The radio is off. |
+| 4 | An update was running. |
+
+The time is 0 unless a calibration was attempted. A request that comes before the node's own
+calibration, 10 s after its boot, waits for it and is answered with its result. The host sends one
+request at a time, and none within 12 s of a node's join or restart, since calibrations at the same
+moment spoil each other. The layout is in
+[`bus/recalibrate.rs`](../crates/wartui-proto/src/bus/recalibrate.rs).
 
 A heartbeat is never resent. Every other record waits for the peer to acknowledge the transfer that
 carried it, and is resent until it is, up to three tries. A node sends one transfer of records at a

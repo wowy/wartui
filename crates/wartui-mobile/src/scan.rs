@@ -421,7 +421,7 @@ mod tests {
     #[test]
     fn scan_model_leaves_the_link_to_the_header_when_the_header_says_why_it_is_down() {
         let fault = Fault::StoreDropped { rows: 3 };
-        let note = Note::DeafCycled { node: "N4".to_owned(), channels: vec![6] };
+        let note = Note::DeafRecalibrated { node: "N4".to_owned(), channels: vec![6] };
         let causes =
             [DisconnectCause::Other, DisconnectCause::StaleBond, DisconnectCause::UsbTookBridge];
         for cause in causes {

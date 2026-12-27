@@ -20,7 +20,9 @@ use wartui_proto::hci::BleTrailer;
 use wartui_proto::link::BridgeToHost;
 use wartui_proto::mac;
 
-use crate::text::{heartbeat_text, hex, listen_text, message_text, node_bus_text};
+use crate::text::{
+    heartbeat_text, hex, listen_text, message_text, node_bus_text, recalibrated_text,
+};
 
 #[derive(ClapArgs)]
 pub struct Args {
@@ -110,7 +112,7 @@ pub async fn run(args: Args) -> Result<()> {
 
     println!(
         "\n# {} records: {} sighting in {} batches, {} heartbeat, {} update status, {} panic, \
-         {} listen, {} undecodable",
+         {} listen, {} calibration, {} undecodable",
         counts.total,
         counts.sighting,
         counts.batches,
@@ -118,6 +120,7 @@ pub async fn run(args: Args) -> Result<()> {
         counts.update_status,
         counts.panic,
         counts.listen,
+        counts.recalibrated,
         counts.undecodable
     );
     if counts.update_status > 0 {
@@ -172,6 +175,8 @@ struct Counts {
     panic: u64,
     /// Listen records: what a node's radio received on each channel since its last heartbeat.
     listen: u64,
+    /// Answers to a request to calibrate the receiver again, which a run asks for.
+    recalibrated: u64,
     /// Records in a layout this build does not read, as the engine counts them, which is what a
     /// fleet half-way through a reflash looks like.
     incompatible: u64,
@@ -393,6 +398,20 @@ fn record(slot: Slot, head: &str, kind: u8, body: &[u8], verbose: bool, counts: 
         Ok(UpMsg::Listen(listen)) => {
             counts.listen += 1;
             println!("{head}  LISTEN {} {}", mac::full(&listen.mac), listen_text(&listen));
+        }
+        Ok(UpMsg::Recalibrated(_))
+            if counts.compat.get(&slot).is_some_and(|compat| !compat.drivable()) =>
+        {
+            counts.incompatible += 1;
+            println!("{head}  RECALIBRATED from a node on another minor, not read");
+        }
+        Ok(UpMsg::Recalibrated(answer)) => {
+            counts.recalibrated += 1;
+            println!(
+                "{head}  RECALIBRATED {} {}",
+                mac::full(&answer.mac),
+                recalibrated_text(&answer)
+            );
         }
         // Named rather than left as "undecodable": a fleet half-way through a reflash is
         // exactly what this looks like.
@@ -698,6 +717,25 @@ mod tests {
         );
         feed(&mut counts, UpType::Listen, &body[..len]);
         assert_eq!((counts.listen, counts.incompatible), (0, 1));
+    }
+
+    #[test]
+    fn sniff_cmd_counts_calibration_when_node_answers_a_request() {
+        use wartui_proto::bus::{Recalibrated, Recalibration};
+        let answer = Recalibrated {
+            mac: [0x02, 0, 0, 0, 0x57, 0x84],
+            result: Recalibration::Calibrated,
+            took_ms: 45,
+        };
+        let counts = counted(UpType::Recalibrated, &answer.encode());
+        assert_eq!((counts.recalibrated, counts.undecodable, counts.incompatible), (1, 0, 0));
+
+        // One from another minor is not this build's layout, even when it decodes.
+        let mut counts = Counts::default();
+        let behind = heartbeat_with(wartui_bridge::sim::minor_behind(NODE_VERSION));
+        feed(&mut counts, UpType::Heartbeat, &behind);
+        feed(&mut counts, UpType::Recalibrated, &answer.encode());
+        assert_eq!((counts.recalibrated, counts.incompatible), (0, 1));
     }
 
     #[test]

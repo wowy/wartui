@@ -87,9 +87,9 @@ pub struct EngineConfig {
     /// with the fleet, as does an id that is no Bluetooth source in [`Self::sources`]. Read only
     /// with [`Self::start_bluetooth`]: a Wi-Fi run runs no Bluetooth source.
     pub bluetooth_source: Option<SourceId>,
-    /// Power-cycle a node found deaf on a channel, once per node per run (`engine/deaf.rs`). Off
-    /// by default, so a watch never cycles a node: a capture turns it on, and `wartui run
-    /// --keep-deaf` leaves it off for a bench that measures deaf pairs.
+    /// Ask a node found deaf on a channel to calibrate its receiver again, once per node per run
+    /// (`engine/deaf.rs`). Off by default, so a watch never asks one: a capture turns it on, and
+    /// `wartui run --keep-deaf` leaves it off for a bench that measures deaf pairs.
     pub recover_deaf: bool,
 }
 

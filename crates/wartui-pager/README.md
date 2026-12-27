@@ -190,9 +190,9 @@ With under 1 GB free, the nodes screen says `disk 812 MB free: the capture stops
 `stopped: disk full` after a write that found no room. The terminal's manual has the rules
 ([§ "When the disk runs short"](../wartui/README.md#when-the-disk-runs-short)).
 
-A node deaf on a channel reads `deaf on 48`. A capture power-cycles it once, and Faults and notes
-says `N10 was deaf on 48; power-cycled`, or `N10 still deaf on 48 after a power-cycle: power-cycle
-it from its node screen` when the cycle did not cure it. The terminal's manual has the rule
+A node deaf on a channel reads `deaf on 48`. A capture recalibrates it once, and Faults and notes
+says `N10 was deaf on 48; recalibrated`, or `N10 still deaf on 48 after recalibrating: power-cycle
+it from its node screen` when it is deaf again. The terminal's manual has the rule
 ([§ "A node deaf on a channel"](../wartui/README.md#a-node-deaf-on-a-channel)).
 
 POWER is the firmware's.

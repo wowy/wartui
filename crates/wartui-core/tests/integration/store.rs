@@ -17,9 +17,10 @@ use wartui_core::export::{Bands, ExportFilter, KindStats, SourceStats, bounds, w
 use wartui_core::nmea::accuracy_from_hdop;
 use wartui_core::position::{Fix, PositionSource};
 use wartui_core::record::{
-    BatchGap, BridgeSeen, BridgeStatusSeen, CellObservation, CycleReason, DeafAction, DeafPair,
-    DeafTier, Heartbeat, HostLink, HostStatus, Listen, NodePanic, NodeSeen, Observation, Origin,
-    PowerCycled, RawFrame, Record, ShareChange, SourceId, SourceKind, SourceRadio, SourceSeen,
+    BatchGap, BridgeSeen, BridgeStatusSeen, Calibration, CalibrationOutcome, CellObservation,
+    DeafAction, DeafPair, DeafTier, Heartbeat, HostLink, HostStatus, Listen, NodePanic, NodeSeen,
+    Observation, Origin, PowerCycled, RawFrame, Record, ShareChange, SourceId, SourceKind,
+    SourceRadio, SourceSeen,
 };
 use wartui_core::store::{
     CaptureInfo, CaptureProvenance, Checkpoint, EndedBy, RECOVER_DEAF, SCHEMA_VERSION, Store,
@@ -1390,7 +1391,7 @@ fn store_round_trips_deaf_pair_and_power_cycle_when_written() {
                 frames: 64,
                 weakest_rssi: Some(-81),
                 tier: DeafTier::Frames,
-                action: DeafAction::PowerCycle,
+                action: DeafAction::Calibrate,
             }),
             Record::DeafPair(DeafPair {
                 rx_at_ms: EPOCH_MS + 2_000,
@@ -1407,25 +1408,21 @@ fn store_round_trips_deaf_pair_and_power_cycle_when_written() {
                 rx_at_ms: EPOCH_MS + 3_000,
                 slot: SLOT,
                 outcome: PowerOutcome::Done,
-                reason: CycleReason::Deaf,
             }),
             Record::PowerCycle(PowerCycled {
                 rx_at_ms: EPOCH_MS + 4_000,
                 slot: OTHER_SLOT,
                 outcome: PowerOutcome::NotDriven,
-                reason: CycleReason::Operator,
             }),
             Record::PowerCycle(PowerCycled {
                 rx_at_ms: EPOCH_MS + 5_000,
                 slot: SLOT,
                 outcome: PowerOutcome::Failed,
-                reason: CycleReason::Operator,
             }),
             Record::PowerCycle(PowerCycled {
                 rx_at_ms: EPOCH_MS + 6_000,
                 slot: SLOT,
                 outcome: PowerOutcome::NoCarrier,
-                reason: CycleReason::Operator,
             }),
         ],
     );
@@ -1465,7 +1462,7 @@ fn store_round_trips_deaf_pair_and_power_cycle_when_written() {
                 64,
                 Some(-81),
                 "frames".to_owned(),
-                "power_cycle".to_owned()
+                "calibrate".to_owned()
             ),
             (
                 EPOCH_MS + 2_000,
@@ -1481,25 +1478,62 @@ fn store_round_trips_deaf_pair_and_power_cycle_when_written() {
         ]
     );
 
-    let cycles: Vec<(i64, String, String, String)> = conn
-        .prepare("SELECT rx_at, slot, outcome, reason FROM power_cycle ORDER BY id")
+    let cycles: Vec<(i64, String, String)> = conn
+        .prepare("SELECT rx_at, slot, outcome FROM power_cycle ORDER BY id")
         .unwrap()
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap();
-    let row = |at: i64, slot: &str, outcome: &str, reason: &str| {
-        (EPOCH_MS + at, slot.to_owned(), outcome.to_owned(), reason.to_owned())
-    };
+    let row =
+        |at: i64, slot: &str, outcome: &str| (EPOCH_MS + at, slot.to_owned(), outcome.to_owned());
     assert_eq!(
         cycles,
         [
-            row(3_000, "A2", "done", "deaf"),
-            row(4_000, "A3", "not_driven", "operator"),
-            row(5_000, "A2", "failed", "operator"),
-            row(6_000, "A2", "no_carrier", "operator"),
+            row(3_000, "A2", "done"),
+            row(4_000, "A3", "not_driven"),
+            row(5_000, "A2", "failed"),
+            row(6_000, "A2", "no_carrier"),
         ]
     );
+}
+
+#[test]
+fn store_round_trips_each_calibration_outcome_when_written() {
+    let outcomes = [
+        (CalibrationOutcome::Calibrated, "calibrated", Some(45)),
+        (CalibrationOutcome::NotCalibrated, "not_calibrated", Some(43)),
+        (CalibrationOutcome::RadioOff, "radio_off", None),
+        (CalibrationOutcome::Updating, "updating", None),
+        (CalibrationOutcome::Undelivered, "undelivered", None),
+        (CalibrationOutcome::NoAnswer, "no_answer", None),
+        (CalibrationOutcome::LinkLost, "link_lost", None),
+        (CalibrationOutcome::Restarted, "restarted", None),
+    ];
+    let dir = tempfile::tempdir().expect("temp dir");
+    let records = outcomes.map(|(outcome, _, took_ms)| {
+        Record::Calibration(Calibration {
+            rx_at_ms: EPOCH_MS + 1_000,
+            slot: SLOT,
+            node_mac: NODE,
+            outcome,
+            took_ms,
+        })
+    });
+    let conn = write(&dir, records.to_vec());
+
+    type Row = (i64, String, Vec<u8>, String, Option<u16>);
+    let rows: Vec<Row> = conn
+        .prepare("SELECT rx_at, slot, node_mac, outcome, took_ms FROM calibration ORDER BY id")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let want = outcomes.map(|(_, outcome, took_ms)| {
+        (EPOCH_MS + 1_000, "A2".to_owned(), NODE.to_vec(), outcome.to_owned(), took_ms)
+    });
+    assert_eq!(rows, want);
 }
 
 #[test]

@@ -40,11 +40,12 @@
 //! link the host used is a `capture` column, written once at [`Store::create`]: a run picks its
 //! link before it opens it, and keeps it.
 //!
-//! A node judged deaf on a channel is a `deaf_pair` row naming the tier that judged it, and every
-//! bridge answer to a power-cycle a `power_cycle` row with who asked, the engine for a deaf node or
-//! the operator (`engine/deaf.rs`). A review then tells a restart the run caused from a supply
-//! event, and a verdict on a few frames from one on many. Whether the run cycles deaf nodes at
-//! all is `capture.recover_deaf`, written once at [`Store::create`].
+//! A node judged deaf on a channel is a `deaf_pair` row naming the tier that judged it, and what
+//! came of asking it to calibrate again a `calibration` row (`engine/deaf.rs`). A review then tells
+//! a verdict on a few frames from one on many, and whether the node was deaf again after. Whether
+//! the run asks at all is `capture.recover_deaf`, written once at [`Store::create`]. Every bridge
+//! answer to a power-cycle is a `power_cycle` row, which tells a restart the operator asked for from
+//! a supply event.
 //!
 //! The version marker, [`SCHEMA_VERSION`], names a file's shape. [`check_version`] refuses any
 //! other marker, because queries against another shape fail or misread. There is no migration to
@@ -290,12 +291,13 @@ pub struct CaptureInfo {
     pub simulated: bool,
     /// The link the host reaches the bridge over, or `None` under `--sim`.
     pub link: Option<HostLink>,
-    /// Whether the run power-cycles a node deaf on a channel, kept as `capture.recover_deaf`.
+    /// Whether the run asks a node deaf on a channel to calibrate again, kept as
+    /// `capture.recover_deaf`.
     pub recover_deaf: bool,
 }
 
-/// The `kv` key holding whether the run power-cycles a node deaf on a channel, `true` or `false`.
-/// Written at creation.
+/// The `kv` key holding whether the run asks a node deaf on a channel to calibrate again, `true` or
+/// `false`. Written at creation.
 pub const RECOVER_DEAF: &str = "capture.recover_deaf";
 
 /// The link this capture's host used, or `None` under `--sim`.

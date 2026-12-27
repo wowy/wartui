@@ -177,6 +177,7 @@ fn write_batch(
             Record::Listen(listen) => rows::insert_listen(&tx, listen)?,
             Record::DeafPair(pair) => rows::insert_deaf_pair(&tx, pair)?,
             Record::PowerCycle(cycle) => rows::insert_power_cycle(&tx, cycle)?,
+            Record::Calibration(row) => rows::insert_calibration(&tx, row)?,
             Record::Raw(raw) => rows::insert_raw_frame(&tx, raw)?,
         }
     }

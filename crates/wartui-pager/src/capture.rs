@@ -238,7 +238,7 @@ pub fn session_config(
         bluetooth,
         wait_for_fix: positions.waits_for_fix(saved.gps.waits_for_fix(), sim),
         record_raw: false,
-        // A deaf node is power-cycled once; only `wartui run` has a flag that keeps it.
+        // A deaf node is recalibrated once; only `wartui run` has a flag that keeps it.
         recover_deaf: true,
         excluded_ssids: saved.excluded_ssids.clone(),
         gps_rate_hz: saved.gps.rate_hz.unwrap_or(ubx::DEFAULT_RATE_HZ),

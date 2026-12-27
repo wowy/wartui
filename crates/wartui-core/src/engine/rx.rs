@@ -1,6 +1,6 @@
 use wartui_proto::bus::{
     ACK_TIMEOUT_MS, Capabilities, DecodeError, Heartbeat as HeartbeatMsg, ListenMsg, NODE_VERSION,
-    PanicMsg, RecordKind, SightingBatch, SightingMsg, Slot, UpType,
+    PanicMsg, Recalibrated, RecordKind, SightingBatch, SightingMsg, Slot, UpType,
 };
 use wartui_proto::hci::BleTrailer;
 use wartui_proto::mac::{self, Mac};
@@ -8,7 +8,7 @@ use wartui_proto::plan::channel_info;
 
 #[cfg(doc)]
 use super::Counters;
-use super::deaf::DeafCycle;
+use super::deaf;
 use super::{ActionBatch, FleetEngine, NodeState, Now};
 use crate::record::{
     BatchGap, Heartbeat, Listen, NodePanic, NodeSeen, Observation, Origin, RawFrame, Record,
@@ -129,7 +129,9 @@ impl FleetEngine {
             // core. The record names no version: its slot's last heartbeat did. A node on another
             // major or minor may still hold an assignment from a build that could drive it, and
             // its batches are not this build's layout even when they parse.
-            Some(UpType::Sightings | UpType::Panic | UpType::Listen) if !self.drivable(slot) => {
+            Some(UpType::Sightings | UpType::Panic | UpType::Listen | UpType::Recalibrated)
+                if !self.drivable(slot) =>
+            {
                 self.counters.incompatible += 1;
             }
             Some(UpType::Sightings) => match SightingBatch::decode(body) {
@@ -142,6 +144,10 @@ impl FleetEngine {
             },
             Some(UpType::Listen) => match ListenMsg::decode(body) {
                 Ok(listen) => self.on_listen(rx, &listen, now, batch),
+                Err(error) => self.count_decode_error(&error),
+            },
+            Some(UpType::Recalibrated) => match Recalibrated::decode(body) {
+                Ok(answer) => self.on_recalibrated(slot, answer, now, batch),
                 Err(error) => self.count_decode_error(&error),
             },
             None => self.counters.undecodable += 1,
@@ -223,6 +229,10 @@ impl FleetEngine {
             && current.is_some()
             && node.held_epoch == current;
         let rebooted = counter_rebooted || epoch_rebooted;
+        // A joining node calibrates itself soon, as a restarted one does.
+        if node.last_heartbeat.is_none() || rebooted {
+            self.calibrations.note_boot(now.mono);
+        }
         // `seat` leaves `last_heartbeat` alone, so this is still the previous beat: `None` for the
         // slot's first heartbeat, or another board's.
         match node.last_heartbeat {
@@ -269,12 +279,8 @@ impl FleetEngine {
             node.last_seq_live = false;
             // The epoch reset too, so what it holds is unknown.
             node.held_epoch = None;
-            // A deaf channel lasts one power-on, so the new life is judged afresh.
-            node.deaf.clear();
-            // The restart answers a power-cycle whose answer the link lost.
-            if node.deaf_cycle == DeafCycle::Asked {
-                node.deaf_cycle = DeafCycle::Done;
-            }
+            // The new life is judged afresh.
+            deaf::end_life(node, now, &mut batch.records);
         }
         // Once, as the flag comes on: every heartbeat of the boot carries it.
         if radio_off && !node.capabilities.is_some_and(|caps| caps.radio_off) {
@@ -426,9 +432,14 @@ impl FleetEngine {
                 );
             }
         }
+        // It calibrates itself after a boot too, and its later restarts are not read.
+        let joined = node.heartbeats == 0;
         node.capabilities = Some(capabilities);
         node.heartbeats += 1;
         batch.records.push(node_row(node, src, capabilities, now));
+        if joined {
+            self.calibrations.note_boot(now.mono);
+        }
     }
 
     /// A batch of sightings, recorded unless it retransmits the batch before it.

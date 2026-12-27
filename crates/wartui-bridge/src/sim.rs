@@ -36,11 +36,13 @@
 //!
 //! A node sends a `Listen` after each heartbeat it sends while sweeping, for the channels it dwelt
 //! on since the last, as the firmware does: every dwell hears the channel's networks and a few
-//! frames more, the weakest at [`HEARD_FLOOR`]. [`SimConfig::deaf`] makes one node deaf on one
-//! channel for its first boots: it hears nothing there weaker than [`DEAF_FLOOR`], in its
-//! sightings and its `Listen` alike, and a power-cycle past those boots cures it. A near-total
-//! deaf node hears one frame there in [`NEAR_TOTAL_DWELLS`] dwells, at [`DEAF_FLOOR`], and no
-//! network, which only the engine's quiet tier judges.
+//! frames more, the weakest at [`HEARD_FLOOR`]. A node asked to calibrate its receiver again
+//! answers as the firmware does, [`CALIBRATION_MS`] for a calibration. [`SimConfig::deaf`] makes
+//! one node deaf on one channel: it hears nothing there weaker than [`DEAF_FLOOR`], in its
+//! sightings and its `Listen` alike, until it has calibrated more times than
+//! [`SimDeaf::stays_through`], and a power-cycle changes nothing. A near-total deaf node hears one
+//! frame there in [`NEAR_TOTAL_DWELLS`] dwells, at [`DEAF_FLOOR`], and no network, which only the
+//! engine's quiet tier judges.
 //!
 //! A node takes updates with the receiver the firmware links, into a slot held in memory,
 //! and follows the firmware's rules around it: it listens continuously in update mode,
@@ -100,8 +102,9 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use wartui_proto::bus::{
     Assign, Board, Capabilities, DieTemp, DownMsg, DownType, Heartbeat, LISTEN_MAX, MAX_SLOTS,
-    NODE_VERSION, NodeBoard, NodeBus, RecordKind, Security, SightingBatchWriter, SightingMsg, Slot,
-    UPDATE_CHUNK_MAX, UpType, UpdateState, UpdateStatus, Vdd, Version,
+    NODE_VERSION, NodeBoard, NodeBus, Recalibrated, Recalibration, RecordKind, Security,
+    SightingBatchWriter, SightingMsg, Slot, UPDATE_CHUNK_MAX, UpType, UpdateState, UpdateStatus,
+    Vdd, Version,
 };
 use wartui_proto::dedup::{DEDUP_RSSI_GAIN_BLE_DB, DEDUP_RSSI_GAIN_WIFI_DB, DedupRing};
 use wartui_proto::fan::{FanDuty, FanStats};
@@ -145,6 +148,9 @@ pub const DEAF_FLOOR: i8 = -80;
 /// The dwells a near-total deaf node takes to hear one frame on its deaf channel
 /// ([`SimDeaf::near_total`]).
 pub const NEAR_TOTAL_DWELLS: u32 = 100;
+
+/// How long a simulated node says a calibration took, in milliseconds.
+pub const CALIBRATION_MS: u16 = 45;
 
 /// Frames a dwell hears beyond the channel's networks' beacons: data, probes and the like.
 const OTHER_FRAMES_PER_DWELL: u32 = 8;
@@ -240,7 +246,7 @@ pub struct SimConfig {
     /// default: it refuses every `Begin`, as a P4 with no second app slot does, and its `Ready`
     /// names no image. A test knob, for a host's device update.
     pub bridge_update: Option<SimBridgeUpdate>,
-    /// One node deaf on one channel for its first boots. `None` by default. A test knob, for the
+    /// One node deaf on one channel until it calibrates. `None` by default. A test knob, for the
     /// host's deaf-node recovery: no CLI flag sets it.
     pub deaf: Option<SimDeaf>,
 }
@@ -252,9 +258,9 @@ pub struct SimDeaf {
     pub node: u8,
     /// The channel it is deaf on.
     pub channel: u8,
-    /// How many boots it is deaf for, its first included: `1` is cured by one power-cycle, and
+    /// How many host-asked calibrations it stays deaf through: `0` is cured by the first, and
     /// `u32::MAX` never is.
-    pub boots: u32,
+    pub stays_through: u32,
     /// It hears one frame in [`NEAR_TOTAL_DWELLS`] dwells on the channel, and no network there,
     /// rather than every network stronger than [`DEAF_FLOOR`].
     pub near_total: bool,
@@ -633,6 +639,8 @@ enum SimCommand {
     Stop,
     Update(u8, Vec<u8>),
     Confirm,
+    /// The host asked it to calibrate its receiver again.
+    Recalibrate,
     /// The carrier switched the node off and on.
     PowerCycle,
 }
@@ -1386,6 +1394,7 @@ async fn deliver(
         Ok(DownMsg::Assign(assign)) => SimCommand::Assign(assign),
         Ok(DownMsg::Stop(_)) => SimCommand::Stop,
         Ok(DownMsg::UpdateConfirm(_)) => SimCommand::Confirm,
+        Ok(DownMsg::Recalibrate(_)) => SimCommand::Recalibrate,
         // Never acknowledged on the bus. A delivered record reaches the node's inbox in order.
         Ok(DownMsg::UpdateChunk(_)) if rng.next_f64() < route.chunk_loss => {
             return Err(Undelivered::Timeout);
@@ -1464,8 +1473,8 @@ struct SimNode {
     deaf: Option<SimDeaf>,
     /// Dwells on its deaf channel while near-total deaf, which its frames there count against.
     deaf_dwells: u32,
-    /// Boots since its first, which [`Self::deaf`] counts against.
-    reboots: u32,
+    /// Calibrations the host asked for, which [`Self::deaf`] counts against.
+    calibrations: u32,
 }
 
 impl SimNode {
@@ -1503,16 +1512,17 @@ impl SimNode {
             listen: ListenTally::new(),
             deaf: None,
             deaf_dwells: 0,
-            reboots: 0,
+            calibrations: 0,
         }
     }
 
-    /// Whether this boot is deaf on `channel`.
+    /// Whether it is deaf on `channel` now.
     fn deaf_on(&self, channel: u8) -> bool {
-        self.deaf.is_some_and(|deaf| deaf.channel == channel && self.reboots < deaf.boots)
+        self.deaf
+            .is_some_and(|deaf| deaf.channel == channel && self.calibrations <= deaf.stays_through)
     }
 
-    /// Whether this boot is near-total deaf on `channel`.
+    /// Whether it is near-total deaf on `channel`.
     fn near_total_on(&self, channel: u8) -> bool {
         self.deaf_on(channel) && self.deaf.is_some_and(|deaf| deaf.near_total)
     }
@@ -1567,6 +1577,20 @@ impl SimNode {
         if self.updating() && self.update_heard.elapsed() >= scaled(UPDATE_SILENCE_MS, self.speed) {
             self.receiver.reset();
         }
+    }
+
+    /// Calibrate its receiver again, unless its radio is off or it is taking an update.
+    fn recalibrate(&mut self) -> Recalibrated {
+        let result = if self.radio_off {
+            Recalibration::RadioOff
+        } else if self.updating() {
+            Recalibration::Updating
+        } else {
+            self.calibrations = self.calibrations.saturating_add(1);
+            Recalibration::Calibrated
+        };
+        let took_ms = if result.attempted() { CALIBRATION_MS } else { 0 };
+        Recalibrated { mac: self.mac, result, took_ms }
     }
 
     /// End a trial on hearing the bridge, unless this node rejects its image.
@@ -1640,7 +1664,6 @@ impl SimNode {
         self.next_beat = None;
         self.forget_reported();
         self.listen.clear();
-        self.reboots = self.reboots.saturating_add(1);
         self.boot = tokio::time::Instant::now();
     }
 
@@ -1998,6 +2021,15 @@ async fn nap_until(
                     node.stop();
                 }
                 Some(SimCommand::Confirm) => node.confirm(),
+                Some(SimCommand::Recalibrate) => {
+                    node.confirm();
+                    let answer = node.recalibrate().encode();
+                    let sent =
+                        send_record(events, node.bus_slot, UpType::Recalibrated, &answer).await;
+                    if sent.is_err() {
+                        return Break(());
+                    }
+                }
                 // Off for the carrier's hold, missing whatever is sent meanwhile, then a fresh boot
                 // of the image it runs, still on trial if it was.
                 Some(SimCommand::PowerCycle) => {

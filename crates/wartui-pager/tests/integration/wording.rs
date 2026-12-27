@@ -232,15 +232,16 @@ fn deaf_on(channels: &[u8]) -> ChannelSet {
 
 #[test]
 fn wording_names_node_channels_and_remedy_when_node_is_deaf() {
-    let still = Fault::StillDeaf { node: "N10".to_owned(), channels: vec![48], cycled: true };
+    let still = Fault::StillDeaf { node: "N10".to_owned(), channels: vec![48], recalibrated: true };
     assert_eq!(
         wording::fault(&still),
-        "N10 still deaf on 48 after a power-cycle: power-cycle it from its node screen"
+        "N10 still deaf on 48 after recalibrating: power-cycle it from its node screen"
     );
-    let kept = Fault::StillDeaf { node: "N12".to_owned(), channels: vec![48, 64], cycled: false };
+    let kept =
+        Fault::StillDeaf { node: "N12".to_owned(), channels: vec![48, 64], recalibrated: false };
     assert_eq!(wording::fault(&kept), "N12 deaf on 48, 64: power-cycle it from its node screen");
-    let cycled = Note::DeafCycled { node: "N10".to_owned(), channels: vec![48] };
-    assert_eq!(wording::note(&cycled), "N10 was deaf on 48; power-cycled");
+    let was = Note::DeafRecalibrated { node: "N10".to_owned(), channels: vec![48] };
+    assert_eq!(wording::note(&was), "N10 was deaf on 48; recalibrated");
 }
 
 #[test]

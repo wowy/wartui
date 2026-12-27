@@ -963,7 +963,7 @@ mod tests {
         let Some(Command::Run(args)) = cli.command else { panic!("not run") };
         assert!(args.keep_deaf);
         assert!(parse(["wartui", "--keep-deaf"]).unwrap().run.keep_deaf);
-        // Omitted, the run power-cycles a deaf node once.
+        // Omitted, the run recalibrates a deaf node once.
         assert!(!parse(["wartui"]).unwrap().run.keep_deaf);
     }
 

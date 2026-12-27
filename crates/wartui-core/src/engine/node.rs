@@ -5,7 +5,7 @@ use wartui_proto::mac::Mac;
 use wartui_proto::reset::ResetCause;
 
 use super::Now;
-use super::deaf::{DeafCycle, DeafTally};
+use super::deaf::{DeafTally, DeafTry};
 #[cfg(doc)]
 use super::{Counters, FleetEngine};
 
@@ -86,12 +86,15 @@ pub struct NodeState {
     /// The same for `ble_refused` and [`Counters::ble_refused`].
     pub(super) last_ble_refused: Option<u16>,
     /// What this node heard on each channel in this life, from its `Listen` records, and each
-    /// pair's verdict (`deaf.rs`). Cleared by a restart and by a power-cycle's `Done`.
+    /// pair's verdict (`deaf.rs`). Cleared by a restart, by a power-cycle's `Done` and by
+    /// a calibration.
     pub deaf: DeafTally,
-    /// Where it stands on the one power-cycle a run gives a deaf node. Not reset by a restart.
-    pub deaf_cycle: DeafCycle,
-    /// The channels it was deaf on when the engine asked for its power-cycle. Empty before.
-    pub deaf_cycled_on: Vec<u8>,
+    /// Where it stands on the one calibration a run asks of a deaf node. A restart takes back only
+    /// a request not yet sent.
+    pub deaf_try: DeafTry,
+    /// The channels it was deaf on when the engine asked it to calibrate, in scan-table order.
+    /// Empty before the first verdict.
+    pub deaf_tried_on: Vec<u8>,
 }
 
 /// How far a node's rail reading must fall below its first, in millivolts, to count as a drop.
@@ -142,8 +145,8 @@ impl NodeState {
             last_wifi_refused: None,
             last_ble_refused: None,
             deaf: DeafTally::default(),
-            deaf_cycle: DeafCycle::None,
-            deaf_cycled_on: Vec::new(),
+            deaf_try: DeafTry::None,
+            deaf_tried_on: Vec::new(),
         }
     }
 

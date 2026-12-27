@@ -1,4 +1,4 @@
-SCHEMA_VERSION 17
+SCHEMA_VERSION 18
 
 CREATE TABLE assignment (
   id INTEGER PRIMARY KEY,
@@ -78,6 +78,15 @@ CREATE TABLE bridge_status (
   c6_heap_used INTEGER,
   c6_heap_free INTEGER,
   c6_heap_high_water INTEGER
+)
+
+CREATE TABLE calibration (
+  id INTEGER PRIMARY KEY,
+  rx_at INTEGER NOT NULL,
+  slot TEXT NOT NULL,
+  node_mac BLOB NOT NULL,
+  outcome TEXT NOT NULL,
+  took_ms INTEGER
 )
 
 CREATE TABLE capture (
@@ -241,8 +250,7 @@ CREATE TABLE power_cycle (
   id INTEGER PRIMARY KEY,
   rx_at INTEGER NOT NULL,
   slot TEXT NOT NULL,
-  outcome TEXT NOT NULL,
-  reason TEXT NOT NULL
+  outcome TEXT NOT NULL
 )
 
 CREATE TABLE raw_frame (

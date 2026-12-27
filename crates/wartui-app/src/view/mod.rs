@@ -51,7 +51,7 @@ use wartui_proto::plan::{ChannelPool, SCAN_CHANNELS};
 #[cfg(doc)]
 use wartui_proto::reset::ResetCause;
 
-pub use faults::{Fault, LinkFault, LinkFaultKind, Note, RejectsFrom};
+pub use faults::{Fault, LinkFault, LinkFaultKind, Note, OWED_FAULT_AFTER_MS, RejectsFrom};
 pub use nodes::{
     FirmwareShown, NodeRow, NodeStatus, PowerCycle, Severity, ShareShown, SlotShown,
     channel_numbers, listed_channels,

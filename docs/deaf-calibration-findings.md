@@ -16,6 +16,9 @@ tone.** [That bench](#calibrating-once-after-every-boot) is the second half of t
 36 pairs read deaf on each. Of four power-cycles, three left the node deaf again, one of them
 marginally, and the fourth was not judged.
 
+**A calibration during a drive cured nothing either**, on [node 0.9.0](#two-drives-on-node-090). On
+`9D:6C`, 64 has read deaf on seven drives in a row, with four boards. So that fault is not a board's.
+
 ## The bench
 
 - One 14-node device (`9D:6C`) in one room on one day, with throwaway builds of P4 3.1.3 and node
@@ -279,14 +282,71 @@ more, all in the 24-minute drive, 20% of whose records arrived while it was not 
 Each cost the node its share for up to 9 s, and 11 or 12 nodes were dealt new shares twice within 3
 s. The fleet's sighting rate moves more than that from one minute to the next.
 
-### What is not known
+### What these drives left open
 
 - **Board, slot or channel.** `4C:24` was deaf on 48 in every capture where it held 48, back to
   12-03, but always as the same slot where a slot was recorded. `58:18` heard 64 well on 12-03, so
   that one is not a lasting fault of the board. No node on this device has heard 64 well since.
-- **Whether each calibration ran.** The node logs it to its own console, and nothing in a capture
-  shows it.
+- **Whether each boot's calibration ran.** The node logs it to its own console, and nothing in a
+  capture shows it.
 - **Fewer than 500 ms between nodes.** These drives all used 500.
+
+## Two drives on node 0.9.0
+
+2026-12-26, the same device, P4 3.1.4, every node on 0.9.0, over Bluetooth from a phone that fed its
+own Wi-Fi sightings in. The host asks a node it finds deaf to calibrate again, once a run. N14
+scanned Bluetooth, and N12 did after the restart below. The host also judged each channel in
+windows, so a node could be judged again.
+
+| Drive | Judged deaf | The calibration |
+| --- | --- | --- |
+| 27 min | N11 (`4C:24`) on 52 at 22.2 min | ran, in 35 ms |
+| 59 min | N11 on 64 at 13.8 min | ran, in 35 ms |
+
+### The calibration changed nothing
+
+The 59-minute drive, N11's five channels. "After" ends when the device lost power, at 39 minutes:
+
+| Channel | Dwells before | Weakest before | Dwells after | Weakest after |
+| --- | --- | --- | --- | --- |
+| 52 | 1,273 | -79 dBm | 2,360 | -77 dBm |
+| 64 | 1,273 | -76 dBm | 2,359 | -76 dBm |
+| 116 | 1,272 | -94 dBm | 2,360 | -95 dBm |
+| 128 | 1,272 | -95 dBm | 2,360 | -95 dBm |
+| 140 | 1,272 | -94 dBm | 2,360 | -96 dBm |
+
+- **It was judged deaf again** on 52 and 64 at 25.5 minutes.
+- **The phone agrees on 52.** Of the networks the phone heard there at -80 dBm or below, N11 heard
+  23 of 39 before and 18 of 45 after. On 116, 128 and 140 together it heard 36 of 37 after. On 64
+  the phone heard only 6 after, too few to say.
+- **Nor did a restart cure it.** The device was without power for about 4 minutes, parked, and every
+  node calibrated at its boot. N11 was deaf on 52 and 64 again.
+- **The 27-minute drive cannot say.** N11 had 428 dwells a channel after its calibration, too few
+  for a verdict.
+
+### The fault does not follow the board
+
+Every drive of `9D:6C` with `listen` rows since 12-17, the weakest frame in any power-on of 1,000
+dwells or more. A slash parts two power-ons:
+
+| Drive | Slot | Board | 52 | 64 |
+| --- | --- | --- | --- | --- |
+| 12-17 | N12 | `58:18` | -90 | **-84** |
+| 12-25, 24 min | N12 | `58:18` | -92 | **-83** |
+| 12-25, 34 min | N12 | `58:18` | -91 / -90 | **-82 / -82** |
+| 12-25, 67 min | N11 | `FD:10` | **-81 / -84** | **-83 / -79** |
+| 12-26, morning | N12 | `7B:14` | **-80 / -79** | **-79 / -82** |
+| 12-26, 27 min | N11 | `4C:24` | **-76** | **-76** |
+| 12-26, 59 min | N11 | `4C:24` | **-79 / -75** | **-76 / -76** |
+
+- **64 is deaf with all four boards, and 52 with three of them.** The same slots hear 116, 128 and
+  140 down to -93 to -97 dBm.
+- **The channels are not at fault everywhere.** On `D0:1C`, 52 and 64 reached -89 to -93 dBm on 12-15
+  and 12-18.
+- **Slot or channel is open.** Only N11 and N12 have held 52 and 64 on this device since 12-17. A
+  drive with both taken out, so that other slots hold them, would tell.
+- **48 looks different.** N10 was deaf on it with `4C:24`, and heard no weak frame there after the
+  first minutes with `FD:10`. N1 heard it down to -94 and -95 dBm on both of these drives.
 
 ## Not measured
 

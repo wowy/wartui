@@ -22,9 +22,9 @@ use crate::cell::OperatorName;
 #[cfg(doc)]
 use crate::record::Record;
 use crate::record::{
-    BatchGap, BridgeSeen, BridgeStatusSeen, CaptureSettings, CellObservation, DeafPair, Heartbeat,
-    HostStatus, Listen, NodePanic, NodeSeen, Observation, PowerCycled, RawFrame, ShareChange,
-    SourceRadio, SourceSeen,
+    BatchGap, BridgeSeen, BridgeStatusSeen, Calibration, CaptureSettings, CellObservation,
+    DeafPair, Heartbeat, HostStatus, Listen, NodePanic, NodeSeen, Observation, PowerCycled,
+    RawFrame, ShareChange, SourceRadio, SourceSeen,
 };
 
 /// The pool's name as stored, which is not its name on screen: `ChannelPool`'s `Display` says "US",
@@ -566,14 +566,30 @@ pub(super) fn insert_power_cycle(
     tx: &Transaction<'_>,
     cycle: &PowerCycled,
 ) -> rusqlite::Result<()> {
+    tx.prepare_cached("INSERT INTO power_cycle (rx_at, slot, outcome) VALUES (?1,?2,?3)")?
+        .execute(params![
+            cycle.rx_at_ms,
+            cycle.slot.to_string(),
+            power_outcome_name(cycle.outcome),
+        ])?;
+    Ok(())
+}
+
+/// One `calibration` row.
+pub(super) fn insert_calibration(
+    tx: &Transaction<'_>,
+    calibration: &Calibration,
+) -> rusqlite::Result<()> {
     tx.prepare_cached(
-        "INSERT INTO power_cycle (rx_at, slot, outcome, reason) VALUES (?1,?2,?3,?4)",
+        "INSERT INTO calibration (rx_at, slot, node_mac, outcome, took_ms)
+         VALUES (?1,?2,?3,?4,?5)",
     )?
     .execute(params![
-        cycle.rx_at_ms,
-        cycle.slot.to_string(),
-        power_outcome_name(cycle.outcome),
-        cycle.reason.name(),
+        calibration.rx_at_ms,
+        calibration.slot.to_string(),
+        &calibration.node_mac[..],
+        calibration.outcome.name(),
+        calibration.took_ms,
     ])?;
     Ok(())
 }

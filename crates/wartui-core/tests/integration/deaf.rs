@@ -1,13 +1,14 @@
 //! A node deaf on a channel, end to end: the simulated fleet makes one, the engine judges it from
-//! the node's `Listen` records and power-cycles it once, and the capture records both.
+//! the node's `Listen` records and asks it once to calibrate its receiver again, and the capture
+//! records both.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::{oneshot, watch};
-use wartui_bridge::sim::{SimConfig, SimDeaf, SimTransport};
+use wartui_bridge::sim::{CALIBRATION_MS, SimConfig, SimDeaf, SimTransport};
 use wartui_core::engine::{
-    DeafCycle, EngineConfig, FleetEngine, NodeState, Snapshot, StoreStats, Verdict,
+    DeafTry, EngineConfig, FleetEngine, NodeState, Snapshot, StoreStats, Verdict,
 };
 use wartui_core::feed::{FixFeed, LocationFix};
 use wartui_core::position::{DEFAULT_MAX_AGE, PositionChain, Tier};
@@ -22,6 +23,9 @@ const PATIENCE: Duration = Duration::from_secs(600);
 
 /// A `deaf_pair` row on [`DEAF_ON`]: its action, tier and frames.
 type PairRow = (String, String, i64);
+
+/// A `calibration` row: its outcome and how long it took.
+type CalibrationRow = (String, Option<u16>);
 
 /// Drive north from 0, 0, a place nobody drives, at 20 m a second of the paused clock, giving
 /// `feed` a fix each second until the task is aborted. A verdict needs the device to move. The fix
@@ -47,13 +51,13 @@ async fn drive_north(feed: FixFeed) {
 }
 
 /// What a capture over a one-node simulated fleet on a moving device, its node deaf on [`DEAF_ON`]
-/// for `boots` boots, near-total deaf if `near_total`, shows once `done` holds of the node: the
-/// node's state, the capture's `deaf_pair` rows and its `power_cycle` outcomes and reasons.
+/// through `stays_through` calibrations, near-total deaf if `near_total`, shows once `done` holds of
+/// the node: the node's state, and the capture's `deaf_pair` and `calibration` rows.
 async fn deaf_capture(
-    boots: u32,
+    stays_through: u32,
     near_total: bool,
     done: impl Fn(&NodeState) -> bool,
-) -> (NodeState, Vec<PairRow>, Vec<(String, String)>) {
+) -> (NodeState, Vec<PairRow>, Vec<CalibrationRow>) {
     let dir = tempfile::tempdir().expect("temp dir");
     let path = dir.path().join("wartui.db");
     // One node holds every channel, so it dwells on the deaf one. Fast-forwarded, so a thousand
@@ -62,7 +66,7 @@ async fn deaf_capture(
         node_count: 1,
         speed: 1_000.0,
         wifi_networks: 20,
-        deaf: Some(SimDeaf { node: 0, channel: DEAF_ON, boots, near_total }),
+        deaf: Some(SimDeaf { node: 0, channel: DEAF_ON, stays_through, near_total }),
         ..Default::default()
     })
     .start()
@@ -120,14 +124,18 @@ async fn deaf_capture(
         .expect("deaf pair rows")
         .collect::<Result<_, _>>()
         .expect("pairs");
-    let cycles = conn
-        .prepare("SELECT outcome, reason FROM power_cycle ORDER BY id")
-        .expect("power cycles")
+    let cycles: i64 = conn
+        .query_row("SELECT COUNT(*) FROM power_cycle", [], |r| r.get(0))
+        .expect("counting power cycles");
+    assert_eq!(cycles, 0, "only the operator power-cycles a node");
+    let calibrations = conn
+        .prepare("SELECT outcome, took_ms FROM calibration ORDER BY id")
+        .expect("calibrations")
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-        .expect("power cycle rows")
+        .expect("calibration rows")
         .collect::<Result<_, _>>()
         .expect("outcomes");
-    (state, pairs, cycles)
+    (state, pairs, calibrations)
 }
 
 /// The action and tier of each of `pairs`.
@@ -140,46 +148,51 @@ fn verdict_on(node: &NodeState) -> Option<Verdict> {
     node.deaf.pair(DEAF_ON).and_then(|pair| pair.verdict)
 }
 
-#[tokio::test(start_paused = true)]
-async fn drive_cures_deaf_node_with_one_power_cycle_when_restart_clears_it() {
-    let (node, pairs, cycles) = deaf_capture(1, false, |node| {
-        node.deaf_cycle == DeafCycle::Done && verdict_on(node) == Some(Verdict::Healthy)
-    })
-    .await;
-
-    assert_eq!(node.reboots, 1, "the cycle's restart");
-    assert!(node.deaf_channels().is_empty());
-    assert_eq!(node.deaf_cycled_on, [DEAF_ON]);
-    assert_eq!(actions_and_tiers(&pairs), [("power_cycle", "frames")]);
-    assert_eq!(cycles, [("done".to_owned(), "deaf".to_owned())]);
+/// The one row a calibrated node leaves.
+fn calibrated() -> [CalibrationRow; 1] {
+    [("calibrated".to_owned(), Some(CALIBRATION_MS))]
 }
 
 #[tokio::test(start_paused = true)]
-async fn drive_power_cycles_deaf_node_once_when_it_stays_deaf() {
-    let (node, pairs, cycles) = deaf_capture(u32::MAX, false, |node| {
-        node.deaf_cycle == DeafCycle::Done && verdict_on(node) == Some(Verdict::Deaf)
+async fn drive_cures_deaf_node_with_one_calibration_when_it_clears_the_channel() {
+    let (node, pairs, calibrations) = deaf_capture(0, false, |node| {
+        node.deaf_try == DeafTry::Done && verdict_on(node) == Some(Verdict::Healthy)
     })
     .await;
 
-    assert_eq!(node.reboots, 1, "one cycle, and no second");
+    assert_eq!(node.reboots, 0, "a calibration restarts nothing");
+    assert!(node.deaf_channels().is_empty());
+    assert_eq!(node.deaf_tried_on, [DEAF_ON]);
+    assert_eq!(actions_and_tiers(&pairs), [("calibrate", "frames")]);
+    assert_eq!(calibrations, calibrated());
+}
+
+#[tokio::test(start_paused = true)]
+async fn drive_asks_deaf_node_to_calibrate_once_when_it_stays_deaf() {
+    let (node, pairs, calibrations) = deaf_capture(u32::MAX, false, |node| {
+        node.deaf_try == DeafTry::Done && verdict_on(node) == Some(Verdict::Deaf)
+    })
+    .await;
+
+    assert_eq!(node.reboots, 0);
     assert_eq!(node.deaf_channels(), [DEAF_ON]);
-    assert_eq!(actions_and_tiers(&pairs), [("power_cycle", "frames"), ("none", "frames")]);
-    assert_eq!(cycles, [("done".to_owned(), "deaf".to_owned())]);
+    assert_eq!(actions_and_tiers(&pairs), [("calibrate", "frames"), ("none", "frames")]);
+    assert_eq!(calibrations, calibrated(), "one request, and no second");
 }
 
 #[tokio::test(start_paused = true)]
-async fn drive_power_cycles_near_total_deaf_node_when_it_hears_few_frames() {
+async fn drive_asks_near_total_deaf_node_to_calibrate_when_it_hears_few_frames() {
     // One frame in a hundred dwells never reaches the first tier's 50 frames by 2,000 dwells, so
-    // only the quiet tier can judge it, and its cycle is the run's one, as the first tier's is.
-    let (node, pairs, cycles) = deaf_capture(1, true, |node| {
-        node.deaf_cycle == DeafCycle::Done && verdict_on(node) == Some(Verdict::Healthy)
+    // only the quiet tier can judge it, and its request is the run's one, as the first tier's is.
+    let (node, pairs, calibrations) = deaf_capture(0, true, |node| {
+        node.deaf_try == DeafTry::Done && verdict_on(node) == Some(Verdict::Healthy)
     })
     .await;
 
-    assert_eq!(node.reboots, 1, "the cycle's restart");
+    assert_eq!(node.reboots, 0);
     assert!(node.deaf_channels().is_empty());
-    assert_eq!(node.deaf_cycled_on, [DEAF_ON]);
-    assert_eq!(actions_and_tiers(&pairs), [("power_cycle", "few_frames")]);
+    assert_eq!(node.deaf_tried_on, [DEAF_ON]);
+    assert_eq!(actions_and_tiers(&pairs), [("calibrate", "few_frames")]);
     assert!(pairs.iter().all(|(_, _, frames)| *frames < 50), "{pairs:?}");
-    assert_eq!(cycles, [("done".to_owned(), "deaf".to_owned())]);
+    assert_eq!(calibrations, calibrated());
 }
