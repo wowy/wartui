@@ -390,16 +390,17 @@ CREATE TABLE IF NOT EXISTS listen (
   noise_floor_max INTEGER
 );
 
--- One row per channel a node was judged deaf on, once per pair in a node's life: from the `Listen`
--- that settled it, its life's `dwells`, `frames` and `weakest_rssi` (dBm, NULL with no frame) as
--- judged. `dwells` and `frames` count only the records that arrived while the device moved, so the
--- life's `listen` rows can sum to more; `weakest_rssi` covers them all. `tier` is the tier those
--- counts reached: `frames` (1,000 dwells and 50 frames) or `few_frames` (2,000 dwells and 5
--- frames, short of 50). `action` is `calibrate` when the engine asked the node to calibrate its
--- receiver again, in that moment or once the request was clear of other nodes' calibrations, and
--- `none` when it asked for nothing: the node's one try of the run was used, the run kept deaf nodes
--- (`capture.recover_deaf`), or the scan or the link was not there. A `calibration` row says what
--- came of it. A calibration ends a life's counts as a restart does.
+-- One row per channel a node was judged deaf on, once per pair in a node's life. `rx_at` is the
+-- `Listen` that settled it, and `dwells`, `frames` and `weakest_rssi` (dBm, NULL with no frame) are
+-- those of the window that settled it, not the life's: a node that went deaf mid-run heard weaker
+-- frames before it. `dwells` and `frames` count only the records that arrived while the device
+-- moved, so the window's `listen` rows can sum to more; `weakest_rssi` covers them all. `tier` is
+-- the tier those counts reached: `frames` (1,000 dwells and 50 frames) or `few_frames` (2,000
+-- dwells and 5 frames, short of 50). `action` is `calibrate` when the engine asked the node to
+-- calibrate its receiver again, in that moment or once the request was clear of other nodes'
+-- calibrations, and `none` when it asked for nothing: the node's one try of the run was used, the
+-- run kept deaf nodes (`capture.recover_deaf`), or the scan or the link was not there. A
+-- `calibration` row says what came of it. A calibration ends a life's counts as a restart does.
 CREATE TABLE IF NOT EXISTS deaf_pair (
   id INTEGER PRIMARY KEY,
   rx_at INTEGER NOT NULL,
@@ -425,8 +426,8 @@ CREATE TABLE IF NOT EXISTS power_cycle (
 
 -- One row per request that a node calibrate its receiver again, as it was settled, and one per
 -- answer nobody was waiting for: a late one, or a resend. `outcome` is the node's own answer,
--- `calibrated`, `not_calibrated` (its receiver did not calibrate), `radio_off` or `updating` (it was
--- taking an update), or why none came: `undelivered`, `no_answer` within 5 s, `link_lost` or
+-- `calibrated`, `not_calibrated` (its receiver did not calibrate), `radio_off` or `updating` (it
+-- was taking an update), or why none came: `undelivered`, `no_answer` within 5 s, `link_lost` or
 -- `restarted`. `took_ms` is how long the calibration took, NULL unless the node attempted one.
 CREATE TABLE IF NOT EXISTS calibration (
   id INTEGER PRIMARY KEY,

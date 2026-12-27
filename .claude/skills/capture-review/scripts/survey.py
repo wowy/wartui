@@ -137,6 +137,10 @@ DEAF_WEAKEST_DBM = {"2.4 GHz": -92, "5 GHz": -85}
 DEAF_MIN_DWELLS = 1000
 FEW_FRAMES = 50
 
+# Mirrors DEAF_FLOOR_2GHZ and DEAF_FLOOR_5GHZ in crates/wartui-core/src/engine/deaf.rs: the run
+# judges a window deaf when its weakest frame is at or above this, in dBm.
+JUDGED_DEAF_DBM = {"2.4 GHz": -91, "5 GHz": -85}
+
 # A node and channel whose median noise floor, from the `listen` table, sits this many dB or more
 # above the fleet's median for that band is flagged. A C5 reads about -95 to -97 dBm, steady to a
 # dB for one node and channel.
@@ -1851,6 +1855,26 @@ def tiers_text(tiers):
     return f"{' and '.join(names)} tier" if names else "no tier recorded"
 
 
+def last_weak_frame(db, ctx, pair):
+    """The latest `listen` row before the `deaf_pair` row `pair` that shows its node hearing a weak
+    frame on its channel in the same life, as (rx_at, weakest), or None. One means the node heard
+    well there first and went deaf mid-run: no window the run judged deaf holds a weak frame. The
+    life began at the slot's last restart, power-cycle or calibration."""
+    if "listen" not in db.tables:
+        return None
+    rx, slot, channel = pair[:3]
+    began = [r[0] for r in ctx.get("restarts", []) if r[1] == slot]
+    began += [at for at, s in ctx.get("power_cycles", []) if s == slot]
+    began += [r[0] for r in db.q("SELECT rx_at FROM calibration WHERE slot = ? AND "
+                                 "outcome = 'calibrated'", (slot,))]
+    # A row sent with a restart's first heartbeat counts the new boot's dwells.
+    start = max((at for at in began if at < rx), default=0)
+    rows = db.q("SELECT rx_at, weakest_rssi FROM listen WHERE slot = ? AND channel = ? AND "
+                "rx_at >= ? AND rx_at < ? AND weakest_rssi < ? ORDER BY rx_at DESC LIMIT 1",
+                (slot, channel, start, rx, JUDGED_DEAF_DBM[band(channel)]))
+    return rows[0] if rows else None
+
+
 def deaf(db, ctx):
     """What the run judged deaf as it ran, what came of each calibration it asked for, and each
     power-cycle the operator asked for."""
@@ -1866,10 +1890,15 @@ def deaf(db, ctx):
     if not pairs and not answers and not cycles:
         print("  none judged deaf, none recalibrated and none power-cycled")
         return
-    for rx, slot, channel, dwells, frames, weakest, action, tier in pairs:
+    for pair in pairs:
+        rx, slot, channel, dwells, frames, weakest, action, tier = pair
         weakest = "-" if weakest is None else f"{weakest} dBm"
+        weak = last_weak_frame(db, ctx, pair)
+        mid_run = "" if weak is None else (
+            f"; went deaf mid-run: it last heard a weak frame there, {weak[1]} dBm, at "
+            f"{rel(weak[0])}")
         print(f"  {rel(rx)}  {named(slot)} deaf on {channel} ({tiers_text([tier])}): weakest "
-              f"{weakest} over {dwells:,} dwells, {frames:,} frames; asked {action}")
+              f"{weakest} over {dwells:,} dwells, {frames:,} frames; asked {action}{mid_run}")
     for rx, slot, outcome, took in answers:
         took = "" if took is None else f" in {took} ms"
         print(f"  {rel(rx)}  {named(slot)} calibration {outcome}{took}")
@@ -1884,8 +1913,10 @@ def deaf(db, ctx):
     for slot, at in sorted(calibrated.items()):
         before = [p for p in pairs if p[1] == slot and p[0] <= at]
         again = [p for p in pairs if p[1] == slot and p[0] > at]
-        was = (f"deaf on {', '.join(str(p[2]) for p in before)} ({tiers_text(p[7] for p in before)})"
-               if before else "judged deaf on nothing")
+        was = "judged deaf on nothing"
+        if before:
+            channels = ", ".join(str(p[2]) for p in before)
+            was = f"deaf on {channels} ({tiers_text(p[7] for p in before)})"
         query = (f"SELECT * FROM deaf_pair WHERE slot='{slot}'; "
                  f"SELECT * FROM calibration WHERE slot='{slot}'")
         if again:

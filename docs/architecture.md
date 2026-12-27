@@ -83,13 +83,13 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   records a source's sightings (`engine/source.rs`), deduplicates them in a table per source
   (`engine/dedup.rs`), and asks the fleet for Wi-Fi alone in a run whose Bluetooth a source has
   (`engine/scan.rs`). `engine/deaf.rs` judges each node's channels from its `Listen` records,
-  counting dwells only while the device moves (`engine/motion.rs`, the last minute of positions),
-  and asks a node deaf on one, once per run, to calibrate its receiver again, spaced from other
-  nodes' calibrations; `store` keeps each verdict as a `deaf_pair` row, what came of each request as
-  a `calibration` row, and each power-cycle the bridge answers as a `power_cycle` row. `wifi_band`
-  shares export's frequency ranges; the engine keeps fixed-memory approximate distinct-BSSID
-  estimates per recognized band for each session, counting the sightings the overall estimate counts
-  (`engine/heard.rs`).
+  in windows for as long as the run lasts, counting dwells only while the device moves
+  (`engine/motion.rs`, the last minute of positions), and asks a node deaf on one, once per run, to
+  calibrate its receiver again, spaced from other nodes' calibrations; `store` keeps each verdict
+  as a `deaf_pair` row, what came of each request as a `calibration` row, and each power-cycle the
+  bridge answers as a `power_cycle` row. `wifi_band` shares export's frequency ranges; the engine
+  keeps fixed-memory approximate distinct-BSSID estimates per recognized band for each session,
+  counting the sightings the overall estimate counts (`engine/heard.rs`).
 - **`crates/wartui-app`** — the headless app layer a phone binds to, and the TUI too: `settings`
   (the schema of `wartui.toml` and its rules, the `SettingsStore` seam, `Split`, which keeps the API
   keys in a `SecretStore`, `Settings`, the one path that saves them, with a capture running or none,

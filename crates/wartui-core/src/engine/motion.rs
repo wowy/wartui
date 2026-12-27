@@ -18,10 +18,10 @@
 //!
 //! **Some false movement is accepted.** A stray reads as movement while it is the current position,
 //! 5 s at most by default ([`crate::position::DEFAULT_MAX_AGE`]). Fixes that stay off for longer
-//! are kept twice, and read as movement for up to a minute. A node's counts add up for its whole
-//! life, so enough of either in a long parked capture could still judge a healthy node deaf. None
-//! has been seen: over six parked captures, 9.5 hours in all, no fix is more than 22 m from the
-//! middle one, and none reads as moving. Asking for more positions would miss a slow walk.
+//! are kept twice, and read as movement for up to a minute. A window of a node's counts stays open
+//! until it fills, so enough of either in a long parked capture could still judge a healthy node
+//! deaf. None has been seen: over six parked captures, 9.5 hours in all, no fix is more than 22 m
+//! from the middle one, and none reads as moving. Asking for more positions would miss a slow walk.
 //!
 //! **Inexact positions must be further apart: by the sum of their accuracies**, when that is over
 //! [`MOVED_M`]. A phone's feed takes fixes good to 100 m ([`crate::feed::MAX_ACCURACY_M`]), and a

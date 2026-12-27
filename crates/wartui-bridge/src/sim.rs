@@ -38,7 +38,8 @@
 //! on since the last, as the firmware does: every dwell hears the channel's networks and a few
 //! frames more, the weakest at [`HEARD_FLOOR`]. A node asked to calibrate its receiver again
 //! answers as the firmware does, [`CALIBRATION_MS`] for a calibration. [`SimConfig::deaf`] makes
-//! one node deaf on one channel: it hears nothing there weaker than [`DEAF_FLOOR`], in its
+//! one node deaf on one channel, from the start or once it has dwelt there
+//! [`SimDeaf::after_dwells`] times: it hears nothing there weaker than [`DEAF_FLOOR`], in its
 //! sightings and its `Listen` alike, until it has calibrated more times than
 //! [`SimDeaf::stays_through`], and a power-cycle changes nothing. A near-total deaf node hears one
 //! frame there in [`NEAR_TOTAL_DWELLS`] dwells, at [`DEAF_FLOOR`], and no network, which only the
@@ -246,8 +247,8 @@ pub struct SimConfig {
     /// default: it refuses every `Begin`, as a P4 with no second app slot does, and its `Ready`
     /// names no image. A test knob, for a host's device update.
     pub bridge_update: Option<SimBridgeUpdate>,
-    /// One node deaf on one channel until it calibrates. `None` by default. A test knob, for the
-    /// host's deaf-node recovery: no CLI flag sets it.
+    /// One node deaf on one channel, from the start or later, until it calibrates. `None` by
+    /// default. A test knob, for the host's deaf-node recovery: no CLI flag sets it.
     pub deaf: Option<SimDeaf>,
 }
 
@@ -258,6 +259,9 @@ pub struct SimDeaf {
     pub node: u8,
     /// The channel it is deaf on.
     pub channel: u8,
+    /// How many dwells on the channel it hears normally before it goes deaf there: `0` is deaf from
+    /// the start. A power-cycle does not start the count again.
+    pub after_dwells: u32,
     /// How many host-asked calibrations it stays deaf through: `0` is cured by the first, and
     /// `u32::MAX` never is.
     pub stays_through: u32,
@@ -1471,7 +1475,7 @@ struct SimNode {
     listen: ListenTally,
     /// [`SimConfig::deaf`] for this node.
     deaf: Option<SimDeaf>,
-    /// Dwells on its deaf channel while near-total deaf, which its frames there count against.
+    /// Dwells on the channel [`Self::deaf`] names, deaf there yet or not.
     deaf_dwells: u32,
     /// Calibrations the host asked for, which [`Self::deaf`] counts against.
     calibrations: u32,
@@ -1518,8 +1522,11 @@ impl SimNode {
 
     /// Whether it is deaf on `channel` now.
     fn deaf_on(&self, channel: u8) -> bool {
-        self.deaf
-            .is_some_and(|deaf| deaf.channel == channel && self.calibrations <= deaf.stays_through)
+        self.deaf.is_some_and(|deaf| {
+            deaf.channel == channel
+                && self.deaf_dwells >= deaf.after_dwells
+                && self.calibrations <= deaf.stays_through
+        })
     }
 
     /// Whether it is near-total deaf on `channel`.
@@ -1537,8 +1544,12 @@ impl SimNode {
 
     /// Add one dwell on `channel`, which heard `beacons` networks, to the next `Listen`.
     fn fold_dwell(&mut self, channel: u8, beacons: u32) {
-        let dwell = if self.near_total_on(channel) {
-            self.deaf_dwells = self.deaf_dwells.wrapping_add(1);
+        let (deaf, near_total) = (self.deaf_on(channel), self.near_total_on(channel));
+        if self.deaf.is_some_and(|deaf| deaf.channel == channel) {
+            // Saturating: wrapped to 0, it would hear normally again.
+            self.deaf_dwells = self.deaf_dwells.saturating_add(1);
+        }
+        let dwell = if near_total {
             let frames = u32::from(self.deaf_dwells.is_multiple_of(NEAR_TOTAL_DWELLS));
             let heard = (frames > 0).then_some(DEAF_FLOOR);
             DwellTally {
@@ -1549,7 +1560,7 @@ impl SimNode {
                 nf_max: heard.map(|_| -92),
             }
         } else {
-            let weakest = if self.deaf_on(channel) { DEAF_FLOOR } else { HEARD_FLOOR };
+            let weakest = if deaf { DEAF_FLOOR } else { HEARD_FLOOR };
             DwellTally {
                 frames: beacons + OTHER_FRAMES_PER_DWELL,
                 beacons,

@@ -85,9 +85,9 @@ pub struct NodeState {
     pub(super) last_wifi_refused: Option<u16>,
     /// The same for `ble_refused` and [`Counters::ble_refused`].
     pub(super) last_ble_refused: Option<u16>,
-    /// What this node heard on each channel in this life, from its `Listen` records, and each
-    /// pair's verdict (`deaf.rs`). Cleared by a restart, by a power-cycle's `Done` and by
-    /// a calibration.
+    /// What this node heard on each channel lately, from its `Listen` records, and each pair's
+    /// verdict in this life (`deaf.rs`). Cleared by a restart, by a power-cycle's `Done` and by a
+    /// calibration.
     pub deaf: DeafTally,
     /// Where it stands on the one calibration a run asks of a deaf node. A restart takes back only
     /// a request not yet sent.
