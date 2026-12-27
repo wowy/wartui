@@ -1194,6 +1194,44 @@ P4 3.1.5, which sets 5 mA (6ccd43d1), and 0.9.0 went on without the harness: the
 45–47 KB/s, with no CRC error. The P4 reported no pin off its drive. A 10-minute soak at 8 MHz then
 counted no error at either end, over 61,781 transfers, and delivered every heartbeat.
 
+## The weaker drive on a carrier-10, 2026-12-27
+
+The same soaks ran at 20 and 5 mA on the carrier-10 `E6:A0`, with ten nodes on 0.9.0, the same
+images and the one USB console on N10. **Every soak at both drives counted no error at either end,
+at 8, 10 and 20 MHz.** `BUS_DRIVE` stays 5 mA on both boards.
+
+| Drive | Clock | Shortest transfer | Transfers, 10 min soak | Errors, either end | IRQ to transfer, mean, bus A / B | Rate per node | Ten-node update |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 20 mA | 8 MHz | 1,067 µs | 42,963 | none | 7.2 / 6.3 ms | 55–57 KB/s | 31 s |
+| 20 mA | 10 MHz | 858 µs | 43,022 | none | 6.2 / 5.5 ms | 60–63 KB/s | 28 s |
+| 20 mA | 20 MHz | 440 µs | 44,551 | none | 4.3 / 3.8 ms | 72–76 KB/s | 27 s |
+| 5 mA | 8 MHz | 1,066 µs | 42,688 | none | 7.0 / 6.3 ms | 55–58 KB/s | 32 s |
+| 5 mA | 10 MHz | 858 µs | 43,552 | none | 6.3 / 5.5 ms | 60–63 KB/s | 28 s |
+| 5 mA | 20 MHz | 440 µs | 44,918 | none | 4.3 / 4.0 ms | 72–77 KB/s | 26 s |
+| 5 mA | 10 MHz, 30 min | 858 µs | 134,154 | none | 6.3 / 5.8 ms | 60–64 KB/s | 28 s |
+
+- **Errors** are the carrier-14's. No slot went `gone`, no bus latched `stuck`, every soak delivered
+  every heartbeat, and the P4 read back the drive under test from all four pins.
+- **The 30-minute soak bounds each node's bit error rate at ~3 × 10⁻⁸** in each direction, at 5 mA
+  and 10 MHz (95%, inferred from the count), from at least 12,115 clean transfers per node.
+- **The P4's CRC errors around updates did not follow the drive.** Twenty more updates at 8 MHz, ten
+  at each drive in alternating blocks, counted six errors at 20 mA and four at 5 mA. With the
+  soaks' own updates, that is six in 13 updates at 20 mA and eight in 14 at 5 mA.
+- **Every one of the 14 came as its node restarted:** in the report, or the gap between two, that
+  holds the restart, or in one that ended less than 1 s before the P4 called the node `gone`.
+- **N10's console counted no CRC error** in any soak or update. In three updates it counted one or
+  two transfers with bad magic.
+- **All ten nodes confirmed in every update that reached them.** One update at 20 mA ended before it
+  sent a node anything: the P4 stopped answering the host while it took the image over DATA. The P4
+  did not reset, and counted no UART error and no dropped frame. The next try worked with nothing
+  restarted. The cause was not found.
+
+### Restore on the carrier-10
+
+P4 3.1.5 (6ccd43d1) and 0.9.0 went on without the harness: the update took 31 s at 55–58 KB/s,
+with no CRC error. The P4 reported no pin off its drive. A 10-minute soak at 8 MHz then counted no
+error at either end, over 43,279 transfers, and delivered every heartbeat.
+
 ## Still open
 
 This list replaces the dated ones above.
@@ -1202,11 +1240,11 @@ This list replaces the dated ones above.
   transaction at boot, which needs an I2C glitch, and exempting only the node in a cycle now
   from the supply-loss count, which needs the supply to drop within about 1 s of a queued cycle.
 - Whether the 40 MHz errors on N1 and N2 follow the slot or the node, which needs nodes swapped.
-- P4-to-node errors on the carrier-10 at clocks other than 4 and 8 MHz. Heartbeats carry each
-  node's counters, so a soak there answers it.
+- P4-to-node errors on the carrier-10 above 20 MHz. Heartbeats carry each node's counters, so a
+  soak there answers it.
 - Why seq gaps during an update peak near 8 MHz.
 - Whether the P4's CRC errors at reboots come from a node resetting mid-transfer.
-- The 5 mA drive on a carrier-10, which has not run it.
+- Why the P4 once stopped answering the host while it took a node image, on the carrier-10.
 - What the weaker drive does to edge times and emissions, which needs a scope and a near-field probe.
 - A capture on the carrier-14 with its antennas fitted, for coverage.
 - Why node `6A:E0`'s output fails at a lower clock than its siblings', which needs a scope.
