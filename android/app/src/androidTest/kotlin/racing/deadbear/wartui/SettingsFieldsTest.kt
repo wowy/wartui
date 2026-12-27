@@ -1,7 +1,10 @@
 package racing.deadbear.wartui
 
+import android.content.res.Configuration
 import android.os.Bundle
 import android.os.Parcel
+import android.provider.Settings
+import android.view.WindowInsets
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
@@ -13,6 +16,8 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onAllNodesWithText
@@ -20,8 +25,10 @@ import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.test.withKeyDown
 import androidx.test.platform.app.InstrumentationRegistry
 import de.mannodermaus.junit5.compose.ComposeContext
@@ -29,6 +36,7 @@ import de.mannodermaus.junit5.compose.createAndroidComposeExtension
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.RegisterExtension
 import racing.deadbear.wartui.core.KeyName
@@ -142,7 +150,7 @@ class SettingsFieldsTest {
             assertEquals("", field().editableText())
 
             // A hardware keyboard's undo must not bring the saved key back into the field.
-            field().performKeyInput { withKeyDown(Key.CtrlLeft) { pressKey(Key.Z) } }
+            undo()
 
             waitForIdle()
             assertEquals("", field().editableText())
@@ -160,6 +168,36 @@ class SettingsFieldsTest {
             assertEquals(listOf(KeyName.WDGWARS to KEY), set)
             assertEquals(KEY.length, field().editableText().length)
         }
+
+    @Test
+    fun `key fields lose focus when set is tapped`() =
+        compose.use {
+            showKeys()
+            KeyName.entries.forEach { name ->
+                val field = onAllNodes(hasSetTextAction())[name.ordinal]
+                field.performScrollTo().performTextInput(KEY)
+                field.assertIsFocused()
+
+                onAllNodesWithText(context.getString(R.string.keys_set))[name.ordinal].performScrollTo().performClick()
+
+                field.assertIsNotFocused()
+                runOnIdle { assertEquals(name to KEY, set.last()) }
+            }
+        }
+
+    @Test
+    fun `keyboard goes away when set is tapped`() {
+        assumeTrue(showsKeyboard(), "Android shows no keyboard on screen beside a hardware one")
+        compose.use {
+            showKeys()
+            field().performTextInput(KEY)
+            waitUntil("the keyboard shows", KEYBOARD_MS) { keyboardShown() }
+
+            onAllNodesWithText(context.getString(R.string.keys_set)).onFirst().performScrollTo().performClick()
+
+            waitUntil("the keyboard goes away", KEYBOARD_MS) { !keyboardShown() }
+        }
+    }
 
     @Test
     fun `excluded field clears when recreated between add and the list update`() =
@@ -227,7 +265,7 @@ class SettingsFieldsTest {
             waitForIdle()
             assertEquals("", field().editableText())
 
-            field().performKeyInput { withKeyDown(Key.CtrlLeft) { pressKey(Key.Z) } }
+            undo()
 
             waitForIdle()
             assertEquals("", field().editableText())
@@ -335,11 +373,39 @@ class SettingsFieldsTest {
     /** The page's first field: the excluded SSID's, or the WDGWars key's. */
     private fun ComposeContext.field(): SemanticsNodeInteraction = onAllNodes(hasSetTextAction())[0]
 
+    /**
+     * A hardware keyboard's undo in the page's first field. SET leaves the field unfocused, where it
+     * hears no key, so it is focused first.
+     */
+    private fun ComposeContext.undo() {
+        field().requestFocus().assertIsFocused()
+        field().performKeyInput { withKeyDown(Key.CtrlLeft) { pressKey(Key.Z) } }
+    }
+
+    /** Whether the keyboard on screen is up, by the window's insets. */
+    private fun keyboardShown(): Boolean {
+        var shown = false
+        compose.scenario.onActivity {
+            shown =
+                it.window.decorView.rootWindowInsets
+                    .isVisible(WindowInsets.Type.ime())
+        }
+        return shown
+    }
+
+    /** Whether Android shows its keyboard on screen here: beside a hardware one, only while a setting says so. */
+    private fun showsKeyboard(): Boolean =
+        context.resources.configuration.keyboard == Configuration.KEYBOARD_NOKEYS ||
+            Settings.Secure.getInt(context.contentResolver, "show_ime_with_hard_keyboard", 0) == 1
+
     private fun SemanticsNodeInteraction.editableText(): String = fetchSemanticsNode().config[SemanticsProperties.EditableText].text
 
     private companion object {
         const val SSID = "Example Cafe"
         const val KEY = "not-a-real-key-0000"
         const val MASK = "not••••••000"
+
+        /** The longest the keyboard takes to come or go. A test ends at a minute, so well under it. */
+        const val KEYBOARD_MS = 10_000L
     }
 }
