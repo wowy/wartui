@@ -1961,8 +1961,9 @@ When something holds the request back for a minute, such as another node restart
 the footer reads `N10 deaf on 48; select it and press p to power-cycle it` until the request goes
 out.
 
-Whether this cures a deaf channel on a drive is not measured yet. A node deaf again after it gets no
-second try: the footer reads `N10 still deaf on 48 after recalibrating; select it and press p`. A
+Do not count on this to cure a deaf channel. On the one drive that could judge it, the node stayed
+deaf ([`docs/deaf-calibration-findings.md`](../../docs/deaf-calibration-findings.md#two-drives-on-node-090)).
+A node deaf again after it gets no second try: the footer reads `N10 still deaf on 48 after recalibrating; select it and press p`. A
 run never power-cycles a node itself. `p` holds the node off for a second, and its channels go
 unswept for a few more.
 

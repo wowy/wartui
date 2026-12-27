@@ -5,9 +5,9 @@
 //! 14-node drive, N10 was deaf on 48 and N12 on 64 for the whole run, and 48 lost about 55 of 333
 //! networks. So the engine asks such a node to calibrate its receiver again. That takes about 45 ms
 //! and costs the node none of its share, where a power-cycle costs up to 9 s of the share and two
-//! re-deals. Whether it cures a deaf channel on a drive is not measured
-//! (`docs/deaf-calibration-findings.md`). A node still deaf after it is left to the operator, who
-//! can power-cycle it.
+//! re-deals. The one drive that could judge it showed no cure: N11 stayed deaf on 64 and 52
+//! (`docs/deaf-calibration-findings.md`). The power-cycles judged before it showed none either. A
+//! node still deaf after it is left to the operator, who can power-cycle it.
 //!
 //! **The verdict.** Each node keeps a tally per channel: dwells, frames and the weakest frame's
 //! RSSI. A pair is judged at the first of two tiers it reaches: [`DEAF_MIN_DWELLS`] and
