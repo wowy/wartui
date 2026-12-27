@@ -70,6 +70,9 @@ class AppConfirmationsTest {
 
         /** Invented. */
         private const val WIGLE_NAME = "AIDinventedforthistest"
+
+        /** Fewer frames than the navigation's fade takes, about 700 ms. */
+        private const val FADE_FRAMES = 20
     }
 
     /** Before the activity starts: the extension launches it as the test runs. */
@@ -115,6 +118,29 @@ class AppConfirmationsTest {
     }
 
     @Test
+    fun `api keys page closes clear confirmation when activity is recreated while page fades out`() {
+        setWigleName(WIGLE_NAME)
+        compose.use {
+            openPage(keysRow, keysPage)
+            askClear()
+
+            // Held, the clock stops the fade partway: the page has left, and is still composed.
+            mainClock.autoAdvance = false
+            tapNotification()
+            var frames = 0
+            while (!exists(scanTab) && frames++ < FADE_FRAMES) mainClock.advanceTimeByFrame()
+            onNode(scanTab).assertExists()
+            onNode(keysPage).assertExists()
+            compose.scenario.recreate()
+            mainClock.autoAdvance = true
+
+            waitUntil(DEADLINE_MS) { exists(scanTab) && !exists(keysPage) }
+            openPage(keysRow, keysPage)
+            onNode(clearConfirm).assertDoesNotExist()
+        }
+    }
+
+    @Test
     fun `map page keeps remove confirmation when activity is recreated`() =
         compose.use {
             openPage(mapRow, mapPage)
@@ -143,6 +169,9 @@ class AppConfirmationsTest {
     private val keysPage = text(R.string.keys_line)
     private val mapRow = text(R.string.settings_map) and hasClickAction()
     private val mapPage = text(R.string.map_cache_summary)
+
+    /** The Scan tab, while it is the one shown. */
+    private val scanTab = text(R.string.tab_scan) and isSelected()
 
     private val clearConfirm = hasText(context.getString(R.string.keys_clear_confirm, context.getString(R.string.keys_wigle_name)))
     private val removeConfirm = text(R.string.map_streets_remove_confirm)
@@ -183,6 +212,13 @@ class AppConfirmationsTest {
 
     /** Taps the capture's notification, and waits until the Scan tab is up and [page] is gone. */
     private fun ComposeContext.leaveByNotification(page: SemanticsMatcher) {
+        tapNotification()
+        waitUntil(DEADLINE_MS) { exists(scanTab) && !exists(page) }
+        waitForIdle()
+    }
+
+    /** Taps the capture's notification, which opens the Scan tab. */
+    private fun tapNotification() {
         val tap = Intent(context, MainActivity::class.java).setAction(ACTION_OPEN_SCAN)
         compose.scenario.onActivity {
             val launched = it.intent
@@ -190,8 +226,6 @@ class AppConfirmationsTest {
             // The scenario knows its activity by the intent that launched it, and cannot close it under another.
             it.intent = launched
         }
-        waitUntil(DEADLINE_MS) { exists(text(R.string.tab_scan) and isSelected()) && !exists(page) }
-        waitForIdle()
     }
 
     /** Saves the WiGLE name as [name], or clears it when empty, and returns its mask once the core shows it. */

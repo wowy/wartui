@@ -15,6 +15,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.retain.RetainedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -486,20 +487,6 @@ private fun SettingsRoute(
     )
 }
 
-/**
- * Runs [onLeave] once the page leaves the screen. A rotation disposes the page too, but it stays on
- * screen, so [onLeave] does not run then. It acts on [key]: a new [key] runs the old one's.
- */
-@Composable
-private fun LeaveEffect(
-    key: Any?,
-    onLeave: () -> Unit,
-) {
-    val activity = LocalActivity.current
-    val leaving = { activity?.isChangingConfigurations != true }
-    DisposableEffect(key) { onDispose { if (leaving()) onLeave() } }
-}
-
 @Composable
 private fun MapPageRoute(
     settings: SettingsViewModel,
@@ -510,8 +497,9 @@ private fun MapPageRoute(
     // The saved streets' size is read each time the page opens: a map shown since may have added to it.
     LaunchedEffect(settings) { settings.openedMap() }
     // A confirmation left open goes with the page, so it never greets a later visit. A rotation
-    // leaves the page on screen, so the confirmation stays up through one.
-    LeaveEffect(settings) { settings.cancelRemove() }
+    // that brings the page back keeps it up. One while the page fades out does not bring it back,
+    // so the effect retires and closes it.
+    RetainedEffect(settings) { onRetire { settings.cancelRemove() } }
     MapPage(
         prefs = state.prefs,
         page = state.map,
@@ -550,8 +538,9 @@ private fun KeysRoute(
 ) {
     val state by settings.uiState.collectAsStateWithLifecycle()
     // A confirmation left open goes with the page, so it never greets a later visit. A rotation
-    // leaves the page on screen, so the confirmation stays up through one.
-    LeaveEffect(settings) { settings.cancelClear() }
+    // that brings the page back keeps it up. One while the page fades out does not bring it back,
+    // so the effect retires and closes it.
+    RetainedEffect(settings) { onRetire { settings.cancelClear() } }
     ApiKeysPage(
         keys = state.keys,
         clearConfirm = state.clearConfirm,
