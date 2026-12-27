@@ -486,6 +486,20 @@ private fun SettingsRoute(
     )
 }
 
+/**
+ * Runs [onLeave] once the page leaves the screen. A rotation disposes the page too, but it stays on
+ * screen, so [onLeave] does not run then. It acts on [key]: a new [key] runs the old one's.
+ */
+@Composable
+private fun LeaveEffect(
+    key: Any?,
+    onLeave: () -> Unit,
+) {
+    val activity = LocalActivity.current
+    val leaving = { activity?.isChangingConfigurations != true }
+    DisposableEffect(key) { onDispose { if (leaving()) onLeave() } }
+}
+
 @Composable
 private fun MapPageRoute(
     settings: SettingsViewModel,
@@ -495,8 +509,9 @@ private fun MapPageRoute(
     val state by settings.uiState.collectAsStateWithLifecycle()
     // The saved streets' size is read each time the page opens: a map shown since may have added to it.
     LaunchedEffect(settings) { settings.openedMap() }
-    // A confirmation left open goes with the page, so it never greets a later visit.
-    DisposableEffect(settings) { onDispose { settings.cancelRemove() } }
+    // A confirmation left open goes with the page, so it never greets a later visit. A rotation
+    // leaves the page on screen, so the confirmation stays up through one.
+    LeaveEffect(settings) { settings.cancelRemove() }
     MapPage(
         prefs = state.prefs,
         page = state.map,
@@ -534,8 +549,9 @@ private fun KeysRoute(
     onBack: () -> Unit,
 ) {
     val state by settings.uiState.collectAsStateWithLifecycle()
-    // A confirmation left open goes with the page, so it never greets a later visit.
-    DisposableEffect(settings) { onDispose { settings.cancelClear() } }
+    // A confirmation left open goes with the page, so it never greets a later visit. A rotation
+    // leaves the page on screen, so the confirmation stays up through one.
+    LeaveEffect(settings) { settings.cancelClear() }
     ApiKeysPage(
         keys = state.keys,
         clearConfirm = state.clearConfirm,
