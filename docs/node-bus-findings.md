@@ -1176,10 +1176,14 @@ The method was [the clock sweep's](#clock-sweep-on-the-carrier-14-2026-11-30), w
   and 10 MHz (95%, inferred from the count). Each node ran at least 12,636 clean transfers in it,
   1.1 × 10⁸ bits each way.
 - **Where the weaker drive starts to fail is not known,** since 20 MHz was the fastest clock tried.
-- **The P4's few CRC errors around updates did not follow the drive.** The P4's counts after the
-  20 mA soaks' updates were not read, so six more updates ran at 20 mA, three at 8 MHz and three at
-  20 MHz. They counted two errors, on N13 and N1. The seven at 10 and 5 mA counted two, on N8 and
-  N12. The clock sweeps counted them too, mostly as a node rebooted. These were not timed.
+- **The P4's few CRC errors around updates did not follow the drive.** It counted at least four in
+  nine updates at 20 mA, on N5, N1, N13 and N1 again, and two in seven at 10 and 5 mA, on N8 and
+  N12. Six of the nine at 20 mA were extra updates, three at 8 MHz and three at 20 MHz. The other
+  three followed the 20 mA soaks. Their counts come from the update's own log, which ends before
+  some nodes' last restart, so they could have missed an error.
+- **Those errors came as nodes rebooted, as in the clock sweeps.** Five of the six fell in a report,
+  or a gap between two, in which that node rebooted. N12's is known only to fall after the update
+  log's last report on it, a span that holds its reboot and its power-cycle.
 - **N14's console counted no CRC error** in any soak or update.
 - **All fourteen nodes confirmed in every update** onto the harness image, 17 of them, and none was
   deaf after its reboot.
