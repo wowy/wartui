@@ -233,7 +233,7 @@ reads `Device*`, whichever tab is open. Every row on the Settings tab, `wait for
 device` included, the API keys and the excluded SSIDs take effect at once.
 
 An API key typed but not yet SET survives the phone turning, but not leaving the page or the app
-being closed.
+being closed. SET puts the keyboard away, so the other keys' fields show.
 
 Settings that do not open, such as a `wartui.toml` that does not parse, show in place of the tabs,
 with RESET SETTINGS: Wartui does not run on defaults in their place, since a capture would record
