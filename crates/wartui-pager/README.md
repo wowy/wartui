@@ -399,7 +399,7 @@ saved:
 | `saving here adds an area` | what saving does: adds an area; `replaces the area saved 3 days ago`, the one near here; `5 areas saved; saving here replaces the oldest, saved 12 days ago`; or `not enough space: 280 MB free, saving needs 319 MB`, and A starts nothing |
 
 A starts the download, once the page has read what it takes: until then the hint reads
-`> areas  B back`. It runs whatever the screen, until it ends or the app exits, and the map's bottom
+`B back  > areas`. It runs whatever the screen, until it ends or the app exits, and the map's bottom
 line shows it: `saving territories: 3 of 12`, then `saving for offline: 340 of 2,480`, the
 tiles fetched of those to fetch. Holding A
 on a map opens the page with its progress, and A there cancels it. Once it ends, the page for its
@@ -419,7 +419,7 @@ around another center, or at another radius, offers its own download:
 | `download stopped: not enough space on the Pager` | found too little free space to start |
 
 Once the page shows a download that ended saved or at 50 MB, or the area near here and the
-territories both up to date, its hint reads `A ok  > areas  B back`, and A goes back to the map as B
+territories both up to date, its hint reads `B back  A ok  > areas`, and A goes back to the map as B
 does: a download would fetch nothing new. After any other end, A starts a new one. Holding A on a
 map again opens the page afresh.
 

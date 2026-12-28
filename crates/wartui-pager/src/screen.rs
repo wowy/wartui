@@ -266,7 +266,7 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
                 &format!("power-cycle {label}?"),
                 "Its node goes off for a second, then boots again.",
                 palette::TEXT,
-                "A yes  B no",
+                "B no  A yes",
             );
             above_hint(&mut canvas, notice, 3);
         }
@@ -286,7 +286,7 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
                 "Stop the capture?",
                 "The last batch is written and the capture file closed.",
                 palette::TEXT,
-                "A stop  B cancel",
+                "B cancel  A stop",
             );
         }
         (Screen::Captures { list, cursor }, _) => {
@@ -295,7 +295,7 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
         }
         (Screen::CaptureActions { list, at, cursor }, _) => {
             let title = list.get(*at).map_or_else(|| "Capture".to_owned(), wording::row_date);
-            menu(&mut canvas, &title, &ACTIONS, (*cursor, WIDTH), "A pick  B back");
+            menu(&mut canvas, &title, &ACTIONS, (*cursor, WIDTH), "B back  A pick");
             above_hint(&mut canvas, notice, 1);
         }
         (Screen::ConfirmDelete { list, what, cursor }, _) => {
@@ -481,7 +481,8 @@ impl Canvas<'_> {
         }
     }
 
-    /// A hint along the bottom edge.
+    /// A hint along the bottom edge. Every hint, here or in a box, names the buttons as the Pager
+    /// lays them out: B, then A, then the D-pad. A part for both A and the D-pad goes as A.
     fn hint(&mut self, text: &str) {
         let y = HEIGHT - self.fonts.line(Fonts::SMALL) - 1;
         self.text(MARGIN, y, WIDTH - 2 * MARGIN, text, palette::HINT, Fonts::SMALL);
@@ -1093,7 +1094,7 @@ fn captures(canvas: &mut Canvas<'_>, list: &[CaptureRow], cursor: usize) {
         let at = top + (0..CAPTURES_FIRST).map(height).sum::<i32>();
         canvas.text(x + indent, at, WIDTH, wording::NO_CAPTURES, palette::HINT, Fonts::SMALL);
     }
-    canvas.hint("up/down move  A pick  B home");
+    canvas.hint("B home  A pick  up/down move");
 }
 
 /// A page: its title, then its lines wrapped, from the line `scroll`, and a hint for its stage
@@ -1102,10 +1103,10 @@ fn page_screen(canvas: &mut Canvas<'_>, page: &Page, scroll: usize, working: &st
     page_lines(canvas, page, scroll);
     canvas.hint(match page.stage {
         PageStage::Working => working,
-        PageStage::Confirm => "A upload  B cancel",
+        PageStage::Confirm => "B cancel  A upload",
         PageStage::Sending { left: 0 } => wording::SENDING_HINT,
         PageStage::Sending { .. } => wording::SENDING_STOP_HINT,
-        PageStage::Ended => "A or B back",
+        PageStage::Ended => "B or A back",
     });
 }
 
@@ -1257,7 +1258,7 @@ fn settings(
     canvas.hint(if rows.get(cursor) == Some(&SettingsRow::Licenses) {
         wording::LICENSES_ROW_HINT
     } else {
-        "up/down row  left/right change  A apply  B cancel"
+        "B cancel  A apply  up/down row  left/right change"
     });
 }
 
@@ -1677,7 +1678,7 @@ fn fix_wait(canvas: &mut Canvas<'_>, view: &View, y: i32, bottom: i32) {
     let mut lines: Vec<(&str, Color, u8, i32)> =
         heading.iter().map(|line| (line.as_str(), palette::WARNING, Fonts::BODY, 0)).collect();
     lines.push((&status, palette::TEXT, Fonts::SMALL, 4));
-    lines.push(("A start without a fix  B menu", palette::HINT, Fonts::SMALL, 8));
+    lines.push(("B menu  A start without a fix", palette::HINT, Fonts::SMALL, 8));
     let mut line_y = y + 8;
     for (text, color, size, above) in lines {
         line_y += above;
@@ -1779,7 +1780,7 @@ fn node(canvas: &mut Canvas<'_>, view: &View, index: u8) {
         canvas.text(MARGIN + 4, y, WIDTH - 2 * MARGIN - 4, text, *color, Fonts::BODY);
         y += body;
     }
-    canvas.hint("up/down node  A power-cycle  B back to nodes");
+    canvas.hint("B back to nodes  A power-cycle  up/down node");
 }
 
 /// The receiver: its summary, its fix, its position, where it is read and its rate on the left,
@@ -1894,7 +1895,7 @@ fn faults(canvas: &mut Canvas<'_>, view: &View, scroll: usize) {
             y += 3;
         }
     }
-    canvas.hint("up/down scroll  B back to the menu");
+    canvas.hint("B back to the menu  up/down scroll");
 }
 
 #[cfg(test)]
