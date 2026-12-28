@@ -279,8 +279,8 @@ pub struct PowerCycled {
     pub outcome: PowerOutcome,
 }
 
-/// What came of asking a node to calibrate its receiver again (`engine/deaf.rs`), or an answer from
-/// a node nobody asked.
+/// A node's answer to a request to calibrate its receiver again, the bridge's after a boot or the
+/// run's to a deaf node, or why the run's request got none (`engine/deaf.rs`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Calibration {
     /// Unix milliseconds of the answer, or of when the engine gave up on one.
@@ -675,7 +675,7 @@ pub enum Record {
     DeafPair(DeafPair),
     /// Append the bridge's answer to a power-cycle.
     PowerCycle(PowerCycled),
-    /// Append what came of a request that a node calibrate again.
+    /// Append a node's answer to a request that it calibrate again, or why the run's got none.
     Calibration(Calibration),
     /// Append a sample of the host's own state.
     HostStatus(HostStatus),

@@ -22,6 +22,9 @@ marginally, and the fourth was not judged.
 **Ten nodes can start in the same instant** if the P4 then has them calibrate one at a time: none of
 240 was deaf, on [two 10-node devices](#every-node-at-once-on-two-10-node-devices).
 
+**Fourteen should not.** Three to five of them [browned out](#a-14-node-device-browns-out-at-once) as
+they started, every time, and came up on a second try. Powered 100 ms apart, none did.
+
 ## The bench
 
 - One 14-node device (`9D:6C`) in one room on one day, with throwaway builds of P4 3.1.3 and node
@@ -462,9 +465,60 @@ with this one, and these are the networks the nodes heard on the shared part:
 
 - **The inrush of a board with no power control.** These nodes started at once through the parts
   that switch them today. A board without those needs its supply current measured.
-- **A 14-node device.** Four more nodes start at once there, and none was tried.
+- **A 14-node device.** Four more nodes start at once there. [The next
+  section](#a-14-node-device-browns-out-at-once) tries one.
 - **What else uses the control.** The P4 also switches nodes to tell the board's size at boot, for
   `p`, to restart them after a dip or an update, and to revive one that hangs.
+
+## A 14-node device browns out at once
+
+2026-12-28, `9D:6C` in one room on one supply, for
+[#925](https://github.com/wowy/wartui/issues/925), on P4 3.1.6 and node 0.10.0. The first build
+raised every node port in one write.
+
+### The calibrations keep apart
+
+Each start was heard over USB. Every node that booted calibrated once, and no two answers were less
+than 0.55 s apart:
+
+| Start | Nodes that calibrated |
+| --- | --- |
+| `update-nodes`, which reboots all 14 | 14 of 14 |
+| P4 reset, the nodes left running | 14 of 14, in 7.2 s |
+| Node supply cut for about 10 s, P4 left on | 14 of 14, in 7.2 s |
+| Cold start, both cables out | 14 of 14, in 7.2 s |
+| `power-cycle` of N3, and `p` on N1 during a scan | that node alone |
+
+A scan with Bluetooth ran too: N14 held Bluetooth and reported sightings, and the others reported
+Wi-Fi. **This bench did not judge whether a node was deaf.**
+
+### Some nodes brown out as they start together
+
+A node that browned out reset once, came up about 3 s after its power did, and calibrated with the
+rest. Its heartbeats name the reset cause.
+
+| Nodes powered | Restarts | With a brownout | Nodes that browned out |
+| --- | --- | --- | --- |
+| All 14 in one write | 10 | 10 | 3 to 5 each time: N5, N7 and N12 always, N14 in 8 |
+| A bus of 7, then the other, 100 ms later | 2 | 2 | 3 and 4 |
+| The same, 250 ms later | 2 | 2 | 3 each |
+| The same, 500 ms later | 2 | 1 | 1 |
+| One at a time, 20 ms apart | 4 | 0 | none |
+| One at a time, 35 ms apart | 4 | 0 | none |
+| One at a time, 50 ms apart | 10 | 0 | none |
+| One at a time, 100 ms apart | 20 | 0 | none |
+| Each alone, by `power-cycle` | 14 | 0 | none |
+
+- **With every port raised in one write, a cold start and the supply's return did it too**, to three
+  nodes and to four.
+- **Seven at once is already too many**, so splitting the nodes by bus does not help.
+- **The P4 powers them 100 ms apart**, five times the shortest gap tried, on 10-node devices too.
+  That adds 1.3 s to a start of 14. The nodes' radios still start close together, so the P4 has each
+  calibrate again.
+- **The shipped build is 10 of those 20 restarts**, and a cold start on it had no brownout either. On
+  it `update-nodes`, a P4 reset, that cold start, a power-cycle of N7 and a scan with Bluetooth
+  calibrated or reported as in the first table.
+- **Another supply was not tried**, nor a cold one.
 
 ## Not measured
 

@@ -10,6 +10,7 @@ mod bonds;
 mod bus;
 mod bus_window;
 mod cache;
+mod calibrate;
 mod capabilities;
 mod carrier;
 mod channel_set;

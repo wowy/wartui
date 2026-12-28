@@ -89,8 +89,8 @@ pub struct NodeState {
     /// verdict in this life (`deaf.rs`). Cleared by a restart, by a power-cycle's `Done` and by a
     /// calibration.
     pub deaf: DeafTally,
-    /// Where it stands on the one calibration a run asks of a deaf node. A restart takes back only
-    /// a request not yet sent.
+    /// Where it stands on the one calibration a run asks of a deaf node. A restart, or a
+    /// calibration the bridge asked for, takes back only a request not yet sent.
     pub deaf_try: DeafTry,
     /// The channels it was deaf on when the engine asked it to calibrate, in scan-table order.
     /// Empty before the first verdict.

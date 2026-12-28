@@ -1,36 +1,27 @@
-//! Calibrates the receiver again: once per boot, and when the host asks.
+//! Calibrates the receiver again when the P4 or the host asks.
 //!
 //! **Why.** The PHY library calibrates the receiver as the radio starts, and a neighbor that starts
 //! at the same time can spoil it. The receiver's DC-offset table is then wrong for the whole boot,
 //! and the node misses weak frames on most channels while it still hears strong ones. Nothing the
 //! node can read says so. Calibrating again cures almost every such node and harms no healthy one
-//! (`docs/deaf-calibration-findings.md`), so every node does it.
+//! (`docs/deaf-calibration-findings.md`).
+//!
+//! **Why the node never does it by itself.** A neighbor calibrating at the same moment spoils this
+//! calibration as it does the first, and the nodes start within a second or two of each other, so a
+//! delay from its own boot would not keep them apart. Only the P4 can keep them apart. It asks each
+//! node once after every boot, one node at a time, with a
+//! [`Recalibrate`](wartui_proto::bus::Recalibrate) (`wartui_proto::calibrate`).
 //!
 //! **Once per boot is usually enough**, because a good table usually lasts: a node that starts
 //! healthy stays so as it warms. One node has been seen to go deaf on one channel mid-run, with no
 //! restart and the cause unknown: on 2026-12-26, N10 heard weak frames on 48 for 2.4 minutes, then
-//! none for the rest of the run (#888). So the boot's calibration is one try, and the host judges
-//! each channel from what the node hears.
+//! none for the rest of the run (#888). So the host judges each channel from what the node hears,
+//! and asks a node it finds deaf once more (`engine/deaf.rs`).
 //!
-//! **The host asks for one more** of a node it finds deaf, with a
-//! [`Recalibrate`](wartui_proto::bus::Recalibrate). `main.rs` runs it where the boot's runs, answers
-//! with the result, and leaves the boot's try alone. A request that arrives before the boot's waits
-//! for it and takes its result. One that arrives with the radio off, or during an update, is refused
-//! at once. Keeping requests to different nodes apart is the host's job (`engine/deaf.rs`).
-//!
-//! **Why [`DELAY`] after boot, and not all together.** A neighbor calibrating at the same moment
-//! spoils this calibration as it does the first. The P4 powers the nodes 500 ms apart, so the same
-//! delay after each one's own boot keeps them 500 ms apart, with nothing on the bus to arrange it.
-//! `main.rs` runs it between dwells or Bluetooth scans, with promiscuous mode off, and cuts an idle
-//! node's wait short so that it is on time. A scan is as long as the gap between nodes, so the
-//! Bluetooth node starts none that might not be over by then. A sweeping node is late by up to a
-//! dwell. Nodes that lose power together also calibrate together, so the P4 still restarts those in
-//! turn (`docs/node-bus.md`).
-//!
-//! **An update running at that time uses up the try.** A cancelled or silent update ends every
-//! node's session at once, so nodes that waited for the end would calibrate together. The host can
-//! still ask one that is deaf. A session that ends sooner changes nothing, and a finished update
-//! restarts the node, which calibrates after that boot.
+//! `main.rs` runs a request at once, between dwells or Bluetooth scans, with promiscuous mode off,
+//! and answers with the result. One that arrives with the radio off, or during an update, is
+//! refused at once and never kept: every node's update can end at the same moment, and nodes that
+//! had waited for it would calibrate together. Whoever asked asks again.
 //!
 //! **How the library is made to do it.** `esp-phy` offers no way to ask, and the library ignores a
 //! second full calibration. But ESP-IDF calls `phy_param_track_tot` once a second to follow the
@@ -53,15 +44,6 @@
 //! other version. Check each of them in the new `libphy.a` before changing the version there.
 
 use core::sync::atomic::{AtomicBool, Ordering};
-
-use esp_hal::time::Duration;
-
-/// How long after boot the receiver is calibrated again.
-///
-/// The P4 powers one node, waits for it to answer, then powers the rest 500 ms apart, so the last
-/// of 14 has booted by about 8.5 s after the first. Any sooner, and the first nodes would calibrate
-/// while the last ones start.
-pub const DELAY: Duration = Duration::from_secs(10);
 
 /// How far the temperature must be from the last calibration's before the library calibrates again,
 /// in its own units, roughly °C.

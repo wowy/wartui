@@ -490,9 +490,8 @@ pub enum HostToBridge {
         file: u32,
     },
     /// Switch every node off, then power them again one after another, answered by
-    /// [`BridgeToHost::NodesRestarted`] once the last is powered. Nodes that start together can
-    /// stay deaf on some channels until they restart, so a host asks after an update, which
-    /// reboots them together.
+    /// [`BridgeToHost::NodesRestarted`] once all are powered. The bridge then has them calibrate
+    /// their receivers one at a time, as after any boot of a node ([`crate::calibrate`]).
     RestartNodes,
 }
 
@@ -662,9 +661,9 @@ pub enum BridgeToHost {
         outcome: SdFileOutcome,
     },
     /// The answer to [`HostToBridge::RestartNodes`]. A request that arrives while the nodes are
-    /// already being restarted in turn joins that restart, which answers once. After
+    /// already being restarted joins that restart, which answers once. After
     /// [`PowerOutcome::Failed`] on a carrier whose node power the bridge controls, it tries again
-    /// by itself until the nodes switch off, and answers no more. A priority frame.
+    /// by itself until the restart is done, and answers no more. A priority frame.
     NodesRestarted {
         /// How it went: never [`PowerOutcome::NotDriven`], since it names no slot.
         outcome: PowerOutcome,

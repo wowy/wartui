@@ -1,9 +1,8 @@
 //! The update's wording: the offer, the steps and each node's line while it runs, and the outcome.
 //!
-//! **Every `match` names each variant, with no wildcard arm**, so a new `nodes::Progress`,
-//! `Failed`, `CutShort`, `Action`, `RestartFailure`, `release::ReleaseError`, `ota::Phase`,
-//! `ota::Outcome`, `ota::Failure`, `image::ImageError` or `UpdateState` fails to compile here until
-//! it is worded.
+//! **Every `match` names each variant, with no wildcard arm**, so a new `nodes::Failed`,
+//! `CutShort`, `Action`, `release::ReleaseError`, `ota::Phase`, `ota::Outcome`, `ota::Failure`,
+//! `image::ImageError` or `UpdateState` fails to compile here until it is worded.
 //!
 //! **An operator reads "device" and "firmware"**, never the board's parts, and no release URL or
 //! error text: a failed fetch says what failed, not where it went or what the client said, and a
@@ -13,15 +12,14 @@
 //! computer for a device whose update left it needing one. That line names the command with no
 //! backticks: it is the computer's, which a phone does not run (`reasons::desktop_words_in`).
 
-use wartui_app::ops::RESTART_NODES_TIMEOUT;
 use wartui_app::update::bridge;
 use wartui_app::update::image::{ImageError, ImageOf};
-use wartui_app::update::nodes::{Action, CutShort, Failed, Progress, RestartFailure, SelectError};
+use wartui_app::update::nodes::{Action, CutShort, Failed, SelectError};
 use wartui_app::update::release::ReleaseError;
 use wartui_bridge::RECOVERY_ADDRESS;
 use wartui_core::ota::{self, Failure, Phase};
 use wartui_proto::bus::{UpdateState, Version};
-use wartui_proto::link::{BRIDGE_VERSION, PowerOutcome};
+use wartui_proto::link::BRIDGE_VERSION;
 use wartui_proto::radio_link::update;
 
 use crate::update::DownloadError;
@@ -80,9 +78,6 @@ pub const DEVICE: &str = "device";
 
 /// The step while the nodes' heartbeats are gathered.
 pub const LISTENING: &str = "listening for the nodes";
-
-/// The step while the nodes restart in turn.
-pub const RESTARTING: &str = "restarting the nodes one after another";
 
 /// The outcome when a stop came before anything was sent.
 pub const STOPPED_NOTHING_SENT: &str = "update stopped: nothing was sent";
@@ -437,47 +432,6 @@ pub const fn select(error: SelectError, device_ran: bool) -> &'static str {
     }
 }
 
-/// The warning a run's restart of the nodes leaves, or `None` for the rest of its progress.
-#[must_use]
-pub fn restart(progress: &Progress) -> Option<String> {
-    let warning = |why: &str| {
-        format!(
-            "the nodes were not restarted one after another: {why}. They may miss networks until \
-             the device is switched off and on"
-        )
-    };
-    match progress {
-        Progress::RestartFailed(failure) => Some(warning(&restart_failure(failure))),
-        Progress::RestartSkipped { bridge } => {
-            Some(warning(&format!("the device firmware {bridge} cannot do it")))
-        }
-        Progress::ScanNotStopped
-        | Progress::Fleet { .. }
-        | Progress::Cached { .. }
-        | Progress::Node { .. }
-        | Progress::FleetEnded { .. }
-        | Progress::Restarting
-        | Progress::Restarted => None,
-    }
-}
-
-/// Why the nodes were not seen to restart one after another.
-#[must_use]
-pub fn restart_failure(failure: &RestartFailure) -> String {
-    match failure {
-        RestartFailure::Refused(outcome) => match outcome {
-            PowerOutcome::Done => "the device said it did, and then that it did not".to_owned(),
-            PowerOutcome::NoCarrier => "the device has no node slots".to_owned(),
-            PowerOutcome::NotDriven => "the device does not switch its nodes' power".to_owned(),
-            PowerOutcome::Failed => "the device could not switch its nodes".to_owned(),
-        },
-        RestartFailure::NoAnswer => {
-            format!("the device did not answer within {} s", RESTART_NODES_TIMEOUT.as_secs())
-        }
-        RestartFailure::Link { detail } => detail.clone(),
-    }
-}
-
 /// Why the download failed.
 #[must_use]
 pub fn download(error: &DownloadError) -> String {
@@ -539,7 +493,6 @@ pub const fn image(error: &ImageError) -> &'static str {
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
-    use std::time::Duration;
 
     use wartui_app::settings::Link;
     use wartui_app::update::bridge::{Failed as DeviceFailed, Line, Progress as DeviceProgress};
@@ -723,7 +676,6 @@ mod tests {
             CLOSED_NO_NODE,
             PINNING,
             LISTENING,
-            RESTARTING,
             STOPPED_NOTHING_SENT,
             CLOSED_NOTHING_SENT,
             NOT_REOPENED,
@@ -806,29 +758,6 @@ mod tests {
             every_device_progress().iter().filter_map(device_progress).map(|(text, _)| text),
         );
         texts.extend(every_device_failure().iter().map(device_failed));
-        let failures = [
-            RestartFailure::Refused(PowerOutcome::Done),
-            RestartFailure::Refused(PowerOutcome::NoCarrier),
-            RestartFailure::Refused(PowerOutcome::NotDriven),
-            RestartFailure::Refused(PowerOutcome::Failed),
-            RestartFailure::NoAnswer,
-            RestartFailure::Link { detail: "the link is down".to_owned() },
-        ];
-        let mut progress = vec![
-            Progress::ScanNotStopped,
-            Progress::Fleet { board: Some(Board::Esp32c5), nodes: Vec::new(), image_bytes: None },
-            Progress::Cached { took: Duration::from_secs(1) },
-            Progress::Node {
-                node: core().mac,
-                progress: ota::Progress { phase: Phase::Begin, acked: 0, total: 1 },
-            },
-            Progress::FleetEnded { outcomes: Vec::new() },
-            Progress::Restarting,
-            Progress::Restarted,
-            Progress::RestartSkipped { bridge: Version::new(3, 0, 7) },
-        ];
-        progress.extend(failures.into_iter().map(Progress::RestartFailed));
-        texts.extend(progress.iter().filter_map(restart));
         for error in every_release_error() {
             texts.push(release(&error));
             texts.push(download(&DownloadError::Release(error)));

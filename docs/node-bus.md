@@ -76,11 +76,12 @@ image cache need:
 | --- | --- | --- |
 | Reads | `Heartbeat`, which it also forwards | [`firmware/p4-bridge/src/fleet.rs`](../firmware/p4-bridge/src/fleet.rs) |
 | Writes | `Assign` and `Stop`: the planner decides what every node scans | [`crates/wartui-proto/src/fleet.rs`](../crates/wartui-proto/src/fleet.rs) |
+| Writes, and reads the answer | `Recalibrate` and `Recalibrated`: each node calibrates its receiver after every boot, one at a time | [`crates/wartui-proto/src/calibrate.rs`](../crates/wartui-proto/src/calibrate.rs) |
 | Writes | `UpdateChunk`, built from the node image it caches for `wartui update-nodes` | [`firmware/p4-bridge/src/cache.rs`](../firmware/p4-bridge/src/cache.rs) |
 
 The host sends only the update conversation's records and `Recalibrate`. A change to `Heartbeat`,
-`Assign` or `Stop` costs a P4 reflash as well as a node update; `UpdateChunk`'s layout is in the
-frozen core.
+`Assign`, `Stop`, `Recalibrate` or `Recalibrated` costs a P4 reflash as well as a node update;
+`UpdateChunk`'s layout is in the frozen core.
 
 | Up, node → P4 | Message | Body bytes | Down, P4 → node | Message | Body bytes |
 | --- | --- | --- | --- | --- | --- |
@@ -103,9 +104,9 @@ host when the P4 next clocks, so the node drops the counts either way rather tha
 twice, and waits 30 s before the next try. Its layout is in
 [`bus/listen.rs`](../crates/wartui-proto/src/bus/listen.rs).
 
-`Recalibrate` asks a node to calibrate its receiver again, which a run does once for a node it finds
-deaf on a channel. The node does it between dwells or Bluetooth scans, and answers `Recalibrated`:
-its MAC, a result byte and the milliseconds it took.
+`Recalibrate` asks a node to calibrate its receiver again. The P4 asks once after every boot of a
+node, and a run once more for a node it finds deaf on a channel. The node does it between dwells or
+Bluetooth scans, and answers `Recalibrated`: its MAC, a result byte and the milliseconds it took.
 
 | Result | Means |
 | --- | --- |
@@ -114,11 +115,19 @@ its MAC, a result byte and the milliseconds it took.
 | 3 | The radio is off. |
 | 4 | An update was running. |
 
-The time is 0 unless a calibration was attempted. A request that comes before the node's own
-calibration, 10 s after its boot, waits for it and is answered with its result. The host sends one
-request at a time, and none within 12 s of a node's join or restart, since calibrations at the same
-moment spoil each other. The layout is in
-[`bus/recalibrate.rs`](../crates/wartui-proto/src/bus/recalibrate.rs).
+The time is 0 unless a calibration was attempted. A node never calibrates again by itself:
+calibrations at the same moment spoil each other, and only the P4 can keep them apart. The layout is
+in [`bus/recalibrate.rs`](../crates/wartui-proto/src/bus/recalibrate.rs).
+
+The P4 keeps the calibrations apart, with or without a host:
+
+- **It waits until 3 s after the last node booted.** Boots less than 3 s apart hold it back for at
+  most 10 s from the first of them, so a node that keeps restarting does not stop the rest.
+- **It asks one node at a time**, and leaves 500 ms after each answer, the host's requests included.
+- **A node that does not calibrate is asked again** 2 s later, five times in all. One being updated
+  is asked until its update ends.
+- **It asks only a node of this build's major and minor with its radio on.** A node off the bus is
+  asked when it returns.
 
 A heartbeat is never resent. Every other record waits for the peer to acknowledge the transfer that
 carried it, and is resent until it is, up to three tries. A node sends one transfer of records at a
@@ -144,50 +153,52 @@ Driving a port high powers its node:
 - **The P4 reads the carrier from the expander at boot.** Each node enable is pulled down on the
   board, so with every port an input, a wired socket's port reads low and a spare one high. No
   answer at 0x20 is no carrier: the P4 reports an error and drives no slot.
-- **A cold boot powers one node, waits for it to answer, then powers the rest, one every 500 ms**,
-  in slot order A1, B1, A2, B2. The P4 makes every port an input, which turns every node off,
-  writes the outputs low, makes only the node ports outputs, then raises them in turn. At power-up
-  every port is an input, so every node starts off. The P4 may boot before the node supply, and
-  nodes raised into a dead one would start together as it comes, so a slot that does not answer
-  within 5 s is switched off again and the next one tried. An empty socket costs those 5 s.
+- **A cold boot powers every node, one after another.** The P4 makes every port an input, which turns
+  every node off, writes the outputs low, makes only the node ports outputs, then raises them in slot
+  order, one a write and 100 ms apart. At power-up every port is an input, so every node starts off.
+- **The ports never rise together**, because several nodes that start in the same instant brown out
+  and reset, on a steady supply too ([the bench](deaf-calibration-findings.md)).
 - **A P4 reset leaves running nodes running.** The expander keeps its registers through one, and the
-  P4 finds its own node ports set as outputs. It powers only a node whose output is low, one every
-  500 ms. With every one low, it does as at a cold boot.
+  P4 finds its own node ports set as outputs. It powers only the nodes whose output is low, one
+  after another too.
 - **Inputs that match no carrier are a broken board.** The P4 reports an error, powers nothing, and
   drives no slot.
 - **A power-cycle holds one node off for 1 s**, then powers it again. The host asks for it with `p`
   in the fleet view or `wartui power-cycle`. A node with its own USB plugged in stays powered.
-- **Nodes that start together can stay deaf on some channels.** Each calibrates its receiver again
-  10 s after its boot, but these do it together too, which often fails to cure them. So the P4
-  restarts every node in turn when they may have started together. It writes every node port low and
-  holds them for 2 s, so that a running node loses power and its slot reads as absent. Then it
-  powers them as at a cold boot, trying first the slots that were present. It does this in three
-  cases:
+- **Nodes that start 100 ms apart can still come up deaf on some channels**, because their first
+  calibrations spoil each other. So the P4 has each calibrate again, one at a time
+  ([Messages](#messages)).
+- **The P4 restarts every node** in three cases. It writes every node port low and
+  holds them for 2 s, so that a running node loses power and its slot reads as absent. Then it raises
+  them 100 ms apart, as at a cold boot, so every node starts from a clean power-on:
   - **Two or more present nodes dropping at once, and none left, read as a lost node supply**,
     unless the host was power-cycling them. The P4 cannot sense the carrier's node supply and stays
-    up on its own USB-C, with every node port high, so a returning supply starts every node at once.
+    up on its own USB-C, with every node port high.
     The reboot that ends an update can drop every node too. So during an update, and until 65 s
-    after its last record, the P4 first gives any node 5 s to come back, and restarts them only
-    when none does.
+    after its last record, the P4 leaves the ports alone and gives any node 5 s to come back. When
+    none does, the supply is out.
   - **Two nodes that restart from lost power within 10 s read as a dip in the node supply.** A dip
     too short for the bus to count every node absent shows only in heartbeats: a counter lower than
     the last, and a reset cause of `power_on` or `brownout`. A restart of the P4's own making, a
-    power-cycle included, does not count. The P4 answers at most one dip a minute, so a weak
-    supply cannot keep the fleet down. It answers one that comes sooner once the minute is over,
-    unless every node restarts in turn for another reason first. A dip during a node's update
-    waits too, until 65 s after the last update record the P4 queued, so that no node loses power
-    as it writes its flash or first boots the new image.
-  - **The host asks**, as `wartui update-nodes` does once the nodes have rebooted into a new image.
+    power-cycle included, does not count. The P4 answers at most one dip a minute, so a weak supply
+    cannot keep the fleet down. It answers one that comes sooner once the minute is over, unless
+    every node restarts for another reason first, or the supply is taken as out. A dip during a
+    node's update waits too, until 65 s after the last update record the P4 queued, so that no node
+    loses power as it writes its flash or first boots the new image.
+  - **The host asks**, with `RestartNodes`.
 - **A restart the expander does not take stays owed.** When the P4 cannot write the node ports low,
   it tries again every 2 s until it can, and leaves the ports as they are meanwhile. It logs and
   counts the reason once, and a host that asked is answered `Failed` at the first try. Power-cycles
   are served between tries, and a new loss, dip or request is tried at once.
-- **Three slots in a row that do not answer read as a lost node supply too**, about 15 s after a cold
-  boot or a restart. The P4 goes on trying one slot at a time, round and round, so with no node
-  seated a node seated later is powered when its slot's turn comes.
-- **A power-cycle request is served at once, also while the P4 waits for a slot to answer.** It ends
-  the wait, and the P4 powers the rest, one every 500 ms. It then gives any node 5 s to answer,
-  starting again after each request. Without one, it restarts every node as above.
+- **Raising each port is tried until the expander takes it**, before the next, since a failed write
+  leaves its node and those after it off. A host waiting for a restart or a power-cycle is answered
+  `Failed` meanwhile, once.
+- **No node present 5 s after a power-up reads as a lost node supply too.** The P4 logs and counts
+  it once and leaves every port high. The nodes start together when the supply returns, so some may
+  brown out once and start again, and the first to appear marks it back. This needs the P4 powered
+  over DATA meanwhile: when both supplies go, the P4 boots and powers the nodes in turn. With no
+  node seated the P4 waits, and a node seated later has power at once.
+- **A power-cycle or restart request is served at once, also during that wait**, which then goes on.
 - **A node powered over its own USB keeps the P4 from seeing a lost node supply**, since it stays
   present. The other nodes start together when the supply returns, which reads as a dip. Unplug it,
   or power the carrier first.

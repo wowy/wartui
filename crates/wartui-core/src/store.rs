@@ -43,7 +43,8 @@
 //!
 //! A node judged deaf on a channel is a `deaf_pair` row naming the tier that judged it, and what
 //! came of asking it to calibrate again a `calibration` row (`engine/deaf.rs`). A review then tells
-//! a verdict on a few frames from one on many, and whether the node was deaf again after. Whether
+//! a verdict on a few frames from one on many, and whether the node was deaf again after. Every
+//! node's answer to the bridge after a boot is a `calibration` row too. Whether
 //! the run asks at all is `capture.recover_deaf`, written once at [`Store::create`]. Every bridge
 //! answer to a power-cycle is a `power_cycle` row, which tells a restart the operator asked for
 //! from a supply event.

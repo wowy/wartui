@@ -399,7 +399,8 @@ CREATE TABLE IF NOT EXISTS listen (
 -- dwells and 5 frames, short of 50). `action` is `calibrate` when the engine asked the node to
 -- calibrate its receiver again, in that moment or once the request was clear of other nodes'
 -- calibrations, and `none` when it asked for nothing: the node's one try of the run was used, the
--- run kept deaf nodes (`capture.recover_deaf`), or the scan or the link was not there. A
+-- run kept deaf nodes (`capture.recover_deaf`), or the scan or the link was not there. A request
+-- not yet sent is dropped when the node calibrates for the bridge first, or restarts. A
 -- `calibration` row says what came of it. A calibration ends a life's counts as a restart does.
 CREATE TABLE IF NOT EXISTS deaf_pair (
   id INTEGER PRIMARY KEY,
@@ -424,8 +425,9 @@ CREATE TABLE IF NOT EXISTS power_cycle (
   outcome TEXT NOT NULL
 );
 
--- One row per request that a node calibrate its receiver again, as it was settled, and one per
--- answer nobody was waiting for: a late one, or a resend. `outcome` is the node's own answer,
+-- One row per answer from a node asked to calibrate its receiver again, by the bridge after a boot
+-- or by the run when it was deaf, and one per request of the run's that got none. The run's answer
+-- follows a `deaf_pair` row of its slot whose `action` is `calibrate`. `outcome` is the answer,
 -- `calibrated`, `not_calibrated` (its receiver did not calibrate), `radio_off` or `updating` (it
 -- was taking an update), or why none came: `undelivered`, `no_answer` within 5 s, `link_lost` or
 -- `restarted`. `took_ms` is how long the calibration took, NULL unless the node attempted one.

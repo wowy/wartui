@@ -228,7 +228,7 @@ pub enum UpMsg<'a> {
     Panic(PanicMsg<'a>),
     /// What the node's radio received on each channel since its last heartbeat.
     Listen(ListenMsg<'a>),
-    /// What came of the host's request to calibrate the receiver again.
+    /// What came of a request to calibrate the receiver again.
     Recalibrated(Recalibrated),
 }
 

@@ -71,8 +71,9 @@
 //! - **No record goes to a node that does not speak this build's version**: its layouts are not
 //!   this build's, so it is never a member and never sent a Stop either. Nor does one go to a node
 //!   whose radio is off: it has dropped its assignment itself and takes no other.
-//! - **Send ids are [`BRIDGE_ID`] or'd with a 15-bit counter**, so they never collide with the
-//!   host's, which stay below it.
+//! - **Send ids run from [`BRIDGE_ID`] up to [`CALIBRATE_ID`]**, then start again, so they never
+//!   collide with the host's below them, nor with the calibration sequence's above
+//!   ([`crate::calibrate`]).
 
 use serde::{Deserialize, Serialize};
 
@@ -89,11 +90,12 @@ pub const HEARTBEAT_TIMEOUT_MS: u64 = 20_000;
 /// in the whole departure.
 pub const REGROUP_MS: u64 = 500;
 
-/// The high bit every id the core sends under carries. The host's ids stay below it.
+/// The high bit every id the P4 itself sends under carries. The host's ids stay below it.
 pub const BRIDGE_ID: u16 = 0x8000;
 
-/// The low bits of a send id.
-const ID_MASK: u16 = BRIDGE_ID - 1;
+/// The lowest id the P4's calibration sequence sends under ([`crate::calibrate`]). It has every id
+/// from here to `u16::MAX`, and the planner those from [`BRIDGE_ID`] to just below.
+pub const CALIBRATE_ID: u16 = 0xFF00;
 
 /// What the fleet is asked to scan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -257,7 +259,7 @@ pub struct Fleet<D = PlanSettings> {
     unreachable: ChannelSet,
     /// The epoch counter, narrowed by [`wire_epoch`].
     last_epoch: u64,
-    /// The low bits of the next send id.
+    /// The next send id, from [`BRIDGE_ID`] and below [`CALIBRATE_ID`].
     next_id: u16,
     /// Something a [`Report`] carries changed since [`Fleet::take_report`].
     changed: bool,
@@ -290,7 +292,7 @@ impl<D: Dealer + PartialEq> Fleet<D> {
             withdrawn: false,
             unreachable: ChannelSet::empty(),
             last_epoch: 0,
-            next_id: 0,
+            next_id: BRIDGE_ID,
             changed: false,
             dealer,
         }
@@ -483,8 +485,8 @@ impl<D: Dealer + PartialEq> Fleet<D> {
                 None if entry.held == 0 && entry.in_flight.is_none() => continue,
                 None => SlotMsg::Stop,
             };
-            let id = BRIDGE_ID | self.next_id;
-            self.next_id = self.next_id.wrapping_add(1) & ID_MASK;
+            let id = self.next_id;
+            self.next_id = if id + 1 < CALIBRATE_ID { id + 1 } else { BRIDGE_ID };
             let entry = &mut self.entries[index];
             entry.in_flight = Some(id);
             #[allow(clippy::cast_possible_truncation)]

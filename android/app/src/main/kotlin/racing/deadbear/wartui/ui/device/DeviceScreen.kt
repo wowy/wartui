@@ -419,7 +419,6 @@ private fun OutcomeBox(
                 outcome.device?.let { StatusLine(it, maxLines = Int.MAX_VALUE) }
                 StatusLine(outcome.line, maxLines = Int.MAX_VALUE)
                 outcome.failed.forEach { StatusLine(it, maxLines = Int.MAX_VALUE) }
-                outcome.warnings.forEach { StatusLine(it, maxLines = Int.MAX_VALUE) }
             }
             BlockButton(text = stringResource(R.string.device_update_dismiss), onClick = onDismiss)
         }
@@ -1348,14 +1347,10 @@ private fun DeviceUpdateStopLockedPreview() {
 @Preview(widthDp = 411, heightDp = 860)
 @Composable
 private fun DeviceUpdateOutcomeFailedPreview() {
-    val restart =
-        "the nodes were not restarted one after another: the device did not answer within 30 s. " +
-            "They may miss networks until the device is switched off and on"
     val outcome =
         UpdateOutcome(
             line = line("1 of 13 nodes failed to update", CoreTone.FAULT),
             failed = listOf(line("N9  failed: no answer", CoreTone.FAULT)),
-            warnings = listOf(line(restart, CoreTone.WARNING)),
             device = line("device 0.7.0, confirmed", CoreTone.OK),
         )
     // N9 is still behind, so UPDATE offers it again.

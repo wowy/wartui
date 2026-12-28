@@ -1,9 +1,10 @@
-//! The host's request that a node calibrate its receiver again, and the node's answer.
+//! The request that a node calibrate its receiver again, and the node's answer.
 //!
-//! A node calibrates again by itself once per boot (`firmware/node/src/calibrate.rs`). A node can
-//! still be deaf to weak frames on a channel, which only the host can tell, from what the node
-//! hears over a drive. So the host asks, and spaces its requests: nodes that calibrate at the same
-//! moment spoil each other's.
+//! Nodes that calibrate at the same moment spoil each other's, so a node never does it by itself
+//! (`firmware/node/src/calibrate.rs`). The P4 asks each node once after every boot, one node at a
+//! time ([`crate::calibrate`]). A node can still be deaf to weak frames on a channel, which only the
+//! host can tell, from what the node hears over a drive. So the host asks too, and spaces its
+//! requests, and the P4 keeps its own clear of them.
 //!
 //! [`Recalibrate`] has no body. [`Recalibrated`] is nine bytes, little-endian:
 //!
@@ -28,7 +29,7 @@ pub const RECALIBRATE_LEN: usize = 0;
 /// Length of a [`Recalibrated`]'s body.
 pub const RECALIBRATED_LEN: usize = 9;
 
-/// P4 → node: calibrate the receiver again. The host writes it; the P4 passes it on unread.
+/// P4 → node: calibrate the receiver again. The P4 and the host both write it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Recalibrate;
 

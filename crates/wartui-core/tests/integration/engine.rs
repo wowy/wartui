@@ -6678,8 +6678,8 @@ fn place(feed: &FixFeed, north_m: f64) {
 
 /// A capture's engine under `config`, on a bridge that says `hello`, its scan running and its
 /// device placed by `position` twice, 5 s before the test's clock starts and at 1 s, with [`NODE`]
-/// heartbeating. Two, since a move is judged from no fewer. The node joined 15 s before the clock
-/// starts, so its own calibration holds back no request.
+/// heartbeating. Two, since a move is judged from no fewer. The node joined [`BOOT_QUIET`] before
+/// the clock starts, so the bridge's calibration of it holds back no request.
 fn scanning_at(
     position: PositionChain,
     hello: Event,
@@ -6688,13 +6688,15 @@ fn scanning_at(
 ) -> FleetEngine {
     let start = clock.at(0);
     let before = |secs: u64| Now {
-        mono: start.mono.checked_sub(Duration::from_secs(secs)).expect("up 15 s"),
+        mono: start.mono.checked_sub(Duration::from_secs(secs)).expect("up a while"),
         unix_ms: start.unix_ms - i64::try_from(secs * 1_000).expect("a few seconds"),
     };
-    let mut engine = FleetEngine::new(EngineConfig { position, ..config }, before(15));
-    engine.handle(hello, before(15));
-    engine.handle(scan_status(ScanMode::Stopped), before(15));
-    engine.handle(heartbeat(NODE, 1), before(15));
+    let joined = before(BOOT_QUIET.as_secs());
+    let mut engine = FleetEngine::new(EngineConfig { position, ..config }, joined);
+    engine.handle(hello, joined);
+    engine.handle(scan_status(ScanMode::Stopped), joined);
+    engine.handle(heartbeat(NODE, 1), joined);
+    engine.handle(heartbeat(NODE, 1), before(5));
     engine.handle(Event::Tick, before(5));
     engine.handle(heartbeat(NODE, 1), clock.at(1));
     engine.handle(Event::Tick, clock.at(1));
@@ -7631,6 +7633,48 @@ fn engine_records_answer_when_nobody_asked() {
 }
 
 #[test]
+fn engine_gives_node_its_try_back_when_it_calibrates_before_the_request() {
+    // The bridge asks after a boot, whatever this run is owed.
+    let clock = Clock::new();
+    let mut engine = owing(&clock);
+
+    let answer = engine.handle(recalibrated(NODE, Recalibration::Calibrated), clock.at(6));
+    assert_eq!(calibrations(&answer).len(), 1);
+    let node = node_at(&engine, NODE);
+    assert_eq!((node.deaf_try, node.deaf_tried_on.as_slice()), (DeafTry::None, &[][..]));
+    assert!(node.deaf_channels().is_empty());
+
+    engine.handle(heartbeat(NODE, 41), clock.at(CLEAR_AT - 1));
+    let idle = engine.handle(Event::Tick, clock.at(CLEAR_AT));
+    assert!(asks(&idle).is_empty(), "it is not judged deaf");
+
+    // Deaf again later, it is asked, and once.
+    let deaf = engine.handle(deaf_on(NODE, 36), clock.at(CLEAR_AT + 1));
+    assert_eq!(asks(&deaf), [slot_of(NODE)]);
+    assert_eq!(node_at(&engine, NODE).deaf_tried_on, [36]);
+    engine.handle(recalibrated(NODE, Recalibration::Calibrated), clock.at(CLEAR_AT + 2));
+    assert_eq!(deaf_try(&engine), DeafTry::Done);
+    let again = engine.handle(deaf_on(NODE, 36), clock.at(CLEAR_AT + 5));
+    assert_eq!(node_at(&engine, NODE).deaf_channels(), [36]);
+    assert!(asks(&again).is_empty());
+}
+
+#[test]
+fn engine_keeps_owed_try_when_an_unasked_answer_did_not_calibrate() {
+    for result in [Recalibration::NotCalibrated, Recalibration::RadioOff, Recalibration::Updating] {
+        let clock = Clock::new();
+        let mut engine = owing(&clock);
+
+        let answer = engine.handle(recalibrated(NODE, result), clock.at(6));
+
+        assert_eq!(calibrations(&answer).len(), 1, "{result:?}");
+        assert_eq!(deaf_try(&engine), owed_at_3(&clock), "{result:?}");
+        let node = node_at(&engine, NODE);
+        assert_eq!((node.deaf_channels(), node.deaf_tried_on.as_slice()), (vec![48], &[48][..]));
+    }
+}
+
+#[test]
 fn engine_ignores_calibration_answer_when_it_names_another_board_than_the_slots() {
     let clock = Clock::new();
     let (mut engine, _) = asked(&clock);
@@ -7690,7 +7734,7 @@ fn engine_counts_try_as_failed_when_node_restarts_before_its_answer() {
 }
 
 /// [`recovering`] with [`OTHER`] joining at 2 s and [`NODE`] found deaf on 48 at 3 s, so the
-/// request is owed until [`OTHER`]'s own calibration is past.
+/// request is owed until the bridge's calibration of [`OTHER`] is past.
 fn owing(clock: &Clock) -> FleetEngine {
     let mut engine = recovering(clock);
     engine.handle(heartbeat(NODE, 40), clock.at(1));
@@ -7715,6 +7759,7 @@ const CLEAR_AT: u64 = 2 + BOOT_QUIET.as_secs();
 fn engine_holds_request_when_another_node_joined_moments_ago() {
     let clock = Clock::new();
     let mut engine = owing(&clock);
+    engine.handle(heartbeat(NODE, 41), clock.at(CLEAR_AT - 5));
 
     let held = engine.handle(Event::Tick, clock.at(CLEAR_AT - 1));
     let sent = engine.handle(Event::Tick, clock.at(CLEAR_AT));
@@ -7731,9 +7776,10 @@ fn engine_holds_request_when_another_node_restarted_moments_ago() {
     engine.handle(heartbeat(OTHER, 1), clock.at(20));
 
     let judged = engine.handle(deaf_on(NODE, 48), clock.at(21));
-    engine.handle(heartbeat(NODE, 2), clock.at(31));
-    let held = engine.handle(Event::Tick, clock.at(31));
-    let sent = engine.handle(Event::Tick, clock.at(32));
+    let clear = 20 + BOOT_QUIET.as_secs();
+    engine.handle(heartbeat(NODE, 2), clock.at(clear - 1));
+    let held = engine.handle(Event::Tick, clock.at(clear - 1));
+    let sent = engine.handle(Event::Tick, clock.at(clear));
 
     assert!(asks(&judged).is_empty() && asks(&held).is_empty());
     assert_eq!(asks(&sent), [slot_of(NODE)]);
@@ -7741,13 +7787,14 @@ fn engine_holds_request_when_another_node_restarted_moments_ago() {
 
 #[test]
 fn engine_holds_request_when_another_minors_node_joined_moments_ago() {
-    // It calibrates itself after its boot as this build's nodes do.
+    // It may be calibrating after its boot, as this build's nodes are.
     let clock = Clock::new();
     let mut engine = recovering(&clock);
     engine.handle(beat_at(OTHER, 1, 0, outdated_capabilities(), 0), clock.at(2));
 
     let judged = engine.handle(deaf_on(NODE, 48), clock.at(3));
     engine.handle(beat_at(OTHER, 2, 0, outdated_capabilities(), 0), clock.at(12));
+    engine.handle(heartbeat(NODE, 2), clock.at(12));
     let sent = engine.handle(Event::Tick, clock.at(CLEAR_AT));
 
     assert!(asks(&judged).is_empty());
@@ -7760,6 +7807,7 @@ fn engine_adds_channel_to_owed_request_when_it_turns_deaf_too() {
     let mut engine = owing(&clock);
 
     let more = engine.handle(deaf_on(NODE, 36), clock.at(8));
+    engine.handle(heartbeat(NODE, 41), clock.at(8));
     let sent = engine.handle(Event::Tick, clock.at(CLEAR_AT));
 
     let actions: Vec<_> = deaf_pairs(&more).iter().map(|pair| pair.action).collect();
@@ -7804,7 +7852,7 @@ fn engine_gives_node_its_try_back_when_reconnect_shows_it_restarted() {
     assert!(calibrations(&restart).is_empty(), "nothing was asked");
     assert_eq!(deaf_try(&engine), DeafTry::None);
 
-    // Deaf in its new life, it is asked once its own calibration is past.
+    // Deaf in its new life, it is asked once the bridge's calibration of it is past.
     engine.handle(deaf_on(NODE, 48), clock.at(30));
     engine.handle(heartbeat(NODE, 2), clock.at(30));
     let sent = engine.handle(Event::Tick, clock.at(24 + BOOT_QUIET.as_secs()));
@@ -7824,9 +7872,10 @@ fn engine_keeps_owed_request_when_node_has_left_the_bus() {
     assert_eq!(deaf_try(&engine), owed_at_3(&clock));
 
     // Back on the bus in the same life, while another node's restart holds every request.
-    engine.handle(heartbeat(OTHER, 1), clock.at(15));
-    engine.handle(heartbeat(NODE, 41), clock.at(16));
-    let clear = 15 + BOOT_QUIET.as_secs();
+    let restart = CLEAR_AT + 1;
+    engine.handle(heartbeat(OTHER, 1), clock.at(restart));
+    engine.handle(heartbeat(NODE, 41), clock.at(restart + 1));
+    let clear = restart + BOOT_QUIET.as_secs();
     let held = engine.handle(Event::Tick, clock.at(clear - 1));
     let sent = engine.handle(Event::Tick, clock.at(clear));
     assert!(asks(&held).is_empty());
@@ -7841,6 +7890,7 @@ fn engine_asks_next_owed_node_when_the_first_has_left_the_bus() {
     engine.handle(deaf_on(OTHER, 48), clock.at(5));
     BRIDGE_SCAN.set(ScanMode::Wifi);
     engine.handle(slots_status(ChannelPool::Us, without(NODE)), clock.at(6));
+    engine.handle(heartbeat(OTHER, 2), clock.at(7));
 
     let sent = engine.handle(Event::Tick, clock.at(CLEAR_AT));
 
@@ -7886,16 +7936,20 @@ fn engine_keeps_requests_apart_when_two_nodes_are_deaf() {
     assert!(slot_of(NODE) < slot_of(OTHER));
     engine.handle(deaf_on(OTHER, 48), clock.at(9));
     engine.handle(deaf_on(NODE, 48), clock.at(10));
+    engine.handle(heartbeat(OTHER, 2), clock.at(10));
+    engine.handle(heartbeat(NODE, 2), clock.at(10));
+    let clear = 1 + BOOT_QUIET.as_secs();
 
     // Both are owed: the lower slot goes first, though it was judged second.
-    let first = engine.handle(Event::Tick, clock.at(13));
+    let first = engine.handle(Event::Tick, clock.at(clear));
     assert_eq!(asks(&first), [slot_of(NODE)]);
-    let waiting = engine.handle(Event::Tick, clock.at(15));
+    let waiting = engine.handle(Event::Tick, clock.at(clear + 2));
     assert!(asks(&waiting).is_empty(), "the first is unanswered");
 
-    let answered = engine.handle(recalibrated(NODE, Recalibration::Calibrated), clock.at(16));
+    let at = clock.at(clear + 3);
+    let answered = engine.handle(recalibrated(NODE, Recalibration::Calibrated), at);
     assert!(asks(&answered).is_empty());
-    let second = engine.handle(Event::Tick, clock.at(16));
+    let second = engine.handle(Event::Tick, at);
     assert_eq!(asks(&second), [slot_of(OTHER)]);
 }
 
@@ -7906,8 +7960,10 @@ fn engine_leaves_gap_between_requests_when_the_first_is_answered_at_once() {
     engine.handle(heartbeat(OTHER, 1), clock.at(1));
     engine.handle(deaf_on(OTHER, 48), clock.at(9));
     engine.handle(deaf_on(NODE, 48), clock.at(10));
+    engine.handle(heartbeat(OTHER, 2), clock.at(10));
+    engine.handle(heartbeat(NODE, 2), clock.at(10));
     let later = |ms: u64| {
-        let now = clock.at(13);
+        let now = clock.at(1 + BOOT_QUIET.as_secs());
         let unix_ms = now.unix_ms + i64::try_from(ms).expect("a second or so");
         Now { mono: now.mono + Duration::from_millis(ms), unix_ms }
     };

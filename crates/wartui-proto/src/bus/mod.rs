@@ -108,8 +108,9 @@
 //! other message costs no P4 reflash:
 //!
 //! - [`Heartbeat`], which its fleet planner reads ([`crate::fleet`]), and [`Assign`] and [`Stop`],
-//!   which the planner writes. A change to their layouts costs a P4 reflash beside the node
-//!   update.
+//!   which the planner writes, and [`Recalibrate`] and [`Recalibrated`], which its calibration
+//!   sequence writes and reads ([`crate::calibrate`]). A change to their layouts costs a P4 reflash
+//!   beside the node update.
 //! - [`UpdateChunk`], which the P4 builds from its node image cache
 //!   ([`crate::link::cache_chunk_body`]), and whose layout is in the core.
 //!

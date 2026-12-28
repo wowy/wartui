@@ -24,7 +24,9 @@ the pointer before changing the rule.
 - **The P4's planner is the only author of an assignment.** There is no operator override, no
   per-node mode and no flag: `wartui_proto::fleet::Fleet` decides what every node scans and sends
   every `Assign` and `Stop`, and the host authors no node record but an update's and a run's
-  `Recalibrate` to a deaf node, neither of which touches the plan. That is what lets the fleet table
+  `Recalibrate` to a deaf node, neither of which touches the plan. Nor does the P4's own
+  `Recalibrate` after each boot of a node, which its calibration sequence authors
+  (`crates/wartui-proto/src/calibrate.rs`). That is what lets the fleet table
   and the store read a node's share as the plan's without asking who put it there. It has four
   inputs, all the bridge's: the pool, kept in NVS and set by `SetPool`; the planner and its sparse
   node count, kept in NVS and set by `SetPlanner`; the scan mode, set by `StartScan { bluetooth }`
@@ -104,9 +106,11 @@ the pointer before changing the rule.
   the nodes keep their dedup rings across the restart. A delivery outcome, answered inside a
   borrow of the downlinks, only wakes the driver to pump once the borrow is released.
   → `firmware/p4-bridge/src/fleet.rs` `//!`
-- **Send ids split at `fleet::BRIDGE_ID` (`0x8000`).** The P4's own sends carry that bit and their
-  outcomes go to its planner; the host's stay below it and their outcomes go to the host. A host
-  id with the bit set would be answered to the planner, and the host's update would never hear.
+- **Send ids split at `fleet::BRIDGE_ID` (`0x8000`) and `fleet::CALIBRATE_ID` (`0xFF00`).** The
+  planner's ids run between the two, and its counter wraps below the second. The calibration
+  sequence's run from the second up. The outcomes of each go to it alone. The host's ids stay below
+  the first and their outcomes go to the host, and to the sequence, which waits for the host's own
+  `Recalibrate`. A host id at or above the first would never be answered to the host.
   → `firmware/p4-bridge/src/fleet.rs`, `answer`; `crates/wartui-core/src/ota.rs`, `Ids::take`
 - **A stop drains no downlink.** Draining would discard an update's queued records with the
   planner's, and delivery toward a node is strictly in order, so a `Stop` lands after any `Assign`

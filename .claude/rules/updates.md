@@ -29,22 +29,23 @@ and explained there at length. The claim is here so an edit stops; follow the po
 changing the rule.
 
 - **An updated node image is confirmed only by hearing the bridge.** The first record from the P4 a
-  trial image decodes — assign, stop, update confirm or an update record — marks it valid; nothing
-  else does, because hearing the bridge is the whole test. A stopped P4 sends an idle node
-  nothing, so on a stopped fleet `wartui update-nodes`'s `UpdateConfirm` or the next scan's
-  `Assign` is what confirms a trial image. Rollback is the node app's
-  job, since the prebuilt espflash bootloader has none and reads no image state: the third
-  unconfirmed boot returns `otadata` to the other slot. The `trial` flash sector, not `otadata`,
-  records which slot is on trial and how many times it has booted, one cleared bit per boot,
-  because power cycles are routine on these nodes and RTC memory does not survive them. With no
-  watchdog, those power cycles are also what rolls back a hung image. Every step's flash writes
-  are ordered so a power cut cannot leave an image running untrialed. The P4 bridge's C6 shares
-  the trial: its image is confirmed once it has heard the P4's hello and its Bluetooth host has
-  started advertising, one that has not advertised 30 s after boot restarts itself, and that
-  restart and the P4's resets count its boots. So does the P4: the first host frame it decodes confirms its image, which a phone's command is not, and a trial boot arms its RTC watchdog,
-  whose resets count its boots, so a hung P4 image or one no host hears rolls back after three.
-  → `firmware/common/src/ota.rs` `//!`, `crates/wartui-proto/src/ota/trial.rs` (the sector's fixed
-  layout), `firmware/node/README.md` § "Over-the-air updates", `firmware/p4-bridge/src/update.rs`
+  trial image decodes — assign, stop, calibrate, update confirm or an update record — marks it
+  valid; nothing else does, because hearing the bridge is the whole test. On a stopped fleet `wartui
+  update-nodes`'s `UpdateConfirm`, or the `Recalibrate` the P4 sends after every boot, is what
+  confirms a trial image. Rollback is the node app's job, since the prebuilt espflash bootloader has
+  none and reads no image state: the third unconfirmed boot returns `otadata` to the other slot. The
+  `trial` flash sector, not `otadata`, records which slot is on trial and how many times it has
+  booted, one cleared bit per boot, because power cycles are routine on these nodes and RTC memory
+  does not survive them. With no watchdog, those power cycles are also what rolls back a hung image.
+  Every step's flash writes are ordered so a power cut cannot leave an image running untrialed. The
+  P4 bridge's C6 shares the trial: its image is confirmed once it has heard the P4's hello and its
+  Bluetooth host has started advertising, one that has not advertised 30 s after boot restarts
+  itself, and that restart and the P4's resets count its boots. So does the P4: the first host frame
+  it decodes confirms its image, which a phone's command is not, and a trial boot arms its RTC
+  watchdog, whose resets count its boots, so a hung P4 image or one no host hears rolls back after
+  three. → `firmware/common/src/ota.rs` `//!`, `crates/wartui-proto/src/ota/trial.rs` (the sector's
+  fixed layout), `firmware/node/README.md` § "Over-the-air updates",
+  `firmware/p4-bridge/src/update.rs`
 - **Updates follow the link, and a failed one over Bluetooth is recovered over USB.**
   `update-device` and `update-nodes` pick theirs as every command does (`link_for`); the phone's
   UPDATE runs both steps on the link the app holds (`crates/wartui-mobile/src/update.rs`).

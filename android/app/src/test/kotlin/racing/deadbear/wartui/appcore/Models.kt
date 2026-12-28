@@ -221,7 +221,6 @@ fun updateOutcome(): UpdateOutcome =
     UpdateOutcome(
         line = TextLine("1 of 13 nodes failed to update", Tone.FAULT),
         failed = listOf(TextLine("N9  failed: no answer", Tone.FAULT)),
-        warnings = emptyList(),
         device = null,
     )
 
