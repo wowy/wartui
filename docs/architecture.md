@@ -335,9 +335,10 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   `lights` turns the view into the status LED and the vibration motor; `awake` keeps the screen on
   as `[pager] screen` says, from launch, by waking Hak5's daemon over its socket, its rules pure and
   its backlight behind `Panel`; `source` reads `pineapd`'s recon from the same daemon with `GET`
-  requests into a `SightingFeed` while `[pager] wifi` is not off, every band in all channels and
-  6 GHz alone in 6 GHz only, changing nothing on the Pager, its paging and security mapping pure (`source::recon`, `source::security`) and its rules
-  stepped on a clock the caller gives (`Poller`), and while `[pager] bluetooth` is on takes a
+  requests into a `SightingFeed` while `[pager] wifi` is not off, every band `pineapd` hears in
+  either mode, changing nothing on the Pager, its paging and security mapping pure
+  (`source::recon`, `source::security`) and its rules stepped on a clock the caller
+  gives (`Poller`), and while `[pager] bluetooth` is on takes a
   WiFi + BT capture's Bluetooth from the Pager's adapter (`source::bluetooth`): over USB and with no
   device what `blue5` hears, from the same daemon (`source::blue5`), and over Bluetooth what
   `wartui-central` hears beside the link, the daemon's client and a reader's rules shared

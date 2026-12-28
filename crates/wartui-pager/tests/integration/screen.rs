@@ -295,7 +295,7 @@ fn screens(view: &View) -> Vec<Screen> {
         settings(view, ROWS.len() - 1),
         own_settings(PagerWifiMode::Off, 0),
         own_settings(PagerWifiMode::AllChannels, OWN_ROWS - 1),
-        own_settings(PagerWifiMode::SixGhzOnly, OWN_ROWS - 1),
+        own_settings(PagerWifiMode::PreferSixGhz, OWN_ROWS - 1),
         own_settings(PagerWifiMode::Off, OWN_ROWS),
         licenses_at(0),
         licenses_at(60),
@@ -1383,7 +1383,7 @@ fn screen_shows_screen_row_whole_when_it_holds_each_value() {
 #[test]
 fn screen_shows_wifi_row_under_saved_streets_row_when_it_holds_each_value() {
     let view = view(&fleet_of(7, wartui_proto::bus::NodeBoard::Carrier14));
-    let values = ["off", "all channels", "6 GHz only"];
+    let values = ["off", "all channels", "prefer 6 GHz"];
     for (wifi, value) in PagerWifiMode::ALL.into_iter().zip(values) {
         let form = Some(Box::new(Form::open(&view, &Settings::default())));
         let screen = PagerScreen::Normal;
@@ -2217,9 +2217,9 @@ fn screen_shows_only_own_rows_and_note_when_settings_open_from_home() {
     assert_eq!(note, Some(screen::palette::HINT));
     // The last own row is one past the seven that fit, so the first scrolls off.
     assert!(!shown.contains(wording::BLUETOOTH_ROW), "{shown}");
-    let last = UiState::at(own_settings(PagerWifiMode::SixGhzOnly, OWN_ROWS - 1));
+    let last = UiState::at(own_settings(PagerWifiMode::PreferSixGhz, OWN_ROWS - 1));
     let last = texts(&screen::draw(&last, None, &fonts())).join("\n");
-    let rows = "Pager Wi-Fi\n  6 GHz only\n>\nPager Bluetooth\n< off >";
+    let rows = "Pager Wi-Fi\n  prefer 6 GHz\n>\nPager Bluetooth\n< off >";
     assert!(last.contains(rows) && last.contains("8 of 9"), "{last}");
 }
 

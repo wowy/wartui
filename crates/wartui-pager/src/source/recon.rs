@@ -18,10 +18,10 @@
 //! **A sighting's time is its stamp's floor.** The stamp is whole seconds, so the age the feed
 //! measures is never understated.
 //!
-//! **[`Bands`] says which entries are taken**: every band `pineapd` hears, or 6 GHz alone
-//! (`super`'s `//!`). Each entry's frequency names its band, so its channel
-//! (`wartui_core::source::channel`, the phone's too) and whether it is a 6 GHz network come from it.
-//! An entry off every band's grid is skipped, as the phone counts one invalid.
+//! **Every band `pineapd` hears is taken**, in either mode (`super`'s `//!`). Each entry's
+//! frequency names its band, so its channel (`wartui_core::source::channel`, the phone's too) and
+//! whether it is a 6 GHz network come from it. An entry off every band's grid is skipped, as the
+//! phone counts one invalid.
 //!
 //! **No security bits is open off 6 GHz, and `[UNDEFINED]` on it** (`super::security`). The daemon
 //! leaves `encryption` out when its bitmask is zero. 6 GHz admits no open network, so there no bits
@@ -36,7 +36,6 @@ use std::fmt;
 use std::ops::RangeInclusive;
 
 use serde::Deserialize;
-use wartui_app::settings::PagerWifiMode;
 use wartui_core::record::SourceRadio;
 use wartui_core::source::{Sighting, channel};
 use wartui_proto::beacon::visible_ssid;
@@ -51,36 +50,6 @@ pub const PAGE_SIZE: u32 = 64;
 
 /// The 6 GHz band, in MHz.
 pub const SIX_GHZ_MHZ: RangeInclusive<u32> = 5925..=7125;
-
-/// Which of `pineapd`'s entries a run takes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Bands {
-    /// Every band it hears: 2.4, 5 and 6 GHz.
-    All,
-    /// 6 GHz alone.
-    SixGhz,
-}
-
-impl Bands {
-    /// What `mode` takes, or `None` when it takes nothing.
-    #[must_use]
-    pub const fn of(mode: PagerWifiMode) -> Option<Self> {
-        match mode {
-            PagerWifiMode::Off => None,
-            PagerWifiMode::AllChannels => Some(Self::All),
-            PagerWifiMode::SixGhzOnly => Some(Self::SixGhz),
-        }
-    }
-
-    /// Whether an entry on `freq_mhz` is taken.
-    #[must_use]
-    pub fn takes(self, freq_mhz: u32) -> bool {
-        match self {
-            Self::All => true,
-            Self::SixGhz => SIX_GHZ_MHZ.contains(&freq_mhz),
-        }
-    }
-}
 
 /// One page of `GET /api/recon/wifi/devices`. Fields it does not name are ignored.
 #[derive(Clone, Deserialize)]
@@ -175,9 +144,8 @@ struct Kept {
 }
 
 /// A run's reading of recon (the module's `//!`). A new run starts a new one.
+#[derive(Default)]
 pub struct Recon {
-    /// Which entries it takes.
-    bands: Bands,
     window: Window,
     /// What is kept per BSSID and SSID.
     kept: HashMap<(Mac, Vec<u8>), Kept>,
@@ -186,7 +154,6 @@ pub struct Recon {
 impl fmt::Debug for Recon {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Recon")
-            .field("bands", &self.bands)
             .field("window", &self.window)
             .field("kept", &self.kept.len())
             .finish()
@@ -194,10 +161,10 @@ impl fmt::Debug for Recon {
 }
 
 impl Recon {
-    /// A run's reading of `bands`, with no watermark yet.
+    /// A run's reading, with no watermark yet.
     #[must_use]
-    pub fn new(bands: Bands) -> Self {
-        Self { bands, window: Window::default(), kept: HashMap::new() }
+    pub fn new() -> Self {
+        Self::default()
     }
 
     /// Start a poll: no page read yet, and paging stops at what the poll before read.
@@ -217,9 +184,9 @@ impl Recon {
         self.kept.len()
     }
 
-    /// The entries of `page` on its bands heard since they were last pushed and since the
-    /// watermark, as sightings, noting each. Counts the page as read in this poll. Starts the
-    /// reading again when the page says the clock stepped back.
+    /// The entries of `page` heard since they were last pushed and since the watermark, as
+    /// sightings, noting each. Counts the page as read in this poll. Starts the reading again when
+    /// the page says the clock stepped back.
     pub fn take(&mut self, page: &Page) -> Vec<Sighting> {
         if let Some(seconds) = self.window.read(page.time) {
             log_step_back(SourceRadio::Wifi, seconds);
@@ -232,9 +199,6 @@ impl Recon {
             let Some(bssid) = mac::parse(&device.mac) else { continue };
             for beacon in &device.beacons {
                 let Some(freq) = beacon.freq.or(device.freq) else { continue };
-                if !self.bands.takes(freq) {
-                    continue;
-                }
                 let Some(channel) = channel(freq) else { continue };
                 let Some(time) = beacon.time else { continue };
                 if !self.window.takes(time) {

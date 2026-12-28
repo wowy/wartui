@@ -899,7 +899,7 @@ pub const fn wifi_mode(mode: PagerWifiMode) -> &'static str {
     match mode {
         PagerWifiMode::Off => "off",
         PagerWifiMode::AllChannels => "all channels",
-        PagerWifiMode::SixGhzOnly => "6 GHz only",
+        PagerWifiMode::PreferSixGhz => "prefer 6 GHz",
     }
 }
 

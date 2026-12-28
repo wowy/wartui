@@ -10,7 +10,7 @@
 //!
 //! **`pineapd` hops every band of its 6 GHz radio**, 95 channels at 200 ms, so a 6 GHz channel
 //! comes round every 20 s (`docs/pager-findings.md` § "6 GHz Wi-Fi from the Pager's radio"). For a
-//! capture in 6 GHz only, [`narrow`] sets that interface's `bands` to `6`, 59 channels, and
+//! capture in prefer 6 GHz, [`narrow`] sets that interface's `bands` to `6`, 59 channels, and
 //! [`restore`] gives the value [`survey`] found back. Only the interface whose radio lists 6 GHz is
 //! narrowed: `wlan0mon`'s radio hears 2.4 GHz alone, and keeps its bands. Only an interface whose
 //! `bands` lists `6` is narrowed, since one that does not is the operator's choice, and one whose

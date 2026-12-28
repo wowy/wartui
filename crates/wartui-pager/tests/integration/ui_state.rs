@@ -1957,8 +1957,8 @@ fn ui_state_steps_wifi_row_through_each_value_when_left_or_right_is_pressed() {
         assert_eq!(ui.on_button(button, Some(&view(&snapshot))), Effect::Redraw);
         seen.push(wifi_row(&ui));
     }
-    use PagerWifiMode::{AllChannels, Off, SixGhzOnly};
-    assert_eq!(seen, [AllChannels, SixGhzOnly, Off, SixGhzOnly]);
+    use PagerWifiMode::{AllChannels, Off, PreferSixGhz};
+    assert_eq!(seen, [AllChannels, PreferSixGhz, Off, PreferSixGhz]);
     assert_eq!(screen_row(&ui), PagerScreen::Normal, "the screen row stays");
     assert!(territories_row(&ui), "the territories row stays");
     assert!(streets_row(&ui), "the streets row stays");
@@ -2370,10 +2370,10 @@ fn own_open(saved: &Config, in_force: PagerScreen) -> UiState {
 #[test]
 fn steer_opens_own_rows_from_saved_and_in_force_when_home_settings_is_picked() {
     let mut saved = Config::default();
-    saved.pager.wifi = Some(PagerWifiMode::SixGhzOnly);
+    saved.pager.wifi = Some(PagerWifiMode::PreferSixGhz);
     saved.pager.bluetooth = Some(true);
     let ui = own_open(&saved, PagerScreen::AwakeFull);
-    let wifi = PagerWifiMode::SixGhzOnly;
+    let wifi = PagerWifiMode::PreferSixGhz;
     let screen = PagerScreen::AwakeFull;
     let (territories, streets, keep_radius) = (true, true, PagerKeepRadius::Small);
     let saved_streets = PagerSavedStreets::Mb100;
@@ -2609,7 +2609,7 @@ fn steer_saves_own_rows_and_goes_home_when_a_is_pressed_from_home() {
     let text = std::fs::read_to_string(dir.path().join("wartui.toml")).expect("the file");
     let pager = "[pager]\nscreen = \"awake-dimmed\"\nterritories = false\nstreets = false\n\
                  map-refresh = \"1hz\"\nkeep-radius = \"160km\"\nsaved-streets = \"200MB\"\n\
-                 wifi = \"6ghz-only\"\nbluetooth = true\n";
+                 wifi = \"prefer-6ghz\"\nbluetooth = true\n";
     assert!(text.contains(pager), "{text}");
     assert_eq!(ui.pager_screen, PagerScreen::AwakeDimmed);
     assert!(!ui.pager_territories);
@@ -2629,7 +2629,7 @@ fn steer_saves_own_rows_and_goes_home_when_a_is_pressed_from_home() {
     steer::open_own(&mut opened, &settings.saved());
     let mut ui = opened;
     let rows = (screen_row(&ui), territories_row(&ui), streets_row(&ui), wifi_row(&ui));
-    assert_eq!(rows, (PagerScreen::AwakeDimmed, false, false, PagerWifiMode::SixGhzOnly));
+    assert_eq!(rows, (PagerScreen::AwakeDimmed, false, false, PagerWifiMode::PreferSixGhz));
     assert_eq!(map_refresh_row(&ui), PagerMapRefresh::One);
     assert_eq!(saved_streets_row(&ui), PagerSavedStreets::Mb200);
     assert!(bluetooth_row(&ui));

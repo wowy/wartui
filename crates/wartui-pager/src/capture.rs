@@ -40,7 +40,7 @@
 //! whatever ended it. The Summary says why ([`Summary::reason`]).
 //!
 //! **Every capture but the simulator's borrows through the adapter's helper** ([`Borrowed`],
-//! `crate::adapter`): `pineapd`'s GPS, its bands in 6 GHz only, and over Bluetooth the Pager's
+//! `crate::adapter`): `pineapd`'s GPS, its bands in prefer 6 GHz, and over Bluetooth the Pager's
 //! adapter too. The helper outlives the app, so a killed capture over either link is given back.
 //!
 //! **Map on Home reads the same receiver with no capture** ([`HomeGps`]). It borrows `pineapd`'s

@@ -1,6 +1,6 @@
-//! The Pager's Wi-Fi source, in either mode: recon read into sightings, `pineapd`'s bits read as the node's tokens,
-//! the request against a local socket, and the rules against a fake daemon, a fake `iw` and a
-//! sysfs in a temp directory, stepped on a clock the test invents.
+//! The Pager's Wi-Fi source: recon read into sightings, `pineapd`'s bits read as the node's tokens,
+//! the request against a local socket, and the rules against a fake daemon and a sysfs in a temp
+//! directory, stepped on a clock the test invents.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -13,13 +13,12 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use wartui_app::settings::PagerWifiMode;
 use wartui_core::source::{Sighting, SightingFeed, SourceState};
-use wartui_pager::shell::Shell;
-use wartui_pager::source::recon::{Bands, Page, Recon};
+use wartui_pager::source::recon::{Page, Recon};
 use wartui_pager::source::security::security;
 use wartui_pager::source::window::{FORGET_AFTER_S, MAX_PAGES};
 use wartui_pager::source::{
-    ANSWER_CAP, Answer, Api, CHECK_EVERY, Daemon, INTERFACES, PagerWifi, Poller, REPORT_EVERY,
-    lists_6ghz, recon_path,
+    ANSWER_CAP, Answer, Api, Bands, CHECK_EVERY, Daemon, INTERFACES, PagerWifi, Poller,
+    REPORT_EVERY, lists_6ghz, recon_path,
 };
 use wartui_proto::bus::Security;
 
@@ -104,31 +103,43 @@ fn heard(sightings: &[Sighting]) -> Vec<([u8; 6], Vec<u8>, u16)> {
 }
 
 #[test]
-fn recon_takes_only_6_ghz_beacons_when_page_mixes_bands() {
-    let mut recon = Recon::new(Bands::SixGhz);
+fn recon_takes_every_band_with_its_channel_and_security_when_page_mixes_bands() {
+    const WPA2: u64 = 0x4_0040_0108;
+    let mut recon = Recon::new();
     let taken = recon.take(&page(
         0,
         1,
         T,
         vec![
-            device(AP1, T, vec![beacon("net6", 6135, T), beacon("net5", 5180, T)]),
-            device(AP2, T, vec![beacon("net2", 2437, T)]),
+            device(AP1, T, vec![beacon("net6", 6135, T), beacon_bits("net5", 5180, T, WPA2)]),
+            device(
+                AP2,
+                T,
+                vec![beacon_bits("net2", 2437, T, WPA2), beacon_bits("net14", 2484, T, 0)],
+            ),
         ],
     ));
-    assert_eq!(heard(&taken), [(AP1_MAC, b"net6".to_vec(), 6135)]);
-    let Sighting::Wifi { heard_at_ms, security, channel, rssi, rcoi, .. } = &taken[0] else {
+    assert_eq!(
+        tuned(&taken),
+        [
+            (AP1_MAC, 37, 6135, Security::Wpa3Psk),
+            (AP1_MAC, 36, 5180, Security::Wpa2Psk),
+            (AP2_MAC, 6, 2437, Security::Wpa2Psk),
+            (AP2_MAC, 14, 2484, Security::Open),
+        ]
+    );
+    let Sighting::Wifi { heard_at_ms, ssid, rssi, rcoi, .. } = &taken[0] else {
         panic!("a Wi-Fi sighting")
     };
     assert_eq!(*heard_at_ms, T * 1000, "the stamp's floor");
-    assert_eq!(*security, Security::Wpa3Psk);
-    assert_eq!(*channel, 37);
+    assert_eq!(ssid, b"net6");
     assert_eq!(*rssi, -47, "the beacon's signal");
     assert_eq!(*rcoi, None);
 }
 
 #[test]
 fn recon_pushes_entry_once_when_its_time_has_not_moved() {
-    let mut recon = Recon::new(Bands::SixGhz);
+    let mut recon = Recon::new();
     let first = page(0, 1, T, vec![device(AP1, T, vec![beacon("net6", 6135, T)])]);
     assert_eq!(recon.take(&first).len(), 1);
     let unmoved = page(0, 1, T + 1, vec![device(AP1, T, vec![beacon("net6", 6135, T)])]);
@@ -139,7 +150,7 @@ fn recon_pushes_entry_once_when_its_time_has_not_moved() {
 
 #[test]
 fn recon_skips_entries_older_than_watermark_when_first_page_arrives() {
-    let mut recon = Recon::new(Bands::SixGhz);
+    let mut recon = Recon::new();
     let taken = recon.take(&page(
         0,
         1,
@@ -155,7 +166,7 @@ fn recon_skips_entries_older_than_watermark_when_first_page_arrives() {
 
 #[test]
 fn recon_asks_next_page_when_last_device_is_newer_than_watermark() {
-    let mut recon = Recon::new(Bands::SixGhz);
+    let mut recon = Recon::new();
     recon.begin();
     let first = page(0, 3, T, vec![device(AP1, T, vec![]), device(AP2, T - 2, vec![])]);
     recon.take(&first);
@@ -164,13 +175,13 @@ fn recon_asks_next_page_when_last_device_is_newer_than_watermark() {
 
 #[test]
 fn recon_stops_paging_when_last_device_is_older_than_watermark() {
-    let mut recon = Recon::new(Bands::SixGhz);
+    let mut recon = Recon::new();
     recon.begin();
     let first = page(0, 3, T, vec![device(AP1, T, vec![]), device(AP2, T - 3, vec![])]);
     recon.take(&first);
     assert!(!recon.next_page(&first));
     // Nor past the last page, however new it is.
-    let mut recon = Recon::new(Bands::SixGhz);
+    let mut recon = Recon::new();
     let last = page(2, 3, T, vec![device(AP1, T, vec![])]);
     recon.take(&last);
     assert!(!recon.next_page(&last));
@@ -178,7 +189,7 @@ fn recon_stops_paging_when_last_device_is_older_than_watermark() {
 
 #[test]
 fn recon_stops_paging_when_max_pages_read() {
-    let mut recon = Recon::new(Bands::SixGhz);
+    let mut recon = Recon::new();
     recon.begin();
     let pages = u32::try_from(MAX_PAGES).expect("a few") + 2;
     let mut asked = 0;
@@ -202,7 +213,7 @@ fn recon_stops_paging_when_max_pages_read() {
 fn recon_stops_paging_at_poll_before_when_recon_holds_more_than_a_page_since_the_run_began() {
     // Recon lists every band, so 64 access points heard since the run began fill page 0 long
     // after the first minute. A poll reads on only past what the poll before read.
-    let mut recon = Recon::new(Bands::SixGhz);
+    let mut recon = Recon::new();
     recon.begin();
     recon.take(&page(0, 1, T, vec![]));
     recon.begin();
@@ -218,7 +229,7 @@ fn recon_stops_paging_at_poll_before_when_recon_holds_more_than_a_page_since_the
 
 #[test]
 fn recon_reads_hidden_ssid_as_empty_when_ssid_hex_is_empty_or_nul_filled() {
-    let mut recon = Recon::new(Bands::SixGhz);
+    let mut recon = Recon::new();
     let taken = recon.take(&page(
         0,
         1,
@@ -234,7 +245,7 @@ fn recon_reads_hidden_ssid_as_empty_when_ssid_hex_is_empty_or_nul_filled() {
 
 #[test]
 fn recon_skips_entry_when_mac_or_ssid_hex_is_malformed() {
-    let mut recon = Recon::new(Bands::SixGhz);
+    let mut recon = Recon::new();
     let taken = recon.take(&page(
         0,
         1,
@@ -250,7 +261,7 @@ fn recon_skips_entry_when_mac_or_ssid_hex_is_malformed() {
 
 #[test]
 fn recon_forgets_entries_when_older_than_30_s() {
-    let mut recon = Recon::new(Bands::SixGhz);
+    let mut recon = Recon::new();
     recon.take(&page(0, 1, T, vec![device(AP1, T, vec![beacon("net6", 6135, T)])]));
     assert_eq!(recon.remembered(), 1);
     recon.take(&page(0, 1, T + FORGET_AFTER_S, vec![]));
@@ -262,7 +273,7 @@ fn recon_forgets_entries_when_older_than_30_s() {
 #[test]
 fn recon_pushes_nothing_again_when_unmoved_entry_is_forgotten() {
     // Recon lists a network long after it was last heard, and an idle page 0 still shows it.
-    let mut recon = Recon::new(Bands::SixGhz);
+    let mut recon = Recon::new();
     let heard = |now| page(0, 1, now, vec![device(AP1, T, vec![beacon("net6", 6135, T)])]);
     assert_eq!(recon.take(&heard(T)).len(), 1);
     for later in 1..=2 * FORGET_AFTER_S {
@@ -276,7 +287,7 @@ const STEP: i64 = 600;
 
 #[test]
 fn recon_pushes_an_entry_when_it_is_heard_after_the_clock_stepped_back() {
-    let mut recon = Recon::new(Bands::SixGhz);
+    let mut recon = Recon::new();
     let old = || device(AP1, T, vec![beacon("net6", 6135, T)]);
     recon.begin();
     recon.take(&page(0, 1, T, vec![old()]));
@@ -296,7 +307,7 @@ fn recon_pushes_an_entry_when_it_is_heard_after_the_clock_stepped_back() {
 
 #[test]
 fn recon_skips_an_entry_when_its_stamp_is_from_before_the_clock_stepped_back() {
-    let mut recon = Recon::new(Bands::SixGhz);
+    let mut recon = Recon::new();
     let mut take = |stamp, now| {
         recon.begin();
         let entry = device(AP1, stamp, vec![beacon("net6", 6135, stamp)]);
@@ -316,7 +327,7 @@ fn recon_pushes_an_entry_once_a_stamp_when_its_twin_keeps_an_old_stamp() {
     // One BSSID and SSID can have two entries. The one the old clock stamped is noted without
     // displacing the stamp the other was pushed with, whichever the page lists first.
     for old_first in [true, false] {
-        let mut recon = Recon::new(Bands::SixGhz);
+        let mut recon = Recon::new();
         recon.take(&page(0, 1, T, vec![device(AP1, T, vec![beacon("net6", 6135, T)])]));
         let mut take = |stamp, now| {
             let mut twins = vec![beacon("net6", 6135, T), beacon("net6", 5955, stamp)];
@@ -335,7 +346,7 @@ fn recon_pushes_an_entry_once_a_stamp_when_its_twin_keeps_an_old_stamp() {
 
 #[test]
 fn recon_pushes_an_entry_once_when_the_clock_catches_up_with_its_old_stamp() {
-    let mut recon = Recon::new(Bands::SixGhz);
+    let mut recon = Recon::new();
     let mut pushed = Vec::new();
     for now in std::iter::once(T).chain(T - STEP..=T + FORGET_AFTER_S + 1) {
         recon.begin();
@@ -351,7 +362,7 @@ fn recon_pushes_an_entry_once_when_the_clock_catches_up_with_its_old_stamp() {
 #[test]
 fn recon_pushes_nothing_again_when_the_clock_steps_back_two_seconds_or_less() {
     for step in 1..=2 {
-        let mut recon = Recon::new(Bands::SixGhz);
+        let mut recon = Recon::new();
         let mut take = |now| {
             // One BSSID and SSID can have two entries.
             let twins = vec![beacon("net6", 6135, T), beacon("net6", 5955, T - 1)];
@@ -369,7 +380,7 @@ fn recon_pushes_nothing_again_when_the_clock_steps_back_two_seconds_or_less() {
 fn recon_pushes_no_old_twin_when_the_clock_catches_up_with_its_stamp() {
     // One BSSID and SSID with three entries: two the old clock stamped, each in its own second, and
     // one heard all along.
-    let mut recon = Recon::new(Bands::SixGhz);
+    let mut recon = Recon::new();
     let mut pushed = Vec::new();
     for now in std::iter::once(T).chain(T - STEP..=T + FORGET_AFTER_S + 1) {
         let twins =
@@ -390,7 +401,7 @@ fn recon_pushes_no_old_twin_when_the_clock_catches_up_with_its_stamp() {
 #[test]
 fn recon_pushes_an_entry_at_once_when_it_is_stamped_a_second_ahead_with_no_step() {
     // The daemon read its time, a second began, and it read its list.
-    let mut recon = Recon::new(Bands::SixGhz);
+    let mut recon = Recon::new();
     let mut take = |stamp, now| {
         recon.begin();
         let entry = device(AP1, stamp, vec![beacon("net6", 6135, stamp)]);
@@ -408,7 +419,7 @@ fn recon_pushes_an_entry_at_once_when_it_is_stamped_a_second_ahead_with_no_step(
 
 #[test]
 fn recon_pushes_nothing_again_when_a_later_page_finds_the_step() {
-    let mut recon = Recon::new(Bands::SixGhz);
+    let mut recon = Recon::new();
     let entry = |mac, stamp| device(mac, stamp, vec![beacon("net6", 6135, stamp)]);
     let listed = || vec![entry(AP1, T), entry(AP2, T - 1)];
     recon.begin();
@@ -427,7 +438,7 @@ fn recon_skips_an_entry_when_the_old_clock_stamped_it_near_the_new_time() {
     let listed = (-2..=2).map(|offset| (offset, true));
     let missed = (-2..=0).map(|offset| (offset, false));
     for (offset, on_the_first) in listed.chain(missed) {
-        let mut recon = Recon::new(Bands::SixGhz);
+        let mut recon = Recon::new();
         let mut take = |stamp, now, listed| {
             let entry = device(AP1, stamp, vec![beacon("net6", 6135, stamp)]);
             recon.begin();
@@ -445,7 +456,7 @@ fn recon_skips_an_entry_when_the_old_clock_stamped_it_near_the_new_time() {
 
 #[test]
 fn recon_skips_old_stamps_when_the_clock_stepped_back_before_the_run() {
-    let mut recon = Recon::new(Bands::SixGhz);
+    let mut recon = Recon::new();
     let entry = |mac, ssid, stamp| device(mac, stamp, vec![beacon(ssid, 6135, stamp)]);
     // The run's first page is on the new clock, so no page shows the step.
     for now in T - STEP..=T + FORGET_AFTER_S + 1 {
@@ -463,7 +474,7 @@ fn recon_skips_old_stamps_when_the_clock_stepped_back_before_the_run() {
 #[test]
 fn recon_pushes_only_what_is_heard_again_when_the_clock_steps_back_twice() {
     let (second, third) = (T - STEP, T - 2 * STEP);
-    let mut recon = Recon::new(Bands::SixGhz);
+    let mut recon = Recon::new();
     let mut take = |devices, now| {
         recon.begin();
         heard(&recon.take(&page(0, 1, now, devices)))
@@ -490,7 +501,7 @@ fn recon_pushes_only_what_is_heard_again_when_the_clock_steps_back_twice() {
 
 #[test]
 fn recon_derives_channel_from_frequency_when_beacon_has_no_channel() {
-    let mut recon = Recon::new(Bands::SixGhz);
+    let mut recon = Recon::new();
     let mut lone = beacon("net6", 5955, T);
     lone["channel"] = Value::Null;
     let taken = recon.take(&page(
@@ -662,46 +673,9 @@ impl Daemon for FakeDaemon {
     }
 }
 
-/// `iw`, listing each phy's channels.
-#[derive(Clone)]
-struct Iw(HashMap<&'static str, &'static str>);
-
-impl Shell for Iw {
-    fn output(&mut self, argv: &[&str]) -> io::Result<Option<String>> {
-        match argv {
-            ["iw", "phy", phy, "channels"] => Ok(self.0.get(phy).map(|&text| text.to_owned())),
-            _ => Err(io::ErrorKind::NotFound.into()),
-        }
-    }
-
-    fn restart(&mut self, _: &[&str], _: bool) -> io::Result<()> {
-        panic!("the source restarts nothing")
-    }
-
-    fn exists(&mut self, _: &str) -> bool {
-        false
-    }
-
-    fn write(&mut self, _: &str, _: &str) -> io::Result<()> {
-        panic!("the source writes nothing")
-    }
-}
-
-const PHY0: &str = "Band 1:\n\t* 2412 MHz [1] \n\t  Maximum TX power: 20.0 dBm\n";
-const PHY1: &str = "Band 2:\n\t* 5180 MHz [36] \n\
-                    Band 4:\n\t* 5955 MHz [1] \n\t  Maximum TX power: 12.0 dBm\n\t  No IR\n";
-
-/// The Pager's radios as `iw` lists them: the MT7628 with no 6 GHz, the MT7921U with it.
-fn pager_iw() -> Iw {
-    Iw(HashMap::from([("phy0", PHY0), ("phy1", PHY1)]))
-}
-
-/// A sysfs with `phy0` and `phy1`, `wlan0mon` on the first and `wlan1mon` on the second.
+/// A sysfs with `wlan0mon` and `wlan1mon` each on a radio.
 fn sysfs() -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("a temp dir");
-    for phy in ["phy0", "phy1"] {
-        std::fs::create_dir_all(dir.path().join("class/ieee80211").join(phy)).expect("a phy");
-    }
     for (device, phy) in [("wlan0mon", "phy0"), ("wlan1mon", "phy1")] {
         let at = dir.path().join("class/net").join(device).join("phy80211");
         std::fs::create_dir_all(&at).expect("an interface");
@@ -719,28 +693,24 @@ fn interfaces(bands_1: &str, disabled_1: bool) -> Value {
     ])
 }
 
-/// A source over a Pager whose `pineapd` hops 6 GHz on `wlan1mon`, its run wanting it.
+/// A source over a Pager as Hak5 set it, both its interfaces hopping, its run wanting it.
 struct Bench {
     feed: SightingFeed,
     daemon: FakeDaemon,
-    poller: Poller<FakeDaemon, Iw>,
+    poller: Poller<FakeDaemon>,
     now: Instant,
     _sysfs: tempfile::TempDir,
 }
 
 impl Bench {
-    fn new(iw: Iw) -> Self {
-        Self::taking(Bands::SixGhz, iw)
-    }
-
-    fn taking(bands: Bands, iw: Iw) -> Self {
+    fn new() -> Self {
         let sysfs = sysfs();
         let daemon = FakeDaemon::default();
         daemon.answer(INTERFACES, interfaces("2,5,6", false));
         daemon.answer(&recon_path(0), page_json(0, 1, T, vec![]));
-        let feed = SightingFeed::new(PagerWifi::info(bands));
+        let feed = SightingFeed::new(PagerWifi::info(Bands::All));
         feed.set_scanning(true);
-        let poller = Poller::new(bands, feed.clone(), daemon.clone(), iw, sysfs.path());
+        let poller = Poller::new(feed.clone(), daemon.clone(), sysfs.path());
         Self { feed, daemon, poller, now: Instant::now(), _sysfs: sysfs }
     }
 
@@ -753,7 +723,7 @@ impl Bench {
 
 #[test]
 fn pager_wifi_pushes_sightings_and_runs_when_daemon_answers() {
-    let mut bench = Bench::new(pager_iw());
+    let mut bench = Bench::new();
     let older = vec![beacon("net6", 6135, T - 1), beacon("net5", 5180, T - 1)];
     bench.daemon.answer(&recon_path(0), page_json(0, 2, T, vec![device(AP1, T - 1, older)]));
     bench.daemon.answer(
@@ -765,14 +735,17 @@ fn pager_wifi_pushes_sightings_and_runs_when_daemon_answers() {
     assert_eq!(drained.state, SourceState::Running);
     assert_eq!(drained.refused, 0, "0.5 s and 2.5 s old are within the limit");
     let heard = heard(&drained.sightings);
-    assert_eq!(heard.len(), 2, "both pages read, 6 GHz alone taken");
-    assert_eq!(heard[0], (AP1_MAC, b"net6".to_vec(), 6135));
-    assert_eq!(heard[1].1, Vec::<u8>::new(), "hidden");
+    let expected = [
+        (AP1_MAC, b"net6".to_vec(), 6135),
+        (AP1_MAC, b"net5".to_vec(), 5180),
+        (AP2_MAC, Vec::new(), 6155),
+    ];
+    assert_eq!(heard, expected, "both pages read");
 }
 
 #[test]
 fn pager_wifi_reports_radio_off_when_three_polls_fail() {
-    let mut bench = Bench::new(pager_iw());
+    let mut bench = Bench::new();
     bench.daemon.down(true);
     let states: Vec<_> = (0..4).map(|_| bench.step(Duration::from_secs(1))).collect();
     assert_eq!(
@@ -786,84 +759,15 @@ fn pager_wifi_reports_radio_off_when_three_polls_fail() {
     assert_eq!(bench.feed.drain().state, SourceState::Running);
 
     // An answer that is not the JSON expected fails as well.
-    let mut bench = Bench::new(pager_iw());
+    let mut bench = Bench::new();
     bench.daemon.answer(&recon_path(0), json!({"error": "busy"}));
     let states: Vec<_> = (0..3).map(|_| bench.step(Duration::from_secs(1))).collect();
     assert_eq!(states[2], SourceState::RadioOff);
 }
 
 #[test]
-fn pager_wifi_reports_radio_off_when_no_interface_hops_6_ghz() {
-    for (bands, disabled) in [("2,5", false), ("2,5,6", true)] {
-        let mut bench = Bench::new(pager_iw());
-        // `wlan0mon` lists 6 GHz too, but its radio has none.
-        bench.daemon.answer(INTERFACES, interfaces(bands, disabled));
-        assert_eq!(bench.step(Duration::ZERO), SourceState::RadioOff, "{bands} {disabled}");
-        let asked = bench.daemon.asked();
-        assert_eq!(bench.step(Duration::from_secs(1)), SourceState::RadioOff);
-        assert_eq!(bench.daemon.asked(), asked, "no poll, and no check before it is due");
-        // Turned on in `pineapd`, it is picked up at the next check.
-        bench.daemon.answer(INTERFACES, interfaces("2,5,6", false));
-        assert_eq!(bench.step(CHECK_EVERY), SourceState::Running);
-    }
-}
-
-#[test]
-fn pager_wifi_reports_absent_when_no_phy_has_6_ghz() {
-    let no_six = "Band 2:\n\t* 5180 MHz [36] \n\t* 5955 MHz [1] (disabled)\n";
-    let mut bench = Bench::new(Iw(HashMap::from([("phy0", PHY0), ("phy1", no_six)])));
-    assert_eq!(bench.step(Duration::ZERO), SourceState::Absent);
-    assert_eq!(bench.daemon.asked(), 0, "nothing to ask the daemon for");
-    assert_eq!(bench.feed.drain().state, SourceState::Absent);
-}
-
-/// `iw` that fails its first `failures` calls, then answers as `Iw` does.
-struct SlowIw {
-    iw: Iw,
-    failures: u32,
-}
-
-impl Shell for SlowIw {
-    fn output(&mut self, argv: &[&str]) -> io::Result<Option<String>> {
-        if self.failures > 0 {
-            self.failures -= 1;
-            return Err(io::ErrorKind::TimedOut.into());
-        }
-        self.iw.output(argv)
-    }
-
-    fn restart(&mut self, _: &[&str], _: bool) -> io::Result<()> {
-        panic!("the source restarts nothing")
-    }
-
-    fn exists(&mut self, _: &str) -> bool {
-        false
-    }
-
-    fn write(&mut self, _: &str, _: &str) -> io::Result<()> {
-        panic!("the source writes nothing")
-    }
-}
-
-#[test]
-fn pager_wifi_asks_iw_again_when_it_failed_at_the_run_start() {
-    let sysfs = sysfs();
-    let daemon = FakeDaemon::default();
-    daemon.answer(INTERFACES, interfaces("2,5,6", false));
-    daemon.answer(&recon_path(0), page_json(0, 1, T, vec![]));
-    let feed = SightingFeed::new(PagerWifi::info(Bands::SixGhz));
-    feed.set_scanning(true);
-    // Both phys time out at the first check, as on a busy start.
-    let iw = SlowIw { iw: pager_iw(), failures: 2 };
-    let mut poller = Poller::new(Bands::SixGhz, feed, daemon, iw, sysfs.path());
-    let start = Instant::now();
-    assert_eq!(poller.step(start, T * 1000), SourceState::Absent);
-    assert_eq!(poller.step(start + CHECK_EVERY, T * 1000), SourceState::Running);
-}
-
-#[test]
 fn pager_wifi_reports_off_when_run_does_not_want_it() {
-    let mut bench = Bench::new(pager_iw());
+    let mut bench = Bench::new();
     bench.feed.set_scanning(false);
     assert_eq!(bench.step(Duration::ZERO), SourceState::Off);
     let drained = bench.feed.drain();
@@ -878,7 +782,7 @@ fn pager_wifi_reports_off_when_run_does_not_want_it() {
 
 #[test]
 fn pager_wifi_starts_a_new_watermark_when_a_run_starts_again() {
-    let mut bench = Bench::new(pager_iw());
+    let mut bench = Bench::new();
     bench.step(Duration::ZERO);
     bench.feed.set_scanning(false);
     bench.step(Duration::from_secs(1));
@@ -892,7 +796,7 @@ fn pager_wifi_starts_a_new_watermark_when_a_run_starts_again() {
 
 #[test]
 fn pager_wifi_stops_its_thread_when_dropped() {
-    let feed = SightingFeed::new(PagerWifi::info(Bands::SixGhz));
+    let feed = SightingFeed::new(PagerWifi::info(Bands::PreferSixGhz));
     // Never answering, so its thread has only its own wait to leave.
     struct Silent;
     impl Daemon for Silent {
@@ -900,7 +804,7 @@ fn pager_wifi_stops_its_thread_when_dropped() {
             Err(io::ErrorKind::ConnectionRefused.into())
         }
     }
-    let source = PagerWifi::spawn(Bands::SixGhz, feed.clone(), Silent, Iw(HashMap::new()));
+    let source = PagerWifi::spawn(feed.clone(), Silent);
     let began = Instant::now();
     while feed.drain().reports == 0 {
         assert!(began.elapsed() < Duration::from_secs(5), "a first report");
@@ -915,7 +819,7 @@ fn pager_wifi_stops_its_thread_when_dropped() {
 #[test]
 fn pager_wifi_names_itself_the_pagers_wifi_source_when_either_mode_runs() {
     // All channels says what the phone's Wi-Fi source says.
-    for (bands, capabilities) in [(Bands::SixGhz, "6 GHz"), (Bands::All, "2.4 5 6 GHz")] {
+    for (bands, capabilities) in [(Bands::PreferSixGhz, "2.4 6 GHz"), (Bands::All, "2.4 5 6 GHz")] {
         let info = PagerWifi::info(bands);
         assert_eq!(info.id, wartui_pager::source::PAGER_WIFI);
         assert_eq!(info.kind, wartui_core::record::SourceKind::Pager);
@@ -930,7 +834,7 @@ fn pager_wifi_names_itself_the_pagers_wifi_source_when_either_mode_runs() {
 fn pager_wifi_starts_nothing_when_the_mode_is_off() {
     assert!(PagerWifi::start(PagerWifiMode::Off).is_none());
     assert_eq!(Bands::of(PagerWifiMode::AllChannels), Some(Bands::All));
-    assert_eq!(Bands::of(PagerWifiMode::SixGhzOnly), Some(Bands::SixGhz));
+    assert_eq!(Bands::of(PagerWifiMode::PreferSixGhz), Some(Bands::PreferSixGhz));
 }
 
 /// The BSSID, channel, frequency and security of each sighting.
@@ -947,31 +851,6 @@ fn tuned(sightings: &[Sighting]) -> Vec<([u8; 6], u16, u16, Security)> {
 }
 
 const AP2_MAC: [u8; 6] = [0x02, 0x00, 0x5E, 0x10, 0x44, 0xC1];
-const AP3_MAC: [u8; 6] = [0x02, 0x00, 0x5E, 0x10, 0x44, 0xC2];
-
-#[test]
-fn recon_takes_every_band_with_its_channel_when_all_channels_are_asked() {
-    let mut recon = Recon::new(Bands::All);
-    let taken = recon.take(&page(
-        0,
-        1,
-        T,
-        vec![
-            device(AP1, T, vec![beacon("net2", 2437, T)]),
-            device(AP2, T, vec![beacon("net5", 5180, T), beacon("net14", 2484, T)]),
-            device(AP3, T, vec![beacon("net6", 6135, T)]),
-        ],
-    ));
-    assert_eq!(
-        tuned(&taken),
-        [
-            (AP1_MAC, 6, 2437, Security::Wpa3Psk),
-            (AP2_MAC, 36, 5180, Security::Wpa3Psk),
-            (AP2_MAC, 14, 2484, Security::Wpa3Psk),
-            (AP3_MAC, 37, 6135, Security::Wpa3Psk),
-        ]
-    );
-}
 
 #[test]
 fn recon_reads_no_bits_as_open_when_an_entry_is_off_6_ghz() {
@@ -990,8 +869,7 @@ fn recon_reads_no_bits_as_open_when_an_entry_is_off_6_ghz() {
         let mut absent = beacon(ssid, freq, T);
         absent.as_object_mut().expect("an object").remove("encryption");
         for entry in [absent, beacon_bits(ssid, freq, T, 0)] {
-            let taken =
-                Recon::new(Bands::All).take(&page(0, 1, T, vec![device(AP1, T, vec![entry])]));
+            let taken = Recon::new().take(&page(0, 1, T, vec![device(AP1, T, vec![entry])]));
             let security: Vec<_> =
                 tuned(&taken).into_iter().map(|(.., security)| security).collect();
             assert_eq!(security, [token], "{freq} MHz {ssid:?}");
@@ -1001,19 +879,14 @@ fn recon_reads_no_bits_as_open_when_an_entry_is_off_6_ghz() {
 
 #[test]
 fn recon_reads_the_bits_of_a_hidden_entry_when_it_has_them() {
-    let taken = Recon::new(Bands::All).take(&page(
-        0,
-        1,
-        T,
-        vec![device(AP1, T, vec![beacon("", 2412, T)])],
-    ));
+    let taken = Recon::new().take(&page(0, 1, T, vec![device(AP1, T, vec![beacon("", 2412, T)])]));
     let security: Vec<_> = tuned(&taken).into_iter().map(|(.., security)| security).collect();
     assert_eq!(security, [Security::Wpa3Psk]);
 }
 
 #[test]
 fn recon_skips_entry_when_frequency_is_off_every_band() {
-    let mut recon = Recon::new(Bands::All);
+    let mut recon = Recon::new();
     let taken = recon.take(&page(
         0,
         1,
@@ -1027,21 +900,9 @@ fn recon_skips_entry_when_frequency_is_off_every_band() {
 }
 
 #[test]
-fn recon_drops_other_bands_when_6_ghz_alone_is_asked() {
-    let mut recon = Recon::new(Bands::SixGhz);
-    let taken = recon.take(&page(
-        0,
-        1,
-        T,
-        vec![device(AP1, T, vec![beacon("net2", 2412, T), beacon("net6", 5955, T)])],
-    ));
-    assert_eq!(tuned(&taken), [(AP1_MAC, 1, 5955, Security::Wpa3Psk)]);
-}
-
-#[test]
 fn recon_pushes_no_band_again_when_its_entry_is_remembered() {
     // Within the 30 s memory, an unmoved entry on any band is pushed once.
-    let mut recon = Recon::new(Bands::All);
+    let mut recon = Recon::new();
     let heard = |now| {
         page(
             0,
@@ -1058,27 +919,38 @@ fn recon_pushes_no_band_again_when_its_entry_is_remembered() {
 }
 
 #[test]
-fn pager_wifi_pushes_every_band_when_all_channels_run() {
-    let mut bench = Bench::taking(Bands::All, pager_iw());
-    let beacons = vec![beacon("net6", 6135, T), beacon("net5", 5180, T), beacon("net2", 2437, T)];
-    bench.daemon.answer(&recon_path(0), page_json(0, 1, T, vec![device(AP1, T, beacons)]));
+fn pager_wifi_pushes_2_4_and_6_ghz_when_the_6_ghz_radio_is_narrowed() {
+    // Prefer 6 GHz: the helper holds `wlan1mon` to `6`, and `wlan0mon` still hears 2.4 GHz.
+    let mut bench = Bench::new();
+    bench.daemon.answer(INTERFACES, interfaces("6", false));
+    let devices = vec![
+        device(AP1, T, vec![beacon("net6", 6135, T)]),
+        device(AP2, T, vec![beacon("net2", 2437, T)]),
+    ];
+    bench.daemon.answer(&recon_path(0), page_json(0, 1, T, devices));
     assert_eq!(bench.step(Duration::ZERO), SourceState::Running);
-    let drained = bench.feed.drain();
-    let freqs: Vec<u16> = heard(&drained.sightings).into_iter().map(|(.., freq)| freq).collect();
-    assert_eq!(freqs, [6135, 5180, 2437]);
+    let expected = [(AP1_MAC, b"net6".to_vec(), 6135), (AP2_MAC, b"net2".to_vec(), 2437)];
+    assert_eq!(heard(&bench.feed.drain().sightings), expected);
 }
 
 #[test]
-fn pager_wifi_runs_on_any_enabled_interface_when_all_channels_run() {
-    // `wlan1mon` lists no 6 GHz and is disabled: `wlan0mon` hops on its own radio.
-    let mut bench = Bench::taking(Bands::All, pager_iw());
-    bench.daemon.answer(INTERFACES, interfaces("2,5", true));
-    assert_eq!(bench.step(Duration::ZERO), SourceState::Running);
+fn pager_wifi_keeps_running_and_pushes_2_4_ghz_when_nothing_hops_6_ghz() {
+    // `wlan1mon` turned off, or its bands without `6`: `wlan0mon` hops on its own radio.
+    for (bands, disabled) in [("2,5,6", true), ("2,5", false)] {
+        let mut bench = Bench::new();
+        bench.daemon.answer(INTERFACES, interfaces(bands, disabled));
+        let devices = vec![device(AP1, T, vec![beacon("net2", 2437, T)])];
+        bench.daemon.answer(&recon_path(0), page_json(0, 1, T, devices));
+        assert_eq!(bench.step(Duration::ZERO), SourceState::Running, "{bands} {disabled}");
+        let drained = bench.feed.drain();
+        assert_eq!(drained.state, SourceState::Running);
+        assert_eq!(heard(&drained.sightings), [(AP1_MAC, b"net2".to_vec(), 2437)]);
+    }
 }
 
 #[test]
-fn pager_wifi_reports_radio_off_when_all_channels_find_every_interface_disabled() {
-    let mut bench = Bench::taking(Bands::All, pager_iw());
+fn pager_wifi_reports_radio_off_when_every_interface_is_disabled() {
+    let mut bench = Bench::new();
     bench.daemon.answer(
         INTERFACES,
         json!([
@@ -1089,21 +961,16 @@ fn pager_wifi_reports_radio_off_when_all_channels_find_every_interface_disabled(
     assert_eq!(bench.step(Duration::ZERO), SourceState::RadioOff);
     let asked = bench.daemon.asked();
     assert_eq!(bench.step(Duration::from_secs(1)), SourceState::RadioOff);
-    assert_eq!(bench.daemon.asked(), asked, "no poll");
+    assert_eq!(bench.daemon.asked(), asked, "no poll, and no check before it is due");
+    // Turned on in `pineapd`, it is picked up at the next check.
+    bench.daemon.answer(INTERFACES, interfaces("2,5,6", false));
+    assert_eq!(bench.step(CHECK_EVERY), SourceState::Running);
 }
 
 #[test]
-fn pager_wifi_reports_absent_when_all_channels_find_no_interface_on_a_radio() {
-    let mut bench = Bench::taking(Bands::All, pager_iw());
+fn pager_wifi_reports_absent_when_no_interface_is_on_a_radio() {
+    let mut bench = Bench::new();
     bench.daemon.answer(INTERFACES, json!([{"device": "wlan2mon", "bands": "2,5,6"}]));
     assert_eq!(bench.step(Duration::ZERO), SourceState::Absent);
     assert_eq!(bench.feed.drain().state, SourceState::Absent);
-}
-
-#[test]
-fn pager_wifi_reads_its_own_narrowing_as_hopping_when_bands_are_6_alone() {
-    // The helper narrows `wlan1mon` to `6` for 6 GHz only: that still hops 6 GHz.
-    let mut bench = Bench::new(pager_iw());
-    bench.daemon.answer(INTERFACES, interfaces("6", false));
-    assert_eq!(bench.step(Duration::ZERO), SourceState::Running);
 }

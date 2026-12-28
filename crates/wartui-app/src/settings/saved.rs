@@ -671,7 +671,7 @@ const fn pager_on_key(on: bool) -> Option<bool> {
 const fn pager_wifi_key(mode: PagerWifiMode) -> Option<PagerWifiMode> {
     match mode {
         PagerWifiMode::Off => None,
-        PagerWifiMode::AllChannels | PagerWifiMode::SixGhzOnly => Some(mode),
+        PagerWifiMode::AllChannels | PagerWifiMode::PreferSixGhz => Some(mode),
     }
 }
 

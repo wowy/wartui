@@ -12,7 +12,7 @@
 //! and is stopped after the loop returns, so the screen is given back before the process exits.
 //!
 //! **Every capture but the simulator's borrows through the adapter's helper first**
-//! ([`wartui_pager::adapter`]): `pineapd`'s GPS, its bands in 6 GHz only, and over Bluetooth the
+//! ([`wartui_pager::adapter`]): `pineapd`'s GPS, its bands in prefer 6 GHz, and over Bluetooth the
 //! Pager's adapter. Taking and giving back each last some seconds, so each has a screen that says
 //! so, naming Bluetooth only when the adapter is part of it. Both are waited for beside the stop
 //! signal: on one the app exits at once, and the helper, which outlives it, gives everything back.
@@ -60,7 +60,7 @@
 //! **The Pager's Wi-Fi source runs with a capture when `[pager] wifi` is not off as it starts**
 //! (`wartui_pager::source`), and not in the simulator's. A save on Home's Settings, or an apply on
 //! a capture's, saves the row and leaves any running capture as it is. The source only reads, and
-//! 6 GHz only's narrowing is the helper's, asked for with the rest at the start, so a stop drops
+//! prefer 6 GHz's narrowing is the helper's, asked for with the rest at the start, so a stop drops
 //! the source only once `capture::release` or `capture::commit` has returned, and its end waits a
 //! quarter second at most.
 //!
@@ -1955,7 +1955,7 @@ impl Then {
     fn purpose(&self) -> Purpose {
         match self {
             Self::Capture(asked) => {
-                let six_ghz = asked.saved.pager.wifi() == PagerWifiMode::SixGhzOnly;
+                let six_ghz = asked.saved.pager.wifi() == PagerWifiMode::PreferSixGhz;
                 Purpose::capture(asked.over.shown(), six_ghz)
             }
             Self::Pair { .. } => Purpose::PAIRING,
@@ -2169,7 +2169,7 @@ mod tests {
     #[test]
     fn capture_takes_no_adapter_and_opens_no_transport_when_there_is_no_device() {
         let dir = tempfile::tempdir().unwrap();
-        let six_ghz = BOTH.replace("all-channels", "6ghz-only");
+        let six_ghz = BOTH.replace("all-channels", "prefer-6ghz");
         for (text, narrowed) in [(BOTH, false), (six_ghz.as_str(), true)] {
             let args = configured(dir.path(), text);
             let asked = asked(&args, HomeLink::None, true).unwrap_or_else(|why| panic!("{why}"));
