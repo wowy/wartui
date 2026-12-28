@@ -1351,3 +1351,38 @@ with it off to show that. #902 proposes judging a node only while the device mov
 
 - **A long capture**, and the battery.
 - **A drive.** None is planned: the source is off by default and is not the main use.
+
+## The Pager's Wi-Fi in prefer 6 GHz — bench, 2026-12-28
+
+`[pager] wifi = "prefer-6ghz"` holds `wlan1mon` to 6 GHz, as 6 GHz only did in the bench of
+2026-12-17, and takes every band `pineapd` hears. This bench asked whether `wlan0mon`, the MT7628,
+adds 2.4 GHz to such a capture. It ran at a desk with a build of this branch from
+`/tmp`, WiFi captures with no device, and a GPS receiver on USB-A. The Pager was connected to a
+2.4 GHz network throughout, on `wlan0cli`, which shares the MT7628 with `wlan0mon`.
+
+| | Ended by Stop, then Exit | Ended by `SIGKILL` |
+| --- | --- | --- |
+| Length | 10.7 min | 1 min |
+| `pineapd` | `--band wlan1mon:6`, `wlan0mon` still `2,5,6` | The same |
+| Rows at 2.4 GHz | 69, from 12 BSSIDs | 18, from 10 |
+| Rows at 5 GHz | 0 | 0 |
+| Rows at 6 GHz | 135, from 15 BSSIDs | 27, from 15 |
+| Placed | 204 of 204 | 45 of 45 |
+| Given back | 1.7 s after the stop | 2 s after the kill |
+
+- **The two radios divide the bands.** `iw dev wlan1mon info`, sampled 45 times a second apart, was
+  on 6 GHz each time, on 41 channels. So every 2.4 GHz row came from `wlan0mon`.
+- **2.4 GHz came for the whole capture**, 5 to 7 rows a minute after the first, beside 12 a minute
+  at 6 GHz.
+- **`wlan0mon` heard little but the connected network's channel.** `wlan0cli` was on 2,462 MHz, and
+  56 of the 69 rows were. Over 32 s of recon read each second, the five networks there moved their
+  stamps 28 or 29 times each, and none on another 2.4 GHz channel moved at all.
+- **One poll failed as the first capture's scan started**, with `EAGAIN`, and the next was answered.
+- **Both exits left the Pager as before**: `pineapd`'s command line, its interfaces, `blue5` and
+  btusb. Only the `pineapgps` `0` then `1` pair stayed in `uci changes`, as after any capture.
+
+### What this does not settle
+
+- **`wlan0mon` with the Pager on no network.** Nothing then holds the radio to a channel, so it
+  should hop 2.4 GHz, but no capture was run that way.
+- **A drive**, and a capture beside a device's nodes.

@@ -646,6 +646,8 @@ and handshake capture lose 2.4 and 5 GHz on that radio meanwhile.**
 
 The Pager's other radio, `wlan0mon`, hears 2.4 GHz alone. It keeps its bands, and the capture takes
 what it hears. The capture loses the Pager's 5 GHz, unless another adapter on the Pager hears it.
+**While the Pager is connected to a 2.4 GHz network, that radio hears little but the network's own
+channel**, since the connection holds it there.
 
 An interface that is disabled, does not hop or does not list `6` is left as it is. When that leaves
 nothing to hear 6 GHz, the capture carries on with the radios that are on.
