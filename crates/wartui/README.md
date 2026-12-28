@@ -1973,7 +1973,8 @@ node keeps its channels. The run asks one node at a time, since two nodes recali
 moment spoil each other's result. So it waits until 20 seconds after any node joins or restarts, or
 the device reconnects, by when the device has had every node that started recalibrate. It asks a
 node that has left the bus or gone silent only once it is back. The footer then reads
-`N10 was deaf on 48; recalibrated`, and the node is judged afresh.
+`N10 was deaf on 48; recalibrated`, and the node is judged afresh. A node that recalibrates for the
+device while it waits is judged afresh too, and is asked only if it is judged deaf again.
 
 When something holds the request back for a minute, such as another node restarting over and over,
 the footer reads `N10 deaf on 48; select it and press p to power-cycle it` until the request goes
@@ -1992,8 +1993,8 @@ every count. The Pager and the phone always recalibrate a deaf node once.
 
 The capture keeps a `deaf_pair` row for each channel judged deaf, with the counts of the window that
 settled it and a `tier` naming the row of the first table that closed it (`frames` or `few_frames`).
-Its `action` is `calibrate` when the run asked the node to recalibrate for it, and `none` when it
-did not. A `calibration` row is a node's answer, to the device after a start or to the run:
+Its `action` is `calibrate` when the run set out to ask the node to recalibrate for it, and `none`
+when it did not. A `calibration` row is a node's answer, to the device after a start or to the run:
 `calibrated`, `not_calibrated`, `radio_off` or `updating`, and how long it took when the node tried.
 A request of the run's that got no answer has a row saying why: `undelivered`, `no_answer`,
 `link_lost` or `restarted`. A `power_cycle` row holds the device's answer to each power-cycle you

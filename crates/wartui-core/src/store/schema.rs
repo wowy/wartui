@@ -399,7 +399,8 @@ CREATE TABLE IF NOT EXISTS listen (
 -- dwells and 5 frames, short of 50). `action` is `calibrate` when the engine asked the node to
 -- calibrate its receiver again, in that moment or once the request was clear of other nodes'
 -- calibrations, and `none` when it asked for nothing: the node's one try of the run was used, the
--- run kept deaf nodes (`capture.recover_deaf`), or the scan or the link was not there. A
+-- run kept deaf nodes (`capture.recover_deaf`), or the scan or the link was not there. A request
+-- not yet sent is dropped when the node calibrates for the bridge first, or restarts. A
 -- `calibration` row says what came of it. A calibration ends a life's counts as a restart does.
 CREATE TABLE IF NOT EXISTS deaf_pair (
   id INTEGER PRIMARY KEY,

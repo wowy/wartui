@@ -61,8 +61,9 @@
 //! so a weak supply cannot keep the fleet down, and keeps one that comes sooner until the minute is
 //! over. It also keeps one while nodes take an update, and for about a minute after the last update
 //! record ([`updating`]), so no node loses power as it writes its flash or boots the new image. The
-//! host's own request does not wait, since it asks once its update is over. A restart for any other
-//! reason settles a kept dip, since every node then starts again.
+//! host's own request does not wait. A restart for any other
+//! reason settles a kept dip, since every node then starts again. So does a supply taken as out,
+//! whose return starts them ([`expect_return`]).
 //!
 //! **The host asks with `RestartNodes`**, answered `NodesRestarted` once every node is powered. One
 //! that arrives during a restart, for whatever reason that runs, joins it.
@@ -89,10 +90,10 @@
 //! power them in turn there, since only a node that has started tells it the supply is back. That
 //! takes a P4 still powered over DATA: when both supplies go, the P4 boots and powers the nodes in
 //! turn. The first node to appear says the supply is back, and they calibrate in turn as after any
-//! boot. That return is excused as a restart the P4 made ([`excuse`]), or it would read as a dip
-//! and restart every node once more. A request is served at once during either wait, and the wait
-//! goes on after it. A board with no node seated waits forever, and a node seated later has power
-//! at once.
+//! boot. That return is excused as a restart the P4 made ([`expect_return`]), or it would read as a
+//! dip and restart every node once more. A request is served at once during either wait, and the
+//! wait goes on after it. A board with no node seated waits forever, and a node seated later has
+//! power at once.
 //!
 //! A node powered over its own USB stays present while the node supply is out, so the P4 takes
 //! the supply as on, and sees no lost one. The other nodes start together when it returns, which
@@ -629,17 +630,15 @@ async fn answered(shared: &Shared, supply: Supply) -> Supply {
         log(shared, format_args!("{}", if dropped { NONE_BACK } else { UNANSWERED }));
         power.note_lost();
     }
-    excuse(power);
+    expect_return(power);
     Supply::Out
 }
 
-/// Excuse the restart each node's next heartbeat may show: the supply is out with every port high,
-/// so its return starts them. That is the loss already counted, not a dip.
-fn excuse(power: &Power) {
-    let mut dips = power.dips.borrow_mut();
-    for slot in power.board.slots() {
-        dips.raised(slot);
-    }
+/// Note that no node is left and every port is high, so the supply's return starts every node. That
+/// is the loss already counted and not a dip, and it settles a dip noticed or kept until now.
+fn expect_return(power: &Power) {
+    power.dipped.set(false);
+    power.dips.borrow_mut().supply_out(power.board.slots());
 }
 
 /// Switch `slot`'s node off, then back to `output`, the registers' wanted state, which also
@@ -664,8 +663,9 @@ async fn restart(i2c: &I2cBus, shared: &Shared, board: NodeBoard, output: u16) -
     if !write_until_landed(i2c, shared, output & !nodes).await {
         note_powered(shared, false);
         if shared.nodes.present() == 0 {
-            // Every port is high.
-            excuse(power);
+            // Every port is high. The restart is still owed, so a kept dip would only have it run
+            // early and be counted as another loss.
+            expect_return(power);
         }
         answer_restart(shared, PowerOutcome::Failed);
         return Supply::Owed { at_ms: now_ms() + RESTART_RETRY.as_millis() };
@@ -684,8 +684,8 @@ async fn restart(i2c: &I2cBus, shared: &Shared, board: NodeBoard, output: u16) -
 /// Power the nodes of `ports`, all off, one a write and [`START_GAP`] apart, up to `output`, the
 /// wanted state. Each write is tried until it lands, before the next. The host is answered if it
 /// asked for a restart, and each set of tries that fails answers the power-cycles waiting too,
-/// since none of them can be served. The supply is then unchecked. `again` ends the log line: `
-/// again` in a restart.
+/// since none of them can be served. The supply is then unchecked. `again` ends the log line, and
+/// is " again" in a restart.
 async fn raise(i2c: &I2cBus, shared: &Shared, output: u16, ports: u16, again: &str) -> Supply {
     for (n, write) in power_up(shared.power.board, output, ports).enumerate() {
         if n != 0 {

@@ -352,7 +352,8 @@ pub const DIP_UPDATE_HOLD_MS: u64 = 65_000;
 /// Watches the nodes' heartbeats for two that lost power together, while the bus may never have
 /// counted them absent. It reports a dip at most once every [`DIP_QUIET_MS`], and none within
 /// [`DIP_UPDATE_HOLD_MS`] of a node's update. It keeps one that comes meanwhile until both have
-/// passed, unless a restart of every node settles it first ([`Self::settle`]).
+/// passed, unless a restart of every node ([`Self::settle`]) or a lost supply ([`Self::supply_out`])
+/// settles it first.
 ///
 /// A dip reported just before an update's first record may restart the nodes as the update starts,
 /// which costs only a new `begin` too.
@@ -392,10 +393,18 @@ impl DipWatch {
         }
     }
 
-    /// The P4 switches `slot`'s port on, or takes the supply as out with it on, so the restart its
-    /// next heartbeat may show is already accounted for.
+    /// The P4 switches `slot`'s port on, so the restart its next heartbeat may show is already
+    /// accounted for.
     pub fn raised(&mut self, slot: Slot) {
         self.raised |= slot.bit();
+    }
+
+    /// No node is left, and `slots`' ports are on, so the supply starts them as it returns. That
+    /// restart is accounted for ([`Self::raised`]), and it answers a dip not yet reported, as
+    /// switching every node off does ([`Self::settle`]).
+    pub fn supply_out(&mut self, slots: impl Iterator<Item = Slot>) {
+        self.settle();
+        slots.for_each(|slot| self.raised(slot));
     }
 
     /// Every node was switched off, to start again: forget the restarts noted so far and a dip

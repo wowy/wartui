@@ -7633,11 +7633,35 @@ fn engine_records_answer_when_nobody_asked() {
 }
 
 #[test]
-fn engine_keeps_owed_try_when_an_unasked_answer_arrives() {
+fn engine_gives_node_its_try_back_when_it_calibrates_before_the_request() {
     // The bridge asks after a boot, whatever this run is owed.
-    for (result, deaf) in
-        [(Recalibration::Calibrated, &[][..]), (Recalibration::NotCalibrated, &[48][..])]
-    {
+    let clock = Clock::new();
+    let mut engine = owing(&clock);
+
+    let answer = engine.handle(recalibrated(NODE, Recalibration::Calibrated), clock.at(6));
+    assert_eq!(calibrations(&answer).len(), 1);
+    let node = node_at(&engine, NODE);
+    assert_eq!((node.deaf_try, node.deaf_tried_on.as_slice()), (DeafTry::None, &[][..]));
+    assert!(node.deaf_channels().is_empty());
+
+    engine.handle(heartbeat(NODE, 41), clock.at(CLEAR_AT - 1));
+    let idle = engine.handle(Event::Tick, clock.at(CLEAR_AT));
+    assert!(asks(&idle).is_empty(), "it is not judged deaf");
+
+    // Deaf again later, it is asked, and once.
+    let deaf = engine.handle(deaf_on(NODE, 36), clock.at(CLEAR_AT + 1));
+    assert_eq!(asks(&deaf), [slot_of(NODE)]);
+    assert_eq!(node_at(&engine, NODE).deaf_tried_on, [36]);
+    engine.handle(recalibrated(NODE, Recalibration::Calibrated), clock.at(CLEAR_AT + 2));
+    assert_eq!(deaf_try(&engine), DeafTry::Done);
+    let again = engine.handle(deaf_on(NODE, 36), clock.at(CLEAR_AT + 5));
+    assert_eq!(node_at(&engine, NODE).deaf_channels(), [36]);
+    assert!(asks(&again).is_empty());
+}
+
+#[test]
+fn engine_keeps_owed_try_when_an_unasked_answer_did_not_calibrate() {
+    for result in [Recalibration::NotCalibrated, Recalibration::RadioOff, Recalibration::Updating] {
         let clock = Clock::new();
         let mut engine = owing(&clock);
 
@@ -7645,7 +7669,8 @@ fn engine_keeps_owed_try_when_an_unasked_answer_arrives() {
 
         assert_eq!(calibrations(&answer).len(), 1, "{result:?}");
         assert_eq!(deaf_try(&engine), owed_at_3(&clock), "{result:?}");
-        assert_eq!(node_at(&engine, NODE).deaf_channels(), deaf, "{result:?}");
+        let node = node_at(&engine, NODE);
+        assert_eq!((node.deaf_channels(), node.deaf_tried_on.as_slice()), (vec![48], &[48][..]));
     }
 }
 

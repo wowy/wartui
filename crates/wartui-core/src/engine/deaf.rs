@@ -120,7 +120,8 @@
 //!
 //! **An answer nobody here asked for is ordinary**: the bridge's requests bring one from each node
 //! after its boot. It is recorded, and one that calibrated clears the tally, as the run's own does.
-//! It leaves a try not yet used as it is.
+//! A request still owed goes with the verdicts it was for, and the node keeps its try for a later
+//! one. An answer that did not calibrate cures nothing, so the request stays owed.
 //!
 //! **A node that calibrated is judged afresh.** Its tally goes, so its next window settles a
 //! channel still deaf at once. That channel gets no second try: the view says so. Its next `Listen`
@@ -637,6 +638,11 @@ impl FleetEngine {
         node.deaf_try = match (node.deaf_try, calibrated) {
             (DeafTry::Asked { .. } | DeafTry::Failed, true) => DeafTry::Done,
             (DeafTry::Asked { .. }, false) => DeafTry::Failed,
+            // The bridge asked, and the verdict the request was for is gone.
+            (DeafTry::Owed { .. }, true) => {
+                node.deaf_tried_on.clear();
+                DeafTry::None
+            }
             // The bridge asked, or the node answered twice.
             (held, _) => held,
         };

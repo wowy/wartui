@@ -117,11 +117,12 @@ the operator's. `territory::SCHEMA_VERSION` names its shape and moves with it.
   more after the last and 20 s after any node's join or restart, by when the P4 has asked every node
   that booted. A connect counts as every node's restart. Only an assignable node is asked: an owed
   one that is off the bus or silent keeps its try, and the next goes ahead of it. An answer that it
-  calibrated clears the node's tally, one the P4 asked for after a boot included, which uses up no
-  try. A refusal, a failed delivery, 5 s with no answer, a link change or a restart uses the try up,
-  and a restart gives no second one: a node deaf after its try stays so and the view says so. The
-  view also names a node whose try has been owed for a minute, and the 20 s is never relaxed for
-  it. → `crates/wartui-core/src/engine/deaf.rs` `//!`
+  calibrated clears the node's tally, one the P4 asked for after a boot included. That one uses up
+  no try, and drops a request still owed, since the node is no longer judged deaf. A refusal, a
+  failed delivery, 5 s with no answer, a link change or a restart uses the try up, and a restart
+  gives no second one: a node deaf after its try stays so and the view says so. The view also names
+  a node whose try has been owed for a minute, and the 20 s is never relaxed for it. →
+  `crates/wartui-core/src/engine/deaf.rs` `//!`
 - **A channel is judged in windows, never over a node's whole life**, so a node that goes deaf
   mid-run is caught and a channel's memory is fixed. One deaf window settles it, or
   `DEAF_WINDOWS_AFTER_HEALTHY` in a row once a window has been healthy since the node's restart or

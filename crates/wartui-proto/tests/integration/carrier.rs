@@ -524,6 +524,27 @@ fn dip_watch_forgets_held_dip_when_every_node_restarts_after_update() {
 }
 
 #[test]
+fn dip_watch_forgets_kept_dip_when_supply_is_taken_as_out() {
+    // One an update holds, and one the quiet time does.
+    let mut held = hearing();
+    held.updating(100_000);
+    let (quiet, quiet_over) = quiet();
+    for (mut watch, over) in [(held, 100_000 + DIP_UPDATE_HOLD_MS), (quiet, quiet_over)] {
+        assert!(!dip(&mut watch, 5, 144_000));
+        watch.supply_out((0..4).map(slot));
+        // The supply returns, and starts them all.
+        for index in 0..4 {
+            assert!(!watch.note(slot(index), 1, ResetCause::PowerOn, 155_000));
+        }
+        for index in 0..4 {
+            assert!(!watch.note(slot(index), 60, ResetCause::PowerOn, over + u64::from(index)));
+        }
+        // The next is not the supply's return.
+        assert!(dip(&mut watch, 1, over + 20_000));
+    }
+}
+
+#[test]
 fn dip_watch_keeps_update_hold_when_every_node_restarts() {
     let mut watch = hearing();
     watch.updating(100_000);
