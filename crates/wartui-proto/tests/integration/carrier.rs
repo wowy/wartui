@@ -4,7 +4,8 @@
 use wartui_proto::bus::{NodeBoard, Slot};
 use wartui_proto::carrier::{
     ALL_INPUTS, DIP_QUIET_MS, DIP_UPDATE_HOLD_MS, DIP_WINDOW_MS, DROP_WINDOW_MS, Decision,
-    DipWatch, DropWatch, Noticed, Step, Supply, Why, decide, next, port, ports, warm_board,
+    DipWatch, DropWatch, Noticed, Step, Supply, Why, decide, next, port, ports, power_up,
+    warm_board,
 };
 use wartui_proto::reset::ResetCause;
 
@@ -88,6 +89,67 @@ fn carrier_reports_broken_board_when_inputs_match_no_carrier() {
         assert_eq!(decision, Decision::Broken, "{input:#06x}");
         assert_eq!(decision.power(), 0);
     }
+}
+
+/// The two expander bits no carrier wires to a node.
+const SPARE: u16 = 1 << 7 | 1 << 8;
+
+/// The slot names of the ports each write of a power-up switches on, from outputs of `before`.
+fn raised(board: NodeBoard, before: u16, writes: &[u16]) -> Vec<Vec<String>> {
+    let mut held = before;
+    writes
+        .iter()
+        .map(|&write| {
+            assert_eq!(held & !write, 0, "a write switches nothing off");
+            let new = write & !held;
+            held = write;
+            board
+                .slots()
+                .filter(|&slot| new & port(slot) != 0)
+                .map(|slot| board.label(slot).to_string())
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn carrier_powers_one_node_a_write_in_slot_order_when_every_node_is_off() {
+    for board in CARRIERS {
+        let writes: Vec<u16> = power_up(board, ports(board), ports(board)).collect();
+        let expected: Vec<_> = (1..=board.slot_count()).map(|n| vec![format!("N{n}")]).collect();
+        assert_eq!(raised(board, 0, &writes), expected, "{board}");
+        assert_eq!(writes.last(), Some(&ports(board)), "{board}");
+    }
+}
+
+#[test]
+fn carrier_keeps_running_nodes_on_when_it_powers_the_rest() {
+    let board = NodeBoard::Carrier10;
+    let off = [(0, 1), (0, 4), (1, 2)].map(|(bus, index)| port(Slot::new(bus, index).unwrap()));
+    let power = off.iter().fold(0, |bits, port| bits | port);
+    let on = ports(board) & !power;
+    let writes: Vec<u16> = power_up(board, ports(board), power).collect();
+    assert_eq!(writes, [on | off[0], on | off[0] | off[1], ports(board)]);
+    assert_eq!(raised(board, on, &writes), [["N2"], ["N5"], ["N8"]]);
+}
+
+#[test]
+fn carrier_keeps_other_output_bits_when_it_powers_nodes() {
+    // High and low alike: they are whatever the wanted outputs hold.
+    for spare in [0, 1 << 7, 1 << 8, SPARE] {
+        for board in [NodeBoard::Carrier10, NodeBoard::Carrier14] {
+            let output = ports(board) | spare;
+            let writes: Vec<u16> = power_up(board, output, ports(board)).collect();
+            assert!(writes.iter().all(|write| write & !ports(board) == spare), "{board}");
+            assert_eq!(writes.last(), Some(&output), "{board}");
+        }
+    }
+}
+
+#[test]
+fn carrier_writes_nothing_when_no_node_is_to_be_powered() {
+    let board = NodeBoard::Carrier14;
+    assert_eq!(power_up(board, ports(board), 0).count(), 0);
 }
 
 /// The present-mask bit for `bus` slot `index`.

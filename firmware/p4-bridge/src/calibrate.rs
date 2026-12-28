@@ -1,10 +1,10 @@
 //! The P4 has each node calibrate its receiver after every boot, one node at a time.
 //!
-//! The nodes start together (`src/carrier.rs`), which spoils the calibration each makes as its
-//! radio starts, and only the P4 knows when no other node is calibrating. `wartui_proto::calibrate`
-//! has the reasoning and every decision, which `cargo test` covers; this feeds it and sends what it
-//! asks for. It runs with no host, and without power control too: nodes that restart by themselves
-//! are calibrated as well.
+//! The nodes are powered 100 ms apart (`src/carrier.rs`). That is close enough for one starting
+//! radio to spoil the calibration another makes as it starts, and only the P4 knows when no other
+//! node is calibrating. `wartui_proto::calibrate` has the reasoning and every decision, which
+//! `cargo test` covers; this feeds it and sends what it asks for. It runs with no host, and without
+//! power control too: nodes that restart by themselves are calibrated as well.
 //!
 //! **Inputs are only noted, and [`run`] acts.** A delivery outcome arrives inside a borrow of the
 //! downlinks, where nothing can be queued ([`crate::fleet`] has the same rule), so every input goes

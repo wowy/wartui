@@ -2,10 +2,11 @@
 //!
 //! **Why.** The PHY library calibrates a node's receiver as its radio starts, and a neighbor doing
 //! the same at that moment spoils it. The node then misses weak frames on most channels for the
-//! whole boot, and nothing it can read says so. The carrier's nodes all start in the same instant,
-//! so any of them may come up that way. Calibrating again cures it, but only while no other node
-//! calibrates (`docs/deaf-calibration-findings.md`). A node cannot tell when another does, so the
-//! P4 asks each of them, one at a time, after every boot.
+//! whole boot, and nothing it can read says so. The carrier's nodes are powered 100 ms apart, so
+//! their radios still start close enough together that any of them may come up that way.
+//! Calibrating again cures it, but only while no other node calibrates
+//! (`docs/deaf-calibration-findings.md`). A node cannot tell when another does, so the P4 asks each
+//! of them, one at a time, after every boot.
 //!
 //! [`Calibrator`] is a pure state machine shaped like [`crate::fleet::Fleet`]: inputs carry
 //! `now_ms`, and the driver pulls the request to send ([`Calibrator::next_send`]), when to look
@@ -54,15 +55,15 @@ use crate::mac::Mac;
 use crate::reset::ResetCause;
 
 /// How long after the last boot heard the first request goes, so that no node is still starting.
-/// A node boots in under a second and its slot is probed every 2 s, so nodes that start together
-/// are all heard within it.
+/// The P4 powers the last of 14 nodes 1.3 s after the first, and a node boots in under a second, so
+/// every radio has started by then, even one not heard yet.
 pub const QUIET_MS: u64 = 3_000;
 
 /// The longest a burst of boots, each heard less than [`QUIET_MS`] after the one before, holds the
 /// sequence back, from the first of them.
 ///
 /// A node that keeps restarting that fast would otherwise hold it for good, and every other node
-/// would stay as it came up. Nodes that start together are heard within a few seconds of each
+/// would stay as it came up. Nodes the P4 powers in turn are heard within a few seconds of each
 /// other, so only such a node reaches this. Past it, the others risk a spoiled calibration rather
 /// than none. A node that restarts more slowly leaves the sequence time between its boots.
 pub const QUIET_MAX_MS: u64 = 10_000;

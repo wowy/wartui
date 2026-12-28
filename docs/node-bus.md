@@ -116,8 +116,8 @@ Bluetooth scans, and answers `Recalibrated`: its MAC, a result byte and the mill
 | 4 | An update was running. |
 
 The time is 0 unless a calibration was attempted. A node never calibrates again by itself:
-calibrations at the same moment spoil each other, and every node starts at once. The layout is in
-[`bus/recalibrate.rs`](../crates/wartui-proto/src/bus/recalibrate.rs).
+calibrations at the same moment spoil each other, and only the P4 can keep them apart. The layout is
+in [`bus/recalibrate.rs`](../crates/wartui-proto/src/bus/recalibrate.rs).
 
 The P4 keeps the calibrations apart, with or without a host:
 
@@ -153,21 +153,24 @@ Driving a port high powers its node:
 - **The P4 reads the carrier from the expander at boot.** Each node enable is pulled down on the
   board, so with every port an input, a wired socket's port reads low and a spare one high. No
   answer at 0x20 is no carrier: the P4 reports an error and drives no slot.
-- **A cold boot powers every node at once.** The P4 makes every port an input, which turns every node
-  off, writes the outputs low, makes only the node ports outputs, then raises them all in one write.
-  At power-up every port is an input, so every node starts off.
+- **A cold boot powers every node, one after another.** The P4 makes every port an input, which turns
+  every node off, writes the outputs low, makes only the node ports outputs, then raises them in slot
+  order, one a write and 100 ms apart. At power-up every port is an input, so every node starts off.
+- **The ports never rise together**, because several nodes that start in the same instant brown out
+  and reset, on a steady supply too ([the bench](deaf-calibration-findings.md)).
 - **A P4 reset leaves running nodes running.** The expander keeps its registers through one, and the
-  P4 finds its own node ports set as outputs. It powers only the nodes whose output is low, in one
-  write.
+  P4 finds its own node ports set as outputs. It powers only the nodes whose output is low, one
+  after another too.
 - **Inputs that match no carrier are a broken board.** The P4 reports an error, powers nothing, and
   drives no slot.
 - **A power-cycle holds one node off for 1 s**, then powers it again. The host asks for it with `p`
   in the fleet view or `wartui power-cycle`. A node with its own USB plugged in stays powered.
-- **Nodes that start together can come up deaf on some channels**, because their first calibrations
-  spoil each other. So the P4 has each calibrate again, one at a time ([Messages](#messages)).
-- **The P4 restarts every node at once** in three cases. It writes every node port low and
+- **Nodes that start 100 ms apart can still come up deaf on some channels**, because their first
+  calibrations spoil each other. So the P4 has each calibrate again, one at a time
+  ([Messages](#messages)).
+- **The P4 restarts every node** in three cases. It writes every node port low and
   holds them for 2 s, so that a running node loses power and its slot reads as absent. Then it raises
-  them all in one write, so every node starts from a clean power-on:
+  them 100 ms apart, as at a cold boot, so every node starts from a clean power-on:
   - **Two or more present nodes dropping at once, and none left, read as a lost node supply**,
     unless the host was power-cycling them. The P4 cannot sense the carrier's node supply and stays
     up on its own USB-C, with every node port high.
@@ -187,12 +190,14 @@ Driving a port high powers its node:
   it tries again every 2 s until it can, and leaves the ports as they are meanwhile. It logs and
   counts the reason once, and a host that asked is answered `Failed` at the first try. Power-cycles
   are served between tries, and a new loss, dip or request is tried at once.
-- **Raising the ports is tried until the expander takes it**, since one failed write leaves every
-  node off. A host waiting for a restart or a power-cycle is answered `Failed` meanwhile, once.
-- **No node present 5 s after a power-up reads as a lost node supply too.** The P4 logs and counts it
-  once and leaves every port high. The nodes start together when the supply returns, and the first
-  to appear marks it back. With no node seated the P4 waits, and a node seated later has power at
-  once.
+- **Raising each port is tried until the expander takes it**, before the next, since a failed write
+  leaves its node and those after it off. A host waiting for a restart or a power-cycle is answered
+  `Failed` meanwhile, once.
+- **No node present 5 s after a power-up reads as a lost node supply too.** The P4 logs and counts
+  it once and leaves every port high. The nodes start together when the supply returns, so some may
+  brown out once and start again, and the first to appear marks it back. This needs the P4 powered
+  over DATA meanwhile: when both supplies go, the P4 boots and powers the nodes in turn. With no
+  node seated the P4 waits, and a node seated later has power at once.
 - **A power-cycle or restart request is served at once, also during that wait**, which then goes on.
 - **A node powered over its own USB keeps the P4 from seeing a lost node supply**, since it stays
   present. The other nodes start together when the supply returns, which reads as a dip. Unplug it,

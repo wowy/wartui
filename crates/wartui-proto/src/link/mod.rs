@@ -132,7 +132,7 @@
 //! [`HostToBridge::ToNode`].
 //!
 //! The P4 switches the nodes' power through the carrier: one node for a
-//! [`HostToBridge::PowerCycle`], and every node, off together and on together, for a
+//! [`HostToBridge::PowerCycle`], and every node, off together and on one after another, for a
 //! [`HostToBridge::RestartNodes`]. Each is answered once the nodes are powered again, or at once
 //! when the P4 cannot switch them.
 //!
@@ -489,8 +489,8 @@ pub enum HostToBridge {
         /// The file's number.
         file: u32,
     },
-    /// Switch every node off, then power them all again at once, answered by
-    /// [`BridgeToHost::NodesRestarted`] once they are powered. The bridge then has them calibrate
+    /// Switch every node off, then power them again one after another, answered by
+    /// [`BridgeToHost::NodesRestarted`] once all are powered. The bridge then has them calibrate
     /// their receivers one at a time, as after any boot of a node ([`crate::calibrate`]).
     RestartNodes,
 }

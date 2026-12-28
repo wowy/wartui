@@ -17,11 +17,15 @@
 //!   died mid-cycle.
 //! - **Cold**: anything else. The firmware makes every port an input, which turns every node
 //!   off, reads the inputs, writes the outputs low, makes only the node ports outputs, and powers
-//!   every node at once. A power-up leaves every port an input with its output high, so every node
+//!   every node. A power-up leaves every port an input with its output high, so every node
 //!   starts off.
 //! - **Broken**: inputs that name no carrier. Nothing is powered and no slot is driven.
 //!
 //! As a 16-bit value, a register pair is `port1 << 8 | port0`.
+//!
+//! **Nodes are powered one a write, never together** ([`power_up`]). Several that start in the same
+//! instant brown out and reset (`docs/deaf-calibration-findings.md`). The firmware leaves a gap
+//! after each write.
 //!
 //! **The P4 cannot sense the node supply**, and stays up on its own USB-C while it is out. Its
 //! only sign is every present node going absent at once, which [`DropWatch`] looks for. A node
@@ -37,8 +41,9 @@
 //! in the heartbeats, as a dip.
 //!
 //! **A supply taken as out is waited for, with every port high** ([`Supply::Out`]). The nodes start
-//! together as it returns, and the first to appear shows it back. Nothing is gained by switching
-//! their ports meanwhile: [`crate::calibrate`] has each node calibrate its receiver after any boot.
+//! together as it returns, and the first to appear shows it back. Some may brown out once and start
+//! again. The P4 cannot power them in turn there, since it learns that the supply is back only from
+//! a node that has started. [`crate::calibrate`] has each calibrate its receiver after any boot.
 //!
 //! **A short dip never reads as a drop.** Some nodes ride it out, or every node is back before the
 //! bus counts it absent. The heartbeats of those it restarted show it: a counter below the
@@ -79,6 +84,17 @@ pub fn ports(board: NodeBoard) -> u16 {
     board.slots().fold(0, |bits, slot| bits | port(slot))
 }
 
+/// The output registers each write of a power-up holds, in turn: one more of `board`'s node ports
+/// in `power` on, in slot order, and the last write `output`, the wanted state. A bit outside
+/// `power` is `output`'s in every write, so nodes already on stay on. No writes for no ports.
+pub fn power_up(board: NodeBoard, output: u16, power: u16) -> impl Iterator<Item = u16> {
+    let mut off = power & ports(board);
+    board.slots().map(port).filter(move |port| power & port != 0).map(move |port| {
+        off &= !port;
+        output & !off
+    })
+}
+
 /// The carriers, smallest first.
 const CARRIERS: [NodeBoard; 3] = [NodeBoard::Carrier6, NodeBoard::Carrier10, NodeBoard::Carrier14];
 
@@ -103,7 +119,7 @@ pub enum Decision {
 }
 
 impl Decision {
-    /// The node ports to power, all at once.
+    /// The node ports to power, in turn ([`power_up`]).
     #[must_use]
     pub fn power(self) -> u16 {
         match self {

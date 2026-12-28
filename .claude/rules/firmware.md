@@ -87,12 +87,13 @@ cargo clippy --release --features esp32p4,gps --target riscv32imafc-unknown-none
   until it restarts, stays on the bus and says so in its heartbeats. Once off, nothing may touch
   the radio or the PHY: no `radio::*`, no scan, no `silence::holds`, no rail or die read. → `firmware/node/src/silence.rs` `//!`,
   `docs/node-silence-findings.md`
-- **The P4 has each node calibrate its receiver again after every boot, one node at a time, and a node
-  never does it by itself.** Every node starts at once, which can leave one deaf to weak frames, and
-  a second calibration cures most of them. Two at the same moment spoil each other, and only the P4
-  can keep them apart, so do not move the start onto a node's own clock or a shared moment such as an
-  assignment or the end of an update. The sequence waits for the last boot, leaves 500 ms after each
-  answer, a host's `Recalibrate` included, and retries. It runs with no host.
+- **The P4 has each node calibrate its receiver again after every boot, one node at a time, and a
+  node never does it by itself.** The nodes are powered 100 ms apart, close enough for their
+  starting radios to spoil each other's calibration. That can leave one deaf to weak frames, and a
+  second calibration cures most of them. Two at the same moment spoil each other, and only the P4
+  can keep them apart, so do not move the start onto a node's own clock or a shared moment such as
+  an assignment or the end of an update. The sequence waits for the last boot, leaves 500 ms after
+  each answer, a host's `Recalibrate` included, and retries. It runs with no host.
   → `crates/wartui-proto/src/calibrate.rs` `//!`, `firmware/p4-bridge/src/calibrate.rs` `//!`,
   `docs/deaf-calibration-findings.md`
 - **A node calibrates between dwells or Bluetooth scans, never with the radio off**, and skips the
@@ -100,10 +101,14 @@ cargo clippy --release --features esp32p4,gps --target riscv32imafc-unknown-none
   radio off is refused at once, never kept. Its offsets into the PHY library hold for
   `esp-wifi-sys-esp32c5` 0.4.0 alone, and `build.rs` refuses any other.
   → `firmware/node/src/calibrate.rs` `//!`
-- **Every node port that is off rises in one write to the expander**, at a boot and in every restart.
-  Nothing spaces the nodes' starts, since the calibrations are spaced instead. A supply taken as out
-  is waited for with every port high, never by switching ports.
-  → `firmware/p4-bridge/src/carrier.rs` `//!`
+- **Node ports that are off rise one a write, 100 ms apart, never together**, at a boot and in every
+  restart, on every board. Several nodes that start in the same instant brown out and reset, on a
+  steady supply too, and so does one bus started after the other. Do not join the writes to save the
+  1.3 s. The gap does not space the calibrations, which the P4 keeps apart afterwards. A supply taken
+  as out is waited for with every port high, never by switching ports, so nodes that return with it
+  start together and some may brown out once.
+  → `firmware/p4-bridge/src/carrier.rs` `//!`, `crates/wartui-proto/src/carrier.rs` `power_up`,
+  `docs/deaf-calibration-findings.md`
 - **A node turns off Wi-Fi's disconnected-station power management**, because the radio Bluetooth
   shares sleeps with it on, and a Bluetooth scan then succeeds at every command and hears nothing.
   Only a station starts it, and `WifiController::new` starts one before the node leaves station

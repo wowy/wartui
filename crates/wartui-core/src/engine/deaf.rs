@@ -373,8 +373,10 @@ pub const ASK_GAP: Duration = Duration::from_secs(1);
 /// How long after any node's join or restart, or a connect, no request goes out.
 ///
 /// The bridge starts its nodes' calibrations 3 s after the last boot and takes about 0.6 s a node,
-/// so 14 are done in about 12 s, and the rest is room for its retries. After a connect it also
-/// covers two heartbeats, so a node that restarted during the outage has said so.
+/// so 14 are done about 12 s after it. Powering them in turn puts the last boot up to 1.3 s behind
+/// the first, which matters only to a connect as they start. The rest is room for the bridge's
+/// retries. After a connect it also covers two heartbeats, so a node that restarted during the
+/// outage has said so.
 pub const BOOT_QUIET: Duration = Duration::from_secs(20);
 
 /// How long a request waits for its answer.

@@ -19,19 +19,24 @@
 //! reports: a carrier is there, so its fan runs. A fault goes with every announcement, as the GPS
 //! fault does, and so does a `Log` line naming a carrier that came up and what it powered at boot.
 //!
-//! **[`run`] raises every node port that is off in one write** ([`raise`]), at a boot and in every
-//! restart, so the nodes start in the same instant. Nodes that start together spoil each other's
-//! receiver calibration, and `src/calibrate.rs` has them calibrate again, one at a time, after any
-//! boot (`docs/deaf-calibration-findings.md`). So nothing here spaces them. Then it serves
-//! power-cycle requests forever, one at a time: output low, [`POWER_OFF`], output high, and
+//! **[`run`] raises the node ports that are off one after another, [`START_GAP`] apart**
+//! ([`raise`]), at a boot and in every restart. Raised in one write, several nodes brown out and
+//! reset as they start, on a steady supply too, and raising one bus and then the other does not
+//! cure it (`docs/deaf-calibration-findings.md`). So do not join the writes, on a 10-node board
+//! either: the gap allows for a weaker supply than the bench's. It does not keep the calibrations
+//! apart. The radios still start close enough together to spoil each other's, and
+//! `src/calibrate.rs` has the nodes calibrate again, one at a time, after any boot. Then [`run`]
+//! serves power-cycle requests forever, one at a time: output low, [`POWER_OFF`], output high, and
 //! `PowerCycled` once the node is powered again. Requests wait in a bitmask in [`Power`], so a
 //! request for a slot already waiting or cycling joins that cycle and is answered once. The host
 //! reader answers at once what needs no expander: `NoCarrier` with no carrier, `NotDriven` for a
 //! slot the board does not drive, and `Failed` once control is lost.
 //!
-//! **One write powers them all, so one that fails leaves them all off.** It is tried until it
-//! lands, with the fault [`UNPOWERED`] set meanwhile. Each [`WRITE_TRIES`] that fail answer
-//! `Failed` to every power-cycle waiting and to a host that asked for a restart, once.
+//! **A write that fails leaves its node and those after it off**, and the nodes before it on. The
+//! same write is tried until it lands, so no node is skipped, and then the rest follow. The fault
+//! [`UNPOWERED`] is set from the first failure until every node is powered. Each [`WRITE_TRIES`]
+//! that fail answer `Failed` to every power-cycle waiting and to a host that asked for a restart,
+//! once.
 //!
 //! **[`run`] restarts every node** ([`restart`]) after a lost node supply, after a dip in it, and
 //! when the host asks. A supply that goes takes some nodes down and may leave others running on
@@ -80,11 +85,14 @@
 //! **After a power-up, any node has [`ANSWER_WAIT`] to be present** ([`answered`]). The P4 may boot
 //! before the node supply, and with no node present `DropWatch` never fires. When none is, the
 //! supply is taken as out, which is logged and counted once, and every port stays high. The nodes
-//! then start together when it returns, the first to appear says it is back, and they calibrate in
-//! turn as after any boot, so nothing would be gained by switching the ports meanwhile. That return
-//! is excused as a restart the P4 made ([`excuse`]), or it would read as a dip and restart every
-//! node once more. A request is served at once during either wait, and the wait goes on after it. A
-//! board with no node seated waits forever, and a node seated later has power at once.
+//! then start together when it returns, so some may brown out once and start again. The P4 cannot
+//! power them in turn there, since only a node that has started tells it the supply is back. That
+//! takes a P4 still powered over DATA: when both supplies go, the P4 boots and powers the nodes in
+//! turn. The first node to appear says the supply is back, and they calibrate in turn as after any
+//! boot. That return is excused as a restart the P4 made ([`excuse`]), or it would read as a dip
+//! and restart every node once more. A request is served at once during either wait, and the wait
+//! goes on after it. A board with no node seated waits forever, and a node seated later has power
+//! at once.
 //!
 //! A node powered over its own USB stays present while the node supply is out, so the P4 takes
 //! the supply as on, and sees no lost one. The other nodes start together when it returns, which
@@ -115,12 +123,15 @@ use wartui_firmware::gps::bus_config;
 use wartui_proto::bus::{Heartbeat, NodeBoard, Slot, SlotLabel};
 use wartui_proto::carrier::{
     ADDRESS, ALL_INPUTS, Decision, DipWatch, DropWatch, Noticed, REG_CONFIG, REG_INPUT, REG_OUTPUT,
-    Step, Supply, Why, decide, next, port, ports, warm_board,
+    Step, Supply, Why, decide, next, port, ports, power_up, warm_board,
 };
 use wartui_proto::link::{BridgeToHost, LogStr, PowerOutcome, SupplyStats};
 
 use crate::{I2cBus, Shared, now_ms};
 
+/// The gap between powering one node and the next. On the bench nodes powered 20 ms apart did not
+/// brown out, and the rest is margin for a weaker supply (`docs/deaf-calibration-findings.md`).
+const START_GAP: Duration = Duration::from_millis(100);
 /// The gap between tries at a write that must land.
 const WRITE_RETRY: Duration = Duration::from_millis(200);
 /// How long a restart holds every node off. The bus counts a node absent about 1.5 s after it
@@ -141,8 +152,8 @@ pub const POWER_OFF: Duration = Duration::from_secs(1);
 /// millisecond.
 pub const TRANSACTION_TIMEOUT_MS: u64 = 10;
 /// Tries at switching a node back on before a cycle gives up, or at switching every node off
-/// before a restart waits [`RESTART_RETRY`], or at switching them on before the host is answered
-/// `Failed`.
+/// before a restart waits [`RESTART_RETRY`], or at switching one of them on before the host is
+/// answered `Failed`.
 const WRITE_TRIES: u8 = 3;
 /// Tries at each expander transaction at boot, so one glitch neither hides a carrier nor loses
 /// its power control. With no carrier, each of the first reads is NACKed at once, so they cost
@@ -670,24 +681,28 @@ async fn restart(i2c: &I2cBus, shared: &Shared, board: NodeBoard, output: u16) -
     raise(i2c, shared, output, output & nodes, " again").await
 }
 
-/// Power the nodes of `ports`, all off, by one write of `output`, the wanted state, tried until it
-/// lands. The host is answered if it asked for a restart, and each set of tries that fails answers
-/// the power-cycles waiting too, since none of them can be served. The supply is then unchecked.
-/// `again` ends the log line: ` again` in a restart.
+/// Power the nodes of `ports`, all off, one a write and [`START_GAP`] apart, up to `output`, the
+/// wanted state. Each write is tried until it lands, before the next. The host is answered if it
+/// asked for a restart, and each set of tries that fails answers the power-cycles waiting too,
+/// since none of them can be served. The supply is then unchecked. `again` ends the log line: `
+/// again` in a restart.
 async fn raise(i2c: &I2cBus, shared: &Shared, output: u16, ports: u16, again: &str) -> Supply {
-    loop {
-        let landed = write_until_landed(i2c, shared, output).await;
-        note_powered(shared, landed);
-        if landed {
-            break;
+    for (n, write) in power_up(shared.power.board, output, ports).enumerate() {
+        if n != 0 {
+            Timer::after(START_GAP).await;
         }
-        answer_restart(shared, PowerOutcome::Failed);
-        for slot in shared.power.board.slots() {
-            if shared.power.requests.get() & request_bit(slot) != 0 {
-                answer(shared, slot, PowerOutcome::Failed);
+        while !write_until_landed(i2c, shared, write).await {
+            note_powered(shared, false);
+            answer_restart(shared, PowerOutcome::Failed);
+            for slot in shared.power.board.slots() {
+                if shared.power.requests.get() & request_bit(slot) != 0 {
+                    answer(shared, slot, PowerOutcome::Failed);
+                }
             }
         }
     }
+    // Only now is the wanted state written.
+    note_powered(shared, true);
     let powered = ports.count_ones();
     log(shared, format_args!("{powered} node slots powered{again}"));
     answer_restart(shared, PowerOutcome::Done);

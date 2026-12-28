@@ -28,7 +28,7 @@
 //! - **the GPS reader** (`src/gps.rs`) polls a u-blox receiver on I2C0 and forwards its
 //!   bytes. GPIO7 and GPIO8 are shared with the board's ES8311 codec, which this firmware
 //!   never addresses;
-//! - **the carrier** (`src/carrier.rs`) powers a carrier board's nodes at boot, all at once,
+//! - **the carrier** (`src/carrier.rs`) powers a carrier board's nodes at boot, one after another,
 //!   then power-cycles one whenever the host asks, and restarts them all after a lost or
 //!   dipped node supply and when the host asks, through the I/O expander that shares I2C0 with the
 //!   GPS. Each locks the bus per transaction;

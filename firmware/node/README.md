@@ -93,9 +93,9 @@ need the radio up. The P4 gives its channels to the others, and the host shows i
 
 **It calibrates its receiver again when asked, and never by itself.** The radio calibrates the
 receiver as it starts, and a node starting beside another can get it wrong. It then misses weak
-frames on most channels until it is calibrated again. Every node starts at once, and calibrations at
-the same moment spoil each other, so the P4 asks each node in turn, once after every boot. A run asks
-a node it finds deaf on a channel once more.
+frames on most channels until it is calibrated again. The P4 powers the nodes 100 ms apart, which is
+too close to prevent that, and calibrations at the same moment spoil each other, so the P4 asks each
+node in turn, once after every boot. A run asks a node it finds deaf on a channel once more.
 
 The node does it between dwells or Bluetooth scans, in about 36 ms, and answers with the result. A
 request that comes during an update, or with the radio off, is refused at once and not kept. The

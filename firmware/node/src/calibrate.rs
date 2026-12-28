@@ -7,9 +7,9 @@
 //! (`docs/deaf-calibration-findings.md`).
 //!
 //! **Why the node never does it by itself.** A neighbor calibrating at the same moment spoils this
-//! calibration as it does the first, and every node starts at once, so a delay from its own boot
-//! would have them all calibrate together. Only the P4 can keep them apart. It asks each node once
-//! after every boot, one node at a time, with a
+//! calibration as it does the first, and the nodes start within a second or two of each other, so a
+//! delay from its own boot would not keep them apart. Only the P4 can keep them apart. It asks each
+//! node once after every boot, one node at a time, with a
 //! [`Recalibrate`](wartui_proto::bus::Recalibrate) (`wartui_proto::calibrate`).
 //!
 //! **Once per boot is usually enough**, because a good table usually lasts: a node that starts

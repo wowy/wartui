@@ -57,10 +57,11 @@ below. Those from `0xFF00` up are the calibration sequence's, and the rest the p
 
 ## The calibration sequence
 
-Nodes that start together spoil each other's receiver calibration, and miss weak frames until they
-calibrate again. So the P4 asks each node to, once after every boot of it, one node at a time, with
-or without a host (`src/calibrate.rs`). The sequence itself is `wartui_proto::calibrate`, which
-`cargo test` covers. [`docs/node-bus.md`](../../docs/node-bus.md) § "Messages" has its rules.
+The nodes are powered 100 ms apart, and radios that start that close together can spoil each other's
+receiver calibration. A node then misses weak frames until it calibrates again. So the P4 asks each
+node to, once after every boot of it, one node at a time, with or without a host
+(`src/calibrate.rs`). The sequence itself is `wartui_proto::calibrate`, which `cargo test` covers.
+[`docs/node-bus.md`](../../docs/node-bus.md) § "Messages" has its rules.
 
 It logs a line as a sequence ends, and one for each node it gives up on:
 
@@ -80,19 +81,24 @@ At boot, before it builds the node buses, the P4 reads the carrier's I/O expande
 (`src/carrier.rs`). The carrier it finds picks the CS pins it drives, and `Ready` reports it to the
 host. No answer at 0x20 is no carrier: an error in every announcement, and no slot driven.
 
-- **A cold boot** powers every node at once, in one write.
-- **A reset of the P4** leaves running nodes running, and powers only those that are off.
+- **A cold boot** powers every node, one after another in slot order, 100 ms apart. Together, several
+  brown out and reset as they start
+  ([`docs/deaf-calibration-findings.md`](../../docs/deaf-calibration-findings.md)).
+- **A reset of the P4** leaves running nodes running, and powers only those that are off, in the
+  same way.
 - **A power-cycle** from the host holds one node off for 1 s, then powers it again.
-- **A restart of every node** switches them all off for 2 s, then powers them all at once. The P4
-  restarts them when two or more present nodes drop at once, which reads as a lost node
+- **A restart of every node** switches them all off for 2 s, then powers them as a cold boot does.
+  The P4 restarts them when two or more present nodes drop at once, which reads as a lost node
   supply; when two restart from lost power within 10 s, which reads as a dip in it, at most once a
   minute, so a dip that comes sooner waits for the minute to pass; and when the host asks with
-  `RestartNodes`. A dip during a node's update waits until 65 s after
-  its last record. Until then, every node dropping at once may be the reboot into the new image, so
-  the ports stay as they are, and it reads as a lost supply only when none is back within 5 s.
-- **No node present 5 s after a power-up** reads as a lost node supply too. Every port stays high, so
-  the nodes start when it returns, and one seated later has power at once. A power-cycle or restart
-  request is served at once meanwhile.
+  `RestartNodes`. A dip during a node's update waits until 65 s after its last record. Until then,
+  every node dropping at once may be the reboot into the new image, so the ports stay as they are,
+  and it reads as a lost supply only when none is back within 5 s.
+- **No node present 5 s after a power-up** reads as a lost node supply too. Every port stays high,
+  so the nodes start together when it returns, and some may brown out once and start again. That
+  takes a P4 still powered over DATA: when both supplies go, the P4 boots and powers the nodes in
+  turn. A node seated later has power at once. A power-cycle or restart request is served at once
+  meanwhile.
 - **A node powered over its own USB** keeps the P4 from seeing a lost node supply; unplug it, or
   power the carrier first.
 - **`Status` reports the node supply**: the losses since boot, dips included, when the last began,

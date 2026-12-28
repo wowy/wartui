@@ -998,7 +998,7 @@ takes the slot labels, `N1` to `N10` or `N14`; another name is refused with the 
 (`"N12" is not a slot on this 10-node device: name one of N1 to N10`). A device with no node slots
 is refused before anything is sent. A node with its own USB plugged in stays powered through a cycle.
 When the device takes the node supply to be lost, or to have dipped, it switches every node off and
-powers them all again at once ([`docs/node-bus.md`](../../docs/node-bus.md#on-the-carrier-board)).
+powers them again one after another ([`docs/node-bus.md`](../../docs/node-bus.md#on-the-carrier-board)).
 Each then recalibrates its receiver, as after any start. Otherwise nothing power-cycles a node on
 its own. Once the supply has been lost or has dipped, `wartui status` prints a `supply` line after `fan`:
 `supply     lost 2×, last 1h 3m ago, for 2.1 s`, or `out now` in place of how long it lasted while
@@ -1920,14 +1920,15 @@ The footer shows faults only once they happen, so a clean run has a clean footer
 - **`N10 was deaf on 48; recalibrated`**, a line of its own below the totals: the node recalibrated
   its receiver when the run asked, and is not judged deaf since. Not a fault.
 - **`N3 restarted: brownout`**, with `(×3)` after repeats: a node restarted during the run for a
-  fault, and the line stays for the run. `brownout` means check that node's supply; `software`, `watchdog` or `lockup` is the
-  firmware; `unknown` is a cause this build cannot name. A power-on or a reset over USB is not
-  shown.
+  fault, and the line stays for the run. `brownout` means check that node's supply, unless it came
+  as the node supply returned: the nodes then start together, and some may brown out once.
+  `software`, `watchdog` or `lockup` is the firmware; `unknown` is a cause this build cannot name. A
+  power-on or a reset over USB is not shown.
 
 ### A node deaf on a channel
 
 A node can be deaf on a channel: it hears strong frames there and misses weak ones, so the
-capture loses that channel's distant networks. The nodes start together, which can leave one deaf,
+capture loses that channel's distant networks. The nodes start close together, which can leave one deaf,
 so after any start the device has each recalibrate its receiver, one at a time. With 14 nodes that
 is done about 12 seconds after they start, and it cures most nodes that start deaf.
 

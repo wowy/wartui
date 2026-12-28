@@ -1,6 +1,6 @@
 //! What a front end asks of a bridge outside a capture, over a link it opened: a status read, a
 //! setting sent and read back, the pairing window, the bonds cleared, a node power-cycled, every
-//! node restarted at once, the SD card formatted, the SD log's files listed, read and deleted, the
+//! node restarted, the SD card formatted, the SD log's files listed, read and deleted, the
 //! scan started and its plan watched.
 //!
 //! **Typed, and printing nothing.** Every wait ends in a [`LinkError`] when the link goes down,
@@ -74,20 +74,22 @@ pub const BONDS_SETTLE: Duration = Duration::from_secs(1);
 /// for less than [`FLEET_BOOT`] has nodes still starting, so its reports are read until then.
 pub const PLAN_SETTLE: Duration = Duration::from_secs(3);
 
-/// The uptime by which a bridge has every node it powered at boot in its plan. It powers them all
-/// in one write early in its own boot, each boots in under a second, and a slot that has not
-/// answered yet is probed every 2 s. So each is heard by about 4 s, and the rest is room.
+/// The uptime by which a bridge has every node it powered at boot in its plan. It powers them
+/// 100 ms apart from early in its own boot, so the last of 14 is on 1.3 s after the first. Each
+/// boots in under a second, and a slot that has not answered yet is probed every 2 s. So the last
+/// is heard by about 5.3 s at the latest, and the rest is room.
 pub const FLEET_BOOT: Duration = Duration::from_secs(6);
 
-/// How long the bridge has to answer a power-cycle. The worst case is about 7 s, a request behind
+/// How long the bridge has to answer a power-cycle. The worst case is about 8 s, a request behind
 /// a restart of every node that is itself behind another cycle: 1.6 s for each cycle (1 s off, and
-/// up to 0.6 s of tries at power-on), and 3.3 s for the restart (2 s off, and up to 0.6 s of tries
-/// at each switch). The bridge answers once the power is back, not once the node is. The rest is
-/// room for about five more requests ahead of it.
+/// up to 0.6 s of tries at power-on), and 4.6 s for the restart (2 s off, 1.3 s to power 14 nodes
+/// in turn, and up to 0.6 s of tries at switching off and at switching on). The bridge answers once
+/// the power is back, not once the node is. The rest is room for about four more requests ahead of
+/// it.
 pub const POWER_CYCLE_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// How long the bridge has to answer a restart of every node. The worst case is about 5 s: a
-/// cycle ahead of it, then every node off and powered again at once, timed as at
+/// How long the bridge has to answer a restart of every node. The worst case is about 6 s: a
+/// cycle ahead of it, then every node off and powered again in turn, timed as at
 /// [`POWER_CYCLE_TIMEOUT`]. The rest is room for a few more requests ahead of it.
 pub const RESTART_NODES_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -533,7 +535,7 @@ pub async fn power_cycle(
     tokio::time::timeout(POWER_CYCLE_TIMEOUT, answered).await.map_err(LinkError::NoAnswer)?
 }
 
-/// Restart every node at once, and wait up to [`RESTART_NODES_TIMEOUT`] for the bridge's answer.
+/// Restart every node, and wait up to [`RESTART_NODES_TIMEOUT`] for the bridge's answer.
 ///
 /// # Errors
 /// As [`power_cycle`].

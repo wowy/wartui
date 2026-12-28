@@ -489,7 +489,7 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   calibrate, and sighting batches while a phone is linked, and no other kind. Its image carries the C6's, and
   updates it. It caches a node image in PSRAM for `wartui update-nodes`, and builds
   `UpdateChunk`s from it, a layout in the bus's frozen core (`src/cache.rs`). On a carrier it
-  powers the nodes all at once, and restarts them all after a lost or dipped node supply
+  powers the nodes one after another, and restarts them all after a lost or dipped node supply
   (`src/carrier.rs`), and drives the lid fan (`src/fan.rs`). It has each node calibrate its receiver
   after every boot, one node at a time (`src/calibrate.rs`, over `wartui_proto::calibrate`). It keeps the fan's duty, the channel pool, the `wardrive
   esp` setting, the SD log setting (`L`), the planner and its sparse node count, and the SD

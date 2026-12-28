@@ -29,7 +29,8 @@
 //! report is sent before any record the core reads after it, so a host reads a plan ahead of the
 //! heartbeats that show nodes taking it. A `PowerCycle` restarts the node in that slot, which is
 //! answered `Done` at once, stays dark for the carrier's [`POWER_OFF`], and heartbeats again from a
-//! fresh boot, still on trial if it was. A `RestartNodes` does the same to every node at once.
+//! fresh boot, still on trial if it was. A `RestartNodes` does the same to every node at once,
+//! where the P4 powers them again 100 ms apart.
 //! `Status` reports every node's slot present from the start, and a slot absent through that hold,
 //! when a record for it is answered `NoNode` as on the P4.
 //!
