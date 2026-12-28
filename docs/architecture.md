@@ -155,8 +155,9 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   system image's, and on OpenWrt, by the rule in `/etc/TZ`). It words nothing for the operator, and
   names no desktop I/O and no terminal.
 - **`crates/wartui-mobile`** — the app core the Android and iOS apps share, over `wartui-app`:
-  `flow` (the stages from no bridge to a capture's summary, and to an update and back, and the pure
-  step from a stage and an event to a stage and its effects), `app` (`App`, the one task that holds
+  `flow` (the stages from no bridge to a capture's summary, with a device or from the phone's own
+  radios, and to an update and back, and the pure step from a stage and an event to a stage and its
+  effects), `app` (`App`, the one task that holds
   the link, the watch, the capture or the update, runs the effects and publishes a numbered
   `AppModel` on each change; the only module that spawns, runs the Captures tab's one export,
   delete, share or upload at a time, and spawns the map's follower beside its task and an update's
@@ -182,9 +183,10 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   the order the phone's MapLibre download runs from, with the region it replaces by
   `wartui_app::openfreemap::place`, and its progress, how it ended, and the areas the phone holds,
   their total and what a keep here does to them, worded; and `map::locate`, the wait for a position both keeps share), `scan`
-  (the Scan tab's model, built purely from the stage and the `View`, a line per host source among
-  it, the cells of a run with a cell source, and the stopped capture's summary, from its
-  `CaptureStats`), `source` (`PhoneWifi`, `PhoneBluetooth` and `PhoneCell`, the phone's Wi-Fi,
+  (the Scan tab's model, built purely from the stage, the link, the `View` and the phone's radios,
+  each scan type's Start lock and a line per host source among it, the cells of a run with a cell
+  source, and the stopped capture's summary, from its `CaptureStats`),
+  `source` (`PhoneWifi`, `PhoneBluetooth` and `PhoneCell`, the phone's Wi-Fi,
   Bluetooth and cell scanners as a capture's sources: each a handle
   the phone's adapter pushes into for the app's life, which installs a fresh `SightingFeed` as a
   capture started with its switch on starts and clears it as the capture ends. The switches are
@@ -404,7 +406,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   attaches a replugged one by itself while the app core's link is over USB. It meets Android only
   through `UsbHost` (`AndroidUsbHost`), and which device is on the port is its state, never the model's. The host numbers each plug (`PlugNumbers`), since Android
   may give a replugged device the id it had. `UsbAutoConnect` connects a device Android already lets
-  the app use, once a plug, while no device is connected, and asks for nothing. The other adapters
+  the app use, once a plug, while no device is connected, and asks for nothing. A capture
+  with no device holds a plug back until its summary is done. The other adapters
   the core starts with each sit behind an interface the project owns, so their rules run in JVM tests:
   `platform/location` (`LocationPump` feeds `LocationFeed` from the platform's `FUSED_PROVIDER`,
   GPS where a phone has none, with no Google Play services library), `platform/store`

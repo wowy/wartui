@@ -6,6 +6,7 @@ mod common;
 mod app;
 mod captures;
 mod map;
+mod phone_only;
 mod settings;
 mod source;
 mod territory_tile;

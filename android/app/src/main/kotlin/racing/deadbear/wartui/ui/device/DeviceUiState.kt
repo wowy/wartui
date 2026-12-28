@@ -14,9 +14,10 @@ import racing.deadbear.wartui.core.UpdateOutcome
 import racing.deadbear.wartui.platform.usb.UsbFailure
 
 /**
- * What the Device tab draws: the stage picks the case. Every line comes worded from the model; a
- * case only picks the fields its stage shows. The USB row is the exception: what is on the phone's
- * port is the phone's to know, as a permission is, so it comes from the USB gate.
+ * What the Device tab draws: the stage picks the case, and whether a device is linked, since a
+ * capture may run with none. Every line comes worded from the model; a case only picks the fields
+ * its stage shows. The USB row is the exception: what is on the phone's port is the phone's to
+ * know, as a permission is, so it comes from the USB gate.
  *
  * Every case carries the last update's outcome, which the model keeps until DISMISS: an update
  * started from an incompatible device's problem may end back at no device.
@@ -29,13 +30,14 @@ import racing.deadbear.wartui.platform.usb.UsbFailure
 @Immutable
 sealed interface DeviceUiState {
     /**
-     * No device: the devices a survey heard or the phone lists as paired, and why the last survey or
-     * connect failed. Both hold at once where the scan wanted location. [searched] is false until a
-     * survey finishes, and [retryInS] counts down while a find or a retry would be held. [locked]
-     * holds while a survey runs or [retryInS] counts down: the core would hold a scan start then, so
-     * FIND DEVICES, the nearby rows and [problem]'s buttons take no taps. A scan has no part in USB,
-     * so [locked] holds neither [usb]'s CONNECT nor a USB problem's buttons. [confirming] is the
-     * update's confirmation, which the problem's UPDATE opens.
+     * No device, or the summary of a capture that had none: the devices a survey heard or the phone
+     * lists as paired, and why the last survey or connect failed. Both hold at once where the scan
+     * wanted location. [searched] is false until a survey finishes, and [retryInS] counts down
+     * while a find or a retry would be held. [locked] holds while a survey runs or [retryInS]
+     * counts down: the core would hold a scan start then, so FIND DEVICES, the nearby rows and
+     * [problem]'s buttons take no taps. A scan has no part in USB, so [locked] holds neither
+     * [usb]'s CONNECT nor a USB problem's buttons. [confirming] is the update's confirmation, which
+     * the problem's UPDATE opens.
      */
     data class Finding(
         val nearby: List<NearbyBridge>,
@@ -59,6 +61,14 @@ sealed interface DeviceUiState {
         val progress: List<TextLine>,
         val problem: ProblemShown?,
         val usb: UsbRow?,
+        val outcome: UpdateOutcome?,
+    ) : DeviceUiState
+
+    /**
+     * A capture from the phone's own radios runs or stops. The core refuses every connect until it
+     * has, so the tab says to stop it and offers none, a device on USB included.
+     */
+    data class ScanningAlone(
         val outcome: UpdateOutcome?,
     ) : DeviceUiState
 

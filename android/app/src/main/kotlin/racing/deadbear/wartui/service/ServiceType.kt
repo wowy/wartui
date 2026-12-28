@@ -9,7 +9,8 @@ import racing.deadbear.wartui.platform.permissions.PermissionState
 enum class ServiceType { Location, ConnectedDevice }
 
 /**
- * The types the service may run as under [permissions] with the device over [link], in [stage].
+ * The types the service may run as under [permissions], in [stage], with the device over [link],
+ * which is null in a capture from the phone's own radios.
  * Android 14 and later throw for a type whose requirement is not met, so each type follows its own.
  *
  * Connected device needs the Bluetooth grant or the operator's grant of an attached USB device.
@@ -18,7 +19,8 @@ enum class ServiceType { Location, ConnectedDevice }
  * Android refuses a new start.
  *
  * Location counts only when precise: an approximate-only grant reads as refused, and the feed
- * refuses its fixes anyway. An update places nothing, so in [Stage.UPDATING] the service runs as
+ * refuses its fixes anyway. It is enough by itself: a capture with no device runs as location alone
+ * where Bluetooth is not granted. An update places nothing, so in [Stage.UPDATING] the service runs as
  * connected device alone, whatever the location grant. Empty means the service is not started,
  * and the scan or the update runs only while the app is in the foreground.
  */

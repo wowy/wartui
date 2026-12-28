@@ -1,12 +1,25 @@
 //! The Scan tab: what the capture, or the watch before it, shows, as plain data.
 //!
-//! **Pure.** [`model`] builds it from the stage, the `View` and the feed's state the view
-//! carries, and reads no clock, so a test states what a screen shows from a snapshot.
+//! **Pure.** [`model`] builds it from the stage, the link, the `View`, the feed's state the view
+//! carries and the phone's radios, and reads no clock, so a test states what a screen shows from a
+//! snapshot.
 //!
-//! **Start is locked until a capture could run**: a bridge announced, the link up, the bridge
-//! readable past its frozen core, and a node ready. [`ScanModel::can_start`] says which is missing,
-//! and the app refuses a Start it locks.
+//! **Each scan type's Start is locked until its capture could run** ([`ScanModel::start_lock`]),
+//! and the app refuses a Start it locks. With a device both read the same: a bridge announced, the
+//! link up, the bridge readable past its frozen core, and a node ready. With none, a capture has
+//! the phone's radios alone ([`PhoneRadios`]), so the two can differ, and
+//! `session::missing_source` says what each lacks, as it does when the session starts. The lock
+//! names the switches to turn on as the Settings tab labels them, and only those the phone has a
+//! radio for: a switch it lacks unlocks nothing. While a device is being connected both are
+//! locked, whatever the phone could scan: a capture without the device is the operator's choice,
+//! made by canceling the connect.
+//!
+//! **With no device nothing names a node or a link** ([`ScanModel::no_device`],
+//! [`ScanModel::nodes_line`]). One line says the phone's radios are all there is, before Start and
+//! for the whole capture, as a hint: it is what the operator chose, not a fault. The headline is
+//! worded from the capture's sources, since no fleet reports a scan.
 
+use wartui_app::session::{MissingSource, missing_source};
 use wartui_app::view::{
     CaptureStats, ChannelBar, Fault, NodeStatus, SourceRow, Totals, View, WifiBandTotals,
 };
@@ -16,7 +29,7 @@ use wartui_core::record::SourceRadio;
 use wartui_core::store::StoreReport;
 
 use crate::flow::Stage;
-use crate::model::{TextLine, Tone};
+use crate::model::{LinkOver, TextLine, Tone};
 use crate::settings::Units;
 use crate::wording;
 use crate::wording::update as update_words;
@@ -55,8 +68,12 @@ pub struct ScanModel {
     pub nodes_ok: u32,
     /// Nodes heard.
     pub nodes_total: u32,
-    /// `13 of 14 ok   N4 stale`.
-    pub nodes_line: TextLine,
+    /// `13 of 14 ok   N4 stale`. `None` with no device, which has no nodes to count.
+    pub nodes_line: Option<TextLine>,
+    /// That only this phone's radios scan, before a capture with no device could start and for as
+    /// long as one runs: `no device connected: this phone's radios only`. `None` with a device, and
+    /// when no such capture could start.
+    pub no_device: Option<TextLine>,
     /// Every fault, most urgent first, except why the link is down, which the header's line says.
     pub faults: Vec<TextLine>,
     /// What the operator should know that is no fault, in the view's order, except what the
@@ -69,10 +86,81 @@ pub struct ScanModel {
     pub fix_wait: Option<FixWaitModel>,
     /// The stopped capture, in `Summary`.
     pub summary: Option<SummaryModel>,
-    /// Why Start is locked, when it is.
-    pub can_start: Option<TextLine>,
+    /// Why each scan type's Start is locked, when it is.
+    pub start_lock: StartLock,
     /// What the phone can offer when its location feed is lost.
     pub location_remedy: Option<LocationRemedy>,
+}
+
+/// Why each scan type's Start is locked, `None` where a capture could start.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StartLock {
+    /// A Wi-Fi scan's Start.
+    pub wifi: Option<TextLine>,
+    /// A Wi-Fi and Bluetooth scan's Start.
+    pub wifi_bluetooth: Option<TextLine>,
+}
+
+impl StartLock {
+    /// Both scan types locked, or not, for the same reason.
+    fn both(why: Option<TextLine>) -> Self {
+        Self { wifi: why.clone(), wifi_bluetooth: why }
+    }
+
+    /// The lock on a Start that scans Bluetooth beside Wi-Fi when `bluetooth`.
+    pub(crate) fn of(self, bluetooth: bool) -> Option<TextLine> {
+        if bluetooth { self.wifi_bluetooth } else { self.wifi }
+    }
+}
+
+/// A radio of the phone's, as a capture's source.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum PhoneRadio {
+    /// The phone has none.
+    #[default]
+    Absent,
+    /// Its switch is off.
+    Off,
+    /// Its switch is on, so the next capture runs it.
+    On,
+}
+
+impl PhoneRadio {
+    /// The radio the phone `has`, or not, with its switch `on`, or not.
+    pub(crate) const fn new(has: bool, on: bool) -> Self {
+        match (has, on) {
+            (false, _) => Self::Absent,
+            (true, false) => Self::Off,
+            (true, true) => Self::On,
+        }
+    }
+}
+
+/// The phone's radios, as the sources of a capture with no device.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct PhoneRadios {
+    pub(crate) wifi: PhoneRadio,
+    pub(crate) bluetooth: PhoneRadio,
+    pub(crate) cell: PhoneRadio,
+}
+
+impl PhoneRadios {
+    /// What a capture with no device lacks to start, scanning Bluetooth beside Wi-Fi when
+    /// `bluetooth`: the session's own rule, over the radios switched on.
+    pub(crate) fn missing(self, bluetooth: bool) -> Option<MissingSource> {
+        let radios = [
+            (SourceRadio::Wifi, self.wifi),
+            (SourceRadio::Bluetooth, self.bluetooth),
+            (SourceRadio::Cellular, self.cell),
+        ];
+        let on = radios.into_iter().filter(|(_, radio)| *radio == PhoneRadio::On);
+        missing_source(on.map(|(radio, _)| radio), bluetooth)
+    }
+
+    /// Whether a capture with no device could start in some scan type.
+    pub(crate) fn can_start(self) -> bool {
+        [false, true].into_iter().any(|bluetooth| self.missing(bluetooth).is_none())
+    }
 }
 
 /// The capture's wait for a fix.
@@ -210,13 +298,16 @@ pub enum ScanIntent {
 /// The position line with no view yet.
 const NO_POSITION: &str = "pos none";
 
-/// The Scan tab at `stage`, from `view`, the watch's or the capture's latest, and `summary`, the
-/// last capture stopped, its lengths in `units`.
+/// The Scan tab at `stage`, over `over`, `None` with no device, from `view`, the watch's or the
+/// capture's latest, and `summary`, the last capture stopped. `radios` is what a capture with no
+/// device would scan with, and its lengths are in `units`.
 #[must_use]
-pub fn model(
+pub(crate) fn model(
     stage: Stage,
+    over: Option<LinkOver>,
     view: Option<&View>,
     summary: Option<&SummaryModel>,
+    radios: PhoneRadios,
     units: Units,
 ) -> ScanModel {
     let (ok, others) = view.map(nodes).unwrap_or_default();
@@ -224,7 +315,7 @@ pub fn model(
     let elapsed_s = view.filter(|_| runs(stage)).map(elapsed);
     let totals = view.map(|view| view.totals).unwrap_or_default();
     ScanModel {
-        headline: headline(stage, view, ok, total),
+        headline: headline(stage, over, view, ok, total),
         position: view.map_or_else(
             || TextLine::new(NO_POSITION, Tone::Hint),
             |view| {
@@ -245,10 +336,13 @@ pub fn model(
         chart: view.map(|view| view.chart.clone()).unwrap_or_default(),
         nodes_ok: ok,
         nodes_total: total,
-        nodes_line: TextLine::new(
-            wording::nodes_line(ok, total, &others),
-            if others.is_empty() { Tone::Text } else { Tone::Warning },
-        ),
+        nodes_line: over.map(|_| {
+            TextLine::new(
+                wording::nodes_line(ok, total, &others),
+                if others.is_empty() { Tone::Text } else { Tone::Warning },
+            )
+        }),
+        no_device: no_device(stage, over, radios),
         faults: view.map_or_else(Vec::new, wording::faults),
         notes: view.map_or_else(Vec::new, wording::notes),
         sources: view
@@ -258,7 +352,7 @@ pub fn model(
             waited_s: elapsed(view),
         }),
         summary: summary.filter(|_| stage == Stage::Summary).cloned(),
-        can_start: can_start(stage, view),
+        start_lock: start_lock(stage, over, view, radios),
         location_remedy: view.and_then(|view| view.platform).and_then(|p| p.loss).and_then(remedy),
     }
 }
@@ -271,18 +365,65 @@ fn cells(sources: &[SourceRow], totals: &Totals) -> Option<CellTotals> {
         .then_some(CellTotals { unique: totals.unique_cells, sightings: totals.cell_sightings })
 }
 
-/// Why Start is locked at `stage` with `view`, or `None` when a capture could start.
-#[must_use]
-pub fn can_start(stage: Stage, view: Option<&View>) -> Option<TextLine> {
-    let locked = |why: &str| Some(TextLine::new(why, Tone::Warning));
-    match stage {
-        Stage::NoBridge => return locked(wording::NO_BRIDGE),
-        Stage::Connecting => return locked(wording::NOT_ANSWERED),
-        Stage::WaitingForFix | Stage::Scanning => return locked(wording::SCAN_RUNNING),
-        Stage::Stopping => return locked(wording::SCAN_STOPPING),
-        Stage::Updating => return locked(update_words::UPDATE_RUNNING),
-        Stage::Idle | Stage::Summary => {}
+/// That only the phone's radios scan, at `stage` over `over` with `radios` (the module's `//!`).
+fn no_device(stage: Stage, over: Option<LinkOver>, radios: PhoneRadios) -> Option<TextLine> {
+    if over.is_some() {
+        return None;
     }
+    let line = match stage {
+        Stage::NoBridge | Stage::Summary => {
+            radios.can_start().then_some(wording::PHONE_ONLY_READY)?
+        }
+        Stage::WaitingForFix | Stage::Scanning | Stage::Stopping => wording::PHONE_ONLY,
+        // Each has a device, or is reaching for one.
+        Stage::Connecting | Stage::Idle | Stage::Updating => return None,
+    };
+    Some(TextLine::new(line, Tone::Hint))
+}
+
+/// Why each scan type's Start is locked at `stage`, over `over` with `view` and `radios`.
+#[must_use]
+pub(crate) fn start_lock(
+    stage: Stage,
+    over: Option<LinkOver>,
+    view: Option<&View>,
+    radios: PhoneRadios,
+) -> StartLock {
+    let locked = |why: &str| StartLock::both(Some(TextLine::new(why, Tone::Warning)));
+    let each = |why: &dyn Fn(bool) -> Option<String>| {
+        let lock = |bluetooth| why(bluetooth).map(|why| TextLine::new(why, Tone::Warning));
+        StartLock { wifi: lock(false), wifi_bluetooth: lock(true) }
+    };
+    match (stage, over) {
+        (Stage::NoBridge, _) | (Stage::Summary, None) => each(&|bluetooth| {
+            radios.missing(bluetooth).map(|missing| {
+                let has = |radio| radio != PhoneRadio::Absent;
+                let (wifi, cell) = (has(radios.wifi), has(radios.cell));
+                // With no Bluetooth radio, no switch unlocks a scan that needs one.
+                if bluetooth && !has(radios.bluetooth) {
+                    wording::CONNECT_FIRST.to_owned()
+                } else {
+                    wording::turn_on_source(missing, wifi, cell)
+                }
+            })
+        }),
+        (Stage::Connecting, _) => each(&|bluetooth| {
+            let why = match radios.missing(bluetooth) {
+                None => wording::CANCEL_CONNECT_FIRST,
+                Some(MissingSource::WifiOrCell | MissingSource::Bluetooth) => wording::NOT_ANSWERED,
+            };
+            Some(why.to_owned())
+        }),
+        (Stage::WaitingForFix | Stage::Scanning, _) => locked(wording::SCAN_RUNNING),
+        (Stage::Stopping, _) => locked(wording::SCAN_STOPPING),
+        (Stage::Updating, _) => locked(update_words::UPDATE_RUNNING),
+        (Stage::Idle, _) | (Stage::Summary, Some(_)) => StartLock::both(device_lock(view)),
+    }
+}
+
+/// Why no capture could start on the device `view` shows, or `None` when one could.
+fn device_lock(view: Option<&View>) -> Option<TextLine> {
+    let locked = |why: &str| Some(TextLine::new(why, Tone::Warning));
     let Some(view) = view else { return locked(wording::NOT_ANSWERED) };
     if let Some(incompatible) =
         view.faults.iter().find(|fault| matches!(fault, Fault::BridgeIncompatible { .. }))
@@ -321,9 +462,17 @@ fn elapsed(view: &View) -> u64 {
     u64::try_from((view.now_ms - view.started_at_ms) / 1000).unwrap_or(0)
 }
 
-/// The headline at `stage`.
-fn headline(stage: Stage, view: Option<&View>, ok: u32, total: u32) -> TextLine {
+/// The headline at `stage`, over `over`.
+fn headline(
+    stage: Stage,
+    over: Option<LinkOver>,
+    view: Option<&View>,
+    ok: u32,
+    total: u32,
+) -> TextLine {
     match stage {
+        // The last capture had no device, and there is none to be idle.
+        Stage::Summary if over.is_none() => TextLine::new(wording::NO_BRIDGE, Tone::Hint),
         Stage::NoBridge => TextLine::new(wording::NO_BRIDGE, Tone::Hint),
         Stage::Connecting => TextLine::new(wording::CONNECTING, Tone::Hint),
         Stage::Idle | Stage::Summary => {
@@ -332,6 +481,10 @@ fn headline(stage: Stage, view: Option<&View>, ok: u32, total: u32) -> TextLine 
         }
         Stage::WaitingForFix => TextLine::new(wording::WAITING_FOR_FIX, Tone::Warning),
         Stage::Scanning => match view {
+            Some(view) if over.is_none() => TextLine::new(
+                wording::scan_with_phone(&view.sources, view.scans_bluetooth),
+                Tone::Ok,
+            ),
             Some(view) => {
                 let sourced = view.sources.iter().any(|source| source.has_bluetooth);
                 TextLine::new(wording::scan(&view.fleet.scan, sourced), Tone::Ok)
@@ -378,11 +531,14 @@ mod tests {
     use wartui_core::gps::{GpsCounters, GpsStatus, GpsView};
     use wartui_core::nmea::Sky;
     use wartui_core::position::PositionSource;
+    use wartui_core::record::{HostLink, SourceKind};
+    use wartui_core::source::SourceInfo;
     use wartui_proto::bus::NodeBoard;
     use wartui_proto::link::{BRIDGE_VERSION, LoopPhase, Trial};
     use wartui_proto::reset::ResetCause;
 
     use super::*;
+    use crate::source::{PHONE_BLUETOOTH, PHONE_CELL, PHONE_WIFI};
 
     /// A snapshot of an announced bridge with the link up and no node heard.
     fn snapshot() -> Snapshot {
@@ -410,11 +566,156 @@ mod tests {
         PlatformView { fresh: false, last_fix_ms: None, accuracy_m: None, loss }
     }
 
+    /// The tab at `stage` over Bluetooth, from `view`.
+    fn with_device(stage: Stage, view: Option<&View>) -> ScanModel {
+        let over = Some(LinkOver::Bluetooth);
+        model(stage, over, view, None, PhoneRadios::default(), Units::default())
+    }
+
+    /// The tab at `stage` with no device, from `view`, the phone's radios as `radios`.
+    fn alone(stage: Stage, view: Option<&View>, radios: PhoneRadios) -> ScanModel {
+        model(stage, None, view, None, radios, Units::default())
+    }
+
+    /// Each Start's lock, Wi-Fi's first.
+    fn locks(shown: &ScanModel) -> [Option<&str>; 2] {
+        let StartLock { wifi, wifi_bluetooth } = &shown.start_lock;
+        [wifi, wifi_bluetooth].map(|lock| lock.as_ref().map(|line| line.text.as_str()))
+    }
+
+    /// Wi-Fi, Bluetooth and cell, as a phone has them and has switched them.
+    const fn radios(wifi: PhoneRadio, bluetooth: PhoneRadio, cell: PhoneRadio) -> PhoneRadios {
+        PhoneRadios { wifi, bluetooth, cell }
+    }
+
+    /// The view of a capture with no device, from sources on `scans`, with Bluetooth or not.
+    fn phone_view(scans: &[SourceRadio], bluetooth: bool) -> View {
+        let now = Now { mono: Instant::now(), unix_ms: 1_777_642_477_000 };
+        // The phone's own numbers do not matter here, only that they differ.
+        let ids = [PHONE_WIFI, PHONE_BLUETOOTH, PHONE_CELL];
+        let sources = ids.into_iter().zip(scans);
+        let sources = sources
+            .map(|(id, &radio)| SourceInfo::new(id, SourceKind::Phone, radio, "Pixel 9", ""));
+        let config = EngineConfig {
+            auto_start: true,
+            start_bluetooth: bluetooth,
+            link: Some(HostLink::None),
+            sources: sources.collect(),
+            ..EngineConfig::default()
+        };
+        let snapshot = FleetEngine::new(config, now).snapshot(now, StoreStats::default());
+        View::of(&snapshot, HostLink::None)
+    }
+
+    #[test]
+    fn scan_model_locks_each_start_when_no_source_fits_it_with_no_device() {
+        use PhoneRadio::{Absent, Off, On};
+        const WIFI: &str = "turn on phone Wi-Fi in Settings, or connect a device";
+        const CELL: &str = "turn on phone cell in Settings, or connect a device";
+        const EITHER: &str = "turn on phone Wi-Fi or phone cell in Settings, or connect a device";
+        const BT: &str = "turn on phone Bluetooth in Settings, or connect a device";
+        const NONE: &str = wording::CONNECT_FIRST;
+        let cases = [
+            // Wi-Fi, Bluetooth, cell: each Start's lock.
+            ((Off, Off, Off), [Some(EITHER), Some(EITHER)]),
+            ((Off, On, Off), [Some(EITHER), Some(EITHER)]),
+            ((On, Off, Off), [None, Some(BT)]),
+            ((Off, Off, On), [None, Some(BT)]),
+            ((On, Off, On), [None, Some(BT)]),
+            ((On, On, Off), [None, None]),
+            ((Off, On, On), [None, None]),
+            ((On, On, On), [None, None]),
+            // A phone with no cellular radio, or no Wi-Fi scanner, is told of none.
+            ((Off, Off, Absent), [Some(WIFI), Some(WIFI)]),
+            ((On, On, Absent), [None, None]),
+            ((Absent, On, Off), [Some(CELL), Some(CELL)]),
+            // With no Bluetooth scanner, no switch unlocks a scan that needs one.
+            ((On, Absent, Absent), [None, Some(NONE)]),
+            ((Off, Absent, Absent), [Some(WIFI), Some(NONE)]),
+            ((Absent, On, Absent), [Some(NONE), Some(NONE)]),
+            ((Absent, Absent, Absent), [Some(NONE), Some(NONE)]),
+        ];
+        for ((wifi, bluetooth, cell), said) in cases {
+            for stage in [Stage::NoBridge, Stage::Summary] {
+                let shown = alone(stage, None, radios(wifi, bluetooth, cell));
+                assert_eq!(locks(&shown), said, "{stage:?} {wifi:?} {bluetooth:?} {cell:?}");
+                // The line is there whenever some Start is not locked.
+                let ready = said.contains(&None).then_some(wording::PHONE_ONLY_READY);
+                assert_eq!(shown.no_device.map(|line| line.text).as_deref(), ready);
+            }
+        }
+    }
+
+    #[test]
+    fn scan_model_says_to_cancel_the_connect_when_phone_could_scan() {
+        use PhoneRadio::{Off, On};
+        let (cancel, wait) = (Some(wording::CANCEL_CONNECT_FIRST), Some(wording::NOT_ANSWERED));
+        for (phone, said) in [
+            (radios(Off, Off, Off), [wait, wait]),
+            (radios(On, Off, Off), [cancel, wait]),
+            (radios(On, On, Off), [cancel, cancel]),
+        ] {
+            let over = Some(LinkOver::Bluetooth);
+            let shown = model(Stage::Connecting, over, None, None, phone, Units::default());
+            assert_eq!(locks(&shown), said, "{phone:?}");
+            assert_eq!(shown.no_device, None);
+        }
+    }
+
+    #[test]
+    fn scan_model_names_no_node_and_no_link_when_capture_has_no_device() {
+        use PhoneRadio::{Off, On};
+        let view = phone_view(&[SourceRadio::Wifi], false);
+        for stage in [Stage::WaitingForFix, Stage::Scanning, Stage::Stopping] {
+            // The line holds whatever the switches say by now.
+            for phone in [radios(On, Off, Off), radios(Off, Off, Off)] {
+                let shown = alone(stage, Some(&view), phone);
+                let line = TextLine::new(wording::PHONE_ONLY, Tone::Hint);
+                assert_eq!(shown.no_device, Some(line), "{stage:?}");
+                assert_eq!(shown.nodes_line, None);
+                assert_eq!((shown.nodes_ok, shown.nodes_total), (0, 0));
+                assert_eq!((shown.faults, shown.notes), (vec![], vec![]));
+            }
+        }
+    }
+
+    #[test]
+    fn scan_model_shows_nodes_and_no_line_when_a_device_is_held() {
+        let phone = radios(PhoneRadio::On, PhoneRadio::On, PhoneRadio::On);
+        let view = View::of(&snapshot(), Link::Bluetooth);
+        for stage in [Stage::Idle, Stage::WaitingForFix, Stage::Scanning, Stage::Summary] {
+            let over = Some(LinkOver::Bluetooth);
+            let shown = model(stage, over, Some(&view), None, phone, Units::default());
+            assert_eq!(shown.no_device, None, "{stage:?}");
+            assert_eq!(shown.nodes_line.map(|line| line.text).as_deref(), Some("0 of 0 ok"));
+        }
+    }
+
+    #[test]
+    fn scan_headline_says_what_the_phone_scans_when_capture_has_no_device() {
+        use SourceRadio::{Bluetooth, Cellular, Wifi};
+        let cases: [(&[SourceRadio], bool, &str); 5] = [
+            (&[Wifi], false, "scan wifi"),
+            (&[Wifi, Cellular], false, "scan wifi"),
+            (&[Wifi, Bluetooth], true, "scan wifi + bt"),
+            (&[Cellular], false, "scan cell"),
+            (&[Bluetooth, Cellular], true, "scan cell + bt"),
+        ];
+        for (scans, bluetooth, said) in cases {
+            let view = phone_view(scans, bluetooth);
+            let shown = alone(Stage::Scanning, Some(&view), PhoneRadios::default());
+            assert_eq!(shown.headline, TextLine::new(said, Tone::Ok));
+        }
+        // Never `idle - waiting for nodes`.
+        let summary = alone(Stage::Summary, None, PhoneRadios::default());
+        assert_eq!(summary.headline.text, wording::NO_BRIDGE);
+    }
+
     #[test]
     fn scan_model_locks_start_when_no_node_is_ready() {
         let view = View::of(&snapshot(), Link::Bluetooth);
-        let shown = model(Stage::Idle, Some(&view), None, Units::default());
-        assert_eq!(shown.can_start.map(|line| line.text), Some(wording::NO_NODE_READY.to_owned()));
+        let shown = with_device(Stage::Idle, Some(&view));
+        assert_eq!(locks(&shown), [Some(wording::NO_NODE_READY), Some(wording::NO_NODE_READY)]);
         assert_eq!(shown.headline.text, "idle - waiting for nodes");
     }
 
@@ -437,7 +738,7 @@ mod tests {
             view.faults.push(fault.clone());
             view.notes.push(note.clone());
 
-            let shown = model(Stage::Scanning, Some(&view), None, Units::default());
+            let shown = with_device(Stage::Scanning, Some(&view));
             assert_eq!(shown.faults, [TextLine::new(wording::fault(&fault), Tone::Fault)]);
             assert_eq!(shown.notes, [TextLine::new(wording::note(&note), Tone::Hint)]);
         }
@@ -446,9 +747,9 @@ mod tests {
     #[test]
     fn scan_model_locks_start_when_an_update_runs() {
         let view = View::of(&snapshot(), Link::Bluetooth);
-        let shown = model(Stage::Updating, Some(&view), None, Units::default());
-        let lock = shown.can_start.map(|line| line.text);
-        assert_eq!(lock.as_deref(), Some(update_words::UPDATE_RUNNING));
+        let shown = with_device(Stage::Updating, Some(&view));
+        let updating = Some(update_words::UPDATE_RUNNING);
+        assert_eq!(locks(&shown), [updating, updating]);
         assert_eq!(shown.headline.text, update_words::UPDATE_RUNNING);
     }
 
@@ -457,13 +758,13 @@ mod tests {
         let mut snapshot = snapshot();
         snapshot.platform = Some(feed(Some(FeedLoss::Denied)));
         let view = View::of(&snapshot, Link::Bluetooth);
-        let shown = model(Stage::Idle, Some(&view), None, Units::default());
+        let shown = with_device(Stage::Idle, Some(&view));
         assert_eq!(shown.location_remedy, Some(LocationRemedy::Grant));
         assert_eq!(shown.position.text, "pos none: location permission refused");
 
         snapshot.platform = Some(feed(Some(FeedLoss::Disabled)));
         let view = View::of(&snapshot, Link::Bluetooth);
-        let shown = model(Stage::Idle, Some(&view), None, Units::default());
+        let shown = with_device(Stage::Idle, Some(&view));
         assert_eq!(shown.location_remedy, Some(LocationRemedy::TurnOn));
     }
 
@@ -472,7 +773,7 @@ mod tests {
         let mut snapshot = snapshot();
         snapshot.platform = Some(feed(Some(FeedLoss::Approximate)));
         let view = View::of(&snapshot, Link::Bluetooth);
-        let shown = model(Stage::Idle, Some(&view), None, Units::default());
+        let shown = with_device(Stage::Idle, Some(&view));
         assert_eq!(shown.location_remedy, Some(LocationRemedy::Precise));
         assert_eq!(shown.position.text, "pos none: precise location needed");
     }
@@ -495,13 +796,13 @@ mod tests {
     #[test]
     fn scan_model_marks_phone_accuracy_with_plus_minus_when_phone_places_rows() {
         let view = placed_by_phone(Some(4.0));
-        let shown = model(Stage::Scanning, Some(&view), None, Units::default());
+        let shown = with_device(Stage::Scanning, Some(&view));
         assert_eq!(shown.position.text, "pos (phone) ±4 m");
         // The notification is the phone's own, so it does not name the phone.
         assert_eq!(shown.notice_position, "pos ±4 m");
 
         let view = placed_by_phone(None);
-        let shown = model(Stage::Scanning, Some(&view), None, Units::default());
+        let shown = with_device(Stage::Scanning, Some(&view));
         assert_eq!(shown.position.text, "pos (phone)");
         assert_eq!(shown.notice_position, "pos fix");
     }
@@ -522,17 +823,17 @@ mod tests {
             rejected: 0,
             sky: None,
         });
-        let shown = model(Stage::Scanning, Some(&view), None, Units::default());
+        let shown = with_device(Stage::Scanning, Some(&view));
         assert_eq!(shown.position.text, "pos (device), 9 sats");
         assert_eq!(shown.notice_position, shown.position.text);
 
         let mut snapshot = snapshot();
         snapshot.platform = Some(feed(Some(FeedLoss::Denied)));
         let view = View::of(&snapshot, Link::Bluetooth);
-        let shown = model(Stage::Idle, Some(&view), None, Units::default());
+        let shown = with_device(Stage::Idle, Some(&view));
         assert_eq!(shown.notice_position, "pos none: location permission refused");
 
-        let shown = model(Stage::NoBridge, None, None, Units::default());
+        let shown = alone(Stage::NoBridge, None, PhoneRadios::default());
         assert_eq!(shown.notice_position, "pos none");
     }
 
@@ -548,26 +849,26 @@ mod tests {
             ScanShown::Stopped,
         ] {
             view.fleet.scan = scan;
-            let shown = model(Stage::Scanning, Some(&view), None, Units::default());
+            let shown = with_device(Stage::Scanning, Some(&view));
             assert!(shown.scans_bluetooth, "{:?}", view.fleet.scan);
         }
 
         view.scans_bluetooth = false;
         view.fleet.scan = ScanShown::WifiBluetooth { node: None };
-        let shown = model(Stage::Scanning, Some(&view), None, Units::default());
+        let shown = with_device(Stage::Scanning, Some(&view));
         assert!(!shown.scans_bluetooth);
-        assert!(!model(Stage::NoBridge, None, None, Units::default()).scans_bluetooth);
+        assert!(!alone(Stage::NoBridge, None, PhoneRadios::default()).scans_bluetooth);
     }
 
     #[test]
     fn scan_model_words_the_headline_when_plan_asks_for_bluetooth() {
         let mut view = View::of(&snapshot(), Link::Bluetooth);
         view.fleet.scan = ScanShown::WifiBluetooth { node: Some("N7".to_owned()) };
-        let shown = model(Stage::Scanning, Some(&view), None, Units::default());
+        let shown = with_device(Stage::Scanning, Some(&view));
         assert_eq!(shown.headline.text, "scan wifi + bt");
 
         view.fleet.scan = ScanShown::WifiBluetooth { node: None };
-        let shown = model(Stage::Scanning, Some(&view), None, Units::default());
+        let shown = with_device(Stage::Scanning, Some(&view));
         assert_eq!(shown.headline.text, "scan wifi + bt waiting for a second node");
     }
 
@@ -588,8 +889,7 @@ mod tests {
             has_bluetooth: true,
         };
         view.sources = vec![row];
-        let headline =
-            |view: &View| model(Stage::Scanning, Some(view), None, Units::default()).headline.text;
+        let headline = |view: &View| with_device(Stage::Scanning, Some(view)).headline.text;
         // The fleet is asked for Wi-Fi alone. One another host moved reads otherwise until it
         // takes the request.
         for scan in [
@@ -653,7 +953,7 @@ mod tests {
             snapshot.platform = platform;
             let view = View::of(&snapshot, Link::Bluetooth);
             for stage in [Stage::Idle, Stage::WaitingForFix] {
-                let shown = model(stage, Some(&view), None, Units::default());
+                let shown = with_device(stage, Some(&view));
                 assert_eq!(shown.position.text, "pos none");
                 let wait = shown.fix_wait.map(|wait| wait.line.text).unwrap_or_default();
                 for text in [&shown.position.text, &shown.headline.text, &wait] {
@@ -691,7 +991,7 @@ mod tests {
             source(3, SourceRadio::Bluetooth, SourceState::Refused),
         ];
         let view = View::of(&snapshot, Link::Bluetooth);
-        let shown = model(Stage::Scanning, Some(&view), None, Units::default());
+        let shown = with_device(Stage::Scanning, Some(&view));
         assert_eq!(
             shown.sources,
             [
@@ -723,7 +1023,7 @@ mod tests {
             has_bluetooth: false,
         }];
         let view = View::of(&snapshot, Link::Bluetooth);
-        let shown = model(Stage::Scanning, Some(&view), None, Units::default());
+        let shown = with_device(Stage::Scanning, Some(&view));
         assert_eq!(shown.sources, [TextLine::new("phone Wi-Fi not allowed", Tone::Warning)]);
         assert_eq!(wording::jargon_in(&shown.sources[0].text), None);
     }
@@ -731,9 +1031,9 @@ mod tests {
     #[test]
     fn scan_model_lists_no_source_lines_when_only_fleet_scans() {
         let view = View::of(&snapshot(), Link::Bluetooth);
-        let shown = model(Stage::Scanning, Some(&view), None, Units::default());
+        let shown = with_device(Stage::Scanning, Some(&view));
         assert!(shown.sources.is_empty(), "{:?}", shown.sources);
-        assert!(model(Stage::NoBridge, None, None, Units::default()).sources.is_empty());
+        assert!(alone(Stage::NoBridge, None, PhoneRadios::default()).sources.is_empty());
     }
 
     #[test]
@@ -741,10 +1041,10 @@ mod tests {
         let mut view = View::of(&snapshot(), Link::Bluetooth);
         view.totals.unique_wifi = 9;
         view.totals.wifi_by_band = WifiBandTotals { ghz2_4: 4, ghz5: 3, ghz6: u64::MAX };
-        let shown = model(Stage::Scanning, Some(&view), None, Units::default());
+        let shown = with_device(Stage::Scanning, Some(&view));
         assert_eq!(shown.unique_wifi, 9);
         assert_eq!(shown.unique_wifi_by_band, view.totals.wifi_by_band);
-        let none = model(Stage::NoBridge, None, None, Units::default());
+        let none = alone(Stage::NoBridge, None, PhoneRadios::default());
         assert_eq!(none.unique_wifi_by_band, WifiBandTotals::default());
     }
 }

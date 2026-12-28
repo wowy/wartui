@@ -17,6 +17,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import racing.deadbear.wartui.BuildConfig
 import racing.deadbear.wartui.appcore.AppCore
+import racing.deadbear.wartui.appcore.inCaptureWithNoDevice
+import racing.deadbear.wartui.appcore.runsWithNoDevice
 import racing.deadbear.wartui.core.AppModel
 import racing.deadbear.wartui.core.BridgeCard
 import racing.deadbear.wartui.core.DeviceIntent
@@ -83,7 +85,10 @@ import racing.deadbear.wartui.platform.usb.UsbState
  * Bluetooth or location turning granted while the problem asks for it retries, whether its ALLOW
  * button's prompt granted it or the operator did in Android's settings, which the app learns only
  * on return. That watch asks for nothing, so it keeps the rule above. It is each ALLOW button's
- * only retry, so a grant sends one intent.
+ * only retry, so a grant sends one intent. It retries only a grant learnt while the Device tab is
+ * the selected one ([tabSelected]): the core keeps the problem after a CANCEL, and a grant another
+ * tab asked for is no wish to connect. Such a grant is dropped, and ALLOW, still shown, retries at
+ * once. It sends none while a capture runs with no device either, since the core would refuse it.
  *
  * CONNECT on the USB row, and TRY AGAIN on a USB problem, go through [usb], which asks for the
  * device where it is not granted, and send `ConnectUsb` once it is attached. A connect being made
@@ -113,6 +118,9 @@ class DeviceViewModel(
     /** The choice of link that waits, or the last one that did. Read and written on the main thread alone. */
     private var choice: Choice? = null
 
+    /** Whether the Device tab is the selected one. Read and written on the main thread alone. */
+    private var selected = false
+
     val uiState: StateFlow<DeviceUiState> =
         combine(core.models, usb.state, local) { model, usb, local -> deviceUiState(model, usb, local, debug) }
             .stateIn(
@@ -125,13 +133,21 @@ class DeviceViewModel(
         // A pick or a confirmation outlives no node and no line it names, and a power-cycle
         // confirmation closes when the model locks its node.
         viewModelScope.launch {
-            core.models.collect { model -> local.update { it.forgetGone(model.device, model.stage) } }
+            core.models.collect { model -> local.update { it.forgetGone(model) } }
         }
         viewModelScope.launch { retryOnGrant(AppPermission.Bluetooth, Remedy.GRANT_BLUETOOTH) }
         viewModelScope.launch { retryOnGrant(AppPermission.Location, Remedy.GRANT_LOCATION) }
     }
 
-    /** Retry each time [permission] turns granted while the problem's remedy is [remedy]. */
+    /**
+     * The shell selected a tab: the Device tab, or another. The app going to the background is no
+     * call to this, since a grant made in Android's settings is learnt as the app returns.
+     */
+    fun tabSelected(isDevice: Boolean) {
+        selected = isDevice
+    }
+
+    /** Retry each time [permission] turns granted while the problem's remedy is [remedy], on the Device tab. */
     private suspend fun retryOnGrant(
         permission: AppPermission,
         remedy: Remedy,
@@ -141,12 +157,13 @@ class DeviceViewModel(
             .distinctUntilChanged()
             // Only a change counts: the first value is the grant the tab opened with.
             .drop(1)
-            .filter { it == Grant.Granted }
+            .filter { it == Grant.Granted && selected }
             .collect {
-                val problem = core.models.value.device.connect.problem
+                val model = core.models.value
+                val problem = model.device.connect.problem
                 // Any other choice that waits sends an intent of its own, if any is due.
                 val superseded = waiting(Choosing.Bluetooth) || waiting(Choosing.Usb)
-                if (problem?.remedy == remedy && !superseded) sendRetry(problem.bridge)
+                if (problem?.remedy == remedy && !superseded && !model.runsWithNoDevice()) sendRetry(problem.bridge)
             }
     }
 
@@ -201,8 +218,7 @@ class DeviceViewModel(
      */
     private fun linkFindsPort(): Boolean {
         val model = core.models.value
-        val linked = model.stage != Stage.NO_BRIDGE && model.stage != Stage.CONNECTING
-        return linked && model.link.kind == LinkOver.USB
+        return model.linked() && model.link.kind == LinkOver.USB
     }
 
     /**
@@ -293,7 +309,7 @@ class DeviceViewModel(
      */
     fun openSettings(from: SettingsOrigin = SettingsOrigin.Card) {
         val model = core.models.value
-        if (model.stage.linked() && model.device.bridge != null) local.update { it.copy(settingsOpen = from) }
+        if (model.linked() && model.device.bridge != null) local.update { it.copy(settingsOpen = from) }
     }
 
     /**
@@ -608,10 +624,9 @@ private sealed interface Asked {
 /** Whether the model offers FORGET ALL PAIRINGS: its card is given, with no lock. */
 private fun DeviceModel.forgettable(): Boolean = bridge.let { it != null && it.forgetLock == null }
 
-private fun Local.forgetGone(
-    device: DeviceModel,
-    stage: Stage,
-): Local {
+private fun Local.forgetGone(model: AppModel): Local {
+    val device = model.device
+    val stage = model.stage
     val present = { slot: UByte -> device.nodes.any { it.slot == slot } }
     val unlocked = { slot: UByte -> device.nodes.any { it.slot == slot && it.powerCycleLock == null } }
     val asked =
@@ -624,7 +639,7 @@ private fun Local.forgetGone(
             null -> null
         }
     // Only the card going closes the page: a stage change while linked leaves it open.
-    val settingsOpen = settingsOpen?.takeIf { stage.linked() && device.bridge != null }
+    val settingsOpen = settingsOpen?.takeIf { model.linked() && device.bridge != null }
     return copy(picked = picked?.takeIf(present), asked = asked, settingsOpen = settingsOpen)
 }
 
@@ -635,11 +650,15 @@ private fun SettingsGroup.device(): Boolean =
         SettingsGroup.PHONE -> false
     }
 
-/** Whether a device is linked at this stage, so the Device tab draws its card. */
-private fun Stage.linked(): Boolean =
-    when (this) {
+/**
+ * Whether a device is linked, so the Device tab draws its card. A capture may have none, and an
+ * update over an incompatible device's problem draws there with no link of the model's.
+ */
+private fun AppModel.linked(): Boolean =
+    when (stage) {
         Stage.NO_BRIDGE, Stage.CONNECTING -> false
-        Stage.IDLE, Stage.WAITING_FOR_FIX, Stage.SCANNING, Stage.STOPPING, Stage.SUMMARY, Stage.UPDATING -> true
+        Stage.IDLE, Stage.UPDATING -> true
+        Stage.WAITING_FOR_FIX, Stage.SCANNING, Stage.STOPPING, Stage.SUMMARY -> link.kind != null
     }
 
 private fun deviceUiState(
@@ -652,24 +671,7 @@ private fun deviceUiState(
     val connect = device.connect
     return when (model.stage) {
         Stage.NO_BRIDGE -> {
-            val locked = connect.searching || connect.retryInS != null
-            DeviceUiState.Finding(
-                nearby = connect.nearby,
-                searched = connect.searched,
-                searching = connect.searching,
-                retryInS = connect.retryInS,
-                locked = locked,
-                problem =
-                    connect.problem?.let { problem ->
-                        val offer = device.update.offer
-                        val buttons = findingButtons(problem.remedy, problem.bridge, problem.over, offered = offer != null)
-                        problem.shown(connect.retryInS, locked, usb, buttons, offer)
-                    },
-                usb = usbRow(usb),
-                showSimulate = debug,
-                outcome = device.update.outcome,
-                confirming = confirming(local.asked, device),
-            )
+            finding(device, usb, local, debug)
         }
 
         Stage.CONNECTING -> {
@@ -682,23 +684,67 @@ private fun deviceUiState(
             DeviceUiState.Connecting(connect.progress, problem, usbRow(usb).takeUnless { opening }, device.update.outcome)
         }
 
-        Stage.IDLE, Stage.WAITING_FOR_FIX, Stage.SCANNING, Stage.STOPPING, Stage.SUMMARY, Stage.UPDATING -> {
-            DeviceUiState.Connected(
-                card = device.bridge,
-                update = device.update,
-                nodesLine = device.nodesLine,
-                tiles = tiles(device),
-                picked = device.nodes.firstOrNull { it.slot == local.picked },
-                receiver = device.receiver,
-                skyOpen = local.skyOpen,
-                faults = device.faults,
-                notes = device.notes,
-                usb = usbRow(usb).takeIf { model.link.kind == LinkOver.USB && usb != UsbState.Attached },
-                confirming = confirming(local.asked, device),
-                settings = device.bridge?.takeIf { local.settingsOpen != null }?.let { settingsShown(it, model.settings) },
-            )
+        Stage.SUMMARY -> {
+            if (model.inCaptureWithNoDevice()) finding(device, usb, local, debug) else connected(model, usb, local)
+        }
+
+        Stage.WAITING_FOR_FIX, Stage.SCANNING, Stage.STOPPING -> {
+            if (model.runsWithNoDevice()) DeviceUiState.ScanningAlone(device.update.outcome) else connected(model, usb, local)
+        }
+
+        Stage.IDLE, Stage.UPDATING -> {
+            connected(model, usb, local)
         }
     }
+}
+
+private fun finding(
+    device: DeviceModel,
+    usb: UsbState,
+    local: Local,
+    debug: Boolean,
+): DeviceUiState.Finding {
+    val connect = device.connect
+    val locked = connect.searching || connect.retryInS != null
+    return DeviceUiState.Finding(
+        nearby = connect.nearby,
+        searched = connect.searched,
+        searching = connect.searching,
+        retryInS = connect.retryInS,
+        locked = locked,
+        problem =
+            connect.problem?.let { problem ->
+                val offer = device.update.offer
+                val buttons = findingButtons(problem.remedy, problem.bridge, problem.over, offered = offer != null)
+                problem.shown(connect.retryInS, locked, usb, buttons, offer)
+            },
+        usb = usbRow(usb),
+        showSimulate = debug,
+        outcome = device.update.outcome,
+        confirming = confirming(local.asked, device),
+    )
+}
+
+private fun connected(
+    model: AppModel,
+    usb: UsbState,
+    local: Local,
+): DeviceUiState.Connected {
+    val device = model.device
+    return DeviceUiState.Connected(
+        card = device.bridge,
+        update = device.update,
+        nodesLine = device.nodesLine,
+        tiles = tiles(device),
+        picked = device.nodes.firstOrNull { it.slot == local.picked },
+        receiver = device.receiver,
+        skyOpen = local.skyOpen,
+        faults = device.faults,
+        notes = device.notes,
+        usb = usbRow(usb).takeIf { model.link.kind == LinkOver.USB && usb != UsbState.Attached },
+        confirming = confirming(local.asked, device),
+        settings = device.bridge?.takeIf { local.settingsOpen != null }?.let { settingsShown(it, model.settings) },
+    )
 }
 
 /** The device settings page, from [card]'s pairing and the device's rows in [settings]. */

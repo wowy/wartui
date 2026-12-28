@@ -29,8 +29,9 @@
 //! run** ([`UpdateModel::offer`]): a capture runs, the build names no release, the app is the
 //! older end, or the link is down. Only a fleet with nothing behind, or no device held, offers
 //! none, so the operator always learns why an update they expect is not there. The device's line
-//! comes first, as its step runs first. At `NoBridge` an offer exists only for an incompatible
-//! device's problem, which no link holds, so it is not locked as down.
+//! comes first, as its step runs first. With no link held, at `NoBridge` and at the summary of a
+//! capture with no device, an offer exists only for an incompatible device's problem, so it is not
+//! locked as down ([`reachable`]).
 //!
 //! **An update locks pairing and each node's power-cycle**, saying it runs, as the flow refuses
 //! both while `Updating`.
@@ -469,20 +470,25 @@ pub(crate) fn model(
         receiver: view.and_then(|view| receiver(view, sky, units)),
         faults: view.map_or_else(Vec::new, wording::faults),
         notes: view.map_or_else(Vec::new, wording::notes),
-        disconnect_confirm: matches!(
-            stage,
-            Stage::WaitingForFix | Stage::Scanning | Stage::Stopping
-        )
+        // A capture with no device has nothing to disconnect.
+        disconnect_confirm: (over.is_some()
+            && matches!(stage, Stage::WaitingForFix | Stage::Scanning | Stage::Stopping))
         .then(|| TextLine::new(wording::DISCONNECT_CONFIRM, Tone::Warning)),
         update: UpdateModel {
-            offer: offer(stage, update.offer, view.is_some_and(|view| view.link.up)),
+            offer: offer(stage, update.offer, reachable(over, view)),
             running: update.running.cloned(),
             outcome: update.outcome.cloned(),
         },
     }
 }
 
-/// What UPDATE offers at `stage` for `offer`, the link up or not (the module's `//!`).
+/// Whether no link over `over` that `view` shows is down: it is up, or none is held, as for an
+/// incompatible device's problem.
+pub(crate) fn reachable(over: Option<LinkOver>, view: Option<&View>) -> bool {
+    over.is_none() || view.is_some_and(|view| view.link.up)
+}
+
+/// What UPDATE offers at `stage` for `offer`, `up` as [`reachable`] has it (the module's `//!`).
 pub(crate) fn offer(stage: Stage, offer: Option<&Offer>, up: bool) -> Option<UpdateOffer> {
     let (lines, device_step, lock) = match offer? {
         Offer::NothingBehind => return None,
@@ -1049,6 +1055,7 @@ mod tests {
     };
     use wartui_core::gps::{GpsCounters, GpsStatus, GpsView};
     use wartui_core::nmea::Sky;
+    use wartui_core::record::HostLink;
     use wartui_proto::bus::{Board, Capabilities, NodeBoard};
     use wartui_proto::link::{BluetoothStatus, LoopPhase, PairWindow, Trial};
     use wartui_proto::reset::ResetCause;
@@ -2065,6 +2072,29 @@ mod tests {
         let card = down.bridge.expect("a device card");
         let lock = card.pairing_lock.map(|line| line.text);
         assert_eq!(lock.as_deref(), Some(wording::LINK_DOWN));
+    }
+
+    #[test]
+    fn device_model_shows_no_device_and_no_disconnect_when_capture_has_none() {
+        let now = Now { mono: Instant::now(), unix_ms: 1_777_642_477_000 };
+        let engine = FleetEngine::new(EngineConfig::default(), now);
+        let view = View::of(&engine.snapshot(now, StoreStats::default()), HostLink::None);
+        let connect = ConnectModel::default();
+        for stage in [Stage::WaitingForFix, Stage::Scanning, Stage::Stopping, Stage::Summary] {
+            let update = UpdateShown::default();
+            let shown =
+                model(stage, None, Some(&view), &connect, None, false, Units::default(), update);
+            assert_eq!(shown.bridge, None, "{stage:?}");
+            assert_eq!(shown.disconnect_confirm, None, "{stage:?}");
+            assert_eq!((shown.nodes, shown.receiver), (vec![], None));
+            assert_eq!((shown.faults, shown.notes), (vec![], vec![]));
+        }
+        // An incompatible device's problem offers its update at the summary, with no link down.
+        let offer = offered(&[0], None);
+        let shown = super::offer(Stage::Summary, Some(&offer), reachable(None, None));
+        assert_eq!(lock_of(shown.as_ref()), None);
+        assert!(shown.is_some());
+        assert!(!reachable(Some(LinkOver::Usb), None), "a link held with no view is not up");
     }
 
     #[test]

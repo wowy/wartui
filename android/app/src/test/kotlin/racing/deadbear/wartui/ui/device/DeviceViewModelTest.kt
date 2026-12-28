@@ -25,6 +25,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.CsvSource
+import org.junit.jupiter.params.provider.EnumSource
 import org.junit.jupiter.params.provider.MethodSource
 import org.mockito.Mock
 import org.mockito.junit.jupiter.MockitoExtension
@@ -135,6 +136,7 @@ class DeviceViewModelTest {
     private fun TestScope.viewModel(
         model: AppModel = appModel(),
         debug: Boolean = true,
+        selected: Boolean = true,
     ): DeviceViewModel {
         models.value = model
         whenever(core.models).thenReturn(models)
@@ -144,7 +146,10 @@ class DeviceViewModelTest {
         bluetooth = BluetoothPrompter(gate, skipped)
         location = LocationPrompter(gate, skipped)
         notifications = NotificationPrompter(gate, skipped)
-        return DeviceViewModel(core, gate, bluetooth, location, notifications, usb, screens, debug).also { advanceUntilIdle() }
+        return DeviceViewModel(core, gate, bluetooth, location, notifications, usb, screens, debug).also {
+            it.tabSelected(selected)
+            advanceUntilIdle()
+        }
     }
 
     /** NO THANKS on Bluetooth's message is kept, as the phone's store keeps it. */
@@ -1460,6 +1465,120 @@ class DeviceViewModelTest {
 
             device.connectedState()
         }
+
+    @ParameterizedTest
+    @EnumSource(Stage::class, names = ["WAITING_FOR_FIX", "SCANNING", "STOPPING"])
+    fun `device view model offers no device and no disconnect when a capture runs with none`(stage: Stage) =
+        runTest(dispatcher) {
+            // Everything that would offer a connect: a device heard, a problem and one on the port.
+            port.value = pluggedIn()
+            val nearby = listOf(NearbyBridge("wartui 44:C0", "44:C0", remembered = true))
+            val connect = connectModel(nearby = nearby, problem = problem(Remedy.RETRY, bridge = "44:C0"))
+            val outcome = updateOutcome()
+            val held = deviceModel(connect = connect, update = update(outcome = outcome))
+
+            val device = viewModel(appModel(stage = stage, device = held))
+
+            assertEquals(DeviceUiState.ScanningAlone(outcome), device.uiState.value)
+        }
+
+    @ParameterizedTest
+    @EnumSource(Stage::class, names = ["WAITING_FOR_FIX", "SCANNING", "STOPPING", "SUMMARY"])
+    fun `device view model keeps the device's screen when a capture has one`(stage: Stage) =
+        runTest(dispatcher) {
+            val card = bridgeCard()
+
+            assertEquals(card, viewModel(connected(deviceModel(bridge = card), stage)).connectedState().card)
+        }
+
+    @Test
+    fun `device view model finds and connects at the summary when the capture had no device`() =
+        runTest(dispatcher) {
+            port.value = pluggedIn()
+            whenever { usb.connect() }.thenReturn(true)
+            val nearby = listOf(NearbyBridge("wartui 44:C0", "44:C0", remembered = true))
+            val device = viewModel(appModel(stage = Stage.SUMMARY, device = deviceModel(connect = connectModel(nearby = nearby))))
+
+            val state = device.findingState()
+            assertEquals(nearby, state.nearby)
+            assertEquals(UsbRow.Plugged(refused = false, locked = false), state.usb)
+            assertTrue(state.showSimulate)
+            assertFalse(state.locked)
+
+            device.find()
+            advanceUntilIdle()
+            sent(DeviceIntent.FindBridges)
+            device.pick("44:C0")
+            advanceUntilIdle()
+            sent(DeviceIntent.Connect("44:C0"))
+            device.connectUsb()
+            advanceUntilIdle()
+            sent(DeviceIntent.ConnectUsb)
+            device.simulate()
+            advanceUntilIdle()
+            sent(DeviceIntent.Simulate(14u))
+        }
+
+    @Test
+    fun `device view model updates an incompatible device at the summary when the capture had no device`() =
+        runTest(dispatcher) {
+            val offer = updateOffer()
+            val connect = connectModel(problem = problem(Remedy.UPDATE_BRIDGE, bridge = "44:C0"))
+            val held = deviceModel(connect = connect, update = update(offer = offer))
+            val device = viewModel(appModel(stage = Stage.SUMMARY, device = held))
+            assertEquals(offer, device.findingState().problem?.update)
+
+            device.remedy(RemedyButton.Update)
+            advanceUntilIdle()
+            assertEquals(Confirming.Update(offer.lines, offer.warning), device.findingState().confirming)
+            device.confirmUpdate()
+            advanceUntilIdle()
+
+            sentAlone(DeviceIntent.Update)
+        }
+
+    @ParameterizedTest
+    @CsvSource("GRANT_BLUETOOTH", "GRANT_LOCATION")
+    fun `device view model does not try again when a capture with no device asked for the grant`(remedy: Remedy) =
+        runTest(dispatcher) {
+            permissions.value = PermissionState(Grant.NotAsked, Grant.NotAsked, Grant.NotAsked)
+            // The problem holds from before the scan, whose START then asked for both grants.
+            val connect = connectModel(problem = problem(remedy, bridge = "44:C0"))
+            viewModel(appModel(stage = Stage.SCANNING, device = deviceModel(connect = connect)))
+
+            permissions.value = bluetoothGranted()
+            advanceUntilIdle()
+
+            verify(core, never()).send(any())
+        }
+
+    @ParameterizedTest
+    @CsvSource("GRANT_BLUETOOTH, Allow", "GRANT_LOCATION, AllowLocation")
+    fun `device view model drops a grant when it is learnt on another tab`(
+        remedy: Remedy,
+        button: RemedyButton,
+    ) = runTest(dispatcher) {
+        permissions.value = PermissionState(Grant.Denied, Grant.Denied, Grant.NotAsked)
+        // The launch connect's problem, which the core keeps after CANCEL.
+        val connect = connectModel(problem = problem(remedy, bridge = "44:C0"))
+        val device = viewModel(finding(deviceModel(connect = connect)), selected = false)
+
+        permissions.value = bluetoothGranted()
+        advanceUntilIdle()
+        verify(core, never()).send(any())
+
+        // Dropped, not queued: opening the tab connects nothing, and still offers ALLOW.
+        device.tabSelected(true)
+        advanceUntilIdle()
+        verify(core, never()).send(any())
+        assertEquals(listOf(button), device.findingState().problem?.buttons)
+
+        device.remedy(button)
+        advanceUntilIdle()
+
+        sentAlone(DeviceIntent.Connect("44:C0"))
+        verifyBlocking(gate, never()) { request(any()) }
+    }
 
     private fun pluggedIn(
         granted: Boolean = true,

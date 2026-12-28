@@ -116,6 +116,7 @@ fun DeviceScreen(
             when (state) {
                 is DeviceUiState.Finding -> Finding(state, actions)
                 is DeviceUiState.Connecting -> Connecting(state, actions)
+                is DeviceUiState.ScanningAlone -> ScanningAlone(state, actions)
                 is DeviceUiState.Connected -> Connected(state, actions)
             }
         }
@@ -279,6 +280,18 @@ private fun Connecting(
         state.progress.forEach { StatusLine(it, maxLines = Int.MAX_VALUE) }
     }
     BlockButton(text = stringResource(R.string.device_cancel), onClick = actions.onCancel)
+}
+
+/** A capture with no device: why nothing here connects one until it stops. */
+@Composable
+private fun ScanningAlone(
+    state: DeviceUiState.ScanningAlone,
+    actions: DeviceActions,
+) {
+    state.outcome?.let { OutcomeBox(it, actions.onDismissUpdate) }
+    TitledBox(title = stringResource(R.string.device_nearby_title), modifier = Modifier.fillMaxWidth()) {
+        StatusLine(stringResource(R.string.device_scanning_alone), KitTone.Hint, maxLines = Int.MAX_VALUE)
+    }
 }
 
 /** Why the connection failed, and the buttons its remedy gives. Nothing dismisses it. */
@@ -912,6 +925,13 @@ private fun DeviceConnectingPreview() {
             outcome = null,
         ),
     )
+}
+
+/** A capture from the phone's own radios runs. */
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun DeviceScanningAlonePreview() {
+    DevicePreview(DeviceUiState.ScanningAlone(outcome = null))
 }
 
 @Preview(widthDp = 411, heightDp = 860)

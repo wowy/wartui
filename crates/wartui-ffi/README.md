@@ -37,6 +37,13 @@ The phone draws the latest model, follows `nextModel`, and sends a `WartuiIntent
 model is the shut-down one, with no device and `wants.keepAlive` false; `nextModel` hands it over,
 then returns null. A dropped `WartuiApp` stops any capture in the background.
 
+A capture runs over a device, or from the phone's own radios with nothing connected
+([`docs/sources.md`](../../docs/sources.md) § "A capture with no device"). `link.kind` is null for
+all of the second kind, through every stage from `WaitingForFix` to `Summary`, so read whether
+there is a device from it and never from the stage. `ScanModel.startLock` says why each scan type's
+Start is locked, and the two can differ. `ScanModel.noDevice` is the line that says only the
+phone's radios scan, and `nodesLine` is null with no device: show no node count then.
+
 The Map tab's trail is a stream of its own, too large to ride every model: `nextTrail(epoch,
 afterSeq, rev)` takes what the phone holds from its last `TrailDelta` (0, 0 and 0 at first) and
 returns the closed segments it lacks and the open one. Another `epoch` returns a reset and the
