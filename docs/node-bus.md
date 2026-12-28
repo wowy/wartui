@@ -121,7 +121,8 @@ calibrations at the same moment spoil each other, and every node starts at once.
 
 The P4 keeps the calibrations apart, with or without a host:
 
-- **It waits until 3 s after the last node booted**, and at most 10 s in all.
+- **It waits until 3 s after the last node booted.** Boots less than 3 s apart hold it back for at
+  most 10 s from the first of them, so a node that keeps restarting does not stop the rest.
 - **It asks one node at a time**, and leaves 500 ms after each answer, the host's requests included.
 - **A node that does not calibrate is asked again** 2 s later, five times in all. One being updated
   is asked until its update ends.

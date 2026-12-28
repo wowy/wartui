@@ -229,18 +229,62 @@ fn calibrator_waits_again_when_another_node_boots_in_quiet_time() {
 }
 
 #[test]
-fn calibrator_asks_the_rest_when_one_node_keeps_rebooting() {
+fn calibrator_waits_for_last_boot_when_updated_nodes_reboot_late_in_sequence() {
+    let mut rig = Rig::booted(&[0, 1, 2, 3]);
+    let start = rig.now;
+    // Three are updating, which keeps the sequence open past the longest wait.
+    while rig.now <= start + QUIET_MAX_MS {
+        let byte = rig.next_ask().expect("a request").slot.as_u8();
+        let result = if byte == 3 { Recalibration::Calibrated } else { Recalibration::Updating };
+        rig.answer(byte, result);
+    }
+    rig.now += GAP_MS;
+    for byte in [0, 1, 2] {
+        rig.now += 400;
+        rig.hear(byte, &reboot(byte));
+        assert_eq!(rig.core.next_send(rig.now), None, "asked as N{byte} was heard");
+    }
+    let mut due = rig.now + QUIET_MS;
+    let mut served = Vec::new();
+    while let Some((byte, at)) = rig.next() {
+        assert_eq!(at, due, "after the last boot, then one at a time: {served:?}");
+        rig.answer(byte, Recalibration::Calibrated);
+        due = rig.now + GAP_MS;
+        served.push(byte);
+    }
+    served.sort_unstable();
+    assert_eq!(served, [0, 1, 2]);
+}
+
+#[test]
+fn calibrator_waits_quiet_time_when_lone_node_boots_late_in_sequence() {
+    let mut rig = Rig::booted(&[0, 1]);
+    let start = rig.now;
+    while rig.now <= start + 2 * QUIET_MAX_MS {
+        let byte = rig.next_ask().expect("a request").slot.as_u8();
+        let result = if byte == 0 { Recalibration::Updating } else { Recalibration::Calibrated };
+        rig.answer(byte, result);
+    }
+    rig.now += GAP_MS;
+    rig.hear(1, &reboot(1));
+    let heard = rig.now;
+    assert_eq!(rig.next().map(|(_, at)| at), Some(heard + QUIET_MS));
+}
+
+/// Who is asked, and when, while N0 of three nodes that booted together at the rig's start boots
+/// again every `every_ms`. The other two calibrate when asked.
+fn asked_while_n0_reboots(every_ms: u64) -> Vec<(u8, u64)> {
     let mut rig = Rig::booted(&[0, 1, 2]);
     let start = rig.now;
     let mut asked = Vec::new();
-    // The lowest slot, which would go first each time if a boot forgot that it was asked.
+    // N0 is the lowest slot, which would go first each time if a boot forgot that it was asked.
     for n in 1..30 {
-        let boot = start + 1_000 * n;
+        let boot = start + every_ms * n;
         while let Some(at) = rig.core.next_deadline_ms().filter(|&at| at < boot) {
             rig.now = rig.now.max(at);
             rig.core.on_tick(rig.now);
             if let Some(ask) = rig.core.next_send(rig.now) {
-                asked.push((ask.slot.as_u8(), rig.now));
+                asked.push((ask.slot.as_u8(), rig.now - start));
                 if ask.slot != slot(0) {
                     rig.answer(ask.slot.as_u8(), Recalibration::Calibrated);
                 }
@@ -249,9 +293,31 @@ fn calibrator_asks_the_rest_when_one_node_keeps_rebooting() {
         rig.now = boot;
         rig.hear(0, &Heartbeat { counter: 400 - n as u32, ..beat(0) });
     }
-    assert_eq!(asked[0], (0, start + QUIET_MAX_MS), "held back no longer than this");
-    let of = |byte| asked.iter().filter(|(asked, _)| *asked == byte).count();
-    assert_eq!((of(1), of(2)), (1, 1), "{asked:?}");
+    asked
+}
+
+#[test]
+fn calibrator_asks_the_rest_when_one_node_reboots_within_quiet_time() {
+    for every_ms in [1_000, QUIET_MS - 1] {
+        let asked = asked_while_n0_reboots(every_ms);
+        assert_eq!(asked[0], (0, QUIET_MAX_MS), "held back no longer than this");
+        let of = |byte| asked.iter().filter(|(asked, _)| *asked == byte).count();
+        assert_eq!((of(1), of(2)), (1, 1), "every {every_ms} ms: {asked:?}");
+    }
+}
+
+#[test]
+fn calibrator_asks_the_rest_when_one_node_reboots_past_quiet_time() {
+    for every_ms in [QUIET_MS + 1, 2 * QUIET_MS] {
+        let asked = asked_while_n0_reboots(every_ms);
+        assert_eq!(asked[0], (0, QUIET_MS), "between two boots");
+        let of = |byte| asked.iter().filter(|(asked, _)| *asked == byte).count();
+        assert_eq!((of(1), of(2)), (1, 1), "every {every_ms} ms: {asked:?}");
+        // Every request goes a quiet time after N0's last boot.
+        for (_, at) in &asked {
+            assert!(at % every_ms >= QUIET_MS, "every {every_ms} ms: {asked:?}");
+        }
+    }
 }
 
 #[test]

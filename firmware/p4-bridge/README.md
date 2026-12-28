@@ -87,7 +87,7 @@ host. No answer at 0x20 is no carrier: an error in every announcement, and no sl
   restarts them when two or more present nodes drop at once, which reads as a lost node
   supply; when two restart from lost power within 10 s, which reads as a dip in it, at most once a
   minute, so a dip that comes sooner waits for the minute to pass; and when the host asks with
-  `RestartNodes`, as `wartui update-nodes` does. A dip during a node's update waits until 65 s after
+  `RestartNodes`. A dip during a node's update waits until 65 s after
   its last record. Until then, every node dropping at once may be the reboot into the new image, so
   the ports stay as they are, and it reads as a lost supply only when none is back within 5 s.
 - **No node present 5 s after a power-up** reads as a lost node supply too. Every port stays high, so

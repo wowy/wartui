@@ -24,7 +24,9 @@
 //!   no node to ask, and the slot is forgotten.
 //! - **An absent slot keeps its debt**, and is passed over, at no try, until it is present again.
 //! - **None is asked while another may be booting**: [`QUIET_MS`] after the last boot heard, but no
-//!   longer than [`QUIET_MAX_MS`] after the sequence began.
+//!   longer than [`QUIET_MAX_MS`] after the first boot of its burst. Boots less than [`QUIET_MS`]
+//!   apart are one burst. The limit is the burst's and not the sequence's, which an updating node
+//!   holds open for its whole update: the nodes that then reboot together get their quiet time.
 //! - **One request at a time, [`GAP_MS`] apart.** A request ends on its answer, on the bus saying
 //!   it was not delivered, on its node's restart, or on silence: [`ANSWER_MS`] after its delivery,
 //!   and [`OUTCOME_MS`] with no word from the bus. A request still in a downlink holds the
@@ -56,11 +58,13 @@ use crate::reset::ResetCause;
 /// are all heard within it.
 pub const QUIET_MS: u64 = 3_000;
 
-/// The longest boots hold the sequence back, from when it first owed a calibration.
+/// The longest a burst of boots, each heard less than [`QUIET_MS`] after the one before, holds the
+/// sequence back, from the first of them.
 ///
-/// A node that keeps restarting would otherwise hold it for good, and every other node would stay
-/// as it came up. Nodes that start together are heard within a few seconds of each other, so only
-/// such a node reaches this. Past it, the others risk a spoiled calibration rather than none.
+/// A node that keeps restarting that fast would otherwise hold it for good, and every other node
+/// would stay as it came up. Nodes that start together are heard within a few seconds of each
+/// other, so only such a node reaches this. Past it, the others risk a spoiled calibration rather
+/// than none. A node that restarts more slowly leaves the sequence time between its boots.
 pub const QUIET_MAX_MS: u64 = 10_000;
 
 /// The least time between the end of one request and the next.
@@ -184,6 +188,13 @@ impl Entry {
     };
 }
 
+/// Boots each heard less than [`QUIET_MS`] after the one before.
+#[derive(Debug, Clone, Copy)]
+struct Burst {
+    first_ms: u64,
+    last_ms: u64,
+}
+
 /// The P4's calibration sequence. See the module documentation.
 #[derive(Debug, Clone)]
 pub struct Calibrator {
@@ -194,8 +205,8 @@ pub struct Calibrator {
     owed: u32,
     /// The sequence's own request, while it has no answer.
     ours: Option<(Slot, Flight)>,
-    /// When a node boot was last heard.
-    booted_ms: u64,
+    /// The last burst of boots heard, or `None` before one.
+    burst: Option<Burst>,
     /// When the sequence first had a present node to ask, or `None` between sequences.
     since_ms: Option<u64>,
     /// When its first request went.
@@ -224,7 +235,7 @@ impl Calibrator {
             present: 0,
             owed: 0,
             ours: None,
-            booted_ms: 0,
+            burst: None,
             since_ms: None,
             first_ms: None,
             ended_ms: None,
@@ -253,7 +264,11 @@ impl Calibrator {
             || beat.bus.handler_max_us < last.handler_max_us;
         let drivable = beat.capabilities.version.compat_with_host().drivable();
         if booted {
-            self.booted_ms = now_ms;
+            let first_ms = self
+                .burst
+                .filter(|burst| now_ms < burst.last_ms + QUIET_MS)
+                .map_or(now_ms, |burst| burst.first_ms);
+            self.burst = Some(Burst { first_ms, last_ms: now_ms });
             // Whatever was asked, the life that was asked is over.
             self.end_flights(slot, now_ms);
             self.owed &= !slot.bit();
@@ -425,7 +440,8 @@ impl Calibrator {
 
     /// The earliest any node may be asked, or `None` between sequences.
     fn gate_ms(&self) -> Option<u64> {
-        let quiet = (self.booted_ms + QUIET_MS).min(self.since_ms? + QUIET_MAX_MS);
+        let burst = self.since_ms.and(self.burst)?;
+        let quiet = (burst.last_ms + QUIET_MS).min(burst.first_ms + QUIET_MAX_MS);
         Some(self.ended_ms.map_or(quiet, |ended| quiet.max(ended + GAP_MS)))
     }
 
