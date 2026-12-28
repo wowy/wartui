@@ -32,7 +32,7 @@ Where the prose lives:
   below exist. `phase-N` are the fleet's, and the rest are named for what was measured.
 - `docs/architecture.md` — every crate and firmware, module by module. Read a crate's entry
   before planning a change in it.
-- `.claude/rules/*.md` — one area's invariants and commands each, and the Rust and Android
+- `.claude/rules/*.md` — one area's invariants and commands each, and the Rust, Android and Swift
   standards. § "Invariants that are easy to break" lists them. Claude Code loads each when a
   file it covers is opened; any other agent reads the ones its change touches.
 
@@ -98,8 +98,10 @@ The commands of one area are in its file:
 
 - `.claude/rules/firmware.md` — each firmware's `fmt` and `clippy`, and `firmware/common`'s
   feature sets.
-- `.claude/rules/android.md` — the binding's scripts, Gradle, the Swift package's test, the NDK
-  the Android checks need, and the Compose previews.
+- `.claude/rules/android.md` — the binding's scripts, Gradle, the NDK the Android checks need, and
+  the Compose previews.
+- `.claude/rules/swift.md` — the Swift package's test, the Swift smoke program, and the Swift's
+  format.
 - `.claude/rules/pager.md` — the Pager's screens as PNGs, and its payload.
 - `.claude/rules/ci.md` — what CI runs, and when.
 
@@ -321,7 +323,8 @@ its `paths` name the files.
   dated bench records and say what a bench measured; `README.md` § "History" is provenance and
   attribution, not a changelog.
 - Code follows its language's standards: `.claude/rules/rust.md` for Rust, tests and their names
-  included, and `.claude/rules/android.md` for Kotlin and the phone app.
+  included, `.claude/rules/android.md` for Kotlin and the Android app, and
+  `.claude/rules/swift.md` for Swift and the iOS and iPadOS app.
 - All work happens on a branch and lands through a pull request; nothing is committed directly to
   `main`.
 - An agent asks the user before merging a pull request, and merges only after a yes to that one. It
@@ -334,9 +337,14 @@ its `paths` name the files.
 ## Delegating implementation
 
 The main session plans, and an agent writes the code:
-[`rust-developer`](.claude/agents/rust-developer.md) for Rust and
-[`android-developer`](.claude/agents/android-developer.md) for Kotlin. Each starts without this
+[`rust-developer`](.claude/agents/rust-developer.md) for Rust,
+[`android-developer`](.claude/agents/android-developer.md) for Kotlin and
+[`swift-developer`](.claude/agents/swift-developer.md) for Swift. Each starts without this
 conversation's context, so hand it a self-contained plan: the files to change, the behavior
 intended, the tests to add, and the `.claude/rules/` files that cover those files. A change that
-crosses the binding gets a plan for each, Rust first, since the Kotlin compiles against the
-generated binding. Review each diff before committing.
+crosses the binding gets a plan for each, Rust first, since the Kotlin and the Swift compile
+against the generated binding. Review each diff before committing.
+
+A plan for a SwiftUI screen names the native element each part uses. Search for it before
+planning, as `.claude/rules/swift.md` § "UI" says, and name a custom component only with the
+native options it ruled out.
