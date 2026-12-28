@@ -19,6 +19,9 @@ marginally, and the fourth was not judged.
 **A calibration during a drive cured nothing either**, on [node 0.9.0](#two-drives-on-node-090). On
 `9D:6C`, 64 has read deaf on seven drives in a row, with four boards. So that fault is not a board's.
 
+**Ten nodes can start in the same instant** if the P4 then has them calibrate one at a time: none of
+240 was deaf, on [two 10-node devices](#every-node-at-once-on-two-10-node-devices).
+
 ## The bench
 
 - One 14-node device (`9D:6C`) in one room on one day, with throwaway builds of P4 3.1.3 and node
@@ -348,13 +351,128 @@ dwells or more. A slash parts two power-ons:
 - **48 looks different.** N10 was deaf on it with `4C:24`, and heard no weak frame there after the
   first minutes with `FD:10`. N1 heard it down to -94 and -95 dBm on both of these drives.
 
+## Every node at once, on two 10-node devices
+
+2026-12-27 and 28, for [#888](https://github.com/wowy/wartui/issues/888): can a device power every
+node in the same instant, if the P4 then has them calibrate one at a time? A device that can needs
+no power control per node to start.
+
+**Yes, on `D0:1C` and `E6:A0`.** Of 540 node starts powered at once and not yet calibrated, 132 were
+deaf. Once the P4 had calibrated them in turn, none was deaf on the bench, in any kind of start, and
+none on a drive.
+
+### The builds
+
+Throwaway builds of P4 3.1.4 and 3.1.5 and node 0.9.0. None of them is in the tree.
+
+- **The P4 raises every node port in one write.** It tries no node first, spaces nothing, and does
+  not restart the nodes after a dip or an update.
+- **It then sends `Recalibrate` to one node at a time**, the next at least 500 ms after the last
+  answer. Ten nodes take 5 to 6 s. It does so again for any node that reboots.
+- **The node's own calibration, 10 s after its boot, is off.** Nodes that boot together would run it
+  together, which [spoils it](#nodes-must-not-calibrate-at-the-same-moment).
+- **"Staggered" below is the shipped start**: 500 ms apart, with the node's own calibration.
+
+Every node swept the same 12 channels. Pairs and nodes are judged as in [the bench](#the-bench)
+above, against the same nodes started alone. The limits were set before the data: at most 2 of 120
+nodes deaf, deaf pairs within 3 points of the staggered start, and frames a dwell, beacons a dwell
+and networks within 10% of it.
+
+### The bench
+
+| Start | `D0:1C` deaf nodes | Deaf pairs | `E6:A0` deaf nodes | Deaf pairs |
+| --- | --- | --- | --- | --- |
+| At once, not calibrated | 80 of 360 | 25.6% | 52 of 180 | 32.9% |
+| **At once, calibrated in turn** | **0 of 120** | **3.3%** | **0 of 120** | **1.5%** |
+| At once, calibrated with the I/Q step | 0 of 120 | 4.1% | not run | |
+| Staggered | 0 of 120 | 5.4% | 0 of 120 | 1.7% |
+
+- **The I/Q step showed no gain**, so the rest of the bench left it out, as the shipped node does.
+- **Reception matched.** On `E6:A0`, frames a dwell were 1.00 times the staggered start's, beacons
+  0.99 times, and the median start heard 127 networks against 128.
+- **Every node came up in every start**, with no brownout. The lowest rail was the same as the
+  staggered start's on each device: 3.16 V on `D0:1C` and 3.20 V on `E6:A0`.
+
+The other ways nodes start together, the P4 calibrating with no host asking:
+
+| Start | `D0:1C` deaf nodes | Deaf pairs | `E6:A0` deaf nodes | Deaf pairs |
+| --- | --- | --- | --- | --- |
+| No scan running | 0 of 40 | 5.3% | 0 of 40 | 0.7% |
+| A scan with Bluetooth running, 9 nodes judged | 0 of 36 | 7.9% | 0 of 36 | 1.1% |
+| The same start, then Wi-Fi alone | 0 of 40 | 6.7% | 0 of 40 | 1.9% |
+| `update-nodes`, which reboots all ten | 0 of 80 | 8.7%, 14.9% | 0 of 40 | 0.9% |
+| Node supply cut, P4 left on | 0 of 40 | 4.9% | not run | |
+| Cold start, both cables out | 0 of 100 | 8.3%, 4.6% | not run | |
+
+### Three comparisons missed a limit
+
+All were on `D0:1C`. Two were run again with the staggered start beside them, and neither miss came
+back:
+
+| Rounds | At once | Staggered | Apart |
+| --- | --- | --- | --- |
+| 4 updates, against that morning's starts | 8.7% | 5.4% | **3.3 points**, networks **18% fewer** |
+| 4 more, a staggered start before each | 14.9% | 13.5% | 1.4 points |
+| 4 cold starts, against warm staggered ones | 8.3% | 3.4% | **4.9 points** |
+| 6 more, against 6 cold staggered ones | 4.6% | 8.4% | 3.8 points fewer |
+
+The room drifted through the day: nodes started alone went from 4.0% to 7.8% by mid-morning. So the
+first of each pair compared two different times or two kinds of start. The last row does not show
+that starting at once is better.
+
+The third is the scan with Bluetooth: 1.15 and 1.12 times the frames a dwell of that morning's
+starts, where the limit was 10% either way. It was not run again there. On `E6:A0`, with a staggered
+start beside it, it was 0.99 times.
+
+### Weak on 36 and 48 however they start
+
+The rule skips a pair that nodes started alone do not normally hear, so "0 deaf" says nothing about
+these. Each heard under a quarter of its siblings' frames, started alone and staggered included:
+
+- **`E6:A0`**, in every kind of start: N2 and N9 on 36, and N4, N8 and N9 on 48.
+- **`D0:1C`**: N7 on 48 in every kind, and on 36 in most.
+
+Neither start causes it. The bench heard only 2 to 4 networks on each of these channels, so a node's
+place on the board may decide it. N7's antenna was found loose after the bench and tightened. On the
+drive below N7 heard 36 down to -94 dBm, and it had reached -92 and -93 dBm on three earlier drives.
+
+### One drive
+
+2026-12-28, `D0:1C` on the bench build from a cold start, 33 minutes over Bluetooth to a phone. Ten
+nodes stayed up, none restarted, and the host judged no pair deaf.
+
+Two earlier drives of the same loop are the comparison. Each shares about 94% of its 100 m squares
+with this one, and these are the networks the nodes heard on the shared part:
+
+| Drive | Device | Firmware | Start | Networks | This drive there |
+| --- | --- | --- | --- | --- | --- |
+| 12-15 | `D0:1C` | P4 3.1.2, nodes 0.8.1 | staggered, no second calibration | 10,801 | 10,799 |
+| 12-26 | `9D:6C`, 14 nodes | P4 3.1.3, nodes 0.8.7 | staggered, own calibration | 11,015 | 10,798 |
+
+- **On the same device, nothing changed.** Each drive heard 89% of the networks either one did. Over
+  the 36 pairs of a node and a channel it held on both, the median difference in the weakest frame
+  was 0 dB.
+- **On 5 GHz it was 5,273 networks against 5,508**, and on 2.4 GHz 5,529 against 5,296. One drive of
+  each cannot say whether that is more than chance.
+- **Neither is a comparison with the shipped build.** `D0:1C` has not driven this loop on node 0.9.0.
+  Node 0.8.7 calibrates as 0.9.0 does, but on another device with four more nodes. The bench is what
+  compares the two starts on current code.
+
+### What this does not clear
+
+- **The inrush of a board with no power control.** These nodes started at once through the parts
+  that switch them today. A board without those needs its supply current measured.
+- **A 14-node device.** Four more nodes start at once there, and none was tried.
+- **What else uses the control.** The P4 also switches nodes to tell the board's size at boot, for
+  `p`, to restart them after a dip or an update, and to revive one that hangs.
+
 ## Not measured
 
 - Whether the transmit tone of the calibration at boot reaches the antenna, or the one without the
   I/Q step puts anything there.
 - An update running as the calibration comes due. The node then skips it, so that a cancelled update
   does not have every node calibrate at once.
-- Any other device or room, or a cold car.
+- Any other room, or a cold car.
 - A rule that finds a bad table without knowing the node's healthy one.
 - Why nodes that calibrate at the same moment disturb each other: by radio, or through their shared
   supply. They do it without the transmit tone too.
