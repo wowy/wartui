@@ -10,8 +10,8 @@ use wartui_proto::bus::{
     Vdd, Version,
 };
 use wartui_proto::fleet::{
-    BRIDGE_ID, Fleet, HEARTBEAT_TIMEOUT_MS, REGROUP_MS, Report, ScanMode, SlotMsg, ToSlot,
-    next_epoch, pick_bluetooth,
+    BRIDGE_ID, CALIBRATE_ID, Fleet, HEARTBEAT_TIMEOUT_MS, REGROUP_MS, Report, ScanMode, SlotMsg,
+    ToSlot, next_epoch, pick_bluetooth,
 };
 use wartui_proto::mac::Mac;
 use wartui_proto::plan::{
@@ -1384,23 +1384,24 @@ fn fleet_takes_report_once_when_state_changes() {
 }
 
 #[test]
-fn fleet_sends_ids_at_or_above_bridge_id_when_counter_wraps() {
+fn fleet_sends_ids_between_bridge_id_and_calibrate_id_when_counter_wraps() {
     let mut rig = Rig::new();
     rig.plug(0, 1);
     rig.beat(0);
+    let span = usize::from(CALIBRATE_ID - BRIDGE_ID);
     let mut ids = Vec::new();
     // Each cycle sends an Assign, then a Stop over it.
-    for _ in 0..=(1 << 14) {
+    while ids.len() <= span {
         rig.fleet.start(false, rig.now);
         ids.extend(rig.drain().iter().map(|send| send.id));
         rig.fleet.stop(rig.now);
         ids.extend(rig.drain().iter().map(|send| send.id));
     }
-    assert!(ids.len() > 1 << 15);
-    assert!(ids.iter().all(|id| *id >= BRIDGE_ID));
+    assert!(ids.iter().all(|id| (BRIDGE_ID..CALIBRATE_ID).contains(id)));
     assert_eq!(ids[0], BRIDGE_ID);
-    assert_eq!(ids[(1 << 15) - 1], u16::MAX);
-    assert_eq!(ids[1 << 15], BRIDGE_ID, "wraps in 15 bits");
+    // The ids above are the calibration sequence's, whose outcomes never reach the planner.
+    assert_eq!(ids[span - 1], CALIBRATE_ID - 1);
+    assert_eq!(ids[span], BRIDGE_ID);
 }
 
 #[test]

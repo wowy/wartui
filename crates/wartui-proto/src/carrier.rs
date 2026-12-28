@@ -17,8 +17,8 @@
 //!   died mid-cycle.
 //! - **Cold**: anything else. The firmware makes every port an input, which turns every node
 //!   off, reads the inputs, writes the outputs low, makes only the node ports outputs, and powers
-//!   every node. A power-up leaves every port an input with its output high, so every node starts
-//!   off.
+//!   every node at once. A power-up leaves every port an input with its output high, so every node
+//!   starts off.
 //! - **Broken**: inputs that name no carrier. Nothing is powered and no slot is driven.
 //!
 //! As a 16-bit value, a register pair is `port1 << 8 | port0`.
@@ -26,9 +26,8 @@
 //! **The P4 cannot sense the node supply**, and stays up on its own USB-C while it is out. Its
 //! only sign is every present node going absent at once, which [`DropWatch`] looks for. A node
 //! in a power-cycle drops for that reason, so its drop does not count, while one still waiting
-//! for its cycle has power and counts like any other. Nor does a lone node's drop count: one
-//! node has no inrush to stagger, and its drop is no different from a crash or an operator
-//! pulling it.
+//! for its cycle has power and counts like any other. Nor does a lone node's drop count: it is no
+//! different from a crash or an operator pulling it.
 //!
 //! **Nodes that take an update reboot together, which looks the same.** So while an update holds
 //! dips back ([`DIP_UPDATE_HOLD_MS`]), every node dropping at once is not taken as a lost supply
@@ -37,15 +36,18 @@
 //! the boots they have to prove themselves in. A supply that did go and came back meanwhile shows
 //! in the heartbeats, as a dip.
 //!
+//! **A supply taken as out is waited for, with every port high** ([`Supply::Out`]). The nodes start
+//! together as it returns, and the first to appear shows it back. Nothing is gained by switching
+//! their ports meanwhile: [`crate::calibrate`] has each node calibrate its receiver after any boot.
+//!
 //! **A short dip never reads as a drop.** Some nodes ride it out, or every node is back before the
-//! bus counts it absent, yet those it restarted started together, which can leave them deaf on some
-//! channels (`firmware/p4-bridge/src/carrier.rs`). Their heartbeats show it: a counter below the
+//! bus counts it absent. The heartbeats of those it restarted show it: a counter below the
 //! last one heard, and a reset cause of lost power. [`DipWatch`] looks for two of them close
 //! together. One alone says nothing of the supply: its own socket or cable may be at fault. A
 //! restart the P4 made itself, by switching the node's port, does not count.
 //!
 //! **A restart of every node that could not switch them off stays owed** ([`Supply::Owed`]). The
-//! nodes run on as they started, or every port is high for a supply that returns, so only trying
+//! nodes run on as they were, or every port is high for a supply that returns, so only trying
 //! again answers it. [`next`] tries again after a while, for as long as it takes, serves
 //! power-cycles between the tries, and goes at once when something new asks for a restart.
 
@@ -101,7 +103,7 @@ pub enum Decision {
 }
 
 impl Decision {
-    /// The node ports to power, staggered.
+    /// The node ports to power, all at once.
     #[must_use]
     pub fn power(self) -> u16 {
         match self {
@@ -166,9 +168,9 @@ impl DropWatch {
 
     /// Note that `present` hold a node at `now_ms`, while `cycling` are in a power-cycle now, or
     /// held off to restart every node.
-    /// Returns the slots that were present before every node dropped, once the last
-    /// of them goes within [`DROP_WINDOW_MS`] of the first, and only when there are two or more.
-    pub fn note(&mut self, present: u16, cycling: u16, now_ms: u64) -> Option<u16> {
+    /// Returns whether every node dropped at once: the last goes within [`DROP_WINDOW_MS`] of the
+    /// first, and there are two or more.
+    pub fn note(&mut self, present: u16, cycling: u16, now_ms: u64) -> bool {
         if now_ms > self.cycled_until_ms {
             self.cycled = 0;
         }
@@ -184,11 +186,7 @@ impl DropWatch {
             }
             self.dropped |= gone;
         }
-        if present != 0 {
-            return None;
-        }
-        let dropped = core::mem::take(&mut self.dropped);
-        (dropped.count_ones() >= 2).then_some(dropped)
+        present == 0 && core::mem::take(&mut self.dropped).count_ones() >= 2
     }
 
     /// The cycle of `slots` ended at `now_ms`. A node is absent only some time after it loses
@@ -202,23 +200,19 @@ impl DropWatch {
     }
 }
 
-/// What the P4 takes the node supply to be. The slots carried are the ones a restart switches on
-/// first, those that held a node before it or none. A mask's bit `n` is slot byte `n`.
+/// What the P4 takes the node supply to be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Supply {
-    /// On, as far as the P4 knows: a node answered after the last power-up that raised every port,
-    /// or none has run.
+    /// On, as far as the P4 knows: a node answered after the last power-up, or none has run.
     On,
     /// Unknown: ports were raised and no node has answered yet.
-    Unchecked(u16),
+    Unchecked,
     /// Unknown: every node dropped at once during an update, and none has come back yet.
-    Dropped(u16),
-    /// Out: no node answered.
-    Out(u16),
+    Dropped,
+    /// Out: no node answered. Every port is high for its return.
+    Out,
     /// Unknown, with a restart of every node owed: the expander did not switch them off.
     Owed {
-        /// The slots to switch on first.
-        first: u16,
         /// When to try again.
         at_ms: u64,
     },
@@ -227,15 +221,15 @@ pub enum Supply {
 /// What has come up since the P4 last looked.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Noticed {
-    /// The slots present before every node dropped, from [`DropWatch::note`], or none.
-    pub lost: u16,
+    /// [`DropWatch::note`] reported every node dropping at once.
+    pub lost: bool,
     /// An update holds dips back, from [`DipWatch::holds`], so a drop may be its reboot.
     pub updating: bool,
     /// [`DipWatch::note`] reported a dip.
     pub dipped: bool,
     /// The host asked for every node to restart.
     pub asked: bool,
-    /// The slots waiting for a power-cycle.
+    /// The slots waiting for a power-cycle: bit `n` is slot byte `n`.
     pub cycles: u16,
 }
 
@@ -253,18 +247,15 @@ pub enum Why {
 /// What the P4 does next.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
-    /// Restart every node.
-    Restart {
-        /// The slots to switch on first.
-        first: u16,
-        /// What asked for it, to log and count. `None` for one that was already: a try again, or
-        /// an unanswered power-up.
-        why: Option<Why>,
-    },
+    /// Restart every node, for this reason, to log and count. `None` is one already owed, tried
+    /// again.
+    Restart(Option<Why>),
     /// Power-cycle this slot.
     Cycle(Slot),
-    /// See whether a node answers, carrying these slots.
-    Check(u16),
+    /// Give any node a while to answer.
+    Check,
+    /// Wait for a node to answer, however long it takes, or for something to come up.
+    Await,
     /// Wait for something to come up, and no later than this time if there is one.
     Wait(Option<u64>),
 }
@@ -273,28 +264,23 @@ pub enum Step {
 /// slots, at `now_ms`.
 ///
 /// Every node dropping at once during an update makes the supply [`Supply::Dropped`], to be checked
-/// rather than restarted. A restart already owed stays so, and due when it was.
+/// rather than restarted. A restart already owed stays so, and due when it was. A node present
+/// makes a supply taken as out [`Supply::On`].
 ///
 /// Whatever newly asks for a restart goes first, an owed one's delay notwithstanding. An owed
 /// restart that is due goes before a power-cycle, so requests cannot hold it off, and its delay
-/// starts after the try, so they are served in between. A check, and a restart for a supply found
-/// out, wait for the power-cycles, since a waiting one would end either at once.
+/// starts after the try, so they are served in between. A wait for a node to answer comes after the
+/// power-cycles, since a waiting one would end it at once.
 #[must_use]
 pub fn next(supply: &mut Supply, noticed: Noticed, present: u16, now_ms: u64) -> Step {
-    let mut lost = noticed.lost;
-    if lost != 0 && noticed.updating {
-        match supply {
-            Supply::Dropped(first) | Supply::Owed { first, .. } => *first |= lost,
-            Supply::On | Supply::Unchecked(_) | Supply::Out(_) => *supply = Supply::Dropped(lost),
-        }
-        lost = 0;
+    if *supply == Supply::Out && present != 0 {
+        *supply = Supply::On;
     }
-    let supply = *supply;
-    let carried = match supply {
-        Supply::Dropped(first) | Supply::Owed { first, .. } => first,
-        Supply::On | Supply::Unchecked(_) | Supply::Out(_) => 0,
-    };
-    let why = if lost != 0 {
+    let owed = matches!(supply, Supply::Owed { .. });
+    if noticed.lost && noticed.updating && !owed {
+        *supply = Supply::Dropped;
+    }
+    let why = if noticed.lost && !noticed.updating {
         Some(Why::Lost)
     } else if noticed.dipped {
         Some(Why::Dipped)
@@ -304,21 +290,21 @@ pub fn next(supply: &mut Supply, noticed: Noticed, present: u16, now_ms: u64) ->
         None
     };
     if why.is_some() {
-        return Step::Restart { first: lost | present | carried, why };
+        return Step::Restart(why);
     }
-    if let Supply::Owed { first, at_ms } = supply
+    if let Supply::Owed { at_ms } = *supply
         && now_ms >= at_ms
     {
-        return Step::Restart { first, why: None };
+        return Step::Restart(None);
     }
     if let Some(slot) = (0..16).filter(|n| noticed.cycles & 1 << n != 0).find_map(Slot::from_u8) {
         return Step::Cycle(slot);
     }
-    match supply {
+    match *supply {
         Supply::On => Step::Wait(None),
-        Supply::Unchecked(first) | Supply::Dropped(first) => Step::Check(first),
-        Supply::Out(first) => Step::Restart { first, why: None },
-        Supply::Owed { at_ms, .. } => Step::Wait(Some(at_ms)),
+        Supply::Unchecked | Supply::Dropped => Step::Check,
+        Supply::Out => Step::Await,
+        Supply::Owed { at_ms } => Step::Wait(Some(at_ms)),
     }
 }
 
@@ -328,8 +314,8 @@ pub fn next(supply: &mut Supply, noticed: Noticed, present: u16, now_ms: u64) ->
 pub const DIP_WINDOW_MS: u64 = 10_000;
 
 /// How long after a dip no other is reported. The answer to one restarts every node, so a weak
-/// supply or two failing nodes must not keep the fleet down. A dip meanwhile leaves its nodes
-/// started together, so it is kept, and reported once this has passed.
+/// supply or two failing nodes must not keep the fleet down. A dip meanwhile is kept, and reported
+/// once this has passed.
 pub const DIP_QUIET_MS: u64 = 60_000;
 
 /// How long after the last record of a node's update no dip is reported. The answer to one cuts
@@ -390,12 +376,13 @@ impl DipWatch {
         }
     }
 
-    /// The P4 switches `slot`'s port on, so the restart its next heartbeat may show is the P4's.
+    /// The P4 switches `slot`'s port on, or takes the supply as out with it on, so the restart its
+    /// next heartbeat may show is already accounted for.
     pub fn raised(&mut self, slot: Slot) {
         self.raised |= slot.bit();
     }
 
-    /// Every node was switched off, to start in turn: forget the restarts noted so far and a dip
+    /// Every node was switched off, to start again: forget the restarts noted so far and a dip
     /// not yet reported, since none of those nodes runs as that left it. The quiet time and an
     /// update's hold stand. Called once no node can still be heard from before, or its restart
     /// would count after all.

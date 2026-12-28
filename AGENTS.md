@@ -169,7 +169,8 @@ is here rather than only in a `//!`.
   assigns it and the host never records its sightings. Both identify it by the frozen heartbeat
   identity, and `wartui update-nodes` updates it, so update the fleet together. The node
   firmware's `version` in `firmware/node/Cargo.toml` is bumped on every change to what its image
-  builds from, Markdown aside: before 1.0 a minor bump may break the wire and a patch bump may not.
+  builds from, Markdown aside: before 1.0 a minor bump may break the wire, or change what the P4 and a
+  node leave to each other, and a patch bump may do neither.
   `bus::NODE_VERSION` mirrors it, and `crates/wartui-proto/tests/integration/version.rs` fails
   when they differ. `firmware/p4-bridge`'s version follows semantic versioning instead, for the
   host link's unfrozen messages: a changed message's bytes is a major, a new message a minor, and

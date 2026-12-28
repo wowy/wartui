@@ -7,7 +7,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
 - **`crates/wartui-proto`** — `no_std`, allocation-free wire formats and the parsing that goes
   with them: `bus` (the SPI transfers between a P4 bridge and its nodes, their acknowledgment, the
   slots, and the messages a node and the P4 exchange), `carrier` (the carrier board's I/O expander
-  as the P4 reads it at boot, and the watches for a lost or dipped node supply), `fan` (the carrier's lid fan: its duty, PWM wave and tach reading),
+  as the P4 reads it at boot, and the watches for a lost or dipped node supply), `calibrate` (which
+  node the P4 has calibrate its receiver next, after any boot), `fan` (the carrier's lid fan: its duty, PWM wave and tach reading),
   `settings` (the records the P4 keeps its fan duty, channel pool, `wardrive esp` setting, SD log
   setting, planner, sparse node count and SD speed in), `bonds` (the Bluetooth bonds the P4 keeps for its
   C6, and their records),
@@ -483,12 +484,13 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   reads heartbeats, decides what every node scans and sends every `Assign` and `Stop`
   (`src/fleet.rs`). The planner itself is `wartui_proto::fleet`, because a fix in firmware costs
   a reflash and a fix there is tested with `cargo test --workspace` first. It forwards every node
-  record to the host, heartbeats included. It reads heartbeats, and sighting batches while a phone
-  is linked, and no other kind. Its image carries the C6's, and
+  record to the host, heartbeats included. It reads heartbeats, the answers to its requests to
+  calibrate, and sighting batches while a phone is linked, and no other kind. Its image carries the C6's, and
   updates it. It caches a node image in PSRAM for `wartui update-nodes`, and builds
   `UpdateChunk`s from it, a layout in the bus's frozen core (`src/cache.rs`). On a carrier it
-  powers the nodes one after another, and restarts them all so when they may have started together
-  (`src/carrier.rs`), and drives the lid fan (`src/fan.rs`). It keeps the fan's duty, the channel pool, the `wardrive
+  powers the nodes all at once, and restarts them all after a lost or dipped node supply
+  (`src/carrier.rs`), and drives the lid fan (`src/fan.rs`). It has each node calibrate its receiver
+  after every boot, one node at a time (`src/calibrate.rs`, over `wartui_proto::calibrate`). It keeps the fan's duty, the channel pool, the `wardrive
   esp` setting, the SD log setting (`L`), the planner and its sparse node count, and the SD
   speed (`C`) in the `nvs` partition, the settings the bridge rather than the host holds
   (`src/settings.rs`); the scan mode is kept nowhere, so it boots stopped. A bonded central over
@@ -512,8 +514,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
 - **`firmware/node`** — the nodes. Sniffs rather than scans, so it never transmits while looking,
   and owns the channel (`firmware/node/README.md` § "What it does differently"). Keeps the radio
   from acknowledging frames in hardware too, and turns it off when it cannot be sure (`silence`).
-  Calibrates the receiver again once, 10 s after boot, which cures most nodes that start deaf, and
-  once more when the host asks (`calibrate`).
+  Calibrates the receiver again when the P4 or the host asks, which cures most nodes that start deaf
+  (`calibrate`).
   Hops from one assigned channel to the next, reporting each dwell over the node bus, and idles
   servicing the bus when it holds no assignment: from boot, and after a `Stop`. The P4 sends both.
   The node given the Bluetooth scan sniffs nothing and runs one scan after another, back to back.

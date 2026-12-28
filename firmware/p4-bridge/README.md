@@ -29,9 +29,10 @@ It is also the SPI controller of two node buses; [`docs/node-bus.md`](../../docs
 the pins. It forwards every record a node sends to the host, heartbeats included, and queues what
 the host sends a node in that node's slot, answering each `Delivered` once the node acknowledges
 it, or `Undelivered` (`src/bus.rs`). Two transfers of records are out to a node at once, and the
-node takes them in order. It reads the heartbeat, for its fleet planner, and sighting batches
-while a phone is linked, and writes three: the planner's `Assign` and `Stop`, and the update chunks it builds from its node
-image cache, below.
+node takes them in order. It reads the heartbeat, for its fleet planner and its calibration
+sequence, the answers to that sequence, and sighting batches while a phone is linked. It writes four:
+the planner's `Assign` and `Stop`, the sequence's `Recalibrate`, and the update chunks it builds from
+its node image cache, below.
 
 ## The fleet planner
 
@@ -51,8 +52,22 @@ host; this firmware feeds it and sends what it owes.
 - **It reports its plan** to the host as a `Fleet` frame on every change, after each `Status` and
   when a host attaches.
 
-Send ids at or above `0x8000` are the planner's, and their outcomes go to it rather than to the
-host, whose ids stay below.
+Send ids from `0x8000` up are the P4's, and their outcomes never go to the host, whose ids stay
+below. Those from `0xFF00` up are the calibration sequence's, and the rest the planner's.
+
+## The calibration sequence
+
+Nodes that start together spoil each other's receiver calibration, and miss weak frames until they
+calibrate again. So the P4 asks each node to, once after every boot of it, one node at a time, with
+or without a host (`src/calibrate.rs`). The sequence itself is `wartui_proto::calibrate`, which
+`cargo test` covers. [`docs/node-bus.md`](../../docs/node-bus.md) § "Messages" has its rules.
+
+It logs a line as a sequence ends, and one for each node it gives up on:
+
+```text
+carrier-10: calibrated 9 of 10 nodes in 14.2 s
+carrier-10: N4 did not calibrate its receiver: it did not answer the last request
+```
 
 ## Boards
 
@@ -65,22 +80,19 @@ At boot, before it builds the node buses, the P4 reads the carrier's I/O expande
 (`src/carrier.rs`). The carrier it finds picks the CS pins it drives, and `Ready` reports it to the
 host. No answer at 0x20 is no carrier: an error in every announcement, and no slot driven.
 
-- **A cold boot** powers one slot at a time, up to 5 s each, until a node answers, then the rest, one
-  every 500 ms. So a node supply that comes on after the P4 meets one node, not all of them.
-- **A reset of the P4** leaves running nodes running, and powers only a node that is off. With every
-  node off, it does as a cold boot.
+- **A cold boot** powers every node at once, in one write.
+- **A reset of the P4** leaves running nodes running, and powers only those that are off.
 - **A power-cycle** from the host holds one node off for 1 s, then powers it again.
-- **A restart of every node** switches them all off for 2 s, then powers them as a cold boot does,
-  the slots that held a node first. Nodes that start together can stay deaf on some channels, so
-  the P4 restarts them when two or more present nodes drop at once, which reads as a lost node
+- **A restart of every node** switches them all off for 2 s, then powers them all at once. The P4
+  restarts them when two or more present nodes drop at once, which reads as a lost node
   supply; when two restart from lost power within 10 s, which reads as a dip in it, at most once a
   minute, so a dip that comes sooner waits for the minute to pass; and when the host asks with
   `RestartNodes`, as `wartui update-nodes` does. A dip during a node's update waits until 65 s after
   its last record. Until then, every node dropping at once may be the reboot into the new image, so
-  it reads as a lost supply only when none is back within 5 s.
-- **Three slots in a row that do not answer** read as a lost node supply too. With no node seated,
-  the P4 goes on trying one slot at a time. A power-cycle request ends the wait and is served at
-  once. The P4 then gives any node 5 s to answer before it restarts them all.
+  the ports stay as they are, and it reads as a lost supply only when none is back within 5 s.
+- **No node present 5 s after a power-up** reads as a lost node supply too. Every port stays high, so
+  the nodes start when it returns, and one seated later has power at once. A power-cycle or restart
+  request is served at once meanwhile.
 - **A node powered over its own USB** keeps the P4 from seeing a lost node supply; unplug it, or
   power the carrier first.
 - **`Status` reports the node supply**: the losses since boot, dips included, when the last began,
@@ -88,8 +100,8 @@ host. No answer at 0x20 is no carrier: an error in every announcement, and no sl
   and a capture keeps it in each `bridge_status` row. The supply is back once a node answers.
 - **An expander that fails, or reads as no carrier,** is an error in every announcement. With
   power out of reach, a power-cycle and a restart of every node answer `Failed`. When the expander
-  fails later, the P4 tries a restart again every 2 s until the nodes switch off, though a host that
-  asked has its `Failed` at the first try. When the registers named no board, the device reports the
+  fails later, the P4 tries a restart again every 2 s until the nodes switch off, and tries to switch
+  them on until it can, though a host that asked has its `Failed` after the first tries. When the registers named no board, the device reports the
   fourteen-node carrier and drives no slot, and the fan still runs.
 
 - **The lid fan** runs at the duty stored in the P4's settings (§ "Settings"), or 100 % with

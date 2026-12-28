@@ -28,10 +28,12 @@
 //! - **the GPS reader** (`src/gps.rs`) polls a u-blox receiver on I2C0 and forwards its
 //!   bytes. GPIO7 and GPIO8 are shared with the board's ES8311 codec, which this firmware
 //!   never addresses;
-//! - **the carrier** (`src/carrier.rs`) powers a carrier board's nodes one at a time at boot,
-//!   then power-cycles one whenever the host asks, and restarts them all in turn after a lost or
+//! - **the carrier** (`src/carrier.rs`) powers a carrier board's nodes at boot, all at once,
+//!   then power-cycles one whenever the host asks, and restarts them all after a lost or
 //!   dipped node supply and when the host asks, through the I/O expander that shares I2C0 with the
 //!   GPS. Each locks the bus per transaction;
+//! - **the calibration sequence** (`src/calibrate.rs`) has each node calibrate its receiver after
+//!   any boot of it, one node at a time, with or without a host;
 //! - **the node buses** (`src/bus.rs`), one future per SPI controller, carry each node's records
 //!   to and from the host and the fleet planner, and report link counters to the host as log
 //!   lines;
@@ -82,6 +84,7 @@
 mod ble;
 mod bonds;
 mod cache;
+mod calibrate;
 mod carrier;
 mod config;
 mod fan;
@@ -100,7 +103,7 @@ mod wardrive_esp;
 
 use core::cell::{Cell, RefCell};
 
-use embassy_futures::join::{join, join4};
+use embassy_futures::join::{join, join3, join4};
 use embassy_futures::select::select;
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use embassy_sync::mutex::Mutex;
@@ -124,6 +127,7 @@ use static_cell::{ConstStaticCell, StaticCell};
 use wartui_firmware::phase::{boot_phase, mark};
 use wartui_firmware::{gps as gps_bus, last_panic, phase, reboot, reset_cause};
 use wartui_proto::bus::PER_BUS;
+use wartui_proto::calibrate::Calibrator;
 use wartui_proto::fleet::Fleet;
 use wartui_proto::frame_ring::FrameRing;
 use wartui_proto::host_owner::Owner;
@@ -185,6 +189,9 @@ static BLE_FRAMES: ConstStaticCell<BleFrames> = ConstStaticCell::new(BleFrames::
 /// stored one. Built at compile time, so its slot table is never on the stack.
 static FLEET: ConstStaticCell<Fleet> =
     ConstStaticCell::new(Fleet::new(wartui_proto::ChannelPool::All));
+
+/// The calibration sequence's core. Static, to keep its slot table off the stack.
+static CALIBRATOR: ConstStaticCell<Calibrator> = ConstStaticCell::new(Calibrator::new());
 
 /// What the futures share. Static, to keep it out of `main`'s future, which `.clippy.toml`'s
 /// stack threshold bounds.
@@ -298,6 +305,10 @@ pub struct Shared {
     fleet_wake: Signal<NoopRawMutex, ()>,
     /// The core deadline [`fleet::run`] sleeps toward, or `None` while it waits for a wake alone.
     fleet_sleep: Cell<Option<u64>>,
+    /// The calibration sequence's core (`src/calibrate.rs`).
+    calibrator: RefCell<&'static mut Calibrator>,
+    /// Raised by an input that moved the core's deadline, which [`calibrate::run`] must see.
+    calibrate_wake: Signal<NoopRawMutex, ()>,
     /// The microSD card: what it holds, and a format request (`src/sd.rs`).
     sd: sd::Sd,
     /// The diagnostics log on the card: the setting, the ring of records waiting for the card, and
@@ -370,6 +381,8 @@ impl Shared {
             fleet: RefCell::new(fleet),
             fleet_wake: Signal::new(),
             fleet_sleep: Cell::new(None),
+            calibrator: RefCell::new(CALIBRATOR.take()),
+            calibrate_wake: Signal::new(),
             sd: sd::Sd::new(stored.sd_speed.unwrap_or_default()),
             sd_log,
             // After `Cache::new` mapped the PSRAM, the last of esp-hal's other analog I2C
@@ -822,7 +835,7 @@ async fn main(_spawner: embassy_executor::Spawner) -> ! {
                 fan::run(fan_pins, shared),
                 fleet::run(shared),
                 wardrive_esp::run(shared),
-                join(sd::run(sd_pins, shared), sd_log::run(shared)),
+                join3(calibrate::run(shared), sd::run(sd_pins, shared), sd_log::run(shared)),
             ),
         ),
     )
