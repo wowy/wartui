@@ -80,7 +80,7 @@ Do not copy it as a pattern, and do not convert it to Mockito unless the plan sa
   that must finish.
 - Hold state in a private `MutableStateFlow` and expose a read-only `StateFlow`.
 - The binding calls a phone's adapter on any thread. An adapter method returns at once and answers
-  its request exactly once, cancelled or not (`crates/wartui-ffi/README.md` § "What a phone's
+  its request exactly once, canceled or not (`crates/wartui-ffi/README.md` § "What a phone's
   adapter keeps to").
 
 ## UI

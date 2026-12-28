@@ -10,15 +10,16 @@ paths:
 
 How Swift is written here, for iOS and iPadOS: the package over the binding, the binding's smoke
 program and the app. AGENTS.md § "Conventions" holds the rules for prose, names and commits, which
-bind Swift too.
+bind Swift too. `.claude/rules/android.md` also loads under `crates/wartui-ffi/`: its Kotlin rules,
+Mockito among them, do not bind Swift.
 
 ## Commands
 
 ```sh
 crates/wartui-ffi/package/build.sh ios                     # the XCFramework and the generated Swift
 crates/wartui-ffi/smoke/run.sh swift                       # the smoke program, end to end
-cd crates/wartui-ffi/swift && xcodebuild test -scheme WartuiCore \
-  -destination 'platform=iOS Simulator,name=iPhone 17 Pro'        # any simulator listed
+(cd crates/wartui-ffi/swift && xcodebuild test -scheme WartuiCore \
+  -destination 'platform=iOS Simulator,name=NAME')         # a simulator `xcrun simctl list devices` shows
 
 git ls-files -co --exclude-standard '*.swift' | xargs swift format lint --strict   # the Swift's format
 git ls-files -co --exclude-standard '*.swift' | xargs swift format --in-place      # fixes it
@@ -42,8 +43,9 @@ The format commands name files through git, so they skip what `.gitignore` cover
 - Leave no compiler warning. Fix it; do not silence it.
 - Prefer `struct` and `enum`, and `let` over `var`. Use a `final class` only where identity is
   the point.
-- Model a closed set as an `enum`, and match it with a `switch` that has no `default`, so a new
-  case fails to compile.
+- Model a closed set as an `enum`. Match this project's enums and the binding's with a `switch`
+  that has no `default`, so a new case fails to compile. An Apple enum that is not frozen takes
+  `@unknown default`.
 - No `!`, `try!`, `as!` or implicitly unwrapped optional in main code. Put absence in the type and
   handle it.
 - An expected failure is a typed value or a typed throw (`throws(E)`). An untyped error is a bug or
@@ -62,16 +64,17 @@ The format commands name files through git, so they skip what `.gitignore` cover
   across an `await`.
 - State a synchronous callback touches, such as a binding callback's, sits in a `Mutex`
   (`Synchronization`).
-- No GCD, `Thread`, `NSLock`, semaphore or Combine. The compiler proves data-race safety only for
-  actors and tasks: state a queue guards needs `@unchecked Sendable`, which turns the proof off.
-  A queue's block also has no parent task, so nothing owns or cancels it.
-- Passing a queue to an Apple API that asks for one, such as `CBCentralManager(delegate:queue:)`,
-  is fine. Dispatching this project's own work onto one is not.
+- No GCD, `Thread`, `NSLock`, semaphore or Combine. The compiler cannot check what a queue or a
+  lock guards: such state needs `@unchecked Sendable`, which turns its data-race proof off. A
+  queue's block also has no parent task, so nothing owns or cancels it.
+- One queue is fine: the one an Apple API asks for, such as `CBCentralManager(delegate:queue:)`.
+  An adapter hands that stack's own calls to it, as the binding's contract says. No other work is
+  dispatched onto a queue.
 - No `@unchecked Sendable`, `nonisolated(unsafe)` or `@preconcurrency` unless the plan names it.
 - Turn a delegate's callbacks into an `AsyncStream`. Resume a continuation exactly once.
 - Cancellation is cooperative: check for it in long work, and clean up in `defer`.
 - The binding calls a phone's adapter on any thread. An adapter method returns at once and answers
-  its request exactly once, cancelled or not (`crates/wartui-ffi/README.md` § "What a phone's
+  its request exactly once, canceled or not (`crates/wartui-ffi/README.md` § "What a phone's
   adapter keeps to").
 - Take a `Clock` as a parameter wherever code waits, so a test does not.
 
@@ -113,8 +116,9 @@ The format commands name files through git, so they skip what `.gitignore` cover
 - Text the operator reads lives in a String Catalog. The board is "the device", never "bridge",
   and a screen says what the operator sees, not which chip does it (AGENTS.md § Conventions).
 - No line a screen shows takes an error's `localizedDescription`. A screen picks its line by the
-  error's kind, and the error goes to a `Logger` (`.claude/rules/operator-text.md`). No API key
-  and no excluded SSID is logged, at any privacy level.
+  error's kind. The error's text goes to a `Logger` only where `.claude/rules/operator-text.md`
+  allows: a settings error and a Keychain error log the step and the error's type, never its text.
+  No API key and no excluded SSID is logged, at any privacy level.
 
 ## Tests
 
@@ -128,8 +132,10 @@ The format commands name files through git, so they skip what `.gitignore` cover
   the behavior differs.
 - Use `confirmation` for a callback that must arrive.
 - Write a fake by hand, behind a protocol this project owns, at a boundary. Add no mocking
-  library: Swift has no runtime reflection, so each one generates code and brings a dependency.
-- Never sleep or wait on a real clock: pass the test's `Clock`.
+  library: Swift cannot make a conforming type at run time, so each one generates code and brings
+  a dependency.
+- Never sleep to let a thing happen: pass the test's `Clock` where the code under test waits. A
+  deadline that fails a stuck wait on the real library is a bound, not a sleep.
 - Keep logic out of views, so it is tested without drawing one.
 - Assert on what the code returns or reports first. Check a call on a fake only when the call is
   the behavior.

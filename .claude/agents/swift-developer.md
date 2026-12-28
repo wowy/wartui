@@ -37,9 +37,9 @@ not make — stop and report back rather than improvising a different design.
   plan names it. If the plan asks for an element SwiftUI already offers under another name, stop
   and report it.
 - No line a screen shows takes an error's `localizedDescription`. A screen picks its line by the
-  error's kind, and the error goes to a `Logger`. Read
+  error's kind, and a store logs the step and the error's type. Read
   [.claude/rules/operator-text.md](../rules/operator-text.md) before adding or changing a line a
-  failure shows.
+  failure shows, or logging an error.
 
 Keep prose — doc comments, comments, your report — clear and concise: state the point and stop.
 Present tense, per AGENTS.md § Conventions.
@@ -48,9 +48,13 @@ Before reporting done, run and pass:
 
 ```sh
 git ls-files -co --exclude-standard '*.swift' | xargs swift format lint --strict
-crates/wartui-ffi/package/build.sh ios                # when the package or its test changed
+
+# When the package or its test changed: build it, then test it on a simulator that
+# `xcrun simctl list devices available` shows under iOS 27 or later.
+crates/wartui-ffi/package/build.sh ios
 (cd crates/wartui-ffi/swift && xcodebuild test -scheme WartuiCore \
-  -destination 'platform=iOS Simulator,name=<a simulator `xcrun simctl list devices` shows>')
+  -destination 'platform=iOS Simulator,name=NAME')
+
 crates/wartui-ffi/smoke/run.sh swift                  # when the smoke program changed
 ```
 
