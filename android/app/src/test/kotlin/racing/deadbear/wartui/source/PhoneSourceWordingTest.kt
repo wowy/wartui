@@ -58,9 +58,9 @@ class PhoneSourceWordingTest {
                 "Nearby devices. You may connect to the device over USB without it.",
             "location_why | This app requires Precise location permission in order to scan for Bluetooth devices, " +
                 "hear cell towers, and record location data during a wardrive. Choosing the Approximate option is not enough.",
-            "settings_phone_bluetooth_hint | In a WIFI + BT capture, the phone scans Bluetooth and every node scans " +
-                "Wi-Fi. Takes effect the next time you start a capture.",
-            "scan_bluetooth_not_allowed | The app does not have permission to use Bluetooth. Only Wi-Fi will be recorded.",
+            "settings_phone_bluetooth_hint | In a WIFI + BT capture, the phone scans Bluetooth, and with a device every node " +
+                "scans Wi-Fi. With no device, WIFI + BT needs this on. Takes effect the next time you start a capture.",
+            "scan_bluetooth_not_allowed | The app does not have permission to use Bluetooth. No Bluetooth devices will be recorded.",
         ],
     )
     fun `phone source line reads as approved when shown`(

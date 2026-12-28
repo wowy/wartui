@@ -82,6 +82,8 @@
     <string name="device_usb_not_opened">the phone did not open the device: unplug it and plug it back in</string>
     <string name="device_usb_not_usable">the USB connection cannot be used: unplug the device and plug it back in</string>
     <string name="device_usb_refused_by_device">the device cannot be used over USB</string>
+    <!-- In place of everything that connects one, while a scan from the phone's own radios runs. -->
+    <string name="device_scanning_alone">this scan has no device: stop it before you connect one</string>
     <!-- The ready wait. -->
     <string name="device_connecting_title">connecting</string>
     <string name="device_cancel">CANCEL</string>
@@ -171,7 +173,7 @@
     <string name="scan_turn_on_location">TURN ON LOCATION</string>
     <string name="scan_allow_precise_location">ALLOW PRECISE LOCATION</string>
     <!-- Why ALLOW BLUETOOTH shows on the Scan tab: phone Bluetooth is on without the grant. -->
-    <string name="scan_bluetooth_not_allowed">The app does not have permission to use Bluetooth. Only Wi-Fi will be recorded.</string>
+    <string name="scan_bluetooth_not_allowed">The app does not have permission to use Bluetooth. No Bluetooth devices will be recorded.</string>
     <!-- The scan stops with the screen: no grant or USB link lets the capture's service run, or Android refused it. -->
     <string name="scan_foreground_only">This scan stops when the screen turns off. Allow location to keep it running.</string>
     <string name="scan_foreground_refused">This scan stops when the screen turns off. Android did not allow it to run in the background.</string>
@@ -317,7 +319,7 @@
     <string name="settings_phone_wifi_throttled">Wi-Fi scan throttling is on: the phone scans about every 30 seconds</string>
     <!-- The phone's own Bluetooth as a capture's source, which the core reads at each Start. -->
     <string name="settings_phone_bluetooth">phone Bluetooth</string>
-    <string name="settings_phone_bluetooth_hint">In a WIFI + BT capture, the phone scans Bluetooth and every node scans Wi-Fi. Takes effect the next time you start a capture.</string>
+    <string name="settings_phone_bluetooth_hint">In a WIFI + BT capture, the phone scans Bluetooth, and with a device every node scans Wi-Fi. With no device, WIFI + BT needs this on. Takes effect the next time you start a capture.</string>
     <!-- The cell towers the phone hears as a capture's source, which the core reads at each Start. -->
     <string name="settings_phone_cell">phone cell</string>
     <string name="settings_phone_cell_hint">Adds the cell towers the phone hears to each capture. Takes effect the next time you start a capture.</string>

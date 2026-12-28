@@ -536,7 +536,7 @@ async fn app_update_locks_offer_with_a_reason_when_a_capture_runs() {
         ..behind(nodes)
     });
     app.send(simulate(3)).expect("the app takes it");
-    until(&app, |model| model.stage == Stage::Idle && model.scan.can_start.is_none()).await;
+    until(&app, |model| model.stage == Stage::Idle && model.scan.start_lock.wifi.is_none()).await;
     offered(&app).await;
 
     let start = ScanIntent::Start { bluetooth: false, utc_offset_s: 0 };
@@ -736,7 +736,7 @@ async fn app_update_refuses_disconnect_and_start_when_updating() {
     let model = until(&app, |model| said(model).is_some_and(|(id, _)| id >= before + 2)).await;
     assert_eq!(model.value.stage, Stage::Updating);
     assert_eq!(said(&model.value).map(|(_, text)| text).as_deref(), Some(words::STOP_IT_FIRST));
-    let lock = model.value.scan.can_start.map(|line| line.text);
+    let lock = model.value.scan.start_lock.wifi.map(|line| line.text);
     assert_eq!(lock.as_deref(), Some("an update is running"));
 
     app.send(stop_update()).expect("the app takes it");

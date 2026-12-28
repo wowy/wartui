@@ -65,10 +65,10 @@ use wartui_mobile::{
     MapModel, MapPoint, NearbyBridge, NodeCard, NodeUpdate, Notice, Numbered, Problem,
     ReceiverCard, RefreshAge, Remedy, RowCard, RowKind, ScanIntent, ScanModel, SelectedCell,
     SettingsIntent, SettingsModel, ShareTo, ShareWhat, SiteProgress, SiteSummary, SkyRow,
-    SourceTotal, Stage, StreetsArea, StreetsChoice, StreetsEnd, StreetsFault, StreetsHeld,
-    StreetsKeepModel, StreetsOrder, SummaryModel, Temperature, TerritoryModel, TerritoryPrefs,
-    TerritoryState, TextLine, Tone, TrailDelta, TrailState, Units, UpdateModel, UpdateOffer,
-    UpdateOutcome, UpdateRunning, UploadWhich, Wants,
+    SourceTotal, Stage, StartLock, StreetsArea, StreetsChoice, StreetsEnd, StreetsFault,
+    StreetsHeld, StreetsKeepModel, StreetsOrder, SummaryModel, Temperature, TerritoryModel,
+    TerritoryPrefs, TerritoryState, TextLine, Tone, TrailDelta, TrailState, Units, UpdateModel,
+    UpdateOffer, UpdateOutcome, UpdateRunning, UploadWhich, Wants,
 };
 
 use crate::feeds::{BluetoothFeed, CellFeed, HealthFeed, LocationFeed, WifiFeed};
@@ -447,19 +447,22 @@ pub struct AppModel {
 /// Where the flow is.
 #[uniffi::remote(Enum)]
 pub enum Stage {
-    /// No link is open.
+    /// No link is open, and no capture runs. The Scan tab can start a capture from the phone's own
+    /// radios here (`ScanModel.start_lock`).
     NoBridge,
     /// A link is open, and the bridge has not announced itself.
     Connecting,
     /// A watch shows the bridge and its nodes, and no capture runs.
     Idle,
-    /// A capture runs, holding its scan for a fix.
+    /// A capture runs, holding its scan for a fix. From here to `Summary`, `LinkModel.kind` is
+    /// `None` when the capture has no device.
     WaitingForFix,
     /// A capture runs.
     Scanning,
     /// The capture is stopping and committing its last batch.
     Stopping,
-    /// A watch again, with the stopped capture's report.
+    /// The stopped capture's report: over a watch again, or over nothing when the capture had no
+    /// device, where every device intent acts as at `NoBridge`.
     Summary,
     /// An update downloads its images, then runs over the link the watch held.
     Updating,
@@ -469,8 +472,8 @@ pub enum Stage {
 #[uniffi::remote(Record)]
 pub struct Wants {
     /// The location adapter feeds fixes: from `Idle` on, so a fix is held when Start is tapped,
-    /// and in every stage while the map is visible. An update places nothing, so it wants a fix
-    /// only for the map.
+    /// at `NoBridge` while a capture with no device could start, and in every stage while the map
+    /// is visible. An update places nothing, so it wants a fix only for the map.
     pub location: bool,
     /// The foreground service holds the app alive: from `WaitingForFix` to `Stopping`, and while
     /// an update runs.
@@ -480,7 +483,7 @@ pub struct Wants {
 /// The link, typed, for a header line and for anything that acts on its edges.
 #[uniffi::remote(Record)]
 pub struct LinkModel {
-    /// What reaches the bridge, or `None` with no bridge.
+    /// What reaches the bridge, or `None` with no bridge, a capture running or not.
     pub kind: Option<LinkOver>,
     /// The bridge has announced itself and the link is up.
     pub up: bool,
@@ -879,8 +882,13 @@ pub struct ScanModel {
     pub nodes_ok: u32,
     /// Nodes heard.
     pub nodes_total: u32,
-    /// `13 of 14 ok   N4 stale`.
-    pub nodes_line: TextLine,
+    /// `13 of 14 ok   N4 stale`. `None` with no device, which has no nodes to count: draw no node
+    /// count then, `nodes_ok` and `nodes_total` included.
+    pub nodes_line: Option<TextLine>,
+    /// That only this phone's radios scan, before a capture with no device could start and for as
+    /// long as one runs: `no device connected: this phone's radios only`. `None` with a device, and
+    /// when no such capture could start.
+    pub no_device: Option<TextLine>,
     /// Every fault, most urgent first, except why the link is down, which the header's line says.
     pub faults: Vec<TextLine>,
     /// What the operator should know that is no fault, in the view's order, except what the
@@ -893,10 +901,20 @@ pub struct ScanModel {
     pub fix_wait: Option<FixWaitModel>,
     /// The stopped capture, in `Summary`.
     pub summary: Option<SummaryModel>,
-    /// Why Start is locked, when it is.
-    pub can_start: Option<TextLine>,
+    /// Why each scan type's Start is locked, when it is.
+    pub start_lock: StartLock,
     /// What the phone can offer when its location feed is lost.
     pub location_remedy: Option<LocationRemedy>,
+}
+
+/// Why each scan type's Start is locked, `None` where a capture could start. With no device the
+/// two can differ, and each names the Settings switches that unlock it.
+#[uniffi::remote(Record)]
+pub struct StartLock {
+    /// A Wi-Fi scan's Start.
+    pub wifi: Option<TextLine>,
+    /// A Wi-Fi and Bluetooth scan's Start.
+    pub wifi_bluetooth: Option<TextLine>,
 }
 
 /// The capture's wait for a fix.

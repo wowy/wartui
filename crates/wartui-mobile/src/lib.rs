@@ -1,4 +1,5 @@
 //! The app core the Android and iOS apps share: the flow from "no device" to a capture's summary,
+//! with a device or from the phone's own radios,
 //! a plain-data model per tab, the intents a tap sends, and the words on screen. A phone draws
 //! the models and sends intents; everything it decides is decided here once.
 //!
@@ -73,7 +74,7 @@ pub use map::{
 pub use model::{AppModel, LinkModel, LinkOver, Notice, Numbered, TextLine, Tone, Wants};
 pub use scan::{
     BluetoothTotals, CellTotals, FixWaitModel, LocationRemedy, ScanIntent, ScanModel, SourceTotal,
-    SummaryModel,
+    StartLock, SummaryModel,
 };
 pub use settings::{
     Confirm, Distance, Group, KeyName, KeysShown, RowCard, RowKind, SettingsIntent, SettingsModel,

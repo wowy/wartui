@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import racing.deadbear.wartui.appcore.runsWithNoDevice
 import racing.deadbear.wartui.core.AppModel
 import racing.deadbear.wartui.core.Health
 
@@ -18,7 +19,8 @@ interface HealthSink {
 
 /**
  * Reads the phone's health into the app core every ten seconds while a device is connected, so
- * the idle watch and a capture's rows both carry it. With none connected nothing reads it.
+ * the idle watch and a capture's rows both carry it, and while a capture with no device runs or
+ * stops, whose rows carry it too. With neither, nothing reads it.
  */
 class HealthPump(
     private val reader: HealthReader,
@@ -30,10 +32,10 @@ class HealthPump(
     val job: Job =
         scope.launch {
             models
-                .map { it.link.kind != null }
+                .map { it.link.kind != null || it.runsWithNoDevice() }
                 .distinctUntilChanged()
-                .collectLatest { connected ->
-                    while (connected) {
+                .collectLatest { wanted ->
+                    while (wanted) {
                         sink.set(reader.read())
                         delay(PERIOD_MS)
                     }

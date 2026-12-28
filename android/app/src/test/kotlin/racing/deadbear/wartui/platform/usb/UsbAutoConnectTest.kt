@@ -16,6 +16,8 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.EnumSource
 import org.mockito.Mock
 import org.mockito.junit.jupiter.MockitoExtension
 import org.mockito.kotlin.any
@@ -305,6 +307,205 @@ class UsbAutoConnectTest {
             sent(0)
         }
 
+    @ParameterizedTest
+    @EnumSource(Stage::class, names = ["WAITING_FOR_FIX", "SCANNING", "STOPPING"])
+    fun `usb auto connect holds a plug until the summary is done when capture has no device`(stage: Stage) =
+        runTest {
+            attaches()
+            launched(model = appModel(stage = stage))
+
+            plug(GRANTED)
+            reads(ALONE_SUMMARY)
+            attachedTimes(0)
+            sent(0)
+
+            // DONE, with the same plug and nothing touched since.
+            reads(NO_DEVICE)
+
+            attachedTimes(1)
+            sent(1)
+            // Taken once: a later model finds it acted on.
+            reads(model(Stage.IDLE, LinkOver.USB))
+            reads(NO_DEVICE)
+            sent(1)
+        }
+
+    @Test
+    fun `usb auto connect holds a plug until done when plugged in at the summary of a capture with no device`() =
+        runTest {
+            attaches()
+            launched(model = ALONE_SUMMARY)
+
+            plug(GRANTED)
+            attachedTimes(0)
+            sent(0)
+
+            reads(NO_DEVICE)
+
+            sent(1)
+        }
+
+    @Test
+    fun `usb auto connect connects at once when operator taps connect at the summary of a capture with no device`() =
+        runTest {
+            attaches()
+            val gate = launched(model = ALONE_SUMMARY)
+            plug(GRANTED)
+
+            viewModel(gate).connectUsb()
+            settle()
+            sent(1)
+
+            // DISCONNECT leaves the plug: the operator's own connect used it.
+            reads(model(Stage.CONNECTING, LinkOver.USB))
+            reads(NO_DEVICE)
+            sent(1)
+        }
+
+    @Test
+    fun `usb auto connect keeps holding a plug when another capture with no device starts from the summary`() =
+        runTest {
+            attaches()
+            launched(model = appModel(stage = Stage.SCANNING))
+            plug(GRANTED)
+            reads(ALONE_SUMMARY)
+
+            reads(appModel(stage = Stage.WAITING_FOR_FIX))
+            reads(appModel(stage = Stage.SCANNING))
+            reads(ALONE_SUMMARY)
+            attachedTimes(0)
+            sent(0)
+
+            reads(NO_DEVICE)
+
+            sent(1)
+        }
+
+    @ParameterizedTest
+    @EnumSource(Stage::class, names = ["CONNECTING", "IDLE", "UPDATING"])
+    fun `usb auto connect leaves a held plug when operator connects something else from the summary`(stage: Stage) =
+        runTest {
+            launched(model = appModel(stage = Stage.SCANNING))
+            plug(GRANTED)
+            reads(ALONE_SUMMARY)
+
+            reads(model(stage, LinkOver.BLUETOOTH))
+            // That link ends, or never opened.
+            reads(NO_DEVICE)
+
+            attachedTimes(0)
+            sent(0)
+        }
+
+    @Test
+    fun `usb auto connect leaves a held plug when operator connects something else with a second device plugged in`() =
+        runTest {
+            launched(model = appModel(stage = Stage.SCANNING))
+            plug(GRANTED)
+            plug(GRANTED, OTHER)
+            reads(ALONE_SUMMARY)
+
+            reads(model(Stage.CONNECTING, LinkOver.BLUETOOTH))
+            reads(NO_DEVICE)
+            plug(GRANTED)
+
+            attachedTimes(0)
+            sent(0)
+        }
+
+    @Test
+    fun `usb auto connect connects a replug when operator had connected something else from the summary`() =
+        runTest {
+            attaches()
+            launched(model = ALONE_SUMMARY)
+            plug(GRANTED)
+            reads(model(Stage.CONNECTING, LinkOver.BLUETOOTH))
+            sent(0)
+
+            // Never held, so the cable wins over the connect being made, as at launch.
+            plug()
+            plug(REPLUGGED)
+
+            sent(1)
+        }
+
+    @Test
+    fun `usb auto connect leaves a plug already acted on when a capture with no device ends`() =
+        runTest {
+            attaches()
+            launched(GRANTED)
+            reads(model(Stage.IDLE, LinkOver.USB))
+            // The operator disconnects, then scans with the phone alone, the cable still in.
+            reads(NO_DEVICE)
+            reads(appModel(stage = Stage.SCANNING))
+            reads(ALONE_SUMMARY)
+
+            reads(NO_DEVICE)
+
+            sent(1)
+        }
+
+    @Test
+    fun `usb auto connect acts once on a new plug when the held one was pulled during the capture`() =
+        runTest {
+            attaches()
+            launched(model = appModel(stage = Stage.SCANNING))
+            plug(GRANTED)
+            plug()
+            reads(ALONE_SUMMARY)
+            reads(NO_DEVICE)
+            attachedTimes(0)
+            sent(0)
+
+            plug(REPLUGGED)
+            reads(model(Stage.CONNECTING, LinkOver.USB))
+            reads(NO_DEVICE)
+
+            sent(1)
+        }
+
+    @ParameterizedTest
+    @EnumSource(Stage::class, names = ["SCANNING", "SUMMARY"])
+    fun `usb auto connect sends after done when a capture with no device started during the attach`(stage: Stage) =
+        runTest {
+            val attaching = attachesLater()
+            launched(GRANTED)
+
+            reads(appModel(stage = stage))
+            attaching.complete(AttachResult.Attached)
+            settle()
+            reads(ALONE_SUMMARY)
+            sent(0)
+
+            reads(NO_DEVICE)
+
+            attachedTimes(1)
+            sent(1)
+        }
+
+    @Test
+    fun `usb auto connect leaves the plug when operator connects something else after a capture that began during the attach`() =
+        runTest {
+            val attaching = attachesLater()
+            launched(GRANTED)
+            reads(ALONE_SUMMARY)
+            attaching.complete(AttachResult.Attached)
+            settle()
+
+            reads(model(Stage.CONNECTING, LinkOver.BLUETOOTH))
+            reads(NO_DEVICE)
+
+            sent(0)
+        }
+
+    /** Android opens [GRANTED], and Rust answers for it once the result completes. */
+    private fun attachesLater(): CompletableDeferred<AttachResult> {
+        val attaching = CompletableDeferred<AttachResult>()
+        whenever(host.open(GRANTED)).thenReturn(FD)
+        whenever { ports.attach(FD) }.doSuspendableAnswer { attaching.await() }
+        return attaching
+    }
+
     /** The Device tab over [gate], with Bluetooth granted, so no test here reaches a permission message. */
     private fun viewModel(gate: UsbGate): DeviceViewModel {
         val permissions = mock<PermissionGate>()
@@ -454,6 +655,9 @@ class UsbAutoConnectTest {
         val REPLUGGED = UsbBridge(id = 3, granted = true)
 
         val NO_DEVICE = appModel()
+
+        /** The summary of a capture that had no device. */
+        val ALONE_SUMMARY = appModel(stage = Stage.SUMMARY)
 
         fun model(
             stage: Stage,

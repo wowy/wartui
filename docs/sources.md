@@ -37,6 +37,9 @@ with no link (`wartui_app::session::Session::start`), because the operator chose
   2 s in a capture that waits for one. The operator can start without the fix.
 - **It stops at once.** There is no device to wait for. Nothing restarts the scan after a stop.
 - **Nothing is sent, and no screen names a fault or a node.** No device is missing from it.
+- **The phone app offers it with nothing connected.** Its Scan tab starts one from the phone's
+  radios that are switched on, and says which switch a locked start needs
+  (`crates/wartui-mobile/src/scan.rs`).
 - **`capture.link` holds `none`.** NULL is the simulator's. The file has no `source` row for the
   fleet, no bridge and no node. It exports and uploads as any capture does.
 

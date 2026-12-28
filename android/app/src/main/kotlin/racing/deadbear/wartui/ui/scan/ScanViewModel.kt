@@ -14,6 +14,7 @@ import racing.deadbear.wartui.core.CaptureCard
 import racing.deadbear.wartui.core.LocationRemedy
 import racing.deadbear.wartui.core.ScanIntent
 import racing.deadbear.wartui.core.Stage
+import racing.deadbear.wartui.core.StartLock
 import racing.deadbear.wartui.core.WartuiIntent
 import racing.deadbear.wartui.platform.permissions.AppPermission
 import racing.deadbear.wartui.platform.permissions.BluetoothPrompter
@@ -38,6 +39,9 @@ import racing.deadbear.wartui.core.ChannelBar as CoreChannelBar
  * What is shown, locked or worded is the model's. The one state of its own is whether the stop
  * confirmation is up, which the core has no part in until the operator answers.
  *
+ * Start works with a device or with none, from the phone's own radios, and asks for the same grants
+ * either way. The core wants the location before such a start too, but wanting it asks for nothing.
+ *
  * Start and Start without a fix ask for location once sent: the capture is placed by the phone's
  * fixes. The wait for a fix is the app core's, so neither holds its intent for the answer. START
  * WIFI + BT asks for Bluetooth next while `phone Bluetooth` is on ([prefs]), since a phone linked
@@ -50,15 +54,21 @@ import racing.deadbear.wartui.core.ChannelBar as CoreChannelBar
  *
  * ALLOW BLUETOOTH is the same way back for `phone Bluetooth`, whose capture records no Bluetooth
  * without the grant. The Device tab offers it only for a connect that failed for want of it, which
- * a link over USB never does. Idle offers it while the switch is on and START would not ask, and a
- * capture while it takes its Bluetooth from the phone ([capture]), since the switch holds from the
- * next Start. Neither offers it while START is still asking, with its message or dialog over the tab.
+ * a link over USB never does. Before a start, with a device or none, the tab offers it while the
+ * switch is on and START would not ask, and in a capture while that takes its Bluetooth from the
+ * phone ([capture]), since the switch holds from the next Start. Neither offers it while START is
+ * still asking, with its message or dialog over the tab.
  *
- * The one rule of its own is the fix wait's remedy while location was never asked. The operator
+ * Two rules are its own. The first is the fix wait's remedy while location was never asked. The operator
  * may dismiss the message or the dialog Start showed, or answer NO THANKS, and none of these
  * answers Android: the location feed then reports nothing, so the model offers no remedy, and the
  * wait would leave no way to ask. Starting was the operator's act, so the wait offers the grant.
  * Idle offers none: a remembered device reaches it at launch, with nobody having acted.
+ *
+ * The second is the remedy with no device. The core has no word on the location before a start
+ * there, so it comes from the grant itself, while some START is open: the phone's fixes are all that
+ * place such a capture.
+ * A grant never asked for offers none, since START asks.
  *
  * The tab says the scan runs only in the foreground when no grant and no USB link lets the
  * capture's service run, or when [serviceRefused] says Android refused it.
@@ -238,9 +248,20 @@ private data class PhoneBluetooth(
 
 private fun ScanUiState.shownRemedy(): LocationRemedy? =
     when (this) {
+        is ScanUiState.NoBridge -> remedy
         is ScanUiState.Idle -> remedy
         is ScanUiState.FixWait -> remedy
-        ScanUiState.NoBridge, is ScanUiState.Scanning, ScanUiState.Stopping, is ScanUiState.Summary -> null
+        is ScanUiState.Scanning, ScanUiState.Stopping, is ScanUiState.Summary -> null
+    }
+
+/** Whether some START takes a tap. */
+private fun StartLock.opens(): Boolean = wifi == null || wifiBluetooth == null
+
+/** What the operator can do about the location grant, or null where it is held or START asks for it. */
+private fun PermissionState.locationRemedy(): LocationRemedy? =
+    when (location) {
+        Grant.Granted, Grant.NotAsked -> null
+        Grant.Denied, Grant.DeniedForGood -> if (approximate) LocationRemedy.PRECISE else LocationRemedy.GRANT
     }
 
 private fun scanUiState(
@@ -254,6 +275,7 @@ private fun scanUiState(
     val allowable = permissions.bluetooth != Grant.Granted && !phoneBluetooth.asking
     // The model says the run was started with Bluetooth, so a START WIFI capture never offers it.
     val allowInCapture = allowable && scan.scansBluetooth && phoneBluetooth.captured
+    val allowBeforeStart = allowable && phoneBluetooth.on && !phoneBluetooth.startAsks
     // Ungranted wins when both hold: it is the one the operator can act on.
     val foregroundOnly =
         when {
@@ -263,22 +285,35 @@ private fun scanUiState(
         }
     return when (model.stage) {
         Stage.NO_BRIDGE, Stage.CONNECTING -> {
-            ScanUiState.NoBridge
+            ScanUiState.NoBridge(
+                noDevice = scan.noDevice,
+                startLock = scan.startLock,
+                remedy = permissions.locationRemedy().takeIf { scan.startLock.opens() },
+                allowBluetooth = allowBeforeStart,
+            )
         }
 
         Stage.IDLE, Stage.UPDATING -> {
             ScanUiState.Idle(
                 headline = scan.headline,
                 position = scan.position,
-                startLock = scan.canStart,
+                startLock = scan.startLock,
                 remedy = scan.locationRemedy,
-                allowBluetooth = allowable && phoneBluetooth.on && !phoneBluetooth.startAsks,
+                allowBluetooth = allowBeforeStart,
             )
         }
 
         Stage.WAITING_FOR_FIX -> {
             val remedy = scan.locationRemedy ?: LocationRemedy.GRANT.takeIf { permissions.location == Grant.NotAsked }
-            ScanUiState.FixWait(scan.fixWait?.line, scan.fixWait?.waitedS, remedy, allowInCapture, confirmingStop, foregroundOnly)
+            ScanUiState.FixWait(
+                line = scan.fixWait?.line,
+                waitedS = scan.fixWait?.waitedS,
+                noDevice = scan.noDevice,
+                remedy = remedy,
+                allowBluetooth = allowInCapture,
+                confirmingStop = confirmingStop,
+                foregroundOnly = foregroundOnly,
+            )
         }
 
         Stage.SCANNING -> {
@@ -291,6 +326,7 @@ private fun scanUiState(
                 uniqueCells = scan.cells?.unique,
                 bars = bars(scan.chart),
                 nodesLine = scan.nodesLine,
+                noDevice = scan.noDevice,
                 sources = scan.sources,
                 allowBluetooth = allowInCapture,
                 first = told.firstOrNull(),

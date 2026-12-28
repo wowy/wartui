@@ -63,9 +63,12 @@ pub const NO_BRIDGE: &str = "no device";
 /// The link line and the Scan tab's headline while a link is open and the bridge has not answered.
 pub const CONNECTING: &str = "connecting to the device";
 
-/// The notice for an intent that needs a device, with none connected, and why FORGET ALL PAIRINGS
-/// is locked then.
+/// The notice for an intent that needs a device, with none connected, why FORGET ALL PAIRINGS is
+/// locked then, and why Start is on a phone with no radio to scan with instead.
 pub const CONNECT_FIRST: &str = "connect a device first";
+
+/// The notice for a Connect or a search while a capture with no device runs or stops.
+pub const STOP_SCAN_FIRST: &str = "stop the scan before you connect a device";
 
 /// Why Start is locked before the bridge has announced itself, and a problem's line over USB while
 /// the device has said nothing yet.
@@ -82,6 +85,17 @@ pub const SCAN_RUNNING: &str = "a scan is running";
 
 /// Why Start is locked while a capture stops.
 pub const SCAN_STOPPING: &str = "the scan is stopping";
+
+/// The Scan tab's line where a capture with no device could start.
+pub const PHONE_ONLY_READY: &str = "no device connected: this phone's radios only";
+
+/// The Scan tab's line while a capture with no device runs.
+pub const PHONE_ONLY: &str = "no device: this phone's radios only";
+
+/// Why Start is locked while a device is being connected, when the phone's radios could scan
+/// without it.
+pub const CANCEL_CONNECT_FIRST: &str = "the device has not answered yet: to scan with this phone's \
+                                        radios only, tap CANCEL on the Device tab first";
 
 /// The Scan tab's headline while the capture waits for a fix.
 pub const WAITING_FOR_FIX: &str = "waiting for a fix before the scan starts";
@@ -231,6 +245,16 @@ pub fn scan(scan: &ScanShown, source_has_bluetooth: bool) -> String {
             "scan wifi + bt waiting for a second node".into()
         }
     }
+}
+
+/// What a capture with no device scans with `sources`, the phone's, and with Bluetooth when it was
+/// started with `bluetooth`: `scan wifi`, `scan wifi + bt`, `scan cell`. Cell towers beside Wi-Fi
+/// go unsaid, as they do with a device: the sources' lines name them.
+#[must_use]
+pub fn scan_with_phone(sources: &[SourceRow], bluetooth: bool) -> String {
+    let wifi = sources.iter().any(|source| source.radio == SourceRadio::Wifi);
+    let hears = if wifi { "wifi" } else { "cell" };
+    format!("scan {hears}{}", if bluetooth { " + bt" } else { "" })
 }
 
 /// How many nodes hold a share, or why none does.
@@ -842,6 +866,22 @@ pub const fn no_source(missing: MissingSource) -> &'static str {
     }
 }
 
+/// Why a Start with no device is locked: what to turn on for `missing`, each switch as the Settings
+/// tab labels it, of the Wi-Fi and cellular radios the phone has.
+#[must_use]
+pub fn turn_on_source(missing: MissingSource, has_wifi: bool, has_cell: bool) -> String {
+    let named = |radio| source_name(SourceKind::Phone, radio);
+    let (wifi, cell) = (named(SourceRadio::Wifi), named(SourceRadio::Cellular));
+    let switches = match (missing, has_wifi, has_cell) {
+        (MissingSource::Bluetooth, _, _) => named(SourceRadio::Bluetooth).to_owned(),
+        (MissingSource::WifiOrCell, true, true) => format!("{wifi} or {cell}"),
+        (MissingSource::WifiOrCell, true, false) => wifi.to_owned(),
+        (MissingSource::WifiOrCell, false, true) => cell.to_owned(),
+        (MissingSource::WifiOrCell, false, false) => return CONNECT_FIRST.to_owned(),
+    };
+    format!("turn on {switches} in Settings, or connect a device")
+}
+
 /// The notice for a Connect whose bridge name names no bridge.
 #[must_use]
 pub fn not_a_bridge(given: &str) -> String {
@@ -860,6 +900,7 @@ pub(crate) fn said(said: Said, file: Option<&str>) -> TextLine {
         Said::BridgeConnected => {
             TextLine::new("a device is connected: disconnect it first", Tone::Warning)
         }
+        Said::StopScanFirst => TextLine::new(STOP_SCAN_FIRST, Tone::Warning),
         Said::ScanRunning => TextLine::new(SCAN_RUNNING, Tone::Warning),
         Said::ScanStopping => TextLine::new(SCAN_STOPPING, Tone::Warning),
         Said::CaptureSaved => TextLine::new(saved("disconnected"), Tone::Ok),
@@ -1632,6 +1673,29 @@ mod tests {
         for said in [capture_stopped(under), capture_stopped(StopReason::DiskFull), refused] {
             assert_eq!(jargon_in(&said), None, "{said}");
         }
+    }
+
+    #[test]
+    fn wording_names_switches_and_no_jargon_when_capture_has_no_device() {
+        let mut lines = vec![
+            PHONE_ONLY_READY.to_owned(),
+            PHONE_ONLY.to_owned(),
+            CANCEL_CONNECT_FIRST.to_owned(),
+            said(Said::StopScanFirst, None).text,
+        ];
+        assert_eq!(PHONE_ONLY_READY, "no device connected: this phone's radios only");
+        for missing in [MissingSource::WifiOrCell, MissingSource::Bluetooth] {
+            for (wifi, cell) in [(true, true), (true, false), (false, true), (false, false)] {
+                lines.push(turn_on_source(missing, wifi, cell));
+            }
+        }
+        for line in lines {
+            assert_eq!(jargon_in(&line), None, "{line}");
+        }
+        assert_eq!(
+            turn_on_source(MissingSource::WifiOrCell, true, true),
+            "turn on phone Wi-Fi or phone cell in Settings, or connect a device"
+        );
     }
 
     #[test]

@@ -41,6 +41,7 @@ import racing.deadbear.wartui.appcore.appModel
 import racing.deadbear.wartui.appcore.captureCard
 import racing.deadbear.wartui.appcore.capturesModel
 import racing.deadbear.wartui.appcore.scanModel
+import racing.deadbear.wartui.appcore.startLock
 import racing.deadbear.wartui.core.AppModel
 import racing.deadbear.wartui.core.BluetoothTotals
 import racing.deadbear.wartui.core.CaptureCard
@@ -52,9 +53,11 @@ import racing.deadbear.wartui.core.LocationRemedy
 import racing.deadbear.wartui.core.ScanIntent
 import racing.deadbear.wartui.core.SourceTotal
 import racing.deadbear.wartui.core.Stage
+import racing.deadbear.wartui.core.StartLock
 import racing.deadbear.wartui.core.SummaryModel
 import racing.deadbear.wartui.core.TextLine
 import racing.deadbear.wartui.core.Tone
+import racing.deadbear.wartui.core.Wants
 import racing.deadbear.wartui.core.WartuiIntent
 import racing.deadbear.wartui.core.WifiBandTotals
 import racing.deadbear.wartui.platform.permissions.AppPermission
@@ -87,7 +90,7 @@ class ScanViewModelTest {
 
     private val dispatcher = StandardTestDispatcher()
 
-    private val idle = appModel(stage = Stage.IDLE, scan = scanModel().copy(canStart = null))
+    private val idle = appModel(stage = Stage.IDLE, scan = scanModel().copy(startLock = startLock()))
 
     private val permissions = MutableStateFlow(PermissionState(Grant.Granted, Grant.Granted, Grant.Granted))
 
@@ -158,10 +161,11 @@ class ScanViewModelTest {
 
     private fun ScanViewModel.offersBluetooth(): Boolean =
         when (val state = uiState.value) {
+            is ScanUiState.NoBridge -> state.allowBluetooth
             is ScanUiState.Idle -> state.allowBluetooth
             is ScanUiState.FixWait -> state.allowBluetooth
             is ScanUiState.Scanning -> state.allowBluetooth
-            ScanUiState.NoBridge, ScanUiState.Stopping, is ScanUiState.Summary -> false
+            ScanUiState.Stopping, is ScanUiState.Summary -> false
         }
 
     private fun locationReads(grant: Grant) {
@@ -541,7 +545,7 @@ class ScanViewModelTest {
         runTest(dispatcher) {
             locationReads(Grant.Denied)
             whenever { gate.request(AppPermission.Location) }.thenReturn(Grant.Granted)
-            val scan = scanModel().copy(canStart = null, locationRemedy = LocationRemedy.GRANT)
+            val scan = scanModel().copy(startLock = startLock(), locationRemedy = LocationRemedy.GRANT)
 
             viewModel(appModel(stage = Stage.IDLE, scan = scan)).remedy()
             advanceUntilIdle()
@@ -555,7 +559,7 @@ class ScanViewModelTest {
     fun `scan view model opens app settings when location is denied for good`() =
         runTest(dispatcher) {
             locationReads(Grant.DeniedForGood)
-            val scan = scanModel().copy(canStart = null, locationRemedy = LocationRemedy.GRANT)
+            val scan = scanModel().copy(startLock = startLock(), locationRemedy = LocationRemedy.GRANT)
 
             viewModel(appModel(stage = Stage.IDLE, scan = scan)).remedy()
             advanceUntilIdle()
@@ -570,7 +574,7 @@ class ScanViewModelTest {
             // Approximate held: the location request is Android's own offer to change to precise.
             locationReads(Grant.Denied)
             whenever { gate.request(AppPermission.Location) }.thenReturn(Grant.Granted)
-            val scan = scanModel().copy(canStart = null, locationRemedy = LocationRemedy.PRECISE)
+            val scan = scanModel().copy(startLock = startLock(), locationRemedy = LocationRemedy.PRECISE)
 
             viewModel(appModel(stage = Stage.IDLE, scan = scan)).remedy()
             advanceUntilIdle()
@@ -583,7 +587,7 @@ class ScanViewModelTest {
     fun `scan view model opens app settings when precise was refused for good`() =
         runTest(dispatcher) {
             locationReads(Grant.DeniedForGood)
-            val scan = scanModel().copy(canStart = null, locationRemedy = LocationRemedy.PRECISE)
+            val scan = scanModel().copy(startLock = startLock(), locationRemedy = LocationRemedy.PRECISE)
 
             viewModel(appModel(stage = Stage.IDLE, scan = scan)).remedy()
             advanceUntilIdle()
@@ -595,7 +599,7 @@ class ScanViewModelTest {
     @Test
     fun `scan view model opens location settings when remedy is turn on`() =
         runTest(dispatcher) {
-            val scan = scanModel().copy(canStart = null, locationRemedy = LocationRemedy.TURN_ON)
+            val scan = scanModel().copy(startLock = startLock(), locationRemedy = LocationRemedy.TURN_ON)
 
             viewModel(appModel(stage = Stage.IDLE, scan = scan)).remedy()
             advanceUntilIdle()
@@ -617,7 +621,15 @@ class ScanViewModelTest {
 
             assertEquals(
                 ScanUiState
-                    .FixWait(line, 12UL, LocationRemedy.GRANT, allowBluetooth = false, confirmingStop = false, foregroundOnly = null),
+                    .FixWait(
+                        line,
+                        12UL,
+                        noDevice = null,
+                        LocationRemedy.GRANT,
+                        allowBluetooth = false,
+                        confirmingStop = false,
+                        foregroundOnly = null,
+                    ),
                 model.uiState.value,
             )
         }
@@ -655,7 +667,15 @@ class ScanViewModelTest {
             advanceUntilIdle()
             assertEquals(
                 ScanUiState
-                    .FixWait(line, 12UL, LocationRemedy.GRANT, allowBluetooth = false, confirmingStop = false, foregroundOnly = null),
+                    .FixWait(
+                        line,
+                        12UL,
+                        noDevice = null,
+                        LocationRemedy.GRANT,
+                        allowBluetooth = false,
+                        confirmingStop = false,
+                        foregroundOnly = null,
+                    ),
                 model.uiState.value,
             )
 
@@ -676,28 +696,185 @@ class ScanViewModelTest {
             advanceUntilIdle()
 
             assertEquals(
-                ScanUiState.Idle(idle.scan.headline, idle.scan.position, startLock = null, remedy = null, allowBluetooth = false),
+                ScanUiState.Idle(idle.scan.headline, idle.scan.position, startLock = startLock(), remedy = null, allowBluetooth = false),
                 model.uiState.value,
             )
         }
 
+    /** No device and none connecting, with a scan from the phone's own radios open to START. */
+    private val alone =
+        appModel(stage = Stage.NO_BRIDGE, scan = scanModel().copy(noDevice = READY, startLock = startLock()))
+
+    private fun ScanViewModel.noBridge() = assertInstanceOf(ScanUiState.NoBridge::class.java, uiState.value)
+
     @ParameterizedTest
     @EnumSource(Stage::class, names = ["NO_BRIDGE", "CONNECTING"])
-    fun `scan view model shows only the way to device tab when no device is up`(stage: Stage) =
+    fun `scan view model shows each start's own lock when no device is up`(stage: Stage) =
         runTest(dispatcher) {
-            assertEquals(ScanUiState.NoBridge, viewModel(appModel(stage = stage)).uiState.value)
+            val why = TextLine("turn on phone Bluetooth in Settings, or connect a device", Tone.WARNING)
+            val lock = StartLock(wifi = null, wifiBluetooth = why)
+            val model = viewModel(appModel(stage = stage, scan = scanModel().copy(noDevice = READY, startLock = lock)))
+
+            assertEquals(ScanUiState.NoBridge(READY, lock, remedy = null, allowBluetooth = false), model.uiState.value)
+        }
+
+    @ParameterizedTest
+    @CsvSource(
+        // The grant, whether approximate is held, and the remedy with no device.
+        "Granted, false, ",
+        // START asks by itself.
+        "NotAsked, false, ",
+        "Denied, false, GRANT",
+        "DeniedForGood, false, GRANT",
+        "Denied, true, PRECISE",
+        "DeniedForGood, true, PRECISE",
+    )
+    fun `scan view model takes location remedy from the grant when no device is up`(
+        grant: Grant,
+        approximate: Boolean,
+        remedy: LocationRemedy?,
+    ) = runTest(dispatcher) {
+        permissions.value = PermissionState(Grant.Granted, grant, Grant.Granted, approximate)
+        // The core words no position with no device, so whatever it says of the location is not read.
+        val model = viewModel(alone.copy(scan = alone.scan.copy(locationRemedy = LocationRemedy.TURN_ON)))
+        advanceUntilIdle()
+
+        assertEquals(remedy, model.noBridge().remedy)
+    }
+
+    @Test
+    fun `scan view model offers no location remedy when no device is up and every start is locked`() =
+        runTest(dispatcher) {
+            locationReads(Grant.Denied)
+
+            assertNull(viewModel(appModel(stage = Stage.CONNECTING)).noBridge().remedy)
+        }
+
+    @Test
+    fun `scan view model asks for location when remedy is tapped with no device up`() =
+        runTest(dispatcher) {
+            locationReads(Grant.Denied)
+            whenever { gate.request(AppPermission.Location) }.thenReturn(Grant.Granted)
+
+            viewModel(alone).remedy()
+            advanceUntilIdle()
+
+            verifyBlocking(gate) { request(AppPermission.Location) }
+            verifyNoInteractions(screens)
+        }
+
+    @Test
+    fun `scan view model asks for nothing when model wants location with no device up`() =
+        runTest(dispatcher) {
+            permissions.value = PermissionState(Grant.NotAsked, Grant.NotAsked, Grant.NotAsked)
+            val wanting = alone.copy(wants = Wants(location = true, keepAlive = false))
+            val models = MutableStateFlow(wanting)
+            viewModel(models)
+            advanceUntilIdle()
+
+            // The operator turns a switch off, then on: the core wants location again.
+            saved.value = PhonePrefsState(phoneWifi = false, phoneCell = false)
+            models.value = appModel()
+            advanceUntilIdle()
+            saved.value = PhonePrefsState(phoneWifi = true, phoneBluetooth = true)
+            models.value = wanting
+            advanceUntilIdle()
+
+            assertEquals(listOf(false, false, false), listOf(location, bluetooth, notifications).map { it.explaining.value })
+            verifyBlocking(gate, never()) { request(any()) }
+        }
+
+    @Test
+    fun `scan view model starts and asks location then bluetooth when wifi bt is tapped with no device up`() =
+        runTest(dispatcher) {
+            permissions.value = PermissionState(Grant.NotAsked, Grant.NotAsked, Grant.Granted)
+            saved.value = PhonePrefsState(phoneBluetooth = true)
+
+            viewModel(alone).startWifiBt()
+            advanceUntilIdle()
+
+            verify(core).send(WartuiIntent.Scan(ScanIntent.Start(bluetooth = true, utcOffsetS = OFFSET_S)))
+            assertEquals(listOf(true, false), listOf(location, bluetooth).map { it.explaining.value })
+            location.noThanks()
+            advanceUntilIdle()
+            assertEquals(listOf(false, true), listOf(location, bluetooth).map { it.explaining.value })
+        }
+
+    @Test
+    fun `scan view model asks location alone when wifi is tapped with no device up`() =
+        runTest(dispatcher) {
+            permissions.value = PermissionState(Grant.NotAsked, Grant.NotAsked, Grant.Granted)
+            saved.value = PhonePrefsState(phoneBluetooth = true)
+
+            viewModel(alone).startWifi()
+            advanceUntilIdle()
+            assertTrue(location.explaining.value)
+            location.noThanks()
+            advanceUntilIdle()
+
+            assertFalse(bluetooth.explaining.value)
+        }
+
+    @ParameterizedTest
+    @CsvSource("true, Denied, true", "true, NotAsked, false", "true, Granted, false", "false, Denied, false")
+    fun `scan view model offers bluetooth with no device up when switch is on and start would not ask`(
+        on: Boolean,
+        grant: Grant,
+        offers: Boolean,
+    ) = runTest(dispatcher) {
+        saved.value = PhonePrefsState(phoneBluetooth = on)
+        bluetoothReads(grant)
+
+        assertEquals(offers, viewModel(alone).offersBluetooth())
+    }
+
+    @Test
+    fun `scan view model says no device and shows no nodes when capture has none`() =
+        runTest(dispatcher) {
+            val scan = scanModel().copy(noDevice = RUNNING, nodesLine = null)
+            val models = MutableStateFlow(appModel(stage = Stage.WAITING_FOR_FIX, scan = scan))
+            val model = viewModel(models)
+            assertEquals(RUNNING, assertInstanceOf(ScanUiState.FixWait::class.java, model.uiState.value).noDevice)
+
+            models.value = appModel(stage = Stage.SCANNING, scan = scan)
+            advanceUntilIdle()
+
+            val state = assertInstanceOf(ScanUiState.Scanning::class.java, model.uiState.value)
+            assertEquals(RUNNING, state.noDevice)
+            assertNull(state.nodesLine)
+        }
+
+    @Test
+    fun `scan view model shows nodes and no line of its own when capture has a device`() =
+        runTest(dispatcher) {
+            val nodes = TextLine("13 of 14 ok", Tone.TEXT)
+            val usb = LinkModel(LinkOver.USB, up = true, line = TextLine("USB 44:C0 up", Tone.OK))
+            val model = viewModel(appModel(stage = Stage.SCANNING, link = usb, scan = scanModel().copy(nodesLine = nodes)))
+
+            val state = assertInstanceOf(ScanUiState.Scanning::class.java, model.uiState.value)
+            assertEquals(nodes, state.nodesLine)
+            assertNull(state.noDevice)
+        }
+
+    @Test
+    fun `scan view model says no foreground only when location alone is granted and capture has no device`() =
+        runTest(dispatcher) {
+            bluetoothReads(Grant.Denied)
+            val model = viewModel(appModel(stage = Stage.SCANNING))
+
+            assertNull(assertInstanceOf(ScanUiState.Scanning::class.java, model.uiState.value).foregroundOnly)
         }
 
     @Test
     fun `scan view model locks start when model says why`() =
         runTest(dispatcher) {
             val why = TextLine("no node is ready", Tone.WARNING)
-            val scan = scanModel().copy(canStart = why)
+            val scan = scanModel().copy(startLock = startLock(why))
             val model = viewModel(appModel(stage = Stage.IDLE, scan = scan))
             advanceUntilIdle()
 
             assertEquals(
-                ScanUiState.Idle(scan.headline, scan.position, startLock = why, remedy = null, allowBluetooth = false),
+                ScanUiState.Idle(scan.headline, scan.position, startLock = startLock(why), remedy = null, allowBluetooth = false),
                 model.uiState.value,
             )
         }
@@ -706,12 +883,12 @@ class ScanViewModelTest {
     fun `scan view model locks start when update runs`() =
         runTest(dispatcher) {
             val why = TextLine("an update is running", Tone.WARNING)
-            val scan = scanModel().copy(canStart = why)
+            val scan = scanModel().copy(startLock = startLock(why))
             val model = viewModel(appModel(stage = Stage.UPDATING, scan = scan))
             advanceUntilIdle()
 
             assertEquals(
-                ScanUiState.Idle(scan.headline, scan.position, startLock = why, remedy = null, allowBluetooth = false),
+                ScanUiState.Idle(scan.headline, scan.position, startLock = startLock(why), remedy = null, allowBluetooth = false),
                 model.uiState.value,
             )
         }
@@ -725,7 +902,16 @@ class ScanViewModelTest {
             advanceUntilIdle()
 
             assertEquals(
-                ScanUiState.FixWait(line, 12UL, remedy = null, allowBluetooth = false, confirmingStop = false, foregroundOnly = null),
+                ScanUiState
+                    .FixWait(
+                        line,
+                        12UL,
+                        noDevice = null,
+                        remedy = null,
+                        allowBluetooth = false,
+                        confirmingStop = false,
+                        foregroundOnly = null,
+                    ),
                 model.uiState.value,
             )
         }
@@ -1112,5 +1298,9 @@ class ScanViewModelTest {
     private companion object {
         const val OFFSET_S = 3600
         const val CAPTURE = "capture.db"
+
+        /** The core's line where a capture with no device could start, and its line while one runs. */
+        val READY = TextLine("no device connected: this phone's radios only", Tone.HINT)
+        val RUNNING = TextLine("no device: this phone's radios only", Tone.HINT)
     }
 }

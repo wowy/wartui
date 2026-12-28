@@ -36,6 +36,7 @@ import racing.deadbear.wartui.core.SettingsGroup
 import racing.deadbear.wartui.core.SettingsModel
 import racing.deadbear.wartui.core.SettingsRow
 import racing.deadbear.wartui.core.Stage
+import racing.deadbear.wartui.core.StartLock
 import racing.deadbear.wartui.core.StreetsArea
 import racing.deadbear.wartui.core.StreetsChoice
 import racing.deadbear.wartui.core.StreetsKeepModel
@@ -312,7 +313,10 @@ fun nodeCard(
 /** The device's receiver with a fix. */
 fun receiverCard(): ReceiverCard = ReceiverCard(status = TextLine("3D fix", Tone.OK), solution = emptyList(), sky = emptyList())
 
-/** The Scan tab's model with no device, which a test changes where its case needs. */
+/** Both STARTs locked for [why], or open with none, as they are with a device. */
+fun startLock(why: TextLine? = null): StartLock = StartLock(wifi = why, wifiBluetooth = why)
+
+/** The Scan tab's model with no device, on a phone that can scan nothing by itself, which a test changes where its case needs. */
 fun scanModel(): ScanModel =
     ScanModel(
         headline = TextLine("no device", Tone.HINT),
@@ -328,13 +332,14 @@ fun scanModel(): ScanModel =
         chart = emptyList(),
         nodesOk = 0u,
         nodesTotal = 0u,
-        nodesLine = TextLine("0 of 0 ok", Tone.TEXT),
+        nodesLine = null,
+        noDevice = null,
         faults = emptyList(),
         notes = emptyList(),
         sources = emptyList(),
         fixWait = null,
         summary = null,
-        canStart = TextLine("no device", Tone.WARNING),
+        startLock = startLock(TextLine("connect a device first", Tone.WARNING)),
         locationRemedy = null,
     )
 

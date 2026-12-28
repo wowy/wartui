@@ -2,8 +2,10 @@ package racing.deadbear.wartui.platform.usb
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import racing.deadbear.wartui.appcore.AppCore
+import racing.deadbear.wartui.appcore.inCaptureWithNoDevice
 import racing.deadbear.wartui.core.AppModel
 import racing.deadbear.wartui.core.DeviceIntent
 import racing.deadbear.wartui.core.LinkOver
@@ -21,6 +23,12 @@ import racing.deadbear.wartui.core.WartuiIntent
  *
  * **It never disturbs a connected device**, and a plug that finds one connected counts as acted on,
  * so that DISCONNECT does not jump to USB. A replug while the link is over USB is the gate's.
+ *
+ * **A capture with no device holds a plug back**, through its summary too: the core refuses every
+ * connect while it runs, and one at the summary would take the summary off the screen. A held plug
+ * is taken once DONE leaves the summary, with no replug. Where the operator connects something from
+ * the summary instead, it counts as acted on, so the cable never takes the link from that choice.
+ * So the loop follows the models as well as the port.
  */
 class UsbAutoConnect(
     private val host: UsbHost,
@@ -33,21 +41,45 @@ class UsbAutoConnect(
     /** The last plug acted on. One is enough: only a device alone on the port is, so any before it is unplugged. */
     private var acted: Int? = null
 
-    /** The loop over the port. It ends only when its scope is cancelled. */
+    /** The plug a capture with no device holds back. One is enough, as for [acted]. */
+    private var held: Int? = null
+
+    /** The loop over the port and the models. It ends only when its scope is cancelled. */
     val job: Job =
         scope.launch {
-            host.attached.collect { attached ->
+            combine(host.attached, models) { attached, _ -> attached }.collect { attached ->
+                // The latest model, not the one combined, which may be from before the capture.
+                val model = models.value
+                val holds = model.inCaptureWithNoDevice()
+                if (!holds) release(model.stage)
                 val bridge = attached.singleOrNull() ?: return@collect
-                if (bridge.granted && bridge.id != acted) act(bridge.id)
+                if (!bridge.granted || bridge.id == acted) return@collect
+                if (holds) held = bridge.id else act(bridge.id)
             }
         }
+
+    /** The capture that held a plug is over, at [stage]. Any but no device is the operator's choice of a link. */
+    private fun release(stage: Stage) {
+        if (stage != Stage.NO_BRIDGE) held?.let { acted = it }
+        held = null
+    }
 
     private suspend fun act(id: Int) {
         acted = id
         if (!models.value.takesUsb()) return
         usb.connectUntried(id) {
-            // A device may have connected during the attach.
-            if (models.value.takesUsb()) core.send(WartuiIntent.Device(DeviceIntent.ConnectUsb))
+            // A device may have connected during the attach, or a capture with none started.
+            val model = models.value
+            when {
+                model.takesUsb() -> {
+                    core.send(WartuiIntent.Device(DeviceIntent.ConnectUsb))
+                }
+
+                model.inCaptureWithNoDevice() -> {
+                    acted = null
+                    held = id
+                }
+            }
         }
     }
 }
