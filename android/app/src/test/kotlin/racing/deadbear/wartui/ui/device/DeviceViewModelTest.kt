@@ -136,6 +136,7 @@ class DeviceViewModelTest {
     private fun TestScope.viewModel(
         model: AppModel = appModel(),
         debug: Boolean = true,
+        selected: Boolean = true,
     ): DeviceViewModel {
         models.value = model
         whenever(core.models).thenReturn(models)
@@ -145,7 +146,10 @@ class DeviceViewModelTest {
         bluetooth = BluetoothPrompter(gate, skipped)
         location = LocationPrompter(gate, skipped)
         notifications = NotificationPrompter(gate, skipped)
-        return DeviceViewModel(core, gate, bluetooth, location, notifications, usb, screens, debug).also { advanceUntilIdle() }
+        return DeviceViewModel(core, gate, bluetooth, location, notifications, usb, screens, debug).also {
+            it.tabSelected(selected)
+            advanceUntilIdle()
+        }
     }
 
     /** NO THANKS on Bluetooth's message is kept, as the phone's store keeps it. */
@@ -1547,6 +1551,34 @@ class DeviceViewModelTest {
 
             verify(core, never()).send(any())
         }
+
+    @ParameterizedTest
+    @CsvSource("GRANT_BLUETOOTH, Allow", "GRANT_LOCATION, AllowLocation")
+    fun `device view model drops a grant when it is learnt on another tab`(
+        remedy: Remedy,
+        button: RemedyButton,
+    ) = runTest(dispatcher) {
+        permissions.value = PermissionState(Grant.Denied, Grant.Denied, Grant.NotAsked)
+        // The launch connect's problem, which the core keeps after CANCEL.
+        val connect = connectModel(problem = problem(remedy, bridge = "44:C0"))
+        val device = viewModel(finding(deviceModel(connect = connect)), selected = false)
+
+        permissions.value = bluetoothGranted()
+        advanceUntilIdle()
+        verify(core, never()).send(any())
+
+        // Dropped, not queued: opening the tab connects nothing, and still offers ALLOW.
+        device.tabSelected(true)
+        advanceUntilIdle()
+        verify(core, never()).send(any())
+        assertEquals(listOf(button), device.findingState().problem?.buttons)
+
+        device.remedy(button)
+        advanceUntilIdle()
+
+        sentAlone(DeviceIntent.Connect("44:C0"))
+        verifyBlocking(gate, never()) { request(any()) }
+    }
 
     private fun pluggedIn(
         granted: Boolean = true,

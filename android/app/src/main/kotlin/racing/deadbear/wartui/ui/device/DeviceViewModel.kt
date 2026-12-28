@@ -85,8 +85,10 @@ import racing.deadbear.wartui.platform.usb.UsbState
  * Bluetooth or location turning granted while the problem asks for it retries, whether its ALLOW
  * button's prompt granted it or the operator did in Android's settings, which the app learns only
  * on return. That watch asks for nothing, so it keeps the rule above. It is each ALLOW button's
- * only retry, so a grant sends one intent. It sends none while a capture runs with no device: the
- * core would refuse it, and the grant was that capture's to ask for.
+ * only retry, so a grant sends one intent. It retries only a grant learnt while the Device tab is
+ * the selected one ([tabSelected]): the core keeps the problem after a CANCEL, and a grant another
+ * tab asked for is no wish to connect. Such a grant is dropped, and ALLOW, still shown, retries at
+ * once. It sends none while a capture runs with no device either, since the core would refuse it.
  *
  * CONNECT on the USB row, and TRY AGAIN on a USB problem, go through [usb], which asks for the
  * device where it is not granted, and send `ConnectUsb` once it is attached. A connect being made
@@ -116,6 +118,9 @@ class DeviceViewModel(
     /** The choice of link that waits, or the last one that did. Read and written on the main thread alone. */
     private var choice: Choice? = null
 
+    /** Whether the Device tab is the selected one. Read and written on the main thread alone. */
+    private var selected = false
+
     val uiState: StateFlow<DeviceUiState> =
         combine(core.models, usb.state, local) { model, usb, local -> deviceUiState(model, usb, local, debug) }
             .stateIn(
@@ -134,7 +139,15 @@ class DeviceViewModel(
         viewModelScope.launch { retryOnGrant(AppPermission.Location, Remedy.GRANT_LOCATION) }
     }
 
-    /** Retry each time [permission] turns granted while the problem's remedy is [remedy]. */
+    /**
+     * The shell selected a tab: the Device tab, or another. The app going to the background is no
+     * call to this, since a grant made in Android's settings is learnt as the app returns.
+     */
+    fun tabSelected(isDevice: Boolean) {
+        selected = isDevice
+    }
+
+    /** Retry each time [permission] turns granted while the problem's remedy is [remedy], on the Device tab. */
     private suspend fun retryOnGrant(
         permission: AppPermission,
         remedy: Remedy,
@@ -144,7 +157,7 @@ class DeviceViewModel(
             .distinctUntilChanged()
             // Only a change counts: the first value is the grant the tab opened with.
             .drop(1)
-            .filter { it == Grant.Granted }
+            .filter { it == Grant.Granted && selected }
             .collect {
                 val model = core.models.value
                 val problem = model.device.connect.problem

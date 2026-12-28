@@ -24,6 +24,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.dropUnlessResumed
+import androidx.navigation.NavController
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -87,6 +88,16 @@ fun Shell(
     val start = shell.startTab
     val entry by navController.currentBackStackEntryAsState()
     val selected = entry?.destination?.route?.let(::tabOf) ?: start
+    // From the navigation itself, whatever opened the tab. `selected` reads as the start tab until a
+    // recreated activity's stack is back, and a lifecycle would count the background as leaving.
+    DisposableEffect(navController, device) {
+        val listener =
+            NavController.OnDestinationChangedListener { _, destination, _ ->
+                device.tabSelected(destination.route?.let(::tabOf) == Tab.Device)
+            }
+        navController.addOnDestinationChangedListener(listener)
+        onDispose { navController.removeOnDestinationChangedListener(listener) }
+    }
     val open = { tab: Tab ->
         navController.open(tab, start)
         shell.opened(tab)
