@@ -7,20 +7,24 @@
 import PackageDescription
 
 let package = Package(
-    name: "WartuiCore",
-    // Keep it equal to `ios_minimum` in `../package/build.sh`, which builds the libraries for it.
-    platforms: [.iOS(.v27)],
-    products: [
-        .library(name: "WartuiCore", targets: ["WartuiCore"])
-    ],
-    targets: [
-        .binaryTarget(name: "WartuiCoreFFI", path: "WartuiCoreFFI.xcframework"),
-        .target(
-            name: "WartuiCore",
-            dependencies: ["WartuiCoreFFI"],
-            resources: [.copy("Resources/rust-crates.txt")]
-        ),
-        .testTarget(name: "WartuiCoreTests", dependencies: ["WartuiCore"]),
-    ],
-    swiftLanguageModes: [.v6]
+  name: "WartuiCore",
+  // Keep it equal to `ios_minimum` in `../package/build.sh`, which builds the libraries for it.
+  platforms: [.iOS(.v27)],
+  products: [
+    .library(name: "WartuiCore", targets: ["WartuiCore"])
+  ],
+  targets: [
+    .binaryTarget(name: "WartuiCoreFFI", path: "WartuiCoreFFI.xcframework"),
+    .target(
+      name: "WartuiCore",
+      dependencies: ["WartuiCoreFFI"],
+      resources: [.copy("Resources/rust-crates.txt")]
+    ),
+    .testTarget(
+      name: "WartuiCoreTests",
+      dependencies: ["WartuiCore"],
+      swiftSettings: [.treatAllWarnings(as: .error)]
+    ),
+  ],
+  swiftLanguageModes: [.v6]
 )

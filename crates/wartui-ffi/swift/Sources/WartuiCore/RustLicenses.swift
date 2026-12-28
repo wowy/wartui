@@ -6,12 +6,12 @@ import Foundation
 
 /// The license notices of the Rust crates `wartui-ffi` links into the app.
 public enum RustLicenses {
-    /// The notices as plain text: a short header, then an entry per license text naming the
-    /// crates it covers. A blank line separates the entries.
-    public static func text() throws -> String {
-        guard let url = Bundle.module.url(forResource: "rust-crates", withExtension: "txt") else {
-            throw CocoaError(.fileNoSuchFile)
-        }
-        return try String(contentsOf: url, encoding: .utf8)
+  /// The notices as plain text: a short header, then an entry per license text naming the
+  /// crates it covers. A blank line separates the entries.
+  public static func text() throws -> String {
+    guard let url = Bundle.module.url(forResource: "rust-crates", withExtension: "txt") else {
+      throw CocoaError(.fileNoSuchFile)
     }
+    return try String(contentsOf: url, encoding: .utf8)
+  }
 }

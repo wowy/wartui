@@ -40,7 +40,8 @@ The format commands name files through git, so they skip what `.gitignore` cover
   binding gives it and words it; it does not derive it again.
 - `swift format` formats the code, on its defaults: 100 columns and a 2-space indent. Add no
   `.swift-format` file and no `// swift-format-ignore` unless the plan says to.
-- Leave no compiler warning. Fix it; do not silence it.
+- Leave no compiler warning. Fix it; do not silence it. The package's test target turns warnings
+  into errors.
 - Prefer `struct` and `enum`, and `let` over `var`. Use a `final class` only where identity is
   the point.
 - Model a closed set as an `enum`. Match this project's enums and the binding's with a `switch`
