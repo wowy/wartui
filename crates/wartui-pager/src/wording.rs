@@ -676,13 +676,13 @@ pub const DEVICE_SETTINGS_ELSEWHERE: &str =
 pub const LICENSES_ROW: &str = "Open-source licenses";
 
 /// Settings' hint with the cursor on the licenses row, which changes nothing.
-pub const LICENSES_ROW_HINT: &str = "up/down row  A open  B cancel";
+pub const LICENSES_ROW_HINT: &str = "B cancel  A open  up/down row";
 
 /// The licenses page's title.
 pub const LICENSES_TITLE: &str = "Open-source licenses";
 
 /// The licenses page's hint.
-pub const LICENSES_HINT: &str = "up/down line  left/right page  A or B back";
+pub const LICENSES_HINT: &str = "B or A back  up/down line  left/right page";
 
 /// The licenses page's line when the payload's licenses file cannot be read. Why goes to the log.
 pub const LICENSES_UNREAD: &str =
@@ -729,11 +729,11 @@ pub const fn home_item(item: HomeItem, link: HomeLink, bluetooth: bool) -> &'sta
 /// Home's title, and that of its notice's own page.
 pub const HOME_TITLE: &str = "wartui";
 /// Home's hint.
-pub const HOME_HINT: &str = "up/down move  A pick";
+pub const HOME_HINT: &str = "A pick  up/down move";
 /// Home's hint on the link's row.
-pub const HOME_LINK_HINT: &str = "up/down move  left/right or A change";
+pub const HOME_LINK_HINT: &str = "A or left/right change  up/down move";
 /// Home's hint on Start's row.
-pub const HOME_START_HINT: &str = "up/down move  left/right mode  A start";
+pub const HOME_START_HINT: &str = "A start  up/down move  left/right mode";
 
 /// The Connecting screen's line over USB while no device has answered.
 pub const CONNECTING: &str = "looking for the device on USB...";
@@ -974,7 +974,7 @@ pub const fn lock(lock: Lock) -> &'static str {
 pub const SUMMARY_TITLE: &str = "Capture stopped";
 
 /// The Summary screen's hint.
-pub const SUMMARY_HINT: &str = "A upload  B home";
+pub const SUMMARY_HINT: &str = "B home  A upload";
 
 /// The Summary screen's line for a port still held after the stop.
 #[must_use]
@@ -997,9 +997,9 @@ pub const DELETE_UPLOADING: &str = "an upload is running: nothing deleted";
 /// The body of both confirms that delete every export.
 pub const ALL_EXPORTS_WARNING: &str = "This deletes ALL previous exports, even those whose DB is already gone. This cannot be undone.";
 /// A delete confirm's hint.
-pub const DELETE_HINT: &str = "A delete  B cancel";
+pub const DELETE_HINT: &str = "B cancel  A delete";
 /// The hint of a delete confirm that asks whether a capture's export goes too.
-pub const DELETE_CHOICE_HINT: &str = "up/down move  A delete  B cancel";
+pub const DELETE_CHOICE_HINT: &str = "B cancel  A delete  up/down move";
 /// A single capture's delete confirm's title.
 pub const DELETE_ONE_TITLE: &str = "Delete this capture?";
 /// Its items when the capture has an export, in order.
@@ -1093,13 +1093,13 @@ pub const MAP_ATTRIBUTION: &str = "© OpenStreetMap";
 /// The Save for offline page's title.
 pub const KEEP_TITLE: &str = "Save for offline";
 /// The Keep page's hint with something to keep. Right opens Saved areas.
-pub const KEEP_HINT: &str = "A save  > areas  B back";
+pub const KEEP_HINT: &str = "B back  A save  > areas";
 /// The Keep page's hint once a keep ended kept or at the byte cap: A goes back, as B does.
-pub const KEEP_OK_HINT: &str = "A ok  > areas  B back";
+pub const KEEP_OK_HINT: &str = "B back  A ok  > areas";
 /// The Keep page's hint while a keep runs.
-pub const KEEP_CANCEL_HINT: &str = "A cancel  > areas  B back";
+pub const KEEP_CANCEL_HINT: &str = "B back  A cancel  > areas";
 /// The Keep page's hint with nothing to keep: the streets and territories off, no key, or no room.
-pub const KEEP_NOTHING_HINT: &str = "> areas  B back";
+pub const KEEP_NOTHING_HINT: &str = "B back  > areas";
 /// The Map's bottom line once a held A found no center to keep around.
 pub const KEEP_NO_POSITION: &str = "no position, so nothing to save";
 /// The Keep page's line on what is kept, with nothing kept.
@@ -1114,7 +1114,7 @@ pub const AREAS_NONE: &str = "no areas saved";
 /// The Saved areas page until the loop has read the areas.
 pub const AREAS_READING: &str = "reading the areas...";
 /// The Saved areas page's hint with areas to remove.
-pub const AREAS_HINT: &str = "up/down move  A remove  B back";
+pub const AREAS_HINT: &str = "B back  A remove  up/down move";
 /// The Saved areas page's hint while a keep runs, with none kept, or before the areas are read:
 /// nothing to remove.
 pub const AREAS_BACK_HINT: &str = "B back";
@@ -1123,7 +1123,7 @@ pub const AREAS_KEEP_RUNS: &str = "an area can be removed once the download ends
 /// The Saved areas page's confirm's title.
 pub const AREA_REMOVE_TITLE: &str = "Remove this area?";
 /// The Saved areas page's confirm's hint.
-pub const AREA_REMOVE_HINT: &str = "A remove  B back";
+pub const AREA_REMOVE_HINT: &str = "B back  A remove";
 /// The Saved areas page's line when a removal failed. The loop logs the error's kind.
 pub const AREA_NOT_REMOVED: &str = "area not removed; try again";
 /// The Saved areas page's line when a removal's thread ended before it reported.

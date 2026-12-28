@@ -1113,7 +1113,7 @@ fn screen_draws_notice_page_whole_and_wrapped_when_home_notice_is_too_long() {
         }
         let shown = texts(&frame);
         assert_eq!(shown.first(), Some(&wording::HOME_TITLE), "{shown:?}");
-        assert_eq!(shown.last(), Some(&"A or B back"), "{shown:?}");
+        assert_eq!(shown.last(), Some(&"B or A back"), "{shown:?}");
         // Every word, in the notice's tone, and no line cut.
         let said = in_color(&frame, palette::WARNING);
         assert_eq!(said.join(" "), wording::ascii(text));
@@ -1460,7 +1460,7 @@ fn screen_shows_fix_wait_box_when_scan_awaits_fix() {
     let shown = joined(&frame);
     assert!(shown.contains("waiting for a GPS fix"), "{shown}");
     assert!(shown.contains("gps: off"), "{shown}");
-    assert!(shown.contains("A start without a fix  B menu"), "{shown}");
+    assert!(shown.contains("B menu  A start without a fix"), "{shown}");
     let band =
         text_boxes(&frame, "2.4G").into_iter().next().expect("band labels under the overlay");
     let band_at = frame
@@ -1518,7 +1518,7 @@ fn screen_shows_question_when_power_cycle_confirm_is_up() {
     let slot = Slot::from_u8(2).expect("a slot");
     let shown =
         joined(&drawn(Screen::PowerCycle { index: 2, slot, label: "N3".to_owned() }, &view));
-    assert!(shown.contains("power-cycle N3?") && shown.contains("A yes  B no"), "{shown}");
+    assert!(shown.contains("power-cycle N3?") && shown.contains("B no  A yes"), "{shown}");
 }
 
 #[test]
@@ -1530,12 +1530,12 @@ fn screen_keeps_confirm_hint_when_notice_is_shown() {
     ui.say(common::LONG_REASON.repeat(3), Some(view.now_ms));
     let frame = screen::draw(&ui, Some(&view), &fonts());
     let shown = texts(&frame);
-    assert!(shown.contains(&"A yes  B no"), "{shown:?}");
+    assert!(shown.contains(&"B no  A yes"), "{shown:?}");
     let notice = wording::ascii(&common::LONG_REASON.repeat(3));
     let first = notice.split(' ').find(|word| !word.is_empty()).expect("a word");
     assert!(shown.iter().any(|text| text.starts_with(first)), "{first} in {shown:?}");
     let hint_y = frame.items.iter().find_map(|item| match item {
-        Item::Text { y, text, .. } if text == "A yes  B no" => Some(*y),
+        Item::Text { y, text, .. } if text == "B no  A yes" => Some(*y),
         _ => None,
     });
     for item in &frame.items {
@@ -1543,7 +1543,7 @@ fn screen_keeps_confirm_hint_when_notice_is_shown() {
             let inside = *x >= 0 && *y >= 0 && x + w <= WIDTH && y + h <= HEIGHT;
             assert!(inside, "{item:?}");
             // Every other line ends above the hint.
-            assert!(text == "A yes  B no" || Some(y + h) <= hint_y, "{item:?}");
+            assert!(text == "B no  A yes" || Some(y + h) <= hint_y, "{item:?}");
         }
     }
 }
@@ -1608,7 +1608,7 @@ fn screen_shows_stats_as_the_fleet_does_when_summary_is_up() {
         assert!(shown.contains(&(expected, palette::TEXT)), "{expected} in {shown:?}");
         assert_eq!(text_boxes(&frame, expected)[0].5, Fonts::SMALL, "{expected}");
     }
-    assert!(shown.contains(&("A upload  B home", palette::HINT)), "{shown:?}");
+    assert!(shown.contains(&("B home  A upload", palette::HINT)), "{shown:?}");
 }
 
 #[test]
@@ -1706,7 +1706,7 @@ fn screen_keeps_summary_lines_apart_when_any_summary_is_up() {
             }
             let frame = screen::draw(&ui, None, &fonts());
             let shown = texts(&frame);
-            assert!(shown.contains(&"A upload  B home"), "{shown:?}");
+            assert!(shown.contains(&"B home  A upload"), "{shown:?}");
             assert!(notice.is_none_or(|notice| shown.contains(&notice)), "{shown:?}");
             let boxes: Vec<_> = frame
                 .items
@@ -1944,6 +1944,124 @@ fn screen_writes_only_atlas_characters_when_any_fixture_is_drawn() {
     }
 }
 
+/// The places of the buttons `part` of a hint leads with, left to right on the Pager: B, A, then the
+/// D-pad. `B or A back` leads with two, and text that is no hint's part with none.
+fn button_places(part: &str) -> Vec<u8> {
+    let mut words = part.split(' ');
+    let mut places = Vec::new();
+    while let Some(word) = words.next() {
+        places.push(match word.trim_end_matches(':') {
+            "B" => 0,
+            "A" => 1,
+            "up/down" | "left/right" | ">" => 2,
+            _ => break,
+        });
+        if words.next() != Some("or") {
+            break;
+        }
+    }
+    places
+}
+
+/// Whether every part of `text` leads with a button.
+fn is_hint(text: &str) -> bool {
+    text.split("  ").all(|part| !button_places(part).is_empty())
+}
+
+/// Whether the hint `text` names its buttons in the Pager's order.
+fn in_button_order(text: &str) -> bool {
+    text.split("  ").flat_map(button_places).is_sorted()
+}
+
+/// The hint `frame` draws along the bottom edge and, `boxed`, those in a box above it.
+fn hints(frame: &Frame, boxed: bool) -> Vec<&str> {
+    let bottom = HEIGHT - fonts().line(Fonts::SMALL) - 1;
+    frame
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Text { y, text, color, size, .. }
+                if *color == palette::HINT
+                    && *size == Fonts::SMALL
+                    && (*y == bottom || boxed && is_hint(text)) =>
+            {
+                Some(text.as_str())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn screen_names_b_then_a_then_d_pad_when_any_hint_is_drawn() {
+    assert!(in_button_order("B or A back  up/down line") && !in_button_order("A or B back"));
+
+    let running = SourceState::Running;
+    let alone = common::without_device(running, Some(running));
+    let views = [
+        view(&fleet_of(1, NodeBoard::Carrier14)),
+        common::no_device(&common::awaiting_fix(alone.clone())),
+        common::no_device(&alone),
+    ];
+    let mut frames: Vec<(Frame, bool)> = Vec::new();
+    for view in &views {
+        // Only the fleet screen boxes a hint, the fix wait's. Elsewhere such text is a page's body.
+        frames.extend(screens(view).into_iter().map(|screen| {
+            let boxed = matches!(screen, Screen::Fleet { .. });
+            (drawn(screen, view), boxed)
+        }));
+    }
+    for cursor in [HomeItem::Link, HomeItem::Settings] {
+        frames.push((home(HomeLink::Bluetooth, cursor, None), false));
+    }
+    let drawn: Vec<&str> = frames.iter().flat_map(|(frame, boxed)| hints(frame, *boxed)).collect();
+
+    // The pages these are on need a keep's survey, which `keep.rs` draws.
+    let kept = [
+        wording::KEEP_HINT,
+        wording::KEEP_OK_HINT,
+        wording::KEEP_CANCEL_HINT,
+        wording::KEEP_NOTHING_HINT,
+        wording::AREAS_HINT,
+        wording::AREAS_BACK_HINT,
+        wording::AREA_REMOVE_HINT,
+    ];
+    for hint in drawn.iter().copied().chain(kept) {
+        // An export under way has no button to name.
+        assert!(is_hint(hint) || hint == "exporting, please wait" || hint.is_empty(), "{hint}");
+        assert!(in_button_order(hint), "{hint}");
+    }
+
+    // A hint missing here is one the test does not see, so does not judge.
+    for hint in [
+        "B menu  A start without a fix",
+        "B back to nodes  A power-cycle  up/down node",
+        "B back to the menu  up/down scroll",
+        "B home  A pick  up/down move",
+        "B back  A pick",
+        "B no  A yes",
+        "B cancel  A stop",
+        "B cancel  A upload",
+        "B or A back",
+        "B cancel  A apply  up/down row  left/right change",
+        wording::HOME_HINT,
+        wording::HOME_LINK_HINT,
+        wording::HOME_START_HINT,
+        wording::PAIR_ENDED_HINT,
+        wording::PAIR_AGAIN_HINT,
+        wording::LICENSES_ROW_HINT,
+        wording::LICENSES_HINT,
+        wording::SUMMARY_HINT,
+        wording::DELETE_HINT,
+        wording::DELETE_CHOICE_HINT,
+        wording::SENDING_STOP_HINT,
+        wording::STOP_HINT,
+        wording::EXIT_HINT,
+    ] {
+        assert!(drawn.contains(&hint), "{hint} is not drawn");
+    }
+}
+
 #[test]
 fn screen_says_capture_is_stopping_when_stopping_is_up() {
     let ui = UiState::at(Screen::Stopping);
@@ -2080,10 +2198,10 @@ fn upload_page(stage: PageStage) -> Frame {
 fn screen_shows_upload_hint_when_confirm_is_up() {
     for (stage, hint) in [
         (PageStage::Working, "B cancel"),
-        (PageStage::Confirm, "A upload  B cancel"),
+        (PageStage::Confirm, "B cancel  A upload"),
         (PageStage::Sending { left: 0 }, "B back (upload continues in the background)"),
-        (PageStage::Sending { left: 1 }, "A stop  B back (upload continues in the background)"),
-        (PageStage::Ended, "A or B back"),
+        (PageStage::Sending { left: 1 }, "B back (upload continues in the background)  A stop"),
+        (PageStage::Ended, "B or A back"),
     ] {
         let frame = upload_page(stage);
         assert!(texts(&frame).contains(&hint), "{hint} in {:?}", texts(&frame));
@@ -2102,7 +2220,7 @@ fn screen_asks_over_sending_page_when_stop_confirm_is_open() {
     for (left, unsent) in [(1, "1 capture won't be sent."), (3, "3 captures won't be sent.")] {
         let frame = drawn(PageStage::Sending { left }, StopConfirm::Open);
         let expected =
-            ["Stop uploading?", "The capture being sent will finish.", unsent, "A stop  B back"];
+            ["Stop uploading?", "The capture being sent will finish.", unsent, "B back  A stop"];
         assert_eq!(texts(&frame), expected);
     }
     // The ended page that took its place is left with B alone.
@@ -2120,7 +2238,7 @@ fn screen_counts_captures_left_when_exit_confirm_is_up() {
         let frame = screen::draw(&UiState::at(Screen::ConfirmExit { left }), None, &fonts());
         let mut expected = vec!["Exit now?", "An upload is still sending.", "Exiting cuts it off."];
         expected.extend(unsent);
-        expected.push("A exit  B back");
+        expected.push("B back  A exit");
         assert_eq!(texts(&frame), expected);
     }
 }
@@ -2217,7 +2335,7 @@ fn screen_shows_only_own_rows_and_note_when_settings_open_from_home() {
         "  off",
         "1 of 9",
         wording::DEVICE_SETTINGS_ELSEWHERE,
-        "up/down row  left/right change  A apply  B cancel",
+        "B cancel  A apply  up/down row  left/right change",
     ] {
         assert!(shown.contains(expected), "{expected} in {shown}");
     }
@@ -2436,7 +2554,7 @@ fn screen_keeps_captures_hint_when_notice_is_shown() {
         let shown = texts(&frame);
         // Each a line of its own, whole.
         assert!(
-            shown.contains(&notice) && shown.contains(&"up/down move  A pick  B home"),
+            shown.contains(&notice) && shown.contains(&"B home  A pick  up/down move"),
             "{shown:?}"
         );
     }
@@ -2511,7 +2629,7 @@ fn screen_asks_plainly_when_capture_has_no_export() {
     for expected in [
         "Delete this capture?",
         "2026-12-01 14:30:07, 12.3 MB. This cannot be undone.",
-        "A delete  B cancel",
+        "B cancel  A delete",
     ] {
         assert!(shown.contains(expected), "{expected} in {shown}");
     }
@@ -2526,7 +2644,7 @@ fn screen_asks_which_delete_with_cursor_when_capture_has_an_export() {
         for expected in [
             "Delete this capture?",
             "2026-12-01 14:30:07, 12.3 MB. It has an export (2 files).",
-            "up/down move  A delete  B cancel",
+            "B cancel  A delete  up/down move",
         ] {
             assert!(shown.contains(expected), "{expected} in {shown}");
         }
@@ -2547,7 +2665,7 @@ fn screen_asks_which_delete_with_cursor_when_capture_has_an_export() {
 fn screen_counts_captures_when_list_delete_confirm_is_up() {
     let shown = joined(&confirm_delete(capture_rows(7), Deleting::Dbs, 0));
     for expected in
-        ["Delete 7 DBs?", "Their exports stay. This cannot be undone.", "A delete  B cancel"]
+        ["Delete 7 DBs?", "Their exports stay. This cannot be undone.", "B cancel  A delete"]
     {
         assert!(shown.contains(expected), "{expected} in {shown}");
     }
@@ -2579,7 +2697,7 @@ fn screen_draws_whole_warning_in_warning_color_when_every_export_is_deleted() {
         assert_eq!(warned.join(" "), wording::ALL_EXPORTS_WARNING, "{what:?}");
         assert!(warned.last().is_some_and(|line| line.ends_with("undone.")), "{warned:?}");
         let shown = texts(&frame);
-        assert!(shown.contains(&title) && shown.contains(&"A delete  B cancel"), "{shown:?}");
+        assert!(shown.contains(&title) && shown.contains(&"B cancel  A delete"), "{shown:?}");
         assert!(shown.contains(&wording::NOT_DELETED), "{shown:?}");
     }
 }
@@ -2592,7 +2710,7 @@ fn screen_shows_notice_above_hint_when_actions_are_up() {
         let frame = screen::draw(&ui, None, &fonts());
         let shown = texts(&frame);
         // Each a line of its own, whole.
-        assert!(shown.contains(&notice) && shown.contains(&"A pick  B back"), "{shown:?}");
+        assert!(shown.contains(&notice) && shown.contains(&"B back  A pick"), "{shown:?}");
     }
 }
 

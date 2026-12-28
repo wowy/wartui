@@ -187,9 +187,9 @@ pub const PAIR_AGAIN: &str =
 /// The pairing screen's hint while it runs.
 pub const PAIR_HINT: &str = "B cancel";
 /// The pairing screen's hint once it has ended.
-pub const PAIR_ENDED_HINT: &str = "A or B home";
+pub const PAIR_ENDED_HINT: &str = "B or A home";
 /// The pairing screen's hint when the device may have forgotten this Pager.
-pub const PAIR_AGAIN_HINT: &str = "A: forget the pairing and pair again  B home";
+pub const PAIR_AGAIN_HINT: &str = "B home  A: forget the pairing and pair again";
 
 /// The Pager's own Bluetooth failed the search for the device.
 const RADIO_FAILED: &str = "the Pager's Bluetooth failed";
