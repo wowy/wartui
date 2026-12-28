@@ -506,14 +506,18 @@ rest. Its heartbeats name the reset cause.
 | One at a time, 20 ms apart | 4 | 0 | none |
 | One at a time, 35 ms apart | 4 | 0 | none |
 | One at a time, 50 ms apart | 10 | 0 | none |
-| One at a time, 100 ms apart | 10 | 0 | none |
+| One at a time, 100 ms apart | 20 | 0 | none |
 | Each alone, by `power-cycle` | 14 | 0 | none |
 
-- **The cold start and the supply's return did it too**, to three nodes and to four.
+- **With every port raised in one write, a cold start and the supply's return did it too**, to three
+  nodes and to four.
 - **Seven at once is already too many**, so splitting the nodes by bus does not help.
 - **The P4 powers them 100 ms apart**, five times the shortest gap tried, on 10-node devices too.
   That adds 1.3 s to a start of 14. The nodes' radios still start close together, so the P4 has each
   calibrate again.
+- **The shipped build is 10 of those 20 restarts**, and a cold start on it had no brownout either. On
+  it `update-nodes`, a P4 reset, that cold start, a power-cycle of N7 and a scan with Bluetooth
+  calibrated or reported as in the first table.
 - **Another supply was not tried**, nor a cold one.
 
 ## Not measured
