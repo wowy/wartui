@@ -174,7 +174,7 @@ const GIVEN_BACK: [&str; 8] = [
     "/etc/init.d/pineapd restart",
 ];
 
-/// A USB capture's take in 6 GHz only.
+/// A USB capture's take in prefer 6 GHz.
 const USB_TAKEN: [&str; 8] = [
     "uci -q get pineapd.@pineapd[0].pineapgps",
     "uci show pineapd",
@@ -193,7 +193,7 @@ const USB_GIVEN_BACK: [&str; 5] = [
     "/etc/init.d/pineapd restart",
 ];
 
-/// What a USB capture in 6 GHz only takes and gives back.
+/// What a USB capture in prefer 6 GHz takes and gives back.
 fn usb_taken_and_given_back() -> Vec<String> {
     USB_TAKEN.iter().chain(&USB_GIVEN_BACK).map(|line| (*line).to_owned()).collect()
 }
@@ -337,7 +337,7 @@ fn plays_the_helper() {
 fn plays_the_app() {
     let Some(dir) = std::env::var_os(SCRATCH).map(PathBuf::from) else { return };
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build();
-    // Over USB in 6 GHz only when its directory says so.
+    // Over USB in prefer 6 GHz when its directory says so.
     let usb = dir.join("usb").exists();
     let purpose = Purpose::capture(if usb { HostLink::Usb } else { HostLink::Bluetooth }, usb);
     runtime.expect("a runtime").block_on(async {

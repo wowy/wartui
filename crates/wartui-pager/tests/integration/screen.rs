@@ -295,7 +295,7 @@ fn screens(view: &View) -> Vec<Screen> {
         settings(view, ROWS.len() - 1),
         own_settings(PagerWifiMode::Off, 0),
         own_settings(PagerWifiMode::AllChannels, OWN_ROWS - 1),
-        own_settings(PagerWifiMode::SixGhzOnly, OWN_ROWS - 1),
+        own_settings(PagerWifiMode::PreferSixGhz, OWN_ROWS - 1),
         own_settings(PagerWifiMode::Off, OWN_ROWS),
         licenses_at(0),
         licenses_at(60),
@@ -632,6 +632,21 @@ fn screen_shows_source_rows_under_sightings_when_menu_is_up_and_capture_has_sour
     let frame = drawn(Screen::Menu { cursor: 0 }, &common::view(&with_sources()));
     let longest = texts(&frame).into_iter().find(|text| text.starts_with("Pager Wi-Fi"));
     assert!(longest.is_some_and(|text| text.ends_with("...")), "{:?}", texts(&frame));
+}
+
+#[test]
+fn screen_shows_6_ghz_off_whole_beside_a_six_digit_count_when_the_radio_is_off() {
+    let line = ("Pager Wi-Fi 123,456, 6 GHz off", palette::WARNING);
+    let mut beside = view(&with_sources());
+    let mut alone = common::no_device(&common::without_device(SourceState::SixGhzOff, None));
+    for view in [&mut beside, &mut alone] {
+        (view.sources[0].state, view.sources[0].recorded) = (SourceState::SixGhzOff, 123_456);
+        let frame = drawn(Screen::Menu { cursor: 0 }, view);
+        assert!(colored(&frame).contains(&line), "{:?}", texts(&frame));
+    }
+    // In place of the node cells too.
+    let frame = drawn(Screen::Fleet { selected: 0 }, &alone);
+    assert!(colored(&frame).contains(&line), "{:?}", texts(&frame));
 }
 
 #[test]
@@ -1383,7 +1398,7 @@ fn screen_shows_screen_row_whole_when_it_holds_each_value() {
 #[test]
 fn screen_shows_wifi_row_under_saved_streets_row_when_it_holds_each_value() {
     let view = view(&fleet_of(7, wartui_proto::bus::NodeBoard::Carrier14));
-    let values = ["off", "all channels", "6 GHz only"];
+    let values = ["off", "all channels", "prefer 6 GHz"];
     for (wifi, value) in PagerWifiMode::ALL.into_iter().zip(values) {
         let form = Some(Box::new(Form::open(&view, &Settings::default())));
         let screen = PagerScreen::Normal;
@@ -1610,6 +1625,7 @@ fn screen_shows_source_totals_when_summary_capture_had_sources() {
         (SourceState::Refused, 0, "Pager Wi-Fi 0 sightings, not allowed", palette::WARNING),
         (SourceState::RadioOff, 7, "Pager Wi-Fi 7 sightings, radio off", palette::WARNING),
         (SourceState::Absent, 0, "Pager Wi-Fi 0 sightings, no radio", palette::WARNING),
+        (SourceState::SixGhzOff, 1_204, "Pager Wi-Fi 1,204 sightings, 6 GHz off", palette::WARNING),
     ] {
         let mut summary = stopped(false);
         let wifi = view(&with_sources()).sources[0];
@@ -2217,9 +2233,9 @@ fn screen_shows_only_own_rows_and_note_when_settings_open_from_home() {
     assert_eq!(note, Some(screen::palette::HINT));
     // The last own row is one past the seven that fit, so the first scrolls off.
     assert!(!shown.contains(wording::BLUETOOTH_ROW), "{shown}");
-    let last = UiState::at(own_settings(PagerWifiMode::SixGhzOnly, OWN_ROWS - 1));
+    let last = UiState::at(own_settings(PagerWifiMode::PreferSixGhz, OWN_ROWS - 1));
     let last = texts(&screen::draw(&last, None, &fonts())).join("\n");
-    let rows = "Pager Wi-Fi\n  6 GHz only\n>\nPager Bluetooth\n< off >";
+    let rows = "Pager Wi-Fi\n  prefer 6 GHz\n>\nPager Bluetooth\n< off >";
     assert!(last.contains(rows) && last.contains("8 of 9"), "{last}");
 }
 

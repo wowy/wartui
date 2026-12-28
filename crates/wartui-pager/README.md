@@ -151,9 +151,10 @@ above 30%, yellow down to 10%, red below. The capture menu shows the link, the s
 the sightings beside its items. Under them, a row for each of the Pager's own radios scanning beside
 the nodes, such as `Pager Wi-Fi 1,204` or `Pager Bluetooth 86`: its sightings in green while it
 records, or in yellow why it does not (`waiting`, `not answering`, `radio off`, `not allowed`, `no
-radio`), and `off` in gray when it is not turned on. Those rows take the place of the node cells in
-a capture [with no device](#with-no-device). A radio's sightings count in the unique counts and
-matching band estimate too. With only the nodes scanning there is no such row.
+radio`), and `off` in gray when it is not turned on. `Pager Wi-Fi 1,204, 6 GHz off`, in yellow,
+still records, but hears no 6 GHz ([§ "Pager Wi-Fi"](#pager-wi-fi)). Those rows take the place of the
+node cells in a capture [with no device](#with-no-device). A radio's sightings count in the unique
+counts and matching band estimate too. With only the nodes scanning there is no such row.
 
 A capture started in WiFi shows no Bluetooth count or sightings on any screen. One started in
 WiFi + BT shows 0 until it hears some.
@@ -183,7 +184,7 @@ this order:
 - the rows written, and the rows dropped, in yellow when there are any;
 - the time it ran, as `time 0:42:17`, and its sightings;
 - a line for each of the Pager's own radios it used, such as `Pager Wi-Fi 1,204 sightings`, in yellow
-  with why when it ended `not allowed`, `radio off` or `no radio`;
+  with why when it ended `not allowed`, `radio off`, `no radio` or `6 GHz off`;
 - the file's name.
 
 When the warnings need the room, those lines go first, from the last, then the big counts move up
@@ -555,7 +556,7 @@ does giving it back after. Each has a screen that says so.
 The Pager can capture from its own radios alone. A wartui device hears more, so this is for a
 drive without one.
 
-1. In Home's Settings, set `Pager Wi-Fi` to `all channels` or `6 GHz only`. For Bluetooth, turn
+1. In Home's Settings, set `Pager Wi-Fi` to `all channels` or `prefer 6 GHz`. For Bluetooth, turn
    `Pager Bluetooth` on too. Both are off by default.
 2. Put Home's Link on None.
 3. Plug a GPS receiver into the USB-A port, and pick Start.
@@ -625,7 +626,7 @@ settings' `Pager Wi-Fi` row picks what a capture takes from it:
 |---|---|---|
 | `off` | absent, or `"off"` | nothing |
 | `all channels` | `"all-channels"` | every network `pineapd` hears, on 2.4, 5 and 6 GHz |
-| `6 GHz only` | `"6ghz-only"` | 6 GHz alone, with the Pager's 6 GHz radio held to 6 GHz |
+| `prefer 6 GHz` | `"prefer-6ghz"` | what `pineapd` hears with the Pager's 6 GHz radio held to 6 GHz |
 
 It is off by default. Change it on Home's Settings or a capture's. A saves the row, and it holds
 from the next capture: a running one is left as it started.
@@ -638,15 +639,39 @@ Pager's daemon about 5 to 6% more of the processor.
 by default `wlan1mon` hops 95 channels across 2.4, 5 and 6 GHz, 200 ms each, so a 6 GHz channel
 comes round every 20 s.
 
-**6 GHz only holds the radio that hears 6 GHz to 6 GHz for the capture**, so a 6 GHz channel comes
+**Prefer 6 GHz holds the radio that hears 6 GHz to 6 GHz for the capture**, so a 6 GHz channel comes
 round in about 12 s. The capture sets that interface's bands, `pineapd.wlan1mon.bands`, to `6` in
 the restart that turns `pineapd`'s GPS off, and gives the value back when it ends
-([§ "Hak5's `pineapd`"](#hak5s-pineapd)). `wlan0mon` keeps its bands. **Hak5's own recon, alerts
-and handshake capture lose 2.4 and 5 GHz on that radio meanwhile.** An interface that is disabled,
-does not hop or does not list `6` is left as it is.
+([§ "Hak5's `pineapd`"](#hak5s-pineapd)). **Hak5's own recon, alerts
+and handshake capture lose 2.4 and 5 GHz on that radio meanwhile.**
 
-The capture menu's `Pager Wi-Fi` line says `radio off` when no interface hops what the mode takes,
-or `pineapd`'s daemon does not answer, and `no radio` when the Pager has no radio for it.
+The Pager's other radio, `wlan0mon`, hears 2.4 GHz alone. It keeps its bands, and the capture takes
+what it hears. The capture loses the Pager's 5 GHz, unless another adapter on the Pager hears it.
+
+**That radio stays on one channel while the Pager's Wi-Fi client interface, `wlan0cli`, is up**,
+connected or not. Turning client mode off in the Pager's own settings can leave the interface up. To
+let the radio hop all of 2.4 GHz, take it down over SSH, by USB, since this drops the Pager's Wi-Fi:
+
+```sh
+ip link set wlan0cli down
+```
+
+Nothing is saved: a reboot brings the interface back, and the Pager reloading its Wi-Fi settings can.
+`logread | grep INTERFACE` ends with `channel hopping re-enabled` when `wlan0mon` hops.
+
+An interface that is disabled, does not hop or does not list `6` is left as it is.
+
+**`Pager Wi-Fi 1,204, 6 GHz off` means that no radio that is on hears 6 GHz**, in either mode:
+`wlan1mon` is disabled, is gone, or has no 6 GHz among its bands. 6 GHz is the main thing the
+Pager's Wi-Fi adds, since the nodes hear only 2.4 and 5 GHz. The capture carries on with the radios
+that are on, and its count still rises. Turn 6 GHz on in the Pager's own settings, under Settings →
+Network → 6 GHz. The capture looks again every 10 s, and the line then clears.
+
+`prefer 6 GHz` holds the radio to 6 GHz only from a capture's start. After you turn the radio on
+during one, a 6 GHz channel comes round every 20 s until the next capture, as in `all channels`.
+
+The capture menu's `Pager Wi-Fi` line says `radio off` when every interface `pineapd` runs is
+disabled or its daemon does not answer, and `no radio` when none of them is on a radio.
 
 ## Pager Bluetooth
 
@@ -786,11 +811,11 @@ deleted`), since the upload reads its captures. After a delete the list is read 
 
 `pineapd` reads a GPS on the USB-A port by default, and takes a share of the stream of whatever is
 there, the device or a GPS receiver. A capture, over either link or with no device, turns its GPS
-off (`uci set pineapd.@pineapd[0].pineapgps=0`), and in `6 GHz only` holds its 6 GHz radio to 6 GHz
-([§ "Pager Wi-Fi"](#pager-wi-fi)), with one restart before the link opens or the scan starts. When
-the capture ends it sets the values it read back and restarts `pineapd` again. Map on Home turns its
-GPS off the same way as it opens, and back as it closes. Neither change is committed, so a reboot
-restores them. A pairing leaves `pineapd` alone.
+off (`uci set pineapd.@pineapd[0].pineapgps=0`), and in `prefer 6 GHz` holds its 6 GHz radio to
+6 GHz ([§ "Pager Wi-Fi"](#pager-wi-fi)), with one restart before the link opens or the scan starts.
+When the capture ends it sets the values it read back and restarts `pineapd` again. Map on Home
+turns its GPS off the same way as it opens, and back as it closes. Neither change is committed, so a
+reboot restores them. A pairing leaves `pineapd` alone.
 
 The process that borrows the Pager's Bluetooth (below) makes these changes for every capture, over
 USB and with no device too, and for Map on Home, so they come back however the app ends, a `SIGKILL`
@@ -798,7 +823,7 @@ included. With no Bluetooth its screens read `getting the Pager ready...` and `g
 settings back...`. A capture or Map on Home started while an earlier one's are still being given
 back waits for them.
 
-**Saving a `pineapd` change during a `6 GHz only` capture saves the narrowed bands too**, from
+**Saving a `pineapd` change during a `prefer 6 GHz` capture saves the narrowed bands too**, from
 Hak5's web interface or with `uci commit` over SSH. Giving back puts the old value in its place and
 runs `uci commit pineapd`, which saves the GPS's value with it. It does not when `pineapd` has other
 unsaved changes, which that would save as well: then the app says that the Pager's own Wi-Fi may
@@ -876,7 +901,8 @@ Pager until it reboots.
 | red, slow blink | the link is down |
 
 With no device, it is green while every one of the Pager's radios the capture uses is recording, and
-yellow while one is not, as during the wait for a GPS fix. It is never red.
+yellow while one is not, as during the wait for a GPS fix, or while one says `6 GHz off`. It is
+never red.
 
 The Pager vibrates once when the link drops. At each capture's end and at exit it sends
 `LED FINISH`, except on a stop signal: the payload hands the LED back itself, since the `LED`

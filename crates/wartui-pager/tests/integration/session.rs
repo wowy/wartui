@@ -297,13 +297,13 @@ fn session_config_carries_picked_mode_when_home_picks_bluetooth() {
 fn session_config_carries_sources_when_given() {
     let dir = tempfile::tempdir().expect("a temp dir");
     let now = date(2026, 12, 5).at(9, 20, 0, 0);
-    let feed = SightingFeed::new(PagerWifi::info(Bands::SixGhz));
+    let feed = SightingFeed::new(PagerWifi::info(Bands::PreferSixGhz));
     let planned =
         capture::session_config(dir.path(), now, &Config::default(), USB, false, None, vec![feed])
             .expect("planned");
     let ids: Vec<_> = planned.config.sources.iter().map(SightingFeed::id).collect();
     assert_eq!(ids, [PAGER_WIFI]);
-    assert_eq!(planned.config.bluetooth_source, None, "6 GHz takes no Bluetooth");
+    assert_eq!(planned.config.bluetooth_source, None, "the Wi-Fi source takes no Bluetooth");
 }
 
 #[test]
@@ -353,7 +353,7 @@ fn no_source_names_each_row_that_is_off_when_the_scan_needs_it() {
         (pager(off, true), true, wifi),
         (pager(on, false), true, bluetooth),
         (pager(on, false), false, None),
-        (pager(Some(PagerWifiMode::SixGhzOnly), true), true, None),
+        (pager(Some(PagerWifiMode::PreferSixGhz), true), true, None),
     ];
     for (pager, scans_bluetooth, said) in cases {
         let refused = capture::no_source(&pager, scans_bluetooth);

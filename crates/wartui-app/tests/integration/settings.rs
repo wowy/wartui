@@ -80,7 +80,7 @@ fn full() -> Config {
             map_refresh: Some(PagerMapRefresh::Two),
             keep_radius: Some(PagerKeepRadius::Large),
             saved_streets: Some(PagerSavedStreets::Mb200),
-            wifi: Some(PagerWifiMode::SixGhzOnly),
+            wifi: Some(PagerWifiMode::PreferSixGhz),
             bluetooth: Some(true),
             device: Some(false),
         },
@@ -261,7 +261,7 @@ fn settings_serialize_omits_pager_table_when_screen_is_unset() {
 
 #[test]
 fn settings_round_trips_pager_wifi_when_set() {
-    let spellings = ["off", "all-channels", "6ghz-only"];
+    let spellings = ["off", "all-channels", "prefer-6ghz"];
     for (mode, spelling) in PagerWifiMode::ALL.into_iter().zip(spellings) {
         let pager = Pager { wifi: Some(mode), ..Pager::default() };
         let config = Config { pager, ..Config::default() };
@@ -275,7 +275,13 @@ fn settings_round_trips_pager_wifi_when_set() {
 
 #[test]
 fn settings_parse_refuses_pager_wifi_when_value_is_unknown() {
-    for text in ["wifi = \"on\"", "wifi = true", "wifi = \"6ghz\"", "wifi-6ghz = true"] {
+    for text in [
+        "wifi = \"on\"",
+        "wifi = true",
+        "wifi = \"6ghz\"",
+        "wifi = \"6ghz-only\"",
+        "wifi-6ghz = true",
+    ] {
         assert!(parse(&format!("[pager]\n{text}\n")).is_err(), "{text}");
     }
 }
@@ -288,9 +294,9 @@ fn settings_steps_pager_wifi_through_every_value_when_stepped_either_way() {
         mode = mode.step(true);
         seen.push(mode);
     }
-    use PagerWifiMode::{AllChannels, Off, SixGhzOnly};
-    assert_eq!(seen, [AllChannels, SixGhzOnly, Off]);
-    assert_eq!(Off.step(false), SixGhzOnly, "back from the first wraps to the last");
+    use PagerWifiMode::{AllChannels, Off, PreferSixGhz};
+    assert_eq!(seen, [AllChannels, PreferSixGhz, Off]);
+    assert_eq!(Off.step(false), PreferSixGhz, "back from the first wraps to the last");
 }
 
 #[test]
@@ -306,7 +312,7 @@ fn settings_save_writes_pager_wifi_when_edit_moves_it() {
     let settings = kept(&store, Config::default(), &BridgeMemory::default());
     let edit = |mode| SettingsEdit { pager_wifi: Some(mode), ..unmoved(&Config::default(), true) };
 
-    for mode in [PagerWifiMode::AllChannels, PagerWifiMode::SixGhzOnly] {
+    for mode in [PagerWifiMode::AllChannels, PagerWifiMode::PreferSixGhz] {
         settings.save(&edit(mode), None).unwrap();
         assert_eq!(store.config().pager.wifi, Some(mode));
     }
@@ -1292,7 +1298,7 @@ fn settings_saves_only_pager_table_when_save_pager_is_called() {
             map_refresh: PagerMapRefresh::One,
             keep_radius: PagerKeepRadius::Medium,
             saved_streets: PagerSavedStreets::Mb50,
-            wifi: PagerWifiMode::SixGhzOnly,
+            wifi: PagerWifiMode::PreferSixGhz,
             bluetooth: true,
         })
         .unwrap();
@@ -1305,7 +1311,7 @@ fn settings_saves_only_pager_table_when_save_pager_is_called() {
         map_refresh: Some(PagerMapRefresh::One),
         keep_radius: Some(PagerKeepRadius::Medium),
         saved_streets: Some(PagerSavedStreets::Mb50),
-        wifi: Some(PagerWifiMode::SixGhzOnly),
+        wifi: Some(PagerWifiMode::PreferSixGhz),
         bluetooth: Some(true),
         device: None,
     };
@@ -1358,7 +1364,7 @@ fn settings_saves_nothing_when_save_pager_has_no_store() {
         map_refresh: PagerMapRefresh::Two,
         keep_radius: PagerKeepRadius::Large,
         saved_streets: PagerSavedStreets::Mb200,
-        wifi: PagerWifiMode::SixGhzOnly,
+        wifi: PagerWifiMode::PreferSixGhz,
         bluetooth: true,
     });
     assert!(matches!(saved, Err(SaveError::Nowhere)), "{saved:?}");

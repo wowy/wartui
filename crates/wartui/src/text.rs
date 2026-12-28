@@ -506,10 +506,11 @@ pub(crate) const fn source_name(
 }
 
 /// What a host source is doing, after its [`source_name`]: its `recorded` sightings while it
-/// runs, else why it records none.
+/// runs, `1,204, 6 GHz off` while it runs with its 6 GHz off, else why it records none.
 pub(crate) fn source_state_text(state: SourceState, recorded: u64) -> String {
     match state {
         SourceState::Running => thousands(recorded),
+        SourceState::SixGhzOff => format!("{}, 6 GHz off", thousands(recorded)),
         SourceState::Waiting => "waiting".to_owned(),
         SourceState::Silent => "not answering".to_owned(),
         SourceState::RadioOff => "radio off".to_owned(),

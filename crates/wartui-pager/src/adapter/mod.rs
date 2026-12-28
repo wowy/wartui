@@ -1,6 +1,6 @@
 //! What a capture, a pairing or Map on Home borrows of the Pager, always given back: its Bluetooth
 //! adapter, for a pairing or a Bluetooth capture, for every capture and Map on Home the GPS of
-//! Hak5's `pineapd`, and in 6 GHz only the bands of its 6 GHz radio.
+//! Hak5's `pineapd`, and in prefer 6 GHz the bands of its 6 GHz radio.
 //!
 //! Hak5's `blue5` scans on the adapter, and the kernel's btusb holds it and carries no data to a
 //! device (`docs/pager-findings.md` § "Bluetooth from the Pager"). So wartui moves `blue5` off it,
@@ -45,7 +45,7 @@
 //! - **For a capture or Map on Home, `pineapd`'s GPS is turned off** (`crate::pineapd`), so a GPS
 //!   receiver on the USB-A port is the app's to read. A pairing reads no GPS and leaves `pineapd`
 //!   alone.
-//! - **In 6 GHz only, the bands of `pineapd`'s 6 GHz radio are narrowed to `6`**
+//! - **In prefer 6 GHz, the bands of `pineapd`'s 6 GHz radio are narrowed to `6`**
 //!   (`crate::pineapd`), so its 6 GHz channels come round in 12 s rather than 20. The interface on
 //!   the 2.4 GHz radio keeps its bands, and every band of the 6 GHz radio comes back with the rest.
 //!
@@ -84,8 +84,8 @@
 //! the app write `take` and what it borrows ([`Purpose`]): `adapter` for the Bluetooth adapter,
 //! `gps` for `pineapd`'s GPS, and `6ghz` for its bands. A pairing writes `take adapter`, a
 //! Bluetooth capture `take adapter gps`, and a USB capture, one with no device and Map on Home
-//! `take gps`, each capture with `6ghz` in 6 GHz only. So an app that gives up or dies before that
-//! never has anything taken. Later it closes the pipe. The helper says one line for each step:
+//! `take gps`, each capture with `6ghz` in prefer 6 GHz. So an app that gives up or dies before
+//! that never has anything taken. Later it closes the pipe. The helper says one line for each step:
 //!
 //! | Line | Meaning |
 //! |---|---|

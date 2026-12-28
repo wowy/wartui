@@ -205,6 +205,7 @@ fn device_shows_no_fault_and_never_vibrates_when_capture_has_no_device() {
     assert_eq!(state.on_view(&common::no_device(&running)), []);
     // Whatever a source says of itself, it is never red, and the motor rests.
     for source in [
+        SourceState::SixGhzOff,
         SourceState::Waiting,
         SourceState::Silent,
         SourceState::RadioOff,
@@ -215,4 +216,8 @@ fn device_shows_no_fault_and_never_vibrates_when_capture_has_no_device() {
         let view = common::no_device(&common::without_device(SourceState::Running, Some(source)));
         assert_eq!(state.on_view(&view), [led("Y")], "{source:?}");
     }
+    // The Pager's Wi-Fi alone still records with its 6 GHz off, and the LED says to look.
+    let mut state = Lights::new();
+    let six_ghz_off = common::no_device(&common::without_device(SourceState::SixGhzOff, None));
+    assert_eq!(state.on_view(&six_ghz_off), [led("Y")]);
 }

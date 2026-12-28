@@ -10,7 +10,7 @@
 //! thread over `wartui_app::capture` ([`captures`]), uploads the loot's captures ([`upload`]),
 //! keeps the screen on when asked to ([`awake`]), reads the Pager's own Wi-Fi and Bluetooth as
 //! sources beside the nodes ([`source`]) and drives the hardware ([`device`], from [`lights`]). A
-//! capture borrows Hak5's `pineapd` for its length, off the device's port and, in 6 GHz only, its
+//! capture borrows Hak5's `pineapd` for its length, off the device's port and, in prefer 6 GHz, its
 //! bands narrowed ([`pineapd`]), and over Bluetooth the Pager's adapter from Hak5's `blue5` and the
 //! kernel, all through one helper process ([`adapter`]). It pairs with the device ([`pairing`]).
 //! What changes Hak5's daemons goes through one seam ([`shell`]). The layout, the state machine,

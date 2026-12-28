@@ -205,6 +205,7 @@ A source reports its state as plain data, and each front end words it
 |---|---|
 | Off | The operator has not turned it on |
 | Running | It is delivering sightings |
+| 6 GHz off | It is delivering sightings, and nothing it reads hears 6 GHz. Only the Pager's Wi-Fi gives it: 6 GHz is the main thing it adds, since the nodes hear only 2.4 and 5 GHz |
 | Waiting | The platform is holding it back, as Android does a Wi-Fi scan asked for too often, or its scan failed and is tried again |
 | Radio off | The radio, or a service its scan needs, is switched off |
 | Refused | The platform denied it, as with a permission not granted |
@@ -219,7 +220,7 @@ scans.
 
 **A run's end keeps the state each source ended in.** The end turns every source off, so an
 adapter's `Off` after it says nothing of how the source fared: the snapshot keeps what came
-before, and a stopped capture's stats can still say a source was refused.
+before, and a stopped capture's stats can still say a source was refused, or had its 6 GHz off.
 
 A screen names a source as the operator knows it, "phone Wi-Fi" or "Pager Bluetooth", never by an
 API or a chip.

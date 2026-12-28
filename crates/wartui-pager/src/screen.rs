@@ -563,13 +563,14 @@ pub const fn tone_color(tone: Tone) -> Color {
     }
 }
 
-/// A source's color: green while it records, yellow while it should and does not, and a hint's
-/// when turned off.
+/// A source's color: green while it records, yellow while it should and does not or has its 6 GHz
+/// off, and a hint's when turned off.
 #[must_use]
 pub const fn source_color(state: SourceState) -> Color {
     match state {
         SourceState::Running => palette::OK,
-        SourceState::Waiting
+        SourceState::SixGhzOff
+        | SourceState::Waiting
         | SourceState::Silent
         | SourceState::RadioOff
         | SourceState::Refused
@@ -1031,8 +1032,8 @@ fn summary_figures(summary: &Summary) -> Vec<Vec<(String, Color)>> {
         rows.push(figures.map(|text| (text, palette::TEXT)).collect());
     }
     rows.extend(summary.stats.iter().flat_map(|stats| &stats.sources).map(|source| {
-        let (line, kept_out) = wording::source_total(source);
-        vec![(line, if kept_out { palette::WARNING } else { palette::TEXT })]
+        let (line, trouble) = wording::source_total(source);
+        vec![(line, if trouble { palette::WARNING } else { palette::TEXT })]
     }));
     rows.push(vec![(summary.file.clone(), palette::TEXT)]);
     rows

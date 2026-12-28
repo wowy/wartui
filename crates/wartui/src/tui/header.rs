@@ -562,6 +562,7 @@ mod tests {
         let states = [
             SourceState::Off,
             SourceState::Running,
+            SourceState::SixGhzOff,
             SourceState::Waiting,
             SourceState::RadioOff,
             SourceState::Refused,

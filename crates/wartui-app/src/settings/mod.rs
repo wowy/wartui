@@ -425,14 +425,14 @@ pub enum PagerWifiMode {
     /// Every access point `pineapd` hears, on every band it hops, changing nothing on the Pager.
     #[serde(rename = "all-channels")]
     AllChannels,
-    /// Only 6 GHz access points, with `pineapd`'s 6 GHz radio held to 6 GHz for the capture.
-    #[serde(rename = "6ghz-only")]
-    SixGhzOnly,
+    /// Every access point `pineapd` hears, with its 6 GHz radio held to 6 GHz for the capture.
+    #[serde(rename = "prefer-6ghz")]
+    PreferSixGhz,
 }
 
 impl PagerWifiMode {
     /// Every value, in the order a settings row steps through.
-    pub const ALL: [Self; 3] = [Self::Off, Self::AllChannels, Self::SixGhzOnly];
+    pub const ALL: [Self; 3] = [Self::Off, Self::AllChannels, Self::PreferSixGhz];
 
     /// The value before or, with `next`, after this one in [`Self::ALL`], wrapping past either end.
     #[must_use]

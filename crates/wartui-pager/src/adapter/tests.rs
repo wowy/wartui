@@ -57,7 +57,7 @@ const TAKEN: [&str; 9] =
 /// What a survey of `pineapd`'s bands asks, finding `wlan1mon`.
 const BANDS_SURVEYED: [&str; 6] = [SHOW, IW_DEV0, IW_PHY0, IW_DEV1, IW_PHY1, P_CHANGES];
 
-/// A USB capture's take in 6 GHz only.
+/// A USB capture's take in prefer 6 GHz.
 const USB_TAKEN: [&str; 11] = [
     GPS_GET,
     SHOW,

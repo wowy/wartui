@@ -1351,3 +1351,68 @@ with it off to show that. #902 proposes judging a node only while the device mov
 
 - **A long capture**, and the battery.
 - **A drive.** None is planned: the source is off by default and is not the main use.
+
+## The Pager's Wi-Fi in prefer 6 GHz — bench, 2026-12-28
+
+`[pager] wifi = "prefer-6ghz"` holds `wlan1mon` to 6 GHz, as 6 GHz only did in the bench of
+2026-12-17, and takes every band `pineapd` hears. This bench asked whether `wlan0mon`, the MT7628,
+adds 2.4 GHz to such a capture. It ran at a desk with a build of this branch from `/tmp`, WiFi
+captures with no device, and a GPS receiver on USB-A. The Pager was a client of a 2.4 GHz network
+during both captures, on `wlan0cli`, which shares the MT7628 with `wlan0mon`.
+
+| | Ended by Stop, then Exit | Ended by `SIGKILL` |
+| --- | --- | --- |
+| Length | 10.7 min | 1 min |
+| `pineapd` | `--band wlan1mon:6`, `wlan0mon` still `2,5,6` | The same |
+| Rows at 2.4 GHz | 69, from 12 BSSIDs | 18, from 10 |
+| Rows at 5 GHz | 0 | 0 |
+| Rows at 6 GHz | 135, from 15 BSSIDs | 27, from 15 |
+| Placed | 204 of 204 | 45 of 45 |
+| Given back | 1.7 s after the stop | 2 s after the kill |
+
+- **The two radios divide the bands.** `iw dev wlan1mon info`, sampled 45 times a second apart, was
+  on 6 GHz each time, on 41 channels. So every 2.4 GHz row came from `wlan0mon`.
+- **2.4 GHz came for the whole capture**, 5 to 7 rows a minute after the first, beside 12 a minute
+  at 6 GHz.
+- **`wlan0mon` heard little but the connected network's channel.** `wlan0cli` was on 2,462 MHz, and
+  56 of the 69 rows were. Over 32 s of recon read each second, the five networks there moved their
+  stamps 28 or 29 times each, and none on another 2.4 GHz channel moved at all.
+- **One poll failed as the first capture's scan started**, with `EAGAIN`, and the next was answered.
+- **Both exits left the Pager as before**: `pineapd`'s command line, its interfaces, `blue5` and
+  btusb. Only the `pineapgps` `0` then `1` pair stayed in `uci changes`, as after any capture.
+
+### What holds `wlan0mon` to one channel
+
+`wlan0cli` being up does, connected or not. Recon was read each second for 40 s in each state, with
+no capture running and `wlan1mon` on `2,5,6`, which refreshes a network about once in 20 s:
+
+| `wlan0cli` | `wlan0mon`'s channel | Most refreshes of one network, by channel |
+| --- | --- | --- |
+| Up, not connected, client mode off in the Pager's settings | None reported | 29 on 2,412 MHz, 4 at most on any other |
+| Down, by `ip link set wlan0cli down` | All 11 seen in 40 samples | 7 on 2,412, 18 on 2,437, 18 on 2,457, 13 on 2,462 |
+
+- **`pineapd` says so in the system log.** With the interface up, `wlan0mon could not set channel`,
+  `Object busy`, and `channel hopping is unavailable until it is removed`. It logged `channel hopping
+  re-enabled` in the same second the interface went down.
+- **Client mode off in the Pager's settings did not free the radio.** The Pager disconnected and
+  `pineapd` hopped again, but within 6 s the interface was back, not connected.
+  `wireless.wlan0cli.disabled` still read `0`.
+- **Taking the interface down saves nothing.** `pineapd` needs no restart to hop again. A reboot
+  brought the interface back, client mode still off, and `pineapd` logged the same refusal a second
+  after it set `wlan0mon`'s channels.
+
+### 6 GHz turned off in the Pager's settings
+
+The setting is under Settings → Network → 6 GHz. Off, it took `6` out of every interface's `bands`,
+leaving `2,5` and each still enabled. A WiFi capture with no device, in prefer 6 GHz, then ran for 1.1 min:
+
+- **It said so from its first check.** The source reported `SixGhzOff` as the scan started, and the
+  Nodes screen and the Summary read `6 GHz off` in yellow.
+- **It kept recording**: 39 rows at 2.4 GHz and 57 at 5 GHz, all placed, and none at 6 GHz. The
+  helper had no 6 GHz to narrow to, so `wlan1mon` hopped 2.4 and 5 GHz.
+
+### What this does not settle
+
+- **A capture with `wlan0mon` hopping.** The hop was measured with no capture running.
+- **A drive**, and a capture beside a device's nodes.
+- **The radio turned back on during a capture.** Tests cover the line clearing. The bench did not.
