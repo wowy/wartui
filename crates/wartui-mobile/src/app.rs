@@ -1582,9 +1582,15 @@ impl Core {
                 log_stop(&end);
                 let file = self.capture_file().unwrap_or_default();
                 self.summary = Some(SummaryModel::of(file, &end.report, end.reason, &end.stats));
-                let ended = end.link.ended();
-                self.held = Held::Linked { link: end.link, bridge: end.bridge };
-                (true, ended)
+                match end.link {
+                    Some(link) => {
+                        let ended = link.ended();
+                        self.held = Held::Linked { link, bridge: end.bridge };
+                        (true, ended)
+                    }
+                    // Every capture here is started over a link.
+                    None => (false, false),
+                }
             }
             Ok(Err(error)) => {
                 tracing::error!(%error, "stopping the capture");
@@ -1950,7 +1956,7 @@ impl Core {
         match ended {
             Ok(end) => {
                 log_stop(&end);
-                Some(end.link)
+                end.link
             }
             Err(error) => {
                 tracing::error!(%error, "stopping the capture");
@@ -2055,6 +2061,9 @@ impl Core {
                         (wording::CAPTURE_NOT_CREATED.to_owned(), Refusal::Store)
                     }
                     SessionRefusal::NoSpace { free } => (wording::no_space(*free), Refusal::Store),
+                    SessionRefusal::NoSource(missing) => {
+                        (wording::no_source(*missing).to_owned(), Refusal::Store)
+                    }
                     SessionRefusal::Incompatible(core) => (
                         wording::incompatible(core.version, BRIDGE_VERSION, core.standing),
                         Refusal::Incompatible,
@@ -2063,7 +2072,9 @@ impl Core {
                 tracing::warn!(why, "the capture did not start");
                 self.end_sources();
                 self.say(TextLine::new(why, Tone::Fault));
-                self.held = Held::Linked { link: *link, bridge };
+                if let Some(link) = link {
+                    self.held = Held::Linked { link: *link, bridge };
+                }
                 Event::Refused(refusal)
             }
         }

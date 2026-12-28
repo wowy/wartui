@@ -26,6 +26,19 @@
 //! stop also gives what the capture counted ([`SessionEnd::stats`]), read from its last snapshot,
 //! so no front end has to keep one of its own.
 //!
+//! **A capture may have no device.** One started with no link takes sightings from the host's own
+//! sources alone (`docs/sources.md` § "A capture with no device"). Whether there is a link settles
+//! it, so the capture can neither claim a device it never had nor lose one it has: with none it
+//! records and runs [`HostLink::None`], whatever [`SessionConfig::link`] says. It is never a
+//! fallback for a device that does not answer, which could hide a loose cable: the front end
+//! starts one with no link because the operator chose it. A stand-in link that never connects
+//! would show a fault for a device nobody expects.
+//!
+//! **With no device, a scan with nothing to run it is refused before the store exists**
+//! ([`Refusal::NoSource`]), by the rule in [`missing_source`], which a front end can ask first. It
+//! asks only what is configured. A source that is refused or has its radio off shows its state and
+//! ends nothing, as beside a device.
+//!
 //! **A link heard as incompatible is refused before the store exists.** A bridge whose last `Ready`
 //! this host read only for its frozen core takes no capture, so a front end that waited on it is
 //! told why ([`Refusal::Incompatible`]) with no capture file left behind, the link dropped since or
@@ -50,7 +63,7 @@ use wartui_core::engine::{Command, EngineConfig, FleetEngine, Snapshot, StopReas
 use wartui_core::gps::Gps;
 use wartui_core::health::HealthReader;
 use wartui_core::position::PositionChain;
-use wartui_core::record::{HostLink, SourceId};
+use wartui_core::record::{HostLink, SourceId, SourceRadio};
 use wartui_core::runtime::{COMMAND_QUEUE, Ended, drive, now};
 use wartui_core::source::SightingFeed;
 use wartui_core::space::{FreeSpace, RESERVE};
@@ -85,7 +98,9 @@ pub struct SessionConfig {
     pub notes: Option<String>,
     /// Whether the capture holds test data, which is never uploaded.
     pub test_data: bool,
-    /// The link the host reaches the bridge over, or `None` under the simulator.
+    /// The link the host reaches the bridge over, or `None` under the simulator. Read only when
+    /// the capture is started with a link: one started with none records [`HostLink::None`]. Never
+    /// [`HostLink::None`] beside a link, whose bridge the capture would ignore.
     pub link: Option<HostLink>,
     /// Where each record is, tier by tier, in the order the front end built them.
     pub position: PositionChain,
@@ -117,7 +132,8 @@ pub struct SessionConfig {
     /// id of its own from 2 up (`docs/sources.md`). They scan only while the run wants them.
     pub sources: Vec<SightingFeed>,
     /// The one among [`Self::sources`] that has the run's Bluetooth, for the whole run, so the
-    /// fleet scans Wi-Fi alone. Read only in a run started with Bluetooth.
+    /// fleet scans Wi-Fi alone. Read only in a run started with Bluetooth. With no device it has to
+    /// name one there ([`missing_source`]).
     pub bluetooth_source: Option<SourceId>,
 }
 
@@ -127,7 +143,7 @@ pub struct Session {
     snapshots: watch::Receiver<Arc<Snapshot>>,
     controls: Controls,
     stop: oneshot::Sender<()>,
-    capture: JoinHandle<(Ended, LinkHandle)>,
+    capture: JoinHandle<(Ended, Option<LinkHandle>)>,
     follow: JoinHandle<()>,
 }
 
@@ -136,8 +152,8 @@ pub struct Session {
 pub struct SessionEnd {
     /// What the store's writer did.
     pub report: StoreReport,
-    /// The link the capture ran over, still open.
-    pub link: LinkHandle,
+    /// The link the capture ran over, still open, or `None` when it was started with none.
+    pub link: Option<LinkHandle>,
     /// The bridge the link still had announced when the capture stopped, or `None` when the link
     /// was down. Hand it to the next [`Session::start`] with the link.
     pub bridge: Option<BridgeInfo>,
@@ -147,13 +163,14 @@ pub struct SessionEnd {
     pub stats: CaptureStats,
 }
 
-/// A capture that did not start, and the link it would have run over, still open.
+/// A capture that did not start, and the link it would have run over, if any, still open.
 #[derive(Debug)]
 pub struct Refused {
     /// Why it did not start.
     pub reason: Refusal,
-    /// Boxed, since the handle is large and an error travels by value.
-    pub link: Box<LinkHandle>,
+    /// Boxed, since the handle is large and an error travels by value. `None` when it was started
+    /// with none.
+    pub link: Option<Box<LinkHandle>>,
 }
 
 /// Why a capture did not start.
@@ -169,6 +186,51 @@ pub enum Refusal {
         /// The bytes free.
         free: u64,
     },
+    /// The capture has no device, and no source for part of its scan type ([`missing_source`]). No
+    /// store was created.
+    NoSource(MissingSource),
+}
+
+/// The source a capture with no device lacks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MissingSource {
+    /// A Wi-Fi or cell source, one of which every scan type needs.
+    WifiOrCell,
+    /// The Bluetooth source a Wi-Fi and Bluetooth run needs.
+    Bluetooth,
+}
+
+/// What a capture with no device lacks to scan with the sources on `radios`, or `None` when it can
+/// start. Every run needs Wi-Fi or cells to hear, and one started with `bluetooth` a Bluetooth
+/// source too. A front end asks before it offers the start, and [`Session::start`] asks again.
+#[must_use]
+pub fn missing_source(
+    radios: impl IntoIterator<Item = SourceRadio>,
+    bluetooth: bool,
+) -> Option<MissingSource> {
+    let (mut wifi_or_cell, mut has_bluetooth) = (false, false);
+    for radio in radios {
+        match radio {
+            SourceRadio::Wifi | SourceRadio::Cellular => wifi_or_cell = true,
+            SourceRadio::Bluetooth => has_bluetooth = true,
+        }
+    }
+    if !wifi_or_cell {
+        Some(MissingSource::WifiOrCell)
+    } else if bluetooth && !has_bluetooth {
+        Some(MissingSource::Bluetooth)
+    } else {
+        None
+    }
+}
+
+/// [`missing_source`] of `config`. A Bluetooth source counts only when
+/// [`SessionConfig::bluetooth_source`] names it, since no fleet takes the job from one unnamed.
+fn lacks_source(config: &SessionConfig) -> Option<MissingSource> {
+    let usable = config.sources.iter().map(SightingFeed::info).filter(|source| {
+        source.radio != SourceRadio::Bluetooth || config.bluetooth_source == Some(source.id)
+    });
+    missing_source(usable.map(|source| source.radio), config.bluetooth)
 }
 
 /// A session's task panicked, so its capture may not have saved completely, or a
@@ -181,32 +243,48 @@ impl Session {
     /// Create the store, build the engine, and spawn the capture and the task that follows it.
     /// A capture starts the scan, and stops it when it ends. Call it inside a tokio runtime.
     ///
+    /// `link` reaches the device, and `None` starts a capture with no device, from
+    /// [`SessionConfig::sources`] alone.
+    ///
     /// `announced` is the bridge `link` announced before this capture: `None` for a link not yet
     /// read from, which is what `run` and `bench` hold, and `Some` for one a front end waited on
     /// for its `Ready` (`ops::ready`) or a [`SessionEnd`] gave back. A transport remembers a
     /// bridge only as it connects, so an announced bridge is remembered here when remembering
-    /// is on and holds none: the switch turned on after the link connected.
+    /// is on and holds none: the switch turned on after the link connected. It is not read with no
+    /// link.
     ///
     /// `health` is read once per host sample for the host's own health; `None` records nothing.
     ///
     /// # Errors
     /// [`Refused`], with the link, when the link was heard as incompatible
-    /// ([`Refusal::Incompatible`]), the disk is nearly full ([`Refusal::NoSpace`]) or the store
-    /// cannot be created ([`Refusal::Store`]). A capture that exists already is refused.
+    /// ([`Refusal::Incompatible`]), a capture with no device lacks a source
+    /// ([`Refusal::NoSource`]), the disk is nearly full ([`Refusal::NoSpace`]) or the store cannot
+    /// be created ([`Refusal::Store`]). A capture that exists already is refused.
     pub fn start(
         mut config: SessionConfig,
-        link: LinkHandle,
+        link: impl Into<Option<LinkHandle>>,
         announced: Option<BridgeInfo>,
         health: Option<HealthReader>,
         settings: Settings,
     ) -> Result<Self, Refused> {
+        let link: Option<LinkHandle> = link.into();
+        // Boxed only on the way out, since the handle is large.
+        let refused =
+            |reason, link: Option<LinkHandle>| Err(Refused { reason, link: link.map(Box::new) });
+        // The bridge is the link's, so with no link there is none.
+        let announced = announced.filter(|_| link.is_some());
         if announced.is_none()
-            && let Some(&core) = link.heard_incompatible()
+            && let Some(&core) = link.as_ref().and_then(LinkHandle::heard_incompatible)
         {
-            return Err(Refused { reason: Refusal::Incompatible(core), link: Box::new(link) });
+            return refused(Refusal::Incompatible(core), link);
+        }
+        if link.is_none()
+            && let Some(missing) = lacks_source(&config)
+        {
+            return refused(Refusal::NoSource(missing), link);
         }
         if let Some(free) = config.space.free_bytes().filter(|free| *free < RESERVE) {
-            return Err(Refused { reason: Refusal::NoSpace { free }, link: Box::new(link) });
+            return refused(Refusal::NoSpace { free }, link);
         }
         let started = now();
         let receivers = config.position.host_receivers();
@@ -216,7 +294,7 @@ impl Session {
         let info = CaptureInfo {
             notes: config.notes,
             simulated: config.test_data,
-            link: config.link,
+            link: if link.is_some() { config.link } else { Some(HostLink::None) },
             recover_deaf: config.recover_deaf,
         };
         let engine = FleetEngine::new(
@@ -252,9 +330,7 @@ impl Session {
         };
         let store = match store {
             Ok(store) => store,
-            Err(error) => {
-                return Err(Refused { reason: Refusal::Store(error), link: Box::new(link) });
-            }
+            Err(error) => return refused(Refusal::Store(error), link),
         };
 
         if let Some(bridge) = &announced {
@@ -268,7 +344,7 @@ impl Session {
         let capture = tokio::spawn(async move {
             let mut link = link;
             let ended = drive(
-                &mut link,
+                link.as_mut(),
                 announced,
                 store,
                 engine,
@@ -300,8 +376,8 @@ impl Session {
     }
 
     /// Stop the capture, whose engine stops the scan first, wait for the last batch to commit,
-    /// and give the link back with the bridge it still has announced. A capture that ended already,
-    /// or is ending itself, is waited for the same way.
+    /// and give the link back, if it had one, with the bridge it still has announced. A
+    /// capture that ended already, or is ending itself, is waited for the same way.
     ///
     /// # Errors
     /// [`Panicked`] when a session task panicked.

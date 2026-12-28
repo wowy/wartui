@@ -1138,6 +1138,8 @@ fn store_records_link_when_capture_created() {
     for (link, stored) in [
         (Some(HostLink::Usb), Some("usb")),
         (Some(HostLink::Bluetooth), Some("bluetooth")),
+        // No device. Apart from NULL, which is the simulator's.
+        (Some(HostLink::None), Some("none")),
         (None, None),
     ] {
         let dir = tempfile::tempdir().expect("temp dir");

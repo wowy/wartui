@@ -46,7 +46,7 @@ queue and a `bridge_bluetooth` row for its Bluetooth host link: owner, bonds, pa
 central and the C6's counters, kept over either link. The `bridge_status` row also keeps the
 bridge's own health, the P4's die temperature and the C6's die temperature, rail and heap, and the
 carrier's node supply as the P4 takes it to be.
-`capture.link` is the link the host used,
+`capture.link` is the link the host used, or `none` for a capture with no device,
 written once at creation (`store.rs` `//!`). Each sighting names its `source` row, carries a `slot`
 only for a node's, and keeps `freq_mhz`, the frequency a Wi-Fi sighting was heard on
 (`docs/sources.md` § "In the store"). `SCHEMA` changes shape as freely as the work needs.
@@ -152,7 +152,8 @@ the operator's. `territory::SCHEMA_VERSION` names its shape and moves with it.
   the P4 first would replace the `Stop`. A run that waits for a GPS fix still stops at once, and
   holds only the start, until a receiver has held a fix for `FIX_WAIT` or the operator presses
   `Enter`. After that the run restarts a P4 found stopped at once, which is how a P4 that resets
-  mid-run comes back. → `crates/wartui-core/src/engine/scan.rs` `//!`, `Startup`
+  mid-run comes back. A run with no device has no P4 to report: its first tick starts its sources,
+  or the wait for a fix. → `crates/wartui-core/src/engine/scan.rs` `//!`, `Startup`
 - **A capture that ends itself takes the quit's path, and does so while there is still room.** The
   engine asks once, on the host sample after a write found the disk full, or else on one with less
   than `space::RESERVE` free, and `runtime::run` answers with the function a quit calls: the scan

@@ -16,6 +16,10 @@
 //! One owed for longer is a fault until the request goes out: something keeps holding it back, such
 //! as another node that restarts over and over.
 //!
+//! **A run with no device has nothing to say about one.** Its link is down for the whole run, and
+//! no transport ever names a reason, so no link note or fault stands ([`link`]). Every other line
+//! about the bridge or a node reads something a bridge reported.
+//!
 //! Counts a healthy capture also produces, such as refused sightings and duplicate batches, are
 //! not faults either, so a clean run has none.
 //!

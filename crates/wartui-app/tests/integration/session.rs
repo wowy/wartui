@@ -8,22 +8,25 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 use wartui_app::disk::testing::FakeDisk;
-use wartui_app::session::{Controls, Refusal, Refused, Session, SessionConfig};
+use wartui_app::session::{
+    Controls, MissingSource, Refusal, Refused, Session, SessionConfig, missing_source,
+};
 use wartui_app::settings::{Config, Link, Settings, SettingsEdit, SettingsStore};
 use wartui_app::view::CaptureStats;
 use wartui_bridge::remember::BridgeMemory;
 use wartui_bridge::sim::{SimConfig, SimTransport};
 use wartui_bridge::{BridgeCore, DisconnectCause, LinkEvent, LinkHandle, link_pair};
 use wartui_core::engine::{Command, Snapshot, StopReason};
+use wartui_core::export::{ExportFilter, wigle_csv};
 use wartui_core::gps::Gps;
 use wartui_core::position::{DEFAULT_MAX_AGE, PositionChain, Tier};
-use wartui_core::record::{SourceId, SourceKind, SourceRadio};
+use wartui_core::record::{HostLink, SourceId, SourceKind, SourceRadio};
 use wartui_core::runtime::HOST_SAMPLE;
-use wartui_core::source::{SightingFeed, SourceInfo, SourceState};
+use wartui_core::source::{Pushed, Sighting, SightingFeed, SourceInfo, SourceState};
 use wartui_core::space::{RESERVE, WARN};
-use wartui_core::store::{StoreConfig, StoreError, open_readonly};
+use wartui_core::store::{EndedBy, StoreConfig, StoreError, capture_link, ended_by, open_readonly};
 use wartui_core::ubx;
-use wartui_proto::bus::Version;
+use wartui_proto::bus::{Security, Version};
 use wartui_proto::fleet::ScanMode;
 use wartui_proto::link::{BRIDGE_VERSION, BridgeToHost, HostToBridge, Standing, Trial};
 
@@ -180,7 +183,7 @@ async fn session_returns_open_link_when_stopped() {
 
     let end = timeout(WAIT, session.stop()).await.expect("stopped in time").expect("no panic");
 
-    let mut link = end.link;
+    let mut link = end.link.expect("the link comes back");
     link.send_bulk(HostToBridge::GetStatus).expect("the link takes a command");
     let answered = timeout(WAIT, async {
         while let Some(event) = link.recv().await {
@@ -203,7 +206,7 @@ async fn session_refuses_start_when_capture_exists() {
 
     let refused = Session::start(config(&db), fleet(1), None, None, Settings::default());
 
-    let Err(Refused { reason: Refusal::Store(error), link }) = refused else {
+    let Err(Refused { reason: Refusal::Store(error), link: Some(link) }) = refused else {
         panic!("started over an existing file")
     };
     assert!(matches!(error, StoreError::Exists(_)), "{error:?}");
@@ -219,7 +222,7 @@ async fn session_refuses_start_when_space_is_under_the_reserve() {
 
     let refused = Session::start(config, fleet(1), None, None, Settings::default());
 
-    let Err(Refused { reason: Refusal::NoSpace { free }, link }) = refused else {
+    let Err(Refused { reason: Refusal::NoSpace { free }, link: Some(link) }) = refused else {
         panic!("started with too little space")
     };
     assert_eq!(free, RESERVE - 1);
@@ -268,7 +271,8 @@ async fn session_gives_reason_link_and_report_when_capture_ended_itself() {
     assert!(end.stats.totals.sightings > 0, "{:?}", end.stats);
     assert_eq!(end.stats, CaptureStats::of(&snapshots.borrow()));
     assert!(end.bridge.is_some(), "the link still had its device announced");
-    end.link.send_bulk(HostToBridge::GetStatus).expect("the link comes back, still open");
+    let link = end.link.expect("the link comes back");
+    link.send_bulk(HostToBridge::GetStatus).expect("the link comes back, still open");
     let conn = open_readonly(&db).expect("reopening the capture");
     let ended: Option<i64> =
         conn.query_row("SELECT ended_at FROM capture", [], |r| r.get(0)).expect("capture row");
@@ -329,6 +333,169 @@ async fn session_gives_the_state_a_source_ended_in_when_stopped() {
     assert_eq!((source.id, source.state), (SourceId(2), SourceState::Refused));
 }
 
+/// A phone's feed `id`, hearing with `radio`.
+fn feed(id: u32, radio: SourceRadio) -> SightingFeed {
+    SightingFeed::new(SourceInfo::new(SourceId(id), SourceKind::Phone, radio, "a phone", "bands"))
+}
+
+/// A Wi-Fi sighting heard now.
+fn heard() -> Sighting {
+    Sighting::Wifi {
+        heard_at_ms: jiff::Timestamp::now().as_millisecond(),
+        bssid: BRIDGE,
+        ssid: b"six".to_vec(),
+        security: Security::Wpa3Psk,
+        channel: 5,
+        freq_mhz: 5975,
+        rssi: -60,
+        rcoi: None,
+    }
+}
+
+/// No device: a capture from the host's own sources.
+const NO_LINK: Option<LinkHandle> = None;
+
+/// What the capture at `db` holds: its link, whether it was closed out, and its observations.
+fn kept_at(db: &Path) -> (Option<HostLink>, bool, i64) {
+    let conn = open_readonly(db).expect("reopening the capture");
+    let link = capture_link(&conn).expect("the link");
+    let ended: Option<i64> =
+        conn.query_row("SELECT ended_at FROM capture", [], |r| r.get(0)).expect("capture row");
+    let rows = conn.query_row("SELECT COUNT(*) FROM observation", [], |r| r.get(0));
+    (link, ended.is_some(), rows.expect("counting"))
+}
+
+/// Record one sighting from `source` in `session`, once its scan has started.
+async fn record_one(session: &Session, source: &SightingFeed) {
+    let mut scanning = source.scanning();
+    timeout(WAIT, scanning.wait_for(|on| *on)).await.expect("in time").expect("the feed is held");
+    assert_eq!(source.push(heard(), jiff::Timestamp::now().as_millisecond()), Pushed::Taken);
+    seen(session, |snapshot| snapshot.counters.wifi_observations == 1).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn session_records_whole_capture_when_started_with_no_link() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let db = dir.path().join("wartui.db");
+    let wifi = feed(2, SourceRadio::Wifi);
+    // The missing handle settles what is recorded, whatever the configuration says.
+    let link = Some(HostLink::Usb);
+    let config = SessionConfig { link, sources: vec![wifi.clone()], ..config(&db) };
+    let session =
+        Session::start(config, NO_LINK, None, None, Settings::default()).expect("starting");
+    record_one(&session, &wifi).await;
+
+    let asked = tokio::time::Instant::now();
+    let end = timeout(WAIT, session.stop()).await.expect("stopped in time").expect("no panic");
+
+    assert_eq!(asked.elapsed(), Duration::ZERO, "no device is waited for");
+    assert!(end.link.is_none() && end.bridge.is_none());
+    assert_eq!((end.reason, end.stats.totals.wifi_sightings), (None, 1));
+    assert_eq!(kept_at(&db), (Some(HostLink::None), true, 1));
+    // The export asks for no fleet row and no bridge.
+    let conn = open_readonly(&db).expect("reopening the capture");
+    let fleet: i64 = conn
+        .query_row("SELECT COUNT(*) FROM source WHERE kind = 'fleet'", [], |r| r.get(0))
+        .expect("counting");
+    assert_eq!(fleet, 0);
+    let mut csv = Vec::new();
+    let summary = wigle_csv(&conn, &ExportFilter::default(), &mut csv, "test").expect("exporting");
+    assert_eq!((summary.rows, summary.nodes.len(), summary.sources.len()), (1, 0, 1));
+    let csv = String::from_utf8(csv).expect("text");
+    assert!(csv.lines().any(|line| line.contains(",six,")), "{csv}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn session_ends_itself_when_space_runs_short_with_no_link() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let db = dir.path().join("wartui.db");
+    let wifi = feed(2, SourceRadio::Wifi);
+    let disk = FakeDisk::with(WARN);
+    let space = Box::new(disk.clone());
+    let config = SessionConfig { space, sources: vec![wifi.clone()], ..config(&db) };
+    let session =
+        Session::start(config, NO_LINK, None, None, Settings::default()).expect("starting");
+    record_one(&session, &wifi).await;
+
+    disk.set(RESERVE - 1);
+    let mut snapshots = session.snapshots();
+    timeout(WAIT, async { while snapshots.changed().await.is_ok() {} })
+        .await
+        .expect("the capture ends unasked");
+    let end = timeout(WAIT, session.stop()).await.expect("stopped in time").expect("no panic");
+
+    assert_eq!(end.reason, Some(StopReason::LowSpace { free: RESERVE - 1 }));
+    assert_eq!(kept_at(&db), (Some(HostLink::None), true, 1));
+    let conn = open_readonly(&db).expect("reopening the capture");
+    assert_eq!(ended_by(&conn).expect("the reason"), Some(EndedBy::LowSpace));
+}
+
+#[tokio::test(start_paused = true)]
+async fn session_runs_on_when_its_only_source_is_refused_with_no_link() {
+    // Its state is shown, as beside a device. It ends nothing.
+    let dir = tempfile::tempdir().expect("temp dir");
+    let wifi = feed(2, SourceRadio::Wifi);
+    let config =
+        SessionConfig { sources: vec![wifi.clone()], ..config(&dir.path().join("wartui.db")) };
+    let session =
+        Session::start(config, NO_LINK, None, None, Settings::default()).expect("starting");
+    wifi.report(SourceState::Refused);
+    seen(&session, |snapshot| snapshot.sources[0].state == SourceState::Refused).await;
+    let snapshots = session.snapshots();
+    tokio::time::sleep(HOST_SAMPLE * 3).await;
+    assert!(snapshots.has_changed().is_ok(), "the capture still publishes");
+
+    let end = timeout(WAIT, session.stop()).await.expect("stopped in time").expect("no panic");
+
+    assert_eq!(end.stats.sources[0].state, SourceState::Refused);
+}
+
+#[tokio::test(start_paused = true)]
+async fn session_refuses_start_when_no_link_and_no_source_fits_the_scan() {
+    let (wifi, cell) = (SourceRadio::Wifi, SourceRadio::Cellular);
+    let bluetooth = SourceRadio::Bluetooth;
+    let bt = Some(SourceId(9));
+    // The sources, the scan, the source named for Bluetooth, and what is missing.
+    type Sources<'a> = &'a [(u32, SourceRadio)];
+    let cases: [(Sources<'_>, bool, Option<SourceId>, MissingSource); 6] = [
+        (&[], false, None, MissingSource::WifiOrCell),
+        (&[], true, None, MissingSource::WifiOrCell),
+        (&[(9, bluetooth)], true, bt, MissingSource::WifiOrCell),
+        (&[(2, wifi)], true, None, MissingSource::Bluetooth),
+        // Present and not named, so nothing would run it.
+        (&[(2, cell), (9, bluetooth)], true, None, MissingSource::Bluetooth),
+        (&[(2, wifi)], true, Some(SourceId(2)), MissingSource::Bluetooth),
+    ];
+    for (sources, scan_bluetooth, bluetooth_source, missing) in cases {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let config = SessionConfig {
+            sources: sources.iter().map(|&(id, radio)| feed(id, radio)).collect(),
+            bluetooth: scan_bluetooth,
+            bluetooth_source,
+            ..config(&dir.path().join("wartui.db"))
+        };
+
+        let refused = Session::start(config, NO_LINK, None, None, Settings::default());
+
+        let Err(Refused { reason: Refusal::NoSource(found), link: None }) = refused else {
+            panic!("started with {sources:?}")
+        };
+        assert_eq!(found, missing, "{sources:?}");
+        let left = std::fs::read_dir(dir.path()).expect("the directory").count();
+        assert_eq!(left, 0, "no capture file is left behind");
+    }
+}
+
+#[test]
+fn missing_source_names_nothing_when_sources_fit_the_scan() {
+    let (wifi, cell) = (SourceRadio::Wifi, SourceRadio::Cellular);
+    let bluetooth = SourceRadio::Bluetooth;
+    assert_eq!(missing_source([wifi], false), None);
+    assert_eq!(missing_source([cell], false), None, "cells alone are a scan");
+    assert_eq!(missing_source([bluetooth, cell], true), None);
+    assert_eq!(missing_source([bluetooth], false), Some(MissingSource::WifiOrCell));
+}
+
 #[tokio::test(start_paused = true)]
 async fn session_refuses_start_when_link_dropped_after_incompatible_ready() {
     // The handle no longer reaches the bridge, and still knows it is one this host cannot read.
@@ -384,7 +551,7 @@ async fn session_refuses_start_when_announced_bridge_is_incompatible() {
     let config = SessionConfig { space: Box::new(FakeDisk::with(0)), ..config(&db) };
     let refused = Session::start(config, link, None, None, Settings::default());
 
-    let Err(Refused { reason: Refusal::Incompatible(refused), link }) = refused else {
+    let Err(Refused { reason: Refusal::Incompatible(refused), link: Some(link) }) = refused else {
         panic!("started over an incompatible device")
     };
     assert_eq!(refused, core);

@@ -334,6 +334,10 @@ pub async fn run(args: Args) -> Result<()> {
                 Refusal::NoSpace { free } => {
                     anyhow::anyhow!("{}", crate::text::no_space_text(free))
                 }
+                // `run` always has a link, so it is never asked for a source.
+                Refusal::NoSource(missing) => {
+                    anyhow::anyhow!("{}", crate::text::no_source_text(missing))
+                }
                 // A link not yet read has heard no `Ready`; the engine shows this one's fault.
                 Refusal::Incompatible(core) => anyhow::anyhow!(
                     "{}",

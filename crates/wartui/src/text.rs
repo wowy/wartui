@@ -10,6 +10,7 @@
 //! the footer's note for a device a minor apart, which leads with its fix too, since a note is
 //! clipped rather than wrapped.
 
+use wartui_app::session::MissingSource;
 use wartui_core::engine::{StopReason, board_text, nodes_restarted_text, power_cycled_text};
 use wartui_core::record::{SourceKind, SourceRadio};
 use wartui_core::source::SourceState;
@@ -69,6 +70,14 @@ pub(crate) fn stop_text(reason: StopReason) -> String {
 /// columns.
 pub(crate) fn no_space_text(free: u64) -> String {
     format!("not enough space: {} free,\na capture needs {} to start", space(free), space(RESERVE))
+}
+
+/// Why a capture with no device does not start: it has nothing to hear `missing` with.
+pub(crate) const fn no_source_text(missing: MissingSource) -> &'static str {
+    match missing {
+        MissingSource::WifiOrCell => "no device, and no Wi-Fi or cell source to scan with",
+        MissingSource::Bluetooth => "no device, and no Bluetooth source to scan with",
+    }
 }
 
 /// `buffer full` and the non-zero counts of sightings a full pending buffer refused, or
@@ -566,9 +575,9 @@ mod tests {
     use wartui_proto::sd::SdSpeed;
 
     use super::{
-        RESERVE, SdForm, StopReason, bytes_text, channel_list, heartbeat_text, jargon_in, kib,
-        low_space_text, message_text, no_space_text, node_bus_text, sd_log_text, sd_speed_text,
-        sd_text, slot_named, slot_range, stop_text, thousands,
+        MissingSource, RESERVE, SdForm, StopReason, bytes_text, channel_list, heartbeat_text,
+        jargon_in, kib, low_space_text, message_text, no_source_text, no_space_text, node_bus_text,
+        sd_log_text, sd_speed_text, sd_text, slot_named, slot_range, stop_text, thousands,
     };
 
     const MAC: Mac = [0x02, 0x00, 0x5E, 0x10, 0x57, 0x84];
@@ -636,6 +645,8 @@ mod tests {
             low_space_text(WARN - 1, RESERVE),
             stop_text(StopReason::LowSpace { free: RESERVE - 1 }),
             stop_text(StopReason::DiskFull),
+            no_source_text(MissingSource::WifiOrCell).to_owned(),
+            no_source_text(MissingSource::Bluetooth).to_owned(),
         ];
         for line in texts.iter().flat_map(|text| text.lines()) {
             assert!(line.chars().count() <= 58, "{line}");

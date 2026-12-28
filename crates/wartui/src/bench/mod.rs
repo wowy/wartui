@@ -311,6 +311,10 @@ pub async fn run(args: Args) -> Result<()> {
             // The simulator's bridge is this build's.
             Refusal::Incompatible(core) => anyhow::anyhow!("the simulator ran {}", core.version),
             Refusal::NoSpace { free } => anyhow::anyhow!("{}", crate::text::no_space_text(free)),
+            // A bench always has a link, so it is never asked for a source.
+            Refusal::NoSource(missing) => {
+                anyhow::anyhow!("{}", crate::text::no_source_text(missing))
+            }
         })
         .with_context(|| format!("creating {}", args.db.display()))?;
     let mut snapshot_rx = session.snapshots();

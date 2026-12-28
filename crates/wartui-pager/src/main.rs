@@ -2038,7 +2038,7 @@ fn start(
         Err(NotStarted { why, link }) => {
             tracing::warn!(why, "the capture did not start");
             ui.refused(why);
-            Phase::Refused { link: Some(link), borrowed }
+            Phase::Refused { link, borrowed }
         }
     }
 }

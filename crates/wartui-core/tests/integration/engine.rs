@@ -5831,7 +5831,8 @@ thread_local! {
     static CAPTURED: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
 }
 
-/// The engine's node-membership, GPS wait and GPS aiding log lines, each as `field=value` pairs.
+/// The engine's node-membership, scan start, GPS wait and GPS aiding log lines, each as
+/// `field=value` pairs.
 ///
 /// One global subscriber with a per-thread capture, not `with_default` per test: a scoped
 /// subscriber coming and going while other tests run lets tracing cache a callsite as disabled.
@@ -5871,6 +5872,8 @@ impl tracing::Subscriber for Logs {
             || fields.0.starts_with("message=gps fix held")
             || fields.0.starts_with("message=gps aiding")
             || fields.0.starts_with("message=gps database")
+            || fields.0.starts_with("message=device ")
+            || fields.0.starts_with("message=waiting for a GPS fix")
         {
             CAPTURED.with_borrow_mut(|lines| lines.as_mut().map(|lines| lines.push(fields.0)));
         }
@@ -6473,6 +6476,29 @@ fn engine_logs_no_gps_search_when_waiting_for_host_fix() {
         }
     });
     assert!(lines.is_empty(), "{lines:?}");
+}
+
+#[test]
+fn engine_logs_no_device_when_run_has_none() {
+    // A log that named a device would send its reader looking for one.
+    let clock = Clock::new();
+    let gps = Gps::detached();
+    let config = EngineConfig {
+        auto_start: true,
+        wait_for_fix: true,
+        link: Some(HostLink::None),
+        position: chain(vec![Tier::receiver(gps.clone())]),
+        ..EngineConfig::default()
+    };
+    let mut engine = FleetEngine::new(config, clock.at(0));
+    let lines = Logs::during(|| {
+        fixes_ticked(&mut engine, &gps, &clock, [0, 1_000, 2_000, 3_000]);
+        engine.handle(Event::Command(Command::StopScan), clock.at(4));
+        tick_at(&mut engine, &clock, 5_000);
+    });
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[0].starts_with("message=waiting for a GPS fix"), "{lines:?}");
+    assert!(lines[1].starts_with("message=gps fix held"), "{lines:?}");
 }
 
 #[test]

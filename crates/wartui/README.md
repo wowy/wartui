@@ -244,7 +244,7 @@ of its output, after the export summary:
 | `peak`         | The most sightings in any one second and any one minute, across every node      |
 | `peak wifi`    | The same for Wi-Fi sightings alone; `peak ble` for BLE                          |
 | `peak by node` | The same for each node, by slot label; see below                                |
-| `device`       | Frames the device received, dropped as the host fell behind, and lost on the host's link: `lost on USB`, or `lost on Bluetooth` |
+| `device`       | Frames the device received, dropped as the host fell behind, and lost on the host's link: `lost on USB`, or `lost on Bluetooth`. A capture with no device reads `none: from this host's own radios` |
 | `queue`        | One of the device's queues: the most it held against its size, and its drops    |
 | `radio link`   | Packets on the P4–C6 link, and its link errors that are not zero                |
 | `host link`    | The link the host used, reads of the P4's host UART that saw line errors or overflows, and the C6's Bluetooth faults that rose: `resynced_bytes`, `dropped_writes`, `unbonded_kicks`, `failed_pairings`. A capture whose device never answered has only the link, and `no status reply` |
@@ -282,6 +282,8 @@ the most the queue held since the device booted, so it can predate the capture. 
 - the `peak` lines, when the capture holds no sighting
 - `peak wifi` or `peak ble`, when the capture holds no sighting of that kind
 - the `device` line, when the capture holds no status reply
+- `peak by node`, when no node heard anything
+- every line about the device's queues, its links and its nodes, when the capture has no device
 - `queue` lines, when the device reports no queues
 - `buffer full` figures that are zero, and the `buffer full` line when all are
 - the reboot clause, when the device never restarted

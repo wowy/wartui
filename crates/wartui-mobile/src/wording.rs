@@ -24,6 +24,7 @@
 use std::fmt::Write as _;
 
 use wartui_app::ops::NotReady;
+use wartui_app::session::MissingSource;
 use wartui_app::view::{
     Augmentation, FanShown, Fault, FirmwareShown, FixShown, HostShown, LinkFault, LinkFaultKind,
     NodeStatus, Note, Planning, PowerAnswered, PowerCycle, ReceiverPort, ReceiverStatus,
@@ -236,6 +237,7 @@ pub fn scan(scan: &ScanShown, source_has_bluetooth: bool) -> String {
 #[must_use]
 pub fn planning(planning: Planning) -> String {
     match planning {
+        Planning::NoDevice => "no nodes".to_owned(),
         Planning::Shares { held, of } => format!("{held} of {of}"),
         Planning::NoneUsable { alive } => format!("{alive} alive, none usable"),
         Planning::WaitingForNodes => "waiting for nodes".to_owned(),
@@ -831,6 +833,15 @@ pub fn no_space(free: u64) -> String {
     format!("not enough space: {} free, a capture needs {} to start", space(free), space(RESERVE))
 }
 
+/// The notice for a capture with no device refused because it has nothing to hear `missing` with.
+#[must_use]
+pub const fn no_source(missing: MissingSource) -> &'static str {
+    match missing {
+        MissingSource::WifiOrCell => "no device, and no Wi-Fi or cell source to scan with",
+        MissingSource::Bluetooth => "no device, and no Bluetooth source to scan with",
+    }
+}
+
 /// The notice for a Connect whose bridge name names no bridge.
 #[must_use]
 pub fn not_a_bridge(given: &str) -> String {
@@ -1075,6 +1086,7 @@ pub fn device_link(over: LinkOver, host: HostShown) -> String {
         LinkOver::Bluetooth => match host {
             HostShown::Bluetooth { mtu: Some(mtu) } => format!("bluetooth, MTU {mtu}"),
             HostShown::Bluetooth { mtu: None } | HostShown::Usb { .. } => "bluetooth".to_owned(),
+            HostShown::None => "no device".to_owned(),
         },
         LinkOver::Usb => "usb".to_owned(),
         LinkOver::Simulated => "simulated".to_owned(),
@@ -1542,6 +1554,7 @@ mod tests {
         }
         texts.extend(refused_detail());
         let planning = [
+            Planning::NoDevice,
             Planning::Shares { held: 2, of: 3 },
             Planning::NoneUsable { alive: 2 },
             Planning::WaitingForNodes,
@@ -1611,6 +1624,11 @@ mod tests {
         assert_eq!(capture_stopped(StopReason::DiskFull), "stopped: storage full");
         let refused = no_space(96 << 20);
         assert_eq!(refused, "not enough space: 96 MB free, a capture needs 256 MB to start");
+        for missing in [MissingSource::WifiOrCell, MissingSource::Bluetooth] {
+            let refused = no_source(missing);
+            assert!(refused.starts_with("no device, and no "), "{refused}");
+            assert_eq!(jargon_in(refused), None, "{refused}");
+        }
         for said in [capture_stopped(under), capture_stopped(StopReason::DiskFull), refused] {
             assert_eq!(jargon_in(&said), None, "{said}");
         }

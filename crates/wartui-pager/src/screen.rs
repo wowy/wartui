@@ -40,8 +40,8 @@ use wartui_app::settings::{
     Link, PagerKeepRadius, PagerMapRefresh, PagerSavedStreets, PagerScreen, PagerWifiMode,
 };
 use wartui_app::view::{
-    CaptureStats, NodeRow, Planning, RateShown, ReceiverSummary, ScanShown, Severity, ShareShown,
-    Totals, View, WifiBandTotals, approx,
+    CaptureStats, HostShown, NodeRow, Planning, RateShown, ReceiverSummary, ScanShown, Severity,
+    ShareShown, Totals, View, WifiBandTotals, approx,
 };
 use wartui_core::source::SourceState;
 use wartui_proto::bus::BUSES;
@@ -1361,9 +1361,15 @@ fn kept_areas(canvas: &mut Canvas<'_>, ui: &UiState, page: &KeptAreasPage) {
     canvas.hint(if removable { wording::AREAS_HINT } else { wording::AREAS_BACK_HINT });
 }
 
-/// The link's color: green while it is up, red while it is down.
+/// The link's color: green while it is up, red while it is down, plain with no device to reach.
 const fn link_color(view: &View) -> Color {
-    if view.link.up { palette::OK } else { palette::FAULT }
+    if matches!(view.link.host, HostShown::None) {
+        palette::TEXT
+    } else if view.link.up {
+        palette::OK
+    } else {
+        palette::FAULT
+    }
 }
 
 /// The battery's color: green above 30 %, yellow down to 10 %, red below.
@@ -1412,6 +1418,7 @@ const fn planning_color(planning: Planning) -> Color {
     match planning {
         Planning::Shares { .. } => palette::OK,
         Planning::WaitingForNodes => palette::WARNING,
+        Planning::NoDevice => palette::TEXT,
         _ => palette::FAULT,
     }
 }

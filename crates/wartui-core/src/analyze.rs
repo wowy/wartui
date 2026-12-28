@@ -93,7 +93,8 @@ use crate::store::{ROWS_QUEUE_DROPPED, ROWS_WRITE_FAILED, capture_link, parse_ki
 /// What a capture lost.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LossSummary {
-    /// The link the host reached the bridge over, or `None` under `--sim`.
+    /// The link the host reached the bridge over, [`HostLink::None`] for a capture with no device,
+    /// or `None` under `--sim`.
     pub link: Option<HostLink>,
     /// The bridge's own counts, or `None` when the capture holds no status reply.
     pub bridge: Option<BridgeLoss>,

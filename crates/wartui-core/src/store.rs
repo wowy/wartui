@@ -38,7 +38,8 @@
 //! while the P4's run on, and its central columns are null whenever no central is connected. A
 //! capture over USB keeps it too, since a Bluetooth host waiting behind USB shows only there. The
 //! link the host used is a `capture` column, written once at [`Store::create`]: a run picks its
-//! link before it opens it, and keeps it.
+//! link before it opens it, and keeps it. A capture with no device says so there, `none`, so a
+//! reader does not take its missing bridge rows for a device that never answered.
 //!
 //! A node judged deaf on a channel is a `deaf_pair` row naming the tier that judged it, and what
 //! came of asking it to calibrate again a `calibration` row (`engine/deaf.rs`). A review then tells
@@ -289,7 +290,8 @@ pub struct CaptureInfo {
     pub notes: Option<String>,
     /// Whether it holds test data: made with `--sim` or `--lat`/`--lon`.
     pub simulated: bool,
-    /// The link the host reaches the bridge over, or `None` under `--sim`.
+    /// The link the host reaches the bridge over, [`HostLink::None`] for a capture with no device,
+    /// or `None` under `--sim`.
     pub link: Option<HostLink>,
     /// Whether the run asks a node deaf on a channel to calibrate again, kept as
     /// `capture.recover_deaf`.
@@ -300,7 +302,8 @@ pub struct CaptureInfo {
 /// `false`. Written at creation.
 pub const RECOVER_DEAF: &str = "capture.recover_deaf";
 
-/// The link this capture's host used, or `None` under `--sim`.
+/// The link this capture's host used, [`HostLink::None`] when the capture has no device, or `None`
+/// under `--sim`.
 ///
 /// # Errors
 /// If the query fails.

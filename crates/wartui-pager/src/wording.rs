@@ -37,6 +37,7 @@ use std::path::Path;
 
 use wartui_app::capture::{CaptureRow, Deleted};
 use wartui_app::ops::NotReady;
+use wartui_app::session::MissingSource;
 use wartui_app::settings::form::{Form, Lock, Row};
 use wartui_app::settings::{
     Link, PagerKeepRadius, PagerMapRefresh, PagerSavedStreets, PagerScreen, PagerWifiMode,
@@ -195,7 +196,8 @@ pub fn die_temp(celsius: Option<i16>) -> String {
     celsius.map_or_else(|| NONE.to_owned(), |c| format!("{c} °C"))
 }
 
-/// The host link, `usb` or `bluetooth`, and what the device says of it while the link is up.
+/// The host link, `usb` or `bluetooth`, and what the device says of it while the link is up, or
+/// `no device`.
 #[must_use]
 pub fn host(host: HostShown) -> String {
     match host {
@@ -203,14 +205,18 @@ pub fn host(host: HostShown) -> String {
         HostShown::Usb { bluetooth_waits: false } => "usb".to_owned(),
         HostShown::Bluetooth { mtu: None } => "bluetooth".to_owned(),
         HostShown::Bluetooth { mtu: Some(mtu) } => format!("bluetooth, MTU {mtu}"),
+        HostShown::None => "no device".to_owned(),
     }
 }
 
 /// The link, the device's last two octets and whether it is up: `usb 96:C4`, `usb 96:C4 down`,
-/// or `usb, waiting for device`.
+/// or `usb, waiting for device`. `no device` when the capture has none to wait for.
 #[must_use]
 pub fn link(view: &View) -> String {
     let host = host(view.link.host);
+    if view.link.host == HostShown::None {
+        return host;
+    }
     match &view.bridge {
         Some(bridge) if view.link.up => format!("{host} {}", bridge.mac_tail),
         Some(bridge) => format!("{host} {} down", bridge.mac_tail),
@@ -225,6 +231,7 @@ pub fn header_link(view: &View) -> String {
     let host = match view.link.host {
         HostShown::Bluetooth { .. } => "bluetooth".to_owned(),
         usb @ HostShown::Usb { .. } => host(usb),
+        none @ HostShown::None => return host(none),
     };
     match &view.bridge {
         Some(_) if view.link.up => host,
@@ -265,6 +272,7 @@ pub fn scan(scan: &ScanShown) -> String {
 #[must_use]
 pub fn planning(planning: Planning) -> String {
     match planning {
+        Planning::NoDevice => "no nodes".to_owned(),
         Planning::Shares { held, of } => format!("{held} of {of}"),
         Planning::NoneUsable { alive } => format!("{alive} alive, none usable"),
         Planning::WaitingForNodes => "waiting for nodes".to_owned(),
@@ -611,6 +619,15 @@ pub fn capture_stopped(reason: StopReason) -> String {
 #[must_use]
 pub fn no_space(free: u64) -> String {
     format!("not enough space: {} free, a capture needs {} to start", space(free), space(RESERVE))
+}
+
+/// Why a capture with no device does not start: it has nothing to hear `missing` with.
+#[must_use]
+pub const fn no_source(missing: MissingSource) -> &'static str {
+    match missing {
+        MissingSource::WifiOrCell => "no device, and no Wi-Fi or cell source to scan with",
+        MissingSource::Bluetooth => "no device, and no Bluetooth source to scan with",
+    }
 }
 
 /// The notice when the engine takes no command: its queue is full, or it has stopped.

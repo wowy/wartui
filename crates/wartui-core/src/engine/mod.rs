@@ -65,6 +65,11 @@
 //! and the engine holds no record of it. It keeps the bridge's core for the view to name the fault
 //! ([`Snapshot::incompatible`]).
 //!
+//! **A run can have no fleet** ([`HostLink::None`]): a capture from the host's own sources alone.
+//! Every rule here about a bridge waits on one connecting, so none applies, and the start is the
+//! one rule that differs (`scan.rs`). Whatever a command or the start would send a device is
+//! dropped in one place, at the end of [`FleetEngine::handle`], so no rule has to ask.
+//!
 //! **A capture asks for its own end once.** A host sample after a write found the disk full, or
 //! else one with less than [`RESERVE`](crate::space::RESERVE) free, sets
 //! [`ActionBatch::stop`], and the runtime ends the capture as a quit does. A run already ending
@@ -134,7 +139,8 @@ use crate::aid::AidFiles;
 use crate::health::Health;
 use crate::position::PositionChain;
 use crate::record::{
-    BridgeStatusSeen, CaptureSettings, HostStatus, Record, SourceId, SourceKind, SourceSeen,
+    BridgeStatusSeen, CaptureSettings, HostLink, HostStatus, Record, SourceId, SourceKind,
+    SourceSeen,
 };
 use crate::space::RESERVE;
 use crate::ubx;
@@ -195,7 +201,7 @@ pub struct FleetEngine {
     recorded_shares: BTreeMap<Slot, Share>,
     /// Where this run stands on starting the scan ([`EngineConfig::auto_start`]).
     startup: Startup,
-    /// The scan this run wants, with Bluetooth when `true`: set by every start the engine sends,
+    /// The scan this run wants, with Bluetooth when `true`: set by every start the engine makes,
     /// and cleared by [`Command::StopScan`]. `None` for an engine that starts nothing, or a fleet
     /// the operator stopped. A P4 reporting stopped while it is `Some` is started again.
     wanted: Option<bool>,
@@ -401,6 +407,10 @@ impl FleetEngine {
                 tracing::debug!(?cmd, "dropped a command toward a device this host cannot read");
             }
         }
+        if self.has_no_fleet() {
+            batch.urgent.clear();
+            batch.bulk.clear();
+        }
         batch
     }
 
@@ -490,6 +500,7 @@ impl FleetEngine {
     fn on_tick(&mut self, now: Now, batch: &mut ActionBatch) {
         self.track.note(&self.config.position.resolve(now.unix_ms), now.mono);
         self.note_departures(now);
+        self.start_without_fleet(batch);
         self.check_fix_wait(now, batch);
         let due = self
             .last_status_poll
@@ -807,6 +818,12 @@ impl FleetEngine {
     #[must_use]
     pub const fn drives_capture(&self) -> bool {
         self.config.auto_start
+    }
+
+    /// Whether this run has no device, and so no fleet: a capture from the host's own sources alone
+    /// ([`EngineConfig::link`]).
+    pub(super) fn has_no_fleet(&self) -> bool {
+        self.config.auto_start && self.config.link == Some(HostLink::None)
     }
 
     /// Running totals, for tests and for the CLI's non-interactive modes.
