@@ -324,6 +324,6 @@ private fun bars(chart: List<CoreChannelBar>): List<ChannelBar> {
     val most = chart.maxOfOrNull { it.sightings } ?: 0UL
     return chart.map { bar ->
         val height = if (most == 0UL) 0f else (bar.sightings.toDouble() / most.toDouble()).toFloat()
-        ChannelBar(bar.channel.toString(), height)
+        ChannelBar(bar.channel.toString(), height, startsBand = bar.startsBand, guide = bar.guide)
     }
 }

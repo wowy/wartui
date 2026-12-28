@@ -37,11 +37,11 @@ import racing.deadbear.wartui.core.WifiBandTotals
 import racing.deadbear.wartui.ui.StatusLine
 import racing.deadbear.wartui.ui.kit.BigCount
 import racing.deadbear.wartui.ui.kit.BlockButton
-import racing.deadbear.wartui.ui.kit.ChannelBar
 import racing.deadbear.wartui.ui.kit.ChannelBars
 import racing.deadbear.wartui.ui.kit.ConfirmSheet
 import racing.deadbear.wartui.ui.kit.ConfirmSheetContent
 import racing.deadbear.wartui.ui.kit.PreviewFrame
+import racing.deadbear.wartui.ui.kit.SampleBars
 import racing.deadbear.wartui.ui.kit.StatusLine
 import racing.deadbear.wartui.ui.theme.WartuiTheme
 import racing.deadbear.wartui.ui.toKit
@@ -439,9 +439,7 @@ private val SampleScanning =
         uniqueWifi = 1204UL,
         uniqueBluetooth = 312UL,
         uniqueCells = null,
-        bars =
-            listOf(1 to 0.9f, 6 to 1f, 11 to 0.7f, 36 to 0.3f, 40 to 0.2f, 44 to 0.1f, 149 to 0.4f, 157 to 0.05f)
-                .map { (channel, height) -> ChannelBar(channel.toString(), height) },
+        bars = SampleBars,
         nodesLine = line("13 of 14 ok   N4 stale", CoreTone.WARNING),
         sources = emptyList(),
         allowBluetooth = false,

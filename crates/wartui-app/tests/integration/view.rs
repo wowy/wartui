@@ -671,11 +671,24 @@ fn view_charts_every_channel_of_all_but_14_when_bridge_has_reported_no_pool() {
     // Every bar after 13 is a 5 GHz channel, in table order.
     assert_eq!(&channels[12..14], &[13, 36]);
     assert_eq!(channels.last(), Some(&177));
-    assert_eq!(bars[0], ChannelBar { channel: 1, sightings: 280, starts_band: true });
-    assert_eq!(bars[40], ChannelBar { channel: 177, sightings: 5, starts_band: false });
+    assert_eq!(bars[0], ChannelBar { channel: 1, sightings: 280, starts_band: true, guide: false });
+    assert_eq!(
+        bars[40],
+        ChannelBar { channel: 177, sightings: 5, starts_band: false, guide: false }
+    );
     let starts: Vec<u8> =
         bars.iter().filter(|bar| bar.starts_band).map(|bar| bar.channel).collect();
     assert_eq!(starts, [1, 36, 100, 149]);
+}
+
+#[test]
+fn view_marks_guide_channels_when_pool_holds_them() {
+    let guides = |pool| -> Vec<u8> {
+        charted(Some(pool)).iter().filter(|bar| bar.guide).map(|bar| bar.channel).collect()
+    };
+    assert_eq!(guides(ChannelPool::All), [6, 11, 52, 116, 132, 165]);
+    assert_eq!(guides(ChannelPool::Us), [6, 11, 52, 116, 132, 165]);
+    assert_eq!(guides(ChannelPool::Eu), [6, 11, 52, 116, 132], "165 is not in the pool");
 }
 
 #[test]
