@@ -1356,9 +1356,9 @@ with it off to show that. #902 proposes judging a node only while the device mov
 
 `[pager] wifi = "prefer-6ghz"` holds `wlan1mon` to 6 GHz, as 6 GHz only did in the bench of
 2026-12-17, and takes every band `pineapd` hears. This bench asked whether `wlan0mon`, the MT7628,
-adds 2.4 GHz to such a capture. It ran at a desk with a build of this branch from
-`/tmp`, WiFi captures with no device, and a GPS receiver on USB-A. The Pager was connected to a
-2.4 GHz network throughout, on `wlan0cli`, which shares the MT7628 with `wlan0mon`.
+adds 2.4 GHz to such a capture. It ran at a desk with a build of this branch from `/tmp`, WiFi
+captures with no device, and a GPS receiver on USB-A. The Pager was a client of a 2.4 GHz network
+during both captures, on `wlan0cli`, which shares the MT7628 with `wlan0mon`.
 
 | | Ended by Stop, then Exit | Ended by `SIGKILL` |
 | --- | --- | --- |
@@ -1381,8 +1381,25 @@ adds 2.4 GHz to such a capture. It ran at a desk with a build of this branch fro
 - **Both exits left the Pager as before**: `pineapd`'s command line, its interfaces, `blue5` and
   btusb. Only the `pineapgps` `0` then `1` pair stayed in `uci changes`, as after any capture.
 
+### What holds `wlan0mon` to one channel
+
+`wlan0cli` being up does, connected or not. Recon was read each second for 40 s in each state, with
+no capture running and `wlan1mon` on `2,5,6`, which refreshes a network about once in 20 s:
+
+| `wlan0cli` | `wlan0mon`'s channel | Most refreshes of one network, by channel |
+| --- | --- | --- |
+| Up, not connected, client mode off in the Pager's settings | None reported | 29 on 2,412 MHz, 4 at most on any other |
+| Down, by `ip link set wlan0cli down` | All 11 seen in 40 samples | 7 on 2,412, 18 on 2,437, 18 on 2,457, 13 on 2,462 |
+
+- **`pineapd` says so in the system log.** With the interface up, `wlan0mon could not set channel`,
+  `Object busy`, and `channel hopping is unavailable until it is removed`. It logged `channel hopping
+  re-enabled` in the same second the interface went down.
+- **Client mode off in the Pager's settings did not free the radio.** The Pager disconnected and
+  `pineapd` hopped again, but within 6 s the interface was back, not connected.
+  `wireless.wlan0cli.disabled` still read `0`.
+- **Taking the interface down saves nothing.** `pineapd` needs no restart to hop again.
+
 ### What this does not settle
 
-- **`wlan0mon` with the Pager on no network.** Nothing then holds the radio to a channel, so it
-  should hop 2.4 GHz, but no capture was run that way.
+- **A capture with `wlan0mon` hopping.** The hop was measured with no capture running.
 - **A drive**, and a capture beside a device's nodes.
