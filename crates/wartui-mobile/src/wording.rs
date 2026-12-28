@@ -443,13 +443,20 @@ const SOURCE_REFUSED: &str = "not allowed";
 /// A source on a host with no such radio.
 const SOURCE_NO_RADIO: &str = "no radio";
 
+/// A source that records, and hears no 6 GHz.
+const SOURCE_SIX_GHZ_OFF: &str = "6 GHz off";
+
 /// A source beside the nodes: its name, then its sightings while it records, in `Ok`, or why it
 /// does not, in `Warning`, or `off`, in `Hint`, when it is not turned on. `phone Wi-Fi 1,204`,
-/// `phone Bluetooth not allowed`.
+/// `phone Bluetooth not allowed`. One with its 6 GHz off says both, in `Warning`:
+/// `Pager Wi-Fi 1,204, 6 GHz off`.
 #[must_use]
 pub fn source_line(source: &SourceRow) -> TextLine {
     let (state, tone) = match source.state {
         SourceState::Running => (thousands(source.recorded), Tone::Ok),
+        SourceState::SixGhzOff => {
+            (format!("{}, {SOURCE_SIX_GHZ_OFF}", thousands(source.recorded)), Tone::Warning)
+        }
         SourceState::Waiting => ("waiting".to_owned(), Tone::Warning),
         SourceState::Silent => ("not answering".to_owned(), Tone::Warning),
         SourceState::RadioOff => {
@@ -463,8 +470,8 @@ pub fn source_line(source: &SourceRow) -> TextLine {
 }
 
 /// What a source beside the nodes recorded in a capture that has stopped, for a line that names it
-/// already: `1,204 sightings`. One the capture ended with kept from scanning says why, in
-/// `Warning`: `0 sightings, not allowed`.
+/// already: `1,204 sightings`. One the capture ended with kept from scanning, or with its 6 GHz
+/// off, says so, in `Warning`: `0 sightings, not allowed`.
 #[must_use]
 pub fn source_total(source: &SourceRow) -> TextLine {
     let plural = if source.recorded == 1 { "" } else { "s" };
@@ -473,6 +480,7 @@ pub fn source_total(source: &SourceRow) -> TextLine {
         SourceState::RadioOff => source_switched_off(source.radio),
         SourceState::Refused => SOURCE_REFUSED,
         SourceState::Absent => SOURCE_NO_RADIO,
+        SourceState::SixGhzOff => SOURCE_SIX_GHZ_OFF,
         SourceState::Running | SourceState::Waiting | SourceState::Silent | SourceState::Off => {
             return TextLine::new(count, Tone::Text);
         }
@@ -1462,9 +1470,10 @@ mod tests {
     ];
 
     /// Every state a source reports.
-    const EVERY_SOURCE_STATE: [SourceState; 7] = [
+    const EVERY_SOURCE_STATE: [SourceState; 8] = [
         SourceState::Off,
         SourceState::Running,
+        SourceState::SixGhzOff,
         SourceState::Waiting,
         SourceState::RadioOff,
         SourceState::Refused,
@@ -1491,6 +1500,10 @@ mod tests {
         assert_eq!(
             line(SourceRadio::Wifi, SourceState::Running),
             TextLine::new("phone Wi-Fi 1,204", Tone::Ok)
+        );
+        assert_eq!(
+            source_line(&source(SourceKind::Pager, SourceRadio::Wifi, SourceState::SixGhzOff)),
+            TextLine::new("Pager Wi-Fi 1,204, 6 GHz off", Tone::Warning)
         );
         assert_eq!(
             line(SourceRadio::Bluetooth, SourceState::Refused),
@@ -1544,6 +1557,8 @@ mod tests {
         // One refused partway keeps what it recorded.
         let partway = TextLine::new("1,204 sightings, not allowed", Tone::Warning);
         assert_eq!(total(SourceState::Refused, 1_204), partway);
+        let six_ghz_off = TextLine::new("1,204 sightings, 6 GHz off", Tone::Warning);
+        assert_eq!(total(SourceState::SixGhzOff, 1_204), six_ghz_off);
     }
 
     /// A stack's words, which no line the phone shows may hold.

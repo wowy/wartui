@@ -58,8 +58,10 @@ cargo-about 0.9.3 (`cargo install --locked --features cli cargo-about@0.9.3`).
 - **Prefer 6 GHz narrows one interface, and the helper does it.** Only the enabled, hopping
   interface whose radio lists 6 GHz has its `bands` set to `6`, in the same `pineapd` restart as the
   GPS. `wlan0mon` keeps its bands, and its 2.4 GHz is recorded. The Wi-Fi source takes every band in
-  both modes. It only reads, `pineapd`'s recon with `GET` requests on the daemon's socket, so in all
-  channels the Pager is unchanged.
+  both modes. It only reads, `pineapd`'s recon with `GET` requests on the daemon's socket and each
+  radio's channels with `iw`, so in all channels the Pager is unchanged. `iw` is what tells
+  `wlan0mon`, whose `bands` lists `6` on a radio without it, from a radio that hears 6 GHz, for the
+  `6 GHz off` an operator sees in either mode.
   → `crates/wartui-pager/src/pineapd.rs`, `survey`; `src/source.rs` `//!`
 - **The Bluetooth source borrows nothing of its own, and is off by default.** Over USB and with no
   device it only sends `GET`s to the daemon that serves `blue5`'s results, and never touches

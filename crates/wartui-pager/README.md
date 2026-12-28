@@ -151,9 +151,10 @@ above 30%, yellow down to 10%, red below. The capture menu shows the link, the s
 the sightings beside its items. Under them, a row for each of the Pager's own radios scanning beside
 the nodes, such as `Pager Wi-Fi 1,204` or `Pager Bluetooth 86`: its sightings in green while it
 records, or in yellow why it does not (`waiting`, `not answering`, `radio off`, `not allowed`, `no
-radio`), and `off` in gray when it is not turned on. Those rows take the place of the node cells in
-a capture [with no device](#with-no-device). A radio's sightings count in the unique counts and
-matching band estimate too. With only the nodes scanning there is no such row.
+radio`), and `off` in gray when it is not turned on. `Pager Wi-Fi 1,204, 6 GHz off`, in yellow,
+still records, but hears no 6 GHz ([§ "Pager Wi-Fi"](#pager-wi-fi)). Those rows take the place of the
+node cells in a capture [with no device](#with-no-device). A radio's sightings count in the unique
+counts and matching band estimate too. With only the nodes scanning there is no such row.
 
 A capture started in WiFi shows no Bluetooth count or sightings on any screen. One started in
 WiFi + BT shows 0 until it hears some.
@@ -183,7 +184,7 @@ this order:
 - the rows written, and the rows dropped, in yellow when there are any;
 - the time it ran, as `time 0:42:17`, and its sightings;
 - a line for each of the Pager's own radios it used, such as `Pager Wi-Fi 1,204 sightings`, in yellow
-  with why when it ended `not allowed`, `radio off` or `no radio`;
+  with why when it ended `not allowed`, `radio off`, `no radio` or `6 GHz off`;
 - the file's name.
 
 When the warnings need the room, those lines go first, from the last, then the big counts move up
@@ -655,11 +656,19 @@ let the radio hop all of 2.4 GHz, take it down over SSH, by USB, since this drop
 ip link set wlan0cli down
 ```
 
-Nothing is saved: a reboot, or the Pager reloading its Wi-Fi settings, can bring it back.
+Nothing is saved: a reboot brings the interface back, and the Pager reloading its Wi-Fi settings can.
 `logread | grep INTERFACE` ends with `channel hopping re-enabled` when `wlan0mon` hops.
 
-An interface that is disabled, does not hop or does not list `6` is left as it is. When that leaves
-nothing to hear 6 GHz, the capture carries on with the radios that are on.
+An interface that is disabled, does not hop or does not list `6` is left as it is.
+
+**`Pager Wi-Fi 1,204, 6 GHz off` means that no radio that is on hears 6 GHz**, in either mode:
+`wlan1mon` is disabled, is gone, or has no 6 GHz among its bands. 6 GHz is the main thing the
+Pager's Wi-Fi adds, since the nodes hear only 2.4 and 5 GHz. The capture carries on with the radios
+that are on, and its count still rises. Turn `wlan1mon` on, with 6 GHz among its bands, in the
+Pager's own settings. The capture looks again every 10 s, and the line then clears.
+
+`prefer 6 GHz` holds the radio to 6 GHz only from a capture's start. After you turn the radio on
+during one, a 6 GHz channel comes round every 20 s until the next capture, as in `all channels`.
 
 The capture menu's `Pager Wi-Fi` line says `radio off` when every interface `pineapd` runs is
 disabled or its daemon does not answer, and `no radio` when none of them is on a radio.
@@ -892,7 +901,8 @@ Pager until it reboots.
 | red, slow blink | the link is down |
 
 With no device, it is green while every one of the Pager's radios the capture uses is recording, and
-yellow while one is not, as during the wait for a GPS fix. It is never red.
+yellow while one is not, as during the wait for a GPS fix, or while one says `6 GHz off`. It is
+never red.
 
 The Pager vibrates once when the link drops. At each capture's end and at exit it sends
 `LED FINISH`, except on a stop signal: the payload hands the LED back itself, since the `LED`

@@ -17,6 +17,7 @@
 //! | `no device` | the capture runs on the Pager's own radios alone |
 //! | `not answering` | a source on the Pager has said nothing for a while |
 //! | `not allowed` | the Pager refused a source its radio |
+//! | `6 GHz off` | a source on the Pager records, and nothing it reads hears 6 GHz |
 //!
 //! **ASCII and `°` only.** The atlas holds nothing else (`crate::fonts`), and pagerctl skips any
 //! other character silently, so `…` would vanish and `→` leave a gap. These words write `...`,
@@ -321,14 +322,20 @@ const SOURCE_RADIO_OFF: &str = "radio off";
 const SOURCE_REFUSED: &str = "not allowed";
 /// A source on a host with no such radio.
 const SOURCE_NO_RADIO: &str = "no radio";
+/// A source that records, and hears no 6 GHz.
+const SOURCE_SIX_GHZ_OFF: &str = "6 GHz off";
 
 /// A source on the Pager: its name, then its sightings while it runs, else why it has none:
-/// `Pager Wi-Fi 1,204`, `Pager Bluetooth not allowed`.
+/// `Pager Wi-Fi 1,204`, `Pager Bluetooth not allowed`. One with its 6 GHz off says both:
+/// `Pager Wi-Fi 1,204, 6 GHz off`.
 #[must_use]
 pub fn source_line(source: &SourceRow) -> String {
     let name = source_name(source.kind, source.radio);
     let state = match source.state {
         SourceState::Running => thousands(source.recorded),
+        SourceState::SixGhzOff => {
+            format!("{}, {SOURCE_SIX_GHZ_OFF}", thousands(source.recorded))
+        }
         SourceState::Waiting => "waiting".to_owned(),
         SourceState::Silent => "not answering".to_owned(),
         SourceState::RadioOff => SOURCE_RADIO_OFF.to_owned(),
@@ -340,8 +347,8 @@ pub fn source_line(source: &SourceRow) -> String {
 }
 
 /// What a source beside the nodes recorded in a capture that has stopped, and whether the capture
-/// ended with it kept from scanning, which the line then says: `Pager Wi-Fi 1,204 sightings`,
-/// `Pager Wi-Fi 0 sightings, not allowed`.
+/// ended with it kept from scanning, or with its 6 GHz off, which the line then says:
+/// `Pager Wi-Fi 1,204 sightings`, `Pager Wi-Fi 0 sightings, not allowed`.
 #[must_use]
 pub fn source_total(source: &SourceRow) -> (String, bool) {
     let plural = if source.recorded == 1 { "" } else { "s" };
@@ -351,6 +358,7 @@ pub fn source_total(source: &SourceRow) -> (String, bool) {
         SourceState::RadioOff => SOURCE_RADIO_OFF,
         SourceState::Refused => SOURCE_REFUSED,
         SourceState::Absent => SOURCE_NO_RADIO,
+        SourceState::SixGhzOff => SOURCE_SIX_GHZ_OFF,
         SourceState::Running | SourceState::Waiting | SourceState::Silent | SourceState::Off => {
             return (count, false);
         }

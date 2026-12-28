@@ -1,6 +1,6 @@
 //! The Pager's Wi-Fi source: recon read into sightings, `pineapd`'s bits read as the node's tokens,
-//! the request against a local socket, and the rules against a fake daemon and a sysfs in a temp
-//! directory, stepped on a clock the test invents.
+//! the request against a local socket, and the rules against a fake daemon, a fake `iw` and a
+//! sysfs in a temp directory, stepped on a clock the test invents.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use wartui_app::settings::PagerWifiMode;
 use wartui_core::source::{Sighting, SightingFeed, SourceState};
+use wartui_pager::shell::{Shell, System};
 use wartui_pager::source::recon::{Page, Recon};
 use wartui_pager::source::security::security;
 use wartui_pager::source::window::{FORGET_AFTER_S, MAX_PAGES};
@@ -673,6 +674,64 @@ impl Daemon for FakeDaemon {
     }
 }
 
+/// What the fake `iw` lists, and what it was asked.
+#[derive(Default)]
+struct Listed {
+    /// Running out of time.
+    slow: bool,
+    /// Each phy's channels.
+    phys: HashMap<&'static str, &'static str>,
+    asked: Vec<String>,
+}
+
+/// The fake `iw`, shared with the test.
+#[derive(Clone, Default)]
+struct Iw(Rc<RefCell<Listed>>);
+
+impl Iw {
+    /// The Pager's radios as `iw` lists them: the MT7628 with no 6 GHz, the MT7921U with it.
+    fn of_the_pager() -> Self {
+        let phy0 = "Band 1:\n\t* 2412 MHz [1] \n\t  Maximum TX power: 20.0 dBm\n";
+        let phy1 = "Band 2:\n\t* 5180 MHz [36] \n\
+                    Band 4:\n\t* 5955 MHz [1] \n\t  Maximum TX power: 12.0 dBm\n\t  No IR\n";
+        let phys = HashMap::from([("phy0", phy0), ("phy1", phy1)]);
+        Self(Rc::new(RefCell::new(Listed { phys, ..Listed::default() })))
+    }
+
+    fn slow(&self, slow: bool) {
+        self.0.borrow_mut().slow = slow;
+    }
+
+    /// The phys asked about, in order.
+    fn asked(&self) -> Vec<String> {
+        self.0.borrow().asked.clone()
+    }
+}
+
+impl Shell for Iw {
+    fn output(&mut self, argv: &[&str]) -> io::Result<Option<String>> {
+        let ["iw", "phy", phy, "channels"] = argv else { panic!("{argv:?}") };
+        let mut listed = self.0.borrow_mut();
+        listed.asked.push((*phy).to_owned());
+        if listed.slow {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        Ok(listed.phys.get(phy).map(|&text| text.to_owned()))
+    }
+
+    fn restart(&mut self, _: &[&str], _: bool) -> io::Result<()> {
+        panic!("the source restarts nothing")
+    }
+
+    fn exists(&mut self, _: &str) -> bool {
+        false
+    }
+
+    fn write(&mut self, _: &str, _: &str) -> io::Result<()> {
+        panic!("the source writes nothing")
+    }
+}
+
 /// A sysfs with `wlan0mon` and `wlan1mon` each on a radio.
 fn sysfs() -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("a temp dir");
@@ -697,9 +756,10 @@ fn interfaces(bands_1: &str, disabled_1: bool) -> Value {
 struct Bench {
     feed: SightingFeed,
     daemon: FakeDaemon,
-    poller: Poller<FakeDaemon>,
+    iw: Iw,
+    poller: Poller<FakeDaemon, Iw>,
     now: Instant,
-    _sysfs: tempfile::TempDir,
+    sysfs: tempfile::TempDir,
 }
 
 impl Bench {
@@ -710,8 +770,9 @@ impl Bench {
         daemon.answer(&recon_path(0), page_json(0, 1, T, vec![]));
         let feed = SightingFeed::new(PagerWifi::info(Bands::All));
         feed.set_scanning(true);
-        let poller = Poller::new(feed.clone(), daemon.clone(), sysfs.path());
-        Self { feed, daemon, poller, now: Instant::now(), _sysfs: sysfs }
+        let iw = Iw::of_the_pager();
+        let poller = Poller::new(feed.clone(), daemon.clone(), iw.clone(), sysfs.path());
+        Self { feed, daemon, iw, poller, now: Instant::now(), sysfs }
     }
 
     /// One step, `after` the last, the wall clock half a second past the daemon's `T`.
@@ -804,7 +865,7 @@ fn pager_wifi_stops_its_thread_when_dropped() {
             Err(io::ErrorKind::ConnectionRefused.into())
         }
     }
-    let source = PagerWifi::spawn(feed.clone(), Silent);
+    let source = PagerWifi::spawn(feed.clone(), Silent, System::default());
     let began = Instant::now();
     while feed.drain().reports == 0 {
         assert!(began.elapsed() < Duration::from_secs(5), "a first report");
@@ -933,19 +994,78 @@ fn pager_wifi_pushes_2_4_and_6_ghz_when_the_6_ghz_radio_is_narrowed() {
     assert_eq!(heard(&bench.feed.drain().sightings), expected);
 }
 
+/// What `pineapd` lists when nothing it runs hops 6 GHz, each with why: `wlan0mon` lists `6` on a
+/// radio that has none.
+fn without_6_ghz() -> [(&'static str, Value); 3] {
+    let alone = json!([{"device": "wlan0mon", "disable": false, "bands": "2,5,6"}]);
+    [
+        ("wlan1mon disabled", interfaces("2,5,6", true)),
+        ("its bands without 6", interfaces("2,5", false)),
+        ("no such interface", alone),
+    ]
+}
+
 #[test]
-fn pager_wifi_keeps_running_and_pushes_2_4_ghz_when_nothing_hops_6_ghz() {
-    // `wlan1mon` turned off, or its bands without `6`: `wlan0mon` hops on its own radio.
-    for (bands, disabled) in [("2,5,6", true), ("2,5", false)] {
+fn pager_wifi_reports_6_ghz_off_and_pushes_2_4_ghz_when_nothing_hops_6_ghz() {
+    for (why, listed) in without_6_ghz() {
         let mut bench = Bench::new();
-        bench.daemon.answer(INTERFACES, interfaces(bands, disabled));
+        bench.daemon.answer(INTERFACES, listed);
         let devices = vec![device(AP1, T, vec![beacon("net2", 2437, T)])];
         bench.daemon.answer(&recon_path(0), page_json(0, 1, T, devices));
-        assert_eq!(bench.step(Duration::ZERO), SourceState::Running, "{bands} {disabled}");
+        assert_eq!(bench.step(Duration::ZERO), SourceState::SixGhzOff, "{why}");
         let drained = bench.feed.drain();
-        assert_eq!(drained.state, SourceState::Running);
-        assert_eq!(heard(&drained.sightings), [(AP1_MAC, b"net2".to_vec(), 2437)]);
+        assert_eq!(drained.state, SourceState::SixGhzOff, "{why}");
+        assert_eq!(heard(&drained.sightings), [(AP1_MAC, b"net2".to_vec(), 2437)], "{why}");
     }
+}
+
+#[test]
+fn pager_wifi_reports_6_ghz_off_when_the_6_ghz_radio_is_gone() {
+    // Still in `pineapd`'s list, and on no radio.
+    let mut bench = Bench::new();
+    std::fs::remove_dir_all(bench.sysfs.path().join("class/net/wlan1mon")).expect("unplugged");
+    assert_eq!(bench.step(Duration::ZERO), SourceState::SixGhzOff);
+}
+
+#[test]
+fn pager_wifi_runs_again_when_the_6_ghz_radio_is_turned_on() {
+    for (why, listed) in without_6_ghz() {
+        let mut bench = Bench::new();
+        bench.daemon.answer(INTERFACES, listed.clone());
+        assert_eq!(bench.step(Duration::ZERO), SourceState::SixGhzOff, "{why}");
+        bench.daemon.answer(INTERFACES, interfaces("2,5,6", false));
+        assert_eq!(bench.step(Duration::from_secs(1)), SourceState::SixGhzOff, "{why}: not due");
+        assert_eq!(bench.step(CHECK_EVERY), SourceState::Running, "{why}");
+        // Turned off mid-capture, it is said too.
+        bench.daemon.answer(INTERFACES, listed);
+        assert_eq!(bench.step(CHECK_EVERY), SourceState::SixGhzOff, "{why}");
+        assert_eq!(bench.iw.asked(), ["phy0", "phy1"], "{why}: each radio asked about once");
+    }
+}
+
+#[test]
+fn pager_wifi_runs_and_asks_iw_again_when_iw_did_not_answer() {
+    let mut bench = Bench::new();
+    bench.daemon.answer(INTERFACES, interfaces("2,5,6", true));
+    bench.iw.slow(true);
+    assert_eq!(bench.step(Duration::ZERO), SourceState::Running, "unknown is not off");
+    bench.iw.slow(false);
+    assert_eq!(bench.step(CHECK_EVERY), SourceState::SixGhzOff);
+    assert_eq!(bench.iw.asked(), ["phy0", "phy0"]);
+    // A radio `iw` lists nothing for is unknown too.
+    let mut bench = Bench::new();
+    bench.iw.0.borrow_mut().phys.clear();
+    assert_eq!(bench.step(Duration::ZERO), SourceState::Running);
+}
+
+#[test]
+fn pager_wifi_reports_radio_off_when_polls_fail_with_6_ghz_off() {
+    let mut bench = Bench::new();
+    bench.daemon.answer(INTERFACES, interfaces("2,5,6", true));
+    assert_eq!(bench.step(Duration::ZERO), SourceState::SixGhzOff);
+    bench.daemon.down(true);
+    let states: Vec<_> = (0..3).map(|_| bench.step(Duration::from_secs(1))).collect();
+    assert_eq!(states, [SourceState::SixGhzOff, SourceState::SixGhzOff, SourceState::RadioOff]);
 }
 
 #[test]

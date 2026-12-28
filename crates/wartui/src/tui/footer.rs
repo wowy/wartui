@@ -107,12 +107,13 @@ pub(super) fn source_text(source: &SourceRow) -> String {
     format!("{name} {state}")
 }
 
-/// A source's color: green while it runs, yellow while it should and does not, and the footer's
-/// own for one turned off.
+/// A source's color: green while it runs, yellow while it should and does not or has its 6 GHz
+/// off, and the footer's own for one turned off.
 const fn source_color(state: SourceState) -> Option<Color> {
     match state {
         SourceState::Running => Some(Color::Green),
-        SourceState::Waiting
+        SourceState::SixGhzOff
+        | SourceState::Waiting
         | SourceState::Silent
         | SourceState::RadioOff
         | SourceState::Refused
@@ -1395,6 +1396,15 @@ mod tests {
         snapshot.sources[1].state = SourceState::RadioOff;
         let row = source_row(&rendered(&snapshot)).expect("the source line");
         assert_eq!(row, "  phone Wi-Fi 1,204 · phone Bluetooth radio off");
+    }
+
+    #[test]
+    fn footer_counts_source_and_says_6_ghz_off_in_yellow_when_its_6_ghz_is_off() {
+        let mut snapshot = with_sources();
+        snapshot.sources[0].state = SourceState::SixGhzOff;
+        let row = source_row(&rendered(&snapshot)).expect("the source line");
+        assert_eq!(row, "  phone Wi-Fi 1,204, 6 GHz off · phone Bluetooth not allowed");
+        assert_eq!(source_color(SourceState::SixGhzOff), Some(Color::Yellow));
     }
 
     #[test]

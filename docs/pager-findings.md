@@ -1397,7 +1397,9 @@ no capture running and `wlan1mon` on `2,5,6`, which refreshes a network about on
 - **Client mode off in the Pager's settings did not free the radio.** The Pager disconnected and
   `pineapd` hopped again, but within 6 s the interface was back, not connected.
   `wireless.wlan0cli.disabled` still read `0`.
-- **Taking the interface down saves nothing.** `pineapd` needs no restart to hop again.
+- **Taking the interface down saves nothing.** `pineapd` needs no restart to hop again. A reboot
+  brought the interface back, client mode still off, and `pineapd` logged the same refusal a second
+  after it set `wlan0mon`'s channels.
 
 ### What this does not settle
 

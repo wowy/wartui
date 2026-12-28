@@ -635,6 +635,21 @@ fn screen_shows_source_rows_under_sightings_when_menu_is_up_and_capture_has_sour
 }
 
 #[test]
+fn screen_shows_6_ghz_off_whole_beside_a_six_digit_count_when_the_radio_is_off() {
+    let line = ("Pager Wi-Fi 123,456, 6 GHz off", palette::WARNING);
+    let mut beside = view(&with_sources());
+    let mut alone = common::no_device(&common::without_device(SourceState::SixGhzOff, None));
+    for view in [&mut beside, &mut alone] {
+        (view.sources[0].state, view.sources[0].recorded) = (SourceState::SixGhzOff, 123_456);
+        let frame = drawn(Screen::Menu { cursor: 0 }, view);
+        assert!(colored(&frame).contains(&line), "{:?}", texts(&frame));
+    }
+    // In place of the node cells too.
+    let frame = drawn(Screen::Fleet { selected: 0 }, &alone);
+    assert!(colored(&frame).contains(&line), "{:?}", texts(&frame));
+}
+
+#[test]
 fn screen_shows_no_source_rows_when_menu_is_up_and_only_nodes_scan() {
     let frame = drawn(Screen::Menu { cursor: 0 }, &view(&fleet_of(14, NodeBoard::Carrier14)));
     let shown = joined(&frame);
@@ -1610,6 +1625,7 @@ fn screen_shows_source_totals_when_summary_capture_had_sources() {
         (SourceState::Refused, 0, "Pager Wi-Fi 0 sightings, not allowed", palette::WARNING),
         (SourceState::RadioOff, 7, "Pager Wi-Fi 7 sightings, radio off", palette::WARNING),
         (SourceState::Absent, 0, "Pager Wi-Fi 0 sightings, no radio", palette::WARNING),
+        (SourceState::SixGhzOff, 1_204, "Pager Wi-Fi 1,204 sightings, 6 GHz off", palette::WARNING),
     ] {
         let mut summary = stopped(false);
         let wifi = view(&with_sources()).sources[0];

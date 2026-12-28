@@ -87,6 +87,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let sources_longest = view(&with_sources());
     let mut sources = sources_longest.clone();
     sources.sources[0].recorded = 12_345;
+    // The radio that hears 6 GHz off, at a six-digit count.
+    let mut six_ghz_off = sources.clone();
+    (six_ghz_off.sources[0].state, six_ghz_off.sources[0].recorded) =
+        (SourceState::SixGhzOff, 123_456);
     let sky = view(&with_sky(30));
     // Over Bluetooth, with the device's receiver and with one on the USB-A port.
     let device_gps = over_bluetooth(&with_sky(30));
@@ -207,12 +211,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ..Summary::default()
     };
     let at_summary = |summary| UiState::at(Screen::Summary(summary));
-    // With the Pager's Wi-Fi beside the nodes, recording, then not allowed.
+    // With the Pager's Wi-Fi beside the nodes, recording, then not allowed, then with its 6 GHz
+    // off.
     let mut with_wifi = summed(true);
     let mut refused_wifi = summed(false);
+    let mut six_ghz_off_wifi = summed(true);
     for (summary, state, recorded) in [
         (&mut with_wifi, SourceState::Running, 1_204),
         (&mut refused_wifi, SourceState::Refused, 0),
+        (&mut six_ghz_off_wifi, SourceState::SixGhzOff, 1_204),
     ] {
         let wifi = SourceRow { state, recorded, ..sources.sources[0] };
         summary.stats = summary.stats.take().map(|s| CaptureStats { sources: vec![wifi], ..s });
@@ -472,13 +479,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let stayed = Deleted { captures: 6, exports: 4, failures: vec![(stayed, poison())] };
     delete_failed.say(wording::deleted(&stayed), None);
     // A capture with no device: on both of the Pager's radios, on its Wi-Fi alone, with neither
-    // allowed to scan, and waiting for a fix.
+    // allowed to scan, with its 6 GHz off, and waiting for a fix.
     let running = common::without_device(SourceState::Running, Some(SourceState::Running));
     let alone = common::no_device(&running);
     let alone_wifi = common::no_device(&common::without_device(SourceState::Running, None));
     let alone_off = common::no_device(&common::without_device(
         SourceState::RadioOff,
         Some(SourceState::Refused),
+    ));
+    let alone_six_ghz_off = common::no_device(&common::without_device(
+        SourceState::SixGhzOff,
+        Some(SourceState::Running),
     ));
     let alone_waits = common::no_device(&common::awaiting_fix(running.clone()));
     let alone_settings = |cursor| {
@@ -591,6 +602,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Some(&alone_wifi),
         ),
         ("no-device-fleet-refused", UiState::at(Screen::Fleet { selected: 0 }), Some(&alone_off)),
+        (
+            "no-device-fleet-6ghz-off",
+            UiState::at(Screen::Fleet { selected: 0 }),
+            Some(&alone_six_ghz_off),
+        ),
         ("no-device-fleet-waiting", UiState::at(Screen::Fleet { selected: 0 }), Some(&alone_waits)),
         ("no-device-menu", UiState::at(Screen::Menu { cursor: 0 }), Some(&alone)),
         ("no-device-menu-waiting", UiState::at(Screen::Menu { cursor: 0 }), Some(&alone_waits)),
@@ -610,6 +626,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("menu-unsaved", unsaved_applied, Some(&fleet)),
         ("menu-wifi-only", UiState::at(Screen::Menu { cursor: 0 }), Some(&wifi_fleet)),
         ("menu-sources", UiState::at(Screen::Menu { cursor: 0 }), Some(&sources)),
+        ("menu-sources-6ghz-off", UiState::at(Screen::Menu { cursor: 0 }), Some(&six_ghz_off)),
         ("menu-sources-longest", UiState::at(Screen::Menu { cursor: 0 }), Some(&sources_longest)),
         ("settings", settings(PagerScreen::Normal, 0), Some(&fleet)),
         ("settings-awake-dimmed", settings(PagerScreen::AwakeDimmed, 0), Some(&fleet)),
@@ -647,6 +664,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("summary-source", at_summary(with_wifi), None),
         ("summary-no-device", at_summary(alone_summed), None),
         ("summary-source-refused", at_summary(refused_wifi), None),
+        ("summary-source-6ghz-off", at_summary(six_ghz_off_wifi), None),
         ("summary-space", at_summary(summary_space), None),
         ("summary-left", at_summary(summary_left), None),
         ("summary-longest", at_summary(summary_longest), None),

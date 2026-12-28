@@ -450,6 +450,7 @@ fn wording_never_says_jargon_when_given_any_source_in_any_state() {
     let states = [
         SourceState::Off,
         SourceState::Running,
+        SourceState::SixGhzOff,
         SourceState::Waiting,
         SourceState::RadioOff,
         SourceState::Refused,
@@ -478,6 +479,7 @@ fn wording_never_says_jargon_when_given_any_source_in_any_state() {
     }
     let line = |radio, state| wording::source_line(&row(SourceKind::Pager, radio, state));
     assert_eq!(line(SourceRadio::Wifi, SourceState::Running), "Pager Wi-Fi 1,204");
+    assert_eq!(line(SourceRadio::Wifi, SourceState::SixGhzOff), "Pager Wi-Fi 1,204, 6 GHz off");
     assert_eq!(line(SourceRadio::Bluetooth, SourceState::Refused), "Pager Bluetooth not allowed");
     assert_eq!(line(SourceRadio::Cellular, SourceState::Running), "Pager cell 1,204");
     assert_eq!(line(SourceRadio::Cellular, SourceState::RadioOff), "Pager cell radio off");
@@ -498,6 +500,7 @@ fn wording_never_says_jargon_when_given_any_source_in_any_state() {
         (SourceState::Refused, "not allowed"),
         (SourceState::RadioOff, "radio off"),
         (SourceState::Absent, "no radio"),
+        (SourceState::SixGhzOff, "6 GHz off"),
     ] {
         assert_eq!(total(state, 0), (format!("Pager Wi-Fi 0 sightings, {why}"), true));
     }

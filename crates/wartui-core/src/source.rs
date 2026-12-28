@@ -176,6 +176,8 @@ pub enum SourceState {
     Off,
     /// It is delivering sightings.
     Running,
+    /// It is delivering sightings, and nothing it reads hears 6 GHz, which it is there to add.
+    SixGhzOff,
     /// The platform is holding it back, as Android does a Wi-Fi scan asked for too often.
     Waiting,
     /// The radio, or a service its scan needs, is switched off, or its scan fails to start.

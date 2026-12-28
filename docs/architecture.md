@@ -336,7 +336,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   as `[pager] screen` says, from launch, by waking Hak5's daemon over its socket, its rules pure and
   its backlight behind `Panel`; `source` reads `pineapd`'s recon from the same daemon with `GET`
   requests into a `SightingFeed` while `[pager] wifi` is not off, every band `pineapd` hears in
-  either mode, changing nothing on the Pager, its paging and security mapping pure
+  either mode, asking `iw` whether a radio that is on hears 6 GHz, to say when none does, and
+  changing nothing on the Pager, its paging and security mapping pure
   (`source::recon`, `source::security`) and its rules stepped on a clock the caller
   gives (`Poller`), and while `[pager] bluetooth` is on takes a
   WiFi + BT capture's Bluetooth from the Pager's adapter (`source::bluetooth`): over USB and with no

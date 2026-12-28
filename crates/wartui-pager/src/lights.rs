@@ -8,7 +8,7 @@
 //!
 //! **With no device it is the sources at a glance.** There is no link to be down and no node, so it
 //! never shows red: green while every source of the capture's runs, and yellow while one does not,
-//! as during the wait for a fix.
+//! as during the wait for a fix, or runs with its 6 GHz off.
 //!
 //! **The Pager vibrates once when the link drops**, never on a capture's first view, so a driver
 //! who is not looking at the screen still learns of a dead capture.
