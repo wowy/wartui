@@ -175,7 +175,7 @@ struct Counts {
     panic: u64,
     /// Listen records: what a node's radio received on each channel since its last heartbeat.
     listen: u64,
-    /// Answers to a request to calibrate the receiver again, which a run asks for.
+    /// Answers to a request to calibrate the receiver again, the device's after a boot or a run's.
     recalibrated: u64,
     /// Records in a layout this build does not read, as the engine counts them, which is what a
     /// fleet half-way through a reflash looks like.

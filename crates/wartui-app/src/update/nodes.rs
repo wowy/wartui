@@ -9,8 +9,8 @@
 //! counts a node in by the bus transfers alone, whatever the node runs, so one a version behind is
 //! waited for too. The bridge is asked once a second. Two cases wait out the time the caller gives,
 //! which is long enough for an assigned node, beating every 5 s, to be heard once: a slot whose node
-//! never beats, and a bridge up for less than [`ops::FLEET_BOOT`], which is still powering nodes, so
-//! the slots it names may not be all of them. Slots the caller names are waited for instead, and
+//! never beats, and a bridge up for less than [`ops::FLEET_BOOT`], whose nodes are still starting,
+//! so the slots it names may not be all of them. Slots the caller names are waited for instead, and
 //! nothing else is. A `GetStatus` is all the listen sends: the scan runs on and no node is told
 //! anything, since the operator has agreed to nothing yet.
 //!
@@ -47,13 +47,9 @@
 //! **A stop cancels the sessions, so each node is told before the run ends.** One that comes
 //! before any session starts ends the run with nothing sent ([`CutShort::BeforeStart`]).
 //!
-//! **The nodes are restarted in turn at the end** ([`Progress::Restarting`]). They reboot into the
-//! image together, and nodes that start together can stay deaf on some channels until they
-//! restart, so the bridge switches every node off and powers them one after another. It is asked
-//! once, after the last fleet, and only when two or more nodes rebooted. Every session has ended
-//! by then, so no node loses power while it writes its image. A stop, a closed link, and a bridge
-//! before [`RESTART_SINCE`] leave it out. It changes no outcome: a restart that fails or is left
-//! out is a warning ([`Progress::RestartFailed`], [`Progress::RestartSkipped`]).
+//! **Nothing restarts the nodes afterwards.** They reboot into the image together, which can leave
+//! one deaf to weak frames, and the bridge has each calibrate its receiver again after any boot
+//! (`wartui_proto::calibrate`).
 //!
 //! **A bridge this host cannot read past the frozen core is refused up front**
 //! ([`CutShort::Incompatible`]): a node's update travels in messages outside that core.
@@ -62,25 +58,21 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use wartui_bridge::{BridgeCore, LinkEvent, LinkHandle};
 use wartui_core::ota::{self, Failure, Ids, OtaImage, OtaSession, Outcome};
 use wartui_core::runtime::{FleetError, FleetReport, drive_fleet, now, stop_scan};
 use wartui_proto::bus::{Board, Capabilities, Heartbeat, Slot, UpType, Version};
-use wartui_proto::link::{BridgeToHost, HostToBridge, PowerOutcome};
+use wartui_proto::link::{BridgeToHost, HostToBridge};
 use wartui_proto::mac::Mac;
 use wartui_proto::radio_link::update;
 
 use super::image::{NodeImage, has_node_image};
-use crate::ops::{self, LinkError};
+use crate::ops;
 
 /// How long a run waits for the bridge to report its scan stopped before updating anyway.
 pub const SCAN_STOP_WAIT: Duration = Duration::from_secs(2);
-
-/// The first bridge version that restarts its nodes in turn when asked.
-pub const RESTART_SINCE: Version = Version::new(3, 1, 0);
 
 /// What a listen heard: every node that heartbeated, as its latest heartbeat's prefix says, and
 /// the slot that heartbeat came from.
@@ -116,7 +108,7 @@ const ASK_EVERY: Duration = Duration::from_secs(1);
 
 /// Every node heartbeating, and the slot each was heard in, for up to `within`. It ends sooner once
 /// every slot in `named` has heartbeated or, with none named, every slot the bridge counts a node
-/// in, on a bridge that has powered them all (the module's `//!`).
+/// in, on a bridge up for [`ops::FLEET_BOOT`] (the module's `//!`).
 ///
 /// # Errors
 /// The link closed.
@@ -126,7 +118,7 @@ pub async fn listen(
     named: &[Slot],
 ) -> Result<Heard, LinkClosed> {
     let mut heard = Heard::default();
-    // The slots the bridge's latest `Status` counts a node in, once it has powered every node.
+    // The slots the bridge's latest `Status` counts a node in, once it is up for `FLEET_BOOT`.
     let mut present = None;
     let deadline = tokio::time::Instant::now() + within;
     let mut ask = tokio::time::interval(ASK_EVERY);
@@ -154,7 +146,7 @@ pub async fn listen(
                 let booted = Duration::from_millis(uptime_ms.into()) >= ops::FLEET_BOOT;
                 present = booted.then_some(slots);
             }
-            // The bridge may come back in a new life, still powering its nodes.
+            // The bridge may come back in a new life, its nodes still starting.
             LinkEvent::Disconnected { .. }
             | LinkEvent::Connected(_)
             | LinkEvent::Incompatible { .. } => present = None,
@@ -325,29 +317,6 @@ pub enum Progress {
     Node { node: Mac, progress: ota::Progress },
     /// The fleet ended: each node that has an outcome, with it.
     FleetEnded { outcomes: Vec<(Mac, Outcome)> },
-    /// The bridge was asked to restart the nodes one after another, up to
-    /// [`ops::RESTART_NODES_TIMEOUT`]. [`Self::Restarted`] or [`Self::RestartFailed`] follows,
-    /// unless the run is stopped first.
-    Restarting,
-    /// The nodes were restarted one after another.
-    Restarted,
-    /// The nodes were not seen to restart one after another, so some may be deaf on some channels
-    /// until they restart.
-    RestartFailed(RestartFailure),
-    /// The bridge, on version `bridge`, is older than [`RESTART_SINCE`], so it was not asked, and
-    /// some nodes may be deaf as after [`Self::RestartFailed`].
-    RestartSkipped { bridge: Version },
-}
-
-/// Why the nodes were not seen to restart one after another.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RestartFailure {
-    /// The bridge answered that it did not: never [`PowerOutcome::Done`].
-    Refused(PowerOutcome),
-    /// No answer came within [`ops::RESTART_NODES_TIMEOUT`].
-    NoAnswer,
-    /// The link failed first, with its reason, which is already the operator's text.
-    Link { detail: String },
 }
 
 /// How a run ended.
@@ -428,8 +397,7 @@ impl Ended {
 }
 
 /// Update every node `plan` chooses, until each has an outcome or `stop` resolves, which
-/// cancels every session. Then restart the nodes in turn when two or more rebooted, until the
-/// bridge answers or `stop` resolves. With nothing chosen, or a bridge this host cannot read
+/// cancels every session. With nothing chosen, or a bridge this host cannot read
 /// ([`CutShort::Incompatible`]), it returns at once and sends nothing.
 pub async fn run(
     link: &mut LinkHandle,
@@ -473,12 +441,6 @@ async fn run_from(
     if chosen.is_empty() {
         return Ended::default();
     }
-    // Noted, since a stop that has resolved must not be polled again.
-    let stopped = AtomicBool::new(false);
-    let stop = async {
-        stop.await;
-        stopped.store(true, Ordering::Relaxed);
-    };
     tokio::pin!(stop);
     // Stop the scan first, so the P4 sends the nodes nothing of its own while they update.
     tokio::select! {
@@ -551,60 +513,7 @@ async fn run_from(
             break;
         }
     }
-    let updated = |node: &Mac| chosen.iter().any(|(t, confirm)| t.node == *node && !confirm);
-    let rebooted = outcomes.iter().filter(|(node, outcome)| updated(node) && rebooted(outcome));
-    let closed = Outcome::Failed(Failure::LinkClosed);
-    if rebooted.count() >= 2
-        && !stopped.load(Ordering::Relaxed)
-        && !outcomes.iter().any(|(_, outcome)| *outcome == closed)
-    {
-        restart_in_turn(link, stop, say).await;
-    }
     Ended { outcomes, cut_short }
-}
-
-/// Whether a node sent an image rebooted into it before its session ended in `outcome`.
-const fn rebooted(outcome: &Outcome) -> bool {
-    matches!(
-        outcome,
-        Outcome::Done(_)
-            | Outcome::RadioOff(_)
-            | Outcome::Failed(
-                Failure::NoReboot
-                    | Failure::StillOld(_)
-                    | Failure::RolledBack(_)
-                    | Failure::Unconfirmed
-            )
-    )
-}
-
-/// Have the bridge restart every node in turn, saying how it goes. A `stop` ends the wait, not the
-/// restart, which the bridge finishes by itself.
-async fn restart_in_turn(
-    link: &mut LinkHandle,
-    stop: impl Future<Output = ()>,
-    mut say: impl FnMut(Progress),
-) {
-    let Some(bridge) = link.reached().map(|core| core.version) else {
-        let detail = "the link is down".to_owned();
-        return say(Progress::RestartFailed(RestartFailure::Link { detail }));
-    };
-    if bridge < RESTART_SINCE {
-        return say(Progress::RestartSkipped { bridge });
-    }
-    say(Progress::Restarting);
-    let mut fault = |message: &str| tracing::debug!(message, "fault while the nodes restart");
-    let answered = tokio::select! {
-        answered = ops::restart_nodes(link, &mut fault) => answered,
-        () = stop => return,
-    };
-    let failure = match answered {
-        Ok(PowerOutcome::Done) => return say(Progress::Restarted),
-        Ok(refused) => RestartFailure::Refused(refused),
-        Err(LinkError::NoAnswer(_)) => RestartFailure::NoAnswer,
-        Err(error) => RestartFailure::Link { detail: error.to_string() },
-    };
-    say(Progress::RestartFailed(failure));
 }
 
 /// The chosen nodes as the fleets that run one after another, as indices into `chosen`: one per
@@ -908,21 +817,21 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn update_nodes_keeps_listening_when_bridge_is_still_powering_nodes() {
-        // The one node up has beaten, and the rest have no power yet.
+    async fn update_nodes_keeps_listening_when_bridge_has_just_booted() {
+        // The one node counted has beaten, and another is still starting.
         let script = vec![
             (100, status(&[0], 3_000)),
             (900, beat(0)),
-            (9_000, status(&[0, 1], 11_900)),
-            (9_100, beat(1)),
-            (10_000, status(&[0, 1], 12_900)),
+            (3_000, status(&[0, 1], 5_900)),
+            (3_100, beat(1)),
+            (4_000, status(&[0, 1], 6_900)),
         ];
-        assert_eq!(listened(&[], script).await, (2, Duration::from_secs(10)));
+        assert_eq!(listened(&[], script).await, (2, Duration::from_secs(4)));
     }
 
     #[tokio::test(start_paused = true)]
     async fn update_nodes_forgets_present_slots_when_link_drops() {
-        // The bridge comes back in a life that has powered one node.
+        // The bridge comes back in a life that has counted one node.
         let dropped =
             LinkEvent::Disconnected { reason: "gone".to_owned(), cause: DisconnectCause::Other };
         let script = vec![
@@ -1095,12 +1004,13 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn update_nodes_ends_node_radio_off_when_its_new_image_keeps_the_radio_off() {
         let config = SimConfig { radio_off_node: Some(1), ..sim_config(3, None) };
-        let (ended, said, asked) = restarts(config, sim_image(3), false).await;
+        let (mut link, heard) = sim(config).await;
+        let plan = plan(&heard, sim_image(3), false);
+        let ended = run(&mut link, &plan, std::future::pending(), |_| {}).await;
         let done = Outcome::Done(NODE_VERSION);
         assert_eq!(outcomes(&ended), [done.clone(), Outcome::RadioOff(NODE_VERSION), done]);
         let verdict = ended.verdict();
         assert_eq!(verdict, Err(Failed::Nodes { failed: 0, radio_off: 1, total: 3 }));
-        assert_eq!((said, asked), (vec![Progress::Restarting, Progress::Restarted], 1));
     }
 
     #[tokio::test(start_paused = true)]
@@ -1214,137 +1124,25 @@ mod tests {
         assert_eq!(said[0], fleet);
         assert!(matches!(said[1], Progress::Cached { .. }), "{said:?}");
         assert_eq!(said[2], Progress::FleetEnded { outcomes: ended.outcomes.clone() });
-        assert_eq!(said[3..], [Progress::Restarting, Progress::Restarted]);
-    }
-
-    /// Run `plan` on a fleet as `config` describes it, until `stop`. How it ended, what it said of
-    /// the restart, and how many the bridge was asked for.
-    async fn restarts(
-        config: SimConfig,
-        image: NodeImage,
-        stop_at_restart: bool,
-    ) -> (Ended, Vec<Progress>, u32) {
-        let asked = Arc::new(AtomicU32::new(0));
-        let config = SimConfig { restart_requests: Some(Arc::clone(&asked)), ..config };
-        let (mut link, heard) = sim(config).await;
-        let plan = plan(&heard, image, false);
-        let restarting = tokio::sync::Notify::new();
-        let mut said = Vec::new();
-        let ended = run(&mut link, &plan, restarting.notified(), |progress| match progress {
-            Progress::ScanNotStopped
-            | Progress::Fleet { .. }
-            | Progress::Cached { .. }
-            | Progress::Node { .. }
-            | Progress::FleetEnded { .. } => {}
-            progress => {
-                if stop_at_restart && progress == Progress::Restarting {
-                    restarting.notify_one();
-                }
-                said.push(progress);
-            }
-        })
-        .await;
-        // What was queued reaches the bridge.
-        ops::settle(&mut link, Duration::from_secs(1), &mut |_| {}).await.expect("settled");
-        (ended, said, asked.load(Ordering::Relaxed))
+        assert_eq!(said.len(), 3, "{said:?}");
     }
 
     #[tokio::test(start_paused = true)]
-    async fn update_nodes_restarts_nodes_once_when_two_or_more_rebooted() {
-        let (ended, said, asked) = restarts(sim_config(3, Some(1)), sim_image(3), false).await;
-        let rolled_back = Outcome::Failed(Failure::RolledBack(minor_behind(NODE_VERSION)));
-        assert_eq!(outcomes(&ended)[1], rolled_back);
-        assert_eq!(said, [Progress::Restarting, Progress::Restarted]);
-        assert_eq!(asked, 1);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn update_nodes_restarts_nothing_when_one_node_was_updated() {
-        let (ended, said, asked) = restarts(sim_config(1, None), sim_image(3), false).await;
-        assert_eq!(outcomes(&ended), [Outcome::Done(NODE_VERSION)]);
-        assert_eq!((said, asked), (vec![], 0));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn update_nodes_restarts_nothing_when_canceled() {
+    async fn update_nodes_asks_for_no_restart_when_several_nodes_rebooted() {
         let asked = Arc::new(AtomicU32::new(0));
         let config =
-            SimConfig { restart_requests: Some(Arc::clone(&asked)), ..sim_config(3, None) };
+            SimConfig { restart_requests: Some(Arc::clone(&asked)), ..sim_config(3, Some(1)) };
         let (mut link, heard) = sim(config).await;
-        let plan = plan(&heard, sim_image(128), false);
-        let cached = tokio::sync::Notify::new();
-        let mut said = Vec::new();
-        let ended = run(&mut link, &plan, cached.notified(), |progress| {
-            if matches!(progress, Progress::Cached { .. }) {
-                cached.notify_one();
-            }
-            said.push(progress);
-        })
-        .await;
-        assert_eq!(ended.verdict(), Err(Failed::Canceled));
-        assert!(matches!(said.last(), Some(Progress::FleetEnded { .. })), "{said:?}");
+        let plan = plan(&heard, sim_image(3), false);
+        let ended = run(&mut link, &plan, std::future::pending(), |_| {}).await;
+        let rolled_back = Outcome::Failed(Failure::RolledBack(minor_behind(NODE_VERSION)));
+        assert_eq!(
+            outcomes(&ended),
+            [Outcome::Done(NODE_VERSION), rolled_back, Outcome::Done(NODE_VERSION)]
+        );
+        // What was queued reaches the bridge.
         ops::settle(&mut link, Duration::from_secs(1), &mut |_| {}).await.expect("settled");
         assert_eq!(asked.load(Ordering::Relaxed), 0);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn update_nodes_restarts_nothing_when_cache_was_lost_before_any_reboot() {
-        let config = SimConfig { drop_cache_after: Some(20), ..sim_config(4, None) };
-        let (ended, said, asked) = restarts(config, sim_image(6), false).await;
-        assert_eq!(ended.cut_short, Some(CutShort::CacheLost));
-        assert_eq!((said, asked), (vec![], 0));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn update_nodes_skips_restart_when_bridge_is_older_than_the_message() {
-        let bridge = Version::new(3, 0, 7);
-        let config = SimConfig { bridge_version: bridge, ..sim_config(2, None) };
-        let (ended, said, asked) = restarts(config, sim_image(3), false).await;
-        assert_eq!(ended.verdict(), Ok(()));
-        assert_eq!(said, [Progress::RestartSkipped { bridge }]);
-        assert_eq!(asked, 0);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn update_nodes_keeps_outcomes_when_restart_is_unanswered() {
-        let config = SimConfig { mute_restart: true, ..sim_config(2, None) };
-        let (ended, said, asked) = restarts(config, sim_image(3), false).await;
-        assert_eq!(outcomes(&ended), vec![Outcome::Done(NODE_VERSION); 2]);
-        assert_eq!(ended.verdict(), Ok(()));
-        let failed = Progress::RestartFailed(RestartFailure::NoAnswer);
-        assert_eq!(said, [Progress::Restarting, failed]);
-        assert_eq!(asked, 1);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn update_nodes_ends_at_once_with_its_outcomes_when_stopped_during_restart() {
-        let config = SimConfig { mute_restart: true, ..sim_config(2, None) };
-        let (ended, said, _) = restarts(config, sim_image(3), true).await;
-        assert_eq!(ended.verdict(), Ok(()));
-        assert_eq!(said, [Progress::Restarting], "neither answered nor timed out");
-    }
-
-    #[test]
-    fn update_nodes_counts_node_rebooted_when_its_session_ended_after_the_reboot() {
-        let failed = Outcome::Failed;
-        let after = [
-            Outcome::Done(NEW),
-            Outcome::RadioOff(NEW),
-            failed(Failure::NoReboot),
-            failed(Failure::StillOld(NEW)),
-            failed(Failure::RolledBack(NEW)),
-            failed(Failure::Unconfirmed),
-        ];
-        assert!(after.iter().all(rebooted), "{after:?}");
-        let before = [
-            failed(Failure::NoAnswer),
-            failed(Failure::HashMismatch),
-            failed(Failure::SwitchFailed),
-            failed(Failure::Canceled),
-            failed(Failure::LinkClosed),
-            failed(Failure::CacheLost),
-        ];
-        assert!(!before.iter().any(rebooted), "{before:?}");
     }
 
     #[tokio::test(start_paused = true)]

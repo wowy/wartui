@@ -863,7 +863,7 @@ may hold the device meanwhile, so stop `run` first.
 
 It listens for up to 12 s (`--listen`), and goes on as soon as every node the device counts, or every
 `--node`, has been heard. A silent node takes the whole time. So does a device switched on less than
-12 s ago, until it has been up that long, since it is still powering its nodes.
+6 s ago, until it has been up that long, since its nodes are still starting.
 
 ```sh
 wartui update-nodes                                    # every node heard
@@ -950,15 +950,10 @@ fraction of a second when the slot holds an old image, during which it takes not
 The reboot and confirmation add a few seconds more. A node's first update after a USB flash writes
 into a blank slot, so its erases cost less ([`docs/ota-findings.md`](../../docs/ota-findings.md)).
 
-**The nodes then restart one after another.** They reboot into the image together, and nodes that
-start together can miss some channels until they restart. So once two or more have rebooted, the
-device switches every node off and powers them again in turn, which takes about 11 s with 14 nodes.
-`update-nodes` prints `restarting the nodes one after another`, then `restarted the nodes one after
-another`. Ctrl-c ends the wait, and the device finishes by itself. A `warning: the nodes were not
-restarted one after another: …` line says why it did not happen and what to do: the update stands
-and the exit code does not change, but the nodes may miss networks until they are restarted. A
-device on firmware older than 3.1 cannot do it, so run `wartui update-device`, then switch the
-device off and on.
+**Each node then recalibrates its receiver.** The nodes reboot into the image together, and nodes
+that start together can miss weak networks. So the device has each recalibrate about three seconds
+after the last one starts, one at a time, as after any start. That takes about 12 seconds with 14
+nodes, and `update-nodes` does not wait for it.
 
 **Trial, confirmation and rollback.** A verified image is switched to at once, and the node
 reboots into it on trial: `update-nodes`'s plan table shows `;trial` after its version. The first record
@@ -1003,9 +998,9 @@ takes the slot labels, `N1` to `N10` or `N14`; another name is refused with the 
 (`"N12" is not a slot on this 10-node device: name one of N1 to N10`). A device with no node slots
 is refused before anything is sent. A node with its own USB plugged in stays powered through a cycle.
 When the device takes the node supply to be lost, or to have dipped, it switches every node off and
-powers them again one at a time, as it does at the end of `update-nodes`
-([`docs/node-bus.md`](../../docs/node-bus.md#on-the-carrier-board)). Otherwise nothing
-power-cycles a node on its own. Once the supply has been lost or has dipped, `wartui status` prints a `supply` line after `fan`:
+powers them all again at once ([`docs/node-bus.md`](../../docs/node-bus.md#on-the-carrier-board)).
+Each then recalibrates its receiver, as after any start. Otherwise nothing power-cycles a node on
+its own. Once the supply has been lost or has dipped, `wartui status` prints a `supply` line after `fan`:
 `supply     lost 2×, last 1h 3m ago, for 2.1 s`, or `out now` in place of how long it lasted while
 no node has answered. The supply is back once a node answers. A loss from before the radio last
 restarted has no time on the radio's clock, so the line says `last before radio restart` instead.
@@ -1344,7 +1339,7 @@ share      N3   bluetooth
 It resolves one device and takes `--config PATH` as `channels` does, and `--sim` as `status` does. Each
 action waits up to 5 s for the device to report the change and fails if it does not. `start` then
 reads the device's reports for 3 s, so nodes joining on their next heartbeat are in the plan it
-prints. A device switched on less than 12 s ago is still powering its nodes, so it reads until then.
+prints. A device switched on less than 6 s ago has nodes still starting, so it reads until then.
 The plan comes under a `planner` line naming the deal that cut it. With one node that can scan,
 `bluetooth` reads `none yet: it needs two nodes that can scan, and a lone node stays on wifi`; the
 device gives Bluetooth to a node once a second joins.
@@ -1932,8 +1927,9 @@ The footer shows faults only once they happen, so a clean run has a clean footer
 ### A node deaf on a channel
 
 A node can be deaf on a channel: it hears strong frames there and misses weak ones, so the
-capture loses that channel's distant networks. Each node recalibrates its receiver once, about 10
-seconds after it starts, which cures most nodes that start deaf.
+capture loses that channel's distant networks. The nodes start together, which can leave one deaf,
+so after any start the device has each recalibrate its receiver, one at a time. With 14 nodes that
+is done about 12 seconds after they start, and it cures most nodes that start deaf.
 
 A run judges each node's channels from the counts it reports, for as long as it runs, and a node's
 block reads `deaf on 48` once one is judged deaf. So a node that goes deaf during a run is caught
@@ -1972,10 +1968,11 @@ to 3 minutes, and 19 at worst. A channel that goes deaf mid-run is caught at the
 full window after that.
 
 A run with its scan started asks a deaf node to recalibrate, once. That takes about 45 ms, and the
-node keeps its channels. The run asks one node at a time, and waits until 12 seconds after any node
-joins or restarts, or the device reconnects, since two nodes recalibrating at the same moment spoil
-each other's result. It asks a node that has left the bus or gone silent only once it is back. The
-footer then reads `N10 was deaf on 48; recalibrated`, and the node is judged afresh.
+node keeps its channels. The run asks one node at a time, since two nodes recalibrating at the same
+moment spoil each other's result. So it waits until 20 seconds after any node joins or restarts, or
+the device reconnects, by when the device has had every node that started recalibrate. It asks a
+node that has left the bus or gone silent only once it is back. The footer then reads
+`N10 was deaf on 48; recalibrated`, and the node is judged afresh.
 
 When something holds the request back for a minute, such as another node restarting over and over,
 the footer reads `N10 deaf on 48; select it and press p to power-cycle it` until the request goes
@@ -1995,9 +1992,10 @@ every count. The Pager and the phone always recalibrate a deaf node once.
 The capture keeps a `deaf_pair` row for each channel judged deaf, with the counts of the window that
 settled it and a `tier` naming the row of the first table that closed it (`frames` or `few_frames`).
 Its `action` is `calibrate` when the run asked the node to recalibrate for it, and `none` when it
-did not. A `calibration` row says what came of each request: `calibrated`, `not_calibrated`,
-`radio_off`, `updating`, `undelivered`, `no_answer`, `link_lost` or `restarted`, and how long it
-took when the node tried. A `power_cycle` row holds the device's answer to each power-cycle you
+did not. A `calibration` row is a node's answer, to the device after a start or to the run:
+`calibrated`, `not_calibrated`, `radio_off` or `updating`, and how long it took when the node tried.
+A request of the run's that got no answer has a row saying why: `undelivered`, `no_answer`,
+`link_lost` or `restarted`. A `power_cycle` row holds the device's answer to each power-cycle you
 asked for. `capture.recover_deaf` says whether the run recalibrated deaf nodes.
 
 ## The Bluetooth link

@@ -29,7 +29,7 @@ use wartui_proto::bus::{Board, NODE_VERSION};
 use crate::runtime::runtime;
 
 /// A fleet of `nodes` nodes a minor version behind this build's, sixty times real time so its
-/// restart after an update passes quickly.
+/// reboot after an update passes quickly.
 pub(crate) fn behind(nodes: u8) -> SimConfig {
     SimConfig {
         node_count: nodes,

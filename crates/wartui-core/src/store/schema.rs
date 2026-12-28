@@ -424,8 +424,9 @@ CREATE TABLE IF NOT EXISTS power_cycle (
   outcome TEXT NOT NULL
 );
 
--- One row per request that a node calibrate its receiver again, as it was settled, and one per
--- answer nobody was waiting for: a late one, or a resend. `outcome` is the node's own answer,
+-- One row per answer from a node asked to calibrate its receiver again, by the bridge after a boot
+-- or by the run when it was deaf, and one per request of the run's that got none. The run's answer
+-- follows a `deaf_pair` row of its slot whose `action` is `calibrate`. `outcome` is the answer,
 -- `calibrated`, `not_calibrated` (its receiver did not calibrate), `radio_off` or `updating` (it
 -- was taking an update), or why none came: `undelivered`, `no_answer` within 5 s, `link_lost` or
 -- `restarted`. `took_ms` is how long the calibration took, NULL unless the node attempted one.

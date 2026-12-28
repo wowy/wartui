@@ -26,13 +26,16 @@
 //! waits on a node for its own records. It boots stopped, takes `StartScan` and `StopScan`, and
 //! reports the plan in a `Fleet` frame on every change, after each `Status` and when the host
 //! attaches. The core runs on the bridge's clock, which [`SimConfig::speed`] does not scale. A
-//! report is sent before any record the core reads after it, so a host reads a plan ahead of
-//! the heartbeats that show nodes taking it. A `PowerCycle` restarts the node in
-//! that slot, which is answered `Done` at once, stays dark for the carrier's [`POWER_OFF`], and
-//! heartbeats again from a fresh boot, still on trial if it was. A `RestartNodes` does the same to
-//! every node at once, where the P4 powers them one after another. `Status` reports every node's
-//! slot present from the start, and a slot absent through that hold, when a record for it is
-//! answered `NoNode` as on the P4.
+//! report is sent before any record the core reads after it, so a host reads a plan ahead of the
+//! heartbeats that show nodes taking it. A `PowerCycle` restarts the node in that slot, which is
+//! answered `Done` at once, stays dark for the carrier's [`POWER_OFF`], and heartbeats again from a
+//! fresh boot, still on trial if it was. A `RestartNodes` does the same to every node at once.
+//! `Status` reports every node's slot present from the start, and a slot absent through that hold,
+//! when a record for it is answered `NoNode` as on the P4.
+//!
+//! After any node's boot the bridge has it calibrate its receiver again, one node at a time, as the
+//! P4 does, with the same [`Calibrator`] core. It runs on node time, which [`SimConfig::speed`]
+//! scales, so a fast fleet is not still waiting for its quiet time as its first sweeps end.
 //!
 //! A node sends a `Listen` after each heartbeat it sends while sweeping, for the channels it dwelt
 //! on since the last, as the firmware does: every dwell hears the channel's networks and a few
@@ -40,10 +43,11 @@
 //! answers as the firmware does, [`CALIBRATION_MS`] for a calibration. [`SimConfig::deaf`] makes
 //! one node deaf on one channel, from the start or once it has dwelt there
 //! [`SimDeaf::after_dwells`] times: it hears nothing there weaker than [`DEAF_FLOOR`], in its
-//! sightings and its `Listen` alike, until it has calibrated more times than
-//! [`SimDeaf::stays_through`], and a power-cycle changes nothing. A near-total deaf node hears one
-//! frame there in [`NEAR_TOTAL_DWELLS`] dwells, at [`DEAF_FLOOR`], and no network, which only the
-//! engine's quiet tier judges.
+//! sightings and its `Listen` alike, until it has calibrated for the host more times than
+//! [`SimDeaf::stays_through`]. The bridge's own calibration after a boot leaves it deaf, since the
+//! host's request is for a node that one did not cure, and a power-cycle changes nothing. A
+//! near-total deaf node hears one frame there in [`NEAR_TOTAL_DWELLS`] dwells, at [`DEAF_FLOOR`],
+//! and no network, which only the engine's quiet tier judges.
 //!
 //! A node takes updates with the receiver the firmware links, into a slot held in memory,
 //! and follows the firmware's rules around it: it listens continuously in update mode,
@@ -96,8 +100,8 @@
 //! Bluetooth (`sim/wire.rs`).
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use tokio::sync::mpsc;
@@ -107,6 +111,7 @@ use wartui_proto::bus::{
     SightingBatchWriter, SightingMsg, Slot, UPDATE_CHUNK_MAX, UpType, UpdateState, UpdateStatus,
     Vdd, Version,
 };
+use wartui_proto::calibrate::{Ask, Calibrator};
 use wartui_proto::dedup::{DEDUP_RSSI_GAIN_BLE_DB, DEDUP_RSSI_GAIN_WIFI_DB, DedupRing};
 use wartui_proto::fan::{FanDuty, FanStats};
 use wartui_proto::fleet::{Fleet, Report, SlotMsg, ToSlot};
@@ -240,15 +245,12 @@ pub struct SimConfig {
     /// Counts the `RestartNodes` the bridge takes. `None` by default. A test knob, for when a
     /// host asks.
     pub restart_requests: Option<Arc<AtomicU32>>,
-    /// Whether the bridge leaves a `RestartNodes` undone and unanswered. `false` by default. A
-    /// test knob, for a host's wait on the answer.
-    pub mute_restart: bool,
     /// The bridge takes an update of its own image, and how it boots after one. `None` by
     /// default: it refuses every `Begin`, as a P4 with no second app slot does, and its `Ready`
     /// names no image. A test knob, for a host's device update.
     pub bridge_update: Option<SimBridgeUpdate>,
-    /// One node deaf on one channel, from the start or later, until it calibrates. `None` by
-    /// default. A test knob, for the host's deaf-node recovery: no CLI flag sets it.
+    /// One node deaf on one channel, from the start or later, until it calibrates for the host.
+    /// `None` by default. A test knob, for the host's deaf-node recovery: no CLI flag sets it.
     pub deaf: Option<SimDeaf>,
 }
 
@@ -314,7 +316,6 @@ impl Default for SimConfig {
             command_latency: Duration::ZERO,
             bridge_version: BRIDGE_VERSION,
             restart_requests: None,
-            mute_restart: false,
             bridge_update: None,
             deaf: None,
         }
@@ -643,8 +644,10 @@ enum SimCommand {
     Stop,
     Update(u8, Vec<u8>),
     Confirm,
-    /// The host asked it to calibrate its receiver again.
-    Recalibrate,
+    /// It was asked to calibrate its receiver again, by the host or by the bridge after a boot.
+    Recalibrate {
+        host: bool,
+    },
     /// The carrier switched the node off and on.
     PowerCycle,
 }
@@ -743,6 +746,9 @@ impl SimTransport {
             present,
             started,
             wake: tokio::sync::Notify::new(),
+            calibrator: Mutex::new(Calibrator::new()),
+            calibrate_wake: tokio::sync::Notify::new(),
+            speed: self.config.speed,
             events: plumbing.events.clone(),
         });
         let no_image = self.config.no_image_answers.clone();
@@ -750,10 +756,10 @@ impl SimTransport {
         let command_latency = self.config.command_latency;
         let version = self.config.bridge_version;
         let restart_requests = self.config.restart_requests.clone();
-        let mute_restart = self.config.mute_restart;
         let update = self.config.bridge_update.clone();
         tokio::spawn(run_uplink(up_rx, Arc::clone(&planner)));
         tokio::spawn(run_clock(Arc::clone(&planner)));
+        tokio::spawn(run_calibrations(Arc::clone(&planner)));
         tokio::spawn(run_bridge(
             plumbing,
             Bridge {
@@ -764,7 +770,6 @@ impl SimTransport {
                 command_latency,
                 version,
                 restart_requests,
-                mute_restart,
                 update,
             },
         ));
@@ -808,6 +813,12 @@ struct SimFleet {
     started: tokio::time::Instant,
     /// Raised after every input, since it may move the core's deadline.
     wake: tokio::sync::Notify,
+    /// Which node calibrates its receiver next. Never held across an await.
+    calibrator: Mutex<Calibrator>,
+    /// Raised after an input that moved the calibrator's deadline.
+    calibrate_wake: tokio::sync::Notify,
+    /// [`SimConfig::speed`], which scales the calibrator's clock.
+    speed: f64,
     events: mpsc::Sender<LinkEvent>,
 }
 
@@ -815,6 +826,23 @@ impl SimFleet {
     /// The bridge's clock, the time the core runs on.
     fn now_ms(&self) -> u64 {
         u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    /// The time the calibrator runs on: the bridge's clock, scaled as node time is.
+    fn node_ms(&self) -> u64 {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let ms = (self.started.elapsed().as_secs_f64() * 1000.0 * self.speed) as u64;
+        ms
+    }
+
+    /// Give the calibrator an input, waking [`run_calibrations`] when it moved the deadline.
+    fn calibration(&self, input: impl FnOnce(&mut Calibrator, u64)) {
+        let mut core = self.calibrator.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = core.next_deadline_ms();
+        input(&mut core, self.node_ms());
+        if core.next_deadline_ms() != before {
+            self.calibrate_wake.notify_one();
+        }
     }
 
     /// Hand every record the core owes to its node, telling the core how each went. Returns the
@@ -837,18 +865,24 @@ impl SimFleet {
         self.pump(core)
     }
 
-    /// Put `to` in its node's inbox without waiting, as the P4 queues it in a downlink.
+    /// [`Self::queue`] what the core sends.
     fn offer(&self, to: ToSlot) -> Result<(), Undelivered> {
-        let route = self
-            .routes
-            .iter()
-            .find(|route| route.slot == to.slot)
-            .filter(|_| self.present.load(Ordering::Relaxed) & to.slot.bit() != 0)
-            .ok_or(Undelivered::NoNode)?;
         let command = match to.msg {
             SlotMsg::Assign(assign) => SimCommand::Assign(assign),
             SlotMsg::Stop => SimCommand::Stop,
         };
+        self.queue(to.slot, command)
+    }
+
+    /// Put `command` in the inbox of the node in `slot` without waiting, as the P4 queues a record
+    /// in a downlink.
+    fn queue(&self, slot: Slot, command: SimCommand) -> Result<(), Undelivered> {
+        let route = self
+            .routes
+            .iter()
+            .find(|route| route.slot == slot)
+            .filter(|_| self.present.load(Ordering::Relaxed) & slot.bit() != 0)
+            .ok_or(Undelivered::NoNode)?;
         route.tx.try_send(command).map_err(|err| match err {
             mpsc::error::TrySendError::Full(_) => Undelivered::QueueFull,
             mpsc::error::TrySendError::Closed(_) => Undelivered::NoNode,
@@ -864,6 +898,7 @@ impl SimFleet {
         }
         let off = cycled.iter().fold(0, |bits, route| bits | route.slot.bit());
         self.present.fetch_and(!off, Ordering::Relaxed);
+        self.calibration(|core, now| core.on_presence(self.present.load(Ordering::Relaxed), now));
         let mut core = self.core.lock().await;
         core.on_presence(self.present.load(Ordering::Relaxed), self.now_ms());
         let report = self.after_input(&mut core);
@@ -889,7 +924,8 @@ struct Uplink {
     body: FromNodeBody,
 }
 
-/// Carry every node record to the host, giving each heartbeat to the core first.
+/// Carry every node record to the host, giving each heartbeat to the core and what the calibrator
+/// reads to it first.
 ///
 /// The stamp is taken here rather than by the node: one task reads the uplink in order, so the
 /// stamps run in the order the host gets them, as the bridge stamps a record where it takes it off
@@ -897,6 +933,15 @@ struct Uplink {
 /// stamps its own.
 async fn run_uplink(mut up: mpsc::Receiver<Uplink>, fleet: Arc<SimFleet>) {
     while let Some(Uplink { slot, kind, body }) = up.recv().await {
+        match kind {
+            UpType::Heartbeat => {
+                fleet.calibration(|core, now| core.on_heartbeat(slot, &body, now));
+            }
+            UpType::Recalibrated => {
+                fleet.calibration(|core, now| core.on_recalibrated(slot, &body, now));
+            }
+            _ => {}
+        }
         let mut core = fleet.core.lock().await;
         if kind == UpType::Heartbeat {
             core.on_heartbeat(slot, &body, fleet.now_ms());
@@ -940,6 +985,41 @@ async fn run_clock(fleet: Arc<SimFleet>) {
     }
 }
 
+/// Ask each node that booted to calibrate its receiver, one at a time, as the calibrator says.
+async fn run_calibrations(fleet: Arc<SimFleet>) {
+    let locked = || fleet.calibrator.lock().unwrap_or_else(PoisonError::into_inner);
+    loop {
+        let deadline = locked().next_deadline_ms();
+        match deadline {
+            Some(ms) => {
+                // A millisecond past it, so rounding never wakes this short of it. Woken short, it
+                // would find the deadline passed and nothing due, and spin.
+                let at = fleet.started + scaled(ms, fleet.speed) + Duration::from_millis(1);
+                tokio::select! {
+                    () = tokio::time::sleep_until(at) => {}
+                    () = fleet.calibrate_wake.notified() => {}
+                }
+            }
+            None => fleet.calibrate_wake.notified().await,
+        }
+        if fleet.events.is_closed() {
+            return;
+        }
+        let mut core = locked();
+        let now = fleet.node_ms();
+        core.on_tick(now);
+        if let Some(Ask { slot, id }) = core.next_send(now) {
+            match fleet.queue(slot, SimCommand::Recalibrate { host: false }) {
+                Ok(()) => core.on_delivered(id, now),
+                Err(_) => core.on_undelivered(id, now),
+            }
+        }
+        while let Some(note) = core.take_note() {
+            tracing::debug!(?note, "simulated calibration");
+        }
+    }
+}
+
 /// What the dongle half starts with.
 struct Bridge {
     fleet: Arc<SimFleet>,
@@ -949,7 +1029,6 @@ struct Bridge {
     command_latency: Duration,
     version: Version,
     restart_requests: Option<Arc<AtomicU32>>,
-    mute_restart: bool,
     update: Option<SimBridgeUpdate>,
 }
 
@@ -1029,7 +1108,6 @@ async fn run_bridge(mut plumbing: crate::LinkPlumbing, bridge: Bridge) {
         command_latency,
         version,
         restart_requests,
-        mute_restart,
         update,
     } = bridge;
     let (routes, present, started) = (&fleet.routes, &*fleet.present, fleet.started);
@@ -1243,7 +1321,19 @@ async fn run_bridge(mut plumbing: crate::LinkPlumbing, bridge: Bridge) {
                     .map(update_status)
                 }),
                 HostToBridge::ToNode { slot, id, kind, body } => {
-                    Some(match deliver(routes, present, slot, kind, &body, &mut rng).await {
+                    // Noted on its way, as on the P4, so the calibrator keeps clear of it.
+                    let calibrates = kind == DownType::Recalibrate.as_u8();
+                    if calibrates {
+                        fleet.calibration(|core, now| core.on_host_ask(slot, id, now));
+                    }
+                    let delivered = deliver(routes, present, slot, kind, &body, &mut rng).await;
+                    if calibrates {
+                        fleet.calibration(|core, now| match delivered {
+                            Ok(()) => core.on_delivered(id, now),
+                            Err(_) => core.on_undelivered(id, now),
+                        });
+                    }
+                    Some(match delivered {
                         Ok(()) => BridgeToHost::Delivered { id },
                         Err(reason) => BridgeToHost::Undelivered { id, reason },
                     })
@@ -1259,14 +1349,10 @@ async fn run_bridge(mut plumbing: crate::LinkPlumbing, bridge: Bridge) {
                     if let Some(count) = &restart_requests {
                         count.fetch_add(1, Ordering::Relaxed);
                     }
-                    if mute_restart {
-                        None
-                    } else {
-                        if fleet.power_cycle(u32::MAX).await.is_err() {
-                            return;
-                        }
-                        Some(BridgeToHost::NodesRestarted { outcome: PowerOutcome::Done })
+                    if fleet.power_cycle(u32::MAX).await.is_err() {
+                        return;
                     }
+                    Some(BridgeToHost::NodesRestarted { outcome: PowerOutcome::Done })
                 }
                 // Answered by the next `Status`, as the P4's is.
                 HostToBridge::SetFan { duty } => {
@@ -1341,6 +1427,8 @@ async fn run_bridge(mut plumbing: crate::LinkPlumbing, bridge: Bridge) {
                 core.stop(fleet.now_ms());
                 let _ = fleet.after_input(&mut core);
             }
+            // It knows none of its nodes, so it has each calibrate again.
+            fleet.calibration(|core, _| *core = Calibrator::new());
             tracing::debug!(image = ?life.info.image, "the simulated device rebooted");
             if announce(&plumbing, &fleet, &attached, &life).await.is_err() {
                 return;
@@ -1398,7 +1486,7 @@ async fn deliver(
         Ok(DownMsg::Assign(assign)) => SimCommand::Assign(assign),
         Ok(DownMsg::Stop(_)) => SimCommand::Stop,
         Ok(DownMsg::UpdateConfirm(_)) => SimCommand::Confirm,
-        Ok(DownMsg::Recalibrate(_)) => SimCommand::Recalibrate,
+        Ok(DownMsg::Recalibrate(_)) => SimCommand::Recalibrate { host: true },
         // Never acknowledged on the bus. A delivered record reaches the node's inbox in order.
         Ok(DownMsg::UpdateChunk(_)) if rng.next_f64() < route.chunk_loss => {
             return Err(Undelivered::Timeout);
@@ -1590,14 +1678,15 @@ impl SimNode {
         }
     }
 
-    /// Calibrate its receiver again, unless its radio is off or it is taking an update.
-    fn recalibrate(&mut self) -> Recalibrated {
+    /// Calibrate its receiver again, for the `host` or the bridge, unless its radio is off or it is
+    /// taking an update.
+    fn recalibrate(&mut self, host: bool) -> Recalibrated {
         let result = if self.radio_off {
             Recalibration::RadioOff
         } else if self.updating() {
             Recalibration::Updating
         } else {
-            self.calibrations = self.calibrations.saturating_add(1);
+            self.calibrations = self.calibrations.saturating_add(host.into());
             Recalibration::Calibrated
         };
         let took_ms = if result.attempted() { CALIBRATION_MS } else { 0 };
@@ -2032,9 +2121,9 @@ async fn nap_until(
                     node.stop();
                 }
                 Some(SimCommand::Confirm) => node.confirm(),
-                Some(SimCommand::Recalibrate) => {
+                Some(SimCommand::Recalibrate { host }) => {
                     node.confirm();
-                    let answer = node.recalibrate().encode();
+                    let answer = node.recalibrate(host).encode();
                     let sent =
                         send_record(events, node.bus_slot, UpType::Recalibrated, &answer).await;
                     if sent.is_err() {

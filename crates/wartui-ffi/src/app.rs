@@ -640,8 +640,6 @@ pub struct UpdateOutcome {
     /// A line for each node that did not update, or did and has its radio off:
     /// `N9  failed: no answer`.
     pub failed: Vec<TextLine>,
-    /// What the operator should know of an update that ended: the nodes' restart.
-    pub warnings: Vec<TextLine>,
     /// How the device's step ended, when it ran: `device 3.1.2, confirmed`, or why it failed.
     pub device: Option<TextLine>,
 }

@@ -87,11 +87,12 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   (`engine/scan.rs`). `engine/deaf.rs` judges each node's channels from its `Listen` records,
   in windows for as long as the run lasts, counting dwells only while the device moves
   (`engine/motion.rs`, the last minute of positions), and asks a node deaf on one, once per run, to
-  calibrate its receiver again, spaced from other nodes' calibrations; `store` keeps each verdict
-  as a `deaf_pair` row, what came of each request as a `calibration` row, and each power-cycle the
-  bridge answers as a `power_cycle` row. `wifi_band` shares export's frequency ranges; the engine
-  keeps fixed-memory approximate distinct-BSSID estimates per recognized band for each session,
-  counting the sightings the overall estimate counts (`engine/heard.rs`).
+  calibrate its receiver again, spaced from the calibrations the bridge asks for after a boot;
+  `store` keeps each verdict as a `deaf_pair` row, each node's answer to either, or why the run got
+  none, as a `calibration` row, and each power-cycle the bridge answers as a `power_cycle` row.
+  `wifi_band` shares export's frequency ranges; the engine keeps fixed-memory approximate
+  distinct-BSSID estimates per recognized band for each session, counting the sightings the overall
+  estimate counts (`engine/heard.rs`).
 - **`crates/wartui-app`** — the headless app layer a phone binds to, and the TUI too: `settings`
   (the schema of `wartui.toml` and its rules, the `SettingsStore` seam, `Split`, which keeps the API
   keys in a `SecretStore`, `Settings`, the one path that saves them, with a capture running or none,
@@ -106,7 +107,7 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   a scan found running stopped once per connection, and the link given back, open) and `ops` (what a
   front end asks a bridge outside a capture: the wait for its `Ready`, a status read, a setting sent
   and read back, the pairing window, the bonds cleared, a power-cycle, every node
-  restarted in turn, a format, the SD log's files
+  restarted at once, a format, the SD log's files
   listed, read through a window of requests and deleted, the scan started, a Bluetooth pairing made
   over a `Pairer` and proved over the link (`ops/pair.rs`), and the link parked between captures,
   read so nothing backs up; typed, handing each fault the bridge reports to the caller, and refusing
@@ -145,8 +146,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   nodes and the bridge updated over the link: the app-only
   images and their checks, a release's image fetched against its `SHA256SUMS` and the release
   cache pruned to the build's own tag, the offer of what one UPDATE brings up to date, the device
-  first, the node plan and its fleets, the nodes restarted in turn after them, and the bridge's update, stopped with `Abort` while it sends and read from `Ready`
-  across its reboot) and
+  first, the node plan and its fleets, and the bridge's update, stopped with `Abort` while it sends
+  and read from `Ready` across its reboot) and
   `position` (the position chain's tiers in their order, and whether the scan waits for a fix, for a
   desktop and a phone alike) and `capture` (what a capture is named, the captures in a
   directory, newest first, as rows of size, start, last upload per site, test data and exports,

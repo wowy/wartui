@@ -1880,9 +1880,64 @@ def last_weak_frame(db, ctx, pair):
     return rows[0] if rows else None
 
 
+# The `calibration.outcome`s that are the run's word that no answer came, never a node's.
+UNANSWERED = ("undelivered", "no_answer", "link_lost", "restarted")
+
+
+def split_calibrations(ctx, pairs, answers):
+    """`answers`, the `calibration` rows, as (the run's, the device's own). The device asks every
+    node to calibrate after its boot, and the run asks one it judged deaf. A node's answer is the
+    run's when a `deaf_pair` row of its slot with action `calibrate` came before it, no answer to
+    that request came between, and the node did not restart between. One that came after the run
+    gave up on it, in the same life, is the run's still."""
+    events = [(r[0], 0, r[1], None) for r in ctx.get("restarts", [])]
+    events += [(at, 0, slot, None) for at, slot in ctx.get("power_cycles", [])]
+    events += [(p[0], 1, p[1], None) for p in pairs if p[6] == "calibrate"]
+    events += [(a[0], 2, a[1], a) for a in answers]
+    awaited = set()  # The slots whose next answer is the run's.
+    asked, booted = [], []
+    for _, kind, slot, answer in sorted(events, key=lambda e: e[:2]):
+        if kind == 0:
+            awaited.discard(slot)
+        elif kind == 1:
+            awaited.add(slot)
+        elif answer[2] in UNANSWERED:
+            asked.append(answer)
+        elif slot in awaited:
+            awaited.discard(slot)
+            asked.append(answer)
+        else:
+            booted.append(answer)
+    return asked, booted
+
+
+def boot_calibrations(booted):
+    """One line for the calibrations the device asked for after a boot, and one for each that came
+    to nothing. A node asked again until it calibrated is no fault."""
+    if not booted:
+        return
+    counts = Counter(outcome for _, _, outcome, _ in booted)
+    slots = len({slot for _, slot, _, _ in booted})
+    print(f"  after a boot, by the device: {', '.join(f'{n} {o}' for o, n in counts.most_common())} "
+          f"on {slots} node(s)")
+    failed = {}
+    for rx, slot, outcome, took in booted:
+        if outcome == "calibrated":
+            failed.pop(slot, None)
+            continue
+        failed[slot] = (rx, outcome)
+        took = "" if took is None else f" in {took} ms"
+        print(f"  {rel(rx)}  {named(slot)} calibration after a boot {outcome}{took}")
+    for slot, (rx, outcome) in sorted(failed.items()):
+        flag("WARN", "floor",
+             f"{named(slot)} did not calibrate after its boot, last tried at {rel(rx)}: {outcome}; "
+             "it may be deaf to weak frames",
+             f"SELECT * FROM calibration WHERE slot='{slot}'")
+
+
 def deaf(db, ctx):
-    """What the run judged deaf as it ran, what came of each calibration it asked for, and each
-    power-cycle the operator asked for."""
+    """What the run judged deaf as it ran, what came of each calibration it asked for and of those
+    the device asks for after a boot, and each power-cycle the operator asked for."""
     section("deaf pairs, calibrations and power-cycles")
     recover = db.one("SELECT v FROM kv WHERE k = 'capture.recover_deaf'")
     print(f"  recalibrate deaf nodes: {recover if recover is not None else 'not recorded'}")
@@ -1892,8 +1947,10 @@ def deaf(db, ctx):
                if wanted(ctx, c[1])]
     cycles = [c for c in db.q("SELECT rx_at, slot, outcome FROM power_cycle ORDER BY id")
               if wanted(ctx, c[1])]
+    answers, booted = split_calibrations(ctx, pairs, answers)
+    boot_calibrations(booted)
     if not pairs and not answers and not cycles:
-        print("  none judged deaf, none recalibrated and none power-cycled")
+        print("  none judged deaf, none recalibrated for it and none power-cycled")
         return
     for pair in pairs:
         rx, slot, channel, dwells, frames, weakest, action, tier = pair

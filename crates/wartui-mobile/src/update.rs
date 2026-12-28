@@ -34,8 +34,8 @@
 //! is told and keeps a firmware that runs.
 //!
 //! **An update runs over a link held to one device.** A Bluetooth link opened with no device named
-//! or remembered goes to the only one advertising, and after the device's reboot, a node restart or
-//! a drop could reach another. Such a link is closed and opened again, named by the address the
+//! or remembered goes to the only one advertising, and after the device's reboot or a drop could
+//! reach another. Such a link is closed and opened again, named by the address the
 //! device announced, before anything is sent ([`Pin`]). The phone may not pair on it: the operator
 //! asked for an update, not a pairing. The task says whether the link it gives back is held so
 //! ([`Updated::pinned`]): one with no address to pin to is given back as it came, and the next
@@ -75,8 +75,8 @@ use crate::model::{TextLine, Tone};
 use crate::wording::update as words;
 
 /// The longest the update listens for the nodes before it plans, when a slot stays silent
-/// ([`nodes::listen`]): an assigned node beats every 5 s, and the last of 14 is up about 10.5 s
-/// after power-on (`crates/wartui/src/ota.rs`).
+/// ([`nodes::listen`]): an assigned node beats every 5 s, and a device just switched on has
+/// every node up by [`FLEET_BOOT`](wartui_app::ops::FLEET_BOOT).
 pub(crate) const LISTEN_FOR: Duration = Duration::from_secs(12);
 
 /// How long the update waits for the device on a link opened again to pin it.
@@ -314,7 +314,7 @@ pub(crate) async fn run(
     })
     .await;
     log(&ended);
-    let outcome = device::outcome(&ended, nodes.restart.as_ref(), &nodes.labels(), device);
+    let outcome = device::outcome(&ended, &nodes.labels(), device);
     give_back(link, bridge, outcome)
 }
 
@@ -548,11 +548,10 @@ fn log(ended: &Ended) {
     }
 }
 
-/// Each node's line as the run goes, the restart's warning, and the device's line from its step.
+/// Each node's line as the run goes, and the device's line from its step.
 struct Nodes {
     step: TextLine,
     lines: Vec<NodeLine>,
-    restart: Option<Progress>,
     device: Option<NodeUpdate>,
 }
 
@@ -595,7 +594,7 @@ impl Nodes {
             })
             .collect();
         lines.sort_by_key(|line| line.order);
-        Self { step: TextLine::new("", Tone::Hint), lines, restart: None, device }
+        Self { step: TextLine::new("", Tone::Hint), lines, device }
     }
 
     /// Fold `progress` in. `true` when a line or the step changed.
@@ -623,19 +622,11 @@ impl Nodes {
                 }
                 true
             }
-            Progress::Restarting => {
-                self.step = step(words::RESTARTING);
-                true
-            }
-            Progress::RestartFailed(_) | Progress::RestartSkipped { .. } => {
-                self.restart = Some(progress.clone());
-                false
-            }
             Progress::ScanNotStopped => {
                 tracing::warn!("the device did not report its scan stopped; the update goes on");
                 false
             }
-            Progress::Fleet { .. } | Progress::Cached { .. } | Progress::Restarted => false,
+            Progress::Fleet { .. } | Progress::Cached { .. } => false,
         }
     }
 

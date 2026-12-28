@@ -67,7 +67,7 @@
 //! near network sends thousands. The weakest frame counts moving or not, since a weak frame shows
 //! the node hears. With no fix, or on a typed-in position, nothing is judged: such a capture is
 //! not known to be a drive. The cost is that a really deaf node is left alone while the device is
-//! parked. That is rare, since each node calibrates again about 10 s after it boots.
+//! parked. That is rare, since the bridge has each node calibrate again after it boots.
 //!
 //! Replayed over seven captures on first windows, all 36 deaf pairs on three drives of 32 to 70
 //! minutes are judged the same, later than on every dwell by a median of 85, 185 and 117 s, and
@@ -103,7 +103,7 @@
 //! that recovers deaf nodes ([`EngineConfig::recover_deaf`]) with its scan running and the link up,
 //! so a watch asks no node. The request goes in the batch of the `Listen` that found the node deaf
 //! when nothing holds it back, and else at the first tick that nothing does. It is a
-//! [`Recalibrate`](wartui_proto::bus::Recalibrate) to the node, which the bridge passes on unread.
+//! [`Recalibrate`](wartui_proto::bus::Recalibrate) to the node, which the bridge passes on.
 //! An owed try outlives a link change, and a channel judged deaf meanwhile joins it. It carries
 //! when it was first owed, so the view can name a deaf node whose request is held up for long.
 //!
@@ -111,11 +111,16 @@
 //! record for an empty slot at once, which would use the try up. A node off the bus, silent or with
 //! its radio off stays owed, and the next owed node goes ahead of it.
 //!
-//! **Requests are spaced, because calibrations at the same moment spoil each other.** A node's own
-//! calibration, 10 s after its boot, is one of them. So no request goes while another node's is
-//! unanswered, within [`ASK_GAP`] of the last, or within [`BOOT_QUIET`] of any node's join or
-//! restart. A connect counts as every node's restart, since a restart during an outage shows only
-//! at the node's next heartbeat.
+//! **Requests are spaced, because calibrations at the same moment spoil each other.** After any
+//! boot the bridge has every node that booted calibrate, one at a time
+//! (`wartui_proto::calibrate`). So no request goes while another node's is unanswered, within
+//! [`ASK_GAP`] of the last, or within [`BOOT_QUIET`] of any node's join or restart. A connect counts
+//! as every node's restart, since a restart during an outage shows only at the node's next
+//! heartbeat.
+//!
+//! **An answer nobody here asked for is ordinary**: the bridge's requests bring one from each node
+//! after its boot. It is recorded, and one that calibrated clears the tally, as the run's own does.
+//! It leaves a try not yet used as it is.
 //!
 //! **A node that calibrated is judged afresh.** Its tally goes, so its next window settles a
 //! channel still deaf at once. That channel gets no second try: the view says so. Its next `Listen`
@@ -124,8 +129,9 @@
 //!
 //! **A request that comes to nothing uses the try up**: a node that refuses it or does not
 //! calibrate, a record the bridge could not deliver, no answer in [`ANSWER_WAIT`], a link change or
-//! the node's restart. A calibrated answer that comes late still counts. A restart before the
-//! request goes out leaves the node its try, since the verdict went with its counts.
+//! the node's restart. A calibrated answer that comes after that still counts, whether the node was
+//! late or the bridge asked it again after a restart. A restart before the request goes out leaves
+//! the node its try, since the verdict went with its counts.
 //!
 //! [`EngineConfig::recover_deaf`]: super::EngineConfig::recover_deaf
 
@@ -366,10 +372,10 @@ pub const ASK_GAP: Duration = Duration::from_secs(1);
 
 /// How long after any node's join or restart, or a connect, no request goes out.
 ///
-/// Every node calibrates itself 10 s after it boots, and its first heartbeat comes soon after the
-/// boot, so 12 s from that heartbeat is past it. After a connect it also covers two heartbeats, so
-/// a node that restarted during the outage has said so.
-pub const BOOT_QUIET: Duration = Duration::from_secs(12);
+/// The bridge starts its nodes' calibrations 3 s after the last boot and takes about 0.6 s a node,
+/// so 14 are done in about 12 s, and the rest is room for its retries. After a connect it also
+/// covers two heartbeats, so a node that restarted during the outage has said so.
+pub const BOOT_QUIET: Duration = Duration::from_secs(20);
 
 /// How long a request waits for its answer.
 ///
@@ -424,7 +430,7 @@ impl Calibrations {
         self.last_boot = Some(now);
     }
 
-    /// Whether a request at `now` keeps clear of the last one and of any node's own calibration.
+    /// Whether a request at `now` keeps clear of the last one and of the bridge's own after a boot.
     fn clear(&self, now: Instant) -> bool {
         let past =
             |at: Option<Instant>, gap| at.is_none_or(|at| now.saturating_duration_since(at) >= gap);
@@ -547,7 +553,7 @@ impl FleetEngine {
     }
 
     /// Ask the lowest slot owed a calibration that can hear for it, when nothing holds it back: one
-    /// request at a time, clear of the last and of every node's own.
+    /// request at a time, clear of the last and of the bridge's own.
     fn ask_owed(&mut self, now: Now, batch: &mut ActionBatch) {
         if !self.may_calibrate()
             || !self.calibrations.clear(now.mono)
@@ -590,8 +596,8 @@ impl FleetEngine {
         }
     }
 
-    /// A node's answer to a request, recorded whether or not this engine asked. One that calibrated
-    /// is judged afresh, and one whose request had failed for want of this answer did calibrate.
+    /// A node's answer to a request, this engine's or the bridge's own after a boot, recorded
+    /// either way. One that calibrated is judged afresh, and counts even after its request failed.
     pub(super) fn on_recalibrated(
         &mut self,
         slot: Slot,
@@ -611,8 +617,15 @@ impl FleetEngine {
         if calibrated {
             tracing::info!(%mac, slot = %label, took_ms, "node calibrated its receiver again");
             node.deaf.clear();
-        } else {
+        } else if matches!(node.deaf_try, DeafTry::Asked { .. }) {
             tracing::warn!(
+                %mac,
+                slot = %label,
+                outcome = outcome.name(),
+                "a deaf node did not calibrate its receiver again"
+            );
+        } else {
+            tracing::info!(
                 %mac,
                 slot = %label,
                 outcome = outcome.name(),
@@ -622,7 +635,7 @@ impl FleetEngine {
         node.deaf_try = match (node.deaf_try, calibrated) {
             (DeafTry::Asked { .. } | DeafTry::Failed, true) => DeafTry::Done,
             (DeafTry::Asked { .. }, false) => DeafTry::Failed,
-            // Nobody asked, or the node answered twice.
+            // The bridge asked, or the node answered twice.
             (held, _) => held,
         };
         batch.records.push(Record::Calibration(Calibration {

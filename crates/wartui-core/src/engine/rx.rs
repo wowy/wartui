@@ -229,7 +229,7 @@ impl FleetEngine {
             && current.is_some()
             && node.held_epoch == current;
         let rebooted = counter_rebooted || epoch_rebooted;
-        // A joining node calibrates itself soon, as a restarted one does.
+        // The bridge has a joining node calibrate soon, as it does a restarted one.
         if node.last_heartbeat.is_none() || rebooted {
             self.calibrations.note_boot(now.mono);
         }
@@ -432,7 +432,7 @@ impl FleetEngine {
                 );
             }
         }
-        // It calibrates itself after a boot too, and its later restarts are not read.
+        // It may be calibrating after a boot too, and its later restarts are not read.
         let joined = node.heartbeats == 0;
         node.capabilities = Some(capabilities);
         node.heartbeats += 1;

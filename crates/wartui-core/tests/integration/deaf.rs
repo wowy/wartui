@@ -23,7 +23,7 @@ const DEAF_ON: u8 = 48;
 /// How long, on the paused clock, a test waits for the engine to reach what it is after.
 const PATIENCE: Duration = Duration::from_secs(600);
 
-/// A node deaf on [`DEAF_ON`] from the start, which its first calibration cures.
+/// A node deaf on [`DEAF_ON`] from the start, which the run's first calibration cures.
 const DEAF: SimDeaf =
     SimDeaf { node: 0, channel: DEAF_ON, after_dwells: 0, stays_through: 0, near_total: false };
 
@@ -177,9 +177,10 @@ fn verdict_on(node: &NodeState) -> Option<Verdict> {
     node.deaf.pair(DEAF_ON).and_then(|pair| pair.verdict)
 }
 
-/// The one row a calibrated node leaves.
-fn calibrated() -> [CalibrationRow; 1] {
-    [("calibrated".to_owned(), Some(CALIBRATION_MS))]
+/// The rows a node calibrated once by the run leaves: its answer to the bridge after its boot, and
+/// its answer to the run.
+fn calibrated() -> [CalibrationRow; 2] {
+    [(); 2].map(|()| ("calibrated".to_owned(), Some(CALIBRATION_MS)))
 }
 
 #[tokio::test(start_paused = true)]
