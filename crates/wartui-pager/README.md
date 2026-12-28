@@ -664,8 +664,8 @@ An interface that is disabled, does not hop or does not list `6` is left as it i
 **`Pager Wi-Fi 1,204, 6 GHz off` means that no radio that is on hears 6 GHz**, in either mode:
 `wlan1mon` is disabled, is gone, or has no 6 GHz among its bands. 6 GHz is the main thing the
 Pager's Wi-Fi adds, since the nodes hear only 2.4 and 5 GHz. The capture carries on with the radios
-that are on, and its count still rises. Turn `wlan1mon` on, with 6 GHz among its bands, in the
-Pager's own settings. The capture looks again every 10 s, and the line then clears.
+that are on, and its count still rises. Turn 6 GHz on in the Pager's own settings, under Settings →
+Network → 6 GHz. The capture looks again every 10 s, and the line then clears.
 
 `prefer 6 GHz` holds the radio to 6 GHz only from a capture's start. After you turn the radio on
 during one, a 6 GHz channel comes round every 20 s until the next capture, as in `all channels`.

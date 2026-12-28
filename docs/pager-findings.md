@@ -1403,8 +1403,8 @@ no capture running and `wlan1mon` on `2,5,6`, which refreshes a network about on
 
 ### 6 GHz turned off in the Pager's settings
 
-The Pager's own setting took `6` out of every interface's `bands`, leaving `2,5` and each still
-enabled. A WiFi capture with no device, in prefer 6 GHz, then ran for 1.1 min:
+The setting is under Settings → Network → 6 GHz. Off, it took `6` out of every interface's `bands`,
+leaving `2,5` and each still enabled. A WiFi capture with no device, in prefer 6 GHz, then ran for 1.1 min:
 
 - **It said so from its first check.** The source reported `SixGhzOff` as the scan started, and the
   Nodes screen and the Summary read `6 GHz off` in yellow.
@@ -1415,4 +1415,4 @@ enabled. A WiFi capture with no device, in prefer 6 GHz, then ran for 1.1 min:
 
 - **A capture with `wlan0mon` hopping.** The hop was measured with no capture running.
 - **A drive**, and a capture beside a device's nodes.
-- **The radio turned back on during a capture.** Tests cover the line clearing, and the bench did not.
+- **The radio turned back on during a capture.** Tests cover the line clearing. The bench did not.
