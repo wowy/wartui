@@ -1401,7 +1401,18 @@ no capture running and `wlan1mon` on `2,5,6`, which refreshes a network about on
   brought the interface back, client mode still off, and `pineapd` logged the same refusal a second
   after it set `wlan0mon`'s channels.
 
+### 6 GHz turned off in the Pager's settings
+
+The Pager's own setting took `6` out of every interface's `bands`, leaving `2,5` and each still
+enabled. A WiFi capture with no device, in prefer 6 GHz, then ran for 1.1 min:
+
+- **It said so from its first check.** The source reported `SixGhzOff` as the scan started, and the
+  Nodes screen and the Summary read `6 GHz off` in yellow.
+- **It kept recording**: 39 rows at 2.4 GHz and 57 at 5 GHz, all placed, and none at 6 GHz. The
+  helper had no 6 GHz to narrow to, so `wlan1mon` hopped 2.4 and 5 GHz.
+
 ### What this does not settle
 
 - **A capture with `wlan0mon` hopping.** The hop was measured with no capture running.
 - **A drive**, and a capture beside a device's nodes.
+- **The radio turned back on during a capture.** Tests cover the line clearing, and the bench did not.
