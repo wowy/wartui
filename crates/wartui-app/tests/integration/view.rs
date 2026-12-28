@@ -24,7 +24,7 @@ use wartui_core::gps::{Gps, GpsCounters, GpsStatus, GpsView};
 use wartui_core::health::Health;
 use wartui_core::nmea::{Constellation, FixMode, Satellite, Sky};
 use wartui_core::position::{DEFAULT_MAX_AGE, Fix, PositionSource};
-use wartui_core::record::{SourceId, SourceKind, SourceRadio};
+use wartui_core::record::{HostLink, SourceId, SourceKind, SourceRadio};
 use wartui_core::source::SourceState;
 use wartui_core::space::{RESERVE, WARN};
 use wartui_proto::bus::{
@@ -134,6 +134,18 @@ fn view_ignores_bridges_central_when_link_is_down() {
     assert_eq!(usb(&snapshot).link.host, HostShown::Usb { bluetooth_waits: false });
     let bluetooth = View::of(&snapshot, Link::Bluetooth);
     assert_eq!(bluetooth.link.host, HostShown::Bluetooth { mtu: None });
+}
+
+#[test]
+fn view_has_no_fault_note_or_wait_when_run_has_no_device() {
+    // As its engine leaves it from start to end: no bridge, link or node, and no reason for that.
+    let mut snapshot = snapshot(None);
+    snapshot.link_up = false;
+    let view = View::of(&snapshot, HostLink::None);
+    assert_eq!((view.link.up, view.link.host), (false, HostShown::None));
+    assert_eq!(view.fleet.planning, Planning::NoDevice, "no node is waited for");
+    assert_eq!((view.notes, view.faults), (Vec::new(), Vec::new()));
+    assert!(view.bridge.is_none() && view.nodes.is_empty() && view.bridge_status.is_none());
 }
 
 #[test]

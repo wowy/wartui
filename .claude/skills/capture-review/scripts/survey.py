@@ -38,7 +38,7 @@ NOT_FAULTS = ("power_on", "external")
 
 # Mirrors store::SCHEMA_VERSION in crates/wartui-core/src/store/schema.rs. The survey reads this
 # shape only, as the store does.
-SCHEMA_VERSION = 18
+SCHEMA_VERSION = 19
 
 # Mirrors plan::MAX_NODES in crates/wartui-proto/src/plan/mod.rs.
 MAX_NODES = 14
@@ -366,9 +366,14 @@ def provenance(db, ctx):
             "capture.ended_at is NULL: still running, or the host exited without a clean shutdown",
             "SELECT started_at, ended_at FROM capture",
         )
-    print(
-        f"  bridge    {full(row.get('bridge_mac'))}  fw {row.get('bridge_fw')}"
-    )
+    link = row.get("link")
+    ctx["link"] = link
+    # A capture from the host's own sources alone: nothing about a device is missing from it.
+    no_device = ctx["no_device"] = link == "none"
+    if no_device:
+        print("  bridge    no device: from the host's own sources alone")
+    else:
+        print(f"  bridge    {full(row.get('bridge_mac'))}  fw {row.get('bridge_fw')}")
     board = row.get("node_board")
     BOARD = board
     load_boards(db)
@@ -377,15 +382,13 @@ def provenance(db, ctx):
         # The rows store bus names; the operator read the silk, and the survey prints it.
         print(f"  board     {board}  (slots below are labels; SQL and rows hold bus names: "
               f"A1 is N1, B1 is N{per_bus + 1})")
-    else:
+    elif not no_device:
         print(f"  board     {board}")
     if board == "no carrier":
         flag("WARN", "capture",
              "node_board='no carrier': the P4 found no wartui-carrier at boot and drove no node",
              "SELECT node_board FROM capture")
     ctx["bridge_fw"] = row.get("bridge_fw")
-    link = row.get("link")
-    ctx["link"] = link
     print(f"  link      {link or 'NULL (--sim)'}")
     if link == "bluetooth":
         flag("INFO", "capture",
@@ -449,7 +452,7 @@ def provenance(db, ctx):
     # The scan mode is the bridge's too: `none` until its first report, then each change.
     modes = [(None, ctx["settings"]["mode"])] if "mode" in ctx.get("settings", {}) else []
     modes += [(at, ch["mode"][1]) for at, ch in ctx.get("settings_changes", []) if "mode" in ch]
-    if modes:
+    if modes and not no_device:
         later = "".join(f" -> {new} at {rel(at)}" for at, new in modes[1:])
         print(f"  mode      {modes[0][1]}{later}")
         if not any(m in ("wifi", "wifi+bluetooth") for _, m in modes):
@@ -468,7 +471,7 @@ def provenance(db, ctx):
         flag("INFO", "capture",
              "record_raw changed during the run, so raw_frame covers only part of it (see the "
              "settings changes above)")
-    elif ctx.get("settings", {}).get("record_raw") == "false":
+    elif not no_device and ctx.get("settings", {}).get("record_raw") == "false":
         flag(
             "INFO",
             "capture",
@@ -1439,7 +1442,9 @@ def observations(db, ctx):
     total = db.one("SELECT COUNT(*) FROM observation")
     print(f"  rows {total}")
     if not total:
-        flag("WARN", "sightings", "no observations at all")
+        # With no device a capture may take cells alone, which have a table of their own.
+        if not (ctx["no_device"] and db.one("SELECT COUNT(*) FROM cell_observation")):
+            flag("WARN", "sightings", "no observations at all")
         return
     for k, n in db.q("SELECT kind, COUNT(*) FROM observation GROUP BY 1"):
         print(f"  kind {k}: {n}")
@@ -2283,10 +2288,11 @@ class Capture:
     def __init__(self, path, name):
         self.path, self.name = path, name
         db = Db(path)
-        cols = ("started_at", "ended_at", "bridge_mac", "node_board")
+        cols = ("started_at", "ended_at", "bridge_mac", "node_board", "link")
         row = dict(zip(cols, db.q(f"SELECT {', '.join(cols)} FROM capture")[0]))
         self.start, self.end = row["started_at"], row["ended_at"]
         self.bridge, self.board = row["bridge_mac"], row["node_board"]
+        self.no_device = row["link"] == "none"
         kv = dict(db.q("SELECT k, v FROM kv"))
         self.commit = kv.get("capture.host_commit", "?")
         # Each dealing setting's values over the drive, in order. `none` is a bridge that has
@@ -2462,7 +2468,8 @@ def compare_header(a, b):
         deal = "  ".join(f"{title} {c.setting(key)}" for key, title in DEAL_SETTINGS)
         print(f"  {c.name}  {c.path}")
         print(f"     started {utc(c.start)}  {span}  {deal}")
-        print(f"     bridge {short(c.bridge)}  board {c.board}  host {c.commit}")
+        what = "no device" if c.no_device else f"bridge {short(c.bridge)}  board {c.board}"
+        print(f"     {what}  host {c.commit}")
         for key, title in DEAL_SETTINGS:
             if len(c.history[key]) > 1:
                 flag("WARN", "compare",
@@ -2473,7 +2480,7 @@ def compare_header(a, b):
         flag("WARN", "compare", f"the pools differ ({a.setting('pool')} against "
              f"{b.setting('pool')}): the drives were not dealt the same channels",
              "SELECT k, v FROM kv WHERE k LIKE 'capture.settings%'")
-    if a.board != b.board:
+    if a.board != b.board and not (a.no_device or b.no_device):
         flag("WARN", "compare", f"the drives used different carriers ({a.board} against "
              f"{b.board}): one slot has a different label on each, so compare boards, not slots",
              "SELECT node_board FROM capture")
@@ -2832,19 +2839,23 @@ def main():
         db.one("SELECT COUNT(*) FROM bridge_status WHERE supply_lost IS NOT NULL"))
     # The power-cycles answered, read early so heartbeats() can name one as a restart's cause.
     ctx["power_cycles"] = power_cycles(db)
-    nodes(db, ctx)
-    heartbeats(db, ctx)
-    assignments(db, ctx)
-    batch_gaps(db, ctx)
-    bridge(db, ctx)
+    # With no device there is no bridge or node to survey, and none is missing.
+    device = not ctx["no_device"]
+    if device:
+        nodes(db, ctx)
+        heartbeats(db, ctx)
+        assignments(db, ctx)
+        batch_gaps(db, ctx)
+        bridge(db, ctx)
     host(db, ctx)
     observations(db, ctx)
     sources(db, ctx)
     gps(db, ctx)
     channel_yield(db, ctx)
-    floor(db, ctx)
-    deaf(db, ctx)
-    raw_frames(db, ctx)
+    if device:
+        floor(db, ctx)
+        deaf(db, ctx)
+        raw_frames(db, ctx)
     uploads(db, ctx)
     if args.log:
         log(args.log, ctx)

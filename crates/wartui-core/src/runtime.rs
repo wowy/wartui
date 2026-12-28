@@ -40,10 +40,15 @@
 //! [`FleetEngine::source_scanning`], read after every event, so a source starts and stops with
 //! the run.
 //!
+//! **A capture may have no link** ([`HostLink::None`](crate::record::HostLink::None)): one from the
+//! host's own sources alone. The loop then runs on its timers and the commands, and its link branch
+//! never completes: one that completed with nothing would end the capture as a closed link does.
+//!
 //! **A capture ends by stopping the scan.** When `stop` fires, [`drive`] tells the engine to stop
 //! the P4's scan and turns every source off, and keeps reading until the P4 reports stopped or
 //! [`QUIT_WAIT`] passes. Dropping the link at once could lose the frame, and the fleet would scan
-//! on into the next run, which stops it again at its start.
+//! on into the next run, which stops it again at its start. With no device connected there is
+//! nobody to tell, so the capture ends at once.
 //!
 //! **A capture that ends itself takes that same path.** The engine asks for it when the disk is
 //! nearly full ([`crate::engine::ActionBatch::stop`]), and [`quit`] answers that and `stop` alike,
@@ -125,6 +130,9 @@ pub struct Ended {
 /// the capture ended itself if it did. Borrows the link, which stays open after a stop, so the
 /// caller can go on to update over it or start another capture.
 ///
+/// `link` is `None` for a capture with no device, whose engine is configured with
+/// [`HostLink::None`](crate::record::HostLink::None). It has no `announced` bridge.
+///
 /// `announced` is the bridge the link announced before this capture began, when the caller took
 /// its `Connected` already: a link a previous capture gave back, or one a front end waited on for
 /// the bridge's `Ready`. The transport sends `Connected` again only on a new life, so the capture
@@ -140,8 +148,8 @@ pub struct Ended {
 /// named in the engine's [`EngineConfig::sources`](crate::engine::EngineConfig::sources).
 // Each is a separate end the capture is wired to; a struct to hold them would only rename them.
 #[allow(clippy::too_many_arguments)]
-pub async fn drive(
-    link: &mut LinkHandle,
+pub async fn drive<'link>(
+    link: impl Into<Option<&'link mut LinkHandle>>,
     announced: Option<BridgeInfo>,
     store: Store,
     engine: FleetEngine,
@@ -153,7 +161,7 @@ pub async fn drive(
     sources: Vec<SightingFeed>,
 ) -> Ended {
     let reason = run(
-        link,
+        link.into(),
         announced,
         Some(&store),
         engine,
@@ -183,7 +191,16 @@ pub async fn watch(
     stop: oneshot::Receiver<()>,
     health: Option<HealthReader>,
 ) {
-    run(link, announced, None, engine, snapshot, commands, stop, health, None, Vec::new()).await;
+    run(Some(link), announced, None, engine, snapshot, commands, stop, health, None, Vec::new())
+        .await;
+}
+
+/// The next event off `link`, or `None` once it closed. Without a link, never.
+async fn next_event(link: Option<&mut LinkHandle>) -> Option<LinkEvent> {
+    match link {
+        Some(link) => link.recv().await,
+        None => std::future::pending().await,
+    }
 }
 
 /// One source's feed, with what the runtime last handed the engine of it.
@@ -287,7 +304,7 @@ fn quit(
 /// Returns why the run ended itself, if it did.
 #[allow(clippy::too_many_arguments)]
 async fn run(
-    link: &mut LinkHandle,
+    mut link: Option<&mut LinkHandle>,
     announced: Option<BridgeInfo>,
     store: Option<&Store>,
     mut engine: FleetEngine,
@@ -335,9 +352,10 @@ async fn run(
     let mut queued: VecDeque<Event> = announced
         .map(|info| Event::Link(LinkEvent::Connected(info)))
         .or_else(|| {
+            let link = link.as_deref()?;
             let core =
-                link.reached().filter(|core| !core.compatible() && link.announced().is_none());
-            core.map(|&core| Event::Link(LinkEvent::Incompatible { core, fresh: false }))
+                link.reached().filter(|core| !core.compatible() && link.announced().is_none())?;
+            Some(Event::Link(LinkEvent::Incompatible { core: *core, fresh: false }))
         })
         .into_iter()
         .collect();
@@ -375,7 +393,7 @@ async fn run(
                 },
                 _ = ticker.tick() => Event::Tick,
                 _ = host_ticker.tick() => Event::HostSample(sample(store)),
-                event = link.recv() => match event {
+                event = next_event(link.as_deref_mut()) => match event {
                     Some(event) => Event::Link(event),
                     // The transport gave up. A cable falling out is different: it surfaces as
                     // `Disconnected` and reconnects.
@@ -474,14 +492,17 @@ async fn run(
         if let Some(store) = store.filter(|_| !batch.records.is_empty()) {
             store.submit(batch.records);
         }
-        for cmd in batch.urgent {
-            if let Err(e) = link.send_urgent(cmd) {
-                tracing::warn!("dropping an urgent command: {e}");
+        // Without a link the engine sends nothing.
+        if let Some(link) = link.as_deref_mut() {
+            for cmd in batch.urgent {
+                if let Err(e) = link.send_urgent(cmd) {
+                    tracing::warn!("dropping an urgent command: {e}");
+                }
             }
-        }
-        for cmd in batch.bulk {
-            if let Err(e) = link.send_bulk(cmd) {
-                tracing::debug!("dropping a bulk command: {e}");
+            for cmd in batch.bulk {
+                if let Err(e) = link.send_bulk(cmd) {
+                    tracing::debug!("dropping a bulk command: {e}");
+                }
             }
         }
         if let Some(files) = &aid_files {

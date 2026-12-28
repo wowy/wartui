@@ -72,8 +72,9 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   The store holds the file's shape and version (`store/schema.rs`), the rows each record becomes
   (`store/rows.rs`), the thread that writes them (`store/writer.rs`), the copy of the WAL back into
   the file (`store/checkpoint.rs`) and what was uploaded where (`store/uploads.rs`). `runtime` runs
-  the engine over a link for a capture and a watch, keeps the history of a capture's settings
-  (`runtime/settings.rs`) and drives a fleet's update (`runtime/update.rs`).
+  the engine for a capture, over a link or with none, and over a link for a watch, keeps the
+  history of a capture's settings (`runtime/settings.rs`) and drives a fleet's update
+  (`runtime/update.rs`).
   [`sources.md`](sources.md) is the design for the sightings a capture takes from other receivers
   than its nodes. `source` is its feed: a `SightingFeed` a host source pushes typed sightings
   into, bounded and never blocking, which `runtime::drive` drains into the engine as
@@ -97,7 +98,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   screen drawn in Rust shares) and `session` (assembles and runs a capture for `run`, `bench` and a
   phone alike, follows it, saving the bridge and the link and asking for the bridge receiver's sky
   lists whether or not a view draws, and gives the link back, open, with what the capture counted
-  (`view::CaptureStats`), when it stops; its `Controls`
+  (`view::CaptureStats`), when it stops; with no link it runs a capture from the host's own sources
+  ([`sources.md`](sources.md) § "A capture with no device"); its `Controls`
   hold the capture's receivers on a host port, and set their rate and sky) and `watch` (a
   session with no capture: a bridge and its nodes shown before a scan starts, with no file created,
   a scan found running stopped once per connection, and the link given back, open) and `ops` (what a

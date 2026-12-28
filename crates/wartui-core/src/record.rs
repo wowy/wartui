@@ -349,7 +349,7 @@ impl From<Recalibration> for CalibrationOutcome {
 pub struct SourceId(pub u32);
 
 impl SourceId {
-    /// The fleet's row, the one every capture has.
+    /// The fleet's row, which a capture with a device has from its first connection.
     pub const FLEET: Self = Self(1);
 }
 
@@ -536,24 +536,30 @@ pub struct RawFrame {
     pub bytes: Vec<u8>,
 }
 
-/// The link a host reaches its bridge over, as `capture.link` stores it. Its tokens are its
-/// [`HostOwner`]'s, so `capture.link` and `bridge_bluetooth.owner` compare equal for the same
-/// host; it has no `none`, since a capture's host always had a link.
+/// The link a host reaches its bridge over, or that the capture has no device, as `capture.link`
+/// stores it. Its tokens are its [`HostOwner`]'s, so `capture.link` and `bridge_bluetooth.owner`
+/// compare equal for the same host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostLink {
     /// The board's CH343, over USB.
     Usb,
     /// The board's C6, over Bluetooth.
     Bluetooth,
+    /// No device: the capture takes sightings from the host's own sources alone
+    /// (`docs/sources.md` § "A capture with no device"). Apart from an absent link, which is the
+    /// simulator's.
+    None,
 }
 
 impl HostLink {
-    /// The owner of the P4's host queue while this link's host holds it.
+    /// The owner of the P4's host queue while this link's host holds it. With no device there is
+    /// no queue, so nobody owns one.
     #[must_use]
     pub const fn owner(self) -> HostOwner {
         match self {
             Self::Usb => HostOwner::Usb,
             Self::Bluetooth => HostOwner::Bluetooth,
+            Self::None => HostOwner::None,
         }
     }
 
@@ -566,7 +572,7 @@ impl HostLink {
     /// The link a `capture.link` token names, or `None` for a token [`Self::name`] never writes.
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
-        [Self::Usb, Self::Bluetooth].into_iter().find(|link| link.name() == name)
+        [Self::Usb, Self::Bluetooth, Self::None].into_iter().find(|link| link.name() == name)
     }
 }
 

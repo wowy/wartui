@@ -13,6 +13,7 @@ use crate::common::{
 use wartui_app::capture::Deleted;
 use wartui_app::follow::Outcome;
 use wartui_app::ops::{NotReady, PairFailure};
+use wartui_app::session::MissingSource;
 use wartui_app::settings::form::{Lock, Row};
 use wartui_app::settings::{
     Link, PagerKeepRadius, PagerMapRefresh, PagerSavedStreets, PagerScreen, PagerWifiMode,
@@ -28,7 +29,7 @@ use wartui_bridge::pipe::RadioErrorKind;
 use wartui_bridge::reasons::{self, desktop_words_in, stack_words_in};
 use wartui_bridge::{DisconnectCause, TransportError};
 use wartui_core::engine::{NO_CARRIER, StopReason, WriteFailure, power_cycled_text};
-use wartui_core::record::{SourceId, SourceKind, SourceRadio};
+use wartui_core::record::{HostLink, SourceId, SourceKind, SourceRadio};
 use wartui_core::source::SourceState;
 use wartui_core::space::{RESERVE, WARN};
 use wartui_core::territory::TerritoryError;
@@ -277,6 +278,19 @@ fn wording_gives_figures_short_of_the_reserve_when_space_runs_out() {
 }
 
 #[test]
+fn wording_says_no_device_when_capture_has_none() {
+    let view = View::of(&fleet_of(0, NodeBoard::NoCarrier), HostLink::None);
+    for said in [wording::link(&view), wording::header_link(&view), wording::host(view.link.host)] {
+        assert_eq!(said, "no device", "nothing is waited for");
+    }
+    for missing in [MissingSource::WifiOrCell, MissingSource::Bluetooth] {
+        let refused = wording::no_source(missing);
+        assert!(refused.starts_with("no device, and no "), "{refused}");
+        assert_plain(refused);
+    }
+}
+
+#[test]
 fn wording_never_says_jargon_when_given_any_note() {
     for note in every_note() {
         assert_plain(&wording::note(&note));
@@ -380,6 +394,7 @@ fn wording_never_says_jargon_when_given_any_node_status_or_planning() {
         "deaf on 48, 64"
     );
     let plannings = [
+        Planning::NoDevice,
         Planning::Shares { held: 2, of: 3 },
         Planning::NoneUsable { alive: 2 },
         Planning::WaitingForNodes,

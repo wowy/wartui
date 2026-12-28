@@ -6,15 +6,18 @@ use std::time::Duration;
 
 use indexmap::IndexSet;
 use tokio::sync::{oneshot, watch};
+use wartui_bridge::LinkHandle;
 use wartui_bridge::sim::{SimConfig, SimTransport};
 use wartui_core::cell::{CellId, CellTech, OperatorName};
 use wartui_core::engine::{
-    ActionBatch, Command, EngineConfig, Event, FleetEngine, HostSample, SourceView, StoreStats,
+    ActionBatch, Command, EngineConfig, Event, FIX_WAIT, FleetEngine, HostSample, Now, SourceView,
+    StoreStats,
 };
 use wartui_core::feed::{FixFeed, LocationFix, Pushed as FixPushed};
 use wartui_core::position::{DEFAULT_MAX_AGE, PositionChain, PositionSource, Tier};
 use wartui_core::record::{
-    CellObservation, Observation, Origin, Record, SourceId, SourceKind, SourceRadio, SourceSeen,
+    CellObservation, HostLink, Observation, Origin, Record, SourceId, SourceKind, SourceRadio,
+    SourceSeen,
 };
 use wartui_core::runtime::{drive, now};
 use wartui_core::source::sim::SimSources;
@@ -22,10 +25,11 @@ use wartui_core::source::{
     FEED_CAPACITY, Pushed, SILENT_AFTER, Sighting, SightingFeed, SourceInfo, SourceState, channel,
 };
 use wartui_core::store::{CaptureInfo, Store, StoreConfig, open_readonly};
-use wartui_proto::bus::{RecordKind, Security};
+use wartui_proto::bus::{NodeBoard, RecordKind, Security};
 use wartui_proto::fleet::ScanMode;
 use wartui_proto::link::HostToBridge;
 use wartui_proto::mac::Mac;
+use wartui_proto::plan::ChannelPool;
 
 use crate::engine::{Clock, connected, disconnected, scan_status, scans};
 
@@ -761,6 +765,189 @@ fn engine_runs_no_bluetooth_source_when_run_is_wifi_only() {
     assert!(observations(&batch).is_empty());
 }
 
+// ---------------------------------------------------------------------------
+// A capture with no device: the host's own sources scan by themselves, and nothing is sent.
+// ---------------------------------------------------------------------------
+
+/// An engine driving a capture with no device, before its first tick.
+fn without_device(config: EngineConfig, clock: &Clock) -> FleetEngine {
+    let link = Some(HostLink::None);
+    let config = EngineConfig { auto_start: true, link, sources: sources(), ..config };
+    FleetEngine::new(config, clock.at(0))
+}
+
+/// Handle `event`, whose batch sends no device anything.
+fn unsent(engine: &mut FleetEngine, event: Event, at: Now) -> ActionBatch {
+    let batch = engine.handle(event, at);
+    assert!(batch.urgent.is_empty() && batch.bulk.is_empty(), "nothing is sent: {batch:?}");
+    batch
+}
+
+/// A run with no device that waits for a fix from the feed it returns.
+fn waiting_without_device(clock: &Clock) -> (FleetEngine, FixFeed) {
+    let feed = FixFeed::new(DEFAULT_MAX_AGE);
+    let position = PositionChain::new(vec![Tier::fixes(feed.clone())], DEFAULT_MAX_AGE);
+    let config = EngineConfig { wait_for_fix: true, position, ..EngineConfig::default() };
+    (without_device(config, clock), feed)
+}
+
+/// Whether the run shows that it waits for a fix.
+fn awaits_fix(engine: &FleetEngine, at: Now) -> bool {
+    engine.snapshot(at, StoreStats::default()).awaiting_fix
+}
+
+#[test]
+fn engine_scans_sources_from_first_tick_when_run_has_no_device() {
+    let clock = Clock::new();
+    let mut engine = without_device(EngineConfig::default(), &clock);
+    assert!(!engine.source_scanning(WIFI), "nothing starts before the first tick");
+
+    unsent(&mut engine, Event::Tick, clock.at(0));
+
+    assert!(engine.source_scanning(WIFI));
+    assert!(engine.source_scanning(CELL));
+    let batch = take(&mut engine, &clock, 1, wifi(AP, b"six", -60, clock.at(1).unix_ms));
+    assert_eq!(observations(&batch).len(), 1);
+}
+
+#[test]
+fn engine_runs_bluetooth_source_when_run_with_no_device_is_wifi_and_bluetooth() {
+    let clock = Clock::new();
+    for start_bluetooth in [false, true] {
+        let config =
+            EngineConfig { start_bluetooth, bluetooth_source: Some(BT), ..EngineConfig::default() };
+        let mut engine = without_device(config, &clock);
+        unsent(&mut engine, Event::Tick, clock.at(0));
+        assert!(engine.source_scanning(WIFI));
+        assert_eq!(engine.source_scanning(BT), start_bluetooth);
+        assert_eq!(view(&engine, &clock, BT).has_bluetooth, start_bluetooth);
+    }
+}
+
+#[test]
+fn engine_holds_sources_until_fix_held_when_run_has_no_device() {
+    let clock = Clock::new();
+    let (mut engine, feed) = waiting_without_device(&clock);
+    for secs in 0..5 {
+        unsent(&mut engine, Event::Tick, clock.at(secs));
+    }
+    assert!(!engine.source_scanning(WIFI), "no fix, no scan");
+    assert!(awaits_fix(&engine, clock.at(5)));
+
+    let from = 5;
+    let held = from + FIX_WAIT.as_secs();
+    for secs in from..=held {
+        assert!(!engine.source_scanning(WIFI), "held for under the wait at {secs} s");
+        let fix = LocationFix {
+            lat: 37.7749,
+            lon: -122.4194,
+            alt_msl: None,
+            accuracy_m: Some(5.0),
+            at_ms: clock.at(secs).unix_ms,
+            mock: false,
+        };
+        assert_eq!(feed.push(fix, clock.at(secs).unix_ms), FixPushed::Taken);
+        unsent(&mut engine, Event::Tick, clock.at(secs));
+    }
+
+    assert!(engine.source_scanning(WIFI));
+    assert!(!awaits_fix(&engine, clock.at(held)));
+}
+
+#[test]
+fn engine_starts_sources_when_operator_starts_without_fix_and_run_has_no_device() {
+    let clock = Clock::new();
+    let start = || Event::Command(Command::StartWithoutFix);
+    let (mut engine, _feed) = waiting_without_device(&clock);
+    unsent(&mut engine, Event::Tick, clock.at(0));
+    unsent(&mut engine, start(), clock.at(1));
+    assert!(engine.source_scanning(WIFI), "at once");
+    assert!(!awaits_fix(&engine, clock.at(1)));
+
+    // The command can beat the first tick, which then starts the scan.
+    let (mut engine, _feed) = waiting_without_device(&clock);
+    unsent(&mut engine, start(), clock.at(0));
+    unsent(&mut engine, Event::Tick, clock.at(0));
+    assert!(engine.source_scanning(WIFI));
+}
+
+#[test]
+fn engine_restarts_nothing_when_run_with_no_device_is_stopped() {
+    let clock = Clock::new();
+    // Stopped while scanning, and before the first tick.
+    for ticked in [true, false] {
+        let mut engine = without_device(EngineConfig::default(), &clock);
+        if ticked {
+            unsent(&mut engine, Event::Tick, clock.at(0));
+        }
+        unsent(&mut engine, Event::Command(Command::StopScan), clock.at(1));
+        for secs in 2..60 {
+            unsent(&mut engine, Event::Tick, clock.at(secs));
+            assert!(!engine.source_scanning(WIFI));
+        }
+        unsent(&mut engine, Event::Command(Command::StartWithoutFix), clock.at(60));
+        let late = take(&mut engine, &clock, 61, wifi(AP, b"six", -60, clock.at(61).unix_ms));
+        assert!(observations(&late).is_empty());
+    }
+}
+
+#[test]
+fn engine_drops_excluded_ssid_when_run_has_no_device() {
+    let clock = Clock::new();
+    let excluded_ssids: IndexSet<Vec<u8>> = [b"home".to_vec()].into_iter().collect();
+    let mut engine =
+        without_device(EngineConfig { excluded_ssids, ..EngineConfig::default() }, &clock);
+    unsent(&mut engine, Event::Tick, clock.at(0));
+
+    let batch = take(&mut engine, &clock, 1, wifi(AP, b"home", -60, clock.at(1).unix_ms));
+
+    assert!(observations(&batch).is_empty());
+    assert_eq!(view(&engine, &clock, WIFI).excluded, 1);
+}
+
+#[test]
+fn engine_sends_nothing_when_run_has_no_device() {
+    // Every command a front end has, whether or not it offers it in such a run.
+    let clock = Clock::new();
+    let mut engine = without_device(EngineConfig::default(), &clock);
+    unsent(&mut engine, Event::Tick, clock.at(0));
+    for command in [
+        Command::SetGpsRate(5),
+        Command::SetGpsSky(true),
+        Command::SetPool { pool: ChannelPool::All },
+        Command::PowerCycle { slot: NodeBoard::Carrier14.slots().next().expect("a slot") },
+        Command::SetWardriveEsp(true),
+        Command::SetSdLog(true),
+        Command::FormatSd,
+        Command::OpenPairing,
+        Command::ClearBonds,
+        Command::StartWithoutFix,
+        Command::StopScan,
+    ] {
+        unsent(&mut engine, Event::Command(command), clock.at(1));
+    }
+    // Past the status poll's interval.
+    unsent(&mut engine, Event::Tick, clock.at(30));
+}
+
+#[test]
+fn engine_writes_no_fleet_source_row_when_run_has_no_device() {
+    let clock = Clock::new();
+    let mut engine = without_device(EngineConfig::default(), &clock);
+    let mut rows = Vec::new();
+    for event in [
+        Event::Tick,
+        state(WIFI, SourceState::Running),
+        drained(WIFI, vec![wifi(AP, b"six", -60, clock.at(1).unix_ms)]),
+        Event::HostSample(HostSample::default()),
+        Event::Command(Command::StopScan),
+    ] {
+        let batch = unsent(&mut engine, event, clock.at(1));
+        rows.extend(source_rows(&batch).into_iter().map(|row| row.id));
+    }
+    assert_eq!(rows, [WIFI, WIFI], "its first event, and the host sample's resend");
+}
+
 /// A store in `dir`, and the engine and channels `drive` takes, for `config`.
 fn capture(
     dir: &std::path::Path,
@@ -891,6 +1078,44 @@ async fn drive_stores_6_ghz_rows_when_sim_sources_attached() {
         .collect::<Result<_, _>>()
         .expect("the source rows");
     assert_eq!(kinds, ["sim", "sim", "sim"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn drive_ends_at_once_when_stopped_with_no_link() {
+    // Nobody to tell, so none of the wait for a device's answer. The loop runs on its timers until
+    // then: a link branch that completed would have ended the capture as a closed link does.
+    let dir = tempfile::tempdir().expect("temp dir");
+    let feed = SightingFeed::new(info(WIFI, SourceRadio::Wifi));
+    let config = EngineConfig {
+        auto_start: true,
+        link: Some(HostLink::None),
+        sources: vec![feed.info()],
+        ..EngineConfig::default()
+    };
+    let (store, engine, snapshot_tx, snapshot_rx) = capture(dir.path(), config);
+    let (stop_tx, stop_rx) = oneshot::channel();
+    let (_command_tx, command_rx) = tokio::sync::mpsc::channel(4);
+    let feeds = vec![feed.clone()];
+    let none = None::<&mut LinkHandle>;
+    let capture = tokio::spawn(async move {
+        drive(none, None, store, engine, snapshot_tx, command_rx, stop_rx, None, None, feeds).await
+    });
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert!(!capture.is_finished(), "it runs until it is stopped");
+    assert!(*feed.scanning().borrow());
+    assert_eq!(snapshot_rx.borrow().link_error, None);
+
+    let asked = tokio::time::Instant::now();
+    stop_tx.send(()).expect("the capture is still running");
+    let ended = capture.await.expect("the capture task should not panic");
+
+    assert_eq!(asked.elapsed(), Duration::ZERO, "it waits for no answer");
+    assert_eq!(ended.reason, None);
+    assert!(!*feed.scanning().borrow(), "the source stops with the capture");
+    let conn = open_readonly(&dir.path().join("wartui.db")).expect("reopening the capture");
+    let ended: Option<i64> =
+        conn.query_row("SELECT ended_at FROM capture", [], |r| r.get(0)).expect("capture row");
+    assert!(ended.is_some());
 }
 
 #[test]

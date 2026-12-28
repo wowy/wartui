@@ -23,7 +23,7 @@ use super::StoreError;
 /// cannot see a change in meaning or a pragma, so the author bumps for a change in meaning by hand.
 ///
 /// Captures stamped 1 span several shapes, so 1 names no shape and the count starts at 2.
-pub const SCHEMA_VERSION: i32 = 18;
+pub const SCHEMA_VERSION: i32 = 19;
 
 /// The schema, applied to every capture [`Store::create`] makes.
 pub(super) const SCHEMA: &str = r"
@@ -37,8 +37,8 @@ CREATE TABLE IF NOT EXISTS capture (
   -- What carries the bridge's nodes: `no carrier`, `carrier-6`, `carrier-10` or `carrier-14`.
   -- It maps each stored slot to the name the operator read (`B1` is `N8` on the 14).
   node_board TEXT,
-  -- The link the host reached the bridge over: `usb` or `bluetooth`. NULL under --sim, whose
-  -- bridge is simulated.
+  -- The link the host reached the bridge over: `usb` or `bluetooth`, or `none` for a capture with
+  -- no device, from the host's own sources alone. NULL under --sim, whose bridge is simulated.
   link TEXT,
   notes TEXT,
   -- 1 for test data: made with --sim (invented networks) or --lat/--lon (a fixed

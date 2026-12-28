@@ -67,6 +67,12 @@
 //! host's change would put a node on Bluetooth. Nothing the source says of itself moves the job:
 //! one that is refused, off or silent shows so, while a node taking over would hide it.
 //!
+//! **A run with no device starts by itself** ([`FleetEngine::start_without_fleet`]). There is no
+//! `Status` to wait for and no scan to stop, so its first tick makes the start, or holds it for a
+//! fix as above, and the gate then opens with no link. The scan it wants turns its sources on
+//! ([`FleetEngine::source_scanning`]). An operator's stop ends them for good: only a `Status`
+//! restarts a scan, and none arrives.
+//!
 //! **A watch stops a scan it finds running, once per connection**
 //! ([`EngineConfig::stop_found_scan`](super::EngineConfig::stop_found_scan)). A scan no capture
 //! takes fills the bridge's queue with sightings; over Bluetooth it is usually a dead host's
@@ -123,13 +129,13 @@ pub(super) enum Source {
 pub(super) enum Startup {
     /// Nothing to start: this engine does not drive a capture, or it has started the scan.
     Done,
-    /// The run's first `Status` decides. Every start below is in the run's scan type,
-    /// [`EngineConfig::start_bluetooth`](super::EngineConfig::start_bluetooth).
+    /// The run's first `Status` decides, or its first tick with no device. Every start below is in
+    /// the run's scan type, [`EngineConfig::start_bluetooth`](super::EngineConfig::start_bluetooth).
     AwaitingStatus,
     /// The P4 was found scanning and asked to stop. Once it reports stopped, the scan starts
     /// again.
     Stopping,
-    /// The P4 reported stopped, and the run waits for a GPS fix to start it
+    /// The P4 reported stopped, or the run has none, and it waits for a GPS fix to start the scan
     /// ([`FleetEngine::open_fix_gate`]).
     AwaitingFix,
 }
@@ -268,10 +274,11 @@ impl FleetEngine {
     }
 
     /// Stop waiting for a GPS fix, and start the scan if the P4 has reported stopped and the link
-    /// is up. With the link down, the next `Status` reporting stopped starts it.
+    /// is up. With the link down, the next `Status` reporting stopped starts it. A run with no
+    /// device needs neither.
     pub(super) fn open_fix_gate(&mut self, now: Now, batch: &mut ActionBatch) {
         self.end_fix_wait(now, batch);
-        if self.startup == Startup::AwaitingFix && self.link_up {
+        if self.startup == Startup::AwaitingFix && (self.link_up || self.has_no_fleet()) {
             self.startup = Startup::Done;
             self.start(self.fleet_bluetooth(), batch);
         }
@@ -285,11 +292,23 @@ impl FleetEngine {
         }
     }
 
+    /// Start a run with no device, at its first tick. Before it the run has started nothing, so a
+    /// [`Command::StartWithoutFix`] that came first has already ended the wait this reads.
+    pub(super) fn start_without_fleet(&mut self, batch: &mut ActionBatch) {
+        if self.startup == Startup::AwaitingStatus && self.has_no_fleet() {
+            self.start_or_await_fix(batch);
+        }
+    }
+
     /// Start the run's first scan in the run's scan type, or hold it for a GPS fix
     /// ([`Startup::AwaitingFix`]).
     fn start_or_await_fix(&mut self, batch: &mut ActionBatch) {
         if self.fix_wait.is_some() {
-            tracing::info!("device stopped; waiting for a GPS fix to start the scan");
+            if self.has_no_fleet() {
+                tracing::info!("waiting for a GPS fix to start the scan");
+            } else {
+                tracing::info!("device stopped; waiting for a GPS fix to start the scan");
+            }
             self.startup = Startup::AwaitingFix;
         } else {
             self.startup = Startup::Done;

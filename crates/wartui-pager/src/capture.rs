@@ -174,7 +174,7 @@ pub struct NotStarted {
     /// Why, in the operator's words.
     pub why: String,
     /// The link, to close.
-    pub link: Box<LinkHandle>,
+    pub link: Option<Box<LinkHandle>>,
 }
 
 /// What a stopped capture counted and wrote, for the Summary screen.
@@ -285,6 +285,7 @@ pub fn start(
                     wording::CAPTURE_NOT_CREATED.to_owned()
                 }
                 Refusal::NoSpace { free } => wording::no_space(*free),
+                Refusal::NoSource(missing) => wording::no_source(*missing).to_owned(),
                 Refusal::Incompatible(core) => wording::incompatible(
                     core.version,
                     wartui_proto::link::BRIDGE_VERSION,
@@ -332,7 +333,7 @@ pub async fn commit(session: Session, file: &Path) -> (Summary, Option<LinkHandl
             summary.written = end.report.written;
             summary.dropped = end.report.lost();
             summary.stats = Some(end.stats);
-            (summary, Some(end.link))
+            (summary, end.link)
         }
         Err(error) => {
             tracing::error!(%error, "stopping the capture");
