@@ -60,6 +60,10 @@ The format commands name files through git, so they skip what `.gitignore` cover
 - Start an unstructured `Task` only where a synchronous callback enters async code, and keep it
   where something owns and cancels it. No `Task.detached`.
 - The app's code is `@MainActor` by default. Mark work that leaves the main actor `@concurrent`.
+- A binding call that blocks, such as the map's tile read, stays off the main actor and out of a
+  `@concurrent` function: the cooperative pool has a thread for each core, and a blocked one
+  stalls every task. Run it on the worker thread of the Apple API that asks for it. Where there is
+  none, the plan names the route. `crates/wartui-ffi/README.md` says which calls block.
 - Shared mutable state lives in an `actor`. An actor is reentrant: assume nothing about its state
   across an `await`.
 - State a synchronous callback touches, such as a binding callback's, sits in a `Mutex`
