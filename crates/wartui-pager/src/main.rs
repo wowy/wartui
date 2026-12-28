@@ -45,8 +45,8 @@
 //!
 //! **The link is the config's**, read at launch and whenever Home comes back, since a run saves the
 //! link it connected over. None is `[pager] device` off, which leaves `[device] link` for `wartui
-//! run` as it was. A change on Home is saved at once, in one write. One that cannot be saved holds
-//! for this run, over what the file says.
+//! run` as it was. A change on Home is saved as the cursor leaves Link, in one write. One that
+//! cannot be saved holds for this run, over what the file says.
 //!
 //! **Every way out is the orderly one.** Stop capture, a stop signal (`wartui_desktop::Terminate`:
 //! the Pager's firmware sends `SIGINT` to the payload's process group, then `SIGKILL` about a
@@ -2100,6 +2100,7 @@ mod tests {
     use std::path::Path;
     use std::time::Duration;
 
+    use pagerctl::Buttons;
     use tokio::time::timeout;
     use wartui_app::ops::NotReady;
     use wartui_app::settings::Link;
@@ -2109,12 +2110,12 @@ mod tests {
     use wartui_core::record::HostLink;
     use wartui_pager::adapter::{Keeper, Purpose};
     use wartui_pager::capture::Over;
-    use wartui_pager::ui::{HomeItem, HomeLink, Screen, UiState};
+    use wartui_pager::ui::{Effect, HomeItem, HomeLink, Screen, UiState};
     use wartui_pager::wording;
 
     use super::{
-        Args, Connecting, Heard, Phase, Then, asked, begin, cannot_open, heard, open, parse,
-        save_link, shown_link, temp_dir_needed,
+        Args, Connecting, Heard, Phase, Then, asked, begin, cannot_open, heard, load_saved, open,
+        parse, save_link, shown_link, temp_dir_needed,
     };
 
     /// The flags of an app on the config file `text` in `dir`.
@@ -2212,6 +2213,26 @@ mod tests {
         assert!(save_link(&args, HomeLink::Usb));
         assert_eq!(shown_link(&args, None, HomeLink::None), HomeLink::Usb);
         assert!(!read().contains("device = false"), "{}", read());
+    }
+
+    #[test]
+    fn save_link_leaves_the_device_link_when_bluetooth_is_passed_on_the_way_to_none() {
+        let dir = tempfile::tempdir().unwrap();
+        for (text, link) in [("", None), ("[device]\nlink = \"usb\"\n", Some(Link::Usb))] {
+            let args = configured(dir.path(), text);
+            let mut ui = UiState::at(Screen::Home { cursor: HomeItem::Link });
+            ui.link = shown_link(&args, None, ui.link);
+            assert_eq!(ui.link, HomeLink::Usb, "{text:?}");
+            for button in [Buttons::RIGHT, Buttons::A, Buttons::DOWN] {
+                if let Effect::SaveLink(picked) = ui.on_button(button, None) {
+                    assert!(save_link(&args, picked), "{text:?}");
+                }
+            }
+            assert_eq!(ui.link, HomeLink::None, "{text:?}");
+            let (saved, _) = load_saved(&args).unwrap();
+            assert_eq!(saved.pager.device, Some(false), "{text:?}");
+            assert_eq!(saved.bridge.link, link, "{text:?}");
+        }
     }
 
     #[test]

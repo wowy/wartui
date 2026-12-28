@@ -197,7 +197,7 @@ fn home_offers_pairing_only_when_the_link_is_bluetooth() {
 }
 
 #[test]
-fn ui_state_cycles_and_saves_link_when_left_right_or_a_is_pressed_on_it() {
+fn ui_state_cycles_link_and_saves_nothing_when_left_right_or_a_is_pressed_on_it() {
     let mut ui = UiState::at(Screen::Home { cursor: HomeItem::Link });
     let presses = [
         (Buttons::RIGHT, HomeLink::Bluetooth),
@@ -211,10 +211,61 @@ fn ui_state_cycles_and_saves_link_when_left_right_or_a_is_pressed_on_it() {
         (Buttons::A, HomeLink::Usb),
     ];
     for (button, link) in presses {
-        assert_eq!(ui.on_button(button, None), Effect::SaveLink(link), "{button:?}");
+        assert_eq!(ui.on_button(button, None), Effect::Redraw, "{button:?}");
         assert_eq!(ui.link, link);
         assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Link }, "the cursor stays");
     }
+}
+
+#[test]
+fn ui_state_saves_the_shown_link_once_when_the_cursor_leaves_it_after_steps() {
+    let ways = [
+        (vec![Buttons::RIGHT], HomeLink::Bluetooth, HomeItem::Pair),
+        (vec![Buttons::A, Buttons::A], HomeLink::None, HomeItem::Start),
+        (vec![Buttons::LEFT], HomeLink::None, HomeItem::Start),
+        (vec![Buttons::RIGHT; 3], HomeLink::Usb, HomeItem::Start),
+    ];
+    for (steps, link, below) in ways {
+        let mut ui = UiState::at(Screen::Home { cursor: HomeItem::Link });
+        press(&mut ui, &steps, None);
+        // Neither moves the cursor.
+        assert_eq!(ui.on_button(Buttons::UP, None), Effect::None, "{steps:?}");
+        assert_eq!(ui.on_button(Buttons::B, None), Effect::None, "{steps:?}");
+        assert_eq!(ui.on_button(Buttons::DOWN, None), Effect::SaveLink(link), "{steps:?}");
+        assert_eq!(ui.screen, Screen::Home { cursor: below }, "{steps:?}");
+        assert_eq!(ui.on_button(Buttons::DOWN, None), Effect::Redraw, "{steps:?}");
+    }
+}
+
+#[test]
+fn ui_state_saves_no_link_when_the_cursor_leaves_it_unstepped() {
+    for link in HomeLink::ALL {
+        let mut ui = UiState::at(Screen::Home { cursor: HomeItem::Link });
+        ui.link = link;
+        assert_eq!(ui.on_button(Buttons::DOWN, None), Effect::Redraw, "{link:?}");
+    }
+}
+
+#[test]
+fn ui_state_saves_no_link_again_when_the_cursor_comes_back_and_leaves_unstepped() {
+    let mut ui = UiState::at(Screen::Home { cursor: HomeItem::Link });
+    let left = press(&mut ui, &[Buttons::RIGHT, Buttons::DOWN], None);
+    assert_eq!(left, Effect::SaveLink(HomeLink::Bluetooth));
+    assert_eq!(ui.on_button(Buttons::UP, None), Effect::Redraw);
+    assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Link });
+    assert_eq!(ui.on_button(Buttons::DOWN, None), Effect::Redraw);
+}
+
+#[test]
+fn ui_state_still_saves_the_link_when_a_notice_page_opens_before_the_cursor_leaves_it() {
+    let mut ui = UiState::at(Screen::Home { cursor: HomeItem::Link });
+    press(&mut ui, &[Buttons::LEFT], None);
+    ui.upload_ended(&[UploadSite::Wigle], &[], None);
+    let page = Page { title: String::new(), lines: Vec::new(), stage: PageStage::Ended };
+    ui.page_notice(None, |_, _, _| Some(page));
+    assert!(matches!(ui.screen, Screen::HomeNotice { .. }), "{:?}", ui.screen);
+    assert_eq!(ui.on_button(Buttons::A, None), Effect::Redraw);
+    assert_eq!(ui.on_button(Buttons::DOWN, None), Effect::SaveLink(HomeLink::None));
 }
 
 #[test]

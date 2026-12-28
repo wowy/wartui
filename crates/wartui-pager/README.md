@@ -532,8 +532,8 @@ The GPS screen's last row is the rate the receiver runs at, from the times of it
 ## Over Bluetooth
 
 Home's Link picks how the device is reached: USB, the default, or Bluetooth. Its third choice, None,
-is a capture [with no device](#with-no-device). USB or Bluetooth is saved at once as `[device] link`
-in the config file.
+is a capture [with no device](#with-no-device). The choice is saved to the config file as you move
+off Link, USB or Bluetooth as `[device] link`.
 
 1. Put Link on Bluetooth. Pair device appears below it.
 2. Power the device on, or power-cycle it. It takes a new pairing for 2 minutes after power-up.

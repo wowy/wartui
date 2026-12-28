@@ -9,7 +9,7 @@
 //! | Screen | A | B |
 //! |---|---|---|
 //! | Home | the item under the cursor | nothing: Exit is an item |
-//! | Home "Link" | the next of USB, Bluetooth and None, as right does, saved at once; left goes back | nothing |
+//! | Home "Link" | the next of USB, Bluetooth and None, as right does; left goes back; saved as the cursor moves off | nothing |
 //! | Home "Pair device" | get the adapter ready, then pair | nothing |
 //! | Home "Start" | start, in the scan mode it shows; left and right change the mode; with Link on None and a source it needs off, Home says which | nothing |
 //! | Home "Map" | get the Pager ready, then the map of the position, from a GPS receiver on the USB-A port | nothing |
@@ -106,6 +106,11 @@
 //! device. Nothing connects for one, and a start can be refused before anything is borrowed. So A
 //! on Start leaves Home up for the loop, which says what is missing or goes on to Readying, and
 //! Connecting never shows.
+//!
+//! **A link is saved as the cursor leaves its row** ([`Effect::SaveLink`]), never on a step. The way
+//! to None can pass Bluetooth, and None leaves `[device] link` as it was, so a save on each step
+//! would leave `wartui run` a link nobody picked. Down is the one way off the row: a notice's page
+//! comes back to it.
 //!
 //! **Start's scan mode is the app's alone** ([`UiState::scan_bluetooth`]). Left and right change
 //! it; A starts and never changes it, so one A from a fresh Home starts a WiFi capture. The device
@@ -759,7 +764,7 @@ pub enum Effect {
     None,
     /// The screen changed: draw it.
     Redraw,
-    /// Save the link, which is the one shown already.
+    /// Save the link, which is the one shown already: the cursor left its row after a step.
     SaveLink(HomeLink),
     /// Pair with the device that is near.
     Pair,
@@ -1067,6 +1072,8 @@ pub struct UiState {
     pub screen: Screen,
     /// The link Home shows, which the next capture runs over, or none.
     pub link: HomeLink,
+    /// The link was stepped since the cursor came to its row, so leaving the row saves it.
+    link_stepped: bool,
     /// The scan mode Home's Start shows: `true` scans Bluetooth beside Wi-Fi. Held while the app
     /// runs and never saved.
     pub scan_bluetooth: bool,
@@ -1143,6 +1150,7 @@ impl UiState {
         Self {
             screen,
             link: HomeLink::Usb,
+            link_stepped: false,
             scan_bluetooth: false,
             selected,
             notice: None,
@@ -2280,7 +2288,12 @@ impl UiState {
             Buttons::A => return self.pick_home(cursor),
             _ => return Effect::None,
         };
-        self.go(Screen::Home { cursor: items.get(moved).copied().unwrap_or(cursor) })
+        let effect = self.go(Screen::Home { cursor: items.get(moved).copied().unwrap_or(cursor) });
+        // Only the link's row steps it, so a move with one stepped leaves that row.
+        if effect == Effect::Redraw && std::mem::take(&mut self.link_stepped) {
+            return Effect::SaveLink(self.link);
+        }
+        effect
     }
 
     /// A on Home's `item`.
@@ -2323,11 +2336,12 @@ impl UiState {
         }
     }
 
-    /// The link before or, with `next`, after the one shown.
+    /// Show the link before or, with `next`, after the one shown. Leaving the row saves it.
     fn change_link(&mut self, next: bool) -> Effect {
         self.link = self.link.step(next);
+        self.link_stepped = true;
         self.notice = None;
-        Effect::SaveLink(self.link)
+        Effect::Redraw
     }
 
     /// A on the captures' row `cursor`: "Upload all new", a delete's confirm, or the capture's
