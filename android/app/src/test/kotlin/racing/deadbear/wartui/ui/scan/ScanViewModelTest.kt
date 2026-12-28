@@ -69,6 +69,8 @@ import racing.deadbear.wartui.platform.permissions.SystemScreens
 import racing.deadbear.wartui.platform.prefs.PhonePrefs
 import racing.deadbear.wartui.platform.prefs.PhonePrefsState
 import racing.deadbear.wartui.source.CaptureBluetooth
+import racing.deadbear.wartui.ui.kit.ChannelBar
+import racing.deadbear.wartui.core.ChannelBar as CoreChannelBar
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @ExtendWith(MockitoExtension::class)
@@ -779,6 +781,28 @@ class ScanViewModelTest {
             advanceUntilIdle()
 
             assertNull(assertInstanceOf(ScanUiState.Scanning::class.java, model.uiState.value).foregroundOnly)
+        }
+
+    @Test
+    fun `scan view model scales bars and marks band starts and guides when model charts channels`() =
+        runTest(dispatcher) {
+            val chart =
+                listOf(
+                    CoreChannelBar(channel = 1u, sightings = 50uL, startsBand = true, guide = false),
+                    CoreChannelBar(channel = 2u, sightings = 0uL, startsBand = false, guide = false),
+                    CoreChannelBar(channel = 6u, sightings = 200uL, startsBand = false, guide = true),
+                )
+            val model = viewModel(appModel(stage = Stage.SCANNING, scan = scanModel().copy(chart = chart)))
+            advanceUntilIdle()
+
+            val state = assertInstanceOf(ScanUiState.Scanning::class.java, model.uiState.value)
+            val expected =
+                listOf(
+                    ChannelBar("1", 0.25f, startsBand = true, guide = false),
+                    ChannelBar("2", 0f, startsBand = false, guide = false),
+                    ChannelBar("6", 1f, startsBand = false, guide = true),
+                )
+            assertEquals(expected, state.bars)
         }
 
     @Test

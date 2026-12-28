@@ -26,6 +26,10 @@ pub struct ChannelBar {
     pub sightings: u64,
     /// A band starts at it.
     pub starts_band: bool,
+    /// A channel worth labeling between the band starts where there is room. 1, 6 and 11 are the
+    /// 2.4 GHz channels that do not overlap, and each 5 GHz guide starts an 80 MHz block. A band
+    /// start is not a guide.
+    pub guide: bool,
 }
 
 /// Approximate distinct Wi-Fi access points counted in each recognized band.

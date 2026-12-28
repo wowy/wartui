@@ -449,6 +449,10 @@ pub struct ChannelBar {
     pub sightings: u64,
     /// A band starts at it.
     pub starts_band: bool,
+    /// A channel worth labeling between the band starts where there is room. 1, 6 and 11 are the
+    /// 2.4 GHz channels that do not overlap, and each 5 GHz guide starts an 80 MHz block. A band
+    /// start is not a guide.
+    pub guide: bool,
 }
 
 /// Whether the rows have a position, and where. The coordinates are `None` while they have none.
@@ -622,6 +626,9 @@ pub fn approx(n: u64) -> String {
 /// The channels each band starts at: 2.4 GHz, then the three 5 GHz runs the table holds.
 const BAND_STARTS: [u8; 4] = [1, 36, 100, 149];
 
+/// The channels a chart labels between the band starts where it has room: [`ChannelBar::guide`].
+const GUIDES: [u8; 6] = [6, 11, 52, 116, 132, 165];
+
 /// One bar per channel of the bridge's pool, in table order, or of `All` before the bridge reports
 /// one: the pool a bridge with nothing stored holds. A channel outside the pool has no bar,
 /// whatever it counts, and channel 14 is in no pool.
@@ -634,6 +641,7 @@ fn chart(snapshot: &Snapshot) -> Vec<ChannelBar> {
             channel,
             sightings,
             starts_band: BAND_STARTS.contains(&channel),
+            guide: GUIDES.contains(&channel),
         })
         .collect()
 }

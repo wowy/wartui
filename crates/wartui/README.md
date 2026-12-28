@@ -1774,10 +1774,10 @@ four rows or 24 columns prints the counts as one line of text. At its right is t
 sightings on each channel, one bar per channel the device holds, in scan-table order, with a gap
 between the 2.4 GHz band and each 5 GHz run among them. A sighting on a channel outside them counts
 in the title but has no bar. Before the device reports its channels, the chart shows all of `all`.
-Where there is room, each channel's number is written downward under its bar, hundreds to ones; on a
-narrow screen, one row names each band's first channel, and the last where its label has room beside
-the band's. Channel 14 is not charted, since no setting holds it, and neither is Bluetooth, which
-has no channel.
+One row under the bars names each band's first channel and the last channel, plus 6, 11, 52, 116, 132
+and 165 where each channel has two columns or more. A label without room is left out, and every
+channel has a bar either way. Channel 14 is not charted, since no setting holds it, and neither is
+Bluetooth, which has no channel.
 
 A capture can take sightings from receivers on the host beside the nodes, such as a phone's or the
 Pager's radios ([docs/sources.md](../../docs/sources.md)). Their Wi-Fi and Bluetooth sightings count
