@@ -26,12 +26,14 @@
 //! other front end carries `None` for its rows and the save keeps what is stored.
 //! [`apply_excluded`] applies and saves only the excluded list, [`Settings::save_excluded`] saves
 //! it with no engine to tell, [`Settings::save_wait_for_fix`] saves only `[gps] wait-for-fix`, and
-//! [`Settings::save_link`] only `[device] link`: a front end that picks the link before a run saves
-//! it there, and the run then has none to save. [`Settings::save_pager`] saves only `[pager]`, for
-//! the Pager's Settings on Home, with no capture running. It keeps an unmoved key's spelling by
-//! the same rule as an apply.
-//! [`Settings::save_api_keys`] saves only the `[api-keys]`. Nothing running holds the keys: an
-//! upload reads them from the saved copy, so they save alone, a capture running or none.
+//! [`Settings::save_pager_link`] only the Pager's pick of how a capture reaches the device:
+//! `[device] link`, or `[pager] device = false` for none. Both keys go in one write, so the file
+//! never holds half of a pick, and a pick of no device leaves the link `wartui run` reads as it
+//! was. The run that follows has no link to save. [`Settings::save_pager`] saves only `[pager]`,
+//! for the Pager's Settings on Home, with no capture running. It keeps an unmoved key's spelling by
+//! the same rule as an apply. [`Settings::save_api_keys`] saves only the `[api-keys]`. Nothing
+//! running holds the keys: an upload reads them from the saved copy, so they save alone, a capture
+//! running or none.
 //!
 //! **[`Settings::save`] saves the rows the host holds with no capture running**, by the code
 //! `apply` saves them with: a phone's settings screen is open between captures too, to forget the
@@ -272,18 +274,25 @@ impl Settings {
         self.write(pending?)
     }
 
-    /// Save `link` as the one that reaches the device, over the settings as last saved. Nothing
-    /// else changes. For the link picked with no run over another: a run whose bridge has
-    /// announced itself saves its own in every write.
+    /// Save how the Pager's captures reach the device, over the settings as last saved, in one
+    /// write: `link` as `[device] link`, with `[pager] device` no longer off, or with `None`
+    /// `[pager] device = false`, the link left as it was. Nothing else changes. For a pick made
+    /// with no run over a link: a run whose bridge has announced itself saves its own in every
+    /// write.
     ///
     /// # Errors
     /// Why nothing was saved.
-    pub fn save_link(&self, link: Link) -> Result<String, SaveError> {
+    pub fn save_pager_link(&self, link: Option<Link>) -> Result<String, SaveError> {
         let _saving = self.saving();
         let pending = {
             let state = self.lock();
             let mut written = state.saved.clone();
-            written.bridge.link = link_written(link, written.bridge.link);
+            if let Some(link) = link {
+                written.bridge.link = link_written(link, written.bridge.link);
+            }
+            if link.is_some() != written.pager.device() {
+                written.pager.device = pager_on_key(link.is_some());
+            }
             state.prepare(written)
         };
         self.write(pending?)
@@ -605,7 +614,19 @@ fn pager_written(saved: &Pager, edit: &SettingsEdit) -> Pager {
         Some(on) if on != saved.bluetooth() => pager_bluetooth_key(on),
         _ => saved.bluetooth,
     };
-    Pager { screen, territories, streets, map_refresh, keep_radius, saved_streets, wifi, bluetooth }
+    // Home's Link saves it, never an edit ([`Settings::save_pager_link`]).
+    let device = saved.device;
+    Pager {
+        screen,
+        territories,
+        streets,
+        map_refresh,
+        keep_radius,
+        saved_streets,
+        wifi,
+        bluetooth,
+        device,
+    }
 }
 
 /// `[pager] map-refresh` as written for `rate`: absent for four a second, the default.
@@ -640,7 +661,8 @@ const fn pager_screen_key(screen: PagerScreen) -> Option<PagerScreen> {
     }
 }
 
-/// `[pager] territories` or `[pager] streets` as written for `on`: absent for on, the default.
+/// `[pager] territories`, `[pager] streets` or `[pager] device` as written for `on`: absent for on,
+/// the default.
 const fn pager_on_key(on: bool) -> Option<bool> {
     if on { None } else { Some(false) }
 }

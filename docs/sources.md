@@ -292,11 +292,11 @@ external antennas hears more. Each link reads the Pager's one adapter its own wa
 
 | Link | Who holds the adapter | The source |
 |---|---|---|
-| USB | Hak5's `blue5` | Reads what `blue5` hears from the `pineapple` daemon, each second, with `GET` alone (`source/blue5.rs`) |
+| USB, or no device | Hak5's `blue5` | Reads what `blue5` hears from the `pineapple` daemon, each second, with `GET` alone (`source/blue5.rs`) |
 | Bluetooth | The capture, for its link | Listens on it beside the link, a passive scan for half of the time (`wartui_central::CentralRadio::listen`) |
 
-- **Over USB it is `Radio off`** when `blue5` does not run, scans no LE or has no adapter up, or
-  three polls in a row fail.
+- **Over USB or with no device it is `Radio off`** when `blue5` does not run, scans no LE or has no
+  adapter up, or three polls in a row fail.
 - **Over Bluetooth it is `Waiting`** while no link is up and while the driver searches for the
   device, which always comes first, and `Radio off` once the adapter has failed.
 

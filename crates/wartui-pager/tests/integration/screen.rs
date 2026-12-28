@@ -12,7 +12,7 @@ use pagerctl::Color;
 use wartui_app::capture::CaptureRow;
 use wartui_app::settings::form::Form;
 use wartui_app::settings::{
-    Link, PagerKeepRadius, PagerMapRefresh, PagerSavedStreets, PagerScreen, PagerWifiMode, Settings,
+    PagerKeepRadius, PagerMapRefresh, PagerSavedStreets, PagerScreen, PagerWifiMode, Settings,
 };
 use wartui_app::view::{
     Augmentation, FixShown, HostShown, HostView, LinkView, NodeStatus, Planning, RateShown,
@@ -30,8 +30,8 @@ use wartui_pager::streets::Streets;
 use wartui_pager::territory::Overlay;
 use wartui_pager::ui::{
     Back, Borrow, CAPTURES_DELETE_BOTH, CAPTURES_DELETE_DBS, CAPTURES_DELETE_EXPORTS,
-    CAPTURES_FIRST, Deleting, HomeItem, MENU, MENU_STOP, MapScreen, OWN_ROWS, PAGE_ROWS, Page,
-    PageStage, PairEnd, PairPage, ROWS, Screen, SettingsRow, StopConfirm, Tone, UiState,
+    CAPTURES_FIRST, Deleting, HomeItem, HomeLink, MENU, MENU_STOP, MapScreen, OWN_ROWS, PAGE_ROWS,
+    Page, PageStage, PairEnd, PairPage, ROWS, Screen, SettingsRow, StopConfirm, Tone, UiState,
     home_items,
 };
 use wartui_pager::wording;
@@ -254,7 +254,7 @@ fn licenses_at(scroll: usize) -> Screen {
 /// Home's longest notice on its own page, from line `scroll`.
 fn home_notice(scroll: usize) -> Screen {
     let text = common::LONG_REASON.repeat(8);
-    let page = screen::home_notice_page(&fonts(), Link::Bluetooth, &text, Tone::Fault)
+    let page = screen::home_notice_page(&fonts(), HomeLink::Bluetooth, &text, Tone::Fault)
         .expect("too long for Home");
     Screen::HomeNotice { page, scroll, cursor: HomeItem::Start }
 }
@@ -948,24 +948,24 @@ fn screen_shows_every_home_item_when_home_is_up() {
 
 #[test]
 fn screen_shows_scan_mode_and_how_to_change_it_when_cursor_is_on_start() {
-    let wifi = joined(&home(Link::Usb, HomeItem::Start, None));
+    let wifi = joined(&home(HomeLink::Usb, HomeItem::Start, None));
     assert!(wifi.contains("Start  < WiFi >"), "{wifi}");
     assert!(wifi.contains(wording::HOME_START_HINT), "{wifi}");
-    let both = joined(&home_in(Link::Usb, HomeItem::Start, None, true));
+    let both = joined(&home_in(HomeLink::Usb, HomeItem::Start, None, true));
     assert!(both.contains("Start  < WiFi + BT >"), "{both}");
     assert!(both.contains(wording::HOME_START_HINT), "{both}");
-    let map = joined(&home(Link::Usb, HomeItem::Map, None));
+    let map = joined(&home(HomeLink::Usb, HomeItem::Map, None));
     assert!(map.contains(wording::HOME_HINT), "{map}");
 }
 
 /// Home with `link` picked, the cursor on `cursor`, saying `notice`, in WiFi.
-fn home(link: Link, cursor: HomeItem, notice: Option<&str>) -> Frame {
+fn home(link: HomeLink, cursor: HomeItem, notice: Option<&str>) -> Frame {
     home_in(link, cursor, notice, false)
 }
 
 /// Home with `link` picked, the cursor on `cursor`, saying `notice`, Start in the scan mode
 /// `bluetooth` gives.
-fn home_in(link: Link, cursor: HomeItem, notice: Option<&str>, bluetooth: bool) -> Frame {
+fn home_in(link: HomeLink, cursor: HomeItem, notice: Option<&str>, bluetooth: bool) -> Frame {
     let mut ui = UiState::at(Screen::Home { cursor });
     ui.link = link;
     ui.scan_bluetooth = bluetooth;
@@ -980,7 +980,7 @@ fn screen_keeps_home_items_apart_and_on_screen_when_a_long_notice_is_said() {
     let long = common::LONG_REASON.repeat(3);
     let fonts = fonts();
     let modes = [false, true];
-    for (link, bluetooth) in [Link::Usb, Link::Bluetooth]
+    for (link, bluetooth) in HomeLink::ALL
         .into_iter()
         .flat_map(|link| modes.into_iter().map(move |bluetooth| (link, bluetooth)))
     {
@@ -1029,8 +1029,9 @@ fn in_color(frame: &Frame, color: Color) -> Vec<&str> {
 #[test]
 fn screen_cuts_home_notice_to_fewer_lines_when_more_items_leave_less_room() {
     let long = common::LONG_REASON.repeat(3);
-    // Seven items over Bluetooth leave room for two lines, six over USB for three.
-    for (link, lines) in [(Link::Bluetooth, 2), (Link::Usb, 3)] {
+    // Seven items over Bluetooth leave room for two lines, six over USB or with no device for
+    // three.
+    for (link, lines) in [(HomeLink::Bluetooth, 2), (HomeLink::Usb, 3), (HomeLink::None, 3)] {
         assert_eq!(home_items(link).len(), 9 - lines, "{link:?}");
         let frame = home(link, HomeItem::Start, Some(&long));
         let notice = in_color(&frame, screen::palette::FAULT);
@@ -1055,7 +1056,7 @@ fn screen_draws_home_notice_in_its_tone_when_one_is_said() {
 /// Home's notice page over Bluetooth for `text`, from line `scroll`.
 fn notice_page(text: &str, scroll: usize) -> (Page, Frame) {
     let fonts = fonts();
-    let page = screen::home_notice_page(&fonts, Link::Bluetooth, text, Tone::Warning)
+    let page = screen::home_notice_page(&fonts, HomeLink::Bluetooth, text, Tone::Warning)
         .expect("too long for Home");
     let ui =
         UiState::at(Screen::HomeNotice { page: page.clone(), scroll, cursor: HomeItem::Start });
@@ -1067,7 +1068,7 @@ fn screen_keeps_home_notice_on_home_only_when_its_lines_hold_it_whole() {
     let fonts = fonts();
     let long = common::LONG_REASON.repeat(3);
     let notices = ["the link closed", wording::ADAPTER_SLOW, wording::CANNOT_CONNECT, &long];
-    for link in [Link::Usb, Link::Bluetooth] {
+    for link in HomeLink::ALL {
         for notice in notices {
             let page = screen::home_notice_page(&fonts, link, notice, Tone::Fault);
             let frame = home(link, HomeItem::Start, Some(notice));
@@ -1081,10 +1082,10 @@ fn screen_keeps_home_notice_on_home_only_when_its_lines_hold_it_whole() {
     }
     // The longest notice the Pager says alone fits Home's two lines over Bluetooth.
     assert!(
-        screen::home_notice_page(&fonts, Link::Bluetooth, wording::ADAPTER_SLOW, Tone::Fault)
+        screen::home_notice_page(&fonts, HomeLink::Bluetooth, wording::ADAPTER_SLOW, Tone::Fault)
             .is_none()
     );
-    assert!(screen::home_notice_page(&fonts, Link::Bluetooth, &long, Tone::Fault).is_some());
+    assert!(screen::home_notice_page(&fonts, HomeLink::Bluetooth, &long, Tone::Fault).is_some());
 }
 
 #[test]
@@ -1124,19 +1125,107 @@ fn screen_shows_notice_page_from_its_scroll_when_text_is_longer_than_page() {
 
 #[test]
 fn screen_shows_the_link_and_how_to_change_it_when_home_is_up() {
-    let usb = joined(&home(Link::Usb, HomeItem::Map, None));
+    let usb = joined(&home(HomeLink::Usb, HomeItem::Map, None));
     assert!(usb.contains("Link  < USB >") && !usb.contains("Pair device"), "{usb}");
     assert!(usb.contains(wording::HOME_HINT), "{usb}");
-    let bluetooth = joined(&home(Link::Bluetooth, HomeItem::Link, None));
+    let bluetooth = joined(&home(HomeLink::Bluetooth, HomeItem::Link, None));
     assert!(bluetooth.contains("Link  < Bluetooth >"), "{bluetooth}");
     assert!(bluetooth.contains("Pair device"), "{bluetooth}");
     assert!(bluetooth.contains(wording::HOME_LINK_HINT), "{bluetooth}");
 }
 
 #[test]
+fn screen_offers_no_pairing_when_the_link_is_none() {
+    let none = joined(&home(HomeLink::None, HomeItem::Link, None));
+    assert!(none.contains("Link  < None >") && !none.contains("Pair device"), "{none}");
+    assert!(none.contains(wording::HOME_LINK_HINT), "{none}");
+}
+
+/// The running capture's screens, over `view`, each with its name.
+fn capture_screens(view: &View) -> Vec<(&'static str, Frame)> {
+    vec![
+        ("fleet", drawn(Screen::Fleet { selected: 0 }, view)),
+        ("menu", drawn(Screen::Menu { cursor: 0 }, view)),
+        ("gps", drawn(Screen::Gps, view)),
+        ("faults", drawn(Screen::Faults { scroll: 0 }, view)),
+        ("settings", drawn(settings(view, 0), view)),
+        ("settings scrolled", drawn(settings(view, ROWS.len() - 1), view)),
+        ("stop", drawn(Screen::ConfirmStop, view)),
+        ("map", drawn(Screen::Map(Box::new(MapScreen::live(None))), view)),
+    ]
+}
+
+#[test]
+fn screen_mentions_no_link_fault_node_or_wait_for_a_device_when_capture_has_none() {
+    let running = SourceState::Running;
+    let both = common::without_device(running, Some(running));
+    let views = [
+        common::without_device(running, None),
+        common::without_device(SourceState::RadioOff, Some(SourceState::Refused)),
+        common::awaiting_fix(both.clone()),
+        both,
+    ];
+    for view in views.iter().map(common::no_device) {
+        for (name, frame) in capture_screens(&view) {
+            assert!(frame.items.iter().all(inside), "{name}");
+            // The settings' rows about the nodes stay, each locked for want of a device.
+            let rows = name.starts_with("settings");
+            for text in texts(&frame) {
+                for word in [
+                    "link down",
+                    "device down",
+                    "waiting for device",
+                    "waiting for nodes",
+                    "scan -",
+                ] {
+                    assert!(!text.contains(word), "{name}: {text}");
+                }
+                assert!(rows || !text.contains("node"), "{name}: {text}");
+            }
+        }
+    }
+}
+
+#[test]
+fn screen_shows_sources_and_scan_in_place_of_nodes_when_capture_has_no_device() {
+    let running = SourceState::Running;
+    let live = common::no_device(&common::without_device(running, Some(SourceState::Refused)));
+    let frame = drawn(Screen::Fleet { selected: 0 }, &live);
+    let shown = texts(&frame);
+    for line in ["no device", "Pager Wi-Fi 41,204", "Pager Bluetooth not allowed", "scan wifi + bt"]
+    {
+        assert!(shown.contains(&line), "{line} in {shown:?}");
+    }
+    let refused = in_color(&frame, screen::source_color(SourceState::Refused));
+    assert!(refused.contains(&"Pager Bluetooth not allowed"), "as beside a device: {refused:?}");
+    // No cell of a node, empty or not: a slot's is drawn with fills in the outline's color.
+    let slots = |frame: &Frame| {
+        let dim = |item: &&Item| matches!(item, Item::Fill { color, .. } if *color == palette::DIM);
+        frame.items.iter().filter(dim).count()
+    };
+    assert!(
+        slots(&drawn(Screen::Fleet { selected: 0 }, &view(&fleet_of(1, NodeBoard::Carrier14)))) > 0
+    );
+    assert_eq!(slots(&frame), 0, "no outline of a slot");
+    let menu = joined(&drawn(Screen::Menu { cursor: 0 }, &live));
+    for line in ["no device", "scan wifi + bt", "wifi 41,204 sightings", "Pager Wi-Fi 41,204"] {
+        assert!(menu.contains(line), "{line} in {menu}");
+    }
+}
+
+#[test]
+fn screen_waits_for_a_fix_when_a_capture_with_no_device_starts() {
+    let running = SourceState::Running;
+    let waiting = common::awaiting_fix(common::without_device(running, None));
+    let shown = joined(&drawn(Screen::Fleet { selected: 0 }, &common::no_device(&waiting)));
+    assert!(shown.contains("A start without a fix"), "{shown}");
+    assert!(shown.contains("scan waits for a GPS fix"), "{shown}");
+}
+
+#[test]
 fn screen_looks_over_the_picked_link_when_connecting() {
     let mut ui = UiState::at(Screen::Connecting);
-    ui.link = Link::Bluetooth;
+    ui.link = HomeLink::Bluetooth;
     let frame = screen::draw(&ui, None, &fonts());
     assert!(texts(&frame).contains(&wording::CONNECTING_BLUETOOTH), "{:?}", texts(&frame));
     assert!(!texts(&frame).contains(&wording::CONNECTING), "{:?}", texts(&frame));
@@ -2080,7 +2169,7 @@ fn screen_shows_export_result_when_exported_is_up() {
 
 #[test]
 fn screen_shows_settings_item_when_home_is_up_over_either_link() {
-    for link in [Link::Usb, Link::Bluetooth] {
+    for link in HomeLink::ALL {
         let frame = home(link, HomeItem::Settings, None);
         let lines = texts(&frame);
         let at = lines.iter().position(|&text| text == "Settings").expect("Settings on Home");

@@ -1340,7 +1340,9 @@ mod tests {
     fn ui_keeps_pager_table_when_modal_saves() {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("wartui.toml");
-        std::fs::write(&target, "[pager]\nscreen = \"awake-dimmed\"\n").unwrap();
+        // `device` off is the Pager's capture with no device, and nothing to a run here.
+        let pager = "[pager]\nscreen = \"awake-dimmed\"\ndevice = false\n";
+        std::fs::write(&target, pager).unwrap();
         let saved = config::load(Some(&target)).expect("a valid file");
         let snapshot = busy();
         let (tx, _rx) = mpsc::channel(4);
@@ -1355,7 +1357,7 @@ mod tests {
 
         let text = std::fs::read_to_string(&target).expect("saved");
         assert!(text.contains("wait-for-fix = false"), "the save landed: {text}");
-        assert!(text.contains("[pager]\nscreen = \"awake-dimmed\""), "{text}");
+        assert!(text.contains(pager), "{text}");
     }
 
     #[test]

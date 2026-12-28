@@ -24,7 +24,7 @@ use wartui_core::gps::{GpsCounters, GpsStatus, GpsView};
 use wartui_core::health::Health;
 use wartui_core::nmea::{Constellation, FixMode, Satellite, Sky};
 use wartui_core::position::{Fix, PositionSource};
-use wartui_core::record::{SourceId, SourceKind, SourceRadio};
+use wartui_core::record::{HostLink, SourceId, SourceKind, SourceRadio};
 use wartui_core::source::SourceState;
 use wartui_core::space::{RESERVE, WARN};
 use wartui_proto::bus::{
@@ -475,6 +475,73 @@ pub fn with_sources() -> Snapshot {
         ],
         ..fleet_of(14, NodeBoard::Carrier14)
     }
+}
+
+/// A capture on the Pager's radios alone, with no device, each in `wifi`'s and `bluetooth`'s state,
+/// started with Bluetooth when it has one, a fix from a receiver on the USB-A port. As its engine
+/// leaves it: no device, link, node, plan or scan reported.
+pub fn without_device(wifi: SourceState, bluetooth: Option<SourceState>) -> Snapshot {
+    let mut sources = with_sources().sources;
+    sources[0].state = wifi;
+    sources[0].recorded = 41_204;
+    match bluetooth {
+        Some(state) => {
+            sources[1].state = state;
+            sources[1].recorded = if state == SourceState::Running { 9_310 } else { 0 };
+        }
+        None => sources.truncate(1),
+    }
+    let ble: u64 = sources.iter().skip(1).map(|source| source.recorded).sum();
+    let gps = on_usb(with_sky(9));
+    Snapshot {
+        bridge: None,
+        link_up: false,
+        pool: None,
+        planner: None,
+        scan: None,
+        scans_bluetooth: bluetooth.is_some(),
+        wardrive_esp: None,
+        sd_log: None,
+        sd_speed: None,
+        bridge_status: None,
+        sources,
+        counters: Counters {
+            observations: 41_204 + ble,
+            wifi_observations: 41_204,
+            ble_observations: ble,
+            ..Counters::default()
+        },
+        store: StoreStats { written: 41_204 + ble, ..StoreStats::default() },
+        unique_wifi_aps: 4_812,
+        unique_wifi_aps_by_band: WifiBandEstimates { ghz2_4: 2_306, ghz5: 2_231, ghz6: 275 },
+        unique_ble_aps: ble / 14,
+        position: gps.position,
+        gps: gps.gps,
+        ..running(NodeBoard::NoCarrier)
+    }
+}
+
+/// `snapshot`, [`without_device`]'s, while the start waits for a fix: every source off, and nothing
+/// recorded.
+pub fn awaiting_fix(snapshot: Snapshot) -> Snapshot {
+    let mut waiting = searching(snapshot);
+    for source in &mut waiting.sources {
+        (source.state, source.recorded) = (SourceState::Off, 0);
+    }
+    Snapshot {
+        awaiting_fix: true,
+        counters: Counters::default(),
+        store: StoreStats::default(),
+        unique_wifi_aps: 0,
+        unique_wifi_aps_by_band: WifiBandEstimates::default(),
+        unique_ble_aps: 0,
+        ..waiting
+    }
+}
+
+/// The view of `snapshot` for a run with no device.
+pub fn no_device(snapshot: &Snapshot) -> View {
+    View::of(snapshot, HostLink::None)
 }
 
 /// What a capture over [`fleet_of`] fourteen nodes counted, started with Bluetooth when

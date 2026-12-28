@@ -14,7 +14,8 @@
 //! | `rebooted xN` | the node restarted under the capture |
 //! | `buffer full` | sightings a node's full pending buffer turned away |
 //! | `pending` | a share in the device's plan that the node's heartbeat does not yet carry |
-//! | `not answering` | a source on the Pager beside the nodes has said nothing for a while |
+//! | `no device` | the capture runs on the Pager's own radios alone |
+//! | `not answering` | a source on the Pager has said nothing for a while |
 //! | `not allowed` | the Pager refused a source its radio |
 //!
 //! **ASCII and `°` only.** The atlas holds nothing else (`crate::fonts`), and pagerctl skips any
@@ -40,7 +41,7 @@ use wartui_app::ops::NotReady;
 use wartui_app::session::MissingSource;
 use wartui_app::settings::form::{Form, Lock, Row};
 use wartui_app::settings::{
-    Link, PagerKeepRadius, PagerMapRefresh, PagerSavedStreets, PagerScreen, PagerWifiMode,
+    PagerKeepRadius, PagerMapRefresh, PagerSavedStreets, PagerScreen, PagerWifiMode,
 };
 use wartui_app::view::{
     Augmentation, Fault, FirmwareShown, FixShown, HostShown, NodeStatus, Note, Planning, RateShown,
@@ -60,7 +61,7 @@ use wartui_proto::link::{End, HOST_SILENCE_SECS, Standing};
 use wartui_proto::plan::{SCAN_CHANNELS, index_of};
 use wartui_proto::reset::ResetCause;
 
-use crate::ui::HomeItem;
+use crate::ui::{HomeItem, HomeLink};
 
 pub mod bluetooth;
 pub mod upload;
@@ -268,6 +269,18 @@ pub fn scan(scan: &ScanShown) -> String {
     }
 }
 
+/// What the capture scans: what the device's planner says ([`scan`]), or with no device what it was
+/// started with, `scan wifi` or `scan wifi + bt`, once the wait for a fix is over.
+#[must_use]
+pub fn scan_shown(view: &View) -> String {
+    match view.link.host {
+        HostShown::None if view.awaiting_fix => "scan waits for a GPS fix".to_owned(),
+        HostShown::None if view.scans_bluetooth => "scan wifi + bt".to_owned(),
+        HostShown::None => "scan wifi".to_owned(),
+        HostShown::Usb { .. } | HostShown::Bluetooth { .. } => scan(&view.fleet.scan),
+    }
+}
+
 /// How many nodes hold a share, or why none does.
 #[must_use]
 pub fn planning(planning: Planning) -> String {
@@ -309,7 +322,7 @@ const SOURCE_REFUSED: &str = "not allowed";
 /// A source on a host with no such radio.
 const SOURCE_NO_RADIO: &str = "no radio";
 
-/// A source beside the nodes: its name, then its sightings while it runs, else why it has none:
+/// A source on the Pager: its name, then its sightings while it runs, else why it has none:
 /// `Pager Wi-Fi 1,204`, `Pager Bluetooth not allowed`.
 #[must_use]
 pub fn source_line(source: &SourceRow) -> String {
@@ -621,14 +634,24 @@ pub fn no_space(free: u64) -> String {
     format!("not enough space: {} free, a capture needs {} to start", space(free), space(RESERVE))
 }
 
-/// Why a capture with no device does not start: it has nothing to hear `missing` with.
+/// Why a capture with no device does not start: it has nothing to hear `missing` with. Names the
+/// Settings row to turn on, as the row is labeled.
 #[must_use]
 pub const fn no_source(missing: MissingSource) -> &'static str {
     match missing {
-        MissingSource::WifiOrCell => "no device, and no Wi-Fi or cell source to scan with",
-        MissingSource::Bluetooth => "no device, and no Bluetooth source to scan with",
+        MissingSource::WifiOrCell => {
+            "no device, and the Pager's own Wi-Fi scan is off: turn on Pager Wi-Fi in Settings"
+        }
+        MissingSource::Bluetooth => {
+            "no device, and the Pager's own Bluetooth scan is off: turn on Pager Bluetooth in \
+             Settings"
+        }
     }
 }
+
+/// [`no_source`] when a WiFi + BT start lacks both.
+pub const NO_SOURCES: &str = "no device, and the Pager's own scans are off: turn on Pager Wi-Fi \
+    and Pager Bluetooth in Settings";
 
 /// The notice when the engine takes no command: its queue is full, or it has stopped.
 pub const ENGINE_BUSY: &str = "the engine is not accepting commands";
@@ -680,10 +703,11 @@ pub fn settings_notice(saved: bool, esp_opened: bool) -> String {
 /// A Home item, the link one showing `link` and Start the scan mode, `bluetooth` adding Bluetooth
 /// to WiFi.
 #[must_use]
-pub const fn home_item(item: HomeItem, link: Link, bluetooth: bool) -> &'static str {
+pub const fn home_item(item: HomeItem, link: HomeLink, bluetooth: bool) -> &'static str {
     match (item, link) {
-        (HomeItem::Link, Link::Usb) => "Link  < USB >",
-        (HomeItem::Link, Link::Bluetooth) => "Link  < Bluetooth >",
+        (HomeItem::Link, HomeLink::Usb) => "Link  < USB >",
+        (HomeItem::Link, HomeLink::Bluetooth) => "Link  < Bluetooth >",
+        (HomeItem::Link, HomeLink::None) => "Link  < None >",
         (HomeItem::Pair, _) => "Pair device",
         (HomeItem::Start, _) if bluetooth => "Start  < WiFi + BT >",
         (HomeItem::Start, _) => "Start  < WiFi >",

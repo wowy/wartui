@@ -26,9 +26,10 @@ use wartui_app::capture::Deleted;
 use wartui_app::export::ExportError;
 use wartui_app::follow::Outcome;
 use wartui_app::ops::{self, NotReady, PairFailure, PairStep, Paired};
+use wartui_app::session::MissingSource;
 use wartui_app::settings::form::Form;
 use wartui_app::settings::{
-    Link, PagerKeepRadius, PagerMapRefresh, PagerSavedStreets, PagerScreen, PagerWifiMode, Settings,
+    PagerKeepRadius, PagerMapRefresh, PagerSavedStreets, PagerScreen, PagerWifiMode, Settings,
 };
 use wartui_app::territory::FetchError;
 use wartui_app::upload::{Prepare, Refusal, SendError, SiteError};
@@ -50,8 +51,8 @@ use wartui_pager::streets::Streets;
 use wartui_pager::territory::{Fetch, Overlay};
 use wartui_pager::ui::{
     ACTION_DELETE, ACTION_MAP, Back, Borrow, CAPTURES_DELETE_BOTH, CAPTURES_FIRST, Deleting,
-    HomeItem, KeepPage, KeptAreasPage, MENU_MAP, MENU_SETTINGS, MENU_STOP, MapOf, MapScreen,
-    OWN_ROWS, Page, PageStage, PairPage, ROWS, Screen, Seen, StopConfirm, Tone, UiState,
+    HomeItem, HomeLink, KeepPage, KeptAreasPage, MENU_MAP, MENU_SETTINGS, MENU_STOP, MapOf,
+    MapScreen, OWN_ROWS, Page, PageStage, PairPage, ROWS, Screen, Seen, StopConfirm, Tone, UiState,
 };
 use wartui_pager::wording;
 use wartui_proto::bus::{NodeBoard, Slot};
@@ -253,13 +254,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     summary_upload_busy.say_in(wording::UPLOAD_BUSY.to_owned(), None, Tone::Warning);
     let bluetooth = |screen, notice: Option<&str>| {
         let mut ui = UiState::at(screen);
-        ui.link = Link::Bluetooth;
+        ui.link = HomeLink::Bluetooth;
         if let Some(notice) = notice {
             ui.say(notice.to_owned(), None);
         }
         ui
     };
     let home = |cursor| Screen::Home { cursor };
+    // Home with no device picked, and what a start says when a source it needs is off.
+    let without_device = |screen, notice: Option<&str>| {
+        let mut ui = UiState::at(screen);
+        ui.link = HomeLink::None;
+        if let Some(notice) = notice {
+            ui.say(notice.to_owned(), None);
+        }
+        ui
+    };
+    let none_wifi_bt = |notice: &str| {
+        let mut ui = without_device(home(HomeItem::Start), Some(notice));
+        ui.scan_bluetooth = true;
+        ui
+    };
+    let wifi_off = wording::no_source(MissingSource::WifiOrCell);
+    let bluetooth_off = wording::no_source(MissingSource::Bluetooth);
     let mut bands_left = UiState::at(home(HomeItem::Start));
     bands_left.say(wording::PINEAPD_BANDS_LEFT.to_owned(), None);
     let mut settings_slow = UiState::at(home(HomeItem::Start));
@@ -454,12 +471,43 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let stayed = PathBuf::from("/root/loot/wartui/wartui-2026-12-05-14-30-07.db");
     let stayed = Deleted { captures: 6, exports: 4, failures: vec![(stayed, poison())] };
     delete_failed.say(wording::deleted(&stayed), None);
+    // A capture with no device: on both of the Pager's radios, on its Wi-Fi alone, with neither
+    // allowed to scan, and waiting for a fix.
+    let running = common::without_device(SourceState::Running, Some(SourceState::Running));
+    let alone = common::no_device(&running);
+    let alone_wifi = common::no_device(&common::without_device(SourceState::Running, None));
+    let alone_off = common::no_device(&common::without_device(
+        SourceState::RadioOff,
+        Some(SourceState::Refused),
+    ));
+    let alone_waits = common::no_device(&common::awaiting_fix(running.clone()));
+    let alone_settings = |cursor| {
+        UiState::at(Screen::Settings {
+            screen: PagerScreen::Normal,
+            territories: true,
+            streets: true,
+            map_refresh: PagerMapRefresh::default(),
+            saved_streets: PagerSavedStreets::default(),
+            keep_radius: PagerKeepRadius::default(),
+            wifi: PagerWifiMode::AllChannels,
+            bluetooth: true,
+            form: Some(Box::new(Form::open(&alone, &Settings::default()))),
+            cursor,
+        })
+    };
+    let alone_summed =
+        Summary { stats: Some(CaptureStats::of(&running)), written: 50_514, ..summed(true) };
     let shots: Vec<(&str, UiState, Option<&View>)> = vec![
         ("home", UiState::new(), None),
         ("home-notice", home_notice, None),
         ("home-start-wifi-bt", start_wifi_bt, None),
         ("home-link", UiState::at(home(HomeItem::Link)), None),
         ("home-map", UiState::at(home(HomeItem::Map)), None),
+        ("home-none", without_device(home(HomeItem::Start), None), None),
+        ("home-none-link", without_device(home(HomeItem::Link), None), None),
+        ("home-none-wifi-off", without_device(home(HomeItem::Start), Some(wifi_off)), None),
+        ("home-none-bluetooth-off", none_wifi_bt(bluetooth_off), None),
+        ("home-none-both-off", none_wifi_bt(wording::NO_SOURCES), None),
         ("home-bluetooth", bluetooth(home(HomeItem::Start), None), None),
         ("home-bluetooth-link", bluetooth(home(HomeItem::Link), None), None),
         ("home-bluetooth-notice", bluetooth(home(HomeItem::Start), Some(unsaved)), None),
@@ -536,6 +584,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("fleet-notice", noticed, Some(&fleet)),
         ("fleet-wifi-only", UiState::at(Screen::Fleet { selected: 0 }), Some(&wifi_fleet)),
         ("fleet-no-ble-heard", UiState::at(Screen::Fleet { selected: 0 }), Some(&none_heard)),
+        ("no-device-fleet", UiState::at(Screen::Fleet { selected: 0 }), Some(&alone)),
+        (
+            "no-device-fleet-wifi-only",
+            UiState::at(Screen::Fleet { selected: 0 }),
+            Some(&alone_wifi),
+        ),
+        ("no-device-fleet-refused", UiState::at(Screen::Fleet { selected: 0 }), Some(&alone_off)),
+        ("no-device-fleet-waiting", UiState::at(Screen::Fleet { selected: 0 }), Some(&alone_waits)),
+        ("no-device-menu", UiState::at(Screen::Menu { cursor: 0 }), Some(&alone)),
+        ("no-device-menu-waiting", UiState::at(Screen::Menu { cursor: 0 }), Some(&alone_waits)),
+        ("no-device-gps", rated(RateShown { measured: Some(1), asked: None }), Some(&alone)),
+        ("no-device-faults", UiState::at(Screen::Faults { scroll: 0 }), Some(&alone)),
+        ("no-device-settings", alone_settings(0), Some(&alone)),
+        ("no-device-settings-scrolled", alone_settings(ROWS.len() - 1), Some(&alone)),
         ("node-rebooted", UiState::at(Screen::Node { index: 2 }), Some(&fleet)),
         ("node-pending", UiState::at(Screen::Node { index: 1 }), Some(&fleet)),
         ("node-needs-update", UiState::at(Screen::Node { index: 9 }), Some(&fleet)),
@@ -583,6 +645,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("summary-wifi-only", at_summary(summed(false)), None),
         ("summary-no-ble-heard", at_summary(none_summed), None),
         ("summary-source", at_summary(with_wifi), None),
+        ("summary-no-device", at_summary(alone_summed), None),
         ("summary-source-refused", at_summary(refused_wifi), None),
         ("summary-space", at_summary(summary_space), None),
         ("summary-left", at_summary(summary_left), None),

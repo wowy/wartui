@@ -15,10 +15,11 @@
 //! of file gives everything back, so a finished capture and a killed app run the same code. Nothing
 //! polls, and no pid is kept that could be reused.
 //!
-//! **Every capture but the simulator's goes through it, over USB too.** A capture over either link
-//! turns `pineapd`'s GPS off, and one that did so itself would leave it off after a `SIGKILL`,
-//! until a reboot. A USB capture takes no adapter: it asks for `pineapd` alone, and so does Map on
-//! Home, which reads a receiver on the USB-A port with no capture.
+//! **Every capture but the simulator's goes through it, over USB too.** A capture turns `pineapd`'s
+//! GPS off, and one that did so itself would leave it off after a `SIGKILL`, until a reboot. A USB
+//! capture takes no adapter: it asks for `pineapd` alone. So does a capture with no device, whose
+//! Bluetooth is what `blue5` hears on the adapter, and Map on Home, which reads a receiver on the
+//! USB-A port with no capture.
 //!
 //! **A journal covers the helper's own death.** [`hold`] locks [`JOURNAL`] for as long as it
 //! lives, and writes down what it is about to change before it changes it. The journal is emptied
@@ -82,9 +83,9 @@
 //! The helper says `free` once it holds the lock and nothing is left to give back. Only then does
 //! the app write `take` and what it borrows ([`Purpose`]): `adapter` for the Bluetooth adapter,
 //! `gps` for `pineapd`'s GPS, and `6ghz` for its bands. A pairing writes `take adapter`, a
-//! Bluetooth capture `take adapter gps`, and a USB capture and Map on Home `take gps`, each capture
-//! with `6ghz` in 6 GHz only. So an app that gives up or dies before that never has anything
-//! taken. Later it closes the pipe. The helper says one line for each step:
+//! Bluetooth capture `take adapter gps`, and a USB capture, one with no device and Map on Home
+//! `take gps`, each capture with `6ghz` in 6 GHz only. So an app that gives up or dies before that
+//! never has anything taken. Later it closes the pipe. The helper says one line for each step:
 //!
 //! | Line | Meaning |
 //! |---|---|
@@ -109,7 +110,7 @@ use std::io::{self, BufRead, Read as _, Seek as _, Write};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use wartui_app::settings::Link;
+use wartui_core::record::HostLink;
 
 use crate::pineapd::{self, Bands, NotBack, Taken};
 use crate::shell::{Limits, Shell, System};
@@ -294,11 +295,11 @@ impl Purpose {
     /// Map on Home's: `pineapd`'s GPS alone, as a USB capture in all channels borrows.
     pub const HOME_MAP: Self = Self { adapter: false, gps: true, six_ghz: false };
 
-    /// A capture's `over` a link: the adapter over Bluetooth, `pineapd`'s GPS, and its bands when
-    /// `six_ghz`.
+    /// A capture's `over` a link, or with no device: the adapter over Bluetooth alone, `pineapd`'s
+    /// GPS, and its bands when `six_ghz`.
     #[must_use]
-    pub const fn capture(over: Link, six_ghz: bool) -> Self {
-        Self { adapter: matches!(over, Link::Bluetooth), gps: true, six_ghz }
+    pub const fn capture(over: HostLink, six_ghz: bool) -> Self {
+        Self { adapter: matches!(over, HostLink::Bluetooth), gps: true, six_ghz }
     }
 
     /// The line the app says.

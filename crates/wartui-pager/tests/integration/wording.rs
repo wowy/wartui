@@ -6,9 +6,9 @@
 use std::time::Duration;
 
 use crate::common::{
-    BOARDS, LONG_REASON, POISON, SIZES, every_fault, every_note, every_pair_failure,
-    every_pair_step, fleet_of, heard, longest_view, on_usb, paired, searching, view, with_sky,
-    with_sources,
+    self, BOARDS, LONG_REASON, POISON, SIZES, every_fault, every_note, every_pair_failure,
+    every_pair_step, fleet_of, heard, longest_view, no_device, on_usb, paired, searching, view,
+    with_sky, with_sources,
 };
 use wartui_app::capture::Deleted;
 use wartui_app::follow::Outcome;
@@ -16,7 +16,7 @@ use wartui_app::ops::{NotReady, PairFailure};
 use wartui_app::session::MissingSource;
 use wartui_app::settings::form::{Lock, Row};
 use wartui_app::settings::{
-    Link, PagerKeepRadius, PagerMapRefresh, PagerSavedStreets, PagerScreen, PagerWifiMode,
+    PagerKeepRadius, PagerMapRefresh, PagerSavedStreets, PagerScreen, PagerWifiMode,
 };
 use wartui_app::territory::step::KeepOutcome;
 use wartui_app::territory::{AnswerError, FetchError};
@@ -40,7 +40,7 @@ use wartui_pager::map::World;
 use wartui_pager::screen::{self, Item};
 use wartui_pager::territory::{Failure, Said};
 use wartui_pager::ui::{
-    Borrow, HomeItem, MapOf, MapScreen, PairPage, Screen, Seen, UiState, home_items,
+    Borrow, HomeItem, HomeLink, MapOf, MapScreen, PairPage, Screen, Seen, Tone, UiState, home_items,
 };
 use wartui_pager::wording;
 use wartui_proto::bus::{NodeBoard, Slot};
@@ -283,11 +283,43 @@ fn wording_says_no_device_when_capture_has_none() {
     for said in [wording::link(&view), wording::header_link(&view), wording::host(view.link.host)] {
         assert_eq!(said, "no device", "nothing is waited for");
     }
-    for missing in [MissingSource::WifiOrCell, MissingSource::Bluetooth] {
-        let refused = wording::no_source(missing);
-        assert!(refused.starts_with("no device, and no "), "{refused}");
-        assert_plain(refused);
+}
+
+#[test]
+fn wording_names_the_settings_row_when_a_start_with_no_device_lacks_its_source() {
+    let fonts = Fonts::load().expect("the atlas");
+    let (wifi, bluetooth) = (wording::WIFI_ROW, wording::BLUETOOTH_ROW);
+    let cases = [
+        (wording::no_source(MissingSource::WifiOrCell), vec![wifi], vec![bluetooth]),
+        (wording::no_source(MissingSource::Bluetooth), vec![bluetooth], vec![wifi]),
+        (wording::NO_SOURCES, vec![wifi, bluetooth], vec![]),
+    ];
+    for (said, named, unnamed) in cases {
+        assert_plain_bluetooth(said);
+        assert_eq!(wording::ascii(said), said, "the atlas's characters alone");
+        let (_, todo) = said.split_once(": turn on ").expect("what to do");
+        assert!(todo.ends_with(" in Settings"), "{said}");
+        assert!(named.iter().all(|row| todo.contains(row)), "{said}");
+        assert!(!unnamed.iter().any(|row| said.contains(row)), "{said}");
+        // Whole on Home, with no page of its own.
+        let page = screen::home_notice_page(&fonts, HomeLink::None, said, Tone::Fault);
+        assert_eq!(page, None, "{said}");
     }
+}
+
+#[test]
+fn wording_says_what_the_sources_scan_when_capture_has_no_device() {
+    let running = SourceState::Running;
+    let wifi = common::without_device(running, None);
+    let both = common::without_device(running, Some(running));
+    assert_eq!(wording::scan_shown(&no_device(&wifi)), "scan wifi");
+    assert_eq!(wording::scan_shown(&no_device(&both)), "scan wifi + bt");
+    let waiting = no_device(&common::awaiting_fix(both));
+    assert_eq!(wording::scan_shown(&waiting), "scan waits for a GPS fix");
+    assert_plain(&wording::scan_shown(&waiting));
+    // Beside a device, what it reports.
+    let fleet = view(&fleet_of(1, NodeBoard::NoCarrier));
+    assert_eq!(wording::scan_shown(&fleet), wording::scan(&fleet.fleet.scan));
 }
 
 #[test]
@@ -903,8 +935,8 @@ fn wording_is_plain_when_licenses_are_opened_from_home() {
 }
 
 /// Each link with each of Start's scan modes, `true` adding Bluetooth.
-fn home_modes() -> impl Iterator<Item = (Link, bool)> {
-    [Link::Usb, Link::Bluetooth].into_iter().flat_map(|link| [(link, false), (link, true)])
+fn home_modes() -> impl Iterator<Item = (HomeLink, bool)> {
+    HomeLink::ALL.into_iter().flat_map(|link| [(link, false), (link, true)])
 }
 
 #[test]
