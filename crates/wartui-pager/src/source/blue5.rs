@@ -1,5 +1,5 @@
 //! What Hak5's `blue5` hears, as the `pineapple` daemon serves it, read into Bluetooth sightings:
-//! the Pager's Bluetooth in a USB capture, where `blue5` keeps the adapter
+//! the Pager's Bluetooth in a USB capture or one with no device, where `blue5` keeps the adapter
 //! (`docs/pager-findings.md` § "Bluetooth sightings from the Pager's adapter").
 //!
 //! [`Heard`] is the reading, pure, with no socket and no clock, so tests feed it pages. [`Poller`]

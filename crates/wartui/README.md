@@ -480,6 +480,7 @@ wigle-token = ""
 | `[gps] rate-hz`        | `5`     | Fixes a second from the receiver read, the device's or a USB one, 1–5; settings' `update rate` |
 | `[gps] wait-for-fix`   | on      | Whether `run` holds the scan until a receiver holds a fix; see "Positions"     |
 | `[pager] screen`       | `normal` | `normal`, `awake-dimmed` or `awake-full`: the Pager's screen while `wartui-pager` runs; see [its manual](../wartui-pager/README.md#the-screen) |
+| `[pager] device`       | on      | Off for the Pager's captures with no device, its Home's Link on None. `wartui run` ignores it; see [its manual](../wartui-pager/README.md#with-no-device) |
 | `[pager] bluetooth`    | off     | Whether the Pager's own Bluetooth takes a WiFi + BT capture's, in place of a node; see [its manual](../wartui-pager/README.md#pager-bluetooth) |
 | `[api-keys] wdgwars`   | `""`    | WDGWars API key; settings writes the empty key so there is a place to paste it |
 | `[api-keys] wigle-name` | `""`   | WiGLE API Name, as its account page gives it                                   |

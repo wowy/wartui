@@ -1525,6 +1525,15 @@ mod tests {
     }
 
     #[test]
+    fn link_choice_ignores_pager_device_when_the_pager_captures_with_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("wartui.toml");
+        std::fs::write(&file, "[device]\nlink = \"bluetooth\"\n[pager]\ndevice = false\n").unwrap();
+        let saved = crate::config::load(Some(&file)).expect("a valid file");
+        assert_eq!(link_for(None, None, saved.bridge.link).unwrap(), Link::Bluetooth);
+    }
+
+    #[test]
     fn link_choice_refuses_bluetooth_when_bridge_is_a_path() {
         let error = link_for(Some(Link::Bluetooth), Some("/dev/ttyACM0"), None).unwrap_err();
         let message = error.to_string();

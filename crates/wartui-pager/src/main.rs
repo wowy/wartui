@@ -1,9 +1,9 @@
-//! `wartui-pager`: a capture driven from the Pager's buttons, over USB or Bluetooth, or against the
-//! simulator.
+//! `wartui-pager`: a capture driven from the Pager's buttons, over USB or Bluetooth, with no
+//! device, or against the simulator.
 //!
 //! **The flags are parsed by hand**, since clap's weight buys nothing on a Pager, which has no
-//! keyboard: `--sim N` (0 to 14 simulated nodes; without it the device is reached over the link
-//! Home shows), `--config PATH` for `wartui.toml`, and `--log-file PATH`, without which the
+//! keyboard: `--sim N` (0 to 14 simulated nodes; without it a capture is over the link Home shows,
+//! or none), `--config PATH` for `wartui.toml`, and `--log-file PATH`, without which the
 //! transport's logs are lost on the Pager. `--hold-adapter` is for the app itself: that process is
 //! the helper that borrows the Pager's settings and Bluetooth adapter ([`wartui_pager::adapter`]),
 //! and touches neither the screen nor a runtime of the app's.
@@ -27,7 +27,13 @@
 //! link for a readable `Ready` instead: `ops::ready` answers at once for such a link. B on
 //! Connecting closes the link and gives `pineapd` back.
 //!
-//! **A capture over either link reads a GPS receiver on the Pager's USB-A port**
+//! **A capture with no device connects to nothing** (`capture::Over`). Home's Link set to None is
+//! the one thing that starts one: a device that does not answer is waited for, never done without.
+//! The settings are read, and a source they leave off is refused, before anything is borrowed
+//! ([`asked`]). Then the helper takes `pineapd` as for a USB capture, and the capture runs at once,
+//! with no Connecting between: no transport is opened ([`open`]).
+//!
+//! **Every capture but the simulator's reads a GPS receiver on the Pager's USB-A port**
 //! (`capture::receiver`), USB ones too, since a hub there can carry the device and a receiver. The
 //! search starts with the capture, once `pineapd` is off the port, and [`Running`] holds it.
 //!
@@ -38,8 +44,9 @@
 //! from there needs no second take.
 //!
 //! **The link is the config's**, read at launch and whenever Home comes back, since a run saves the
-//! link it connected over. A change on Home is saved at once. One that cannot be saved holds for
-//! this run, over what the file says.
+//! link it connected over. None is `[pager] device` off, which leaves `[device] link` for `wartui
+//! run` as it was. A change on Home is saved as the cursor leaves Link, in one write. One that
+//! cannot be saved holds for this run, over what the file says.
 //!
 //! **Every way out is the orderly one.** Stop capture, a stop signal (`wartui_desktop::Terminate`:
 //! the Pager's firmware sends `SIGINT` to the payload's process group, then `SIGKILL` about a
@@ -59,8 +66,9 @@
 //!
 //! **The Pager's Bluetooth source runs with a WiFi + BT capture when `[pager] bluetooth` is on as it
 //! starts** (`wartui_pager::source::bluetooth`), and not in the simulator's. It has the capture's
-//! Bluetooth, and the nodes scan Wi-Fi alone. Over USB it reads Hak5's `blue5`, and over Bluetooth
-//! it listens on the borrowed adapter, so a stop drops it between the commit and the give-back.
+//! Bluetooth, and the nodes scan Wi-Fi alone. Over USB and with no device it reads Hak5's `blue5`,
+//! and over Bluetooth it listens on the borrowed adapter, so a stop drops it between the commit and
+//! the give-back.
 //!
 //! **The screen is kept as `[pager] screen` says from launch** ([`Awake`]), on Home and Captures
 //! too, and a save on Home's Settings or an apply on a capture's changes it. A config file that
@@ -182,13 +190,16 @@ use wartui_bridge::serial::SerialTransport;
 use wartui_bridge::sim::{SimConfig, SimTransport};
 use wartui_bridge::spec::BridgeSpec;
 use wartui_bridge::{BridgeInfo, LinkEvent, LinkHandle, TransportError};
+use wartui_central::CentralRadio;
 use wartui_core::engine::Snapshot;
 use wartui_core::space::FreeSpace;
 use wartui_desktop::Terminate;
 use wartui_desktop::config::ConfigFile;
 use wartui_pager::adapter::{self, Adapter, Keeper, Purpose, Ready, Taking};
 use wartui_pager::awake::Awake;
-use wartui_pager::capture::{self, Borrowed, HomeGps, LOOT_DIR, NotStarted, Receiver, Summary};
+use wartui_pager::capture::{
+    self, Borrowed, HomeGps, LOOT_DIR, NotStarted, Over, Receiver, Summary,
+};
 use wartui_pager::captures;
 use wartui_pager::device::{Device, Request};
 use wartui_pager::fonts::Fonts;
@@ -203,7 +214,8 @@ use wartui_pager::steer::{self, steer};
 use wartui_pager::streets::{self, Streets};
 use wartui_pager::territory::{self, Fetch, Overlay};
 use wartui_pager::ui::{
-    Borrow, Effect, HomeItem, MapScreen, Page, PageStage, PairPage, Screen, Target, Tone, UiState,
+    Borrow, Effect, HomeItem, HomeLink, MapScreen, Page, PageStage, PairPage, Screen, Target, Tone,
+    UiState,
 };
 use wartui_pager::upload::{Reported, Request as UploadRequest, Upload};
 use wartui_pager::wording;
@@ -225,7 +237,7 @@ const BUTTON_QUEUE: usize = 16;
 /// What the command line asked for.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Args {
-    /// `--sim N`: the simulator, with this many nodes. `None` reaches the device.
+    /// `--sim N`: the simulator, with this many nodes. `None` runs over what Home's Link shows.
     sim: Option<u8>,
     /// `--config PATH`: `wartui.toml`.
     config: Option<PathBuf>,
@@ -432,8 +444,8 @@ struct Running {
     path: PathBuf,
     /// For the stop to give back.
     borrowed: Option<Borrowed>,
-    /// The link it runs over, as the view words it. The simulator stands in for USB.
-    link: Link,
+    /// What it runs over.
+    over: Over,
     /// The search for a receiver on the USB-A port, which a stop drops first. The simulator's
     /// capture has none.
     receiver: Option<Receiver>,
@@ -445,21 +457,30 @@ struct Running {
     bluetooth: Option<PagerBluetooth>,
 }
 
-/// A capture waiting for the device to announce itself.
-struct Connecting {
-    link: LinkHandle,
+/// The capture Home's Start asked for, until it runs.
+struct Asked {
+    /// What it runs over.
+    over: Over,
     settings: Settings,
     /// The settings as loaded at the start.
     saved: Config,
-    borrowed: Option<Borrowed>,
     /// Scan Bluetooth beside Wi-Fi, as Home picked.
     bluetooth: bool,
 }
 
+/// A capture waiting for the device to announce itself.
+struct Connecting {
+    link: LinkHandle,
+    /// How the device is reached.
+    via: Link,
+    asked: Asked,
+    borrowed: Option<Borrowed>,
+}
+
 /// What the helper takes for.
 enum Then {
-    /// A capture over the link `settings` names, with what [`Connecting`] needs.
-    Capture { settings: Settings, saved: Config, memory: BridgeMemory, bluetooth: bool },
+    /// A capture over a link, or with no device.
+    Capture(Asked),
     /// A pairing with the device near, or with `preferred` when several are.
     Pair { preferred: Option<BridgeSpec> },
     /// Map on Home, on a GPS receiver on the USB-A port.
@@ -682,11 +703,7 @@ async fn run(
                         draw(&mut ui, None);
                         phase = begin(args, &keeper, &mut ui, bluetooth);
                         if let Phase::Running(running) = &phase {
-                            let snapshot = running.snapshots.borrow();
-                            ui.rate_of(&snapshot);
-                            let shown = View::of(&snapshot, running.link);
-                            drop(snapshot);
-                            view = Some(lit(shown, &mut lights, device));
+                            view = Some(first_view(running, &mut ui, &mut lights, device));
                         }
                     }
                     Effect::CancelConnect | Effect::Home => {
@@ -812,7 +829,8 @@ async fn run(
                     effect => {
                         if let Phase::Running(running) = &phase {
                             let snapshot = running.snapshots.borrow().clone();
-                            steer(&mut ui, effect, &running.session.controls(), &snapshot);
+                            let controls = running.session.controls();
+                            steer(&mut ui, effect, &controls, &snapshot, running.over.shown());
                         }
                     }
                 }
@@ -829,7 +847,8 @@ async fn run(
                     let snapshot = running.snapshots.borrow_and_update().clone();
                     ui.power_answer(&snapshot);
                     ui.rate_of(&snapshot);
-                    view = Some(lit(View::of(&snapshot, running.link), &mut lights, device));
+                    let shown = View::of(&snapshot, running.over.shown());
+                    view = Some(lit(shown, &mut lights, device));
                     paced = true;
                 }
                 // The engine stopped on its own: the same stop as the button's.
@@ -857,15 +876,10 @@ async fn run(
                     else {
                         continue;
                     };
-                    let Connecting { link, settings, saved, borrowed, bluetooth } = *connecting;
-                    phase =
-                        start(link, Some(info), &saved, settings, borrowed, bluetooth, &mut ui);
+                    let Connecting { link, asked, borrowed, .. } = *connecting;
+                    phase = start(Some(link), Some(info), asked, borrowed, &mut ui);
                     if let Phase::Running(running) = &phase {
-                        let snapshot = running.snapshots.borrow();
-                        ui.rate_of(&snapshot);
-                        let shown = View::of(&snapshot, running.link);
-                        drop(snapshot);
-                        view = Some(lit(shown, &mut lights, device));
+                        view = Some(first_view(running, &mut ui, &mut lights, device));
                     }
                 }
                 Heard::Ready(Err(NotReady::Closed)) => {
@@ -890,6 +904,10 @@ async fn run(
                             Phase::Idle
                         }
                     };
+                    // A capture with no device runs already.
+                    if let Phase::Running(running) = &phase {
+                        view = Some(first_view(running, &mut ui, &mut lights, device));
+                    }
                 }
                 Heard::Taken(Err(why)) => {
                     let map =
@@ -1066,12 +1084,12 @@ async fn run(
         Phase::Running(running) => {
             ui.screen = Screen::Stopping;
             draw(&mut ui, None);
-            let Running { session, path, borrowed, receiver, wifi, bluetooth, .. } = *running;
+            let Running { session, path, over, borrowed, receiver, wifi, bluetooth, .. } = *running;
             drop(receiver);
             let (mut summary, link) = capture::commit(session, &path).await;
             // It may listen on the adapter that goes back next.
             drop(bluetooth);
-            capture::release(&mut summary, link, borrowed, signal).await;
+            capture::release(&mut summary, link, over, borrowed, signal).await;
             // Last: its thread may be mid-request, and a signal leaves a second for all of it.
             drop(wifi);
             clean &= !summary.failed;
@@ -1701,15 +1719,13 @@ fn load_settings(args: &Args) -> Result<(Config, Settings), String> {
 
 /// The link Home shows: one that could not be saved, else the config's, else `shown` while the
 /// config cannot be read, which a start then says.
-fn shown_link(args: &Args, unsaved: Option<Link>, shown: Link) -> Link {
-    unsaved.unwrap_or_else(|| {
-        load_saved(args).map_or(shown, |(saved, _)| saved.bridge.link.unwrap_or_default())
-    })
+fn shown_link(args: &Args, unsaved: Option<HomeLink>, shown: HomeLink) -> HomeLink {
+    unsaved.unwrap_or_else(|| load_saved(args).map_or(shown, |(saved, _)| HomeLink::saved(&saved)))
 }
 
 /// Save `link` as the config's, over the file as it is now. Whether it was saved.
-fn save_link(args: &Args, link: Link) -> bool {
-    load_settings(args).is_ok_and(|(_, settings)| settings.save_link(link).is_ok())
+fn save_link(args: &Args, link: HomeLink) -> bool {
+    load_settings(args).is_ok_and(|(_, settings)| settings.save_pager_link(link.link()).is_ok())
 }
 
 /// `shown`, with the LED and the motor brought up to it.
@@ -1718,6 +1734,13 @@ fn lit(shown: View, lights: &mut Lights, device: &Device) -> View {
         device.send(request);
     }
     shown
+}
+
+/// The view a capture opens on, with the LED and the motor brought up to it.
+fn first_view(running: &Running, ui: &mut UiState, lights: &mut Lights, device: &Device) -> View {
+    let snapshot = running.snapshots.borrow().clone();
+    ui.rate_of(&snapshot);
+    lit(View::of(&snapshot, running.over.shown()), lights, device)
 }
 
 /// What the phase heard.
@@ -1737,8 +1760,7 @@ async fn heard(phase: &mut Phase) -> Heard {
     match phase {
         Phase::Running(running) => Heard::Snapshot(running.snapshots.changed().await),
         Phase::Connecting(connecting) => {
-            let over = connecting.settings.link().unwrap_or_default();
-            Heard::Ready(connect(&mut connecting.link, over).await)
+            Heard::Ready(connect(&mut connecting.link, connecting.via).await)
         }
         Phase::Taking(taking) => Heard::Taken(taking.0.ready().await.map(Box::new)),
         Phase::Pairing(paired) => Heard::Pairing(paired.pairing.news().await),
@@ -1827,10 +1849,10 @@ async fn stop(
     draw: &impl Fn(&mut UiState, Option<&View>),
     waits: Waits<'_>,
 ) -> (Summary, bool) {
-    let Running { session, path, borrowed, receiver, wifi, bluetooth, .. } = running;
+    let Running { session, path, over, borrowed, receiver, wifi, bluetooth, .. } = running;
     drop(receiver);
     let Some(borrow) = borrowed.as_ref().map(borrows) else {
-        let summary = capture::stop(session, &path, borrowed, false).await;
+        let summary = capture::stop(session, &path, over, borrowed, false).await;
         drop((wifi, bluetooth));
         return (summary, false);
     };
@@ -1838,17 +1860,40 @@ async fn stop(
     drop((wifi, bluetooth));
     ui.screen = Screen::Returning(borrow);
     draw(ui, None);
-    let rest = capture::release(&mut summary, link, borrowed, false);
+    let rest = capture::release(&mut summary, link, over, borrowed, false);
     let signalled = returned(rest, waits).await.is_none();
     (summary, signalled)
+}
+
+/// The capture Home's Start asks for, with `picked` as its Link and scanning Bluetooth beside Wi-Fi
+/// when `bluetooth`. `--sim` is the simulator's, whatever the Link.
+///
+/// # Errors
+/// Why it cannot start, for Home: the config file does not load, or a capture with no device has no
+/// source for its scan.
+fn asked(args: &Args, picked: HomeLink, bluetooth: bool) -> Result<Asked, String> {
+    let (saved, settings) = load_settings(args)?;
+    let over = if args.sim.is_some() { Over::Simulated } else { picked.into() };
+    let settings = match over {
+        Over::Simulated => settings.simulated(),
+        Over::Device(link) => settings.over(link),
+        Over::NoDevice => {
+            if let Some(why) = capture::no_source(&saved.pager, bluetooth) {
+                return Err(why);
+            }
+            // Over no link, so the run saves none.
+            settings
+        }
+    };
+    Ok(Asked { over, settings, saved, bluetooth })
 }
 
 /// A Start item, scanning Bluetooth beside Wi-Fi when `bluetooth`: the simulator's capture at once,
 /// or the wait for the helper to take what the capture borrows. A failure goes back Home, or to
 /// Refused.
 fn begin(args: &Args, keeper: &Keeper, ui: &mut UiState, bluetooth: bool) -> Phase {
-    let (saved, settings) = match load_settings(args) {
-        Ok(loaded) => loaded,
+    let asked = match asked(args, ui.link, bluetooth) {
+        Ok(asked) => asked,
         Err(error) => {
             ui.home(Some(error));
             return Phase::Idle;
@@ -1865,12 +1910,24 @@ fn begin(args: &Args, keeper: &Keeper, ui: &mut UiState, bluetooth: bool) -> Pha
                 return Phase::Idle;
             }
         };
-        // The simulator's link is no link to save, and stands in for USB in the view.
-        return start(link, None, &saved, settings.simulated(), None, bluetooth, ui);
+        return start(Some(link), None, asked, None, ui);
     }
-    let memory = settings.memory();
-    let settings = settings.over(ui.link);
-    take(keeper, Then::Capture { settings, saved, memory, bluetooth }, ui)
+    take(keeper, Then::Capture(asked), ui)
+}
+
+/// The link to the device a capture runs `over`, opened on the borrowed adapter's `radio`, or over
+/// USB with none. `None` with no device: no transport is built.
+fn open(
+    over: Over,
+    radio: Option<Arc<CentralRadio>>,
+    memory: BridgeMemory,
+) -> Option<(Link, Result<LinkHandle, TransportError>)> {
+    let link = over.link()?;
+    let started = match radio {
+        Some(radio) => BleTransport::new(radio).remember_in(memory).start(),
+        None => SerialTransport::new(wartui_desktop::serial_ports()).remember_in(memory).start(),
+    };
+    Some((link, started))
 }
 
 /// The link could not be opened: logged, and worded for Home.
@@ -1897,9 +1954,9 @@ impl Then {
     /// What the helper is asked to take for it.
     fn purpose(&self) -> Purpose {
         match self {
-            Self::Capture { settings, saved, .. } => {
-                let six_ghz = saved.pager.wifi() == PagerWifiMode::SixGhzOnly;
-                Purpose::capture(settings.link().unwrap_or_default(), six_ghz)
+            Self::Capture(asked) => {
+                let six_ghz = asked.saved.pager.wifi() == PagerWifiMode::SixGhzOnly;
+                Purpose::capture(asked.over.shown(), six_ghz)
             }
             Self::Pair { .. } => Purpose::PAIRING,
             Self::Map => Purpose::HOME_MAP,
@@ -1927,32 +1984,30 @@ fn take(keeper: &Keeper, then: Then, ui: &mut UiState) -> Phase {
 }
 
 /// What was asked is taken: go on to what it was taken for, opening the link over the adapter or
-/// over USB.
+/// over USB, or starting a capture with no device.
 ///
 /// # Errors
 /// What to let go of, and why it did not start, for Home.
 fn proceed(ready: Ready, then: Then, ui: &mut UiState) -> Result<Phase, (Phase, String)> {
     match (then, ready) {
-        (Then::Capture { settings, saved, memory, bluetooth }, ready) => {
-            let (started, borrowed) = match ready {
+        (Then::Capture(asked), ready) => {
+            let (radio, borrowed) = match ready {
                 Ready::Adapter(adapter) => {
-                    let started = BleTransport::new(adapter.radio()).remember_in(memory).start();
-                    (started, Borrowed::Adapter(Box::new(adapter)))
+                    (Some(adapter.radio()), Borrowed::Adapter(Box::new(adapter)))
                 }
-                Ready::Lent(lent) => {
-                    let ports = wartui_desktop::serial_ports();
-                    let started = SerialTransport::new(ports).remember_in(memory).start();
-                    (started, Borrowed::Pineapd(Box::new(lent)))
-                }
+                Ready::Lent(lent) => (None, Borrowed::Pineapd(Box::new(lent))),
             };
             let borrowed = Some(borrowed);
-            match started {
-                Ok(link) => {
+            match open(asked.over, radio, asked.settings.memory()) {
+                None => Ok(start(None, None, asked, borrowed, ui)),
+                Some((via, Ok(link))) => {
                     ui.screen = Screen::Connecting;
-                    let connecting = Connecting { link, settings, saved, borrowed, bluetooth };
+                    let connecting = Connecting { link, via, asked, borrowed };
                     Ok(Phase::Connecting(Box::new(connecting)))
                 }
-                Err(error) => Err((Phase::Refused { link: None, borrowed }, cannot_open(&error))),
+                Some((_, Err(error))) => {
+                    Err((Phase::Refused { link: None, borrowed }, cannot_open(&error)))
+                }
             }
         }
         (Then::Pair { preferred }, Ready::Adapter(adapter)) => {
@@ -1985,19 +2040,17 @@ fn on_map_item(ui: &mut UiState) {
     }
 }
 
-/// Start the capture over `link`, which announced `announced`, into a new file in
-/// [`LOOT_DIR`], scanning Bluetooth beside Wi-Fi when `bluetooth`: Running, or Refused saying why.
+/// Start the capture `asked` for over `link`, which announced `announced`, or over none with no
+/// device, into a new file in [`LOOT_DIR`]: Running, or Refused saying why.
 fn start(
-    link: LinkHandle,
+    link: Option<LinkHandle>,
     announced: Option<BridgeInfo>,
-    saved: &Config,
-    settings: Settings,
+    asked: Asked,
     borrowed: Option<Borrowed>,
-    bluetooth: bool,
     ui: &mut UiState,
 ) -> Phase {
-    let sim = settings.link().is_none();
-    let over = settings.link().unwrap_or_default();
+    let Asked { over, settings, saved, bluetooth } = asked;
+    let sim = over == Over::Simulated;
     // Dropped on the way out when the capture does not start.
     let receiver = (!sim).then(capture::receiver);
     let wifi = if sim { None } else { PagerWifi::start(saved.pager.wifi()) };
@@ -2011,8 +2064,8 @@ fn start(
     let planned = match capture::session_config(
         Path::new(LOOT_DIR),
         zone::now(),
-        saved,
-        sim,
+        &saved,
+        over,
         bluetooth,
         receiver.as_ref().map(Receiver::gps),
         sources,
@@ -2021,7 +2074,7 @@ fn start(
         Err(why) => {
             tracing::warn!(why, "the capture did not start");
             ui.refused(why);
-            return Phase::Refused { link: Some(Box::new(link)), borrowed };
+            return Phase::Refused { link: link.map(Box::new), borrowed };
         }
     };
     let path = planned.path.clone();
@@ -2029,10 +2082,9 @@ fn start(
         Ok(session) => {
             ui.started();
             let snapshots = session.snapshots();
-            let link = over;
             let bluetooth = bluetooth_source;
             let running =
-                Running { session, snapshots, path, borrowed, link, receiver, wifi, bluetooth };
+                Running { session, snapshots, path, borrowed, over, receiver, wifi, bluetooth };
             Phase::Running(Box::new(running))
         }
         Err(NotStarted { why, link }) => {
@@ -2045,11 +2097,143 @@ fn start(
 
 #[cfg(test)]
 mod tests {
-    use wartui_bridge::TransportError;
+    use std::path::Path;
+    use std::time::Duration;
+
+    use pagerctl::Buttons;
+    use tokio::time::timeout;
+    use wartui_app::ops::NotReady;
+    use wartui_app::settings::Link;
     use wartui_bridge::pipe::RadioErrorKind;
+    use wartui_bridge::remember::BridgeMemory;
+    use wartui_bridge::{TransportError, link_pair};
+    use wartui_core::record::HostLink;
+    use wartui_pager::adapter::{Keeper, Purpose};
+    use wartui_pager::capture::Over;
+    use wartui_pager::ui::{Effect, HomeItem, HomeLink, Screen, UiState};
     use wartui_pager::wording;
 
-    use super::{Args, cannot_open, parse, temp_dir_needed};
+    use super::{
+        Args, Connecting, Heard, Phase, Then, asked, begin, cannot_open, heard, load_saved, open,
+        parse, save_link, shown_link, temp_dir_needed,
+    };
+
+    /// The flags of an app on the config file `text` in `dir`.
+    fn configured(dir: &Path, text: &str) -> Args {
+        let path = dir.join("wartui.toml");
+        std::fs::write(&path, text).unwrap();
+        Args { config: Some(path), ..Args::default() }
+    }
+
+    /// Both of the Pager's own radios on.
+    const BOTH: &str = "[pager]\nwifi = \"all-channels\"\nbluetooth = true\n";
+
+    #[test]
+    fn begin_names_the_setting_on_home_and_borrows_nothing_when_a_source_is_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let wifi_only = "[pager]\nwifi = \"all-channels\"\n";
+        for (text, bluetooth, rows) in [
+            ("", false, vec![wording::WIFI_ROW]),
+            ("", true, vec![wording::WIFI_ROW, wording::BLUETOOTH_ROW]),
+            (wifi_only, true, vec![wording::BLUETOOTH_ROW]),
+        ] {
+            let args = configured(dir.path(), text);
+            let mut ui = UiState::new();
+            ui.link = HomeLink::None;
+            let phase = begin(&args, &Keeper::new(None), &mut ui, bluetooth);
+            // Idle: the helper was asked for nothing.
+            assert!(matches!(phase, Phase::Idle), "{text:?} {bluetooth}");
+            assert_eq!(ui.screen, Screen::Home { cursor: HomeItem::Start });
+            let said = ui.notice(None).expect("why");
+            assert!(rows.iter().all(|row| said.contains(row)), "{said}");
+        }
+    }
+
+    #[test]
+    fn asked_runs_over_what_home_shows_when_the_sources_are_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let args = configured(dir.path(), "");
+        // A device's nodes scan, so neither link needs a source of the Pager's.
+        for link in [Link::Usb, Link::Bluetooth] {
+            let asked = asked(&args, link.into(), true).unwrap_or_else(|why| panic!("{why}"));
+            assert_eq!(asked.over, Over::Device(link));
+            assert_eq!(asked.settings.link(), Some(link));
+        }
+        let sim = Args { sim: Some(3), ..args };
+        for link in HomeLink::ALL {
+            let asked = asked(&sim, link, true).unwrap_or_else(|why| panic!("{why}"));
+            assert_eq!(asked.over, Over::Simulated, "{link:?}");
+        }
+    }
+
+    #[test]
+    fn capture_takes_no_adapter_and_opens_no_transport_when_there_is_no_device() {
+        let dir = tempfile::tempdir().unwrap();
+        let six_ghz = BOTH.replace("all-channels", "6ghz-only");
+        for (text, narrowed) in [(BOTH, false), (six_ghz.as_str(), true)] {
+            let args = configured(dir.path(), text);
+            let asked = asked(&args, HomeLink::None, true).unwrap_or_else(|why| panic!("{why}"));
+            assert_eq!(asked.over, Over::NoDevice);
+            assert_eq!(asked.settings.link(), None, "no link for the run to save");
+            let then = Then::Capture(asked);
+            assert_eq!(then.purpose(), Purpose::capture(HostLink::None, narrowed));
+            assert!(!then.purpose().adapter);
+        }
+        assert!(open(Over::NoDevice, None, BridgeMemory::default()).is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn capture_stays_connecting_when_the_device_does_not_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        // Sources that could scan without a device change nothing.
+        let args = configured(dir.path(), BOTH);
+        for via in [Link::Usb, Link::Bluetooth] {
+            let asked = asked(&args, via.into(), true).unwrap_or_else(|why| panic!("{why}"));
+            let (link, _silent) = link_pair();
+            let connecting = Connecting { link, via, asked, borrowed: None };
+            let mut phase = Phase::Connecting(Box::new(connecting));
+            for _ in 0..20 {
+                let heard = timeout(Duration::from_secs(600), heard(&mut phase)).await;
+                let Ok(Heard::Ready(waited)) = heard else { panic!("a wait's end") };
+                assert!(!matches!(waited, Ok(Some(_)) | Err(NotReady::Closed)), "{via:?}");
+            }
+            let Phase::Connecting(connecting) = &phase else { panic!("not connecting") };
+            assert_eq!(connecting.asked.over, Over::Device(via));
+        }
+    }
+
+    #[test]
+    fn save_link_leaves_the_device_link_for_the_way_back_when_none_is_picked() {
+        let dir = tempfile::tempdir().unwrap();
+        let args = configured(dir.path(), "[device]\nlink = \"bluetooth\"\n");
+        let read = || std::fs::read_to_string(dir.path().join("wartui.toml")).unwrap();
+        assert!(save_link(&args, HomeLink::None));
+        assert_eq!(shown_link(&args, None, HomeLink::Usb), HomeLink::None);
+        assert!(read().contains("link = \"bluetooth\""), "{}", read());
+        assert!(save_link(&args, HomeLink::Usb));
+        assert_eq!(shown_link(&args, None, HomeLink::None), HomeLink::Usb);
+        assert!(!read().contains("device = false"), "{}", read());
+    }
+
+    #[test]
+    fn save_link_leaves_the_device_link_when_bluetooth_is_passed_on_the_way_to_none() {
+        let dir = tempfile::tempdir().unwrap();
+        for (text, link) in [("", None), ("[device]\nlink = \"usb\"\n", Some(Link::Usb))] {
+            let args = configured(dir.path(), text);
+            let mut ui = UiState::at(Screen::Home { cursor: HomeItem::Link });
+            ui.link = shown_link(&args, None, ui.link);
+            assert_eq!(ui.link, HomeLink::Usb, "{text:?}");
+            for button in [Buttons::RIGHT, Buttons::A, Buttons::DOWN] {
+                if let Effect::SaveLink(picked) = ui.on_button(button, None) {
+                    assert!(save_link(&args, picked), "{text:?}");
+                }
+            }
+            assert_eq!(ui.link, HomeLink::None, "{text:?}");
+            let (saved, _) = load_saved(&args).unwrap();
+            assert_eq!(saved.pager.device, Some(false), "{text:?}");
+            assert_eq!(saved.bridge.link, link, "{text:?}");
+        }
+    }
 
     #[test]
     fn cannot_open_says_could_not_connect_when_the_link_fails_in_stack_words() {

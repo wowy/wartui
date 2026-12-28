@@ -403,6 +403,7 @@ mod tests {
                 saved_streets: Some(PagerSavedStreets::Mb200),
                 wifi: Some(PagerWifiMode::SixGhzOnly),
                 bluetooth: Some(true),
+                device: Some(false),
             },
             api_keys: ApiKeys {
                 wdgwars: "abc123def456".to_owned(),

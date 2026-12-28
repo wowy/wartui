@@ -286,9 +286,9 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   (`.github/workflows/wartui.yml`).
 - **`crates/wartui-pager`** — the front end for the WiFi Pineapple Pager: a library and the
   `wartui-pager` binary, which draws `wartui_app::view::View` on the Pager's 480×222 screen with
-  `pagerctl` and is steered with its buttons, over USB or Bluetooth or against the simulator
-  (`--sim N`), and run on the device by `payload/payload.sh`. The live Map carries a bar of the
-  drive's stats.
+  `pagerctl` and is steered with its buttons, over USB or Bluetooth, with no device or against the
+  simulator (`--sim N`), and run on the device by `payload/payload.sh`. The live Map carries a bar
+  of the drive's stats.
   `screen` lays out each screen as plain data and `ui` moves between them, both pure, the Map
   included: `ui` tells a tap from a hold by the input's own times, and `map` is its camera on Web
   Mercator, whole zoom steps in one range, and the trail projected once per publish of
@@ -323,20 +323,21 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   threads, and Saved areas, a page off Save for offline, lists the areas and removes one after a
   confirm, never while a keep runs; `steer` does what a button
   asks of the capture through its `Controls`; `capture` starts and stops it, in
-  `/root/loot/wartui`, and reads a GPS receiver on the USB-A port, for a capture or for Map on Home,
-  which has none; `pineapd` holds the steps that move Hak5's `pineapd` off that port and narrow its
-  6 GHz radio to 6 GHz, uncommitted; `adapter` runs them for every capture and for Map on Home, and
-  borrows the Pager's Bluetooth adapter from Hak5's `blue5` and the kernel over Bluetooth, through a
-  helper process that gives everything back on any exit, and changes the Pager through one seam,
-  `shell`; `pairing` runs the app's pairing flow on it; `lights`
-  turns the view into the status LED and the vibration motor; `awake` keeps the screen on as
-  `[pager] screen` says, from launch, by waking Hak5's daemon over its socket, its rules pure and
+  `/root/loot/wartui`, over a link, the simulator or, on the Pager's own radios alone, no device
+  (`Over`, `docs/sources.md` § "A capture with no device"), and reads a GPS receiver on the USB-A
+  port, for a capture or for Map on Home, which has none; `pineapd` holds the steps that move Hak5's
+  `pineapd` off that port and narrow its 6 GHz radio to 6 GHz, uncommitted; `adapter` runs them for
+  every capture and for Map on Home, and borrows the Pager's Bluetooth adapter from Hak5's `blue5`
+  and the kernel over Bluetooth, through a helper process that gives everything back on any exit,
+  and changes the Pager through one seam, `shell`; `pairing` runs the app's pairing flow on it;
+  `lights` turns the view into the status LED and the vibration motor; `awake` keeps the screen on
+  as `[pager] screen` says, from launch, by waking Hak5's daemon over its socket, its rules pure and
   its backlight behind `Panel`; `source` reads `pineapd`'s recon from the same daemon with `GET`
   requests into a `SightingFeed` while `[pager] wifi` is not off, every band in all channels and
   6 GHz alone in 6 GHz only, changing nothing on the Pager, its paging and security mapping pure (`source::recon`, `source::security`) and its rules
   stepped on a clock the caller gives (`Poller`), and while `[pager] bluetooth` is on takes a
-  WiFi + BT capture's Bluetooth from the Pager's adapter (`source::bluetooth`): over USB what
-  `blue5` hears, from the same daemon (`source::blue5`), and over Bluetooth what
+  WiFi + BT capture's Bluetooth from the Pager's adapter (`source::bluetooth`): over USB and with no
+  device what `blue5` hears, from the same daemon (`source::blue5`), and over Bluetooth what
   `wartui-central` hears beside the link, the daemon's client and a reader's rules shared
   (`source::daemon`), and which entries are new to a run and how far a poll reads shared by the two
   that read the daemon's lists (`source::window`);

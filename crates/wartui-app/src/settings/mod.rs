@@ -161,8 +161,9 @@ impl Gps {
 /// front end reads. `screen` absent means [`PagerScreen::Normal`], `territories` and `streets`
 /// absent mean on, `map-refresh` absent means [`PagerMapRefresh::Four`], `keep-radius` absent means
 /// [`PagerKeepRadius::Small`], `saved-streets` absent means [`PagerSavedStreets::Mb100`], `wifi`
-/// absent means [`PagerWifiMode::Off`], and `bluetooth` absent means off. It sits in the one schema
-/// so the terminal reads a file the Pager wrote, and a save from any front end keeps it.
+/// absent means [`PagerWifiMode::Off`], `bluetooth` absent means off, and `device` absent means a
+/// capture has a device. It sits in the one schema so the terminal reads a file the Pager wrote,
+/// and a save from any front end keeps it.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Pager {
@@ -190,6 +191,11 @@ pub struct Pager {
     /// its next start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bluetooth: Option<bool>,
+    /// Whether the Pager's captures have a wartui device: `false` captures from the Pager's own
+    /// radios alone. Beside `[device] link` rather than a value of it, since `wartui run` reads
+    /// that one and needs a device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<bool>,
 }
 
 impl Pager {
@@ -242,6 +248,12 @@ impl Pager {
         self.bluetooth.unwrap_or(false)
     }
 
+    /// Whether the Pager's captures have a wartui device: absent means they do.
+    #[must_use]
+    pub fn device(&self) -> bool {
+        self.device.unwrap_or(true)
+    }
+
     /// Whether no key is set, so [`serialize`] writes no `[pager]` table at all.
     fn is_empty(&self) -> bool {
         self.screen.is_none()
@@ -252,6 +264,7 @@ impl Pager {
             && self.saved_streets.is_none()
             && self.wifi.is_none()
             && self.bluetooth.is_none()
+            && self.device.is_none()
     }
 }
 

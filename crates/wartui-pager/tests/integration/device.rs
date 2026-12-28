@@ -11,6 +11,7 @@ use tokio::sync::mpsc;
 use wartui_app::settings::Link;
 use wartui_app::view::{Severity, View};
 use wartui_core::engine::Snapshot;
+use wartui_core::source::SourceState;
 use wartui_pager::device::{Device, Request};
 use wartui_pager::fonts::Fonts;
 use wartui_pager::lights::Lights;
@@ -189,4 +190,29 @@ fn device_shows_worst_severity_and_never_vibrates_when_first_view_is_down() {
     faulted.nodes[1].severity = Severity::Fault;
     let red = Request::Led { state: "R".to_owned(), pattern: Some("SOLID".to_owned()) };
     assert_eq!(state.on_view(&faulted), [red]);
+}
+
+#[test]
+fn device_shows_no_fault_and_never_vibrates_when_capture_has_no_device() {
+    let led =
+        |state: &str| Request::Led { state: state.to_owned(), pattern: Some("SOLID".to_owned()) };
+    let running = common::without_device(SourceState::Running, Some(SourceState::Running));
+    let mut state = Lights::new();
+    // Nothing is captured before the fix, which is a warning, then every source runs.
+    let waiting = common::awaiting_fix(running.clone());
+    assert_eq!(state.on_view(&common::no_device(&waiting)), [led("Y")]);
+    assert_eq!(state.on_view(&common::no_device(&running)), [led("G")]);
+    assert_eq!(state.on_view(&common::no_device(&running)), []);
+    // Whatever a source says of itself, it is never red, and the motor rests.
+    for source in [
+        SourceState::Waiting,
+        SourceState::Silent,
+        SourceState::RadioOff,
+        SourceState::Refused,
+        SourceState::Absent,
+    ] {
+        let mut state = Lights::new();
+        let view = common::no_device(&common::without_device(SourceState::Running, Some(source)));
+        assert_eq!(state.on_view(&view), [led("Y")], "{source:?}");
+    }
 }

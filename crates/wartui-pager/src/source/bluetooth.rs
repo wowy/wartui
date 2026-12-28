@@ -40,7 +40,7 @@ pub const PAGER_BLUETOOTH: SourceId = SourceId(3);
 /// The source as the capture's link has it, which ends as this is dropped.
 #[derive(Debug)]
 pub enum PagerBluetooth {
-    /// What `blue5` hears, in a USB capture.
+    /// What `blue5` hears, in a USB capture or one with no device.
     Blue5(Blue5),
     /// What the borrowed adapter hears beside the link, in a Bluetooth capture.
     Beside(Beside),
@@ -53,7 +53,7 @@ impl PagerBluetooth {
         SourceInfo::new(PAGER_BLUETOOTH, SourceKind::Pager, SourceRadio::Bluetooth, name, "LE")
     }
 
-    /// The source of a USB capture, on the Pager's own daemon.
+    /// The source of a USB capture, or one with no device, on the Pager's own daemon.
     #[must_use]
     pub fn over_usb() -> Self {
         Self::Blue5(Blue5::spawn(SightingFeed::new(Self::info("blue5")), Api::default()))

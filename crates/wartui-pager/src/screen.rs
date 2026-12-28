@@ -20,6 +20,11 @@
 //! stalled planner. The figures a glance does not need, the scan and the planner while they run,
 //! and the sightings, are on the capture menu.
 //!
+//! **A capture with no device has no strip.** It has no node to show, and 14 empty outlines would
+//! read as nodes gone missing. The Pager's sources take the strip's place, a line each with its
+//! count or why it has none, and the scan takes the problem line's. No screen of one mentions a
+//! link that is down, a planner or a node.
+//!
 //! **A capture started without Bluetooth shows no Bluetooth count**, on any screen, and one started
 //! with it shows a zero when it has heard nothing. `View::scans_bluetooth` and
 //! `CaptureStats::scans_bluetooth` say which, never the scan mode, which reads stopped during a
@@ -37,7 +42,7 @@ use pagerctl::Color;
 use wartui_app::capture::CaptureRow;
 use wartui_app::settings::form::Form;
 use wartui_app::settings::{
-    Link, PagerKeepRadius, PagerMapRefresh, PagerSavedStreets, PagerScreen, PagerWifiMode,
+    PagerKeepRadius, PagerMapRefresh, PagerSavedStreets, PagerScreen, PagerWifiMode,
 };
 use wartui_app::view::{
     CaptureStats, HostShown, NodeRow, Planning, RateShown, ReceiverSummary, ScanShown, Severity,
@@ -53,9 +58,9 @@ use crate::streets::Streets;
 use crate::territory::Overlay;
 use crate::ui::{
     ACTIONS, Borrow, CAPTURES_DELETE_BOTH, CAPTURES_DELETE_DBS, CAPTURES_DELETE_EXPORTS,
-    CAPTURES_FIRST, Deleting, GRID_COLUMNS, HomeItem, KeepPage, KeptAreasPage, MENU, Page,
-    PageStage, PairPage, Screen, SettingsRow, StopConfirm, Tone, UiState, home_items, present,
-    settings_rows,
+    CAPTURES_FIRST, Deleting, GRID_COLUMNS, HomeItem, HomeLink, KeepPage, KeptAreasPage, MENU,
+    Page, PageStage, PairPage, Screen, SettingsRow, StopConfirm, Tone, UiState, home_items,
+    present, settings_rows,
 };
 use crate::wording;
 
@@ -369,7 +374,8 @@ pub fn draw(ui: &UiState, view: Option<&View>, fonts: &Fonts) -> Frame {
             bottom(&mut canvas, notice, 3);
         }
         (Screen::Menu { cursor }, Some(view)) => {
-            menu(&mut canvas, "Capture", &MENU, (*cursor, FIGURES_X - 8), "B back to nodes");
+            let back = if no_device(view) { "B back" } else { "B back to nodes" };
+            menu(&mut canvas, "Capture", &MENU, (*cursor, FIGURES_X - 8), back);
             figures(&mut canvas, view);
             bottom(&mut canvas, notice, 3);
         }
@@ -636,15 +642,18 @@ fn sightings(totals: &Totals, bluetooth: bool) -> impl Iterator<Item = String> {
 const FIGURES_X: i32 = WIDTH / 2;
 
 /// The capture menu's right-hand column: the link, the scan, the planner and the sightings, which
-/// the fleet screen leaves out to keep its count big, then a row for each source on the Pager
-/// beside the nodes, none when only the nodes scan.
+/// the fleet screen leaves out to keep its count big, then a row for each source on the Pager, none
+/// when only the nodes scan. With no device there is no planner.
 fn figures(canvas: &mut Canvas<'_>, view: &View) {
     let small = canvas.fonts.line(Fonts::SMALL);
     let mut rows = vec![
         (wording::link(view), link_color(view)),
-        (wording::scan(&view.fleet.scan), scan_color(&view.fleet.scan)),
-        (wording::planning(view.fleet.planning), planning_color(view.fleet.planning)),
+        (wording::scan_shown(view), scan_color(view)),
     ];
+    if !no_device(view) {
+        let planning = view.fleet.planning;
+        rows.push((wording::planning(planning), planning_color(planning)));
+    }
     rows.extend(sightings(&view.totals, view.scans_bluetooth).map(|text| (text, palette::TEXT)));
     rows.extend(
         view.sources
@@ -663,7 +672,7 @@ fn figures(canvas: &mut Canvas<'_>, view: &View) {
 /// Home, its text wrapped to the page's lines in `tone`, for [`UiState::page_notice`]. `None` when
 /// the notice fits Home's lines whole.
 #[must_use]
-pub fn home_notice_page(fonts: &Fonts, link: Link, text: &str, tone: Tone) -> Option<Page> {
+pub fn home_notice_page(fonts: &Fonts, link: HomeLink, text: &str, tone: Tone) -> Option<Page> {
     let text = wording::ascii(text);
     // As `lines_up` wraps it on Home.
     if wrap(fonts, &text, WIDTH - 2 * MARGIN, Fonts::SMALL).len() <= home_notice_most(fonts, link) {
@@ -726,7 +735,7 @@ fn home_top(fonts: &Fonts) -> i32 {
 
 /// The most lines Home's notice takes over `link`: as many as leave every item a pitch of its body
 /// line less 4, one at the least and three at the most.
-fn home_notice_most(fonts: &Fonts, link: Link) -> usize {
+fn home_notice_most(fonts: &Fonts, link: HomeLink) -> usize {
     let (small, body) = (fonts.line(Fonts::SMALL), fonts.line(Fonts::BODY));
     let hint = HEIGHT - small - 1;
     let rows = i32::try_from(home_items(link).len()).unwrap_or(1).max(1);
@@ -741,7 +750,7 @@ fn home_notice_most(fonts: &Fonts, link: Link) -> usize {
 /// Start shows the scan mode, `bluetooth` adding Bluetooth to WiFi.
 fn home(
     canvas: &mut Canvas<'_>,
-    (cursor, link, bluetooth): (HomeItem, Link, bool),
+    (cursor, link, bluetooth): (HomeItem, HomeLink, bool),
     notice: Option<(&str, Tone)>,
 ) {
     let items = home_items(link);
@@ -925,12 +934,14 @@ fn confirm_delete(canvas: &mut Canvas<'_>, list: &[CaptureRow], what: Deleting, 
     message(canvas, &title, &body, color, wording::DELETE_HINT);
 }
 
-/// Connecting: what it looks for over `link`, and the transport's latest reason.
-fn connecting(canvas: &mut Canvas<'_>, link: Link, notice: Option<&str>) {
+/// Connecting: what it looks for over `link`, and the transport's latest reason. A capture with no
+/// device never has it up, so it then says nothing of what is looked for.
+fn connecting(canvas: &mut Canvas<'_>, link: HomeLink, notice: Option<&str>) {
     let y = canvas.title("Connecting") + 4;
     let looking = match link {
-        Link::Usb => wording::CONNECTING,
-        Link::Bluetooth => wording::CONNECTING_BLUETOOTH,
+        HomeLink::Usb => wording::CONNECTING,
+        HomeLink::Bluetooth => wording::CONNECTING_BLUETOOTH,
+        HomeLink::None => "",
     };
     canvas.text(MARGIN + 4, y, WIDTH, looking, palette::TEXT, Fonts::BODY);
     if let Some(notice) = notice {
@@ -1361,9 +1372,14 @@ fn kept_areas(canvas: &mut Canvas<'_>, ui: &UiState, page: &KeptAreasPage) {
     canvas.hint(if removable { wording::AREAS_HINT } else { wording::AREAS_BACK_HINT });
 }
 
+/// Whether the capture runs on the Pager's own radios alone.
+const fn no_device(view: &View) -> bool {
+    matches!(view.link.host, HostShown::None)
+}
+
 /// The link's color: green while it is up, red while it is down, plain with no device to reach.
 const fn link_color(view: &View) -> Color {
-    if matches!(view.link.host, HostShown::None) {
+    if no_device(view) {
         palette::TEXT
     } else if view.link.up {
         palette::OK
@@ -1403,9 +1419,12 @@ fn battery_gauge(canvas: &mut Canvas<'_>, right: i32, y: i32, pct: u8, size: u8)
 }
 
 /// The scan's color: dim before the device reports, yellow while nothing or no Bluetooth node
-/// scans.
-const fn scan_color(scan: &ScanShown) -> Color {
-    match scan {
+/// scans, or while a capture with no device waits for a fix.
+const fn scan_color(view: &View) -> Color {
+    if no_device(view) {
+        return if view.awaiting_fix { palette::WARNING } else { palette::TEXT };
+    }
+    match &view.fleet.scan {
         ScanShown::Unknown => palette::HINT,
         ScanShown::Stopped | ScanShown::WifiBluetooth { node: None } => palette::WARNING,
         ScanShown::Wifi | ScanShown::WifiBluetooth { node: Some(_) } => palette::TEXT,
@@ -1449,8 +1468,12 @@ fn link_line(fonts: &Fonts, view: &View, right: i32) -> Vec<(String, Color)> {
 }
 
 /// The problem line: a stopped scan and a stalled planner, then how many nodes are ok, then each
-/// that is not, worst first and then by slot. With no node, what the planner is waiting for.
+/// that is not, worst first and then by slot. With no node, what the planner is waiting for, and
+/// with no device, the scan.
 fn problem_line(view: &View) -> Vec<(String, Color)> {
+    if no_device(view) {
+        return vec![(wording::scan_shown(view), scan_color(view))];
+    }
     let planning = view.fleet.planning;
     if view.nodes.is_empty() {
         return vec![(wording::planning(planning), planning_color(planning))];
@@ -1458,7 +1481,7 @@ fn problem_line(view: &View) -> Vec<(String, Color)> {
     let mut segments = Vec::new();
     let scan = &view.fleet.scan;
     if matches!(scan, ScanShown::Stopped | ScanShown::WifiBluetooth { node: None }) {
-        segments.push((wording::scan(scan), scan_color(scan)));
+        segments.push((wording::scan(scan), scan_color(view)));
     }
     if !matches!(planning, Planning::Shares { .. }) {
         segments.push((wording::planning(planning), planning_color(planning)));
@@ -1532,7 +1555,8 @@ fn ble_count(totals: &Totals) -> String {
 }
 
 /// The fleet: a header line, the link line on the left and the host's temperature and battery on
-/// the right; the unique counts ([`unique_counts`]); a strip of a cell per slot; the problem line;
+/// the right; the unique counts ([`unique_counts`]); a strip of a cell per slot, or with no device
+/// the Pager's sources; the problem line;
 /// and the notice, or else the most urgent fault, or else the first note. While the scan waits for a
 /// fix, a box under the header says so. A host reading that is not known draws nothing.
 fn fleet(canvas: &mut Canvas<'_>, view: &View, selected: Option<u8>, notice: Option<&str>) {
@@ -1557,15 +1581,10 @@ fn fleet(canvas: &mut Canvas<'_>, view: &View, selected: Option<u8>, notice: Opt
 
     let strip = counts_bottom(canvas.fonts, rule);
     unique_counts(canvas, &view.totals, view.scans_bluetooth, rule);
-    let left = (WIDTH - CELL_PITCH * i32::from(GRID_COLUMNS)) / 2;
-    for slot in 0..BUSES * GRID_COLUMNS {
-        let (row, col) = (i32::from(slot / GRID_COLUMNS), i32::from(slot % GRID_COLUMNS));
-        let (x, y) = (left + col * CELL_PITCH, strip + row * (CELL_H + CELL_GAP));
-        let (w, h) = (CELL_PITCH - 2, CELL_H);
-        match view.nodes.iter().find(|node| node.slot.index == slot) {
-            Some(node) => cell(canvas, node, (x, y, w, h), selected == Some(slot)),
-            None => canvas.outline(x, y, w, h, 1, palette::DIM),
-        }
+    if no_device(view) {
+        source_rows(canvas, view, strip);
+    } else {
+        node_cells(canvas, view, selected, strip);
     }
     let problems = strip + i32::from(BUSES) * (CELL_H + CELL_GAP);
     canvas.row(problems, WIDTH - MARGIN, &problem_line(view), Fonts::SMALL);
@@ -1583,6 +1602,31 @@ fn fleet(canvas: &mut Canvas<'_>, view: &View, selected: Option<u8>, notice: Opt
             canvas.text(MARGIN, y, WIDTH - 2 * MARGIN, notice, palette::NOTICE, Fonts::SMALL);
         }
         None => footer_line(canvas, view),
+    }
+}
+
+/// The strip from `y` down: a cell per slot, in its node's color, or an outline with no node.
+fn node_cells(canvas: &mut Canvas<'_>, view: &View, selected: Option<u8>, y: i32) {
+    let left = (WIDTH - CELL_PITCH * i32::from(GRID_COLUMNS)) / 2;
+    for slot in 0..BUSES * GRID_COLUMNS {
+        let (row, col) = (i32::from(slot / GRID_COLUMNS), i32::from(slot % GRID_COLUMNS));
+        let (x, y) = (left + col * CELL_PITCH, y + row * (CELL_H + CELL_GAP));
+        let (w, h) = (CELL_PITCH - 2, CELL_H);
+        match view.nodes.iter().find(|node| node.slot.index == slot) {
+            Some(node) => cell(canvas, node, (x, y, w, h), selected == Some(slot)),
+            None => canvas.outline(x, y, w, h, 1, palette::DIM),
+        }
+    }
+}
+
+/// The Pager's sources in the strip's place from `y` down, one to each of its rows: Wi-Fi and
+/// Bluetooth are all the Pager has.
+fn source_rows(canvas: &mut Canvas<'_>, view: &View, y: i32) {
+    let drop = (CELL_H - canvas.fonts.line(Fonts::BODY)) / 2;
+    for (row, source) in (0..i32::from(BUSES)).zip(&view.sources) {
+        let y = y + row * (CELL_H + CELL_GAP) + drop;
+        let (line, color) = (wording::source_line(source), source_color(source.state));
+        canvas.text(MARGIN, y, WIDTH - 2 * MARGIN, &line, color, Fonts::BODY);
     }
 }
 
