@@ -24,9 +24,9 @@ cd android && ./gradlew :wartui-core:connectedAndroidTest   # on a running emula
 cd android && ./gradlew :app:testDebugUnitTest              # the app's JVM tests
 cd android && ./gradlew :app:connectedDebugAndroidTest      # on a running emulator: the app's test
 cd android && ./gradlew ktlintCheck                         # the Kotlin's format; ktlintFormat fixes it
-cd crates/wartui-ffi/swift && xcodebuild test -scheme WartuiCore \
-  -destination 'platform=iOS Simulator,name=iPhone 17 Pro'        # any simulator listed
 ```
+
+The Swift package's test and the Swift's format are in `.claude/rules/swift.md`.
 
 The Android check compiles bundled SQLite, so it needs the NDK's API 33 clang,
 `aarch64-linux-android33-clang`, in `CC_aarch64_linux_android` (and its `llvm-ar` in
@@ -80,7 +80,7 @@ Do not copy it as a pattern, and do not convert it to Mockito unless the plan sa
   that must finish.
 - Hold state in a private `MutableStateFlow` and expose a read-only `StateFlow`.
 - The binding calls a phone's adapter on any thread. An adapter method returns at once and answers
-  its request exactly once, cancelled or not (`crates/wartui-ffi/README.md` § "What a phone's
+  its request exactly once, canceled or not (`crates/wartui-ffi/README.md` § "What a phone's
   adapter keeps to").
 
 ## UI

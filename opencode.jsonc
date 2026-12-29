@@ -10,6 +10,11 @@
       "description": "Implements Android (Kotlin) code changes in wartui (the Gradle project in android/ and the binding's Kotlin smoke test) from a concrete plan written by the main session. Use for writing Kotlin code, tests and docs, then running the Gradle checks. Not for open-ended design — hand it a plan.",
       "mode": "subagent",
       "system": "{file:.claude/agents/android-developer.md}"
+    },
+    "swift-developer": {
+      "description": "Implements Swift code changes in wartui (the Swift package over the binding, the binding's Swift smoke test, and the iOS and iPadOS app) from a concrete plan written by the main session. Use for writing Swift code, tests and docs, then running the Swift checks. Not for open-ended design — hand it a plan.",
+      "mode": "subagent",
+      "system": "{file:.claude/agents/swift-developer.md}"
     }
   }
 }
