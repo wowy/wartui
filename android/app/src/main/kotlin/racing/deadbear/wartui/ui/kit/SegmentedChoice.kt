@@ -79,7 +79,7 @@ fun <T> SegmentedChoice(
 
 private val SampleSizes = listOf(Choice(50, "50 MB"), Choice(100, "100 MB"), Choice(200, "200 MB"))
 
-@Preview(widthDp = 360)
+@Preview(widthDp = 411)
 @Composable
 private fun SegmentedChoicePreview() {
     PreviewFrame {

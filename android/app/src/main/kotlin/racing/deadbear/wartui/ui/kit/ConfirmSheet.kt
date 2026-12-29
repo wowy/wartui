@@ -79,7 +79,7 @@ private fun ConfirmBody(
     BlockButton(text = no, onClick = onNo)
 }
 
-@Preview(widthDp = 360)
+@Preview(widthDp = 411)
 @Composable
 private fun ConfirmSheetPreview() {
     PreviewFrame {
@@ -94,7 +94,7 @@ private fun ConfirmSheetPreview() {
     }
 }
 
-@Preview(widthDp = 360)
+@Preview(widthDp = 411)
 @Composable
 private fun ConfirmSheetDetailPreview() {
     PreviewFrame {

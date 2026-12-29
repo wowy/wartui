@@ -52,7 +52,7 @@ fun ActionBar(
     }
 }
 
-@Preview(widthDp = 360, heightDp = 240)
+@Preview(widthDp = 411, heightDp = 240)
 @Composable
 private fun ActionBarPreview() {
     WartuiTheme {

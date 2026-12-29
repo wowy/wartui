@@ -108,7 +108,7 @@ private fun Arrow(
     }
 }
 
-@Preview(widthDp = 360)
+@Preview(widthDp = 411)
 @Composable
 private fun StepperRowPreview() {
     PreviewFrame {

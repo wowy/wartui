@@ -602,7 +602,7 @@ internal fun CapturesPreview(state: CapturesUiState) {
     }
 }
 
-@Preview(widthDp = 360, heightDp = 1000)
+@Preview(widthDp = 411, heightDp = 1000)
 @Composable
 private fun CapturesListPreview() {
     CapturesPreview(SavedList)
@@ -615,7 +615,7 @@ private fun CapturesListNarrowPreview() {
     CapturesPreview(SavedList)
 }
 
-@Preview(widthDp = 360, heightDp = 1000)
+@Preview(widthDp = 411, heightDp = 1000)
 @Composable
 private fun CapturesExpandedLockedPreview() {
     CapturesPreview(
@@ -633,7 +633,7 @@ private fun CapturesExpandedLockedPreview() {
     )
 }
 
-@Preview(widthDp = 360, heightDp = 1000)
+@Preview(widthDp = 411, heightDp = 1000)
 @Composable
 private fun CapturesRunningPreview() {
     CapturesPreview(
@@ -650,7 +650,7 @@ private fun CapturesRunningPreview() {
     )
 }
 
-@Preview(widthDp = 360, heightDp = 1000)
+@Preview(widthDp = 411, heightDp = 1000)
 @Composable
 private fun CapturesTestDataPreview() {
     CapturesPreview(
@@ -658,7 +658,7 @@ private fun CapturesTestDataPreview() {
     )
 }
 
-@Preview(widthDp = 360, heightDp = 1000)
+@Preview(widthDp = 411, heightDp = 1000)
 @Composable
 private fun CapturesUnreadablePreview() {
     CapturesPreview(
@@ -669,19 +669,19 @@ private fun CapturesUnreadablePreview() {
     )
 }
 
-@Preview(widthDp = 360, heightDp = 640)
+@Preview(widthDp = 411, heightDp = 640)
 @Composable
 private fun CapturesEmptyPreview() {
     CapturesPreview(SampleList.copy(rows = emptyList(), jobLine = JobLine.Ended(previewLine("deleted 1 capture"))))
 }
 
-@Preview(widthDp = 360, heightDp = 640)
+@Preview(widthDp = 411, heightDp = 640)
 @Composable
 private fun CapturesLoadingPreview() {
     CapturesPreview(CapturesUiState.Loading)
 }
 
-@Preview(widthDp = 360, heightDp = 640)
+@Preview(widthDp = 411, heightDp = 640)
 @Composable
 private fun CapturesErrorPreview() {
     CapturesPreview(
@@ -689,7 +689,7 @@ private fun CapturesErrorPreview() {
     )
 }
 
-@Preview(widthDp = 360, heightDp = 900)
+@Preview(widthDp = 411, heightDp = 900)
 @Composable
 private fun CapturesDeleteSheetPreview() {
     CapturesPreview(
@@ -697,7 +697,7 @@ private fun CapturesDeleteSheetPreview() {
     )
 }
 
-@Preview(widthDp = 360, heightDp = 1000)
+@Preview(widthDp = 411, heightDp = 1000)
 @Composable
 private fun CapturesShareWhatPreview() {
     CapturesPreview(

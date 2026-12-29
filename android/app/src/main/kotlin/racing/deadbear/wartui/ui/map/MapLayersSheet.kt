@@ -84,13 +84,13 @@ private fun LayersPreview(
     }
 }
 
-@Preview(widthDp = 360)
+@Preview(widthDp = 411)
 @Composable
 private fun MapLayersOffPreview() {
     LayersPreview(territoriesOn = false, territory = NoTerritory)
 }
 
-@Preview(widthDp = 360)
+@Preview(widthDp = 411)
 @Composable
 private fun MapLayersNoKeyPreview() {
     LayersPreview(
@@ -99,7 +99,7 @@ private fun MapLayersNoKeyPreview() {
     )
 }
 
-@Preview(widthDp = 360)
+@Preview(widthDp = 411)
 @Composable
 private fun MapLayersZoomedOutPreview() {
     LayersPreview(
@@ -108,7 +108,7 @@ private fun MapLayersZoomedOutPreview() {
     )
 }
 
-@Preview(widthDp = 360)
+@Preview(widthDp = 411)
 @Composable
 private fun MapLayersToldPreview() {
     LayersPreview(
@@ -118,7 +118,7 @@ private fun MapLayersToldPreview() {
 }
 
 /** A fetch runs: the sheet shows the switch on and no line. */
-@Preview(widthDp = 360)
+@Preview(widthDp = 411)
 @Composable
 private fun MapLayersFetchingPreview() {
     LayersPreview(

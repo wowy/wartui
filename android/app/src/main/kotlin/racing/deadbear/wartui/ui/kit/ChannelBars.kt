@@ -109,7 +109,7 @@ private val BAR_GAP = 2.dp
 /** The space added before a band's first bar, so the bands read apart. */
 private val BAND_GAP = 6.dp
 
-@Preview(widthDp = 360)
+@Preview(widthDp = 411)
 @Composable
 private fun ChannelBarsPreview() {
     PreviewFrame {
@@ -127,7 +127,7 @@ private fun ChannelBarsWidePreview() {
 }
 
 /** At twice the font size, the labels without room are left out, and no bar is. */
-@Preview(widthDp = 360, fontScale = 2f)
+@Preview(widthDp = 320, fontScale = 2f)
 @Composable
 private fun ChannelBarsLargeFontPreview() {
     PreviewFrame {
@@ -135,7 +135,7 @@ private fun ChannelBarsLargeFontPreview() {
     }
 }
 
-@Preview(widthDp = 360)
+@Preview(widthDp = 411)
 @Composable
 private fun ChannelBarsUsPreview() {
     PreviewFrame {

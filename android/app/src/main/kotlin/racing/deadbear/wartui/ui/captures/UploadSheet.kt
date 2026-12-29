@@ -158,13 +158,13 @@ private fun uploadPreview(stage: UploadStage) = SampleList.copy(sheet = Captures
 private val Dec06 = previewLine("2026-12-06 09:14")
 private val Dec05 = previewLine("2026-12-05 17:20")
 
-@Preview(widthDp = 360, heightDp = 800)
+@Preview(widthDp = 411, heightDp = 800)
 @Composable
 private fun UploadPreparingPreview() {
     CapturesPreview(uploadPreview(UploadStage.UploadPreparing(3)))
 }
 
-@Preview(widthDp = 360, heightDp = 1100)
+@Preview(widthDp = 411, heightDp = 1100)
 @Composable
 private fun UploadConfirmAllNewPreview() {
     CapturesPreview(
@@ -205,7 +205,7 @@ private fun UploadConfirmAllNewPreview() {
     )
 }
 
-@Preview(widthDp = 360, heightDp = 800)
+@Preview(widthDp = 411, heightDp = 800)
 @Composable
 private fun UploadRefusedPreview() {
     CapturesPreview(
@@ -218,7 +218,7 @@ private fun UploadRefusedPreview() {
     )
 }
 
-@Preview(widthDp = 360, heightDp = 900)
+@Preview(widthDp = 411, heightDp = 900)
 @Composable
 private fun UploadingPreview() {
     CapturesPreview(
@@ -238,7 +238,7 @@ private fun UploadingPreview() {
     )
 }
 
-@Preview(widthDp = 360, heightDp = 800)
+@Preview(widthDp = 411, heightDp = 800)
 @Composable
 private fun UploadedPreview() {
     CapturesPreview(
