@@ -29,7 +29,7 @@ fun StatusLine(
     )
 }
 
-@Preview(widthDp = 360)
+@Preview(widthDp = 411)
 @Composable
 private fun StatusLinePreview() {
     PreviewFrame {

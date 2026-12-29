@@ -95,7 +95,7 @@ private data class Piece(
     val height: Int,
 )
 
-@Preview(widthDp = 360)
+@Preview(widthDp = 411)
 @Composable
 private fun TitledBoxPreview() {
     PreviewFrame {

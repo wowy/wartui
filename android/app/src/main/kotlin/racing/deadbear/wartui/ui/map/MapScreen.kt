@@ -337,7 +337,7 @@ private fun TrailMap(
     }
 }
 
-@Preview(widthDp = 360, heightDp = 640)
+@Preview(widthDp = 411, heightDp = 640)
 @Composable
 private fun MapScreenPreview() {
     PinnedMapPreview()
@@ -384,7 +384,7 @@ private fun PinnedMapPreview() {
 }
 
 /** The live map with no scan running, following the phone: no title, count, legend or line. */
-@Preview(widthDp = 360, heightDp = 640)
+@Preview(widthDp = 411, heightDp = 640)
 @Composable
 private fun MapScreenPositionPreview() {
     PositionMapPreview(here = Here(0.5, 0.5, 5.0))
@@ -409,7 +409,7 @@ private fun PositionMapPreview(here: Here?) {
 }
 
 /** Zoomed out past the territories: the core's line says to zoom in, under nothing else. */
-@Preview(widthDp = 360, heightDp = 640)
+@Preview(widthDp = 411, heightDp = 640)
 @Composable
 private fun MapScreenTerritoryZoomInPreview() {
     TerritoryMapPreview(
@@ -419,7 +419,7 @@ private fun MapScreenTerritoryZoomInPreview() {
 }
 
 /** Part of the view has no territory data, so the map draws none there and says so. */
-@Preview(widthDp = 360, heightDp = 640)
+@Preview(widthDp = 411, heightDp = 640)
 @Composable
 private fun MapScreenTerritoryPartlyMissingPreview() {
     TerritoryMapPreview(
@@ -439,7 +439,7 @@ private fun MapScreenNoPositionTerritoryNarrowPreview() {
 }
 
 /** A tapped cell's gang and AP count, in a box under the map's lines. */
-@Preview(widthDp = 360, heightDp = 640)
+@Preview(widthDp = 411, heightDp = 640)
 @Composable
 private fun MapScreenSelectedCellPreview() {
     SelectedCellPreview(gang = "Synthetic Gang", countLine = "12 APs")
@@ -452,7 +452,7 @@ private fun MapScreenSelectedCellNarrowPreview() {
 }
 
 /** A gang name of 47 characters wraps whole, beside LAYERS. */
-@Preview(widthDp = 360, heightDp = 640)
+@Preview(widthDp = 411, heightDp = 640)
 @Composable
 private fun MapScreenSelectedCellLongNamePreview() {
     SelectedCellPreview(gang = LONG_GANG, countLine = "1 AP")

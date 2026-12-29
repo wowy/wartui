@@ -34,19 +34,19 @@ fun PermissionWhySheet(
     )
 }
 
-@Preview(widthDp = 360)
+@Preview(widthDp = 411)
 @Composable
 private fun LocationWhySheetPreview() {
     WhySheetPreview(boldStringResource(R.string.location_why))
 }
 
-@Preview(widthDp = 360)
+@Preview(widthDp = 411)
 @Composable
 private fun NotificationsWhySheetPreview() {
     WhySheetPreview(stringResource(R.string.notifications_why))
 }
 
-@Preview(widthDp = 360)
+@Preview(widthDp = 411)
 @Composable
 private fun BluetoothWhySheetPreview() {
     WhySheetPreview(stringResource(R.string.bluetooth_why))

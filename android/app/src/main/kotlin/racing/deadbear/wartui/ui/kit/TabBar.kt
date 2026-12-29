@@ -92,7 +92,7 @@ private fun Tab.label(): Int =
         Tab.Settings -> R.string.tab_settings
     }
 
-@Preview(widthDp = 360)
+@Preview(widthDp = 411)
 @Composable
 private fun TabBarPreview() {
     PreviewFrame {

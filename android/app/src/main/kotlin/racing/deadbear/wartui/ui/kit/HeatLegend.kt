@@ -73,7 +73,7 @@ private fun Heat.label(): Int =
         Heat.Dense -> R.string.heat_dense
     }
 
-@Preview(widthDp = 360)
+@Preview(widthDp = 411)
 @Composable
 private fun HeatLegendPreview() {
     PreviewFrame {

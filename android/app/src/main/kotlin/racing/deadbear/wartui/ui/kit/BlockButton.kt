@@ -159,7 +159,7 @@ private fun FittedLabel(
 /** The smallest a button's label shrinks to: still read at a glance in a moving car. */
 private const val LABEL_FLOOR = 12f
 
-@Preview(widthDp = 360)
+@Preview(widthDp = 411)
 @Composable
 private fun BlockButtonPreview() {
     PreviewFrame {

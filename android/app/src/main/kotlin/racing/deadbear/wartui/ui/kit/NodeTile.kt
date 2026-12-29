@@ -82,7 +82,7 @@ private fun Tile(
     }
 }
 
-@Preview(widthDp = 360)
+@Preview(widthDp = 411)
 @Composable
 private fun NodeTilePreview() {
     PreviewFrame {

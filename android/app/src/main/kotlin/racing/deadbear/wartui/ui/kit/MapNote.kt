@@ -35,7 +35,7 @@ fun MapNote(
 }
 
 /** A short name, then one of 47 characters, which wraps whole at a phone's width. */
-@Preview(widthDp = 360)
+@Preview(widthDp = 411)
 @Composable
 private fun MapNotePreview() {
     PreviewFrame {

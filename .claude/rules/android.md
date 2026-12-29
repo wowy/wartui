@@ -107,6 +107,8 @@ Do not copy it as a pattern, and do not convert it to Mockito unless the plan sa
   device", never "bridge", and a screen says what the operator sees, not which chip does it
   (AGENTS.md § Conventions).
 - **Previews.** A component gets `@Preview`s, and the kit's `Gallery` shows every kit piece.
+  A preview is 411 dp wide, the Pixel 8's width at its default display size, unless it shows
+  another width on purpose: 320 dp, the narrowest phone the app supports, or a chart drawn wide.
   Before reporting a UI change done, run `tools/android/previews.sh OUT_DIR` and look at the PNGs
   it changed.
 - **The debug key.** `app/debug.keystore` signs every debug build, on purpose and in public, so
@@ -128,8 +130,8 @@ reaching Sketch, which side is the record, synthetic mock data and who writes. T
 - **A screen's frame is built from Kit symbols**, as its composable is built from kit pieces. The
   "Material Design 3 UI Kit" library supplies the system's parts, the status and navigation bars
   and the keyboard, and the Material component a kit piece wraps, such as a sheet.
-- **A frame is drawn at its preview's width**, the `widthDp` its `@Preview` sets: 360 or 411 dp
-  for most. A screen also has a frame at 320 dp, the narrowest the previews draw.
+- **A frame is drawn at its preview's width**, the `widthDp` its `@Preview` sets: 411 dp for
+  most, the Pixel 8's width. A screen also has a frame at 320 dp, the narrowest the previews draw.
 - **Fonts.** Install JetBrains Mono (`app/src/main/res/font`) and Permanent Marker
   (`assets/DeadBearRacing/fonts`) on the Mac before drawing, or Sketch draws their text in
   another font.
