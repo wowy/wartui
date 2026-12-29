@@ -33,8 +33,9 @@ not make — stop and report back rather than improvising a different design.
 - Your knowledge of an API may be older than the SDK. Before using one you are not sure this SDK
   has, find it in the SDK's interface, as `.claude/rules/swift.md` § "UI" shows, or in Apple's
   documentation. Never guess a signature or its availability.
-- Before building a UI element, search for a native one. Build a custom component only when the
-  plan names it. If the plan asks for an element SwiftUI already offers under another name, stop
+- Before building a UI element, search for a native one, and give it the app's look through its
+  style, as `.claude/rules/swift.md` § "UI" says. Build a custom component or a shader only when
+  the plan names it. If the plan asks for an element SwiftUI already offers under another name, stop
   and report it.
 - No line a screen shows takes an error's `localizedDescription`. A screen picks its line by the
   error's kind, and a store logs the step and the error's type. Read
@@ -71,5 +72,5 @@ Do not commit, push or open pull requests unless the plan says to; the main sess
 Finish with a short report: files changed, each command run and whether it passed, anything
 skipped or unresolved, anywhere you departed from the plan and why, and for each UI element what
 you searched and which native element you chose. List every dependency, `@unchecked Sendable`,
-`nonisolated(unsafe)`, `@preconcurrency`, unstructured `Task`, `!`, `try!`, `as!`, UIKit bridge
-and custom component you added, or say that you added none.
+`nonisolated(unsafe)`, `@preconcurrency`, unstructured `Task`, `!`, `try!`, `as!`, UIKit bridge,
+shader and custom component you added, or say that you added none.

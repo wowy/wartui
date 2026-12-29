@@ -106,9 +106,36 @@ The format commands name files through git, so they skip what `.gitignore` cover
   [Designing for iOS](https://developer.apple.com/design/human-interface-guidelines/designing-for-ios)
   and
   [Designing for iPadOS](https://developer.apple.com/design/human-interface-guidelines/designing-for-ipados).
-- Keep the system's look: SF Symbols, semantic colors and materials, text styles that follow
-  Dynamic Type, and the system's spacing. Standard controls carry Liquid Glass; draw no blur or
-  chrome by hand.
+- **The look is wartui's, on native elements**: a glass terminal. The system's glass sits over a
+  dark ground, a prompt heads a screen, and the CRT shows in places. The app's theme holds its
+  colors and type as tokens. A view takes both from the theme, never from a literal or a system
+  semantic color.
+- The app is dark only. It sets the dark color scheme at its root (`preferredColorScheme`), and a
+  token has one value.
+- Type is the system's monospaced design, SF Mono, in text styles that follow Dynamic Type
+  (`fontDesign(.monospaced)`). The app bundles no font.
+- Wi-Fi and Bluetooth each have a color of their own, and a figure wears its radio's color on
+  every screen.
+- A card is the system's glass (`glassEffect`, grouped in a `GlassEffectContainer`), tinted by the
+  theme. Draw no blur and no material by hand.
+- Restyle a control through `tint` first, then its style protocol and the modifiers made for it:
+  `ButtonStyle`, `ToggleStyle`, `GaugeStyle`, `LabeledContentStyle`, `listRowBackground` and
+  `scrollContentBackground`. Never draw a control outside its style to change its look: a redrawn
+  one loses its accessibility and its pointer and keyboard behavior.
+- A custom style's `makeBody` draws the whole control, so it can lose them too. A plan that names
+  one says how its label, value, trait and action are kept, and the style is checked with
+  VoiceOver and a keyboard before it is reported done.
+- The system's chrome stays the system's: bars, sheets, alerts, menus and the keyboard. The theme
+  reaches it through `tint` alone. Set no background on a bar or a sheet (`toolbarBackground`,
+  `presentationBackground`): one can take the system's glass away. Draw no bar and no sheet by
+  hand.
+- Icons are SF Symbols.
+- **A CRT effect is a shader**, applied with `layerEffect`, `colorEffect` or `distortionEffect`,
+  on a piece the plan names. It sits on the glance pieces and on screens with little to read: the
+  counts, the channel bars, launch and the empty states. Never on a list, a form or a sheet.
+  - Text under an effect stays text, so VoiceOver reads it and Dynamic Type sizes it.
+  - An effect is off under Reduce Motion, Increase Contrast and Low Power Mode. The piece reads
+    the same without it.
 - The AP and BLE counts are the glance values and stay big: a large text style with
   `.monospacedDigit()`, not digits drawn by hand.
 - Adapt by size class, never by device idiom. An iPad window resizes and turns, and takes a
@@ -131,15 +158,33 @@ The app is designed in Sketch. `.claude/rules/design.md` holds what both apps' d
 reaching Sketch, which side is the record, synthetic mock data and who writes. This app's rules:
 
 - **The document** is "iOS App" (`03A6AA93-7BC3-4625-8C0C-32F96F8EB164`), in the Sketch workspace.
-- **Every frame is built from the "Apple iOS 27 UI Kit" library**: its symbols, text styles and
-  colors. Apple publishes it as the
-  [iOS and iPadOS 27 UI Kit](https://www.sketch.com/s/04c24d8b-38fb-4afb-8836-36617e022f02). A
-  plan names the SwiftUI element each symbol stands for, as § "UI" asks.
-- **A frame never overrides § "UI".** A frame that draws its own control, color or type size
-  where the system has one is a fault in the frame. Report it and build the native element.
+- **Four pages hold everything.** Tokens shows the color variables and text styles, Sketch's own
+  Symbols page holds the styled pieces, Screens holds each screen's frames, and Directions holds
+  explorations of the look. Make a page that is missing rather than drawing on another.
+- **Names follow the code.** A color variable and a text style carry their token's name in the
+  theme, and a symbol the name of the style or the view it stands for.
+- **A screen's frame is built from this document's symbols**, as its view is built from styled
+  native elements. The "Apple iOS 27 UI Kit" library supplies the system's parts, the status bar,
+  the bars, a sheet and the keyboard, and the native control a symbol styles. Apple publishes it
+  as the [iOS and iPadOS 27 UI Kit](https://www.sketch.com/s/04c24d8b-38fb-4afb-8836-36617e022f02).
+  A plan names the SwiftUI element each symbol stands for, and the style it wears, as § "UI" asks.
+- **A frame never overrides § "UI".** A frame that draws a control SwiftUI has rather than
+  styling it, or uses a color or a type size outside the tokens, is a fault in the frame. Report
+  it and build the styled native element.
+- **A frame draws a CRT effect as an approximation**, on a layer named for the effect. The
+  shader is the record of how it looks.
+- **Nothing is built from the Directions page.** Its colors and type are literals, not variables
+  or text styles. A direction that is picked goes to the theme in code first, then to Tokens. The
+  look is its row C, "Glass terminal".
 - **iPhone and iPad are both targets, and iPadOS is designed, not scaled up.** A screen has an
   iPhone frame, and iPad frames at a regular and a compact width, since an iPad window resizes and
   § "UI" adapts by size class.
+- **The widths a screen is drawn at**: 402 pt, an iPhone 17's, where it is designed first;
+  375 pt, an iPhone 13 mini's at its default display setting and the narrowest supported; and
+  744 pt, an iPad mini's in portrait. The 375 pt frame may give something up, and says what in a
+  note beside it.
+- **A screen whose layout changes there has two more iPad frames**: 1133 pt, an iPad mini's in
+  landscape, and a compact iPad window, drawn 375 pt wide.
 - **The iPad frames show what iPadOS adds**: the sidebar the tabs adapt into, a split view where a
   list has a detail, and both orientations.
 - **The app icon** starts from Apple's
