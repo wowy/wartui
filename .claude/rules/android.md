@@ -112,6 +112,27 @@ Do not copy it as a pattern, and do not convert it to Mockito unless the plan sa
 - **The debug key.** `app/debug.keystore` signs every debug build, on purpose and in public, so
   each machine's APK updates another's. Never point a debug build at another key.
 
+## Design
+
+The app is designed in Sketch. `.claude/rules/design.md` holds what both apps' documents share:
+reaching Sketch, which side is the record, synthetic mock data and who writes. This app's rules:
+
+- **The document** is "Android App" (`4C91E7F8-470D-448A-8D50-B1C151E6E859`), in the Sketch
+  workspace. A color variable or a text style goes on its Tokens page, a symbol on Kit, and a
+  screen's frames on Screens.
+- **Names follow the code.** A symbol carries its kit piece's name (`NodeTile`, `BigCount`), a
+  color variable its `WartuiColors` field (`ground`, `raised`), and a text style its `WartuiType`
+  field (`glance`, `title`).
+- **A screen's frame is built from Kit symbols**, as its composable is built from kit pieces. The
+  "Material Design 3 UI Kit" library supplies the system's parts, the status and navigation bars
+  and the keyboard, and the Material component a kit piece wraps, such as a sheet.
+- **The narrowest frame is 320 dp wide**, the width the previews draw at.
+- **Fonts.** Install JetBrains Mono (`app/src/main/res/font`) and Permanent Marker
+  (`assets/DeadBearRacing/fonts`) on the Mac before drawing, or Sketch draws their text in
+  another font.
+- **Check a frame against the previews**: `get_screenshot` of the frame beside the PNG
+  `tools/android/previews.sh` draws for the same piece or screen.
+
 ## Tests
 
 - JUnit 5 (Jupiter) and its `Assertions`. Never JUnit 4.

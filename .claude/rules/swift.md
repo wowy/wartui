@@ -125,6 +125,28 @@ The format commands name files through git, so they skip what `.gitignore` cover
   allows: a settings error and a Keychain error log the step and the error's type, never its text.
   No API key and no excluded SSID is logged, at any privacy level.
 
+## Design
+
+The app is designed in Sketch. `.claude/rules/design.md` holds what both apps' documents share:
+reaching Sketch, which side is the record, synthetic mock data and who writes. This app's rules:
+
+- **The document** is "iOS App" (`03A6AA93-7BC3-4625-8C0C-32F96F8EB164`), in the Sketch workspace.
+- **Every frame is built from the "Apple iOS 27 UI Kit" library**: its symbols, text styles and
+  colors. Apple publishes it as the
+  [iOS and iPadOS 27 UI Kit](https://www.sketch.com/s/04c24d8b-38fb-4afb-8836-36617e022f02). A
+  plan names the SwiftUI element each symbol stands for, as § "UI" asks.
+- **A frame never overrides § "UI".** A frame that draws its own control, color or type size
+  where the system has one is a fault in the frame. Report it and build the native element.
+- **iPhone and iPad are both targets, and iPadOS is designed, not scaled up.** A screen has an
+  iPhone frame, and iPad frames at a regular and a compact width, since an iPad window resizes and
+  § "UI" adapts by size class.
+- **The iPad frames show what iPadOS adds**: the sidebar the tabs adapt into, a split view where a
+  list has a detail, and both orientations.
+- **The app icon** starts from Apple's
+  [App Icon Template](https://sketch.com/s/a443d962-d989-4c5b-b1db-fb7fb3946995). The bear comes
+  from `assets/DeadBearRacing/logo`.
+- **Check a view against its frame**: `get_screenshot` of the frame beside the view's `#Preview`.
+
 ## Tests
 
 - Swift Testing (`import Testing`): `@Test`, `@Suite`, `#expect` and `#require`. XCTest is for

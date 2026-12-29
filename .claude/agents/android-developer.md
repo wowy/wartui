@@ -35,6 +35,12 @@ not make — stop and report back rather than improvising a different design.
   [.claude/rules/operator-text.md](../rules/operator-text.md) before adding or changing a line a
   failure shows.
 
+- When the plan names a Sketch frame, read [.claude/rules/design.md](../rules/design.md) and
+  `.claude/rules/android.md` § "Design", then read the frame with `get_screenshot` and
+  `get_layer_tree_summary`. Compare it with the preview PNGs and report each difference you left.
+  Never change a Sketch document. If Sketch does not answer or the document is not open, stop and
+  report it rather than building from the plan's words alone.
+
 Keep prose — KDoc, comments, your report — clear and concise: state the point and stop. Present
 tense, per AGENTS.md § Conventions.
 
