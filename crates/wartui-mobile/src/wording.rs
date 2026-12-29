@@ -24,6 +24,7 @@
 use std::fmt::Write as _;
 
 use wartui_app::ops::NotReady;
+use wartui_app::session::MissingSource;
 use wartui_app::view::{
     Augmentation, FanShown, Fault, FirmwareShown, FixShown, HostShown, LinkFault, LinkFaultKind,
     NodeStatus, Note, Planning, PowerAnswered, PowerCycle, ReceiverPort, ReceiverStatus,
@@ -62,9 +63,12 @@ pub const NO_BRIDGE: &str = "no device";
 /// The link line and the Scan tab's headline while a link is open and the bridge has not answered.
 pub const CONNECTING: &str = "connecting to the device";
 
-/// The notice for an intent that needs a device, with none connected, and why FORGET ALL PAIRINGS
-/// is locked then.
+/// The notice for an intent that needs a device, with none connected, why FORGET ALL PAIRINGS is
+/// locked then, and why Start is on a phone with no radio to scan with instead.
 pub const CONNECT_FIRST: &str = "connect a device first";
+
+/// The notice for a Connect or a search while a capture with no device runs or stops.
+pub const STOP_SCAN_FIRST: &str = "stop the scan before you connect a device";
 
 /// Why Start is locked before the bridge has announced itself, and a problem's line over USB while
 /// the device has said nothing yet.
@@ -81,6 +85,17 @@ pub const SCAN_RUNNING: &str = "a scan is running";
 
 /// Why Start is locked while a capture stops.
 pub const SCAN_STOPPING: &str = "the scan is stopping";
+
+/// The Scan tab's line where a capture with no device could start.
+pub const PHONE_ONLY_READY: &str = "no device connected: this phone's radios only";
+
+/// The Scan tab's line while a capture with no device runs.
+pub const PHONE_ONLY: &str = "no device: this phone's radios only";
+
+/// Why Start is locked while a device is being connected, when the phone's radios could scan
+/// without it.
+pub const CANCEL_CONNECT_FIRST: &str = "the device has not answered yet: to scan with this phone's \
+                                        radios only, tap CANCEL on the Device tab first";
 
 /// The Scan tab's headline while the capture waits for a fix.
 pub const WAITING_FOR_FIX: &str = "waiting for a fix before the scan starts";
@@ -232,10 +247,21 @@ pub fn scan(scan: &ScanShown, source_has_bluetooth: bool) -> String {
     }
 }
 
+/// What a capture with no device scans with `sources`, the phone's, and with Bluetooth when it was
+/// started with `bluetooth`: `scan wifi`, `scan wifi + bt`, `scan cell`. Cell towers beside Wi-Fi
+/// go unsaid, as they do with a device: the sources' lines name them.
+#[must_use]
+pub fn scan_with_phone(sources: &[SourceRow], bluetooth: bool) -> String {
+    let wifi = sources.iter().any(|source| source.radio == SourceRadio::Wifi);
+    let hears = if wifi { "wifi" } else { "cell" };
+    format!("scan {hears}{}", if bluetooth { " + bt" } else { "" })
+}
+
 /// How many nodes hold a share, or why none does.
 #[must_use]
 pub fn planning(planning: Planning) -> String {
     match planning {
+        Planning::NoDevice => "no nodes".to_owned(),
         Planning::Shares { held, of } => format!("{held} of {of}"),
         Planning::NoneUsable { alive } => format!("{alive} alive, none usable"),
         Planning::WaitingForNodes => "waiting for nodes".to_owned(),
@@ -417,13 +443,20 @@ const SOURCE_REFUSED: &str = "not allowed";
 /// A source on a host with no such radio.
 const SOURCE_NO_RADIO: &str = "no radio";
 
+/// A source that records, and hears no 6 GHz.
+const SOURCE_SIX_GHZ_OFF: &str = "6 GHz off";
+
 /// A source beside the nodes: its name, then its sightings while it records, in `Ok`, or why it
 /// does not, in `Warning`, or `off`, in `Hint`, when it is not turned on. `phone Wi-Fi 1,204`,
-/// `phone Bluetooth not allowed`.
+/// `phone Bluetooth not allowed`. One with its 6 GHz off says both, in `Warning`:
+/// `Pager Wi-Fi 1,204, 6 GHz off`.
 #[must_use]
 pub fn source_line(source: &SourceRow) -> TextLine {
     let (state, tone) = match source.state {
         SourceState::Running => (thousands(source.recorded), Tone::Ok),
+        SourceState::SixGhzOff => {
+            (format!("{}, {SOURCE_SIX_GHZ_OFF}", thousands(source.recorded)), Tone::Warning)
+        }
         SourceState::Waiting => ("waiting".to_owned(), Tone::Warning),
         SourceState::Silent => ("not answering".to_owned(), Tone::Warning),
         SourceState::RadioOff => {
@@ -437,8 +470,8 @@ pub fn source_line(source: &SourceRow) -> TextLine {
 }
 
 /// What a source beside the nodes recorded in a capture that has stopped, for a line that names it
-/// already: `1,204 sightings`. One the capture ended with kept from scanning says why, in
-/// `Warning`: `0 sightings, not allowed`.
+/// already: `1,204 sightings`. One the capture ended with kept from scanning, or with its 6 GHz
+/// off, says so, in `Warning`: `0 sightings, not allowed`.
 #[must_use]
 pub fn source_total(source: &SourceRow) -> TextLine {
     let plural = if source.recorded == 1 { "" } else { "s" };
@@ -447,6 +480,7 @@ pub fn source_total(source: &SourceRow) -> TextLine {
         SourceState::RadioOff => source_switched_off(source.radio),
         SourceState::Refused => SOURCE_REFUSED,
         SourceState::Absent => SOURCE_NO_RADIO,
+        SourceState::SixGhzOff => SOURCE_SIX_GHZ_OFF,
         SourceState::Running | SourceState::Waiting | SourceState::Silent | SourceState::Off => {
             return TextLine::new(count, Tone::Text);
         }
@@ -510,12 +544,12 @@ pub fn fault(fault: &Fault) -> String {
             let times = if *times > 1 { format!(" (×{times})") } else { String::new() };
             format!("{node} restarted: {cause}{times}")
         }
-        Fault::StillDeaf { node, channels, cycled: true } => format!(
-            "{node} still deaf on {} after a power-cycle: tap {node} on the Device tab and \
+        Fault::StillDeaf { node, channels, recalibrated: true } => format!(
+            "{node} still deaf on {} after recalibrating: tap {node} on the Device tab and \
              POWER-CYCLE",
             listed_channels(channels)
         ),
-        Fault::StillDeaf { node, channels, cycled: false } => format!(
+        Fault::StillDeaf { node, channels, recalibrated: false } => format!(
             "{node} deaf on {}: tap {node} on the Device tab and POWER-CYCLE",
             listed_channels(channels)
         ),
@@ -559,8 +593,8 @@ pub fn note(note: &Note) -> String {
         Note::BridgeMinorApart { bridge, host, older: End::Host } => {
             format!("update the app: device firmware {bridge} is newer than wartui {host}")
         }
-        Note::DeafCycled { node, channels } => {
-            format!("{node} was deaf on {}; power-cycled", listed_channels(channels))
+        Note::DeafRecalibrated { node, channels } => {
+            format!("{node} was deaf on {}; recalibrated", listed_channels(channels))
         }
     }
 }
@@ -831,6 +865,31 @@ pub fn no_space(free: u64) -> String {
     format!("not enough space: {} free, a capture needs {} to start", space(free), space(RESERVE))
 }
 
+/// The notice for a capture with no device refused because it has nothing to hear `missing` with.
+#[must_use]
+pub const fn no_source(missing: MissingSource) -> &'static str {
+    match missing {
+        MissingSource::WifiOrCell => "no device, and no Wi-Fi or cell source to scan with",
+        MissingSource::Bluetooth => "no device, and no Bluetooth source to scan with",
+    }
+}
+
+/// Why a Start with no device is locked: what to turn on for `missing`, each switch as the Settings
+/// tab labels it, of the Wi-Fi and cellular radios the phone has.
+#[must_use]
+pub fn turn_on_source(missing: MissingSource, has_wifi: bool, has_cell: bool) -> String {
+    let named = |radio| source_name(SourceKind::Phone, radio);
+    let (wifi, cell) = (named(SourceRadio::Wifi), named(SourceRadio::Cellular));
+    let switches = match (missing, has_wifi, has_cell) {
+        (MissingSource::Bluetooth, _, _) => named(SourceRadio::Bluetooth).to_owned(),
+        (MissingSource::WifiOrCell, true, true) => format!("{wifi} or {cell}"),
+        (MissingSource::WifiOrCell, true, false) => wifi.to_owned(),
+        (MissingSource::WifiOrCell, false, true) => cell.to_owned(),
+        (MissingSource::WifiOrCell, false, false) => return CONNECT_FIRST.to_owned(),
+    };
+    format!("turn on {switches} in Settings, or connect a device")
+}
+
 /// The notice for a Connect whose bridge name names no bridge.
 #[must_use]
 pub fn not_a_bridge(given: &str) -> String {
@@ -849,6 +908,7 @@ pub(crate) fn said(said: Said, file: Option<&str>) -> TextLine {
         Said::BridgeConnected => {
             TextLine::new("a device is connected: disconnect it first", Tone::Warning)
         }
+        Said::StopScanFirst => TextLine::new(STOP_SCAN_FIRST, Tone::Warning),
         Said::ScanRunning => TextLine::new(SCAN_RUNNING, Tone::Warning),
         Said::ScanStopping => TextLine::new(SCAN_STOPPING, Tone::Warning),
         Said::CaptureSaved => TextLine::new(saved("disconnected"), Tone::Ok),
@@ -1075,6 +1135,7 @@ pub fn device_link(over: LinkOver, host: HostShown) -> String {
         LinkOver::Bluetooth => match host {
             HostShown::Bluetooth { mtu: Some(mtu) } => format!("bluetooth, MTU {mtu}"),
             HostShown::Bluetooth { mtu: None } | HostShown::Usb { .. } => "bluetooth".to_owned(),
+            HostShown::None => "no device".to_owned(),
         },
         LinkOver::Usb => "usb".to_owned(),
         LinkOver::Simulated => "simulated".to_owned(),
@@ -1364,8 +1425,8 @@ mod tests {
             Fault::BridgeRestarted { cause: ResetCause::Watchdog },
             Fault::FanStopped { duty_pct: 60 },
             Fault::NodeRestarted { node: "N3".to_owned(), cause: ResetCause::Brownout, times: 2 },
-            Fault::StillDeaf { node: "N10".to_owned(), channels: vec![48, 64], cycled: true },
-            Fault::StillDeaf { node: "N10".to_owned(), channels: vec![48], cycled: false },
+            Fault::StillDeaf { node: "N10".to_owned(), channels: vec![48, 64], recalibrated: true },
+            Fault::StillDeaf { node: "N10".to_owned(), channels: vec![48], recalibrated: false },
         ]
     }
 
@@ -1378,7 +1439,7 @@ mod tests {
             Note::WaitingOnPairing { notice: "pairing".to_owned() },
             Note::WaitingOnReady { notice: "waiting".to_owned() },
             Note::BridgeMinorApart { bridge: APART, host: BRIDGE_VERSION, older: End::Host },
-            Note::DeafCycled { node: "N10".to_owned(), channels: vec![48] },
+            Note::DeafRecalibrated { node: "N10".to_owned(), channels: vec![48] },
         ]
     }
 
@@ -1409,9 +1470,10 @@ mod tests {
     ];
 
     /// Every state a source reports.
-    const EVERY_SOURCE_STATE: [SourceState; 7] = [
+    const EVERY_SOURCE_STATE: [SourceState; 8] = [
         SourceState::Off,
         SourceState::Running,
+        SourceState::SixGhzOff,
         SourceState::Waiting,
         SourceState::RadioOff,
         SourceState::Refused,
@@ -1438,6 +1500,10 @@ mod tests {
         assert_eq!(
             line(SourceRadio::Wifi, SourceState::Running),
             TextLine::new("phone Wi-Fi 1,204", Tone::Ok)
+        );
+        assert_eq!(
+            source_line(&source(SourceKind::Pager, SourceRadio::Wifi, SourceState::SixGhzOff)),
+            TextLine::new("Pager Wi-Fi 1,204, 6 GHz off", Tone::Warning)
         );
         assert_eq!(
             line(SourceRadio::Bluetooth, SourceState::Refused),
@@ -1491,6 +1557,8 @@ mod tests {
         // One refused partway keeps what it recorded.
         let partway = TextLine::new("1,204 sightings, not allowed", Tone::Warning);
         assert_eq!(total(SourceState::Refused, 1_204), partway);
+        let six_ghz_off = TextLine::new("1,204 sightings, 6 GHz off", Tone::Warning);
+        assert_eq!(total(SourceState::SixGhzOff, 1_204), six_ghz_off);
     }
 
     /// A stack's words, which no line the phone shows may hold.
@@ -1542,6 +1610,7 @@ mod tests {
         }
         texts.extend(refused_detail());
         let planning = [
+            Planning::NoDevice,
             Planning::Shares { held: 2, of: 3 },
             Planning::NoneUsable { alive: 2 },
             Planning::WaitingForNodes,
@@ -1584,16 +1653,20 @@ mod tests {
     #[test]
     fn wording_names_node_channels_and_remedy_when_node_is_deaf() {
         assert_eq!(super::status(NodeStatus::Deaf { channels: DEAF_ON }), "deaf on 48, 64");
-        let still = Fault::StillDeaf { node: "N10".to_owned(), channels: vec![48], cycled: true };
+        let still =
+            Fault::StillDeaf { node: "N10".to_owned(), channels: vec![48], recalibrated: true };
         assert_eq!(
             fault(&still),
-            "N10 still deaf on 48 after a power-cycle: tap N10 on the Device tab and POWER-CYCLE"
+            "N10 still deaf on 48 after recalibrating: tap N10 on the Device tab and POWER-CYCLE"
         );
-        let kept =
-            Fault::StillDeaf { node: "N12".to_owned(), channels: vec![48, 64], cycled: false };
+        let kept = Fault::StillDeaf {
+            node: "N12".to_owned(),
+            channels: vec![48, 64],
+            recalibrated: false,
+        };
         assert_eq!(fault(&kept), "N12 deaf on 48, 64: tap N12 on the Device tab and POWER-CYCLE");
-        let cycled = Note::DeafCycled { node: "N10".to_owned(), channels: vec![48] };
-        assert_eq!(note(&cycled), "N10 was deaf on 48; power-cycled");
+        let was = Note::DeafRecalibrated { node: "N10".to_owned(), channels: vec![48] };
+        assert_eq!(note(&was), "N10 was deaf on 48; recalibrated");
         let statuses = [NodeStatus::Alive, NodeStatus::Deaf { channels: DEAF_ON }];
         assert_eq!(status_counts(&statuses), "1 ok, 1 deaf");
     }
@@ -1607,9 +1680,37 @@ mod tests {
         assert_eq!(capture_stopped(StopReason::DiskFull), "stopped: storage full");
         let refused = no_space(96 << 20);
         assert_eq!(refused, "not enough space: 96 MB free, a capture needs 256 MB to start");
+        for missing in [MissingSource::WifiOrCell, MissingSource::Bluetooth] {
+            let refused = no_source(missing);
+            assert!(refused.starts_with("no device, and no "), "{refused}");
+            assert_eq!(jargon_in(refused), None, "{refused}");
+        }
         for said in [capture_stopped(under), capture_stopped(StopReason::DiskFull), refused] {
             assert_eq!(jargon_in(&said), None, "{said}");
         }
+    }
+
+    #[test]
+    fn wording_names_switches_and_no_jargon_when_capture_has_no_device() {
+        let mut lines = vec![
+            PHONE_ONLY_READY.to_owned(),
+            PHONE_ONLY.to_owned(),
+            CANCEL_CONNECT_FIRST.to_owned(),
+            said(Said::StopScanFirst, None).text,
+        ];
+        assert_eq!(PHONE_ONLY_READY, "no device connected: this phone's radios only");
+        for missing in [MissingSource::WifiOrCell, MissingSource::Bluetooth] {
+            for (wifi, cell) in [(true, true), (true, false), (false, true), (false, false)] {
+                lines.push(turn_on_source(missing, wifi, cell));
+            }
+        }
+        for line in lines {
+            assert_eq!(jargon_in(&line), None, "{line}");
+        }
+        assert_eq!(
+            turn_on_source(MissingSource::WifiOrCell, true, true),
+            "turn on phone Wi-Fi or phone cell in Settings, or connect a device"
+        );
     }
 
     #[test]

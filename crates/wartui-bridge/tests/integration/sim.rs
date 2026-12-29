@@ -9,11 +9,13 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use tokio::time::Instant;
-use wartui_bridge::sim::{SimConfig, SimTransport};
+use wartui_bridge::sim::{CALIBRATION_MS, SimConfig, SimTransport};
 use wartui_bridge::{LinkEvent, LinkHandle};
 use wartui_proto::bus::{
-    Assign, DecodeError, DownType, Heartbeat, NodeBoard, RecordKind, Slot, Stop, UpMsg, Version,
+    Assign, DecodeError, DownType, Heartbeat, NodeBoard, Recalibrate, Recalibrated, Recalibration,
+    RecordKind, Slot, Stop, UpMsg, Version,
 };
+use wartui_proto::calibrate::{GAP_MS, QUIET_MS};
 use wartui_proto::fan::{FanDuty, FanStats};
 use wartui_proto::fleet::{Report, ScanMode, Share};
 use wartui_proto::hci::BleTrailer;
@@ -532,6 +534,92 @@ async fn sim_node_boots_afresh_when_power_cycled() {
     assert!(rebooted, "the node forgot its assignment, as a real reboot does");
 }
 
+/// The answer of the node at `index` to a request to calibrate its receiver again.
+async fn recalibrated(link: &mut LinkHandle, index: u8) -> Recalibrated {
+    let slot = SimTransport::node_slot(index);
+    let body = ToNodeBody::from_slice(&Recalibrate.encode()).expect("an empty body fits");
+    link.send_bulk(HostToBridge::ToNode { slot, id: 1, kind: DownType::Recalibrate.as_u8(), body })
+        .expect("queued");
+    loop {
+        let rec = next_frame(link).await;
+        if let Ok(UpMsg::Recalibrated(answer)) = rec.msg() {
+            assert_eq!(rec.slot, slot);
+            return answer;
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn sim_node_answers_with_its_result_when_asked_to_calibrate() {
+    let config = SimConfig {
+        node_count: 2,
+        ble_chance: 0.0,
+        radio_off_node: Some(1),
+        ..SimConfig::default()
+    };
+    let mut link = SimTransport::new(config).start().expect("starts");
+    let want = |index, result, took_ms| Recalibrated {
+        mac: SimTransport::node_mac(index),
+        result,
+        took_ms,
+    };
+
+    let healthy = recalibrated(&mut link, 0).await;
+    assert_eq!(healthy, want(0, Recalibration::Calibrated, CALIBRATION_MS));
+    let radio_off = recalibrated(&mut link, 1).await;
+    assert_eq!(radio_off, want(1, Recalibration::RadioOff, 0));
+}
+
+/// The nodes that calibrated over the next 20 s with nobody but the bridge asking, by index, each
+/// with when its answer came.
+async fn calibrations(link: &mut LinkHandle) -> Vec<(u8, Instant)> {
+    let mut answers = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while let Ok(event) = tokio::time::timeout_at(deadline, link.recv()).await {
+        let LinkEvent::Message(BridgeToHost::FromNode { slot, kind, body, .. }) =
+            event.expect("running")
+        else {
+            continue;
+        };
+        if let Ok(UpMsg::Recalibrated(answer)) = UpMsg::decode(kind, &body) {
+            let index = slot.as_u8();
+            let result = Recalibration::Calibrated;
+            let mac = SimTransport::node_mac(index);
+            assert_eq!(answer, Recalibrated { mac, result, took_ms: CALIBRATION_MS });
+            answers.push((index, Instant::now()));
+        }
+    }
+    answers
+}
+
+#[tokio::test(start_paused = true)]
+async fn sim_bridge_has_each_node_calibrate_once_apart_when_fleet_starts() {
+    let config = SimConfig { node_count: 3, ble_chance: 0.0, ..SimConfig::default() };
+    let mut link = SimTransport::new(config).start().expect("starts");
+    let started = Instant::now();
+
+    let answers = calibrations(&mut link).await;
+
+    assert_eq!(answers.iter().map(|(node, _)| *node).collect::<Vec<_>>(), [0, 1, 2]);
+    assert!(answers[0].1 - started >= Duration::from_millis(QUIET_MS), "once every node is up");
+    for pair in answers.windows(2) {
+        assert!(pair[1].1 - pair[0].1 >= Duration::from_millis(GAP_MS), "{answers:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn sim_bridge_has_one_node_calibrate_again_when_it_alone_was_power_cycled() {
+    let config = SimConfig { node_count: 3, ble_chance: 0.0, ..SimConfig::default() };
+    let mut link = SimTransport::new(config).start().expect("starts");
+    assert_eq!(calibrations(&mut link).await.len(), 3);
+
+    let slot = SimTransport::node_slot(1);
+    link.send_bulk(HostToBridge::PowerCycle { slot }).expect("queued");
+
+    let answers = calibrations(&mut link).await;
+    assert_eq!(answers.iter().map(|(node, _)| *node).collect::<Vec<_>>(), [1]);
+}
+
 /// The presence mask the next `Status` reports.
 async fn next_present(link: &mut LinkHandle) -> u32 {
     link.send_bulk(HostToBridge::GetStatus).expect("queued");
@@ -616,22 +704,6 @@ async fn sim_bridge_restarts_every_node_when_asked() {
         assert_eq!(beat.epoch, 0, "node {index} booted afresh");
     }
     assert_eq!(next_present(&mut link).await, 0b111);
-}
-
-#[tokio::test(start_paused = true)]
-async fn sim_bridge_leaves_restart_unanswered_when_muted() {
-    let config = SimConfig { node_count: 2, mute_restart: true, ..SimConfig::default() };
-    let mut link = SimTransport::new(config).start().expect("starts");
-    link.send_bulk(HostToBridge::RestartNodes).expect("queued");
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while let Ok(event) = tokio::time::timeout_at(deadline, link.recv()).await {
-        let event = event.expect("running");
-        assert!(
-            !matches!(event, LinkEvent::Message(BridgeToHost::NodesRestarted { .. })),
-            "{event:?}"
-        );
-    }
-    assert_eq!(next_present(&mut link).await, 0b11, "and no node went off");
 }
 
 #[tokio::test(start_paused = true)]

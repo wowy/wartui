@@ -34,7 +34,7 @@ use wartui_core::feed::FeedLoss;
 #[cfg(doc)]
 use wartui_core::nmea::Constellation;
 use wartui_core::position::PositionSource;
-use wartui_core::record::{SourceId, SourceKind, SourceRadio};
+use wartui_core::record::{HostLink, SourceId, SourceKind, SourceRadio};
 use wartui_core::source::SourceState;
 #[cfg(doc)]
 use wartui_proto::bus::Board;
@@ -51,7 +51,7 @@ use wartui_proto::plan::{ChannelPool, SCAN_CHANNELS};
 #[cfg(doc)]
 use wartui_proto::reset::ResetCause;
 
-pub use faults::{Fault, LinkFault, LinkFaultKind, Note, RejectsFrom};
+pub use faults::{Fault, LinkFault, LinkFaultKind, Note, OWED_FAULT_AFTER_MS, RejectsFrom};
 pub use nodes::{
     FirmwareShown, NodeRow, NodeStatus, PowerCycle, Severity, ShareShown, SlotShown,
     channel_numbers, listed_channels,
@@ -64,8 +64,6 @@ pub use settings::{
     Answers, PlannerShown, PowerAnswered, SdAnswered, SdLogShown, SdShown, SettingsShown,
 };
 pub use wartui_proto::sd::SdSpeed;
-
-use crate::settings::Link;
 
 /// Everything a front end's fleet view shows of one snapshot.
 #[derive(Debug, Clone, PartialEq)]
@@ -120,9 +118,11 @@ pub struct View {
 }
 
 impl View {
-    /// What a front end shows of `snapshot`, for a run that reaches its bridge over `over`.
+    /// What a front end shows of `snapshot`, for a run that reaches its bridge over `over`, or has
+    /// no device.
     #[must_use]
-    pub fn of(snapshot: &Snapshot, over: Link) -> Self {
+    pub fn of(snapshot: &Snapshot, over: impl Into<HostLink>) -> Self {
+        let over = over.into();
         let nodes: Vec<NodeRow> =
             snapshot.nodes.iter().map(|node| NodeRow::of(snapshot, node)).collect();
         let (notes, faults) = faults::of(snapshot, &nodes);
@@ -138,7 +138,7 @@ impl View {
             fleet: FleetView {
                 pool: snapshot.pool,
                 scan: scan(snapshot),
-                planning: planning(snapshot),
+                planning: planning(snapshot, over),
             },
             nodes,
             totals: totals(snapshot),
@@ -219,8 +219,8 @@ pub struct LinkView {
     pub host: HostShown,
 }
 
-/// The host link the run uses, and what the bridge's latest `Status` says of it while the link is
-/// up: a stale one would describe a host that has gone.
+/// The host link the run uses, if any, and what the bridge's latest `Status` says of it while the
+/// link is up: a stale one would describe a host that has gone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostShown {
     /// Over USB. `bluetooth_waits`: a host the bridge would serve is connected to its C6.
@@ -234,6 +234,8 @@ pub enum HostShown {
         /// The ATT MTU the bridge reports. `None` before it has.
         mtu: Option<u16>,
     },
+    /// The run has no device. Its link is never up, which is no fault.
+    None,
 }
 
 /// The bridge, as it announced itself.
@@ -319,7 +321,7 @@ pub struct FleetView {
 /// What the bridge's planner scans.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScanShown {
-    /// The bridge has not reported yet.
+    /// The bridge has not reported yet, or the run has no device to.
     Unknown,
     /// Every node idles.
     Stopped,
@@ -336,6 +338,8 @@ pub enum ScanShown {
 /// How many nodes hold a share of the bridge's plan, or why none does, first match first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Planning {
+    /// The run has no device, so no node is awaited.
+    NoDevice,
     /// `held` of the `of` nodes heard hold a share.
     Shares {
         /// Nodes holding a share.
@@ -449,6 +453,10 @@ pub struct ChannelBar {
     pub sightings: u64,
     /// A band starts at it.
     pub starts_band: bool,
+    /// A channel worth labeling between the band starts where there is room. 1, 6 and 11 are the
+    /// 2.4 GHz channels that do not overlap, and each 5 GHz guide starts an 80 MHz block. A band
+    /// start is not a guide.
+    pub guide: bool,
 }
 
 /// Whether the rows have a position, and where. The coordinates are `None` while they have none.
@@ -497,16 +505,17 @@ pub struct PlatformView {
 }
 
 /// The host link, reading the bridge's connected central only while the link is up.
-fn host(snapshot: &Snapshot, over: Link) -> HostShown {
+fn host(snapshot: &Snapshot, over: HostLink) -> HostShown {
     let central = snapshot
         .bridge_status
         .filter(|_| snapshot.link_up)
         .and_then(|status| status.bluetooth.central);
     match over {
-        Link::Usb => HostShown::Usb {
+        HostLink::Usb => HostShown::Usb {
             bluetooth_waits: central.is_some_and(|central| central.encrypted && central.bonded),
         },
-        Link::Bluetooth => HostShown::Bluetooth { mtu: central.map(|central| central.mtu) },
+        HostLink::Bluetooth => HostShown::Bluetooth { mtu: central.map(|central| central.mtu) },
+        HostLink::None => HostShown::None,
     }
 }
 
@@ -552,9 +561,12 @@ fn count(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 
-/// Shares held; else nodes alive and none assignable; else no node heard; else nodes on another
-/// major or minor; else silence.
-fn planning(snapshot: &Snapshot) -> Planning {
+/// No device to plan for; else shares held; else nodes alive and none assignable; else no node
+/// heard; else nodes on another major or minor; else silence.
+fn planning(snapshot: &Snapshot, over: HostLink) -> Planning {
+    if over == HostLink::None {
+        return Planning::NoDevice;
+    }
     let held = snapshot.nodes.iter().filter(|node| node.share.is_some()).count();
     if held > 0 {
         return Planning::Shares { held: count(held), of: count(snapshot.nodes.len()) };
@@ -622,6 +634,9 @@ pub fn approx(n: u64) -> String {
 /// The channels each band starts at: 2.4 GHz, then the three 5 GHz runs the table holds.
 const BAND_STARTS: [u8; 4] = [1, 36, 100, 149];
 
+/// The channels a chart labels between the band starts where it has room: [`ChannelBar::guide`].
+const GUIDES: [u8; 6] = [6, 11, 52, 116, 132, 165];
+
 /// One bar per channel of the bridge's pool, in table order, or of `All` before the bridge reports
 /// one: the pool a bridge with nothing stored holds. A channel outside the pool has no bar,
 /// whatever it counts, and channel 14 is in no pool.
@@ -634,6 +649,7 @@ fn chart(snapshot: &Snapshot) -> Vec<ChannelBar> {
             channel,
             sightings,
             starts_band: BAND_STARTS.contains(&channel),
+            guide: GUIDES.contains(&channel),
         })
         .collect()
 }

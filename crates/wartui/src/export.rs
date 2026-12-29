@@ -354,8 +354,8 @@ pub(crate) fn details(summary: &ExportSummary, names: &NodeNames) -> String {
     if heard_ble > 0 {
         heard.push(format!("{heard_ble} heard Bluetooth"));
     }
-    // A capture of cells alone has no node to name.
-    if !(heard.is_empty() && cells.sightings > 0) {
+    // A capture from the host's own sources alone has no node to name.
+    if !heard.is_empty() {
         let _ = writeln!(text, "  {:<11}{}", "nodes", heard.join(", "));
     }
     let labels: Vec<String> = summary.nodes.iter().map(|node| names.name(node.slot)).collect();
@@ -618,6 +618,28 @@ mod tests {
              sources    phone cell  cell 1,430\n  \
              span       2026-09-30 19:02 – 23:48 UTC (4h 46m)\n"
         );
+    }
+
+    #[test]
+    fn export_report_names_no_nodes_when_capture_has_no_device() {
+        let wifi = SourceStats {
+            id: SourceId(2),
+            kind: Some(SourceKind::Phone),
+            radio: Some(SourceRadio::Wifi),
+            wifi: 1_204,
+            ble: 0,
+            cells: 0,
+        };
+        let heard = KindStats { networks: 87, sightings: 1_204, rows: 120 };
+        let summary = ExportSummary {
+            rows: 120,
+            wifi: heard,
+            sources: vec![wifi],
+            ..ExportSummary::default()
+        };
+        let text = super::details(&summary, &bus_names());
+        assert!(!text.contains("nodes"), "{text}");
+        assert!(text.contains("  sources    phone Wi-Fi  wifi 1,204\n"), "{text}");
     }
 
     #[test]

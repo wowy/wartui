@@ -19,12 +19,13 @@ pub const BEHIND_USB_US: u64 = 100_000;
 pub const BEHIND_BLUETOOTH_US: u64 = 500_000;
 
 /// The lag at which a host reading over `link` is behind the bridge, so that
-/// [`FleetEngine::reading_live`] says no. `None` is a simulated link.
+/// [`FleetEngine::reading_live`] says no. `None` is a simulated link. A run with no device has no
+/// bridge to be behind, so its line is never reached.
 #[must_use]
 pub const fn behind_us(link: Option<HostLink>) -> u64 {
     match link {
         Some(HostLink::Bluetooth) => BEHIND_BLUETOOTH_US,
-        Some(HostLink::Usb) | None => BEHIND_USB_US,
+        Some(HostLink::Usb | HostLink::None) | None => BEHIND_USB_US,
     }
 }
 

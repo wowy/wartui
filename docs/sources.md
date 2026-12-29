@@ -11,12 +11,37 @@ them, such as Bluetooth, which otherwise costs the fleet a whole node.
 
 - **A source is a host-side feed.** It runs on the host, beside the link to the device. Nothing
   on the node bus or the host link changes for one, and no firmware version moves.
-- **A capture still needs a device.** A source adds to a capture and never starts one.
+- **A capture needs a device or a source of its own.** With no device, its host sources are all it
+  has ([§ "A capture with no device"](#a-capture-with-no-device)). `wartui run` needs a device.
 - **A front end owns its sources.** The Pager app owns the Pager's, and the phone app the phone's.
   `wartui-core` knows only the feed. A source starts when the run's scan starts and stops when
   it stops.
-- **The fleet is a source too**, the one every capture has. Its sightings arrive over the link,
+- **The fleet is a source too**, in a capture with a device. Its sightings arrive over the link,
   not through a feed.
+
+## A capture with no device
+
+A capture can run from the host's own sources alone. A front end asks for one by starting a session
+with no link (`wartui_app::session::Session::start`), because the operator chose it.
+
+- **The choice holds for the whole capture.** A device cannot be attached or dropped while it runs.
+- **It is never a fallback.** A capture started for a device that does not answer waits for it and
+  shows the fault. Going on without it would hide a loose cable.
+- **It needs a source for its scan type.** A Wi-Fi scan needs a Wi-Fi or a cell source. A Wi-Fi and
+  Bluetooth scan needs a Bluetooth source as well, named for the job. Without them the start is
+  refused before a file is created (`Refusal::NoSource`). `session::missing_source` is the rule, so
+  a front end can ask it first.
+- **Only what is configured counts.** A source that is refused or has its radio off shows its state,
+  and the capture goes on.
+- **It starts by itself.** The sources scan from the engine's first tick, or once a fix has held for
+  2 s in a capture that waits for one. The operator can start without the fix.
+- **It stops at once.** There is no device to wait for. Nothing restarts the scan after a stop.
+- **Nothing is sent, and no screen names a fault or a node.** No device is missing from it.
+- **The phone app offers it with nothing connected.** Its Scan tab starts one from the phone's
+  radios that are switched on, and says which switch a locked start needs
+  (`crates/wartui-mobile/src/scan.rs`).
+- **`capture.link` holds `none`.** NULL is the simulator's. The file has no `source` row for the
+  fleet, no bridge and no node. It exports and uploads as any capture does.
 
 ## The feed
 
@@ -133,6 +158,7 @@ The fleet's sightings pass through no host deduplication.
 
 | Table | Column | Holds |
 |---|---|---|
+| `capture` | `link` | `none` for a capture with no device, else the link to the device: `usb`, `bluetooth`, or NULL under `--sim` |
 | `source` | `id` | The key `observation.source` names |
 | | `kind` | Who heard it: `fleet`, `pager`, `phone` or `sim` |
 | | `radio` | With what: `wifi`, `bluetooth` or `cellular`. NULL for the fleet, whose nodes do both |
@@ -153,8 +179,8 @@ The fleet's sightings pass through no host deduplication.
 | | `operator` | The operator's name. NULL when unknown |
 | | `dbm` | The signal, which each technology measures its own way |
 
-- **The fleet is one `source` row.** `observation.slot` and the `node` table already name the
-  node.
+- **The fleet is one `source` row**, written when the device connects. `observation.slot` and the
+  `node` table already name the node.
 - **Both sighting tables take their `id` from one sequence**, which the writer thread owns, so a
   range of ids covers both. An upload splits at one id. A batch that fails leaves a gap, and no id
   is used twice.
@@ -179,6 +205,7 @@ A source reports its state as plain data, and each front end words it
 |---|---|
 | Off | The operator has not turned it on |
 | Running | It is delivering sightings |
+| 6 GHz off | It is delivering sightings, and nothing it reads hears 6 GHz. Only the Pager's Wi-Fi gives it: 6 GHz is the main thing it adds, since the nodes hear only 2.4 and 5 GHz |
 | Waiting | The platform is holding it back, as Android does a Wi-Fi scan asked for too often, or its scan failed and is tried again |
 | Radio off | The radio, or a service its scan needs, is switched off |
 | Refused | The platform denied it, as with a permission not granted |
@@ -193,7 +220,7 @@ scans.
 
 **A run's end keeps the state each source ended in.** The end turns every source off, so an
 adapter's `Off` after it says nothing of how the source fared: the snapshot keeps what came
-before, and a stopped capture's stats can still say a source was refused.
+before, and a stopped capture's stats can still say a source was refused, or had its 6 GHz off.
 
 A screen names a source as the operator knows it, "phone Wi-Fi" or "Pager Bluetooth", never by an
 API or a chip.
@@ -269,11 +296,11 @@ external antennas hears more. Each link reads the Pager's one adapter its own wa
 
 | Link | Who holds the adapter | The source |
 |---|---|---|
-| USB | Hak5's `blue5` | Reads what `blue5` hears from the `pineapple` daemon, each second, with `GET` alone (`source/blue5.rs`) |
+| USB, or no device | Hak5's `blue5` | Reads what `blue5` hears from the `pineapple` daemon, each second, with `GET` alone (`source/blue5.rs`) |
 | Bluetooth | The capture, for its link | Listens on it beside the link, a passive scan for half of the time (`wartui_central::CentralRadio::listen`) |
 
-- **Over USB it is `Radio off`** when `blue5` does not run, scans no LE or has no adapter up, or
-  three polls in a row fail.
+- **Over USB or with no device it is `Radio off`** when `blue5` does not run, scans no LE or has no
+  adapter up, or three polls in a row fail.
 - **Over Bluetooth it is `Waiting`** while no link is up and while the driver searches for the
   device, which always comes first, and `Radio off` once the adapter has failed.
 

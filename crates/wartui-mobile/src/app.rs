@@ -15,7 +15,8 @@
 //! when the model differs from the last, on a channel that keeps the newest alone. A slow reader
 //! skips to it, and [`App::next_model`] never returns a number at or below the one it was given.
 //!
-//! **The last model is the shut-down one**: no bridge, nothing to keep alive. The task publishes
+//! **The last model is the shut-down one**: no bridge, nothing to keep alive, and no phone source
+//! that could start a capture, so none wants the location. The task publishes
 //! it after the capture stops and the link closes, then ends. [`App::next_model`] hands over a
 //! model its reader has not seen before it returns `None`, so a phone sees the app stop.
 //!
@@ -45,6 +46,14 @@
 //! nodes scan Wi-Fi alone until the capture ends (`docs/sources.md` § "Bluetooth"). One that is
 //! refused or whose radio is off shows so in its line, and no node takes over. Its Wi-Fi and its
 //! cell towers run in either scan type.
+//!
+//! **A capture with no device starts from `NoBridge`, over no link** (`flow`'s `//!`). Nothing is
+//! held then but a survey, which is ended first, so what it heard connects nothing. Its rows are
+//! placed by the phone's location alone, since there is no device to have a receiver, and its file
+//! records that it had no device. `over` stays `None` for all of it, which is what every model
+//! reads a capture with no device from, and is never read as the simulator, whose captures are test
+//! data. Its last view goes as its stop ends: the summary holds what the capture came to, and
+//! nothing runs that the view would show.
 //!
 //! **A capture's clock is trusted**: Android and iOS set their clocks from the network, so the
 //! bridge's receiver may be given the time with its database. No database is kept between runs.
@@ -254,7 +263,7 @@ use wartui_core::feed::FixFeed;
 use wartui_core::gps::Gps;
 use wartui_core::health::{Health, HealthReader};
 use wartui_core::position::DEFAULT_MAX_AGE;
-use wartui_core::record::SourceId;
+use wartui_core::record::{HostLink, SourceId};
 use wartui_core::source::SightingFeed;
 use wartui_core::space::FreeSpace;
 use wartui_core::store::{self, StoreConfig, UploadSite};
@@ -271,14 +280,14 @@ use crate::device::{
     self, Cause, ConnectModel, DeviceIntent, Forgetting, Forgot, Remedy, Seen, UpdateOutcome,
     UpdateRunning, UpdateShown,
 };
-use crate::flow::{self, At, Effect, Event, Refusal, Stage};
+use crate::flow::{self, At, Effect, Event, LinkAfter, Refusal, Rig, Stage};
 use crate::intent::Intent;
 use crate::link::{self, Simulator};
 use crate::map::streets::StreetsKeep;
 use crate::map::territory::{self, Look, Overlay, Pick, ViewSummary};
 use crate::map::{self, Follow, MapIntent, Outcome, TerritoryState, Trail, TrailDelta};
 use crate::model::{AppModel, LinkModel, LinkOver, Notice, Numbered, TextLine, Tone, Wants};
-use crate::scan::{self, ScanIntent, SummaryModel};
+use crate::scan::{self, PhoneRadio, PhoneRadios, ScanIntent, SummaryModel};
 use crate::scan_budget::Budgeted;
 use crate::settings::{self, Applying, ListEdit, Put, SettingsIntent, Tab};
 use crate::source::{PHONE_BLUETOOTH, PhoneBluetooth, PhoneCell, PhoneWifi};
@@ -791,7 +800,7 @@ struct Core {
     simulator: Simulator,
     at: At,
     held: Held,
-    /// What reaches the bridge, while a link is open.
+    /// What reaches the bridge, while a link is open. `None` for all of a capture with no device.
     over: Option<LinkOver>,
     /// The watch's or the capture's latest view.
     view: Option<View>,
@@ -1015,7 +1024,8 @@ impl Core {
     /// The model as of now.
     fn model(&self) -> AppModel {
         let stage = self.at.stage();
-        let wants = Wants::of(stage);
+        let radios = self.phone_radios();
+        let wants = Wants::of(stage, radios.can_start());
         let units = self.tab.units();
         let offer = self.offer();
         let running = self.update_running();
@@ -1051,7 +1061,14 @@ impl Core {
                     outcome: self.update_outcome.as_ref(),
                 },
             ),
-            scan: scan::model(stage, self.view.as_ref(), self.summary.as_ref(), units),
+            scan: scan::model(
+                stage,
+                self.over,
+                self.view.as_ref(),
+                self.summary.as_ref(),
+                radios,
+                units,
+            ),
             map: map::model(
                 self.map.epoch,
                 self.map.shown.as_deref(),
@@ -1067,6 +1084,15 @@ impl Core {
             ),
             captures: self.captures_model(),
             settings: settings::model(&self.tab, stage, self.view.as_ref(), self.controls_live()),
+        }
+    }
+
+    /// The phone's radios, as the sources the next capture would run.
+    fn phone_radios(&self) -> PhoneRadios {
+        PhoneRadios {
+            wifi: PhoneRadio::new(self.wifi.is_some(), self.phone_wifi),
+            bluetooth: PhoneRadio::new(self.bluetooth.is_some(), self.phone_bluetooth),
+            cell: PhoneRadio::new(self.cell.is_some(), self.phone_cell),
         }
     }
 
@@ -1288,22 +1314,23 @@ impl Core {
             Intent::Map(intent) => return self.map_intent(intent),
             Intent::Device(_) | Intent::Scan(_) => intent,
         };
-        if let Intent::Scan(ScanIntent::Start { .. }) = intent
-            && matches!(self.at, At::Idle | At::Summary)
-            && let Some(why) = scan::can_start(self.at.stage(), self.view.as_ref())
+        // Later stages lock it too, and the flow says why, in words of its own while updating.
+        if let Intent::Scan(ScanIntent::Start { bluetooth, .. }) = intent
+            && matches!(self.at, At::NoBridge | At::Connecting | At::Idle | At::Summary(_))
+            && let Some(why) = self.start_lock(bluetooth)
         {
             self.say(why);
             return;
         }
         if let Intent::Device(DeviceIntent::Update) = intent
-            && matches!(self.at, At::Idle | At::Summary | At::NoBridge)
+            && (self.at.unlinked() || matches!(self.at, At::Idle | At::Summary(Rig::Device)))
         {
-            let up = self.view.as_ref().is_some_and(|view| view.link.up);
+            let up = device::reachable(self.over, self.view.as_ref());
             let offered = device::offer(self.at.stage(), self.offer().as_ref(), up);
-            match (offered.map(|offered| offered.lock), self.at) {
-                // No offer at `NoBridge`: the flow says a device is needed.
-                (None, At::NoBridge) => {}
-                (None, _) => {
+            match (offered.map(|offered| offered.lock), self.at.unlinked()) {
+                // No offer with nothing linked: the flow says a device is needed.
+                (None, true) => {}
+                (None, false) => {
                     self.say(TextLine::new(update_words::NOTHING_TO_UPDATE, Tone::Hint));
                     return;
                 }
@@ -1311,11 +1338,11 @@ impl Core {
                     self.say(TextLine::new(lock.text, Tone::Warning));
                     return;
                 }
-                (Some(None), At::NoBridge) => {
+                (Some(None), true) => {
                     self.feed(Event::UpdateIncompatible).await;
                     return;
                 }
-                (Some(None), _) => {}
+                (Some(None), false) => {}
             }
         }
         if let Intent::Device(DeviceIntent::DismissUpdate) = intent {
@@ -1325,7 +1352,7 @@ impl Core {
             return;
         }
         if let Intent::Device(DeviceIntent::ConnectUsb) = intent
-            && matches!(self.at, At::NoBridge | At::Connecting)
+            && (self.at.unlinked() || self.at == At::Connecting)
             && !self.usb_offered()
         {
             self.say(TextLine::new(wording::NO_USB_PORT, Tone::Warning));
@@ -1334,6 +1361,8 @@ impl Core {
         if let Intent::Device(
             DeviceIntent::FindBridges | DeviceIntent::Connect { .. } | DeviceIntent::ConnectUsb,
         ) = intent
+            // Refused then, so the last problem still holds.
+            && !self.at.phone_only_runs()
         {
             self.connect.asked();
         }
@@ -1344,6 +1373,13 @@ impl Core {
             return;
         }
         self.feed(Event::Intent(intent)).await;
+    }
+
+    /// Why a Start is locked now, scanning Bluetooth beside Wi-Fi when `bluetooth`, or `None` when
+    /// its capture could start.
+    fn start_lock(&self, bluetooth: bool) -> Option<TextLine> {
+        let (stage, view) = (self.at.stage(), self.view.as_ref());
+        scan::start_lock(stage, self.over, view, self.phone_radios()).of(bluetooth)
     }
 
     /// Whether the phone offers anything on its USB port. Whether that is the device is the
@@ -1380,7 +1416,7 @@ impl Core {
     }
 
     /// Why the watch or the capture held ended unasked: its last snapshot says when a capture ended
-    /// itself, and otherwise the transport ended.
+    /// itself, and otherwise the transport ended, or with no device, the capture's task did.
     fn why_ended(&self) -> Event {
         match &self.held {
             Held::Capturing { snapshots, .. } if snapshots.borrow().stopping.is_some() => {
@@ -1521,8 +1557,8 @@ impl Core {
             Held::Capturing { snapshots, .. } => (snapshots.borrow_and_update().clone(), true),
             _ => return,
         };
-        let over = self.over.unwrap_or(LinkOver::Simulated);
-        let view = View::of(&snapshot, link::link(over));
+        let host = self.over.map_or(HostLink::None, |over| link::link(over).into());
+        let view = View::of(&snapshot, host);
         self.device = snapshot.bridge.as_ref().map(BridgeInfo::core);
         self.anchor(view.bridge_status.map(|status| status.pairing));
         let answered = self.view.as_ref().and_then(|view| view.answers.power.as_ref());
@@ -1556,7 +1592,7 @@ impl Core {
             (Some(false), true) => self.feed(Event::LinkBack).await,
             _ => {}
         }
-        if capturing && !awaiting && self.at == At::WaitingForFix {
+        if capturing && !awaiting && matches!(self.at, At::WaitingForFix(_)) {
             self.feed(Event::FixHeld).await;
         }
     }
@@ -1577,25 +1613,34 @@ impl Core {
     async fn stopped(&mut self, ended: Result<Result<SessionEnd, Panicked>, JoinError>) {
         // The stop's handle has finished, and is polled no more.
         self.held = Held::Nothing;
-        let (link_back, ended) = match ended {
+        let link = match ended {
             Ok(Ok(end)) => {
                 log_stop(&end);
                 let file = self.capture_file().unwrap_or_default();
                 self.summary = Some(SummaryModel::of(file, &end.report, end.reason, &end.stats));
-                let ended = end.link.ended();
-                self.held = Held::Linked { link: end.link, bridge: end.bridge };
-                (true, ended)
+                match end.link {
+                    Some(link) => {
+                        let ended = link.ended();
+                        self.held = Held::Linked { link, bridge: end.bridge };
+                        if ended { LinkAfter::Ended } else { LinkAfter::Open }
+                    }
+                    None => {
+                        // No watch follows to show anything newer (the module's `//!`).
+                        self.view = None;
+                        LinkAfter::Never
+                    }
+                }
             }
             Ok(Err(error)) => {
                 tracing::error!(%error, "stopping the capture");
-                (false, false)
+                LinkAfter::Lost
             }
             Err(error) => {
                 tracing::error!(%error, "stopping the capture");
-                (false, false)
+                LinkAfter::Lost
             }
         };
-        self.feed(Event::Stopped { link_back, ended }).await;
+        self.feed(Event::Stopped(link)).await;
         self.refresh();
     }
 
@@ -1628,11 +1673,11 @@ impl Core {
             let before = self.at;
             let (at, effects) = flow::step(before, event);
             self.at = at;
-            if before == At::Summary && at != At::Summary {
+            if before.stage() == Stage::Summary && at.stage() != Stage::Summary {
                 self.summary = None;
             }
             // A clear's end is heard only between captures, on the link it was sent over.
-            if !matches!(at, At::Idle | At::Summary) {
+            if !matches!(at, At::Idle | At::Summary(Rig::Device)) {
                 self.forgetting = None;
             }
             for effect in effects {
@@ -1679,8 +1724,8 @@ impl Core {
                 self.watch();
                 None
             }
-            Effect::StartCapture { bluetooth, utc_offset_s } => {
-                Some(self.start_capture(bluetooth, utc_offset_s).await)
+            Effect::StartCapture { rig, bluetooth, utc_offset_s } => {
+                Some(self.start_capture(rig, bluetooth, utc_offset_s).await)
             }
             Effect::SkipFixWait => {
                 if let Held::Capturing { session, .. } = &self.held
@@ -1950,7 +1995,7 @@ impl Core {
         match ended {
             Ok(end) => {
                 log_stop(&end);
-                Some(end.link)
+                end.link
             }
             Err(error) => {
                 tracing::error!(%error, "stopping the capture");
@@ -1970,7 +2015,7 @@ impl Core {
             }
         };
         let over = self.over.unwrap_or(LinkOver::Simulated);
-        let position = self.sources().chain(DEFAULT_MAX_AGE);
+        let position = self.sources(Rig::Device).chain(DEFAULT_MAX_AGE);
         let health = self.health();
         let watch = Watch::start(
             link,
@@ -1985,47 +2030,71 @@ impl Core {
         self.held = Held::Watching { watch, snapshots };
     }
 
-    /// Stop the watch, and start a capture on its link, named for the phone's local second.
-    async fn start_capture(&mut self, bluetooth: bool, utc_offset_s: i32) -> Event {
-        let watch = match std::mem::take(&mut self.held) {
-            Held::Watching { watch, .. } => watch,
-            other => {
-                // Only a watch is held in `Idle` and `Summary`.
+    /// What a capture on `rig` starts over: the link of the watch held, stopped first, with the
+    /// bridge it still had announced, or nothing with no device, any survey ended first. Otherwise
+    /// what the flow hears instead.
+    async fn link_to_start(
+        &mut self,
+        rig: Rig,
+    ) -> Result<(Option<LinkHandle>, Option<BridgeInfo>), Event> {
+        if rig == Rig::PhoneOnly {
+            self.end_survey().await;
+        }
+        match (rig, std::mem::take(&mut self.held)) {
+            (Rig::PhoneOnly, Held::Nothing) => Ok((None, None)),
+            (Rig::Device, Held::Watching { watch, .. }) => match watch.stop().await {
+                Ok(end) => Ok((Some(end.link), end.bridge)),
+                Err(error) => {
+                    tracing::error!(%error, "stopping the watch");
+                    Err(Event::WatchFailed)
+                }
+            },
+            (_, other) => {
+                // A device's capture starts from a watch, and one with none from nothing.
                 self.held = other;
-                return Event::Refused(Refusal::Store);
+                Err(Event::Refused(Refusal::Store))
             }
-        };
-        let end = match watch.stop().await {
-            Ok(end) => end,
-            Err(error) => {
-                tracing::error!(%error, "stopping the watch");
-                return Event::WatchFailed;
-            }
+        }
+    }
+
+    /// Start a capture on `rig`, named for the phone's local second: on the watch's link, or with
+    /// no device, from the phone's radios alone.
+    async fn start_capture(&mut self, rig: Rig, bluetooth: bool, utc_offset_s: i32) -> Event {
+        let (link, bridge) = match self.link_to_start(rig).await {
+            Ok(over) => over,
+            Err(instead) => return instead,
         };
         let path = match self.capture_path(utc_offset_s) {
             Ok(path) => path,
             Err(why) => {
                 self.say(TextLine::new(why, Tone::Fault));
-                self.held = Held::Linked { link: end.link, bridge: end.bridge };
+                if let Some(link) = link {
+                    self.held = Held::Linked { link, bridge };
+                }
                 return Event::Refused(Refusal::Store);
             }
         };
-        let over = self.over.unwrap_or(LinkOver::Simulated);
-        let simulated = over == LinkOver::Simulated;
+        let (host_link, simulated) = match rig {
+            Rig::Device => {
+                let over = self.over.unwrap_or(LinkOver::Simulated);
+                (link::host_link(over), over == LinkOver::Simulated)
+            }
+            Rig::PhoneOnly => (Some(HostLink::None), false),
+        };
         let saved = self.settings.saved();
-        let sources = self.sources();
+        let sources = self.sources(rig);
         let (feeds, bluetooth_source) = self.start_sources(bluetooth);
         let config = SessionConfig {
             store: StoreConfig::new(&path),
             space: (self.space)(&path),
             notes: None,
             test_data: simulated,
-            link: link::host_link(over),
+            link: host_link,
             position: sources.chain(DEFAULT_MAX_AGE),
             bluetooth,
             wait_for_fix: sources.waits_for_fix(self.settings.waits_for_fix(), simulated),
             record_raw: false,
-            // A deaf node is power-cycled once; only `wartui run` has a flag that keeps it.
+            // A deaf node is recalibrated once; only `wartui run` has a flag that keeps it.
             recover_deaf: true,
             excluded_ssids: saved.excluded_ssids,
             gps_rate_hz: saved.gps.rate_hz.unwrap_or(ubx::DEFAULT_RATE_HZ),
@@ -2036,10 +2105,10 @@ impl Core {
             bluetooth_source,
         };
         let waits_for_fix = config.wait_for_fix;
-        let bridge = end.bridge.clone();
-        match Session::start(config, end.link, end.bridge, self.health(), self.settings.clone()) {
+        let (announced, health) = (bridge.clone(), self.health());
+        match Session::start(config, link, announced, health, self.settings.clone()) {
             Ok(session) => {
-                tracing::info!(db = %path.display(), bluetooth, "capture started");
+                tracing::info!(db = %path.display(), bluetooth, ?rig, "capture started");
                 self.capture = Some(path);
                 self.summary = None;
                 session.controls().show_sky(self.sky);
@@ -2055,6 +2124,9 @@ impl Core {
                         (wording::CAPTURE_NOT_CREATED.to_owned(), Refusal::Store)
                     }
                     SessionRefusal::NoSpace { free } => (wording::no_space(*free), Refusal::Store),
+                    SessionRefusal::NoSource(missing) => {
+                        (wording::no_source(*missing).to_owned(), Refusal::Store)
+                    }
                     SessionRefusal::Incompatible(core) => (
                         wording::incompatible(core.version, BRIDGE_VERSION, core.standing),
                         Refusal::Incompatible,
@@ -2063,7 +2135,9 @@ impl Core {
                 tracing::warn!(why, "the capture did not start");
                 self.end_sources();
                 self.say(TextLine::new(why, Tone::Fault));
-                self.held = Held::Linked { link: *link, bridge };
+                if let Some(link) = link {
+                    self.held = Held::Linked { link: *link, bridge };
+                }
                 Event::Refused(refusal)
             }
         }
@@ -2087,10 +2161,14 @@ impl Core {
         Some(path.file_name()?.to_string_lossy().into_owned())
     }
 
-    /// Where rows are placed: the bridge's receiver, then the phone's location.
-    fn sources(&self) -> Sources {
+    /// Where a watch or a capture on `rig` places rows: the bridge's receiver, with one to have it,
+    /// then the phone's location.
+    fn sources(&self, rig: Rig) -> Sources {
         Sources {
-            bridge: Some(Gps::bridged(DEFAULT_MAX_AGE)),
+            bridge: match rig {
+                Rig::Device => Some(Gps::bridged(DEFAULT_MAX_AGE)),
+                Rig::PhoneOnly => None,
+            },
             platform: self.location.clone(),
             ..Sources::default()
         }
@@ -2138,6 +2216,8 @@ impl Core {
         self.close().await;
         let was_running = self.running().is_some();
         self.at = At::NoBridge;
+        // No capture starts now, so nothing wants the location for one (the module's `//!`).
+        (self.phone_wifi, self.phone_bluetooth, self.phone_cell) = (false, false, false);
         if was_running {
             self.rebuild_cards();
         }
@@ -2252,7 +2332,7 @@ impl Core {
                 }
             },
             other => {
-                // Only a watch is held in `Idle` and `Summary`, and nothing at `NoBridge`.
+                // Only a watch is held where a device is, and nothing with none.
                 self.held = other;
                 return Some(Event::DownloadEnded);
             }
@@ -2462,6 +2542,8 @@ impl Core {
                 self.tab.clear_refusal();
                 match self.at.stage() {
                     Stage::NoBridge | Stage::Connecting => self.tab.apply_offline(&self.settings),
+                    // After a capture with no device, nothing holds a device either.
+                    Stage::Summary if self.at.unlinked() => self.tab.apply_offline(&self.settings),
                     Stage::Stopping => {
                         Applying::Staged(TextLine::new(wording::SCAN_STOPPING, Tone::Warning))
                     }
@@ -2488,6 +2570,7 @@ impl Core {
             Some(controls) => Put::Live(controls),
             None => match self.at.stage() {
                 Stage::NoBridge | Stage::Connecting => Put::Offline(&self.settings),
+                Stage::Summary if self.at.unlinked() => Put::Offline(&self.settings),
                 Stage::Stopping => {
                     Put::Refused(TextLine::new(wording::SCAN_STOPPING, Tone::Warning))
                 }
@@ -2931,8 +3014,8 @@ impl Core {
     /// The capture running, while one runs.
     fn running(&self) -> Option<&Path> {
         match self.at {
-            At::WaitingForFix | At::Scanning | At::Stopping(_) => self.capture.as_deref(),
-            At::NoBridge | At::Connecting | At::Idle | At::Summary | At::Updating => None,
+            At::WaitingForFix(_) | At::Scanning(_) | At::Stopping(_) => self.capture.as_deref(),
+            At::NoBridge | At::Connecting | At::Idle | At::Summary(_) | At::Updating => None,
         }
     }
 

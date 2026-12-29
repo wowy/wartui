@@ -31,6 +31,8 @@ pub(super) fn draw_header(frame: &mut Frame<'_>, area: Rect, view: &View) {
             format!("device {} v{} — {host}, {state}", bridge.mac_tail, bridge.firmware),
             if view.link.up && view.position.located { Color::Green } else { Color::Red },
         )
+    } else if view.link.host == HostShown::None {
+        (host, if view.position.located { Color::Green } else { Color::Red })
     } else {
         (format!("waiting for device — {host}"), Color::Red)
     };
@@ -71,6 +73,7 @@ pub(super) fn draw_header(frame: &mut Frame<'_>, area: Rect, view: &View) {
 /// | `over usb; Bluetooth waits` | a host the device would serve is connected to the C6, and USB holds the device |
 /// | `over bluetooth` | over Bluetooth, before the device has reported the link |
 /// | `over bluetooth, MTU 247` | the link as the device last reported it |
+/// | `no device` | the capture has none |
 ///
 /// A central the device would not serve, one with no bond or no encryption, is not waiting for
 /// USB: the C6 drops it. `wartui status` names it.
@@ -80,8 +83,12 @@ fn host(host: HostShown) -> String {
         HostShown::Usb { bluetooth_waits: false } => "over usb".to_owned(),
         HostShown::Bluetooth { mtu: None } => "over bluetooth".to_owned(),
         HostShown::Bluetooth { mtu: Some(mtu) } => format!("over bluetooth, MTU {mtu}"),
+        HostShown::None => NO_DEVICE.to_owned(),
     }
 }
+
+/// What the header calls a capture with no device.
+const NO_DEVICE: &str = "no device";
 
 /// The device's lid fan: `fan 40% 1830 rpm`, or `fan 40%` with no tach reading.
 fn fan(fan: Option<FanShown>) -> Option<String> {
@@ -127,6 +134,7 @@ const SECOND_NODE: &str = "waiting for a second node";
 /// | `N of M` | green | `N` of the `M` nodes heard hold a share |
 /// | `N alive, none usable` | red | heartbeating, but none assignable |
 /// | `waiting for nodes` | yellow | none heard yet, normal at startup |
+/// | `no nodes` | plain | the capture has no device |
 /// | `2 need update` | red | heartbeating on another major or minor, nothing drivable |
 /// | `all nodes silent` | red | every node heard has stopped heartbeating |
 ///
@@ -134,6 +142,7 @@ const SECOND_NODE: &str = "waiting for a second node";
 /// `1 newer firmware` (newer), or `3 undrivable` for both.
 fn planning(planning: Planning) -> Span<'static> {
     let (text, color) = match planning {
+        Planning::NoDevice => ("no nodes".to_owned(), Color::Reset),
         Planning::Shares { held, of } => (format!("{held} of {of}"), Color::Green),
         Planning::NoneUsable { alive } => (format!("{alive} alive, none usable"), Color::Red),
         Planning::WaitingForNodes => ("waiting for nodes".to_owned(), Color::Yellow),
@@ -553,6 +562,7 @@ mod tests {
         let states = [
             SourceState::Off,
             SourceState::Running,
+            SourceState::SixGhzOff,
             SourceState::Waiting,
             SourceState::RadioOff,
             SourceState::Refused,
@@ -577,6 +587,7 @@ mod tests {
             }
         }
         let planning = [
+            Planning::NoDevice,
             Planning::Shares { held: 2, of: 3 },
             Planning::NoneUsable { alive: 2 },
             Planning::WaitingForNodes,
@@ -590,6 +601,7 @@ mod tests {
             let span = super::planning(planning);
             assert_eq!(crate::text::jargon_in(&span.content), None, "{planning:?}");
         }
+        assert_eq!(host(HostShown::None), "no device");
         assert_eq!(super::planning(Planning::HostBehind { nodes: 3 }).content, "3 newer firmware");
         assert!(rendered(&busy()).contains("device "), "the header names the device");
     }

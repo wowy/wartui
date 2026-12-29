@@ -57,7 +57,7 @@ const TAKEN: [&str; 9] =
 /// What a survey of `pineapd`'s bands asks, finding `wlan1mon`.
 const BANDS_SURVEYED: [&str; 6] = [SHOW, IW_DEV0, IW_PHY0, IW_DEV1, IW_PHY1, P_CHANGES];
 
-/// A USB capture's take in 6 GHz only.
+/// A USB capture's take in prefer 6 GHz.
 const USB_TAKEN: [&str; 11] = [
     GPS_GET,
     SHOW,
@@ -397,7 +397,7 @@ fn left_by(fails: &[&'static str]) -> (String, Pager) {
     let mut pager = Pager::new();
     let journal = pager.journal.clone();
     let mut locked = Journal::lock(&journal, Duration::ZERO).unwrap().expect("free");
-    let asked = Purpose::capture(Link::Bluetooth, false);
+    let asked = Purpose::capture(HostLink::Bluetooth, false);
     let record = take(&mut pager, &mut locked, NO_WAITS, asked).expect("taken");
     pager.fails = fails.to_vec();
     let left = give_back(&mut pager, &mut locked, &record, NO_WAITS).expect_err("left");
@@ -882,17 +882,27 @@ fn journal_reads_no_record_when_it_is_cut_short() {
 fn purpose_says_each_word_it_asks_for_and_reads_it_back() {
     let cases = [
         (Purpose::PAIRING, "take adapter"),
-        (Purpose::capture(Link::Bluetooth, false), "take adapter gps"),
-        (Purpose::capture(Link::Bluetooth, true), "take adapter gps 6ghz"),
-        (Purpose::capture(Link::Usb, false), "take gps"),
-        (Purpose::capture(Link::Usb, true), "take gps 6ghz"),
+        (Purpose::capture(HostLink::Bluetooth, false), "take adapter gps"),
+        (Purpose::capture(HostLink::Bluetooth, true), "take adapter gps 6ghz"),
+        (Purpose::capture(HostLink::Usb, false), "take gps"),
+        (Purpose::capture(HostLink::Usb, true), "take gps 6ghz"),
     ];
     for (purpose, line) in cases {
         assert_eq!(purpose.line(), line);
         assert_eq!(Purpose::of(line), purpose);
     }
+    // With no device, what a USB capture takes: `blue5` keeps the adapter.
+    for six_ghz in [false, true] {
+        let none = Purpose::capture(HostLink::None, six_ghz);
+        assert!(!none.adapter, "{none:?}");
+        assert_eq!(none, Purpose::capture(HostLink::Usb, six_ghz));
+    }
     assert_eq!(Purpose::of("take"), Purpose::default());
-    assert_eq!(Purpose::of("take gps wifi"), Purpose::capture(Link::Usb, false), "unknown: none");
+    assert_eq!(
+        Purpose::of("take gps wifi"),
+        Purpose::capture(HostLink::Usb, false),
+        "unknown: none"
+    );
 }
 
 #[test]
@@ -1076,7 +1086,7 @@ fn adapter_says_the_bands_are_left_when_they_cannot_be_read_back() {
     let mut pager = Pager::new();
     let journal = pager.journal.clone();
     let mut locked = Journal::lock(&journal, Duration::ZERO).unwrap().expect("free");
-    let asked = Purpose::capture(Link::Usb, true);
+    let asked = Purpose::capture(HostLink::Usb, true);
     let record = take(&mut pager, &mut locked, NO_WAITS, asked).expect("taken");
     pager.fails = vec![BANDS_GET];
     let left = give_back(&mut pager, &mut locked, &record, NO_WAITS);
@@ -1091,7 +1101,7 @@ fn adapter_keeps_the_record_when_a_step_of_the_bands_correction_fails() {
         let mut pager = Pager::new();
         let journal = pager.journal.clone();
         let mut locked = Journal::lock(&journal, Duration::ZERO).unwrap().expect("free");
-        let asked = Purpose::capture(Link::Usb, true);
+        let asked = Purpose::capture(HostLink::Usb, true);
         let record = take(&mut pager, &mut locked, NO_WAITS, asked).expect("taken");
         pager.commit_pineapd();
         pager.fails = vec![fails];

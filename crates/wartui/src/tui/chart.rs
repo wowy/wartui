@@ -9,6 +9,10 @@
 //! `tui-bar-graph` draws the bars and nothing else, so the axis and the channel labels are drawn
 //! here by hand, aligned to the columns the bars are given. Channel 14 has no bar because it is in
 //! no pool. Bluetooth is not charted, since a Bluetooth sighting has no channel.
+//!
+//! One row of labels names a few channels and leaves the rest to be counted from them. A number is
+//! up to three columns wide and a channel is often one or two, so naming every channel would mean
+//! writing the numbers down the screen, which is hard to read and takes rows from the bars.
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -53,8 +57,8 @@ fn columns(bars: &[ChannelBar], width: u16, highest: u64) -> Columns {
 /// Draw the chart of `bars` into `area`: the axis at the left, the bars, and the channel labels
 /// under them. The axis tops at the loudest charted channel.
 ///
-/// It sheds by height, keeping three bar rows: the three label rows drop to one, then that one
-/// goes, then below two rows the axis.
+/// It sheds by height: below four rows the labels go, which keeps three bar rows, and below two
+/// the axis.
 pub(super) fn draw_chart(frame: &mut Frame<'_>, area: Rect, bars: &[ChannelBar]) {
     if area.width == 0 || area.height == 0 {
         return;
@@ -65,13 +69,7 @@ pub(super) fn draw_chart(frame: &mut Frame<'_>, area: Rect, bars: &[ChannelBar])
     let gutter = if area.height >= 2 { label_w + 1 } else { 0 };
     let plot_w = area.width.saturating_sub(gutter);
     let Columns { values, first, cell, bar } = columns(bars, plot_w, highest);
-    // Three stacked digits under each channel when it has a column to spare and the rows allow;
-    // one row naming each band otherwise.
-    let label_rows = match area.height {
-        h if cell >= 2 && h >= 6 => 3,
-        h if h >= 4 => 1,
-        _ => 0,
-    };
+    let label_rows = u16::from(area.height >= 4);
     let bar_rows = area.height - label_rows;
     let plot = Rect { x: area.x + gutter, y: area.y, width: plot_w, height: bar_rows };
 
@@ -97,60 +95,48 @@ pub(super) fn draw_chart(frame: &mut Frame<'_>, area: Rect, bars: &[ChannelBar])
         frame.render_widget(graph, plot);
     }
     if label_rows > 0 && plot.width > 0 {
-        let lines = labels(bars, &first, bar, label_rows, usize::from(plot.width));
+        let row = labels(bars, &first, cell, bar, usize::from(plot.width));
         let under = Rect { y: area.y + bar_rows, height: label_rows, ..plot };
-        frame.render_widget(Paragraph::new(lines), under);
+        frame.render_widget(Paragraph::new(row), under);
     }
 }
 
-/// The label rows under the bars, `width` columns wide, for bars starting at the columns in
-/// `first` and `bar` columns wide.
+/// The label row under the bars, `width` columns wide, for bars starting at the columns in
+/// `first`, `bar` columns wide and `cell` columns apart.
 ///
-/// Three rows write every channel's number downward, hundreds to ones, in its bar's first
-/// column. One row names the first channel of each band under its first bar, and the last
-/// channel ending under the last bar where it has room beside the band's.
-fn labels(
-    bars: &[ChannelBar],
-    first: &[usize],
-    bar: usize,
-    rows: u16,
-    width: usize,
-) -> Vec<Line<'static>> {
-    let mut grid = vec![vec![' '; width]; usize::from(rows)];
-    if rows == 3 {
-        for (b, &x) in bars.iter().zip(first) {
-            let digits = format!("{:>3}", b.channel);
-            for (row, c) in grid.iter_mut().zip(digits.chars()) {
-                if let Some(cell) = row.get_mut(x) {
-                    *cell = c;
-                }
-            }
-        }
-    } else {
-        let mut marks: Vec<(usize, String)> = bars
-            .iter()
+/// Labels are placed in order of priority: each band's first channel under its bar's first
+/// column, the last channel ending under its bar's last column, then each guide under its bar's
+/// first column. Guides need two columns per channel: with one, their labels would crowd the
+/// bands'. A label that would run off the edge, or leave no blank column between it and one
+/// already placed, is left out.
+fn labels(bars: &[ChannelBar], first: &[usize], cell: usize, bar: usize, width: usize) -> String {
+    let under = |wanted: fn(&ChannelBar) -> bool| {
+        bars.iter()
             .zip(first)
-            .filter(|(b, _)| b.starts_band)
+            .filter(move |(b, _)| wanted(b))
             .map(|(b, &x)| (x, b.channel.to_string()))
-            .collect();
-        if let (Some(last), Some(&x)) = (bars.last(), first.last()) {
-            let text = last.channel.to_string();
-            let end = x + bar;
-            marks.push((end.saturating_sub(text.len()), text));
+    };
+    let last = bars.last().zip(first.last()).map(|(b, &x)| {
+        let text = b.channel.to_string();
+        ((x + bar).saturating_sub(text.len()), text)
+    });
+    // The last channel may be a guide too, as 165 is under `Us`. It is named once.
+    let last_x = first.last().copied();
+    let guides = under(|b| b.guide).filter(|&(x, _)| cell >= 2 && Some(x) != last_x);
+
+    let mut row = vec![' '; width];
+    for (x, text) in under(|b| b.starts_band).chain(last).chain(guides) {
+        let end = x + text.len();
+        // The label's own columns and one either side, which the plot's edge may cut off.
+        let around = x.saturating_sub(1)..(end + 1).min(width);
+        if end > width || row[around].iter().any(|&c| c != ' ') {
+            continue;
         }
-        let mut free = 0;
-        for (x, text) in marks {
-            // A label that would touch the one before it, or run off the edge, is left out.
-            if x < free || x + text.len() > width {
-                continue;
-            }
-            for (cell, c) in grid[0][x..].iter_mut().zip(text.chars()) {
-                *cell = c;
-            }
-            free = x + text.len() + 1;
+        for (column, c) in row[x..end].iter_mut().zip(text.chars()) {
+            *column = c;
         }
     }
-    grid.into_iter().map(|row| Line::from(row.into_iter().collect::<String>())).collect()
+    row.into_iter().collect()
 }
 
 #[cfg(test)]
@@ -190,17 +176,79 @@ mod tests {
         counts
     }
 
+    /// The label row at two columns per channel, which 4 columns of axis and 85 of bars give
+    /// every pool.
+    fn two_column_labels(pool: ChannelPool) -> String {
+        let rows = chart(&sample(), pool, 89, 9);
+        rows[8].trim_end().to_owned()
+    }
+
     #[test]
-    fn chart_labels_every_channel_when_width_allows() {
-        // 4 columns of axis and 85 of bars: two columns a channel.
+    fn chart_labels_guides_when_two_columns_per_channel_and_pool_is_all() {
+        assert_eq!(
+            two_column_labels(ChannelPool::All),
+            "    1         6         11     36      52       100     116     132      149     165 177"
+        );
+    }
+
+    #[test]
+    fn chart_labels_guides_when_two_columns_per_channel_and_pool_is_us() {
+        assert_eq!(
+            two_column_labels(ChannelPool::Us),
+            "    1         6         11 36      52       100     116     132      149   165"
+        );
+    }
+
+    #[test]
+    fn chart_omits_guide_when_it_would_touch_last_channel_label() {
+        // 140 is placed before the guides, so 132 gives way to it.
+        assert_eq!(
+            two_column_labels(ChannelPool::Eu),
+            "    1         6         11     36      52       100     116       140"
+        );
+    }
+
+    #[test]
+    fn chart_keeps_labels_apart_and_under_their_bars_when_width_varies() {
+        for pool in [ChannelPool::All, ChannelPool::Us, ChannelPool::Eu] {
+            let bars = bars(&sample(), pool);
+            for width in 20..=400 {
+                let rows = chart(&sample(), pool, width, 4);
+                // Past the axis, whose "310" is the widest it holds.
+                let labels = &rows[3][4..];
+                let Columns { first, bar, .. } = columns(&bars, width - 4, 310);
+                let mut from = 0;
+                let mut named = Vec::new();
+                // Two labels that touched would read as one number, which no bar has.
+                for text in labels.split_whitespace() {
+                    let x = from + labels[from..].find(text).expect("a label from this row");
+                    from = x + text.len();
+                    let i = bars
+                        .iter()
+                        .position(|b| b.channel.to_string() == text)
+                        .unwrap_or_else(|| panic!("{text:?} at {width} for {pool:?}: {labels:?}"));
+                    assert!(
+                        first[i] == x || (i + 1 == bars.len() && first[i] + bar == from),
+                        "{text} is not under its bar at {width} for {pool:?}: {labels:?}"
+                    );
+                    named.push(i);
+                }
+                assert_eq!(named.first(), Some(&0), "{width} for {pool:?}: {labels:?}");
+                // Strictly: under `Us` 165 is the last channel and a guide, and is named once.
+                assert!(named.is_sorted_by(|a, b| a < b), "{width} for {pool:?}: {labels:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn chart_gives_bars_every_row_but_one_when_nine_rows() {
         let rows = chart(&sample(), ChannelPool::All, 89, 9);
-        let [hundreds, tens, ones] = [&rows[6], &rows[7], &rows[8]];
-        assert!(ones.starts_with("    1 2 3 4 5 6 7 8 9 0 1 2 3  6 0 4 8"), "{rows:#?}");
-        assert!(tens.starts_with("                      1 1 1 1  3 4 4 4"), "{rows:#?}");
-        assert!(hundreds.contains('1'), "{rows:#?}");
+        // Channel 6 is the loudest, so its bar fills every bar row.
+        assert!(rows[..8].iter().all(|row| row.contains('█')), "{rows:#?}");
+        assert!(!rows[8].contains('█'), "{rows:#?}");
         assert!(rows[0].starts_with("310┤"), "{rows:#?}");
-        assert!(rows[5].starts_with("  0┤"), "{rows:#?}");
         assert!(rows[2].starts_with("   │"), "{rows:#?}");
+        assert!(rows[7].starts_with("  0┤"), "{rows:#?}");
     }
 
     #[test]

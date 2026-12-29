@@ -48,9 +48,12 @@ transfer carries records, one message each:
   can still reach the host later, so the node drops the counts either way rather than count a
   dwell twice, and waits 30 s before the next try. The host keeps them as `listen` rows, to find
   a channel a node is deaf on.
+- **Recalibrated**: the answer to `Recalibrate`: the MAC, whether the receiver calibrated or why not,
+  and how long it took. Acknowledged by the P4, and dropped if it is not.
 - **Assign**: the assignment.
 - **Stop**: drops the assignment and empties the dedup ring. The node idles at epoch 0, as at
   boot, and adopts the next assignment whatever its epoch.
+- **Recalibrate**: the P4's or the host's request that the node calibrate its receiver again.
 
 It also takes an image over the bus, in the update records:
 
@@ -88,15 +91,18 @@ the bus and takes updates, but takes no assignment, and sends no rail or die rea
 need the radio up. The P4 gives its channels to the others, and the host shows it as `radio off`.
 [`docs/node-silence-findings.md`](../../docs/node-silence-findings.md) has the measurements.
 
-**It calibrates its receiver twice.** The radio calibrates the receiver as it starts, and a node
-starting beside another can get it wrong. It then misses weak frames on most channels until it is
-calibrated again. So every node does it again once, 10 s after its own boot, between dwells or
-Bluetooth scans. It takes about 36 ms. The P4 powers the nodes 500 ms apart, so they also calibrate
-that far apart. The Bluetooth node holds its next scan to be on time. A node being updated when it is
-due skips it for that boot, since every node's update can end at once, and so does a node with its
-radio off. The console says how long it took, or that it did not run. `src/calibrate.rs` has the
-reasoning, and [`docs/deaf-calibration-findings.md`](../../docs/deaf-calibration-findings.md) the
-measurements.
+**It calibrates its receiver again when asked, and never by itself.** The radio calibrates the
+receiver as it starts, and a node starting beside another can get it wrong. It then misses weak
+frames on most channels until it is calibrated again. The P4 powers the nodes 100 ms apart, which is
+too close to prevent that, and calibrations at the same moment spoil each other, so the P4 asks each
+node in turn, once after every boot. A run asks a node it finds deaf on a channel once more.
+
+The node does it between dwells or Bluetooth scans, in about 36 ms, and answers with the result. A
+request that comes during an update, or with the radio off, is refused at once and not kept. The
+console says how long it took, or why it did not run.
+
+`src/calibrate.rs` has the reasoning, and
+[`docs/deaf-calibration-findings.md`](../../docs/deaf-calibration-findings.md) the measurements.
 
 Listening also makes the rest possible. A node holds `WifiController::sniffer()` for the life of
 the program, and owns the channel: it parks where it chooses. A scan from `scan_async` hops channels on its own schedule,
@@ -174,7 +180,9 @@ scans nothing else.
 ## Versioning
 
 `version` in `Cargo.toml` is bumped on every firmware change. Before 1.0, a minor bump may change
-the wire and a patch bump may not. `wartui_proto::bus::NODE_VERSION` mirrors it, and a test in
+the wire and a patch bump may not. A minor bump also marks a change in what the P4 leaves to a node:
+a P4 and a node that disagreed on which starts a calibration would do it twice or never.
+`wartui_proto::bus::NODE_VERSION` mirrors it, and a test in
 `crates/wartui-proto/tests/integration/version.rs` fails when the two differ. The host drives a
 node on its own major and minor at any patch, and so does the P4's planner. The host shows a
 node on an older major or minor as `needs update`, and one on a newer as `newer firmware`, and
@@ -267,9 +275,9 @@ so a hung image rolls back too: each power cycle counts a boot. A power cut mid-
 the sector armed and over the count, so the next boot rolls back again.
 
 **Confirmation.** The first record from the P4 the node decodes confirms the image: assign,
-stop, update confirm, or any update record. A confirmed image is one that has heard the P4
-over the bus, which is the whole test. A device whose scan is stopped sends an idle node nothing,
-so there the update's own confirm, or the scan starting, is what confirms it. An update record
+stop, calibrate, update confirm, or any update record. A confirmed image is one that has heard the P4
+over the bus, which is the whole test. With the scan stopped, the update's own confirm or the P4's
+request to calibrate, which follows every boot, is what confirms it. An update record
 confirms before the receiver sees it, because an update taken on trial would write over the only
 slot known to work.
 

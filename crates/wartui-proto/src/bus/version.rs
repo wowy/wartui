@@ -4,13 +4,16 @@ use core::fmt;
 /// carries it, or the P4 bridge's, as its `Ready` carries it ([`crate::link::BRIDGE_VERSION`]).
 ///
 /// For a node before 1.0 a minor bump may change the wire and a patch bump may not, so two
-/// versions agreeing on major and minor speak the same layouts ([`Version::compat`]). The
+/// versions agreeing on major and minor speak the same layouts ([`Version::compat`]). A minor bump
+/// also marks a change in what the P4 and a node leave to each other, such as which of them starts
+/// a calibration, since mixed builds would then do it twice or never. The
 /// bridge's follows semantic versioning instead ([`crate::link::Standing`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Version {
     /// Major version.
     pub major: u8,
-    /// Minor version. For a node before 1.0, a change here is a wire change.
+    /// Minor version. For a node before 1.0, a change here is a change of the wire or of who does
+    /// what.
     pub minor: u8,
     /// Patch version. Never a wire change.
     pub patch: u8,
@@ -90,4 +93,4 @@ impl fmt::Display for Version {
 /// Mirrors `version` in `firmware/node/Cargo.toml`;
 /// `crates/wartui-proto/tests/integration/version.rs` fails when the two differ, so every firmware
 /// bump edits both.
-pub const NODE_VERSION: Version = Version::new(0, 8, 7);
+pub const NODE_VERSION: Version = Version::new(0, 10, 0);

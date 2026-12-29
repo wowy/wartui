@@ -19,8 +19,10 @@
 //! [`run`], which pumps once the borrow is released. The core's inputs never touch the downlinks,
 //! which is why it is pull-based.
 //!
-//! **Ids split by [`BRIDGE_ID`]**: an outcome for an id with it set is the core's, and the host,
-//! whose ids stay below it, never hears of it. Every other outcome goes to the host.
+//! **Ids split by [`BRIDGE_ID`] and [`CALIBRATE_ID`]**: an outcome for an id between them is the
+//! core's, and one from [`CALIBRATE_ID`] up the calibration sequence's (`src/calibrate.rs`). The
+//! host, whose ids stay below both, never hears of either. Every other outcome goes to the host,
+//! and the sequence reads it too, since the host's own `Recalibrate` holds it back.
 //!
 //! **A stop drains no downlink.** Its `Stop` queues behind whatever the slot holds. Draining the
 //! slot would discard an update's queued records with the planner's, and it buys nothing:
@@ -34,7 +36,7 @@
 use embassy_futures::select::select;
 use embassy_time::{Instant, Timer};
 use wartui_proto::bus::{DownType, Slot, Stop};
-use wartui_proto::fleet::{BRIDGE_ID, Report, SlotMsg, ToSlot};
+use wartui_proto::fleet::{BRIDGE_ID, CALIBRATE_ID, Report, SlotMsg, ToSlot};
 use wartui_proto::link::{BridgeToHost, Undelivered};
 use wartui_proto::plan::{ChannelSet, PlanSettings};
 
@@ -142,12 +144,19 @@ pub fn on_presence(shared: &Shared, present: u32) {
     after_input(shared);
 }
 
-/// Route the outcome of send `id`: the core's to the core, the host's to the host.
+/// Route the outcome of send `id`: the core's to the core, the calibration sequence's to it, the
+/// host's to the host.
 ///
 /// Safe inside a `downlinks` borrow: it records the core's outcome without pumping, and wakes
-/// [`run`] to pump once the borrow is released.
+/// [`run`] to pump once the borrow is released. The sequence does the same.
 pub fn answer(shared: &Shared, id: u16, outcome: Outcome) {
-    if id & BRIDGE_ID == 0 {
+    if !(BRIDGE_ID..CALIBRATE_ID).contains(&id) {
+        crate::calibrate::on_outcome(shared, id, outcome);
+    }
+    if id >= CALIBRATE_ID {
+        return;
+    }
+    if id < BRIDGE_ID {
         let msg = match outcome {
             Outcome::Delivered => BridgeToHost::Delivered { id },
             Outcome::Undelivered(reason) => BridgeToHost::Undelivered { id, reason },

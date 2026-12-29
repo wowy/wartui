@@ -26,6 +26,13 @@ changing the rule.
 
 - **A source is a host-side feed, never a wire change.** No message on the node bus or the host
   link exists for one, and no firmware version moves. → `docs/sources.md` § "What a source is"
+- **A capture has a device for its whole run, or none, and never falls back to none.** The session's
+  link settles it: with no link the capture records `none` and runs on its host sources, and with
+  one that does not answer it waits and shows the fault. A fallback would hide a loose cable. The
+  engine sends nothing in a run with no device, which one check at the end of `handle` holds. A
+  start with no device and no source for the scan type is refused before the store exists.
+  → `docs/sources.md` § "A capture with no device"; `crates/wartui-app/src/session.rs` `//!`,
+  `missing_source`; `crates/wartui-core/src/engine/mod.rs` `//!`
 - **A source never blocks on the feed.** A full feed drops the sighting and counts it: a blocked
   push stalls the platform's scanner. A sighting older than the feed's limit when the engine takes
   it, 5 s unless a bench widened it, is refused and counted, since it is placed where the host is

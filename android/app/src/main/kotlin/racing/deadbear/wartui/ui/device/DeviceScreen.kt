@@ -116,6 +116,7 @@ fun DeviceScreen(
             when (state) {
                 is DeviceUiState.Finding -> Finding(state, actions)
                 is DeviceUiState.Connecting -> Connecting(state, actions)
+                is DeviceUiState.ScanningAlone -> ScanningAlone(state, actions)
                 is DeviceUiState.Connected -> Connected(state, actions)
             }
         }
@@ -281,6 +282,18 @@ private fun Connecting(
     BlockButton(text = stringResource(R.string.device_cancel), onClick = actions.onCancel)
 }
 
+/** A capture with no device: why nothing here connects one until it stops. */
+@Composable
+private fun ScanningAlone(
+    state: DeviceUiState.ScanningAlone,
+    actions: DeviceActions,
+) {
+    state.outcome?.let { OutcomeBox(it, actions.onDismissUpdate) }
+    TitledBox(title = stringResource(R.string.device_nearby_title), modifier = Modifier.fillMaxWidth()) {
+        StatusLine(stringResource(R.string.device_scanning_alone), KitTone.Hint, maxLines = Int.MAX_VALUE)
+    }
+}
+
 /** Why the connection failed, and the buttons its remedy gives. Nothing dismisses it. */
 @Composable
 private fun ProblemBox(
@@ -406,7 +419,6 @@ private fun OutcomeBox(
                 outcome.device?.let { StatusLine(it, maxLines = Int.MAX_VALUE) }
                 StatusLine(outcome.line, maxLines = Int.MAX_VALUE)
                 outcome.failed.forEach { StatusLine(it, maxLines = Int.MAX_VALUE) }
-                outcome.warnings.forEach { StatusLine(it, maxLines = Int.MAX_VALUE) }
             }
             BlockButton(text = stringResource(R.string.device_update_dismiss), onClick = onDismiss)
         }
@@ -914,6 +926,13 @@ private fun DeviceConnectingPreview() {
     )
 }
 
+/** A capture from the phone's own radios runs. */
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun DeviceScanningAlonePreview() {
+    DevicePreview(DeviceUiState.ScanningAlone(outcome = null))
+}
+
 @Preview(widthDp = 411, heightDp = 860)
 @Composable
 private fun DeviceUsbPluggedPreview() {
@@ -1328,14 +1347,10 @@ private fun DeviceUpdateStopLockedPreview() {
 @Preview(widthDp = 411, heightDp = 860)
 @Composable
 private fun DeviceUpdateOutcomeFailedPreview() {
-    val restart =
-        "the nodes were not restarted one after another: the device did not answer within 30 s. " +
-            "They may miss networks until the device is switched off and on"
     val outcome =
         UpdateOutcome(
             line = line("1 of 13 nodes failed to update", CoreTone.FAULT),
             failed = listOf(line("N9  failed: no answer", CoreTone.FAULT)),
-            warnings = listOf(line(restart, CoreTone.WARNING)),
             device = line("device 0.7.0, confirmed", CoreTone.OK),
         )
     // N9 is still behind, so UPDATE offers it again.

@@ -38,7 +38,7 @@ NOT_FAULTS = ("power_on", "external")
 
 # Mirrors store::SCHEMA_VERSION in crates/wartui-core/src/store/schema.rs. The survey reads this
 # shape only, as the store does.
-SCHEMA_VERSION = 17
+SCHEMA_VERSION = 19
 
 # Mirrors plan::MAX_NODES in crates/wartui-proto/src/plan/mod.rs.
 MAX_NODES = 14
@@ -136,6 +136,10 @@ DEAF_SHARE = 0.05
 DEAF_WEAKEST_DBM = {"2.4 GHz": -92, "5 GHz": -85}
 DEAF_MIN_DWELLS = 1000
 FEW_FRAMES = 50
+
+# Mirrors DEAF_FLOOR_2GHZ and DEAF_FLOOR_5GHZ in crates/wartui-core/src/engine/deaf.rs: the run
+# judges a window deaf when its weakest frame is at or above this, in dBm.
+JUDGED_DEAF_DBM = {"2.4 GHz": -91, "5 GHz": -85}
 
 # A node and channel whose median noise floor, from the `listen` table, sits this many dB or more
 # above the fleet's median for that band is flagged. A C5 reads about -95 to -97 dBm, steady to a
@@ -362,9 +366,14 @@ def provenance(db, ctx):
             "capture.ended_at is NULL: still running, or the host exited without a clean shutdown",
             "SELECT started_at, ended_at FROM capture",
         )
-    print(
-        f"  bridge    {full(row.get('bridge_mac'))}  fw {row.get('bridge_fw')}"
-    )
+    link = row.get("link")
+    ctx["link"] = link
+    # A capture from the host's own sources alone: nothing about a device is missing from it.
+    no_device = ctx["no_device"] = link == "none"
+    if no_device:
+        print("  bridge    no device: from the host's own sources alone")
+    else:
+        print(f"  bridge    {full(row.get('bridge_mac'))}  fw {row.get('bridge_fw')}")
     board = row.get("node_board")
     BOARD = board
     load_boards(db)
@@ -373,15 +382,13 @@ def provenance(db, ctx):
         # The rows store bus names; the operator read the silk, and the survey prints it.
         print(f"  board     {board}  (slots below are labels; SQL and rows hold bus names: "
               f"A1 is N1, B1 is N{per_bus + 1})")
-    else:
+    elif not no_device:
         print(f"  board     {board}")
     if board == "no carrier":
         flag("WARN", "capture",
              "node_board='no carrier': the P4 found no wartui-carrier at boot and drove no node",
              "SELECT node_board FROM capture")
     ctx["bridge_fw"] = row.get("bridge_fw")
-    link = row.get("link")
-    ctx["link"] = link
     print(f"  link      {link or 'NULL (--sim)'}")
     if link == "bluetooth":
         flag("INFO", "capture",
@@ -445,7 +452,7 @@ def provenance(db, ctx):
     # The scan mode is the bridge's too: `none` until its first report, then each change.
     modes = [(None, ctx["settings"]["mode"])] if "mode" in ctx.get("settings", {}) else []
     modes += [(at, ch["mode"][1]) for at, ch in ctx.get("settings_changes", []) if "mode" in ch]
-    if modes:
+    if modes and not no_device:
         later = "".join(f" -> {new} at {rel(at)}" for at, new in modes[1:])
         print(f"  mode      {modes[0][1]}{later}")
         if not any(m in ("wifi", "wifi+bluetooth") for _, m in modes):
@@ -464,7 +471,7 @@ def provenance(db, ctx):
         flag("INFO", "capture",
              "record_raw changed during the run, so raw_frame covers only part of it (see the "
              "settings changes above)")
-    elif ctx.get("settings", {}).get("record_raw") == "false":
+    elif not no_device and ctx.get("settings", {}).get("record_raw") == "false":
         flag(
             "INFO",
             "capture",
@@ -688,14 +695,10 @@ def heartbeats(db, ctx):
                 f"AS gap FROM heartbeat WHERE {node_sql} ORDER BY gap DESC LIMIT 10",
             )
     restarts = sorted(ctx.get("restarts", []))
-    # A restart a power-cycle answered for is that cycle's, named by who asked, not a fault.
-    cycled = []
-    for r in restarts:
-        reason = cycle_reason(ctx, r[1], r[0])
-        if reason is not None:
-            cycled.append(r)
-            why = "the run's, for a deaf channel" if reason == "deaf" else "the operator's"
-            print(f"  restart near {rel(r[0])}: {label(r[1])} power-cycled ({why})")
+    # A restart a power-cycle answered for is that cycle's, which the operator asked for: no fault.
+    cycled = [r for r in restarts if power_cycled(ctx, r[1], r[0])]
+    for r in cycled:
+        print(f"  restart near {rel(r[0])}: {label(r[1])} power-cycled (the operator's)")
     restarts = [r for r in restarts if r not in cycled]
     groups = []
     for r in restarts:
@@ -1122,7 +1125,7 @@ def bridge_slots(db):
             print(f"  slot {slot} off the bus {len(spells) - 5} more time(s)")
         flag("WARN", "bridge",
              f"slot {slot} dropped off the bus {len(spells)} time(s) mid-capture: its node lost "
-             "power, crashed or was unplugged, or the host power-cycled it",
+             "power, crashed or was unplugged, or the operator power-cycled it",
              f"SELECT id, rx_at, uptime_ms, slots_present FROM bridge_status "
              f"WHERE (slots_present >> {k}) & 1 = 0 ORDER BY id")
     for i in sorted(restart_spells):
@@ -1439,7 +1442,9 @@ def observations(db, ctx):
     total = db.one("SELECT COUNT(*) FROM observation")
     print(f"  rows {total}")
     if not total:
-        flag("WARN", "sightings", "no observations at all")
+        # With no device a capture may take cells alone, which have a table of their own.
+        if not (ctx["no_device"] and db.one("SELECT COUNT(*) FROM cell_observation")):
+            flag("WARN", "sightings", "no observations at all")
         return
     for k, n in db.q("SELECT kind, COUNT(*) FROM observation GROUP BY 1"):
         print(f"  kind {k}: {n}")
@@ -1836,19 +1841,16 @@ def listen_tally(db):
 
 
 def power_cycles(db):
-    """Each `done` answer to a power-cycle, as (rx_at, slot, reason), oldest first."""
+    """Each `done` answer to a power-cycle, as (rx_at, slot), oldest first."""
     if "power_cycle" not in db.tables:
         return []
-    return db.q("SELECT rx_at, slot, reason FROM power_cycle WHERE outcome = 'done' ORDER BY rx_at")
+    return db.q("SELECT rx_at, slot FROM power_cycle WHERE outcome = 'done' ORDER BY rx_at")
 
 
-def cycle_reason(ctx, slot, at):
-    """Who asked for the power-cycle `slot`'s restart at `at` came from, or None for a restart no
-    cycle explains."""
-    for rx, s, reason in ctx.get("power_cycles", []):
-        if s == slot and 0 <= at - rx <= CYCLE_RESTART_MS:
-            return reason
-    return None
+def power_cycled(ctx, slot, at):
+    """Whether a power-cycle explains `slot`'s restart at `at`."""
+    return any(s == slot and 0 <= at - rx <= CYCLE_RESTART_MS
+               for rx, s in ctx.get("power_cycles", []))
 
 
 def tiers_text(tiers):
@@ -1858,56 +1860,153 @@ def tiers_text(tiers):
     return f"{' and '.join(names)} tier" if names else "no tier recorded"
 
 
-def deaf(db, ctx):
-    """What the run judged deaf as it ran, and each power-cycle it or the operator asked for."""
-    section("deaf pairs and power-cycles")
-    recover = db.one("SELECT v FROM kv WHERE k = 'capture.recover_deaf'")
-    print(f"  recover deaf nodes: {recover if recover is not None else 'not recorded'}")
-    pairs = db.q("SELECT rx_at, slot, channel, dwells, frames, weakest_rssi, action, tier "
-                 "FROM deaf_pair ORDER BY rx_at")
-    cycles = db.q("SELECT rx_at, slot, outcome, reason FROM power_cycle ORDER BY rx_at")
-    if not pairs and not cycles:
-        print("  none judged deaf and none power-cycled")
+def last_weak_frame(db, ctx, pair):
+    """The latest `listen` row before the `deaf_pair` row `pair` that shows its node hearing a weak
+    frame on its channel in the same life, as (rx_at, weakest), or None. One means the node heard
+    well there first and went deaf mid-run: no window the run judged deaf holds a weak frame. The
+    life began at the slot's last restart, power-cycle or calibration."""
+    if "listen" not in db.tables:
+        return None
+    rx, slot, channel = pair[:3]
+    began = [r[0] for r in ctx.get("restarts", []) if r[1] == slot]
+    began += [at for at, s in ctx.get("power_cycles", []) if s == slot]
+    began += [r[0] for r in db.q("SELECT rx_at FROM calibration WHERE slot = ? AND "
+                                 "outcome = 'calibrated'", (slot,))]
+    # A row sent with a restart's first heartbeat counts the new boot's dwells.
+    start = max((at for at in began if at < rx), default=0)
+    rows = db.q("SELECT rx_at, weakest_rssi FROM listen WHERE slot = ? AND channel = ? AND "
+                "rx_at >= ? AND rx_at < ? AND weakest_rssi < ? ORDER BY rx_at DESC LIMIT 1",
+                (slot, channel, start, rx, JUDGED_DEAF_DBM[band(channel)]))
+    return rows[0] if rows else None
+
+
+# The `calibration.outcome`s that are the run's word that no answer came, never a node's.
+UNANSWERED = ("undelivered", "no_answer", "link_lost", "restarted")
+
+
+def split_calibrations(ctx, pairs, answers):
+    """`answers`, the `calibration` rows, as (the run's, the device's own). The device asks every
+    node to calibrate after its boot, and the run asks one it judged deaf. A node's answer is the
+    run's when a `deaf_pair` row of its slot with action `calibrate` came before it, no answer to
+    that request came between, and the node did not restart between. One that came after the run
+    gave up on it, in the same life, is the run's still."""
+    events = [(r[0], 0, r[1], None) for r in ctx.get("restarts", [])]
+    events += [(at, 0, slot, None) for at, slot in ctx.get("power_cycles", [])]
+    events += [(p[0], 1, p[1], None) for p in pairs if p[6] == "calibrate"]
+    events += [(a[0], 2, a[1], a) for a in answers]
+    awaited = set()  # The slots whose next answer is the run's.
+    asked, booted = [], []
+    for _, kind, slot, answer in sorted(events, key=lambda e: e[:2]):
+        if kind == 0:
+            awaited.discard(slot)
+        elif kind == 1:
+            awaited.add(slot)
+        elif answer[2] in UNANSWERED:
+            asked.append(answer)
+        elif slot in awaited:
+            awaited.discard(slot)
+            asked.append(answer)
+        else:
+            booted.append(answer)
+    return asked, booted
+
+
+def boot_calibrations(booted):
+    """One line for the calibrations the device asked for after a boot, and one for each that came
+    to nothing. A node asked again until it calibrated is no fault."""
+    if not booted:
         return
-    for rx, slot, channel, dwells, frames, weakest, action, tier in pairs:
-        if not wanted(ctx, slot):
+    counts = Counter(outcome for _, _, outcome, _ in booted)
+    slots = len({slot for _, slot, _, _ in booted})
+    print(f"  after a boot, by the device: {', '.join(f'{n} {o}' for o, n in counts.most_common())} "
+          f"on {slots} node(s)")
+    failed = {}
+    for rx, slot, outcome, took in booted:
+        if outcome == "calibrated":
+            failed.pop(slot, None)
             continue
+        failed[slot] = (rx, outcome)
+        took = "" if took is None else f" in {took} ms"
+        print(f"  {rel(rx)}  {named(slot)} calibration after a boot {outcome}{took}")
+    for slot, (rx, outcome) in sorted(failed.items()):
+        flag("WARN", "floor",
+             f"{named(slot)} did not calibrate after its boot, last tried at {rel(rx)}: {outcome}; "
+             "it may be deaf to weak frames",
+             f"SELECT * FROM calibration WHERE slot='{slot}'")
+
+
+def deaf(db, ctx):
+    """What the run judged deaf as it ran, what came of each calibration it asked for and of those
+    the device asks for after a boot, and each power-cycle the operator asked for."""
+    section("deaf pairs, calibrations and power-cycles")
+    recover = db.one("SELECT v FROM kv WHERE k = 'capture.recover_deaf'")
+    print(f"  recalibrate deaf nodes: {recover if recover is not None else 'not recorded'}")
+    pairs = [p for p in db.q("SELECT rx_at, slot, channel, dwells, frames, weakest_rssi, action, "
+                             "tier FROM deaf_pair ORDER BY id") if wanted(ctx, p[1])]
+    answers = [c for c in db.q("SELECT rx_at, slot, outcome, took_ms FROM calibration ORDER BY id")
+               if wanted(ctx, c[1])]
+    cycles = [c for c in db.q("SELECT rx_at, slot, outcome FROM power_cycle ORDER BY id")
+              if wanted(ctx, c[1])]
+    answers, booted = split_calibrations(ctx, pairs, answers)
+    boot_calibrations(booted)
+    if not pairs and not answers and not cycles:
+        print("  none judged deaf, none recalibrated for it and none power-cycled")
+        return
+    for pair in pairs:
+        rx, slot, channel, dwells, frames, weakest, action, tier = pair
         weakest = "-" if weakest is None else f"{weakest} dBm"
+        weak = last_weak_frame(db, ctx, pair)
+        mid_run = "" if weak is None else (
+            f"; went deaf mid-run: it last heard a weak frame there, {weak[1]} dBm, at "
+            f"{rel(weak[0])}")
         print(f"  {rel(rx)}  {named(slot)} deaf on {channel} ({tiers_text([tier])}): weakest "
-              f"{weakest} over {dwells:,} dwells, {frames:,} frames; asked {action}")
-    for rx, slot, outcome, reason in cycles:
-        if wanted(ctx, slot):
-            print(f"  {rel(rx)}  {named(slot)} power-cycle {outcome} ({reason})")
-    asked = {(r[1], r[0]) for r in cycles if r[3] == "deaf" and r[2] == "done"}
-    for slot in sorted({s for s, _ in asked}):
-        cycled_at = min(rx for s, rx in asked if s == slot)
-        before = tiers_text(p[7] for p in pairs if p[1] == slot and p[0] <= cycled_at)
-        again = [p for p in pairs if p[1] == slot and p[0] > cycled_at]
+              f"{weakest} over {dwells:,} dwells, {frames:,} frames; asked {action}{mid_run}")
+    for rx, slot, outcome, took in answers:
+        took = "" if took is None else f" in {took} ms"
+        print(f"  {rel(rx)}  {named(slot)} calibration {outcome}{took}")
+    for rx, slot, outcome in cycles:
+        print(f"  {rel(rx)}  {named(slot)} power-cycle {outcome}")
+    # A late answer follows its request's `no_answer`, so one `calibrated` row settles the slot.
+    calibrated = {}
+    for rx, slot, outcome, _ in answers:
+        if outcome == "calibrated":
+            calibrated.setdefault(slot, rx)
+    asked = {p[1] for p in pairs if p[6] == "calibrate"}
+    for slot, at in sorted(calibrated.items()):
+        before = [p for p in pairs if p[1] == slot and p[0] <= at]
+        again = [p for p in pairs if p[1] == slot and p[0] > at]
+        was = "judged deaf on nothing"
+        if before:
+            channels = ", ".join(str(p[2]) for p in before)
+            was = f"deaf on {channels} ({tiers_text(p[7] for p in before)})"
+        query = (f"SELECT * FROM deaf_pair WHERE slot='{slot}'; "
+                 f"SELECT * FROM calibration WHERE slot='{slot}'")
         if again:
             channels = ", ".join(str(p[2]) for p in again)
             flag("WARN", "floor",
-                 f"{named(slot)} deaf on {channels} ({tiers_text(p[7] for p in again)}) again "
-                 f"after the run's power-cycle at {rel(cycled_at)} ({before})",
-                 f"SELECT * FROM deaf_pair WHERE slot='{slot}'; "
-                 f"SELECT * FROM power_cycle WHERE slot='{slot}'")
+                 f"{named(slot)} deaf on {channels} ({tiers_text(p[7] for p in again)}) after it "
+                 f"recalibrated at {rel(at)}; before, {was}", query)
         else:
             flag("INFO", "floor",
-                 f"{named(slot)} was power-cycled at {rel(cycled_at)} for a deaf channel "
-                 f"({before}) and was not judged deaf after it",
-                 f"SELECT * FROM deaf_pair WHERE slot='{slot}'")
-    failed = [c for c in cycles if c[3] == "deaf" and c[2] != "done"]
-    for rx, slot, outcome, _ in failed:
-        before = tiers_text(p[7] for p in pairs if p[1] == slot and p[0] <= rx)
+                 f"{named(slot)} recalibrated at {rel(at)}, {was}, and was not judged deaf after "
+                 "it; check it had the dwells to be judged again", query)
+    for rx, slot, outcome, _ in answers:
+        if outcome != "calibrated" and slot not in calibrated:
+            flag("WARN", "floor",
+                 f"{named(slot)} did not recalibrate for its deaf channel at {rel(rx)}: {outcome}",
+                 f"SELECT * FROM calibration WHERE slot='{slot}'")
+    settled = {c[1] for c in answers}
+    for slot in sorted(asked - settled):
         flag("WARN", "floor",
-             f"{named(slot)} was not power-cycled for a deaf channel ({before}) at {rel(rx)}: "
-             f"{outcome}",
-             f"SELECT * FROM power_cycle WHERE slot='{slot}'")
-    kept = [p for p in pairs if p[6] == "none" and not any(s == p[1] for s, _ in asked)]
-    for rx, slot, channel, *_, tier in kept:
-        flag("WARN", "floor",
-             f"{named(slot)} judged deaf on {channel} ({tiers_text([tier])}) at {rel(rx)} and "
-             "left deaf",
-             f"SELECT * FROM deaf_pair WHERE slot='{slot}' AND channel={channel}")
+             f"{named(slot)} was to be asked to recalibrate and no answer or failure is recorded: "
+             "the capture ended, or the node restarted, first",
+             f"SELECT * FROM deaf_pair WHERE slot='{slot}'")
+    for rx, slot, channel, *_, tier in (p for p in pairs if p[6] == "none"):
+        if slot not in calibrated:
+            flag("WARN", "floor",
+                 f"{named(slot)} judged deaf on {channel} ({tiers_text([tier])}) at {rel(rx)} and "
+                 "left deaf",
+                 f"SELECT * FROM deaf_pair WHERE slot='{slot}' AND channel={channel}")
 
 
 def listen_lives(db, ctx):
@@ -2063,7 +2162,8 @@ def uploads(db, ctx):
 
 
 # Mirrors bus::UpType in crates/wartui-proto/src/bus/msg.rs.
-UP_TYPES = {1: "heartbeat", 2: "sightings", 3: "update status"}
+UP_TYPES = {1: "heartbeat", 2: "sightings", 3: "update status", 4: "panic", 5: "listen",
+            6: "recalibrated"}
 
 
 def raw_frames(db, ctx):
@@ -2245,10 +2345,11 @@ class Capture:
     def __init__(self, path, name):
         self.path, self.name = path, name
         db = Db(path)
-        cols = ("started_at", "ended_at", "bridge_mac", "node_board")
+        cols = ("started_at", "ended_at", "bridge_mac", "node_board", "link")
         row = dict(zip(cols, db.q(f"SELECT {', '.join(cols)} FROM capture")[0]))
         self.start, self.end = row["started_at"], row["ended_at"]
         self.bridge, self.board = row["bridge_mac"], row["node_board"]
+        self.no_device = row["link"] == "none"
         kv = dict(db.q("SELECT k, v FROM kv"))
         self.commit = kv.get("capture.host_commit", "?")
         # Each dealing setting's values over the drive, in order. `none` is a bridge that has
@@ -2424,7 +2525,8 @@ def compare_header(a, b):
         deal = "  ".join(f"{title} {c.setting(key)}" for key, title in DEAL_SETTINGS)
         print(f"  {c.name}  {c.path}")
         print(f"     started {utc(c.start)}  {span}  {deal}")
-        print(f"     bridge {short(c.bridge)}  board {c.board}  host {c.commit}")
+        what = "no device" if c.no_device else f"bridge {short(c.bridge)}  board {c.board}"
+        print(f"     {what}  host {c.commit}")
         for key, title in DEAL_SETTINGS:
             if len(c.history[key]) > 1:
                 flag("WARN", "compare",
@@ -2435,7 +2537,7 @@ def compare_header(a, b):
         flag("WARN", "compare", f"the pools differ ({a.setting('pool')} against "
              f"{b.setting('pool')}): the drives were not dealt the same channels",
              "SELECT k, v FROM kv WHERE k LIKE 'capture.settings%'")
-    if a.board != b.board:
+    if a.board != b.board and not (a.no_device or b.no_device):
         flag("WARN", "compare", f"the drives used different carriers ({a.board} against "
              f"{b.board}): one slot has a different label on each, so compare boards, not slots",
              "SELECT node_board FROM capture")
@@ -2794,19 +2896,23 @@ def main():
         db.one("SELECT COUNT(*) FROM bridge_status WHERE supply_lost IS NOT NULL"))
     # The power-cycles answered, read early so heartbeats() can name one as a restart's cause.
     ctx["power_cycles"] = power_cycles(db)
-    nodes(db, ctx)
-    heartbeats(db, ctx)
-    assignments(db, ctx)
-    batch_gaps(db, ctx)
-    bridge(db, ctx)
+    # With no device there is no bridge or node to survey, and none is missing.
+    device = not ctx["no_device"]
+    if device:
+        nodes(db, ctx)
+        heartbeats(db, ctx)
+        assignments(db, ctx)
+        batch_gaps(db, ctx)
+        bridge(db, ctx)
     host(db, ctx)
     observations(db, ctx)
     sources(db, ctx)
     gps(db, ctx)
     channel_yield(db, ctx)
-    floor(db, ctx)
-    deaf(db, ctx)
-    raw_frames(db, ctx)
+    if device:
+        floor(db, ctx)
+        deaf(db, ctx)
+        raw_frames(db, ctx)
     uploads(db, ctx)
     if args.log:
         log(args.log, ctx)

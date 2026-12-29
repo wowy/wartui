@@ -51,9 +51,10 @@
 //!
 //! **With no device, the model locks every device row `no device` itself.** `Form::offline` leaves
 //! the rate unlocked, and the form would step it. A step on a row the model locks or hides is
-//! ignored. The update rate row shows only while the device's
-//! receiver talks, the rule the Device tab's receiver card follows. A rate staged as the row hides
-//! steps back to the seeded rate, so an Apply never sends a row the operator cannot see.
+//! ignored. A capture with no device reads the same, though it has a view ([`device`]), and its
+//! engine takes the excluded list as any capture's does. The update rate row shows only while the
+//! device's receiver talks, the rule the Device tab's receiver card follows. A rate staged as the
+//! row hides steps back to the seeded rate, so an Apply never sends a row the operator cannot see.
 //!
 //! **While an update runs, the model locks every device row `an update is running`.** The update
 //! holds the link, so nothing would take a step or an Apply. The form keeps what it staged, since
@@ -98,7 +99,7 @@ use tokio::time::Instant;
 use wartui_app::session::Controls;
 use wartui_app::settings::form::{Form, Lock, Row};
 use wartui_app::settings::{ApiKeys, Settings, SettingsEdit, mask_key};
-use wartui_app::view::{SdShown, View};
+use wartui_app::view::{HostShown, SdShown, View};
 use wartui_core::engine::Snapshot;
 use wartui_proto::mac::Mac;
 
@@ -347,7 +348,7 @@ pub(crate) const fn group(row: Row) -> Group {
 }
 
 /// The view of the device the tab reads, or `None` with no device: before it has announced
-/// itself, and with no view yet.
+/// itself, with no view yet, and in a capture with none, whose view is the phone's own.
 pub(crate) fn device(stage: Stage, view: Option<&View>) -> Option<&View> {
     match stage {
         Stage::NoBridge | Stage::Connecting => None,
@@ -356,7 +357,7 @@ pub(crate) fn device(stage: Stage, view: Option<&View>) -> Option<&View> {
         | Stage::Scanning
         | Stage::Stopping
         | Stage::Summary
-        | Stage::Updating => view,
+        | Stage::Updating => view.filter(|view| view.link.host != HostShown::None),
     }
 }
 
@@ -979,6 +980,7 @@ mod tests {
     use wartui_core::engine::{BridgeStatus, Command, EngineConfig, FleetEngine, Now, StoreStats};
     use wartui_core::gps::{GpsCounters, GpsStatus, GpsView};
     use wartui_core::nmea::Sky;
+    use wartui_core::record::HostLink;
     use wartui_proto::bus::NodeBoard;
     use wartui_proto::fan::{FanDuty, FanStats};
     use wartui_proto::fleet::ScanMode;
@@ -1136,6 +1138,23 @@ mod tests {
 
     fn shown(model: &SettingsModel, row: Row) -> &RowCard {
         card_of(model, row).unwrap_or_else(|| panic!("{row:?} is shown"))
+    }
+
+    #[test]
+    fn settings_model_locks_bridge_rows_as_no_device_when_capture_has_none() {
+        let view = View::of(&reporting(), HostLink::None);
+        let tab = Tab::new(Form::offline(&Settings::default()));
+        for stage in [Stage::WaitingForFix, Stage::Scanning, Stage::Stopping, Stage::Summary] {
+            let model = model(&tab, stage, Some(&view), true);
+            assert_eq!((model.bridge_title, model.sd, model.can_format_sd), (None, None, false));
+            for card in &model.rows {
+                let lock = card.lock.as_ref().map(|lock| lock.text.as_str());
+                match card.group {
+                    Group::Bridge => assert_eq!(lock, Some(words::lock(Lock::NoBridge))),
+                    Group::Phone => assert_eq!(lock, None),
+                }
+            }
+        }
     }
 
     #[test]

@@ -51,12 +51,12 @@ pub const SENDING_TITLE: &str = "Uploading";
 /// The sending page's first line once a stop is asked.
 pub const STOPPING: &str = "stopping after this capture";
 /// The sending page's hint while A stops the upload. Leaving the page stops nothing, and says so.
-pub const SENDING_STOP_HINT: &str = "A stop  B back (upload continues in the background)";
+pub const SENDING_STOP_HINT: &str = "B back (upload continues in the background)  A stop";
 /// The sending page's hint while A does nothing. True once a stop is asked too: the capture being
 /// sent goes on.
 pub const SENDING_HINT: &str = "B back (upload continues in the background)";
 /// The stop confirm's hint.
-pub const STOP_HINT: &str = "A stop  B back";
+pub const STOP_HINT: &str = "B back  A stop";
 /// The ended page's hint while A does nothing.
 pub const BACK_HINT: &str = "B back";
 /// The stop confirm's title.
@@ -70,7 +70,7 @@ pub const EXIT_SENDING: &str = "An upload is still sending.";
 /// The exit confirm's second line.
 pub const EXIT_CUTS_OFF: &str = "Exiting cuts it off.";
 /// The exit confirm's hint.
-pub const EXIT_HINT: &str = "A exit  B back";
+pub const EXIT_HINT: &str = "B back  A exit";
 /// The title once every send has ended, however it ended.
 pub const SENT_TITLE: &str = "Upload finished";
 /// "Upload all new" with no capture in the loot.

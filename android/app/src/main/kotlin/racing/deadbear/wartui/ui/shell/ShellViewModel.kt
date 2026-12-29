@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import racing.deadbear.wartui.appcore.AppCore
+import racing.deadbear.wartui.appcore.inCaptureWithNoDevice
 import racing.deadbear.wartui.core.AppModel
 import racing.deadbear.wartui.core.Notice
 import racing.deadbear.wartui.core.TextLine
@@ -59,8 +60,11 @@ class ShellViewModel(
     private val notifications: NotificationPrompter,
     private val bluetooth: BluetoothPrompter,
 ) : ViewModel() {
-    /** The tab the app opens on, decided once: Device with no device up, else Scan. */
-    val startTab: Tab = if (core.models.value.link.up) Tab.Scan else Tab.Device
+    /**
+     * The tab the app opens on, decided once: Scan with a device up, or in a capture with no device,
+     * its summary included, and Device otherwise.
+     */
+    val startTab: Tab = core.models.value.let { if (it.link.up || it.inCaptureWithNoDevice()) Tab.Scan else Tab.Device }
 
     /** The id of the notice the operator dismissed, while the core still holds it. */
     private val dismissed = MutableStateFlow<ULong?>(null)

@@ -353,11 +353,11 @@ pub fn power_cycled_text(board: NodeBoard, slot: Slot, outcome: PowerOutcome) ->
     }
 }
 
-/// What the operator reads of how restarting every node one after another went.
+/// What the operator reads of how restarting every node at once went.
 #[must_use]
 pub const fn nodes_restarted_text(outcome: PowerOutcome) -> &'static str {
     match outcome {
-        PowerOutcome::Done => "every node restarted, one after another",
+        PowerOutcome::Done => "every node restarted",
         PowerOutcome::NoCarrier | PowerOutcome::NotDriven => NO_CARRIER,
         PowerOutcome::Failed => "the device's node power switch did not answer",
     }

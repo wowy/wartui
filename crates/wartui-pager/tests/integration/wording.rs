@@ -6,16 +6,17 @@
 use std::time::Duration;
 
 use crate::common::{
-    BOARDS, LONG_REASON, POISON, SIZES, every_fault, every_note, every_pair_failure,
-    every_pair_step, fleet_of, heard, longest_view, on_usb, paired, searching, view, with_sky,
-    with_sources,
+    self, BOARDS, LONG_REASON, POISON, SIZES, every_fault, every_note, every_pair_failure,
+    every_pair_step, fleet_of, heard, longest_view, no_device, on_usb, paired, searching, view,
+    with_sky, with_sources,
 };
 use wartui_app::capture::Deleted;
 use wartui_app::follow::Outcome;
 use wartui_app::ops::{NotReady, PairFailure};
+use wartui_app::session::MissingSource;
 use wartui_app::settings::form::{Lock, Row};
 use wartui_app::settings::{
-    Link, PagerKeepRadius, PagerMapRefresh, PagerSavedStreets, PagerScreen, PagerWifiMode,
+    PagerKeepRadius, PagerMapRefresh, PagerSavedStreets, PagerScreen, PagerWifiMode,
 };
 use wartui_app::territory::step::KeepOutcome;
 use wartui_app::territory::{AnswerError, FetchError};
@@ -28,7 +29,7 @@ use wartui_bridge::pipe::RadioErrorKind;
 use wartui_bridge::reasons::{self, desktop_words_in, stack_words_in};
 use wartui_bridge::{DisconnectCause, TransportError};
 use wartui_core::engine::{NO_CARRIER, StopReason, WriteFailure, power_cycled_text};
-use wartui_core::record::{SourceId, SourceKind, SourceRadio};
+use wartui_core::record::{HostLink, SourceId, SourceKind, SourceRadio};
 use wartui_core::source::SourceState;
 use wartui_core::space::{RESERVE, WARN};
 use wartui_core::territory::TerritoryError;
@@ -39,7 +40,7 @@ use wartui_pager::map::World;
 use wartui_pager::screen::{self, Item};
 use wartui_pager::territory::{Failure, Said};
 use wartui_pager::ui::{
-    Borrow, HomeItem, MapOf, MapScreen, PairPage, Screen, Seen, UiState, home_items,
+    Borrow, HomeItem, HomeLink, MapOf, MapScreen, PairPage, Screen, Seen, Tone, UiState, home_items,
 };
 use wartui_pager::wording;
 use wartui_proto::bus::{NodeBoard, Slot};
@@ -232,15 +233,16 @@ fn deaf_on(channels: &[u8]) -> ChannelSet {
 
 #[test]
 fn wording_names_node_channels_and_remedy_when_node_is_deaf() {
-    let still = Fault::StillDeaf { node: "N10".to_owned(), channels: vec![48], cycled: true };
+    let still = Fault::StillDeaf { node: "N10".to_owned(), channels: vec![48], recalibrated: true };
     assert_eq!(
         wording::fault(&still),
-        "N10 still deaf on 48 after a power-cycle: power-cycle it from its node screen"
+        "N10 still deaf on 48 after recalibrating: power-cycle it from its node screen"
     );
-    let kept = Fault::StillDeaf { node: "N12".to_owned(), channels: vec![48, 64], cycled: false };
+    let kept =
+        Fault::StillDeaf { node: "N12".to_owned(), channels: vec![48, 64], recalibrated: false };
     assert_eq!(wording::fault(&kept), "N12 deaf on 48, 64: power-cycle it from its node screen");
-    let cycled = Note::DeafCycled { node: "N10".to_owned(), channels: vec![48] };
-    assert_eq!(wording::note(&cycled), "N10 was deaf on 48; power-cycled");
+    let was = Note::DeafRecalibrated { node: "N10".to_owned(), channels: vec![48] };
+    assert_eq!(wording::note(&was), "N10 was deaf on 48; recalibrated");
 }
 
 #[test]
@@ -273,6 +275,51 @@ fn wording_gives_figures_short_of_the_reserve_when_space_runs_out() {
     {
         assert_plain(&said);
     }
+}
+
+#[test]
+fn wording_says_no_device_when_capture_has_none() {
+    let view = View::of(&fleet_of(0, NodeBoard::NoCarrier), HostLink::None);
+    for said in [wording::link(&view), wording::header_link(&view), wording::host(view.link.host)] {
+        assert_eq!(said, "no device", "nothing is waited for");
+    }
+}
+
+#[test]
+fn wording_names_the_settings_row_when_a_start_with_no_device_lacks_its_source() {
+    let fonts = Fonts::load().expect("the atlas");
+    let (wifi, bluetooth) = (wording::WIFI_ROW, wording::BLUETOOTH_ROW);
+    let cases = [
+        (wording::no_source(MissingSource::WifiOrCell), vec![wifi], vec![bluetooth]),
+        (wording::no_source(MissingSource::Bluetooth), vec![bluetooth], vec![wifi]),
+        (wording::NO_SOURCES, vec![wifi, bluetooth], vec![]),
+    ];
+    for (said, named, unnamed) in cases {
+        assert_plain_bluetooth(said);
+        assert_eq!(wording::ascii(said), said, "the atlas's characters alone");
+        let (_, todo) = said.split_once(": turn on ").expect("what to do");
+        assert!(todo.ends_with(" in Settings"), "{said}");
+        assert!(named.iter().all(|row| todo.contains(row)), "{said}");
+        assert!(!unnamed.iter().any(|row| said.contains(row)), "{said}");
+        // Whole on Home, with no page of its own.
+        let page = screen::home_notice_page(&fonts, HomeLink::None, said, Tone::Fault);
+        assert_eq!(page, None, "{said}");
+    }
+}
+
+#[test]
+fn wording_says_what_the_sources_scan_when_capture_has_no_device() {
+    let running = SourceState::Running;
+    let wifi = common::without_device(running, None);
+    let both = common::without_device(running, Some(running));
+    assert_eq!(wording::scan_shown(&no_device(&wifi)), "scan wifi");
+    assert_eq!(wording::scan_shown(&no_device(&both)), "scan wifi + bt");
+    let waiting = no_device(&common::awaiting_fix(both));
+    assert_eq!(wording::scan_shown(&waiting), "scan waits for a GPS fix");
+    assert_plain(&wording::scan_shown(&waiting));
+    // Beside a device, what it reports.
+    let fleet = view(&fleet_of(1, NodeBoard::NoCarrier));
+    assert_eq!(wording::scan_shown(&fleet), wording::scan(&fleet.fleet.scan));
 }
 
 #[test]
@@ -379,6 +426,7 @@ fn wording_never_says_jargon_when_given_any_node_status_or_planning() {
         "deaf on 48, 64"
     );
     let plannings = [
+        Planning::NoDevice,
         Planning::Shares { held: 2, of: 3 },
         Planning::NoneUsable { alive: 2 },
         Planning::WaitingForNodes,
@@ -402,6 +450,7 @@ fn wording_never_says_jargon_when_given_any_source_in_any_state() {
     let states = [
         SourceState::Off,
         SourceState::Running,
+        SourceState::SixGhzOff,
         SourceState::Waiting,
         SourceState::RadioOff,
         SourceState::Refused,
@@ -430,6 +479,7 @@ fn wording_never_says_jargon_when_given_any_source_in_any_state() {
     }
     let line = |radio, state| wording::source_line(&row(SourceKind::Pager, radio, state));
     assert_eq!(line(SourceRadio::Wifi, SourceState::Running), "Pager Wi-Fi 1,204");
+    assert_eq!(line(SourceRadio::Wifi, SourceState::SixGhzOff), "Pager Wi-Fi 1,204, 6 GHz off");
     assert_eq!(line(SourceRadio::Bluetooth, SourceState::Refused), "Pager Bluetooth not allowed");
     assert_eq!(line(SourceRadio::Cellular, SourceState::Running), "Pager cell 1,204");
     assert_eq!(line(SourceRadio::Cellular, SourceState::RadioOff), "Pager cell radio off");
@@ -450,6 +500,7 @@ fn wording_never_says_jargon_when_given_any_source_in_any_state() {
         (SourceState::Refused, "not allowed"),
         (SourceState::RadioOff, "radio off"),
         (SourceState::Absent, "no radio"),
+        (SourceState::SixGhzOff, "6 GHz off"),
     ] {
         assert_eq!(total(state, 0), (format!("Pager Wi-Fi 0 sightings, {why}"), true));
     }
@@ -887,8 +938,8 @@ fn wording_is_plain_when_licenses_are_opened_from_home() {
 }
 
 /// Each link with each of Start's scan modes, `true` adding Bluetooth.
-fn home_modes() -> impl Iterator<Item = (Link, bool)> {
-    [Link::Usb, Link::Bluetooth].into_iter().flat_map(|link| [(link, false), (link, true)])
+fn home_modes() -> impl Iterator<Item = (HomeLink, bool)> {
+    HomeLink::ALL.into_iter().flat_map(|link| [(link, false), (link, true)])
 }
 
 #[test]

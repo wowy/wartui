@@ -5,7 +5,8 @@
 //! **What reaches the device is checked again as it goes.** A power-cycle confirmed after the link
 //! dropped is refused, since the transport holds commands while it reconnects and would cut the
 //! node whenever the device came back. A settings screen whose apply finds the engine busy stays
-//! open with its edits, as the terminal's does.
+//! open with its edits, as the terminal's does. A capture with no device has no link up, so it is
+//! refused there too.
 //!
 //! **The `screen`, `territories`, `streets`, `map refresh`, `offline radius` and `saved streets`
 //! rows go in force with an apply, saved or not**, as the terminal's rows do. Every apply carries
@@ -36,13 +37,21 @@ use wartui_app::settings::form::Form;
 use wartui_app::settings::{Busy, Config, PagerRows, Settings, SettingsEdit};
 use wartui_app::view::View;
 use wartui_core::engine::{Command, Snapshot};
+use wartui_core::record::HostLink;
 
 use crate::ui::{Effect, HomeItem, MENU_SETTINGS, Screen, Tone, UiState};
 use crate::wording;
 
-/// Do what `effect` asks of the capture `controls` steer, whose latest snapshot is `snapshot`.
-/// An effect that asks nothing of the capture is the loop's, and does nothing here.
-pub fn steer(ui: &mut UiState, effect: Effect, controls: &Controls, snapshot: &Snapshot) {
+/// Do what `effect` asks of the capture `controls` steer, whose latest snapshot is `snapshot` and
+/// which runs `over` this. An effect that asks nothing of the capture is the loop's, and does
+/// nothing here.
+pub fn steer(
+    ui: &mut UiState,
+    effect: Effect,
+    controls: &Controls,
+    snapshot: &Snapshot,
+    over: HostLink,
+) {
     let now = Some(snapshot.now_ms);
     match effect {
         Effect::ShowSky(visible) => controls.show_sky(visible),
@@ -53,7 +62,7 @@ pub fn steer(ui: &mut UiState, effect: Effect, controls: &Controls, snapshot: &S
         }
         Effect::OpenSettings => {
             ui.notice = None;
-            let view = View::of(snapshot, controls.settings().link().unwrap_or_default());
+            let view = View::of(snapshot, over);
             let form = Form::open(&view, controls.settings());
             let saved = controls.settings().saved().pager;
             ui.screen = Screen::Settings {

@@ -14,8 +14,10 @@
 //! | `rebooted xN` | the node restarted under the capture |
 //! | `buffer full` | sightings a node's full pending buffer turned away |
 //! | `pending` | a share in the device's plan that the node's heartbeat does not yet carry |
-//! | `not answering` | a source on the Pager beside the nodes has said nothing for a while |
+//! | `no device` | the capture runs on the Pager's own radios alone |
+//! | `not answering` | a source on the Pager has said nothing for a while |
 //! | `not allowed` | the Pager refused a source its radio |
+//! | `6 GHz off` | a source on the Pager records, and nothing it reads hears 6 GHz |
 //!
 //! **ASCII and `°` only.** The atlas holds nothing else (`crate::fonts`), and pagerctl skips any
 //! other character silently, so `…` would vanish and `→` leave a gap. These words write `...`,
@@ -37,9 +39,10 @@ use std::path::Path;
 
 use wartui_app::capture::{CaptureRow, Deleted};
 use wartui_app::ops::NotReady;
+use wartui_app::session::MissingSource;
 use wartui_app::settings::form::{Form, Lock, Row};
 use wartui_app::settings::{
-    Link, PagerKeepRadius, PagerMapRefresh, PagerSavedStreets, PagerScreen, PagerWifiMode,
+    PagerKeepRadius, PagerMapRefresh, PagerSavedStreets, PagerScreen, PagerWifiMode,
 };
 use wartui_app::view::{
     Augmentation, Fault, FirmwareShown, FixShown, HostShown, NodeStatus, Note, Planning, RateShown,
@@ -59,7 +62,7 @@ use wartui_proto::link::{End, HOST_SILENCE_SECS, Standing};
 use wartui_proto::plan::{SCAN_CHANNELS, index_of};
 use wartui_proto::reset::ResetCause;
 
-use crate::ui::HomeItem;
+use crate::ui::{HomeItem, HomeLink};
 
 pub mod bluetooth;
 pub mod upload;
@@ -195,7 +198,8 @@ pub fn die_temp(celsius: Option<i16>) -> String {
     celsius.map_or_else(|| NONE.to_owned(), |c| format!("{c} °C"))
 }
 
-/// The host link, `usb` or `bluetooth`, and what the device says of it while the link is up.
+/// The host link, `usb` or `bluetooth`, and what the device says of it while the link is up, or
+/// `no device`.
 #[must_use]
 pub fn host(host: HostShown) -> String {
     match host {
@@ -203,14 +207,18 @@ pub fn host(host: HostShown) -> String {
         HostShown::Usb { bluetooth_waits: false } => "usb".to_owned(),
         HostShown::Bluetooth { mtu: None } => "bluetooth".to_owned(),
         HostShown::Bluetooth { mtu: Some(mtu) } => format!("bluetooth, MTU {mtu}"),
+        HostShown::None => "no device".to_owned(),
     }
 }
 
 /// The link, the device's last two octets and whether it is up: `usb 96:C4`, `usb 96:C4 down`,
-/// or `usb, waiting for device`.
+/// or `usb, waiting for device`. `no device` when the capture has none to wait for.
 #[must_use]
 pub fn link(view: &View) -> String {
     let host = host(view.link.host);
+    if view.link.host == HostShown::None {
+        return host;
+    }
     match &view.bridge {
         Some(bridge) if view.link.up => format!("{host} {}", bridge.mac_tail),
         Some(bridge) => format!("{host} {} down", bridge.mac_tail),
@@ -225,6 +233,7 @@ pub fn header_link(view: &View) -> String {
     let host = match view.link.host {
         HostShown::Bluetooth { .. } => "bluetooth".to_owned(),
         usb @ HostShown::Usb { .. } => host(usb),
+        none @ HostShown::None => return host(none),
     };
     match &view.bridge {
         Some(_) if view.link.up => host,
@@ -261,10 +270,23 @@ pub fn scan(scan: &ScanShown) -> String {
     }
 }
 
+/// What the capture scans: what the device's planner says ([`scan`]), or with no device what it was
+/// started with, `scan wifi` or `scan wifi + bt`, once the wait for a fix is over.
+#[must_use]
+pub fn scan_shown(view: &View) -> String {
+    match view.link.host {
+        HostShown::None if view.awaiting_fix => "scan waits for a GPS fix".to_owned(),
+        HostShown::None if view.scans_bluetooth => "scan wifi + bt".to_owned(),
+        HostShown::None => "scan wifi".to_owned(),
+        HostShown::Usb { .. } | HostShown::Bluetooth { .. } => scan(&view.fleet.scan),
+    }
+}
+
 /// How many nodes hold a share, or why none does.
 #[must_use]
 pub fn planning(planning: Planning) -> String {
     match planning {
+        Planning::NoDevice => "no nodes".to_owned(),
         Planning::Shares { held, of } => format!("{held} of {of}"),
         Planning::NoneUsable { alive } => format!("{alive} alive, none usable"),
         Planning::WaitingForNodes => "waiting for nodes".to_owned(),
@@ -300,14 +322,20 @@ const SOURCE_RADIO_OFF: &str = "radio off";
 const SOURCE_REFUSED: &str = "not allowed";
 /// A source on a host with no such radio.
 const SOURCE_NO_RADIO: &str = "no radio";
+/// A source that records, and hears no 6 GHz.
+const SOURCE_SIX_GHZ_OFF: &str = "6 GHz off";
 
-/// A source beside the nodes: its name, then its sightings while it runs, else why it has none:
-/// `Pager Wi-Fi 1,204`, `Pager Bluetooth not allowed`.
+/// A source on the Pager: its name, then its sightings while it runs, else why it has none:
+/// `Pager Wi-Fi 1,204`, `Pager Bluetooth not allowed`. One with its 6 GHz off says both:
+/// `Pager Wi-Fi 1,204, 6 GHz off`.
 #[must_use]
 pub fn source_line(source: &SourceRow) -> String {
     let name = source_name(source.kind, source.radio);
     let state = match source.state {
         SourceState::Running => thousands(source.recorded),
+        SourceState::SixGhzOff => {
+            format!("{}, {SOURCE_SIX_GHZ_OFF}", thousands(source.recorded))
+        }
         SourceState::Waiting => "waiting".to_owned(),
         SourceState::Silent => "not answering".to_owned(),
         SourceState::RadioOff => SOURCE_RADIO_OFF.to_owned(),
@@ -319,8 +347,8 @@ pub fn source_line(source: &SourceRow) -> String {
 }
 
 /// What a source beside the nodes recorded in a capture that has stopped, and whether the capture
-/// ended with it kept from scanning, which the line then says: `Pager Wi-Fi 1,204 sightings`,
-/// `Pager Wi-Fi 0 sightings, not allowed`.
+/// ended with it kept from scanning, or with its 6 GHz off, which the line then says:
+/// `Pager Wi-Fi 1,204 sightings`, `Pager Wi-Fi 0 sightings, not allowed`.
 #[must_use]
 pub fn source_total(source: &SourceRow) -> (String, bool) {
     let plural = if source.recorded == 1 { "" } else { "s" };
@@ -330,6 +358,7 @@ pub fn source_total(source: &SourceRow) -> (String, bool) {
         SourceState::RadioOff => SOURCE_RADIO_OFF,
         SourceState::Refused => SOURCE_REFUSED,
         SourceState::Absent => SOURCE_NO_RADIO,
+        SourceState::SixGhzOff => SOURCE_SIX_GHZ_OFF,
         SourceState::Running | SourceState::Waiting | SourceState::Silent | SourceState::Off => {
             return (count, false);
         }
@@ -512,11 +541,11 @@ pub fn fault(fault: &Fault) -> String {
             let times = if *times > 1 { format!(" (x{times})") } else { String::new() };
             format!("{node} restarted: {cause}{times}")
         }
-        Fault::StillDeaf { node, channels, cycled: true } => format!(
-            "{node} still deaf on {} after a power-cycle: power-cycle it from its node screen",
+        Fault::StillDeaf { node, channels, recalibrated: true } => format!(
+            "{node} still deaf on {} after recalibrating: power-cycle it from its node screen",
             listed_channels(channels)
         ),
-        Fault::StillDeaf { node, channels, cycled: false } => format!(
+        Fault::StillDeaf { node, channels, recalibrated: false } => format!(
             "{node} deaf on {}: power-cycle it from its node screen",
             listed_channels(channels)
         ),
@@ -583,8 +612,8 @@ pub fn note(note: &Note) -> String {
         Note::BridgeMinorApart { bridge, host, older: End::Host } => {
             format!("update wartui-pager: device {bridge} is newer than wartui {host}")
         }
-        Note::DeafCycled { node, channels } => {
-            format!("{node} was deaf on {}; power-cycled", listed_channels(channels))
+        Note::DeafRecalibrated { node, channels } => {
+            format!("{node} was deaf on {}; recalibrated", listed_channels(channels))
         }
     };
     ascii(&text)
@@ -613,6 +642,25 @@ pub fn no_space(free: u64) -> String {
     format!("not enough space: {} free, a capture needs {} to start", space(free), space(RESERVE))
 }
 
+/// Why a capture with no device does not start: it has nothing to hear `missing` with. Names the
+/// Settings row to turn on, as the row is labeled.
+#[must_use]
+pub const fn no_source(missing: MissingSource) -> &'static str {
+    match missing {
+        MissingSource::WifiOrCell => {
+            "no device, and the Pager's own Wi-Fi scan is off: turn on Pager Wi-Fi in Settings"
+        }
+        MissingSource::Bluetooth => {
+            "no device, and the Pager's own Bluetooth scan is off: turn on Pager Bluetooth in \
+             Settings"
+        }
+    }
+}
+
+/// [`no_source`] when a WiFi + BT start lacks both.
+pub const NO_SOURCES: &str = "no device, and the Pager's own scans are off: turn on Pager Wi-Fi \
+    and Pager Bluetooth in Settings";
+
 /// The notice when the engine takes no command: its queue is full, or it has stopped.
 pub const ENGINE_BUSY: &str = "the engine is not accepting commands";
 
@@ -628,13 +676,13 @@ pub const DEVICE_SETTINGS_ELSEWHERE: &str =
 pub const LICENSES_ROW: &str = "Open-source licenses";
 
 /// Settings' hint with the cursor on the licenses row, which changes nothing.
-pub const LICENSES_ROW_HINT: &str = "up/down row  A open  B cancel";
+pub const LICENSES_ROW_HINT: &str = "B cancel  A open  up/down row";
 
 /// The licenses page's title.
 pub const LICENSES_TITLE: &str = "Open-source licenses";
 
 /// The licenses page's hint.
-pub const LICENSES_HINT: &str = "up/down line  left/right page  A or B back";
+pub const LICENSES_HINT: &str = "B or A back  up/down line  left/right page";
 
 /// The licenses page's line when the payload's licenses file cannot be read. Why goes to the log.
 pub const LICENSES_UNREAD: &str =
@@ -663,10 +711,11 @@ pub fn settings_notice(saved: bool, esp_opened: bool) -> String {
 /// A Home item, the link one showing `link` and Start the scan mode, `bluetooth` adding Bluetooth
 /// to WiFi.
 #[must_use]
-pub const fn home_item(item: HomeItem, link: Link, bluetooth: bool) -> &'static str {
+pub const fn home_item(item: HomeItem, link: HomeLink, bluetooth: bool) -> &'static str {
     match (item, link) {
-        (HomeItem::Link, Link::Usb) => "Link  < USB >",
-        (HomeItem::Link, Link::Bluetooth) => "Link  < Bluetooth >",
+        (HomeItem::Link, HomeLink::Usb) => "Link  < USB >",
+        (HomeItem::Link, HomeLink::Bluetooth) => "Link  < Bluetooth >",
+        (HomeItem::Link, HomeLink::None) => "Link  < None >",
         (HomeItem::Pair, _) => "Pair device",
         (HomeItem::Start, _) if bluetooth => "Start  < WiFi + BT >",
         (HomeItem::Start, _) => "Start  < WiFi >",
@@ -680,11 +729,11 @@ pub const fn home_item(item: HomeItem, link: Link, bluetooth: bool) -> &'static 
 /// Home's title, and that of its notice's own page.
 pub const HOME_TITLE: &str = "wartui";
 /// Home's hint.
-pub const HOME_HINT: &str = "up/down move  A pick";
+pub const HOME_HINT: &str = "A pick  up/down move";
 /// Home's hint on the link's row.
-pub const HOME_LINK_HINT: &str = "up/down move  left/right or A change";
+pub const HOME_LINK_HINT: &str = "A or left/right change  up/down move";
 /// Home's hint on Start's row.
-pub const HOME_START_HINT: &str = "up/down move  left/right mode  A start";
+pub const HOME_START_HINT: &str = "A start  up/down move  left/right mode";
 
 /// The Connecting screen's line over USB while no device has answered.
 pub const CONNECTING: &str = "looking for the device on USB...";
@@ -858,7 +907,7 @@ pub const fn wifi_mode(mode: PagerWifiMode) -> &'static str {
     match mode {
         PagerWifiMode::Off => "off",
         PagerWifiMode::AllChannels => "all channels",
-        PagerWifiMode::SixGhzOnly => "6 GHz only",
+        PagerWifiMode::PreferSixGhz => "prefer 6 GHz",
     }
 }
 
@@ -925,7 +974,7 @@ pub const fn lock(lock: Lock) -> &'static str {
 pub const SUMMARY_TITLE: &str = "Capture stopped";
 
 /// The Summary screen's hint.
-pub const SUMMARY_HINT: &str = "A upload  B home";
+pub const SUMMARY_HINT: &str = "B home  A upload";
 
 /// The Summary screen's line for a port still held after the stop.
 #[must_use]
@@ -948,9 +997,9 @@ pub const DELETE_UPLOADING: &str = "an upload is running: nothing deleted";
 /// The body of both confirms that delete every export.
 pub const ALL_EXPORTS_WARNING: &str = "This deletes ALL previous exports, even those whose DB is already gone. This cannot be undone.";
 /// A delete confirm's hint.
-pub const DELETE_HINT: &str = "A delete  B cancel";
+pub const DELETE_HINT: &str = "B cancel  A delete";
 /// The hint of a delete confirm that asks whether a capture's export goes too.
-pub const DELETE_CHOICE_HINT: &str = "up/down move  A delete  B cancel";
+pub const DELETE_CHOICE_HINT: &str = "B cancel  A delete  up/down move";
 /// A single capture's delete confirm's title.
 pub const DELETE_ONE_TITLE: &str = "Delete this capture?";
 /// Its items when the capture has an export, in order.
@@ -1044,13 +1093,13 @@ pub const MAP_ATTRIBUTION: &str = "© OpenStreetMap";
 /// The Save for offline page's title.
 pub const KEEP_TITLE: &str = "Save for offline";
 /// The Keep page's hint with something to keep. Right opens Saved areas.
-pub const KEEP_HINT: &str = "A save  > areas  B back";
+pub const KEEP_HINT: &str = "B back  A save  > areas";
 /// The Keep page's hint once a keep ended kept or at the byte cap: A goes back, as B does.
-pub const KEEP_OK_HINT: &str = "A ok  > areas  B back";
+pub const KEEP_OK_HINT: &str = "B back  A ok  > areas";
 /// The Keep page's hint while a keep runs.
-pub const KEEP_CANCEL_HINT: &str = "A cancel  > areas  B back";
+pub const KEEP_CANCEL_HINT: &str = "B back  A cancel  > areas";
 /// The Keep page's hint with nothing to keep: the streets and territories off, no key, or no room.
-pub const KEEP_NOTHING_HINT: &str = "> areas  B back";
+pub const KEEP_NOTHING_HINT: &str = "B back  > areas";
 /// The Map's bottom line once a held A found no center to keep around.
 pub const KEEP_NO_POSITION: &str = "no position, so nothing to save";
 /// The Keep page's line on what is kept, with nothing kept.
@@ -1065,7 +1114,7 @@ pub const AREAS_NONE: &str = "no areas saved";
 /// The Saved areas page until the loop has read the areas.
 pub const AREAS_READING: &str = "reading the areas...";
 /// The Saved areas page's hint with areas to remove.
-pub const AREAS_HINT: &str = "up/down move  A remove  B back";
+pub const AREAS_HINT: &str = "B back  A remove  up/down move";
 /// The Saved areas page's hint while a keep runs, with none kept, or before the areas are read:
 /// nothing to remove.
 pub const AREAS_BACK_HINT: &str = "B back";
@@ -1074,7 +1123,7 @@ pub const AREAS_KEEP_RUNS: &str = "an area can be removed once the download ends
 /// The Saved areas page's confirm's title.
 pub const AREA_REMOVE_TITLE: &str = "Remove this area?";
 /// The Saved areas page's confirm's hint.
-pub const AREA_REMOVE_HINT: &str = "A remove  B back";
+pub const AREA_REMOVE_HINT: &str = "B back  A remove";
 /// The Saved areas page's line when a removal failed. The loop logs the error's kind.
 pub const AREA_NOT_REMOVED: &str = "area not removed; try again";
 /// The Saved areas page's line when a removal's thread ended before it reported.

@@ -9,16 +9,16 @@
 //! | Screen | A | B |
 //! |---|---|---|
 //! | Home | the item under the cursor | nothing: Exit is an item |
-//! | Home "Link" | the other link, as left and right do, saved at once | nothing |
+//! | Home "Link" | the next of USB, Bluetooth and None, as right does; left goes back; saved as the cursor moves off | nothing |
 //! | Home "Pair device" | get the adapter ready, then pair | nothing |
-//! | Home "Start" | start, in the scan mode it shows; left and right change the mode | nothing |
+//! | Home "Start" | start, in the scan mode it shows; left and right change the mode; with Link on None and a source it needs off, Home says which | nothing |
 //! | Home "Map" | get the Pager ready, then the map of the position, from a GPS receiver on the USB-A port | nothing |
 //! | Home "Captures" | open the captures, the cursor on the first row | nothing |
 //! | Home "Settings" | open the Pager's own settings, with no capture | nothing |
 //! | Home "Exit" | exit; with an upload sending, ask first | nothing |
 //! | Exit confirm | exit, cutting the upload off | Home, on Exit, the upload going on |
 //! | Home's notice, on a page of its own | Home, on the same item, the notice read | as A |
-//! | Readying the Bluetooth adapter, or the Pager for a USB capture or the Map | nothing | Home, with what was taken given back |
+//! | Readying the Bluetooth adapter, or the Pager for a USB capture, one with no device or the Map | nothing | Home, with what was taken given back |
 //! | Pairing | nothing | Home, the pairing given up and the adapter given back |
 //! | Pairing, ended | Home, the adapter given back | Home, the adapter given back |
 //! | Pairing, ended with the pairing perhaps forgotten by the device | forget it here too and pair again | Home, the adapter given back |
@@ -101,6 +101,17 @@
 //! The cursor is the item itself, so a row that appears above it moves nothing. It starts on Start,
 //! below the link, so one A starts a capture.
 //!
+//! **A capture with no device is Home's pick, [`HomeLink::None`]**, a type of the Pager's own:
+//! `wartui_app::settings::Link` is `[device] link`, which `wartui run` reads too, and it needs a
+//! device. Nothing connects for one, and a start can be refused before anything is borrowed. So A
+//! on Start leaves Home up for the loop, which says what is missing or goes on to Readying, and
+//! Connecting never shows.
+//!
+//! **A link is saved as the cursor leaves its row** ([`Effect::SaveLink`]), never on a step. The way
+//! to None can pass Bluetooth, and None leaves `[device] link` as it was, so a save on each step
+//! would leave `wartui run` a link nobody picked. Down is the one way off the row: a notice's page
+//! comes back to it.
+//!
 //! **Start's scan mode is the app's alone** ([`UiState::scan_bluetooth`]). Left and right change
 //! it; A starts and never changes it, so one A from a fresh Home starts a WiFi capture. The device
 //! keeps no scan mode and `wartui.toml` holds none, so the mode holds while the app runs and each
@@ -120,12 +131,12 @@
 //!
 //! **A notice too long for Home's lines opens as a page of its own** ([`Screen::HomeNotice`]), so
 //! its remedy is read rather than cut with `...`. Home holds 7 items over Bluetooth, which leave a
-//! notice two lines, and 6 over USB, which leave it three. Whether it fits depends on the font's
-//! widths, which this module has none of, so the loop asks before every frame it draws:
-//! [`UiState::page_notice`] takes the page
-//! `crate::screen::home_notice_page` lays out, or none when Home's lines hold the notice. The page
-//! takes the notice, so A or B returns to a Home with none, on the item it was on. Up and down
-//! scroll it a line at a time, as an upload's page does.
+//! notice two lines, and 6 over USB or with no device, which leave it three. Whether it fits
+//! depends on the font's widths, which this module has none of, so the loop asks before every frame
+//! it draws: [`UiState::page_notice`] takes the page `crate::screen::home_notice_page` lays out, or
+//! none when Home's lines hold the notice. The page takes the notice, so A or B returns to a Home
+//! with none, on the item it was on. Up and down scroll it a line at a time, as an upload's page
+//! does.
 //!
 //! **Home's Settings opens only the Pager's own rows** ([`settings_rows`]), since every other row
 //! needs a connected device, then a last row, "Open-source licenses", which a capture's Settings
@@ -219,12 +230,13 @@ use wartui_app::follow::{Outcome, Report};
 use wartui_app::ops::{PairFailure, PairStep, Paired};
 use wartui_app::settings::form::{Form, Row};
 use wartui_app::settings::{
-    Link, PagerKeepRadius, PagerMapRefresh, PagerSavedStreets, PagerScreen, PagerWifiMode,
+    Config, Link, PagerKeepRadius, PagerMapRefresh, PagerSavedStreets, PagerScreen, PagerWifiMode,
 };
 use wartui_app::view::{PowerCycle, RateShown, View, receiver_rate};
 use wartui_bridge::ble::Advertiser;
 use wartui_core::engine::{NO_CARRIER, Snapshot, power_cycled_text};
 use wartui_core::gps::{Gps, GpsStatus};
+use wartui_core::record::HostLink;
 use wartui_core::store::UploadSite;
 use wartui_core::trail::TrailPoint;
 use wartui_proto::bus::Slot;
@@ -239,8 +251,68 @@ use crate::wording;
 pub enum Borrow {
     /// Its Bluetooth adapter, for a pairing or a Bluetooth capture.
     Bluetooth,
-    /// Its settings alone, `pineapd`'s, for a USB capture, or whatever an earlier run left.
+    /// Its settings alone, `pineapd`'s, for a USB capture or one with no device, or whatever an
+    /// earlier run left.
     Settings,
+}
+
+/// What Home's Link shows: how the next capture reaches a device, or that it has none.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum HomeLink {
+    /// A device on the USB-A port.
+    #[default]
+    Usb,
+    /// A device over the Pager's Bluetooth.
+    Bluetooth,
+    /// No device: the Pager's own radios alone (`docs/sources.md` § "A capture with no device").
+    None,
+}
+
+impl HomeLink {
+    /// Every value, in the order Home steps through them.
+    pub const ALL: [Self; 3] = [Self::Usb, Self::Bluetooth, Self::None];
+
+    /// The one `saved` holds: none with `[pager] device` off, else `[device] link`.
+    #[must_use]
+    pub fn saved(saved: &Config) -> Self {
+        if saved.pager.device() { saved.bridge.link.unwrap_or_default().into() } else { Self::None }
+    }
+
+    /// The link to a device, or `None` with no device.
+    #[must_use]
+    pub const fn link(self) -> Option<Link> {
+        match self {
+            Self::Usb => Some(Link::Usb),
+            Self::Bluetooth => Some(Link::Bluetooth),
+            Self::None => None,
+        }
+    }
+
+    /// The value before or, with `next`, after this one, wrapping past either end.
+    fn step(self, next: bool) -> Self {
+        let len = Self::ALL.len();
+        let index = Self::ALL.iter().position(|&link| link == self).unwrap_or(0);
+        Self::ALL[if next { index + 1 } else { index + len - 1 } % len]
+    }
+}
+
+impl From<Link> for HomeLink {
+    fn from(link: Link) -> Self {
+        match link {
+            Link::Usb => Self::Usb,
+            Link::Bluetooth => Self::Bluetooth,
+        }
+    }
+}
+
+impl From<HomeLink> for HostLink {
+    fn from(link: HomeLink) -> Self {
+        match link {
+            HomeLink::Usb => Self::Usb,
+            HomeLink::Bluetooth => Self::Bluetooth,
+            HomeLink::None => Self::None,
+        }
+    }
 }
 
 /// The screen that is up.
@@ -692,13 +764,13 @@ pub enum Effect {
     None,
     /// The screen changed: draw it.
     Redraw,
-    /// Save the link, which is the one shown already.
-    SaveLink(Link),
+    /// Save the link, which is the one shown already: the cursor left its row after a step.
+    SaveLink(HomeLink),
     /// Pair with the device that is near.
     Pair,
     /// Forget this Pager's pairing with this device, then pair with it and no other.
     PairAgain(Advertiser),
-    /// Start a capture: wait for the device, or start the simulator.
+    /// Start a capture: wait for the device, or run on the Pager's radios, or start the simulator.
     StartCapture {
         /// Scan Bluetooth beside Wi-Fi.
         bluetooth: bool,
@@ -777,7 +849,7 @@ pub enum Effect {
 /// An item on Home.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HomeItem {
-    /// The link to the device, changed in place.
+    /// The link to the device, or none, changed in place.
     Link,
     /// Pair with the device.
     Pair,
@@ -795,11 +867,11 @@ pub enum HomeItem {
 
 /// Home's items over `link`, in order. Only a Bluetooth link is paired.
 #[must_use]
-pub const fn home_items(link: Link) -> &'static [HomeItem] {
+pub const fn home_items(link: HomeLink) -> &'static [HomeItem] {
     use HomeItem::{Captures, Exit, Link as LinkRow, Map, Pair, Settings, Start};
     match link {
-        Link::Usb => &[LinkRow, Start, Map, Captures, Settings, Exit],
-        Link::Bluetooth => &[LinkRow, Pair, Start, Map, Captures, Settings, Exit],
+        HomeLink::Usb | HomeLink::None => &[LinkRow, Start, Map, Captures, Settings, Exit],
+        HomeLink::Bluetooth => &[LinkRow, Pair, Start, Map, Captures, Settings, Exit],
     }
 }
 
@@ -998,8 +1070,10 @@ pub enum Tone {
 pub struct UiState {
     /// The screen that is up.
     pub screen: Screen,
-    /// The link Home shows, which the next capture runs over.
-    pub link: Link,
+    /// The link Home shows, which the next capture runs over, or none.
+    pub link: HomeLink,
+    /// The link was stepped since the cursor came to its row, so leaving the row saves it.
+    link_stepped: bool,
     /// The scan mode Home's Start shows: `true` scans Bluetooth beside Wi-Fi. Held while the app
     /// runs and never saved.
     pub scan_bluetooth: bool,
@@ -1075,7 +1149,8 @@ impl UiState {
         };
         Self {
             screen,
-            link: Link::Usb,
+            link: HomeLink::Usb,
+            link_stepped: false,
             scan_bluetooth: false,
             selected,
             notice: None,
@@ -1189,7 +1264,7 @@ impl UiState {
     pub fn page_notice(
         &mut self,
         now_ms: Option<i64>,
-        page: impl FnOnce(Link, &str, Tone) -> Option<Page>,
+        page: impl FnOnce(HomeLink, &str, Tone) -> Option<Page>,
     ) {
         let Screen::Home { cursor } = self.screen else { return };
         let Some((text, tone)) = self.notice_in(now_ms) else { return };
@@ -2203,7 +2278,7 @@ impl UiState {
             Buttons::UP => at.saturating_sub(1),
             Buttons::DOWN => at + 1,
             Buttons::LEFT | Buttons::RIGHT if cursor == HomeItem::Link => {
-                return self.change_link();
+                return self.change_link(button == Buttons::RIGHT);
             }
             Buttons::LEFT | Buttons::RIGHT if cursor == HomeItem::Start => {
                 // The screen stays as it is, so `go` would see no change.
@@ -2213,16 +2288,27 @@ impl UiState {
             Buttons::A => return self.pick_home(cursor),
             _ => return Effect::None,
         };
-        self.go(Screen::Home { cursor: items.get(moved).copied().unwrap_or(cursor) })
+        let effect = self.go(Screen::Home { cursor: items.get(moved).copied().unwrap_or(cursor) });
+        // Only the link's row steps it, so a move with one stepped leaves that row.
+        if effect == Effect::Redraw && std::mem::take(&mut self.link_stepped) {
+            return Effect::SaveLink(self.link);
+        }
+        effect
     }
 
     /// A on Home's `item`.
     fn pick_home(&mut self, item: HomeItem) -> Effect {
         let (screen, effect) = match item {
-            HomeItem::Link => return self.change_link(),
+            HomeItem::Link => return self.change_link(true),
             HomeItem::Pair => (Screen::Readying(Borrow::Bluetooth), Effect::Pair),
             HomeItem::Start => {
-                (Screen::Connecting, Effect::StartCapture { bluetooth: self.scan_bluetooth })
+                // With no device nothing connects, and the loop may refuse the start on Home (the
+                // module's `//!`).
+                let screen = match self.link {
+                    HomeLink::None => HOME_START,
+                    HomeLink::Usb | HomeLink::Bluetooth => Screen::Connecting,
+                };
+                (screen, Effect::StartCapture { bluetooth: self.scan_bluetooth })
             }
             HomeItem::Map => (Screen::Readying(Borrow::Settings), Effect::OpenHomeMap),
             HomeItem::Captures => {
@@ -2250,14 +2336,12 @@ impl UiState {
         }
     }
 
-    /// The other link, there being two.
-    fn change_link(&mut self) -> Effect {
-        self.link = match self.link {
-            Link::Usb => Link::Bluetooth,
-            Link::Bluetooth => Link::Usb,
-        };
+    /// Show the link before or, with `next`, after the one shown. Leaving the row saves it.
+    fn change_link(&mut self, next: bool) -> Effect {
+        self.link = self.link.step(next);
+        self.link_stepped = true;
         self.notice = None;
-        Effect::SaveLink(self.link)
+        Effect::Redraw
     }
 
     /// A on the captures' row `cursor`: "Upload all new", a delete's confirm, or the capture's

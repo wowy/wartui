@@ -46,8 +46,9 @@ pub struct AppModel {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Wants {
     /// The location adapter feeds fixes: from `Idle` on, so a fix is held when Start is tapped,
-    /// and in every stage while the map is visible, so the phone is placed on it. An update
-    /// places nothing, so it wants a fix only for the map.
+    /// at `NoBridge` while a capture with no device could start, for the same reason, and in
+    /// every stage while the map is visible, so the phone is placed on it. An update places
+    /// nothing, so it wants a fix only for the map.
     pub location: bool,
     /// The foreground service holds the app alive: from `WaitingForFix` to `Stopping`, and while
     /// an update runs, whose screen may go dark.
@@ -55,11 +56,13 @@ pub struct Wants {
 }
 
 impl Wants {
-    /// What `stage` wants. The app core adds the map's want of the location.
+    /// What `stage` wants, `phone_can_start` when the phone's own radios could start a capture with
+    /// no device. The app core adds the map's want of the location.
     #[must_use]
-    pub const fn of(stage: Stage) -> Self {
+    pub const fn of(stage: Stage, phone_can_start: bool) -> Self {
         match stage {
-            Stage::NoBridge | Stage::Connecting => Self { location: false, keep_alive: false },
+            Stage::NoBridge => Self { location: phone_can_start, keep_alive: false },
+            Stage::Connecting => Self { location: false, keep_alive: false },
             Stage::Idle | Stage::Summary => Self { location: true, keep_alive: false },
             Stage::WaitingForFix | Stage::Scanning | Stage::Stopping => {
                 Self { location: true, keep_alive: true }
@@ -72,7 +75,7 @@ impl Wants {
 /// The link, typed, for a header line and for anything that acts on its edges.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkModel {
-    /// What reaches the bridge, or `None` with no bridge.
+    /// What reaches the bridge, or `None` with no bridge, a capture running or not.
     pub kind: Option<LinkOver>,
     /// The bridge has announced itself and the link is up.
     pub up: bool,
@@ -139,6 +142,30 @@ mod tests {
     #[test]
     fn wants_keep_alive_without_location_when_updating() {
         // The core adds the map's want of location.
-        assert_eq!(Wants::of(Stage::Updating), Wants { location: false, keep_alive: true });
+        assert_eq!(Wants::of(Stage::Updating, true), Wants { location: false, keep_alive: true });
+    }
+
+    #[test]
+    fn wants_location_at_no_bridge_only_when_phone_can_start() {
+        for phone_can_start in [false, true] {
+            let wants = Wants::of(Stage::NoBridge, phone_can_start);
+            assert_eq!(wants, Wants { location: phone_can_start, keep_alive: false });
+        }
+    }
+
+    #[test]
+    fn wants_ignore_the_phones_radios_when_past_no_bridge() {
+        let stages = [
+            Stage::Connecting,
+            Stage::Idle,
+            Stage::WaitingForFix,
+            Stage::Scanning,
+            Stage::Stopping,
+            Stage::Summary,
+            Stage::Updating,
+        ];
+        for stage in stages {
+            assert_eq!(Wants::of(stage, true), Wants::of(stage, false), "{stage:?}");
+        }
     }
 }

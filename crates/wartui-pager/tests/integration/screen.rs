@@ -12,7 +12,7 @@ use pagerctl::Color;
 use wartui_app::capture::CaptureRow;
 use wartui_app::settings::form::Form;
 use wartui_app::settings::{
-    Link, PagerKeepRadius, PagerMapRefresh, PagerSavedStreets, PagerScreen, PagerWifiMode, Settings,
+    PagerKeepRadius, PagerMapRefresh, PagerSavedStreets, PagerScreen, PagerWifiMode, Settings,
 };
 use wartui_app::view::{
     Augmentation, FixShown, HostShown, HostView, LinkView, NodeStatus, Planning, RateShown,
@@ -30,8 +30,8 @@ use wartui_pager::streets::Streets;
 use wartui_pager::territory::Overlay;
 use wartui_pager::ui::{
     Back, Borrow, CAPTURES_DELETE_BOTH, CAPTURES_DELETE_DBS, CAPTURES_DELETE_EXPORTS,
-    CAPTURES_FIRST, Deleting, HomeItem, MENU, MENU_STOP, MapScreen, OWN_ROWS, PAGE_ROWS, Page,
-    PageStage, PairEnd, PairPage, ROWS, Screen, SettingsRow, StopConfirm, Tone, UiState,
+    CAPTURES_FIRST, Deleting, HomeItem, HomeLink, MENU, MENU_STOP, MapScreen, OWN_ROWS, PAGE_ROWS,
+    Page, PageStage, PairEnd, PairPage, ROWS, Screen, SettingsRow, StopConfirm, Tone, UiState,
     home_items,
 };
 use wartui_pager::wording;
@@ -254,7 +254,7 @@ fn licenses_at(scroll: usize) -> Screen {
 /// Home's longest notice on its own page, from line `scroll`.
 fn home_notice(scroll: usize) -> Screen {
     let text = common::LONG_REASON.repeat(8);
-    let page = screen::home_notice_page(&fonts(), Link::Bluetooth, &text, Tone::Fault)
+    let page = screen::home_notice_page(&fonts(), HomeLink::Bluetooth, &text, Tone::Fault)
         .expect("too long for Home");
     Screen::HomeNotice { page, scroll, cursor: HomeItem::Start }
 }
@@ -295,7 +295,7 @@ fn screens(view: &View) -> Vec<Screen> {
         settings(view, ROWS.len() - 1),
         own_settings(PagerWifiMode::Off, 0),
         own_settings(PagerWifiMode::AllChannels, OWN_ROWS - 1),
-        own_settings(PagerWifiMode::SixGhzOnly, OWN_ROWS - 1),
+        own_settings(PagerWifiMode::PreferSixGhz, OWN_ROWS - 1),
         own_settings(PagerWifiMode::Off, OWN_ROWS),
         licenses_at(0),
         licenses_at(60),
@@ -635,6 +635,21 @@ fn screen_shows_source_rows_under_sightings_when_menu_is_up_and_capture_has_sour
 }
 
 #[test]
+fn screen_shows_6_ghz_off_whole_beside_a_six_digit_count_when_the_radio_is_off() {
+    let line = ("Pager Wi-Fi 123,456, 6 GHz off", palette::WARNING);
+    let mut beside = view(&with_sources());
+    let mut alone = common::no_device(&common::without_device(SourceState::SixGhzOff, None));
+    for view in [&mut beside, &mut alone] {
+        (view.sources[0].state, view.sources[0].recorded) = (SourceState::SixGhzOff, 123_456);
+        let frame = drawn(Screen::Menu { cursor: 0 }, view);
+        assert!(colored(&frame).contains(&line), "{:?}", texts(&frame));
+    }
+    // In place of the node cells too.
+    let frame = drawn(Screen::Fleet { selected: 0 }, &alone);
+    assert!(colored(&frame).contains(&line), "{:?}", texts(&frame));
+}
+
+#[test]
 fn screen_shows_no_source_rows_when_menu_is_up_and_only_nodes_scan() {
     let frame = drawn(Screen::Menu { cursor: 0 }, &view(&fleet_of(14, NodeBoard::Carrier14)));
     let shown = joined(&frame);
@@ -948,24 +963,24 @@ fn screen_shows_every_home_item_when_home_is_up() {
 
 #[test]
 fn screen_shows_scan_mode_and_how_to_change_it_when_cursor_is_on_start() {
-    let wifi = joined(&home(Link::Usb, HomeItem::Start, None));
+    let wifi = joined(&home(HomeLink::Usb, HomeItem::Start, None));
     assert!(wifi.contains("Start  < WiFi >"), "{wifi}");
     assert!(wifi.contains(wording::HOME_START_HINT), "{wifi}");
-    let both = joined(&home_in(Link::Usb, HomeItem::Start, None, true));
+    let both = joined(&home_in(HomeLink::Usb, HomeItem::Start, None, true));
     assert!(both.contains("Start  < WiFi + BT >"), "{both}");
     assert!(both.contains(wording::HOME_START_HINT), "{both}");
-    let map = joined(&home(Link::Usb, HomeItem::Map, None));
+    let map = joined(&home(HomeLink::Usb, HomeItem::Map, None));
     assert!(map.contains(wording::HOME_HINT), "{map}");
 }
 
 /// Home with `link` picked, the cursor on `cursor`, saying `notice`, in WiFi.
-fn home(link: Link, cursor: HomeItem, notice: Option<&str>) -> Frame {
+fn home(link: HomeLink, cursor: HomeItem, notice: Option<&str>) -> Frame {
     home_in(link, cursor, notice, false)
 }
 
 /// Home with `link` picked, the cursor on `cursor`, saying `notice`, Start in the scan mode
 /// `bluetooth` gives.
-fn home_in(link: Link, cursor: HomeItem, notice: Option<&str>, bluetooth: bool) -> Frame {
+fn home_in(link: HomeLink, cursor: HomeItem, notice: Option<&str>, bluetooth: bool) -> Frame {
     let mut ui = UiState::at(Screen::Home { cursor });
     ui.link = link;
     ui.scan_bluetooth = bluetooth;
@@ -980,7 +995,7 @@ fn screen_keeps_home_items_apart_and_on_screen_when_a_long_notice_is_said() {
     let long = common::LONG_REASON.repeat(3);
     let fonts = fonts();
     let modes = [false, true];
-    for (link, bluetooth) in [Link::Usb, Link::Bluetooth]
+    for (link, bluetooth) in HomeLink::ALL
         .into_iter()
         .flat_map(|link| modes.into_iter().map(move |bluetooth| (link, bluetooth)))
     {
@@ -1029,8 +1044,9 @@ fn in_color(frame: &Frame, color: Color) -> Vec<&str> {
 #[test]
 fn screen_cuts_home_notice_to_fewer_lines_when_more_items_leave_less_room() {
     let long = common::LONG_REASON.repeat(3);
-    // Seven items over Bluetooth leave room for two lines, six over USB for three.
-    for (link, lines) in [(Link::Bluetooth, 2), (Link::Usb, 3)] {
+    // Seven items over Bluetooth leave room for two lines, six over USB or with no device for
+    // three.
+    for (link, lines) in [(HomeLink::Bluetooth, 2), (HomeLink::Usb, 3), (HomeLink::None, 3)] {
         assert_eq!(home_items(link).len(), 9 - lines, "{link:?}");
         let frame = home(link, HomeItem::Start, Some(&long));
         let notice = in_color(&frame, screen::palette::FAULT);
@@ -1055,7 +1071,7 @@ fn screen_draws_home_notice_in_its_tone_when_one_is_said() {
 /// Home's notice page over Bluetooth for `text`, from line `scroll`.
 fn notice_page(text: &str, scroll: usize) -> (Page, Frame) {
     let fonts = fonts();
-    let page = screen::home_notice_page(&fonts, Link::Bluetooth, text, Tone::Warning)
+    let page = screen::home_notice_page(&fonts, HomeLink::Bluetooth, text, Tone::Warning)
         .expect("too long for Home");
     let ui =
         UiState::at(Screen::HomeNotice { page: page.clone(), scroll, cursor: HomeItem::Start });
@@ -1067,7 +1083,7 @@ fn screen_keeps_home_notice_on_home_only_when_its_lines_hold_it_whole() {
     let fonts = fonts();
     let long = common::LONG_REASON.repeat(3);
     let notices = ["the link closed", wording::ADAPTER_SLOW, wording::CANNOT_CONNECT, &long];
-    for link in [Link::Usb, Link::Bluetooth] {
+    for link in HomeLink::ALL {
         for notice in notices {
             let page = screen::home_notice_page(&fonts, link, notice, Tone::Fault);
             let frame = home(link, HomeItem::Start, Some(notice));
@@ -1081,10 +1097,10 @@ fn screen_keeps_home_notice_on_home_only_when_its_lines_hold_it_whole() {
     }
     // The longest notice the Pager says alone fits Home's two lines over Bluetooth.
     assert!(
-        screen::home_notice_page(&fonts, Link::Bluetooth, wording::ADAPTER_SLOW, Tone::Fault)
+        screen::home_notice_page(&fonts, HomeLink::Bluetooth, wording::ADAPTER_SLOW, Tone::Fault)
             .is_none()
     );
-    assert!(screen::home_notice_page(&fonts, Link::Bluetooth, &long, Tone::Fault).is_some());
+    assert!(screen::home_notice_page(&fonts, HomeLink::Bluetooth, &long, Tone::Fault).is_some());
 }
 
 #[test]
@@ -1097,7 +1113,7 @@ fn screen_draws_notice_page_whole_and_wrapped_when_home_notice_is_too_long() {
         }
         let shown = texts(&frame);
         assert_eq!(shown.first(), Some(&wording::HOME_TITLE), "{shown:?}");
-        assert_eq!(shown.last(), Some(&"A or B back"), "{shown:?}");
+        assert_eq!(shown.last(), Some(&"B or A back"), "{shown:?}");
         // Every word, in the notice's tone, and no line cut.
         let said = in_color(&frame, palette::WARNING);
         assert_eq!(said.join(" "), wording::ascii(text));
@@ -1124,19 +1140,107 @@ fn screen_shows_notice_page_from_its_scroll_when_text_is_longer_than_page() {
 
 #[test]
 fn screen_shows_the_link_and_how_to_change_it_when_home_is_up() {
-    let usb = joined(&home(Link::Usb, HomeItem::Map, None));
+    let usb = joined(&home(HomeLink::Usb, HomeItem::Map, None));
     assert!(usb.contains("Link  < USB >") && !usb.contains("Pair device"), "{usb}");
     assert!(usb.contains(wording::HOME_HINT), "{usb}");
-    let bluetooth = joined(&home(Link::Bluetooth, HomeItem::Link, None));
+    let bluetooth = joined(&home(HomeLink::Bluetooth, HomeItem::Link, None));
     assert!(bluetooth.contains("Link  < Bluetooth >"), "{bluetooth}");
     assert!(bluetooth.contains("Pair device"), "{bluetooth}");
     assert!(bluetooth.contains(wording::HOME_LINK_HINT), "{bluetooth}");
 }
 
 #[test]
+fn screen_offers_no_pairing_when_the_link_is_none() {
+    let none = joined(&home(HomeLink::None, HomeItem::Link, None));
+    assert!(none.contains("Link  < None >") && !none.contains("Pair device"), "{none}");
+    assert!(none.contains(wording::HOME_LINK_HINT), "{none}");
+}
+
+/// The running capture's screens, over `view`, each with its name.
+fn capture_screens(view: &View) -> Vec<(&'static str, Frame)> {
+    vec![
+        ("fleet", drawn(Screen::Fleet { selected: 0 }, view)),
+        ("menu", drawn(Screen::Menu { cursor: 0 }, view)),
+        ("gps", drawn(Screen::Gps, view)),
+        ("faults", drawn(Screen::Faults { scroll: 0 }, view)),
+        ("settings", drawn(settings(view, 0), view)),
+        ("settings scrolled", drawn(settings(view, ROWS.len() - 1), view)),
+        ("stop", drawn(Screen::ConfirmStop, view)),
+        ("map", drawn(Screen::Map(Box::new(MapScreen::live(None))), view)),
+    ]
+}
+
+#[test]
+fn screen_mentions_no_link_fault_node_or_wait_for_a_device_when_capture_has_none() {
+    let running = SourceState::Running;
+    let both = common::without_device(running, Some(running));
+    let views = [
+        common::without_device(running, None),
+        common::without_device(SourceState::RadioOff, Some(SourceState::Refused)),
+        common::awaiting_fix(both.clone()),
+        both,
+    ];
+    for view in views.iter().map(common::no_device) {
+        for (name, frame) in capture_screens(&view) {
+            assert!(frame.items.iter().all(inside), "{name}");
+            // The settings' rows about the nodes stay, each locked for want of a device.
+            let rows = name.starts_with("settings");
+            for text in texts(&frame) {
+                for word in [
+                    "link down",
+                    "device down",
+                    "waiting for device",
+                    "waiting for nodes",
+                    "scan -",
+                ] {
+                    assert!(!text.contains(word), "{name}: {text}");
+                }
+                assert!(rows || !text.contains("node"), "{name}: {text}");
+            }
+        }
+    }
+}
+
+#[test]
+fn screen_shows_sources_and_scan_in_place_of_nodes_when_capture_has_no_device() {
+    let running = SourceState::Running;
+    let live = common::no_device(&common::without_device(running, Some(SourceState::Refused)));
+    let frame = drawn(Screen::Fleet { selected: 0 }, &live);
+    let shown = texts(&frame);
+    for line in ["no device", "Pager Wi-Fi 41,204", "Pager Bluetooth not allowed", "scan wifi + bt"]
+    {
+        assert!(shown.contains(&line), "{line} in {shown:?}");
+    }
+    let refused = in_color(&frame, screen::source_color(SourceState::Refused));
+    assert!(refused.contains(&"Pager Bluetooth not allowed"), "as beside a device: {refused:?}");
+    // No cell of a node, empty or not: a slot's is drawn with fills in the outline's color.
+    let slots = |frame: &Frame| {
+        let dim = |item: &&Item| matches!(item, Item::Fill { color, .. } if *color == palette::DIM);
+        frame.items.iter().filter(dim).count()
+    };
+    assert!(
+        slots(&drawn(Screen::Fleet { selected: 0 }, &view(&fleet_of(1, NodeBoard::Carrier14)))) > 0
+    );
+    assert_eq!(slots(&frame), 0, "no outline of a slot");
+    let menu = joined(&drawn(Screen::Menu { cursor: 0 }, &live));
+    for line in ["no device", "scan wifi + bt", "wifi 41,204 sightings", "Pager Wi-Fi 41,204"] {
+        assert!(menu.contains(line), "{line} in {menu}");
+    }
+}
+
+#[test]
+fn screen_waits_for_a_fix_when_a_capture_with_no_device_starts() {
+    let running = SourceState::Running;
+    let waiting = common::awaiting_fix(common::without_device(running, None));
+    let shown = joined(&drawn(Screen::Fleet { selected: 0 }, &common::no_device(&waiting)));
+    assert!(shown.contains("A start without a fix"), "{shown}");
+    assert!(shown.contains("scan waits for a GPS fix"), "{shown}");
+}
+
+#[test]
 fn screen_looks_over_the_picked_link_when_connecting() {
     let mut ui = UiState::at(Screen::Connecting);
-    ui.link = Link::Bluetooth;
+    ui.link = HomeLink::Bluetooth;
     let frame = screen::draw(&ui, None, &fonts());
     assert!(texts(&frame).contains(&wording::CONNECTING_BLUETOOTH), "{:?}", texts(&frame));
     assert!(!texts(&frame).contains(&wording::CONNECTING), "{:?}", texts(&frame));
@@ -1294,7 +1398,7 @@ fn screen_shows_screen_row_whole_when_it_holds_each_value() {
 #[test]
 fn screen_shows_wifi_row_under_saved_streets_row_when_it_holds_each_value() {
     let view = view(&fleet_of(7, wartui_proto::bus::NodeBoard::Carrier14));
-    let values = ["off", "all channels", "6 GHz only"];
+    let values = ["off", "all channels", "prefer 6 GHz"];
     for (wifi, value) in PagerWifiMode::ALL.into_iter().zip(values) {
         let form = Some(Box::new(Form::open(&view, &Settings::default())));
         let screen = PagerScreen::Normal;
@@ -1356,7 +1460,7 @@ fn screen_shows_fix_wait_box_when_scan_awaits_fix() {
     let shown = joined(&frame);
     assert!(shown.contains("waiting for a GPS fix"), "{shown}");
     assert!(shown.contains("gps: off"), "{shown}");
-    assert!(shown.contains("A start without a fix  B menu"), "{shown}");
+    assert!(shown.contains("B menu  A start without a fix"), "{shown}");
     let band =
         text_boxes(&frame, "2.4G").into_iter().next().expect("band labels under the overlay");
     let band_at = frame
@@ -1414,7 +1518,7 @@ fn screen_shows_question_when_power_cycle_confirm_is_up() {
     let slot = Slot::from_u8(2).expect("a slot");
     let shown =
         joined(&drawn(Screen::PowerCycle { index: 2, slot, label: "N3".to_owned() }, &view));
-    assert!(shown.contains("power-cycle N3?") && shown.contains("A yes  B no"), "{shown}");
+    assert!(shown.contains("power-cycle N3?") && shown.contains("B no  A yes"), "{shown}");
 }
 
 #[test]
@@ -1426,12 +1530,12 @@ fn screen_keeps_confirm_hint_when_notice_is_shown() {
     ui.say(common::LONG_REASON.repeat(3), Some(view.now_ms));
     let frame = screen::draw(&ui, Some(&view), &fonts());
     let shown = texts(&frame);
-    assert!(shown.contains(&"A yes  B no"), "{shown:?}");
+    assert!(shown.contains(&"B no  A yes"), "{shown:?}");
     let notice = wording::ascii(&common::LONG_REASON.repeat(3));
     let first = notice.split(' ').find(|word| !word.is_empty()).expect("a word");
     assert!(shown.iter().any(|text| text.starts_with(first)), "{first} in {shown:?}");
     let hint_y = frame.items.iter().find_map(|item| match item {
-        Item::Text { y, text, .. } if text == "A yes  B no" => Some(*y),
+        Item::Text { y, text, .. } if text == "B no  A yes" => Some(*y),
         _ => None,
     });
     for item in &frame.items {
@@ -1439,7 +1543,7 @@ fn screen_keeps_confirm_hint_when_notice_is_shown() {
             let inside = *x >= 0 && *y >= 0 && x + w <= WIDTH && y + h <= HEIGHT;
             assert!(inside, "{item:?}");
             // Every other line ends above the hint.
-            assert!(text == "A yes  B no" || Some(y + h) <= hint_y, "{item:?}");
+            assert!(text == "B no  A yes" || Some(y + h) <= hint_y, "{item:?}");
         }
     }
 }
@@ -1504,7 +1608,7 @@ fn screen_shows_stats_as_the_fleet_does_when_summary_is_up() {
         assert!(shown.contains(&(expected, palette::TEXT)), "{expected} in {shown:?}");
         assert_eq!(text_boxes(&frame, expected)[0].5, Fonts::SMALL, "{expected}");
     }
-    assert!(shown.contains(&("A upload  B home", palette::HINT)), "{shown:?}");
+    assert!(shown.contains(&("B home  A upload", palette::HINT)), "{shown:?}");
 }
 
 #[test]
@@ -1521,6 +1625,7 @@ fn screen_shows_source_totals_when_summary_capture_had_sources() {
         (SourceState::Refused, 0, "Pager Wi-Fi 0 sightings, not allowed", palette::WARNING),
         (SourceState::RadioOff, 7, "Pager Wi-Fi 7 sightings, radio off", palette::WARNING),
         (SourceState::Absent, 0, "Pager Wi-Fi 0 sightings, no radio", palette::WARNING),
+        (SourceState::SixGhzOff, 1_204, "Pager Wi-Fi 1,204 sightings, 6 GHz off", palette::WARNING),
     ] {
         let mut summary = stopped(false);
         let wifi = view(&with_sources()).sources[0];
@@ -1601,7 +1706,7 @@ fn screen_keeps_summary_lines_apart_when_any_summary_is_up() {
             }
             let frame = screen::draw(&ui, None, &fonts());
             let shown = texts(&frame);
-            assert!(shown.contains(&"A upload  B home"), "{shown:?}");
+            assert!(shown.contains(&"B home  A upload"), "{shown:?}");
             assert!(notice.is_none_or(|notice| shown.contains(&notice)), "{shown:?}");
             let boxes: Vec<_> = frame
                 .items
@@ -1839,6 +1944,124 @@ fn screen_writes_only_atlas_characters_when_any_fixture_is_drawn() {
     }
 }
 
+/// The places of the buttons `part` of a hint leads with, left to right on the Pager: B, A, then the
+/// D-pad. `B or A back` leads with two, and text that is no hint's part with none.
+fn button_places(part: &str) -> Vec<u8> {
+    let mut words = part.split(' ');
+    let mut places = Vec::new();
+    while let Some(word) = words.next() {
+        places.push(match word.trim_end_matches(':') {
+            "B" => 0,
+            "A" => 1,
+            "up/down" | "left/right" | ">" => 2,
+            _ => break,
+        });
+        if words.next() != Some("or") {
+            break;
+        }
+    }
+    places
+}
+
+/// Whether every part of `text` leads with a button.
+fn is_hint(text: &str) -> bool {
+    text.split("  ").all(|part| !button_places(part).is_empty())
+}
+
+/// Whether the hint `text` names its buttons in the Pager's order.
+fn in_button_order(text: &str) -> bool {
+    text.split("  ").flat_map(button_places).is_sorted()
+}
+
+/// The hint `frame` draws along the bottom edge and, `boxed`, those in a box above it.
+fn hints(frame: &Frame, boxed: bool) -> Vec<&str> {
+    let bottom = HEIGHT - fonts().line(Fonts::SMALL) - 1;
+    frame
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Text { y, text, color, size, .. }
+                if *color == palette::HINT
+                    && *size == Fonts::SMALL
+                    && (*y == bottom || boxed && is_hint(text)) =>
+            {
+                Some(text.as_str())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn screen_names_b_then_a_then_d_pad_when_any_hint_is_drawn() {
+    assert!(in_button_order("B or A back  up/down line") && !in_button_order("A or B back"));
+
+    let running = SourceState::Running;
+    let alone = common::without_device(running, Some(running));
+    let views = [
+        view(&fleet_of(1, NodeBoard::Carrier14)),
+        common::no_device(&common::awaiting_fix(alone.clone())),
+        common::no_device(&alone),
+    ];
+    let mut frames: Vec<(Frame, bool)> = Vec::new();
+    for view in &views {
+        // Only the fleet screen boxes a hint, the fix wait's. Elsewhere such text is a page's body.
+        frames.extend(screens(view).into_iter().map(|screen| {
+            let boxed = matches!(screen, Screen::Fleet { .. });
+            (drawn(screen, view), boxed)
+        }));
+    }
+    for cursor in [HomeItem::Link, HomeItem::Settings] {
+        frames.push((home(HomeLink::Bluetooth, cursor, None), false));
+    }
+    let drawn: Vec<&str> = frames.iter().flat_map(|(frame, boxed)| hints(frame, *boxed)).collect();
+
+    // The pages these are on need a keep's survey, which `keep.rs` draws.
+    let kept = [
+        wording::KEEP_HINT,
+        wording::KEEP_OK_HINT,
+        wording::KEEP_CANCEL_HINT,
+        wording::KEEP_NOTHING_HINT,
+        wording::AREAS_HINT,
+        wording::AREAS_BACK_HINT,
+        wording::AREA_REMOVE_HINT,
+    ];
+    for hint in drawn.iter().copied().chain(kept) {
+        // An export under way has no button to name.
+        assert!(is_hint(hint) || hint == "exporting, please wait" || hint.is_empty(), "{hint}");
+        assert!(in_button_order(hint), "{hint}");
+    }
+
+    // A hint missing here is one the test does not see, so does not judge.
+    for hint in [
+        "B menu  A start without a fix",
+        "B back to nodes  A power-cycle  up/down node",
+        "B back to the menu  up/down scroll",
+        "B home  A pick  up/down move",
+        "B back  A pick",
+        "B no  A yes",
+        "B cancel  A stop",
+        "B cancel  A upload",
+        "B or A back",
+        "B cancel  A apply  up/down row  left/right change",
+        wording::HOME_HINT,
+        wording::HOME_LINK_HINT,
+        wording::HOME_START_HINT,
+        wording::PAIR_ENDED_HINT,
+        wording::PAIR_AGAIN_HINT,
+        wording::LICENSES_ROW_HINT,
+        wording::LICENSES_HINT,
+        wording::SUMMARY_HINT,
+        wording::DELETE_HINT,
+        wording::DELETE_CHOICE_HINT,
+        wording::SENDING_STOP_HINT,
+        wording::STOP_HINT,
+        wording::EXIT_HINT,
+    ] {
+        assert!(drawn.contains(&hint), "{hint} is not drawn");
+    }
+}
+
 #[test]
 fn screen_says_capture_is_stopping_when_stopping_is_up() {
     let ui = UiState::at(Screen::Stopping);
@@ -1975,10 +2198,10 @@ fn upload_page(stage: PageStage) -> Frame {
 fn screen_shows_upload_hint_when_confirm_is_up() {
     for (stage, hint) in [
         (PageStage::Working, "B cancel"),
-        (PageStage::Confirm, "A upload  B cancel"),
+        (PageStage::Confirm, "B cancel  A upload"),
         (PageStage::Sending { left: 0 }, "B back (upload continues in the background)"),
-        (PageStage::Sending { left: 1 }, "A stop  B back (upload continues in the background)"),
-        (PageStage::Ended, "A or B back"),
+        (PageStage::Sending { left: 1 }, "B back (upload continues in the background)  A stop"),
+        (PageStage::Ended, "B or A back"),
     ] {
         let frame = upload_page(stage);
         assert!(texts(&frame).contains(&hint), "{hint} in {:?}", texts(&frame));
@@ -1997,7 +2220,7 @@ fn screen_asks_over_sending_page_when_stop_confirm_is_open() {
     for (left, unsent) in [(1, "1 capture won't be sent."), (3, "3 captures won't be sent.")] {
         let frame = drawn(PageStage::Sending { left }, StopConfirm::Open);
         let expected =
-            ["Stop uploading?", "The capture being sent will finish.", unsent, "A stop  B back"];
+            ["Stop uploading?", "The capture being sent will finish.", unsent, "B back  A stop"];
         assert_eq!(texts(&frame), expected);
     }
     // The ended page that took its place is left with B alone.
@@ -2015,7 +2238,7 @@ fn screen_counts_captures_left_when_exit_confirm_is_up() {
         let frame = screen::draw(&UiState::at(Screen::ConfirmExit { left }), None, &fonts());
         let mut expected = vec!["Exit now?", "An upload is still sending.", "Exiting cuts it off."];
         expected.extend(unsent);
-        expected.push("A exit  B back");
+        expected.push("B back  A exit");
         assert_eq!(texts(&frame), expected);
     }
 }
@@ -2080,7 +2303,7 @@ fn screen_shows_export_result_when_exported_is_up() {
 
 #[test]
 fn screen_shows_settings_item_when_home_is_up_over_either_link() {
-    for link in [Link::Usb, Link::Bluetooth] {
+    for link in HomeLink::ALL {
         let frame = home(link, HomeItem::Settings, None);
         let lines = texts(&frame);
         let at = lines.iter().position(|&text| text == "Settings").expect("Settings on Home");
@@ -2112,7 +2335,7 @@ fn screen_shows_only_own_rows_and_note_when_settings_open_from_home() {
         "  off",
         "1 of 9",
         wording::DEVICE_SETTINGS_ELSEWHERE,
-        "up/down row  left/right change  A apply  B cancel",
+        "B cancel  A apply  up/down row  left/right change",
     ] {
         assert!(shown.contains(expected), "{expected} in {shown}");
     }
@@ -2128,9 +2351,9 @@ fn screen_shows_only_own_rows_and_note_when_settings_open_from_home() {
     assert_eq!(note, Some(screen::palette::HINT));
     // The last own row is one past the seven that fit, so the first scrolls off.
     assert!(!shown.contains(wording::BLUETOOTH_ROW), "{shown}");
-    let last = UiState::at(own_settings(PagerWifiMode::SixGhzOnly, OWN_ROWS - 1));
+    let last = UiState::at(own_settings(PagerWifiMode::PreferSixGhz, OWN_ROWS - 1));
     let last = texts(&screen::draw(&last, None, &fonts())).join("\n");
-    let rows = "Pager Wi-Fi\n  6 GHz only\n>\nPager Bluetooth\n< off >";
+    let rows = "Pager Wi-Fi\n  prefer 6 GHz\n>\nPager Bluetooth\n< off >";
     assert!(last.contains(rows) && last.contains("8 of 9"), "{last}");
 }
 
@@ -2331,7 +2554,7 @@ fn screen_keeps_captures_hint_when_notice_is_shown() {
         let shown = texts(&frame);
         // Each a line of its own, whole.
         assert!(
-            shown.contains(&notice) && shown.contains(&"up/down move  A pick  B home"),
+            shown.contains(&notice) && shown.contains(&"B home  A pick  up/down move"),
             "{shown:?}"
         );
     }
@@ -2406,7 +2629,7 @@ fn screen_asks_plainly_when_capture_has_no_export() {
     for expected in [
         "Delete this capture?",
         "2026-12-01 14:30:07, 12.3 MB. This cannot be undone.",
-        "A delete  B cancel",
+        "B cancel  A delete",
     ] {
         assert!(shown.contains(expected), "{expected} in {shown}");
     }
@@ -2421,7 +2644,7 @@ fn screen_asks_which_delete_with_cursor_when_capture_has_an_export() {
         for expected in [
             "Delete this capture?",
             "2026-12-01 14:30:07, 12.3 MB. It has an export (2 files).",
-            "up/down move  A delete  B cancel",
+            "B cancel  A delete  up/down move",
         ] {
             assert!(shown.contains(expected), "{expected} in {shown}");
         }
@@ -2442,7 +2665,7 @@ fn screen_asks_which_delete_with_cursor_when_capture_has_an_export() {
 fn screen_counts_captures_when_list_delete_confirm_is_up() {
     let shown = joined(&confirm_delete(capture_rows(7), Deleting::Dbs, 0));
     for expected in
-        ["Delete 7 DBs?", "Their exports stay. This cannot be undone.", "A delete  B cancel"]
+        ["Delete 7 DBs?", "Their exports stay. This cannot be undone.", "B cancel  A delete"]
     {
         assert!(shown.contains(expected), "{expected} in {shown}");
     }
@@ -2474,7 +2697,7 @@ fn screen_draws_whole_warning_in_warning_color_when_every_export_is_deleted() {
         assert_eq!(warned.join(" "), wording::ALL_EXPORTS_WARNING, "{what:?}");
         assert!(warned.last().is_some_and(|line| line.ends_with("undone.")), "{warned:?}");
         let shown = texts(&frame);
-        assert!(shown.contains(&title) && shown.contains(&"A delete  B cancel"), "{shown:?}");
+        assert!(shown.contains(&title) && shown.contains(&"B cancel  A delete"), "{shown:?}");
         assert!(shown.contains(&wording::NOT_DELETED), "{shown:?}");
     }
 }
@@ -2487,7 +2710,7 @@ fn screen_shows_notice_above_hint_when_actions_are_up() {
         let frame = screen::draw(&ui, None, &fonts());
         let shown = texts(&frame);
         // Each a line of its own, whole.
-        assert!(shown.contains(&notice) && shown.contains(&"A pick  B back"), "{shown:?}");
+        assert!(shown.contains(&notice) && shown.contains(&"B back  A pick"), "{shown:?}");
     }
 }
 

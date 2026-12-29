@@ -41,6 +41,20 @@ class ServiceTypeTest {
         }
     }
 
+    @Test
+    fun `capture service types are location alone when capture has no device and no bluetooth grant`() {
+        val types = serviceTypes(PermissionState(Grant.Denied, Grant.Granted, Grant.Granted), link = null, Stage.SCANNING)
+
+        assertEquals(setOf(ServiceType.Location), types)
+    }
+
+    @Test
+    fun `capture service types are empty when location is approximate with no device and no bluetooth grant`() {
+        val permissions = PermissionState(Grant.Denied, Grant.Denied, Grant.Granted, approximate = true)
+
+        assertEquals(emptySet<ServiceType>(), serviceTypes(permissions, link = null, Stage.SCANNING))
+    }
+
     @ParameterizedTest
     @MethodSource("locationGrants")
     fun `capture service types leave location out when updating whatever the location grant`(location: Grant) {

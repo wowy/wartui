@@ -46,7 +46,7 @@ queue and a `bridge_bluetooth` row for its Bluetooth host link: owner, bonds, pa
 central and the C6's counters, kept over either link. The `bridge_status` row also keeps the
 bridge's own health, the P4's die temperature and the C6's die temperature, rail and heap, and the
 carrier's node supply as the P4 takes it to be.
-`capture.link` is the link the host used,
+`capture.link` is the link the host used, or `none` for a capture with no device,
 written once at creation (`store.rs` `//!`). Each sighting names its `source` row, carries a `slot`
 only for a node's, and keeps `freq_mhz`, the frequency a Wi-Fi sighting was heard on
 (`docs/sources.md` § "In the store"). `SCHEMA` changes shape as freely as the work needs.
@@ -109,15 +109,28 @@ the operator's. `territory::SCHEMA_VERSION` names its shape and moves with it.
 
 ## Invariants
 
-- **The engine power-cycles a deaf node once per run, from inside `handle`.** The `PowerCycle`
-  goes in the batch of the `Listen` that found the node deaf, so it is ordered against heartbeats
-  as an operator's `p` is. It is asked only in a run with `EngineConfig::recover_deaf`, the scan
-  started, the link up and a carrier, so a watch never cycles a node. The count survives the
-  node's restart, and a cycle the carrier refused, or whose answer a link change lost, uses it up: a
-  node deaf after its cycle stays so and the view says so. A node is judged only while the device
+- **The engine asks a deaf node to calibrate its receiver again once per run, from inside `handle`,
+  and never power-cycles one.** Only the operator does that. The `Recalibrate` goes in the batch of
+  the `Listen` that found the node deaf, or at the first tick that nothing holds it back. It goes
+  only in a run with `EngineConfig::recover_deaf`, the scan started and the link up, so a watch asks
+  no node. Calibrations at the same moment spoil each other, so one request is out at a time, 1 s or
+  more after the last and 20 s after any node's join or restart, by when the P4 has asked every node
+  that booted. A connect counts as every node's restart. Only an assignable node is asked: an owed
+  one that is off the bus or silent keeps its try, and the next goes ahead of it. An answer that it
+  calibrated clears the node's tally, one the P4 asked for after a boot included. That one uses up
+  no try, and drops a request still owed, since the node is no longer judged deaf. A refusal, a
+  failed delivery, 5 s with no answer, a link change or a restart uses the try up, and a restart
+  gives no second one: a node deaf after its try stays so and the view says so. The view also names
+  a node whose try has been owed for a minute, and the 20 s is never relaxed for it. →
+  `crates/wartui-core/src/engine/deaf.rs` `//!`
+- **A channel is judged in windows, never over a node's whole life**, so a node that goes deaf
+  mid-run is caught and a channel's memory is fixed. One deaf window settles it, or
+  `DEAF_WINDOWS_AFTER_HEALTHY` in a row once a window has been healthy since the node's restart or
+  calibration. A deaf verdict stands for the rest of that life. A window fills only while the device
   moves, by live positions and the monotonic clock: parked, a healthy node can hear no weak frame.
-  Its weakest frame counts either way. → `crates/wartui-core/src/engine/deaf.rs` `//!`,
-  `crates/wartui-core/src/engine/motion.rs` `//!`
+  Its weakest frame counts either way. A window whose weakest frame is at or above `DEAF_CEILING`
+  heard only a near transmitter, and closes with no verdict. →
+  `crates/wartui-core/src/engine/deaf.rs` `//!`, `crates/wartui-core/src/engine/motion.rs` `//!`
 - **A heartbeat read behind the bridge is history.** A host that falls behind a busy fleet drains
   the bridge's queue late; the bridge's clock stamps run ahead of the host's, and the gap is the
   lag. How much lag counts as behind depends on the link: Bluetooth clumps delivery by its
@@ -141,7 +154,8 @@ the operator's. `territory::SCHEMA_VERSION` names its shape and moves with it.
   the P4 first would replace the `Stop`. A run that waits for a GPS fix still stops at once, and
   holds only the start, until a receiver has held a fix for `FIX_WAIT` or the operator presses
   `Enter`. After that the run restarts a P4 found stopped at once, which is how a P4 that resets
-  mid-run comes back. → `crates/wartui-core/src/engine/scan.rs` `//!`, `Startup`
+  mid-run comes back. A run with no device has no P4 to report: its first tick starts its sources,
+  or the wait for a fix. → `crates/wartui-core/src/engine/scan.rs` `//!`, `Startup`
 - **A capture that ends itself takes the quit's path, and does so while there is still room.** The
   engine asks once, on the host sample after a write found the disk full, or else on one with less
   than `space::RESERVE` free, and `runtime::run` answers with the function a quit calls: the scan

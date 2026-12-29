@@ -80,8 +80,9 @@ fn full() -> Config {
             map_refresh: Some(PagerMapRefresh::Two),
             keep_radius: Some(PagerKeepRadius::Large),
             saved_streets: Some(PagerSavedStreets::Mb200),
-            wifi: Some(PagerWifiMode::SixGhzOnly),
+            wifi: Some(PagerWifiMode::PreferSixGhz),
             bluetooth: Some(true),
+            device: Some(false),
         },
         api_keys: ApiKeys {
             wdgwars: "abc123def456".to_owned(),
@@ -260,7 +261,7 @@ fn settings_serialize_omits_pager_table_when_screen_is_unset() {
 
 #[test]
 fn settings_round_trips_pager_wifi_when_set() {
-    let spellings = ["off", "all-channels", "6ghz-only"];
+    let spellings = ["off", "all-channels", "prefer-6ghz"];
     for (mode, spelling) in PagerWifiMode::ALL.into_iter().zip(spellings) {
         let pager = Pager { wifi: Some(mode), ..Pager::default() };
         let config = Config { pager, ..Config::default() };
@@ -274,7 +275,13 @@ fn settings_round_trips_pager_wifi_when_set() {
 
 #[test]
 fn settings_parse_refuses_pager_wifi_when_value_is_unknown() {
-    for text in ["wifi = \"on\"", "wifi = true", "wifi = \"6ghz\"", "wifi-6ghz = true"] {
+    for text in [
+        "wifi = \"on\"",
+        "wifi = true",
+        "wifi = \"6ghz\"",
+        "wifi = \"6ghz-only\"",
+        "wifi-6ghz = true",
+    ] {
         assert!(parse(&format!("[pager]\n{text}\n")).is_err(), "{text}");
     }
 }
@@ -287,9 +294,9 @@ fn settings_steps_pager_wifi_through_every_value_when_stepped_either_way() {
         mode = mode.step(true);
         seen.push(mode);
     }
-    use PagerWifiMode::{AllChannels, Off, SixGhzOnly};
-    assert_eq!(seen, [AllChannels, SixGhzOnly, Off]);
-    assert_eq!(Off.step(false), SixGhzOnly, "back from the first wraps to the last");
+    use PagerWifiMode::{AllChannels, Off, PreferSixGhz};
+    assert_eq!(seen, [AllChannels, PreferSixGhz, Off]);
+    assert_eq!(Off.step(false), PreferSixGhz, "back from the first wraps to the last");
 }
 
 #[test]
@@ -305,7 +312,7 @@ fn settings_save_writes_pager_wifi_when_edit_moves_it() {
     let settings = kept(&store, Config::default(), &BridgeMemory::default());
     let edit = |mode| SettingsEdit { pager_wifi: Some(mode), ..unmoved(&Config::default(), true) };
 
-    for mode in [PagerWifiMode::AllChannels, PagerWifiMode::SixGhzOnly] {
+    for mode in [PagerWifiMode::AllChannels, PagerWifiMode::PreferSixGhz] {
         settings.save(&edit(mode), None).unwrap();
         assert_eq!(store.config().pager.wifi, Some(mode));
     }
@@ -1174,14 +1181,14 @@ fn settings_save_keeps_link_as_store_had_it_when_bridge_has_not_announced_itself
 }
 
 #[test]
-fn settings_save_link_changes_nothing_else_when_store_holds_other_settings() {
+fn settings_save_pager_link_changes_nothing_else_when_store_holds_other_settings() {
     let store = Fake::holding(
         "excluded-ssids = [\"home\"]\n\n[device]\nremember = false\n\n[gps]\nwait-for-fix = false\n",
     );
     let saved = load(store.as_ref()).unwrap();
     let settings = kept(&store, saved.clone(), &saved.bridge.memory());
 
-    settings.save_link(Link::Bluetooth).unwrap();
+    settings.save_pager_link(Some(Link::Bluetooth)).unwrap();
 
     let mut expected = saved;
     expected.bridge.link = Some(Link::Bluetooth);
@@ -1190,15 +1197,83 @@ fn settings_save_link_changes_nothing_else_when_store_holds_other_settings() {
 }
 
 #[test]
-fn settings_save_link_leaves_the_key_out_when_usb_is_picked_over_an_absent_one() {
+fn settings_save_pager_link_leaves_the_key_out_when_usb_is_picked_over_an_absent_one() {
     let store = Fake::empty();
     let settings = kept(&store, Config::default(), &BridgeMemory::default());
-    settings.save_link(Link::Usb).unwrap();
+    settings.save_pager_link(Some(Link::Usb)).unwrap();
     assert_eq!(store.config().bridge.link, None, "absent means USB");
 
-    settings.save_link(Link::Bluetooth).unwrap();
-    settings.save_link(Link::Usb).unwrap();
+    settings.save_pager_link(Some(Link::Bluetooth)).unwrap();
+    settings.save_pager_link(Some(Link::Usb)).unwrap();
     assert_eq!(store.config().bridge.link, Some(Link::Usb), "a written key is rewritten");
+}
+
+#[test]
+fn settings_round_trips_pager_device_when_set() {
+    for on in [false, true] {
+        let pager = Pager { device: Some(on), ..Pager::default() };
+        let config = Config { pager, ..Config::default() };
+        assert_eq!(round_trip(&config), config);
+        assert_eq!(round_trip(&config).pager.device(), on);
+        let text = serialize(&config).unwrap();
+        assert!(text.contains(&format!("[pager]\ndevice = {on}\n")), "{text}");
+    }
+    assert!(parse("").unwrap().pager.device(), "absent is a device");
+    assert!(parse("[pager]\ndevice = \"none\"\n").is_err());
+}
+
+#[test]
+fn settings_save_pager_link_leaves_the_device_link_when_none_is_picked() {
+    let store =
+        Fake::holding("[device]\nlink = \"bluetooth\"\n\n[pager]\nwifi = \"all-channels\"\n");
+    let saved = load(store.as_ref()).unwrap();
+    let settings = kept(&store, saved.clone(), &BridgeMemory::default());
+
+    settings.save_pager_link(None).unwrap();
+
+    let mut expected = saved;
+    expected.pager.device = Some(false);
+    assert_eq!(store.config(), expected, "`wartui run` reads the same link");
+    assert_eq!(settings.saved(), expected, "the saved copy follows");
+}
+
+#[test]
+fn settings_save_pager_link_clears_no_device_in_one_write_when_a_link_is_picked() {
+    for (link, written) in [(Link::Usb, None), (Link::Bluetooth, Some(Link::Bluetooth))] {
+        let store = Fake::holding("[pager]\ndevice = false\n");
+        let saved = load(store.as_ref()).unwrap();
+        let settings = kept(&store, saved, &BridgeMemory::default());
+
+        settings.save_pager_link(Some(link)).unwrap();
+
+        assert_eq!(store.saves(), 1, "never half of a pick");
+        assert_eq!(store.config().bridge.link, written);
+        assert_eq!(store.config().pager, Pager::default(), "the key drops out");
+    }
+}
+
+#[test]
+fn settings_save_pager_link_keeps_hand_written_device_when_a_link_is_picked() {
+    let store = Fake::holding("[pager]\ndevice = true\n");
+    let saved = load(store.as_ref()).unwrap();
+    kept(&store, saved, &BridgeMemory::default()).save_pager_link(Some(Link::Usb)).unwrap();
+    assert_eq!(store.config().pager.device, Some(true), "as written by hand");
+}
+
+#[test]
+fn settings_save_keeps_pager_device_when_a_front_end_saves() {
+    let store = Fake::holding("[pager]\ndevice = false\n");
+    let saved = load(store.as_ref()).unwrap();
+    // As `wartui run` reads the file, and saves its settings and the link it connects over.
+    let settings = kept(&store, saved.clone(), &BridgeMemory::default()).over(Link::Bluetooth);
+
+    settings.save(&SettingsEdit { wait_for_fix: false, ..unmoved(&saved, true) }, None).unwrap();
+    assert_eq!(store.config().pager.device, Some(false));
+    settings.save_pager(defaults()).unwrap();
+    assert_eq!(store.config().pager.device, Some(false), "Home's Settings has no row for it");
+    follow(&settings, &snapshot(Some(BRIDGE)));
+    assert_eq!(store.config().bridge.link, Some(Link::Bluetooth));
+    assert_eq!(store.config().pager.device, Some(false));
 }
 
 #[test]
@@ -1223,7 +1298,7 @@ fn settings_saves_only_pager_table_when_save_pager_is_called() {
             map_refresh: PagerMapRefresh::One,
             keep_radius: PagerKeepRadius::Medium,
             saved_streets: PagerSavedStreets::Mb50,
-            wifi: PagerWifiMode::SixGhzOnly,
+            wifi: PagerWifiMode::PreferSixGhz,
             bluetooth: true,
         })
         .unwrap();
@@ -1236,8 +1311,9 @@ fn settings_saves_only_pager_table_when_save_pager_is_called() {
         map_refresh: Some(PagerMapRefresh::One),
         keep_radius: Some(PagerKeepRadius::Medium),
         saved_streets: Some(PagerSavedStreets::Mb50),
-        wifi: Some(PagerWifiMode::SixGhzOnly),
+        wifi: Some(PagerWifiMode::PreferSixGhz),
         bluetooth: Some(true),
+        device: None,
     };
     assert_eq!(store.config(), expected, "every other key, the API key included, as written");
     assert_eq!(settings.saved(), expected, "the saved copy follows");
@@ -1247,7 +1323,7 @@ fn settings_saves_only_pager_table_when_save_pager_is_called() {
 fn settings_keeps_hand_written_pager_spelling_when_save_pager_moves_nothing() {
     let hand = "[pager]\nscreen = \"normal\"\nterritories = true\nstreets = true\n\
                 map-refresh = \"4hz\"\nkeep-radius = \"80km\"\nsaved-streets = \"100MB\"\nwifi = \"off\"\n\
-                bluetooth = false\n";
+                bluetooth = false\ndevice = true\n";
     let store = Fake::holding(hand);
     let saved = load(store.as_ref()).unwrap();
     let settings = kept(&store, saved, &BridgeMemory::default());
@@ -1262,6 +1338,7 @@ fn settings_keeps_hand_written_pager_spelling_when_save_pager_moves_nothing() {
         saved_streets: Some(PagerSavedStreets::Mb100),
         wifi: Some(PagerWifiMode::Off),
         bluetooth: Some(false),
+        device: Some(true),
     };
     assert_eq!(store.config().pager, hand, "as written by hand");
 
@@ -1287,7 +1364,7 @@ fn settings_saves_nothing_when_save_pager_has_no_store() {
         map_refresh: PagerMapRefresh::Two,
         keep_radius: PagerKeepRadius::Large,
         saved_streets: PagerSavedStreets::Mb200,
-        wifi: PagerWifiMode::SixGhzOnly,
+        wifi: PagerWifiMode::PreferSixGhz,
         bluetooth: true,
     });
     assert!(matches!(saved, Err(SaveError::Nowhere)), "{saved:?}");
@@ -1297,7 +1374,9 @@ fn settings_saves_nothing_when_save_pager_has_no_store() {
 #[test]
 fn settings_follow_writes_no_link_when_the_run_is_over_the_one_saved() {
     let store = Fake::empty();
-    kept(&store, Config::default(), &BridgeMemory::default()).save_link(Link::Bluetooth).unwrap();
+    kept(&store, Config::default(), &BridgeMemory::default())
+        .save_pager_link(Some(Link::Bluetooth))
+        .unwrap();
     assert_eq!(store.saves(), 1);
 
     // The capture that follows reads the store again.
@@ -1309,9 +1388,9 @@ fn settings_follow_writes_no_link_when_the_run_is_over_the_one_saved() {
 }
 
 #[test]
-fn settings_save_link_reports_nowhere_when_there_is_no_store() {
+fn settings_save_pager_link_reports_nowhere_when_there_is_no_store() {
     let settings = Settings::new(None, Config::default(), BridgeMemory::default());
-    assert!(matches!(settings.save_link(Link::Bluetooth), Err(SaveError::Nowhere)));
+    assert!(matches!(settings.save_pager_link(Some(Link::Bluetooth)), Err(SaveError::Nowhere)));
     assert_eq!(settings.saved(), Config::default());
 }
 

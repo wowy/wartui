@@ -17,6 +17,9 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.CsvSource
+import org.junit.jupiter.params.provider.EnumSource
 import org.mockito.Mock
 import org.mockito.junit.jupiter.MockitoExtension
 import org.mockito.kotlin.any
@@ -169,6 +172,43 @@ class ShellViewModelTest {
 
             assertTrue(shell.uiState.value.deviceSettingsDirty)
         }
+
+    private fun startTab(
+        stage: Stage,
+        link: LinkModel? = null,
+    ): Tab {
+        val model = appModel(stage = stage)
+        whenever(core.models).thenReturn(MutableStateFlow(if (link == null) model else model.copy(link = link)))
+        return ShellViewModel(
+            core,
+            LocationPrompter(gate, skipped),
+            NotificationPrompter(gate, skipped),
+            BluetoothPrompter(gate, skipped),
+        ).startTab
+    }
+
+    @ParameterizedTest
+    @EnumSource(Stage::class, names = ["WAITING_FOR_FIX", "SCANNING", "STOPPING", "SUMMARY"])
+    fun `shell view model opens on scan when a capture has no device`(stage: Stage) =
+        runTest(dispatcher) {
+            assertEquals(Tab.Scan, startTab(stage))
+        }
+
+    @ParameterizedTest
+    @EnumSource(Stage::class, names = ["NO_BRIDGE", "CONNECTING"])
+    fun `shell view model opens on device when no device is up and no capture runs`(stage: Stage) =
+        runTest(dispatcher) {
+            assertEquals(Tab.Device, startTab(stage))
+        }
+
+    @ParameterizedTest
+    @CsvSource("true, Scan", "false, Device")
+    fun `shell view model opens by the link when a capture has a device`(
+        up: Boolean,
+        tab: Tab,
+    ) = runTest(dispatcher) {
+        assertEquals(tab, startTab(Stage.SCANNING, LinkModel(LinkOver.USB, up, TextLine("USB 44:C0", Tone.OK))))
+    }
 
     /** A shell over a phone that never asked for location, with no message skipped. */
     private fun shellNeverAskedLocation(): ShellViewModel {

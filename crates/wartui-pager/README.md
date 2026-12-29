@@ -5,7 +5,8 @@ wartui on Hak5's WiFi Pineapple Pager: a capture drawn on the Pager's 480×222 s
 capture as the terminal view, from `wartui_app::view::View`.
 
 It reaches a wartui device over USB, on the Pager's USB-A port, or over Bluetooth, on the Pager's
-own adapter, or runs the simulator. It uploads captures to WDGWars and WiGLE, exports them as WiGLE
+own adapter. It also captures from the Pager's own radios [with no device](#with-no-device), or
+runs the simulator. It uploads captures to WDGWars and WiGLE, exports them as WiGLE
 CSVs, and deletes them.
 
 ## Installing
@@ -56,7 +57,7 @@ cargo install --locked --features cli cargo-about@0.9.3
 ## Running it
 
 ```sh
-wartui-pager                                # the device, over the link Home shows
+wartui-pager                                # over the link Home shows, or with no device
 wartui-pager --sim 14                       # 0 to 14 simulated nodes instead
 wartui-pager --config PATH                  # wartui.toml, as `wartui --config` reads it
 wartui-pager --log-file PATH                # the only way to see transport logs on the Pager
@@ -74,11 +75,13 @@ The payload takes the screen with `UI_TAKEOVER` and sets `PAGERCTL_EXTERNAL_TAKE
 binary leaves the screen to it. Over SSH, leave `PAGERCTL_EXTERNAL_TAKEOVER` unset so the binary
 takes the screen itself.
 
-A start waits on Connecting until the device announces itself, showing each reason the
-link gives. Over USB with no device attached, it says to check the cable goes to its DATA port.
-No capture file exists until then. For a device on another firmware, Connecting shows the fix
-(update it with `wartui update-device` on a desktop) and keeps waiting, and B goes Home. A
-capture file that cannot be created shows Capture not started (`could not create the capture
+A start over USB or Bluetooth waits on Connecting until the device announces itself, showing each
+reason the link gives, and never goes on without it. Over USB with no device attached, it says to
+check the cable goes to its DATA port. No capture file exists until the device answers. For a device
+on another firmware, Connecting shows the fix (update it with `wartui update-device` on a desktop)
+and keeps waiting, and B goes Home. A start [with no device](#with-no-device) has no Connecting.
+
+A capture file that cannot be created shows Capture not started (`could not create the capture
 file`), and so does a disk with under 256 MB free: `not enough space: 96 MB free, a capture needs
 256 MB to start`.
 
@@ -94,17 +97,18 @@ while the app runs and is not saved, so the app opens on WiFi.
 
 | Screen | D-pad | A | B |
 |---|---|---|---|
-| Home | up and down: move; left and right on Link: change it; on Start: pick the scan type | pick: Link (change it), Pair device (over Bluetooth), Start (in the scan type shown), Map, Captures, Settings or Exit (with an upload sending, it asks first) | nothing |
+| Home | up and down: move; left and right on Link: the one before or after, of USB, Bluetooth and None; on Start: pick the scan type | pick: Link (the next one), Pair device (over Bluetooth), Start (in the scan type shown), Map, Captures, Settings or Exit (with an upload sending, it asks first) | nothing |
 | Exit confirm, an upload sending | nothing | exit, cutting the upload off | Home, on Exit; the upload goes on |
 | Home's notice, too long for Home's lines | up and down: scroll | Home, on the same item, the notice gone | as A |
 | Bluetooth, getting ready | nothing | nothing | Home, once the Pager's Bluetooth is given back |
-| Pager, getting ready, for a USB capture or Map | nothing | nothing | Home, once the Pager's settings are given back |
+| Pager, getting ready, for a USB capture, one with no device or Map | nothing | nothing | Home, once the Pager's settings are given back |
 | Pair device, running | nothing | nothing | cancel, Home |
 | Pair device, ended | nothing | Home; or forget the pairing and pair again, when the screen offers it | Home |
 | Bluetooth, being given back | nothing | nothing | nothing |
 | Connecting | nothing | nothing | Home |
 | Capture not started | nothing | nothing | Home |
 | Nodes | move between nodes | open the node | capture menu |
+| Nodes, with no device | nothing | nothing | capture menu |
 | Nodes, waiting for a GPS fix | nothing | start without a fix | capture menu |
 | Node | up and down: the previous or next node | power-cycle it, after a confirm | nodes |
 | Capture menu | move | pick: GPS, Map, Settings, Faults and notes, Stop capture | nodes |
@@ -147,8 +151,10 @@ above 30%, yellow down to 10%, red below. The capture menu shows the link, the s
 the sightings beside its items. Under them, a row for each of the Pager's own radios scanning beside
 the nodes, such as `Pager Wi-Fi 1,204` or `Pager Bluetooth 86`: its sightings in green while it
 records, or in yellow why it does not (`waiting`, `not answering`, `radio off`, `not allowed`, `no
-radio`), and `off` in gray when it is not turned on. Its sightings count in the unique counts and
-matching band estimate too. With only the nodes scanning there is no such row.
+radio`), and `off` in gray when it is not turned on. `Pager Wi-Fi 1,204, 6 GHz off`, in yellow,
+still records, but hears no 6 GHz ([§ "Pager Wi-Fi"](#pager-wi-fi)). Those rows take the place of the
+node cells in a capture [with no device](#with-no-device). A radio's sightings count in the unique
+counts and matching band estimate too. With only the nodes scanning there is no such row.
 
 A capture started in WiFi shows no Bluetooth count or sightings on any screen. One started in
 WiFi + BT shows 0 until it hears some.
@@ -166,7 +172,7 @@ from the payload says to install the payload again.
 | Rows | Changed on |
 |---|---|
 | `screen`, `territories`, `streets`, `map refresh`, `offline radius`, `saved streets`, `Pager Wi-Fi`, `Pager Bluetooth` | Home's Settings, or a capture's |
-| every other row | a capture's Settings only, since it needs the device connected |
+| every other row | a capture's Settings only. With no device, the device's rows read `no device` |
 
 Each press that does something says so on the bottom line for 10 s.
 
@@ -178,7 +184,7 @@ this order:
 - the rows written, and the rows dropped, in yellow when there are any;
 - the time it ran, as `time 0:42:17`, and its sightings;
 - a line for each of the Pager's own radios it used, such as `Pager Wi-Fi 1,204 sightings`, in yellow
-  with why when it ended `not allowed`, `radio off` or `no radio`;
+  with why when it ended `not allowed`, `radio off`, `no radio` or `6 GHz off`;
 - the file's name.
 
 When the warnings need the room, those lines go first, from the last, then the big counts move up
@@ -190,9 +196,9 @@ With under 1 GB free, the nodes screen says `disk 812 MB free: the capture stops
 `stopped: disk full` after a write that found no room. The terminal's manual has the rules
 ([§ "When the disk runs short"](../wartui/README.md#when-the-disk-runs-short)).
 
-A node deaf on a channel reads `deaf on 48`. A capture power-cycles it once, and Faults and notes
-says `N10 was deaf on 48; power-cycled`, or `N10 still deaf on 48 after a power-cycle: power-cycle
-it from its node screen` when the cycle did not cure it. The terminal's manual has the rule
+A node deaf on a channel reads `deaf on 48`. A capture recalibrates it once, and Faults and notes
+says `N10 was deaf on 48; recalibrated`, or `N10 still deaf on 48 after recalibrating: power-cycle
+it from its node screen` when it is deaf again. The terminal's manual has the rule
 ([§ "A node deaf on a channel"](../wartui/README.md#a-node-deaf-on-a-channel)).
 
 POWER is the firmware's.
@@ -393,7 +399,7 @@ saved:
 | `saving here adds an area` | what saving does: adds an area; `replaces the area saved 3 days ago`, the one near here; `5 areas saved; saving here replaces the oldest, saved 12 days ago`; or `not enough space: 280 MB free, saving needs 319 MB`, and A starts nothing |
 
 A starts the download, once the page has read what it takes: until then the hint reads
-`> areas  B back`. It runs whatever the screen, until it ends or the app exits, and the map's bottom
+`B back  > areas`. It runs whatever the screen, until it ends or the app exits, and the map's bottom
 line shows it: `saving territories: 3 of 12`, then `saving for offline: 340 of 2,480`, the
 tiles fetched of those to fetch. Holding A
 on a map opens the page with its progress, and A there cancels it. Once it ends, the page for its
@@ -413,7 +419,7 @@ around another center, or at another radius, offers its own download:
 | `download stopped: not enough space on the Pager` | found too little free space to start |
 
 Once the page shows a download that ended saved or at 50 MB, or the area near here and the
-territories both up to date, its hint reads `A ok  > areas  B back`, and A goes back to the map as B
+territories both up to date, its hint reads `B back  A ok  > areas`, and A goes back to the map as B
 does: a download would fetch nothing new. After any other end, A starts a new one. Holding A on a
 map again opens the page afresh.
 
@@ -487,11 +493,13 @@ Two receivers can place rows, tried in this order for each one:
 The device's last fix places rows until it is 5 s old, then the USB receiver's does. Once the device
 has a fix, wartui closes the USB receiver's port, and searches for it again when the fix is lost.
 
-Over Bluetooth the USB-A port is free for the receiver. Over USB the device is in it, so a receiver
-needs a USB hub there, carrying both. Any NMEA receiver that shows up as a serial port will do, at
-4800 to 115200 baud. Only what is on the USB-A port, or on a hub in it, is ever opened. wartui
-writes nothing to a port while it searches, and sets the rate of the receiver it settles on (below).
-The simulator's captures read no receiver.
+With no device, the USB receiver places every row.
+
+Over Bluetooth, and with no device, the USB-A port is free for the receiver. Over USB the device is
+in it, so a receiver needs a USB hub there, carrying both. Any NMEA receiver that shows up as a
+serial port will do, at 4800 to 115200 baud. Only what is on the USB-A port, or on a hub in it, is
+ever opened. wartui writes nothing to a port while it searches, and sets the rate of the receiver it
+settles on (below). The simulator's captures read no receiver.
 
 It can be plugged in during a capture. Pulled out, its last fix places rows until it is 5 s old, and
 plugged back in, it is found again. Rows with no position are still written.
@@ -524,8 +532,9 @@ The GPS screen's last row is the rate the receiver runs at, from the times of it
 
 ## Over Bluetooth
 
-Home's Link picks how the device is reached: USB, the default, or Bluetooth. The choice is saved at
-once as `[device] link` in the config file.
+Home's Link picks how the device is reached: USB, the default, or Bluetooth. Its third choice, None,
+is a capture [with no device](#with-no-device). The choice is saved to the config file as you move
+off Link, USB or Bluetooth as `[device] link`.
 
 1. Put Link on Bluetooth. Pair device appears below it.
 2. Power the device on, or power-cycle it. It takes a new pairing for 2 minutes after power-up.
@@ -541,6 +550,42 @@ USB. The screen then offers `A: forget the pairing and pair again`. Power-cycle 
 
 Getting the Pager's Bluetooth ready takes some seconds before each pairing and each capture, and so
 does giving it back after. Each has a screen that says so.
+
+## With no device
+
+The Pager can capture from its own radios alone. A wartui device hears more, so this is for a
+drive without one.
+
+1. In Home's Settings, set `Pager Wi-Fi` to `all channels` or `prefer 6 GHz`. For Bluetooth, turn
+   `Pager Bluetooth` on too. Both are off by default.
+2. Put Home's Link on None.
+3. Plug a GPS receiver into the USB-A port, and pick Start.
+
+| Start | Needs | Records |
+|---|---|---|
+| WiFi | `Pager Wi-Fi` not off | the networks [`Pager Wi-Fi`](#pager-wi-fi) takes |
+| WiFi + BT | that, and `Pager Bluetooth` on | those, and what [`blue5`](#pager-bluetooth) hears |
+
+With one of them off, the start stays on Home and says which row to turn on.
+
+- **Nothing connects.** The Pager's settings are made ready as for a USB capture, and given back
+  after it ([§ "Hak5's `pineapd`"](#hak5s-pineapd)). Then the capture runs at once.
+- **Positions come from the receiver on the USB-A port** ([§ "GPS"](#gps)). The scan waits for its
+  fix, and A starts without one.
+- **The screens say `no device`.** The Nodes screen shows a line for each of the Pager's radios,
+  with its sightings or why it has none, and what is scanned: `scan wifi` or `scan wifi + bt`. It
+  shows no node cells.
+- **The capture is a real one.** It uploads and exports as any other does. Its file records that it
+  had no device.
+- **It is only ever your choice.** With Link on USB or Bluetooth, a device that does not answer is
+  waited for.
+
+| Link | `[pager] device` in `wartui.toml` | `[device] link` |
+|---|---|---|
+| `USB`, `Bluetooth` | absent, or `true` | `"usb"` or `"bluetooth"` |
+| `None` | `false` | left as it was |
+
+`wartui run` takes no notice of `[pager] device`: it always needs a device.
 
 ## The screen
 
@@ -573,14 +618,15 @@ Keeping the screen on uses more of the battery. How much has not been measured.
 
 ## Pager Wi-Fi
 
-The Pager's own Wi-Fi can scan beside the nodes, and it hears 6 GHz, which the nodes cannot. The
+The Pager's own Wi-Fi can scan beside the nodes, or [with no device](#with-no-device), and it hears
+6 GHz, which the nodes cannot. The
 settings' `Pager Wi-Fi` row picks what a capture takes from it:
 
 | `Pager Wi-Fi` | `[pager] wifi` in `wartui.toml` | A capture takes |
 |---|---|---|
 | `off` | absent, or `"off"` | nothing |
 | `all channels` | `"all-channels"` | every network `pineapd` hears, on 2.4, 5 and 6 GHz |
-| `6 GHz only` | `"6ghz-only"` | 6 GHz alone, with the Pager's 6 GHz radio held to 6 GHz |
+| `prefer 6 GHz` | `"prefer-6ghz"` | what `pineapd` hears with the Pager's 6 GHz radio held to 6 GHz |
 
 It is off by default. Change it on Home's Settings or a capture's. A saves the row, and it holds
 from the next capture: a running one is left as it started.
@@ -593,19 +639,44 @@ Pager's daemon about 5 to 6% more of the processor.
 by default `wlan1mon` hops 95 channels across 2.4, 5 and 6 GHz, 200 ms each, so a 6 GHz channel
 comes round every 20 s.
 
-**6 GHz only holds the radio that hears 6 GHz to 6 GHz for the capture**, so a 6 GHz channel comes
+**Prefer 6 GHz holds the radio that hears 6 GHz to 6 GHz for the capture**, so a 6 GHz channel comes
 round in about 12 s. The capture sets that interface's bands, `pineapd.wlan1mon.bands`, to `6` in
 the restart that turns `pineapd`'s GPS off, and gives the value back when it ends
-([§ "Hak5's `pineapd`"](#hak5s-pineapd)). `wlan0mon` keeps its bands. **Hak5's own recon, alerts
-and handshake capture lose 2.4 and 5 GHz on that radio meanwhile.** An interface that is disabled,
-does not hop or does not list `6` is left as it is.
+([§ "Hak5's `pineapd`"](#hak5s-pineapd)). **Hak5's own recon, alerts
+and handshake capture lose 2.4 and 5 GHz on that radio meanwhile.**
 
-The capture menu's `Pager Wi-Fi` line says `radio off` when no interface hops what the mode takes,
-or `pineapd`'s daemon does not answer, and `no radio` when the Pager has no radio for it.
+The Pager's other radio, `wlan0mon`, hears 2.4 GHz alone. It keeps its bands, and the capture takes
+what it hears. The capture loses the Pager's 5 GHz, unless another adapter on the Pager hears it.
+
+**That radio stays on one channel while the Pager's Wi-Fi client interface, `wlan0cli`, is up**,
+connected or not. Turning client mode off in the Pager's own settings can leave the interface up. To
+let the radio hop all of 2.4 GHz, take it down over SSH, by USB, since this drops the Pager's Wi-Fi:
+
+```sh
+ip link set wlan0cli down
+```
+
+Nothing is saved: a reboot brings the interface back, and the Pager reloading its Wi-Fi settings can.
+`logread | grep INTERFACE` ends with `channel hopping re-enabled` when `wlan0mon` hops.
+
+An interface that is disabled, does not hop or does not list `6` is left as it is.
+
+**`Pager Wi-Fi 1,204, 6 GHz off` means that no radio that is on hears 6 GHz**, in either mode:
+`wlan1mon` is disabled, is gone, or has no 6 GHz among its bands. 6 GHz is the main thing the
+Pager's Wi-Fi adds, since the nodes hear only 2.4 and 5 GHz. The capture carries on with the radios
+that are on, and its count still rises. Turn 6 GHz on in the Pager's own settings, under Settings →
+Network → 6 GHz. The capture looks again every 10 s, and the line then clears.
+
+`prefer 6 GHz` holds the radio to 6 GHz only from a capture's start. After you turn the radio on
+during one, a 6 GHz channel comes round every 20 s until the next capture, as in `all channels`.
+
+The capture menu's `Pager Wi-Fi` line says `radio off` when every interface `pineapd` runs is
+disabled or its daemon does not answer, and `no radio` when none of them is on a radio.
 
 ## Pager Bluetooth
 
-The Pager's own Bluetooth can take a WiFi + BT capture's Bluetooth, so every node scans Wi-Fi. **It
+The Pager's own Bluetooth can take a WiFi + BT capture's Bluetooth, so every node scans Wi-Fi. A
+WiFi + BT capture [with no device](#with-no-device) has no other. **It
 is off by default, and an option, not the main way.** A device with external antennas hears more: at
 a desk the Pager heard 89 of the 108 addresses a node heard, 14 dB weaker at the median
 ([`docs/pager-findings.md`](../../docs/pager-findings.md)).
@@ -618,14 +689,14 @@ a desk the Pager heard 89 of the 108 addresses a node heard, 14 dB weaker at the
 Change it on Home's Settings or a capture's. A saves the row, and it holds from the next capture: a
 running one is left as it started. A WiFi capture takes no Bluetooth from either.
 
-- **Over USB**, wartui reads what Hak5's `blue5` hears, once a second. It changes nothing on the
-  Pager.
+- **Over USB, and with no device**, wartui reads what Hak5's `blue5` hears, once a second. It
+  changes nothing on the Pager.
 - **Over Bluetooth**, the capture has borrowed the adapter for its link
   ([§ "Hak5's Bluetooth"](#hak5s-bluetooth)), and wartui listens on it for half of the time while
   the link is up. It hears nothing while the link is down.
 
 In such a capture the menu's scan line reads `scan wifi`, which is what the nodes scan, with the
-`Pager Bluetooth` line under it.
+`Pager Bluetooth` line under it. With no device it reads `scan wifi + bt`.
 
 It records Bluetooth LE alone, as the nodes do. Its rows are stored under the Pager's own source and
 placed as the nodes' are.
@@ -739,19 +810,20 @@ deleted`), since the upload reads its captures. After a delete the list is read 
 ## Hak5's `pineapd`
 
 `pineapd` reads a GPS on the USB-A port by default, and takes a share of the stream of whatever is
-there, the device or a GPS receiver. A capture over either link turns its GPS off
-(`uci set pineapd.@pineapd[0].pineapgps=0`), and in `6 GHz only` holds its 6 GHz radio to 6 GHz
-([§ "Pager Wi-Fi"](#pager-wi-fi)), with one restart before the link opens. When the capture ends
-it sets the values it read back and restarts `pineapd` again. Map on Home turns its GPS off the same
-way as it opens, and back as it closes. Neither change is committed, so a reboot restores them. A
-pairing leaves `pineapd` alone.
+there, the device or a GPS receiver. A capture, over either link or with no device, turns its GPS
+off (`uci set pineapd.@pineapd[0].pineapgps=0`), and in `prefer 6 GHz` holds its 6 GHz radio to
+6 GHz ([§ "Pager Wi-Fi"](#pager-wi-fi)), with one restart before the link opens or the scan starts.
+When the capture ends it sets the values it read back and restarts `pineapd` again. Map on Home
+turns its GPS off the same way as it opens, and back as it closes. Neither change is committed, so a
+reboot restores them. A pairing leaves `pineapd` alone.
 
 The process that borrows the Pager's Bluetooth (below) makes these changes for every capture, over
-USB too, and for Map on Home, so they come back however the app ends, a `SIGKILL` included. With no
-Bluetooth its screens read `getting the Pager ready...` and `giving the Pager's settings back...`.
-A capture or Map on Home started while an earlier one's are still being given back waits for them.
+USB and with no device too, and for Map on Home, so they come back however the app ends, a `SIGKILL`
+included. With no Bluetooth its screens read `getting the Pager ready...` and `giving the Pager's
+settings back...`. A capture or Map on Home started while an earlier one's are still being given
+back waits for them.
 
-**Saving a `pineapd` change during a `6 GHz only` capture saves the narrowed bands too**, from
+**Saving a `pineapd` change during a `prefer 6 GHz` capture saves the narrowed bands too**, from
 Hak5's web interface or with `uci commit` over SSH. Giving back puts the old value in its place and
 runs `uci commit pineapd`, which saves the GPS's value with it. It does not when `pineapd` has other
 unsaved changes, which that would save as well: then the app says that the Pager's own Wi-Fi may
@@ -775,8 +847,8 @@ Hak5's `blue5` scans on the Pager's one Bluetooth adapter, and the kernel's driv
 data to a device ([`docs/pager-findings.md`](../../docs/pager-findings.md)). A pairing or a capture
 over Bluetooth borrows the adapter: it points `blue5` at one that is not there
 (`uci set blue5.main.hci=1`, left uncommitted) and restarts it, then unbinds the kernel's driver.
-**Hak5's own Bluetooth scanning stops meanwhile.** A USB capture leaves the adapter alone, and
-reads what `blue5` hears on it when `Pager Bluetooth` is on
+**Hak5's own Bluetooth scanning stops meanwhile.** A capture over USB or with no device leaves the
+adapter alone, and reads what `blue5` hears on it when `Pager Bluetooth` is on
 ([§ "Pager Bluetooth"](#pager-bluetooth)). A
 Bluetooth capture changes `pineapd` too, last, and gives it back last (above).
 
@@ -828,6 +900,10 @@ Pager until it reboots.
 | red | a node is at fault |
 | red, slow blink | the link is down |
 
+With no device, it is green while every one of the Pager's radios the capture uses is recording, and
+yellow while one is not, as during the wait for a GPS fix, or while one says `6 GHz off`. It is
+never red.
+
 The Pager vibrates once when the link drops. At each capture's end and at exit it sends
 `LED FINISH`, except on a stop signal: the payload hands the LED back itself, since the `LED`
 command takes about 0.4 s of the second the firmware allows.
@@ -856,6 +932,8 @@ Elsewhere:
 |---|---|
 | `the Pager's Bluetooth failed; try again` · `could not pair with 9D:6C; try again` | Pair device |
 | `this link choice lasts only until you exit: it could not be saved` | Home's Link |
+| `no device, and the Pager's own Wi-Fi scan is off: turn on Pager Wi-Fi in Settings` | Home, after a start with Link on None. It names `Pager Bluetooth`, or both, when a WiFi + BT start lacks them. Or put Link on USB or Bluetooth to use a device |
+| `scan waits for a GPS fix` | a capture with no device, on the nodes screen and the capture menu |
 | `could not start the simulator` · `could not read the captures` | Home |
 | `deleted 5 of 7 captures: wartui-2026-12-05-14-30-07.db was not deleted` | Captures, after a delete |
 | `settings applied, not saved` | either Settings, after A: the rows are applied, and `wartui.toml` could not be written |
@@ -876,9 +954,9 @@ Elsewhere:
   Pager, or turn it on by hand ([§ "Hak5's `pineapd`"](#hak5s-pineapd)).
 - **The Pager's own Wi-Fi may stay on 6 GHz alone, even after a reboot.** Its bands were saved while
   narrowed, or could not be checked. Restore them by hand ([§ "Hak5's `pineapd`"](#hak5s-pineapd)).
-- **The Pager did not get ready, or another wartui is changing its settings.** A USB capture could
-  not borrow `pineapd`, or another wartui's helper holds it. Try again once it has ended, or reboot
-  the Pager.
+- **The Pager did not get ready, or another wartui is changing its settings.** A USB capture, or one
+  with no device, could not borrow `pineapd`, or another wartui's helper holds it. Try again once it
+  has ended, or reboot the Pager.
 - **The Pager's settings are still being given back.** As for its Bluetooth (below): the next
   capture waits for them. If its GPS stays off, reboot the Pager.
 - **A USB GPS receiver is not read.** Check that it is on the USB-A port or a hub there. With a fix

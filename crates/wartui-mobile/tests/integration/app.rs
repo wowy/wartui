@@ -25,7 +25,7 @@ use wartui_core::space::{RESERVE, WARN};
 use wartui_core::store::{EndedBy, ended_by, open_readonly};
 use wartui_mobile::{
     App, AppModel, Deps, DeviceIntent, Intent, LinkOver, Problem, Rejected, Remedy, ScanIntent,
-    SettingsIntent, Stage, TextLine, Tone, wording,
+    SettingsIntent, Stage, StartLock, TextLine, Tone, wording,
 };
 
 use crate::common::forgetting::Forgetting;
@@ -74,7 +74,7 @@ async fn app_creates_no_capture_file_when_bridge_is_idle() {
     assert_eq!(model.link.kind, Some(LinkOver::Simulated));
     assert!(model.link.up, "{:?}", model.link);
     assert_eq!(model.link.line.text, "SIM up");
-    assert_eq!(model.scan.can_start, None, "every node is ready");
+    assert_eq!(model.scan.start_lock, StartLock::default(), "every node is ready");
     assert!(captures(&dir.path().join("captures")).is_empty(), "a watch has no store");
     app.shutdown().await;
 }

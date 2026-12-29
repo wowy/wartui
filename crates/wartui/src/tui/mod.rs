@@ -708,7 +708,7 @@ mod tests {
 
         assert!(rendered.contains("unique APs"), "{rendered}");
         assert!(rendered.contains("unique BLE"), "{rendered}");
-        assert!(rendered.contains("1 2 3 4 5 6 7 8 9 0 1 2 3"), "the channel labels: {rendered}");
+        assert!(rendered.contains("1         6         11     36"), "the labels: {rendered}");
         assert!(rendered.contains("wifi sightings per channel"), "{rendered}");
         assert!(rendered.contains(" N7 "), "the blocks: {rendered}");
         assert!(rendered.contains("no heartbeat"), "the one node nothing can be sent to yet");
@@ -722,8 +722,8 @@ mod tests {
         let rendered = terminal.backend().to_string();
 
         assert!(rendered.contains("channels US"), "{rendered}");
-        assert!(!rendered.contains("1 2 3 4 5 6 7 8 9 0 1 2 3"), "no 12 or 13: {rendered}");
-        assert!(rendered.contains("1 2 3 4 5 6 7 8 9 0 1  6 0 4 8"), "1-11 then 36: {rendered}");
+        // 12 and 13 would put four more columns between 11 and 36.
+        assert!(rendered.contains("1         6         11 36"), "1-11 then 36: {rendered}");
     }
 
     #[test]

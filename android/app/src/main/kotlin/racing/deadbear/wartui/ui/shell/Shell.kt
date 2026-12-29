@@ -15,6 +15,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.retain.RetainedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -23,6 +24,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.dropUnlessResumed
+import androidx.navigation.NavController
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -86,6 +88,16 @@ fun Shell(
     val start = shell.startTab
     val entry by navController.currentBackStackEntryAsState()
     val selected = entry?.destination?.route?.let(::tabOf) ?: start
+    // From the navigation itself, whatever opened the tab. `selected` reads as the start tab until a
+    // recreated activity's stack is back, and a lifecycle would count the background as leaving.
+    DisposableEffect(navController, device) {
+        val listener =
+            NavController.OnDestinationChangedListener { _, destination, _ ->
+                device.tabSelected(destination.route?.let(::tabOf) == Tab.Device)
+            }
+        navController.addOnDestinationChangedListener(listener)
+        onDispose { navController.removeOnDestinationChangedListener(listener) }
+    }
     val open = { tab: Tab ->
         navController.open(tab, start)
         shell.opened(tab)
@@ -495,8 +507,10 @@ private fun MapPageRoute(
     val state by settings.uiState.collectAsStateWithLifecycle()
     // The saved streets' size is read each time the page opens: a map shown since may have added to it.
     LaunchedEffect(settings) { settings.openedMap() }
-    // A confirmation left open goes with the page, so it never greets a later visit.
-    DisposableEffect(settings) { onDispose { settings.cancelRemove() } }
+    // A confirmation left open goes with the page, so it never greets a later visit. A rotation
+    // that brings the page back keeps it up. One while the page fades out does not bring it back,
+    // so the effect retires and closes it.
+    RetainedEffect(settings) { onRetire { settings.cancelRemove() } }
     MapPage(
         prefs = state.prefs,
         page = state.map,
@@ -534,8 +548,10 @@ private fun KeysRoute(
     onBack: () -> Unit,
 ) {
     val state by settings.uiState.collectAsStateWithLifecycle()
-    // A confirmation left open goes with the page, so it never greets a later visit.
-    DisposableEffect(settings) { onDispose { settings.cancelClear() } }
+    // A confirmation left open goes with the page, so it never greets a later visit. A rotation
+    // that brings the page back keeps it up. One while the page fades out does not bring it back,
+    // so the effect retires and closes it.
+    RetainedEffect(settings) { onRetire { settings.cancelClear() } }
     ApiKeysPage(
         keys = state.keys,
         clearConfirm = state.clearConfirm,

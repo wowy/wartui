@@ -99,7 +99,10 @@ fn peaks_text(peak: &PeakSummary, names: &NodeNames) -> String {
             let _ = writeln!(text, "  {label:<11}{}", rate(kind));
         }
     }
-    let _ = writeln!(text, "  peak by node");
+    // A capture with no device has sightings and no node.
+    if !peak.nodes.is_empty() {
+        let _ = writeln!(text, "  peak by node");
+    }
     let column = name_column(peak.nodes.iter().map(|n| names.name(n.slot)).collect());
     for (name, node) in column.iter().zip(&peak.nodes) {
         let _ = writeln!(text, "    {name}  {}", rate(&node.peak));
@@ -109,7 +112,9 @@ fn peaks_text(peak: &PeakSummary, names: &NodeNames) -> String {
 
 /// The loss lines, in the layout of [`details`]. Heartbeats follow the core's modulo assumptions;
 /// `lost on USB`, `lost on Bluetooth` in a capture over Bluetooth, is approximate to the bridge's
-/// queued frames, and includes what the bridge received while it did not serve this host.
+/// queued frames, and includes what the bridge received while it did not serve this host. A capture
+/// with no device says so in place of the device's, link's and nodes' lines: it had none to lose
+/// anything.
 fn losses_text(loss: &LossSummary, names: &NodeNames) -> String {
     use std::fmt::Write as _;
 
@@ -153,6 +158,8 @@ fn losses_text(loss: &LossSummary, names: &NodeNames) -> String {
         }
         let _ = writeln!(text, "  {:<11}{}", "radio link", radio_link_line(&bridge.radio_link));
         let _ = writeln!(text, "  {:<11}{}", "host link", host_link_line(loss.link, bridge));
+    } else if loss.link == Some(HostLink::None) {
+        let _ = writeln!(text, "  {:<11}none: from this host's own radios", "device");
     } else if let Some(link) = loss.link {
         // No status reply at all, where the link is the first suspect.
         let _ = writeln!(text, "  {:<11}{}  no status reply", "host link", link.name());
@@ -765,6 +772,18 @@ mod tests {
         let loss = LossSummary { link: Some(HostLink::Bluetooth), ..LossSummary::default() };
         assert_eq!(loss_text(&loss), "  host link  bluetooth  no status reply\n");
         assert_eq!(loss_text(&LossSummary::default()), "");
+    }
+
+    #[test]
+    fn analyze_report_says_no_device_when_capture_had_none() {
+        let host = Some(HostLoss { commit_peak_us: 58_000, ..HostLoss::default() });
+        let loss = LossSummary { link: Some(HostLink::None), host, ..LossSummary::default() };
+        // No status reply, host link or node line: none was expected.
+        assert_eq!(
+            loss_text(&loss),
+            "  device     none: from this host's own radios\n  \
+             host       0 not saved  slowest commit 58 ms\n"
+        );
     }
 
     #[test]

@@ -31,17 +31,18 @@ import racing.deadbear.wartui.core.BluetoothTotals
 import racing.deadbear.wartui.core.CellTotals
 import racing.deadbear.wartui.core.LocationRemedy
 import racing.deadbear.wartui.core.SourceTotal
+import racing.deadbear.wartui.core.StartLock
 import racing.deadbear.wartui.core.SummaryModel
 import racing.deadbear.wartui.core.TextLine
 import racing.deadbear.wartui.core.WifiBandTotals
 import racing.deadbear.wartui.ui.StatusLine
 import racing.deadbear.wartui.ui.kit.BigCount
 import racing.deadbear.wartui.ui.kit.BlockButton
-import racing.deadbear.wartui.ui.kit.ChannelBar
 import racing.deadbear.wartui.ui.kit.ChannelBars
 import racing.deadbear.wartui.ui.kit.ConfirmSheet
 import racing.deadbear.wartui.ui.kit.ConfirmSheetContent
 import racing.deadbear.wartui.ui.kit.PreviewFrame
+import racing.deadbear.wartui.ui.kit.SampleBars
 import racing.deadbear.wartui.ui.kit.StatusLine
 import racing.deadbear.wartui.ui.theme.WartuiTheme
 import racing.deadbear.wartui.ui.toKit
@@ -100,7 +101,11 @@ fun ScanScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         when (state) {
-            ScanUiState.NoBridge -> {
+            is ScanUiState.NoBridge -> {
+                state.noDevice?.let { StatusLine(it, maxLines = Int.MAX_VALUE) }
+                state.remedy?.let { Remedy(it, onRemedy) }
+                if (state.allowBluetooth) AllowBluetooth(onAllowBluetooth)
+                Starts(state.startLock, onStartWifi, onStartWifiBt)
                 BlockButton(text = stringResource(R.string.scan_open_device), onClick = onOpenDevice)
             }
 
@@ -109,15 +114,7 @@ fun ScanScreen(
                 StatusLine(state.position)
                 state.remedy?.let { Remedy(it, onRemedy) }
                 if (state.allowBluetooth) AllowBluetooth(onAllowBluetooth)
-                state.startLock?.let { StatusLine(it) }
-                val unlocked = state.startLock == null
-                BlockButton(text = stringResource(R.string.scan_start_wifi), onClick = onStartWifi, enabled = unlocked)
-                BlockButton(
-                    text = stringResource(R.string.scan_start_wifi_bt),
-                    onClick = onStartWifiBt,
-                    modifier = Modifier.testTag(ScanTags.START_WIFI_BT),
-                    enabled = unlocked,
-                )
+                Starts(state.startLock, onStartWifi, onStartWifiBt)
             }
 
             is ScanUiState.FixWait -> {
@@ -129,6 +126,7 @@ fun ScanScreen(
                 )
                 state.line?.let { StatusLine(it) }
                 state.waitedS?.let { StatusLine(stringResource(R.string.scan_fix_waited, clock(it)), KitTone.Hint) }
+                state.noDevice?.let { StatusLine(it, maxLines = Int.MAX_VALUE) }
                 state.remedy?.let { Remedy(it, onRemedy) }
                 if (state.allowBluetooth) AllowBluetooth(onAllowBluetooth)
                 BlockButton(
@@ -168,9 +166,37 @@ fun ScanScreen(
     }
 }
 
+/** Both STARTs, with why they are locked over them, or under each its own reason where the two differ. */
+@Composable
+private fun Starts(
+    lock: StartLock,
+    onStartWifi: () -> Unit,
+    onStartWifiBt: () -> Unit,
+) {
+    val same = lock.wifi == lock.wifiBluetooth
+    if (same) lock.wifi?.let { StatusLine(it, maxLines = Int.MAX_VALUE) }
+    Start(R.string.scan_start_wifi, lock.wifi, saysWhy = !same, onStartWifi)
+    Start(R.string.scan_start_wifi_bt, lock.wifiBluetooth, saysWhy = !same, onStartWifiBt, Modifier.testTag(ScanTags.START_WIFI_BT))
+}
+
+/** One START, dim while [lock] holds, with the reason under it when [saysWhy]. */
+@Composable
+private fun Start(
+    @StringRes text: Int,
+    lock: TextLine?,
+    saysWhy: Boolean,
+    onStart: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        BlockButton(text = stringResource(text), onClick = onStart, modifier = modifier, enabled = lock == null)
+        if (saysWhy) lock?.let { StatusLine(it, maxLines = Int.MAX_VALUE) }
+    }
+}
+
 /**
- * A running capture: the counts first and biggest, then the channels, the nodes, each receiver
- * beside them and what to know.
+ * A running capture: the counts first and biggest, then the channels, the nodes or that there is no
+ * device, each receiver on the phone and what to know.
  */
 @Composable
 private fun Scanning(state: ScanUiState.Scanning) {
@@ -181,7 +207,8 @@ private fun Scanning(state: ScanUiState.Scanning) {
     Counts(state.uniqueWifi, state.uniqueBluetooth)
     state.uniqueCells?.let { CellCount(it) }
     ChannelBars(state.bars)
-    StatusLine(state.nodesLine)
+    state.nodesLine?.let { StatusLine(it) }
+    state.noDevice?.let { StatusLine(it, maxLines = Int.MAX_VALUE) }
     state.sources.forEach { StatusLine(it, maxLines = Int.MAX_VALUE) }
     state.first?.let { first -> Told(first, state.more) }
 }
@@ -432,6 +459,8 @@ private fun line(
     tone: CoreTone = CoreTone.TEXT,
 ) = TextLine(text, tone)
 
+private val Unlocked = StartLock(wifi = null, wifiBluetooth = null)
+
 private val SampleScanning =
     ScanUiState.Scanning(
         headline = line("scan wifi + bt", CoreTone.OK),
@@ -439,10 +468,9 @@ private val SampleScanning =
         uniqueWifi = 1204UL,
         uniqueBluetooth = 312UL,
         uniqueCells = null,
-        bars =
-            listOf(1 to 0.9f, 6 to 1f, 11 to 0.7f, 36 to 0.3f, 40 to 0.2f, 44 to 0.1f, 149 to 0.4f, 157 to 0.05f)
-                .map { (channel, height) -> ChannelBar(channel.toString(), height) },
+        bars = SampleBars,
         nodesLine = line("13 of 14 ok   N4 stale", CoreTone.WARNING),
+        noDevice = null,
         sources = emptyList(),
         allowBluetooth = false,
         first = line("N4 stale", CoreTone.FAULT),
@@ -451,12 +479,22 @@ private val SampleScanning =
         foregroundOnly = null,
     )
 
+private val SampleNoDevice =
+    ScanUiState.NoBridge(
+        noDevice = line("no device connected: this phone's radios only", CoreTone.HINT),
+        startLock = Unlocked,
+        remedy = null,
+        allowBluetooth = false,
+    )
+
+private val BluetoothOffLock = line("turn on phone Bluetooth in Settings, or connect a device", CoreTone.WARNING)
+
 /** Both of the phone's grants refused, with `phone Bluetooth` on. */
 private val SampleIdleRefused =
     ScanUiState.Idle(
         headline = line("idle - 13 of 14 nodes ready"),
         position = line("pos none: location permission refused", CoreTone.WARNING),
-        startLock = null,
+        startLock = Unlocked,
         remedy = LocationRemedy.GRANT,
         allowBluetooth = true,
     )
@@ -524,8 +562,46 @@ private fun ScanPreview(state: ScanUiState) {
 
 @Preview(widthDp = 411, heightDp = 860)
 @Composable
-private fun ScanNoBridgePreview() {
-    ScanPreview(ScanUiState.NoBridge)
+private fun ScanNoDevicePreview() {
+    ScanPreview(SampleNoDevice)
+}
+
+/** `phone Bluetooth` off: START WIFI + BT alone is locked, and says why under it. */
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun ScanNoDeviceLocksDifferPreview() {
+    ScanPreview(SampleNoDevice.copy(startLock = StartLock(wifi = null, wifiBluetooth = BluetoothOffLock)))
+}
+
+/** At 360 dp and a large font, with location refused and the locks apart. */
+@Preview(widthDp = 360, heightDp = 860, fontScale = 1.3f)
+@Composable
+private fun ScanNoDeviceLargeFontPreview() {
+    ScanPreview(
+        SampleNoDevice.copy(
+            startLock = StartLock(wifi = null, wifiBluetooth = BluetoothOffLock),
+            remedy = LocationRemedy.GRANT,
+        ),
+    )
+}
+
+/** No radio of the phone's is switched on: no scan could start without a device. */
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun ScanNoDeviceLockedPreview() {
+    val why = line("turn on phone Wi-Fi or phone cell in Settings, or connect a device", CoreTone.WARNING)
+    ScanPreview(SampleNoDevice.copy(noDevice = null, startLock = StartLock(why, why)))
+}
+
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun ScanConnectingPreview() {
+    val why =
+        line(
+            "the device has not answered yet: to scan with this phone's radios only, tap CANCEL on the Device tab first",
+            CoreTone.WARNING,
+        )
+    ScanPreview(SampleNoDevice.copy(noDevice = null, startLock = StartLock(why, why)))
 }
 
 @Preview(widthDp = 411, heightDp = 860)
@@ -535,7 +611,7 @@ private fun ScanIdlePreview() {
         ScanUiState.Idle(
             headline = line("idle - 13 of 14 nodes ready"),
             position = line("pos (phone) ±4 m", CoreTone.OK),
-            startLock = null,
+            startLock = Unlocked,
             remedy = null,
             allowBluetooth = false,
         ),
@@ -549,7 +625,7 @@ private fun ScanIdleRemedyPreview() {
         ScanUiState.Idle(
             headline = line("idle - 13 of 14 nodes ready"),
             position = line("pos none: location permission refused", CoreTone.WARNING),
-            startLock = null,
+            startLock = Unlocked,
             remedy = LocationRemedy.GRANT,
             allowBluetooth = false,
         ),
@@ -563,7 +639,7 @@ private fun ScanIdlePreciseRemedyPreview() {
         ScanUiState.Idle(
             headline = line("idle - 13 of 14 nodes ready"),
             position = line("pos none: precise location needed", CoreTone.WARNING),
-            startLock = null,
+            startLock = Unlocked,
             remedy = LocationRemedy.PRECISE,
             allowBluetooth = false,
         ),
@@ -577,7 +653,7 @@ private fun ScanIdleLockedPreview() {
         ScanUiState.Idle(
             headline = line("idle - 0 of 14 nodes ready", CoreTone.WARNING),
             position = line("pos none", CoreTone.WARNING),
-            startLock = line("no node is ready", CoreTone.WARNING),
+            startLock = line("no node is ready", CoreTone.WARNING).let { StartLock(it, it) },
             remedy = null,
             allowBluetooth = false,
         ),
@@ -591,6 +667,23 @@ private fun ScanFixWaitPreview() {
         ScanUiState.FixWait(
             line = line("no fix from the phone yet", CoreTone.WARNING),
             waitedS = 42UL,
+            noDevice = null,
+            remedy = null,
+            allowBluetooth = false,
+            confirmingStop = false,
+            foregroundOnly = null,
+        ),
+    )
+}
+
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun ScanFixWaitNoDevicePreview() {
+    ScanPreview(
+        ScanUiState.FixWait(
+            line = line("no fix from the phone yet", CoreTone.WARNING),
+            waitedS = 42UL,
+            noDevice = line("no device: this phone's radios only", CoreTone.HINT),
             remedy = null,
             allowBluetooth = false,
             confirmingStop = false,
@@ -606,6 +699,7 @@ private fun ScanFixWaitForegroundOnlyPreview() {
         ScanUiState.FixWait(
             line = line("no fix from the phone yet", CoreTone.WARNING),
             waitedS = 42UL,
+            noDevice = null,
             remedy = LocationRemedy.GRANT,
             allowBluetooth = false,
             confirmingStop = false,
@@ -621,6 +715,7 @@ private fun ScanFixWaitRefusedPreview() {
         ScanUiState.FixWait(
             line = line("no fix from the phone yet", CoreTone.WARNING),
             waitedS = 42UL,
+            noDevice = null,
             remedy = null,
             allowBluetooth = false,
             confirmingStop = false,
@@ -636,6 +731,7 @@ private fun ScanFixWaitRemedyPreview() {
         ScanUiState.FixWait(
             line = line("no fix: the phone's location is off", CoreTone.WARNING),
             waitedS = 42UL,
+            noDevice = null,
             remedy = LocationRemedy.TURN_ON,
             allowBluetooth = false,
             confirmingStop = false,
@@ -648,6 +744,26 @@ private fun ScanFixWaitRemedyPreview() {
 @Composable
 private fun ScanScanningPreview() {
     ScanPreview(SampleScanning)
+}
+
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun ScanScanningNoDevicePreview() {
+    ScanPreview(
+        SampleScanning.copy(
+            uniqueCells = 12UL,
+            nodesLine = null,
+            noDevice = line("no device: this phone's radios only", CoreTone.HINT),
+            sources =
+                listOf(
+                    line("phone Wi-Fi 1,204", CoreTone.OK),
+                    line("phone Bluetooth 312", CoreTone.OK),
+                    line("phone cell 31", CoreTone.OK),
+                ),
+            first = null,
+            more = emptyList(),
+        ),
+    )
 }
 
 @Preview(widthDp = 411, heightDp = 860)
@@ -700,6 +816,7 @@ private fun ScanFixWaitAllowBluetoothPreview() {
         ScanUiState.FixWait(
             line = line("no fix from the phone yet", CoreTone.WARNING),
             waitedS = 42UL,
+            noDevice = null,
             remedy = LocationRemedy.GRANT,
             allowBluetooth = true,
             confirmingStop = false,

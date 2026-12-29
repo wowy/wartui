@@ -1141,6 +1141,97 @@ At the old rate, the 154 reboots would have left about three nodes deaf.
 `bus::start` now installs `on_cs` and only then listens on CS. An edge before `listen` misses one
 transfer, and the next edge collects it.
 
+## Weaker SCLK and MOSI drive on the carrier-14, 2026-12-27
+
+SCLK and MOSI went from esp-hal's default drive, 20 mA, to weaker ones, to slow their edges. The
+board is the Rev D carrier-14 (`9D:6C`), with fourteen nodes on 0.9.0. **Every soak at 20, 10 and
+5 mA counted no error at either end, at 8, 10 and 20 MHz.** `BUS_DRIVE` is now 5 mA, the weakest the
+P4 has. `BUS_HZ` stays at 8 MHz. Emissions and edge times were not measured, so this shows that the
+bus works with the weaker drive, not what it saves.
+
+The method was [the clock sweep's](#clock-sweep-on-the-carrier-14-2026-11-30), with these differences:
+
+- Each soak was 10 minutes of `wartui scan start` and `wartui sniff --verbose`.
+- The P4 also logged the drive it read back from all four pins, which was the one built for in every
+  soak.
+- The one USB console was on N14. The other nodes' counts came from their heartbeats.
+- `wartui update-nodes --force --yes`, to all fourteen nodes, followed each soak.
+
+| Drive | Clock | Shortest transfer | Transfers, 10 min soak | Errors, either end | IRQ to transfer, mean, bus A / B | Rate per node | Fourteen-node update |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 20 mA | 8 MHz | 1,066 µs | 60,463 | none | 8.0 / 7.4 ms | 44–46 KB/s | 35 s |
+| 20 mA | 10 MHz | 858 µs | 63,041 | none | 7.3 / 6.7 ms | 48–51 KB/s | 34 s |
+| 20 mA | 20 MHz | 440 µs | 64,691 | none | 5.1 / 4.7 ms | 61–65 KB/s | 33 s |
+| 10 mA | 8 MHz | 1,067 µs | 60,603 | none | 8.4 / 7.5 ms | 43–46 KB/s | 36 s |
+| 10 mA | 10 MHz | 858 µs | 62,734 | none | 7.5 / 6.5 ms | 48–51 KB/s | 34 s |
+| 10 mA | 20 MHz | 440 µs | 65,228 | none | 5.1 / 4.7 ms | 57–63 KB/s | 32 s |
+| 5 mA | 8 MHz | 1,067 µs | 60,318 | none | 8.3 / 7.3 ms | 44–46 KB/s | 36 s |
+| 5 mA | 10 MHz | 858 µs | 62,721 | none | 7.4 / 6.7 ms | 48–51 KB/s | 35 s |
+| 5 mA | 20 MHz | 440 µs | 66,046 | none | 5.2 / 4.8 ms | 61–64 KB/s | 30 s |
+| 5 mA | 10 MHz, 30 min | 858 µs | 189,520 | none | 7.4 / 6.6 ms | 48–52 KB/s | 34 s |
+
+- **Errors** are the clock sweep's, plus a rise in the nodes' `gaps` or `arm_failed`. No slot went
+  `gone`, no bus latched `stuck`, and every soak delivered every heartbeat, 12 per node per minute.
+- **The 30-minute soak bounds each node's bit error rate at ~3 × 10⁻⁸** in each direction, at 5 mA
+  and 10 MHz (95%, inferred from the count). Each node ran at least 12,636 clean transfers in it,
+  1.1 × 10⁸ bits each way.
+- **Where the weaker drive starts to fail is not known,** since 20 MHz was the fastest clock tried.
+- **The P4's few CRC errors around updates did not follow the drive.** It counted at least four in
+  nine updates at 20 mA, on N5, N1, N13 and N1 again, and two in seven at 10 and 5 mA, on N8 and
+  N12. Six of the nine at 20 mA were extra updates, three at 8 MHz and three at 20 MHz. The other
+  three followed the 20 mA soaks. Their counts come from the update's own log, which ends before
+  some nodes' last restart, so they could have missed an error.
+- **Those errors came as nodes rebooted, as in the clock sweeps.** Five of the six fell in a report,
+  or a gap between two, in which that node rebooted. N12's is known only to fall after the update
+  log's last report on it, a span that holds its reboot and its power-cycle.
+- **N14's console counted no CRC error** in any soak or update.
+- **All fourteen nodes confirmed in every update** onto the harness image, 17 of them, and none was
+  deaf after its reboot.
+
+### Restore
+
+P4 3.1.5, which sets 5 mA (6ccd43d1), and 0.9.0 went on without the harness: the update took 35 s at
+45–47 KB/s, with no CRC error. The P4 reported no pin off its drive. A 10-minute soak at 8 MHz then
+counted no error at either end, over 61,781 transfers, and delivered every heartbeat.
+
+## The weaker drive on a carrier-10, 2026-12-27
+
+The same soaks ran at 20 and 5 mA on the carrier-10 `E6:A0`, with ten nodes on 0.9.0, the same
+images and the one USB console on N10. **Every soak at both drives counted no error at either end,
+at 8, 10 and 20 MHz.** `BUS_DRIVE` stays 5 mA on both boards.
+
+| Drive | Clock | Shortest transfer | Transfers, 10 min soak | Errors, either end | IRQ to transfer, mean, bus A / B | Rate per node | Ten-node update |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 20 mA | 8 MHz | 1,067 µs | 42,963 | none | 7.2 / 6.3 ms | 55–57 KB/s | 31 s |
+| 20 mA | 10 MHz | 858 µs | 43,022 | none | 6.2 / 5.5 ms | 60–63 KB/s | 28 s |
+| 20 mA | 20 MHz | 440 µs | 44,551 | none | 4.3 / 3.8 ms | 72–76 KB/s | 27 s |
+| 5 mA | 8 MHz | 1,066 µs | 42,688 | none | 7.0 / 6.3 ms | 55–58 KB/s | 32 s |
+| 5 mA | 10 MHz | 858 µs | 43,552 | none | 6.3 / 5.5 ms | 60–63 KB/s | 28 s |
+| 5 mA | 20 MHz | 440 µs | 44,918 | none | 4.3 / 4.0 ms | 72–77 KB/s | 26 s |
+| 5 mA | 10 MHz, 30 min | 858 µs | 134,154 | none | 6.3 / 5.8 ms | 60–64 KB/s | 28 s |
+
+- **Errors** are the carrier-14's. No slot went `gone`, no bus latched `stuck`, every soak delivered
+  every heartbeat, and the P4 read back the drive under test from all four pins.
+- **The 30-minute soak bounds each node's bit error rate at ~3 × 10⁻⁸** in each direction, at 5 mA
+  and 10 MHz (95%, inferred from the count), from at least 12,115 clean transfers per node.
+- **The P4's CRC errors around updates did not follow the drive.** Twenty more updates at 8 MHz, ten
+  at each drive in alternating blocks, counted six errors at 20 mA and four at 5 mA. With the
+  soaks' own updates, that is six in 13 updates at 20 mA and eight in 14 at 5 mA.
+- **Every one of the 14 came as its node restarted:** in the report, or the gap between two, that
+  holds the restart, or in one that ended less than 1 s before the P4 called the node `gone`.
+- **N10's console counted no CRC error** in any soak or update. In three updates it counted one or
+  two transfers with bad magic.
+- **All ten nodes confirmed in every update that reached them.** One update at 20 mA ended before it
+  sent a node anything: the P4 stopped answering the host while it took the image over DATA. The P4
+  did not reset, and counted no UART error and no dropped frame. The next try worked with nothing
+  restarted. The cause was not found.
+
+### Restore on the carrier-10
+
+P4 3.1.5 (6ccd43d1) and 0.9.0 went on without the harness: the update took 31 s at 55–58 KB/s,
+with no CRC error. The P4 reported no pin off its drive. A 10-minute soak at 8 MHz then counted no
+error at either end, over 43,279 transfers, and delivered every heartbeat.
+
 ## Still open
 
 This list replaces the dated ones above.
@@ -1149,9 +1240,11 @@ This list replaces the dated ones above.
   transaction at boot, which needs an I2C glitch, and exempting only the node in a cycle now
   from the supply-loss count, which needs the supply to drop within about 1 s of a queued cycle.
 - Whether the 40 MHz errors on N1 and N2 follow the slot or the node, which needs nodes swapped.
-- P4-to-node errors on the carrier-10 at clocks other than 4 and 8 MHz. Heartbeats carry each
-  node's counters, so a soak there answers it.
+- P4-to-node errors on the carrier-10 above 20 MHz. Heartbeats carry each node's counters, so a
+  soak there answers it.
 - Why seq gaps during an update peak near 8 MHz.
 - Whether the P4's CRC errors at reboots come from a node resetting mid-transfer.
+- Why the P4 once stopped answering the host while it took a node image, on the carrier-10.
+- What the weaker drive does to edge times and emissions, which needs a scope and a near-field probe.
 - A capture on the carrier-14 with its antennas fitted, for coverage.
 - Why node `6A:E0`'s output fails at a lower clock than its siblings', which needs a scope.

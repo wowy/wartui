@@ -401,8 +401,9 @@ mod tests {
                 map_refresh: Some(PagerMapRefresh::Two),
                 keep_radius: Some(PagerKeepRadius::Large),
                 saved_streets: Some(PagerSavedStreets::Mb200),
-                wifi: Some(PagerWifiMode::SixGhzOnly),
+                wifi: Some(PagerWifiMode::PreferSixGhz),
                 bluetooth: Some(true),
+                device: Some(false),
             },
             api_keys: ApiKeys {
                 wdgwars: "abc123def456".to_owned(),

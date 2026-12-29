@@ -10,12 +10,14 @@
 //! the footer's note for a device a minor apart, which leads with its fix too, since a note is
 //! clipped rather than wrapped.
 
+use wartui_app::session::MissingSource;
 use wartui_core::engine::{StopReason, board_text, nodes_restarted_text, power_cycled_text};
 use wartui_core::record::{SourceKind, SourceRadio};
 use wartui_core::source::SourceState;
 use wartui_core::space::{RESERVE, whole_mib};
 use wartui_proto::bus::{
-    Heartbeat, ListenMsg, NodeBoard, NodeBus, Slot, UpMsg, UpdateState, Version,
+    Heartbeat, ListenMsg, NodeBoard, NodeBus, Recalibrated, Recalibration, Slot, UpMsg,
+    UpdateState, Version,
 };
 use wartui_proto::link::{
     BridgeHealth, BridgeToHost, End, FRAME_VERSION, Ready, SdLogState, SdState, SdStatus, Standing,
@@ -68,6 +70,14 @@ pub(crate) fn stop_text(reason: StopReason) -> String {
 /// columns.
 pub(crate) fn no_space_text(free: u64) -> String {
     format!("not enough space: {} free,\na capture needs {} to start", space(free), space(RESERVE))
+}
+
+/// Why a capture with no device does not start: it has nothing to hear `missing` with.
+pub(crate) const fn no_source_text(missing: MissingSource) -> &'static str {
+    match missing {
+        MissingSource::WifiOrCell => "no device, and no Wi-Fi or cell source to scan with",
+        MissingSource::Bluetooth => "no device, and no Bluetooth source to scan with",
+    }
 }
 
 /// `buffer full` and the non-zero counts of sightings a full pending buffer refused, or
@@ -221,6 +231,17 @@ pub(crate) fn listen_text(listen: &ListenMsg<'_>) -> String {
     channels.join(" ")
 }
 
+/// What came of a request to calibrate a node's receiver again: `calibrated in 45 ms`, `did not
+/// calibrate, 45 ms`, `radio off` or `updating`.
+pub(crate) fn recalibrated_text(answer: &Recalibrated) -> String {
+    match answer.result {
+        Recalibration::Calibrated => format!("calibrated in {} ms", answer.took_ms),
+        Recalibration::NotCalibrated => format!("did not calibrate, {} ms", answer.took_ms),
+        Recalibration::RadioOff => "radio off".to_owned(),
+        Recalibration::Updating => "updating".to_owned(),
+    }
+}
+
 /// A heartbeat past its node's MAC: counter, epoch, reset cause, capabilities, rail, die,
 /// refusals and heap, `#412 e7 power_on 0.7.0;5g · 3.30 V · 52 °C · refused 3/0 · heap 61K used
 /// 39K free 68K peak`. The refusals are Wi-Fi's then Bluetooth's as the node counts them, since
@@ -280,8 +301,9 @@ fn health_text(health: &BridgeHealth) -> String {
     format!(" · P4 {}{c6}", health.p4_die_temp)
 }
 
-/// A node's record: a heartbeat, a panic or listen counts this build reads, or its type and length. A heartbeat
-/// from another major or minor is not this build's layout past its prefix, even at this length.
+/// A node's record: a heartbeat, a panic, listen counts or a calibration's result this build reads,
+/// or its type and length. A heartbeat from another major or minor is not this build's layout past
+/// its prefix, even at this length.
 fn node_text(label: impl core::fmt::Display, kind: u8, body: &[u8]) -> (&'static str, String) {
     match UpMsg::decode(kind, body) {
         Ok(UpMsg::Heartbeat(hb)) if hb.capabilities.version.compat_with_host().drivable() => {
@@ -293,6 +315,10 @@ fn node_text(label: impl core::fmt::Display, kind: u8, body: &[u8]) -> (&'static
         Ok(UpMsg::Listen(listen)) => {
             ("listen", format!("{label} {} {}", mac::short(&listen.mac), listen_text(&listen)))
         }
+        Ok(UpMsg::Recalibrated(answer)) => (
+            "calibrate",
+            format!("{label} {} {}", mac::short(&answer.mac), recalibrated_text(&answer)),
+        ),
         _ => ("node", format!("{label} type {kind}, {} bytes", body.len())),
     }
 }
@@ -480,10 +506,11 @@ pub(crate) const fn source_name(
 }
 
 /// What a host source is doing, after its [`source_name`]: its `recorded` sightings while it
-/// runs, else why it records none.
+/// runs, `1,204, 6 GHz off` while it runs with its 6 GHz off, else why it records none.
 pub(crate) fn source_state_text(state: SourceState, recorded: u64) -> String {
     match state {
         SourceState::Running => thousands(recorded),
+        SourceState::SixGhzOff => format!("{}, 6 GHz off", thousands(recorded)),
         SourceState::Waiting => "waiting".to_owned(),
         SourceState::Silent => "not answering".to_owned(),
         SourceState::RadioOff => "radio off".to_owned(),
@@ -541,7 +568,7 @@ mod tests {
 
     use wartui_proto::bus::{
         Board, Capabilities, DieTemp, Heartbeat, LISTEN_MAX, ListenChannel, ListenMsg,
-        NODE_VERSION, NodeBus, PANIC_MAX, PanicMsg, UpType, Vdd,
+        NODE_VERSION, NodeBus, PANIC_MAX, PanicMsg, Recalibrated, Recalibration, UpType, Vdd,
     };
     use wartui_proto::link::{BridgeHealth, BridgeToHost, FromNodeBody};
     use wartui_proto::radio_link::RadioHealth;
@@ -549,9 +576,9 @@ mod tests {
     use wartui_proto::sd::SdSpeed;
 
     use super::{
-        RESERVE, SdForm, StopReason, bytes_text, channel_list, heartbeat_text, jargon_in, kib,
-        low_space_text, message_text, no_space_text, node_bus_text, sd_log_text, sd_speed_text,
-        sd_text, slot_named, slot_range, stop_text, thousands,
+        MissingSource, RESERVE, SdForm, StopReason, bytes_text, channel_list, heartbeat_text,
+        jargon_in, kib, low_space_text, message_text, no_source_text, no_space_text, node_bus_text,
+        sd_log_text, sd_speed_text, sd_text, slot_named, slot_range, stop_text, thousands,
     };
 
     const MAC: Mac = [0x02, 0x00, 0x5E, 0x10, 0x57, 0x84];
@@ -619,6 +646,8 @@ mod tests {
             low_space_text(WARN - 1, RESERVE),
             stop_text(StopReason::LowSpace { free: RESERVE - 1 }),
             stop_text(StopReason::DiskFull),
+            no_source_text(MissingSource::WifiOrCell).to_owned(),
+            no_source_text(MissingSource::Bluetooth).to_owned(),
         ];
         for line in texts.iter().flat_map(|text| text.lines()) {
             assert!(line.chars().count() <= 58, "{line}");
@@ -789,6 +818,22 @@ mod tests {
             message_text(&from_node(UpType::Listen.as_u8(), &body[..len]), NodeBoard::Carrier14);
         assert_eq!(said.kind, "listen");
         assert_eq!(said.text, format!("N8 {} 1:900/8 44:0/8", wartui_proto::mac::short(&MAC)));
+    }
+
+    #[test]
+    fn message_text_says_what_came_of_it_when_node_answers_a_calibration_request() {
+        for (result, took_ms, want) in [
+            (Recalibration::Calibrated, 45, "calibrated in 45 ms"),
+            (Recalibration::NotCalibrated, 45, "did not calibrate, 45 ms"),
+            (Recalibration::RadioOff, 0, "radio off"),
+            (Recalibration::Updating, 0, "updating"),
+        ] {
+            let body = Recalibrated { mac: MAC, result, took_ms }.encode();
+            let said =
+                message_text(&from_node(UpType::Recalibrated.as_u8(), &body), NodeBoard::Carrier14);
+            assert_eq!(said.kind, "calibrate");
+            assert_eq!(said.text, format!("N8 {} {want}", wartui_proto::mac::short(&MAC)));
+        }
     }
 
     #[test]

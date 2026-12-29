@@ -6,6 +6,10 @@
 //! fault. An empty fleet is a warning, since nothing is being captured. It is sent only when it
 //! changes, since each `LED` is a firmware command.
 //!
+//! **With no device it is the sources at a glance.** There is no link to be down and no node, so it
+//! never shows red: green while every source of the capture's runs, and yellow while one does not,
+//! as during the wait for a fix, or runs with its 6 GHz off.
+//!
 //! **The Pager vibrates once when the link drops**, never on a capture's first view, so a driver
 //! who is not looking at the screen still learns of a dead capture.
 //!
@@ -13,7 +17,8 @@
 //! and at exit. A signal stop sends none: the `LED` command takes about 0.4 s of the second the
 //! firmware allows before `SIGKILL`, so the payload hands the LED back itself.
 
-use wartui_app::view::{Severity, View};
+use wartui_app::view::{HostShown, Severity, View};
+use wartui_core::source::SourceState;
 
 use crate::device::Request;
 
@@ -39,7 +44,9 @@ impl Lights {
     /// The requests that bring the LED and the motor up to `view`.
     pub fn on_view(&mut self, view: &View) -> Vec<Request> {
         let mut requests = Vec::new();
-        let led = if view.link.up {
+        let led = if view.link.host == HostShown::None {
+            if all_scan(view) { ("G", "SOLID") } else { ("Y", "SOLID") }
+        } else if view.link.up {
             match worst(view) {
                 Severity::Ok | Severity::Notice => ("G", "SOLID"),
                 Severity::Warning => ("Y", "SOLID"),
@@ -64,6 +71,12 @@ impl Lights {
         *self = Self::new();
         Request::Led { state: "FINISH".to_owned(), pattern: None }
     }
+}
+
+/// Whether the capture has sources and each of them runs.
+fn all_scan(view: &View) -> bool {
+    !view.sources.is_empty()
+        && view.sources.iter().all(|source| source.state == SourceState::Running)
 }
 
 /// The worst node's severity, or a warning with no node.

@@ -23,17 +23,19 @@ the pointer before changing the rule.
 
 - **The P4's planner is the only author of an assignment.** There is no operator override, no
   per-node mode and no flag: `wartui_proto::fleet::Fleet` decides what every node scans and sends
-  every `Assign` and `Stop`, and the host authors no node record but an update's. That is what
-  lets the fleet table and the store read a node's share as the plan's without asking who put it
-  there. It has four inputs, all the bridge's: the pool, kept in NVS and set by `SetPool`; the
-  planner and its sparse node count, kept in NVS and set by `SetPlanner`; the scan mode, set by
-  `StartScan { bluetooth }` and `StopScan`, or by a linked phone's session, in Wi-Fi or Bluetooth
-  mode, stopped too by a `Begin` the P4 takes for its own image, and kept nowhere; and a linked
-  phone's channel list, which outranks the pool while the phone holds it and is kept nowhere.
-  Which node scans Bluetooth is its pick, not an input. The host's `Command::SetPool`,
-  `SetPlanner` and `StopScan`, and a run's `StartScan`, only ask, and the engine believes what the
-  next `Status` or `Fleet` report says.
-  → `crates/wartui-proto/src/fleet.rs` `//!`; `crates/wartui-core/src/engine/scan.rs` `//!`
+  every `Assign` and `Stop`, and the host authors no node record but an update's and a run's
+  `Recalibrate` to a deaf node, neither of which touches the plan. Nor does the P4's own
+  `Recalibrate` after each boot of a node, which its calibration sequence authors
+  (`crates/wartui-proto/src/calibrate.rs`). That is what lets the fleet table
+  and the store read a node's share as the plan's without asking who put it there. It has four
+  inputs, all the bridge's: the pool, kept in NVS and set by `SetPool`; the planner and its sparse
+  node count, kept in NVS and set by `SetPlanner`; the scan mode, set by `StartScan { bluetooth }`
+  and `StopScan`, or by a linked phone's session, in Wi-Fi or Bluetooth mode, stopped too by a
+  `Begin` the P4 takes for its own image, and kept nowhere; and a linked phone's channel list, which
+  outranks the pool while the phone holds it and is kept nowhere. Which node scans Bluetooth is its
+  pick, not an input. The host's `Command::SetPool`, `SetPlanner` and `StopScan`, and a run's
+  `StartScan`, only ask, and the engine believes what the next `Status` or `Fleet` report says. →
+  `crates/wartui-proto/src/fleet.rs` `//!`; `crates/wartui-core/src/engine/scan.rs` `//!`
 - **Only heartbeating nodes are assignable or in the plan.** The P4 plans by slot: a member is a
   present slot that has heartbeated within `fleet::HEARTBEAT_TIMEOUT_MS` (20 s), and its
   assignment goes to that slot. A slot the P4 counts absent leaves the members at once, until its
@@ -104,9 +106,11 @@ the pointer before changing the rule.
   the nodes keep their dedup rings across the restart. A delivery outcome, answered inside a
   borrow of the downlinks, only wakes the driver to pump once the borrow is released.
   → `firmware/p4-bridge/src/fleet.rs` `//!`
-- **Send ids split at `fleet::BRIDGE_ID` (`0x8000`).** The P4's own sends carry that bit and their
-  outcomes go to its planner; the host's stay below it and their outcomes go to the host. A host
-  id with the bit set would be answered to the planner, and the host's update would never hear.
+- **Send ids split at `fleet::BRIDGE_ID` (`0x8000`) and `fleet::CALIBRATE_ID` (`0xFF00`).** The
+  planner's ids run between the two, and its counter wraps below the second. The calibration
+  sequence's run from the second up. The outcomes of each go to it alone. The host's ids stay below
+  the first and their outcomes go to the host, and to the sequence, which waits for the host's own
+  `Recalibrate`. A host id at or above the first would never be answered to the host.
   → `firmware/p4-bridge/src/fleet.rs`, `answer`; `crates/wartui-core/src/ota.rs`, `Ids::take`
 - **A stop drains no downlink.** Draining would discard an update's queued records with the
   planner's, and delivery toward a node is strictly in order, so a `Stop` lands after any `Assign`

@@ -19,9 +19,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use bt_hci_transport::{PacketToController, PacketToHost, ReadHciError, Transport};
-use wartui_app::settings::Link;
 use wartui_bridge::ble::BleTransport;
 use wartui_central::BondStore;
+use wartui_core::record::HostLink;
 use wartui_pager::adapter::{
     self, Adapter, Host, KEY, Keeper, Lent, Opened, Opening, Purpose, Ready, Taking, Waits,
 };
@@ -150,7 +150,7 @@ impl Host for Scratch {
 }
 
 /// A Bluetooth capture's.
-const BLUETOOTH: Purpose = Purpose::capture(Link::Bluetooth, false);
+const BLUETOOTH: Purpose = Purpose::capture(HostLink::Bluetooth, false);
 
 /// A Bluetooth capture's take.
 const TAKEN: [&str; 8] = [
@@ -174,7 +174,7 @@ const GIVEN_BACK: [&str; 8] = [
     "/etc/init.d/pineapd restart",
 ];
 
-/// A USB capture's take in 6 GHz only.
+/// A USB capture's take in prefer 6 GHz.
 const USB_TAKEN: [&str; 8] = [
     "uci -q get pineapd.@pineapd[0].pineapgps",
     "uci show pineapd",
@@ -193,7 +193,7 @@ const USB_GIVEN_BACK: [&str; 5] = [
     "/etc/init.d/pineapd restart",
 ];
 
-/// What a USB capture in 6 GHz only takes and gives back.
+/// What a USB capture in prefer 6 GHz takes and gives back.
 fn usb_taken_and_given_back() -> Vec<String> {
     USB_TAKEN.iter().chain(&USB_GIVEN_BACK).map(|line| (*line).to_owned()).collect()
 }
@@ -337,9 +337,9 @@ fn plays_the_helper() {
 fn plays_the_app() {
     let Some(dir) = std::env::var_os(SCRATCH).map(PathBuf::from) else { return };
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build();
-    // Over USB in 6 GHz only when its directory says so.
+    // Over USB in prefer 6 GHz when its directory says so.
     let usb = dir.join("usb").exists();
-    let purpose = Purpose::capture(if usb { Link::Usb } else { Link::Bluetooth }, usb);
+    let purpose = Purpose::capture(if usb { HostLink::Usb } else { HostLink::Bluetooth }, usb);
     runtime.expect("a runtime").block_on(async {
         let mut taking = keeper(&dir, gone).take(purpose);
         let ready = taking.ready().await.expect("ready");
@@ -511,7 +511,7 @@ async fn adapter_helper_takes_a_usb_capture_only_once_an_earlier_one_is_back() {
     // As the app launched next takes for a USB capture.
     let next = keeper(dir.path(), gone);
     assert!(!next.abandoned(), "its helper still gives back");
-    let mut taking = next.take(Purpose::capture(Link::Usb, false));
+    let mut taking = next.take(Purpose::capture(HostLink::Usb, false));
     let waited = tokio::time::timeout(Duration::from_millis(300), taking.ready()).await;
     assert!(waited.is_err(), "it waits for the lock");
     fs::remove_file(dir.path().join("slow")).expect("removed");
@@ -529,7 +529,8 @@ async fn adapter_helper_takes_a_usb_capture_only_once_an_earlier_one_is_back() {
 async fn adapter_helper_gives_pineapd_back_when_a_usb_capture_in_6_ghz_alone_is_done() {
     let dir = scratch();
     let keeper = keeper(dir.path(), |_| panic!("no adapter is opened"));
-    let lent = lent(keeper.take(Purpose::capture(Link::Usb, true)).ready().await.expect("ready"));
+    let lent =
+        lent(keeper.take(Purpose::capture(HostLink::Usb, true)).ready().await.expect("ready"));
     assert_eq!(did(dir.path()), USB_TAKEN);
     assert_eq!(pineapd_in(dir.path()), ("0".to_owned(), "6".to_owned(), true));
     assert!(dir.path().join("bound").exists(), "the adapter is untouched");
@@ -595,7 +596,7 @@ fn adapter_helper_gives_pineapd_back_when_a_stop_signal_ends_a_usb_capture() {
 async fn adapter_helper_gives_both_back_when_a_bluetooth_capture_in_6_ghz_alone_is_done() {
     let dir = scratch();
     let keeper = keeper(dir.path(), gone);
-    let ready = keeper.take(Purpose::capture(Link::Bluetooth, true)).ready().await;
+    let ready = keeper.take(Purpose::capture(HostLink::Bluetooth, true)).ready().await;
     let adapter = opened(ready.expect("ready"));
     assert_eq!(pineapd_in(dir.path()), ("0".to_owned(), "6".to_owned(), true));
     assert_eq!(adapter.give_back().await, Ok(()));
@@ -632,7 +633,8 @@ fn adapter_helper_gives_pineapd_back_when_a_usb_app_is_killed() {
 async fn adapter_gives_pineapd_back_by_another_helper_when_its_own_is_killed() {
     let dir = scratch();
     let keeper = keeper(dir.path(), gone);
-    let lent = lent(keeper.take(Purpose::capture(Link::Usb, true)).ready().await.expect("ready"));
+    let lent =
+        lent(keeper.take(Purpose::capture(HostLink::Usb, true)).ready().await.expect("ready"));
     kill_helper(dir.path());
     until("its death", || keeper.abandoned());
     assert_eq!(pineapd_in(dir.path()), ("0".to_owned(), "6".to_owned(), true), "nothing back");
@@ -646,7 +648,8 @@ async fn adapter_gives_pineapd_back_by_another_helper_when_its_own_is_killed() {
 async fn adapter_gives_pineapd_back_at_the_next_launch_when_its_helper_and_app_are_killed() {
     let dir = scratch();
     let killed = keeper(dir.path(), gone);
-    let lent = lent(killed.take(Purpose::capture(Link::Usb, true)).ready().await.expect("ready"));
+    let lent =
+        lent(killed.take(Purpose::capture(HostLink::Usb, true)).ready().await.expect("ready"));
     kill_helper(dir.path());
     until("its death", || killed.abandoned());
     // The app dies too: nothing of its own is given back.
@@ -717,7 +720,7 @@ async fn adapter_names_the_failure_when_no_helper_starts() {
     assert_eq!(taking.cancel().await, Ok(()));
     assert!(did(dir.path()).is_empty());
     // A USB capture's names no Bluetooth.
-    let mut taking = keeper.take(Purpose::capture(Link::Usb, false));
+    let mut taking = keeper.take(Purpose::capture(HostLink::Usb, false));
     assert_eq!(taking.ready().await.err().as_deref(), Some(wording::SETTINGS_NOT_READY));
     assert_eq!(taking.cancel().await, Ok(()));
 }

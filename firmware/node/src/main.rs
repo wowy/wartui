@@ -45,8 +45,8 @@ use wartui_firmware::{health, last_panic};
 use wartui_firmware::{reboot, reset_cause};
 use wartui_proto::bus::{
     Assign, Board, Capabilities, DecodeError, DieTemp, DownMsg, Heartbeat, LISTEN_MAX, PANIC_MAX,
-    PAYLOAD_MAX, PanicMsg, PanicStr, SIGHTINGS_PER_BATCH_MAX, SightingBatchWriter, SightingMsg,
-    UpType, UpdateState, UpdateStatus, Vdd, records,
+    PAYLOAD_MAX, PanicMsg, PanicStr, Recalibrated, Recalibration, SIGHTINGS_PER_BATCH_MAX,
+    SightingBatchWriter, SightingMsg, UpType, UpdateState, UpdateStatus, Vdd, records,
 };
 use wartui_proto::dedup::{DEDUP_RSSI_GAIN_BLE_DB, DEDUP_RSSI_GAIN_WIFI_DB};
 use wartui_proto::mac::{self, Mac};
@@ -188,9 +188,9 @@ struct Node {
     /// it was silent. The node then scans nothing and touches neither the radio nor the PHY. Every
     /// heartbeat carries it as [`Capabilities::radio_off`].
     radio_off: bool,
-    /// Whether the one try at a second calibration of the receiver is spent: made, or lost to an
-    /// update ([`calibrate`]).
-    recalibrated: bool,
+    /// Whether the P4 or the host asked for a calibration this node has yet to answer
+    /// ([`recalibrate_if_asked`]).
+    recalibrate_asked: bool,
     /// The last life's panic text, until the P4 acknowledges it ([`send_panic`]).
     panic: Option<PanicStr>,
     /// The earliest next try at [`send_panic`] after one failed.
@@ -221,7 +221,7 @@ impl Node {
             reset_cause: ResetCause::Unknown,
             trial: false,
             radio_off: false,
-            recalibrated: false,
+            recalibrate_asked: false,
             panic: None,
             panic_retry: None,
             listen: ListenTally::new(),
@@ -308,17 +308,6 @@ impl Node {
         silence::radio_off();
         self.radio_off = true;
         false
-    }
-
-    /// When the receiver is due its second calibration, or `None` once the try is spent or while
-    /// the radio is off.
-    fn recalibrate_at(&self) -> Option<Instant> {
-        (!self.radio_off && !self.recalibrated).then(|| Instant::EPOCH + calibrate::DELAY)
-    }
-
-    /// Whether that time has come.
-    fn recalibration_due(&self) -> bool {
-        self.recalibrate_at().is_some_and(|due| Instant::now() >= due)
     }
 
     /// Empty the dedup ring, so the next sweep reports this node's whole
@@ -451,16 +440,17 @@ fn main() -> ! {
             // Update mode: sniffing nothing and scanning no Bluetooth, servicing the bus
             // throughout. It heartbeats every second whatever the assignment, so the host
             // sees it alive, and keeps that assignment to return to.
+            refuse_recalibration_if_asked(node);
             beat(node);
             listen(node, &mut ota, scanning, next_idle_beat());
+            // Again, so a request that came as the session ended is not kept past it.
+            refuse_recalibration_if_asked(node);
             ota.expire();
-            // After `expire`, so a session that ends past the due time cannot leave it pending.
-            skip_recalibration_if_due(node);
             continue;
         }
 
         // Every state but an update passes here, between dwells and between Bluetooth scans.
-        recalibrate_if_due(node, &sniffer);
+        recalibrate_if_asked(node, &sniffer);
 
         if !node.assigned(scanning) {
             // Idle: servicing the bus the whole time, collecting nothing. Heartbeat first
@@ -470,11 +460,7 @@ fn main() -> ! {
             // too.
             beat(node);
             node.counter = node.counter.wrapping_add(1).max(1);
-            // Cut short when the second calibration is due: a node a second late would calibrate
-            // beside its neighbors ([`calibrate`]).
-            let next = next_idle_beat();
-            let until = node.recalibrate_at().map_or(next, |due| due.min(next));
-            listen(node, &mut ota, scanning, until);
+            listen(node, &mut ota, scanning, next_idle_beat());
             // An assignment adopted mid-listen: this node has just heartbeated, so its
             // next one is a whole interval out from here rather than immediate. Set every
             // time, since a stale deadline from before this node last went idle would
@@ -487,9 +473,6 @@ fn main() -> ! {
         }
 
         if node.bluetooth_only(scanning) {
-            if hold_scan(node, &mut ota, scanning) {
-                continue;
-            }
             // Bluetooth is this node's whole job, so it sniffs nothing and the Bluetooth
             // controller has the shared 2.4 GHz antenna to itself. Wi-Fi stays awake for it
             // (`ble`), so the radio's silence is checked here too.
@@ -608,16 +591,20 @@ fn start_scanner(bt: BT<'static>) -> Option<&'static mut ble::Scanner<'static>> 
     Some(SCANNER.init(scanner))
 }
 
-/// Give the receiver its second calibration, once it is due ([`calibrate`]).
+/// Calibrate the receiver again, if the P4 or the host has asked ([`calibrate`]), and answer.
 ///
-/// One try, whatever comes of it: a node still deaf is the host's to power-cycle. Promiscuous mode
-/// goes off first, since a refused channel leaves it on. Out of line, to stay out of `main`'s frame.
+/// With the radio off there is nothing to calibrate, and a request is refused. Promiscuous mode
+/// goes off first, since a refused channel leaves it on. Out of line, to stay out of `main`'s
+/// frame.
 #[inline(never)]
-fn recalibrate_if_due(node: &mut Node, sniffer: &Sniffer) {
-    if !node.recalibration_due() {
+fn recalibrate_if_asked(node: &mut Node, sniffer: &Sniffer) {
+    if node.radio_off {
+        refuse_recalibration_if_asked(node);
         return;
     }
-    node.recalibrated = true;
+    if !core::mem::take(&mut node.recalibrate_asked) {
+        return;
+    }
     radio::quiet(sniffer);
     let started = Instant::now();
     let calibrated = calibrate::recalibrate();
@@ -625,48 +612,33 @@ fn recalibrate_if_due(node: &mut Node, sniffer: &Sniffer) {
     if calibrated {
         note!("calibrated the receiver again in {} ms", took);
     } else {
-        note!("the receiver did not calibrate again; it keeps its calibration from boot");
+        note!("the receiver did not calibrate again; it keeps the calibration it had");
     }
+    let result = if calibrated { Recalibration::Calibrated } else { Recalibration::NotCalibrated };
+    send_recalibrated(node.mac, result, u16::try_from(took).unwrap_or(u16::MAX));
 }
 
-/// Spend the second calibration's one try if it comes due during an update.
+/// Refuse a request to calibrate, if there is one: the radio is off, or an update is
+/// running.
 ///
-/// A cancelled or silent update ends every node's session at once, so nodes that put the
-/// calibration off until then would all calibrate together ([`calibrate`]). Out of line, to stay out
-/// of `main`'s frame.
+/// A request is never kept for after an update, since every node's session ends at once and they
+/// would calibrate together ([`calibrate`]). Out of line, to stay out of `main`'s frame.
 #[inline(never)]
-fn skip_recalibration_if_due(node: &mut Node) {
-    if node.recalibration_due() {
-        node.recalibrated = true;
-        note!("not calibrating the receiver again: an update was running when it was due");
+fn refuse_recalibration_if_asked(node: &mut Node) {
+    if !core::mem::take(&mut node.recalibrate_asked) {
+        return;
     }
+    let result = if node.radio_off { Recalibration::RadioOff } else { Recalibration::Updating };
+    note!("not calibrating the receiver as asked: {:?}", result);
+    send_recalibrated(node.mac, result, 0);
 }
 
-/// How long before the second calibration the Bluetooth node starts its last scan: the scan, and as
-/// long again to stop it and deliver what it heard.
-///
-/// A delivery the P4 does not acknowledge can take longer, and then the calibration is late. The
-/// hold is well under the 2 s that ends a run of back-to-back scans in [`ble`], so its counts of
-/// silent and refused scans carry across.
-const SCAN_HOLD: Duration = Duration::from_millis(2 * ble::SCAN_MS as u64);
-
-/// Hold the Bluetooth node's next scan if it might not be over when the second calibration is due,
-/// and service the bus instead. Returns whether it held.
-///
-/// A scan is as long as the gap the P4 leaves between nodes, so a node late by one would calibrate
-/// beside the next slot's ([`calibrate`]). Each pass sends a due heartbeat, then waits for the next
-/// one or the calibration, whichever is first, so it never spins: both are ahead, and the
-/// calibration spends the try that holds the scan. Out of line, to stay out of `main`'s frame.
-#[inline(never)]
-fn hold_scan(node: &mut Node, ota: &mut ota::Ota, scanning: bool) -> bool {
-    let Some(due) = node.recalibrate_at() else { return false };
-    if Instant::now() + SCAN_HOLD < due {
-        return false;
+/// Deliver the answer to a request to calibrate, noting one the P4 never acknowledged. It is then
+/// dropped: whoever asked gives up on it.
+fn send_recalibrated(mac: Mac, result: Recalibration, took_ms: u16) {
+    if !bus::deliver(UpType::Recalibrated, &Recalibrated { mac, result, took_ms }.encode()) {
+        note!("answer to the request to calibrate unacknowledged");
     }
-    beat_if_due(node);
-    let until = node.next_beat.map_or(due, |beat| beat.min(due));
-    listen(node, ota, scanning, until);
-    true
 }
 
 /// When an unassigned or updating node next sends a heartbeat.
@@ -998,8 +970,8 @@ fn report_ble(node: &mut Node, scanner: &mut ble::Scanner<'_>) {
 
 /// Service the bus until `until`, acting on whatever the P4 sends.
 ///
-/// Returns early when update mode starts or ends, or the node gains or loses an
-/// assignment, so the main loop changes mode at once.
+/// Returns early when update mode starts or ends, the node gains or loses an assignment, or it is
+/// asked for a calibration, so the main loop acts at once.
 fn listen(node: &mut Node, ota: &mut ota::Ota, scanning: bool, until: Instant) {
     let updating = ota.updating();
     let assigned = node.assigned(scanning);
@@ -1008,6 +980,7 @@ fn listen(node: &mut Node, ota: &mut ota::Ota, scanning: bool, until: Instant) {
         if Instant::now() >= until
             || ota.updating() != updating
             || node.assigned(scanning) != assigned
+            || node.recalibrate_asked
         {
             return;
         }
@@ -1016,10 +989,11 @@ fn listen(node: &mut Node, ota: &mut ota::Ota, scanning: bool, until: Instant) {
 }
 
 /// Service the bus and act on every record the P4 has sent: adopt an assignment, stop,
-/// and hand update records to `ota`.
+/// and hand update records to `ota`. A request to calibrate is only noted here, since this runs
+/// with the radio in any state: the main loop answers it.
 ///
 /// Any record from the P4 this node decodes confirms an image on trial — assign, stop,
-/// update confirm or an update record: decoding one is hearing the bridge over the bus,
+/// calibrate, update confirm or an update record: decoding one is hearing the bridge over the bus,
 /// which is the whole test.
 fn drain(node: &mut Node, ota: &mut ota::Ota) {
     bus::service();
@@ -1042,6 +1016,10 @@ fn drain(node: &mut Node, ota: &mut ota::Ota) {
                 Ok(DownMsg::Stop(_)) => {
                     confirm(node, ota);
                     node.stop();
+                }
+                Ok(DownMsg::Recalibrate(_)) => {
+                    confirm(node, ota);
+                    node.recalibrate_asked = true;
                 }
                 Ok(DownMsg::UpdateConfirm(_)) => confirm(node, ota),
                 Ok(DownMsg::UpdateBegin(msg)) => update(node, ota, &ota::Update::Begin(msg)),

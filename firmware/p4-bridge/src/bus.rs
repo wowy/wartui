@@ -3,15 +3,17 @@
 //! five or seven on a carrier, and none without one.
 //!
 //! `wartui_proto::bus` has the framing, the handshake and the acknowledgment. The P4 checks
-//! framing, and reads heartbeats, which its fleet planner (`src/fleet.rs`) and its watch on the
-//! node supply (`src/carrier.rs`) take, and sighting batches while a phone is linked, which its
+//! framing, and reads heartbeats, which its fleet planner (`src/fleet.rs`), its watch on the
+//! node supply (`src/carrier.rs`) and its calibration sequence (`src/calibrate.rs`) take, the
+//! answers to that sequence, and sighting batches while a phone is linked, which its
 //! session turns into lines (`src/wardrive_esp.rs`). Each record
 //! a node sends goes to the host as a `FromNode`, heartbeats included, and its transfer is
-//! acknowledged in the next one to that slot. Each `ToNode` the host sends, and each `Assign` and
-//! `Stop` the planner sends, waits in its slot's [`Downlink`] until a transfer carries it and the
+//! acknowledged in the next one to that slot. Each `ToNode` the host sends, each `Assign` and
+//! `Stop` the planner sends, and each `Recalibrate` the sequence sends, waits in its slot's
+//! [`Downlink`] until a transfer carries it and the
 //! node acknowledges it, and is answered `Delivered`, or `Undelivered` with why: no node in the
-//! slot, a full queue, a body too long, or no ack after every try. The planner's answers go to it
-//! and the host's to the host, split by id ([`fleet::answer`]). The [`Downlink`] keeps two
+//! slot, a full queue, a body too long, or no ack after every try. Each answer goes to whoever
+//! sent the record, told by its id ([`fleet::answer`]). The [`Downlink`] keeps two
 //! flights out, numbered, and tags its first to a slot, and its first after giving up, with
 //! `SYNC`, since a P4 cannot know where a node's numbering stands. A slot that loses its node
 //! answers for everything it held, so its next flight carries `SYNC` too. A header with no ack,
@@ -52,7 +54,8 @@
 //!   [`ABSENT_AFTER`] transfers in a row that fail the magic, once [`ABSENT_SPAN`] has passed
 //!   since the last that had it. A node erasing flash cannot re-arm, so it fails the magic
 //!   until the erase ends, and a miss count alone would drop it mid-update. Each change of
-//!   presence goes to the fleet planner, which drops a node whose slot is absent, and each
+//!   presence goes to the fleet planner, which drops a node whose slot is absent, and to the
+//!   calibration sequence, which passes that slot over, and each
 //!   `Status` tells the host which slots are present. A slot is marked present before the records
 //!   of its first good transfer are forwarded, so the planner's reply to its first heartbeat
 //!   reaches a downlink that takes it.
@@ -77,8 +80,10 @@ use embassy_time::{Duration, Instant, Timer};
 use esp_hal::Async;
 use esp_hal::dma::aligned::InternalMemory;
 use esp_hal::dma::{CHUNK_SIZE, DmaDescriptor, DmaRxBuf, DmaTxBuf, descriptor_count};
-use esp_hal::gpio::{AnyPin, Event, Input, InputConfig, Level, Output, OutputConfig, Pull};
-use esp_hal::peripherals::{DMA_AXI_CH0, DMA_AXI_CH1, SPI2, SPI3};
+use esp_hal::gpio::{
+    AnyPin, DriveStrength, Event, Input, InputConfig, Level, Output, OutputConfig, Pin, Pull,
+};
+use esp_hal::peripherals::{DMA_AXI_CH0, DMA_AXI_CH1, IO_MUX, SPI2, SPI3};
 use esp_hal::spi::Mode;
 use esp_hal::spi::master::{Config, Spi, SpiDma};
 use esp_hal::time::Rate;
@@ -90,10 +95,13 @@ use wartui_proto::bus::{
 use wartui_proto::link::{BridgeToHost, FromNodeBody, LogStr, QueueId, QueueStat, Undelivered};
 
 use crate::config::NODE_DOWN_BYTES;
-use crate::{Shared, fleet};
+use crate::{Shared, calibrate, fleet};
 
 /// The bus clock, measured on the carrier.
 pub const BUS_HZ: u32 = 8_000_000;
+/// The drive strength of SCLK and MOSI on both buses: the weakest the P4 has, since slower edges
+/// carry less high-frequency energy to radiate. `docs/node-bus-findings.md` has its soaks.
+pub const BUS_DRIVE: DriveStrength = DriveStrength::_5mA;
 /// Slots on one bus, as many as any board drives.
 pub const PER_BUS: usize = wartui_proto::bus::PER_BUS as usize;
 /// Slots across both buses.
@@ -165,6 +173,8 @@ pub struct Nodes {
     /// Node records longer than [`MAX_NODE_PAYLOAD`](wartui_proto::link::MAX_NODE_PAYLOAD),
     /// dropped.
     rx_oversize: Cell<u32>,
+    /// What [`build`] read back, once `main` hands it over.
+    drive: Cell<Option<DriveReadback>>,
 }
 
 impl Nodes {
@@ -178,7 +188,13 @@ impl Nodes {
             queued: [Signal::new(), Signal::new()],
             rx_count: Cell::new(0),
             rx_oversize: Cell::new(0),
+            drive: Cell::new(None),
         }
+    }
+
+    /// Keep what [`build`] read back, for [`say`].
+    pub fn set_drive(&self, drive: DriveReadback) {
+        self.drive.set(Some(drive));
     }
 
     /// The queues toward the nodes, for `Status`: one slot's capacity, the deepest any slot has
@@ -218,14 +234,50 @@ impl Nodes {
     }
 }
 
+/// The drive strength of each bus's SCLK and MOSI, read back from their pins.
+#[derive(Clone, Copy)]
+pub struct DriveReadback([(u8, u8); 4]);
+
+impl DriveReadback {
+    /// Read `pins`, given by GPIO number.
+    fn read(pins: [u8; 4]) -> Self {
+        let io_mux = IO_MUX::regs();
+        Self(pins.map(|n| (n, io_mux.gpio(usize::from(n)).read().fun_drv().bits())))
+    }
+}
+
+/// Tell the host which pins do not drive at [`BUS_DRIVE`], with every announcement. Nothing when
+/// all do.
+pub fn say(shared: &Shared) {
+    let Some(DriveReadback(pins)) = shared.nodes.drive.get() else { return };
+    let want = BUS_DRIVE as u8;
+    if pins.iter().all(|&(_, code)| code == want) {
+        return;
+    }
+    // Each code doubles the drive of the one before, from 5 mA.
+    let ma = |code: u8| 5u32 << code;
+    let mut line = LogStr::new();
+    let _ = write!(line, "node bus drive is not {} mA:", ma(want));
+    for (n, code) in pins.into_iter().filter(|&(_, code)| code != want) {
+        let _ = write!(line, " GPIO{n} {} mA", ma(code));
+    }
+    shared.push_error(&line);
+}
+
 /// Queue one record from the host for the node in `slot`, or answer at once why not. One of a
 /// node's update holds back a restart of the nodes after a supply dip (`src/carrier.rs`), queued
 /// or not: a node that reboots into its new image takes none for a while, and is still updating.
+/// A `Recalibrate` holds back the P4's own (`src/calibrate.rs`).
 pub fn to_node(shared: &Shared, slot: BusSlot, id: u16, kind: u8, body: &[u8]) {
-    if DownType::from_u8(kind).is_some_and(DownType::is_update) {
+    let known = DownType::from_u8(kind);
+    if known.is_some_and(DownType::is_update) {
         crate::carrier::updating(shared);
     }
+    if known == Some(DownType::Recalibrate) {
+        calibrate::host_asked(shared, slot, id);
+    }
     if let Err(reason) = push_down(shared, slot, id, kind, body) {
+        calibrate::on_outcome(shared, id, fleet::Outcome::Undelivered(reason));
         shared.push_host(&BridgeToHost::Undelivered { id, reason });
     }
 }
@@ -259,6 +311,7 @@ static CONTROLLER_B: StaticCell<Controller> = StaticCell::new();
 /// Called once: the buffers and controllers are statics.
 ///
 /// Every CS line goes high before either controller is built, so no node sees a transfer start.
+/// The drive of SCLK and MOSI is read back last, once nothing else sets up their pins.
 /// Out of line, so what it builds is on this frame rather than `main`'s.
 #[inline(never)]
 pub fn build(
@@ -266,7 +319,7 @@ pub fn build(
     per_bus: u8,
     (spi2, dma_a, a): (SPI2<'static>, DMA_AXI_CH0<'static>, Pins),
     (spi3, dma_b, b): (SPI3<'static>, DMA_AXI_CH1<'static>, Pins),
-) -> (&'static mut Controller, &'static mut Controller) {
+) -> (&'static mut Controller, &'static mut Controller, DriveReadback) {
     let high = |pin: Option<AnyPin<'static>>| {
         pin.map(|pin| Output::new(pin, Level::High, OutputConfig::default()))
     };
@@ -275,13 +328,20 @@ pub fn build(
     let cs_a = a.cs.map(high);
     let cs_b = b.cs.map(high);
     let pulled_up = |pin| Input::new(pin, InputConfig::default().with_pull(Pull::Up));
+    let drive_pins = [a.sck.number(), a.mosi.number(), b.sck.number(), b.mosi.number()];
+    // The SPI driver sets a bare pin to esp-hal's default drive. The signal an `Output` turns into
+    // is frozen, so its pin keeps this one. Low is mode 0's idle level.
+    let driven = |pin| {
+        let config = OutputConfig::default().with_drive_strength(BUS_DRIVE);
+        Output::new(pin, Level::Low, config).into_peripheral_output()
+    };
     let config = Config::default().with_frequency(Rate::from_hz(BUS_HZ)).with_mode(Mode::_0);
 
     let miso_a = pulled_up(a.miso);
     let spi_a = Spi::new(spi2, config)
         .expect("SPI2")
-        .with_sck(a.sck)
-        .with_mosi(a.mosi)
+        .with_sck(driven(a.sck))
+        .with_mosi(driven(a.mosi))
         .with_miso(miso_a.peripheral_input())
         .with_dma(dma_a)
         .into_async();
@@ -311,8 +371,8 @@ pub fn build(
     let miso_b = pulled_up(b.miso);
     let spi_b = Spi::new(spi3, config)
         .expect("SPI3")
-        .with_sck(b.sck)
-        .with_mosi(b.mosi)
+        .with_sck(driven(b.sck))
+        .with_mosi(driven(b.mosi))
         .with_miso(miso_b.peripheral_input())
         .with_dma(dma_b)
         .into_async();
@@ -338,7 +398,7 @@ pub fn build(
         irq_us_max: 0,
         irq_n: 0,
     });
-    (controller_a, controller_b)
+    (controller_a, controller_b, DriveReadback::read(drive_pins))
 }
 
 /// The controller and the buffers it hands back after each transfer.
@@ -879,13 +939,15 @@ impl Controller {
                 fleet::answer(shared, id, fleet::Outcome::Undelivered(Undelivered::NoNode));
             });
             fleet::on_presence(shared, shared.nodes.present());
+            calibrate::on_presence(shared, shared.nodes.present());
             self.line(shared, Some(i), format_args!("gone after {misses} transfers without magic"));
         }
         outcome
     }
 
     /// Mark slot `i` present after its first good transfer: a node that arrives may be a new life,
-    /// whose seq restarts. The carrier and the fleet planner hear of it at once.
+    /// whose seq restarts. The carrier, the fleet planner and the calibration sequence hear of it
+    /// at once.
     fn arrive(&mut self, i: usize, shared: &Shared) {
         let k = self.driven(i);
         let slot = &mut self.slots[i];
@@ -897,6 +959,7 @@ impl Controller {
         shared.nodes.set_present(k, true);
         crate::carrier::presence(shared, shared.nodes.present());
         fleet::on_presence(shared, shared.nodes.present());
+        calibrate::on_presence(shared, shared.nodes.present());
         self.line(shared, Some(i), format_args!("appeared"));
     }
 
@@ -964,10 +1027,11 @@ impl Controller {
     }
 }
 
-/// Send one record from the node in `slot` to the host, or count it dropped when it is longer
-/// than any node of this build sends. A heartbeat goes to the carrier, which reads a dip in the
-/// node supply from it, and to the fleet planner too, and a sighting batch to a phone's session,
-/// and each to the host unchanged.
+/// Send one record from the node in `slot` to the host, or count it dropped when it is longer than
+/// any node of this build sends. A heartbeat goes to the carrier, which reads a dip in the node
+/// supply from it, to the fleet planner and to the calibration sequence too, an answer to a request
+/// to calibrate to that sequence, and a sighting batch to a phone's session, and each to the host
+/// unchanged.
 ///
 /// Out of line: a `FromNode` carries a kilobyte.
 #[inline(never)]
@@ -976,6 +1040,9 @@ fn forward(shared: &Shared, slot: BusSlot, rx_us: u32, kind: u8, body: &[u8]) {
     if kind == UpType::Heartbeat.as_u8() {
         crate::carrier::heartbeat(shared, slot, body);
         fleet::on_heartbeat(shared, slot, body);
+        calibrate::on_heartbeat(shared, slot, body);
+    } else if kind == UpType::Recalibrated.as_u8() {
+        calibrate::on_recalibrated(shared, slot, body);
     } else if kind == UpType::Sightings.as_u8() {
         crate::wardrive_esp::on_sightings(shared, slot, body);
     }

@@ -83,7 +83,7 @@ board, swapped while the device was off, and starts afresh.
 | `--gps-max-age S`       | `5`         | How old a fix may be before falling back               |
 | `--sim N`               | —           | Run fake nodes instead of a device; see below          |
 | `--record-raw`          | off         | Also keep the undecoded bytes of every frame           |
-| `--keep-deaf`           | off         | Never power-cycle a node deaf on a channel             |
+| `--keep-deaf`           | off         | Never recalibrate a node deaf on a channel             |
 | `--notes TEXT`          | —           | A note about this run, stored with the capture         |
 | `--scan wifi\|wifi-bt`  | asked       | The scan type, which holds for the run; see below      |
 | `--config PATH`         | per-OS path | See "Config file"                                      |
@@ -244,7 +244,7 @@ of its output, after the export summary:
 | `peak`         | The most sightings in any one second and any one minute, across every node      |
 | `peak wifi`    | The same for Wi-Fi sightings alone; `peak ble` for BLE                          |
 | `peak by node` | The same for each node, by slot label; see below                                |
-| `device`       | Frames the device received, dropped as the host fell behind, and lost on the host's link: `lost on USB`, or `lost on Bluetooth` |
+| `device`       | Frames the device received, dropped as the host fell behind, and lost on the host's link: `lost on USB`, or `lost on Bluetooth`. A capture with no device reads `none: from this host's own radios` |
 | `queue`        | One of the device's queues: the most it held against its size, and its drops    |
 | `radio link`   | Packets on the P4–C6 link, and its link errors that are not zero                |
 | `host link`    | The link the host used, reads of the P4's host UART that saw line errors or overflows, and the C6's Bluetooth faults that rose: `resynced_bytes`, `dropped_writes`, `unbonded_kicks`, `failed_pairings`. A capture whose device never answered has only the link, and `no status reply` |
@@ -282,6 +282,8 @@ the most the queue held since the device booted, so it can predate the capture. 
 - the `peak` lines, when the capture holds no sighting
 - `peak wifi` or `peak ble`, when the capture holds no sighting of that kind
 - the `device` line, when the capture holds no status reply
+- `peak by node`, when no node heard anything
+- every line about the device's queues, its links and its nodes, when the capture has no device
 - `queue` lines, when the device reports no queues
 - `buffer full` figures that are zero, and the `buffer full` line when all are
 - the reboot clause, when the device never restarted
@@ -478,6 +480,7 @@ wigle-token = ""
 | `[gps] rate-hz`        | `5`     | Fixes a second from the receiver read, the device's or a USB one, 1–5; settings' `update rate` |
 | `[gps] wait-for-fix`   | on      | Whether `run` holds the scan until a receiver holds a fix; see "Positions"     |
 | `[pager] screen`       | `normal` | `normal`, `awake-dimmed` or `awake-full`: the Pager's screen while `wartui-pager` runs; see [its manual](../wartui-pager/README.md#the-screen) |
+| `[pager] device`       | on      | Off for the Pager's captures with no device, its Home's Link on None. `wartui run` ignores it; see [its manual](../wartui-pager/README.md#with-no-device) |
 | `[pager] bluetooth`    | off     | Whether the Pager's own Bluetooth takes a WiFi + BT capture's, in place of a node; see [its manual](../wartui-pager/README.md#pager-bluetooth) |
 | `[api-keys] wdgwars`   | `""`    | WDGWars API key; settings writes the empty key so there is a place to paste it |
 | `[api-keys] wigle-name` | `""`   | WiGLE API Name, as its account page gives it                                   |
@@ -860,7 +863,7 @@ may hold the device meanwhile, so stop `run` first.
 
 It listens for up to 12 s (`--listen`), and goes on as soon as every node the device counts, or every
 `--node`, has been heard. A silent node takes the whole time. So does a device switched on less than
-12 s ago, until it has been up that long, since it is still powering its nodes.
+6 s ago, until it has been up that long, since its nodes are still starting.
 
 ```sh
 wartui update-nodes                                    # every node heard
@@ -947,15 +950,10 @@ fraction of a second when the slot holds an old image, during which it takes not
 The reboot and confirmation add a few seconds more. A node's first update after a USB flash writes
 into a blank slot, so its erases cost less ([`docs/ota-findings.md`](../../docs/ota-findings.md)).
 
-**The nodes then restart one after another.** They reboot into the image together, and nodes that
-start together can miss some channels until they restart. So once two or more have rebooted, the
-device switches every node off and powers them again in turn, which takes about 11 s with 14 nodes.
-`update-nodes` prints `restarting the nodes one after another`, then `restarted the nodes one after
-another`. Ctrl-c ends the wait, and the device finishes by itself. A `warning: the nodes were not
-restarted one after another: …` line says why it did not happen and what to do: the update stands
-and the exit code does not change, but the nodes may miss networks until they are restarted. A
-device on firmware older than 3.1 cannot do it, so run `wartui update-device`, then switch the
-device off and on.
+**Each node then recalibrates its receiver.** The nodes reboot into the image together, and nodes
+that start together can miss weak networks. So the device has each recalibrate about three seconds
+after the last one starts, one at a time, as after any start. That takes about 12 seconds with 14
+nodes, and `update-nodes` does not wait for it.
 
 **Trial, confirmation and rollback.** A verified image is switched to at once, and the node
 reboots into it on trial: `update-nodes`'s plan table shows `;trial` after its version. The first record
@@ -1000,10 +998,9 @@ takes the slot labels, `N1` to `N10` or `N14`; another name is refused with the 
 (`"N12" is not a slot on this 10-node device: name one of N1 to N10`). A device with no node slots
 is refused before anything is sent. A node with its own USB plugged in stays powered through a cycle.
 When the device takes the node supply to be lost, or to have dipped, it switches every node off and
-powers them again one at a time, as it does at the end of `update-nodes`
-([`docs/node-bus.md`](../../docs/node-bus.md#on-the-carrier-board)). A run also power-cycles a
-node it finds deaf on a channel, once ("A node deaf on a channel"). Otherwise nothing
-power-cycles a node on its own. Once the supply has been lost or has dipped, `wartui status` prints a `supply` line after `fan`:
+powers them again one after another ([`docs/node-bus.md`](../../docs/node-bus.md#on-the-carrier-board)).
+Each then recalibrates its receiver, as after any start. Otherwise nothing power-cycles a node on
+its own. Once the supply has been lost or has dipped, `wartui status` prints a `supply` line after `fan`:
 `supply     lost 2×, last 1h 3m ago, for 2.1 s`, or `out now` in place of how long it lasted while
 no node has answered. The supply is back once a node answers. A loss from before the radio last
 restarted has no time on the radio's clock, so the line says `last before radio restart` instead.
@@ -1342,7 +1339,7 @@ share      N3   bluetooth
 It resolves one device and takes `--config PATH` as `channels` does, and `--sim` as `status` does. Each
 action waits up to 5 s for the device to report the change and fails if it does not. `start` then
 reads the device's reports for 3 s, so nodes joining on their next heartbeat are in the plan it
-prints. A device switched on less than 12 s ago is still powering its nodes, so it reads until then.
+prints. A device switched on less than 6 s ago has nodes still starting, so it reads until then.
 The plan comes under a `planner` line naming the deal that cut it. With one node that can scan,
 `bluetooth` reads `none yet: it needs two nodes that can scan, and a lone node stays on wifi`; the
 device gives Bluetooth to a node once a second joins.
@@ -1747,7 +1744,7 @@ The state is spelled out as well, so color is never the only signal.
 | `no heartbeat`   | Seen, but has never completed a sweep                                                                                                |
 | `needs update`   | Runs an older major or minor of the node firmware, so wartui cannot read its frames; update it with `wartui update-nodes`            |
 | `newer firmware` | Runs a newer major or minor of the node firmware than this wartui drives; update wartui                                              |
-| `deaf on 48`     | Hears strong frames on those channels and misses weak ones until it restarts; see "A node deaf on a channel"                        |
+| `deaf on 48`     | Hears strong frames on those channels and misses weak ones; see "A node deaf on a channel"                                          |
 | `rebooted xN`    | Its heartbeat counter fell, or its epoch went to 0 while it held its slot's share, so it has forgotten it; the device sends it again |
 
 The channel lines' color shows where an assignment stands
@@ -1775,10 +1772,10 @@ four rows or 24 columns prints the counts as one line of text. At its right is t
 sightings on each channel, one bar per channel the device holds, in scan-table order, with a gap
 between the 2.4 GHz band and each 5 GHz run among them. A sighting on a channel outside them counts
 in the title but has no bar. Before the device reports its channels, the chart shows all of `all`.
-Where there is room, each channel's number is written downward under its bar, hundreds to ones; on a
-narrow screen, one row names each band's first channel, and the last where its label has room beside
-the band's. Channel 14 is not charted, since no setting holds it, and neither is Bluetooth, which
-has no channel.
+One row under the bars names each band's first channel and the last channel, plus 6, 11, 52, 116, 132
+and 165 where each channel has two columns or more. A label without room is left out, and every
+channel has a bar either way. Channel 14 is not charted, since no setting holds it, and neither is
+Bluetooth, which has no channel.
 
 A capture can take sightings from receivers on the host beside the nodes, such as a phone's or the
 Pager's radios ([docs/sources.md](../../docs/sources.md)). Their Wi-Fi and Bluetooth sightings count
@@ -1917,24 +1914,27 @@ The footer shows faults only once they happen, so a clean run has a clean footer
   at 20 % or more, where the fan always turns. Check the fan header. Below 20 % nothing is raised,
   since the fan may stop there by design.
 - **`N10 deaf on 48; select it and press p to power-cycle it`**: a node is deaf on those channels
-  and the run left it so: `--keep-deaf`, or the device could not switch its power. **`N10 still
-  deaf on 48 after a power-cycle; select it and press p`** is a node deaf again after the run's one
-  power-cycle. See "A node deaf on a channel".
-- **`N10 was deaf on 48; power-cycled`**, a line of its own below the totals: the run power-cycled
-  a deaf node and it came back hearing. Not a fault.
+  and the run left it so: `--keep-deaf`, the node did not recalibrate when asked, or the run has
+  waited a minute to ask it. **`N10 still deaf on 48 after recalibrating; select it and press p`**
+  is a node deaf again after the run's one try. See "A node deaf on a channel".
+- **`N10 was deaf on 48; recalibrated`**, a line of its own below the totals: the node recalibrated
+  its receiver when the run asked, and is not judged deaf since. Not a fault.
 - **`N3 restarted: brownout`**, with `(×3)` after repeats: a node restarted during the run for a
-  fault, and the line stays for the run. `brownout` means check that node's supply; `software`, `watchdog` or `lockup` is the
-  firmware; `unknown` is a cause this build cannot name. A power-on or a reset over USB is not
-  shown.
+  fault, and the line stays for the run. `brownout` means check that node's supply, unless it came
+  as the node supply returned: the nodes then start together, and some may brown out once.
+  `software`, `watchdog` or `lockup` is the firmware; `unknown` is a cause this build cannot name. A
+  power-on or a reset over USB is not shown.
 
 ### A node deaf on a channel
 
-A node can start deaf on a channel: it hears strong frames there and misses weak ones, so the
-capture loses that channel's distant networks. Each node readjusts its receiver once, about 10
-seconds after it starts, which cures most deaf nodes. The run's power-cycle covers the rest.
+A node can be deaf on a channel: it hears strong frames there and misses weak ones, so the
+capture loses that channel's distant networks. The nodes start close together, which can leave one deaf,
+so after any start the device has each recalibrate its receiver, one at a time. With 14 nodes that
+is done about 12 seconds after they start, and it cures most nodes that start deaf.
 
-A node still deaf after that stays so until it restarts. A run judges each node's channels from the
-counts it reports, and a node's block reads `deaf on 48` once one is judged deaf.
+A run judges each node's channels from the counts it reports, for as long as it runs, and a node's
+block reads `deaf on 48` once one is judged deaf. So a node that goes deaf during a run is caught
+too.
 
 A channel's dwells and frames count only while the device moves: 50 m or more within a minute, or
 further when the positions are less exact. One stray fix does not count as moving. A parked node
@@ -1942,32 +1942,63 @@ hears the same few networks over and over, so strong frames alone say nothing ab
 shows the node hears, so the weakest frame always counts. Nothing is judged while the device is
 parked, with no GPS fix, or on `--lat`/`--lon`.
 
-| A channel is judged once it has, while moving | Deaf when its weakest frame is            |
-|-----------------------------------------------|-------------------------------------------|
-| 1,000 dwells and 50 frames                    | −85 dBm or stronger on 5 GHz, −91 on 2.4  |
-| 2,000 dwells and 5 frames                     | −85 dBm or stronger on 5 GHz, −91 on 2.4  |
+A channel is judged in windows. One closes when its counts, made while moving, reach either row,
+and the next starts from nothing:
+
+| A window closes at         | It is deaf when its weakest frame is     |
+|----------------------------|------------------------------------------|
+| 1,000 dwells and 50 frames | −85 dBm or stronger on 5 GHz, −91 on 2.4 |
+| 2,000 dwells and 5 frames  | −85 dBm or stronger on 5 GHz, −91 on 2.4 |
+
+A window whose weakest frame is −60 dBm or stronger is not judged. It heard only a transmitter in
+the car, such as a phone's hotspot or a dashcam, which says nothing about how well the node hears.
+
+| Since the node started or recalibrated | The channel is judged deaf after |
+|----------------------------------------|----------------------------------|
+| No window has been healthy             | One deaf window                  |
+| A window has been healthy              | Two deaf windows in a row        |
+
+A window that is not judged between two deaf ones does not break the row.
+
+A channel judged deaf stays so until the node recalibrates or restarts.
 
 A channel that hears no frame is never judged, and a quiet one is judged at 2,000 dwells. On real
-drives a deaf channel reaches its counts 4 to 11 minutes in, and a quiet one on a node holding eight
-channels in about 34. Counting only while the device moves adds a median of 1.5 to 3 minutes, and
-19 at worst.
+drives a channel deaf from the start reaches its counts 4 to 11 minutes in, and a quiet one on a
+node holding eight channels in about 34. Counting only while the device moves adds a median of 1.5
+to 3 minutes, and 19 at worst. A channel that goes deaf mid-run is caught at the end of its second
+full window after that.
 
-A run with its scan started power-cycles a deaf node once, which cures it almost every time. The
-node's channels go unswept for a few seconds and the device deals them again twice. The footer
-then reads `N10 was deaf on 48; power-cycled`. A node deaf again after it gets no second cycle:
-the footer reads `N10 still deaf on 48 after a power-cycle; select it and press p`. A device with
-no node slots cannot switch node power, so it leaves a deaf node as it is.
+A run with its scan started asks a deaf node to recalibrate, once. That takes about 45 ms, and the
+node keeps its channels. The run asks one node at a time, since two nodes recalibrating at the same
+moment spoil each other's result. So it waits until 20 seconds after any node joins or restarts, or
+the device reconnects, by when the device has had every node that started recalibrate. It asks a
+node that has left the bus or gone silent only once it is back. The footer then reads
+`N10 was deaf on 48; recalibrated`, and the node is judged afresh. A node that recalibrates for the
+device while it waits is judged afresh too, and is asked only if it is judged deaf again.
+
+When something holds the request back for a minute, such as another node restarting over and over,
+the footer reads `N10 deaf on 48; select it and press p to power-cycle it` until the request goes
+out.
+
+Do not count on this to cure a deaf channel. On the one drive that could judge it, the node stayed
+deaf ([`docs/deaf-calibration-findings.md`](../../docs/deaf-calibration-findings.md#two-drives-on-node-090)).
+A node deaf again after it gets no second try: the footer reads `N10 still deaf on 48 after recalibrating; select it and press p`. A
+run never power-cycles a node itself. `p` holds the node off for a second, and its channels go
+unswept for a few more.
 
 `wartui run --keep-deaf` leaves a deaf node as it is, for a bench that measures deaf nodes. On a
 drive the block still reads `deaf on 48`, and the footer `N10 deaf on 48; select it and press p to
 power-cycle it`. On a parked bench neither ever does, but the capture's `listen` rows still hold
-every count. The Pager and the phone always power-cycle a deaf node once.
+every count. The Pager and the phone always recalibrate a deaf node once.
 
-The capture keeps a `deaf_pair` row for each channel judged deaf, with the counts made while moving
-and a `tier` naming the row of the table that judged it (`frames` or `few_frames`). It keeps a
-`power_cycle` row for each power-cycle the device answered, with who asked: `deaf` for the run,
-`operator` for `p`.
-`capture.recover_deaf` says whether the run power-cycled deaf nodes.
+The capture keeps a `deaf_pair` row for each channel judged deaf, with the counts of the window that
+settled it and a `tier` naming the row of the first table that closed it (`frames` or `few_frames`).
+Its `action` is `calibrate` when the run set out to ask the node to recalibrate for it, and `none`
+when it did not. A `calibration` row is a node's answer, to the device after a start or to the run:
+`calibrated`, `not_calibrated`, `radio_off` or `updating`, and how long it took when the node tried.
+A request of the run's that got no answer has a row saying why: `undelivered`, `no_answer`,
+`link_lost` or `restarted`. A `power_cycle` row holds the device's answer to each power-cycle you
+asked for. `capture.recover_deaf` says whether the run recalibrated deaf nodes.
 
 ## The Bluetooth link
 
@@ -2476,7 +2507,7 @@ The capture records the host build and its settings in SQLite metadata:
 | `capture.bus_version` | The node-bus version the host understands |
 | `capture.rows_write_failed` | Rows lost to failed writes, written as the capture ends, and only when there were any. A disk still full then cannot keep it, nor the capture's end time |
 | `capture.rows_queue_dropped` | Rows dropped because the write queue was full, 0 included. Written with `capture.rows_write_failed` and never without it; the two add up to every row lost |
-| `capture.recover_deaf` | `true` when the run power-cycles a node deaf on a channel, `false` under `--keep-deaf` |
+| `capture.recover_deaf` | `true` when the run recalibrates a node deaf on a channel, `false` under `--keep-deaf` |
 | `capture.ended_by` | Why wartui ended the capture itself: `low_space` or `disk_full`, written as the capture ends. Absent means unknown: a quit, a closed link, a capture cut off, or a disk still full then |
 | `capture.settings.initial` | Initial host settings, normalized by the engine |
 | `capture.settings.NNN` | Runtime's first settings snapshot and subsequent changes, in capture order |

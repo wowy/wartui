@@ -8,15 +8,15 @@ use wartui_app::settings::Link;
 use wartui_app::view::{
     Answers, Augmentation, BridgeStatusShown, BridgeView, CaptureStats, ChannelBar, FanShown,
     Fault, FirmwareShown, FixShown, HostShown, HostView, LinkFault, LinkFaultKind, NodeRow,
-    NodeStatus, Note, PairingShown, PlannerShown, Planning, PlatformView, PowerAnswered,
-    PowerCycle, RATE_SHORT_FOR_MS, RateShown, ReceiverPort, ReceiverStatus, ReceiverSummary,
-    RejectsFrom, SatelliteShown, ScanShown, SdAnswered, SdLogShown, SdShown, SdSpeed,
-    SettingsShown, Severity, ShareShown, SkyDate, SlotShown, SourceRow, View, approx,
+    NodeStatus, Note, OWED_FAULT_AFTER_MS, PairingShown, PlannerShown, Planning, PlatformView,
+    PowerAnswered, PowerCycle, RATE_SHORT_FOR_MS, RateShown, ReceiverPort, ReceiverStatus,
+    ReceiverSummary, RejectsFrom, SatelliteShown, ScanShown, SdAnswered, SdLogShown, SdShown,
+    SdSpeed, SettingsShown, Severity, ShareShown, SkyDate, SlotShown, SourceRow, View, approx,
     receiver_rate,
 };
 use wartui_bridge::{BridgeCore, DisconnectCause, LinkEvent};
 use wartui_core::engine::{
-    DeafCycle, EngineConfig, Event, FleetEngine, NodeView, Now, PowerAnswer, SdAnswer, Snapshot,
+    DeafTry, EngineConfig, Event, FleetEngine, NodeView, Now, PowerAnswer, SdAnswer, Snapshot,
     SourceView, StoreStats, WifiBandEstimates, WriteFailure,
 };
 use wartui_core::feed::{FeedLoss, FixFeed};
@@ -24,7 +24,7 @@ use wartui_core::gps::{Gps, GpsCounters, GpsStatus, GpsView};
 use wartui_core::health::Health;
 use wartui_core::nmea::{Constellation, FixMode, Satellite, Sky};
 use wartui_core::position::{DEFAULT_MAX_AGE, Fix, PositionSource};
-use wartui_core::record::{SourceId, SourceKind, SourceRadio};
+use wartui_core::record::{HostLink, SourceId, SourceKind, SourceRadio};
 use wartui_core::source::SourceState;
 use wartui_core::space::{RESERVE, WARN};
 use wartui_proto::bus::{
@@ -134,6 +134,18 @@ fn view_ignores_bridges_central_when_link_is_down() {
     assert_eq!(usb(&snapshot).link.host, HostShown::Usb { bluetooth_waits: false });
     let bluetooth = View::of(&snapshot, Link::Bluetooth);
     assert_eq!(bluetooth.link.host, HostShown::Bluetooth { mtu: None });
+}
+
+#[test]
+fn view_has_no_fault_note_or_wait_when_run_has_no_device() {
+    // As its engine leaves it from start to end: no bridge, link or node, and no reason for that.
+    let mut snapshot = snapshot(None);
+    snapshot.link_up = false;
+    let view = View::of(&snapshot, HostLink::None);
+    assert_eq!((view.link.up, view.link.host), (false, HostShown::None));
+    assert_eq!(view.fleet.planning, Planning::NoDevice, "no node is waited for");
+    assert_eq!((view.notes, view.faults), (Vec::new(), Vec::new()));
+    assert!(view.bridge.is_none() && view.nodes.is_empty() && view.bridge_status.is_none());
 }
 
 #[test]
@@ -334,8 +346,14 @@ fn channel_set(channels: &[u8]) -> ChannelSet {
 
 /// The deaf notes and faults of `node` alone in a running capture.
 fn deaf_lines(node: NodeView) -> (Vec<Note>, Vec<Fault>) {
-    let view = usb(&running(vec![node]));
-    let notes = view.notes.into_iter().filter(|n| matches!(n, Note::DeafCycled { .. })).collect();
+    deaf_lines_in(&running(vec![node]))
+}
+
+/// The deaf notes and faults of `snapshot`.
+fn deaf_lines_in(snapshot: &Snapshot) -> (Vec<Note>, Vec<Fault>) {
+    let view = usb(snapshot);
+    let notes =
+        view.notes.into_iter().filter(|n| matches!(n, Note::DeafRecalibrated { .. })).collect();
     let faults = view.faults.into_iter().filter(|f| matches!(f, Fault::StillDeaf { .. })).collect();
     (notes, faults)
 }
@@ -351,51 +369,78 @@ fn view_names_node_deaf_on_its_channels_when_pairs_are_judged_deaf() {
 }
 
 #[test]
-fn view_notes_power_cycle_when_deaf_node_is_not_deaf_after_it() {
+fn view_notes_calibration_when_deaf_node_is_not_deaf_after_it() {
     let mut cured = node(0x84);
-    cured.state.deaf_cycle = DeafCycle::Done;
-    cured.state.deaf_cycled_on = vec![48];
-    cured.state.reboots = 1;
+    cured.state.deaf_try = DeafTry::Done;
+    cured.state.deaf_tried_on = vec![48];
     let (notes, faults) = deaf_lines(cured);
-    assert_eq!(notes, [Note::DeafCycled { node: "N7".to_owned(), channels: vec![48] }]);
+    assert_eq!(notes, [Note::DeafRecalibrated { node: "N7".to_owned(), channels: vec![48] }]);
     assert!(faults.is_empty(), "{faults:?}");
 }
 
 #[test]
-fn view_names_still_deaf_fault_when_node_is_deaf_after_its_cycle() {
+fn view_names_still_deaf_fault_when_node_is_deaf_after_calibrating() {
     let mut again = node(0x84);
-    again.state.deaf_cycle = DeafCycle::Done;
-    again.state.deaf_cycled_on = vec![48];
+    again.state.deaf_try = DeafTry::Done;
+    again.state.deaf_tried_on = vec![48];
     make_deaf(&mut again, &[48]);
     let (notes, faults) = deaf_lines(again);
     assert!(notes.is_empty(), "{notes:?}");
-    let want = Fault::StillDeaf { node: "N7".to_owned(), channels: vec![48], cycled: true };
+    let want = Fault::StillDeaf { node: "N7".to_owned(), channels: vec![48], recalibrated: true };
     assert_eq!(faults, [want]);
 }
 
 #[test]
 fn view_names_deaf_fault_when_run_leaves_node_deaf() {
-    // The run keeps deaf nodes, or the device could not switch this one.
-    for cycle in [DeafCycle::None, DeafCycle::Failed] {
+    // The run keeps deaf nodes, or this one did not calibrate.
+    for tried in [DeafTry::None, DeafTry::Failed] {
         let mut deaf = node(0x84);
-        deaf.state.deaf_cycle = cycle;
+        deaf.state.deaf_try = tried;
         make_deaf(&mut deaf, &[48, 64]);
         let (notes, faults) = deaf_lines(deaf);
-        assert!(notes.is_empty(), "{cycle:?}: {notes:?}");
+        assert!(notes.is_empty(), "{tried:?}: {notes:?}");
         let want =
-            Fault::StillDeaf { node: "N7".to_owned(), channels: vec![48, 64], cycled: false };
-        assert_eq!(faults, [want], "{cycle:?}");
+            Fault::StillDeaf { node: "N7".to_owned(), channels: vec![48, 64], recalibrated: false };
+        assert_eq!(faults, [want], "{tried:?}");
     }
 }
 
 #[test]
-fn view_names_neither_note_nor_fault_when_cycle_is_asked_and_unanswered() {
-    let mut asked = node(0x84);
-    asked.state.deaf_cycle = DeafCycle::Asked;
-    asked.state.deaf_cycled_on = vec![48];
-    make_deaf(&mut asked, &[48]);
-    let (notes, faults) = deaf_lines(asked);
-    assert!(notes.is_empty() && faults.is_empty(), "{notes:?} {faults:?}");
+fn view_names_neither_note_nor_fault_when_request_is_owed_or_unanswered() {
+    let now_ms = running(Vec::new()).now_ms;
+    for tried in [DeafTry::Owed { since_ms: now_ms }, DeafTry::Asked { id: 1, at: Instant::now() }]
+    {
+        let mut acting = node(0x84);
+        acting.state.deaf_try = tried;
+        acting.state.deaf_tried_on = vec![48];
+        make_deaf(&mut acting, &[48]);
+        let (notes, faults) = deaf_lines(acting);
+        assert!(notes.is_empty() && faults.is_empty(), "{tried:?}: {notes:?} {faults:?}");
+    }
+}
+
+#[test]
+fn view_names_deaf_fault_when_request_is_owed_past_the_bound() {
+    let mut deaf = node(0x84);
+    make_deaf(&mut deaf, &[48]);
+    let mut snapshot = running(vec![deaf]);
+    let since_ms = snapshot.now_ms;
+    let want = Fault::StillDeaf { node: "N7".to_owned(), channels: vec![48], recalibrated: false };
+
+    snapshot.nodes[0].state.deaf_try = DeafTry::Owed { since_ms };
+    snapshot.now_ms = since_ms + OWED_FAULT_AFTER_MS - 1;
+    assert_eq!(deaf_lines_in(&snapshot), (vec![], vec![]), "not yet");
+    snapshot.now_ms = since_ms + OWED_FAULT_AFTER_MS;
+    assert_eq!(deaf_lines_in(&snapshot), (vec![], vec![want.clone()]));
+
+    // The hold cleared and the request went out.
+    snapshot.nodes[0].state.deaf_try = DeafTry::Asked { id: 1, at: Instant::now() };
+    assert_eq!(deaf_lines_in(&snapshot), (vec![], vec![]));
+
+    // A clock stepped back an hour cannot hide the node.
+    snapshot.nodes[0].state.deaf_try = DeafTry::Owed { since_ms };
+    snapshot.now_ms = since_ms - 3_600_000;
+    assert_eq!(deaf_lines_in(&snapshot), (vec![], vec![want]));
 }
 
 #[test]
@@ -638,11 +683,24 @@ fn view_charts_every_channel_of_all_but_14_when_bridge_has_reported_no_pool() {
     // Every bar after 13 is a 5 GHz channel, in table order.
     assert_eq!(&channels[12..14], &[13, 36]);
     assert_eq!(channels.last(), Some(&177));
-    assert_eq!(bars[0], ChannelBar { channel: 1, sightings: 280, starts_band: true });
-    assert_eq!(bars[40], ChannelBar { channel: 177, sightings: 5, starts_band: false });
+    assert_eq!(bars[0], ChannelBar { channel: 1, sightings: 280, starts_band: true, guide: false });
+    assert_eq!(
+        bars[40],
+        ChannelBar { channel: 177, sightings: 5, starts_band: false, guide: false }
+    );
     let starts: Vec<u8> =
         bars.iter().filter(|bar| bar.starts_band).map(|bar| bar.channel).collect();
     assert_eq!(starts, [1, 36, 100, 149]);
+}
+
+#[test]
+fn view_marks_guide_channels_when_pool_holds_them() {
+    let guides = |pool| -> Vec<u8> {
+        charted(Some(pool)).iter().filter(|bar| bar.guide).map(|bar| bar.channel).collect()
+    };
+    assert_eq!(guides(ChannelPool::All), [6, 11, 52, 116, 132, 165]);
+    assert_eq!(guides(ChannelPool::Us), [6, 11, 52, 116, 132, 165]);
+    assert_eq!(guides(ChannelPool::Eu), [6, 11, 52, 116, 132], "165 is not in the pool");
 }
 
 #[test]

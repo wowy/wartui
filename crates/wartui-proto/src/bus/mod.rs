@@ -98,8 +98,9 @@
 //! takes, which is the chip's limit rather than the image's; [`ACK_TIMEOUT_MS`] and
 //! [`SEND_TRIES`], as each sender's own policy; the P4's pins, and its scheduling beyond what it
 //! owes a node; up type 2 ([`SightingBatch`]), down types 1 and 2 ([`Assign`], [`Stop`]), and
-//! the heartbeat past its MAC; and up types 4 and 5 ([`PanicMsg`], [`ListenMsg`]). A core type
-//! code is never reused, and a new message takes a new code.
+//! the heartbeat past its MAC; and up types 4 to 6 ([`PanicMsg`], [`ListenMsg`],
+//! [`Recalibrated`]) and down type 8 ([`Recalibrate`]). A core type code is never reused, and a
+//! new message takes a new code.
 //!
 //! **The P4 checks this framing and forwards every record a node sends.** A record's type byte
 //! is the message type ([`UpType`], [`DownType`]) and its body the message body; the messages are
@@ -107,8 +108,9 @@
 //! other message costs no P4 reflash:
 //!
 //! - [`Heartbeat`], which its fleet planner reads ([`crate::fleet`]), and [`Assign`] and [`Stop`],
-//!   which the planner writes. A change to their layouts costs a P4 reflash beside the node
-//!   update.
+//!   which the planner writes, and [`Recalibrate`] and [`Recalibrated`], which its calibration
+//!   sequence writes and reads ([`crate::calibrate`]). A change to their layouts costs a P4 reflash
+//!   beside the node update.
 //! - [`UpdateChunk`], which the P4 builds from its node image cache
 //!   ([`crate::link::cache_chunk_body`]), and whose layout is in the core.
 //!
@@ -125,6 +127,7 @@ mod listen;
 mod msg;
 mod node_board;
 mod panic;
+mod recalibrate;
 mod record;
 mod security;
 mod sighting;
@@ -147,6 +150,9 @@ pub use listen::{
 pub use msg::{DecodeError, DownMsg, DownType, UpMsg, UpType};
 pub use node_board::{NodeBoard, NodeBoardError, SlotLabel};
 pub use panic::{PANIC_MAX, PANIC_MIN, PANIC_TEXT_MAX, PanicMsg, PanicStr};
+pub use recalibrate::{
+    RECALIBRATE_LEN, RECALIBRATED_LEN, Recalibrate, Recalibrated, Recalibration,
+};
 pub use record::{Packer, RECORD_HEADER_LEN, RECORD_MAX, Record, Records, records};
 pub use security::Security;
 pub use sighting::{

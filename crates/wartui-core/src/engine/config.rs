@@ -28,7 +28,8 @@ pub struct EngineConfig {
     /// type (`engine/scan.rs` `//!` has the rule). A P4 found scanning is stopped first, so a
     /// capture starts with every node's dedup ring empty. Later in the run, a P4 found scanning
     /// is left alone and one found stopped is started again. Only a capture turns it on: a
-    /// command that looks at the fleet leaves it as it is.
+    /// command that looks at the fleet leaves it as it is. A run with no device
+    /// ([`HostLink::None`]) starts its sources at its first tick instead.
     pub auto_start: bool,
     /// The run's scan type, picked at its start and held for the run: `true` scans Wi-Fi and
     /// Bluetooth, `false` Wi-Fi only, whatever a P4 found scanning held. Read only with
@@ -70,7 +71,9 @@ pub struct EngineConfig {
     /// The receiver also sends them while the run waits for a fix (`FleetEngine::gps_sky`).
     pub gps_sky: bool,
     /// The link the host reaches the bridge over, or `None` under `--sim`. It sets how far behind
-    /// the bridge the host must read to count as behind (`engine::behind_us`).
+    /// the bridge the host must read to count as behind (`engine::behind_us`). With
+    /// [`HostLink::None`] a run that has [`Self::auto_start`] has no fleet: its sources alone scan,
+    /// and nothing is sent to a device (`engine/scan.rs` `//!`).
     pub link: Option<HostLink>,
     /// Where the bridge receiver's navigation databases are kept, one file per bridge, for the
     /// engine to dump and replay (`engine/aid.rs`). A handle the engine never opens: the runtime
@@ -87,9 +90,9 @@ pub struct EngineConfig {
     /// with the fleet, as does an id that is no Bluetooth source in [`Self::sources`]. Read only
     /// with [`Self::start_bluetooth`]: a Wi-Fi run runs no Bluetooth source.
     pub bluetooth_source: Option<SourceId>,
-    /// Power-cycle a node found deaf on a channel, once per node per run (`engine/deaf.rs`). Off
-    /// by default, so a watch never cycles a node: a capture turns it on, and `wartui run
-    /// --keep-deaf` leaves it off for a bench that measures deaf pairs.
+    /// Ask a node found deaf on a channel to calibrate its receiver again, once per node per run
+    /// (`engine/deaf.rs`). Off by default, so a watch never asks one: a capture turns it on, and
+    /// `wartui run --keep-deaf` leaves it off for a bench that measures deaf pairs.
     pub recover_deaf: bool,
 }
 

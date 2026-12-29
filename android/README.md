@@ -2,9 +2,10 @@
 
 Wartui, package `racing.deadbear.wartui`, runs a wartui device from an Android phone, over the
 device's Bluetooth link or a USB cable: it finds and pairs the device, runs a capture, draws its
-trail on a map, and exports, shares and uploads the captures. It needs Android 13 (API 33, `minSdk`
-in `gradle/libs.versions.toml`) or later. The [root `README.md`](../README.md) introduces the
-device.
+trail on a map, and exports, shares and uploads the captures. It can also run a capture from the
+phone's own radios, with no device ([§ "Capturing with no device"](#capturing-with-no-device)). It
+needs Android 13 (API 33, `minSdk` in `gradle/libs.versions.toml`) or later. The [root
+`README.md`](../README.md) introduces the device.
 
 This directory is the Gradle project: `:app` is the phone app, and `:wartui-core` the AAR over the
 generated binding it builds against ([`crates/wartui-ffi/README.md`](../crates/wartui-ffi/README.md)).
@@ -205,21 +206,21 @@ options.
 
 Use an arm64 or x86_64 emulator on API 33 or later: the binding ships for those two ABIs. A debug
 build's Device tab offers SIMULATE, which runs a simulated 14-node device, so a scan runs with no
-device. A simulated capture is test data: no site takes it.
+hardware. A simulated capture is test data: no site takes it.
 
 ## The tabs
 
 | Tab | What it shows and does |
 |---|---|
-| Device | With no device, the devices found nearby or paired with the phone, FIND DEVICES, the device on the phone's USB port with CONNECT ([§ "Over USB"](#over-usb)), and why the last attempt failed, with its remedy ([§ "Pairing a device"](#pairing-a-device)); an incompatible device's offers UPDATE. Once connected, the device's card (link, firmware, uptime, temperature, fan, SD card, bonds, UPDATE with what it brings up to date, and a gear that opens the device settings page), a tile per node slot (tap one for its card and POWER-CYCLE), the GPS receiver and its satellites, the faults and notes, and DISCONNECT. While the link is down, the card says `reconnecting`, its uptime and bonds read `unknown`, and only the line at the top of every tab says why. While an update runs, its progress shows with STOP, and its outcome stays until DISMISS ([§ "Updating the device"](#updating-the-device)). While a USB link is down with the cable in, the device on USB shows here too, with CONNECT. The device settings page takes the tab's place until BACK or the system back gesture, and stays open while a scan starts or stops. At its top it shows the device on USB with CONNECT, and an update's progress with STOP and its outcome with DISMISS, as the tab does; below them the device's rows (`channels`, `scan plan`, `sparse nodes`, `fan`, `wardrive esp`, `sd debug log`, `sd speed`, `update rate`), its SD card and FORMAT SD CARD, behind a confirm, then the pairing box: the bonds the device holds and, over USB, ALLOW A NEW PAIRING, which opens the device's pairing window for 2 minutes; over Bluetooth this phone holds the device's one connection, so the page says to disconnect this phone and power-cycle the device instead; and FORGET ALL PAIRINGS, which forgets every pairing the device keeps, behind a confirm ([§ "Forgetting every pairing"](#forgetting-every-pairing)). A row that takes no tap says why, such as `no device` with the link down. |
-| Scan | START WIFI or START WIFI + BT. With `wait for gps` on, the scan waits for a fix, and START WITHOUT A FIX skips the wait. While it runs: the unique AP count, the unique BLE count when it was started with Bluetooth, a smaller line such as `~12 cells` when it was started with `phone cell` on ([§ "Phone cell towers"](#phone-cell-towers)), the channel bars, the nodes, a line per receiver on the phone that records beside them, such as `phone Wi-Fi 1,204` or why it records nothing (`phone Bluetooth not allowed`), and the first fault or note, except why the link is down, which the line at the top of the tab says. With only the device's nodes scanning, no receiver line shows. STOP asks first, then the summary: the unique counts, the unique APs per band, how long it ran, the Wi-Fi and BLE sightings, the unique cells and the cell sightings, a line per receiver on the phone, such as `phone Wi-Fi 1,204 sightings`, the file, and the rows written and dropped. A capture started with START WIFI shows no BLE figure, and one started with `phone cell` off no cell figure. The summary's UPLOAD opens the Captures tab with that capture's upload sheet, and nothing is sent until the sheet's own UPLOAD ([§ "Captures"](#captures)); locked, it is dim and says why under it, such as `test data`. The summary stays until DONE. With under 1 GB of storage free, a note says `storage 812 MB free: the capture stops at 256 MB`. Under 256 MB the scan stops itself and shows the summary, which says why, with the device still connected, and START starts nothing and says `not enough space`. The tab says when the scan stops with the screen, and offers GRANT LOCATION, ALLOW PRECISE LOCATION or TURN ON LOCATION when the phone's location is lost. |
+| Device | With no device, the devices found nearby or paired with the phone, FIND DEVICES, the device on the phone's USB port with CONNECT ([§ "Over USB"](#over-usb)), and why the last attempt failed, with its remedy ([§ "Pairing a device"](#pairing-a-device)); an incompatible device's offers UPDATE. While a scan with no device runs, the tab offers none of these and says `this scan has no device: stop it before you connect one`. Once connected, the device's card (link, firmware, uptime, temperature, fan, SD card, bonds, UPDATE with what it brings up to date, and a gear that opens the device settings page), a tile per node slot (tap one for its card and POWER-CYCLE), the GPS receiver and its satellites, the faults and notes, and DISCONNECT. While the link is down, the card says `reconnecting`, its uptime and bonds read `unknown`, and only the line at the top of every tab says why. While an update runs, its progress shows with STOP, and its outcome stays until DISMISS ([§ "Updating the device"](#updating-the-device)). While a USB link is down with the cable in, the device on USB shows here too, with CONNECT. The device settings page takes the tab's place until BACK or the system back gesture, and stays open while a scan starts or stops. At its top it shows the device on USB with CONNECT, and an update's progress with STOP and its outcome with DISMISS, as the tab does; below them the device's rows (`channels`, `scan plan`, `sparse nodes`, `fan`, `wardrive esp`, `sd debug log`, `sd speed`, `update rate`), its SD card and FORMAT SD CARD, behind a confirm, then the pairing box: the bonds the device holds and, over USB, ALLOW A NEW PAIRING, which opens the device's pairing window for 2 minutes; over Bluetooth this phone holds the device's one connection, so the page says to disconnect this phone and power-cycle the device instead; and FORGET ALL PAIRINGS, which forgets every pairing the device keeps, behind a confirm ([§ "Forgetting every pairing"](#forgetting-every-pairing)). A row that takes no tap says why, such as `no device` with the link down. |
+| Scan | START WIFI or START WIFI + BT, with a device or from the phone's own radios ([§ "Capturing with no device"](#capturing-with-no-device)). A START that is dim says why, and with no device connected OPEN DEVICE leads to the Device tab. With `wait for gps` on, the scan waits for a fix, and START WITHOUT A FIX skips the wait. While it runs: the unique AP count, the unique BLE count when it was started with Bluetooth, a smaller line such as `~12 cells` when it was started with `phone cell` on ([§ "Phone cell towers"](#phone-cell-towers)), the channel bars (one for every channel, though only some are numbered, more on a wider screen), the nodes, or `no device: this phone's radios only`, a line per receiver on the phone that records, such as `phone Wi-Fi 1,204` or why it records nothing (`phone Bluetooth not allowed`), and the first fault or note, except why the link is down, which the line at the top of the tab says. With only the device's nodes scanning, no receiver line shows. STOP asks first, then the summary: the unique counts, the unique APs per band, how long it ran, the Wi-Fi and BLE sightings, the unique cells and the cell sightings, a line per receiver on the phone, such as `phone Wi-Fi 1,204 sightings`, the file, and the rows written and dropped. A capture started with START WIFI shows no BLE figure, and one started with `phone cell` off no cell figure. The summary's UPLOAD opens the Captures tab with that capture's upload sheet, and nothing is sent until the sheet's own UPLOAD ([§ "Captures"](#captures)); locked, it is dim and says why under it, such as `test data`. The summary stays until DONE. With under 1 GB of storage free, a note says `storage 812 MB free: the capture stops at 256 MB`. Under 256 MB the scan stops itself and shows the summary, which says why, with any device still connected, and START starts nothing and says `not enough space`. The tab says when the scan stops with the screen, and offers GRANT LOCATION, ALLOW PRECISE LOCATION or TURN ON LOCATION when the phone's location is lost. |
 | Map | A live map that follows the phone: the running capture's trail, each stretch colored by how many Wi-Fi networks it heard, the phone's position, and the unique AP count. With no scan running it shows the phone's position alone. Dragging the map stops it following; RE-CENTER puts it back on the phone. A saved capture opens from the Captures tab's MAP and shows until LIVE VIEW, a tap on Map from another tab, or a scan's start. A capture that stops while the map is up stays on it. LAYERS opens a sheet with the WDGWars territories switch and the line that says what is in the way, with API KEYS when no WDGWars key is set. With the switch on, each held cell is filled and outlined in its gang's color under the trail, unheld cells are outlined by a gray grid, and a line over the map says when to zoom in or that part of the view has no data ([§ "WDGWars territories"](#wdgwars-territories)). |
 | Captures | Every capture, newest first: its size, `+ csv` once exported, each site's last upload, and a `running`, `test data` or `unreadable` mark. A row opens to MAP, UPLOAD, EXPORT, SHARE, SAVE TO, DELETE and DELETE EXPORT. The running capture's UPLOAD and DELETE are locked, and its database cannot be shared or saved, until it ends. Over the list, UPLOAD ALL NEW, which sends every capture not yet uploaded but the running one, and DELETE…. |
 | Settings | The phone's rows (`wait for gps`, `remember device`, `keep screen on`, `vibrate on link drop`, `phone Wi-Fi` ([§ "Phone Wi-Fi"](#phone-wi-fi)), `phone Bluetooth` ([§ "Phone Bluetooth"](#phone-bluetooth)), `phone cell` where the phone has a cellular radio ([§ "Phone cell towers"](#phone-cell-towers)), `units`) and pages (`map`, `api keys`, `excluded ssids`), and SHOW SKIPPED MESSAGES AGAIN, which brings back each message answered NO THANKS ([§ "Permissions"](#permissions)); `device settings`, which opens the Device tab's device settings page while a device is connected, and with none is dim and says `connect a device to change its settings`; About, with the version and OPEN-SOURCE LICENSES: the hand-kept list (`res/raw/licenses.txt`: the fonts, the Android and Kotlin libraries and the map data), then the notices of the Rust crates the library links, which the AAR carries as an asset. The `map` page holds the streets' choices, the streets' `save for offline` while streets are on (its distance and what a download there takes, what it does to the areas saved, REFRESH, its progress with CANCEL while it runs, how the last one ended, the areas the phone holds and a row for each with REMOVE, [§ "The map's basemap"](#the-maps-basemap)), and the WDGWars territories box: the switch, `refresh after`, the data's age, a running fetch's line and CANCEL, and the line when something is in the way, which leads to `api keys` when no WDGWars key is set. With the switch on and a key set, the box holds `save for offline` too: its distance, REFRESH, its progress with CANCEL while it runs, how the last one ended, and what the phone holds ([§ "WDGWars territories"](#wdgwars-territories)). |
 
-A node deaf on a channel reads `deaf on 48` on its tile. A scan power-cycles it once, and the
-faults and notes say `N10 was deaf on 48; power-cycled`, or `N10 still deaf on 48 after a
-power-cycle: tap N10 on the Device tab and POWER-CYCLE` when the cycle did not cure it. The
+A node deaf on a channel reads `deaf on 48` on its tile. A scan recalibrates it once, and the
+faults and notes say `N10 was deaf on 48; recalibrated`, or `N10 still deaf on 48 after
+recalibrating: tap N10 on the Device tab and POWER-CYCLE` when it is deaf again. The
 terminal's manual has the rule
 ([§ "A node deaf on a channel"](../crates/wartui/README.md#a-node-deaf-on-a-channel)).
 
@@ -233,11 +234,41 @@ reads `Device*`, whichever tab is open. Every row on the Settings tab, `wait for
 device` included, the API keys and the excluded SSIDs take effect at once.
 
 An API key typed but not yet SET survives the phone turning, but not leaving the page or the app
-being closed.
+being closed. SET puts the keyboard away, so the other keys' fields show.
 
 Settings that do not open, such as a `wartui.toml` that does not parse, show in place of the tabs,
 with RESET SETTINGS: Wartui does not run on defaults in their place, since a capture would record
 the networks the operator excluded.
+
+## Capturing with no device
+
+With no device connected, the Scan tab starts a capture from the phone's own radios. It says
+`no device connected: this phone's radios only` before the start, and
+`no device: this phone's radios only` while the capture runs.
+
+The switches in the Settings tab's phone box choose the radios:
+
+| To start | These must be on |
+|---|---|
+| START WIFI | `phone Wi-Fi` or `phone cell` |
+| START WIFI + BT | `phone Wi-Fi` or `phone cell`, and `phone Bluetooth` |
+
+A START that lacks one is dim and names it, such as `turn on phone Bluetooth in Settings, or connect
+a device`. With `phone cell` on and `phone Wi-Fi` off, either START records no Wi-Fi, and the tab
+reads `scan cell` or `scan cell + bt`.
+
+The phone's location places every row, so START asks for precise location, and START WIFI + BT for
+Bluetooth next, as they do with a device ([§ "Permissions"](#permissions)). The file is an ordinary
+capture: it exports, shares and uploads as any other does.
+
+- **A device never joins a running capture.** The Device tab connects nothing until you stop it. A
+  device plugged in meanwhile connects once you tap DONE on the summary, if Android already lets
+  Wartui use it ([§ "Over USB"](#over-usb)).
+- **The phone's radios never replace a device that does not answer.** While Wartui connects to one,
+  both STARTs are dim and say `the device has not answered yet: to scan with this phone's radios
+  only, tap CANCEL on the Device tab first`.
+- **The device's settings stay locked.** `device settings`, on the Settings tab, says `connect a
+  device to change its settings`.
 
 ## Pairing a device
 
@@ -333,6 +364,9 @@ with the cable in, at a plug, and as you accept Android's offer.
   has before. `device on USB` offers CONNECT until Bluetooth connects. Tapping it stops the
   Bluetooth connect, so USB takes the link once you accept Android's question. If you refuse,
   nothing connects until you choose again.
+- It connects nothing during a capture with no device, or at its summary. A device plugged in
+  meanwhile connects once you tap DONE on the summary, with no replug. CONNECT works at the summary
+  too. If you connect another device from the summary, the one on USB waits for CONNECT or a replug.
 - It leaves a connected device alone. To move from Bluetooth to USB, DISCONNECT, then tap CONNECT.
 - It tries once each time the device is plugged in. After DISCONNECT, CANCEL or a failure, tap
   CONNECT, or unplug the device and plug it back in.
@@ -427,10 +461,10 @@ with nobody having acted, so that asks for nothing.
 | Permission | Why | When it is asked |
 |---|---|---|
 | `BLUETOOTH_SCAN`, `BLUETOOTH_CONNECT` | To find the device and link to it, and for the phone's own Bluetooth scans while `phone Bluetooth` is on. | FIND DEVICES, a tap on a device or TRY AGAIN over Bluetooth, and START WIFI + BT with `phone Bluetooth` on, after location, while never asked. A message saying why comes first: CONTINUE opens Android's dialog, NO THANKS asks nothing until Settings' SHOW SKIPPED MESSAGES AGAIN, and swiping the message away answers nothing. Either way the action goes on. ALLOW BLUETOOTH then asks Android directly, or opens the app's settings where Android asks no more: on the Device tab when a connect over Bluetooth lacks the grant, and on the Scan tab when `phone Bluetooth` does. SIMULATE and USB ask nothing. |
-| `ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION` | The phone's location places a capture's rows where the device has no receiver, and centers each `save for offline` download, the streets' and the territories'. Only precise location feeds the capture. Finding the device over Bluetooth, `phone Wi-Fi`, `phone Bluetooth` and `phone cell` need precise location too: without it Android gives the app no scan results and no cell towers. A remembered device connects without it, and so does one on USB. Nothing runs location in the background. | Start, Start without a fix, opening the Map tab and either `save for offline` REFRESH, and, once Bluetooth is granted, FIND DEVICES, a tap on a device or TRY AGAIN over Bluetooth, while never asked. A message saying why comes first: CONTINUE opens Android's dialog, NO THANKS asks nothing until Settings' SHOW SKIPPED MESSAGES AGAIN, and swiping the message away answers nothing. The Scan tab's GRANT LOCATION or ALLOW PRECISE LOCATION and the Device tab's ALLOW PRECISE LOCATION ask Android directly. SIMULATE and USB ask nothing. |
+| `ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION` | The phone's location places a capture's rows where the device has no receiver, and every row of a capture with no device, and centers each `save for offline` download, the streets' and the territories'. Only precise location feeds the capture. Finding the device over Bluetooth, `phone Wi-Fi`, `phone Bluetooth` and `phone cell` need precise location too: without it Android gives the app no scan results and no cell towers. A remembered device connects without it, and so does one on USB. Nothing runs location in the background. | Start, Start without a fix, opening the Map tab and either `save for offline` REFRESH, and, once Bluetooth is granted, FIND DEVICES, a tap on a device or TRY AGAIN over Bluetooth, while never asked. A message saying why comes first: CONTINUE opens Android's dialog, NO THANKS asks nothing until Settings' SHOW SKIPPED MESSAGES AGAIN, and swiping the message away answers nothing. The Scan tab's GRANT LOCATION or ALLOW PRECISE LOCATION and the Device tab's ALLOW PRECISE LOCATION ask Android directly. SIMULATE and USB ask nothing. |
 | `POST_NOTIFICATIONS` | The notification of a capture or an update. Each runs without it. | Start and Start without a fix, after location and Bluetooth, and UPDATE's confirm, while never asked. A message saying why comes first: CONTINUE opens Android's dialog, NO THANKS asks nothing until Settings' SHOW SKIPPED MESSAGES AGAIN, and swiping the message away answers nothing. |
 | The device on USB | To use the device over a cable. It is Android's grant of that one device, not a permission in the app's settings, and Android may ask again after the device is unplugged. | CONNECT on `device on USB` or TRY AGAIN after a USB problem, and a cable plugged back in while the link is over USB, whenever Android has not granted the device. Accepting Android's offer to open Wartui grants it too. |
-| `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_LOCATION`, `FOREGROUND_SERVICE_CONNECTED_DEVICE` | The service that keeps a capture or an update running with the screen off, the phone's Wi-Fi and Bluetooth scans and its requests for cell towers included. Its types follow the grants and the link: location while precise location is granted, connected device while Bluetooth is, or while the link is over USB. With neither, the scan stops with the screen, and the Scan tab says so. During an update it runs as connected device alone, whatever the location grant: an update places nothing. | Never: granted at install. |
+| `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_LOCATION`, `FOREGROUND_SERVICE_CONNECTED_DEVICE` | The service that keeps a capture or an update running with the screen off, the phone's Wi-Fi and Bluetooth scans and its requests for cell towers included. Its types follow the grants and the link: location while precise location is granted, connected device while Bluetooth is, or while the link is over USB. With neither, the scan stops with the screen, and the Scan tab says so. Location alone is enough for a capture with no device. During an update it runs as connected device alone, whatever the location grant: an update places nothing. | Never: granted at install. |
 | `ACCESS_WIFI_STATE`, `CHANGE_WIFI_STATE` | The phone's own Wi-Fi scans while `phone Wi-Fi` is on: starting a scan, reading its results, and reading whether Android throttles the scans. | Never: granted at install. |
 | `WAKE_LOCK` | The service's partial wake lock while a capture or an update runs. | Never: granted at install. |
 | `VIBRATE` | The buzz when the link to the device drops during a capture, and when it returns. | Never: granted at install. |
@@ -448,9 +482,10 @@ Wartui asks for no storage permission: SAVE TO goes through Android's own file p
 ## Phone Wi-Fi
 
 With `phone Wi-Fi` on, in the Settings tab's phone box, each capture adds the networks the phone's
-own Wi-Fi hears to the device's. The phone hears every band it has, 6 GHz included, but only on
-6 GHz's preferred scanning channels: that is how Android lets an app scan there. The switch holds
-from the next Start, so a capture started with it off records the device's networks alone.
+own Wi-Fi hears to the device's, or records them alone with no device. The phone hears every band it
+has, 6 GHz included, but only on 6 GHz's preferred scanning channels: that is how Android lets an
+app scan there. The switch holds from the next Start, so a capture started with it off records none
+from the phone.
 
 Android lets an app scan Wi-Fi about 4 times every 2 minutes. At driving speed, the phone misses
 the networks between scans and places the rest less well. Turning `phone Wi-Fi` on while that
@@ -485,14 +520,16 @@ While a capture runs, the Scan tab's line for the receiver says what it does:
 ## Phone Bluetooth
 
 With `phone Bluetooth` on, in the Settings tab's phone box, a capture started with START WIFI + BT
-takes its Bluetooth from the phone, so every node scans Wi-Fi. The switch is off until you turn it
-on, and takes effect the next time you start a capture. A capture started with START WIFI scans no Bluetooth either way.
+takes its Bluetooth from the phone, so every node scans Wi-Fi. With no device, START WIFI + BT needs
+it on. The switch is off until you turn it on, and takes effect the next time you start a capture. A
+capture started with START WIFI scans no Bluetooth either way.
 
 The phone has Bluetooth for the whole capture, and the nodes scan Wi-Fi from its start. The nodes
 never step in: while the phone cannot scan, the capture records no Bluetooth, and the Scan tab's
 `phone Bluetooth` line says why. The phone scans again once it can. If the line's count stops rising
 as you pass new devices, the phone may have stopped hearing them. To use the nodes instead, stop the
-capture, turn `phone Bluetooth` off and start again. The Scan tab reads `scan wifi + bt` throughout.
+capture, turn `phone Bluetooth` off and start again. With a device, the Scan tab reads
+`scan wifi + bt` throughout.
 
 The phone needs Bluetooth and precise location granted, and both switched on. START WIFI + BT asks
 for each one never asked ([§ "Permissions"](#permissions)). If you refused Bluetooth, or answered its

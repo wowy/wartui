@@ -48,7 +48,7 @@ use wartui_proto::pending::BlePending;
 use crate::sniff;
 
 /// How long one scan listens.
-pub const SCAN_MS: u32 = 500;
+const SCAN_MS: u32 = 500;
 
 // A scan runs back to back with the next regardless of the heartbeat, so the only
 // thing that would be wrong is a scan long enough to swallow a whole heartbeat

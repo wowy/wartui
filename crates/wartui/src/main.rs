@@ -963,7 +963,7 @@ mod tests {
         let Some(Command::Run(args)) = cli.command else { panic!("not run") };
         assert!(args.keep_deaf);
         assert!(parse(["wartui", "--keep-deaf"]).unwrap().run.keep_deaf);
-        // Omitted, the run power-cycles a deaf node once.
+        // Omitted, the run recalibrates a deaf node once.
         assert!(!parse(["wartui"]).unwrap().run.keep_deaf);
     }
 
@@ -1522,6 +1522,15 @@ mod tests {
         // An update resolves its link as every other command does.
         assert_eq!(link_for(None, None, Some(Link::Bluetooth)).unwrap(), Link::Bluetooth);
         assert_eq!(link_for(None, None, Some(Link::Usb)).unwrap(), Link::Usb);
+    }
+
+    #[test]
+    fn link_choice_ignores_pager_device_when_the_pager_captures_with_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("wartui.toml");
+        std::fs::write(&file, "[device]\nlink = \"bluetooth\"\n[pager]\ndevice = false\n").unwrap();
+        let saved = crate::config::load(Some(&file)).expect("a valid file");
+        assert_eq!(link_for(None, None, saved.bridge.link).unwrap(), Link::Bluetooth);
     }
 
     #[test]

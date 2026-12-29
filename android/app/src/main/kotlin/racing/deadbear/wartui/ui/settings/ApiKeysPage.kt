@@ -25,6 +25,7 @@ import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
@@ -52,8 +53,8 @@ data class KeysActions(
 
 /**
  * The API keys page: each key, masked, a field to type a new one, SET and CLEAR. SET saves at
- * once. CLEAR asks first, while [clearConfirm] names the key: a cleared key is gone from the phone
- * and has to be typed again.
+ * once. It also puts the keyboard away, so the other fields show. CLEAR asks first, while
+ * [clearConfirm] names the key: a cleared key is gone from the phone and has to be typed again.
  *
  * A key's text lives only in its field, and leaves it for the app core on SET. The field keeps
  * its text after SET until the key's mask changes, so a key that failed to save is still there to
@@ -101,6 +102,7 @@ private fun KeyBox(
 ) {
     val field = retain { TextFieldState() }
     var sent by retain { mutableStateOf<SetSent?>(null) }
+    val focus = LocalFocusManager.current
     LaunchedEffect(masked, sent) {
         val set = sent ?: return@LaunchedEffect
         if (keyLanded(set.before, masked)) {
@@ -143,6 +145,7 @@ private fun KeyBox(
                     val text = field.text.toString()
                     sent = SetSent(before = masked, text = text)
                     actions.onSet(name, text)
+                    focus.clearFocus()
                 },
                 modifier = Modifier.weight(1f),
                 enabled = field.text.isNotBlank(),

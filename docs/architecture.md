@@ -7,7 +7,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
 - **`crates/wartui-proto`** — `no_std`, allocation-free wire formats and the parsing that goes
   with them: `bus` (the SPI transfers between a P4 bridge and its nodes, their acknowledgment, the
   slots, and the messages a node and the P4 exchange), `carrier` (the carrier board's I/O expander
-  as the P4 reads it at boot, and the watches for a lost or dipped node supply), `fan` (the carrier's lid fan: its duty, PWM wave and tach reading),
+  as the P4 reads it at boot, and the watches for a lost or dipped node supply), `calibrate` (which
+  node the P4 has calibrate its receiver next, after any boot), `fan` (the carrier's lid fan: its duty, PWM wave and tach reading),
   `settings` (the records the P4 keeps its fan duty, channel pool, `wardrive esp` setting, SD log
   setting, planner, sparse node count and SD speed in), `bonds` (the Bluetooth bonds the P4 keeps for its
   C6, and their records),
@@ -72,8 +73,9 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   The store holds the file's shape and version (`store/schema.rs`), the rows each record becomes
   (`store/rows.rs`), the thread that writes them (`store/writer.rs`), the copy of the WAL back into
   the file (`store/checkpoint.rs`) and what was uploaded where (`store/uploads.rs`). `runtime` runs
-  the engine over a link for a capture and a watch, keeps the history of a capture's settings
-  (`runtime/settings.rs`) and drives a fleet's update (`runtime/update.rs`).
+  the engine for a capture, over a link or with none, and over a link for a watch, keeps the
+  history of a capture's settings (`runtime/settings.rs`) and drives a fleet's update
+  (`runtime/update.rs`).
   [`sources.md`](sources.md) is the design for the sightings a capture takes from other receivers
   than its nodes. `source` is its feed: a `SightingFeed` a host source pushes typed sightings
   into, bounded and never blocking, which `runtime::drive` drains into the engine as
@@ -83,12 +85,14 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   records a source's sightings (`engine/source.rs`), deduplicates them in a table per source
   (`engine/dedup.rs`), and asks the fleet for Wi-Fi alone in a run whose Bluetooth a source has
   (`engine/scan.rs`). `engine/deaf.rs` judges each node's channels from its `Listen` records,
-  counting dwells only while the device moves (`engine/motion.rs`, the last minute of positions),
-  and asks once per run for the power-cycle of a node deaf on one; `store` keeps each verdict as a
-  `deaf_pair` row and each power-cycle the bridge answers as a `power_cycle` row. `wifi_band` shares
-  export's frequency ranges; the engine keeps fixed-memory approximate distinct-BSSID estimates per
-  recognized band for each session, counting the sightings the overall estimate counts
-  (`engine/heard.rs`).
+  in windows for as long as the run lasts, counting dwells only while the device moves
+  (`engine/motion.rs`, the last minute of positions), and asks a node deaf on one, once per run, to
+  calibrate its receiver again, spaced from the calibrations the bridge asks for after a boot;
+  `store` keeps each verdict as a `deaf_pair` row, each node's answer to either, or why the run got
+  none, as a `calibration` row, and each power-cycle the bridge answers as a `power_cycle` row.
+  `wifi_band` shares export's frequency ranges; the engine keeps fixed-memory approximate
+  distinct-BSSID estimates per recognized band for each session, counting the sightings the overall
+  estimate counts (`engine/heard.rs`).
 - **`crates/wartui-app`** — the headless app layer a phone binds to, and the TUI too: `settings`
   (the schema of `wartui.toml` and its rules, the `SettingsStore` seam, `Split`, which keeps the API
   keys in a `SecretStore`, `Settings`, the one path that saves them, with a capture running or none,
@@ -96,13 +100,14 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   screen drawn in Rust shares) and `session` (assembles and runs a capture for `run`, `bench` and a
   phone alike, follows it, saving the bridge and the link and asking for the bridge receiver's sky
   lists whether or not a view draws, and gives the link back, open, with what the capture counted
-  (`view::CaptureStats`), when it stops; its `Controls`
+  (`view::CaptureStats`), when it stops; with no link it runs a capture from the host's own sources
+  ([`sources.md`](sources.md) § "A capture with no device"); its `Controls`
   hold the capture's receivers on a host port, and set their rate and sky) and `watch` (a
   session with no capture: a bridge and its nodes shown before a scan starts, with no file created,
   a scan found running stopped once per connection, and the link given back, open) and `ops` (what a
   front end asks a bridge outside a capture: the wait for its `Ready`, a status read, a setting sent
   and read back, the pairing window, the bonds cleared, a power-cycle, every node
-  restarted in turn, a format, the SD log's files
+  restarted at once, a format, the SD log's files
   listed, read through a window of requests and deleted, the scan started, a Bluetooth pairing made
   over a `Pairer` and proved over the link (`ops/pair.rs`), and the link parked between captures,
   read so nothing backs up; typed, handing each fault the bridge reports to the caller, and refusing
@@ -141,8 +146,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   nodes and the bridge updated over the link: the app-only
   images and their checks, a release's image fetched against its `SHA256SUMS` and the release
   cache pruned to the build's own tag, the offer of what one UPDATE brings up to date, the device
-  first, the node plan and its fleets, the nodes restarted in turn after them, and the bridge's update, stopped with `Abort` while it sends and read from `Ready`
-  across its reboot) and
+  first, the node plan and its fleets, and the bridge's update, stopped with `Abort` while it sends
+  and read from `Ready` across its reboot) and
   `position` (the position chain's tiers in their order, and whether the scan waits for a fix, for a
   desktop and a phone alike) and `capture` (what a capture is named, the captures in a
   directory, newest first, as rows of size, start, last upload per site, test data and exports,
@@ -152,8 +157,9 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   system image's, and on OpenWrt, by the rule in `/etc/TZ`). It words nothing for the operator, and
   names no desktop I/O and no terminal.
 - **`crates/wartui-mobile`** — the app core the Android and iOS apps share, over `wartui-app`:
-  `flow` (the stages from no bridge to a capture's summary, and to an update and back, and the pure
-  step from a stage and an event to a stage and its effects), `app` (`App`, the one task that holds
+  `flow` (the stages from no bridge to a capture's summary, with a device or from the phone's own
+  radios, and to an update and back, and the pure step from a stage and an event to a stage and its
+  effects), `app` (`App`, the one task that holds
   the link, the watch, the capture or the update, runs the effects and publishes a numbered
   `AppModel` on each change; the only module that spawns, runs the Captures tab's one export,
   delete, share or upload at a time, and spawns the map's follower beside its task and an update's
@@ -179,9 +185,10 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   the order the phone's MapLibre download runs from, with the region it replaces by
   `wartui_app::openfreemap::place`, and its progress, how it ended, and the areas the phone holds,
   their total and what a keep here does to them, worded; and `map::locate`, the wait for a position both keeps share), `scan`
-  (the Scan tab's model, built purely from the stage and the `View`, a line per host source among
-  it, the cells of a run with a cell source, and the stopped capture's summary, from its
-  `CaptureStats`), `source` (`PhoneWifi`, `PhoneBluetooth` and `PhoneCell`, the phone's Wi-Fi,
+  (the Scan tab's model, built purely from the stage, the link, the `View` and the phone's radios,
+  each scan type's Start lock and a line per host source among it, the cells of a run with a cell
+  source, and the stopped capture's summary, from its `CaptureStats`),
+  `source` (`PhoneWifi`, `PhoneBluetooth` and `PhoneCell`, the phone's Wi-Fi,
   Bluetooth and cell scanners as a capture's sources: each a handle
   the phone's adapter pushes into for the app's life, which installs a fresh `SightingFeed` as a
   capture started with its switch on starts and clears it as the capture ends. The switches are
@@ -283,9 +290,9 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   (`.github/workflows/wartui.yml`).
 - **`crates/wartui-pager`** — the front end for the WiFi Pineapple Pager: a library and the
   `wartui-pager` binary, which draws `wartui_app::view::View` on the Pager's 480×222 screen with
-  `pagerctl` and is steered with its buttons, over USB or Bluetooth or against the simulator
-  (`--sim N`), and run on the device by `payload/payload.sh`. The live Map carries a bar of the
-  drive's stats.
+  `pagerctl` and is steered with its buttons, over USB or Bluetooth, with no device or against the
+  simulator (`--sim N`), and run on the device by `payload/payload.sh`. The live Map carries a bar
+  of the drive's stats.
   `screen` lays out each screen as plain data and `ui` moves between them, both pure, the Map
   included: `ui` tells a tap from a hold by the input's own times, and `map` is its camera on Web
   Mercator, whole zoom steps in one range, and the trail projected once per publish of
@@ -320,20 +327,23 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   threads, and Saved areas, a page off Save for offline, lists the areas and removes one after a
   confirm, never while a keep runs; `steer` does what a button
   asks of the capture through its `Controls`; `capture` starts and stops it, in
-  `/root/loot/wartui`, and reads a GPS receiver on the USB-A port, for a capture or for Map on Home,
-  which has none; `pineapd` holds the steps that move Hak5's `pineapd` off that port and narrow its
-  6 GHz radio to 6 GHz, uncommitted; `adapter` runs them for every capture and for Map on Home, and
-  borrows the Pager's Bluetooth adapter from Hak5's `blue5` and the kernel over Bluetooth, through a
-  helper process that gives everything back on any exit, and changes the Pager through one seam,
-  `shell`; `pairing` runs the app's pairing flow on it; `lights`
-  turns the view into the status LED and the vibration motor; `awake` keeps the screen on as
-  `[pager] screen` says, from launch, by waking Hak5's daemon over its socket, its rules pure and
+  `/root/loot/wartui`, over a link, the simulator or, on the Pager's own radios alone, no device
+  (`Over`, `docs/sources.md` § "A capture with no device"), and reads a GPS receiver on the USB-A
+  port, for a capture or for Map on Home, which has none; `pineapd` holds the steps that move Hak5's
+  `pineapd` off that port and narrow its 6 GHz radio to 6 GHz, uncommitted; `adapter` runs them for
+  every capture and for Map on Home, and borrows the Pager's Bluetooth adapter from Hak5's `blue5`
+  and the kernel over Bluetooth, through a helper process that gives everything back on any exit,
+  and changes the Pager through one seam, `shell`; `pairing` runs the app's pairing flow on it;
+  `lights` turns the view into the status LED and the vibration motor; `awake` keeps the screen on
+  as `[pager] screen` says, from launch, by waking Hak5's daemon over its socket, its rules pure and
   its backlight behind `Panel`; `source` reads `pineapd`'s recon from the same daemon with `GET`
-  requests into a `SightingFeed` while `[pager] wifi` is not off, every band in all channels and
-  6 GHz alone in 6 GHz only, changing nothing on the Pager, its paging and security mapping pure (`source::recon`, `source::security`) and its rules
-  stepped on a clock the caller gives (`Poller`), and while `[pager] bluetooth` is on takes a
-  WiFi + BT capture's Bluetooth from the Pager's adapter (`source::bluetooth`): over USB what
-  `blue5` hears, from the same daemon (`source::blue5`), and over Bluetooth what
+  requests into a `SightingFeed` while `[pager] wifi` is not off, every band `pineapd` hears in
+  either mode, asking `iw` whether a radio that is on hears 6 GHz, to say when none does, and
+  changing nothing on the Pager, its paging and security mapping pure
+  (`source::recon`, `source::security`) and its rules stepped on a clock the caller
+  gives (`Poller`), and while `[pager] bluetooth` is on takes a
+  WiFi + BT capture's Bluetooth from the Pager's adapter (`source::bluetooth`): over USB and with no
+  device what `blue5` hears, from the same daemon (`source::blue5`), and over Bluetooth what
   `wartui-central` hears beside the link, the daemon's client and a reader's rules shared
   (`source::daemon`), and which entries are new to a run and how far a poll reads shared by the two
   that read the daemon's lists (`source::window`);
@@ -400,7 +410,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   attaches a replugged one by itself while the app core's link is over USB. It meets Android only
   through `UsbHost` (`AndroidUsbHost`), and which device is on the port is its state, never the model's. The host numbers each plug (`PlugNumbers`), since Android
   may give a replugged device the id it had. `UsbAutoConnect` connects a device Android already lets
-  the app use, once a plug, while no device is connected, and asks for nothing. The other adapters
+  the app use, once a plug, while no device is connected, and asks for nothing. A capture
+  with no device holds a plug back until its summary is done. The other adapters
   the core starts with each sit behind an interface the project owns, so their rules run in JVM tests:
   `platform/location` (`LocationPump` feeds `LocationFeed` from the platform's `FUSED_PROVIDER`,
   GPS where a phone has none, with no Google Play services library), `platform/store`
@@ -476,12 +487,13 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   reads heartbeats, decides what every node scans and sends every `Assign` and `Stop`
   (`src/fleet.rs`). The planner itself is `wartui_proto::fleet`, because a fix in firmware costs
   a reflash and a fix there is tested with `cargo test --workspace` first. It forwards every node
-  record to the host, heartbeats included. It reads heartbeats, and sighting batches while a phone
-  is linked, and no other kind. Its image carries the C6's, and
+  record to the host, heartbeats included. It reads heartbeats, the answers to its requests to
+  calibrate, and sighting batches while a phone is linked, and no other kind. Its image carries the C6's, and
   updates it. It caches a node image in PSRAM for `wartui update-nodes`, and builds
   `UpdateChunk`s from it, a layout in the bus's frozen core (`src/cache.rs`). On a carrier it
-  powers the nodes one after another, and restarts them all so when they may have started together
-  (`src/carrier.rs`), and drives the lid fan (`src/fan.rs`). It keeps the fan's duty, the channel pool, the `wardrive
+  powers the nodes one after another, and restarts them all after a lost or dipped node supply
+  (`src/carrier.rs`), and drives the lid fan (`src/fan.rs`). It has each node calibrate its receiver
+  after every boot, one node at a time (`src/calibrate.rs`, over `wartui_proto::calibrate`). It keeps the fan's duty, the channel pool, the `wardrive
   esp` setting, the SD log setting (`L`), the planner and its sparse node count, and the SD
   speed (`C`) in the `nvs` partition, the settings the bridge rather than the host holds
   (`src/settings.rs`); the scan mode is kept nowhere, so it boots stopped. A bonded central over
@@ -505,7 +517,7 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
 - **`firmware/node`** — the nodes. Sniffs rather than scans, so it never transmits while looking,
   and owns the channel (`firmware/node/README.md` § "What it does differently"). Keeps the radio
   from acknowledging frames in hardware too, and turns it off when it cannot be sure (`silence`).
-  Calibrates the receiver again once, 10 s after boot, which cures most nodes that start deaf
+  Calibrates the receiver again when the P4 or the host asks, which cures most nodes that start deaf
   (`calibrate`).
   Hops from one assigned channel to the next, reporting each dwell over the node bus, and idles
   servicing the bus when it holds no assignment: from boot, and after a `Stop`. The P4 sends both.
