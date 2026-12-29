@@ -127,7 +127,7 @@ private fun ChannelBarsWidePreview() {
 }
 
 /** At twice the font size, the labels without room are left out, and no bar is. */
-@Preview(widthDp = 411, fontScale = 2f)
+@Preview(widthDp = 320, fontScale = 2f)
 @Composable
 private fun ChannelBarsLargeFontPreview() {
     PreviewFrame {

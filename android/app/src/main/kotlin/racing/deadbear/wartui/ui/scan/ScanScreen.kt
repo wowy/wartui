@@ -573,8 +573,8 @@ private fun ScanNoDeviceLocksDifferPreview() {
     ScanPreview(SampleNoDevice.copy(startLock = StartLock(wifi = null, wifiBluetooth = BluetoothOffLock)))
 }
 
-/** At a large font, with location refused and the locks apart. */
-@Preview(widthDp = 411, heightDp = 860, fontScale = 1.3f)
+/** At 320 dp and a large font, with location refused and the locks apart. */
+@Preview(widthDp = 320, heightDp = 860, fontScale = 1.3f)
 @Composable
 private fun ScanNoDeviceLargeFontPreview() {
     ScanPreview(
@@ -789,8 +789,8 @@ private fun ScanScanningSourcesPreview() {
     )
 }
 
-/** At a large font, a single cell, with the phone unable to hear more. */
-@Preview(widthDp = 411, heightDp = 860, fontScale = 1.3f)
+/** At 320 dp and a large font, a single cell, with the phone unable to hear more. */
+@Preview(widthDp = 320, heightDp = 860, fontScale = 1.3f)
 @Composable
 private fun ScanScanningCellLargeFontPreview() {
     ScanPreview(
@@ -808,8 +808,8 @@ private fun ScanIdleAllowBluetoothPreview() {
     ScanPreview(SampleIdleRefused.copy(position = line("pos (phone) ±4 m", CoreTone.OK), remedy = null))
 }
 
-/** At a large font, both grants missing: the line wraps, and both STARTs stay on the page. */
-@Preview(widthDp = 411, heightDp = 860, fontScale = 1.3f)
+/** At 320 dp and a large font, both grants missing: the Bluetooth line wraps, and both STARTs stay on the page. */
+@Preview(widthDp = 320, heightDp = 860, fontScale = 1.3f)
 @Composable
 private fun ScanIdleAllowBluetoothLargeFontPreview() {
     ScanPreview(SampleIdleRefused)
@@ -838,8 +838,8 @@ private fun ScanScanningAllowBluetoothPreview() {
     ScanPreview(SampleScanningRefused)
 }
 
-/** At a large font. */
-@Preview(widthDp = 411, heightDp = 860, fontScale = 1.3f)
+/** At 320 dp and a large font. */
+@Preview(widthDp = 320, heightDp = 900, fontScale = 1.3f)
 @Composable
 private fun ScanScanningAllowBluetoothLargeFontPreview() {
     ScanPreview(SampleScanningRefused)
@@ -870,8 +870,8 @@ private fun ScanSummaryPreview() {
     SummaryPreview(SampleReport)
 }
 
-/** At a large font, the counts, the bands and the longest rows wrap rather than cut off. */
-@Preview(widthDp = 411, heightDp = 1200, fontScale = 1.3f)
+/** At 320 dp and a large font, the counts, the bands and the longest rows wrap rather than cut off. */
+@Preview(widthDp = 320, heightDp = 1200, fontScale = 1.3f)
 @Composable
 private fun ScanSummaryLargeFontPreview() {
     SummaryPreview(SampleReport)
