@@ -196,8 +196,8 @@ reaching Sketch, which side is the record, synthetic mock data and who writes. T
 
 ## Tests
 
-- Swift Testing (`import Testing`): `@Test`, `@Suite`, `#expect` and `#require`. XCTest is for
-  XCUITest UI tests only.
+- Swift Testing (`import Testing`): `@Test`, `@Suite`, `#expect` and `#require`. A UI test is
+  Swift Testing too, and drives the app through `XCUIAutomation` (`XCUIApplication`). No XCTest.
 - Name a test as a lowercase sentence in backticks, in the order `.claude/rules/rust.md` gives
   (component, action, when condition):
   `` @Test func `engine increments reboot counter when heartbeat counter decreases`() ``. Main
