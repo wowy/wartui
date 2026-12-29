@@ -128,12 +128,14 @@ reaching Sketch, which side is the record, synthetic mock data and who writes. T
 - **A screen's frame is built from Kit symbols**, as its composable is built from kit pieces. The
   "Material Design 3 UI Kit" library supplies the system's parts, the status and navigation bars
   and the keyboard, and the Material component a kit piece wraps, such as a sheet.
-- **The narrowest frame is 320 dp wide**, the width the previews draw at.
+- **A frame is drawn at its preview's width**, the `widthDp` its `@Preview` sets: 360 or 411 dp
+  for most. A screen also has a frame at 320 dp, the narrowest the previews draw.
 - **Fonts.** Install JetBrains Mono (`app/src/main/res/font`) and Permanent Marker
   (`assets/DeadBearRacing/fonts`) on the Mac before drawing, or Sketch draws their text in
   another font.
 - **Check a frame against the previews**: `get_screenshot` of the frame beside the PNG
-  `tools/android/previews.sh` draws for the same piece or screen.
+  `tools/android/previews.sh` draws for the same piece or screen at the same width. Where no
+  preview draws at a frame's width, say the frame went unchecked. Never compare across widths.
 
 ## Tests
 

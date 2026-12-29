@@ -350,6 +350,7 @@ A plan for a SwiftUI screen names the native element each part uses. Search for 
 planning, as `.claude/rules/swift.md` § "UI" says, and name a custom component only with the
 native options it ruled out.
 
-A plan for a screen that has a Sketch frame names the document and the frame, by id or share link.
+A plan for a screen that has a Sketch frame names the document by its id and the frame by its
+layer id, the two a Sketch tool takes. A share link may go beside them, never in their place.
 The main session draws and changes the documents, and a developer agent only reads them
 (`.claude/rules/design.md`).

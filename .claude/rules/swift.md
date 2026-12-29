@@ -145,7 +145,9 @@ reaching Sketch, which side is the record, synthetic mock data and who writes. T
 - **The app icon** starts from Apple's
   [App Icon Template](https://sketch.com/s/a443d962-d989-4c5b-b1db-fb7fb3946995). The bear comes
   from `assets/DeadBearRacing/logo`.
-- **Check a view against its frame**: `get_screenshot` of the frame beside the view's `#Preview`.
+- **Check a view against its frame** only when the plan names how to draw the view as an image.
+  No command here draws a `#Preview` to a file. Without one, report the comparison as not made
+  rather than judging a frame against the code by reading it.
 
 ## Tests
 

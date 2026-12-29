@@ -20,8 +20,12 @@ checks are in its own file: `.claude/rules/android.md` § "Design" and `.claude/
 - The documents live in a Sketch workspace, never in this repository. A tool reaches a document
   only while it is open in Sketch. If one is not open, ask the user to open it, even where the
   plugin's guide would open one by its name. Never create a document unasked.
-- Load the plugin's guide first (`get_guide`), and name the document in every call by its id
-  (`targetDocumentID`). Both apps' documents are usually open, so the selected one is a guess.
+- Load the plugin's guide first (`get_guide`), and name the document by its id in every call
+  that takes one (`targetDocumentID`). Both apps' documents are usually open, so the selected one
+  is a guess.
+- `run_code` takes no document. A script finds its own by id, among `sketch.getDocuments()`, and
+  stops when it is not there. It never acts on `getSelectedDocument()`, which may be the other
+  app's.
 - If a call fails, stop and report it. Never design or implement from memory of a frame.
 
 ## Which side is the record
