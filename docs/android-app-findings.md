@@ -251,6 +251,10 @@ The app asks every 2 s. A request answered from Android's cache brings no new st
 
 - **Android refreshes its cells every 2 s only while charging with the screen on**, and every 10 s
   otherwise.
+- **On Wi-Fi and not charging, the screen alone does not bring the 2 s rate.** On 2026-12-29 a
+  Pixel 8 and a Galaxy Z Flip 8, both just plugged in with the screen on, refreshed every 10 s.
+  Android's phone service held both as not charging and on Wi-Fi. Off Wi-Fi a few minutes later, both
+  refreshed every 2 s, with some gaps of 4 s. Whether it then held them as charging was not read.
 - **The app asks every 2 s all the same.** An answer from the cache takes a few milliseconds, and
   asking often is what brings a new cell in soon after its stamp at the slow rate.
 - **No result arrived older than 2 s**, and none was refused as stale, so the feed keeps its 5 s
@@ -284,9 +288,9 @@ costs the link nothing that shows.
 Parked, a capture stores its one cell about once a minute: 4 rows in 4 minutes, 60 to 64 s apart,
 each placed and each with its operator's name.
 
-The drive stored 75 rows for 9 cells over about 29 km, 2.4 a minute, each placed and named: 9 first
-sightings, 23 after the 60 s window, and 43 for a cell 5 dB stronger
-(`HOST_DEDUP_GAIN_CELL_DB`). The same rows under a wider margin:
+The drive was captured with a margin of 5 dB for a stronger cell. It stored 75 rows for 9 cells over
+about 29 km, 2.4 a minute, each placed and named: 9 first sightings, 23 after the 60 s window, and
+43 for a cell 5 dB stronger. The same rows under a wider margin:
 
 | Margin | Rows | Cells whose exported position moves | Farthest move |
 |---|---|---|---|
@@ -296,12 +300,42 @@ sightings, 23 after the 60 s window, and 43 for a cell 5 dB stronger
 | 10 dB | 49 | 3 of 9 | 281 m |
 | None, the window alone | 35 | 6 of 9 | 1,348 m |
 
-- **The margin stays 5 dB.** A wider one saves at most 40 rows in 32 minutes, beside 50,275 Wi-Fi
+- **A wider margin is not worth its rows.** It saves at most 40 in 32 minutes, beside 50,275 Wi-Fi
   sightings, and exports some cells from where they were heard weaker.
-- **A narrower one was not measured**, since the capture holds only what 5 dB let through. It could
-  export a cell from a sighting at most 4 dB stronger than the window's best row.
+- **This drive cannot show a narrower one**, since the capture holds only what 5 dB let through. One
+  could export a cell from a sighting at most 4 dB stronger than the window's best row.
 - **A long stop was not measured with the phone in a car.** The drive was under 5 km/h for 12 s in
   all. On the desk no row came sooner than the 60 s window.
+
+### The margin for a stronger cell
+
+Measured on 2026-12-29 on a Galaxy Z Flip 8 (Android 17) and the Pixel 8 side by side, parked, in
+19-minute phone-only captures. The bench build recorded every cell sighting, weaker ones included,
+and the rule was replayed over the rows at each margin. "Extra" is the rows beyond those the 60 s
+window records by itself.
+
+| Margin | Flip rows | Flip extra | Pixel rows | Pixel extra |
+|---|---|---|---|---|
+| Every sighting | 495 | - | 486 | - |
+| 0 dB | 95 | 74 | 144 | 124 |
+| 1 dB | 43 | 22 | 37 | 17 |
+| 2 dB | 32 | 11 | 25 | 5 |
+| 3 dB | 25 | 4 | 20 | 0 |
+| 5 dB | 22 | 1 | 20 | 0 |
+| None, the window alone | 21 | 0 | 20 | 0 |
+
+- **The margin is 1 dB** (`HOST_DEDUP_GAIN_CELL_DB`). The stored signal is in whole dBm, so 1 dB
+  records every sighting stronger than the window's best, and a cell whose sightings are all placed
+  is exported from where it was heard strongest. A margin of M dB can miss that by M - 1 dB.
+- **It costs about one more row a minute, parked.**
+- **0 dB adds only repeats at the best strength**, and the export keeps the earliest of equals.
+- **The signal moves with the phone still.** On the cell each heard most, readings spread over 10 dB
+  on the Flip and 8 dB on the Pixel. From one reading of a cell to its next, over all
+  of them, the signal moved 1.2 and 0.4 dB on average, and 9 and 5 dB at most.
+- **No drive measured 1 dB.** Its rows on the road, and how far a wider margin moves a position
+  there, are not known. A phone gives a new reading every 2 s at best, so a cell can add at most 30
+  rows a minute.
+- **Only LTE was heard**, as on the earlier bench, and only the registered cell had an identity.
 
 ### When the phone cannot hear
 
