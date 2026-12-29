@@ -143,6 +143,7 @@ the bottom one and a crate of its own.
 - `crates/wartui-pager` — the front end for the WiFi Pineapple Pager. Names no `libc`, `ratatui`,
   `crossterm` or `clap`.
 - `android/` — the Gradle root: `:wartui-core`, the AAR over the binding, and `:app`, the phone app.
+- `ios/` — the Xcode project for the iPhone and iPad app: `Wartui`, over the binding's Swift package.
 - `assets/DeadBearRacing` — Dead Bear Racing's brand files, outside the MIT license (`NOTICE.md`).
 - `firmware/p4-bridge` — the bridge, on the device's P4. It plans the fleet.
 - `firmware/p4-radio` — the device's C6: the Bluetooth host link and the WardriveESP service.

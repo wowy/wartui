@@ -363,7 +363,7 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   (`crates/wartui-ffi/package/licenses.sh --pager`); the loop reads it as the page opens. It names no `libc`, `ratatui`, `crossterm` or `clap`, which CI
   checks for 32-bit MIPS (`.github/workflows/wartui.yml`).
 
-## The phone app and the brand files
+## The phone apps and the brand files
 
 - **`android/`** — the Gradle root. `:wartui-core` is the AAR over the generated binding, with
   its emulator test. `:app` is the phone app, `racing.deadbear.wartui`. Package `appcore` is its
@@ -479,6 +479,13 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   interfaces the project owns. The phases of #511 bring the rest of the app. `:app` signs every
   debug build with the committed `app/debug.keystore`, Android's public debug credentials, so a
   debug APK from any machine or from CI updates the last in place (`android/README.md`).
+- **`ios/`** — the Xcode project, `Wartui.xcodeproj`, for the iPhone and iPad app, on iOS and
+  iPadOS 27 and in the Swift 6 language mode. Target `Wartui` is the app,
+  `racing.deadbear.wartui`, in SwiftUI. It links `WartuiCore`, the Swift package over the binding
+  at `crates/wartui-ffi/swift`, so `crates/wartui-ffi/package/build.sh ios` runs before the first
+  build. `WartuiTests` holds its unit tests and `WartuiUITests` its UI tests, both in Swift
+  Testing. Each target's directory is a folder the project follows, so a file added on disk joins
+  its target. The project names no team.
 - **`assets/DeadBearRacing`** — Dead Bear Racing's brand files, the bear logo and the wordmark
   font, outside the MIT license (`NOTICE.md`). The app's `BrandResources` task copies the ones it
   uses into its generated resources byte for byte, so `android/` keeps no copy.
