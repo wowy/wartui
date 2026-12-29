@@ -118,20 +118,24 @@ The format commands name files through git, so they skip what `.gitignore` cover
   every screen.
 - A card is the system's glass (`glassEffect`, grouped in a `GlassEffectContainer`), tinted by the
   theme. Draw no blur and no material by hand.
-- Restyle a control through its style protocol and the modifiers made for it: `ButtonStyle`,
-  `ToggleStyle`, `GaugeStyle`, `LabeledContentStyle`, `tint`, `listRowBackground`,
-  `scrollContentBackground`, `toolbarBackground` and `presentationBackground`. Never draw a
-  control again to change its look: a redrawn one loses its accessibility and its pointer and
-  keyboard behavior.
+- Restyle a control through `tint` first, then its style protocol and the modifiers made for it:
+  `ButtonStyle`, `ToggleStyle`, `GaugeStyle`, `LabeledContentStyle`, `listRowBackground` and
+  `scrollContentBackground`. Never draw a control outside its style to change its look: a redrawn
+  one loses its accessibility and its pointer and keyboard behavior.
+- A custom style's `makeBody` draws the whole control, so it can lose them too. A plan that names
+  one says how its label, value, trait and action are kept, and the style is checked with
+  VoiceOver and a keyboard before it is reported done.
 - The system's chrome stays the system's: bars, sheets, alerts, menus and the keyboard. The theme
-  tints it. Draw no bar and no sheet by hand.
+  reaches it through `tint` alone. Set no background on a bar or a sheet (`toolbarBackground`,
+  `presentationBackground`): one can take the system's glass away. Draw no bar and no sheet by
+  hand.
 - Icons are SF Symbols.
 - **A CRT effect is a shader**, applied with `layerEffect`, `colorEffect` or `distortionEffect`,
   on a piece the plan names. It sits on the glance pieces and on screens with little to read: the
   counts, the channel bars, launch and the empty states. Never on a list, a form or a sheet.
   - Text under an effect stays text, so VoiceOver reads it and Dynamic Type sizes it.
-  - An effect goes under Reduce Motion, Increase Contrast and Low Power Mode. The piece reads the
-    same without it.
+  - An effect is off under Reduce Motion, Increase Contrast and Low Power Mode. The piece reads
+    the same without it.
 - The AP and BLE counts are the glance values and stay big: a large text style with
   `.monospacedDigit()`, not digits drawn by hand.
 - Adapt by size class, never by device idiom. An iPad window resizes and turns, and takes a
@@ -175,9 +179,13 @@ reaching Sketch, which side is the record, synthetic mock data and who writes. T
 - **iPhone and iPad are both targets, and iPadOS is designed, not scaled up.** A screen has an
   iPhone frame, and iPad frames at a regular and a compact width, since an iPad window resizes and
   § "UI" adapts by size class.
-- **The widths**: 375 pt, an iPhone 13 mini's and the narrowest supported; 402 pt, an iPhone
-  17's, where a screen is designed first; and 744 pt, an iPad mini's in portrait. The 375 pt frame
-  may give something up, and says what in a note beside it.
+- **The widths a screen is drawn at**: 402 pt, an iPhone 17's, where it is designed first;
+  375 pt, an iPhone 13 mini's and the narrowest drawn; and 744 pt, an iPad mini's in portrait. The
+  375 pt frame may give something up, and says what in a note beside it.
+- **A screen whose layout changes there has two more iPad frames**: 1133 pt, an iPad mini's in
+  landscape, and a compact iPad window, drawn 375 pt wide.
+- **No frame is drawn under 375 pt, and a view still holds at 320 pt**, an iPhone 13 mini's width
+  under Display Zoom: nothing clips and nothing overlaps, though nothing is designed for it.
 - **The iPad frames show what iPadOS adds**: the sidebar the tabs adapt into, a split view where a
   list has a detail, and both orientations.
 - **The app icon** starts from Apple's
