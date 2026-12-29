@@ -9,7 +9,7 @@ import racing.deadbear.wartui.core.TextLine
 
 /**
  * What the Captures tab draws. Every line comes worded from the app core's model, but for the
- * phone's own words for a save or a share, which the core never sees, and the export's heading.
+ * phone's own words for a save or a share, which the core never sees.
  */
 @Immutable
 sealed interface CapturesUiState {
@@ -59,15 +59,8 @@ sealed interface Handed {
 /** A job of one capture's, under its row's site lines. */
 @Immutable
 sealed interface RowJob {
-    data object Exporting : RowJob
-
     /** A share or a save being readied. */
     data object Preparing : RowJob
-
-    /** An export that ended, its counts as the model words them, and the CSV's share and save. */
-    data class Exported(
-        val line: TextLine,
-    ) : RowJob
 
     /** What the save or share asked from this row came to. */
     data class Told(
@@ -78,11 +71,6 @@ sealed interface RowJob {
 /** The one line a job leaves over the list, when it names no capture the list shows. */
 @Immutable
 sealed interface JobLine {
-    /** An export under way, of the capture by its file [name]. */
-    data class Exporting(
-        val name: String,
-    ) : JobLine
-
     /** A share or a save being readied, of the capture by its file [name]. */
     data class Preparing(
         val name: String,
@@ -120,9 +108,6 @@ sealed interface CapturesSheet {
         val exportLock: TextLine?,
         val shown: TextLine?,
     ) : CapturesSheet
-
-    /** The bulk deletes: every export, or everything. */
-    data object BulkDelete : CapturesSheet
 
     /** The upload, at the model's [stage]. */
     data class Upload(

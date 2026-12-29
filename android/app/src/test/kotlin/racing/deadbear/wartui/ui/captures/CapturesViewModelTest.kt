@@ -102,7 +102,7 @@ class CapturesViewModelTest {
 
     private val second = captureCard("wartui-2026-12-06-091400.db", started = "2026-12-06 09:14")
 
-    private val deleteAsked = JobModel.DeleteConfirm(ticket = 3UL, line = TextLine("delete 1 capture and its export?", Tone.WARNING))
+    private val deleteAsked = JobModel.DeleteConfirm(ticket = 3UL, line = TextLine("delete 3 captures?", Tone.WARNING))
 
     private val uploadAsked =
         JobModel.UploadConfirm(
@@ -117,7 +117,7 @@ class CapturesViewModelTest {
     ) = JobModel.ShareReady(
         ticket = ticket,
         to = to,
-        paths = listOf("/data/captures/a.csv.gz", "/data/captures/a-2.csv.gz"),
+        paths = listOf("/shares/1-0/a.csv.gz", "/shares/1-0/a-2.csv.gz"),
         mime = "application/gzip",
     )
 
@@ -227,26 +227,27 @@ class CapturesViewModelTest {
         }
 
     @Test
-    fun `captures view model sends all exports when bulk delete of exports is picked`() =
+    fun `captures view model asks to delete everything and confirms nothing when delete all is tapped`() =
         runTest(dispatcher) {
-            val captures = viewModel()
+            val locked = first.copy(running = true, can = allowed(delete = running))
+            val captures = viewModel(listed(listOf(locked, second)))
+            captures.delete(locked.capture)
 
-            captures.askBulkDelete()
-            advanceUntilIdle()
-            assertEquals(CapturesSheet.BulkDelete, captures.loaded().sheet)
+            captures.deleteAll()
+            publish(listed(listOf(locked, second), deleteAsked))
 
-            captures.bulkDelete(BulkDelete.AllExports)
-            advanceUntilIdle()
-
-            sent(CapturesIntent.Delete(DeleteWhat.AllExports))
-            notSent(CapturesIntent.Delete(DeleteWhat.Everything))
-            assertNull(captures.loaded().sheet)
+            // The one intent sent: the model's confirm is up, and nothing has answered it.
+            val sent = argumentCaptor<WartuiIntent>()
+            verify(core).send(sent.capture())
+            assertEquals(listOf(WartuiIntent.Captures(CapturesIntent.Delete(DeleteWhat.Everything))), sent.allValues)
+            assertEquals(CapturesSheet.Delete(3UL, deleteAsked.line), captures.loaded().sheet)
+            assertNull(captures.loaded().rows[0].lock)
         }
 
     @Test
     fun `captures view model shows failure line when job failed`() =
         runTest(dispatcher) {
-            val failed = TextLine("export failed: the disk is full", Tone.FAULT)
+            val failed = TextLine("the export could not be written", Tone.FAULT)
             val captures = viewModel(listed(job = JobModel.Failed(failed)))
 
             assertEquals(JobLine.Ended(failed), captures.loaded().jobLine)
@@ -361,7 +362,7 @@ class CapturesViewModelTest {
 
             publish(listed(job = shareReady(5UL)))
 
-            verifyBlocking(files) { share(SharedFiles(listOf("/data/captures/a.csv.gz", "/data/captures/a-2.csv.gz"), "application/gzip")) }
+            verifyBlocking(files) { share(SharedFiles(listOf("/shares/1-0/a.csv.gz", "/shares/1-0/a-2.csv.gz"), "application/gzip")) }
             sent(CapturesIntent.DismissJob)
             assertNull(captures.loaded().jobLine)
         }
@@ -374,7 +375,7 @@ class CapturesViewModelTest {
 
             publish(listed(job = shareReady(6UL, ShareTo.SAVE)))
 
-            verifyBlocking(files) { save(SharedFiles(listOf("/data/captures/a.csv.gz", "/data/captures/a-2.csv.gz"), "application/gzip")) }
+            verifyBlocking(files) { save(SharedFiles(listOf("/shares/1-0/a.csv.gz", "/shares/1-0/a-2.csv.gz"), "application/gzip")) }
             verifyBlocking(files, never()) { share(any()) }
             // No PrepareShare from this ViewModel named the capture, so the line goes over the list.
             assertEquals(JobLine.Told(Handed.Saved(2)), captures.loaded().jobLine)
@@ -437,49 +438,12 @@ class CapturesViewModelTest {
         }
 
     @Test
-    fun `captures view model draws exported job in the row of its capture`() =
+    fun `captures view model draws preparing share in the row of its capture`() =
         runTest(dispatcher) {
-            val counts = TextLine("48,211 sightings 31,002 deduped in 1 file", Tone.OK)
-            val exported = JobModel.Exported(second.capture, listOf("/data/captures/b.csv.gz"), counts)
-            val captures = viewModel(listed(job = exported))
+            val captures = viewModel(listed(job = JobModel.SharePreparing(first.capture)))
 
-            assertEquals(listOf(null, RowJob.Exported(counts)), captures.loaded().rows.map { it.job })
+            assertEquals(listOf(RowJob.Preparing, null), captures.loaded().rows.map { it.job })
             assertNull(captures.loaded().jobLine)
-        }
-
-    @Test
-    fun `captures view model draws exporting in the row of its capture`() =
-        runTest(dispatcher) {
-            val captures = viewModel(listed(job = JobModel.Exporting(first.capture)))
-
-            assertEquals(listOf(RowJob.Exporting, null), captures.loaded().rows.map { it.job })
-            assertNull(captures.loaded().jobLine)
-        }
-
-    @Test
-    fun `captures view model sends prepare share of export when share csv is tapped`() =
-        runTest(dispatcher) {
-            val counts = TextLine("48,211 sightings", Tone.OK)
-            val captures = viewModel(listed(job = JobModel.Exported(first.capture, listOf("/data/captures/a.csv.gz"), counts)))
-
-            captures.shareExport(first.capture, ShareTo.SHARE)
-
-            sent(CapturesIntent.PrepareShare(first.capture, ShareWhat.EXPORT, ShareTo.SHARE))
-        }
-
-    @Test
-    fun `captures view model sends nothing and shows reason when share csv is locked`() =
-        runTest(dispatcher) {
-            val unreadable = TextLine("unreadable", Tone.HINT)
-            val locked = first.copy(can = allowed(shareExport = unreadable))
-            val counts = TextLine("48,211 sightings", Tone.OK)
-            val captures = viewModel(listed(listOf(locked, second), JobModel.Exported(locked.capture, emptyList(), counts)))
-
-            captures.shareExport(locked.capture, ShareTo.SAVE)
-            advanceUntilIdle()
-
-            assertEquals(unreadable, captures.loaded().rows[0].lock)
-            verify(core, never()).send(any())
         }
 
     @Test

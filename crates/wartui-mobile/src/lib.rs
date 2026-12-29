@@ -46,6 +46,7 @@ pub mod model;
 pub mod scan;
 mod scan_budget;
 pub mod settings;
+mod shares;
 pub mod source;
 mod update;
 pub mod wording;

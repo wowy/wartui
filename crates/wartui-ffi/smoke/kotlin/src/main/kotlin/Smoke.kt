@@ -1,5 +1,5 @@
 // The binding end to end from Kotlin: the app core run from intents over a simulated fleet behind
-// this build, through an update from a release served on this machine, a capture, its export and
+// this build, through an update from a release served on this machine, a capture, its CSV shared and
 // an upload refused as test data, then the app core over a radio written here that loops back to
 // a simulated bridge. Also the first example a phone developer reads: the loopback driver is
 // shaped as an Android `BluetoothGattCallback` adapter is. Nothing here reaches a site off this
@@ -38,6 +38,8 @@ import racing.deadbear.wartui.core.SecretStore
 import racing.deadbear.wartui.core.Settings
 import racing.deadbear.wartui.core.SettingsIntent
 import racing.deadbear.wartui.core.SettingsStore
+import racing.deadbear.wartui.core.ShareTo
+import racing.deadbear.wartui.core.ShareWhat
 import racing.deadbear.wartui.core.Stage
 import racing.deadbear.wartui.core.TerritoryPrefs
 import racing.deadbear.wartui.core.TerritoryState
@@ -238,7 +240,7 @@ fun midOcean() =
  * The app core over a simulated fleet behind this build, run from intents: the territory overlay
  * asking for a key, an API key kept in the secret store, UPDATE bringing the nodes up to this build
  * from a release served on this machine, then a Wi-Fi and Bluetooth scan placed by a pushed fix,
- * its summary, its export and its upload refused as test data.
+ * its summary, its CSV built for a share and its upload refused as test data.
  */
 suspend fun app(dir: Path) =
     ReleaseServer.start(TAG).use { release ->
@@ -323,20 +325,21 @@ suspend fun app(dir: Path) =
             check(Files.exists(captures.resolve(name))) { "no capture named $name" }
 
             until(app, "the capture listed, stopped") { model ->
-                model.captures.rows.any { it.capture == name && !it.running && it.can.export == null }
+                model.captures.rows.any { it.capture == name && !it.running && it.can.shareExport == null }
             }
-            app.send(WartuiIntent.Captures(CapturesIntent.Export(name)))
-            val exported =
-                until(app, "the export") {
-                    it.captures.job is JobModel.Exported || it.captures.job is JobModel.Failed
+            app.send(WartuiIntent.Captures(CapturesIntent.PrepareShare(name, ShareWhat.EXPORT, ShareTo.SAVE)))
+            val ready =
+                until(app, "the share") {
+                    it.captures.job is JobModel.ShareReady || it.captures.job is JobModel.Failed
                 }
-            val job = exported.captures.job
+            val job = ready.captures.job
             check(
-                job is JobModel.Exported &&
-                    job.files.size == 1 &&
-                    job.files[0].endsWith(".csv.gz") &&
-                    Files.exists(captures.resolve(job.files[0])),
-            ) { "the export: $job" }
+                job is JobModel.ShareReady &&
+                    job.paths.size == 1 &&
+                    job.paths[0].endsWith(".csv.gz") &&
+                    Path.of(job.paths[0]).startsWith(dir.resolve("shares")) &&
+                    Files.isRegularFile(Path.of(job.paths[0])),
+            ) { "the share: $job" }
 
             // A simulated capture is test data, which is never uploaded. This contacts nothing.
             app.send(WartuiIntent.Captures(CapturesIntent.PrepareUpload(UploadWhich.One(name))))

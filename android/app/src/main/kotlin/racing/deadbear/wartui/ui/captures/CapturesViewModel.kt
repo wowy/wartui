@@ -33,8 +33,8 @@ import racing.deadbear.wartui.platform.files.SharedFiles
  *
  * It adds no rule: which actions are open, and why not, come from each card's `can`. A tap on a
  * locked action sends nothing and shows the card's reason. What it keeps of its own is what the
- * core has no word for: the row expanded, the reason shown, the share and bulk-delete choices
- * asked, and what the last save or share came to.
+ * core has no word for: the row expanded, the reason shown, the share choice asked, and what the
+ * last save or share came to.
  *
  * A job of one capture's draws in that capture's row, where the operator tapped, not over a list
  * that may have scrolled it away. A `ShareReady` names no capture, so the capture is the one the
@@ -96,18 +96,18 @@ class CapturesViewModel(
     fun upload(capture: String): Boolean =
         guarded(capture, Allowed::upload) { send(CapturesIntent.PrepareUpload(UploadWhich.One(capture))) }
 
-    fun export(capture: String) {
-        guarded(capture, Allowed::export) { send(CapturesIntent.Export(capture)) }
-    }
-
     /** Ask to delete [capture]. The model's confirm follows; nothing goes until [confirmDelete]. */
     fun delete(capture: String) {
         guarded(capture, Allowed::delete) { send(CapturesIntent.Delete(DeleteWhat.Capture(capture))) }
     }
 
-    /** Ask to delete [capture]'s export. The model's confirm follows, as for [delete]. */
-    fun deleteExport(capture: String) {
-        guarded(capture, Allowed::deleteExport) { send(CapturesIntent.Delete(DeleteWhat.ExportsOf(capture))) }
+    /**
+     * Ask to delete every capture but the running one. The model's confirm follows with their count,
+     * as for [delete].
+     */
+    fun deleteAll() {
+        act { it }
+        send(CapturesIntent.Delete(DeleteWhat.Everything))
     }
 
     /** Ask which of [capture]'s files go [to] the share sheet or the picker. */
@@ -116,12 +116,12 @@ class CapturesViewModel(
         to: ShareTo,
     ) {
         if (card(capture) == null) return
-        act { it.copy(asking = Asking.ShareWhat(capture, to, shown = null)) }
+        act { it.copy(asking = ShareAsked(capture, to, shown = null)) }
     }
 
     /** The share choice: [what] of the capture asked about, unless its own `can` entry locks it. */
     fun share(what: ShareWhat) {
-        val asking = local.value.asking as? Asking.ShareWhat ?: return
+        val asking = local.value.asking ?: return
         val card = card(asking.capture)
         if (card == null) {
             closeAsking()
@@ -140,38 +140,12 @@ class CapturesViewModel(
         closeAsking()
     }
 
-    /**
-     * The export's SHARE CSV or SAVE CSV: [capture]'s CSV straight [to] the share sheet or the
-     * picker, the choice made, unless its card locks `shareExport`.
-     */
-    fun shareExport(
-        capture: String,
-        to: ShareTo,
-    ) {
-        guarded(capture, Allowed::shareExport) { prepareShare(capture, ShareWhat.EXPORT, to) }
-    }
-
     fun uploadAllNew() {
         act { it }
         send(CapturesIntent.PrepareUpload(UploadWhich.AllNew))
     }
 
-    fun askBulkDelete() {
-        act { it.copy(asking = Asking.BulkDelete) }
-    }
-
-    /** The bulk delete picked. The model's confirm follows, with its count. */
-    fun bulkDelete(what: BulkDelete) {
-        val delete =
-            when (what) {
-                BulkDelete.AllExports -> DeleteWhat.AllExports
-                BulkDelete.Everything -> DeleteWhat.Everything
-            }
-        send(CapturesIntent.Delete(delete))
-        closeAsking()
-    }
-
-    /** The share or bulk-delete choice put away unanswered. */
+    /** The share choice put away unanswered. */
     fun closeAsking() {
         local.update { it.copy(asking = null) }
     }
@@ -271,19 +245,15 @@ class CapturesViewModel(
     private fun send(intent: CapturesIntent) = core.send(WartuiIntent.Captures(intent))
 }
 
-/** The bulk deletes the sheet offers. */
-enum class BulkDelete { AllExports, Everything }
-
-/** A choice asked of the operator that the core holds no state for. */
-private sealed interface Asking {
-    data class ShareWhat(
-        val capture: String,
-        val to: ShareTo,
-        val shown: TextLine?,
-    ) : Asking
-
-    data object BulkDelete : Asking
-}
+/**
+ * Which of [capture]'s files to send [to], asked of the operator: the core holds no state for it.
+ * [shown] is the reason a tap on a locked choice asked for.
+ */
+private data class ShareAsked(
+    val capture: String,
+    val to: ShareTo,
+    val shown: TextLine?,
+)
 
 /** What a save or a share came to, and the [capture] it was asked from, if known. */
 private data class Told(
@@ -305,19 +275,17 @@ private data class LockShown(
 private data class Local(
     val expanded: String? = null,
     val lockShown: LockShown? = null,
-    val asking: Asking? = null,
+    val asking: ShareAsked? = null,
     val told: Told? = null,
     val sharing: String? = null,
     val lastLaunched: ULong? = null,
 ) {
-    fun forgetting(names: Set<String>): Local {
-        val share = asking as? Asking.ShareWhat
-        return copy(
+    fun forgetting(names: Set<String>): Local =
+        copy(
             expanded = expanded?.takeIf { it in names },
             lockShown = lockShown?.takeIf { it.capture in names },
-            asking = if (share != null && share.capture !in names) null else asking,
+            asking = asking?.takeIf { it.capture in names },
         )
-    }
 }
 
 private fun capturesUiState(
@@ -329,25 +297,15 @@ private fun capturesUiState(
     // The model's job wins over the phone's own line: it is the newer.
     val placed = job(model.job, listed) ?: local.told?.let { placed(it, listed) } ?: Placed()
     val asked =
-        when (val asking = local.asking) {
-            null -> {
-                null
-            }
-
-            Asking.BulkDelete -> {
-                CapturesSheet.BulkDelete
-            }
-
-            is Asking.ShareWhat -> {
-                model.rows.firstOrNull { it.capture == asking.capture }?.let { card ->
-                    CapturesSheet.ShareWhat(
-                        capture = asking.capture,
-                        to = asking.to,
-                        databaseLock = card.can.shareDatabase,
-                        exportLock = card.can.shareExport,
-                        shown = asking.shown,
-                    )
-                }
+        local.asking?.let { asking ->
+            model.rows.firstOrNull { it.capture == asking.capture }?.let { card ->
+                CapturesSheet.ShareWhat(
+                    capture = asking.capture,
+                    to = asking.to,
+                    databaseLock = card.can.shareDatabase,
+                    exportLock = card.can.shareExport,
+                    shown = asking.shown,
+                )
             }
         }
     return CapturesUiState.Loaded(
@@ -390,6 +348,17 @@ private fun placed(
         Placed(top = JobLine.Told(told.handed))
     }
 
+/** The share of [capture] being readied, in its row, or on the top line when it is not [listed]. */
+private fun preparing(
+    capture: String,
+    listed: Set<String>,
+): Placed =
+    if (capture in listed) {
+        Placed(row = InRow(capture, RowJob.Preparing))
+    } else {
+        Placed(top = JobLine.Preparing(capture))
+    }
+
 /** Where [job] draws, a capture's own in its row while the list shows it; null for no job. */
 private fun job(
     job: JobModel?,
@@ -398,15 +367,8 @@ private fun job(
     val top = { it: JobLine -> Placed(top = it) }
     val sheet = { it: CapturesSheet -> Placed(sheet = it) }
     val upload = { it: UploadStage -> sheet(CapturesSheet.Upload(it)) }
-    val row = { capture: String, it: RowJob, otherwise: JobLine ->
-        if (capture in listed) Placed(row = InRow(capture, it)) else top(otherwise)
-    }
     return when (job) {
         null -> null
-
-        is JobModel.Exporting -> row(job.capture, RowJob.Exporting, JobLine.Exporting(job.capture))
-
-        is JobModel.Exported -> row(job.capture, RowJob.Exported(job.line), JobLine.Ended(job.line))
 
         is JobModel.DeleteConfirm -> sheet(CapturesSheet.Delete(job.ticket, job.line))
 
@@ -422,7 +384,7 @@ private fun job(
 
         is JobModel.Uploaded -> upload(UploadStage.Uploaded(job.outcome))
 
-        is JobModel.SharePreparing -> row(job.capture, RowJob.Preparing, JobLine.Preparing(job.capture))
+        is JobModel.SharePreparing -> preparing(job.capture, listed)
 
         // Handed on by the ViewModel and dismissed at once: it draws nothing, and leaves the
         // phone's own line in place.

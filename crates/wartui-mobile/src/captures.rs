@@ -1,5 +1,5 @@
 //! The Captures tab: every capture in the captures directory as a card, and the one job at a time
-//! it runs on them, an export, a delete, a share or an upload.
+//! it runs on them, a delete, a share or an upload.
 //!
 //! **A capture is named by its `.db` file's name.** A path never crosses in an intent, so the phone
 //! cannot name a file outside the captures directory: [`crate::app`] matches each name against the
@@ -13,9 +13,12 @@
 //!
 //! **The running capture cannot be uploaded, deleted or have its database shared.** The app knows
 //! which one it is, so the lock does not rest on the store's guess at whether a capture has ended
-//! (`wartui_core::store::is_running`), which a phone that suspends the app can outlast. Its Export
-//! and the delete of its export stay open. A capture that cannot be read opens only sharing its
-//! database and Delete.
+//! (`wartui_core::store::is_running`), which a phone that suspends the app can outlast. Sharing it as
+//! a CSV stays open, since an export reads a capture still being written. A capture that cannot be
+//! read opens only sharing its database and Delete.
+//!
+//! **A CSV is no part of a capture.** Each share builds its own and none is listed or deleted here
+//! (`shares`).
 //!
 //! **An upload's model is worded from the batch's stage** ([`upload_job`]), as the Pager's upload
 //! page is (`crates/wartui-pager/src/upload.rs`): the stage machine is
@@ -45,7 +48,7 @@ pub struct CapturesModel {
     pub rows: Vec<CaptureCard>,
     /// Why the directory could not be read, when it could not.
     pub error: Option<TextLine>,
-    /// The one export, delete, share or upload, under way or ended.
+    /// The one delete, share or upload, under way or ended.
     pub job: Option<JobModel>,
 }
 
@@ -68,8 +71,6 @@ pub struct CaptureCard {
     pub wdgwars: TextLine,
     /// WiGLE, as `wdgwars`.
     pub wigle: TextLine,
-    /// Its export's files' names: none when it was never exported.
-    pub exports: Vec<String>,
     /// What it allows.
     pub can: Allowed,
 }
@@ -81,26 +82,18 @@ pub struct Allowed {
     pub map: Option<TextLine>,
     /// Upload it.
     pub upload: Option<TextLine>,
-    /// Export it.
-    pub export: Option<TextLine>,
     /// Share its database.
     pub share_database: Option<TextLine>,
-    /// Share its export, exporting first when it has none.
+    /// Share it as a WiGLE CSV, built for that share.
     pub share_export: Option<TextLine>,
-    /// Delete it, and its export.
+    /// Delete it.
     pub delete: Option<TextLine>,
-    /// Delete its export: `no export` when it has none.
-    pub delete_export: Option<TextLine>,
 }
 
 /// The Captures tab's job: one at a time. One under way holds the slot; one ended stays until
 /// it is dismissed or another starts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JobModel {
-    /// A capture is being exported.
-    Exporting { capture: String },
-    /// A capture was exported to `files`, and `line` says what they hold.
-    Exported { capture: String, files: Vec<String>, line: TextLine },
     /// A delete waits for its answer: `line` names what goes, and `ticket` is what
     /// `ConfirmDelete` takes.
     DeleteConfirm { ticket: u64, line: TextLine },
@@ -120,8 +113,10 @@ pub enum JobModel {
     Uploaded { outcome: Vec<TextLine> },
     /// A share is being prepared.
     SharePreparing { capture: String },
-    /// Files are ready for the share sheet or the "Save to" picker, as `to` asked: absolute
-    /// paths inside the captures directory. The phone launches each `ticket` once.
+    /// Files are ready for the share sheet or the "Save to" picker, as `to` asked, at absolute
+    /// paths: a database in the captures directory, or a CSV under `shares/` in the temporary
+    /// directory, which stays there at least a day for the app it is shared with. The phone
+    /// launches each `ticket` once.
     ShareReady { ticket: u64, to: ShareTo, paths: Vec<String>, mime: String },
     /// The job failed, and why.
     Failed { line: TextLine },
@@ -155,13 +150,9 @@ pub struct SiteProgress {
 /// What a delete takes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeleteWhat {
-    /// That capture, and its export.
+    /// That capture.
     Capture(String),
-    /// That capture's export.
-    ExportsOf(String),
-    /// Every export.
-    AllExports,
-    /// Every capture but the running one, and every export.
+    /// Every capture but the running one.
     Everything,
 }
 
@@ -179,7 +170,7 @@ pub enum UploadWhich {
 pub enum ShareWhat {
     /// The database, its WAL folded in.
     Database,
-    /// The export, made first when there is none.
+    /// A WiGLE CSV of the capture, built for that share, without the SSIDs excluded now.
     Export,
 }
 
@@ -197,8 +188,6 @@ pub enum ShareTo {
 pub enum CapturesIntent {
     /// Read the captures again.
     Refresh,
-    /// Export a capture.
-    Export { capture: String },
     /// Ask to delete `what`. Nothing goes until `ConfirmDelete`.
     Delete { what: DeleteWhat },
     /// The operator's yes to the delete confirm showing `ticket`.
@@ -256,7 +245,6 @@ pub(crate) fn card(row: &CaptureRow, running: bool, involved: &[UploadSite]) -> 
         unreadable,
         wdgwars,
         wigle,
-        exports: row.exports.iter().map(|path| name_of(path)).collect(),
         can: allowed(row, running),
     }
 }
@@ -270,25 +258,20 @@ pub(crate) fn allowed(row: &CaptureRow, running: bool) -> Allowed {
             return Allowed {
                 map: lock(words::UNREADABLE),
                 upload: lock(words::UNREADABLE),
-                export: lock(words::UNREADABLE),
                 share_database: running_lock.clone(),
                 share_export: lock(words::UNREADABLE),
                 delete: running_lock,
-                delete_export: lock(words::UNREADABLE),
             };
         }
         Uploads::Read { test_data, .. } => *test_data,
     };
-    let exported = !row.exports.is_empty();
     Allowed {
         map: None,
         // Test data first: it holds once the capture has ended too.
         upload: if test_data { lock(words::TEST_DATA_LOCK) } else { running_lock.clone() },
-        export: if exported { lock(words::ALREADY_EXPORTED) } else { None },
         share_database: running_lock.clone(),
         share_export: None,
         delete: running_lock,
-        delete_export: if exported { None } else { lock(words::NO_EXPORT) },
     }
 }
 
@@ -505,15 +488,14 @@ mod tests {
 
     const BOTH: &[UploadSite] = &[UploadSite::Wdgwars, UploadSite::Wigle];
 
-    fn row(stamp: &str, uploads: Uploads, exports: &[&str]) -> CaptureRow {
+    fn row(stamp: &str, uploads: Uploads) -> CaptureRow {
         let started = date(2026, 12, 7).at(18, 2, 0, 0);
-        let dir = PathBuf::from("/data/captures");
         CaptureRow {
-            path: dir.join(format!("wartui-{stamp}.db")),
+            path: PathBuf::from(format!("/data/captures/wartui-{stamp}.db")),
             bytes: 41_000_000,
             started,
             uploads,
-            exports: exports.iter().map(|name| dir.join(name)).collect(),
+            exports: Vec::new(),
         }
     }
 
@@ -553,10 +535,8 @@ mod tests {
     #[test]
     fn captures_model_lists_newest_first_when_directory_holds_several() {
         // `capture::rows` lists newest first, and the cards keep its order.
-        let rows = [
-            row("2026-12-07-18-02-00", read(false), &[]),
-            row("2026-12-06-09-00-00", read(false), &[]),
-        ];
+        let rows =
+            [row("2026-12-07-18-02-00", read(false)), row("2026-12-06-09-00-00", read(false))];
         let cards: Vec<CaptureCard> = rows.iter().map(|row| card(row, false, BOTH)).collect();
         let names: Vec<&str> = cards.iter().map(|card| card.capture.as_str()).collect();
         assert_eq!(names, ["wartui-2026-12-07-18-02-00.db", "wartui-2026-12-06-09-00-00.db"]);
@@ -566,37 +546,28 @@ mod tests {
 
     #[test]
     fn captures_model_locks_upload_and_delete_when_capture_is_running() {
-        let card = card(&row("2026-12-07-18-02-00", read(false), &[]), true, BOTH);
+        let card = card(&row("2026-12-07-18-02-00", read(false)), true, BOTH);
         assert!(card.running);
         assert_eq!(card.can.delete, hint("capture running"));
         assert_eq!(card.can.share_database, hint("capture running"));
         assert_eq!(card.can.upload, hint("capture running"));
-        assert_eq!(card.can.export, None);
+        assert_eq!(card.can.share_export, None);
     }
 
     #[test]
     fn captures_model_locks_upload_as_test_data_when_a_simulated_capture_is_running() {
-        let simulated = card(&row("2026-12-07-18-02-00", read(true), &[]), true, BOTH);
+        let simulated = card(&row("2026-12-07-18-02-00", read(true)), true, BOTH);
         assert_eq!(simulated.can.upload, hint("test data"));
         assert_eq!(simulated.can.delete, hint("capture running"));
-        let unreadable = card(&row("2026-12-07-18-02-00", Uploads::Unreadable, &[]), true, BOTH);
+        let unreadable = card(&row("2026-12-07-18-02-00", Uploads::Unreadable), true, BOTH);
         assert_eq!(unreadable.can.upload, hint("unreadable"));
     }
 
     #[test]
-    fn captures_model_leaves_export_delete_open_when_capture_is_running() {
-        let exports = ["wartui-2026-12-07-18-02-00.csv.gz"];
-        let card = card(&row("2026-12-07-18-02-00", read(false), &exports), true, BOTH);
-        assert_eq!(card.can.delete_export, None);
-        assert_eq!(card.can.share_export, None);
-        assert_eq!(card.exports, exports);
-    }
-
-    #[test]
     fn captures_model_locks_upload_when_capture_is_test_data() {
-        let card = card(&row("2026-12-07-18-02-00", read(true), &[]), false, BOTH);
+        let card = card(&row("2026-12-07-18-02-00", read(true)), false, BOTH);
         assert_eq!(card.can.upload, hint("test data"));
-        assert_eq!(card.can.export, None);
+        assert_eq!(card.can.share_export, None);
         assert_eq!(card.can.delete, None);
     }
 
@@ -604,7 +575,7 @@ mod tests {
     fn captures_model_says_sent_when_a_site_has_an_upload_record() {
         let record = UploadRecord { jobs: "42".to_owned(), uploaded_at_ms: EPOCH_MS, rows: 2 };
         let uploads = Uploads::Read { wdgwars: Some(record), wigle: None, test_data: false };
-        let card = card(&row("2026-12-07-18-02-00", uploads, &[]), false, BOTH);
+        let card = card(&row("2026-12-07-18-02-00", uploads), false, BOTH);
         // The phone's local date, whatever the zone.
         assert!(card.wdgwars.text.starts_with("sent 2026-05-0"), "{:?}", card.wdgwars);
         assert_eq!(card.wdgwars.text.len(), "sent 2026-05-01".len());
@@ -648,40 +619,27 @@ mod tests {
 
     #[test]
     fn captures_model_marks_test_data_when_capture_is_simulated() {
-        let card = card(&row("2026-12-07-18-02-00", read(true), &[]), false, BOTH);
+        let card = card(&row("2026-12-07-18-02-00", read(true)), false, BOTH);
         assert!(card.test_data);
         assert!(!card.unreadable);
     }
 
     #[test]
     fn captures_model_opens_only_share_and_delete_when_capture_is_unreadable() {
-        let exports = ["wartui-2026-12-07-18-02-00.csv.gz"];
-        let card = card(&row("2026-12-07-18-02-00", Uploads::Unreadable, &exports), false, BOTH);
+        let card = card(&row("2026-12-07-18-02-00", Uploads::Unreadable), false, BOTH);
         assert!(card.unreadable);
         assert_eq!((card.wdgwars.text.as_str(), card.wigle.text.as_str()), ("", ""));
         let unreadable = hint("unreadable");
         let can = card.can;
         assert_eq!((can.share_database, can.delete), (None, None));
-        for locked in [can.map, can.upload, can.export, can.share_export, can.delete_export] {
+        for locked in [can.map, can.upload, can.share_export] {
             assert_eq!(locked, unreadable);
         }
     }
 
     #[test]
-    fn captures_model_locks_export_when_capture_is_already_exported() {
-        let exports =
-            ["wartui-2026-12-07-18-02-00-1.csv.gz", "wartui-2026-12-07-18-02-00-2.csv.gz"];
-        let card = card(&row("2026-12-07-18-02-00", read(false), &exports), false, BOTH);
-        assert_eq!(card.can.export, hint("already exported"));
-        assert_eq!(card.can.delete_export, None);
-        let card_without = super::card(&row("2026-12-07-18-02-00", read(false), &[]), false, BOTH);
-        assert_eq!(card_without.can.export, None);
-        assert_eq!(card_without.can.delete_export, hint("no export"));
-    }
-
-    #[test]
     fn captures_model_says_never_when_a_site_has_no_upload_record() {
-        let card = card(&row("2026-12-07-18-02-00", read(false), &[]), false, BOTH);
+        let card = card(&row("2026-12-07-18-02-00", read(false)), false, BOTH);
         assert_eq!(card.wdgwars, TextLine::new("never", Tone::Hint));
         assert_eq!(card.wigle, TextLine::new("never", Tone::Hint));
     }
@@ -690,7 +648,7 @@ mod tests {
     fn captures_model_says_no_key_when_a_site_has_none() {
         let record = UploadRecord { jobs: "42".to_owned(), uploaded_at_ms: EPOCH_MS, rows: 2 };
         let uploads = Uploads::Read { wdgwars: Some(record), wigle: None, test_data: false };
-        let card = card(&row("2026-12-07-18-02-00", uploads, &[]), false, &[UploadSite::Wigle]);
+        let card = card(&row("2026-12-07-18-02-00", uploads), false, &[UploadSite::Wigle]);
         // No key reads first, whatever the capture records.
         assert_eq!(card.wdgwars, TextLine::new("no key", Tone::Hint));
         assert_eq!(card.wigle, TextLine::new("never", Tone::Hint));

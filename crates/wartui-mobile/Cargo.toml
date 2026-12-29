@@ -26,6 +26,8 @@ wartui-core = { path = "../wartui-core" }
 wartui-proto = { path = "../wartui-proto" }
 
 [dev-dependencies]
+# Reads a shared CSV back.
+flate2 = { version = "1.1.10", default-features = false, features = ["runtime_detection", "zlib-rs"] }
 tempfile = "3.27.0"
 tokio = { version = "1.53.1", features = ["macros", "rt", "test-util", "time"] }
 # Captures to list and send, and a local listener to send them to, so no test reaches a real site.

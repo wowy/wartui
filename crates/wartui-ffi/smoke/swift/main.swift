@@ -1,9 +1,9 @@
 // The binding end to end from Swift: the app core run from intents over a simulated fleet behind
-// this build, through an update from a release served on this machine, a capture, its export and
-// an upload refused as test data, then the app core over a radio written here that loops back to
-// a simulated bridge. Also the first example a phone developer reads: the loopback driver answers
-// each request later and in order, from a stream, where a `CBPeripheralDelegate` adapter answers
-// from its delegate's queue. Nothing here reaches a site off this machine.
+// this build, through an update from a release served on this machine, a capture, a share of it as
+// a CSV and an upload refused as test data, then the app core over a radio written here that loops
+// back to a simulated bridge. Also the first example a phone developer reads: the loopback driver
+// answers each request later and in order, from a stream, where a `CBPeripheralDelegate` adapter
+// answers from its delegate's queue. Nothing here reaches a site off this machine.
 
 import Foundation
 import Synchronization
@@ -212,7 +212,7 @@ func shutDown(_ app: WartuiApp) async {
 /// The app core over a simulated fleet behind this build, run from intents: the territory overlay
 /// asking for a key, an API key kept in the secret store, UPDATE bringing the nodes up to this
 /// build from a release served on this machine, then a Wi-Fi and Bluetooth scan placed by a pushed
-/// fix, its summary, its export and its upload refused as test data.
+/// fix, its summary, its share as a CSV and its upload refused as test data.
 func app(_ dir: URL) async throws {
   let release = ReleaseServer.start(tag: tag)
   let location = LocationFeed()
@@ -304,18 +304,24 @@ func app(_ dir: URL) async throws {
     else { fail("no capture named \(name)") }
 
     _ = await until(app, "the capture listed, stopped") { model in
-      model.captures.rows.contains { $0.capture == name && !$0.running && $0.can.export == nil }
+      model.captures.rows.contains {
+        $0.capture == name && !$0.running && $0.can.shareExport == nil
+      }
     }
-    try app.send(intent: .captures(.export(capture: name)))
-    let exported = await until(app, "the export") {
-      if case .exported? = $0.captures.job { return true }
+    try app.send(intent: .captures(.prepareShare(capture: name, what: .export, to: .save)))
+    let shared = await until(app, "the CSV") {
+      if case .shareReady? = $0.captures.job { return true }
       if case .failed? = $0.captures.job { return true }
       return false
     }
-    guard case .exported(_, let files, _)? = exported.captures.job,
-      files.count == 1, files[0].hasSuffix(".csv.gz"),
-      FileManager.default.fileExists(atPath: captures.appendingPathComponent(files[0]).path)
-    else { fail("the export: \(String(describing: exported.captures.job))") }
+    guard case .shareReady(_, .save, let paths, _)? = shared.captures.job, paths.count == 1
+    else { fail("the CSV: \(String(describing: shared.captures.job))") }
+    // Resolved, since macOS names its temporary directory through a symlink.
+    let csv = URL(fileURLWithPath: paths[0]).resolvingSymlinksInPath()
+    let shares = dir.appendingPathComponent("shares").resolvingSymlinksInPath()
+    guard csv.path.hasSuffix(".csv.gz"), csv.path.hasPrefix(shares.path + "/"),
+      try csv.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true
+    else { fail("the CSV is at \(csv.path), not a file under \(shares.path)") }
 
     // A simulated capture is test data, which is never uploaded. This contacts nothing.
     try app.send(intent: .captures(.prepareUpload(which: .one(name))))

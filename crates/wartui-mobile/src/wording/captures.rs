@@ -1,4 +1,4 @@
-//! The Captures tab's wording: each capture's card, an export, a delete, a share and an upload.
+//! The Captures tab's wording: each capture's card, a delete, a share and an upload.
 //!
 //! An upload's lines keep the Pager's words (`crates/wartui-pager/src/wording/upload.rs`), which
 //! keep `wartui upload`'s meaning, so an operator who knows one reads the other. Each line names
@@ -10,14 +10,14 @@
 //!
 //! **A failure is worded by the step that failed, never by its error's chain**, which holds
 //! SQLite's, the OS's or the HTTP client's own words. Whoever reports the failure logs the chain:
-//! `crate::app` for an export, a share and a delete, and `wartui_app::upload` for an upload.
+//! `crate::app` for a share and a delete, and `wartui_app::upload` for an upload.
 
 use std::error::Error;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use jiff::civil::DateTime;
-use wartui_app::capture::{Deleted, ExportDone, started};
+use wartui_app::capture::{Deleted, started};
 use wartui_app::export::ExportError;
 use wartui_app::upload::{
     Missing, Outcome, PartOutcome, Prepare, Prepared, Progress, Refusal, SendError, SiteError,
@@ -36,17 +36,11 @@ pub const UNREADABLE: &str = "unreadable";
 pub const CAPTURE_RUNNING: &str = "capture running";
 /// Why Upload is locked on a capture of test data.
 pub const TEST_DATA_LOCK: &str = "test data";
-/// Why Export is locked on a capture that has an export.
-pub const ALREADY_EXPORTED: &str = "already exported";
-/// Why deleting the export is locked on a capture that has none.
-pub const NO_EXPORT: &str = "no export";
 /// The notice for a delete that would remove nothing.
 pub const NOTHING_TO_DELETE: &str = "nothing to delete";
 /// The notice for a share or a save of a database whose WAL could not be folded in. It goes ahead
 /// with both files, and the WAL may hold rows the database does not.
 pub const NOT_FOLDED: &str = "the capture is in two files: keep them together";
-/// The notice for a job refused while an export runs.
-pub const EXPORT_RUNNING: &str = "an export is running";
 /// The notice for a job refused while a delete waits for its answer.
 pub const DELETE_WAITING: &str = "a delete is waiting for its answer";
 /// The notice for a job refused while an upload runs.
@@ -73,8 +67,6 @@ pub const NOTHING_TO_SEND: &str = "nothing to send";
 pub const PREPARE_STOPPED: &str = "preparing stopped unexpectedly";
 /// The line when the send ended before every site said its outcome.
 pub const UPLOAD_STOPPED: &str = "the upload stopped unexpectedly";
-/// The line when an export ended without a result.
-pub const EXPORT_STOPPED: &str = "the export stopped unexpectedly";
 /// The line when a share ended without a result.
 pub const SHARE_STOPPED: &str = "preparing the share stopped unexpectedly";
 /// The line when a delete ended without a result.
@@ -86,15 +78,15 @@ pub const STILL_READING: &str = "the captures are still being read";
 /// The line for a captures directory that could not be read, and the notice for an intent on
 /// every capture after that.
 pub const NOT_READ: &str = "the captures could not be read";
-/// Why a capture's upload or export did not go: the capture would not open.
+/// Why a capture's upload or CSV did not go: the capture would not open.
 pub const CAPTURE_UNOPENED: &str = "the capture could not be opened";
-/// Why a capture's upload or export did not go: the capture would not read.
+/// Why a capture's upload or CSV did not go: the capture would not read.
 pub const CAPTURE_UNREAD: &str = "the capture could not be read";
 /// Why an upload did not go: its file could not be written.
 pub const UPLOAD_FILE_UNWRITTEN: &str = "the upload's file could not be written";
-/// Why an export wrote nothing: its file could not be made.
+/// Why a share's CSV was not built: its file could not be made.
 pub const EXPORT_FILE_UNCREATED: &str = "the export's file could not be created";
-/// Why an export wrote nothing: a row could not be written.
+/// Why a share's CSV was not built: a row could not be written.
 pub const EXPORT_UNWRITTEN: &str = "the export could not be written";
 
 /// A site's name, as the operator reads it.
@@ -490,34 +482,14 @@ fn part_outcome(site: UploadSite, outcome: &PartOutcome) -> String {
     }
 }
 
-/// What an export wrote: `812,345 sightings  81,234 deduped in 2 files`, as the upload's confirm
-/// reads, with how many are cells when any is, then the rows left out for want of a position, as a
-/// warning.
-#[must_use]
-pub fn exported(done: &ExportDone) -> TextLine {
-    let summary = &done.summary;
-    let mut line = format!(
-        "{} sightings  {} deduped{} in {}",
-        thousands(summary.sightings()),
-        thousands(summary.rows),
-        from_cells(summary),
-        counted(done.files.len(), "file")
-    );
-    if summary.unpositioned == 0 {
-        return TextLine::new(line, Tone::Ok);
-    }
-    let _ = write!(line, "; {} rows left out: no position", thousands(summary.unpositioned));
-    TextLine::new(line, Tone::Warning)
-}
-
-/// Why an export wrote nothing.
+/// Why a share's CSV was not built. A share builds in a new directory, so no file is at its name
+/// and `Exists` reads as any file that could not be made.
 #[must_use]
 pub fn export_failed(error: &ExportError) -> String {
     match error {
-        ExportError::Exists(_) => ALREADY_EXPORTED.to_owned(),
         ExportError::IsCapture(_) => "the export's name is the capture's".to_owned(),
         ExportError::Open(_) => CAPTURE_UNOPENED.to_owned(),
-        ExportError::Create(_) => EXPORT_FILE_UNCREATED.to_owned(),
+        ExportError::Exists(_) | ExportError::Create(_) => EXPORT_FILE_UNCREATED.to_owned(),
         ExportError::Export(CoreExportError::Sqlite(_)) => CAPTURE_UNREAD.to_owned(),
         ExportError::Export(CoreExportError::Io(_)) => EXPORT_UNWRITTEN.to_owned(),
     }
@@ -528,68 +500,27 @@ fn counted(n: usize, noun: &str) -> String {
     if n == 1 { format!("1 {noun}") } else { format!("{n} {noun}s") }
 }
 
-/// The confirm for deleting one capture, whose export has `exports` files.
-#[must_use]
-pub fn delete_capture(exports: usize) -> String {
-    match exports {
-        0 => "delete this capture?".to_owned(),
-        n => format!("delete this capture and its export ({})?", counted(n, "file")),
-    }
-}
+/// The confirm for deleting one capture.
+pub const DELETE_CAPTURE: &str = "delete this capture?";
 
-/// The confirm for deleting one capture's export of `files` files.
+/// The confirm for deleting `captures` captures, and leaving the capture running when `running`.
 #[must_use]
-pub fn delete_exports_of(files: usize) -> String {
-    format!("delete this capture's export ({})?", counted(files, "file"))
-}
-
-/// The confirm for deleting every export, `exports` files.
-#[must_use]
-pub fn delete_all_exports(exports: usize) -> String {
-    format!("delete all {}?", counted(exports, "export"))
-}
-
-/// The confirm for deleting `captures` captures and every export, `exports` files, and leaving the
-/// capture running when `running`. A count of none is left out.
-#[must_use]
-pub fn delete_everything(captures: usize, exports: usize, running: bool) -> String {
+pub fn delete_everything(captures: usize, running: bool) -> String {
     let stays = if running { "; the running capture stays" } else { "" };
-    let what = match (captures, exports) {
-        (_, 0) => counted(captures, "capture"),
-        (0, _) => format!("all {}", counted(exports, "export")),
-        _ => format!("{} and all {}", counted(captures, "capture"), counted(exports, "export")),
-    };
-    format!("delete {what}{stays}?")
+    format!("delete {}{stays}?", counted(captures, "capture"))
 }
 
-/// What a delete removed: `deleted 7 captures, 4 exports`, `nothing to delete`, or with a
-/// failure, `deleted 5 of 7 captures: <file> could not be deleted`, naming the first.
+/// What a delete removed: `deleted 7 captures`, `nothing to delete`, or with a failure,
+/// `deleted 5 of 7 captures: <file> could not be deleted`, naming the first.
 #[must_use]
 pub fn deleted(deleted: &Deleted) -> String {
-    let failed = |is: fn(&Path) -> bool| deleted.failures.iter().filter(|(p, _)| is(p)).count();
-    let captures_failed = failed(|path| path.extension().is_some_and(|ext| ext == "db"));
-    let exports_failed = failed(|path| path.to_string_lossy().ends_with(".csv.gz"));
-    let part = |done: usize, failed: usize, noun: &str| match (done + failed, failed) {
-        (0, _) => None,
-        (_, 0) => Some(counted(done, noun)),
-        (of, _) => Some(format!("{done} of {}", counted(of, noun))),
+    let is_db = |path: &Path| path.extension().is_some_and(|ext| ext == "db");
+    let stayed = deleted.failures.iter().filter(|(path, _)| is_db(path)).count();
+    let mut text = match (deleted.captures + stayed, stayed) {
+        (0, _) => return NOTHING_TO_DELETE.to_owned(),
+        (of, 0) => format!("deleted {}", counted(of, "capture")),
+        (of, _) => format!("deleted {} of {}", deleted.captures, counted(of, "capture")),
     };
-    let parts: Vec<String> = [
-        part(deleted.captures, captures_failed, "capture"),
-        part(deleted.exports, exports_failed, "export"),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    if parts.is_empty() {
-        // Only the directory itself, unreadable, can fail with nothing counted.
-        return if deleted.failures.is_empty() {
-            NOTHING_TO_DELETE.to_owned()
-        } else {
-            format!("nothing deleted: {NOT_READ}")
-        };
-    }
-    let mut text = format!("deleted {}", parts.join(", "));
     if let Some((path, _)) = deleted.failures.first() {
         let _ = write!(text, ": {} could not be deleted", file_name(path));
     }
@@ -625,7 +556,7 @@ mod tests {
         ExportSummary { rows: n, wifi, ..Default::default() }
     }
 
-    fn with(captures: usize, exports: usize, failed: &[&str]) -> Deleted {
+    fn with(captures: usize, failed: &[&str]) -> Deleted {
         let failures = failed
             .iter()
             .map(|name| {
@@ -633,7 +564,7 @@ mod tests {
                 (PathBuf::from("/data/captures").join(name), error)
             })
             .collect();
-        Deleted { captures, exports, failures }
+        Deleted { captures, exports: 0, failures }
     }
 
     #[test]
@@ -688,30 +619,27 @@ mod tests {
     }
 
     #[test]
-    fn deleted_counts_captures_and_exports_when_all_went() {
-        assert_eq!(deleted(&with(1, 0, &[])), "deleted 1 capture");
-        assert_eq!(deleted(&with(7, 0, &[])), "deleted 7 captures");
-        assert_eq!(deleted(&with(0, 4, &[])), "deleted 4 exports");
-        assert_eq!(deleted(&with(7, 4, &[])), "deleted 7 captures, 4 exports");
+    fn deleted_counts_captures_when_all_went() {
+        assert_eq!(deleted(&with(1, &[])), "deleted 1 capture");
+        assert_eq!(deleted(&with(7, &[])), "deleted 7 captures");
     }
 
     #[test]
     fn deleted_says_nothing_to_delete_when_nothing_was_there() {
-        assert_eq!(deleted(&with(0, 0, &[])), "nothing to delete");
+        assert_eq!(deleted(&with(0, &[])), "nothing to delete");
     }
 
     #[test]
     fn deleted_names_first_failure_when_a_file_stayed() {
         let failed = ["wartui-2026-12-05-14-30-07.db", "wartui-2026-12-04-09-00-00.db"];
-        let text = deleted(&with(5, 0, &failed));
         assert_eq!(
-            text,
+            deleted(&with(5, &failed)),
             "deleted 5 of 7 captures: wartui-2026-12-05-14-30-07.db could not be deleted"
         );
-        let text = deleted(&with(0, 2, &["wartui-2026-12-05-14-30-07-2.csv.gz"]));
+        // The capture went, and a file beside it did not.
         assert_eq!(
-            text,
-            "deleted 2 of 3 exports: wartui-2026-12-05-14-30-07-2.csv.gz could not be deleted"
+            deleted(&with(1, &["wartui-2026-12-05-14-30-07.db-wal"])),
+            "deleted 1 capture: wartui-2026-12-05-14-30-07.db-wal could not be deleted"
         );
     }
 
@@ -730,26 +658,9 @@ mod tests {
     }
 
     #[test]
-    fn deleted_says_captures_unread_when_only_the_directory_failed() {
-        let dir = PathBuf::from("/data/captures");
-        let failures = vec![(dir, std::io::Error::other(POISON))];
-        let text = deleted(&Deleted { captures: 0, exports: 0, failures });
-        assert_eq!(text, "nothing deleted: the captures could not be read");
-    }
-
-    #[test]
     fn delete_confirm_names_count_when_asked() {
-        assert_eq!(delete_capture(0), "delete this capture?");
-        assert_eq!(delete_capture(2), "delete this capture and its export (2 files)?");
-        assert_eq!(delete_exports_of(1), "delete this capture's export (1 file)?");
-        assert_eq!(delete_all_exports(4), "delete all 4 exports?");
-        assert_eq!(delete_everything(3, 2, false), "delete 3 captures and all 2 exports?");
-        assert_eq!(
-            delete_everything(3, 2, true),
-            "delete 3 captures and all 2 exports; the running capture stays?"
-        );
-        assert_eq!(delete_everything(1, 0, true), "delete 1 capture; the running capture stays?");
-        assert_eq!(delete_everything(0, 2, false), "delete all 2 exports?");
+        assert_eq!(delete_everything(3, false), "delete 3 captures?");
+        assert_eq!(delete_everything(1, true), "delete 1 capture; the running capture stays?");
     }
 
     #[test]
@@ -977,6 +888,7 @@ mod tests {
         let failures = [
             (ExportError::Open(store_error()), CAPTURE_UNOPENED),
             (ExportError::Create(std::io::Error::other(POISON)), EXPORT_FILE_UNCREATED),
+            (ExportError::Exists(PathBuf::from(POISON)), EXPORT_FILE_UNCREATED),
             (
                 ExportError::Export(CoreExportError::Io(std::io::Error::other(POISON))),
                 EXPORT_UNWRITTEN,
@@ -998,26 +910,5 @@ mod tests {
         assert_eq!(line(W), "WDGWars  12,580 sightings  1,354 deduped  120 from cells");
         assert_eq!(line(G), "WiGLE  1,354 sightings  no dedup  120 from cells");
         plain(&line(W));
-        let files = vec![PathBuf::from("a.csv.gz")];
-        assert_eq!(
-            exported(&ExportDone { files, summary: summary.clone() }).text,
-            "12,580 sightings  1,354 deduped  120 from cells in 1 file"
-        );
-    }
-
-    #[test]
-    fn exported_counts_files_when_export_is_split() {
-        let files = vec![PathBuf::from("a-1.csv.gz"), PathBuf::from("a-2.csv.gz")];
-        let line = exported(&ExportDone { files, summary: folded(81_234) });
-        assert_eq!(line, TextLine::new("812,340 sightings  81,234 deduped in 2 files", Tone::Ok));
-        let summary = ExportSummary { unpositioned: 5, ..folded(1_234) };
-        let line = exported(&ExportDone { files: vec![PathBuf::from("a.csv.gz")], summary });
-        assert_eq!(
-            line,
-            TextLine::new(
-                "12,340 sightings  1,234 deduped in 1 file; 5 rows left out: no position",
-                Tone::Warning
-            )
-        );
     }
 }

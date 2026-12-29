@@ -5,7 +5,7 @@
 //! offers the device on its USB port through [`UsbPorts`], opens [`Settings`] over its stores,
 //! feeds [`LocationFeed`] and [`HealthFeed`], sets [`log_to`](crate::log_to), and reads
 //! [`link_uuids`](crate::link_uuids) and [`max_fix_accuracy_m`](crate::max_fix_accuracy_m). [`App`]
-//! runs the rest: the link, the captures, their exports and uploads, and the updates. The binding
+//! runs the rest: the link, the captures, their shares and uploads, and the updates. The binding
 //! carries nothing else but the `testing` feature's seams below.
 //!
 //! **Threads.** The app core spawns its tasks when it starts, so [`App::start`] enters the
@@ -23,10 +23,10 @@
 //! inbox drops, and stops any capture first, committing its last batch. That sender lives in the
 //! core, so dropping this object drops it, and no `Drop` is written here.
 //!
-//! **Android needs a temporary directory before [`App::start`].** An export and an upload sort
+//! **Android needs a temporary directory before [`App::start`].** A share's CSV and an upload sort
 //! through SQLite's temporary files, which go where `SQLITE_TMPDIR` says, and only the app can set
 //! it (`temp.rs`). So `start` refuses without one. [`AppConfig::temp_dir`] is where an upload's
-//! parts are built, not SQLite's directory.
+//! parts and a share's CSV are built, not SQLite's directory.
 //!
 //! **[`AppConfig::data_dir`] holds the files the app keeps that are not captures**: the WDGWars
 //! territory cache, `territories.db`. On Android it is the files directory: the cache directory
@@ -83,7 +83,8 @@ use crate::usb::UsbPorts;
 pub struct AppConfig {
     /// Where every capture goes. It is created when the first capture starts.
     pub captures_dir: String,
-    /// Where an upload's parts are built. SQLite's temporary files go where `SQLITE_TMPDIR` says.
+    /// Where an upload's parts are built, and under `shares/` the CSVs built for a share, each kept at
+    /// least a day. SQLite's temporary files go where `SQLITE_TMPDIR` says.
     pub temp_dir: String,
     /// Where the app keeps the files that are not captures: `territories.db`, the WDGWars
     /// territory cache, and under `firmware/` the release images an update downloads. Each is
@@ -1477,7 +1478,7 @@ pub struct CapturesModel {
     pub rows: Vec<CaptureCard>,
     /// Why the directory could not be read, when it could not.
     pub error: Option<TextLine>,
-    /// The one export, delete, share or upload, under way or ended.
+    /// The one delete, share or upload, under way or ended.
     pub job: Option<JobModel>,
 }
 
@@ -1500,8 +1501,6 @@ pub struct CaptureCard {
     pub wdgwars: TextLine,
     /// WiGLE, as `wdgwars`.
     pub wigle: TextLine,
-    /// Its export's files' names: none when it was never exported.
-    pub exports: Vec<String>,
     /// What it allows.
     pub can: Allowed,
 }
@@ -1513,26 +1512,18 @@ pub struct Allowed {
     pub map: Option<TextLine>,
     /// Upload it.
     pub upload: Option<TextLine>,
-    /// Export it.
-    pub export: Option<TextLine>,
     /// Share its database.
     pub share_database: Option<TextLine>,
-    /// Share its export, exporting first when it has none.
+    /// Share it as a WiGLE CSV, built for that share.
     pub share_export: Option<TextLine>,
-    /// Delete it, and its export.
+    /// Delete it.
     pub delete: Option<TextLine>,
-    /// Delete its export: `no export` when it has none.
-    pub delete_export: Option<TextLine>,
 }
 
 /// The Captures tab's job: one at a time. One under way holds the slot; one ended stays until it
 /// is dismissed or another starts.
 #[uniffi::remote(Enum)]
 pub enum JobModel {
-    /// A capture is being exported.
-    Exporting { capture: String },
-    /// A capture was exported to `files`, and `line` says what they hold.
-    Exported { capture: String, files: Vec<String>, line: TextLine },
     /// A delete waits for its answer: `line` names what goes, and `ticket` is what
     /// `ConfirmDelete` takes.
     DeleteConfirm { ticket: u64, line: TextLine },
@@ -1552,8 +1543,10 @@ pub enum JobModel {
     Uploaded { outcome: Vec<TextLine> },
     /// A share is being prepared.
     SharePreparing { capture: String },
-    /// Files are ready for the share sheet or the "Save to" picker, as `to` asked: absolute paths
-    /// inside the captures directory. The phone launches each `ticket` once.
+    /// Files are ready for the share sheet or the "Save to" picker, as `to` asked, at absolute
+    /// paths: a database in the captures directory, or a CSV under `shares/` in the temporary
+    /// directory, which stays there at least a day for the app it is shared with. The phone
+    /// launches each `ticket` once.
     ShareReady { ticket: u64, to: ShareTo, paths: Vec<String>, mime: String },
     /// The job failed, and why.
     Failed { line: TextLine },
@@ -1587,13 +1580,9 @@ pub struct SiteProgress {
 /// What a delete takes.
 #[uniffi::remote(Enum)]
 pub enum DeleteWhat {
-    /// That capture, and its export.
+    /// That capture.
     Capture(String),
-    /// That capture's export.
-    ExportsOf(String),
-    /// Every export.
-    AllExports,
-    /// Every capture but the running one, and every export.
+    /// Every capture but the running one.
     Everything,
 }
 
@@ -1611,7 +1600,7 @@ pub enum UploadWhich {
 pub enum ShareWhat {
     /// The database, its WAL folded in.
     Database,
-    /// The export, made first when there is none.
+    /// A WiGLE CSV of the capture, built for that share, without the SSIDs excluded now.
     Export,
 }
 
@@ -1629,8 +1618,6 @@ pub enum ShareTo {
 pub enum CapturesIntent {
     /// Read the captures again.
     Refresh,
-    /// Export a capture.
-    Export { capture: String },
     /// Ask to delete `what`. Nothing goes until `ConfirmDelete`.
     Delete { what: DeleteWhat },
     /// The operator's yes to the delete confirm showing `ticket`.

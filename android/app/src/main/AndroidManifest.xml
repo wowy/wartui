@@ -102,8 +102,9 @@
             android:foregroundServiceType="location|connectedDevice" />
 
         <!--
-            The captures directory, for a share to read one capture through the URI it grants.
-            Not exported: nothing reaches it without that grant.
+            The captures directory and the CSVs built for a share, for another app to read the files
+            shared with it through the URIs a share grants. Not exported: nothing reaches them
+            without that grant.
         -->
         <provider
             android:name="androidx.core.content.FileProvider"
