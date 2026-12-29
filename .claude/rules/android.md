@@ -112,6 +112,31 @@ Do not copy it as a pattern, and do not convert it to Mockito unless the plan sa
 - **The debug key.** `app/debug.keystore` signs every debug build, on purpose and in public, so
   each machine's APK updates another's. Never point a debug build at another key.
 
+## Design
+
+The app is designed in Sketch. `.claude/rules/design.md` holds what both apps' documents share:
+reaching Sketch, which side is the record, synthetic mock data and who writes. This app's rules:
+
+- **The document** is "Android App" (`4C91E7F8-470D-448A-8D50-B1C151E6E859`), in the Sketch
+  workspace.
+- **Three pages hold everything.** Tokens shows the color variables and text styles, Sketch's own
+  Symbols page holds the kit's symbols, and Screens holds each screen's frames. Make a page that
+  is missing rather than drawing on another.
+- **Names follow the code.** A symbol carries its kit piece's name (`NodeTile`, `BigCount`), a
+  color variable its `WartuiColors` field (`ground`, `raised`), and a text style its `WartuiType`
+  field (`glance`, `title`).
+- **A screen's frame is built from Kit symbols**, as its composable is built from kit pieces. The
+  "Material Design 3 UI Kit" library supplies the system's parts, the status and navigation bars
+  and the keyboard, and the Material component a kit piece wraps, such as a sheet.
+- **A frame is drawn at its preview's width**, the `widthDp` its `@Preview` sets: 360 or 411 dp
+  for most. A screen also has a frame at 320 dp, the narrowest the previews draw.
+- **Fonts.** Install JetBrains Mono (`app/src/main/res/font`) and Permanent Marker
+  (`assets/DeadBearRacing/fonts`) on the Mac before drawing, or Sketch draws their text in
+  another font.
+- **Check a frame against the previews**: `get_screenshot` of the frame beside the PNG
+  `tools/android/previews.sh` draws for the same piece or screen at the same width. Where no
+  preview draws at a frame's width, say the frame went unchecked. Never compare across widths.
+
 ## Tests
 
 - JUnit 5 (Jupiter) and its `Assertions`. Never JUnit 4.

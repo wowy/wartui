@@ -264,6 +264,7 @@ its `paths` name the files.
 | The Pager | what a capture borrows from it, and its Wi-Fi source | `.claude/rules/pager.md` |
 | Sighting sources | a phone's or the Pager's radios as sources: the feed, deduplication, the store's shape | `.claude/rules/sources.md` |
 | Operator text | how a failure is worded on each front end, and where an error's own text goes | `.claude/rules/operator-text.md` |
+| Design | the phone apps' Sketch documents: reaching them, which side is the record, who writes | `.claude/rules/design.md`, and § "Design" in `.claude/rules/android.md` and `.claude/rules/swift.md` |
 
 ## Conventions
 
@@ -348,3 +349,8 @@ against the generated binding. Review each diff before committing.
 A plan for a SwiftUI screen names the native element each part uses. Search for it before
 planning, as `.claude/rules/swift.md` § "UI" says, and name a custom component only with the
 native options it ruled out.
+
+A plan for a screen that has a Sketch frame names the document by its id and the frame by its
+layer id, the two a Sketch tool takes. A share link may go beside them, never in their place.
+The main session draws and changes the documents, and a developer agent only reads them
+(`.claude/rules/design.md`).
