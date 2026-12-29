@@ -121,9 +121,9 @@ reaching Sketch, which side is the record, synthetic mock data and who writes. T
 
 - **The document** is "Android App" (`4C91E7F8-470D-448A-8D50-B1C151E6E859`), in the Sketch
   workspace.
-- **Three pages hold everything.** Tokens shows the color variables and text styles, Sketch's own
-  Symbols page holds the kit's symbols, and Screens holds each screen's frames. Make a page that
-  is missing rather than drawing on another.
+- **Three pages hold everything.** Tokens shows the color variables and text styles. Components,
+  Sketch's own page for symbols, holds the kit's symbols and a frame for each kit preview. Screens
+  holds each screen's frames. Make a page that is missing rather than drawing on another.
 - **Names follow the code.** A symbol carries its kit piece's name (`NodeTile`, `BigCount`), a
   color variable its `WartuiColors` field (`ground`, `raised`), and a text style its `WartuiType`
   field (`glance`, `title`).
@@ -132,12 +132,22 @@ reaching Sketch, which side is the record, synthetic mock data and who writes. T
   and the keyboard, and the Material component a kit piece wraps, such as a sheet.
 - **A frame is drawn at its preview's width**, the `widthDp` its `@Preview` sets: 411 dp for
   most, the Pixel 8's width. A screen also has a frame at 320 dp, the narrowest the previews draw.
+- **Every preview has a frame, named as the preview is** (`ScanIdlePreview`), except one that sets
+  `fontScale`. A font scale is the phone's setting, and its text sizes match no text style, so the
+  previews alone guard it. The kit's whole-page frame is `Gallery`.
+- **A preview a symbol cannot show is drawn as layers**, under the symbol's name:
+  `ChannelBarsUsPreview` and `ChannelBarsWidePreview`, since the `ChannelBars` symbol holds one set
+  of bars at one width.
 - **Fonts.** Install JetBrains Mono (`app/src/main/res/font`) and Permanent Marker
   (`assets/DeadBearRacing/fonts`) on the Mac before drawing, or Sketch draws their text in
   another font.
 - **Check a frame against the previews**: `get_screenshot` of the frame beside the PNG
   `tools/android/previews.sh` draws for the same piece or screen at the same width. Where no
   preview draws at a frame's width, say the frame went unchecked. Never compare across widths.
+- **Three differences are the renderer's, not the frame's.** A PNG tints the first button or row
+  that takes a tap, which holds the focus as it is drawn. A PNG rounds each size to whole pixels,
+  so a long screen drifts a few dp by its foot. A PNG rounds each character's width too, so a
+  paragraph may break a word earlier or later than its frame. Fix none of them in Sketch.
 
 ## Tests
 
