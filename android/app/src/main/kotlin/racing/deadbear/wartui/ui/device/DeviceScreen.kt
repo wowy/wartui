@@ -1133,6 +1133,13 @@ private fun DeviceConnectedPickedPreview() {
     DevicePreview(SampleConnected.copy(picked = SampleNodes[3]))
 }
 
+/** At 320 dp, the narrowest phone the app supports. */
+@Preview(widthDp = 320, heightDp = 860)
+@Composable
+private fun DeviceConnectedPickedNarrowPreview() {
+    DevicePreview(SampleConnected.copy(picked = SampleNodes[3]))
+}
+
 @Preview(widthDp = 411, heightDp = 860)
 @Composable
 private fun DeviceConnectedReceiverPreview() {

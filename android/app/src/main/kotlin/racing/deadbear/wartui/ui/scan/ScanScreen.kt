@@ -746,6 +746,13 @@ private fun ScanScanningPreview() {
     ScanPreview(SampleScanning)
 }
 
+/** At 320 dp, the narrowest phone the app supports. */
+@Preview(widthDp = 320, heightDp = 860)
+@Composable
+private fun ScanScanningNarrowPreview() {
+    ScanPreview(SampleScanning)
+}
+
 @Preview(widthDp = 411, heightDp = 860)
 @Composable
 private fun ScanScanningNoDevicePreview() {
