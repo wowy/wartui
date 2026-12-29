@@ -180,12 +180,11 @@ reaching Sketch, which side is the record, synthetic mock data and who writes. T
   iPhone frame, and iPad frames at a regular and a compact width, since an iPad window resizes and
   § "UI" adapts by size class.
 - **The widths a screen is drawn at**: 402 pt, an iPhone 17's, where it is designed first;
-  375 pt, an iPhone 13 mini's and the narrowest drawn; and 744 pt, an iPad mini's in portrait. The
-  375 pt frame may give something up, and says what in a note beside it.
+  375 pt, an iPhone 13 mini's at its default display setting and the narrowest supported; and
+  744 pt, an iPad mini's in portrait. The 375 pt frame may give something up, and says what in a
+  note beside it.
 - **A screen whose layout changes there has two more iPad frames**: 1133 pt, an iPad mini's in
   landscape, and a compact iPad window, drawn 375 pt wide.
-- **No frame is drawn under 375 pt, and a view still holds at 320 pt**, an iPhone 13 mini's width
-  under Display Zoom: nothing clips and nothing overlaps, though nothing is designed for it.
 - **The iPad frames show what iPadOS adds**: the sidebar the tabs adapt into, a split view where a
   list has a detail, and both orientations.
 - **The app icon** starts from Apple's
