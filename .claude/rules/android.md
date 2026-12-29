@@ -118,8 +118,10 @@ The app is designed in Sketch. `.claude/rules/design.md` holds what both apps' d
 reaching Sketch, which side is the record, synthetic mock data and who writes. This app's rules:
 
 - **The document** is "Android App" (`4C91E7F8-470D-448A-8D50-B1C151E6E859`), in the Sketch
-  workspace. A color variable or a text style goes on its Tokens page, a symbol on Kit, and a
-  screen's frames on Screens.
+  workspace.
+- **Three pages hold everything.** Tokens shows the color variables and text styles, Sketch's own
+  Symbols page holds the kit's symbols, and Screens holds each screen's frames. Make a page that
+  is missing rather than drawing on another.
 - **Names follow the code.** A symbol carries its kit piece's name (`NodeTile`, `BigCount`), a
   color variable its `WartuiColors` field (`ground`, `raised`), and a text style its `WartuiType`
   field (`glance`, `title`).

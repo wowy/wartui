@@ -18,8 +18,8 @@ checks are in its own file: `.claude/rules/android.md` § "Design" and `.claude/
 - The server answers only while Sketch runs on this machine with its MCP Server on (Settings →
   General → MCP Server). A cloud session and CI cannot reach it, so design work is local.
 - The documents live in a Sketch workspace, never in this repository. A tool reaches a document
-  only while it is open in Sketch. If one is not open, ask the user to open it. Never create a
-  document unasked.
+  only while it is open in Sketch. If one is not open, ask the user to open it, even where the
+  plugin's guide would open one by its name. Never create a document unasked.
 - Load the plugin's guide first (`get_guide`), and name the document in every call by its id
   (`targetDocumentID`). Both apps' documents are usually open, so the selected one is a guess.
 - If a call fails, stop and report it. Never design or implement from memory of a frame.
@@ -49,8 +49,7 @@ checks are in its own file: `.claude/rules/android.md` § "Design" and `.claude/
 
 - **Only the main session changes a document, and one session at a time.** Every session on this
   machine, in any worktree, reaches the same open documents, and nothing merges two sets of edits.
-- A developer agent reads a document and never changes it: `get_document_info`,
-  `get_layer_tree_summary`, `get_screenshot`, `get_symbol_overrides`, and a `run_code` script that
-  only reads.
+- A developer agent reads a document and never changes it. It may call every `get_` tool and
+  `list_comments`, and `run_code` only with a script that reads.
 - `save_comment`, `delete_comment` and `report_feedback` send to the workspace or to Sketch. Ask
   the user first, every time.
