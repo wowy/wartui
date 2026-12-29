@@ -483,7 +483,7 @@ private fun SettingsConnectedPreview() {
 }
 
 /** At 320 dp, the narrowest phone the app supports. */
-@Preview(widthDp = 320, heightDp = 1400)
+@Preview(widthDp = 320, heightDp = 1600)
 @Composable
 private fun SettingsConnectedNarrowPreview() {
     SettingsPreview(SampleSettings)
