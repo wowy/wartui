@@ -83,8 +83,9 @@ pointer before changing the rule.
   a fixed queue, and a full queue ends the link.** The driver reads none while a write waits for
   its answer or the engine's queue is full. Up is a byte stream, so a loss cuts a frame: never
   drop a notification to make room, and never let the queue grow without bound. On the desktop a
-  task reads btleplug's notifications into it, since on macOS btleplug holds 16 and silently drops
-  the oldest past that: never read those streams from the driver.
+  task reads btleplug's notifications into it, since on macOS btleplug holds 256, under half a second
+  of a full link, and drops the oldest past that, telling only the log: never read those streams
+  from the driver.
   → `crates/wartui-bridge/src/pipe/inbox.rs` `//!`, `crates/wartui-desktop/src/radio/incoming.rs`
   `//!`
 - **The C6 serves an ATT MTU of `ble::ATT_MTU` (247)**, so a write toward the bridge carries at
