@@ -842,7 +842,7 @@ connect takes. The 578 KB pulls alternated, three of each.
 
 Measured on 2026-12-23 on E6:A0, a carrier-10 on firmware 3.1.2 with its scan stopped, from the bench
 PC on BlueZ 5.88. The builds are `main` at `8a6b8e31` on btleplug 0.13.6 and the same tree on 0.13.7,
-interleaved. No Mac has run it yet.
+interleaved. [A Mac's checks](#btleplug-0137-on-a-mac) follow.
 
 | Check, over Bluetooth | 0.13.6 | 0.13.7 |
 | --- | --- | --- |
@@ -861,6 +861,38 @@ interleaved. No Mac has run it yet.
 - **It scans for LE alone,** where 0.13.6 asks for classic Bluetooth as well. The id came as fast on
   both, with the device beside the PC.
 - **Not run:** a connect that times out at 10 s, a device at the edge of range, and a saturated link.
+
+#### btleplug 0.13.7 on a Mac
+
+Measured on 2026-12-28 on E6:A0, firmware 3.1.6 with its scan stopped, from a Mac mini (M6, an Apple
+N1 controller) on macOS 27.3.1: MTU 247, the 2M PHY, a 30 ms interval. The host is `main` at
+`17dcbe50` with 0.13.7 merged. The dropped bond alone was also run on `17dcbe50` itself, on 0.13.6.
+One `sniff` ran through the last four checks.
+
+| Check, over Bluetooth | Result on 0.13.7 |
+| --- | --- |
+| `status`, ten times | All served, in 1.3 to 2.7 s, 1.8 s at the median |
+| `sd files pull` of 693 KB, three times | 8.1, 9.1 and 9.5 s, 72 to 86 KB/s. No undecodable frame, 36 queued at most, and each copy matches one pulled over USB |
+| Ctrl-c during a scan and during a pull, three of each | Exit 130 within 0.1 s. No crash report |
+| `reset --link usb` under a `sniff`, twice | Subscribed again 1.9 and 2.0 s after the drop with no scan, and served 16 s after the reset |
+| The Mac's Bluetooth off for 9 s, then on | Served 17.8 s after it went off, on the first try after it was back |
+| The device's power cut briefly | Served 8.9 s after the drop, on the first connect |
+| The device's power cut for about 30 s | The settled connect timed out at 10.0 s and the next try's scan heard nothing in 12 s. The one after it was served, 34.8 s after the drop and 1.6 s after it began connecting |
+| `bluetooth forget --link usb`, then pair again | 21 connects failed, each 0.7 to 3.3 s in. Once the device was forgotten in System Settings, the next connect raised the dialog and subscribed 8.0 s in, after Connect was clicked |
+
+- **It passes,** with the handle revived rather than swapped. No log has `Notification stream lagged`
+  or `Shouldn't get anything but Ok!`. `Peripheral no longer available` came only while the Mac's
+  Bluetooth was off, once for each of the four tries.
+- **A retry after a cancelled connect is not held up.** The longer power cut is the one check here
+  that cancels a connect.
+- **A bond the device dropped no longer times out on this Mac.** CoreBluetooth reports the connect,
+  then a disconnect about 30 ms later. `status` read the same on 0.13.6 and 0.13.7, two of each:
+  `the Bluetooth connection to E6:A0 dropped before the device answered`. So the change is this
+  Mac's or macOS 27.3.1's, not btleplug's.
+- **That text does not name the fix.** wartui names System Settings only after a connect that times
+  out, and rescans and allows 30 s for the pairing click only then. This `sniff` did neither.
+- **The pulls ran about three times as fast as on the earlier Macs.** Why was not looked into.
+- **Not run:** a saturated link, the queue filling, and a device at the edge of range.
 
 ## What this settles
 
@@ -893,7 +925,8 @@ interleaved. No Mac has run it yet.
 - A Mac holding a bond the bridge dropped is told so, and pairs again once it forgets the bridge.
   The C6 sees each of its links, for about half a second. A run whose bond the bridge drops is
   told so from its second timeout on, and pairs again under the run once the operator forgets the
-  bridge and clicks Connect.
+  bridge and clicks Connect. On macOS 27.3.1 neither is told so: see
+  [btleplug 0.13.7 on a Mac](#btleplug-0137-on-a-mac).
 
 ## What this does not settle
 

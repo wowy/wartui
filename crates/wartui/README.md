@@ -1187,8 +1187,8 @@ LOG/00000007.BIN  1.2 MB in 3.2 s, 384 KB/s
 pulled 2 of 2 files to logs
 ```
 
-A pull over Bluetooth is much slower than over USB: 8 to 113 KB/s measured on Linux and about
-22 KB/s on a Mac, against about 380 KB/s at most over USB.
+A pull over Bluetooth is much slower than over USB: 8 to 113 KB/s measured on Linux and
+22 to 86 KB/s on a Mac, against about 380 KB/s at most over USB.
 
 `delete` asks no confirmation, as `sd format` does not. It deletes in number order, the open file
 last, a line each, then prints the card line. Deleting the open file is allowed: the device closes
@@ -2073,9 +2073,9 @@ over USB, then `wartui status --link bluetooth`. Once the click lands, the comma
 dialog left unclicked ends with the device dropping the Mac 30 s after it connected, as `refused
 this PC over Bluetooth because they are not paired`: run the command again inside the window, and
 click. A bonded Mac sees no dialog and no notice. A Mac that still holds a bond the device has
-dropped cannot connect at all, and reads `could not connect to XX:YY in 10s, though it
-advertises`, a message that names the fix: forget the device in System Settings → Bluetooth, then
-pair again inside the window.
+dropped cannot connect at all. It reads `could not connect to XX:YY in 10s, though it advertises`, or
+on macOS 27.3.1 `the Bluetooth connection to XX:YY dropped before the device answered`. The fix is
+the same: forget the device in System Settings → Bluetooth, then pair again inside the window.
 
 On a desktop with a Bluetooth agent, the first `--link bluetooth` connection inside the pairing
 window may raise the desktop's own pairing prompt. Accepting it pairs the PC. `wartui bluetooth
@@ -2180,7 +2180,7 @@ names the last one when its wait runs out. The OS's own words for a failure go t
 | `could not connect to XX:YY in 10s, though it advertises`             | On a Mac. Come closer. If the device dropped this Mac's bond, as after `forget`, forget the device in System Settings → Bluetooth, then pair again inside the pairing window |
 | `several wartui devices advertise over Bluetooth`                     | Name one: `--device XX:YY`                                           |
 | `could not connect to XX:YY over Bluetooth; check the device is powered and in range` | Power the device, and come closer |
-| `the Bluetooth connection to XX:YY dropped before the device answered`, or `XX:YY connected over Bluetooth but did not answer` | Try again; if it repeats, power-cycle the device |
+| `the Bluetooth connection to XX:YY dropped before the device answered`, or `XX:YY connected over Bluetooth but did not answer` | Try again; if it repeats, power-cycle the device. On a Mac, if the device dropped this Mac's bond, as after `forget`, forget the device in System Settings → Bluetooth, then pair again inside the pairing window |
 | `XX:YY did not answer as a wartui device over Bluetooth`              | The address may not be a wartui device: check `--device`             |
 | `Bluetooth on this PC is not responding; check its Bluetooth service is running` | Restart the PC's Bluetooth service, or turn Bluetooth off and on |
 | `link down: the Bluetooth connection dropped`, or `link down: the device stopped answering over Bluetooth` | Nothing: the link comes back by itself when the device is in range |

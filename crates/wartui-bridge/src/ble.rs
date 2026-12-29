@@ -127,7 +127,9 @@
 //! A bridge another central holds advertises no wartui set, so it reads as not advertising. A Mac
 //! that forgets a bridge still holding its bond cannot pair again until the window opens, which
 //! is why range goes first. The cause stays [`DisconnectCause::Other`], so a caller keeps
-//! retrying.
+//! retrying. On macOS 27.3.1 the connect completes and drops about 30 ms later instead
+//! (E6:A0, 2026-12-28), so none of this section applies there: the operator reads
+//! [`reasons::dropped_before_answer`], which names no bond.
 //!
 //! A settled try makes no scan. So on macOS, once a settled try times out, every later try scans
 //! for the settled bridge and connects to the peer the scan heard, until the bridge answers with
