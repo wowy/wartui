@@ -106,11 +106,18 @@ The format commands name files through git, so they skip what `.gitignore` cover
   [Designing for iOS](https://developer.apple.com/design/human-interface-guidelines/designing-for-ios)
   and
   [Designing for iPadOS](https://developer.apple.com/design/human-interface-guidelines/designing-for-ipados).
-- **The look is wartui's, on native elements**: a terminal's feel, CRT-inspired in places. The
-  app's theme holds its colors and type as tokens. A view takes both from the theme, never from a
-  literal, a system semantic color or a material.
-- Type is one monospaced face, in text styles that follow Dynamic Type
-  (`Font.custom(_:size:relativeTo:)`, or the system's monospaced design).
+- **The look is wartui's, on native elements**: a glass terminal. The system's glass sits over a
+  dark ground, a prompt heads a screen, and the CRT shows in places. The app's theme holds its
+  colors and type as tokens. A view takes both from the theme, never from a literal or a system
+  semantic color.
+- The app is dark only. It sets the dark color scheme at its root (`preferredColorScheme`), and a
+  token has one value.
+- Type is the system's monospaced design, SF Mono, in text styles that follow Dynamic Type
+  (`fontDesign(.monospaced)`). The app bundles no font.
+- Wi-Fi and Bluetooth each have a color of their own, and a figure wears its radio's color on
+  every screen.
+- A card is the system's glass (`glassEffect`, grouped in a `GlassEffectContainer`), tinted by the
+  theme. Draw no blur and no material by hand.
 - Restyle a control through its style protocol and the modifiers made for it: `ButtonStyle`,
   `ToggleStyle`, `GaugeStyle`, `LabeledContentStyle`, `tint`, `listRowBackground`,
   `scrollContentBackground`, `toolbarBackground` and `presentationBackground`. Never draw a
@@ -163,7 +170,8 @@ reaching Sketch, which side is the record, synthetic mock data and who writes. T
 - **A frame draws a CRT effect as an approximation**, on a layer named for the effect. The
   shader is the record of how it looks.
 - **Nothing is built from the Directions page.** Its colors and type are literals, not variables
-  or text styles. A direction that is picked goes to the theme in code first, then to Tokens.
+  or text styles. A direction that is picked goes to the theme in code first, then to Tokens. The
+  look is its row C, "Glass terminal".
 - **iPhone and iPad are both targets, and iPadOS is designed, not scaled up.** A screen has an
   iPhone frame, and iPad frames at a regular and a compact width, since an iPad window resizes and
   § "UI" adapts by size class.
