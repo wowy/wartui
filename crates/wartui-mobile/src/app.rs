@@ -58,8 +58,8 @@
 //! **A capture's clock is trusted**: Android and iOS set their clocks from the network, so the
 //! bridge's receiver may be given the time with its database. No database is kept between runs.
 //!
-//! **The Captures tab runs one job at a time**: an export, a delete, a share or an upload. Each
-//! runs on tokio's blocking pool and reports on the task's job channel, so the task keeps taking
+//! **The Captures tab runs one job at a time**: a delete, a share or an upload. Each runs
+//! on tokio's blocking pool and reports on the task's job channel, so the task keeps taking
 //! intents. A job under way holds the slot, and an intent that would start another is refused
 //! with a notice saying what runs. A job that ended stays until it is dismissed or another starts.
 //! A delete runs inside the task, after its confirm: it is brief, and it orders against the
@@ -78,7 +78,8 @@
 //! `upload::remove_leftovers` is safe only before this process's first upload, and the temporary
 //! directory is the app's alone. The sweep takes this process's own pid as dead, so it assumes one
 //! `App` per process over that directory: a second would delete a live upload's parts. The phone
-//! app builds the core once, for the life of the process.
+//! app builds the core once, for the life of the process. The CSVs of shares over a day old go then
+//! too, and before each CSV is built (`shares`).
 //!
 //! **The radio is wrapped once in the scan budget** (`scan_budget`), and the transport and the
 //! survey both take the wrapped one, so every scan start counts against one budget.
@@ -231,15 +232,14 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use jiff::Timestamp;
 use jiff::tz::Offset;
 use tokio::sync::{Mutex, mpsc, watch};
 use tokio::task::{JoinError, JoinHandle};
 use tokio::time::Instant;
-use wartui_app::capture::{self, CaptureRow, ExportDone, Exports};
-use wartui_app::export::ExportError;
+use wartui_app::capture::{self, CaptureRow, Exports};
 use wartui_app::ops::{NotReady, ReadyNotice, ReadyWaited};
 use wartui_app::position::Sources;
 use wartui_app::session::{
@@ -290,6 +290,7 @@ use crate::model::{AppModel, LinkModel, LinkOver, Notice, Numbered, TextLine, To
 use crate::scan::{self, PhoneRadio, PhoneRadios, ScanIntent, SummaryModel};
 use crate::scan_budget::Budgeted;
 use crate::settings::{self, Applying, ListEdit, Put, SettingsIntent, Tab};
+use crate::shares;
 use crate::source::{PHONE_BLUETOOTH, PhoneBluetooth, PhoneCell, PhoneWifi};
 use crate::update::{self, DownloadError, Images, Pin, Reached, Updated};
 use crate::wording;
@@ -310,7 +311,7 @@ const SURVEY_FOR: Duration = Duration::from_secs(4);
 const MIME_DATABASE: &str = "application/vnd.sqlite3";
 /// A `.db` and its `-wal`, together.
 const MIME_DATABASE_AND_WAL: &str = "application/octet-stream";
-/// An export's gzipped CSV parts.
+/// A CSV's gzipped parts.
 const MIME_EXPORT: &str = "application/gzip";
 
 /// What runs on the blocking thread before an upload's prepare.
@@ -713,8 +714,6 @@ enum Done {
     Trail(map::Report),
     /// A read of the captures directory ended. Only the read numbered `seq`, the latest, counts.
     Rows { seq: u64, rows: Result<io::Result<Vec<CaptureRow>>, Unwound> },
-    /// An export ended.
-    Exported { capture: String, result: Result<Result<ExportDone, ExportError>, Unwound> },
     /// An upload's job reported.
     Upload(batch::Report),
     /// A share's files are ready, or not.
@@ -752,21 +751,12 @@ struct Shared {
 
 /// The Captures tab's job, as the task holds it.
 enum Job {
-    /// An export or a share under way, or a job ended, as it reads.
+    /// A share under way, or a job ended, as it reads.
     Shown(JobModel),
     /// A delete waiting for its answer, and what it takes.
-    Deleting { ticket: u64, line: TextLine, captures: Vec<PathBuf>, exports: Exports },
+    Deleting { ticket: u64, line: TextLine, captures: Vec<PathBuf> },
     /// An upload: the batch's stage.
     Upload,
-}
-
-/// What a delete would take, before it is asked.
-struct DeletePlan {
-    captures: Vec<PathBuf>,
-    exports: Exports,
-    /// The files it removes: none, and it is refused.
-    files: usize,
-    line: String,
 }
 
 /// The task's state.
@@ -829,9 +819,9 @@ struct Core {
     notice_until: Option<Instant>,
     /// The last notice's number, 0 before the first.
     notices: u64,
-    /// Where an upload's parts are built.
+    /// Where an upload's parts and a share's CSV are built.
     temp: PathBuf,
-    /// The version an export's and an upload's CSV names: the build's, else this crate's.
+    /// The version a share's and an upload's CSV names: the build's, else this crate's.
     version: String,
     /// The upload under way, or how the last ended.
     batch: Batch,
@@ -2805,7 +2795,6 @@ impl Core {
                 self.check_map_shown();
                 self.refresh();
             }
-            CapturesIntent::Export { capture } => self.export(&capture),
             CapturesIntent::Delete { what } => self.delete(what),
             CapturesIntent::ConfirmDelete { ticket } => self.confirm_delete(ticket).await,
             CapturesIntent::CancelDelete => {
@@ -2911,26 +2900,6 @@ impl Core {
                 self.involved = upload::involved(&keys);
                 self.rebuild_cards();
             }
-            Done::Exported { capture, result } => {
-                let job = match result {
-                    Ok(Ok(done)) => {
-                        tracing::info!(capture, files = done.files.len(), "exported");
-                        let files = done.files.iter().map(|file| captures::name_of(file)).collect();
-                        JobModel::Exported { capture, files, line: words::exported(&done) }
-                    }
-                    Ok(Err(error)) => {
-                        tracing::warn!(capture, error = words::chain(&error), "the export failed");
-                        let line = TextLine::new(words::export_failed(&error), Tone::Fault);
-                        JobModel::Failed { line }
-                    }
-                    Err(Unwound) => {
-                        tracing::error!(capture, "the export panicked");
-                        JobModel::Failed { line: TextLine::new(words::EXPORT_STOPPED, Tone::Fault) }
-                    }
-                };
-                self.job = Some(Job::Shown(job));
-                self.refresh();
-            }
             Done::Upload(report) => {
                 let (reported, released) = self.batch.on_report(report);
                 if let Some(job) = released {
@@ -2969,10 +2938,15 @@ impl Core {
         }
     }
 
-    /// Remove the upload directories a killed upload left, before any upload starts.
+    /// Remove the upload directories a killed upload left, before any upload starts, and the old
+    /// shares' CSVs.
     async fn remove_leftovers(&self) {
         let temp = self.temp.clone();
-        match tokio::task::spawn_blocking(move || upload::remove_leftovers(&temp)).await {
+        let swept = tokio::task::spawn_blocking(move || {
+            shares::sweep(&temp, SystemTime::now());
+            upload::remove_leftovers(&temp)
+        });
+        match swept.await {
             Ok(leftovers) => {
                 for (path, error) in &leftovers.failures {
                     tracing::warn!(path = %path.display(), %error, "removing a leftover upload");
@@ -2983,7 +2957,7 @@ impl Core {
                     "leftover uploads"
                 );
             }
-            Err(error) => tracing::error!(%error, "removing leftover uploads"),
+            Err(error) => tracing::error!(%error, "removing leftover uploads and shares"),
         }
     }
 
@@ -3046,7 +3020,6 @@ impl Core {
             return Some(words::UPLOAD_RUNNING);
         }
         match self.job.as_ref()? {
-            Job::Shown(JobModel::Exporting { .. }) => Some(words::EXPORT_RUNNING),
             Job::Shown(JobModel::SharePreparing { .. }) => Some(words::SHARE_PREPARING),
             Job::Deleting { .. } => Some(words::DELETE_WAITING),
             Job::Shown(_) | Job::Upload => None,
@@ -3076,38 +3049,15 @@ impl Core {
         self.ticket
     }
 
-    /// Export the capture `name`, on the blocking pool.
-    fn export(&mut self, name: &str) {
-        let Some(row) = self.row(name) else { return };
-        if let Some(busy) = self.busy() {
-            self.refuse(busy);
-            return;
-        }
-        if let Some(why) = self.allowed(&row).export {
-            self.refuse(&why.text);
-            return;
-        }
-        self.job = Some(Job::Shown(JobModel::Exporting { capture: name.to_owned() }));
-        let saved = self.settings.saved();
-        self.note_keys(&saved.api_keys);
-        let excluded = saved.excluded_ssids;
-        let version = self.version.clone();
-        let (jobs, capture) = (self.jobs.clone(), name.to_owned());
-        tokio::task::spawn_blocking(move || {
-            let result =
-                catch_unwind(AssertUnwindSafe(|| capture::export(&row.path, &excluded, &version)));
-            let _ = jobs.send(Done::Exported { capture, result: result.map_err(|_| Unwound) });
-        });
-    }
-
     /// Ask to delete `what`: resolve it from the rows last read, and show its confirm.
     fn delete(&mut self, what: DeleteWhat) {
+        // The capture named, or `None` for every one.
         let row = match &what {
-            DeleteWhat::Capture(name) | DeleteWhat::ExportsOf(name) => {
+            DeleteWhat::Capture(name) => {
                 let Some(row) = self.row(name) else { return };
                 Some(row)
             }
-            DeleteWhat::AllExports | DeleteWhat::Everything => {
+            DeleteWhat::Everything => {
                 if let Some(why) = self.list_unread() {
                     self.refuse(why);
                     return;
@@ -3119,63 +3069,27 @@ impl Core {
             self.refuse(why);
             return;
         }
-        let plan = match (what, row) {
-            (DeleteWhat::Capture(_), Some(row)) => {
+        let (captures, line) = match row {
+            Some(row) => {
                 if let Some(why) = self.allowed(&row).delete {
                     self.refuse(&why.text);
                     return;
                 }
-                let files = 1 + row.exports.len();
-                let line = words::delete_capture(row.exports.len());
-                DeletePlan {
-                    captures: vec![row.path],
-                    exports: Exports::These(row.exports),
-                    files,
-                    line,
-                }
+                (vec![row.path], words::DELETE_CAPTURE.to_owned())
             }
-            (DeleteWhat::ExportsOf(_), Some(row)) => {
-                if let Some(why) = self.allowed(&row).delete_export {
-                    self.refuse(&why.text);
+            None => {
+                let captures = self.ended_captures();
+                if captures.is_empty() {
+                    self.refuse(words::NOTHING_TO_DELETE);
                     return;
                 }
-                let files = row.exports.len();
-                let line = words::delete_exports_of(files);
-                DeletePlan {
-                    captures: Vec::new(),
-                    exports: Exports::These(row.exports),
-                    files,
-                    line,
-                }
+                let line = words::delete_everything(captures.len(), self.running().is_some());
+                (captures, line)
             }
-            (DeleteWhat::AllExports, _) => {
-                let files = self.rows.iter().map(|row| row.exports.len()).sum();
-                let line = words::delete_all_exports(files);
-                DeletePlan { captures: Vec::new(), exports: Exports::All, files, line }
-            }
-            (DeleteWhat::Everything, _) => {
-                let captures = self.ended_captures();
-                let exports: usize = self.rows.iter().map(|row| row.exports.len()).sum();
-                let line =
-                    words::delete_everything(captures.len(), exports, self.running().is_some());
-                DeletePlan {
-                    files: captures.len() + exports,
-                    captures,
-                    exports: Exports::All,
-                    line,
-                }
-            }
-            // A named delete has its row, found above.
-            (DeleteWhat::Capture(_) | DeleteWhat::ExportsOf(_), None) => return,
         };
-        if plan.files == 0 {
-            self.refuse(words::NOTHING_TO_DELETE);
-            return;
-        }
-        let DeletePlan { captures, exports, line, .. } = plan;
         let ticket = self.next_ticket();
         let line = TextLine::new(line, Tone::Warning);
-        self.job = Some(Job::Deleting { ticket, line, captures, exports });
+        self.job = Some(Job::Deleting { ticket, line, captures });
         self.reread_keys();
     }
 
@@ -3190,10 +3104,11 @@ impl Core {
             tracing::debug!(ticket, "a stale delete ticket");
             return;
         }
-        let Some(Job::Deleting { captures, exports, .. }) = self.job.take() else { return };
+        let Some(Job::Deleting { captures, .. }) = self.job.take() else { return };
         let dir = self.captures.clone();
         let deleted =
-            tokio::task::spawn_blocking(move || capture::delete(&dir, &captures, &exports)).await;
+            tokio::task::spawn_blocking(move || capture::delete(&dir, &captures, &Exports::None))
+                .await;
         let job = match deleted {
             Ok(deleted) => {
                 for (path, error) in &deleted.failures {
@@ -3309,21 +3224,23 @@ impl Core {
         let saved = self.settings.saved();
         self.note_keys(&saved.api_keys);
         let excluded = saved.excluded_ssids;
-        let version = self.version.clone();
+        let (temp, version) = (self.temp.clone(), self.version.clone());
         let (jobs, capture) = (self.jobs.clone(), name.to_owned());
         tokio::task::spawn_blocking(move || {
-            let result = catch_unwind(AssertUnwindSafe(|| shared(&row, what, &excluded, &version)));
+            let result =
+                catch_unwind(AssertUnwindSafe(|| shared(&row, what, &temp, &excluded, &version)));
             let _ = jobs.send(Done::Shared { capture, to, result: result.map_err(|_| Unwound) });
         });
     }
 }
 
 /// The files a share of `row`'s `what` carries. A database's WAL is folded in first, and goes
-/// beside it when it cannot be; with no WAL, the `.db` goes alone. An export is made first when
-/// there is none.
+/// beside it when it cannot be; with no WAL, the `.db` goes alone. A CSV is built under `temp`
+/// every time (`shares`).
 fn shared(
     row: &CaptureRow,
     what: ShareWhat,
+    temp: &Path,
     excluded: &[String],
     version: &str,
 ) -> Result<Shared, TextLine> {
@@ -3344,17 +3261,20 @@ fn shared(
                 }
             }
         },
-        ShareWhat::Export if !row.exports.is_empty() => {
-            Ok(Shared { paths: row.exports.clone(), mime: MIME_EXPORT, unfolded: false })
-        }
-        ShareWhat::Export => match capture::export(&row.path, excluded, version) {
-            Ok(done) => Ok(Shared { paths: done.files, mime: MIME_EXPORT, unfolded: false }),
-            Err(error) => {
-                let chain = words::chain(&error);
-                tracing::warn!(db = %row.path.display(), error = chain, "the share's export failed");
-                Err(TextLine::new(words::export_failed(&error), Tone::Fault))
+        ShareWhat::Export => {
+            match shares::build_csv(&row.path, temp, excluded, version, SystemTime::now()) {
+                Ok(done) => {
+                    let (rows, files) = (done.summary.rows, done.files.len());
+                    tracing::info!(rows, files, "built a share's CSV");
+                    Ok(Shared { paths: done.files, mime: MIME_EXPORT, unfolded: false })
+                }
+                Err(error) => {
+                    let chain = words::chain(&error);
+                    tracing::warn!(db = %row.path.display(), error = chain, "building a share's CSV");
+                    Err(TextLine::new(words::export_failed(&error), Tone::Fault))
+                }
             }
-        },
+        }
     }
 }
 

@@ -52,11 +52,12 @@ describes. `nextTrail` returns null once the app has shut down.
 
 | An app built on `WartuiApp` uses | It leaves to `WartuiApp` |
 |---|---|
-| `Radio` over its `RadioDriver`; `UsbPorts`, where the phone can be a USB host; `Settings.open` over its two stores; `LocationFeed`; `HealthFeed`; `WifiFeed`; `BluetoothFeed`; `CellFeed`; `logTo`; `linkUuids`; `maxFixAccuracyM`; `sourceReportEveryMs` | The link, the captures, their exports and uploads, the updates, and saving the settings, through `SettingsIntent` |
+| `Radio` over its `RadioDriver`; `UsbPorts`, where the phone can be a USB host; `Settings.open` over its two stores; `LocationFeed`; `HealthFeed`; `WifiFeed`; `BluetoothFeed`; `CellFeed`; `logTo`; `linkUuids`; `maxFixAccuracyM`; `sourceReportEveryMs` | The link, the captures, their shares and uploads, the updates, and saving the settings, through `SettingsIntent` |
 
 The binding carries nothing else beside the `testing` feature's seams (§ "Smoke tests").
-`AppConfig.capturesDir` holds every capture, `tempDir` is where an upload's parts are built, and
-`dataDir` holds what the app keeps that is not a capture:
+`AppConfig.capturesDir` holds every capture, `tempDir` is where an upload's parts are built
+and, under `shares/`, the CSVs built for a share, each kept at least a day, and `dataDir` holds what
+the app keeps that is not a capture:
 `territories.db`, the WDGWars territory cache, and under `firmware/` the release images UPDATE
 downloads. On Android `dataDir` is the files directory, since the cache directory may be emptied
 under an open connection. On Android, `WartuiApp.start` throws `AppException.NoTempDir` until the
@@ -423,7 +424,7 @@ builds the package and runs that test when the binding changes, on a PR or on `m
 (`.github/workflows/bindings.yml` lists the paths); any other branch asks for it with
 `gh workflow run bindings.yml --ref <branch>`.
 
-**SQLite's temporary storage.** An export and an upload sort through temporary files. An Android
+**SQLite's temporary storage.** A share's CSV and an upload sort through temporary files. An Android
 app names their directory once, before `WartuiApp.start`:
 
 ```kotlin
@@ -490,8 +491,8 @@ language:
    behind this build. Its territory overlay, with no WDGWars key, asks for one. A typed-in API key
    is kept in an in-memory `SecretStore`, not the `SettingsStore`. UPDATE brings the three nodes up
    to date from a `ReleaseServer`, since a node behind is never assigned. Then it scans Wi-Fi and
-   Bluetooth placed by a pushed fix, stops, exports the capture, and has its upload refused as test
-   data, which contacts nothing.
+   Bluetooth placed by a pushed fix, stops, shares the capture as a CSV, and has its upload refused
+   as test data, which contacts nothing.
 2. **`loopback`.** A `WartuiApp` over a loopback `RadioDriver` to a `WireSim`, connected with no
    device named, which remembers the device through an in-memory `SettingsStore`.
 3. The log sink heard the library.

@@ -19,7 +19,7 @@ const val DEADLINE_MS = 30_000L
 /**
  * The shipped binding on ART, through JNA, with no `testing` feature: the library loads, the app
  * core saves a settings edit through a store written in Kotlin and reads it back, and it runs a
- * capture from intents, exports it, offers no update to a current fleet, and a log sink hears it.
+ * capture from intents, builds its CSV for a share, offers no update to a current fleet, and a log sink hears it.
  */
 class WartuiCoreTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -181,27 +181,29 @@ class WartuiCoreTest {
         }
 
     @Test
-    fun `app exports a capture when temporary directory is named`() =
+    fun `app builds a csv for a share when temporary directory is named`() =
         runBlocking {
-            // An export sorts through SQLite's temporary files, in the directory the app names.
-            val captures = freshCaptures("captures-exported")
+            // Building the CSV sorts through SQLite's temporary files, in the directory the app names.
+            val captures = freshCaptures("captures-shared")
             val app = simulating(captures)
             running(app) {
                 val name = scannedAndStopped(app)
                 until(app, "the capture listed, stopped") { model ->
-                    model.captures.rows.any { it.capture == name && !it.running && it.can.export == null }
+                    model.captures.rows.any { it.capture == name && !it.running && it.can.shareExport == null }
                 }
-                app.send(WartuiIntent.Captures(CapturesIntent.Export(name)))
-                val exported =
-                    until(app, "the export") {
-                        it.captures.job is JobModel.Exported || it.captures.job is JobModel.Failed
+                app.send(WartuiIntent.Captures(CapturesIntent.PrepareShare(name, ShareWhat.EXPORT, ShareTo.SAVE)))
+                val ready =
+                    until(app, "the share") {
+                        it.captures.job is JobModel.ShareReady || it.captures.job is JobModel.Failed
                     }
-                val job = assertInstanceOf<JobModel.Exported>(exported.captures.job)
-                // Gzipped, beside the capture.
-                assertEquals(1, job.files.size, "the export wrote ${job.files}")
-                assertTrue(job.files[0].endsWith(".csv.gz"), "the export wrote ${job.files}")
-                val gz = File(captures, job.files[0])
-                assertTrue(gz.isFile, "no export at $gz")
+                val job = assertInstanceOf<JobModel.ShareReady>(ready.captures.job)
+                assertEquals(ShareTo.SAVE, job.to)
+                // Gzipped, under the temporary directory's shares.
+                assertEquals(1, job.paths.size, "the share holds ${job.paths}")
+                val gz = File(job.paths[0])
+                assertTrue(gz.name.endsWith(".csv.gz"), "the share holds $gz")
+                assertTrue(gz.startsWith(File(context.cacheDir, "shares")), "the share holds $gz")
+                assertTrue(gz.isFile, "no CSV at $gz")
             }
         }
 
@@ -269,7 +271,7 @@ class WartuiCoreTest {
     @Test
     fun `app refuses to start when no temporary directory is set`() =
         runBlocking {
-            // An export and an upload go through temporary files, so the app core refuses to
+            // A share's CSV and an upload go through temporary files, so the app core refuses to
             // start until the app names their directory.
             withoutTempDirs {
                 val captures = freshCaptures("captures-refused")

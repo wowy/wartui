@@ -151,7 +151,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   `position` (the position chain's tiers in their order, and whether the scan waits for a fix, for a
   desktop and a phone alike) and `capture` (what a capture is named, the captures in a
   directory, newest first, as rows of size, start, last upload per site, test data and exports,
-  their deletion with their exports, and one written as a WiGLE CSV) and `disk` (core's
+  their deletion with their exports, and one written as a WiGLE CSV, beside it or into a directory
+  the front end names) and `disk` (core's
   `FreeSpace` over `statvfs`, for the directory a capture goes in) and `zone` (the local time, the
   only reader of the system's time zone: on Android, by the time zone module's rules rather than the
   system image's, and on OpenWrt, by the rule in `/etc/TZ`). It words nothing for the operator, and
@@ -161,8 +162,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   radios, and to an update and back, and the pure step from a stage and an event to a stage and its
   effects), `app` (`App`, the one task that holds
   the link, the watch, the capture or the update, runs the effects and publishes a numbered
-  `AppModel` on each change; the only module that spawns, runs the Captures tab's one export,
-  delete, share or upload at a time, and spawns the map's follower beside its task and an update's
+  `AppModel` on each change; the only module that spawns, runs the Captures tab's one delete,
+  share or upload at a time, and spawns the map's follower beside its task and an update's
   download and task), `update` (UPDATE's work: the release's device and node images downloaded
   into the app's data directory and pruned to the build's tag, and the task that holds the link
   while the device updates, through `wartui_app::update::bridge`, then the nodes, through
@@ -200,7 +201,9 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   (the Device tab's model: finding and connecting a device, one problem named by its cause with a
   remedy, which stands beside the devices the phone lists when a survey's scan wanted location, the
   device, node and receiver cards, and UPDATE's offer, progress and outcome, built purely), `captures` (the Captures tab's cards, what each
-  locks and why, and an upload's model worded from the batch's stage), `scan_budget` (the phone's
+  locks and why, and an upload's model worded from the batch's stage), `shares` (the WiGLE CSVs built
+  for a share, each in a new directory under the temporary directory's `shares/`, and the sweep that
+  removes those over a day old), `scan_budget` (the phone's
   radio held to four scan starts per 30 s, through `pipe::Radio::scan_slot`), `link`
   (a link opened over the phone's radio, the USB ports it offers or the simulator, whether it is
   held to one device, and the wait for the bridge in rounds),
@@ -273,7 +276,7 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   the phone hands it a descriptor, `wartui-usb`'s `FdPorts` drives the device behind it on Linux
   and Android, and the app core opens it as a `pipe::Ports`. `smoke/run.sh` drives the app core
   through the generated Kotlin and Swift: an update of a fleet behind from a release served on the
-  machine, a capture, its export and its upload refused as test data, and a connect over a
+  machine, a capture, its share as a CSV and its upload refused as test data, and a connect over a
   loopback radio (`crates/wartui-ffi/README.md`). `package/build.sh` makes what an app depends on,
   an Android AAR (`:wartui-core`, in the Gradle project at the repository's `android/`) and the
   Swift package in `swift/` over an XCFramework, each with a test that runs on an emulator or a
@@ -384,9 +387,10 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   phone's settings, the way to the device settings page, the map page, the API keys, the excluded SSIDs and the
   licenses: `res/raw/licenses.txt`, kept by hand, then the Rust crates' notices the AAR carries as
   an asset (`crates/wartui-ffi/package/licenses.sh`), in a lazy list),
-  `ui/captures` the Captures tab (each capture's card, its export, share, save, delete and upload,
+  `ui/captures` the Captures tab (each capture's card, its share, save, delete and upload,
   whose yes is the upload sheet's UPLOAD alone); the app's emulator tests run a simulated scan by
-  touch (`AppScanTest`), then list, export and delete its capture (`AppCapturesTest`), never
+  touch (`AppScanTest`), then list its capture, open its share sheet and delete it
+  (`AppCapturesTest`), never
   uploading, load the Map tab's grid style (`MapTabTest`), type in the Settings pages' fields
   (`SettingsFieldsTest`), and swipe, press back and tap outside the kit's bottom sheet, which
   refuses all three while undismissable and takes them after, and opens whole, with no half-open

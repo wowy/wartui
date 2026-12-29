@@ -18,9 +18,9 @@ import org.junit.jupiter.api.extension.RegisterExtension
 import racing.deadbear.wartui.ui.captures.CapturesTags
 
 /**
- * The Captures tab on ART, over a capture of the simulated fleet: listed, exported and deleted,
- * by touch. It stops before any upload: the capture is test data, which no site takes, and
- * nothing here asks for one.
+ * The Captures tab on ART, over a capture of the simulated fleet: listed, its share sheet opened
+ * and canceled, and deleted, by touch. It stops before any upload: the capture is test data, which
+ * no site takes, and nothing here asks for one.
  *
  * `AppScanTest` may have run first in the same process and left its capture, so this test follows
  * its own capture by name rather than waiting for an empty list.
@@ -56,11 +56,6 @@ class AppCapturesTest {
             val row = hasTestTag(CapturesTags.row(capture))
             waitUntil(DEADLINE_MS) { exists(row) }
             onNode(row).performScrollTo().performClick()
-
-            onNodeWithTag(CapturesTags.EXPORT).performScrollTo().performClick()
-            waitUntil(DEADLINE_MS) { exists(row and hasText("+ csv", substring = true)) }
-            waitUntil(DEADLINE_MS) { exists(hasTestTag(CapturesTags.EXPORTED)) }
-            onNodeWithTag(CapturesTags.EXPORTED).performScrollTo().assertIsDisplayed()
 
             // A test click reaches a node off the screen too, so each sheet is checked on it
             // before its button is tapped. CANCEL alone: DATABASE and WIGLE CSV leave the app.

@@ -1,7 +1,7 @@
 // The shipped binding in an iOS simulator, with no `testing` feature: the static library loads,
 // the Rust crates' license notices load, the app core saves a settings edit through a store written
-// in Swift and reads it back, and it runs a capture from intents, exports it, offers no update to a
-// current fleet, and a log sink hears it.
+// in Swift and reads it back, and it runs a capture from intents, shares it as a CSV, offers no
+// update to a current fleet, and a log sink hears it.
 
 import Foundation
 import Synchronization
@@ -165,30 +165,33 @@ func freshDirectory() throws -> URL {
   }
 }
 
-@Test func `app exports a capture when temporary directory is named`() async throws {
+@Test func `app shares a capture as a CSV when temporary directory is named`() async throws {
   let dir = try freshDirectory()
   let app = try simulating(dir)
   try await running(app) {
     let name = try await scannedAndStopped(app)
     _ = try await until(app, "the capture listed, stopped") { model in
       model.captures.rows.contains {
-        $0.capture == name && !$0.running && $0.can.export == nil
+        $0.capture == name && !$0.running && $0.can.shareExport == nil
       }
     }
-    try app.send(intent: .captures(.export(capture: name)))
-    let exported = try await until(app, "the export") {
-      if case .exported? = $0.captures.job { return true }
+    try app.send(intent: .captures(.prepareShare(capture: name, what: .export, to: .save)))
+    let shared = try await until(app, "the CSV") {
+      if case .shareReady? = $0.captures.job { return true }
       if case .failed? = $0.captures.job { return true }
       return false
     }
-    guard case .exported(_, let files, _)? = exported.captures.job else {
-      Issue.record("the export: \(String(describing: exported.captures.job))")
+    guard case .shareReady(_, .save, let paths, _)? = shared.captures.job else {
+      Issue.record("the CSV: \(String(describing: shared.captures.job))")
       return
     }
-    // Gzipped, beside the capture.
-    #expect(files.count == 1 && files[0].hasSuffix(".csv.gz"))
-    let gz = dir.appendingPathComponent("captures").appendingPathComponent(files[0])
-    #expect(FileManager.default.fileExists(atPath: gz.path))
+    #expect(paths.count == 1)
+    // Resolved, since the temporary directory's path can run through a symlink.
+    let csv = URL(fileURLWithPath: try #require(paths.first)).resolvingSymlinksInPath()
+    let shares = dir.appendingPathComponent("shares").resolvingSymlinksInPath()
+    #expect(csv.path.hasSuffix(".csv.gz"))
+    #expect(csv.path.hasPrefix(shares.path + "/"))
+    #expect(try csv.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true)
   }
 }
 

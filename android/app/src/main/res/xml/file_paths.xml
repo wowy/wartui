@@ -1,7 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- What the FileProvider exposes: the captures directory in the app's private storage, alone. -->
+<!--
+    What the FileProvider exposes: the captures directory in the app's private storage, and the CSVs
+    built for a share, under shares/ in its cache. Never the whole cache, which holds an upload's
+    parts and SQLite's temporary files.
+-->
 <paths>
     <files-path
         name="captures"
         path="captures/" />
+    <cache-path
+        name="shares"
+        path="shares/" />
 </paths>

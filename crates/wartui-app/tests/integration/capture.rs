@@ -2,8 +2,8 @@ use std::path::{Path, PathBuf};
 
 use jiff::civil::{DateTime, date};
 use wartui_app::capture::{
-    Exports, Uploads, dated_path, delete, export, export_path, exports, exports_of, list, newest,
-    rows, started,
+    Exports, Uploads, dated_path, delete, export, export_into, export_path, exports, exports_of,
+    list, newest, rows, started,
 };
 use wartui_app::export::ExportError;
 use wartui_app::upload::testing::{EPOCH_MS, dated_capture, sighting};
@@ -374,6 +374,22 @@ fn capture_export_writes_gzipped_csv_beside_capture_when_picked() {
     assert_eq!(done.files, std::slice::from_ref(&file));
     assert!(file.is_file());
     assert_eq!(done.summary.rows, 2);
+}
+
+#[test]
+fn capture_export_leaves_capture_directory_alone_when_given_another() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = dated_capture(tmp.path(), "2026-05-01-18-00-00", two_sightings(), false);
+    let out = tempfile::tempdir().unwrap();
+    let done = export_into(&db, out.path(), &[], "test").unwrap();
+    // The name it has beside the capture, in the directory given.
+    let file = out.path().join("wartui-2026-05-01-18-00-00.csv.gz");
+    assert_eq!(done.files, std::slice::from_ref(&file));
+    assert_eq!(done.summary.rows, 2);
+    assert_eq!(exports(tmp.path()).unwrap(), Vec::<PathBuf>::new());
+    // The same rows as an export beside it.
+    let beside = export(&db, &[], "test").unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), std::fs::read(&beside.files[0]).unwrap());
 }
 
 #[test]

@@ -2,7 +2,7 @@
 
 Wartui, package `racing.deadbear.wartui`, runs a wartui device from an Android phone, over the
 device's Bluetooth link or a USB cable: it finds and pairs the device, runs a capture, draws its
-trail on a map, and exports, shares and uploads the captures. It can also run a capture from the
+trail on a map, and shares, saves and uploads the captures. It can also run a capture from the
 phone's own radios, with no device ([§ "Capturing with no device"](#capturing-with-no-device)). It
 needs Android 13 (API 33, `minSdk` in `gradle/libs.versions.toml`) or later. The [root
 `README.md`](../README.md) introduces the device.
@@ -67,7 +67,7 @@ adb shell run-as racing.deadbear.wartui ls -l files/captures   # the captures ar
 
 | It copies | What it is |
 |---|---|
-| `files/captures` | The captures and their exports |
+| `files/captures` | The captures |
 | `files/wartui.toml` | The settings: the remembered device, the excluded SSIDs and the rest |
 | `files/datastore` | The phone's own preferences: screen, vibration, units and the map's |
 
@@ -215,7 +215,7 @@ hardware. A simulated capture is test data: no site takes it.
 | Device | With no device, the devices found nearby or paired with the phone, FIND DEVICES, the device on the phone's USB port with CONNECT ([§ "Over USB"](#over-usb)), and why the last attempt failed, with its remedy ([§ "Pairing a device"](#pairing-a-device)); an incompatible device's offers UPDATE. While a scan with no device runs, the tab offers none of these and says `this scan has no device: stop it before you connect one`. Once connected, the device's card (link, firmware, uptime, temperature, fan, SD card, bonds, UPDATE with what it brings up to date, and a gear that opens the device settings page), a tile per node slot (tap one for its card and POWER-CYCLE), the GPS receiver and its satellites, the faults and notes, and DISCONNECT. While the link is down, the card says `reconnecting`, its uptime and bonds read `unknown`, and only the line at the top of every tab says why. While an update runs, its progress shows with STOP, and its outcome stays until DISMISS ([§ "Updating the device"](#updating-the-device)). While a USB link is down with the cable in, the device on USB shows here too, with CONNECT. The device settings page takes the tab's place until BACK or the system back gesture, and stays open while a scan starts or stops. At its top it shows the device on USB with CONNECT, and an update's progress with STOP and its outcome with DISMISS, as the tab does; below them the device's rows (`channels`, `scan plan`, `sparse nodes`, `fan`, `wardrive esp`, `sd debug log`, `sd speed`, `update rate`), its SD card and FORMAT SD CARD, behind a confirm, then the pairing box: the bonds the device holds and, over USB, ALLOW A NEW PAIRING, which opens the device's pairing window for 2 minutes; over Bluetooth this phone holds the device's one connection, so the page says to disconnect this phone and power-cycle the device instead; and FORGET ALL PAIRINGS, which forgets every pairing the device keeps, behind a confirm ([§ "Forgetting every pairing"](#forgetting-every-pairing)). A row that takes no tap says why, such as `no device` with the link down. |
 | Scan | START WIFI or START WIFI + BT, with a device or from the phone's own radios ([§ "Capturing with no device"](#capturing-with-no-device)). A START that is dim says why, and with no device connected OPEN DEVICE leads to the Device tab. With `wait for gps` on, the scan waits for a fix, and START WITHOUT A FIX skips the wait. While it runs: the unique AP count, the unique BLE count when it was started with Bluetooth, a smaller line such as `~12 cells` when it was started with `phone cell` on ([§ "Phone cell towers"](#phone-cell-towers)), the channel bars (one for every channel, though only some are numbered, more on a wider screen), the nodes, or `no device: this phone's radios only`, a line per receiver on the phone that records, such as `phone Wi-Fi 1,204` or why it records nothing (`phone Bluetooth not allowed`), and the first fault or note, except why the link is down, which the line at the top of the tab says. With only the device's nodes scanning, no receiver line shows. STOP asks first, then the summary: the unique counts, the unique APs per band, how long it ran, the Wi-Fi and BLE sightings, the unique cells and the cell sightings, a line per receiver on the phone, such as `phone Wi-Fi 1,204 sightings`, the file, and the rows written and dropped. A capture started with START WIFI shows no BLE figure, and one started with `phone cell` off no cell figure. The summary's UPLOAD opens the Captures tab with that capture's upload sheet, and nothing is sent until the sheet's own UPLOAD ([§ "Captures"](#captures)); locked, it is dim and says why under it, such as `test data`. The summary stays until DONE. With under 1 GB of storage free, a note says `storage 812 MB free: the capture stops at 256 MB`. Under 256 MB the scan stops itself and shows the summary, which says why, with any device still connected, and START starts nothing and says `not enough space`. The tab says when the scan stops with the screen, and offers GRANT LOCATION, ALLOW PRECISE LOCATION or TURN ON LOCATION when the phone's location is lost. |
 | Map | A live map that follows the phone: the running capture's trail, each stretch colored by how many Wi-Fi networks it heard, the phone's position, and the unique AP count. With no scan running it shows the phone's position alone. Dragging the map stops it following; RE-CENTER puts it back on the phone. A saved capture opens from the Captures tab's MAP and shows until LIVE VIEW, a tap on Map from another tab, or a scan's start. A capture that stops while the map is up stays on it. LAYERS opens a sheet with the WDGWars territories switch and the line that says what is in the way, with API KEYS when no WDGWars key is set. With the switch on, each held cell is filled and outlined in its gang's color under the trail, unheld cells are outlined by a gray grid, and a line over the map says when to zoom in or that part of the view has no data ([§ "WDGWars territories"](#wdgwars-territories)). |
-| Captures | Every capture, newest first: its size, `+ csv` once exported, each site's last upload, and a `running`, `test data` or `unreadable` mark. A row opens to MAP, UPLOAD, EXPORT, SHARE, SAVE TO, DELETE and DELETE EXPORT. The running capture's UPLOAD and DELETE are locked, and its database cannot be shared or saved, until it ends. Over the list, UPLOAD ALL NEW, which sends every capture not yet uploaded but the running one, and DELETE…. |
+| Captures | Every capture, newest first: its size, each site's last upload, and a `running`, `test data` or `unreadable` mark. A row opens to MAP, UPLOAD, SHARE, SAVE TO and DELETE. The running capture's UPLOAD and DELETE are locked, and its database cannot be shared or saved, until it ends. Over the list, UPLOAD ALL NEW, which sends every capture not yet uploaded but the running one, and DELETE ALL, which asks first, then deletes every capture but the running one. |
 | Settings | The phone's rows (`wait for gps`, `remember device`, `keep screen on`, `vibrate on link drop`, `phone Wi-Fi` ([§ "Phone Wi-Fi"](#phone-wi-fi)), `phone Bluetooth` ([§ "Phone Bluetooth"](#phone-bluetooth)), `phone cell` where the phone has a cellular radio ([§ "Phone cell towers"](#phone-cell-towers)), `units`) and pages (`map`, `api keys`, `excluded ssids`), and SHOW SKIPPED MESSAGES AGAIN, which brings back each message answered NO THANKS ([§ "Permissions"](#permissions)); `device settings`, which opens the Device tab's device settings page while a device is connected, and with none is dim and says `connect a device to change its settings`; About, with the version and OPEN-SOURCE LICENSES: the hand-kept list (`res/raw/licenses.txt`: the fonts, the Android and Kotlin libraries and the map data), then the notices of the Rust crates the library links, which the AAR carries as an asset. The `map` page holds the streets' choices, the streets' `save for offline` while streets are on (its distance and what a download there takes, what it does to the areas saved, REFRESH, its progress with CANCEL while it runs, how the last one ended, the areas the phone holds and a row for each with REMOVE, [§ "The map's basemap"](#the-maps-basemap)), and the WDGWars territories box: the switch, `refresh after`, the data's age, a running fetch's line and CANCEL, and the line when something is in the way, which leads to `api keys` when no WDGWars key is set. With the switch on and a key set, the box holds `save for offline` too: its distance, REFRESH, its progress with CANCEL while it runs, how the last one ended, and what the phone holds ([§ "WDGWars territories"](#wdgwars-territories)). |
 
 A node deaf on a channel reads `deaf on 48` on its tile. A scan recalibrates it once, and the
@@ -259,7 +259,7 @@ reads `scan cell` or `scan cell + bt`.
 
 The phone's location places every row, so START asks for precise location, and START WIFI + BT for
 Bluetooth next, as they do with a device ([§ "Permissions"](#permissions)). The file is an ordinary
-capture: it exports, shares and uploads as any other does.
+capture, shared, saved and uploaded as any other is.
 
 - **A device never joins a running capture.** The Device tab connects nothing until you stop it. A
   device plugged in meanwhile connects once you tap DONE on the summary, if Android already lets
@@ -560,7 +560,7 @@ While a capture runs, the Scan tab's line for the receiver says what it does:
 With `phone cell` on, in the Settings tab's phone box, each capture adds the cell towers the phone
 hears: 2G, 3G, 4G and 5G. The device's nodes hear none. The switch is on until you turn it off, and
 takes effect the next time you start a capture, with START WIFI or START WIFI + BT. The towers go
-with the capture's other rows, in its export and its uploads. A phone or tablet with no cellular
+with the capture's other rows, in its WiGLE CSV and its uploads. A phone or tablet with no cellular
 radio has no such switch, and its captures have no cell figures.
 
 It needs precise location granted and location on, and no permission of its own. Android refreshes
@@ -589,8 +589,7 @@ While a capture runs, the Scan tab's line for the receiver says what it does:
 ## Captures
 
 Each capture is a SQLite file named for the second it started, `wartui-2026-12-06-21-14-07.db`,
-in `files/captures`, the app's private storage. Its WiGLE export, gzipped CSV, sits beside it
-(`wartui-2026-12-06-21-14-07.csv.gz`). The app allows no backup (`allowBackup="false"`), so
+in `files/captures`, the app's private storage. The app allows no backup (`allowBackup="false"`), so
 captures and API keys leave the phone only as the operator sends them:
 
 | Button | Where the capture goes |
@@ -598,6 +597,11 @@ captures and API keys leave the phone only as the operator sends them:
 | SHARE | Android's share sheet: the database or the WiGLE CSV |
 | SAVE TO | Android's file picker: the database or the WiGLE CSV, to a folder the operator picks |
 | UPLOAD, UPLOAD ALL NEW, and UPLOAD on the Scan tab's summary | WDGWars and WiGLE, with the keys in Settings' `api keys`. The upload sheet shows what goes; nothing is sent until its UPLOAD. Under each site's name it then counts what has been sent, `sending 9.2 / 18.4 MB`, and says `waiting for confirmation` until the site answers. A capture is uploaded after it ends, once to each site; one cut off by a crash or a dead battery can be uploaded too. Test data is never uploaded. |
+
+SHARE and SAVE TO build the WiGLE CSV, gzipped (`wartui-2026-12-06-21-14-07.csv.gz`), each time you
+pick it. It holds the capture as it is then, without the SSIDs excluded then. It is a temporary file
+in the app's cache, under `cache/shares`. Once it is over a day old, Wartui removes it at its next
+start or the next CSV it builds.
 
 ## The map's basemap
 
@@ -712,7 +716,7 @@ artifact `wartui-app-previews`.
 | Command, in `android/` | What it runs |
 |---|---|
 | `./gradlew :app:testDebugUnitTest` | The app's JVM tests: the ViewModels, the permission, USB, service, map, phone Wi-Fi, phone Bluetooth and phone cell rules, and the GATT driver against a scripted phone |
-| `./gradlew :app:connectedDebugAndroidTest` | On a running emulator: a simulated scan by touch and its summary (`AppScanTest`), its capture listed, exported and deleted (`AppCapturesTest`), the Map tab's grid style and its return to the live map from a saved capture (`MapTabTest`), the Settings pages' fields (`SettingsFieldsTest`), the device settings page and the Settings tab's way to it (`DeviceSettingsPageTest`), its `phone cell` switch with a cellular radio and without (`SettingsTabTest`), a streets keep's download through MapLibre against a tile host on the emulator itself, which no request leaves (`StreetsKeepTest`), the kit's bottom sheet refusing a swipe, back and a tap outside it while undismissable and taking them after, and opening whole (`WartuiSheetTest`), the location message's bold word (`LocationWhyTest`), the Keystore's key store (`KeystoreSecretStoreTest`), and a Wi-Fi scan on the emulator's virtual radio, its broadcasts and results (`AndroidWifiScannerTest`), and the start of a filtered Bluetooth scan, on an emulator that has Bluetooth (`AndroidBluetoothScannerTest`), and a request for cells to the emulator's virtual modem (`AndroidCellScannerTest`). Nothing uploads. |
+| `./gradlew :app:connectedDebugAndroidTest` | On a running emulator: a simulated scan by touch and its summary (`AppScanTest`), its capture listed, its share sheet, and its deletion (`AppCapturesTest`), the files a share may read (`FileProviderTest`), the Map tab's grid style and its return to the live map from a saved capture (`MapTabTest`), the Settings pages' fields (`SettingsFieldsTest`), the device settings page and the Settings tab's way to it (`DeviceSettingsPageTest`), its `phone cell` switch with a cellular radio and without (`SettingsTabTest`), a streets keep's download through MapLibre against a tile host on the emulator itself, which no request leaves (`StreetsKeepTest`), the kit's bottom sheet refusing a swipe, back and a tap outside it while undismissable and taking them after, and opening whole (`WartuiSheetTest`), the location message's bold word (`LocationWhyTest`), the Keystore's key store (`KeystoreSecretStoreTest`), and a Wi-Fi scan on the emulator's virtual radio, its broadcasts and results (`AndroidWifiScannerTest`), and the start of a filtered Bluetooth scan, on an emulator that has Bluetooth (`AndroidBluetoothScannerTest`), and a request for cells to the emulator's virtual modem (`AndroidCellScannerTest`). Nothing uploads. |
 | `./gradlew :wartui-core:connectedAndroidTest` | On a running emulator: the shipped binding on ART |
 | `./gradlew ktlintCheck` | The Kotlin's format; `ktlintFormat` fixes it |
 

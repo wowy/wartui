@@ -25,7 +25,9 @@
 //! [`wigle_csv`] under the front end's own name (`OutName::Chosen`): gzip, beside the capture,
 //! split past 35 MB of CSV. An export already there is refused rather than replaced, and the files
 //! take their names only once every one is whole. It keeps the whole capture, folded into the
-//! default recapture window, less the operator's excluded SSIDs.
+//! default recapture window, less the operator's excluded SSIDs. [`export_into`] writes the same
+//! files into a directory the caller names, for a front end that hands them on and keeps none:
+//! only an export beside its capture is one [`exports`] lists and [`delete`] takes.
 //!
 //! **A delete ([`delete`]) takes a capture's `-wal` and `-shm` only once its `.db` is gone**, so a
 //! `.db` that could not be removed keeps the rows its WAL holds. An export is a capture's only when
@@ -304,7 +306,8 @@ fn remove(path: PathBuf, failures: &mut Vec<(PathBuf, io::Error)>) -> bool {
 /// What an export wrote.
 #[derive(Debug, Clone)]
 pub struct ExportDone {
-    /// The gzipped CSV files, beside the capture, in order.
+    /// The gzipped CSV files, in order: beside the capture, or in the directory
+    /// [`export_into`] was given.
     pub files: Vec<PathBuf>,
     /// What they hold.
     pub summary: ExportSummary,
@@ -320,14 +323,42 @@ pub fn export(
     excluded_ssids: &[String],
     version: &str,
 ) -> Result<ExportDone, ExportError> {
-    let out = export_path(db);
+    export_to(db, &export_path(db), excluded_ssids, version)
+}
+
+/// [`export`], into `dir` rather than beside the capture, under the same file name.
+///
+/// # Errors
+/// [`ExportError::Exists`] when `dir` holds an export of this capture, else the step that failed.
+pub fn export_into(
+    db: &Path,
+    dir: &Path,
+    excluded_ssids: &[String],
+    version: &str,
+) -> Result<ExportDone, ExportError> {
+    let beside = export_path(db);
+    let name = beside.file_name().ok_or_else(|| {
+        let unnamed =
+            io::Error::new(io::ErrorKind::InvalidInput, "the capture's path names no file");
+        ExportError::Create(unnamed)
+    })?;
+    export_to(db, &dir.join(name), excluded_ssids, version)
+}
+
+/// Write the capture at `db` to `out`, the one filter for [`export`] and [`export_into`].
+fn export_to(
+    db: &Path,
+    out: &Path,
+    excluded_ssids: &[String],
+    version: &str,
+) -> Result<ExportDone, ExportError> {
     let filter = ExportFilter {
         recapture_secs: Some(DEFAULT_RECAPTURE_SECS),
         after: None,
         through: None,
         excluded_ssids: excluded_ssid_bytes(excluded_ssids).collect(),
     };
-    let exported = wigle_csv(db, &out, OutName::Chosen, &filter, version)?;
+    let exported = wigle_csv(db, out, OutName::Chosen, &filter, version)?;
     Ok(ExportDone { files: exported.files, summary: exported.summary })
 }
 

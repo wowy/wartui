@@ -1,26 +1,30 @@
-//! The Captures tab driven through its intents and read through its models: the list, an export,
-//! a delete, a share and an upload. Every upload goes to a local listener, and the site a test
+//! The Captures tab driven through its intents and read through its models: the list, a delete,
+//! a share and an upload. Every upload goes to a local listener, and the site a test
 //! does not use is `NOWHERE`.
 
+use std::io::Read as _;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
+use flate2::read::GzDecoder;
 use tokio::time::timeout;
-use wartui_app::capture;
 use wartui_app::settings::ApiKeys;
 use wartui_app::upload::Endpoints;
-use wartui_app::upload::testing::{dated_capture, serve_once, serve_sequence_held};
+use wartui_app::upload::testing::{
+    EPOCH_MS, dated_capture, serve_once, serve_sequence_held, sighting,
+};
+use wartui_core::record::Record;
 
 use wartui_mobile::{
     App, AppModel, CapturesIntent, DeleteWhat, DeviceIntent, Intent, JobModel, ScanIntent, Seams,
-    ShareTo, ShareWhat, Stage, TextLine, Tone, UploadWhich, wording,
+    SettingsIntent, ShareTo, ShareWhat, Stage, TextLine, Tone, UploadWhich, wording,
 };
 
 use crate::common::{
-    NOWHERE, WAIT, WIGLE_QUEUED, deps, deps_with, fleet, left_open, sightings_in, two_rows, until,
-    wal_of,
+    Kept, NOWHERE, WAIT, WIGLE_QUEUED, deps, deps_kept, deps_with, fleet, left_open, sightings_in,
+    two_rows, until, wal_of,
 };
 
 /// The capture each test lists, and its name.
@@ -90,27 +94,48 @@ fn absolute(path: &Path) -> String {
     std::path::absolute(path).expect("an absolute path").to_string_lossy().into_owned()
 }
 
-#[tokio::test]
-async fn app_exports_capture_when_asked() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let captures = captures_dir(dir.path());
-    let _ = dated_capture(&captures, STAMP, two_rows(), false);
-    let app = App::start(deps(dir.path(), None));
-    let listed = loaded(&app, 1).await;
-    assert_eq!(listed.captures.rows[0].can.export, None);
+/// The names in `dir`, sorted.
+fn names_in(dir: &Path) -> Vec<String> {
+    let entries = std::fs::read_dir(dir).expect("reading the directory");
+    let mut names: Vec<_> = entries
+        .map(|entry| entry.expect("an entry").file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort_unstable();
+    names
+}
 
-    send(&app, CapturesIntent::Export { capture: NAME.to_owned() });
-    let exported = job(&app, |job| matches!(job, JobModel::Exported { .. })).await;
+/// The intent to share `capture` as a CSV.
+fn csv_of(capture: &str) -> CapturesIntent {
+    let (what, to) = (ShareWhat::Export, ShareTo::Share);
+    CapturesIntent::PrepareShare { capture: capture.to_owned(), what, to }
+}
 
-    let JobModel::Exported { capture, files, line } = exported else { unreachable!() };
-    assert_eq!(capture, NAME);
-    assert_eq!(files, ["wartui-2026-05-01-18-00-00.csv.gz"]);
-    assert_eq!(line, TextLine::new("2 sightings  2 deduped in 1 file", Tone::Ok));
-    assert!(captures.join(&files[0]).is_file());
-    let model = until(&app, |model| model.captures.rows[0].exports == files).await.value;
-    let locked = model.captures.rows[0].can.export.clone().map(|line| line.text);
-    assert_eq!(locked.as_deref(), Some("already exported"));
-    app.shutdown().await;
+/// Share `capture` as a CSV, with no other share's sheet up: its one file.
+async fn share_csv(app: &App, capture: &str) -> PathBuf {
+    send(app, csv_of(capture));
+    let shared = job(app, |job| matches!(job, JobModel::ShareReady { .. })).await;
+    let JobModel::ShareReady { to, paths, mime, .. } = shared else { unreachable!() };
+    assert_eq!(to, ShareTo::Share);
+    assert_eq!(mime, "application/gzip");
+    let [path] = paths.as_slice() else { panic!("not one file: {paths:?}") };
+    PathBuf::from(path)
+}
+
+/// The CSV in the gzipped file at `path`.
+fn csv_in(path: &Path) -> String {
+    let mut csv = String::new();
+    let file = std::fs::File::open(path).expect("opening the CSV");
+    GzDecoder::new(file).read_to_string(&mut csv).expect("reading the CSV");
+    csv
+}
+
+/// One positioned sighting of `ssid`, by the `n`th access point.
+fn network(n: u8, ssid: &str) -> Record {
+    let mut record = sighting([2, 0, 0, 0, 0, n], EPOCH_MS, Some(37.0));
+    if let Record::Observation(seen) = &mut record {
+        seen.ssid = ssid.as_bytes().to_vec();
+    }
+    record
 }
 
 #[tokio::test]
@@ -124,12 +149,12 @@ async fn app_ignores_intent_when_capture_name_is_unknown() {
     // A name no row has, and one that would reach outside the directory if it were joined.
     for unknown in ["wartui-2020-01-01-00-00-00.db", "../captures/wartui-2026-05-01-18-00-00.db"] {
         let name = || unknown.to_owned();
-        send(&app, CapturesIntent::Export { capture: name() });
         send(&app, CapturesIntent::Delete { what: DeleteWhat::Capture(name()) });
-        send(&app, CapturesIntent::Delete { what: DeleteWhat::ExportsOf(name()) });
         send(&app, CapturesIntent::PrepareUpload { which: UploadWhich::One(name()) });
-        let (what, to) = (ShareWhat::Database, ShareTo::Share);
-        send(&app, CapturesIntent::PrepareShare { capture: name(), what, to });
+        for what in [ShareWhat::Database, ShareWhat::Export] {
+            let to = ShareTo::Share;
+            send(&app, CapturesIntent::PrepareShare { capture: name(), what, to });
+        }
     }
     // Intents are taken in order, so the confirm comes after every one above.
     send(&app, CapturesIntent::Delete { what: DeleteWhat::Capture(NAME.to_owned()) });
@@ -140,8 +165,7 @@ async fn app_ignores_intent_when_capture_name_is_unknown() {
 
     assert_eq!(model.notice, None);
     assert!(captures.join(NAME).is_file());
-    assert!(capture::exports(&captures).expect("listing the exports").is_empty());
-    // No upload was prepared, so its parts directory was never made.
+    // Neither an upload nor a CSV was built, and the start's sweeps make no directory.
     assert!(!dir.path().join("temp").exists());
     app.shutdown().await;
 }
@@ -156,7 +180,6 @@ async fn app_refuses_intents_on_every_capture_when_captures_could_not_be_read() 
 
     let intents = [
         CapturesIntent::PrepareUpload { which: UploadWhich::AllNew },
-        CapturesIntent::Delete { what: DeleteWhat::AllExports },
         CapturesIntent::Delete { what: DeleteWhat::Everything },
     ];
     for intent in intents {
@@ -220,7 +243,7 @@ async fn app_sends_nothing_when_upload_ticket_is_stale() {
 
     send(&app, CapturesIntent::ConfirmUpload { ticket: ticket + 1 });
     // Taken after the confirm above, and refused while the upload asks.
-    send(&app, CapturesIntent::Export { capture: NAME.to_owned() });
+    send(&app, csv_of(NAME));
     let model = told(&app, "an upload is running").await;
 
     let Some(JobModel::UploadConfirm { ticket: shown, .. }) = model.captures.job else {
@@ -245,7 +268,7 @@ async fn app_keeps_upload_sheet_when_dismissed_while_sending() {
 
     send(&app, CapturesIntent::DismissJob);
     // Taken after the dismiss, and refused while the upload runs.
-    send(&app, CapturesIntent::Export { capture: NAME.to_owned() });
+    send(&app, csv_of(NAME));
     let model = told(&app, "an upload is running").await;
     assert!(
         matches!(model.captures.job, Some(JobModel::Uploading { .. })),
@@ -368,15 +391,14 @@ async fn app_refuses_delete_when_a_canceled_prepare_still_lives() {
 }
 
 #[tokio::test]
-async fn app_ignores_export_when_an_upload_holds_the_slot() {
+async fn app_refuses_share_when_an_upload_holds_the_slot() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let captures = captures_dir(dir.path());
-    let _ = dated_capture(&captures, STAMP, two_rows(), false);
+    let _ = dated_capture(&captures_dir(dir.path()), STAMP, two_rows(), false);
     let app = App::start(deps_with(dir.path(), wigle_only(), endpoints(NOWHERE)));
     loaded(&app, 1).await;
     let ticket = confirm(&app, UploadWhich::One(NAME.to_owned())).await;
 
-    send(&app, CapturesIntent::Export { capture: NAME.to_owned() });
+    send(&app, csv_of(NAME));
     let model = told(&app, "an upload is running").await;
 
     assert!(
@@ -384,7 +406,7 @@ async fn app_ignores_export_when_an_upload_holds_the_slot() {
         "{:?}",
         model.captures.job
     );
-    assert!(capture::exports(&captures).expect("listing the exports").is_empty());
+    assert!(!dir.path().join("temp/shares").exists());
     send(&app, CapturesIntent::CancelUpload);
     app.shutdown().await;
 }
@@ -430,40 +452,11 @@ async fn app_deletes_nothing_when_delete_ticket_is_stale() {
 
     send(&app, CapturesIntent::ConfirmDelete { ticket: ticket + 1 });
     // Taken after the confirm above, and refused while the delete asks.
-    send(&app, CapturesIntent::Export { capture: NAME.to_owned() });
+    send(&app, csv_of(NAME));
     let model = told(&app, "a delete is waiting for its answer").await;
 
     assert_eq!(model.captures.job, Some(JobModel::DeleteConfirm { ticket, line }));
     assert!(db.is_file());
-    app.shutdown().await;
-}
-
-#[tokio::test]
-async fn app_deletes_only_exports_when_asked_for_all_exports() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let db = dated_capture(&captures_dir(dir.path()), STAMP, two_rows(), false);
-    let exported = capture::export(&db, &[], "0.0.0").expect("exporting");
-    let app = App::start(deps(dir.path(), None));
-    let listed = loaded(&app, 1).await;
-    assert_eq!(listed.captures.rows[0].exports.len(), 1);
-
-    send(&app, CapturesIntent::Delete { what: DeleteWhat::AllExports });
-    let JobModel::DeleteConfirm { ticket, line } =
-        job(&app, |job| matches!(job, JobModel::DeleteConfirm { .. })).await
-    else {
-        unreachable!()
-    };
-    assert_eq!(line.text, "delete all 1 export?");
-    send(&app, CapturesIntent::ConfirmDelete { ticket });
-    let deleted = job(&app, |job| matches!(job, JobModel::Deleted { .. })).await;
-
-    assert_eq!(deleted, JobModel::Deleted { line: TextLine::new("deleted 1 export", Tone::Ok) });
-    assert!(db.is_file());
-    assert!(exported.files.iter().all(|file| !file.exists()));
-    until(&app, |model| {
-        model.captures.rows.len() == 1 && model.captures.rows[0].exports.is_empty()
-    })
-    .await;
     app.shutdown().await;
 }
 
@@ -584,10 +577,7 @@ async fn app_replaces_an_ended_job_when_another_starts() {
     send(&app, CapturesIntent::PrepareUpload { which: UploadWhich::One(NAME.to_owned()) });
     job(&app, |job| matches!(job, JobModel::UploadRefused { .. })).await;
 
-    send(&app, CapturesIntent::Export { capture: NAME.to_owned() });
-    let exported = job(&app, |job| matches!(job, JobModel::Exported { .. })).await;
-
-    assert!(matches!(exported, JobModel::Exported { ref capture, .. } if capture == NAME));
+    share_csv(&app, NAME).await;
     send(&app, CapturesIntent::DismissJob);
     until(&app, |model| model.captures.job.is_none()).await;
     app.shutdown().await;
@@ -663,23 +653,121 @@ async fn app_checkpoints_capture_when_share_is_prepared() {
 }
 
 #[tokio::test]
-async fn app_exports_first_when_sharing_an_export_that_does_not_exist() {
+async fn app_leaves_captures_directory_alone_when_csv_is_shared() {
     let dir = tempfile::tempdir().expect("temp dir");
     let captures = captures_dir(dir.path());
     let _ = dated_capture(&captures, STAMP, two_rows(), false);
     let app = App::start(deps(dir.path(), None));
     loaded(&app, 1).await;
+    // Once listed: SQLite's read of a capture leaves its `-wal` and `-shm`.
+    let before = names_in(&captures);
 
-    let (what, to) = (ShareWhat::Export, ShareTo::Share);
-    send(&app, CapturesIntent::PrepareShare { capture: NAME.to_owned(), what, to });
-    let shared = job(&app, |job| matches!(job, JobModel::ShareReady { .. })).await;
+    let csv = share_csv(&app, NAME).await;
 
-    let JobModel::ShareReady { paths, mime, .. } = shared else { unreachable!() };
-    let export = captures.join("wartui-2026-05-01-18-00-00.csv.gz");
-    assert_eq!(paths, [absolute(&export)]);
-    assert_eq!(mime, "application/gzip");
-    assert!(export.is_file());
-    until(&app, |model| !model.captures.rows[0].exports.is_empty()).await;
+    // In a directory of its own under `shares/`, and so under its plain name.
+    assert_eq!(csv.file_name().expect("a name"), "wartui-2026-05-01-18-00-00.csv.gz");
+    let shares = std::path::absolute(dir.path().join("temp/shares")).expect("an absolute path");
+    assert_eq!(csv.parent().and_then(Path::parent), Some(shares.as_path()));
+    assert!(csv_in(&csv).contains("02:00:00:00:00:01"));
+    app.shutdown().await;
+    assert_eq!(names_in(&captures), before);
+}
+
+#[tokio::test]
+async fn app_builds_csv_again_when_an_ssid_is_excluded_between_shares() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let rows = vec![network(1, "Cafe"), network(2, "HomeNet")];
+    let _ = dated_capture(&captures_dir(dir.path()), STAMP, rows, false);
+    let app = App::start(deps_kept(dir.path(), &Kept::holding(""), &Kept::holding("")));
+    loaded(&app, 1).await;
+    let first = share_csv(&app, NAME).await;
+    let held = csv_in(&first);
+    assert!(held.contains("Cafe") && held.contains("HomeNet"), "{held}");
+    send(&app, CapturesIntent::DismissJob);
+    until(&app, |model| model.captures.job.is_none()).await;
+
+    let exclude = SettingsIntent::AddExcluded("HomeNet".to_owned());
+    app.send(Intent::Settings(exclude)).expect("the app takes it");
+    until(&app, |model| model.settings.excluded.len() == 1).await;
+    let second = share_csv(&app, NAME).await;
+
+    assert_ne!(first, second);
+    let held = csv_in(&second);
+    assert!(held.contains("Cafe") && !held.contains("HomeNet"), "{held}");
+    // The app the first went to may not have read it yet.
+    assert!(csv_in(&first).contains("HomeNet"));
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_shares_csv_when_capture_is_running() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let app = App::start_with_simulator(deps(dir.path(), None), |nodes| Ok(fleet(nodes)));
+    let model = scanning(&app, 0).await;
+    let running = &model.captures.rows[0];
+    assert_eq!(running.can.share_export, None);
+
+    let csv = share_csv(&app, &running.capture).await;
+
+    assert!(csv_in(&csv).starts_with("WigleWifi-"));
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn app_leaves_no_share_directory_when_the_build_fails() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let db = dated_capture(&captures_dir(dir.path()), STAMP, two_rows(), false);
+    let app = App::start(deps(dir.path(), None));
+    loaded(&app, 1).await;
+    // Damaged since the list was read, so the card still offers the share.
+    std::fs::write(&db, b"not a database").expect("damaging the capture");
+
+    send(&app, csv_of(NAME));
+    let failed = job(&app, |job| matches!(job, JobModel::Failed { .. })).await;
+
+    let line = TextLine::new(wording::captures::CAPTURE_UNOPENED, Tone::Fault);
+    assert_eq!(failed, JobModel::Failed { line });
+    assert_eq!(names_in(&dir.path().join("temp/shares")), Vec::<String>::new());
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn app_says_csv_not_created_when_temp_cannot_be_made() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let _ = dated_capture(&captures_dir(dir.path()), STAMP, two_rows(), false);
+    // A file where the temporary directory goes, so making the share's fails in the OS's words.
+    std::fs::write(dir.path().join("temp"), b"not a directory").expect("writing the file");
+    let app = App::start(deps(dir.path(), None));
+    loaded(&app, 1).await;
+
+    send(&app, csv_of(NAME));
+    let failed = job(&app, |job| matches!(job, JobModel::Failed { .. })).await;
+
+    let line = TextLine::new(wording::captures::EXPORT_FILE_UNCREATED, Tone::Fault);
+    assert_eq!(failed, JobModel::Failed { line });
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn app_removes_only_old_shares_when_started() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let shares = dir.path().join("temp/shares");
+    let share = |name: &str, hours: u64| {
+        let share = shares.join(name);
+        std::fs::create_dir_all(&share).expect("creating a share");
+        std::fs::write(share.join("wartui.csv.gz"), b"csv").expect("writing its CSV");
+        let stamp = SystemTime::now() - Duration::from_secs(hours * 60 * 60);
+        let opened = std::fs::File::open(&share).expect("opening the share");
+        opened.set_modified(stamp).expect("stamping the share");
+        share
+    };
+    let (old, recent) = (share("1-0", 25), share("1-1", 23));
+
+    let app = App::start(deps(dir.path(), None));
+    until(&app, |model| model.captures.loaded).await;
+
+    assert!(!old.exists());
+    assert!(recent.join("wartui.csv.gz").is_file());
     app.shutdown().await;
 }
 

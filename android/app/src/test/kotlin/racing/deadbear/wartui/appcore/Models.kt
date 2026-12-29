@@ -92,13 +92,12 @@ fun capturesModel(
     job: JobModel? = null,
 ): CapturesModel = CapturesModel(loaded = loaded, rows = rows, error = error, job = job)
 
-/** A capture with every action open, never uploaded nor exported. */
+/** A capture with every action open, never uploaded. */
 fun captureCard(
     capture: String,
     started: String = "2026-12-06 09:14",
     running: Boolean = false,
     testData: Boolean = false,
-    exports: List<String> = emptyList(),
     can: Allowed = allowed(),
 ): CaptureCard =
     CaptureCard(
@@ -110,7 +109,6 @@ fun captureCard(
         unreadable = false,
         wdgwars = TextLine("never", Tone.HINT),
         wigle = TextLine("never", Tone.HINT),
-        exports = exports,
         can = can,
     )
 
@@ -118,12 +116,10 @@ fun captureCard(
 fun allowed(
     map: TextLine? = null,
     upload: TextLine? = null,
-    export: TextLine? = null,
     shareDatabase: TextLine? = null,
     shareExport: TextLine? = null,
     delete: TextLine? = null,
-    deleteExport: TextLine? = null,
-): Allowed = Allowed(map, upload, export, shareDatabase, shareExport, delete, deleteExport)
+): Allowed = Allowed(map, upload, shareDatabase, shareExport, delete)
 
 /** The Settings tab's model with nothing staged, which a test changes where its case needs. */
 fun settingsModel(
