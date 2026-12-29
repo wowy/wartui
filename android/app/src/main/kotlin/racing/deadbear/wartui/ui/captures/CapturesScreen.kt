@@ -560,6 +560,18 @@ internal val SampleList =
         sheet = null,
     )
 
+/** The list after a save: [SentCard]'s row says so. */
+private val SavedList =
+    SampleList.copy(
+        rows =
+            rows(
+                RunningCard,
+                SentCard,
+                TestCard,
+                job = SentCard.capture to RowJob.Told(Handed.Saved(1)),
+            ),
+    )
+
 internal val NoCapturesActions =
     CapturesActions(
         onToggle = {},
@@ -593,17 +605,14 @@ internal fun CapturesPreview(state: CapturesUiState) {
 @Preview(widthDp = 360, heightDp = 1000)
 @Composable
 private fun CapturesListPreview() {
-    CapturesPreview(
-        SampleList.copy(
-            rows =
-                rows(
-                    RunningCard,
-                    SentCard,
-                    TestCard,
-                    job = SentCard.capture to RowJob.Told(Handed.Saved(1)),
-                ),
-        ),
-    )
+    CapturesPreview(SavedList)
+}
+
+/** At 320 dp, the narrowest phone the app supports. */
+@Preview(widthDp = 320, heightDp = 1000)
+@Composable
+private fun CapturesListNarrowPreview() {
+    CapturesPreview(SavedList)
 }
 
 @Preview(widthDp = 360, heightDp = 1000)
