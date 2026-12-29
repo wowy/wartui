@@ -9,7 +9,7 @@ import PackageDescription
 let package = Package(
     name: "WartuiCore",
     // Keep it equal to `ios_minimum` in `../package/build.sh`, which builds the libraries for it.
-    platforms: [.iOS(.v26)],
+    platforms: [.iOS(.v27)],
     products: [
         .library(name: "WartuiCore", targets: ["WartuiCore"])
     ],
