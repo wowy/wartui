@@ -4,8 +4,9 @@
 //! advertisement, where a node reports only what its ring lets through. The host applies the
 //! node's rule (`wartui_proto::dedup` `//!`), so every source's rows mean the same thing:
 //! [`HOST_DEDUP_ADDRESSES`] addresses, an entry that expires [`HOST_DEDUP_REFRESH`] after its
-//! address was last recorded, a sighting the node's margin stronger than any recorded kept at once,
-//! and the oldest-inserted entry evicted.
+//! address was last recorded, a sighting its kind's margin stronger than any recorded kept at once,
+//! and the oldest-inserted entry evicted. Wi-Fi and Bluetooth take the node's margins, and a cell,
+//! which no node hears, has its own ([`HOST_DEDUP_GAIN_CELL_DB`]).
 //!
 //! The host also keeps two sightings the node's rule would suppress (`docs/sources.md` §
 //! "Deduplication"): a placed one when none recorded in the window was, since the export writes a
@@ -15,7 +16,8 @@
 //! **This is a table of its own, not the node's `MacRing`.** The ring holds an address, a time and
 //! a signal per entry, and none of the placement or names the host's two extra rules read. It is
 //! also compiled into every node image, so widening it would move what a node builds from. The
-//! node's margins are read from `wartui_proto::dedup`, so the two rules cannot drift apart there.
+//! Wi-Fi and Bluetooth margins are read from `wartui_proto::dedup`, so the two rules cannot drift
+//! apart there.
 //!
 //! **A key is an address or a cell's whole identity** ([`Key`]). A cell has no address, and one
 //! cell ID can be used by another network, area or technology.
@@ -26,7 +28,6 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use wartui_proto::dedup::DEDUP_RSSI_GAIN_WIFI_DB;
 use wartui_proto::mac::Mac;
 
 use crate::cell::CellId;
@@ -39,9 +40,14 @@ pub const HOST_DEDUP_ADDRESSES: usize = 1024;
 pub const HOST_DEDUP_REFRESH: Duration = Duration::from_secs(60);
 
 /// How much stronger a cell's sighting is than any recorded in its window to be recorded at once,
-/// in dB. No node hears a cell, so the node's rule has none for one, and this is Wi-Fi's. A drive
-/// kept it (`docs/sources.md` § "Deduplication").
-pub const HOST_DEDUP_GAIN_CELL_DB: i8 = DEDUP_RSSI_GAIN_WIFI_DB;
+/// in dB. No node hears a cell, so the node's rule has none for one.
+///
+/// A signal is stored in whole dBm, so 1 dB records every sighting stronger than the window's best,
+/// and a cell whose sightings are all placed is exported from where it was heard strongest. A
+/// margin of M dB can export it from a sighting up to M - 1 dB weaker, and 0 dB adds only repeats at
+/// the same strength. On a bench of two parked phones 1 dB cost about one extra row a minute. No
+/// drive measured it (`docs/sources.md` § "Deduplication").
+pub const HOST_DEDUP_GAIN_CELL_DB: i8 = 1;
 
 /// How many names an entry keeps. One a full entry lacks is no reason to record: an advertiser
 /// cycling names would otherwise be recorded at every advertisement.

@@ -1215,7 +1215,7 @@ fn engine_records_no_cell_sooner_when_only_its_operator_is_new() {
 }
 
 #[test]
-fn engine_records_cell_again_when_markedly_stronger() {
+fn engine_records_cell_again_when_one_db_stronger() {
     let clock = Clock::new();
     let mut engine = running(&clock);
     let mut at = |secs, dbm| {
@@ -1223,9 +1223,12 @@ fn engine_records_cell_again_when_markedly_stronger() {
         take_cell(&mut engine, &clock, secs, sighting).len()
     };
     assert_eq!(at(1, -95), 1);
-    assert_eq!(at(2, -91), 0, "4 dB is short of the margin");
-    assert_eq!(at(3, -90), 1, "5 dB is the margin");
-    assert_eq!(at(4, -90), 0);
+    assert_eq!(at(2, -95), 0, "equal strength is a repeat");
+    assert_eq!(at(3, -96), 0, "weaker");
+    assert_eq!(at(4, -94), 1, "1 dB is the margin");
+    assert_eq!(at(5, -94), 0, "the baseline rose with the row");
+    assert_eq!(at(6, -95), 0, "back to an earlier strength");
+    assert_eq!(at(7, -93), 1, "1 dB above the new baseline");
 }
 
 #[test]

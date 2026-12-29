@@ -45,10 +45,10 @@ changing the rule.
   matched. → `docs/sources.md` § "Through the engine";
   AGENTS.md § "Invariants that are easy to break" for the log's half of the rule
 - **Host deduplication is the node's rule, per source**: 1,024 addresses, or cells by their whole
-  identity, an entry that expires 60 s after its address or cell was last recorded, a markedly
-  stronger sighting recorded at once, and the oldest-inserted entry evicted. It also records a
-  placed sighting when none in the window was, and one carrying a name or identifier none had, which
-  the export relies on. Two sources never deduplicate each other. → `docs/sources.md` §
+  identity, an entry that expires 60 s after its address or cell was last recorded, a sighting
+  stronger by its kind's margin recorded at once, and the oldest-inserted entry evicted. It also
+  records a placed sighting when none in the window was, and one carrying a name or identifier none
+  had, which the export relies on. Two sources never deduplicate each other. → `docs/sources.md` §
   "Deduplication", `crates/wartui-proto/src/dedup.rs` `//!`
 - **A host source writes no `slot` and no `raw_body`.** `slot` names a node, and `raw_body` is a
   node record that wartui's decoder can read again. → `docs/sources.md` § "In the store"
