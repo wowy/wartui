@@ -353,7 +353,11 @@ These are not routes:
 - **Something other than the app changes the device's firmware, or takes its carrier away, while
   the app holds it.** The phone's Scan model holds node marks beside 0 slots only after a held
   device restarts into firmware the app cannot read, or loses its carrier.
-- **A failure that has never been seen and has no ordinary cause.** A `wartui.toml` save fails.
+
+**A rare failure that is minor beside its cause gets one general path, and no more.** A
+`wartui.toml` save fails when something like a full host disk is already failing the host in far
+worse ways than a setting that did not save. The general failed-save case covers it. It gets no
+handling for each cause, and no docs built around it.
 
 These are ordinary, and are handled: a cable unplugged and plugged back in, a link that drops, a
 device or a node that restarts or loses power, an update a front end runs and the restart that
