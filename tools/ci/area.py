@@ -45,6 +45,7 @@ AREAS: list[tuple[str, str | tuple[str, ...] | None]] = [
     ("android/app/*", "android-app"),
     ("tools/android/previews.sh", "android-app"),
     ("ios/*", "ios-app"),
+    ("tools/ios/*", "ios-app"),
     ("crates/wartui-ffi/*", "mobile-apps"),
     ("crates/wartui-bindgen/*", "mobile-apps"),
     ("crates/wartui-mobile/*", "mobile-apps"),

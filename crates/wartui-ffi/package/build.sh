@@ -9,8 +9,9 @@
 # `target/phone/android/wartui-core.aar`. iOS: `libwartui_ffi.a` for the device and the
 # simulator, made into `swift/WartuiCoreFFI.xcframework`, then
 # `swift/Sources/WartuiCore/WartuiCore.swift` and the notices, in
-# `swift/Sources/WartuiCore/Resources/`. Everything else it makes stays under `target/phone/`.
-# Git ignores all of it.
+# `swift/Sources/WartuiCore/Resources/`, and `ios/Config/Build.xcconfig`, the version and commit
+# the iOS app says it is (`tools/ios/build-info.sh`). Everything else it makes stays under
+# `target/phone/`. Git ignores all of it.
 set -euo pipefail
 
 which=${1:-all}
@@ -189,6 +190,8 @@ ios() {
   cp "$bindings/WartuiCore.swift" "$swift_package/Sources/WartuiCore/"
   # The package's resource, which `RustLicenses` reads.
   cp "$notices" "$swift_package/Sources/WartuiCore/Resources/rust-crates.txt"
+  # The version and commit the app says it is, which Xcode reads before it builds.
+  "$root/tools/ios/build-info.sh"
   echo "OK ios: $xcframework"
 }
 

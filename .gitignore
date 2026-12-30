@@ -72,6 +72,7 @@ wartui-*.csv.gz
 /crates/wartui-ffi/swift/Sources/WartuiCore/WartuiCore.swift
 /crates/wartui-ffi/swift/Sources/WartuiCore/Resources/
 /crates/wartui-ffi/swift/WartuiCoreFFI.xcframework/
+/ios/Config/Build.xcconfig
 
 # What Xcode keeps for one developer: its window and scheme state, and the signing settings
 # `ios/Config/Signing.xcconfig` includes, which name that developer's team.

@@ -62,6 +62,11 @@ crates/wartui-ffi/package/build.sh ios
 (cd crates/wartui-ffi/swift && xcodebuild test -scheme WartuiCore \
   -destination 'platform=iOS Simulator,name=NAME')
 
+# When the app changed: build it and run its unit tests and its UI test, on the same kind of
+# simulator. `build.sh ios` above comes first when the XCFramework is not built.
+(cd ios && xcodebuild test -project Wartui.xcodeproj -scheme Wartui \
+  -destination 'platform=iOS Simulator,name=NAME')
+
 crates/wartui-ffi/smoke/run.sh swift                  # when the smoke program changed
 ```
 

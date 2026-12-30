@@ -11,7 +11,7 @@ from prune_rust_caches import LIMIT, REF, delete, stale
 
 SMOKE = "v0-rust-smoke-Darwin-arm64-a72e6595-"
 ANDROID = "v0-rust-android-binding-Linux-x64-15d7adf4-"
-IOS = "-package-ios-Darwin-arm64-a72e6595-"
+IOS = "-Darwin-arm64-a72e6595-"
 
 
 def cache(key, day, size=400_000_000, ref=REF):
@@ -36,11 +36,12 @@ class Stale(unittest.TestCase):
         self.assertEqual(doomed([cache(old, 1), cache(SMOKE + "aa", 2)]), [old])
 
     def test_ios_copy_under_another_build_script_is_older(self):
-        old, new = "v0-rust-" + "a" * 64 + IOS + "aa", "v0-rust-" + "b" * 64 + IOS + "aa"
+        old = "v0-rust-ios-binding-" + "a" * 64 + IOS + "aa"
+        new = "v0-rust-ios-binding-" + "b" * 64 + IOS + "aa"
         self.assertEqual(doomed([cache(old, 1), cache(new, 2)]), [old])
 
     def test_each_cache_keeps_its_own_newest(self):
-        ios = "v0-rust-" + "a" * 64 + IOS + "aa"
+        ios = "v0-rust-ios-binding-" + "a" * 64 + IOS + "aa"
         caches = [cache(SMOKE + "aa", 1), cache(ANDROID + "aa", 2), cache(ios, 3)]
         self.assertEqual(stale(caches), [])
 
@@ -51,6 +52,7 @@ class Stale(unittest.TestCase):
             for key in (
                 f"gradle-transforms-v2-{day}",
                 f"android-binding-Linux-27.3.13750724-{day}",
+                f"ios-binding-macOS-27.3-17E100-{day}",
                 f"v0-rust-other-Linux-x64-15d7adf4-{day}",
             )
         ]
