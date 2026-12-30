@@ -18,10 +18,7 @@ struct ActionButtonStyle: PrimitiveButtonStyle {
       .tint(tint)
       // The system's own label is white, which neither tint is dark enough for.
       .foregroundStyle(.ground)
-      .themeFont(.button)
-      .controlSize(.extraLarge)
-      .buttonBorderShape(.capsule)
-      .buttonSizing(.flexible)
+      .actionSize()
   }
 
   private var tint: Color {
@@ -38,11 +35,37 @@ extension PrimitiveButtonStyle where Self == ActionButtonStyle {
   }
 }
 
+/// A screen's lesser button, such as OPEN SCAN: the system's plain glass, as wide and tall as START.
+///
+/// It composes the system's style as `ActionButtonStyle` does.
+struct SecondaryActionButtonStyle: PrimitiveButtonStyle {
+  func makeBody(configuration: Configuration) -> some View {
+    Button(configuration)
+      .buttonStyle(.glass)
+      .actionSize()
+  }
+}
+
+extension PrimitiveButtonStyle where Self == SecondaryActionButtonStyle {
+  static var secondaryAction: SecondaryActionButtonStyle { SecondaryActionButtonStyle() }
+}
+
+extension View {
+  /// The type and the shape the two styles share: a full-width capsule.
+  fileprivate func actionSize() -> some View {
+    themeFont(.button)
+      .controlSize(.extraLarge)
+      .buttonBorderShape(.capsule)
+      .buttonSizing(.flexible)
+  }
+}
+
 #Preview {
   VStack(spacing: 12) {
     Button("START") {}.buttonStyle(.action(.start))
     Button("STOP") {}.buttonStyle(.action(.stop))
     Button("STOP") {}.buttonStyle(.action(.stop)).disabled(true)
+    Button("OPEN SCAN") {}.buttonStyle(.secondaryAction)
   }
   .padding()
   .screenGround()

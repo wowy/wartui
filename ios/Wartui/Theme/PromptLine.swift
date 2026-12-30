@@ -5,15 +5,18 @@ import SwiftUI
 /// VoiceOver reads it as one heading, the headline alone.
 struct PromptLine: View {
   let headline: Text
+  let color: Color
 
-  init(_ headline: Text) {
+  /// `color` is the headline's. The prompt mark and the cursor keep theirs.
+  init(_ headline: Text, color: Color = .text) {
     self.headline = headline
+    self.color = color
   }
 
   var body: some View {
     HStack(alignment: .firstTextBaseline, spacing: 2) {
       Text("\(Text(verbatim: "> ").foregroundStyle(.wifi))\(headline)")
-        .foregroundStyle(.text)
+        .foregroundStyle(color)
       Cursor()
     }
     .themeFont(.title)
@@ -52,6 +55,9 @@ private struct Cursor: View {
 }
 
 #Preview {
-  PromptLine(Text(verbatim: "scan wifi + bt"))
-    .screenGround()
+  VStack(alignment: .leading) {
+    PromptLine(Text(verbatim: "scan wifi + bt"))
+    PromptLine(Text(verbatim: "no device"), color: .textSecondary)
+  }
+  .screenGround()
 }

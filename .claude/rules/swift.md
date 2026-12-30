@@ -23,7 +23,7 @@ crates/wartui-ffi/smoke/run.sh swift                       # the smoke program, 
 
 tools/ios/build-info.sh                                    # the version and commit the app says it is
 (cd ios && xcodebuild test -project Wartui.xcodeproj -scheme Wartui \
-  -destination 'platform=iOS Simulator,name=NAME')         # the app, its unit tests and its UI test
+  -destination 'platform=iOS Simulator,name=NAME')         # the app, its unit tests and its UI tests
 tools/ios/previews.sh OUT_DIR                              # each fixture screen as a PNG, at three widths
 xcodebuild -downloadComponent MetalToolchain               # once per Xcode: the app's shader needs it
 
@@ -140,9 +140,17 @@ the project.
   colors and type as tokens. A view takes both from the theme, never from a literal or a system
   semantic color.
 - `ios/Wartui/Theme/` is where the tokens and the styles live. Only `TonedText.swift` there imports
-  `WartuiCore`, so a widget's target can take the rest of the folder. A debug build started with
-  `-WartuiFixture NAME` opens that fixture screen (`ios/Wartui/Gallery/Fixture.swift`), and with no
-  argument an index of them.
+  `WartuiCore`, so a widget's target can take the rest of the folder.
+- **Two folders name the binding's objects**, `TonedText.swift` aside: `ios/Wartui/Core/`, which
+  holds the `AppCore` seam, its launch and the `AppStore` the views read, and `ios/Wartui/Stores/`,
+  the settings file and the Keychain. A view takes the binding's model values from the store and
+  sends its intents through it.
+- `ios/Wartui/Shell/` holds the tabs and the screen shown when the settings do not open.
+- **A fixture is a screen a debug build opens at launch**, by `-WartuiFixture NAME`
+  (`ios/Wartui/Gallery/Fixture.swift`): the theme's gallery (`gallery-*`), each tab (`shell-*`) and
+  `settings-refused`. It draws canned models from a `FakeAppCore` and opens no store. With no
+  argument the app itself opens. A UI test names a fixture, so it never reads the simulator's
+  stored settings.
 - The app is dark only. It sets the dark color scheme at its root (`preferredColorScheme`), and a
   token has one value.
 - Type is the system's monospaced design, SF Mono, in text styles that follow Dynamic Type
@@ -240,6 +248,7 @@ reaching Sketch, which side is the record, synthetic mock data and who writes. T
 - Use `arguments:` when one behavior is checked over a table of inputs. Use separate tests when
   the behavior differs.
 - Use `confirmation` for a callback that must arrive.
+- A UI test's suite goes inside `AppUITests`, which is serialized: every one launches the one app.
 - Write a fake by hand, behind a protocol this project owns, at a boundary. Add no mocking
   library: Swift cannot make a conforming type at run time, so each one generates code and brings
   a dependency.

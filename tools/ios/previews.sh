@@ -23,6 +23,12 @@ fixtures=(
   gallery-styles
   gallery-chart-2d
   gallery-chart-3d
+  shell-device
+  shell-scan
+  shell-map
+  shell-captures
+  shell-settings
+  settings-refused
 )
 
 # Each device's short name, and its type under `com.apple.CoreSimulator.SimDeviceType`.
