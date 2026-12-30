@@ -19,9 +19,9 @@ and no label starts or skips them: `.github/workflows/bindings.yml` (the binding
 Swift package and its simulator test, the Android AAR and its emulator test) runs when the binding's
 code or its build inputs change, `.github/workflows/android-app.yml` (the app's build, unit
 tests and emulator test) when the app, the Gradle project or the binding's code does, and
-`.github/workflows/ios-app.yml` (the app's build, unit tests and UI test in a simulator) when the
-app, its scripts or the binding's code does. On `main` all three also run for any crate the library
-compiles. `.github/workflows/kotlin-format.yml` runs ktlint's check when the Kotlin or the Gradle
+`.github/workflows/ios-app.yml` (the app's build, and off a pull request its unit tests and UI test
+in a simulator) when the app, its scripts or the binding's code does. On `main` all three also run
+for any crate the library compiles. `.github/workflows/kotlin-format.yml` runs ktlint's check when the Kotlin or the Gradle
 project changes, the binding's smoke test included, and `.github/workflows/swift-format.yml` runs
 `swift format lint --strict` when any Swift file changes. Each workflow's header lists its paths,
 and `gh workflow run <file> --ref <branch>` runs one by hand. Each app's job takes the generated
@@ -58,6 +58,11 @@ license notices, about 30 MB a copy, and no step prunes it. It does not hold
 `ios/Config/Build.xcconfig`, which names the commit: the job runs `tools/ios/build-info.sh` itself
 and fails when the app it built names another commit. Both iOS jobs create their simulator early
 and boot it only after their builds (`.github/actions/ios-simulator`).
+
+On a pull request the iOS app's job builds the app and both test targets and runs no test. The
+simulator's boot and the two suites take eight minutes or more, and a pull request's job is held to
+six minutes (#969). `main` runs the tests, and `gh workflow run ios-app.yml --ref <branch>` runs
+them for a branch.
 
 The `xcode-27` image selects Xcode 27.1, under which a UI test target cannot import Swift Testing.
 The iOS app's job, `package-ios` and the Swift format job set `DEVELOPER_DIR` to Xcode 27.3. Keep the

@@ -1,15 +1,19 @@
 name: iOS app
 
-# The iPhone and iPad app in `ios/`: its build, its unit tests and its UI test, each in an iOS
+# The iPhone and iPad app in `ios/`: its build, and its unit tests and its UI test in an iOS
 # simulator. The binding it compiles against is tested in `bindings.yml`. No app is uploaded: a
 # build for a simulator is unsigned and installs nowhere else.
+#
+# A pull request builds the app and both test targets and runs no test. Booting a simulator and
+# running the two suites in it takes eight minutes or more, and a pull request's job is held to six
+# minutes (#969). `main` runs the tests, and so does a run asked for by hand.
 #
 # Path-filtered, as the firmware workflows are. A pull request runs it when the app changes, or
 # its scripts, the brand assets it packages, or the binding's code it compiles against (the Swift
 # package and what generates it; the binding's smoke test does not count). `main` also runs it
 # when any crate the library compiles changes, so a core change that breaks the app shows at the
-# merge. Markdown does not count. No label starts or skips it. A branch without such a change asks
-# for it with `gh workflow run ios-app.yml --ref <branch>`.
+# merge. Markdown does not count. No label starts or skips it. A branch asks for a run, tests
+# included, with `gh workflow run ios-app.yml --ref <branch>`.
 
 on:
   push:
@@ -68,7 +72,7 @@ jobs:
   # No cache of Xcode's build directory: it differs on every run, so `main` would save a full copy
   # each time, and the app's only package is local, so nothing is fetched (`.claude/rules/ci.md`).
   app:
-    name: iOS app, its unit tests and its UI test in a simulator
+    name: iOS app's build, and its tests in a simulator off a pull request
     runs-on: xcode-27
     # Xcode 27.3, not the image's default: under 27.1 a UI test target cannot import Swift Testing,
     # which the app's UI tests are written in (`.claude/rules/swift.md` § "Tests"). `bindings.yml`'s
@@ -85,7 +89,7 @@ jobs:
           ls -d /Applications/Xcode*.app
           xcodebuild -version
 
-      # Created here and booted only for the tests (below).
+      # Created here, since the build names it, and booted only for the tests (below).
       - uses: ./.github/actions/ios-simulator
 
       # From the cache `main` saved when no crate it builds from has changed since, so an
@@ -118,9 +122,13 @@ jobs:
             exit 1
           fi
 
+      # Not on a pull request, which stops at the build (this file's header). Every step below
+      # follows from this one or from the unit tests' step, so these two conditions skip them all.
+      #
       # After the build, for the reasons `.github/actions/ios-simulator` gives. A step of its own,
       # so a boot that fails skips the tests and their reports.
       - name: Boot the simulator
+        if: ${{ github.event_name != 'pull_request' }}
         run: |
           echo "[$(date -u +%H:%M:%S)] booting"
           xcrun simctl bootstatus "$SIMULATOR" -b
@@ -128,6 +136,7 @@ jobs:
 
       - name: Run the app's unit tests
         id: unit-tests
+        if: ${{ github.event_name != 'pull_request' }}
         working-directory: ios
         run: |
           xcodebuild test-without-building -project Wartui.xcodeproj -scheme Wartui \
