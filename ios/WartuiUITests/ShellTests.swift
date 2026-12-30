@@ -7,26 +7,23 @@ extension AppUITests {
   struct ShellTests {
     private let fixture = FixtureApp()
 
-    private func tab(_ name: String) -> XCUIElement {
-      fixture.app.tabBars.buttons[name].firstMatch
-    }
-
     @Test func `shell shows five tabs and opens each`() {
       fixture.launch("shell-device")
       defer { fixture.app.terminate() }
 
-      #expect(tab("Device").waitForExistence(timeout: fixture.patience))
-      #expect(tab("Device").isSelected)
+      #expect(fixture.tab("Device").waitForExistence(timeout: fixture.patience))
+      #expect(fixture.tab("Device").isSelected)
       #expect(fixture.app.tabBars.buttons.count == 5)
       // Each tab beside words only its screen shows.
       for (name, words) in [
-        ("Scan", "pos none"), ("Map", "No position yet"), ("Captures", "no captures yet"),
+        ("Scan", "connect a device first"), ("Map", "No position yet"),
+        ("Captures", "no captures yet"),
         ("Settings", "about"),
       ] {
-        tab(name).tap()
+        fixture.tab(name).tap()
         #expect(
           fixture.app.staticTexts[words].waitForExistence(timeout: fixture.patience), "\(name)")
-        #expect(tab(name).isSelected, "\(name)")
+        #expect(fixture.tab(name).isSelected, "\(name)")
       }
     }
 
@@ -36,8 +33,8 @@ extension AppUITests {
 
       #expect(fixture.app.buttons["OPEN SCAN"].waitForExistence(timeout: fixture.patience))
       fixture.app.buttons["OPEN SCAN"].tap()
-      #expect(fixture.app.staticTexts["pos none"].waitForExistence(timeout: fixture.patience))
-      #expect(tab("Scan").isSelected)
+      #expect(fixture.app.buttons["START WIFI"].waitForExistence(timeout: fixture.patience))
+      #expect(fixture.tab("Scan").isSelected)
     }
 
     @Test func `refused settings show their title and ask before a reset`() {

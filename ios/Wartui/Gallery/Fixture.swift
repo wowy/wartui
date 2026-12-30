@@ -16,6 +16,13 @@
     case shellMap = "shell-map"
     case shellCaptures = "shell-captures"
     case shellSettings = "shell-settings"
+    case deviceSimulated = "device-simulated"
+    case scanIdle = "scan-idle"
+    case scanWaiting = "scan-waiting"
+    case scanRunning = "scan-running"
+    case scanRunningWifi = "scan-running-wifi"
+    case scanStopping = "scan-stopping"
+    case scanSummary = "scan-summary"
     case settingsRefused = "settings-refused"
 
     var id: Self { self }

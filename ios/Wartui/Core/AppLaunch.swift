@@ -37,6 +37,32 @@ nonisolated struct BindingLaunch: AppLaunch {
       log: log)
   }
 
+  /// The launch this process was asked for: over the app's own files, unless a debug build's
+  /// `-WartuiStore` argument asks for a scratch store.
+  static func requested(log: any AppLog) -> BindingLaunch {
+    #if DEBUG
+      // Any value will do, so a misspelled one never opens the operator's own files.
+      if UserDefaults.standard.string(forKey: "WartuiStore") != nil { return scratch(log: log) }
+    #endif
+    return live(log: log)
+  }
+
+  #if DEBUG
+    /// Files and keys of this launch's own, so a test over the real core neither reads nor changes
+    /// what the simulator holds.
+    static func scratch(log: any AppLog) -> BindingLaunch {
+      let name = UUID().uuidString
+      let directory = URL.temporaryDirectory.appending(path: "scratch-\(name)")
+      return BindingLaunch(
+        directory: directory.appending(path: "kept"),
+        cacheDirectory: directory.appending(path: "caches"),
+        secrets: KeychainSecretStore(
+          service: "racing.deadbear.wartui.api-keys.scratch-\(name)", log: log),
+        build: .current,
+        log: log)
+    }
+  #endif
+
   private var settingsFile: URL { directory.appending(path: Self.settingsName) }
 
   /// What the core is started with.

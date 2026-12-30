@@ -1,21 +1,6 @@
 import SwiftUI
 import WartuiCore
 
-/// Where rows are placed, and that only the phone's radios scan when no device is connected.
-struct ScanTab: View {
-  let scan: ScanModel
-
-  var body: some View {
-    ScrollView {
-      VStack(alignment: .leading, spacing: 4) {
-        TonedText(scan.position)
-        if let noDevice = scan.noDevice { TonedText(noDevice) }
-      }
-      .frame(maxWidth: .infinity, alignment: .leading)
-    }
-  }
-}
-
 struct MapTab: View {
   var body: some View {
     ContentUnavailableView {

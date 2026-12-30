@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// A glance value: a count large enough to read from a car's seat, in its radio's color, over its
-/// caption.
+/// A glance value: a unique count large enough to read from a car's seat, in its radio's color,
+/// over its caption.
 ///
 /// The number is text under the CRT's effects, so VoiceOver reads it, as the caption's value, and
 /// Dynamic Type sizes it.
@@ -26,11 +26,11 @@ struct BigCount: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
-      Text(value, format: .number)
+      Text(verbatim: UniqueCount.text(value))
         .monospacedDigit()
         .contentTransition(.numericText())
         .lineLimit(1)
-        // Six digits shrink a little on a 375 pt phone, and seven more. A smaller count is
+        // Five digits shrink a little on a 375 pt phone, and six more. A smaller count is
         // readable, and one cut short is wrong.
         .themeFont(token, minimumScale: 0.6)
         .foregroundStyle(radio.color)
@@ -42,15 +42,15 @@ struct BigCount: View {
     }
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(caption)
-    .accessibilityValue(Text(value, format: .number))
+    .accessibilityValue(Text(verbatim: UniqueCount.spoken(value)))
   }
 }
 
 #Preview {
   VStack(alignment: .leading, spacing: 20) {
-    BigCount(value: 1204, caption: Text("unique aps"), radio: .wifi)
+    BigCount(value: 1204, caption: Text("unique APs"), radio: .wifi)
     BigCount(
-      value: 318, caption: Text("unique ble"), radio: .bluetooth, token: .glanceSecond)
+      value: 318, caption: Text("unique BLE"), radio: .bluetooth, token: .glanceSecond)
   }
   .screenGround()
 }

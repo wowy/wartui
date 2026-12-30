@@ -5,7 +5,8 @@ import XCUIAutomation
 @Suite(.serialized)
 enum AppUITests {}
 
-/// The app under test, opened on a fixture so no test reads the simulator's stored settings.
+/// The app under test, opened on a fixture or over a scratch store, so no test reads the
+/// simulator's stored settings.
 @MainActor
 struct FixtureApp {
   let app = XCUIApplication()
@@ -17,6 +18,16 @@ struct FixtureApp {
   func launch(_ fixture: String) {
     app.launchArguments = ["-WartuiFixture", fixture]
     app.launch()
+  }
+
+  /// Opens the app itself, over the real core, with files and keys of this launch's own.
+  func launchOverScratchStore() {
+    app.launchArguments = ["-WartuiStore", "scratch"]
+    app.launch()
+  }
+
+  func tab(_ name: String) -> XCUIElement {
+    app.tabBars.buttons[name].firstMatch
   }
 
   func element(_ identifier: String) -> XCUIElement {

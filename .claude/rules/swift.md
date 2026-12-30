@@ -145,12 +145,19 @@ the project.
   holds the `AppCore` seam, its launch and the `AppStore` the views read, and `ios/Wartui/Stores/`,
   the settings file and the Keychain. A view takes the binding's model values from the store and
   sends its intents through it.
-- `ios/Wartui/Shell/` holds the tabs and the screen shown when the settings do not open.
+- `ios/Wartui/Shell/` holds the tabs, the frame of a screen with buttons (`ActionScreen`) and the
+  screen shown when the settings do not open. `ios/Wartui/Device/` and `ios/Wartui/Scan/` hold those
+  two tabs' screens. A tab with a screen of its own gets a folder.
 - **A fixture is a screen a debug build opens at launch**, by `-WartuiFixture NAME`
-  (`ios/Wartui/Gallery/Fixture.swift`): the theme's gallery (`gallery-*`), each tab (`shell-*`) and
+  (`ios/Wartui/Gallery/Fixture.swift`): the theme's gallery (`gallery-*`), each tab with no device
+  (`shell-*`), the Device tab with one (`device-*`), each stage of a capture (`scan-*`) and
   `settings-refused`. It draws canned models from a `FakeAppCore` and opens no store. With no
-  argument the app itself opens. A UI test names a fixture, so it never reads the simulator's
-  stored settings.
+  argument the app itself opens. A UI test names a fixture, or a scratch store, so it never reads
+  the simulator's stored settings.
+- **`-WartuiStore scratch` opens the app itself over files of that launch's own**, in the temporary
+  directory, with a Keychain service to match (`BindingLaunch.scratch`,
+  `ios/Wartui/Core/AppLaunch.swift`). It is for a UI test over the real core, and only a debug
+  build reads it.
 - The app is dark only. It sets the dark color scheme at its root (`preferredColorScheme`), and a
   token has one value.
 - Type is the system's monospaced design, SF Mono, in text styles that follow Dynamic Type
