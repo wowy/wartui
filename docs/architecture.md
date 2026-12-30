@@ -491,9 +491,12 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   intents through, and the system log. The core gets no radio, location, health or USB. `Stores/`
   holds the two stores the binding asks for: the settings in `wartui.toml` under Application
   Support, and the API keys in a Keychain item that stays on the device. The captures go under
-  Application Support too, which the phone's backups hold, since a capture cannot be made again. A
-  share's and an upload's temporary files go in the system's temporary directory, which no backup
-  holds. `Shell/` holds the five tabs, Device, Scan, Map, Captures and Settings, and the screen
+  Application Support too, which the phone's backups hold, since a capture cannot be made again. Two
+  more places are left out of the backups. The territory cache and the downloaded firmware images go
+  under Library/Caches, since both can be downloaded again. The system purges that directory:
+  Apple's File System Programming Guide says it does so when disk space is very low, and never while
+  an app is running. A share's and an upload's temporary files go in the system's temporary
+  directory. `Shell/` holds the five tabs, Device, Scan, Map, Captures and Settings, and the screen
   shown in their place when the settings do not open. `Theme/` holds the look: the color, type and
   spacing tokens, the styles that put them on SwiftUI's own elements (the ground, glass cards,
   chips, the prompt line, the counts, the buttons) and the scanline shader. Only its
