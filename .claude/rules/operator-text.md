@@ -11,7 +11,6 @@ paths:
   - "crates/wartui/src/upload/text.rs"
   - "crates/wartui/tests/integration/operator_text.rs"
   - "android/app/src/main/res/values/strings.xml"
-  - "android/app/src/main/kotlin/racing/deadbear/wartui/ui/settings/RefusalLine.kt"
 ---
 
 # Operator text
@@ -78,5 +77,4 @@ an operator reads: "the device", the ports' labels, no chip names.
 ## Kotlin
 
 Text the operator reads is a string resource (`.claude/rules/android.md`). No resource takes an
-exception's message as an argument: a screen picks its line by the error's kind, as
-`RefusalLine.kt` does for the settings-refused screen.
+exception's message as an argument: a screen picks its line by the error's kind.

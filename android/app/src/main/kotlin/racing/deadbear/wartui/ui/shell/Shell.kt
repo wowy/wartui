@@ -53,6 +53,7 @@ import racing.deadbear.wartui.ui.scan.ScanScreen
 import racing.deadbear.wartui.ui.scan.ScanUiState
 import racing.deadbear.wartui.ui.scan.ScanViewModel
 import racing.deadbear.wartui.ui.settings.ApiKeysPage
+import racing.deadbear.wartui.ui.settings.ExcludedActions
 import racing.deadbear.wartui.ui.settings.ExcludedPage
 import racing.deadbear.wartui.ui.settings.KeysActions
 import racing.deadbear.wartui.ui.settings.LicensesPage
@@ -571,8 +572,16 @@ private fun ExcludedRoute(
     ExcludedPage(
         excluded = state.excluded,
         refusal = state.excludedRefusal,
-        onAdd = settings::addExcluded,
-        onRemove = settings::removeExcluded,
+        lock = state.excludedLock,
+        newConfirm = state.newExcludedConfirm,
+        actions =
+            ExcludedActions(
+                onAdd = settings::addExcluded,
+                onRemove = settings::removeExcluded,
+                onStartNew = settings::startNewExcluded,
+                onConfirmNew = settings::confirmNewExcluded,
+                onCancelNew = settings::cancelNewExcluded,
+            ),
         onBack = onBack,
     )
 }

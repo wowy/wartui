@@ -73,7 +73,9 @@ Do not copy it as a pattern, and do not convert it to Mockito unless the plan sa
 
 - Use coroutines and `Flow`. Start no thread or executor.
 - Every coroutine runs in a scope that something owns and cancels. No `GlobalScope`, and no
-  `runBlocking` in main code.
+  `runBlocking` in main code. One exception: `DataStoreSettingsStore`, since the binding
+  calls a settings store synchronously and DataStore only suspends. No call to it is made on the
+  main thread.
 - Take dispatchers as constructor parameters. A suspend function is safe to call from the main
   thread: it moves its own blocking work with `withContext`.
 - Cancellation is cooperative. Clean up in `finally`, and use `NonCancellable` only for cleanup

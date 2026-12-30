@@ -259,27 +259,6 @@
     <string name="capture_text_bluetooth">~%1$,d APs · ~%2$,d BT · %3$s</string>
     <string name="capture_stop">Stop</string>
 
-    <!-- Settings that cannot be opened, in place of the tabs. -->
-    <string name="settings_refused_title">The settings could not be opened</string>
-    <string name="settings_refused_why">Wartui does not run on defaults in their place: a capture would record the networks you excluded.</string>
-    <string name="settings_refused_read">They could not be read.</string>
-    <!-- Where the file fails to parse: line 4, column 9. -->
-    <string name="settings_refused_malformed">They are not valid settings: %1$s</string>
-    <!-- The same, when the parser names no place. -->
-    <string name="settings_refused_malformed_nowhere">They are not valid settings.</string>
-    <string name="settings_refused_invalid">They break a rule: %1$s</string>
-    <string name="settings_refused_place">file</string>
-    <string name="settings_reset">RESET SETTINGS</string>
-    <string name="settings_reset_confirm">Reset the settings? The old file is saved as wartui.toml.bad, the stored API keys are cleared, and Wartui starts with the default settings.</string>
-    <!-- The rules settings can break, in the file's own keys. -->
-    <string name="settings_rule_gps_rate">gps.rate-hz = %1$d is outside the receiver\'s rates</string>
-    <string name="settings_rule_forgotten_mac">device.mac is set while device.remember = false, which forgets it</string>
-    <string name="settings_rule_forgotten_serial">device.serial is set while device.remember = false, which forgets it</string>
-    <string name="settings_rule_forgotten_bluetooth_address">device.bluetooth-address is set while device.remember = false, which forgets it</string>
-    <string name="settings_rule_empty_ssid">excluded-ssids: an entry is empty</string>
-    <string name="settings_rule_long_ssid">excluded-ssids: \"%1$s\" is longer than an SSID holds</string>
-    <string name="settings_rule_listed_ssid">excluded-ssids: \"%1$s\" is listed twice</string>
-
     <!-- The Settings tab: the phone's section, and the device's while none names its own title. -->
     <string name="settings_phone_title">phone</string>
     <string name="settings_device_title">device</string>
@@ -395,6 +374,10 @@
     <string name="excluded_remove_description">Remove %1$s</string>
     <string name="excluded_empty">no ssids excluded</string>
     <string name="excluded_line">ADD and REMOVE save at once.</string>
+    <!-- In place of the list while the saved one cannot be read, under the core's line. The confirmation has the core's line under it. -->
+    <string name="excluded_start_new">START NEW LIST</string>
+    <string name="excluded_start_new_note">Scans, uploads and CSV shares are locked until then, so none of them includes a network you excluded.</string>
+    <string name="excluded_start_new_confirm">start a new excluded list?</string>
 
     <!-- About, and the open-source licenses. The version reads: Wartui 0.3.0 (1a2b3c4). -->
     <string name="about_title">about</string>

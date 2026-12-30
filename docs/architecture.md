@@ -278,8 +278,9 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   the phone hands it a descriptor, `wartui-usb`'s `FdPorts` drives the device behind it on Linux
   and Android, and the app core opens it as a `pipe::Ports`. `smoke/run.sh` drives the app core
   through the generated Kotlin and Swift: an update of a fleet behind from a release served on the
-  machine, a capture, its share as a CSV and its upload refused as test data, and a connect over a
-  loopback radio (`crates/wartui-ffi/README.md`). `package/build.sh` makes what an app depends on,
+  machine, a capture, its share as a CSV and its upload refused as test data, a connect over a
+  loopback radio, and, from Kotlin, settings whose excluded list cannot be read
+  (`crates/wartui-ffi/README.md`). `package/build.sh` makes what an app depends on,
   an Android AAR (`:wartui-core`, in the Gradle project at the repository's `android/`) and the
   Swift package in `swift/` over an XCFramework, each with a test that runs on an emulator or a
   simulator. Nothing generated is committed.
@@ -421,8 +422,9 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   the core starts with each sit behind an interface the project owns, so their rules run in JVM tests:
   `platform/location` (`LocationPump` feeds `LocationFeed` from the platform's `FUSED_PROVIDER`,
   GPS where a phone has none, with no Google Play services library), `platform/store`
-  (`wartui.toml` in a file, the API keys sealed by a Keystore key, and `SettingsGate`, which
-  starts no core over settings that do not open) and `platform/health` (the battery, into
+  (`DataStoreSettingsStore`, each setting a value in a DataStore file of its own, whose damaged file
+  is replaced by one that marks the excluded list unreadable; `KeystoreSecretStore`, each API key in
+  a file sealed by a Keystore key; and `SettingsGate`, which starts one core off the main thread) and `platform/health` (the battery, into
   `HealthFeed`). `platform/files` takes a capture's files off the phone: the share sheet over the
   `FileProvider`, and the Storage Access Framework's pickers for Save to, so the app asks for no
   storage permission. `platform/prefs` keeps the phone's own preferences, which Rust never stores,

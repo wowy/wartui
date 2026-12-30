@@ -524,7 +524,9 @@ language:
    as test data, which contacts nothing.
 2. **`loopback`.** A `WartuiApp` over a loopback `RadioDriver` to a `WireSim`, connected with no
    device named, which remembers the device through an in-memory `SettingsStore`.
-3. The log sink heard the library.
+3. **`unreadableList`, in Kotlin.** A `WartuiApp` over settings whose excluded list cannot be read
+   locks both Starts, until a new list is started. The iOS app's own tests cover this in Swift.
+4. The log sink heard the library.
 
 It needs a JDK's `java`, or `swiftc`, on `PATH`. The Kotlin program is a Gradle build of its own,
 `smoke/kotlin`, which `run.sh` runs with `android/`'s wrapper. It takes its versions, the Kotlin

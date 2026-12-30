@@ -48,11 +48,11 @@ fun phonePrefsStore(
  *
  * [state] is null until the first read, so a reader that must not guess, the link-drop buzz and
  * the units sent to the app core, waits for the saved values rather than acting on the defaults.
- * A file that cannot be read gives the defaults: the phone's own preferences are worth no refusal
- * to start, unlike `wartui.toml`. The read is tried again, at a growing interval, because a read
- * error ends DataStore's flow, and [state] would hold the defaults for the process otherwise. A
- * unit, a map cache size, a territory refresh age or either keep radius stored under a name this build
- * has no case for reads as the default too.
+ * A file that cannot be read gives the defaults: unlike the excluded SSIDs, which the app core
+ * keeps, no preference here is worth stopping a capture for. The read is tried again, at a growing
+ * interval, because a read error ends DataStore's flow, and [state] would hold the defaults for the
+ * process otherwise. A unit, a map cache size, a territory refresh age or either keep radius stored
+ * under a name this build has no case for reads as the default too.
  *
  * A change that cannot be saved leaves the preference as it was. The log names no value or path.
  *

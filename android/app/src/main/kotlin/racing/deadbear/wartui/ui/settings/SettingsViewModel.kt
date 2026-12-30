@@ -48,8 +48,9 @@ import racing.deadbear.wartui.source.ScanThrottle
  * the device settings page's, on the Device tab ([racing.deadbear.wartui.ui.device.DeviceViewModel]).
  * This ViewModel keeps two things of its own: which key CLEAR's confirmation asks about, and which
  * kept streets area REMOVE's asks about, since the core holds no confirmation for either, with
- * whether that removal runs. A tap the model would refuse, a flip of a locked row or of a
- * device's row, CLEAR on a key not saved, sends nothing.
+ * whether that removal runs. A new excluded list's confirmation is the core's, with its ticket. A
+ * tap the model would refuse, a flip of a locked row or of a device's row, CLEAR on a key not
+ * saved, sends nothing.
  *
  * A key's text passes through [setKey] to the core, which saves it at once, and is kept nowhere
  * here. No intent, model or state is logged or turned into a string: the binding's `SetKey` prints
@@ -168,6 +169,20 @@ class SettingsViewModel(
      * reflects the first matches nothing, and a removal the core refuses can be tapped again.
      */
     fun removeExcluded(ssid: String) = send(SettingsIntent.RemoveExcluded(ssid))
+
+    /** Ask to start a new excluded list in place of one that cannot be read. The model holds the question. */
+    fun startNewExcluded() = send(SettingsIntent.StartNewExcluded)
+
+    /** The operator's yes, for the confirmation the model holds now. */
+    fun confirmNewExcluded() {
+        val ticket =
+            core.models.value.settings.newExcluded
+                ?.ticket ?: return
+        send(SettingsIntent.ConfirmNewExcluded(ticket))
+    }
+
+    /** No, or the sheet swiped away. */
+    fun cancelNewExcluded() = send(SettingsIntent.CancelNewExcluded)
 
     fun setKeepScreenOn(on: Boolean) = updatePrefs { it.copy(keepScreenOn = on) }
 
@@ -408,8 +423,11 @@ private fun settingsUiState(
         prefs = own.prefs,
         keys = settings.keys,
         clearConfirm = clearConfirm,
+        faults = settings.faults,
         excluded = settings.excluded,
         excludedRefusal = settings.excludedRefusal,
+        excludedLock = settings.excludedLock,
+        newExcludedConfirm = settings.newExcluded?.line,
         map = map,
         territory = keeps.first,
         streets = keeps.second,

@@ -44,6 +44,7 @@ import racing.deadbear.wartui.core.KeysShown
 import racing.deadbear.wartui.ui.settings.ApiKeysPage
 import racing.deadbear.wartui.ui.settings.ExcludedPage
 import racing.deadbear.wartui.ui.settings.KeysActions
+import racing.deadbear.wartui.ui.settings.NoExcludedActions
 import racing.deadbear.wartui.ui.theme.WartuiTheme
 
 /**
@@ -312,7 +313,14 @@ class SettingsFieldsTest {
     private fun ComposeContext.showExcluded() =
         show {
             WartuiTheme {
-                ExcludedPage(excluded = excluded, refusal = null, onAdd = { added += it }, onRemove = {}, onBack = {})
+                ExcludedPage(
+                    excluded = excluded,
+                    refusal = null,
+                    lock = null,
+                    newConfirm = null,
+                    actions = NoExcludedActions.copy(onAdd = { added += it }),
+                    onBack = {},
+                )
             }
         }
 
