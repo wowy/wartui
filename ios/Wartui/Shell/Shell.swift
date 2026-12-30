@@ -26,9 +26,11 @@ struct Shell: View {
     let link = store.model.link.line
     switch tab {
     case .device:
-      TabScreen(link) {}
+      DeviceTab(stage: store.model.stage, link: link, device: store.model.device) {
+        store.send(.device($0))
+      }
     case .scan:
-      TabScreen(store.model.scan.headline) { ScanTab(scan: store.model.scan) }
+      ScanTab(stage: store.model.stage, scan: store.model.scan) { store.send(.scan($0)) }
     case .map:
       TabScreen(link) { MapTab() }
     case .captures:
@@ -44,7 +46,8 @@ struct Shell: View {
   }
 }
 
-/// A tab's frame: the ground, the core's line as the prompt, and the screen's margins.
+/// The frame of a tab with no buttons of its own: the ground, the core's line as the prompt, and the
+/// screen's margins. `ActionScreen` is the other tabs'.
 private struct TabScreen<Content: View>: View {
   let line: TextLine
   let content: Content

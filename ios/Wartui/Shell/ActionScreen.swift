@@ -1,0 +1,81 @@
+import SwiftUI
+import WartuiCore
+
+/// A tab that scrolls and ends in buttons: the core's line as the prompt, with something small at
+/// the end of its row, or under it at the accessibility text sizes, then the content.
+///
+/// The buttons stand in a bar over the tab bar where the width is compact, and under the content at
+/// the trailing edge where it is regular.
+struct ActionScreen<Accessory: View, Content: View, Actions: View>: View {
+  let line: TextLine
+  let accessory: Accessory
+  let content: Content
+  let actions: Actions
+
+  @Environment(\.horizontalSizeClass) private var sizeClass
+  @Environment(\.dynamicTypeSize) private var typeSize
+  /// How wide a button is beside another. It grows with the text in it.
+  @ScaledMetric(relativeTo: .headline) private var actionWidth: CGFloat = 260
+
+  init(
+    _ line: TextLine,
+    @ViewBuilder accessory: () -> Accessory = { EmptyView() },
+    @ViewBuilder content: () -> Content,
+    @ViewBuilder actions: () -> Actions
+  ) {
+    self.line = line
+    self.accessory = accessory()
+    self.content = content()
+    self.actions = actions()
+  }
+
+  var body: some View {
+    let gap = Layout.cardGap(for: sizeClass)
+    let margin = Layout.screenMargin(for: sizeClass)
+    ScrollView {
+      GlassEffectContainer {
+        VStack(alignment: .leading, spacing: gap) {
+          promptLayout {
+            PromptLine(Text(verbatim: line.text), color: line.tone.color)
+              .frame(maxWidth: .infinity, alignment: .leading)
+            accessory
+          }
+          content
+          if sizeClass == .regular { trailingActions }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+      }
+    }
+    // Margins and not padding, which would cut a card's glow off at the scroll view's edge.
+    .contentMargins(.horizontal, margin, for: .scrollContent)
+    .scrollBounceBehavior(.basedOnSize)
+    .safeAreaBar(edge: .bottom) {
+      if sizeClass != .regular {
+        VStack(spacing: gap) { actions }
+          .padding(.horizontal, margin)
+          .padding(.bottom, gap)
+      }
+    }
+    .themeFont(.body)
+    .foregroundStyle(.text)
+    .screenGround()
+  }
+
+  private var promptLayout: AnyLayout {
+    typeSize.isAccessibilitySize
+      ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
+      : AnyLayout(HStackLayout(spacing: 12))
+  }
+
+  private var trailingActions: some View {
+    ViewThatFits(in: .horizontal) {
+      HStack(alignment: .top, spacing: 12) { sizedActions }
+      VStack(alignment: .trailing, spacing: 12) { sizedActions }
+    }
+    .frame(maxWidth: .infinity, alignment: .trailing)
+  }
+
+  private var sizedActions: some View {
+    ForEach(subviews: actions) { $0.frame(maxWidth: actionWidth) }
+  }
+}

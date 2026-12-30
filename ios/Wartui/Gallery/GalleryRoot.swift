@@ -1,5 +1,6 @@
 #if DEBUG
   import SwiftUI
+  import WartuiCore
 
   /// A debug build's root: the fixture its launch named, or the app.
   struct GalleryRoot<Content: View>: View {
@@ -29,6 +30,13 @@
       case .shellMap: ShellFixture(tab: .map)
       case .shellCaptures: ShellFixture(tab: .captures)
       case .shellSettings: ShellFixture(tab: .settings)
+      case .deviceSimulated: ShellFixture(tab: .device, model: SampleModel.idle)
+      case .scanIdle: ShellFixture(tab: .scan, model: SampleModel.idle)
+      case .scanWaiting: ShellFixture(tab: .scan, model: SampleModel.waiting)
+      case .scanRunning: ShellFixture(tab: .scan, model: SampleModel.running)
+      case .scanRunningWifi: ShellFixture(tab: .scan, model: SampleModel.runningWifi)
+      case .scanStopping: ShellFixture(tab: .scan, model: SampleModel.stopping)
+      case .scanSummary: ShellFixture(tab: .scan, model: SampleModel.summary)
       case .settingsRefused:
         SettingsRefusedScreen(error: SampleModel.refused, resetFailed: false) {}
       }
@@ -38,7 +46,12 @@
   /// The real shell over a fake core, open on one tab.
   private struct ShellFixture: View {
     let tab: AppTab
-    @State private var store = AppStore(core: FakeAppCore(SampleModel.noDevice))
+    @State private var store: AppStore
+
+    init(tab: AppTab, model: AppModel = SampleModel.noDevice) {
+      self.tab = tab
+      _store = State(initialValue: AppStore(core: FakeAppCore(model)))
+    }
 
     var body: some View {
       Shell(store: store, opening: tab).task { await store.follow() }

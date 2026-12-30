@@ -13,8 +13,8 @@ extension AppUITests {
 
       #expect(fixture.app.buttons["START"].waitForExistence(timeout: fixture.patience))
       #expect(fixture.app.buttons["STOP"].exists)
-      #expect(fixture.element("unique aps").value as? String == "128,204")
-      #expect(fixture.element("unique ble").value as? String == "6,318")
+      #expect(fixture.element("unique APs").value as? String == "about 128,204")
+      #expect(fixture.element("unique BLE").value as? String == "about 6,318")
     }
 
     @Test func `channels card changes chart when the switch is tapped`() {

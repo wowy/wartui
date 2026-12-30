@@ -77,9 +77,9 @@
     var body: some View {
       GalleryScreen(title: "styles") {
         VStack(alignment: .leading, spacing: 8) {
-          BigCount(value: 128_204, caption: Text("unique aps"), radio: .wifi)
+          BigCount(value: 128_204, caption: Text("unique APs"), radio: .wifi)
           BigCount(
-            value: 6_318, caption: Text("unique ble"), radio: .bluetooth, token: .glanceSecond)
+            value: 6_318, caption: Text("unique BLE"), radio: .bluetooth, token: .glanceSecond)
         }
         .padding(Layout.cardPadding)
         .frame(maxWidth: .infinity, alignment: .leading)

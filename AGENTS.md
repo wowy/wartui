@@ -19,6 +19,8 @@ Where the prose lives:
 - `android/README.md` — the phone app's manual: its tabs, permissions, basemap, pairing, the
   debug key, and how its captures leave the phone. **Keep it true when the app's behavior
   changes.**
+- `ios/README.md` — the iPhone and iPad app's manual: its build, its tabs, the simulated device, the
+  launch arguments and where its files live. **Keep it true when the app's behavior changes.**
 - `firmware/*/README.md` — each firmware's own constraints, including the `esp-*` dependency
   set (`firmware/p4-radio/README.md`).
 - `docs/node-bus.md` — the SPI bus between the P4 bridge and its nodes: pins, pin behavior and the

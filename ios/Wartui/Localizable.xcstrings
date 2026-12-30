@@ -1,6 +1,9 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "%@ %lld" : {
+      "comment" : "A run of a band's channels, by the band's name and the run's first channel: 5 GHz 36."
+    },
     "%lld sightings" : {
       "comment" : "VoiceOver's value for a bar of the channel chart.",
       "localizations" : {
@@ -24,14 +27,29 @@
         }
       }
     },
+    "2.4" : {
+      "comment" : "The 2.4 GHz band's name under the channel chart, where its few channels leave no room for GHz."
+    },
+    "2.4 GHz" : {
+      "comment" : "The 2.4 GHz band's name, beside its count."
+    },
     "2D" : {
       "comment" : "The channel chart's flat style, on its switch."
     },
     "3D" : {
       "comment" : "The channel chart's 3D style, on its switch."
     },
+    "5 GHz" : {
+      "comment" : "The 5 GHz band's name, under the channel chart and beside its count."
+    },
+    "BLE sightings" : {
+      "comment" : "The summary's row for the Bluetooth sightings recorded."
+    },
     "Captures" : {
       "comment" : "A tab: the captures stored."
+    },
+    "DONE" : {
+      "comment" : "The button that puts a capture's summary away."
     },
     "Device" : {
       "comment" : "A tab: the wartui device."
@@ -51,8 +69,20 @@
     "Reset the settings?" : {
       "comment" : "The title of the reset's confirmation."
     },
+    "SIMULATE" : {
+      "comment" : "A debug build's button that connects a simulated device."
+    },
     "START" : {
       "comment" : "The button that starts a capture."
+    },
+    "START WIFI" : {
+      "comment" : "The button that starts a capture of Wi-Fi alone."
+    },
+    "START WIFI + BT" : {
+      "comment" : "The button that starts a capture of Wi-Fi and Bluetooth."
+    },
+    "START WITHOUT A FIX" : {
+      "comment" : "The button that starts the scan without waiting for a position."
     },
     "STOP" : {
       "comment" : "The button that stops a capture."
@@ -62,6 +92,12 @@
     },
     "Settings" : {
       "comment" : "A tab: the settings."
+    },
+    "Stop the capture?" : {
+      "comment" : "The title of the stop's confirmation."
+    },
+    "The last batch is written and the capture file closed." : {
+      "comment" : "What a stop does, in its confirmation."
     },
     "The settings could not be opened" : {
       "comment" : "The title of the screen shown in the tabs' place."
@@ -87,8 +123,14 @@
     "Wartui does not run on defaults in their place: a capture would record the networks you excluded." : {
       "comment" : "Why the app does not start without its settings."
     },
+    "Wi-Fi sightings" : {
+      "comment" : "The summary's row for the Wi-Fi sightings recorded."
+    },
     "about" : {
       "comment" : "The title of the card that names this build."
+    },
+    "about %@" : {
+      "comment" : "VoiceOver's reading of a unique count, which is an estimate: about 1,204."
     },
     "channel" : {
       "comment" : "VoiceOver's name for the channel chart's horizontal axis."
@@ -126,6 +168,9 @@
     "excluded-ssids: an entry is empty" : {
       "comment" : "A rule the settings break, under their own names."
     },
+    "file" : {
+      "comment" : "The summary's row for the capture file's name."
+    },
     "gps.rate-hz = %lld is outside the receiver's rates" : {
       "comment" : "A rule the settings break, under their own names."
     },
@@ -135,14 +180,26 @@
     "no captures yet" : {
       "comment" : "The Captures tab with nothing stored."
     },
-    "unique aps" : {
+    "rows dropped" : {
+      "comment" : "The summary's row for the rows lost."
+    },
+    "rows written" : {
+      "comment" : "The summary's row for the rows written to the capture file."
+    },
+    "time" : {
+      "comment" : "The summary's row for how long the capture ran."
+    },
+    "unique APs" : {
       "comment" : "The caption of the count of Wi-Fi access points heard."
     },
-    "unique ble" : {
+    "unique BLE" : {
       "comment" : "The caption of the count of Bluetooth devices heard."
     },
     "version" : {
       "comment" : "The app's version, on the about card."
+    },
+    "waited %@" : {
+      "comment" : "How long the capture has waited for a position. The argument is a clock: 0:00:12."
     },
     "wifi sightings" : {
       "comment" : "What the channel chart counts, beside its title."
@@ -152,6 +209,9 @@
     },
     "yes" : {
       "comment" : "The confirmation's yes."
+    },
+    "~%@" : {
+      "comment" : "A unique count, which is an estimate and so reads \"about\": ~1,204."
     }
   },
   "version" : "1.0"

@@ -7,7 +7,7 @@ struct WartuiApp: App {
 
   init() {
     let log = SystemLog()
-    _gate = State(initialValue: SettingsGate(launch: BindingLaunch.live(log: log), log: log))
+    _gate = State(initialValue: SettingsGate(launch: BindingLaunch.requested(log: log), log: log))
   }
 
   var body: some Scene {

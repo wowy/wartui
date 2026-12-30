@@ -21,9 +21,11 @@
         noticePosition: "pos none", scansBluetooth: false, elapsedS: nil, uniqueWifi: 0,
         uniqueWifiByBand: WifiBandTotals(ghz24: 0, ghz5: 0, ghz6: 0), uniqueBluetooth: 0,
         wifiSightings: 0, bluetoothSightings: 0, chart: [], nodesOk: 0, nodesTotal: 0,
-        nodesLine: nil, noDevice: hint("no device connected: this phone's radios only"),
-        faults: [], notes: [], sources: [], fixWait: nil, summary: nil,
-        startLock: StartLock(wifi: nil, wifiBluetooth: nil), locationRemedy: nil),
+        nodesLine: nil, noDevice: nil, faults: [], notes: [], sources: [], fixWait: nil,
+        summary: nil,
+        startLock: StartLock(
+          wifi: warning("connect a device first"), wifiBluetooth: warning("connect a device first")),
+        locationRemedy: nil),
       map: MapModel(
         epoch: 0, capture: nil, title: nil, pinned: false, here: nil, totalAps: 0, legend: [],
         state: .position,
@@ -40,8 +42,98 @@
         excludedRefusal: nil, dirty: false, sd: nil, canFormatSd: false, sdFormat: nil,
         units: Units(distance: .meters, temperature: .celsius)))
 
+    // Each model below is the one before it, changed, so a field the binding adds is given once.
+
+    /// A simulated device on a full carrier, with no capture running.
+    static let idle = noDevice.with { model in
+      model.stage = .idle
+      model.link = LinkModel(kind: .simulated, up: true, line: ok("SIM up"))
+      model.device.bridge = BridgeCard(
+        name: text("device 44:C0"), link: ok("simulated"), firmware: text("firmware 0.7.0"),
+        uptime: text("up 2 h 14 min"), temperature: text("41 °C"), fan: text("fan 40%, 3,200 rpm"),
+        sd: text("SD 29.7 GB, 29.6 GB free"), bonds: text("bonds 0 of 4"), pairing: .closed,
+        pairingLock: nil, pairingOffered: true, forgetLock: nil, forgetConfirm: [])
+      model.device.slots = 14
+      model.device.nodesLine = text("14 ok")
+      model.scan.headline = text("idle - 14 of 14 nodes ready")
+      model.scan.position = warning("pos none")
+      model.scan.nodesOk = 14
+      model.scan.nodesTotal = 14
+      model.scan.nodesLine = text("14 of 14 ok")
+      model.scan.slots = 14
+      model.scan.nodes = (0..<14).map { NodeMark(tile: $0, label: "N\($0 + 1)", tone: .ok) }
+      model.scan.startLock = StartLock(wifi: nil, wifiBluetooth: nil)
+    }
+
+    static let waiting = idle.with { model in
+      model.stage = .waitingForFix
+      model.scan.headline = warning("waiting for a fix before the scan starts")
+      model.scan.scansBluetooth = true
+      model.scan.elapsedS = 12
+      model.scan.fixWait = FixWaitModel(
+        line: warning("waiting for the phone's location"), waitedS: 12)
+      model.scan.startLock = StartLock(
+        wifi: warning("a scan is running"), wifiBluetooth: warning("a scan is running"))
+    }
+
+    static let running = waiting.with { model in
+      model.stage = .scanning
+      model.scan.headline = ok("scan wifi + bt")
+      model.scan.elapsedS = 2537
+      model.scan.fixWait = nil
+      model.scan.uniqueWifi = 1204
+      model.scan.uniqueWifiByBand = WifiBandTotals(ghz24: 412, ghz5: 792, ghz6: 0)
+      model.scan.uniqueBluetooth = 318
+      model.scan.wifiSightings = 48_912
+      model.scan.bluetoothSightings = 6_204
+      model.scan.chart = SampleBars.bars
+    }
+
+    /// A capture of Wi-Fi alone, one node stale and one place on the carrier empty.
+    static let runningWifi = running.with { model in
+      model.scan.headline = ok("scan wifi")
+      model.scan.scansBluetooth = false
+      model.scan.uniqueBluetooth = 0
+      model.scan.bluetoothSightings = 0
+      model.scan.nodes.removeLast()
+      model.scan.nodes[3].tone = .warning
+      model.scan.nodesOk = 12
+      model.scan.nodesTotal = 13
+      model.scan.nodesLine = warning("12 of 13 ok   N4 stale")
+      model.scan.faults = [warning("N4 stale")]
+      model.scan.notes = [hint("storage 812 MB free: the capture stops at 256 MB")]
+    }
+
+    static let stopping = running.with { model in
+      model.stage = .stopping
+      model.scan.headline = hint("the scan is stopping")
+      model.scan.startLock = StartLock(
+        wifi: warning("the scan is stopping"), wifiBluetooth: warning("the scan is stopping"))
+    }
+
+    static let summary = idle.with { model in
+      model.stage = .summary
+      model.scan.summary = SummaryModel(
+        file: "wartui-2026-12-08-14-22-33.db", written: 55_116, dropped: 0, reason: nil,
+        elapsedS: 2537, uniqueWifi: 1204,
+        uniqueWifiByBand: WifiBandTotals(ghz24: 412, ghz5: 792, ghz6: 0), wifiSightings: 48_912,
+        bluetooth: BluetoothTotals(unique: 318, sightings: 6_204), sources: [])
+    }
+
     static let refused = SettingsError.Malformed(place: "wartui.toml", detail: "line 4, column 9")
 
+    private static func text(_ text: String) -> TextLine { TextLine(text: text, tone: .text) }
     private static func hint(_ text: String) -> TextLine { TextLine(text: text, tone: .hint) }
+    private static func ok(_ text: String) -> TextLine { TextLine(text: text, tone: .ok) }
+    private static func warning(_ text: String) -> TextLine { TextLine(text: text, tone: .warning) }
+  }
+
+  nonisolated extension AppModel {
+    /// This model with `change` made to it.
+    fileprivate func with(_ change: (inout AppModel) -> Void) -> AppModel {
+      var model = self
+      change(&model)
+      return model
+    }
   }
 #endif

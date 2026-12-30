@@ -26,6 +26,33 @@ struct BindingLaunchTests {
     #expect(launch.config.dataDir == URL.cachesDirectory.path(percentEncoded: false))
   }
 
+  @Test func `requested launch is the live one when no argument asks for another`() {
+    #expect(BindingLaunch.requested(log: RecordingLog()).directory == .applicationSupportDirectory)
+  }
+
+  // A Release build has no scratch store.
+  #if DEBUG
+    @Test func `scratch launch keeps every file in a temporary directory of its own`() {
+      let first = BindingLaunch.scratch(log: RecordingLog())
+      let second = BindingLaunch.scratch(log: RecordingLog())
+      let temporary = URL.temporaryDirectory.path(percentEncoded: false)
+
+      #expect(first.config.capturesDir.hasPrefix(temporary))
+      #expect(first.config.dataDir.hasPrefix(temporary))
+      #expect(first.directory != second.directory)
+      #expect(first.cacheDirectory != second.cacheDirectory)
+    }
+
+    @Test func `scratch launch keeps its keys apart from another's`() throws {
+      let first = BindingLaunch.scratch(log: RecordingLog())
+      defer { try? first.secrets.clear() }
+
+      try first.secrets.save(text: "example")
+
+      #expect(try BindingLaunch.scratch(log: RecordingLog()).secrets.load() == nil)
+    }
+  #endif
+
   @Test func `start makes both directories when they are missing`() throws {
     try withTemporaryDirectory { parent in
       let log = RecordingLog()

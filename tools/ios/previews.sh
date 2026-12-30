@@ -28,6 +28,13 @@ fixtures=(
   shell-map
   shell-captures
   shell-settings
+  device-simulated
+  scan-idle
+  scan-waiting
+  scan-running
+  scan-running-wifi
+  scan-stopping
+  scan-summary
   settings-refused
 )
 

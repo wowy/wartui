@@ -17,8 +17,8 @@ nonisolated enum ChannelText {
   }
 }
 
-/// The 3D chart as VoiceOver's audio graph reads it: a series for each band. A 3D mark carries no
-/// label of its own.
+/// The 3D chart as VoiceOver's audio graph reads it: a series for each run of channels. A 3D mark
+/// carries no label of its own.
 nonisolated struct ChannelsDescriptor: AXChartDescriptorRepresentable {
   let bands: [ChannelBand]
 
@@ -44,7 +44,7 @@ nonisolated struct ChannelsDescriptor: AXChartDescriptorRepresentable {
       ) { ChannelText.sightings(UInt64(max(0, $0))) },
       series: bands.map { band in
         AXDataSeriesDescriptor(
-          name: band.name ?? "",
+          name: band.runName ?? "",
           isContinuous: false,
           dataPoints: band.bars.map { bar in
             AXDataPoint(

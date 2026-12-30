@@ -50,6 +50,34 @@ struct ChannelsTests {
     #expect(ChannelBand.split(bars).flatMap(\.bars).map(\.id) == [0, 1, 2, 3, 4])
   }
 
+  /// 2.4 GHz and the three runs of 5 GHz, as the core sends them.
+  private let core = ChannelBand.split(
+    [(1, true), (6, false), (36, true), (52, false), (100, true), (149, true), (165, false)]
+      .map { ChannelBar(channel: $0.0, sightings: 1, startsBand: $0.1, guide: false) },
+    names: ["2.4", "5 GHz", "5 GHz", "5 GHz"])
+
+  @Test func `split names a run by its first channel when its band has another`() {
+    #expect(core.map(\.runName) == ["2.4", "5 GHz 36", "5 GHz 100", "5 GHz 149"])
+    #expect(core.map(\.name) == ["2.4", "5 GHz", "5 GHz", "5 GHz"])
+  }
+
+  @Test func `label stands once under all of a band's runs`() {
+    #expect(
+      BandLabel.labels(for: core) == [
+        BandLabel(name: "2.4", places: 0...1), BandLabel(name: "5 GHz", places: 2...6),
+      ])
+  }
+
+  @Test func `label is left out when a band has no name`() {
+    #expect(BandLabel.labels(for: ChannelBand.split(bars)).isEmpty)
+  }
+
+  @Test func `descriptor tells a band's runs apart`() {
+    let chart = ChannelsDescriptor(bands: core).makeChartDescriptor()
+
+    #expect(chart.series.map(\.name) == ["2.4", "5 GHz 36", "5 GHz 100", "5 GHz 149"])
+  }
+
   @Test func `descriptor holds a series for each band`() {
     let chart = ChannelsDescriptor(bands: ChannelBand.split(bars, names: names))
       .makeChartDescriptor()
