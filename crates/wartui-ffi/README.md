@@ -13,7 +13,7 @@ rules as the terminal (`crates/wartui-app/src/view/mod.rs`).
 | `RadioDriver` | `Radio`: `heard`, `completed`, `notified`, `dropped` |
 | (nothing) | `WartuiApp`: `start`, `send`, `model`, `nextModel`, `nextTrail`, `territoryTile`, `shutdown` |
 | | `UsbPorts`: `attach`, `detach`, the phone's USB port, which `WartuiApp` opens |
-| `SettingsStore` | `Settings`: `open`, `unsaved`, `place` |
+| `SettingsStore` | `Settings`: `open`, `unsaved` |
 | `SecretStore` | |
 | `LogSink` | `logTo` |
 | | `LocationFeed`: `push`, `lost`, `wanted`, `nextWanted`, `state` |
@@ -22,11 +22,9 @@ rules as the terminal (`crates/wartui-app/src/view/mod.rs`).
 | | `BluetoothFeed`: `push`, `report`, `scanning`, `nextScanning` |
 | | `CellFeed`: `push`, `report`, `scanning`, `nextScanning` |
 
-`linkUuids()` gives the link service's UUIDs. Both languages call the rule enum `Invalid`
-`BrokenRule`, since inside `SettingsException.Invalid` Kotlin would read `Invalid` as that variant
-(`uniffi.toml`). Both also rename the app core's names that clash with a
-platform's: its object `App` is `WartuiApp` (SwiftUI's `App`), and its `Intent` `WartuiIntent`
-(Android's `Intent`, Apple's `AppIntent`).
+`linkUuids()` gives the link service's UUIDs. Both languages rename the app core's names that clash
+with a platform's (`uniffi.toml`): its object `App` is `WartuiApp` (SwiftUI's `App`), and its
+`Intent` `WartuiIntent` (Android's `Intent`, Apple's `AppIntent`).
 
 ### The app core
 
@@ -206,9 +204,36 @@ always throws `Unsupported`.
 
 ## Settings
 
-The settings text is the TOML a desktop keeps in `wartui.toml`, in the app's `SettingsStore`.
-Given a `SecretStore` too, `Settings.open` keeps the `[api-keys]` table there, in the Keychain or
-the Keystore, and the rest in the settings store. A save writes both, the keys first.
+Each setting is a value of its own. `Settings.open` takes two stores the phone implements, and
+cannot fail.
+
+| Store | Key | Value |
+|---|---|---|
+| `SettingsStore` | `excluded-ssids` | `StoredValue.Texts` |
+| | `device.remember`, `gps.wait-for-fix` | `StoredValue.Flag` |
+| | `device.mac`, `device.serial`, `device.bluetooth-address`, `device.link` | `StoredValue.Text` |
+| | `gps.rate-hz` | `StoredValue.Number` |
+| `SecretStore`: the Keychain or the Keystore | `api-keys.wdgwars`, `api-keys.wigle-name`, `api-keys.wigle-token` | text |
+
+- **`get` throws when it holds something it cannot give**, such as an array that holds something
+  other than text, and returns null only when nothing is stored. A lost `excluded-ssids` reported as
+  nothing stored would record the networks the operator excluded.
+- **One `SettingsStore.save` is one atomic batch.** A null `value` removes its key. A save writes
+  only what changed, the API keys first.
+- **Both are called on any thread.** They may read the app's model from inside a call, and a `save`
+  must not cause another save.
+- **Never log a `StoredValue` or a `SettingChange`.** Its generated `toString()` prints the value. A
+  `StoreFailure`'s `detail` goes to the log, so give it the step and the exception's class alone.
+
+A value that cannot be used costs that value alone: its default is in force, it is removed from the
+store, and `SettingsModel.faults` has a line for it. An API key that cannot be read stays stored
+until a new one is set.
+
+An excluded list that cannot be read stays stored too, and locks what applies it: each scan type's
+Start, uploads, CSV shares and changes to the list. `SettingsModel.excludedLock` says so while it
+holds. `StartNewExcluded` then opens the `newExcluded` confirm, whose `line` is what the yes gives
+up, so the app asks the question in its own title. `ConfirmNewExcluded` with its ticket saves an
+empty list and ends the locks.
 
 The app core saves through `SettingsIntent`: `Apply` puts the staged device rows in force and saves
 them, and `Step` on a phone row, `SetKey`, `AddExcluded` and `RemoveExcluded` save at once.

@@ -8,8 +8,12 @@
 //! **What a card locks is decided here** ([`Allowed`]), with the reason as its words, and the app
 //! refuses every locked intent but Upload with the same words. Upload goes to the batch, which
 //! refuses a test-data or unreadable capture itself and says why as the upload's refusal
-//! ([`JobModel::UploadRefused`]), so the rule lives once. The capture running is the exception,
-//! which the app refuses.
+//! ([`JobModel::UploadRefused`]), so the rule lives once. The app refuses what the batch cannot
+//! know of: the capture running, and an excluded list that could not be read.
+//!
+//! **An excluded list that could not be read locks Upload and the CSV share**, for every capture.
+//! Each leaves out the networks excluded now, so with the list lost it would send them. A database
+//! is shared whole whatever the list says, so it stays open.
 //!
 //! **The running capture cannot be uploaded, deleted or have its database shared.** The app knows
 //! which one it is, so the lock does not rest on the store's guess at whether a capture has ended
@@ -38,6 +42,7 @@ use wartui_core::store::{UploadRecord, UploadSite};
 
 use crate::model::{TextLine, Tone};
 use crate::wording::captures as words;
+use crate::wording::settings as settings_words;
 
 /// What the Captures tab shows.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -213,8 +218,14 @@ pub(crate) fn name_of(path: &Path) -> String {
     path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
-/// The card for `row`: the capture running when `running`, with keys for the `involved` sites.
-pub(crate) fn card(row: &CaptureRow, running: bool, involved: &[UploadSite]) -> CaptureCard {
+/// The card for `row`: the capture running when `running`, with keys for the `involved` sites, and
+/// `excluded_unreadable` when the stored excluded list could not be read.
+pub(crate) fn card(
+    row: &CaptureRow,
+    running: bool,
+    involved: &[UploadSite],
+    excluded_unreadable: bool,
+) -> CaptureCard {
     let (test_data, unreadable) = match &row.uploads {
         Uploads::Unreadable => (false, true),
         Uploads::Read { test_data, .. } => (*test_data, false),
@@ -245,14 +256,17 @@ pub(crate) fn card(row: &CaptureRow, running: bool, involved: &[UploadSite]) -> 
         unreadable,
         wdgwars,
         wigle,
-        can: allowed(row, running),
+        can: allowed(row, running, excluded_unreadable),
     }
 }
 
-/// What `row` allows, the capture running when `running`.
-pub(crate) fn allowed(row: &CaptureRow, running: bool) -> Allowed {
+/// What `row` allows, the capture running when `running`, and `excluded_unreadable` when the stored
+/// excluded list could not be read.
+pub(crate) fn allowed(row: &CaptureRow, running: bool, excluded_unreadable: bool) -> Allowed {
     let lock = |why: &str| Some(TextLine::new(why, Tone::Hint));
     let running_lock = if running { lock(words::CAPTURE_RUNNING) } else { None };
+    let list_lock =
+        if excluded_unreadable { lock(settings_words::EXCLUDED_UNREADABLE) } else { None };
     let test_data = match &row.uploads {
         Uploads::Unreadable => {
             return Allowed {
@@ -267,10 +281,14 @@ pub(crate) fn allowed(row: &CaptureRow, running: bool) -> Allowed {
     };
     Allowed {
         map: None,
-        // Test data first: it holds once the capture has ended too.
-        upload: if test_data { lock(words::TEST_DATA_LOCK) } else { running_lock.clone() },
+        // Test data first: it holds once the capture has ended and the list is new too.
+        upload: if test_data {
+            lock(words::TEST_DATA_LOCK)
+        } else {
+            list_lock.clone().or_else(|| running_lock.clone())
+        },
         share_database: running_lock.clone(),
-        share_export: None,
+        share_export: list_lock,
         delete: running_lock,
     }
 }
@@ -488,6 +506,11 @@ mod tests {
 
     const BOTH: &[UploadSite] = &[UploadSite::Wdgwars, UploadSite::Wigle];
 
+    /// [`super::card`] with the excluded list readable.
+    fn card(row: &CaptureRow, running: bool, involved: &[UploadSite]) -> CaptureCard {
+        super::card(row, running, involved, false)
+    }
+
     fn row(stamp: &str, uploads: Uploads) -> CaptureRow {
         let started = date(2026, 12, 7).at(18, 2, 0, 0);
         CaptureRow {
@@ -569,6 +592,25 @@ mod tests {
         assert_eq!(card.can.upload, hint("test data"));
         assert_eq!(card.can.share_export, None);
         assert_eq!(card.can.delete, None);
+    }
+
+    #[test]
+    fn captures_model_locks_upload_and_csv_when_excluded_list_is_unreadable() {
+        let lost = hint("the excluded ssids could not be read: start a new list in Settings");
+        let can = |uploads, running| {
+            super::card(&row("2026-12-07-18-02-00", uploads), running, BOTH, true).can
+        };
+        let ended = can(read(false), false);
+        assert_eq!((&ended.upload, &ended.share_export), (&lost, &lost));
+        assert_eq!((ended.map, ended.share_database, ended.delete), (None, None, None));
+        // What starting a new list would not end comes first, and what ends by itself after.
+        let simulated = can(read(true), false);
+        assert_eq!(simulated.upload, hint(words::TEST_DATA_LOCK));
+        assert_eq!(simulated.share_export, lost);
+        let unreadable = can(Uploads::Unreadable, false);
+        assert_eq!(unreadable.upload, hint(words::UNREADABLE));
+        assert_eq!(unreadable.share_export, hint(words::UNREADABLE));
+        assert_eq!(can(read(false), true).upload, lost);
     }
 
     #[test]

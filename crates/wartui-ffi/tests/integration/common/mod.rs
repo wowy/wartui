@@ -13,9 +13,11 @@ use std::time::Duration;
 use tokio::runtime::Handle;
 use tokio::time::timeout;
 use wartui_app::session::HostBuild;
+use wartui_app::settings::testing::PhoneStore;
+use wartui_app::settings::{self, Setting, SettingChange, StoredValue, ValueStore};
 use wartui_ffi::{
     App, AppConfig, AppModelNumbered, Completion, DriverError, Heard, Radio, RadioDriver,
-    SecretStore, SettingsStore, StoreFailure, WireSim,
+    SecretStore, Settings, SettingsStore, StoreFailure, WireSim,
 };
 use wartui_mobile::AppModel;
 use wartui_proto::mac;
@@ -189,61 +191,43 @@ impl RadioDriver for Loopback {
     }
 }
 
-/// A settings store held in memory.
-#[derive(Default)]
-pub struct Memory {
-    text: Mutex<Option<String>>,
+/// A phone's two stores in memory, behind the traits a phone implements.
+struct Phone(Arc<PhoneStore>);
+
+fn failed(error: std::io::Error) -> StoreFailure {
+    StoreFailure::Failed { detail: error.to_string() }
 }
 
-impl Memory {
-    /// A store holding `text`.
-    pub fn holding(text: &str) -> Arc<Self> {
-        Arc::new(Self { text: Mutex::new(Some(text.to_owned())) })
+impl SettingsStore for Phone {
+    fn get(&self, key: String) -> Result<Option<StoredValue>, StoreFailure> {
+        ValueStore::get(&*self.0, &key).map_err(failed)
     }
 
-    /// What it holds now.
-    pub fn text(&self) -> Option<String> {
-        self.text.lock().unwrap_or_else(PoisonError::into_inner).clone()
-    }
-}
-
-impl SettingsStore for Memory {
-    fn load(&self) -> Result<Option<String>, StoreFailure> {
-        Ok(self.text())
-    }
-
-    fn save(&self, text: String, _secret: bool) -> Result<(), StoreFailure> {
-        *self.text.lock().unwrap_or_else(PoisonError::into_inner) = Some(text);
-        Ok(())
-    }
-
-    fn place(&self) -> Result<String, StoreFailure> {
-        Ok("memory".to_owned())
+    fn save(&self, changes: Vec<SettingChange>) -> Result<(), StoreFailure> {
+        ValueStore::save(&*self.0, changes).map_err(failed)
     }
 }
 
-/// API keys held in memory, where a phone would use its Keychain or Keystore.
-#[derive(Default)]
-pub struct Secrets {
-    text: Mutex<Option<String>>,
-}
+impl SecretStore for Phone {
+    fn get(&self, key: String) -> Result<Option<String>, StoreFailure> {
+        settings::SecretStore::get(&*self.0, &key).map_err(failed)
+    }
 
-impl Secrets {
-    /// What it holds now.
-    pub fn text(&self) -> Option<String> {
-        self.text.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    fn save(&self, key: String, value: Option<String>) -> Result<(), StoreFailure> {
+        settings::SecretStore::save(&*self.0, &key, value.as_deref()).map_err(failed)
     }
 }
 
-impl SecretStore for Secrets {
-    fn load(&self) -> Result<Option<String>, StoreFailure> {
-        Ok(self.text())
-    }
+/// The settings `phone` holds, opened as a phone opens them.
+pub fn opened(phone: &Arc<PhoneStore>) -> Arc<Settings> {
+    Settings::open(Arc::new(Phone(phone.clone())), Arc::new(Phone(phone.clone())))
+}
 
-    fn save(&self, text: String) -> Result<(), StoreFailure> {
-        *self.text.lock().unwrap_or_else(PoisonError::into_inner) = Some(text);
-        Ok(())
-    }
+/// Settings with a made-up WDGWars key saved, and nothing else.
+pub fn with_key() -> Arc<Settings> {
+    let phone = PhoneStore::empty();
+    phone.set_secret(Setting::WdgwarsKey, "AAAAAAAAAA");
+    opened(&phone)
 }
 
 /// An app's files in `dir`.

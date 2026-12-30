@@ -10,6 +10,8 @@ use std::time::Duration;
 use tokio::time::timeout;
 use wartui_app::session::HostBuild;
 use wartui_app::settings::form::Row;
+use wartui_app::settings::testing::PhoneStore;
+use wartui_app::settings::{Bridge, Config, Link};
 use wartui_app::update::image::NodeImage;
 use wartui_app::update::release::{NODE_APP_ASSET, SUMS};
 use wartui_app::update::testing::fixture;
@@ -29,8 +31,9 @@ use wartui_mobile::{
     TerritoryState, Tone, TrailDelta, TrailState,
 };
 use wartui_proto::bus::{Board, NODE_VERSION};
+use wartui_proto::mac;
 
-use crate::common::{Loopback, Memory, PEER, WAIT, config, serve, until_model};
+use crate::common::{Loopback, PEER, WAIT, config, opened, serve, until_model, with_key};
 
 /// The longest an update over the simulator takes before the test fails rather than hangs.
 const UPDATE_WAIT: Duration = Duration::from_secs(120);
@@ -357,13 +360,22 @@ async fn app_shows_settings_rows_when_simulated_bridge_is_idle() {
     app.shutdown().await;
 }
 
+/// A phone that remembers the simulated device, last reached over USB, by its Bluetooth `address`
+/// too when it has one.
+fn remembering(address: Option<&str>) -> Arc<PhoneStore> {
+    let bridge = Bridge {
+        mac: Some([0x02, 0x00, 0x00, 0x00, 0xBB, 0x01]),
+        bluetooth_address: address.map(str::to_owned),
+        link: Some(Link::Usb),
+        ..Bridge::default()
+    };
+    PhoneStore::holding(&Config { bridge, ..Config::default() })
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn app_connects_to_remembered_bridge_when_started_with_one_saved() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let saved = format!(
-        "[device]\nmac = \"02:00:00:00:BB:01\"\nbluetooth-address = \"{PEER}\"\nlink = \"usb\"\n"
-    );
-    let settings = Settings::open(Memory::holding(&saved), None).expect("the settings load");
+    let settings = opened(&remembering(Some(PEER)));
     let app = app_with(dir.path(), Some(Loopback::radio()), settings);
 
     // No intent is sent: the app connects to the device it has reached over Bluetooth before,
@@ -381,8 +393,7 @@ async fn app_connects_to_remembered_bridge_when_started_with_one_saved() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn app_starts_no_bluetooth_connect_when_device_was_reached_only_over_usb() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let saved = "[device]\nmac = \"02:00:00:00:BB:01\"\nlink = \"usb\"\n";
-    let settings = Settings::open(Memory::holding(saved), None).expect("the settings load");
+    let settings = opened(&remembering(None));
     let (radio, driver) = Loopback::steered();
     let app = app_with(dir.path(), Some(radio), settings);
 
@@ -452,8 +463,7 @@ async fn app_fetches_territories_when_camera_rests_over_a_view() {
     let answer = r#"{"ok":true,"grid_lat":0.02,"grid_lng":0.02,
         "grid_through":"2026-01-01 00:00:00","gangs":{},"cells":[]}"#;
     let (base, server) = serve_once("200 OK", answer);
-    let saved = "[api-keys]\nwdgwars = \"AAAAAAAAAA\"\n";
-    let settings = Settings::open(Memory::holding(saved), None).expect("the settings load");
+    let settings = with_key();
     let nowhere = "http://127.0.0.1:9".to_owned();
     let endpoints = UploadEndpoints { wdgwars: base, wigle: nowhere.clone() };
     let app = App::start_with_endpoints(
@@ -494,8 +504,7 @@ async fn with_one_cell(dir: &Path) -> Arc<App> {
         "gangs":{"7":{"name":"Synthetic Gang","color":"#123456","logo":null}},
         "cells":[{"lat":0.5,"lng":0.5,"gang_id":7,"count":3}]}"##;
     let (base, server) = serve_once("200 OK", answer);
-    let saved = "[api-keys]\nwdgwars = \"AAAAAAAAAA\"\n";
-    let settings = Settings::open(Memory::holding(saved), None).expect("the settings load");
+    let settings = with_key();
     let endpoints = UploadEndpoints { wdgwars: base, wigle: NOWHERE.to_owned() };
     let app = App::start_with_endpoints(
         config(dir),
@@ -565,8 +574,7 @@ async fn app_keeps_territories_around_position_when_asked() {
         "gangs":{"7":{"name":"Synthetic Gang","color":"#123456","logo":null}},
         "cells":[{"lat":0.5,"lng":-30.5,"gang_id":7,"count":3}]}"##;
     let (base, server) = serve_once("200 OK", answer);
-    let saved = "[api-keys]\nwdgwars = \"AAAAAAAAAA\"\n";
-    let settings = Settings::open(Memory::holding(saved), None).expect("the settings load");
+    let settings = with_key();
     let feed = LocationFeed::new();
     let endpoints = UploadEndpoints { wdgwars: base, wigle: NOWHERE.to_owned() };
     let app = App::start_with_endpoints(
@@ -932,20 +940,20 @@ async fn app_scans_without_a_fix_when_asked() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn app_remembers_bridge_in_store_when_connected_over_bluetooth() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let store = Arc::new(Memory::default());
+    let phone = PhoneStore::empty();
     // An empty store holds the defaults, which remember the device connected to.
-    let settings = Settings::open(store.clone(), None).expect("an empty store opens");
+    let settings = opened(&phone);
     let (radio, driver) = Loopback::steered();
     let app = app_with(dir.path(), Some(radio), settings);
 
     app.send(Intent::Device(DeviceIntent::Connect { bridge: None })).expect("the app takes it");
     until_model(&app, |model| model.stage == Stage::Idle && model.scan.nodes_ok == 3).await;
     // Saved behind the announcement.
-    let peer = format!("bluetooth-address = \"{PEER}\"");
     let saved = timeout(WAIT, async {
         loop {
-            if let Some(text) = store.text().filter(|text| text.contains(&peer)) {
-                return text;
+            let saved = phone.config().bridge;
+            if saved.bluetooth_address.as_deref() == Some(PEER) {
+                return saved;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
@@ -953,6 +961,7 @@ async fn app_remembers_bridge_in_store_when_connected_over_bluetooth() {
     .await
     .expect("saved in time");
 
-    assert!(saved.contains(&format!("{}\"", driver.tail())), "{saved}");
+    let mac = saved.mac.expect("the device's address");
+    assert_eq!(mac::octets(&mac[4..]).to_string(), driver.tail());
     app.shutdown().await;
 }

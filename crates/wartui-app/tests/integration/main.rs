@@ -11,6 +11,7 @@ mod pair;
 mod session;
 mod settings;
 mod settings_form;
+mod settings_values;
 mod territory;
 mod upload_batch;
 mod upload_log;

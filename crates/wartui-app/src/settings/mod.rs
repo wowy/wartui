@@ -13,10 +13,11 @@
 //! boots into them, so the settings have no key for any of them. Text that names the pool or a
 //! `[bluetooth]` table is refused with a hint saying where that setting is set.
 //!
-//! [`SettingsStore`] is the seam: where the text is kept, a file on a desktop
-//! (`wartui_desktop::config`) and app storage on a phone. [`Split`] is one over two, which keeps
-//! the API keys in a [`SecretStore`], a phone's keychain. [`Settings`] holds the copy last loaded
-//! or saved, and is the one path that writes it.
+//! There are two seams. [`SettingsStore`] keeps the settings as one text: `wartui.toml` on a
+//! desktop and on the Pager (`wartui_desktop::config`). [`ValueStore`] and [`SecretStore`] keep
+//! each as a value of its own, in a phone's native stores, where a value that cannot be used costs
+//! that value alone (`values`). [`Settings`] holds the copy last loaded or saved, and is the one
+//! path that writes either.
 //!
 //! [`form`] holds a settings screen's rules: seeds, steps, locks and the edit, shared by every
 //! screen drawn in Rust.
@@ -26,7 +27,9 @@
 
 pub mod form;
 mod saved;
-mod secret;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
+mod values;
 
 use std::fmt;
 use std::ops::RangeInclusive;
@@ -38,7 +41,7 @@ use wartui_proto::mac::{self, Mac};
 
 pub use saved::{Applied, Busy, PagerRows, SaveError, Settings, SettingsEdit};
 pub(crate) use saved::{apply, apply_excluded};
-pub use secret::{SecretStore, Split};
+pub use values::{Fault, SecretStore, Setting, SettingChange, StoredValue, ValueStore};
 
 /// Everything the settings hold. Add a field and a table to grow it; every struct denies unknown
 /// fields, so a typo is caught rather than silently ignored. [`serialize`] omits a table with
@@ -584,9 +587,7 @@ fn read_key<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Err
 ///
 /// serde's own refusal of another type quotes the value, so `api-keys = "…"` would put a key in a
 /// log. This refusal names no value.
-pub(crate) fn read_api_keys<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<ApiKeys, D::Error> {
+fn read_api_keys<'de, D: Deserializer<'de>>(deserializer: D) -> Result<ApiKeys, D::Error> {
     struct Table;
 
     impl Table {
@@ -948,7 +949,7 @@ fn bridge_setting(text: &str) -> Option<&'static str> {
     }
 }
 
-/// Where the settings text is kept: a file on a desktop, app storage on a phone.
+/// Where the settings text is kept: a file on a desktop and on the Pager.
 pub trait SettingsStore: std::fmt::Debug + Send + Sync {
     /// The stored text, or `None` when nothing is stored yet. [`load`] names the place in an
     /// error.

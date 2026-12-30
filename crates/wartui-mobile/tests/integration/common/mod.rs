@@ -10,8 +10,8 @@ pub mod territory;
 pub mod usb;
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use futures_util::StreamExt as _;
@@ -21,9 +21,8 @@ use tokio::sync::watch;
 use tokio::time::timeout;
 use wartui_app::disk::testing::FakeDisk;
 use wartui_app::session::HostBuild;
-use wartui_app::settings::{
-    ApiKeys, Bridge, Config, SecretStore, Settings, SettingsStore, Split, load,
-};
+use wartui_app::settings::testing::PhoneStore;
+use wartui_app::settings::{ApiKeys, Bridge, Config, Setting, Settings};
 use wartui_app::update::release::Releases;
 use wartui_app::upload::Endpoints;
 use wartui_app::upload::testing::{EPOCH_MS, dated_capture, sighting};
@@ -39,7 +38,9 @@ use wartui_core::record::{Observation, Origin, Record};
 use wartui_core::space::WARN;
 use wartui_core::store::{CaptureInfo, Checkpoint, Store, StoreConfig, open_readonly};
 use wartui_core::trail::{self, TrailBuilder, TrailPoint, TrailRules, TrailSegment};
-use wartui_mobile::{App, AppModel, Deps, Dirs, Numbered, SpaceOf, TrailDelta, wording};
+use wartui_mobile::{
+    App, AppModel, Deps, Dirs, Intent, Numbered, SettingsIntent, SpaceOf, TrailDelta, wording,
+};
 use wartui_proto::bus::{RecordKind, Security, Slot};
 use wartui_proto::link::HostToBridge;
 
@@ -238,70 +239,47 @@ pub fn deps_with(dir: &Path, keys: ApiKeys, endpoints: Endpoints) -> Deps {
     }
 }
 
-/// A store held in memory: a phone's settings file, or its keychain. A refusing one fails every
-/// save.
-#[derive(Debug, Default)]
-pub struct Kept {
-    text: Mutex<Option<String>>,
-    refusing: bool,
+/// What an app is given: captures in `dir`, no Bluetooth, and the settings `phone` holds, as a
+/// phone keeps them, the device they remember included.
+pub fn deps_kept(dir: &Path, phone: &Arc<PhoneStore>) -> Deps {
+    Deps { settings: phone.settings(), ..deps(dir, None) }
 }
 
-impl Kept {
-    /// A store holding `text`.
-    pub fn holding(text: &str) -> Arc<Self> {
-        Arc::new(Self { text: Mutex::new(Some(text.to_owned())), refusing: false })
-    }
-
-    /// A store holding `text` that refuses every save.
-    pub fn refusing(text: &str) -> Arc<Self> {
-        Arc::new(Self { text: Mutex::new(Some(text.to_owned())), refusing: true })
-    }
-
-    /// The text it holds.
-    pub fn text(&self) -> Option<String> {
-        self.text.lock().unwrap_or_else(PoisonError::into_inner).clone()
-    }
-
-    fn keep(&self, text: &str) -> std::io::Result<()> {
-        if self.refusing {
-            return Err(std::io::Error::other("the keychain is locked"));
-        }
-        *self.text.lock().unwrap_or_else(PoisonError::into_inner) = Some(text.to_owned());
-        Ok(())
-    }
+/// A phone that excludes `ssids`, with nothing else saved.
+pub fn excluding(ssids: &[&str]) -> Arc<PhoneStore> {
+    let excluded_ssids = ssids.iter().map(|&ssid| ssid.to_owned()).collect();
+    PhoneStore::holding(&Config { excluded_ssids, ..Config::default() })
 }
 
-impl SettingsStore for Kept {
-    fn load(&self) -> std::io::Result<Option<String>> {
-        Ok(self.text())
-    }
-
-    fn save(&self, text: &str, _secret: bool) -> std::io::Result<()> {
-        self.keep(text)
-    }
-
-    fn place(&self) -> String {
-        "wartui.toml".to_owned()
-    }
+/// A phone with `key` saved as its WDGWars key, and nothing else.
+pub fn with_key(key: &str) -> Arc<PhoneStore> {
+    let api_keys = ApiKeys { wdgwars: key.to_owned(), ..ApiKeys::default() };
+    PhoneStore::holding(&Config { api_keys, ..Config::default() })
 }
 
-impl SecretStore for Kept {
-    fn load(&self) -> std::io::Result<Option<String>> {
-        Ok(self.text())
-    }
-
-    fn save(&self, text: &str) -> std::io::Result<()> {
-        self.keep(text)
-    }
+/// A phone that excludes `HomeNet` and has WiGLE's keys, whose list is there and cannot be read.
+pub fn list_lost() -> Arc<PhoneStore> {
+    let phone = PhoneStore::holding(&Config {
+        excluded_ssids: vec!["HomeNet".to_owned()],
+        api_keys: ApiKeys {
+            wdgwars: String::new(),
+            wigle_name: "AIDexamplename".to_owned(),
+            wigle_token: "exampletoken789".to_owned(),
+        },
+        ..Config::default()
+    });
+    phone.refuse(Setting::ExcludedSsids);
+    phone
 }
 
-/// What an app is given: captures in `dir`, no Bluetooth, and the settings loaded from `file`
-/// with their API keys in `keychain`, as a phone keeps them, the device they remember included.
-pub fn deps_kept(dir: &Path, file: &Arc<Kept>, keychain: &Arc<Kept>) -> Deps {
-    let store: Arc<dyn SettingsStore> = Arc::new(Split::new(file.clone(), keychain.clone()));
-    let saved = load(&*store).expect("the settings load");
-    let memory = saved.bridge.memory();
-    Deps { settings: Settings::new(Some(store), saved, memory), ..deps(dir, None) }
+/// Start a new excluded list in `app`, whose stored one could not be read, and wait for it to land.
+pub async fn new_list(app: &App) -> AppModel {
+    let settings = |intent| app.send(Intent::Settings(intent)).expect("the app takes it");
+    settings(SettingsIntent::StartNewExcluded);
+    let asked = until(app, |model| model.settings.new_excluded.is_some()).await.value;
+    let ticket = asked.settings.new_excluded.expect("a confirm").ticket;
+    settings(SettingsIntent::ConfirmNewExcluded { ticket });
+    until(app, |model| model.settings.excluded_lock.is_none()).await.value
 }
 
 /// Two positioned Wi-Fi sightings.
@@ -637,11 +615,11 @@ pub async fn reported(app: &App) {
     .await;
 }
 
-/// The `[device]` table `file` holds once `seen` holds for it. A save follows what it saves.
-pub async fn until_saved(file: &Kept, seen: impl Fn(&Bridge) -> bool) -> Bridge {
+/// The device `phone` remembers once `seen` holds for it. A save follows what it saves.
+pub async fn until_saved(phone: &Arc<PhoneStore>, seen: impl Fn(&Bridge) -> bool) -> Bridge {
     timeout(WAIT, async {
         loop {
-            let bridge = load(file).expect("the settings load").bridge;
+            let bridge = phone.config().bridge;
             if seen(&bridge) {
                 return bridge;
             }

@@ -1684,6 +1684,15 @@ pub struct SettingsModel {
     pub sd_format: Option<Confirm>,
     /// How lengths, speeds and temperatures are worded.
     pub units: Units,
+    /// A line per stored setting that could not be read or used, each saying what holds or what to
+    /// do. Empty when nothing was wrong.
+    pub faults: Vec<TextLine>,
+    /// Why the excluded list takes no change: the stored one could not be read. `Some` until a new
+    /// list is started: show START NEW LIST then, and only then.
+    pub excluded_lock: Option<TextLine>,
+    /// `Some` while starting a new excluded list awaits its yes. Its `line` is what the yes gives
+    /// up, not the question: the app asks that in its own title above it.
+    pub new_excluded: Option<Confirm>,
 }
 
 /// One row of the Settings tab.
@@ -1769,7 +1778,8 @@ pub struct KeysShown {
 pub struct Confirm {
     /// What the yes takes.
     pub ticket: u64,
-    /// The question the yes answers: `erase everything on the 29.7 GB card?`.
+    /// What the yes answers: the question itself for a format, `erase everything on the 29.7 GB
+    /// card?`, and what is given up for a new excluded list.
     pub line: TextLine,
 }
 
@@ -1830,4 +1840,12 @@ pub enum SettingsIntent {
     ConfirmFormatSd { ticket: u64 },
     /// Drop the format confirm.
     CancelFormatSd,
+    /// Ask to start an empty excluded list in place of one that could not be read. Nothing is saved
+    /// until `ConfirmNewExcluded`. Ignored while the list is readable.
+    StartNewExcluded,
+    /// The operator's yes to the new list's confirm showing `ticket`. Any other ticket does
+    /// nothing.
+    ConfirmNewExcluded { ticket: u64 },
+    /// Drop the new list's confirm.
+    CancelNewExcluded,
 }

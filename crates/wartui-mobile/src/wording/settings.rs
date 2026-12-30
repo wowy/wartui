@@ -1,5 +1,6 @@
 //! The Settings tab's wording: each row's value and lock, an SSID's refusal, an apply's notice, a
-//! key's and the excluded list's failed save, and the SD card's format.
+//! key's and the excluded list's failed save, a stored setting that could not be used, and the SD
+//! card's format.
 //!
 //! The values, locks and apply notice keep the Pager's words (`crates/wartui-pager/src/wording.rs`)
 //! and the format's confirm and outcome keep the terminal's, so an operator who knows one reads the
@@ -8,8 +9,9 @@
 use std::fmt::Write as _;
 
 use wartui_app::settings::form::{Form, Lock, Row};
-use wartui_app::settings::{Applied, SettingsEdit, SsidRefusal};
+use wartui_app::settings::{Applied, Fault, Setting, SettingsEdit, SsidRefusal};
 use wartui_core::engine::sd_formatted_text;
+use wartui_core::ubx;
 use wartui_proto::link::SdFormatOutcome;
 use wartui_proto::plan::{PlanSettings, Planner};
 
@@ -31,6 +33,22 @@ pub const FORMATTING: &str = "formatting the SD card…";
 
 /// The notice when the format's confirm is canceled.
 pub const NOT_FORMATTED: &str = "SD card not formatted";
+
+/// Why the excluded list takes no change: the stored one could not be read.
+pub const EXCLUDED_NOT_CHANGED: &str =
+    "the excluded ssids could not be read: start a new list to change them";
+
+/// Why a tab other than Settings runs nothing that applies the excluded list: the stored one could
+/// not be read.
+pub const EXCLUDED_UNREADABLE: &str =
+    "the excluded ssids could not be read: start a new list in Settings";
+
+/// What starting a new excluded list gives up. Each app asks the question in its title.
+pub const NEW_EXCLUDED_CONFIRM: &str =
+    "the networks you excluded before will be recorded until you add them again";
+
+/// The notice when a new excluded list was not saved, so the locks stay.
+pub const NEW_EXCLUDED_NOT_SAVED: &str = "new excluded list not saved";
 
 /// When a saved change of wait for gps holds.
 const WAIT_FOR_FIX_FROM: &str = "gps wait from the next scan";
@@ -178,6 +196,56 @@ pub fn key_not_saved(key: KeyName) -> TextLine {
     TextLine::new(format!("{} not saved", key_label(key)), Tone::Warning)
 }
 
+/// A line for each of `faults`, in their order, saying what holds now or what to do. The device
+/// remembered is one thing to an operator, so its first fault speaks for every part of it.
+#[must_use]
+pub fn faults(faults: &[Fault]) -> Vec<TextLine> {
+    let mut device_said = false;
+    let mut lines = Vec::with_capacity(faults.len());
+    for &fault in faults {
+        if fault.setting().names_device() && std::mem::replace(&mut device_said, true) {
+            continue;
+        }
+        lines.push(TextLine::new(fault_text(fault), Tone::Warning));
+    }
+    lines
+}
+
+/// `fault` in words. Names no key as it is stored, and no value.
+fn fault_text(fault: Fault) -> String {
+    let setting = match fault {
+        Fault::EntriesDropped(1) => {
+            return "1 excluded ssid could not be used and was removed: check the list".to_owned();
+        }
+        Fault::EntriesDropped(dropped) => {
+            return format!(
+                "{dropped} excluded ssids could not be used and were removed: check the list"
+            );
+        }
+        Fault::Reset(setting) | Fault::Unreadable(setting) => setting,
+    };
+    let key = |key| format!("{} could not be read: set it again", key_label(key));
+    match setting {
+        Setting::ExcludedSsids => {
+            "excluded ssids could not be read: start a new list to scan again".to_owned()
+        }
+        Setting::DeviceRemember => "remember device could not be read: back to on".to_owned(),
+        Setting::DeviceMac
+        | Setting::DeviceSerial
+        | Setting::DeviceBluetoothAddress
+        | Setting::DeviceLink => {
+            "the remembered device could not be read: connect to it again".to_owned()
+        }
+        Setting::GpsRate => {
+            format!("update rate could not be read: back to {} Hz", ubx::DEFAULT_RATE_HZ)
+        }
+        Setting::GpsWaitForFix => "wait for gps could not be read: back to on".to_owned(),
+        Setting::WdgwarsKey => key(KeyName::Wdgwars),
+        Setting::WigleName => key(KeyName::WigleName),
+        Setting::WigleToken => key(KeyName::WigleToken),
+    }
+}
+
 /// The notice when the device arriving or going dropped a staged device row (`rows`) or closed
 /// the format confirm (`format`), or `None` when it did neither.
 #[must_use]
@@ -265,6 +333,76 @@ mod tests {
             let line = format_confirm(card_mb);
             assert_eq!(line, said);
             assert_eq!(crate::wording::jargon_in(&line), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn faults_name_setting_and_what_to_do_when_it_could_not_be_used() {
+        let device = "the remembered device could not be read: connect to it again";
+        for (fault, said) in [
+            (
+                Fault::Unreadable(Setting::ExcludedSsids),
+                "excluded ssids could not be read: start a new list to scan again",
+            ),
+            (
+                Fault::EntriesDropped(1),
+                "1 excluded ssid could not be used and was removed: check the list",
+            ),
+            (
+                Fault::EntriesDropped(2),
+                "2 excluded ssids could not be used and were removed: check the list",
+            ),
+            (Fault::Unreadable(Setting::WdgwarsKey), "WDGWars key could not be read: set it again"),
+            (Fault::Unreadable(Setting::WigleName), "WiGLE name could not be read: set it again"),
+            (Fault::Unreadable(Setting::WigleToken), "WiGLE token could not be read: set it again"),
+            (
+                Fault::Reset(Setting::DeviceRemember),
+                "remember device could not be read: back to on",
+            ),
+            (Fault::Reset(Setting::GpsWaitForFix), "wait for gps could not be read: back to on"),
+            (Fault::Reset(Setting::GpsRate), "update rate could not be read: back to 5 Hz"),
+            (Fault::Reset(Setting::DeviceMac), device),
+            (Fault::Reset(Setting::DeviceSerial), device),
+            (Fault::Reset(Setting::DeviceBluetoothAddress), device),
+            (Fault::Reset(Setting::DeviceLink), device),
+        ] {
+            assert_eq!(faults(&[fault]), [TextLine::new(said, Tone::Warning)], "{fault:?}");
+            assert_eq!(crate::wording::jargon_in(said), None, "{said}");
+            let stored = fault.setting().key();
+            assert!(!said.contains(stored), "{said} spells {stored} as it is stored");
+        }
+        // What the lines say holds is what does.
+        assert!(wartui_app::settings::Gps::default().waits_for_fix());
+        assert!(wartui_app::settings::Bridge::default().memory().is_enabled());
+    }
+
+    #[test]
+    fn faults_say_device_once_when_several_parts_of_it_failed() {
+        let lines = faults(&[
+            Fault::Reset(Setting::DeviceMac),
+            Fault::Reset(Setting::DeviceSerial),
+            Fault::Reset(Setting::DeviceLink),
+            Fault::Reset(Setting::GpsWaitForFix),
+        ]);
+        let lines: Vec<&str> = lines.iter().map(|line| line.text.as_str()).collect();
+        assert_eq!(
+            lines,
+            [
+                "the remembered device could not be read: connect to it again",
+                "wait for gps could not be read: back to on"
+            ]
+        );
+    }
+
+    #[test]
+    fn wording_never_says_jargon_when_excluded_list_is_unreadable() {
+        for text in [
+            EXCLUDED_NOT_CHANGED,
+            EXCLUDED_UNREADABLE,
+            NEW_EXCLUDED_CONFIRM,
+            NEW_EXCLUDED_NOT_SAVED,
+        ] {
+            assert_eq!(crate::wording::jargon_in(text), None, "{text}");
         }
     }
 
