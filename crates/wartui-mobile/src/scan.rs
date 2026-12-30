@@ -15,19 +15,25 @@
 //! made by canceling the connect.
 //!
 //! **With no device nothing names a node or a link** ([`ScanModel::no_device`],
-//! [`ScanModel::nodes_line`]). One line says the phone's radios are all there is, before Start and
-//! for the whole capture, as a hint: it is what the operator chose, not a fault. The headline is
-//! worded from the capture's sources, since no fleet reports a scan.
+//! [`ScanModel::nodes_line`]), and none is marked ([`ScanModel::nodes`]). One line says the phone's
+//! radios are all there is, before Start and for the whole capture, as a hint: it is what the
+//! operator chose, not a fault. The headline is worded from the capture's sources, since no fleet
+//! reports a scan.
+//!
+//! **A node's mark agrees with the nodes line** ([`NodeMark::tone`]): one is `Ok` exactly when the
+//! line counts its node ok. Severity alone would draw a hot node that still scans as a warning
+//! under a line that counts it ok, and a starting node as healthy under one that does not.
 
 use wartui_app::session::{MissingSource, missing_source};
 use wartui_app::view::{
-    CaptureStats, ChannelBar, Fault, NodeStatus, SourceRow, Totals, View, WifiBandTotals,
+    CaptureStats, ChannelBar, Fault, NodeRow, NodeStatus, SourceRow, Totals, View, WifiBandTotals,
 };
 use wartui_core::engine::StopReason;
 use wartui_core::feed::FeedLoss;
 use wartui_core::record::SourceRadio;
 use wartui_core::store::StoreReport;
 
+use crate::device::tile;
 use crate::flow::Stage;
 use crate::model::{LinkOver, TextLine, Tone};
 use crate::settings::Units;
@@ -70,6 +76,11 @@ pub struct ScanModel {
     pub nodes_total: u32,
     /// `13 of 14 ok   N4 stale`. `None` with no device, which has no nodes to count.
     pub nodes_line: Option<TextLine>,
+    /// The carrier's slots: 6, 10 or 14, and 0 with no carrier or no device.
+    pub slots: u8,
+    /// A mark per node present, in the view's order: `nodes_total` of them, `nodes_ok` of them
+    /// toned `Ok`. A slot with no mark is an empty place. Empty with no device.
+    pub nodes: Vec<NodeMark>,
     /// That only this phone's radios scan, before a capture with no device could start and for as
     /// long as one runs: `no device connected: this phone's radios only`. `None` with a device, and
     /// when no such capture could start.
@@ -90,6 +101,19 @@ pub struct ScanModel {
     pub start_lock: StartLock,
     /// What the phone can offer when its location feed is lost.
     pub location_remedy: Option<LocationRemedy>,
+}
+
+/// A node on the Scan tab: where it sits and how it is doing, for a pip.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NodeMark {
+    /// Its place on the board, from 0: the silk number less one.
+    pub tile: u8,
+    /// `N4`.
+    pub label: String,
+    /// How it is doing, by the rule `nodes_line` counts by: `Ok` when it is counted in `nodes_ok`,
+    /// a hot die or a supply drop included, and `Hint` when it is not counted yet and needs
+    /// nothing.
+    pub tone: Tone,
 }
 
 /// Why each scan type's Start is locked, `None` where a capture could start.
@@ -314,6 +338,8 @@ pub(crate) fn model(
     let total = view.map_or(0, |view| count(view.nodes.len()));
     let elapsed_s = view.filter(|_| runs(stage)).map(elapsed);
     let totals = view.map(|view| view.totals).unwrap_or_default();
+    // With no device there are no nodes to mark, as there are none to count.
+    let fleet = view.filter(|_| over.is_some());
     ScanModel {
         headline: headline(stage, over, view, ok, total),
         position: view.map_or_else(
@@ -341,6 +367,10 @@ pub(crate) fn model(
                 wording::nodes_line(ok, total, &others),
                 if others.is_empty() { Tone::Text } else { Tone::Warning },
             )
+        }),
+        slots: fleet.map_or(0, |view| view.slots),
+        nodes: fleet.map_or_else(Vec::new, |view| {
+            view.nodes.iter().map(|row| mark(row, view.slots)).collect()
         }),
         no_device: no_device(stage, over, radios),
         faults: view.map_or_else(Vec::new, wording::faults),
@@ -498,10 +528,6 @@ fn headline(
 
 /// How many nodes are ready, and every other node's name and status.
 fn nodes(view: &View) -> (u32, Vec<(String, NodeStatus)>) {
-    // A deaf node still scans, and hears its other channels in full.
-    let ready = |status| {
-        matches!(status, NodeStatus::Alive | NodeStatus::Rebooted { .. } | NodeStatus::Deaf { .. })
-    };
     let ok = view.nodes.iter().filter(|node| ready(node.status)).count();
     let others = view
         .nodes
@@ -510,6 +536,25 @@ fn nodes(view: &View) -> (u32, Vec<(String, NodeStatus)>) {
         .map(|node| (node.name().to_owned(), node.status))
         .collect();
     (count(ok), others)
+}
+
+/// Whether a node of `status` counts as ready. A deaf node still scans, and hears its other
+/// channels in full.
+const fn ready(status: NodeStatus) -> bool {
+    matches!(status, NodeStatus::Alive | NodeStatus::Rebooted { .. } | NodeStatus::Deaf { .. })
+}
+
+/// A node's mark, placed on a carrier of `slots` (the module's `//!`).
+fn mark(row: &NodeRow, slots: u8) -> NodeMark {
+    let tone = if ready(row.status) {
+        Tone::Ok
+    } else {
+        match wording::severity_tone(row.severity) {
+            Tone::Ok => Tone::Hint,
+            tone => tone,
+        }
+    };
+    NodeMark { tile: tile(row, slots), label: row.name().to_owned(), tone }
 }
 
 /// A count of nodes, as the model carries it.
@@ -524,17 +569,22 @@ mod tests {
     use wartui_app::settings::Link;
     use wartui_app::view::{
         Augmentation, FixShown, Note, PositionView, ReceiverPort, ReceiverStatus, ReceiverSummary,
-        ReceiverView, ScanShown,
+        ReceiverView, ScanShown, Severity,
     };
     use wartui_bridge::{BridgeInfo, DisconnectCause};
-    use wartui_core::engine::{EngineConfig, FleetEngine, Now, PlatformView, Snapshot, StoreStats};
+    use wartui_core::engine::{
+        EngineConfig, FleetEngine, NodeState, NodeView, Now, PlatformView, Snapshot, StoreStats,
+    };
     use wartui_core::gps::{GpsCounters, GpsStatus, GpsView};
     use wartui_core::nmea::Sky;
     use wartui_core::position::PositionSource;
     use wartui_core::record::{HostLink, SourceKind};
     use wartui_core::source::SourceInfo;
-    use wartui_proto::bus::NodeBoard;
+    use wartui_proto::bus::{
+        Board, Capabilities, DieTemp, ListenChannel, NODE_VERSION, NodeBoard, Slot, Version,
+    };
     use wartui_proto::link::{BRIDGE_VERSION, LoopPhase, Trial};
+    use wartui_proto::plan::{ChannelSet, index_of};
     use wartui_proto::reset::ResetCause;
 
     use super::*;
@@ -564,6 +614,59 @@ mod tests {
     /// A phone's feed that has taken no fix, lost as `loss` says.
     fn feed(loss: Option<FeedLoss>) -> PlatformView {
         PlatformView { fresh: false, last_fix_ms: None, accuracy_m: None, loss }
+    }
+
+    /// A heartbeating C5 in the slot `byte` names, which a test changes where its case needs.
+    fn node(byte: u8) -> NodeView {
+        let now = Now { mono: Instant::now(), unix_ms: 1_777_642_477_000 };
+        let mut state = NodeState::new(Slot::from_u8(byte).expect("a slot"), now);
+        state.mac = Some([0x02, 0x00, 0x5E, 0x10, 0x57, byte]);
+        state.last_heartbeat = Some(now.mono);
+        state.capabilities = Some(Capabilities::here(Board::Esp32c5));
+        NodeView {
+            state,
+            alive: true,
+            on_bus: true,
+            assignable: true,
+            share: None,
+            adopted: false,
+            starting: false,
+        }
+    }
+
+    /// The view of a device on `board` holding `nodes`.
+    fn fleet(board: NodeBoard, nodes: Vec<NodeView>) -> View {
+        let mut snapshot = snapshot();
+        snapshot.bridge.as_mut().expect("a device").node_board = board;
+        snapshot.nodes = nodes;
+        View::of(&snapshot, Link::Bluetooth)
+    }
+
+    /// A node of each status, in the order of `NodeStatus`.
+    fn every_status() -> View {
+        let caps = Capabilities::here(Board::Esp32c5);
+        let on = |major| Some(Capabilities { version: Version::new(major, 0, 0), ..caps });
+        let mut nodes: Vec<NodeView> = (0..10).map(node).collect();
+        nodes[0].state.capabilities = on(0);
+        nodes[1].state.capabilities = on(NODE_VERSION.major + 1);
+        nodes[2].starting = true;
+        nodes[3].state.last_heartbeat = None;
+        nodes[4].on_bus = false;
+        nodes[5].state.capabilities = Some(Capabilities { radio_off: true, ..caps });
+        nodes[6].assignable = false;
+        // Strong frames and no weak one on channel 48, for long enough to call it deaf there.
+        let heard = ListenChannel {
+            channel: 48,
+            dwells: 1_000,
+            frames: 60,
+            beacons: 0,
+            weakest_rssi: Some(-80),
+            noise_floor_min: None,
+            noise_floor_max: None,
+        };
+        nodes[7].state.deaf.add(&heard, true);
+        nodes[8].state.reboots = 2;
+        fleet(NodeBoard::Carrier14, nodes)
     }
 
     /// The tab at `stage` over Bluetooth, from `view`.
@@ -688,6 +791,88 @@ mod tests {
             let shown = model(stage, over, Some(&view), None, phone, Units::default());
             assert_eq!(shown.no_device, None, "{stage:?}");
             assert_eq!(shown.nodes_line.map(|line| line.text).as_deref(), Some("0 of 0 ok"));
+        }
+    }
+
+    #[test]
+    fn scan_model_marks_as_many_nodes_ok_as_it_counts_when_each_has_another_status() {
+        let view = every_status();
+        let mut channels = ChannelSet::empty();
+        channels.insert(index_of(48).expect("in the scan table"));
+        let shown = with_device(Stage::Scanning, Some(&view));
+        let tones: Vec<(NodeStatus, Tone)> = view
+            .nodes
+            .iter()
+            .zip(&shown.nodes)
+            .map(|(row, mark)| (row.status, mark.tone))
+            .collect();
+        assert_eq!(
+            tones,
+            [
+                (NodeStatus::NeedsUpdate, Tone::Fault),
+                (NodeStatus::HostBehind, Tone::Fault),
+                (NodeStatus::Starting, Tone::Hint),
+                (NodeStatus::NoHeartbeat, Tone::Warning),
+                (NodeStatus::OffBus, Tone::Warning),
+                (NodeStatus::RadioOff, Tone::Fault),
+                (NodeStatus::Stale, Tone::Warning),
+                (NodeStatus::Deaf { channels }, Tone::Ok),
+                (NodeStatus::Rebooted { times: 2 }, Tone::Ok),
+                (NodeStatus::Alive, Tone::Ok),
+            ]
+        );
+        let ok = tones.iter().filter(|(_, tone)| *tone == Tone::Ok).count();
+        assert_eq!((count(ok), count(shown.nodes.len())), (shown.nodes_ok, shown.nodes_total));
+    }
+
+    #[test]
+    fn scan_model_marks_a_node_ok_when_it_is_ready_and_hot() {
+        let mut hot = node(0);
+        hot.state.die_temp = DieTemp::from_c(80);
+        let view = fleet(NodeBoard::Carrier14, vec![hot]);
+        // The heat raises the severity, which the mark does not follow.
+        assert_eq!(view.nodes[0].status, NodeStatus::Alive);
+        assert_eq!(view.nodes[0].severity, Severity::Warning);
+        let shown = with_device(Stage::Scanning, Some(&view));
+        assert_eq!((shown.nodes[0].tone, shown.nodes_ok), (Tone::Ok, 1));
+    }
+
+    #[test]
+    fn scan_model_marks_a_node_by_its_severity_when_it_is_not_ready() {
+        let mut stale = node(0);
+        stale.assignable = false;
+        let shown = with_device(Stage::Scanning, Some(&fleet(NodeBoard::Carrier14, vec![stale])));
+        assert_eq!((shown.nodes[0].tone, shown.nodes_ok), (Tone::Warning, 0));
+    }
+
+    #[test]
+    fn scan_model_marks_a_node_as_a_hint_when_it_is_starting() {
+        let mut starting = node(0);
+        starting.starting = true;
+        let view = fleet(NodeBoard::Carrier14, vec![starting]);
+        assert_eq!(view.nodes[0].severity, Severity::Ok);
+        let shown = with_device(Stage::Scanning, Some(&view));
+        assert_eq!((shown.nodes[0].tone, shown.nodes_ok), (Tone::Hint, 0));
+    }
+
+    #[test]
+    fn scan_model_places_a_mark_by_its_tile_when_carrier_has_ten_slots() {
+        // B1 is byte 7, the sixth place on a ten-slot carrier.
+        let view = fleet(NodeBoard::Carrier10, vec![node(0), node(7)]);
+        let shown = with_device(Stage::Scanning, Some(&view));
+        let placed: Vec<(u8, &str)> =
+            shown.nodes.iter().map(|mark| (mark.tile, mark.label.as_str())).collect();
+        assert_eq!((shown.slots, placed), (10, vec![(0, "N1"), (5, "N6")]));
+    }
+
+    #[test]
+    fn scan_model_marks_no_node_and_no_slot_when_there_is_no_device() {
+        // A view with a fleet too: the marks go by the device held, as the nodes line does.
+        for view in [phone_view(&[SourceRadio::Wifi], false), every_status()] {
+            for stage in [Stage::WaitingForFix, Stage::Scanning, Stage::Stopping] {
+                let shown = alone(stage, Some(&view), PhoneRadios::default());
+                assert_eq!((shown.slots, shown.nodes), (0, vec![]), "{stage:?}");
+            }
         }
     }
 

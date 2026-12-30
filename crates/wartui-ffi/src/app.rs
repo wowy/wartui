@@ -62,7 +62,7 @@ use wartui_mobile::{
     CellTotals, Confirm, ConnectModel, DeleteWhat, Deps, DeviceIntent, DeviceModel, Dirs, Distance,
     EmptyWhy, FixWaitModel, Group, HeatStep, Here, Intent, JobModel, KeepChoice, KeepProgress,
     KeepRadius, KeyName, KeysShown, LinkModel, LinkOver, LocationRemedy, MapCamera, MapIntent,
-    MapModel, MapPoint, NearbyBridge, NodeCard, NodeUpdate, Notice, Numbered, Problem,
+    MapModel, MapPoint, NearbyBridge, NodeCard, NodeMark, NodeUpdate, Notice, Numbered, Problem,
     ReceiverCard, RefreshAge, Remedy, RowCard, RowKind, ScanIntent, ScanModel, SelectedCell,
     SettingsIntent, SettingsModel, ShareTo, ShareWhat, SiteProgress, SiteSummary, SkyRow,
     SourceTotal, Stage, StartLock, StreetsArea, StreetsChoice, StreetsEnd, StreetsFault,
@@ -884,6 +884,13 @@ pub struct ScanModel {
     /// `13 of 14 ok   N4 stale`. `None` with no device, which has no nodes to count: draw no node
     /// count then, `nodes_ok` and `nodes_total` included.
     pub nodes_line: Option<TextLine>,
+    /// The carrier's slots: 6, 10 or 14, and 0 with no carrier or no device.
+    #[uniffi(default = 0)]
+    pub slots: u8,
+    /// A mark per node present, in the view's order: `nodes_total` of them, `nodes_ok` of them
+    /// toned `Ok`. A slot with no mark is an empty place. Empty with no device.
+    #[uniffi(default)]
+    pub nodes: Vec<NodeMark>,
     /// That only this phone's radios scan, before a capture with no device could start and for as
     /// long as one runs: `no device connected: this phone's radios only`. `None` with a device, and
     /// when no such capture could start.
@@ -904,6 +911,19 @@ pub struct ScanModel {
     pub start_lock: StartLock,
     /// What the phone can offer when its location feed is lost.
     pub location_remedy: Option<LocationRemedy>,
+}
+
+/// A node on the Scan tab: where it sits and how it is doing, for a pip.
+#[uniffi::remote(Record)]
+pub struct NodeMark {
+    /// Its place on the board, from 0: the silk number less one.
+    pub tile: u8,
+    /// `N4`.
+    pub label: String,
+    /// How it is doing, by the rule `nodes_line` counts by: `Ok` when it is counted in `nodes_ok`,
+    /// a hot die or a supply drop included, and `Hint` when it is not counted yet and needs
+    /// nothing.
+    pub tone: Tone,
 }
 
 /// Why each scan type's Start is locked, `None` where a capture could start. With no device the
