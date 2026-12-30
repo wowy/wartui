@@ -350,13 +350,14 @@ These are not routes:
 - **The operator does something deliberate with the hardware in the middle of an action.** The
   SD card is swapped between `wartui sd format` asking and the `y`. A node is moved to another
   slot, or swapped for another, while the carrier is powered: the wiring is in the way.
-- **The device's firmware changes, or its carrier goes, under a running app.** The phone's Scan
-  model holds node marks beside 0 slots only after one of those.
+- **Something other than the app changes the device's firmware, or takes its carrier away, while
+  the app holds it.** The phone's Scan model holds node marks beside 0 slots only after a held
+  device restarts into firmware the app cannot read, or loses its carrier.
 - **A failure that has never been seen and has no ordinary cause.** A `wartui.toml` save fails.
 
 These are ordinary, and are handled: a cable unplugged and plugged back in, a link that drops, a
-device or a node that restarts or loses power, a phone that suspends the app, a full or missing
-SD card.
+device or a node that restarts or loses power, an update a front end runs and the restart that
+follows it, a phone that suspends the app, a full or missing SD card.
 
 The rule has limits:
 
