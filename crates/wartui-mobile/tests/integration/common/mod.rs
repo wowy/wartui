@@ -39,7 +39,9 @@ use wartui_core::record::{Observation, Origin, Record};
 use wartui_core::space::WARN;
 use wartui_core::store::{CaptureInfo, Checkpoint, Store, StoreConfig, open_readonly};
 use wartui_core::trail::{self, TrailBuilder, TrailPoint, TrailRules, TrailSegment};
-use wartui_mobile::{App, AppModel, Deps, Dirs, Numbered, SpaceOf, TrailDelta, wording};
+use wartui_mobile::{
+    App, AppModel, Deps, Dirs, Host, HostForm, HostPlatform, Numbered, SpaceOf, TrailDelta, wording,
+};
 use wartui_proto::bus::{RecordKind, Security, Slot};
 use wartui_proto::link::HostToBridge;
 
@@ -61,6 +63,9 @@ pub fn fleet(nodes: u8) -> LinkHandle {
         .expect("starting the simulator")
 }
 
+/// What the tests' app runs on.
+pub const PHONE: Host = Host { form: HostForm::Phone, platform: HostPlatform::Android };
+
 /// What an app is given: captures in `dir`, no Bluetooth or USB, the phone's location feed
 /// `location`, and upload sites and releases no test reaches.
 pub fn deps(dir: &Path, location: Option<FixFeed>) -> Deps {
@@ -80,6 +85,7 @@ pub fn deps(dir: &Path, location: Option<FixFeed>) -> Deps {
             data: dir.join("data"),
         },
         build: HostBuild::default(),
+        host: PHONE,
         endpoints: Endpoints { wdgwars: NOWHERE.to_owned(), wigle: NOWHERE.to_owned() },
         releases: Releases { base: NOWHERE.to_owned() },
     }

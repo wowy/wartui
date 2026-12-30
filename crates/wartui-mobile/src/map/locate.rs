@@ -16,6 +16,7 @@ use tokio::time::Instant;
 use wartui_core::feed::FeedLoss;
 
 use super::territory::{KeepProgress, KeepRadius};
+use crate::host::Host;
 use crate::settings::Distance;
 use crate::wording::map as words;
 
@@ -61,8 +62,8 @@ impl Locating {
         }
     }
 
-    /// Its progress: none yet, worded with the loss.
-    pub(crate) fn progress(&self) -> KeepProgress {
-        KeepProgress { on: 0, of: 0, line: words::keep_locating(self.loss) }
+    /// Its progress on `host`: none yet, worded with the loss.
+    pub(crate) fn progress(&self, host: Host) -> KeepProgress {
+        KeepProgress { on: 0, of: 0, line: words::keep_locating(self.loss, host) }
     }
 }

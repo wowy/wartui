@@ -281,6 +281,7 @@ use crate::device::{
     UpdateRunning, UpdateShown,
 };
 use crate::flow::{self, At, Effect, Event, LinkAfter, Refusal, Rig, Stage};
+use crate::host::Host;
 use crate::intent::Intent;
 use crate::link::{self, Simulator};
 use crate::map::streets::StreetsKeep;
@@ -354,6 +355,8 @@ pub struct Deps {
     pub dirs: Dirs,
     /// The build a capture records as its provenance.
     pub build: HostBuild,
+    /// The phone or tablet the app runs on, which its lines name.
+    pub host: Host,
     /// Where each upload site is reached: `Endpoints::live()` in a shipped app.
     pub endpoints: Endpoints,
     /// Where UPDATE fetches a release's images: `Releases::live()` in a shipped app.
@@ -787,6 +790,8 @@ struct Core {
     space: SpaceOf,
     captures: PathBuf,
     build: HostBuild,
+    /// The phone or tablet the app runs on, which its lines name.
+    host: Host,
     simulator: Simulator,
     at: At,
     held: Held,
@@ -950,6 +955,7 @@ impl Core {
             space: deps.space,
             captures: deps.dirs.captures,
             build: deps.build,
+            host: deps.host,
             simulator,
             at: At::NoBridge,
             held: Held::Nothing,
@@ -1002,8 +1008,8 @@ impl Core {
             update_outcome: None,
             opening: None,
             incompatible: None,
-            overlay: Overlay::new(!wdgwars_key.is_empty()),
-            streets: StreetsKeep::new(),
+            overlay: Overlay::new(!wdgwars_key.is_empty(), deps.host),
+            streets: StreetsKeep::new(deps.host),
             wdgwars_key,
             wdgwars,
             territories,
@@ -1034,7 +1040,12 @@ impl Core {
             link: LinkModel {
                 kind: self.over,
                 up: self.view.as_ref().is_some_and(|view| view.link.up),
-                line: wording::link_line(self.over, self.view.as_ref(), self.waiting.as_ref()),
+                line: wording::link_line(
+                    self.over,
+                    self.view.as_ref(),
+                    self.waiting.as_ref(),
+                    self.host,
+                ),
             },
             notice: self.notice.clone(),
             device: device::model(
@@ -1050,6 +1061,7 @@ impl Core {
                     running: running.as_ref(),
                     outcome: self.update_outcome.as_ref(),
                 },
+                self.host,
             ),
             scan: scan::model(
                 stage,
@@ -1058,6 +1070,7 @@ impl Core {
                 self.summary.as_ref(),
                 radios,
                 units,
+                self.host,
             ),
             map: map::model(
                 self.map.epoch,
@@ -1166,7 +1179,9 @@ impl Core {
             Job::Deleting { ticket, line, .. } => {
                 Some(JobModel::DeleteConfirm { ticket: *ticket, line: line.clone() })
             }
-            Job::Upload => captures::upload_job(self.batch.stage(), self.upload_captures),
+            Job::Upload => {
+                captures::upload_job(self.batch.stage(), self.upload_captures, self.host)
+            }
         }
     }
 
@@ -1284,7 +1299,7 @@ impl Core {
 
     /// The problem `cause` names for the link being opened.
     fn problem(&self, cause: Cause<'_>) -> Option<device::Problem> {
-        device::problem(cause, self.connecting_to.clone(), self.over)
+        device::problem(cause, self.connecting_to.clone(), self.over, self.host)
     }
 
     /// Tell the operator `line`, replacing any notice, until [`NOTICE_FOR`] has passed. It takes
@@ -1449,12 +1464,16 @@ impl Core {
                 self.connect.nearby = device::nearby(&octets, self.settings.memory().recall());
                 if let Some(error) = unheard {
                     tracing::warn!(%error, listed = self.connect.nearby.len(), "survey");
-                    self.connect.problem = device::problem(Cause::Survey(&error), None, None);
+                    self.connect.problem =
+                        device::problem(Cause::Survey(&error), None, None, self.host);
                     return;
                 }
                 tracing::info!(heard = self.connect.nearby.len(), "survey");
                 match self.connect.nearby.as_slice() {
-                    [] => self.connect.problem = device::problem(Cause::NoneHeard, None, None),
+                    [] => {
+                        self.connect.problem =
+                            device::problem(Cause::NoneHeard, None, None, self.host)
+                    }
                     [one] if connect_one => {
                         let connect = Some(one.key.clone());
                         self.feed(Event::Surveyed { connect }).await;
@@ -1465,7 +1484,8 @@ impl Core {
             }
             Ok(Err(error)) => {
                 tracing::warn!(%error, "survey");
-                self.connect.problem = device::problem(Cause::Survey(&error), None, None);
+                self.connect.problem =
+                    device::problem(Cause::Survey(&error), None, None, self.host);
             }
             Err(error) => tracing::error!(%error, "the survey's task"),
         }
@@ -1516,7 +1536,7 @@ impl Core {
                 if let (NotReady::Incompatible(core), Some(opening)) = (&why, &self.opening) {
                     self.incompatible = Some((*core, opening.clone()));
                 }
-                let text = wording::not_ready(&why);
+                let text = wording::not_ready(&why, self.host);
                 tracing::warn!(text, "the wait for the device ended");
                 self.say(TextLine::new(text, Tone::Fault));
                 self.connect.problem = self.problem(Cause::NotReady(&why));
@@ -2285,7 +2305,7 @@ impl Core {
             }
             Err(error) => {
                 tracing::warn!(?error, "the download failed");
-                let line = TextLine::new(update_words::download(&error), Tone::Fault);
+                let line = TextLine::new(update_words::download(&error, self.host), Tone::Fault);
                 self.update_outcome = Some(UpdateOutcome::said(line));
                 self.update = None;
                 let ended = self.download_ended();
@@ -2334,7 +2354,7 @@ impl Core {
             (true, _) | (false, None) => None,
         };
         let over = link::link(self.over.unwrap_or(LinkOver::Simulated));
-        let job = update::Job { link, over, bridge, reached, images, pin };
+        let job = update::Job { link, over, bridge, reached, images, pin, host: self.host };
         let (stop, stopped) = watch::channel(false);
         let (said, progress) = watch::channel(update::downloading());
         let task = tokio::spawn(update::run(job, stopped, said));

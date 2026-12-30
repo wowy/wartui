@@ -31,7 +31,7 @@ use wartui_mobile::{
 use crate::common::forgetting::Forgetting;
 use crate::common::usb::SERIAL;
 use crate::common::{
-    Kept, Quiet, Recalling, Unlocated, WAIT, captures, deps, deps_kept, fleet, on, relayed,
+    Kept, PHONE, Quiet, Recalling, Unlocated, WAIT, captures, deps, deps_kept, fleet, on, relayed,
     reported, unstopped, until, until_saved,
 };
 
@@ -624,7 +624,11 @@ const WANT_LOCATION: [(RadioErrorKind, &str, Remedy); 2] = [
         wording::SEARCH_NEEDS_PRECISE_LOCATION,
         Remedy::GrantLocation,
     ),
-    (RadioErrorKind::LocationOff, wording::SEARCH_NEEDS_LOCATION_ON, Remedy::TurnLocationOn),
+    (
+        RadioErrorKind::LocationOff,
+        "location is off, so this phone cannot find the device over Bluetooth",
+        Remedy::TurnLocationOn,
+    ),
 ];
 
 #[tokio::test(start_paused = true)]
@@ -671,7 +675,7 @@ async fn app_offers_to_pair_again_when_phone_forgets_device_under_a_watch() {
     radio.forget();
     let model = until(&app, |model| model.stage == Stage::NoBridge).await.value;
     let problem = model.device.connect.problem.expect("a problem");
-    assert_eq!(problem.line.text, wording::PHONE_FORGOT);
+    assert_eq!(problem.line.text, wording::phone_forgot(PHONE));
     assert_eq!(problem.remedy, Remedy::Retry);
     assert_eq!(problem.bridge, Some(radio.key()));
     assert_eq!(problem.over, Some(LinkOver::Bluetooth));
@@ -696,7 +700,7 @@ async fn app_says_device_may_have_refused_when_pairing_fails_as_phone_connects()
     let dir = tempfile::tempdir().expect("temp dir");
     let failed = RadioError::new(RadioErrorKind::PairingFailed, "GATT status 257");
     let problem = connect_problem(dir.path(), failed).await;
-    assert_eq!(problem.line.text, wording::MAY_HAVE_REFUSED);
+    assert_eq!(problem.line.text, wording::may_have_refused(PHONE));
     assert_eq!(problem.remedy, Remedy::PowerCycleBridge);
 }
 
@@ -711,7 +715,7 @@ async fn app_leaves_scan_start_for_try_again_when_device_refuses_phone() {
     app.send(Intent::Device(DeviceIntent::Connect { bridge: None })).expect("the app takes it");
     let model = until(&app, |model| model.device.connect.problem.is_some()).await.value;
     let problem = model.device.connect.problem.expect("a problem");
-    assert_eq!(problem.line.text, wording::MAY_HAVE_REFUSED);
+    assert_eq!(problem.line.text, wording::may_have_refused(PHONE));
 
     for second in 1..=60 {
         tokio::time::sleep(Duration::from_secs(1)).await;
@@ -759,8 +763,8 @@ async fn app_does_not_say_device_refused_when_bonded_link_drops_before_subscript
     let dir = tempfile::tempdir().expect("temp dir");
     let dropped = RadioError::new(RadioErrorKind::Disconnected, "GATT status 8");
     let problem = connect_problem(dir.path(), dropped).await;
-    assert_ne!(problem.line.text, wording::REFUSED);
-    assert_ne!(problem.line.text, wording::MAY_HAVE_REFUSED);
+    assert_ne!(problem.line.text, wording::refused(PHONE));
+    assert_ne!(problem.line.text, wording::may_have_refused(PHONE));
 }
 
 /// The Bluetooth address a phone holds for a device it has reached over Bluetooth.
@@ -942,11 +946,11 @@ async fn app_link_line_says_connecting_when_a_connect_fails_after_a_pairing_noti
         model.device.connect.problem.as_ref().is_some_and(|problem| problem.line.text == line)
     };
 
-    let model = until(&app, |model| told(model, wording::ACCEPT_PAIRING)).await.value;
+    let model = until(&app, |model| told(model, &wording::accept_pairing(PHONE))).await.value;
     let notice = wartui_bridge::reasons::pairing_notice(&radio.key(), false);
     assert_eq!(model.link.line, TextLine::new(notice, Tone::Hint));
 
-    let model = until(&app, |model| told(model, wording::MAY_HAVE_REFUSED)).await.value;
+    let model = until(&app, |model| told(model, &wording::may_have_refused(PHONE))).await.value;
     assert_eq!(model.link.line, TextLine::new(wording::CONNECTING, Tone::Hint));
     app.shutdown().await;
 }
@@ -969,7 +973,7 @@ async fn app_offers_to_pair_again_when_launch_finds_phone_forgot_device() {
     let model = until(&app, |model| model.device.connect.problem.is_some()).await.value;
     assert_eq!(model.stage, Stage::NoBridge);
     let problem = model.device.connect.problem.expect("a problem");
-    assert_eq!(problem.line.text, wording::PHONE_FORGOT);
+    assert_eq!(problem.line.text, wording::phone_forgot(PHONE));
     assert_eq!(problem.remedy, Remedy::Retry);
     assert_eq!(problem.bridge, Some(radio.key()));
     app.shutdown().await;

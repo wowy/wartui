@@ -71,6 +71,7 @@ use wartui_proto::link::BRIDGE_VERSION;
 use wartui_proto::mac::Mac;
 
 use crate::device::{self, NodeUpdate, UpdateOutcome, UpdateRunning};
+use crate::host::Host;
 use crate::model::{TextLine, Tone};
 use crate::wording::update as words;
 
@@ -196,6 +197,8 @@ pub(crate) struct Job {
     pub(crate) images: Images,
     /// What pins the link first, when it is not held to one device.
     pub(crate) pin: Option<Pin>,
+    /// What the app runs on.
+    pub(crate) host: Host,
 }
 
 /// What the update task gives back.
@@ -221,12 +224,12 @@ pub(crate) async fn run(
     mut stop: watch::Receiver<bool>,
     progress: watch::Sender<UpdateRunning>,
 ) -> Updated {
-    let Job { link, over, bridge, reached, images, pin } = job;
+    let Job { link, over, bridge, reached, images, pin, host } = job;
     let said = |text: &str, tone| UpdateOutcome::said(TextLine::new(text, tone));
     let (mut link, mut bridge) = match pin {
         Some(pin) => {
             progress.send_modify(|running| running.step = step(words::PINNING));
-            match pinned(link, bridge.as_ref(), pin, &mut stop).await {
+            match pinned(link, bridge.as_ref(), pin, &mut stop, host).await {
                 Ok(pinned) => pinned,
                 Err(unpinned) => {
                     let Unpinned { link, pinned, outcome } = *unpinned;
@@ -261,7 +264,10 @@ pub(crate) async fn run(
                 return give_back(link, bridge, said(words::NOT_REACHED, Tone::Fault));
             }
             Err(why) => {
-                tracing::warn!(why = crate::wording::not_ready(&why), "the link opened to update");
+                tracing::warn!(
+                    why = crate::wording::not_ready(&why, host),
+                    "the link opened to update"
+                );
                 return give_back(link, bridge, said(words::NOT_REACHED, Tone::Fault));
             }
         }
@@ -467,6 +473,7 @@ async fn pinned(
     bridge: Option<&BridgeInfo>,
     pin: Pin,
     stop: &mut watch::Receiver<bool>,
+    host: Host,
 ) -> Result<(LinkHandle, Option<BridgeInfo>), Box<Unpinned>> {
     let not_reopened = || UpdateOutcome::said(TextLine::new(words::NOT_REOPENED, Tone::Fault));
     let Some(mac) = bridge.map(|bridge| bridge.mac) else {
@@ -500,7 +507,7 @@ async fn pinned(
             Err(Box::new(Unpinned { link: Some(link), pinned: true, outcome: not_reopened() }))
         }
         Err(why) => {
-            tracing::warn!(why = crate::wording::not_ready(&why), "the pinned link");
+            tracing::warn!(why = crate::wording::not_ready(&why, host), "the pinned link");
             Err(Box::new(Unpinned { link: Some(link), pinned: true, outcome: not_reopened() }))
         }
     }
@@ -731,7 +738,15 @@ mod tests {
 
     /// A job on `link`, a watch's, with `images`.
     fn job(link: LinkHandle, bridge: Option<BridgeInfo>, images: Images, pin: Option<Pin>) -> Job {
-        Job { link, over: Link::Usb, bridge, reached: Reached::Announced, images, pin }
+        Job {
+            link,
+            over: Link::Usb,
+            bridge,
+            reached: Reached::Announced,
+            images,
+            pin,
+            host: Host::ANDROID_PHONE,
+        }
     }
 
     /// Run the update on `link` with no images, stopped before it starts.
