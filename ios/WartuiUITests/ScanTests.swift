@@ -39,9 +39,12 @@ extension AppUITests {
       #expect(fixture.unlocks(start))
       start.tap()
 
+      // The caption's own text has the same label and no value, so it matches at once unless the
+      // value must be a count.
       for caption in ["unique APs", "unique BLE"] {
         let counted = app.descendants(matching: .any).matching(
-          NSPredicate(format: "label == %@ AND value != 'about 0'", caption))
+          NSPredicate(
+            format: "label == %@ AND value BEGINSWITH 'about ' AND value != 'about 0'", caption))
         #expect(fixture.appears(counted.firstMatch), "\(caption)")
       }
 
