@@ -2,8 +2,8 @@ import Charts
 import Spatial
 import SwiftUI
 
-/// The channel bars in the 3D style: a box for each channel and a row for each band, the first
-/// band in front.
+/// The channel bars in the 3D style: a box for each channel and a row for each run of them, the
+/// first in front.
 ///
 /// The pose is fixed. The chart takes it as a value and not a binding, so a drag over it scrolls
 /// the screen rather than turning the chart.
@@ -37,16 +37,18 @@ struct Channels3DChart: View {
     .chartZAxis(.hidden)
   }
 
-  /// The bands' names beside the rows' ends, the back row's at the top as it is drawn. They stand
+  /// The runs' names beside the rows' ends, the back row's at the top as it is drawn. They stand
   /// outside the chart because a `Chart3D` draws its axis labels in black, whatever style they
   /// are given.
   private var names: some View {
     VStack(alignment: .leading, spacing: 10) {
       ForEach(bands.reversed()) { band in
-        if let name = band.name { Text(verbatim: name) }
+        if let name = band.runName { Text(verbatim: name) }
       }
     }
     .themeFont(.label)
+    // The names share the chart's height and width, so past this size they would crowd it out.
+    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     .foregroundStyle(.textSecondary)
     .fixedSize()
   }

@@ -506,7 +506,7 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   the look: the color, type and spacing tokens, the styles that put them on SwiftUI's own elements
   (the ground, glass cards, chips, the prompt line, the counts, the buttons) and the scanline
   shader. Only its `TonedText.swift` imports the binding. `Charts/` holds the channel bars:
-  `ChannelBand` splits the binding's bars into bands, and `ChannelsCard` draws them as glowing bars
+  `ChannelBand` splits the binding's bars into runs, and `ChannelsCard` draws them as glowing bars
   or as 3D boxes, by a switch the card carries. `Gallery/`, in debug builds alone, holds a screen
   for each `Fixture`, opened by the launch argument `-WartuiFixture NAME`: the theme's gallery, and
   over a fake core the tabs, each stage of a capture and the refused settings.

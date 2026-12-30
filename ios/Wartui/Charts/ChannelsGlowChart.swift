@@ -1,7 +1,7 @@
 import Charts
 import SwiftUI
 
-/// The channel bars in the glow style: flat bars that shine, the bands side by side.
+/// The channel bars in the glow style: flat bars that shine, the bands' runs side by side.
 struct ChannelsGlowChart: View {
   let bands: [ChannelBand]
 
@@ -43,10 +43,8 @@ struct ChannelsGlowChart: View {
           }
         }
       }
-      AxisMarks(values: named.map { Self.slot(of: $0.middle) }) { value in
-        if let name = named.first(where: { Self.slot(of: $0.middle) == value.as(String.self) })?
-          .name
-        {
+      AxisMarks(values: named.map(\.slot)) { value in
+        if let name = named.first(where: { $0.slot == value.as(String.self) })?.name {
           AxisValueLabel(
             centered: false, anchor: .top, collisionResolution: .disabled,
             verticalSpacing: bandNameDrop
@@ -65,7 +63,7 @@ struct ChannelsGlowChart: View {
     }
   }
 
-  /// Every bar's slot along the x axis, with an empty two between bands.
+  /// Every bar's slot along the x axis, with an empty two between runs.
   private var slots: [String] {
     bands.flatMap { band in
       let gap = band.id == 0 ? [] : ["gap \(band.id) a", "gap \(band.id) b"]
@@ -85,11 +83,15 @@ struct ChannelsGlowChart: View {
     numbered.first { Self.slot(of: $0) == value.as(String.self) }
   }
 
-  /// The bands that have a name, with the bar it is centered under.
-  private var named: [(name: String, middle: ChannelBand.Bar)] {
-    bands.compactMap { band in
-      guard let name = band.name, !band.bars.isEmpty else { return nil }
-      return (name, band.bars[band.bars.count / 2])
+  /// Each band's name, with the slot it is centered under: the middle of all its runs, which can
+  /// be an empty slot between two.
+  private var named: [(name: String, slot: String)] {
+    let slots = slots
+    return BandLabel.labels(for: bands).compactMap { label in
+      guard let first = slots.firstIndex(of: String(label.places.lowerBound)),
+        let last = slots.firstIndex(of: String(label.places.upperBound))
+      else { return nil }
+      return (label.name, slots[(first + last) / 2])
     }
   }
 }

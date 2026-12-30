@@ -5,14 +5,14 @@ import WartuiCore
 enum ChannelsStyle: String, CaseIterable, Sendable {
   /// Flat bars that glow.
   case glow
-  /// Boxes in rows, one row for each band.
+  /// Boxes in rows, one row for each run of channels.
   case boxes
 }
 
 /// The Scan tab's channel bars, on a card with a switch between the two styles.
 struct ChannelsCard: View {
   let bars: [ChannelBar]
-  /// The bands' names, in order. With none, no name is drawn.
+  /// The band's name for each run of channels, in order. With none, no name is drawn.
   var bandNames: [String] = []
   @Binding var style: ChannelsStyle
 

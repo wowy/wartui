@@ -14,10 +14,10 @@ struct PromptLine: View {
   }
 
   var body: some View {
-    HStack(alignment: .firstTextBaseline, spacing: 2) {
-      Text("\(Text(verbatim: "> ").foregroundStyle(.wifi))\(headline)")
-        .foregroundStyle(color)
-      Cursor()
+    // The mark stands apart, so a headline that wraps starts each line under its first word.
+    HStack(alignment: .firstTextBaseline, spacing: 0) {
+      Text(verbatim: "> ").foregroundStyle(.wifi)
+      CursorLine(headline: headline.foregroundStyle(color))
     }
     .themeFont(.title)
     .accessibilityElement(children: .ignore)
@@ -26,26 +26,32 @@ struct PromptLine: View {
   }
 }
 
-/// The block cursor, a character of the line it ends. It blinks, and stands steady under Reduce
-/// Motion.
+/// The headline and the block cursor, one text, so the cursor follows the last word wherever the
+/// line wraps. It blinks, and stands steady under Reduce Motion.
 ///
 /// A timeline and not an animation: a terminal's cursor is lit or not, with no fade between, and a
 /// timeline draws twice a cycle where an animation draws every frame for as long as it shows.
-private struct Cursor: View {
+private struct CursorLine: View {
   /// How long the cursor stays lit, and then unlit.
   private static let beat = 0.6
+
+  let headline: Text
 
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
-    let block = Text(verbatim: "\u{2588}").foregroundStyle(.wifi)
     if reduceMotion {
-      block
+      line(isLit: true)
     } else {
       TimelineView(.periodic(from: .distantPast, by: Self.beat)) { timeline in
-        block.opacity(Self.isLit(at: timeline.date) ? 1 : 0)
+        line(isLit: Self.isLit(at: timeline.date))
       }
     }
+  }
+
+  /// An unlit cursor is clear and not left out, so the line wraps the same either way.
+  private func line(isLit: Bool) -> Text {
+    Text("\(headline)\(Text(verbatim: "\u{2588}").foregroundStyle(isLit ? .wifi : .clear))")
   }
 
   private static func isLit(at date: Date) -> Bool {
@@ -58,6 +64,7 @@ private struct Cursor: View {
   VStack(alignment: .leading) {
     PromptLine(Text(verbatim: "scan wifi + bt"))
     PromptLine(Text(verbatim: "no device"), color: .textSecondary)
+    PromptLine(Text(verbatim: "waiting for a fix before the scan starts"), color: .warning)
   }
   .screenGround()
 }

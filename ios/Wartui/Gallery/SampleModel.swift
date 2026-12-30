@@ -86,7 +86,7 @@
       model.scan.uniqueBluetooth = 318
       model.scan.wifiSightings = 48_912
       model.scan.bluetoothSightings = 6_204
-      model.scan.chart = SampleBars.scan
+      model.scan.chart = SampleBars.bars
     }
 
     /// A capture of Wi-Fi alone, one node stale and one place on the carrier empty.

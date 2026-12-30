@@ -42,7 +42,16 @@ extension AppUITests {
         #expect(counted.firstMatch.waitForExistence(timeout: fixture.patience), "\(caption)")
       }
 
+      // The first tap asks, and "no" leaves the capture running.
       app.buttons["STOP"].tap()
+      #expect(app.alerts["Stop the capture?"].waitForExistence(timeout: fixture.patience))
+      app.alerts.buttons["no"].tap()
+      #expect(app.alerts.firstMatch.waitForNonExistence(timeout: fixture.patience))
+      #expect(app.buttons["STOP"].exists)
+
+      app.buttons["STOP"].tap()
+      #expect(app.alerts.buttons["yes"].waitForExistence(timeout: fixture.patience))
+      app.alerts.buttons["yes"].tap()
       #expect(app.buttons["DONE"].waitForExistence(timeout: fixture.patience))
       #expect(fixture.element("rows written").exists)
       #expect(!app.buttons["STOP"].exists)

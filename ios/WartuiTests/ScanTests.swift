@@ -129,6 +129,14 @@ struct ScanActionTests {
     #expect(ScanAction.shown(at: stage) == actions)
   }
 
+  @Test(arguments: [
+    (ScanAction.startWifi, false), (.startWifiBluetooth, false), (.startWithoutFix, false),
+    (.stop, true), (.done, false),
+  ])
+  func `action asks first only when it ends a capture`(action: ScanAction, asks: Bool) {
+    #expect(action.asksFirst == asks)
+  }
+
   @Test func `lock holds only the START it names`() {
     let locks = StartLock(wifi: nil, wifiBluetooth: second)
 

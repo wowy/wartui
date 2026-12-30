@@ -71,7 +71,7 @@ a sidebar. The first line of each is a prompt that says what the device, or the 
   app remembers the choice.
 - **Each small block beside the nodes line is a slot**, in the color of its node's state. An outline
   is a slot with no node.
-- **STOP ends the capture at once.** It does not ask first.
+- **STOP asks first.** A yes writes the last batch and closes the capture file.
 - **Faults and notes are listed under the cards**, such as low storage.
 
 ## The simulated device

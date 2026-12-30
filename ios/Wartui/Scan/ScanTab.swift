@@ -38,29 +38,42 @@ struct ScanTab: View {
   }
 }
 
-/// One of the tab's buttons, with why it is locked under it.
+/// One of the tab's buttons, with why it is locked under it. A tap that ends a capture asks first.
 private struct ScanButton: View {
   let action: ScanAction
   let locks: StartLock
   let send: (ScanIntent) -> Void
 
+  @State private var isConfirming = false
+
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
-      styled.disabled(action.lock(in: locks) != nil)
+      styled
+        .disabled(action.lock(in: locks) != nil)
+        .alert("Stop the capture?", isPresented: $isConfirming) {
+          Button("yes", role: .destructive, action: sendIntent)
+          Button("no", role: .cancel) {}
+        } message: {
+          Text("The last batch is written and the capture file closed.")
+        }
       if let reason = action.reason(in: locks) { TonedText(reason) }
     }
   }
 
   @ViewBuilder private var styled: some View {
     let button = Button(action.title) {
-      // Read at the tap: the operator may have crossed a time zone since the tab was drawn.
-      send(action.intent(utcOffsetS: Int32(clamping: TimeZone.current.secondsFromGMT())))
+      if action.asksFirst { isConfirming = true } else { sendIntent() }
     }
     switch action {
     case .startWifi, .startWifiBluetooth, .startWithoutFix: button.buttonStyle(.action(.start))
     case .stop: button.buttonStyle(.action(.stop))
     case .done: button.buttonStyle(.secondaryAction)
     }
+  }
+
+  private func sendIntent() {
+    // Read at the tap: the operator may have crossed a time zone since the tab was drawn.
+    send(action.intent(utcOffsetS: Int32(clamping: TimeZone.current.secondsFromGMT())))
   }
 }
 

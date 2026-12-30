@@ -32,6 +32,10 @@ nonisolated enum ScanAction: Hashable, Sendable {
     }
   }
 
+  /// Whether a tap is asked about before it is sent. A stray one on a full-width STOP would end a
+  /// drive's capture.
+  var asksFirst: Bool { self == .stop }
+
   /// Why the button takes no tap, or nil when it takes one.
   func lock(in locks: StartLock) -> TextLine? {
     switch self {

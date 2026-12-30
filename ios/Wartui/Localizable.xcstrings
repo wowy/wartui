@@ -1,6 +1,9 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "%@ %lld" : {
+      "comment" : "A run of a band's channels, by the band's name and the run's first channel: 5 GHz 36."
+    },
     "%lld sightings" : {
       "comment" : "VoiceOver's value for a bar of the channel chart.",
       "localizations" : {
@@ -101,6 +104,12 @@
     },
     "Settings" : {
       "comment" : "A tab: the settings."
+    },
+    "Stop the capture?" : {
+      "comment" : "The title of the stop's confirmation."
+    },
+    "The last batch is written and the capture file closed." : {
+      "comment" : "What a stop does, in its confirmation."
     },
     "The settings could not be opened" : {
       "comment" : "The title of the screen shown in the tabs' place."
