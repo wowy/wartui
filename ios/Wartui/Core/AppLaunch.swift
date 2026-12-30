@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 import WartuiCore
 
 /// Opening the settings and starting the app core over them, and what a reset does first.
@@ -9,6 +10,13 @@ nonisolated protocol AppLaunch: Sendable {
 
   /// Saves the settings file aside and clears the stored API keys.
   func setSettingsAside() throws
+}
+
+nonisolated extension HostForm {
+  /// The form the core's lines name: "iPad" on an iPad, "phone" on an iPhone.
+  init(idiom: UIUserInterfaceIdiom) {
+    self = idiom == .pad ? .tablet : .phone
+  }
 }
 
 /// `AppLaunch` over the binding, with the settings and the captures under one directory and what can
@@ -25,32 +33,37 @@ nonisolated struct BindingLaunch: AppLaunch {
   let cacheDirectory: URL
   let secrets: KeychainSecretStore
   let build: BuildInfo
+  /// Whether this is an iPhone or an iPad, which the core's lines name.
+  let form: HostForm
   let log: any AppLog
 
   /// The app's own files, keys and build.
-  static func live(log: any AppLog) -> BindingLaunch {
+  static func live(form: HostForm, log: any AppLog) -> BindingLaunch {
     BindingLaunch(
       directory: .applicationSupportDirectory,
       cacheDirectory: .cachesDirectory,
       secrets: KeychainSecretStore(service: "racing.deadbear.wartui.api-keys", log: log),
       build: .current,
+      form: form,
       log: log)
   }
 
   /// The launch this process was asked for: over the app's own files, unless a debug build's
   /// `-WartuiStore` argument asks for a scratch store.
-  static func requested(log: any AppLog) -> BindingLaunch {
+  static func requested(form: HostForm, log: any AppLog) -> BindingLaunch {
     #if DEBUG
       // Any value will do, so a misspelled one never opens the operator's own files.
-      if UserDefaults.standard.string(forKey: "WartuiStore") != nil { return scratch(log: log) }
+      if UserDefaults.standard.string(forKey: "WartuiStore") != nil {
+        return scratch(form: form, log: log)
+      }
     #endif
-    return live(log: log)
+    return live(form: form, log: log)
   }
 
   #if DEBUG
     /// Files and keys of this launch's own, so a test over the real core neither reads nor changes
     /// what the simulator holds.
-    static func scratch(log: any AppLog) -> BindingLaunch {
+    static func scratch(form: HostForm, log: any AppLog) -> BindingLaunch {
       let name = UUID().uuidString
       let directory = URL.temporaryDirectory.appending(path: "scratch-\(name)")
       return BindingLaunch(
@@ -59,6 +72,7 @@ nonisolated struct BindingLaunch: AppLaunch {
         secrets: KeychainSecretStore(
           service: "racing.deadbear.wartui.api-keys.scratch-\(name)", log: log),
         build: .current,
+        form: form,
         log: log)
     }
   #endif
@@ -81,7 +95,9 @@ nonisolated struct BindingLaunch: AppLaunch {
       tempDir: URL.temporaryDirectory.path(percentEncoded: false),
       dataDir: cacheDirectory.path(percentEncoded: false),
       build: HostBuild(
-        hostVersion: build.version, hostCommit: build.commit, releaseTag: build.releaseTag))
+        hostVersion: build.version, hostCommit: build.commit, releaseTag: build.releaseTag),
+      form: form,
+      platform: .ios)
   }
 
   func start() throws(SettingsError) -> any AppCore {
