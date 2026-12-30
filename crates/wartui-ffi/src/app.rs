@@ -885,8 +885,9 @@ pub struct ScanModel {
     /// `13 of 14 ok   N4 stale`. `None` with no device, which has no nodes to count: draw no node
     /// count then, `nodes_ok` and `nodes_total` included.
     pub nodes_line: Option<TextLine>,
-    /// The carrier's slots: 6, 10 or 14, and 0 with no carrier or no device. With 0, a front end
-    /// draws a pip per mark, in the order of `nodes`.
+    /// The carrier's slots: 6, 10 or 14, and 0 with no carrier, no board known or no device. Nodes
+    /// heard before the board was lost keep their marks: with 0, a front end draws a pip per mark,
+    /// in the order of `nodes`.
     #[uniffi(default = 0)]
     pub slots: u8,
     /// A mark per node present, in the view's order: `nodes_total` of them, `nodes_ok` of them
