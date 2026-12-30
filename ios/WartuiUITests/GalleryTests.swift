@@ -11,7 +11,7 @@ extension AppUITests {
       fixture.launch("gallery-styles")
       defer { fixture.app.terminate() }
 
-      #expect(fixture.app.buttons["START"].waitForExistence(timeout: fixture.patience))
+      #expect(fixture.appears(fixture.app.buttons["START"]))
       #expect(fixture.app.buttons["STOP"].exists)
       #expect(fixture.element("unique APs").value as? String == "about 128,204")
       #expect(fixture.element("unique BLE").value as? String == "about 6,318")
@@ -21,9 +21,9 @@ extension AppUITests {
       fixture.launch("gallery-chart-2d")
       defer { fixture.app.terminate() }
 
-      #expect(fixture.element("channels-glow").waitForExistence(timeout: fixture.patience))
+      #expect(fixture.appears(fixture.element("channels-glow")))
       fixture.app.buttons["3D"].firstMatch.tap()
-      #expect(fixture.element("channels-boxes").waitForExistence(timeout: fixture.patience))
+      #expect(fixture.appears(fixture.element("channels-boxes")))
       #expect(!fixture.element("channels-glow").exists)
     }
   }

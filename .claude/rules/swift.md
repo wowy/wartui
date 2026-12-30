@@ -259,6 +259,9 @@ reaching Sketch, which side is the record, synthetic mock data and who writes. T
 - Keep a UI test well under 30 seconds on a Mac. A local run records the screen through each test,
   and under a recording a test that runs past 30 seconds after another fails from that point and
   ends with "Failed to terminate". CI runs with screenshots (`.claude/rules/ci.md`).
+- A UI test asks `FixtureApp` whether an element appears, leaves or unlocks (`appears`, `leaves`,
+  `unlocks`). It never calls `waitForExistence` or its siblings itself: each pauses about a second
+  before its first look.
 - Write a fake by hand, behind a protocol this project owns, at a boundary. Add no mocking
   library: Swift cannot make a conforming type at run time, so each one generates code and brings
   a dependency.

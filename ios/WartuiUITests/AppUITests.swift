@@ -33,4 +33,25 @@ struct FixtureApp {
   func element(_ identifier: String) -> XCUIElement {
     app.descendants(matching: .any)[identifier].firstMatch
   }
+
+  // `waitForExistence` and its siblings pause about a second before their first look. A test that
+  // asks one about an element already in its final state spends that second on nothing, so these
+  // three look first.
+
+  /// Whether `element` is on screen, waiting only when a first look does not find it.
+  func appears(_ element: XCUIElement) -> Bool {
+    element.exists || element.waitForExistence(timeout: patience)
+  }
+
+  /// Whether `element` is off the screen, waiting only when a first look still finds it.
+  func leaves(_ element: XCUIElement) -> Bool {
+    !element.exists || element.waitForNonExistence(timeout: patience)
+  }
+
+  /// Whether `element` takes a tap, waiting only when a first look finds it missing or disabled.
+  func unlocks(_ element: XCUIElement) -> Bool {
+    // `exists` first: reading a property of an element that matches nothing fails the test.
+    (element.exists && element.isEnabled)
+      || element.wait(for: \.isEnabled, toEqual: true, timeout: patience)
+  }
 }

@@ -11,7 +11,7 @@ extension AppUITests {
       fixture.launch("scan-running")
       defer { fixture.app.terminate() }
 
-      #expect(fixture.element("unique APs").waitForExistence(timeout: fixture.patience))
+      #expect(fixture.appears(fixture.element("unique APs")))
       #expect(fixture.element("unique APs").value as? String == "about 1,204")
       #expect(fixture.element("unique BLE").value as? String == "about 318")
       #expect(fixture.app.staticTexts["2.4 GHz about 412"].exists)
@@ -30,37 +30,40 @@ extension AppUITests {
       let app = fixture.app
       let start = app.buttons["START WIFI + BT"]
 
-      #expect(app.buttons["SIMULATE"].waitForExistence(timeout: fixture.patience))
+      #expect(fixture.appears(app.buttons["SIMULATE"]))
       app.buttons["SIMULATE"].tap()
-      #expect(app.staticTexts["simulated"].waitForExistence(timeout: fixture.patience))
+      #expect(fixture.appears(app.staticTexts["simulated"]))
 
       fixture.tab("Scan").tap()
       // Locked until a node is ready.
-      #expect(start.wait(for: \.isEnabled, toEqual: true, timeout: fixture.patience))
+      #expect(fixture.unlocks(start))
       start.tap()
 
+      // The caption's own text has the same label and no value, so it matches at once unless the
+      // value must be a count.
       for caption in ["unique APs", "unique BLE"] {
         let counted = app.descendants(matching: .any).matching(
-          NSPredicate(format: "label == %@ AND value != 'about 0'", caption))
-        #expect(counted.firstMatch.waitForExistence(timeout: fixture.patience), "\(caption)")
+          NSPredicate(
+            format: "label == %@ AND value BEGINSWITH 'about ' AND value != 'about 0'", caption))
+        #expect(fixture.appears(counted.firstMatch), "\(caption)")
       }
 
       // The first tap asks, and "no" leaves the capture running.
       app.buttons["STOP"].tap()
-      #expect(app.alerts["Stop the capture?"].waitForExistence(timeout: fixture.patience))
+      #expect(fixture.appears(app.alerts["Stop the capture?"]))
       app.alerts.buttons["no"].tap()
-      #expect(app.alerts.firstMatch.waitForNonExistence(timeout: fixture.patience))
+      #expect(fixture.leaves(app.alerts.firstMatch))
       #expect(app.buttons["STOP"].exists)
 
       app.buttons["STOP"].tap()
-      #expect(app.alerts.buttons["yes"].waitForExistence(timeout: fixture.patience))
+      #expect(fixture.appears(app.alerts.buttons["yes"]))
       app.alerts.buttons["yes"].tap()
-      #expect(app.buttons["DONE"].waitForExistence(timeout: fixture.patience))
+      #expect(fixture.appears(app.buttons["DONE"]))
       #expect(fixture.element("rows written").exists)
       #expect(!app.buttons["STOP"].exists)
 
       app.buttons["DONE"].tap()
-      #expect(start.waitForExistence(timeout: fixture.patience))
+      #expect(fixture.appears(start))
       #expect(!app.buttons["DONE"].exists)
     }
   }
