@@ -11,7 +11,7 @@ extension AppUITests {
       fixture.launch("shell-device")
       defer { fixture.app.terminate() }
 
-      #expect(fixture.tab("Device").waitForExistence(timeout: fixture.patience))
+      #expect(fixture.appears(fixture.tab("Device")))
       #expect(fixture.tab("Device").isSelected)
       #expect(fixture.app.tabBars.buttons.count == 5)
       // Each tab beside words only its screen shows.
@@ -21,8 +21,7 @@ extension AppUITests {
         ("Settings", "about"),
       ] {
         fixture.tab(name).tap()
-        #expect(
-          fixture.app.staticTexts[words].waitForExistence(timeout: fixture.patience), "\(name)")
+        #expect(fixture.appears(fixture.app.staticTexts[words]), "\(name)")
         #expect(fixture.tab(name).isSelected, "\(name)")
       }
     }
@@ -31,9 +30,9 @@ extension AppUITests {
       fixture.launch("shell-captures")
       defer { fixture.app.terminate() }
 
-      #expect(fixture.app.buttons["OPEN SCAN"].waitForExistence(timeout: fixture.patience))
+      #expect(fixture.appears(fixture.app.buttons["OPEN SCAN"]))
       fixture.app.buttons["OPEN SCAN"].tap()
-      #expect(fixture.app.buttons["START WIFI"].waitForExistence(timeout: fixture.patience))
+      #expect(fixture.appears(fixture.app.buttons["START WIFI"]))
       #expect(fixture.tab("Scan").isSelected)
     }
 
@@ -42,10 +41,10 @@ extension AppUITests {
       defer { fixture.app.terminate() }
 
       let title = fixture.app.staticTexts["The settings could not be opened"]
-      #expect(title.waitForExistence(timeout: fixture.patience))
+      #expect(fixture.appears(title))
       #expect(!fixture.app.tabBars.firstMatch.exists)
       fixture.app.buttons["RESET SETTINGS"].tap()
-      #expect(fixture.app.alerts.buttons["yes"].waitForExistence(timeout: fixture.patience))
+      #expect(fixture.appears(fixture.app.alerts.buttons["yes"]))
       #expect(fixture.app.alerts.buttons["no"].exists)
     }
   }
