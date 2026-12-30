@@ -256,6 +256,9 @@ reaching Sketch, which side is the record, synthetic mock data and who writes. T
   the behavior differs.
 - Use `confirmation` for a callback that must arrive.
 - A UI test's suite goes inside `AppUITests`, which is serialized: every one launches the one app.
+- Keep a UI test well under 30 seconds on a Mac. A local run records the screen through each test,
+  and under a recording a test that runs past 30 seconds after another fails from that point and
+  ends with "Failed to terminate". CI runs with screenshots (`.claude/rules/ci.md`).
 - Write a fake by hand, behind a protocol this project owns, at a boundary. Add no mocking
   library: Swift cannot make a conforming type at run time, so each one generates code and brings
   a dependency.

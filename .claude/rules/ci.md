@@ -65,6 +65,12 @@ simulator's boot and the two suites take eight minutes or more, and a pull reque
 six minutes (#969). `main` runs the tests, and `gh workflow run ios-app.yml --ref <branch>` runs
 them for a branch.
 
+The job runs both suites from the `.xctestrun` file its build writes, with the screen capture set
+to screenshots in it. Under Xcode's default, a screen recording of each test, a UI test that runs
+past 30 seconds after another fails: its taps and queries find nothing from then on, and it ends
+with "Failed to terminate". The workflow's step gives the reason. The setting lives in that file or
+in a scheme's test plan, and the project commits no scheme, so a local `xcodebuild test` records.
+
 The `xcode-27` image selects Xcode 27.1, under which a UI test target cannot import Swift Testing.
 The iOS app's job, `package-ios` and the Swift format job set `DEVELOPER_DIR` to Xcode 27.3. Keep
 the first two on one Xcode: the binding's cache key names the Xcode that made it, so a job on
