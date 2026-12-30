@@ -45,6 +45,12 @@ script again when the commit a build names matters. The repository names no sign
 device build takes one from `ios/Config/Local.xcconfig`, which git ignores
 (`Local.xcconfig.example`).
 
+`ios/Config` is a group in the project, not a synchronized folder like the three source folders:
+each configuration names `Config/Wartui.xcconfig` by a reference into the project's file list
+(`"file"` in `project.xcproj`), which a synchronized folder cannot be the target of. A file added
+to `ios/Config` shows in Xcode only once the group lists it. Xcode keeps this form when it saves
+the project.
+
 ## Swift
 
 - Swift 6.4 or later, in the Swift 6 language mode, for iOS and iPadOS 27 and later. Write no
