@@ -4,14 +4,34 @@ import WartuiCore
 
 @testable import Wartui
 
-/// The binding's own launch, over a temporary directory and a Keychain service of the test's.
+/// The binding's own launch, over a temporary directory, and defaults and a Keychain service of the
+/// test's.
 struct BindingLaunchTests {
-  @Test func `captures go under the first directory and downloads in the second`() {
+  private let suite = "test.\(UUID().uuidString)"
+
+  /// A launch over `directory` and this test's own stores.
+  private func launch(over directory: URL, caches: URL? = nil) -> BindingLaunch {
     let log = RecordingLog()
-    let launch = BindingLaunch(
-      directory: URL(filePath: "/example/kept"), cacheDirectory: URL(filePath: "/example/caches"),
-      secrets: KeychainSecretStore(service: "test.\(UUID().uuidString)", log: log),
-      build: BuildInfo(info: [:]), log: log)
+    return BindingLaunch(
+      directory: directory, cacheDirectory: caches ?? directory.appending(path: "caches"),
+      settings: DefaultsSettingsStore(suite: suite),
+      secrets: KeychainSecretStore(service: suite, log: log), build: BuildInfo(info: [:]), log: log)
+  }
+
+  /// The core's first model for which `done` holds.
+  private func model(
+    of core: any AppCore, when done: (AppModel) -> Bool
+  ) async throws -> AppModel {
+    var shown = core.model()
+    while !done(shown.value) {
+      shown = try #require(await core.nextModel(after: shown.seq))
+    }
+    return shown.value
+  }
+
+  @Test func `captures go under the first directory and downloads in the second`() {
+    let launch = launch(
+      over: URL(filePath: "/example/kept"), caches: URL(filePath: "/example/caches"))
 
     #expect(launch.config.capturesDir == "/example/kept/captures")
     #expect(launch.config.dataDir == "/example/caches")
@@ -45,73 +65,37 @@ struct BindingLaunchTests {
 
     @Test func `scratch launch keeps its keys apart from another's`() throws {
       let first = BindingLaunch.scratch(log: RecordingLog())
-      defer { try? first.secrets.clear() }
+      let key = "api-keys.wdgwars"
+      defer { try? first.secrets.save(key: key, value: nil) }
 
-      try first.secrets.save(text: "example")
+      try first.secrets.save(key: key, value: "example")
 
-      #expect(try BindingLaunch.scratch(log: RecordingLog()).secrets.load() == nil)
+      #expect(try BindingLaunch.scratch(log: RecordingLog()).secrets.get(key: key) == nil)
+    }
+
+    @Test func `scratch launch keeps its settings apart from another's and from the app's`() throws
+    {
+      let first = BindingLaunch.scratch(log: RecordingLog())
+      let key = "device.serial"
+      defer { try? first.settings.save(changes: [SettingChange(key: key, value: nil)]) }
+
+      try first.settings.save(changes: [SettingChange(key: key, value: .text("example"))])
+
+      #expect(try first.settings.get(key: key) == .text("example"))
+      #expect(try BindingLaunch.scratch(log: RecordingLog()).settings.get(key: key) == nil)
+      #expect(try BindingLaunch.live(log: RecordingLog()).settings.get(key: key) == nil)
     }
   #endif
 
   @Test func `start makes both directories when they are missing`() throws {
     try withTemporaryDirectory { parent in
-      let log = RecordingLog()
       let kept = parent.appending(path: "kept")
       let caches = parent.appending(path: "caches")
-      let launch = BindingLaunch(
-        directory: kept, cacheDirectory: caches,
-        secrets: KeychainSecretStore(service: "test.\(UUID().uuidString)", log: log),
-        build: BuildInfo(info: [:]), log: log)
 
-      _ = try launch.start()
+      _ = launch(over: kept, caches: caches).start()
 
       #expect(FileManager.default.fileExists(atPath: kept.path(percentEncoded: false)))
       #expect(FileManager.default.fileExists(atPath: caches.path(percentEncoded: false)))
-    }
-  }
-
-  @Test func `reset saves the old file aside, clears the keys and starts on defaults`() throws {
-    try withTemporaryDirectory { directory in
-      let log = RecordingLog()
-      let secrets = KeychainSecretStore(service: "test.\(UUID().uuidString)", log: log)
-      defer { try? secrets.clear() }
-      let launch = BindingLaunch(
-        directory: directory, cacheDirectory: directory.appending(path: "caches"),
-        secrets: secrets, build: BuildInfo(info: [:]), log: log)
-      let file = directory.appending(path: "wartui.toml")
-      let malformed = "excluded-ssids = [\"example-ssid\n"
-      try malformed.write(to: file, atomically: true, encoding: .utf8)
-      try secrets.save(text: "[api-keys]\nwdgwars = \"example-key\"\n")
-
-      #expect(throws: SettingsError.self) { try launch.start() }
-      #expect(log.lines == ["opening the settings failed: WartuiCore.SettingsError 1"])
-
-      try launch.setSettingsAside()
-
-      #expect(!FileManager.default.fileExists(atPath: file.path(percentEncoded: false)))
-      #expect(
-        try String(contentsOf: directory.appending(path: "wartui.toml.bad"), encoding: .utf8)
-          == malformed)
-      #expect(try secrets.load() == nil)
-      #expect(try launch.start().model().value.link.line.text == "no device")
-    }
-  }
-
-  @Test func `reset replaces the file an earlier one saved aside`() throws {
-    try withTemporaryDirectory { directory in
-      let log = RecordingLog()
-      let secrets = KeychainSecretStore(service: "test.\(UUID().uuidString)", log: log)
-      let launch = BindingLaunch(
-        directory: directory, cacheDirectory: directory.appending(path: "caches"),
-        secrets: secrets, build: BuildInfo(info: [:]), log: log)
-      let aside = directory.appending(path: "wartui.toml.bad")
-      try "older".write(to: aside, atomically: true, encoding: .utf8)
-      try "newer".write(
-        to: directory.appending(path: "wartui.toml"), atomically: true, encoding: .utf8)
-
-      try launch.setSettingsAside()
-
-      #expect(try String(contentsOf: aside, encoding: .utf8) == "newer")
     }
   }
 
@@ -121,20 +105,42 @@ struct BindingLaunchTests {
   func `core reads an empty list of captures when none has run`() async throws {
     let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
-    let log = RecordingLog()
-    let secrets = KeychainSecretStore(service: "test.\(UUID().uuidString)", log: log)
-    let core = try BindingLaunch(
-      directory: directory, cacheDirectory: directory.appending(path: "caches"),
-      secrets: secrets, build: BuildInfo(info: [:]), log: log
-    ).start()
+    let core = launch(over: directory).start()
 
     try core.send(.captures(.refresh))
-    var shown = core.model()
-    while !shown.value.captures.loaded {
-      shown = try #require(await core.nextModel(after: shown.seq))
-    }
+    let shown = try await model(of: core) { $0.captures.loaded }
 
-    #expect(shown.value.captures.rows.isEmpty)
-    #expect(shown.value.captures.error == nil)
+    #expect(shown.captures.rows.isEmpty)
+    #expect(shown.captures.error == nil)
+  }
+
+  /// Text in the list's place is what the store gives as it is, and the core cannot use.
+  @Test(.timeLimit(.minutes(1)))
+  func `unreadable excluded list locks Start until a new one is started`() async throws {
+    let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer {
+      try? FileManager.default.removeItem(at: directory)
+      defaults.removePersistentDomain(forName: suite)
+    }
+    defaults.set("example", forKey: "excluded-ssids")
+    let core = launch(over: directory).start()
+
+    try core.send(.device(.simulate(nodes: 1)))
+    let locked = try await model(of: core) { $0.stage == .idle && $0.scan.nodesOk == 1 }
+    let reason = "the excluded ssids could not be read: start a new list in Settings"
+    #expect(locked.scan.startLock.wifi?.text == reason)
+    #expect(locked.scan.startLock.wifiBluetooth?.text == reason)
+    #expect(defaults.string(forKey: "excluded-ssids") == "example")
+
+    try core.send(.settings(.startNewExcluded))
+    let asked = try await model(of: core) { $0.settings.newExcluded != nil }
+    let ticket = try #require(asked.settings.newExcluded?.ticket)
+    try core.send(.settings(.confirmNewExcluded(ticket: ticket)))
+    let unlocked = try await model(of: core) { $0.settings.excludedLock == nil }
+
+    #expect(unlocked.scan.startLock == StartLock(wifi: nil, wifiBluetooth: nil))
+    #expect(unlocked.settings.faults.isEmpty)
+    #expect(defaults.stringArray(forKey: "excluded-ssids") == [])
   }
 }

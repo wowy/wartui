@@ -85,7 +85,8 @@ pub trait SettingsStore: Send + Sync {
     /// that as nothing stored, above all for `excluded-ssids`. A value of another kind than the
     /// key's is given as it is: the library sees that it is wrong.
     fn get(&self, key: String) -> Result<Option<StoredValue>, StoreFailure>;
-    /// Make every one of `changes`, or throw having made none: one call is one atomic batch.
+    /// Make every one of `changes`, or throw having made none: one call is one batch, atomic where
+    /// the platform has a transaction.
     fn save(&self, changes: Vec<SettingChange>) -> Result<(), StoreFailure>;
 }
 

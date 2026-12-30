@@ -14,6 +14,9 @@ nonisolated enum Layout {
 
   /// Between a card's edge and its content.
   static let cardPadding: CGFloat = 20
+
+  /// A button's where the width is regular, at the default text size.
+  static let actionWidth: CGFloat = 260
 }
 
 /// The kinds of card, each with its corner radius. Chips and the START and STOP buttons are

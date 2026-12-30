@@ -41,7 +41,9 @@ struct Shell: View {
           openScan: { selected = .scan })
       }
     case .settings:
-      TabScreen(link) { SettingsTab(build: .current) }
+      TabScreen(link) {
+        SettingsTab(settings: store.model.settings, build: .current) { store.send(.settings($0)) }
+      }
     }
   }
 }

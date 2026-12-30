@@ -2,7 +2,7 @@ import SwiftUI
 
 @main
 struct WartuiApp: App {
-  /// It touches no file until the root view opens it, which a fixture never does.
+  /// It touches no file and no setting until the root view opens it, which a fixture never does.
   @State private var gate: SettingsGate
 
   init() {

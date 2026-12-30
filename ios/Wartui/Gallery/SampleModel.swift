@@ -40,7 +40,8 @@
         rows: [], bridgeTitle: nil,
         keys: KeysShown(wdgwars: nil, wigleName: nil, wigleToken: nil), excluded: [],
         excludedRefusal: nil, dirty: false, sd: nil, canFormatSd: false, sdFormat: nil,
-        units: Units(distance: .meters, temperature: .celsius)))
+        units: Units(distance: .meters, temperature: .celsius), faults: [], excludedLock: nil,
+        newExcluded: nil))
 
     // Each model below is the one before it, changed, so a field the binding adds is given once.
 
@@ -120,12 +121,27 @@
         bluetooth: BluetoothTotals(unique: 318, sightings: 6_204), sources: [])
     }
 
-    static let refused = SettingsError.Malformed(place: "wartui.toml", detail: "line 4, column 9")
+    /// The stored excluded list could not be read, which locks every START, and one other setting is
+    /// back to its default.
+    static let listUnreadable = noDevice.with { $0.loseExcludedList() }
+
+    /// The question START NEW LIST asks.
+    static let newList = listUnreadable.with { model in
+      model.settings.newExcluded = Confirm(
+        ticket: 1,
+        line: warning(
+          "the networks you excluded before will be recorded until you add them again"))
+    }
+
+    /// The same list, over a device that could scan.
+    static let idleListUnreadable = idle.with { $0.loseExcludedList() }
 
     private static func text(_ text: String) -> TextLine { TextLine(text: text, tone: .text) }
     private static func hint(_ text: String) -> TextLine { TextLine(text: text, tone: .hint) }
     private static func ok(_ text: String) -> TextLine { TextLine(text: text, tone: .ok) }
-    private static func warning(_ text: String) -> TextLine { TextLine(text: text, tone: .warning) }
+    fileprivate static func warning(_ text: String) -> TextLine {
+      TextLine(text: text, tone: .warning)
+    }
   }
 
   nonisolated extension AppModel {
@@ -134,6 +150,18 @@
       var model = self
       change(&model)
       return model
+    }
+
+    fileprivate mutating func loseExcludedList() {
+      settings.faults = [
+        SampleModel.warning("excluded ssids could not be read: start a new list to scan again"),
+        SampleModel.warning("wait for gps could not be read: back to on"),
+      ]
+      settings.excludedLock = SampleModel.warning(
+        "the excluded ssids could not be read: start a new list to change them")
+      let lock = SampleModel.warning(
+        "the excluded ssids could not be read: start a new list in Settings")
+      scan.startLock = StartLock(wifi: lock, wifiBluetooth: lock)
     }
   }
 #endif

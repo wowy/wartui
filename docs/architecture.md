@@ -94,8 +94,10 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   distinct-BSSID estimates per recognized band for each session, counting the sightings the overall
   estimate counts (`engine/heard.rs`).
 - **`crates/wartui-app`** — the headless app layer a phone binds to, and the TUI too: `settings`
-  (the schema of `wartui.toml` and its rules, the `SettingsStore` seam, `Split`, which keeps the API
-  keys in a `SecretStore`, `Settings`, the one path that saves them, with a capture running or none,
+  (the schema of `wartui.toml` and its rules, with two seams to where they are kept: `SettingsStore`,
+  one text, for a desktop and the Pager, and `ValueStore` with `SecretStore`, a value for each
+  setting, for a phone (`settings/values.rs`), where a value that cannot be used costs that setting
+  alone; `Settings`, the one path that saves them, with a capture running or none,
   and `settings::form`, the settings screen's rules, its seeds, steps, locks and edit, which every
   screen drawn in Rust shares) and `session` (assembles and runs a capture for `run`, `bench` and a
   phone alike, follows it, saving the bridge and the link and asking for the bridge receiver's sky
@@ -487,20 +489,19 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   Testing. Each target's directory is a folder the project follows, so a file added on disk joins
   its target. `Core/` is the seam over the binding: the `AppCore` protocol and `BindingAppCore`
   over the binding's object, `BindingLaunch`, which opens the settings and starts the core,
-  `SettingsGate`, which starts it only over settings that open and runs the reset, `AppStore`, the
+  `SettingsGate`, which has it start one core and no more, `AppStore`, the
   observable model every screen reads and sends intents through, and the system log. The core gets
   no radio, location, health or USB. `Stores/` holds the two stores the binding asks for: the
-  settings in `wartui.toml` under Application Support, and the API keys in a Keychain item that
-  stays on the device. The captures go under Application Support too, which the phone's backups
+  settings in the app's `UserDefaults`, a value for each, and each API key in a Keychain item that
+  stays on the device. The captures go under Application Support, which the phone's backups
   hold, since a capture cannot be made again. Two more places are left out of the backups. The
   territory cache and the downloaded firmware images go under Library/Caches, since both can be
   downloaded again. The system purges that directory: Apple's File System Programming Guide says it
   does so when disk space is very low, and never while an app is running. A share's and an upload's
   temporary files go in the system's temporary directory. The launch argument `-WartuiStore
-  scratch`, in debug builds alone, gives the core directories and a Keychain service of that
-  launch's own. `Shell/` holds the five tabs, Device, Scan, Map, Captures and Settings,
-  `ActionScreen`, the frame of a tab with buttons, and the screen shown in the tabs' place when the
-  settings do not open. `Device/` holds the Device tab: the device's card, and in debug builds the
+  scratch`, in debug builds alone, gives the core directories, a defaults suite and a Keychain
+  service of that launch's own. `Shell/` holds the five tabs, Device, Scan, Map, Captures and Settings,
+  and `ActionScreen`, the frame of a tab with buttons. `Device/` holds the Device tab: the device's card, and in debug builds the
   button that starts a simulated one. `Scan/` holds the Scan tab: `ScanAction` names each stage's
   buttons and the intent each sends, and the cards draw the binding's `ScanModel`. `Theme/` holds
   the look: the color, type and spacing tokens, the styles that put them on SwiftUI's own elements
@@ -509,7 +510,7 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   `ChannelBand` splits the binding's bars into runs, and `ChannelsCard` draws them as glowing bars
   or as 3D boxes, by a switch the card carries. `Gallery/`, in debug builds alone, holds a screen
   for each `Fixture`, opened by the launch argument `-WartuiFixture NAME`: the theme's gallery, and
-  over a fake core the tabs, each stage of a capture and the refused settings.
+  over a fake core the tabs, each stage of a capture and an excluded list that could not be read.
   `tools/ios/previews.sh` draws each as a PNG on three simulators. `Config/Wartui.xcconfig` holds
   the project's build settings, for every target and both configurations: iOS 27, Swift 6, and
   every warning an error. It includes `Signing.xcconfig`, which names no team and reads a

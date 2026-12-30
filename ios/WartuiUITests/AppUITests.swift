@@ -20,9 +20,13 @@ struct FixtureApp {
     app.launch()
   }
 
-  /// Opens the app itself, over the real core, with files and keys of this launch's own.
-  func launchOverScratchStore() {
-    app.launchArguments = ["-WartuiStore", "scratch"]
+  /// Opens the app itself, over the real core, with files, settings and keys of this launch's own.
+  ///
+  /// Each of `settings` is what its key holds for the whole launch: `UserDefaults` reads
+  /// `-NAME VALUE` pairs ahead of what is stored, and gives a plain word as text.
+  func launchOverScratchStore(settings: [String: String] = [:]) {
+    app.launchArguments =
+      ["-WartuiStore", "scratch"] + settings.flatMap { ["-\($0.key)", $0.value] }
     app.launch()
   }
 

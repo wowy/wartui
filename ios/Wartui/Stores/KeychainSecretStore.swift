@@ -2,13 +2,13 @@ import Foundation
 import Security
 import WartuiCore
 
-/// The binding's secret store: the API keys' text, as one Keychain item that stays on this device.
+/// The binding's secret store: each API key as a Keychain item of its own, which stays on this
+/// device.
 ///
-/// The item can be read from the first unlock on. A save of the settings writes the keys too, and a
-/// capture may save them with the phone locked.
+/// An item can be read from the first unlock on, so a launch while the phone is locked still reads it.
 ///
-/// A failure's detail is the step and the status code, never a text: the core logs a failed save's
-/// detail. A failed read is logged here, since the binding drops its detail.
+/// A failure's detail is the step and the status code, never a key's text: the core logs a failed
+/// save's detail. A failed read is logged here, since the core leaves its detail out.
 nonisolated final class KeychainSecretStore: SecretStore {
   private let service: String
   private let log: any AppLog
@@ -18,8 +18,8 @@ nonisolated final class KeychainSecretStore: SecretStore {
     self.log = log
   }
 
-  func load() throws -> String? {
-    var query = item
+  func get(key: String) throws -> String? {
+    var query = item(key)
     query[kSecReturnData] = true
     query[kSecMatchLimit] = kSecMatchLimitOne
     var found: CFTypeRef?
@@ -28,41 +28,42 @@ nonisolated final class KeychainSecretStore: SecretStore {
     guard status == errSecSuccess, let data = found as? Data,
       let text = String(data: data, encoding: .utf8)
     else {
-      let detail = detail("reading the API keys", status == errSecSuccess ? errSecDecode : status)
+      let detail = detail("reading \(key)", status == errSecSuccess ? errSecDecode : status)
       log.warn(detail)
       throw StoreFailure.Failed(detail: detail)
     }
     return text
   }
 
-  func save(text: String) throws {
-    let value: [CFString: Any] = [
-      kSecValueData: Data(text.utf8),
+  func save(key: String, value: String?) throws {
+    guard let value else { return try delete(key) }
+    let stored: [CFString: Any] = [
+      kSecValueData: Data(value.utf8),
       kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
     ]
-    var status = SecItemUpdate(item as CFDictionary, value as CFDictionary)
+    var status = SecItemUpdate(item(key) as CFDictionary, stored as CFDictionary)
     if status == errSecItemNotFound {
-      let added = item.merging(value) { _, new in new }
+      let added = item(key).merging(stored) { _, new in new }
       status = SecItemAdd(added as CFDictionary, nil)
     }
     guard status == errSecSuccess else {
-      throw StoreFailure.Failed(detail: detail("saving the API keys", status))
+      throw StoreFailure.Failed(detail: detail("saving \(key)", status))
     }
   }
 
-  /// Deletes the item, for a reset. Nothing stored is nothing to delete.
-  func clear() throws {
-    let status = SecItemDelete(item as CFDictionary)
+  /// Nothing stored is nothing to delete.
+  private func delete(_ key: String) throws {
+    let status = SecItemDelete(item(key) as CFDictionary)
     guard status == errSecSuccess || status == errSecItemNotFound else {
-      throw StoreFailure.Failed(detail: detail("deleting the API keys", status))
+      throw StoreFailure.Failed(detail: detail("deleting \(key)", status))
     }
   }
 
-  private var item: [CFString: Any] {
+  private func item(_ key: String) -> [CFString: Any] {
     [
       kSecClass: kSecClassGenericPassword,
       kSecAttrService: service,
-      kSecAttrAccount: "api-keys",
+      kSecAttrAccount: key,
       kSecAttrSynchronizable: false,
     ]
   }

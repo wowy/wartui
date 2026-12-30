@@ -23,7 +23,9 @@
     case scanRunningWifi = "scan-running-wifi"
     case scanStopping = "scan-stopping"
     case scanSummary = "scan-summary"
-    case settingsRefused = "settings-refused"
+    case scanListUnreadable = "scan-list-unreadable"
+    case settingsListUnreadable = "settings-list-unreadable"
+    case settingsNewList = "settings-new-list"
 
     var id: Self { self }
 

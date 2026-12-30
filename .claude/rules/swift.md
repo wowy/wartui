@@ -143,19 +143,19 @@ the project.
   `WartuiCore`, so a widget's target can take the rest of the folder.
 - **Two folders name the binding's objects**, `TonedText.swift` aside: `ios/Wartui/Core/`, which
   holds the `AppCore` seam, its launch and the `AppStore` the views read, and `ios/Wartui/Stores/`,
-  the settings file and the Keychain. A view takes the binding's model values from the store and
+  the app's `UserDefaults` and the Keychain. A view takes the binding's model values from the store and
   sends its intents through it.
-- `ios/Wartui/Shell/` holds the tabs, the frame of a screen with buttons (`ActionScreen`) and the
-  screen shown when the settings do not open. `ios/Wartui/Device/` and `ios/Wartui/Scan/` hold those
+- `ios/Wartui/Shell/` holds the tabs and the frame of a screen with buttons (`ActionScreen`).
+  `ios/Wartui/Device/` and `ios/Wartui/Scan/` hold those
   two tabs' screens. A tab with a screen of its own gets a folder.
 - **A fixture is a screen a debug build opens at launch**, by `-WartuiFixture NAME`
   (`ios/Wartui/Gallery/Fixture.swift`): the theme's gallery (`gallery-*`), each tab with no device
-  (`shell-*`), the Device tab with one (`device-*`), each stage of a capture (`scan-*`) and
-  `settings-refused`. It draws canned models from a `FakeAppCore` and opens no store. With no
+  (`shell-*`), the Device tab with one (`device-*`), each stage of a capture (`scan-*`), and
+  the excluded list that could not be read (`scan-list-unreadable`, `settings-*`). It draws canned models from a `FakeAppCore` and opens no store. With no
   argument the app itself opens. A UI test names a fixture, or a scratch store, so it never reads
   the simulator's stored settings.
 - **`-WartuiStore scratch` opens the app itself over files of that launch's own**, in the temporary
-  directory, with a Keychain service to match (`BindingLaunch.scratch`,
+  directory, with a defaults suite and a Keychain service to match (`BindingLaunch.scratch`,
   `ios/Wartui/Core/AppLaunch.swift`). It is for a UI test over the real core, and only a debug
   build reads it.
 - The app is dark only. It sets the dark color scheme at its root (`preferredColorScheme`), and a
@@ -199,7 +199,7 @@ the project.
   and a screen says what the operator sees, not which chip does it (AGENTS.md § Conventions).
 - No line a screen shows takes an error's `localizedDescription`. A screen picks its line by the
   error's kind. The error's text goes to a `Logger` only where `.claude/rules/operator-text.md`
-  allows: a settings error and a Keychain error log the step and the error's type, never its text.
+  allows: a Keychain error logs the step and its status code, never a key's text.
   No API key and no excluded SSID is logged, at any privacy level.
 
 ## Design

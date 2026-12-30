@@ -35,20 +35,78 @@ struct CapturesTab: View {
   }
 }
 
+/// The Settings tab: what is wrong with the stored settings, when something is, and this build.
 struct SettingsTab: View {
+  let settings: SettingsModel
   let build: BuildInfo
+  let send: (SettingsIntent) -> Void
+
+  @Environment(\.horizontalSizeClass) private var sizeClass
 
   var body: some View {
     ScrollView {
-      VStack(alignment: .leading, spacing: 12) {
-        Text("about").foregroundStyle(.textSecondary).accessibilityAddTraits(.isHeader)
-        LabeledContent("version", value: build.version ?? "")
-        LabeledContent("commit", value: build.commit ?? "")
+      GlassEffectContainer {
+        VStack(spacing: Layout.cardGap(for: sizeClass)) {
+          if !settings.faults.isEmpty || settings.excludedLock != nil {
+            FaultsCard(settings: settings) { send(.startNewExcluded) }
+          }
+          about
+        }
       }
-      .padding(Layout.cardPadding)
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .glassCard()
     }
+    .alert(
+      "Start a new list?", isPresented: isAsking, presenting: settings.newExcluded
+    ) { question in
+      Button("yes", role: .destructive) { send(.confirmNewExcluded(ticket: question.ticket)) }
+      Button("no", role: .cancel) { send(.cancelNewExcluded) }
+    } message: { question in
+      Text(verbatim: question.line.text)
+    }
+  }
+
+  /// The core holds the question, and each button tells it the answer. SwiftUI writes false here on
+  /// a yes too, and a cancel sent from it could arrive first and drop the yes's ticket.
+  private var isAsking: Binding<Bool> {
+    Binding(get: { settings.newExcluded != nil }, set: { _ in })
+  }
+
+  private var about: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      Text("about").foregroundStyle(.textSecondary).accessibilityAddTraits(.isHeader)
+      LabeledContent("version", value: build.version ?? "")
+      LabeledContent("commit", value: build.commit ?? "")
+    }
+    .padding(Layout.cardPadding)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .glassCard()
+  }
+}
+
+/// A line for each stored setting that could not be used, and the way to a new excluded list while
+/// the stored one is unreadable.
+private struct FaultsCard: View {
+  let settings: SettingsModel
+  let startNewList: () -> Void
+
+  @Environment(\.horizontalSizeClass) private var sizeClass
+  /// How wide the button is where the width is regular. It grows with the text in it.
+  @ScaledMetric(relativeTo: .headline) private var actionWidth = Layout.actionWidth
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 16) {
+      VStack(alignment: .leading, spacing: 12) {
+        ForEach(Array(settings.faults.enumerated()), id: \.offset) { _, line in TonedText(line) }
+      }
+      if settings.excludedLock != nil {
+        Button("START NEW LIST", action: startNewList)
+          .buttonStyle(.action(.stop))
+          .frame(maxWidth: sizeClass == .regular ? actionWidth : .infinity)
+          .frame(maxWidth: .infinity, alignment: .trailing)
+      }
+    }
+    .padding(Layout.cardPadding)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .glassCard()
   }
 }
 

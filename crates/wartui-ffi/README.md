@@ -218,12 +218,14 @@ cannot fail.
 - **`get` throws when it holds something it cannot give**, such as an array that holds something
   other than text, and returns null only when nothing is stored. A lost `excluded-ssids` reported as
   nothing stored would record the networks the operator excluded.
-- **One `SettingsStore.save` is one atomic batch.** A null `value` removes its key. A save writes
-  only what changed, the API keys first.
+- **One `SettingsStore.save` is one batch**, atomic where the platform has a transaction. It throws
+  only when nothing was changed. `UserDefaults` has no transaction, and its setters cannot fail. A
+  null `value` removes its key. A save writes only what changed, the API keys first.
 - **Both are called on any thread.** They may read the app's model from inside a call, and a `save`
   must not cause another save.
 - **Never log a `StoredValue` or a `SettingChange`.** Its generated `toString()` prints the value. A
-  `StoreFailure`'s `detail` goes to the log, so give it the step and the exception's class alone.
+  failed save's `detail` goes to the log, so give it the step and the exception's class alone. A
+  failed `get`'s does not: the library logs the setting's key and the kind of error.
 
 A value that cannot be used costs that value alone: its default is in force, it is removed from the
 store, and `SettingsModel.faults` has a line for it. An API key that cannot be read stays stored

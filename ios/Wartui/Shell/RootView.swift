@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The app's one screen: its tabs once the settings open, or why they did not.
+/// The app's one screen: its tabs, once the core has started.
 struct RootView: View {
   let gate: SettingsGate
 
@@ -11,8 +11,6 @@ struct RootView: View {
         Color.clear.screenGround()
       case .open(let store):
         Shell(store: store).task { await store.follow() }
-      case .refused(let error):
-        SettingsRefusedScreen(error: error, resetFailed: gate.resetFailed) { await gate.reset() }
       }
     }
     .task { await gate.open() }

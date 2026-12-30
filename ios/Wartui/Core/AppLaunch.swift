@@ -1,37 +1,34 @@
 import Foundation
 import WartuiCore
 
-/// Opening the settings and starting the app core over them, and what a reset does first.
+/// Opening the settings and starting the app core over them.
 ///
-/// Both calls block on files and the Keychain, so `SettingsGate` makes them off the main actor.
+/// It blocks on files and the Keychain, so `SettingsGate` calls it off the main actor.
 nonisolated protocol AppLaunch: Sendable {
-  func start() throws(SettingsError) -> any AppCore
-
-  /// Saves the settings file aside and clears the stored API keys.
-  func setSettingsAside() throws
+  func start() -> any AppCore
 }
 
-/// `AppLaunch` over the binding, with the settings and the captures under one directory and what can
-/// be downloaded again under another.
+/// `AppLaunch` over the binding, with the captures under one directory and what can be downloaded
+/// again under another.
 ///
 /// The core gets none of the phone's radios, location, health or USB: the app has no adapter for
 /// any of them yet.
 nonisolated struct BindingLaunch: AppLaunch {
-  private static let settingsName = "wartui.toml"
-
-  /// The settings file and the captures.
+  /// The captures.
   let directory: URL
   /// The territory cache and the firmware images, which can be downloaded again.
   let cacheDirectory: URL
+  let settings: DefaultsSettingsStore
   let secrets: KeychainSecretStore
   let build: BuildInfo
   let log: any AppLog
 
-  /// The app's own files, keys and build.
+  /// The app's own files, settings, keys and build.
   static func live(log: any AppLog) -> BindingLaunch {
     BindingLaunch(
       directory: .applicationSupportDirectory,
       cacheDirectory: .cachesDirectory,
+      settings: DefaultsSettingsStore(),
       secrets: KeychainSecretStore(service: "racing.deadbear.wartui.api-keys", log: log),
       build: .current,
       log: log)
@@ -41,29 +38,28 @@ nonisolated struct BindingLaunch: AppLaunch {
   /// `-WartuiStore` argument asks for a scratch store.
   static func requested(log: any AppLog) -> BindingLaunch {
     #if DEBUG
-      // Any value will do, so a misspelled one never opens the operator's own files.
+      // Any value will do, so a misspelled one never opens the operator's own settings.
       if UserDefaults.standard.string(forKey: "WartuiStore") != nil { return scratch(log: log) }
     #endif
     return live(log: log)
   }
 
   #if DEBUG
-    /// Files and keys of this launch's own, so a test over the real core neither reads nor changes
-    /// what the simulator holds.
+    /// Files, settings and keys of this launch's own, so a test over the real core neither reads nor
+    /// changes what the simulator holds.
     static func scratch(log: any AppLog) -> BindingLaunch {
       let name = UUID().uuidString
       let directory = URL.temporaryDirectory.appending(path: "scratch-\(name)")
       return BindingLaunch(
         directory: directory.appending(path: "kept"),
         cacheDirectory: directory.appending(path: "caches"),
+        settings: DefaultsSettingsStore(suite: "racing.deadbear.wartui.scratch-\(name)"),
         secrets: KeychainSecretStore(
           service: "racing.deadbear.wartui.api-keys.scratch-\(name)", log: log),
         build: .current,
         log: log)
     }
   #endif
-
-  private var settingsFile: URL { directory.appending(path: Self.settingsName) }
 
   /// What the core is started with.
   ///
@@ -84,7 +80,7 @@ nonisolated struct BindingLaunch: AppLaunch {
         hostVersion: build.version, hostCommit: build.commit, releaseTag: build.releaseTag))
   }
 
-  func start() throws(SettingsError) -> any AppCore {
+  func start() -> any AppCore {
     // False when an earlier start set the sink, which then stays.
     _ = logTo(sink: SystemLogSink(), level: .info)
     // iOS makes no Application Support directory, and the core opens its files in both.
@@ -96,35 +92,14 @@ nonisolated struct BindingLaunch: AppLaunch {
       }
     }
 
-    let settings: Settings
-    do {
-      settings = try Settings.open(
-        store: FileSettingsStore(file: settingsFile, log: log), secrets: secrets)
-    } catch let error as SettingsError {
-      log.warn("opening the settings failed: \(error.logKind)")
-      throw error
-    } catch {
-      fatalError("the binding threw what it does not declare: \(error.logKind)")
-    }
-
     do {
       return BindingAppCore(
         app: try WartuiCore.WartuiApp.start(
-          config: config, radio: nil, settings: settings, location: nil, health: nil))
+          config: config, radio: nil, settings: .open(store: settings, secrets: secrets),
+          location: nil, health: nil))
     } catch {
       // Its one error is a missing temporary directory, which it checks for on Android alone.
       fatalError("the app core did not start: \(error.logKind)")
     }
-  }
-
-  func setSettingsAside() throws {
-    let files = FileManager.default
-    let file = settingsFile.path(percentEncoded: false)
-    if files.fileExists(atPath: file) {
-      let aside = file + ".bad"
-      if files.fileExists(atPath: aside) { try files.removeItem(atPath: aside) }
-      try files.moveItem(atPath: file, toPath: aside)
-    }
-    try secrets.clear()
   }
 }

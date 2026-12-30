@@ -52,7 +52,7 @@ a sidebar. The first line of each is a prompt that says what the device, or the 
 | Scan | A capture, from its START to its summary |
 | Map | `No position yet` |
 | Captures | `no captures yet`, and OPEN SCAN, when there are none. When there are some, no list of them |
-| Settings | The app's version and commit |
+| Settings | The app's version and commit. Above them, a line for each stored setting that could not be used, and START NEW LIST when the excluded SSIDs could not be read |
 
 ### Scan
 
@@ -65,7 +65,8 @@ a sidebar. The first line of each is a prompt that says what the device, or the 
 | Summary | The capture's totals, its file and the rows written | DONE |
 
 - **A START that cannot run is gray**, with the reason under it: `connect a device first`, or
-  `no node is ready` until the device hears one.
+  `no node is ready` until the device hears one. Excluded SSIDs that could not be read lock both too
+  ([§ "Settings that cannot be read"](#settings-that-cannot-be-read)).
 - **A `~` marks a unique count**, which is an estimate. Sightings and rows are exact.
 - **The channels draw as glowing bars or as 3D boxes.** The switch on their card changes it, and the
   app remembers the choice.
@@ -73,6 +74,15 @@ a sidebar. The first line of each is a prompt that says what the device, or the 
   is a slot with no node.
 - **STOP asks first.** A yes writes the last batch and closes the capture file.
 - **Faults and notes are listed under the cards**, such as low storage.
+
+## Settings that cannot be read
+
+One setting that cannot be used costs that setting alone. The app goes back to its default, and the
+Settings tab says so until the next launch. A lost API key's line stays until a new key is set.
+
+The excluded SSIDs are the exception, since an empty list would record the networks you excluded.
+When they cannot be read, no scan starts. START NEW LIST on the Settings tab asks first, then saves
+an empty list, and the scans start again.
 
 ## The simulated device
 
@@ -100,14 +110,13 @@ xcrun simctl launch booted racing.deadbear.wartui -WartuiStore scratch
 
 | What | Where | In the phone's backups |
 |---|---|---|
-| Captures and settings | Application Support | Yes: a capture cannot be made again |
+| Captures | Application Support | Yes: a capture cannot be made again |
+| Settings | The app's preferences (`UserDefaults`) | Yes |
 | Territories and firmware images | `Library/Caches` | No: both can be downloaded again |
 | A share's and an upload's files | The temporary directory | No |
 | API keys | The Keychain | They never move to another iPhone or iPad |
 
-iOS empties `Library/Caches` when storage is very low. If the settings cannot be read, the app says
-so in place of the tabs, and offers to reset them. A reset asks first. It clears the API keys and
-keeps the captures.
+iOS empties `Library/Caches` when storage is very low.
 
 ## What it does not do
 
@@ -115,7 +124,7 @@ keeps the captures.
 - Use the phone's location, so no sighting it records has a position from the phone.
 - Draw the map.
 - List, share, save, upload or delete captures.
-- Change a setting or enter an API key.
+- Change a setting or enter an API key. Starting a new excluded list is the one exception.
 - Update the device or its nodes.
 
 ## Tests and previews
@@ -126,8 +135,8 @@ xcodebuild test -project Wartui.xcodeproj -scheme Wartui \
   -destination 'platform=iOS Simulator,name=NAME'
 ```
 
-That runs the unit tests and the UI tests. One UI test runs a whole simulated capture by touch, over
-a scratch store.
+That runs the unit tests and the UI tests. Two UI tests run over a scratch store: a whole simulated
+capture by touch, and an unreadable excluded list until a new one is started.
 
 `tools/ios/previews.sh OUT_DIR` draws each fixture as a PNG at three widths, on simulators it
 creates. [`.claude/rules/swift.md`](../.claude/rules/swift.md) holds the Swift standards.
