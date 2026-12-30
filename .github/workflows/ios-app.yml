@@ -134,7 +134,8 @@ jobs:
           fi
 
       # Not on a pull request, which stops at the build (this file's header). Every step below
-      # follows from this one or from the unit tests' step, so these two conditions skip them all.
+      # carries this condition or follows from the unit tests' step, so a pull request skips them
+      # all.
       #
       # After the build, for the reasons `.github/actions/ios-simulator` gives. A step of its own,
       # so a boot that fails skips the tests and their reports.
@@ -145,14 +146,36 @@ jobs:
           xcrun simctl bootstatus "$SIMULATOR" -b
           echo "[$(date -u +%H:%M:%S)] bootstatus returned"
 
+      # Xcode's default records the screen through each UI test, and under it a UI test that runs
+      # past 30 seconds after another fails. The stop of one test's recording waits on the main run
+      # loop for up to 30 seconds, and the next test runs inside that wait. When the wait reaches
+      # its limit it interrupts every wait the test makes from then on, so its taps and queries
+      # fail and its app does not end ("Failed to terminate"). A runner takes over 30 seconds for
+      # the longer tests. Screenshots need no such wait, and a failure still keeps them.
+      #
+      # The setting lives in a scheme's test plan or in the `.xctestrun` file the build writes. The
+      # project commits no scheme, so this step sets it in that file, and both suites run from it.
+      - name: Turn off the UI tests' screen recording
+        if: ${{ github.event_name != 'pull_request' }}
+        run: |
+          files=("$RUNNER_TEMP"/derived/Build/Products/*.xctestrun)
+          if [[ ${#files[@]} -ne 1 || ! -f ${files[0]} ]]; then
+            echo "expected one .xctestrun file from the build, found: ${files[*]}" >&2
+            exit 1
+          fi
+          targets=$(plutil -extract TestConfigurations.0.TestTargets raw "${files[0]}")
+          for ((i = 0; i < targets; i++)); do
+            plutil -replace "TestConfigurations.0.TestTargets.$i.PreferredScreenCaptureFormat" \
+              -string screenshots "${files[0]}"
+          done
+          echo "XCTESTRUN=${files[0]}" >> "$GITHUB_ENV"
+
       - name: Run the app's unit tests
         id: unit-tests
         if: ${{ github.event_name != 'pull_request' }}
-        working-directory: ios
         run: |
-          xcodebuild test-without-building -project Wartui.xcodeproj -scheme Wartui \
+          xcodebuild test-without-building -xctestrun "$XCTESTRUN" \
             -destination "platform=iOS Simulator,id=$SIMULATOR" \
-            -derivedDataPath "$RUNNER_TEMP/derived" \
             -only-testing:WartuiTests \
             -resultBundlePath "$RUNNER_TEMP/unit-tests.xcresult"
 
@@ -181,11 +204,9 @@ jobs:
       - name: Run the UI test
         id: ui-tests
         if: ${{ !cancelled() && steps.unit-tests.outcome != 'skipped' }}
-        working-directory: ios
         run: |
-          xcodebuild test-without-building -project Wartui.xcodeproj -scheme Wartui \
+          xcodebuild test-without-building -xctestrun "$XCTESTRUN" \
             -destination "platform=iOS Simulator,id=$SIMULATOR" \
-            -derivedDataPath "$RUNNER_TEMP/derived" \
             -only-testing:WartuiUITests \
             -resultBundlePath "$RUNNER_TEMP/ui-tests.xcresult"
 
