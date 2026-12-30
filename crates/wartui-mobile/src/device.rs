@@ -315,7 +315,8 @@ pub struct BridgeCard {
 pub struct NodeCard {
     /// The link's slot byte, which `PowerCycle` takes.
     pub slot: u8,
-    /// Its place on the board, from 0: the silk number less one.
+    /// Its place on the board, from 0: the silk number less one. It places the card only on a
+    /// carrier: with `slots` 0, two cards may share one.
     pub tile: u8,
     /// `N4`.
     pub label: String,

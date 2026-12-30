@@ -763,7 +763,8 @@ pub struct BridgeCard {
 pub struct NodeCard {
     /// The link's slot byte, which `PowerCycle` takes.
     pub slot: u8,
-    /// Its place on the board, from 0: the silk number less one.
+    /// Its place on the board, from 0: the silk number less one. It places the card only on a
+    /// carrier: with `slots` 0, two cards may share one.
     pub tile: u8,
     /// `N4`.
     pub label: String,
@@ -884,11 +885,13 @@ pub struct ScanModel {
     /// `13 of 14 ok   N4 stale`. `None` with no device, which has no nodes to count: draw no node
     /// count then, `nodes_ok` and `nodes_total` included.
     pub nodes_line: Option<TextLine>,
-    /// The carrier's slots: 6, 10 or 14, and 0 with no carrier or no device.
+    /// The carrier's slots: 6, 10 or 14, and 0 with no carrier or no device. With 0, a front end
+    /// draws a pip per mark, in the order of `nodes`.
     #[uniffi(default = 0)]
     pub slots: u8,
     /// A mark per node present, in the view's order: `nodes_total` of them, `nodes_ok` of them
-    /// toned `Ok`. A slot with no mark is an empty place. Empty with no device.
+    /// toned `Ok`. On a carrier, where `slots` is above 0, a slot with no mark is an empty place.
+    /// Empty with no device.
     #[uniffi(default)]
     pub nodes: Vec<NodeMark>,
     /// That only this phone's radios scan, before a capture with no device could start and for as
@@ -916,7 +919,8 @@ pub struct ScanModel {
 /// A node on the Scan tab: where it sits and how it is doing, for a pip.
 #[uniffi::remote(Record)]
 pub struct NodeMark {
-    /// Its place on the board, from 0: the silk number less one.
+    /// Its place on the board, from 0: the silk number less one. It places the mark only on a
+    /// carrier: with `slots` 0, two marks may share one.
     pub tile: u8,
     /// `N4`.
     pub label: String,
