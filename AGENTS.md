@@ -336,6 +336,48 @@ its `paths` name the files.
 - Commit messages are clear and concise: an imperative one-line subject, then a paragraph explaining
   what was wrong and why the fix is shaped as it is.
 
+## Handle what normal operation produces
+
+Before writing code, a test or a doc line for an edge state, name the route that reaches it in
+normal use. Find the route in the code that produces the state, not in the types that allow it.
+
+A state with no such route gets no handling. Say so in one line, in the plan, the PR or the
+review reply, and leave it. Prefer the design that needs no handling for it. Handling without a
+route costs more than its lines: it reads from then on as a case every front end must cover.
+
+These are not routes:
+
+- **The operator does something deliberate with the hardware in the middle of an action.** The
+  SD card is swapped between `wartui sd format` asking and the `y`. A node is moved to another
+  slot, or swapped for another, while the carrier is powered: the wiring is in the way.
+- **Something other than the app changes the device's firmware, or takes its carrier away, while
+  the app holds it.** The phone's Scan model holds node marks beside 0 slots only after a held
+  device restarts into firmware the app cannot read, or loses its carrier.
+
+**A rare failure that is minor beside its cause gets one general path, and no more.** A
+`wartui.toml` save fails when something like a full host disk is already failing the host in far
+worse ways than a setting that did not save. The general failed-save case covers it. It gets no
+handling for each cause, and no docs built around it.
+
+These are ordinary, and are handled: a cable unplugged and plugged back in, a link that drops, a
+device or a node that restarts or loses power, an update a front end runs and the restart that
+follows it, a phone that suspends the app, a full or missing SD card.
+
+The rule has limits:
+
+- It is about states, not input. Bytes from the air, the wire or a file are arbitrary, and
+  parsing them stays total.
+- A capture is the system of record, and nothing here excuses losing one.
+- It stops new handling. It does not ask for existing handling to be stripped.
+
+**A review finding on an edge state is checked for its route before anything is done about it.**
+That covers a finding from `/code-review` as much as one from a person, and the check is the
+main session's. A finding with no route is reported as checked and declined, and the reply cites
+this section by name.
+
+A finding skipped because the build is a bench tool, not a production app, is declined for
+another reason. Its write-up gives that reason, and says what a production app has to do.
+
 ## Delegating implementation
 
 The main session plans, and an agent writes the code:
@@ -346,6 +388,9 @@ conversation's context, so hand it a self-contained plan: the files to change, t
 intended, the tests to add, and the `.claude/rules/` files that cover those files. A change that
 crosses the binding gets a plan for each, Rust first, since the Kotlin and the Swift compile
 against the generated binding. Review each diff before committing.
+
+A plan asks for no handling of a state without a route in normal use
+(§ "Handle what normal operation produces"). An agent that is handed one reports it back.
 
 A plan for a SwiftUI screen names the native element each part uses. Search for it before
 planning, as `.claude/rules/swift.md` § "UI" says, and name a custom component only with the
