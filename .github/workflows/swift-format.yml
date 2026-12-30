@@ -1,0 +1,40 @@
+name: Swift format
+
+# The hand-written Swift's format, against `swift format`'s defaults: the app, the Swift package
+# over the binding and the binding's smoke program (`.claude/rules/swift.md`). It builds nothing
+# and reads no cache. The files are named through git, so the generated `WartuiCore.swift`, which
+# git ignores, is not checked.
+#
+# It runs when any Swift file changes, on a pull request or on `main`. No label starts or skips
+# it. A branch without such a change asks for it with
+# `gh workflow run swift-format.yml --ref <branch>`.
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - '**/*.swift'
+      - .github/workflows/swift-format.yml
+  pull_request:
+    paths:
+      - '**/*.swift'
+      - .github/workflows/swift-format.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  swift-format:
+    name: Swift format
+    # Xcode 27's `swift format`, the one a developer runs: another release can format differently.
+    runs-on: xcode-27
+
+    steps:
+      - uses: actions/checkout@v7
+      - name: swift format
+        run: git ls-files -co --exclude-standard '*.swift' | xargs swift format lint --strict

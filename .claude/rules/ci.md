@@ -17,15 +17,19 @@ license nobody has accepted. Its `mips` job packages the Pager's payload, which 
 Rust license notices the same way. The phone workflows are path-filtered, as the firmware ones are,
 and no label starts or skips them: `.github/workflows/bindings.yml` (the binding's smoke tests, the
 Swift package and its simulator test, the Android AAR and its emulator test) runs when the binding's
-code or its build inputs change, and `.github/workflows/android-app.yml` (the app's build, unit
-tests and emulator test) when the app, the Gradle project or the binding's code does. On `main` both
-also run for any crate the library compiles. `.github/workflows/kotlin-format.yml` runs ktlint's
-check when the Kotlin or the Gradle project changes, the binding's smoke test included. Each
-workflow's header lists its paths, and `gh workflow run <file> --ref <branch>` runs one by hand. The
-app's job takes the generated binding from a cache keyed on what it is built from, so an app-only
-change compiles no Rust (`.github/actions/android-binding`). Each of its runs uploads the debug APK,
-`wartui-android-<version>-<commit>-debug.apk`, unzipped so it installs as downloaded, and the
-Compose previews (`wartui-app-previews`). The labeler's `bindings` label marks the binding's own
+code or its build inputs change, `.github/workflows/android-app.yml` (the app's build, unit
+tests and emulator test) when the app, the Gradle project or the binding's code does, and
+`.github/workflows/ios-app.yml` (the app's build, unit tests and UI test in a simulator) when the
+app, its scripts or the binding's code does. On `main` all three also run for any crate the library
+compiles. `.github/workflows/kotlin-format.yml` runs ktlint's check when the Kotlin or the Gradle
+project changes, the binding's smoke test included, and `.github/workflows/swift-format.yml` runs
+`swift format lint --strict` when any Swift file changes. Each workflow's header lists its paths,
+and `gh workflow run <file> --ref <branch>` runs one by hand. Each app's job takes the generated
+binding from a cache keyed on what it is built from, so an app-only change compiles no Rust
+(`.github/actions/android-binding`, `.github/actions/ios-binding`). Each run of the Android app's
+job uploads the debug APK, `wartui-android-<version>-<commit>-debug.apk`, unzipped so it installs
+as downloaded, and the Compose previews (`wartui-app-previews`). The iOS app's job uploads no app:
+a build for a simulator is unsigned and installs nowhere else. The labeler's `bindings` label marks the binding's own
 code. Each PR's one area label, for the release notes, comes from `tools/ci/area.py`, which weighs
 the lines each area changed; the `CI scripts` job runs its tests. Each test job writes its suite's
 count to the run's summary from JUnit XML, and fails when the suite ran no tests. CI runs the host
@@ -47,10 +51,20 @@ With cleanup off, a dependency bump leaves the old version in the dependency ent
 for that job, which starts its cache afresh at the price of one cold run. Read the sizes with
 `gh api 'repos/wowy/wartui/actions/caches?sort=size_in_bytes'`.
 
-The phone workflows' Rust caches (`android-binding`, `package-ios`, `smoke`) save a full new copy,
+The iOS app's job caches nothing of Xcode's. Its build directory differs on every run, so `main`
+would save a full copy each time, as the Gradle snapshots did, and its only package is local, so
+there is nothing to fetch. The binding's cache holds the XCFramework, the generated Swift and the
+license notices, about 30 MB a copy, and no step prunes it. It does not hold
+`ios/Config/Build.xcconfig`, which names the commit: the job runs `tools/ios/build-info.sh` itself
+and fails when the app it built names another commit. Both iOS jobs create their simulator early
+and boot it only after their builds (`.github/actions/ios-simulator`).
+
+The phone workflows' Rust caches (`android-binding`, `ios-binding`, `smoke`) save a full new copy,
 hundreds of megabytes, whenever `Cargo.lock` or the Rust toolchain changes. The last job of
 `bindings.yml` on `main` keeps the newest copy of each and deletes the rest
 (`tools/ci/prune_rust_caches.py`; without `--apply` it only prints). `rust-cache` prunes `target/` by
 crate name, not version, so each copy also carries the old builds of every bumped crate. Past 800 MB
 the script deletes the newest copy too, and the next run on `main` that builds it saves a clean one
 at the price of one cold build. A new cache in these workflows needs its name in the script's `KEY`.
+`ios-binding`'s name ends in a hash of `build.sh`, which sets the iOS minimum the libraries are built
+for: cargo does not track it, and `rust-cache` reads no `key` beside a `shared-key`.

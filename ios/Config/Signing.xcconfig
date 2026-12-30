@@ -1,0 +1,8 @@
+// Signing, for every target. The repository names no team, so a simulator build needs nothing
+// more. To run on a device, copy `Local.xcconfig.example` to `Local.xcconfig` and name your team
+// there. Git ignores that file.
+
+CODE_SIGN_STYLE = Automatic
+DEVELOPMENT_TEAM =
+
+#include? "Local.xcconfig"

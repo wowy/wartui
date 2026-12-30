@@ -1,0 +1,183 @@
+name: iOS app
+
+# The iPhone and iPad app in `ios/`: its build, its unit tests and its UI test, each in an iOS
+# simulator. The binding it compiles against is tested in `bindings.yml`. No app is uploaded: a
+# build for a simulator is unsigned and installs nowhere else.
+#
+# Path-filtered, as the firmware workflows are. A pull request runs it when the app changes, or
+# its scripts, the brand assets it packages, or the binding's code it compiles against (the Swift
+# package and what generates it; the binding's smoke test does not count). `main` also runs it
+# when any crate the library compiles changes, so a core change that breaks the app shows at the
+# merge. Markdown does not count. No label starts or skips it. A branch without such a change asks
+# for it with `gh workflow run ios-app.yml --ref <branch>`.
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - ios/**
+      - assets/**
+      - tools/ios/**
+      - tools/android/ndk.sh
+      - crates/wartui-ffi/**
+      - '!crates/wartui-ffi/smoke/**'
+      - crates/wartui-bindgen/**
+      - crates/wartui-mobile/**
+      - Cargo.toml
+      - Cargo.lock
+      - .github/workflows/ios-app.yml
+      - .github/actions/ios-binding/**
+      - .github/actions/ios-simulator/**
+      - tools/ci/**
+      - crates/wartui-proto/**
+      - crates/wartui-bridge/**
+      - crates/wartui-core/**
+      - crates/wartui-app/**
+      - .cargo/**
+      - '!**/*.md'
+  pull_request:
+    paths:
+      - ios/**
+      - assets/**
+      - tools/ios/**
+      - tools/android/ndk.sh
+      - crates/wartui-ffi/**
+      - '!crates/wartui-ffi/smoke/**'
+      - crates/wartui-bindgen/**
+      - crates/wartui-mobile/**
+      - Cargo.toml
+      - Cargo.lock
+      - .github/workflows/ios-app.yml
+      - .github/actions/ios-binding/**
+      - .github/actions/ios-simulator/**
+      - tools/ci/**
+      - '!**/*.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # No cache of Xcode's build directory: it differs on every run, so `main` would save a full copy
+  # each time, and the app's only package is local, so nothing is fetched (`.claude/rules/ci.md`).
+  app:
+    name: iOS app, its unit tests and its UI test in a simulator
+    # Xcode 27 carries Swift 6.4 and the iOS 27 SDK, which the app needs.
+    runs-on: xcode-27
+
+    steps:
+      - uses: actions/checkout@v7
+
+      # Created here and booted only for the tests (below).
+      - uses: ./.github/actions/ios-simulator
+
+      # From the cache `main` saved when no crate it builds from has changed since, so an
+      # app-only change compiles no Rust; built otherwise.
+      - uses: ./.github/actions/ios-binding
+
+      # `ios/Config/Build.xcconfig`, the version and commit the app says it is. `build.sh ios`
+      # writes it, and a binding from the cache has not run that.
+      - name: Name the build
+        run: tools/ios/build-info.sh
+
+      # For the simulator the first step created. Naming it builds for this runner's architecture
+      # alone, the one simulator slice the XCFramework holds, and boots nothing. Xcode makes the
+      # `Wartui` scheme itself: the project commits none.
+      - name: Build the app and its tests
+        working-directory: ios
+        run: |
+          xcodebuild build-for-testing -project Wartui.xcodeproj -scheme Wartui \
+            -destination "platform=iOS Simulator,id=$SIMULATOR" \
+            -derivedDataPath "$RUNNER_TEMP/derived"
+
+      # A capture records the commit of the app that wrote it, so a build that lost it fails here.
+      - name: Check the app names this commit
+        run: |
+          plist=$RUNNER_TEMP/derived/Build/Products/Debug-iphonesimulator/Wartui.app/Info.plist
+          built=$(/usr/libexec/PlistBuddy -c 'Print :WartuiCommit' "$plist")
+          head=$(git rev-parse --short HEAD)
+          if [[ $built != "$head" ]]; then
+            echo "the app names commit '$built', and this build is of $head" >&2
+            exit 1
+          fi
+
+      # After the build, for the reasons `.github/actions/ios-simulator` gives. A step of its own,
+      # so a boot that fails skips the tests and their reports.
+      - name: Boot the simulator
+        run: |
+          echo "[$(date -u +%H:%M:%S)] booting"
+          xcrun simctl bootstatus "$SIMULATOR" -b
+          echo "[$(date -u +%H:%M:%S)] bootstatus returned"
+
+      - name: Run the app's unit tests
+        id: unit-tests
+        working-directory: ios
+        run: |
+          xcodebuild test-without-building -project Wartui.xcodeproj -scheme Wartui \
+            -destination "platform=iOS Simulator,id=$SIMULATOR" \
+            -derivedDataPath "$RUNNER_TEMP/derived" \
+            -only-testing:WartuiTests \
+            -resultBundlePath "$RUNNER_TEMP/unit-tests.xcresult"
+
+      # `xcodebuild` writes no JUnit. The result bundle, converted, gives the count.
+      - name: Convert the unit test results to JUnit
+        if: ${{ !cancelled() && steps.unit-tests.outcome != 'skipped' }}
+        run: |
+          python3 -I tools/ci/xcresult-junit.py "$RUNNER_TEMP/unit-tests.xcresult" \
+            "$RUNNER_TEMP/unit-junit.xml"
+
+      # Each suite's count in the run's summary, and a failure when it ran no test; one step per
+      # suite, so that guard holds for each. A failed test step still reports; one that never ran
+      # does not. `annotate_only` makes no check run, so the job needs no more than
+      # `contents: read`.
+      - name: Report the unit test count
+        if: ${{ !cancelled() && steps.unit-tests.outcome != 'skipped' }}
+        uses: mikepenz/action-junit-report@v6
+        with:
+          report_paths: ${{ runner.temp }}/unit-junit.xml
+          check_name: App unit tests
+          annotate_only: true
+          require_tests: true
+
+      # It runs after a failed unit test too, as long as the simulator booted: the two suites
+      # fail for different reasons, and one run should say both.
+      - name: Run the UI test
+        id: ui-tests
+        if: ${{ !cancelled() && steps.unit-tests.outcome != 'skipped' }}
+        working-directory: ios
+        run: |
+          xcodebuild test-without-building -project Wartui.xcodeproj -scheme Wartui \
+            -destination "platform=iOS Simulator,id=$SIMULATOR" \
+            -derivedDataPath "$RUNNER_TEMP/derived" \
+            -only-testing:WartuiUITests \
+            -resultBundlePath "$RUNNER_TEMP/ui-tests.xcresult"
+
+      - name: Convert the UI test results to JUnit
+        if: ${{ !cancelled() && steps.ui-tests.outcome != 'skipped' }}
+        run: |
+          python3 -I tools/ci/xcresult-junit.py "$RUNNER_TEMP/ui-tests.xcresult" \
+            "$RUNNER_TEMP/ui-junit.xml"
+
+      - name: Report the UI test count
+        if: ${{ !cancelled() && steps.ui-tests.outcome != 'skipped' }}
+        uses: mikepenz/action-junit-report@v6
+        with:
+          report_paths: ${{ runner.temp }}/ui-junit.xml
+          check_name: App UI test
+          annotate_only: true
+          require_tests: true
+
+      # What the UI test saw, a screenshot of each failure among it.
+      - uses: actions/upload-artifact@v7
+        if: failure() && steps.ui-tests.outcome == 'failure'
+        with:
+          name: ios-ui-test-results
+          path: ${{ runner.temp }}/ui-tests.xcresult
+          if-no-files-found: ignore

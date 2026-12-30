@@ -21,10 +21,10 @@ import sys
 REF = "refs/heads/main"
 LIMIT = 800_000_000
 
-# A cache is grouped by its name alone. `package-ios` keys on a hash of its build script as well,
-# before the name, and a copy saved under another script is as stale as one under another lockfile.
+# A cache is grouped by its name alone. `ios-binding`'s name ends in a hash of its build script,
+# and a copy saved under another script is as stale as one under another lockfile.
 KEY = re.compile(
-    r"v0-rust-(?:[0-9a-f]{64}-)?(android-binding|package-ios|smoke)"
+    r"v0-rust-(android-binding|ios-binding|smoke)(?:-[0-9a-f]{64})?"
     r"-[^-]+-[^-]+-[0-9a-f]+-[0-9a-f]+"
 )
 

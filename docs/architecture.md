@@ -485,7 +485,13 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   at `crates/wartui-ffi/swift`, so `crates/wartui-ffi/package/build.sh ios` runs before the first
   build. `WartuiTests` holds its unit tests and `WartuiUITests` its UI tests, both in Swift
   Testing. Each target's directory is a folder the project follows, so a file added on disk joins
-  its target. The project names no team.
+  its target. `Config/Wartui.xcconfig` holds the project's build settings, for every target and
+  both configurations: iOS 27, Swift 6, and every warning an error. It includes
+  `Signing.xcconfig`, which names no team and reads a developer's own from `Local.xcconfig`, a
+  file git ignores, and `Build.xcconfig`, which `tools/ios/build-info.sh` writes: the workspace's
+  version, the commit and the release tag. `build.sh ios` runs that script, and `Config/Info.plist`
+  carries the commit and the tag into the app. Xcode reads the settings before a build starts, so
+  a build started in Xcode alone names the commit the script last ran at.
 - **`assets/DeadBearRacing`** — Dead Bear Racing's brand files, the bear logo and the wordmark
   font, outside the MIT license (`NOTICE.md`). The app's `BrandResources` task copies the ones it
   uses into its generated resources byte for byte, so `android/` keeps no copy.

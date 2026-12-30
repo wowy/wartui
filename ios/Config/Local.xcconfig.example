@@ -1,0 +1,4 @@
+// One developer's signing settings. Copy this file to `Local.xcconfig`, which git ignores, and
+// set your team: its ten-character ID is under Membership details at developer.apple.com/account.
+
+DEVELOPMENT_TEAM = ABCDE12345

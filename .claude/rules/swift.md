@@ -21,12 +21,29 @@ crates/wartui-ffi/smoke/run.sh swift                       # the smoke program, 
 (cd crates/wartui-ffi/swift && xcodebuild test -scheme WartuiCore \
   -destination 'platform=iOS Simulator,name=NAME')         # a simulator `xcrun simctl list devices` shows
 
+tools/ios/build-info.sh                                    # the version and commit the app says it is
+(cd ios && xcodebuild test -project Wartui.xcodeproj -scheme Wartui \
+  -destination 'platform=iOS Simulator,name=NAME')         # the app, its unit tests and its UI test
+
 git ls-files -co --exclude-standard '*.swift' | xargs swift format lint --strict   # the Swift's format
 git ls-files -co --exclude-standard '*.swift' | xargs swift format --in-place      # fixes it
 ```
 
 The format commands name files through git, so they skip what `.gitignore` covers: the generated
 `WartuiCore.swift` and `.build/`. Both are build output. Never edit, format or commit them.
+
+The app builds against the XCFramework, so `build.sh ios` runs before its first build, and it
+builds for an arm64 simulator alone: the XCFramework holds no Intel simulator slice. Xcode makes
+the `Wartui` scheme itself, and the project commits none.
+
+**The project's build settings live in `ios/Config/Wartui.xcconfig`**, and a target's own in the
+project file. A setting made in Xcode's editor lands in the project file and overrides the
+xcconfig: move a project-wide one to the xcconfig. Every warning is an error in all three targets.
+`ios/Config/Build.xcconfig` names the version and the commit the app says it is. `build.sh ios`
+writes it through `tools/ios/build-info.sh`, and Xcode reads it before a build starts, so run the
+script again when the commit a build names matters. The repository names no signing team: a
+device build takes one from `ios/Config/Local.xcconfig`, which git ignores
+(`Local.xcconfig.example`).
 
 ## Swift
 

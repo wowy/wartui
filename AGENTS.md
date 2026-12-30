@@ -100,8 +100,8 @@ The commands of one area are in its file:
   feature sets.
 - `.claude/rules/android.md` — the binding's scripts, Gradle, the NDK the Android checks need, and
   the Compose previews.
-- `.claude/rules/swift.md` — the Swift package's test, the Swift smoke program, and the Swift's
-  format.
+- `.claude/rules/swift.md` — the Swift package's test, the iOS app's build and tests, the Swift
+  smoke program, and the Swift's format.
 - `.claude/rules/pager.md` — the Pager's screens as PNGs, and its payload.
 - `.claude/rules/ci.md` — what CI runs, and when.
 

@@ -10,3 +10,6 @@ firmware/p4-c6-loader/main/c6-loader.bin
 
 # The Android SDK's location, where Android Studio has written one.
 android/local.properties
+
+# The signing team for the iOS app, where a developer has named one.
+ios/Config/Local.xcconfig
