@@ -76,13 +76,10 @@ pub struct ScanModel {
     pub nodes_total: u32,
     /// `13 of 14 ok   N4 stale`. `None` with no device, which has no nodes to count.
     pub nodes_line: Option<TextLine>,
-    /// The carrier's slots: 6, 10 or 14, and 0 with no carrier, no board known or no device. Nodes
-    /// heard before the board was lost keep their marks: with 0, a front end draws a pip per mark,
-    /// in the order of `nodes`.
+    /// The carrier's slots: 6, 10 or 14, and 0 with no carrier or no device.
     pub slots: u8,
     /// A mark per node present, in the view's order: `nodes_total` of them, `nodes_ok` of them
-    /// toned `Ok`. On a carrier, where `slots` is above 0, a slot with no mark is an empty place.
-    /// Empty with no device.
+    /// toned `Ok`. A slot with no mark is an empty place. Empty with no device.
     pub nodes: Vec<NodeMark>,
     /// That only this phone's radios scan, before a capture with no device could start and for as
     /// long as one runs: `no device connected: this phone's radios only`. `None` with a device, and
@@ -109,8 +106,7 @@ pub struct ScanModel {
 /// A node on the Scan tab: where it sits and how it is doing, for a pip.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NodeMark {
-    /// Its place on the board, from 0: the silk number less one. It places the mark only on a
-    /// carrier: with `slots` 0, two marks may share one.
+    /// Its place on the board, from 0: the silk number less one.
     pub tile: u8,
     /// `N4`.
     pub label: String,
@@ -867,19 +863,6 @@ mod tests {
         let placed: Vec<(u8, &str)> =
             shown.nodes.iter().map(|mark| (mark.tile, mark.label.as_str())).collect();
         assert_eq!((shown.slots, placed), (10, vec![(0, "N1"), (5, "N6")]));
-    }
-
-    #[test]
-    fn scan_model_marks_each_node_in_order_when_board_is_not_known() {
-        // A device with no carrier drives no node, but the engine keeps the nodes it heard before
-        // the board was lost. A1 and B1 both have tile 0 then, so only the order and the labels
-        // tell them apart.
-        let view = fleet(NodeBoard::NoCarrier, vec![node(0), node(7)]);
-        let shown = with_device(Stage::Scanning, Some(&view));
-        let marks: Vec<(u8, &str)> =
-            shown.nodes.iter().map(|mark| (mark.tile, mark.label.as_str())).collect();
-        assert_eq!((shown.slots, marks), (0, vec![(0, "A1"), (0, "B1")]));
-        assert_eq!((shown.nodes_ok, shown.nodes_total), (2, 2));
     }
 
     #[test]
