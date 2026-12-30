@@ -63,14 +63,14 @@
     "Settings" : {
       "comment" : "A tab: the settings."
     },
-    "The old file is saved as wartui.toml.bad, the stored API keys are cleared, and Wartui starts with the default settings." : {
-      "comment" : "What a reset does, in its confirmation."
-    },
     "The settings could not be opened" : {
       "comment" : "The title of the screen shown in the tabs' place."
     },
     "The settings could not be reset. Try again." : {
       "comment" : "A reset that did not finish."
+    },
+    "The stored API keys are cleared, and Wartui starts with the default settings." : {
+      "comment" : "What a reset does, in its confirmation."
     },
     "They are not valid settings." : {
       "comment" : "Why the settings did not open, with no place known."
@@ -125,9 +125,6 @@
     },
     "excluded-ssids: an entry is empty" : {
       "comment" : "A rule the settings break, under their own names."
-    },
-    "file" : {
-      "comment" : "The label of where the settings are kept."
     },
     "gps.rate-hz = %lld is outside the receiver's rates" : {
       "comment" : "A rule the settings break, under their own names."

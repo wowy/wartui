@@ -55,6 +55,8 @@ nonisolated struct BindingLaunch: AppLaunch {
       fatalError("the binding threw what it does not declare: \(error.logKind)")
     }
 
+    // The phone's backups take the captures, since a capture cannot be made again. They leave out
+    // the temporary directory, which holds a share's and an upload's files.
     do {
       return BindingAppCore(
         app: try WartuiCore.WartuiApp.start(

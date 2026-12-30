@@ -48,7 +48,8 @@ extension AppUITests {
       #expect(title.waitForExistence(timeout: fixture.patience))
       #expect(!fixture.app.tabBars.firstMatch.exists)
       fixture.app.buttons["RESET SETTINGS"].tap()
-      #expect(fixture.app.buttons["yes"].waitForExistence(timeout: fixture.patience))
+      #expect(fixture.app.alerts.buttons["yes"].waitForExistence(timeout: fixture.patience))
+      #expect(fixture.app.alerts.buttons["no"].exists)
     }
   }
 }

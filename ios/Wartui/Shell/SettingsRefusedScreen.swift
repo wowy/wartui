@@ -1,8 +1,9 @@
 import SwiftUI
 import WartuiCore
 
-/// In place of the tabs when the settings do not open: what is wrong, where they are, and the
-/// reset.
+/// In place of the tabs when the settings do not open: what is wrong, and the reset.
+///
+/// It names no file, since the operator can reach none on the phone.
 struct SettingsRefusedScreen: View {
   let error: SettingsError
   let resetFailed: Bool
@@ -21,11 +22,6 @@ struct SettingsRefusedScreen: View {
           .foregroundStyle(.fault)
           .accessibilityAddTraits(.isHeader)
         Text(verbatim: RefusalLine.line(for: error))
-        VStack(alignment: .leading, spacing: 2) {
-          Text("file").foregroundStyle(.textSecondary)
-          Text(verbatim: error.place)
-        }
-        .accessibilityElement(children: .combine)
         Text(
           "Wartui does not run on defaults in their place: a capture would record the networks you excluded."
         )
@@ -54,15 +50,12 @@ struct SettingsRefusedScreen: View {
     Button("RESET SETTINGS") { isConfirming = true }
       .buttonStyle(.action(.stop))
       .disabled(isResetting)
-      .confirmationDialog(
-        "Reset the settings?", isPresented: $isConfirming, titleVisibility: .visible
-      ) {
+      // An alert and not a confirmation dialog, which drops its cancel button where it is a popover.
+      .alert("Reset the settings?", isPresented: $isConfirming) {
         Button("yes", role: .destructive) { isResetting = true }
         Button("no", role: .cancel) {}
       } message: {
-        Text(
-          "The old file is saved as wartui.toml.bad, the stored API keys are cleared, and Wartui starts with the default settings."
-        )
+        Text("The stored API keys are cleared, and Wartui starts with the default settings.")
       }
   }
 }

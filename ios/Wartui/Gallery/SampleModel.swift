@@ -40,11 +40,7 @@
         excludedRefusal: nil, dirty: false, sd: nil, canFormatSd: false, sdFormat: nil,
         units: Units(distance: .meters, temperature: .celsius)))
 
-    /// As long as a real one: iOS keeps the app's files under a directory named by a UUID.
-    static let refused = SettingsError.Malformed(
-      place: "/var/mobile/Containers/Data/Application/00000000-0000-0000-0000-000000000000/"
-        + "Library/Application Support/wartui.toml",
-      detail: "line 4, column 9")
+    static let refused = SettingsError.Malformed(place: "wartui.toml", detail: "line 4, column 9")
 
     private static func hint(_ text: String) -> TextLine { TextLine(text: text, tone: .hint) }
   }

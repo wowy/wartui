@@ -38,12 +38,3 @@ nonisolated enum RefusalLine {
     }
   }
 }
-
-nonisolated extension SettingsError {
-  /// Where the settings are kept, by the store's name for it.
-  var place: String {
-    switch self {
-    case .Read(let place), .Malformed(let place, _), .Invalid(let place, _): place
-    }
-  }
-}

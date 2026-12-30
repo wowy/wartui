@@ -18,8 +18,7 @@ struct BindingLaunchTests {
       try malformed.write(to: file, atomically: true, encoding: .utf8)
       try secrets.save(text: "[api-keys]\nwdgwars = \"example-key\"\n")
 
-      let error = #expect(throws: SettingsError.self) { try launch.start() }
-      #expect(error?.place == file.path(percentEncoded: false))
+      #expect(throws: SettingsError.self) { try launch.start() }
       #expect(log.lines == ["opening the settings failed: WartuiCore.SettingsError 1"])
 
       try launch.setSettingsAside()

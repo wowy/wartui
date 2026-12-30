@@ -37,13 +37,4 @@ struct RefusalLineTests {
       RefusalLine.line(for: .Invalid(place: "example", reason: rule))
         == "They break a rule: \(words)")
   }
-
-  @Test(arguments: [
-    SettingsError.Read(place: "example"),
-    .Malformed(place: "example", detail: nil),
-    .Invalid(place: "example", reason: .emptySsid),
-  ])
-  func `place is the store's name whatever the error`(error: SettingsError) {
-    #expect(error.place == "example")
-  }
 }
