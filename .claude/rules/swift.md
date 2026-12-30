@@ -24,6 +24,8 @@ crates/wartui-ffi/smoke/run.sh swift                       # the smoke program, 
 tools/ios/build-info.sh                                    # the version and commit the app says it is
 (cd ios && xcodebuild test -project Wartui.xcodeproj -scheme Wartui \
   -destination 'platform=iOS Simulator,name=NAME')         # the app, its unit tests and its UI test
+tools/ios/previews.sh OUT_DIR                              # each fixture screen as a PNG, at three widths
+xcodebuild -downloadComponent MetalToolchain               # once per Xcode: the app's shader needs it
 
 git ls-files -co --exclude-standard '*.swift' | xargs swift format lint --strict   # the Swift's format
 git ls-files -co --exclude-standard '*.swift' | xargs swift format --in-place      # fixes it
@@ -35,6 +37,10 @@ The format commands name files through git, so they skip what `.gitignore` cover
 The app builds against the XCFramework, so `build.sh ios` runs before its first build, and it
 builds for an arm64 simulator alone: the XCFramework holds no Intel simulator slice. Xcode makes
 the `Wartui` scheme itself, and the project commits none.
+
+The app holds a Metal shader, so it builds only with Xcode's Metal Toolchain component, which
+Xcode does not install on its own. A build without it stops at "missing Metal Toolchain".
+`xcodebuild -showComponent MetalToolchain` says whether it is there.
 
 **The project's build settings live in `ios/Config/Wartui.xcconfig`**, and a target's own in the
 project file. A setting made in Xcode's editor lands in the project file and overrides the
@@ -133,6 +139,10 @@ the project.
   dark ground, a prompt heads a screen, and the CRT shows in places. The app's theme holds its
   colors and type as tokens. A view takes both from the theme, never from a literal or a system
   semantic color.
+- `ios/Wartui/Theme/` is where the tokens and the styles live. Only `TonedText.swift` there imports
+  `WartuiCore`, so a widget's target can take the rest of the folder. A debug build started with
+  `-WartuiFixture NAME` opens that fixture screen (`ios/Wartui/Gallery/Fixture.swift`), and with no
+  argument an index of them.
 - The app is dark only. It sets the dark color scheme at its root (`preferredColorScheme`), and a
   token has one value.
 - Type is the system's monospaced design, SF Mono, in text styles that follow Dynamic Type
@@ -155,10 +165,12 @@ the project.
 - Icons are SF Symbols.
 - **A CRT effect is a shader**, applied with `layerEffect`, `colorEffect` or `distortionEffect`,
   on a piece the plan names. It sits on the glance pieces and on screens with little to read: the
-  counts, the channel bars, launch and the empty states. Never on a list, a form or a sheet.
+  counts, launch and the empty states. The channel bars carry none. Never on a list, a form or a
+  sheet.
   - Text under an effect stays text, so VoiceOver reads it and Dynamic Type sizes it.
   - An effect is off under Reduce Motion, Increase Contrast and Low Power Mode. The piece reads
     the same without it.
+- **The channel bars come in two styles**, glow and 3D, and a switch on their card picks one.
 - The AP and BLE counts are the glance values and stay big: a large text style with
   `.monospacedDigit()`, not digits drawn by hand.
 - Adapt by size class, never by device idiom. An iPad window resizes and turns, and takes a
@@ -213,9 +225,9 @@ reaching Sketch, which side is the record, synthetic mock data and who writes. T
 - **The app icon** starts from Apple's
   [App Icon Template](https://sketch.com/s/a443d962-d989-4c5b-b1db-fb7fb3946995). The bear comes
   from `assets/DeadBearRacing/logo`.
-- **Check a view against its frame** only when the plan names how to draw the view as an image.
-  No command here draws a `#Preview` to a file. Without one, report the comparison as not made
-  rather than judging a frame against the code by reading it.
+- **Check a view against its frame** from a PNG. `tools/ios/previews.sh` draws each fixture at the
+  three widths. For a view no fixture shows, report the comparison as not made rather than judging
+  a frame against the code by reading it.
 
 ## Tests
 

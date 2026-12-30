@@ -101,6 +101,17 @@ jobs:
       - name: Name the build
         run: tools/ios/build-info.sh
 
+      # Xcode ships the Metal compiler as a component of its own, and the app holds a shader
+      # (`ios/Wartui/Theme/Scanlines.metal`), so it does not build without it. The image may or may
+      # not hold it for this Xcode, and it is a large download, so fetch it only when it is missing.
+      - name: Install the Metal Toolchain if it is missing
+        run: |
+          status=$(xcodebuild -showComponent MetalToolchain)
+          echo "$status"
+          if ! grep -qx 'Status: installed' <<< "$status"; then
+            xcodebuild -downloadComponent MetalToolchain
+          fi
+
       # For the simulator the first step created. Naming it builds for this runner's architecture
       # alone, the one simulator slice the XCFramework holds, and boots nothing. Xcode makes the
       # `Wartui` scheme itself: the project commits none.

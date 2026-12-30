@@ -1,0 +1,38 @@
+#if DEBUG
+  import Foundation
+
+  /// A screen a debug build opens at launch, named by its `-WartuiFixture NAME` argument.
+  ///
+  /// `tools/ios/previews.sh` keeps its own list of these names, and `WartuiTests` fails when the
+  /// two differ.
+  nonisolated enum Fixture: String, CaseIterable, Identifiable, Sendable {
+    case colors = "gallery-colors"
+    case type = "gallery-type"
+    case styles = "gallery-styles"
+    case chart2D = "gallery-chart-2d"
+    case chart3D = "gallery-chart-3d"
+
+    var id: Self { self }
+
+    /// What a launch asked for.
+    enum Request: Equatable, Sendable {
+      case none
+      case fixture(Fixture)
+      /// A name no fixture has.
+      case unknown(String)
+
+      init(name: String?) {
+        self =
+          switch name {
+          case nil: .none
+          case let name?: Fixture(rawValue: name).map(Request.fixture) ?? .unknown(name)
+          }
+      }
+    }
+
+    /// The request in this launch's arguments, which `UserDefaults` reads `-NAME VALUE` pairs from.
+    static var requested: Request {
+      Request(name: UserDefaults.standard.string(forKey: "WartuiFixture"))
+    }
+  }
+#endif
