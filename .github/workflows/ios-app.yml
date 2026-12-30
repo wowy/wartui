@@ -75,6 +75,13 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # What the image holds, in the log: the Xcode selected decides what the app can build.
+      - name: Show the runner's Xcodes
+        run: |
+          ls -d /Applications/Xcode*.app
+          xcodebuild -version
+          xcrun simctl list runtimes available
+
       # Created here and booted only for the tests (below).
       - uses: ./.github/actions/ios-simulator
 
