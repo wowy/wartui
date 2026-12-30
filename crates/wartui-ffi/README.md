@@ -43,6 +43,8 @@ all of the second kind, through every stage from `WaitingForFix` to `Summary`, s
 there is a device from it and never from the stage. `ScanModel.startLock` says why each scan type's
 Start is locked, and the two can differ. `ScanModel.noDevice` is the line that says only the
 phone's radios scan, and `nodesLine` is null with no device: show no node count then.
+`ScanModel.nodes` holds a mark per node, for a pip each, and `slots` the carrier's places: a slot
+with no mark is an empty place. With no device `nodes` is empty and `slots` is 0.
 
 The Map tab's trail is a stream of its own, too large to ride every model: `nextTrail(epoch,
 afterSeq, rev)` takes what the phone holds from its last `TrailDelta` (0, 0 and 0 at first) and

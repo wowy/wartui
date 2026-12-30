@@ -769,10 +769,14 @@ fn card(
     })
 }
 
+/// A node's place on a carrier of `slots`, from 0: the silk number less one.
+pub(crate) fn tile(row: &NodeRow, slots: u8) -> u8 {
+    Slot::from_u8(row.slot.index)
+        .map_or(row.slot.index, |slot| slot.bus() * (slots / 2) + slot.index())
+}
+
 /// A node's card, placed on a carrier of `slots`.
 fn node(row: &NodeRow, slots: u8, units: Units, updating: bool) -> NodeCard {
-    let tile = Slot::from_u8(row.slot.index)
-        .map_or(row.slot.index, |slot| slot.bus() * (slots / 2) + slot.index());
     let firmware = row.firmware.as_ref().map_or_else(
         || TextLine::new("—", Tone::Hint),
         |firmware| {
@@ -791,7 +795,7 @@ fn node(row: &NodeRow, slots: u8, units: Units, updating: bool) -> NodeCard {
     };
     NodeCard {
         slot: row.slot.index,
-        tile,
+        tile: tile(row, slots),
         label: row.slot.label.clone(),
         status: TextLine::new(wording::status(row.status), wording::severity_tone(row.severity)),
         tail: row.mac_tail.clone().unwrap_or_else(|| "—".to_owned()),

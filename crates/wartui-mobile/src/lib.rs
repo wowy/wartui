@@ -74,8 +74,8 @@ pub use map::{
 };
 pub use model::{AppModel, LinkModel, LinkOver, Notice, Numbered, TextLine, Tone, Wants};
 pub use scan::{
-    BluetoothTotals, CellTotals, FixWaitModel, LocationRemedy, ScanIntent, ScanModel, SourceTotal,
-    StartLock, SummaryModel,
+    BluetoothTotals, CellTotals, FixWaitModel, LocationRemedy, NodeMark, ScanIntent, ScanModel,
+    SourceTotal, StartLock, SummaryModel,
 };
 pub use settings::{
     Confirm, Distance, Group, KeyName, KeysShown, RowCard, RowKind, SettingsIntent, SettingsModel,
