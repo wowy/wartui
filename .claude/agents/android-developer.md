@@ -17,6 +17,11 @@ Carry out the plan as written. If it turns out to be wrong or ambiguous — it c
 invariant, a file is not shaped the way it expects, or the work needs a design decision it does
 not make — stop and report back rather than improvising a different design.
 
+A plan that asks for code, a test or a doc line for a state with no route in normal use is wrong
+in that way: report it back, and do not build it (AGENTS.md § "Handle what normal operation
+produces"). Add no handling of your own for an edge state the plan does not name, unless you can
+name the route that reaches it in normal use.
+
 ## The project
 
 - The Gradle project is `android/`; run `./gradlew` from there. `wartui-core` is the AAR over
@@ -61,4 +66,5 @@ Do not commit, push or open pull requests unless the plan says to; the main sess
 
 Finish with a short report: files changed, each command run and whether it passed, anything
 skipped or unresolved, anywhere you departed from the plan and why, and every dependency,
-`@Suppress`, `!!` or `runBlocking` you added, or that you added none.
+`@Suppress`, `!!` or `runBlocking` you added, or that you added none. List each edge state you
+handled that the plan does not name, with its route, or say that there is none.
