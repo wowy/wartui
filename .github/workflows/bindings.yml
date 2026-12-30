@@ -101,6 +101,10 @@ jobs:
   package-ios:
     name: Swift package and its test in an iOS simulator
     runs-on: xcode-27
+    # The Xcode the app's workflow builds with, so the binding this job caches on `main` is under
+    # the key `ios-app.yml` asks for: the key names the Xcode that made it.
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
 
     steps:
       - uses: actions/checkout@v7

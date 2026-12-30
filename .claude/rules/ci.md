@@ -59,6 +59,11 @@ license notices, about 30 MB a copy, and no step prunes it. It does not hold
 and fails when the app it built names another commit. Both iOS jobs create their simulator early
 and boot it only after their builds (`.github/actions/ios-simulator`).
 
+The `xcode-27` image selects Xcode 27.1, under which a UI test target cannot import Swift Testing.
+The iOS app's job, `package-ios` and the Swift format job set `DEVELOPER_DIR` to Xcode 27.3. Keep the
+first two on one Xcode: the binding's cache key names the Xcode that made it, so a job on another
+never finds the copy `main` saved.
+
 The phone workflows' Rust caches (`android-binding`, `ios-binding`, `smoke`) save a full new copy,
 hundreds of megabytes, whenever `Cargo.lock` or the Rust toolchain changes. The last job of
 `bindings.yml` on `main` keeps the newest copy of each and deletes the rest

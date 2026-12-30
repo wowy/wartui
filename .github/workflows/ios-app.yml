@@ -69,18 +69,21 @@ jobs:
   # each time, and the app's only package is local, so nothing is fetched (`.claude/rules/ci.md`).
   app:
     name: iOS app, its unit tests and its UI test in a simulator
-    # Xcode 27 carries Swift 6.4 and the iOS 27 SDK, which the app needs.
     runs-on: xcode-27
+    # Xcode 27.3, not the image's default: under 27.1 a UI test target cannot import Swift Testing,
+    # which the app's UI tests are written in (`.claude/rules/swift.md` § "Tests"). `bindings.yml`'s
+    # `package-ios` names the same Xcode, since the binding's cache key names the Xcode that made it.
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
 
     steps:
       - uses: actions/checkout@v7
 
-      # What the image holds, in the log: the Xcode selected decides what the app can build.
+      # In the log, so a build that fails after an image change says what the image holds.
       - name: Show the runner's Xcodes
         run: |
           ls -d /Applications/Xcode*.app
           xcodebuild -version
-          xcrun simctl list runtimes available
 
       # Created here and booted only for the tests (below).
       - uses: ./.github/actions/ios-simulator

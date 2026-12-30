@@ -31,8 +31,11 @@ concurrency:
 jobs:
   swift-format:
     name: Swift format
-    # Xcode 27's `swift format`, the one a developer runs: another release can format differently.
+    # Xcode 27.3's `swift format`, the one the app builds with: another release can format
+    # differently.
     runs-on: xcode-27
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
 
     steps:
       - uses: actions/checkout@v7
