@@ -30,11 +30,65 @@
     "3D" : {
       "comment" : "The channel chart's 3D style, on its switch."
     },
+    "Captures" : {
+      "comment" : "A tab: the captures stored."
+    },
+    "Device" : {
+      "comment" : "A tab: the wartui device."
+    },
+    "Map" : {
+      "comment" : "A tab: the map."
+    },
+    "No position yet" : {
+      "comment" : "The Map tab with no position to show."
+    },
+    "OPEN SCAN" : {
+      "comment" : "The button that opens the Scan tab, where a capture is started."
+    },
+    "RESET SETTINGS" : {
+      "comment" : "The button that asks to reset the settings."
+    },
+    "Reset the settings?" : {
+      "comment" : "The title of the reset's confirmation."
+    },
     "START" : {
       "comment" : "The button that starts a capture."
     },
     "STOP" : {
       "comment" : "The button that stops a capture."
+    },
+    "Scan" : {
+      "comment" : "A tab: the capture."
+    },
+    "Settings" : {
+      "comment" : "A tab: the settings."
+    },
+    "The old file is saved as wartui.toml.bad, the stored API keys are cleared, and Wartui starts with the default settings." : {
+      "comment" : "What a reset does, in its confirmation."
+    },
+    "The settings could not be opened" : {
+      "comment" : "The title of the screen shown in the tabs' place."
+    },
+    "The settings could not be reset. Try again." : {
+      "comment" : "A reset that did not finish."
+    },
+    "They are not valid settings." : {
+      "comment" : "Why the settings did not open, with no place known."
+    },
+    "They are not valid settings: %@" : {
+      "comment" : "Why the settings did not open. The argument is where: line 4, column 9."
+    },
+    "They break a rule: %@" : {
+      "comment" : "Why the settings did not open. The argument is one of the rules' lines."
+    },
+    "They could not be read." : {
+      "comment" : "Why the settings did not open: the file or the stored API keys could not be read."
+    },
+    "Wartui does not run on defaults in their place: a capture would record the networks you excluded." : {
+      "comment" : "Why the app does not start without its settings."
+    },
+    "about" : {
+      "comment" : "The title of the card that names this build."
     },
     "channel" : {
       "comment" : "VoiceOver's name for the channel chart's horizontal axis."
@@ -51,17 +105,56 @@
     "chart style" : {
       "comment" : "VoiceOver's name for the switch between the channel chart's styles."
     },
+    "commit" : {
+      "comment" : "The commit the app was built from, on the about card."
+    },
+    "device.bluetooth-address is set while device.remember = false, which forgets it" : {
+      "comment" : "A rule the settings break, under their own names."
+    },
+    "device.mac is set while device.remember = false, which forgets it" : {
+      "comment" : "A rule the settings break, under their own names."
+    },
+    "device.serial is set while device.remember = false, which forgets it" : {
+      "comment" : "A rule the settings break, under their own names."
+    },
+    "excluded-ssids: \"%@\" is listed twice" : {
+      "comment" : "A rule the settings break. The argument is the entry."
+    },
+    "excluded-ssids: \"%@\" is longer than an SSID holds" : {
+      "comment" : "A rule the settings break. The argument is the entry."
+    },
+    "excluded-ssids: an entry is empty" : {
+      "comment" : "A rule the settings break, under their own names."
+    },
+    "file" : {
+      "comment" : "The label of where the settings are kept."
+    },
+    "gps.rate-hz = %lld is outside the receiver's rates" : {
+      "comment" : "A rule the settings break, under their own names."
+    },
+    "no" : {
+      "comment" : "The confirmation's no."
+    },
+    "no captures yet" : {
+      "comment" : "The Captures tab with nothing stored."
+    },
     "unique aps" : {
       "comment" : "The caption of the count of Wi-Fi access points heard."
     },
     "unique ble" : {
       "comment" : "The caption of the count of Bluetooth devices heard."
     },
+    "version" : {
+      "comment" : "The app's version, on the about card."
+    },
     "wifi sightings" : {
       "comment" : "What the channel chart counts, beside its title."
     },
     "wifi sightings by channel" : {
       "comment" : "VoiceOver's name for the channel chart."
+    },
+    "yes" : {
+      "comment" : "The confirmation's yes."
     }
   },
   "version" : "1.0"

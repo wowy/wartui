@@ -11,6 +11,12 @@
     case styles = "gallery-styles"
     case chart2D = "gallery-chart-2d"
     case chart3D = "gallery-chart-3d"
+    case shellDevice = "shell-device"
+    case shellScan = "shell-scan"
+    case shellMap = "shell-map"
+    case shellCaptures = "shell-captures"
+    case shellSettings = "shell-settings"
+    case settingsRefused = "settings-refused"
 
     var id: Self { self }
 

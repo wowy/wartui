@@ -479,26 +479,34 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   interfaces the project owns. The phases of #511 bring the rest of the app. `:app` signs every
   debug build with the committed `app/debug.keystore`, Android's public debug credentials, so a
   debug APK from any machine or from CI updates the last in place (`android/README.md`).
-- **`ios/`** — the Xcode project, `Wartui.xcodeproj`, for the iPhone and iPad app, on iOS and
-  iPadOS 27 and in the Swift 6 language mode. Target `Wartui` is the app,
-  `racing.deadbear.wartui`, in SwiftUI. It links `WartuiCore`, the Swift package over the binding
-  at `crates/wartui-ffi/swift`, so `crates/wartui-ffi/package/build.sh ios` runs before the first
-  build. `WartuiTests` holds its unit tests and `WartuiUITests` its UI tests, both in Swift
-  Testing. Each target's directory is a folder the project follows, so a file added on disk joins
-  its target. `Theme/` holds the look: the color, type and spacing tokens, the styles that put them
-  on SwiftUI's own elements (the ground, glass cards, chips, the prompt line, the counts, the START
-  and STOP buttons) and the scanline shader. Only its `TonedText.swift` imports the binding.
-  `Charts/` holds the channel bars: `ChannelBand` splits the binding's bars into bands, and
-  `ChannelsCard` draws them as glowing bars or as 3D boxes, by a switch the card carries. `Gallery/`,
-  in debug builds alone, is the gallery: a screen for each `Fixture`, opened by the launch argument
-  `-WartuiFixture NAME`. `tools/ios/previews.sh` draws each as a PNG on three simulators.
-  `Config/Wartui.xcconfig` holds the project's build settings, for every target and
-  both configurations: iOS 27, Swift 6, and every warning an error. It includes
-  `Signing.xcconfig`, which names no team and reads a developer's own from `Local.xcconfig`, a
-  file git ignores, and `Build.xcconfig`, which `tools/ios/build-info.sh` writes: the workspace's
-  version, the commit and the release tag. `build.sh ios` runs that script, and `Config/Info.plist`
-  carries the commit and the tag into the app. Xcode reads the settings before a build starts, so
-  a build started in Xcode alone names the commit the script last ran at.
+- **`ios/`** — the Xcode project, `Wartui.xcodeproj`, for the iPhone and iPad app, on iOS and iPadOS
+  27 and in the Swift 6 language mode. Target `Wartui` is the app, `racing.deadbear.wartui`, in
+  SwiftUI. It links `WartuiCore`, the Swift package over the binding at `crates/wartui-ffi/swift`,
+  so `crates/wartui-ffi/package/build.sh ios` runs before the first build. `WartuiTests` holds its
+  unit tests and `WartuiUITests` its UI tests, both in Swift Testing. Each target's directory is a
+  folder the project follows, so a file added on disk joins its target. `Core/` is the seam over the
+  binding: the `AppCore` protocol and `BindingAppCore` over the binding's object, `BindingLaunch`,
+  which opens the settings and starts the core, `SettingsGate`, which starts it only over settings
+  that open and runs the reset, `AppStore`, the observable model every screen reads and sends
+  intents through, and the system log. The core gets no radio, location, health or USB. `Stores/`
+  holds the two stores the binding asks for: the settings in `wartui.toml` under Application
+  Support, and the API keys in a Keychain item that stays on the device. The captures go under
+  Application Support too. `Shell/` holds the five tabs, Device, Scan, Map, Captures and Settings,
+  and the screen shown in their place when the settings do not open. `Theme/` holds the look: the
+  color, type and spacing tokens, the styles that put them on SwiftUI's own elements (the ground,
+  glass cards, chips, the prompt line, the counts, the buttons) and the scanline shader. Only its
+  `TonedText.swift` imports the binding. `Charts/` holds the channel bars: `ChannelBand` splits the
+  binding's bars into bands, and `ChannelsCard` draws them as glowing bars or as 3D boxes, by a
+  switch the card carries. `Gallery/`, in debug builds alone, holds a screen for each `Fixture`,
+  opened by the launch argument `-WartuiFixture NAME`: the theme's gallery, and the tabs and the
+  refused settings over a fake core. `tools/ios/previews.sh` draws each as a PNG on three
+  simulators. `Config/Wartui.xcconfig` holds the project's build settings, for every target and both
+  configurations: iOS 27, Swift 6, and every warning an error. It includes `Signing.xcconfig`, which
+  names no team and reads a developer's own from `Local.xcconfig`, a file git ignores, and
+  `Build.xcconfig`, which `tools/ios/build-info.sh` writes: the workspace's version, the commit and
+  the release tag. `build.sh ios` runs that script, and `Config/Info.plist` carries the commit and
+  the tag into the app. Xcode reads the settings before a build starts, so a build started in Xcode
+  alone names the commit the script last ran at.
 - **`assets/DeadBearRacing`** — Dead Bear Racing's brand files, the bear logo and the wordmark
   font, outside the MIT license (`NOTICE.md`). The app's `BrandResources` task copies the ones it
   uses into its generated resources byte for byte, so `android/` keeps no copy.

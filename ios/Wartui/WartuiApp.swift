@@ -2,6 +2,14 @@ import SwiftUI
 
 @main
 struct WartuiApp: App {
+  /// It touches no file until the root view opens it, which a fixture never does.
+  @State private var gate: SettingsGate
+
+  init() {
+    let log = SystemLog()
+    _gate = State(initialValue: SettingsGate(launch: BindingLaunch.live(log: log), log: log))
+  }
+
   var body: some Scene {
     WindowGroup {
       root
@@ -13,21 +21,9 @@ struct WartuiApp: App {
 
   @ViewBuilder private var root: some View {
     #if DEBUG
-      GalleryRoot()
+      GalleryRoot { RootView(gate: gate) }
     #else
-      Placeholder()
+      RootView(gate: gate)
     #endif
   }
-}
-
-/// What the app shows until it has its screens.
-struct Placeholder: View {
-  var body: some View {
-    PromptLine(Text(verbatim: "wartui"))
-      .screenGround()
-  }
-}
-
-#Preview {
-  Placeholder()
 }
