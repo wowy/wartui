@@ -82,7 +82,7 @@
       model.scan.elapsedS = 2537
       model.scan.fixWait = nil
       model.scan.uniqueWifi = 1204
-      model.scan.uniqueWifiByBand = WifiBandTotals(ghz24: 412, ghz5: 655, ghz6: 137)
+      model.scan.uniqueWifiByBand = WifiBandTotals(ghz24: 412, ghz5: 792, ghz6: 0)
       model.scan.uniqueBluetooth = 318
       model.scan.wifiSightings = 48_912
       model.scan.bluetoothSightings = 6_204
@@ -116,7 +116,7 @@
       model.scan.summary = SummaryModel(
         file: "wartui-2026-12-08-14-22-33.db", written: 55_116, dropped: 0, reason: nil,
         elapsedS: 2537, uniqueWifi: 1204,
-        uniqueWifiByBand: WifiBandTotals(ghz24: 412, ghz5: 655, ghz6: 137), wifiSightings: 48_912,
+        uniqueWifiByBand: WifiBandTotals(ghz24: 412, ghz5: 792, ghz6: 0), wifiSightings: 48_912,
         bluetooth: BluetoothTotals(unique: 318, sightings: 6_204), sources: [])
     }
 

@@ -9,10 +9,10 @@ nonisolated struct BandShare: Identifiable, Equatable, Sendable {
   /// From 0 to 1. The shares add up to 1, or are all 0 with nothing heard.
   let share: Double
 
-  /// Each band's share of the three totals together. A network heard on two bands counts in each,
-  /// so the three can add up to more than the unique count.
+  /// Each drawn band's share of their totals together. A network heard on two bands counts in each,
+  /// so the totals can add up to more than the unique count.
   static func shares(of bands: WifiBandTotals) -> [BandShare] {
-    let totals = [bands.ghz24, bands.ghz5, bands.ghz6].map(Double.init)
+    let totals = BandTotal.drawn(from: bands).map { Double($0.unique) }
     let all = totals.reduce(0, +)
     return totals.enumerated().map { place, total in
       BandShare(id: place, share: all > 0 ? total / all : 0)
@@ -48,7 +48,7 @@ struct BandShares: View {
 
 #Preview {
   VStack {
-    BandShares(shares: BandShare.shares(of: WifiBandTotals(ghz24: 412, ghz5: 655, ghz6: 137)))
+    BandShares(shares: BandShare.shares(of: WifiBandTotals(ghz24: 412, ghz5: 792, ghz6: 0)))
     BandShares(shares: BandShare.shares(of: WifiBandTotals(ghz24: 0, ghz5: 0, ghz6: 0)))
   }
   .padding()

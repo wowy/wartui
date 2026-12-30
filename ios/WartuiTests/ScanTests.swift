@@ -32,18 +32,28 @@ struct ScanTextTests {
   }
 }
 
-struct BandShareTests {
-  @Test func `shares are each band's part of the three totals`() {
-    let shares = BandShare.shares(of: WifiBandTotals(ghz24: 1, ghz5: 2, ghz6: 1))
+struct BandTests {
+  /// With a 6 GHz total, which the core never sends the app.
+  private let totals = WifiBandTotals(ghz24: 1, ghz5: 3, ghz6: 4)
 
-    #expect(shares.map(\.share) == [0.25, 0.5, 0.25])
-    #expect(shares.map(\.id) == [0, 1, 2])
+  @Test func `totals leave the 6 GHz band out when it has a count`() {
+    #expect(
+      BandTotal.drawn(from: totals) == [
+        BandTotal(name: "2.4 GHz", unique: 1), BandTotal(name: "5 GHz", unique: 3),
+      ])
+  }
+
+  @Test func `shares are each drawn band's part of their totals`() {
+    let shares = BandShare.shares(of: totals)
+
+    #expect(shares.map(\.share) == [0.25, 0.75])
+    #expect(shares.map(\.id) == [0, 1])
   }
 
   @Test func `shares are all zero when no network was heard`() {
     let shares = BandShare.shares(of: WifiBandTotals(ghz24: 0, ghz5: 0, ghz6: 0))
 
-    #expect(shares.map(\.share) == [0, 0, 0])
+    #expect(shares.map(\.share) == [0, 0])
   }
 }
 
@@ -76,7 +86,7 @@ struct NodePipTests {
 struct SummaryRowTests {
   private let summary = SummaryModel(
     file: "example.db", written: 55_116, dropped: 2, reason: nil, elapsedS: 2537,
-    uniqueWifi: 1204, uniqueWifiByBand: WifiBandTotals(ghz24: 412, ghz5: 1655, ghz6: 0),
+    uniqueWifi: 1204, uniqueWifiByBand: WifiBandTotals(ghz24: 412, ghz5: 1655, ghz6: 9),
     wifiSightings: 48_912, bluetooth: BluetoothTotals(unique: 318, sightings: 6204), sources: [])
 
   private func shown(_ summary: SummaryModel) -> [String] {
@@ -86,7 +96,7 @@ struct SummaryRowTests {
   @Test func `rows mark the unique counts alone as estimates`() {
     #expect(
       shown(summary) == [
-        "2.4 GHz: ~412", "5 GHz: ~1,655", "6 GHz: ~0", "time: 0:42:17", "Wi-Fi sightings: 48,912",
+        "2.4 GHz: ~412", "5 GHz: ~1,655", "time: 0:42:17", "Wi-Fi sightings: 48,912",
         "BLE sightings: 6,204", "file: example.db", "rows written: 55,116", "rows dropped: 2",
       ])
     #expect(SummaryRow.rows(of: summary).first?.spoken == "about 412")

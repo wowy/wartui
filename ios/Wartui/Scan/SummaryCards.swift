@@ -12,11 +12,10 @@ nonisolated struct SummaryRow: Equatable, Sendable {
   /// The rows of a stopped capture, in order. A capture that scanned Wi-Fi alone has no Bluetooth
   /// row.
   static func rows(of summary: SummaryModel) -> [SummaryRow] {
-    let bands = summary.uniqueWifiByBand
-    var rows = [
-      SummaryRow(String(localized: "2.4 GHz"), unique: bands.ghz24),
-      SummaryRow(String(localized: "5 GHz"), unique: bands.ghz5),
-      SummaryRow(String(localized: "6 GHz"), unique: bands.ghz6),
+    var rows = BandTotal.drawn(from: summary.uniqueWifiByBand).map { band in
+      SummaryRow(band.name, unique: band.unique)
+    }
+    rows += [
       SummaryRow(label: String(localized: "time"), value: ScanText.clock(summary.elapsedS)),
       SummaryRow(String(localized: "Wi-Fi sightings"), exact: summary.wifiSightings),
     ]

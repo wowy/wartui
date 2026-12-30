@@ -31,10 +31,7 @@
       "comment" : "The 2.4 GHz band's name under the channel chart, where its few channels leave no room for GHz."
     },
     "2.4 GHz" : {
-      "comment" : "The 2.4 GHz band's name in the summary."
-    },
-    "2.4 GHz %@" : {
-      "comment" : "A band's unique count of Wi-Fi access points: 2.4 GHz ~412."
+      "comment" : "The 2.4 GHz band's name, beside its count."
     },
     "2D" : {
       "comment" : "The channel chart's flat style, on its switch."
@@ -43,16 +40,7 @@
       "comment" : "The channel chart's 3D style, on its switch."
     },
     "5 GHz" : {
-      "comment" : "The 5 GHz band's name, under the channel chart and in the summary."
-    },
-    "5 GHz %@" : {
-      "comment" : "A band's unique count of Wi-Fi access points: 5 GHz ~655."
-    },
-    "6 GHz" : {
-      "comment" : "The 6 GHz band's name in the summary."
-    },
-    "6 GHz %@" : {
-      "comment" : "A band's unique count of Wi-Fi access points: 6 GHz ~137."
+      "comment" : "The 5 GHz band's name, under the channel chart and beside its count."
     },
     "BLE sightings" : {
       "comment" : "The summary's row for the Bluetooth sightings recorded."

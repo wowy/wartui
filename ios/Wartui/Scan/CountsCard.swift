@@ -51,12 +51,10 @@ private struct BandTotals: View {
     .monospacedDigit()
   }
 
-  @ViewBuilder private var totals: some View {
-    Text("2.4 GHz \(UniqueCount.text(bands.ghz24))")
-      .accessibilityLabel("2.4 GHz \(UniqueCount.spoken(bands.ghz24))")
-    Text("5 GHz \(UniqueCount.text(bands.ghz5))")
-      .accessibilityLabel("5 GHz \(UniqueCount.spoken(bands.ghz5))")
-    Text("6 GHz \(UniqueCount.text(bands.ghz6))")
-      .accessibilityLabel("6 GHz \(UniqueCount.spoken(bands.ghz6))")
+  private var totals: some View {
+    ForEach(BandTotal.drawn(from: bands), id: \.name) { band in
+      Text(verbatim: "\(band.name) \(UniqueCount.text(band.unique))")
+        .accessibilityLabel(Text(verbatim: "\(band.name) \(UniqueCount.spoken(band.unique))"))
+    }
   }
 }
