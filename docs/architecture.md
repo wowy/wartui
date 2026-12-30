@@ -485,7 +485,14 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   at `crates/wartui-ffi/swift`, so `crates/wartui-ffi/package/build.sh ios` runs before the first
   build. `WartuiTests` holds its unit tests and `WartuiUITests` its UI tests, both in Swift
   Testing. Each target's directory is a folder the project follows, so a file added on disk joins
-  its target. `Config/Wartui.xcconfig` holds the project's build settings, for every target and
+  its target. `Theme/` holds the look: the color, type and spacing tokens, the styles that put them
+  on SwiftUI's own elements (the ground, glass cards, chips, the prompt line, the counts, the START
+  and STOP buttons) and the scanline shader. Only its `TonedText.swift` imports the binding.
+  `Charts/` holds the channel bars: `ChannelBand` splits the binding's bars into bands, and
+  `ChannelsCard` draws them as glowing bars or as 3D boxes, by a switch the card carries. `Gallery/`,
+  in debug builds alone, is the gallery: a screen for each `Fixture`, opened by the launch argument
+  `-WartuiFixture NAME`. `tools/ios/previews.sh` draws each as a PNG on three simulators.
+  `Config/Wartui.xcconfig` holds the project's build settings, for every target and
   both configurations: iOS 27, Swift 6, and every warning an error. It includes
   `Signing.xcconfig`, which names no team and reads a developer's own from `Local.xcconfig`, a
   file git ignores, and `Build.xcconfig`, which `tools/ios/build-info.sh` writes: the workspace's

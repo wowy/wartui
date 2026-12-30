@@ -1,0 +1,68 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "%lld sightings" : {
+      "comment" : "VoiceOver's value for a bar of the channel chart.",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld sighting"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld sightings"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "2D" : {
+      "comment" : "The channel chart's flat style, on its switch."
+    },
+    "3D" : {
+      "comment" : "The channel chart's 3D style, on its switch."
+    },
+    "START" : {
+      "comment" : "The button that starts a capture."
+    },
+    "STOP" : {
+      "comment" : "The button that stops a capture."
+    },
+    "channel" : {
+      "comment" : "VoiceOver's name for the channel chart's horizontal axis."
+    },
+    "channel %lld" : {
+      "comment" : "VoiceOver's name for a bar of the channel chart: its channel."
+    },
+    "channel %lld, %@" : {
+      "comment" : "VoiceOver's name for a bar of the channel chart: its channel, then its band."
+    },
+    "channels" : {
+      "comment" : "The channel chart's title."
+    },
+    "chart style" : {
+      "comment" : "VoiceOver's name for the switch between the channel chart's styles."
+    },
+    "unique aps" : {
+      "comment" : "The caption of the count of Wi-Fi access points heard."
+    },
+    "unique ble" : {
+      "comment" : "The caption of the count of Bluetooth devices heard."
+    },
+    "wifi sightings" : {
+      "comment" : "What the channel chart counts, beside its title."
+    },
+    "wifi sightings by channel" : {
+      "comment" : "VoiceOver's name for the channel chart."
+    }
+  },
+  "version" : "1.0"
+}
