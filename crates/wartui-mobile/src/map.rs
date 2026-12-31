@@ -291,6 +291,7 @@ mod tests {
     use wartui_core::position::DEFAULT_MAX_AGE;
 
     use super::*;
+    use crate::host::Host;
 
     /// A feed holding a fix near 0° N 0° E, taken at `at_ms`.
     fn feed_with_fix(at_ms: i64) -> FixFeed {
@@ -312,12 +313,20 @@ mod tests {
     /// The territory overlay's model, off.
     fn off() -> TerritoryModel {
         let units = crate::settings::Units::default();
-        territory::Overlay::new(false).model(tokio::time::Instant::now(), 0, units)
+        territory::Overlay::new(false, Host::ANDROID_PHONE).model(
+            tokio::time::Instant::now(),
+            0,
+            units,
+        )
     }
 
     /// The streets keep's model, idle.
     fn idle() -> StreetsKeepModel {
-        streets::StreetsKeep::new().model(None, crate::settings::Units::default(), 0)
+        streets::StreetsKeep::new(Host::ANDROID_PHONE).model(
+            None,
+            crate::settings::Units::default(),
+            0,
+        )
     }
 
     #[test]

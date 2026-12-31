@@ -128,6 +128,7 @@ use wartui_core::territory::{Bounds, Held, Reader, Region, Tile};
 #[cfg(test)]
 use super::locate::KEEP_LOCATE_FOR;
 use super::locate::Locating;
+use crate::host::Host;
 use crate::model::{TextLine, Tone};
 use crate::settings::{Distance, Units};
 use crate::wording::map as words;
@@ -591,8 +592,9 @@ struct Keeping {
 }
 
 /// The territory overlay's state (the module's `//!`). It holds no key.
-#[derive(Default)]
 pub(crate) struct Overlay {
+    /// The phone or tablet the app runs on, which its lines name.
+    host: Host,
     prefs: TerritoryPrefs,
     camera: Option<MapCamera>,
     visible: bool,
@@ -633,9 +635,32 @@ pub(crate) struct Overlay {
 }
 
 impl Overlay {
-    /// The overlay off, with a WDGWars key set or not, and no view read.
-    pub(crate) fn new(key_set: bool) -> Self {
-        Self { key_set, ..Self::default() }
+    /// The overlay off on `host`, with a WDGWars key set or not, and no view read.
+    pub(crate) fn new(key_set: bool, host: Host) -> Self {
+        Self {
+            host,
+            prefs: TerritoryPrefs::default(),
+            camera: None,
+            visible: false,
+            key_set,
+            job: None,
+            plan_at: None,
+            origin: Origin::default(),
+            held_until: None,
+            summary: ViewSummary::default(),
+            summary_tiles: Vec::new(),
+            summary_at: 0,
+            looking: false,
+            revision: 0,
+            told: None,
+            selected: None,
+            selected_at: 0,
+            picks: 0,
+            picking: None,
+            keep: Keep::default(),
+            keep_told: None,
+            stored: None,
+        }
     }
 
     /// The camera rested at `camera`. Below [`DRAW_ZOOM`], it clears the selection and drops a
@@ -942,7 +967,7 @@ impl Overlay {
             KeepOutcome::Canceled => TextLine::new(words::KEEP_CANCELED, Tone::Hint),
             KeepOutcome::Kept { cells } => TextLine::new(words::keep_kept(cells, &label), Tone::Ok),
             KeepOutcome::Failed(error) => {
-                TextLine::new(words::territory_failed(&error), Tone::Fault)
+                TextLine::new(words::territory_failed(&error, self.host), Tone::Fault)
             }
             KeepOutcome::Stopped => TextLine::new(words::TERRITORY_STOPPED, Tone::Fault),
         };
@@ -1087,7 +1112,7 @@ impl Overlay {
                 self.after_hold(now)
             }
             Outcome::Failed(error) => {
-                self.tell(words::territory_failed(&error));
+                self.tell(words::territory_failed(&error, self.host));
                 self.hold(now + FAILED_HOLD)
             }
             Outcome::Stopped => {
@@ -1168,10 +1193,10 @@ impl Overlay {
     fn keep_progress(&self) -> Option<KeepProgress> {
         let (on, of) = match &self.keep {
             Keep::Idle => return None,
-            Keep::Locating(locating) => return Some(locating.progress()),
+            Keep::Locating(locating) => return Some(locating.progress(self.host)),
             Keep::Waiting(_) => (0, 0),
             Keep::Running(keeping) if keeping.canceled => match &keeping.next {
-                Some(Next::Locating(locating)) => return Some(locating.progress()),
+                Some(Next::Locating(locating)) => return Some(locating.progress(self.host)),
                 Some(Next::Order(_)) => (0, 0),
                 None => return None,
             },
@@ -1386,7 +1411,7 @@ mod tests {
 
     /// An overlay on, keyed and visible, its camera just rested at zoom 10, where a tap selects.
     fn asking(now: Instant) -> Overlay {
-        let mut overlay = Overlay::new(true);
+        let mut overlay = Overlay::new(true, Host::ANDROID_PHONE);
         overlay.prefs(TerritoryPrefs { shown: true, ..TerritoryPrefs::default() }, now);
         overlay.visible(true, now);
         overlay.camera(camera(10.0), now);
@@ -1406,7 +1431,7 @@ mod tests {
     #[test]
     fn territory_state_follows_the_order_when_each_condition_breaks_in_turn() {
         let now = Instant::now();
-        let mut overlay = Overlay::new(false);
+        let mut overlay = Overlay::new(false, Host::ANDROID_PHONE);
         assert_eq!(overlay.model(now, 0, METRIC).state, TerritoryState::Off);
         assert_eq!(overlay.model(now, 0, METRIC).line, None);
 
@@ -1646,7 +1671,7 @@ mod tests {
         // Hidden, no job may start.
         let now = Instant::now();
         let shown = TerritoryPrefs { shown: true, ..TerritoryPrefs::default() };
-        let mut overlay = Overlay::new(true);
+        let mut overlay = Overlay::new(true, Host::ANDROID_PHONE);
         overlay.camera(camera(10.0), now);
         assert!(overlay.look(now).is_none(), "off");
         overlay.prefs(shown, now);
@@ -2014,7 +2039,7 @@ mod tests {
 
     /// An overlay on and keyed, hidden, with a keep of 80 km running.
     fn keeping(now: Instant) -> Overlay {
-        let mut overlay = Overlay::new(true);
+        let mut overlay = Overlay::new(true, Host::ANDROID_PHONE);
         overlay.prefs(TerritoryPrefs { shown: true, ..TerritoryPrefs::default() }, now);
         let job = overlay.keep(KeepRadius::Small, Some(HERE), Distance::Meters, now);
         assert!(is_keep(job.as_ref()), "the slot is free");
@@ -2036,7 +2061,7 @@ mod tests {
             assert_eq!(words::keep_radius(radius, distance), words);
         }
         let feet = Units { distance: Distance::Feet, ..METRIC };
-        let labels: Vec<String> = Overlay::new(false)
+        let labels: Vec<String> = Overlay::new(false, Host::ANDROID_PHONE)
             .model(Instant::now(), 0, feet)
             .keep_radii
             .into_iter()
@@ -2106,9 +2131,9 @@ mod tests {
     #[test]
     fn territory_keep_asks_nothing_when_overlay_off_no_key_or_a_keep_runs() {
         let now = Instant::now();
-        let mut off = Overlay::new(true);
+        let mut off = Overlay::new(true, Host::ANDROID_PHONE);
         assert!(off.keep(KeepRadius::Small, Some(HERE), Distance::Meters, now).is_none());
-        let mut keyless = Overlay::new(false);
+        let mut keyless = Overlay::new(false, Host::ANDROID_PHONE);
         keyless.prefs(TerritoryPrefs { shown: true, ..TerritoryPrefs::default() }, now);
         assert!(keyless.keep(KeepRadius::Small, Some(HERE), Distance::Meters, now).is_none());
         assert_eq!(keyless.model(now, 0, METRIC).keep_progress, None);
@@ -2119,7 +2144,7 @@ mod tests {
 
     /// An overlay on and keyed, hidden, with a keep of 80 km asked for at `now` with no position.
     fn locating(now: Instant) -> Overlay {
-        let mut overlay = Overlay::new(true);
+        let mut overlay = Overlay::new(true, Host::ANDROID_PHONE);
         overlay.prefs(TerritoryPrefs { shown: true, ..TerritoryPrefs::default() }, now);
         assert!(overlay.keep(KeepRadius::Small, None, Distance::Meters, now).is_none());
         overlay
@@ -2129,7 +2154,7 @@ mod tests {
     fn territory_keep_waits_for_position_when_here_is_none_or_off_globe() {
         let now = Instant::now();
         for here in [None, Some((f64::NAN, 0.0)), Some((91.0, 0.0))] {
-            let mut overlay = Overlay::new(true);
+            let mut overlay = Overlay::new(true, Host::ANDROID_PHONE);
             overlay.prefs(TerritoryPrefs { shown: true, ..TerritoryPrefs::default() }, now);
             assert!(overlay.keep(KeepRadius::Small, here, Distance::Meters, now).is_none());
 

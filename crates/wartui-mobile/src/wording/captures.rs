@@ -28,6 +28,7 @@ use wartui_core::export::{ExportError as CoreExportError, ExportSummary};
 use wartui_core::store::UploadSite;
 
 use super::thousands;
+use crate::host::Host;
 use crate::model::{TextLine, Tone};
 
 /// Why an action is locked on a capture that cannot be read.
@@ -383,13 +384,13 @@ fn with_reason(head: String, reason: Option<&String>) -> String {
 
 /// What `site`'s API did instead of what was asked. Each names its site.
 #[must_use]
-pub fn site_error(site: UploadSite, error: &SiteError) -> String {
+pub fn site_error(site: UploadSite, error: &SiteError, host: Host) -> String {
     let label = site_name(site);
     match error {
         // The answer may be what was lost, so the site may hold the file. A send's failure and a
         // fetch's read alike to the operator, and `wartui_app::upload` logs the client's words.
         SiteError::Unsent { .. } | SiteError::Unreached { .. } => {
-            format!("{label} could not be reached: check the phone's connection")
+            format!("{label} could not be reached: check the {}'s connection", host.noun())
         }
         SiteError::LoginRequired { .. } => {
             format!("{label} did not accept the key and asked for a login")
@@ -427,12 +428,12 @@ pub fn site_error(site: UploadSite, error: &SiteError) -> String {
 
 /// Why `site` did not queue a part. Each names its site.
 #[must_use]
-pub fn send_error(site: UploadSite, error: &SendError) -> String {
+pub fn send_error(site: UploadSite, error: &SendError, host: Host) -> String {
     let label = site_name(site);
     match error {
         SendError::NoConsent => format!("{}: you confirmed a different upload", not_sent_to(site)),
         SendError::Capture(_) => format!("{label} not sent: {CAPTURE_UNOPENED}"),
-        SendError::Site(error) => site_error(site, error),
+        SendError::Site(error) => site_error(site, error, host),
     }
 }
 
@@ -441,13 +442,13 @@ pub fn send_error(site: UploadSite, error: &SendError) -> String {
 /// `2/3 WDGWars job 42 queued: ...`, so every job and transaction shows, then `WDGWars 2/3 sent`.
 /// One that went and could not be recorded ends with a warning saying so.
 #[must_use]
-pub fn outcome(site: UploadSite, outcome: &Outcome) -> Vec<TextLine> {
+pub fn outcome(site: UploadSite, outcome: &Outcome, host: Host) -> Vec<TextLine> {
     let tone = |failed| if failed { Tone::Fault } else { Tone::Ok };
     let of = outcome.parts;
     let mut lines: Vec<TextLine> = (1..)
         .zip(&outcome.attempted)
         .map(|(n, part)| {
-            let line = part_outcome(site, part);
+            let line = part_outcome(site, part, host);
             let line = if of == 1 { line } else { format!("{n}/{of} {line}") };
             TextLine::new(line, tone(part.failed()))
         })
@@ -465,9 +466,9 @@ pub fn outcome(site: UploadSite, outcome: &Outcome) -> Vec<TextLine> {
 }
 
 /// How one part sent to `site` ended, as [`outcome`] words it.
-fn part_outcome(site: UploadSite, outcome: &PartOutcome) -> String {
+fn part_outcome(site: UploadSite, outcome: &PartOutcome, host: Host) -> String {
     match outcome {
-        PartOutcome::SendFailed(error) => send_error(site, error),
+        PartOutcome::SendFailed(error) => send_error(site, error, host),
         PartOutcome::Wigle { queued } => {
             let mut line = format!("WiGLE queued {}", queued.trans_id);
             if let Some(warning) = &queued.warning {
@@ -725,7 +726,7 @@ mod tests {
         let attempted = vec![queued("20261122-00017"), failed];
         let ended = Outcome { parts: 3, attempted, unrecorded: None };
         assert_eq!(
-            outcome(G, &ended),
+            outcome(G, &ended, Host::ANDROID_PHONE),
             [
                 TextLine::new("1/3 WiGLE queued 20261122-00017", Tone::Ok),
                 TextLine::new("2/3 WiGLE refused it as too large", Tone::Fault),
@@ -742,11 +743,11 @@ mod tests {
             unrecorded: None,
         };
         assert_eq!(
-            outcome(W, &ended(&[42])),
+            outcome(W, &ended(&[42]), Host::ANDROID_PHONE),
             [TextLine::new("WDGWars job 42 queued: its import shows on wdgwars.pl", Tone::Ok)]
         );
         assert_eq!(
-            outcome(W, &ended(&[41, 42])),
+            outcome(W, &ended(&[41, 42]), Host::ANDROID_PHONE),
             [
                 TextLine::new(
                     "1/2 WDGWars job 41 queued: its import shows on wdgwars.pl",
@@ -767,7 +768,7 @@ mod tests {
         for attempted in [vec![job(42)], vec![job(41), job(42)]] {
             let parts = attempted.len();
             let ended = Outcome { parts, attempted, unrecorded: Some(store_error()) };
-            let mut lines = outcome(W, &ended);
+            let mut lines = outcome(W, &ended, Host::ANDROID_PHONE);
             let last = lines.pop().expect("a line");
             let said = "WDGWars sent, but not recorded: the next upload sends it again";
             assert_eq!(last, TextLine::new(said, Tone::Warning));
@@ -835,34 +836,54 @@ mod tests {
         let unsent = SiteError::Unsent { url: url.clone(), error: POISON.to_owned() };
         let unreached = SiteError::Unreached { url, error: POISON.to_owned() };
         assert_eq!(
-            site_error(W, &unsent),
+            site_error(W, &unsent, Host::ANDROID_PHONE),
             "WDGWars could not be reached: check the phone's connection"
         );
         assert_eq!(
-            site_error(G, &unreached),
+            site_error(G, &unreached, Host::ANDROID_PHONE),
             "WiGLE could not be reached: check the phone's connection"
         );
         let unread = SiteError::Unread { error: POISON.to_owned() };
-        assert_eq!(site_error(W, &unread), "WDGWars sent an answer wartui could not read");
+        assert_eq!(
+            site_error(W, &unread, Host::ANDROID_PHONE),
+            "WDGWars sent an answer wartui could not read"
+        );
         for error in [unsent, unreached, unread] {
-            plain(&site_error(G, &error));
-            plain(&send_error(G, &SendError::Site(error)));
+            plain(&site_error(G, &error, Host::ANDROID_PHONE));
+            plain(&send_error(G, &SendError::Site(error), Host::ANDROID_PHONE));
         }
+    }
+
+    #[test]
+    fn upload_words_say_ipads_connection_when_host_is_an_ipad() {
+        let unsent = || SiteError::Unsent { url: POISON.to_owned(), error: POISON.to_owned() };
+        let line = "WDGWars could not be reached: check the iPad's connection";
+        assert_eq!(site_error(W, &unsent(), Host::IPAD), line);
+        // The line an upload's sheet lists.
+        let attempted = vec![PartOutcome::SendFailed(SendError::Site(unsent()))];
+        let ended = Outcome { parts: 1, attempted, unrecorded: None };
+        assert_eq!(outcome(W, &ended, Host::IPAD), [TextLine::new(line, Tone::Fault)]);
     }
 
     #[test]
     fn upload_words_keep_sites_answer_when_site_refuses() {
         // The site's own words are what the operator acts on.
         let refused = SiteError::Refused { reason: "daily limit reached".to_owned() };
-        assert_eq!(site_error(W, &refused), "WDGWars refused: daily limit reached");
+        assert_eq!(
+            site_error(W, &refused, Host::ANDROID_PHONE),
+            "WDGWars refused: daily limit reached"
+        );
         let status = SiteError::Status { code: 500, said: Some("try later".to_owned()) };
-        assert_eq!(site_error(G, &status), "WiGLE answered 500: try later");
+        assert_eq!(site_error(G, &status, Host::ANDROID_PHONE), "WiGLE answered 500: try later");
     }
 
     #[test]
     fn upload_words_give_the_failed_step_when_capture_fails() {
         let capture = SendError::Capture(store_error());
-        assert_eq!(send_error(W, &capture), "WDGWars not sent: the capture could not be opened");
+        assert_eq!(
+            send_error(W, &capture, Host::ANDROID_PHONE),
+            "WDGWars not sent: the capture could not be opened"
+        );
         let refusals = [
             (Refusal::Unopened(store_error()), CAPTURE_UNOPENED),
             (Refusal::Unread(store_error()), CAPTURE_UNREAD),

@@ -14,7 +14,8 @@
 //! terminal for its columns, the Pager for its atlas, and a phone here, where Kotlin and Swift
 //! share one wording rather than writing two. [`wording`] holds it, in the terminal's terms, so
 //! an operator who knows one reads the other. A phone names the command `wartui update-device`
-//! only where a computer is the remedy.
+//! only where a computer is the remedy. A line that names the phone or tablet the app runs on
+//! takes its noun from [`host`].
 //!
 //! | Term | Meaning |
 //! |---|---|
@@ -39,6 +40,7 @@ pub mod app;
 pub mod captures;
 pub mod device;
 pub mod flow;
+pub mod host;
 pub mod intent;
 mod link;
 pub mod map;
@@ -63,6 +65,7 @@ pub use device::{
     Problem, ReceiverCard, Remedy, SkyRow, UpdateModel, UpdateOffer, UpdateOutcome, UpdateRunning,
 };
 pub use flow::Stage;
+pub use host::{Host, HostForm, HostPlatform};
 pub use intent::Intent;
 pub use map::{
     CELLS_LAYER, COLOR_PROPERTY, DRAW_ZOOM, EmptyWhy, GRID_LAYER, HeatStep, Here, KeepChoice,

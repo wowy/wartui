@@ -57,6 +57,7 @@ use wartui_core::feed::FeedLoss;
 
 use super::locate::Locating;
 use super::territory::{KeepProgress, KeepRadius};
+use crate::host::Host;
 use crate::model::{TextLine, Tone};
 use crate::settings::{Distance, Units};
 use crate::wording::map as words;
@@ -281,6 +282,8 @@ pub struct StreetsArea {
 
 /// The keep, as the app core holds it. No `Debug`: a running keep holds its box.
 pub(crate) struct StreetsKeep {
+    /// The phone or tablet the app runs on, which its lines name.
+    host: Host,
     keep: Keep,
     /// How the last keep ended.
     told: Option<TextLine>,
@@ -325,9 +328,9 @@ struct Record {
 }
 
 impl StreetsKeep {
-    /// No keep, the streets on.
-    pub(crate) const fn new() -> Self {
-        Self { keep: Keep::Idle, told: None, held: Vec::new(), streets_on: true, ids: 0 }
+    /// No keep on `host`, the streets on.
+    pub(crate) const fn new(host: Host) -> Self {
+        Self { host, keep: Keep::Idle, told: None, held: Vec::new(), streets_on: true, ids: 0 }
     }
 
     /// The phone's switch for the streets on the map. Off ends a keep and forgets how the last one
@@ -421,10 +424,10 @@ impl StreetsKeep {
                 TextLine::new(words::streets_capped(kept, running.plan.tiles), Tone::Hint)
             }
             StreetsEnd::Failed(StreetsFault::Network) => {
-                TextLine::new(words::STREETS_UNFETCHED, Tone::Warning)
+                TextLine::new(words::streets_unfetched(self.host), Tone::Warning)
             }
             StreetsEnd::Failed(StreetsFault::Storage) => {
-                TextLine::new(words::STREETS_UNSAVED, Tone::Fault)
+                TextLine::new(words::streets_unsaved(self.host), Tone::Fault)
             }
         };
         self.keep = Keep::Idle;
@@ -449,14 +452,14 @@ impl StreetsKeep {
             .map(|&radius| {
                 let estimate = match placed(here, radius.meters(distance)) {
                     Some(plan) => words::streets_estimate(plan.top_zoom, plan.tiles),
-                    None => words::STREETS_SIZE_LATER.to_owned(),
+                    None => words::streets_size_later(self.host),
                 };
                 StreetsChoice { radius, label: words::keep_radius(radius, distance), estimate }
             })
             .collect();
         let (progress, order) = match &self.keep {
             Keep::Idle => (None, None),
-            Keep::Locating(locating) => (Some(locating.progress()), None),
+            Keep::Locating(locating) => (Some(locating.progress(self.host)), None),
             Keep::Running(running) => (Some(running.progress()), Some(running.order())),
         };
         let mut newest: Vec<&StreetsHeld> = self.held.iter().collect();

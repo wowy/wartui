@@ -35,6 +35,7 @@ use wartui_core::store::StoreReport;
 
 use crate::device::tile;
 use crate::flow::Stage;
+use crate::host::Host;
 use crate::model::{LinkOver, TextLine, Tone};
 use crate::settings::Units;
 use crate::wording;
@@ -333,6 +334,7 @@ pub(crate) fn model(
     summary: Option<&SummaryModel>,
     radios: PhoneRadios,
     units: Units,
+    host: Host,
 ) -> ScanModel {
     let (ok, others) = view.map(nodes).unwrap_or_default();
     let total = view.map_or(0, |view| count(view.nodes.len()));
@@ -346,11 +348,13 @@ pub(crate) fn model(
             || TextLine::new(NO_POSITION, Tone::Hint),
             |view| {
                 let tone = if view.position.located { Tone::Ok } else { Tone::Warning };
-                TextLine::new(wording::position(view, units), tone)
+                TextLine::new(wording::position(view, units, host), tone)
             },
         ),
-        notice_position: view
-            .map_or_else(|| NO_POSITION.to_owned(), |view| wording::notice_position(view, units)),
+        notice_position: view.map_or_else(
+            || NO_POSITION.to_owned(),
+            |view| wording::notice_position(view, units, host),
+        ),
         scans_bluetooth: view.is_some_and(|view| view.scans_bluetooth),
         elapsed_s,
         unique_wifi: totals.unique_wifi,
@@ -373,12 +377,12 @@ pub(crate) fn model(
             view.nodes.iter().map(|row| mark(row, view.slots)).collect()
         }),
         no_device: no_device(stage, over, radios),
-        faults: view.map_or_else(Vec::new, wording::faults),
+        faults: view.map_or_else(Vec::new, |view| wording::faults(view, host)),
         notes: view.map_or_else(Vec::new, wording::notes),
         sources: view
             .map_or_else(Vec::new, |view| view.sources.iter().map(wording::source_line).collect()),
         fix_wait: view.filter(|_| stage == Stage::WaitingForFix).map(|view| FixWaitModel {
-            line: TextLine::new(wording::fix_wait(view), Tone::Warning),
+            line: TextLine::new(wording::fix_wait(view, host), Tone::Warning),
             waited_s: elapsed(view),
         }),
         summary: summary.filter(|_| stage == Stage::Summary).cloned(),
@@ -455,10 +459,14 @@ pub(crate) fn start_lock(
 fn device_lock(view: Option<&View>) -> Option<TextLine> {
     let locked = |why: &str| Some(TextLine::new(why, Tone::Warning));
     let Some(view) = view else { return locked(wording::NOT_ANSWERED) };
-    if let Some(incompatible) =
-        view.faults.iter().find(|fault| matches!(fault, Fault::BridgeIncompatible { .. }))
-    {
-        return Some(TextLine::new(wording::fault(incompatible), Tone::Fault));
+    let incompatible = view.faults.iter().find_map(|fault| match fault {
+        Fault::BridgeIncompatible { bridge, host, standing } => {
+            Some(wording::incompatible(*bridge, *host, *standing))
+        }
+        _ => None,
+    });
+    if let Some(incompatible) = incompatible {
+        return Some(TextLine::new(incompatible, Tone::Fault));
     }
     if view.bridge.is_none() {
         return locked(wording::NOT_ANSWERED);
@@ -672,12 +680,20 @@ mod tests {
     /// The tab at `stage` over Bluetooth, from `view`.
     fn with_device(stage: Stage, view: Option<&View>) -> ScanModel {
         let over = Some(LinkOver::Bluetooth);
-        model(stage, over, view, None, PhoneRadios::default(), Units::default())
+        model(
+            stage,
+            over,
+            view,
+            None,
+            PhoneRadios::default(),
+            Units::default(),
+            Host::ANDROID_PHONE,
+        )
     }
 
     /// The tab at `stage` with no device, from `view`, the phone's radios as `radios`.
     fn alone(stage: Stage, view: Option<&View>, radios: PhoneRadios) -> ScanModel {
-        model(stage, None, view, None, radios, Units::default())
+        model(stage, None, view, None, radios, Units::default(), Host::ANDROID_PHONE)
     }
 
     /// Each Start's lock, Wi-Fi's first.
@@ -751,15 +767,24 @@ mod tests {
 
     #[test]
     fn scan_model_says_to_cancel_the_connect_when_phone_could_scan() {
-        use PhoneRadio::{Off, On};
+        use PhoneRadio::{Absent, Off, On};
         let (cancel, wait) = (Some(wording::CANCEL_CONNECT_FIRST), Some(wording::NOT_ANSWERED));
         for (phone, said) in [
+            (radios(Absent, Absent, Absent), [wait, wait]),
             (radios(Off, Off, Off), [wait, wait]),
             (radios(On, Off, Off), [cancel, wait]),
             (radios(On, On, Off), [cancel, cancel]),
         ] {
             let over = Some(LinkOver::Bluetooth);
-            let shown = model(Stage::Connecting, over, None, None, phone, Units::default());
+            let shown = model(
+                Stage::Connecting,
+                over,
+                None,
+                None,
+                phone,
+                Units::default(),
+                Host::ANDROID_PHONE,
+            );
             assert_eq!(locks(&shown), said, "{phone:?}");
             assert_eq!(shown.no_device, None);
         }
@@ -788,7 +813,8 @@ mod tests {
         let view = View::of(&snapshot(), Link::Bluetooth);
         for stage in [Stage::Idle, Stage::WaitingForFix, Stage::Scanning, Stage::Summary] {
             let over = Some(LinkOver::Bluetooth);
-            let shown = model(stage, over, Some(&view), None, phone, Units::default());
+            let shown =
+                model(stage, over, Some(&view), None, phone, Units::default(), Host::ANDROID_PHONE);
             assert_eq!(shown.no_device, None, "{stage:?}");
             assert_eq!(shown.nodes_line.map(|line| line.text).as_deref(), Some("0 of 0 ok"));
         }
@@ -924,7 +950,10 @@ mod tests {
             view.notes.push(note.clone());
 
             let shown = with_device(Stage::Scanning, Some(&view));
-            assert_eq!(shown.faults, [TextLine::new(wording::fault(&fault), Tone::Fault)]);
+            assert_eq!(
+                shown.faults,
+                [TextLine::new(wording::fault(&fault, Host::ANDROID_PHONE), Tone::Fault)]
+            );
             assert_eq!(shown.notes, [TextLine::new(wording::note(&note), Tone::Hint)]);
         }
     }
@@ -990,6 +1019,41 @@ mod tests {
         let shown = with_device(Stage::Scanning, Some(&view));
         assert_eq!(shown.position.text, "pos (phone)");
         assert_eq!(shown.notice_position, "pos fix");
+    }
+
+    #[test]
+    fn scan_model_names_the_ipad_when_host_is_an_ipad() {
+        let on_ipad = |stage, view: &View| {
+            let over = Some(LinkOver::Bluetooth);
+            let radios = PhoneRadios::default();
+            model(stage, over, Some(view), None, radios, Units::default(), Host::IPAD)
+        };
+        let fixed = on_ipad(Stage::Scanning, &placed_by_phone(Some(4.0)));
+        assert_eq!(fixed.position.text, "pos (iPad) ±4 m");
+        assert_eq!(fixed.notice_position, "pos ±4 m");
+        let fixed = on_ipad(Stage::Scanning, &placed_by_phone(None));
+        assert_eq!(fixed.position.text, "pos (iPad)");
+
+        for (loss, position, wait) in [
+            (None, "pos none", "waiting for the iPad's location"),
+            (
+                Some(FeedLoss::Disabled),
+                "pos none: the iPad's location is off",
+                "iPad: the iPad's location is off",
+            ),
+            (
+                Some(FeedLoss::Unavailable),
+                "pos none: the iPad cannot find its location",
+                "iPad: the iPad cannot find its location",
+            ),
+        ] {
+            let mut snapshot = snapshot();
+            snapshot.platform = Some(feed(loss));
+            let shown = on_ipad(Stage::WaitingForFix, &View::of(&snapshot, Link::Bluetooth));
+            assert_eq!(shown.position.text, position);
+            assert_eq!(shown.notice_position, position);
+            assert_eq!(shown.fix_wait.expect("a wait").line.text, wait);
+        }
     }
 
     #[test]

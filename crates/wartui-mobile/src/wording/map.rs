@@ -9,6 +9,7 @@ use wartui_core::store::UploadSite;
 
 use super::captures::site_error;
 use super::{feed_loss, thousands};
+use crate::host::Host;
 use crate::map::{KeepRadius, STREETS_AREAS, STREETS_BYTE_CAP, StreetsHeld};
 use crate::settings::Distance;
 
@@ -67,9 +68,9 @@ pub fn territory_aps(count: u32) -> String {
 /// Why a territory fetch stored nothing. The line holds no error's text; the fetch job logs the
 /// whole error at `warn`.
 #[must_use]
-pub fn territory_failed(error: &FetchError) -> String {
+pub fn territory_failed(error: &FetchError, host: Host) -> String {
     match error {
-        FetchError::Site(error) => site_error(UploadSite::Wdgwars, error),
+        FetchError::Site(error) => site_error(UploadSite::Wdgwars, error, host),
         FetchError::Answer(_) => "WDGWars sent territories wartui cannot read".to_owned(),
         FetchError::Store(_) => "the WDGWars territory data could not be saved".to_owned(),
         FetchError::Canceled => "the WDGWars territory fetch was canceled".to_owned(),
@@ -96,10 +97,10 @@ pub const KEEP_NO_POSITION: &str = "no position found within 2 minutes, so no te
 /// A keep waiting for a position, and why the phone's location gives none, when it says:
 /// `waiting for a position: the phone's location is off`.
 #[must_use]
-pub fn keep_locating(loss: Option<FeedLoss>) -> String {
+pub fn keep_locating(loss: Option<FeedLoss>, host: Host) -> String {
     match loss {
         None => KEEP_LOCATING.to_owned(),
-        Some(loss) => format!("{KEEP_LOCATING}: {}", feed_loss(loss)),
+        Some(loss) => format!("{KEEP_LOCATING}: {}", feed_loss(loss, host)),
     }
 }
 
@@ -144,7 +145,10 @@ fn cells_worded(cells: u32) -> String {
 }
 
 /// A streets radius's size, before the phone has a position to plan around.
-pub const STREETS_SIZE_LATER: &str = "the size shows once the phone has a position";
+#[must_use]
+pub fn streets_size_later(host: Host) -> String {
+    format!("the size shows once the {} has a position", host.noun())
+}
 
 /// Keeping the streets was canceled.
 pub const STREETS_CANCELED: &str = "the street download was canceled";
@@ -155,12 +159,19 @@ pub const STREETS_NO_POSITION: &str =
     "no position found within 2 minutes, so no streets were downloaded; try again under open sky";
 
 /// The phone's download of the streets could not fetch them.
-pub const STREETS_UNFETCHED: &str =
-    "the streets could not be fetched; check the phone's connection and try again";
+#[must_use]
+pub fn streets_unfetched(host: Host) -> String {
+    format!(
+        "the streets could not be fetched; check the {}'s connection and try again",
+        host.noun()
+    )
+}
 
 /// The phone's download of the streets could not save them.
-pub const STREETS_UNSAVED: &str =
-    "the streets could not be saved on the phone; free some space and try again";
+#[must_use]
+pub fn streets_unsaved(host: Host) -> String {
+    format!("the streets could not be saved on the {}; free some space and try again", host.noun())
+}
 
 /// What keeping the streets within a radius takes: `to zoom 13, 2,475 tiles, up to 50 MB`.
 #[must_use]

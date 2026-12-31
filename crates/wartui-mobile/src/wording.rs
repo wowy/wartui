@@ -9,6 +9,10 @@
 //! **A source is named as the operator knows it**, "phone Wi-Fi", from its kind and radio alone:
 //! the view carries no name of its own, which can be an interface or a platform's API.
 //!
+//! **A line that names the thing the app runs on takes its noun from [`Host`]**: "this phone",
+//! "this iPad". A constant that says "phone" names other people's hardware, or belongs to USB or
+//! the phone's own radios as sources, which only the Android app offers.
+//!
 //! The terminal's fixes name its commands. A phone's name the app and the device, and
 //! `wartui update-device` only where a computer is the remedy.
 //!
@@ -49,6 +53,7 @@ use wartui_proto::plan::{SCAN_CHANNELS, index_of};
 use wartui_proto::reset::ResetCause;
 
 use crate::flow::Said;
+use crate::host::Host;
 use crate::model::{LinkOver, TextLine, Tone};
 use crate::settings::{Distance, Temperature, Units};
 
@@ -275,7 +280,7 @@ pub fn planning(planning: Planning) -> String {
 
 /// Why the link is down: what the transport names, or its own account when it names nothing.
 #[must_use]
-pub fn link_fault(fault: &LinkFault) -> String {
+pub fn link_fault(fault: &LinkFault, host: Host) -> String {
     let cause = match fault.kind {
         LinkFaultKind::NotAdvertising => DisconnectCause::NotAdvertising,
         LinkFaultKind::NotBonded => DisconnectCause::NotBonded,
@@ -291,31 +296,31 @@ pub fn link_fault(fault: &LinkFault) -> String {
         LinkFaultKind::SeveralAdvertising => DisconnectCause::SeveralAdvertising,
         LinkFaultKind::Other => DisconnectCause::Other,
     };
-    disconnect_cause(cause, &fault.detail)
+    disconnect_cause(cause, &fault.detail, host)
 }
 
 /// Why the link went down, by its cause, so the connected screen's fault and the connect's link
 /// line say the same. Only [`DisconnectCause::Other`] gives the transport's `reason`, as
 /// [`unnamed`] words it: the rest is worded for a terminal.
 #[must_use]
-pub fn disconnect_cause(cause: DisconnectCause, reason: &str) -> String {
+pub fn disconnect_cause(cause: DisconnectCause, reason: &str, host: Host) -> String {
     let named = match cause {
-        DisconnectCause::RadioFailed => RADIO_FAILED,
+        DisconnectCause::RadioFailed => return radio_failed(host),
         DisconnectCause::RadioOff => "Bluetooth is off",
         DisconnectCause::NotAuthorized => "Bluetooth permission refused",
         DisconnectCause::LocationRefused => PRECISE_LOCATION_NEEDED,
-        DisconnectCause::LocationOff => PHONE_LOCATION_OFF,
+        DisconnectCause::LocationOff => return location_off(host),
         DisconnectCause::NotAdvertising => "device out of range",
         DisconnectCause::SeveralAdvertising => "several devices nearby",
         DisconnectCause::NotBonded => "device not paired",
         DisconnectCause::MaybeNotBonded => "device may not be paired",
         DisconnectCause::StaleBond => FORGOT,
-        DisconnectCause::NoBond => PHONE_FORGOT,
+        DisconnectCause::NoBond => return phone_forgot(host),
         DisconnectCause::PairingNotAccepted => PAIRING_NOT_ACCEPTED,
-        DisconnectCause::AwaitingPairing => ACCEPT_PAIRING,
+        DisconnectCause::AwaitingPairing => return accept_pairing(host),
         DisconnectCause::AwaitingReady => "waiting for the device to answer",
         DisconnectCause::UsbTookBridge => return usb_took(),
-        DisconnectCause::Other => unnamed(reason),
+        DisconnectCause::Other => return unnamed(reason, host),
     };
     named.to_owned()
 }
@@ -343,8 +348,8 @@ pub fn disconnect_cause(cause: DisconnectCause, reason: &str) -> String {
 ///
 /// A silent device is looked for first, since a sweep's reason joins several boards' reasons.
 #[must_use]
-pub fn unnamed(reason: &str) -> &str {
-    if reason == TransportError::NoBridgeFound.to_string() {
+pub fn unnamed(reason: &str, host: Host) -> String {
+    let words = if reason == TransportError::NoBridgeFound.to_string() {
         NO_USB_DEVICE
     } else if reason.contains(ANSWERED) {
         NO_ANSWER
@@ -361,28 +366,29 @@ pub fn unnamed(reason: &str) -> &str {
         NO_USB_DEVICE
     } else if reason.ends_with(reasons::CHECK_IN_REACH) {
         UNREACHED
-    } else if let Some(words) = radio(reason) {
-        words
+    } else if let Some(words) = radio(reason, host) {
+        return words;
     } else if reasons::desktop_words_in(reason).is_some() {
         NOT_CONNECTED
     } else {
         reason
-    }
+    };
+    words.to_owned()
 }
 
 /// The phone's words for one of the transport's radio and port-list lines, or `None`.
-fn radio(reason: &str) -> Option<&'static str> {
+fn radio(reason: &str, host: Host) -> Option<String> {
     let words = [
-        (reasons::LIST_FAILED, USB_NOT_LISTED),
-        (reasons::RADIO_NOT_RESPONDING, RADIO_FAILED),
-        (reasons::NO_ADAPTER, NO_BLUETOOTH),
-        (reasons::RADIO_OFF, BLUETOOTH_OFF),
-        (reasons::NOT_ALLOWED, BLUETOOTH_REFUSED),
-        (reasons::LOCATION_REFUSED, SEARCH_NEEDS_PRECISE_LOCATION),
-        (reasons::LOCATION_OFF, SEARCH_NEEDS_LOCATION_ON),
-        (reasons::DEVICE_FORGOT, FORGOT),
-        (reasons::HOST_FORGOT, PHONE_FORGOT),
-        (reasons::PAIRING_NOT_ACCEPTED, PAIRING_NOT_ACCEPTED),
+        (reasons::LIST_FAILED, USB_NOT_LISTED.to_owned()),
+        (reasons::RADIO_NOT_RESPONDING, radio_failed(host)),
+        (reasons::NO_ADAPTER, no_bluetooth(host)),
+        (reasons::RADIO_OFF, BLUETOOTH_OFF.to_owned()),
+        (reasons::NOT_ALLOWED, BLUETOOTH_REFUSED.to_owned()),
+        (reasons::LOCATION_REFUSED, SEARCH_NEEDS_PRECISE_LOCATION.to_owned()),
+        (reasons::LOCATION_OFF, search_needs_location_on(host)),
+        (reasons::DEVICE_FORGOT, FORGOT.to_owned()),
+        (reasons::HOST_FORGOT, phone_forgot(host)),
+        (reasons::PAIRING_NOT_ACCEPTED, PAIRING_NOT_ACCEPTED.to_owned()),
     ];
     words.into_iter().find_map(|(line, words)| (reason == line).then_some(words))
 }
@@ -397,16 +403,18 @@ fn usb_took() -> String {
 const PRECISE_LOCATION_NEEDED: &str = "precise location needed";
 
 /// The phone's location is off, which stops both too.
-const PHONE_LOCATION_OFF: &str = "the phone's location is off";
+fn location_off(host: Host) -> String {
+    format!("the {}'s location is off", host.noun())
+}
 
 /// Why the phone's location feed stopped.
 #[must_use]
-pub const fn feed_loss(loss: FeedLoss) -> &'static str {
+pub fn feed_loss(loss: FeedLoss, host: Host) -> String {
     match loss {
-        FeedLoss::Denied => "location permission refused",
-        FeedLoss::Approximate => PRECISE_LOCATION_NEEDED,
-        FeedLoss::Disabled => PHONE_LOCATION_OFF,
-        FeedLoss::Unavailable => "the phone cannot find its location",
+        FeedLoss::Denied => "location permission refused".to_owned(),
+        FeedLoss::Approximate => PRECISE_LOCATION_NEEDED.to_owned(),
+        FeedLoss::Disabled => location_off(host),
+        FeedLoss::Unavailable => format!("the {} cannot find its location", host.noun()),
     }
 }
 
@@ -490,12 +498,12 @@ pub fn source_total(source: &SourceRow) -> TextLine {
 
 /// A fault, as the terminal's fault box words it, leading with what to do or what broke.
 #[must_use]
-pub fn fault(fault: &Fault) -> String {
+pub fn fault(fault: &Fault, host: Host) -> String {
     match fault {
-        Fault::BridgeIncompatible { bridge, host, standing } => {
-            incompatible(*bridge, *host, *standing)
+        Fault::BridgeIncompatible { bridge, host: app, standing } => {
+            incompatible(*bridge, *app, *standing)
         }
-        Fault::LinkDown(link) => format!("link down: {}", link_fault(link)),
+        Fault::LinkDown(link) => format!("link down: {}", link_fault(link, host)),
         Fault::WriteFailed { rows, failure } => {
             let what = match failure {
                 WriteFailure::Full => "storage full",
@@ -622,10 +630,10 @@ pub fn incompatible(bridge: Version, host: Version, standing: Standing) -> Strin
 /// Why the wait for the bridge's `Ready` ended without it: a drop by its cause
 /// ([`disconnect_cause`]).
 #[must_use]
-pub fn not_ready(why: &NotReady) -> String {
+pub fn not_ready(why: &NotReady, host: Host) -> String {
     match why {
         NotReady::Down { reason, cause } | NotReady::Retried { reason, cause } => {
-            disconnect_cause(*cause, reason)
+            disconnect_cause(*cause, reason, host)
         }
         NotReady::Closed => "the link closed".to_owned(),
         NotReady::SilentAfterPairing => NO_ANSWER.to_owned(),
@@ -697,28 +705,28 @@ fn speed(kmh: f64, units: Units) -> String {
 /// Where the rows are placed: `pos (phone) ±4 m`, `pos (device), 9 sats`, or `pos none` and why the
 /// phone's feed stopped. A bridge with no receiver is never mentioned.
 #[must_use]
-pub fn position(view: &View, units: Units) -> String {
-    placed(view, units, true)
+pub fn position(view: &View, units: Units, host: Host) -> String {
+    placed(view, units, true, host)
 }
 
 /// [`position`] as the capture's notification words it. The notification is the phone's own, so
 /// the phone's fix does not name the phone: `pos ±4 m`, or `pos fix` with no accuracy.
 #[must_use]
-pub fn notice_position(view: &View, units: Units) -> String {
-    placed(view, units, false)
+pub fn notice_position(view: &View, units: Units, host: Host) -> String {
+    placed(view, units, false, host)
 }
 
 /// Where the rows are placed, the phone's fix named as the phone's when `names_phone`.
-fn placed(view: &View, units: Units, names_phone: bool) -> String {
+fn placed(view: &View, units: Units, names_phone: bool, host: Host) -> String {
     let at = &view.position;
     if at.located {
         match at.source {
             PositionSource::Platform => {
                 let accuracy = at.accuracy_m.map(|meters| format!("±{}", length(meters, units)));
                 return match (accuracy, names_phone) {
-                    (Some(accuracy), true) => format!("pos (phone) {accuracy}"),
+                    (Some(accuracy), true) => format!("pos ({}) {accuracy}", host.noun()),
                     (Some(accuracy), false) => format!("pos {accuracy}"),
-                    (None, true) => "pos (phone)".to_owned(),
+                    (None, true) => format!("pos ({})", host.noun()),
                     (None, false) => "pos fix".to_owned(),
                 };
             }
@@ -734,7 +742,7 @@ fn placed(view: &View, units: Units, names_phone: bool) -> String {
         }
     }
     match view.platform.and_then(|platform| platform.loss) {
-        Some(loss) => format!("pos none: {}", feed_loss(loss)),
+        Some(loss) => format!("pos none: {}", feed_loss(loss, host)),
         None => "pos none".to_owned(),
     }
 }
@@ -742,14 +750,14 @@ fn placed(view: &View, units: Units, names_phone: bool) -> String {
 /// What the wait for a fix is waiting on: the bridge's receiver while it talks, else the phone's
 /// feed, else nothing at all.
 #[must_use]
-pub fn fix_wait(view: &View) -> String {
+pub fn fix_wait(view: &View, host: Host) -> String {
     if let Some((shown, _)) = bridge_receiver(view) {
         return format!("device gps: {}", fix(shown));
     }
     match view.platform {
         Some(platform) => match platform.loss {
-            Some(loss) => format!("phone: {}", feed_loss(loss)),
-            None => "waiting for the phone's location".to_owned(),
+            Some(loss) => format!("{}: {}", host.noun(), feed_loss(loss, host)),
+            None => format!("waiting for the {}'s location", host.noun()),
         },
         None => "no source has a fix yet".to_owned(),
     }
@@ -787,6 +795,7 @@ pub fn link_line(
     over: Option<LinkOver>,
     view: Option<&View>,
     waiting: Option<&TextLine>,
+    host: Host,
 ) -> TextLine {
     let Some(over) = over else { return TextLine::new(NO_BRIDGE, Tone::Hint) };
     let Some(view) = view else {
@@ -803,7 +812,7 @@ pub fn link_line(
         return TextLine::new(line, Tone::Ok);
     }
     match in_header(view) {
-        Some(InHeader::Fault(down)) => TextLine::new(fault(down), Tone::Fault),
+        Some(InHeader::Fault(down)) => TextLine::new(fault(down, host), Tone::Fault),
         Some(InHeader::Note(held)) => TextLine::new(note(held), Tone::Warning),
         None => TextLine::new(LINK_DOWN, Tone::Fault),
     }
@@ -829,10 +838,10 @@ fn in_header(view: &View) -> Option<InHeader<'_>> {
 }
 
 /// The faults a tab lists, in the view's order: every one but the header's ([`in_header`]).
-pub(crate) fn faults(view: &View) -> Vec<TextLine> {
+pub(crate) fn faults(view: &View, host: Host) -> Vec<TextLine> {
     let said = in_header(view);
     let listed = view.faults.iter().filter(|fault| said != Some(InHeader::Fault(fault)));
-    listed.map(|one| TextLine::new(fault(one), Tone::Fault)).collect()
+    listed.map(|one| TextLine::new(fault(one, host), Tone::Fault)).collect()
 }
 
 /// The notes a tab lists, in the view's order: every one but the header's ([`in_header`]).
@@ -948,16 +957,20 @@ pub const FORGET_CONFIRM: &str = "forget every pairing?";
 /// Bluetooth the device drops this phone's link, and the phone must forget the device before it
 /// can pair again.
 #[must_use]
-pub const fn forget_follows(over: LinkOver) -> &'static [&'static str] {
+pub fn forget_follows(over: LinkOver, host: Host) -> Vec<String> {
     match over {
-        LinkOver::Bluetooth => &[
-            "this phone's link will end. to reconnect, forget the device in Bluetooth settings, \
-             then connect and accept the pairing request.",
-            "every other phone and computer must do the same.",
+        LinkOver::Bluetooth => vec![
+            format!(
+                "this {}'s link will end. to reconnect, forget the device in Bluetooth settings, \
+                 then connect and accept the pairing request.",
+                host.noun()
+            ),
+            "every other phone and computer must do the same.".to_owned(),
         ],
-        LinkOver::Usb | LinkOver::Simulated => &[
+        LinkOver::Usb | LinkOver::Simulated => vec![
             "every phone and computer paired with this device, this one included, must forget it \
-             in its Bluetooth settings and pair again.",
+             in its Bluetooth settings and pair again."
+                .to_owned(),
         ],
     }
 }
@@ -987,9 +1000,12 @@ pub const NO_NODES: &str = "no nodes";
 pub const BLUETOOTH_OFF: &str = "Bluetooth is off";
 
 /// A problem's line: the phone's own Bluetooth failed the search for the device.
-pub const RADIO_FAILED: &str = "Bluetooth is not responding on this phone";
+#[must_use]
+pub fn radio_failed(host: Host) -> String {
+    format!("Bluetooth is not responding on this {}", host.noun())
+}
 
-/// What [`RADIO_FAILED`] asks of the operator.
+/// What [`radio_failed`] asks of the operator.
 pub const RADIO_FAILED_DETAIL: &str = "turn Bluetooth off and on, then TRY AGAIN";
 
 /// A problem's line: the app may not use Bluetooth.
@@ -1000,11 +1016,16 @@ pub const SEARCH_NEEDS_PRECISE_LOCATION: &str =
     "wartui needs precise location to find the device over Bluetooth";
 
 /// A problem's line: the phone searches for the device only with its location on.
-pub const SEARCH_NEEDS_LOCATION_ON: &str =
-    "location is off, so this phone cannot find the device over Bluetooth";
+#[must_use]
+pub fn search_needs_location_on(host: Host) -> String {
+    format!("location is off, so this {} cannot find the device over Bluetooth", host.noun())
+}
 
 /// A problem's line: the phone has no Bluetooth to use.
-pub const NO_BLUETOOTH: &str = "this phone has no Bluetooth";
+#[must_use]
+pub fn no_bluetooth(host: Host) -> String {
+    format!("this {} has no Bluetooth", host.noun())
+}
 
 /// A problem's line: the operator's own search heard no device.
 pub const NONE_ADVERTISING: &str = "no wartui device is advertising";
@@ -1014,10 +1035,13 @@ pub const NONE_ADVERTISING_DETAIL: [&str; 2] =
     ["power it and come closer", "another phone or computer may already be connected to it"];
 
 /// A problem's line: the phone's own pairing request waits on the operator.
-pub const ACCEPT_PAIRING: &str = "accept the pairing request on this phone";
+#[must_use]
+pub fn accept_pairing(host: Host) -> String {
+    format!("accept the pairing request on this {}", host.noun())
+}
 
-/// Where [`ACCEPT_PAIRING`]'s request may be: Android can post it as a notification, which is
-/// easy to miss, rather than a dialog.
+/// Where [`accept_pairing`]'s request may be: Android can post it as a notification, which is
+/// easy to miss, rather than a dialog. Shown on Android alone: iOS asks in an alert on screen.
 pub const PAIRING_MAY_NOTIFY: &str = "Android may show it as a notification: pull down to find it";
 
 /// A problem's line: the device looked for over Bluetooth has given no sign of itself, whether a
@@ -1041,23 +1065,32 @@ pub fn usb_may_hold() -> String {
 }
 
 /// A problem's line: the device refused a phone it holds no bond for.
-pub const REFUSED: &str = "the device refused this phone";
+#[must_use]
+pub fn refused(host: Host) -> String {
+    format!("the device refused this {}", host.noun())
+}
 
 /// A problem's line when the link dropped as the phone paired, which a refusal and a loss of range
 /// both do.
-pub const MAY_HAVE_REFUSED: &str = "the device may have refused this phone";
+#[must_use]
+pub fn may_have_refused(host: Host) -> String {
+    format!("the device may have refused this {}", host.noun())
+}
 
-/// What [`REFUSED`] and [`MAY_HAVE_REFUSED`] ask of the operator: a pairing window, and a stale
+/// What [`refused`] and [`may_have_refused`] ask of the operator: a pairing window, and a stale
 /// bond forgotten first.
 #[must_use]
-pub fn refused_detail() -> [String; 2] {
+pub fn refused_detail(host: Host) -> [String; 2] {
     let minutes = PAIR_WINDOW_SECS / 60;
     [
         format!(
             "power-cycle the device and connect within {minutes} minutes, or open its pairing \
              window from a phone or computer on its DATA port"
         ),
-        "if this phone was paired before, forget the device in Bluetooth settings first".to_owned(),
+        format!(
+            "if this {} was paired before, forget the device in Bluetooth settings first",
+            host.noun()
+        ),
     ]
 }
 
@@ -1066,14 +1099,20 @@ pub fn refused_detail() -> [String; 2] {
 pub const FORGOT: &str = "forget the device in Bluetooth settings, then pair again";
 
 /// Why [`FORGOT`] is the fix.
-pub const FORGOT_DETAIL: &str = "the device no longer has a pairing with this phone";
+#[must_use]
+pub fn forgot_detail(host: Host) -> String {
+    format!("the device no longer has a pairing with this {}", host.noun())
+}
 
 /// A problem's line, and the link line's, when this phone holds no pairing with the device, as
 /// after the operator forgot it in Bluetooth settings. The app ends the link rather than show a
 /// pairing request nobody asked for.
-pub const PHONE_FORGOT: &str = "this phone no longer has a pairing with the device";
+#[must_use]
+pub fn phone_forgot(host: Host) -> String {
+    format!("this {} no longer has a pairing with the device", host.noun())
+}
 
-/// How to pair again after [`PHONE_FORGOT`]. The problem's TRY AGAIN button pairs, but the device
+/// How to pair again after [`phone_forgot`]. The problem's TRY AGAIN button pairs, but the device
 /// takes a new pairing only inside its pairing window, though it still holds this phone's old one.
 #[must_use]
 pub fn phone_forgot_detail() -> String {
@@ -1385,6 +1424,14 @@ pub(crate) fn jargon_in(text: &str) -> Option<&'static str> {
     reasons::stack_words_in(text)
 }
 
+/// Whether `text` says "phone" of the thing the app runs on: anywhere but in the phrases that name
+/// other people's hardware.
+#[cfg(test)]
+pub(crate) fn names_own_phone(text: &str) -> bool {
+    let others = ["phone or computer", "phone and computer", "any phone in range"];
+    others.iter().fold(text.to_owned(), |text, phrase| text.replace(phrase, "")).contains("phone")
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::ErrorKind;
@@ -1567,7 +1614,7 @@ mod tests {
     #[test]
     fn wording_covers_every_fault_and_note() {
         for shown in &every_fault() {
-            assert!(!fault(shown).is_empty(), "{shown:?}");
+            assert!(!fault(shown, Host::ANDROID_PHONE).is_empty(), "{shown:?}");
         }
         for shown in &every_note() {
             assert!(!note(shown).is_empty(), "{shown:?}");
@@ -1587,13 +1634,14 @@ mod tests {
             LinkFaultKind::SeveralAdvertising,
             LinkFaultKind::Other,
         ] {
-            assert!(!link_fault(&link(kind)).is_empty(), "{kind:?}");
+            assert!(!link_fault(&link(kind), Host::ANDROID_PHONE).is_empty(), "{kind:?}");
         }
     }
 
     #[test]
     fn wording_never_says_jargon_when_wording_any_fault_note_status_power_cycle_or_source() {
-        let mut texts: Vec<String> = every_fault().iter().map(fault).collect();
+        let mut texts: Vec<String> =
+            every_fault().iter().map(|shown| fault(shown, Host::ANDROID_PHONE)).collect();
         texts.extend(every_note().iter().map(note));
         for status in EVERY_STATUS {
             texts.push(super::status(status));
@@ -1601,14 +1649,15 @@ mod tests {
         }
         texts.push(status_counts(&EVERY_STATUS));
         texts.extend(COUNTED.map(str::to_owned));
-        texts.extend([REFUSED, MAY_HAVE_REFUSED, OPEN_UNTIL_BONDED, LINK_DOWN].map(str::to_owned));
+        texts.extend([refused(Host::ANDROID_PHONE), may_have_refused(Host::ANDROID_PHONE)]);
+        texts.extend([OPEN_UNTIL_BONDED, LINK_DOWN].map(str::to_owned));
         let forget =
             [FORGET_CONFIRM, FORGOT_ALL_DETAIL, FORGOTTEN_ALL, NOT_FORGOTTEN, CONNECT_FIRST];
         texts.extend(forget.map(str::to_owned));
         for over in [LinkOver::Bluetooth, LinkOver::Usb, LinkOver::Simulated] {
-            texts.extend(forget_follows(over).iter().map(|line| (*line).to_owned()));
+            texts.extend(forget_follows(over, Host::ANDROID_PHONE));
         }
-        texts.extend(refused_detail());
+        texts.extend(refused_detail(Host::ANDROID_PHONE));
         let planning = [
             Planning::NoDevice,
             Planning::Shares { held: 2, of: 3 },
@@ -1656,7 +1705,7 @@ mod tests {
         let still =
             Fault::StillDeaf { node: "N10".to_owned(), channels: vec![48], recalibrated: true };
         assert_eq!(
-            fault(&still),
+            fault(&still, Host::ANDROID_PHONE),
             "N10 still deaf on 48 after recalibrating: tap N10 on the Device tab and POWER-CYCLE"
         );
         let kept = Fault::StillDeaf {
@@ -1664,7 +1713,10 @@ mod tests {
             channels: vec![48, 64],
             recalibrated: false,
         };
-        assert_eq!(fault(&kept), "N12 deaf on 48, 64: tap N12 on the Device tab and POWER-CYCLE");
+        assert_eq!(
+            fault(&kept, Host::ANDROID_PHONE),
+            "N12 deaf on 48, 64: tap N12 on the Device tab and POWER-CYCLE"
+        );
         let was = Note::DeafRecalibrated { node: "N10".to_owned(), channels: vec![48] };
         assert_eq!(note(&was), "N10 was deaf on 48; recalibrated");
         let statuses = [NodeStatus::Alive, NodeStatus::Deaf { channels: DEAF_ON }];
@@ -1715,7 +1767,8 @@ mod tests {
 
     #[test]
     fn wording_names_cause_and_rows_when_writes_fail() {
-        let said = |rows, failure| fault(&Fault::WriteFailed { rows, failure });
+        let said =
+            |rows, failure| fault(&Fault::WriteFailed { rows, failure }, Host::ANDROID_PHONE);
         assert_eq!(said(1_204, WriteFailure::Full), "storage full: 1,204 rows not saved");
         assert_eq!(said(1_204, WriteFailure::Other), "write failed: 1,204 rows not saved");
         assert_eq!(said(1, WriteFailure::Full), "storage full: 1 row not saved");
@@ -1740,9 +1793,9 @@ mod tests {
     #[test]
     fn wording_names_link_fault_when_transport_names_its_kind() {
         let fault = LinkFault { kind: LinkFaultKind::NotAdvertising, detail: "x".to_owned() };
-        assert_eq!(link_fault(&fault), "device out of range");
+        assert_eq!(link_fault(&fault, Host::ANDROID_PHONE), "device out of range");
         let other = LinkFault { kind: LinkFaultKind::Other, detail: "the cable".to_owned() };
-        assert_eq!(link_fault(&other), "the cable");
+        assert_eq!(link_fault(&other, Host::ANDROID_PHONE), "the cable");
     }
 
     #[test]
@@ -1753,8 +1806,9 @@ mod tests {
         let usb = format!(
             "the device is in use over USB; Bluetooth returns {HOST_SILENCE_SECS} s after USB stops"
         );
+        let radio = radio_failed(Host::ANDROID_PHONE);
         let named = [
-            (DisconnectCause::RadioFailed, RADIO_FAILED),
+            (DisconnectCause::RadioFailed, radio.as_str()),
             (DisconnectCause::RadioOff, "Bluetooth is off"),
             (DisconnectCause::NotAuthorized, "Bluetooth permission refused"),
             (DisconnectCause::LocationRefused, "precise location needed"),
@@ -1778,7 +1832,7 @@ mod tests {
                 NotReady::Down { reason: reason.to_owned(), cause },
                 NotReady::Retried { reason: reason.to_owned(), cause },
             ] {
-                let text = not_ready(&why);
+                let text = not_ready(&why, Host::ANDROID_PHONE);
                 assert_eq!(text, words, "{why:?}");
                 assert!(!text.contains("PC"), "{text}");
                 assert!(!text.contains("wartui bluetooth"), "{text}");
@@ -1787,7 +1841,11 @@ mod tests {
         }
         let other =
             NotReady::Retried { reason: "timed out".to_owned(), cause: DisconnectCause::Other };
-        assert_eq!(not_ready(&other), "timed out", "the transport's text when it names nothing");
+        assert_eq!(
+            not_ready(&other, Host::ANDROID_PHONE),
+            "timed out",
+            "the transport's text when it names nothing"
+        );
     }
 
     #[test]
@@ -1795,7 +1853,10 @@ mod tests {
         let reason = TransportError::NoBridgeFound.to_string();
         let fault = LinkFault { kind: LinkFaultKind::Other, detail: reason.clone() };
         let cause = DisconnectCause::Other;
-        for text in [link_fault(&fault), not_ready(&NotReady::Down { reason, cause })] {
+        for text in [
+            link_fault(&fault, Host::ANDROID_PHONE),
+            not_ready(&NotReady::Down { reason, cause }, Host::ANDROID_PHONE),
+        ] {
             assert_eq!(text, NO_USB_DEVICE);
             assert!(!text.contains("--device"), "{text}");
             assert_eq!(jargon_in(&text), None, "{text}");
@@ -1815,8 +1876,8 @@ mod tests {
         for reason in reasons {
             let fault = LinkFault { kind: LinkFaultKind::Other, detail: reason.clone() };
             let down = NotReady::Down { reason, cause: DisconnectCause::Other };
-            assert_eq!(link_fault(&fault), NO_ANSWER);
-            assert_eq!(not_ready(&down), NO_ANSWER);
+            assert_eq!(link_fault(&fault, Host::ANDROID_PHONE), NO_ANSWER);
+            assert_eq!(not_ready(&down, Host::ANDROID_PHONE), NO_ANSWER);
         }
         for text in [NO_ANSWER, NO_ANSWER_DETAIL, NO_USB_PORT, NO_USB_DEVICE, CONNECTING_USB] {
             assert!(!text.contains("wartui") && !text.contains('`'), "{text}");
@@ -1835,7 +1896,11 @@ mod tests {
             let cause = DisconnectCause::Other;
             let down = NotReady::Down { reason: reason.clone(), cause };
             let retried = NotReady::Retried { reason: reason.clone(), cause };
-            for text in [link_fault(&fault), not_ready(&down), not_ready(&retried)] {
+            for text in [
+                link_fault(&fault, Host::ANDROID_PHONE),
+                not_ready(&down, Host::ANDROID_PHONE),
+                not_ready(&retried, Host::ANDROID_PHONE),
+            ] {
                 assert_eq!(text, words, "{reason}");
                 assert!(!text.contains("44:C0"), "{text}");
                 assert!(!text.contains("wartui") && !text.contains('`'), "{text}");
@@ -1862,7 +1927,9 @@ mod tests {
         for (reason, words) in cases {
             let fault = LinkFault { kind: LinkFaultKind::Other, detail: reason.clone() };
             let down = NotReady::Down { reason: reason.clone(), cause: DisconnectCause::Other };
-            for text in [link_fault(&fault), not_ready(&down)] {
+            for text in
+                [link_fault(&fault, Host::ANDROID_PHONE), not_ready(&down, Host::ANDROID_PHONE)]
+            {
                 assert_eq!(text, words, "{reason}");
                 for terminal in ["dialout", "sudo", "`", port] {
                     assert!(!text.contains(terminal), "{text}");
@@ -1882,7 +1949,11 @@ mod tests {
             let cause = DisconnectCause::Other;
             let down = NotReady::Down { reason: reason.clone(), cause };
             let retried = NotReady::Retried { reason: reason.clone(), cause };
-            for text in [link_fault(&fault), not_ready(&down), not_ready(&retried)] {
+            for text in [
+                link_fault(&fault, Host::ANDROID_PHONE),
+                not_ready(&down, Host::ANDROID_PHONE),
+                not_ready(&retried, Host::ANDROID_PHONE),
+            ] {
                 assert_eq!(text, "the device is not answering", "{reason}");
             }
         }
@@ -1892,9 +1963,9 @@ mod tests {
     fn words_keep_transport_text_when_phone_has_none_of_its_own() {
         // The transport's lines are plain, so one the phone has no words for is shown as it is.
         let reason = reasons::dropped_before_answer("96:C4");
-        assert_eq!(unnamed(&reason), reason);
+        assert_eq!(unnamed(&reason, Host::ANDROID_PHONE), reason);
         for line in reasons::samples() {
-            if unnamed(&line) == line {
+            if unnamed(&line, Host::ANDROID_PHONE) == line {
                 assert_eq!(jargon_in(&line), None, "{line}");
                 assert_eq!(reasons::desktop_words_in(&line), None, "{line}");
             }
@@ -1904,8 +1975,8 @@ mod tests {
     #[test]
     fn words_say_replug_or_no_device_when_usb_port_opened_and_did_not_serve() {
         let port = "usb:1a86:55d3";
-        assert_eq!(unnamed(&reasons::unusable(port)), USB_NOT_OPENED);
-        assert_eq!(unnamed(&reasons::talking(port)), NO_USB_DEVICE);
+        assert_eq!(unnamed(&reasons::unusable(port), Host::ANDROID_PHONE), USB_NOT_OPENED);
+        assert_eq!(unnamed(&reasons::talking(port), Host::ANDROID_PHONE), NO_USB_DEVICE);
     }
 
     /// Whether `text` holds a phone's technical port name: `usb:` and a hex id.
@@ -1921,29 +1992,30 @@ mod tests {
         // The samples name a desktop's port; the phone's is `usb:` and its ids.
         for line in reasons::samples() {
             let line = line.replace("/dev/ttyACM0", "usb:1a86:55d3");
-            let shown = unnamed(&line);
-            assert!(!names_usb_port(shown), "{line} shows as {shown}");
+            let shown = unnamed(&line, Host::ANDROID_PHONE);
+            assert!(!names_usb_port(&shown), "{line} shows as {shown}");
         }
         assert!(names_usb_port("could not use usb:1a86:55d3"));
     }
 
     #[test]
     fn words_give_phones_words_when_transport_line_names_this_pc() {
+        let (failed, none) = (radio_failed(Host::ANDROID_PHONE), no_bluetooth(Host::ANDROID_PHONE));
         let cases = [
-            (reasons::RADIO_NOT_RESPONDING.to_owned(), RADIO_FAILED),
-            (reasons::NO_ADAPTER.to_owned(), NO_BLUETOOTH),
+            (reasons::RADIO_NOT_RESPONDING.to_owned(), failed.as_str()),
+            (reasons::NO_ADAPTER.to_owned(), none.as_str()),
             (reasons::LIST_FAILED.to_owned(), USB_NOT_LISTED),
             (TransportError::NotBonded { bridge: "96:C4".to_owned() }.to_string(), NOT_CONNECTED),
         ];
         for (reason, words) in cases {
             assert!(reasons::desktop_words_in(&reason).is_some(), "{reason}");
-            assert_eq!(unnamed(&reason), words, "{reason}");
+            assert_eq!(unnamed(&reason, Host::ANDROID_PHONE), words, "{reason}");
         }
     }
 
     #[test]
     fn wording_says_gps_unreadable_alone_when_receiver_fails_in_os_words() {
-        let shown = fault(&Fault::GpsUnreadable { reason: POISON.to_owned() });
+        let shown = fault(&Fault::GpsUnreadable { reason: POISON.to_owned() }, Host::ANDROID_PHONE);
         assert_eq!(shown, GPS_UNREADABLE);
         assert_eq!(jargon_in(&shown), None, "{shown}");
     }
@@ -1981,8 +2053,8 @@ mod tests {
     #[test]
     fn words_say_phones_bluetooth_failed_when_search_radio_fails() {
         let fault = LinkFault { kind: LinkFaultKind::RadioFailed, detail: "this PC".to_owned() };
-        assert_eq!(link_fault(&fault), RADIO_FAILED);
-        for text in [RADIO_FAILED, RADIO_FAILED_DETAIL] {
+        assert_eq!(link_fault(&fault, Host::ANDROID_PHONE), radio_failed(Host::ANDROID_PHONE));
+        for text in [radio_failed(Host::ANDROID_PHONE).as_str(), RADIO_FAILED_DETAIL] {
             assert!(!text.contains("PC"), "{text}");
             assert_eq!(jargon_in(text), None, "{text}");
         }
@@ -1991,17 +2063,26 @@ mod tests {
     #[test]
     fn wording_says_the_same_when_link_fault_and_wait_name_one_cause() {
         let fault = LinkFault { kind: LinkFaultKind::StaleBond, detail: "stale".to_owned() };
-        assert_eq!(link_fault(&fault), FORGOT);
-        assert_eq!(link_fault(&fault), disconnect_cause(DisconnectCause::StaleBond, "stale"));
+        assert_eq!(link_fault(&fault, Host::ANDROID_PHONE), FORGOT);
+        assert_eq!(
+            link_fault(&fault, Host::ANDROID_PHONE),
+            disconnect_cause(DisconnectCause::StaleBond, "stale", Host::ANDROID_PHONE)
+        );
         let fault = LinkFault { kind: LinkFaultKind::NoBond, detail: "no bond".to_owned() };
-        assert_eq!(link_fault(&fault), PHONE_FORGOT);
-        assert_eq!(link_fault(&fault), disconnect_cause(DisconnectCause::NoBond, "no bond"));
+        assert_eq!(link_fault(&fault, Host::ANDROID_PHONE), phone_forgot(Host::ANDROID_PHONE));
+        assert_eq!(
+            link_fault(&fault, Host::ANDROID_PHONE),
+            disconnect_cause(DisconnectCause::NoBond, "no bond", Host::ANDROID_PHONE)
+        );
         let kind = LinkFaultKind::PairingNotAccepted;
         let fault = LinkFault { kind, detail: POISON.to_owned() };
-        assert_eq!(link_fault(&fault), "the pairing request was not accepted");
+        assert_eq!(link_fault(&fault, Host::ANDROID_PHONE), "the pairing request was not accepted");
         let cause = DisconnectCause::PairingNotAccepted;
-        assert_eq!(link_fault(&fault), disconnect_cause(cause, POISON));
-        for text in [PHONE_FORGOT.to_owned(), phone_forgot_detail()] {
+        assert_eq!(
+            link_fault(&fault, Host::ANDROID_PHONE),
+            disconnect_cause(cause, POISON, Host::ANDROID_PHONE)
+        );
+        for text in [phone_forgot(Host::ANDROID_PHONE).to_owned(), phone_forgot_detail()] {
             assert_eq!(jargon_in(&text), None, "{text}");
             assert!(!text.contains("bond"), "{text}");
         }
@@ -2011,7 +2092,10 @@ mod tests {
     fn wording_names_the_device_when_a_connect_starts() {
         assert_eq!(connecting_to(Some("96:C4")), "connecting to 96:C4");
         assert_eq!(connecting_to(None), "connecting to a device");
-        assert_eq!(link_line(Some(LinkOver::Bluetooth), None, None).text, CONNECTING);
+        assert_eq!(
+            link_line(Some(LinkOver::Bluetooth), None, None, Host::ANDROID_PHONE).text,
+            CONNECTING
+        );
     }
 
     #[test]
@@ -2054,7 +2138,10 @@ mod tests {
             FetchError::Canceled,
             FetchError::RegionTooLarge,
         ];
-        let mut texts: Vec<String> = failures.iter().map(map::territory_failed).collect();
+        let mut texts: Vec<String> = failures
+            .iter()
+            .map(|error| map::territory_failed(error, Host::ANDROID_PHONE))
+            .collect();
         texts.extend(
             [
                 map::TERRITORY_NEEDS_KEY,
@@ -2068,10 +2155,10 @@ mod tests {
             ]
             .map(str::to_owned),
         );
-        texts.push(map::keep_locating(None));
+        texts.push(map::keep_locating(None, Host::ANDROID_PHONE));
         texts.extend(
             [FeedLoss::Denied, FeedLoss::Approximate, FeedLoss::Disabled, FeedLoss::Unavailable]
-                .map(|loss| map::keep_locating(Some(loss))),
+                .map(|loss| map::keep_locating(Some(loss), Host::ANDROID_PHONE)),
         );
         texts.extend([30, 720, 10_800, 172_800].map(map::territory_age));
         texts.extend([0, 1, 12].map(map::territory_aps));
@@ -2098,15 +2185,11 @@ mod tests {
 
         use crate::map::StreetsHeld;
 
-        let mut texts: Vec<String> = [
-            map::STREETS_SIZE_LATER,
-            map::STREETS_CANCELED,
-            map::STREETS_NO_POSITION,
-            map::STREETS_UNFETCHED,
-            map::STREETS_UNSAVED,
-        ]
-        .map(str::to_owned)
-        .to_vec();
+        let mut texts: Vec<String> =
+            [map::STREETS_CANCELED, map::STREETS_NO_POSITION].map(str::to_owned).to_vec();
+        texts.push(map::streets_size_later(Host::ANDROID_PHONE));
+        texts.push(map::streets_unfetched(Host::ANDROID_PHONE));
+        texts.push(map::streets_unsaved(Host::ANDROID_PHONE));
         texts.extend([map::streets_estimate(13, 2_475), map::streets_estimate(0, 1)]);
         texts.push(map::streets_progress(1_200, 2_475, 18_300_000));
         texts.extend([map::streets_capped(1_900, 2_475), map::streets_capped(0, 1)]);
@@ -2161,8 +2244,73 @@ mod tests {
             TerritoryError::NotTerritories(std::path::PathBuf::from(POISON)),
         ];
         for error in errors {
-            let text = map::territory_failed(&FetchError::Store(error));
+            let text = map::territory_failed(&FetchError::Store(error), Host::ANDROID_PHONE);
             assert_eq!(text, "the WDGWars territory data could not be saved");
+        }
+    }
+
+    #[test]
+    fn wording_names_no_phone_of_its_own_when_host_is_an_ipad() {
+        use wartui_app::territory::FetchError;
+        use wartui_app::upload::SiteError;
+
+        const LOSSES: [FeedLoss; 4] =
+            [FeedLoss::Denied, FeedLoss::Approximate, FeedLoss::Disabled, FeedLoss::Unavailable];
+        let mut texts: Vec<String> =
+            every_fault().iter().map(|shown| fault(shown, Host::IPAD)).collect();
+        texts.extend(every_note().iter().map(note));
+        for over in [LinkOver::Bluetooth, LinkOver::Usb, LinkOver::Simulated] {
+            texts.extend(forget_follows(over, Host::IPAD));
+        }
+        texts.extend([OPEN_UNTIL_BONDED, FORGOT_ALL_DETAIL, FORGOTTEN_ALL].map(str::to_owned));
+        texts.push(settings::WARDRIVE_ESP_OPEN.to_owned());
+        texts.extend(LOSSES.map(|loss| feed_loss(loss, Host::IPAD)));
+        texts.extend(LOSSES.map(|loss| map::keep_locating(Some(loss), Host::IPAD)));
+        let unreached = FetchError::Site(SiteError::Unreached {
+            url: "http://127.0.0.1:9/api/member-territories".to_owned(),
+            error: POISON.to_owned(),
+        });
+        texts.push(map::territory_failed(&unreached, Host::IPAD));
+        texts.push(map::streets_size_later(Host::IPAD));
+        texts.push(map::streets_unfetched(Host::IPAD));
+        texts.push(map::streets_unsaved(Host::IPAD));
+        for text in texts {
+            assert!(!names_own_phone(&text), "{text}");
+            assert_eq!(jargon_in(&text), None, "{text}");
+        }
+        // The check itself: it tells this phone from another.
+        assert!(names_own_phone(&no_bluetooth(Host::ANDROID_PHONE)));
+        assert!(!names_own_phone(OPEN_UNTIL_BONDED));
+    }
+
+    #[test]
+    fn wording_says_ipad_when_host_is_an_ipad() {
+        let ipad = Host::IPAD;
+        for (text, line) in [
+            (no_bluetooth(ipad), "this iPad has no Bluetooth"),
+            (refused(ipad), "the device refused this iPad"),
+            (may_have_refused(ipad), "the device may have refused this iPad"),
+            (accept_pairing(ipad), "accept the pairing request on this iPad"),
+            (radio_failed(ipad), "Bluetooth is not responding on this iPad"),
+            (phone_forgot(ipad), "this iPad no longer has a pairing with the device"),
+            (forgot_detail(ipad), "the device no longer has a pairing with this iPad"),
+            (feed_loss(FeedLoss::Disabled, ipad), "the iPad's location is off"),
+            (feed_loss(FeedLoss::Unavailable, ipad), "the iPad cannot find its location"),
+            (
+                search_needs_location_on(ipad),
+                "location is off, so this iPad cannot find the device over Bluetooth",
+            ),
+            (map::streets_size_later(ipad), "the size shows once the iPad has a position"),
+            (
+                map::streets_unfetched(ipad),
+                "the streets could not be fetched; check the iPad's connection and try again",
+            ),
+            (
+                map::streets_unsaved(ipad),
+                "the streets could not be saved on the iPad; free some space and try again",
+            ),
+        ] {
+            assert_eq!(text, line);
         }
     }
 

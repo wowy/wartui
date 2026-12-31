@@ -20,6 +20,8 @@ import racing.deadbear.wartui.core.Completion
 import racing.deadbear.wartui.core.DeviceIntent
 import racing.deadbear.wartui.core.Heard
 import racing.deadbear.wartui.core.HostBuild
+import racing.deadbear.wartui.core.HostForm
+import racing.deadbear.wartui.core.HostPlatform
 import racing.deadbear.wartui.core.JobModel
 import racing.deadbear.wartui.core.KeyName
 import racing.deadbear.wartui.core.LinkOver
@@ -254,6 +256,8 @@ suspend fun app(dir: Path) =
                 tempDir = dir.toString(),
                 dataDir = dir.resolve("app-data").toString(),
                 build = HostBuild(hostVersion = "smoke", hostCommit = null, releaseTag = TAG),
+                form = HostForm.PHONE,
+                platform = HostPlatform.ANDROID,
             )
         val app =
             WartuiApp.startWithFleetBehind(
@@ -374,6 +378,8 @@ suspend fun loopback(dir: Path) {
             tempDir = dir.toString(),
             dataDir = dir.resolve("loopback-data").toString(),
             build = HostBuild(hostVersion = "smoke", hostCommit = null, releaseTag = null),
+            form = HostForm.PHONE,
+            platform = HostPlatform.ANDROID,
         )
     val app = WartuiApp.start(config, radio, Settings.open(store, MemorySecrets()), null, null)
     try {

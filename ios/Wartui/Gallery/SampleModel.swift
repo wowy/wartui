@@ -70,8 +70,7 @@
       model.scan.headline = warning("waiting for a fix before the scan starts")
       model.scan.scansBluetooth = true
       model.scan.elapsedS = 12
-      model.scan.fixWait = FixWaitModel(
-        line: warning("waiting for the phone's location"), waitedS: 12)
+      model.scan.fixWait = FixWaitModel(line: warning("device gps: searching"), waitedS: 12)
       model.scan.startLock = StartLock(
         wifi: warning("a scan is running"), wifiBluetooth: warning("a scan is running"))
     }

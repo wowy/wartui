@@ -224,7 +224,9 @@ func app(_ dir: URL) async throws {
     capturesDir: captures.path,
     tempDir: dir.path,
     dataDir: dir.appendingPathComponent("app-data").path,
-    build: HostBuild(hostVersion: "smoke", hostCommit: nil, releaseTag: tag)
+    build: HostBuild(hostVersion: "smoke", hostCommit: nil, releaseTag: tag),
+    form: .phone,
+    platform: .ios
   )
   let app = try WartuiApp.startWithFleetBehind(
     config: config,
@@ -354,7 +356,9 @@ func loopback(_ dir: URL) async throws {
     capturesDir: dir.appendingPathComponent("loopback-captures").path,
     tempDir: dir.path,
     dataDir: dir.appendingPathComponent("loopback-data").path,
-    build: HostBuild(hostVersion: "smoke", hostCommit: nil, releaseTag: nil)
+    build: HostBuild(hostVersion: "smoke", hostCommit: nil, releaseTag: nil),
+    form: .phone,
+    platform: .ios
   )
   let app = try WartuiApp.start(
     config: config, radio: radio, settings: settings, location: nil, health: nil
