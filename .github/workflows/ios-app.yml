@@ -78,6 +78,7 @@ jobs:
   app:
     name: iOS app
     runs-on: xcode-27
+    timeout-minutes: 30
     # Xcode 27.3, not the image's default: under 27.1 a UI test target cannot import Swift Testing,
     # which the app's UI tests are written in (`.claude/rules/swift.md` § "Tests").
     env:
@@ -178,6 +179,9 @@ jobs:
       # for the reason it gives. A suite that fails does not stop the next. Serial, or `xcodebuild` may boot a clone of the simulator beside it.
       - name: Run the tests
         id: tests
+        # Under the job's own limit, which cancels the job rather than fails it, and a cancelled run
+        # opens no issue on `main`.
+        timeout-minutes: 15
         if: ${{ github.event_name != 'pull_request' }}
         run: |
           xcodebuild test-without-building \
@@ -212,3 +216,22 @@ jobs:
           name: ios-test-results
           path: ${{ runner.temp }}/tests.xcresult
           if-no-files-found: ignore
+
+  # No pull request waits for this run, so its failure opens an issue.
+  report-failure:
+    name: Report the failure
+    needs: app
+    if: ${{ failure() && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      issues: write
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github/actions
+      - uses: ./.github/actions/report-main-failure
+        with:
+          token: ${{ github.token }}

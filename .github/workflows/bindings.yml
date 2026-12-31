@@ -63,6 +63,7 @@ jobs:
     name: Kotlin and Swift smoke tests
     # Xcode 27 carries Swift 6.4, which the Swift written against the binding needs.
     runs-on: xcode-27
+    timeout-minutes: 30
 
     steps:
       - uses: actions/checkout@v7
@@ -90,6 +91,7 @@ jobs:
     needs: smoke
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
       actions: write
@@ -103,3 +105,22 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: python3 -I tools/ci/prune_rust_caches.py --apply
+
+  # No pull request waits for this run, so its failure opens an issue.
+  report-failure:
+    name: Report the failure
+    needs: smoke
+    if: ${{ failure() && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      issues: write
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github/actions
+      - uses: ./.github/actions/report-main-failure
+        with:
+          token: ${{ github.token }}
