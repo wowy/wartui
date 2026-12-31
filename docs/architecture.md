@@ -211,9 +211,11 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   held to one device, and the wait for the bridge in rounds),
   the intents a tap sends, a model per tab, and `wording`, the phone's words for what the `View`
   carries, in the terminal's terms, each `match` naming every variant so a new fault fails to
-  compile there until it is worded. A failure is worded by what failed, and no line shows a
-  stack's own words: they go to the log where the failure is reported. It names no UniFFI, which CI checks
-  (`.github/workflows/wartui.yml`), so the binding stays the one crate that does.
+  compile there until it is worded. `host` says what the app runs on, given at start, and a line that
+  names it takes its noun from there: phone, iPad or tablet. A failure is worded by what failed, and
+  no line shows a stack's own words: they go to the log where the failure is reported. It names no
+  UniFFI, which CI checks (`.github/workflows/wartui.yml`), so the binding stays the one crate that
+  does.
 - **`crates/wartui-desktop`** — what only a desktop does, under those seams:
   `serial::SerialPorts` (`pipe::Ports`) on `serialport`, `gps` (the puck reader thread and its
   search, which feed a core `Gps`, write nothing while searching and write the port they settle on
@@ -268,8 +270,9 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   scanning), the Bluetooth scanner (`BluetoothFeed`, over `PhoneBluetooth`, the same for the
   advertisements heard), the cell scanner (`CellFeed`, over `PhoneCell`, the same for the cells
   heard) and the log. `AppConfig.dataDir` holds what the app keeps that is not a capture: the
-  territory cache `territories.db`, and UPDATE's release images. The crate and its generator are
-  the only crates that name UniFFI: the app's types stay free of it and cross as remote
+  territory cache `territories.db`, and UPDATE's release images. `AppConfig.form` and
+  `AppConfig.platform` say what the app runs on, for the words its lines use. The crate and its
+  generator are the only crates that name UniFFI: the app's types stay free of it and cross as remote
   declarations here, which repeat each field list, so a field added on one side only fails to
   compile. It holds no hand-written `unsafe`. Everything it spawns runs on its one tokio runtime,
   and no exported function blocks on it. A call into the phone's code returns at once and fails as

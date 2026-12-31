@@ -498,3 +498,30 @@ async fn app_saves_settings_when_capture_with_no_device_runs_or_has_stopped() {
     assert_eq!(settings.saved().api_keys, ApiKeys::default());
     app.shutdown().await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn app_offers_no_phone_radio_when_given_no_phone_feed() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let app = App::start(deps(dir.path(), None));
+    // Every switch on, and no scanner behind any of them.
+    for switch in [
+        SettingsIntent::SetPhoneWifi(true),
+        SettingsIntent::SetPhoneBluetooth(true),
+        SettingsIntent::SetPhoneCell(true),
+    ] {
+        send(&app, Intent::Settings(switch));
+    }
+    // The switches change no model, so the refused Start is what shows they were taken.
+    send(&app, start(true, 0));
+
+    let model = until(&app, |model| model.notice.is_some()).await.value;
+    let why = TextLine::new(wording::CONNECT_FIRST, Tone::Warning);
+    assert_eq!(model.notice.expect("a notice").line, why);
+    assert_eq!(model.stage, Stage::NoBridge);
+    assert_eq!(model.scan.start_lock.wifi, Some(why.clone()));
+    assert_eq!(model.scan.start_lock.wifi_bluetooth, Some(why));
+    assert_eq!(model.scan.no_device, None);
+    assert_eq!(model.scan.sources, []);
+    assert!(!model.wants.location, "no capture could start, so nothing wants the location");
+    app.shutdown().await;
+}

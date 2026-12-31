@@ -60,7 +60,9 @@ and, under `shares/`, the CSVs built for a share, each kept at least a day, and 
 the app keeps that is not a capture:
 `territories.db`, the WDGWars territory cache, and under `firmware/` the release images UPDATE
 downloads. On Android `dataDir` is the files directory, since the cache directory may be emptied
-under an open connection. On Android, `WartuiApp.start` throws `AppException.NoTempDir` until the
+under an open connection. `form` (a phone or a tablet) and `platform` (Android or iOS) say what the
+app runs on, and neither has a default: the model's lines name it, "this phone" or "this iPad". On
+Android, `WartuiApp.start` throws `AppException.NoTempDir` until the
 app sets `SQLITE_TMPDIR` (§ "Packaging").
 
 The Map tab's WDGWars territories ride `MapModel.territory`: the overlay's `state`, a `line`

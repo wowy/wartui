@@ -87,7 +87,9 @@ func simulating(
       capturesDir: dir.appendingPathComponent("captures").path,
       tempDir: dir.path,
       dataDir: dir.appendingPathComponent("data").path,
-      build: HostBuild(hostVersion: "ios-test", hostCommit: nil, releaseTag: nil)
+      build: HostBuild(hostVersion: "ios-test", hostCommit: nil, releaseTag: nil),
+      form: .phone,
+      platform: .ios
     ),
     radio: nil,
     settings: settings,
@@ -241,7 +243,9 @@ func freshDirectory() throws -> URL {
       capturesDir: captures.path,
       tempDir: dir.path,
       dataDir: dir.appendingPathComponent("data").path,
-      build: HostBuild(hostVersion: "ios-test", hostCommit: nil, releaseTag: nil)
+      build: HostBuild(hostVersion: "ios-test", hostCommit: nil, releaseTag: nil),
+      form: .phone,
+      platform: .ios
     ),
     radio: nil,
     settings: Settings.unsaved(),

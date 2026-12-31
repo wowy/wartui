@@ -32,6 +32,9 @@
 //! territory cache, `territories.db`. On Android it is the files directory: the cache directory
 //! may be emptied under an open connection, and the territories are not a capture.
 //!
+//! **[`AppConfig::form`] and [`AppConfig::platform`] say what the app runs on**, and have no
+//! default: the core words its lines for it, and an iPad is not a phone.
+//!
 //! **A test reaches no real site.** Under the `testing` feature, `start_with_endpoints` sends the
 //! uploads, the territories and the release fetches to a test's local listeners, and
 //! `start_with_fleet_behind` adds a simulated fleet a minor version behind this build's nodes, so
@@ -60,12 +63,12 @@ use wartui_core::trail::{Heat, TrailPoint, TrailSegment};
 use wartui_mobile::{
     Allowed, AppModel, BluetoothTotals, BridgeCard, CaptureCard, CapturesIntent, CapturesModel,
     CellTotals, Confirm, ConnectModel, DeleteWhat, Deps, DeviceIntent, DeviceModel, Dirs, Distance,
-    EmptyWhy, FixWaitModel, Group, HeatStep, Here, Intent, JobModel, KeepChoice, KeepProgress,
-    KeepRadius, KeyName, KeysShown, LinkModel, LinkOver, LocationRemedy, MapCamera, MapIntent,
-    MapModel, MapPoint, NearbyBridge, NodeCard, NodeMark, NodeUpdate, Notice, Numbered, Problem,
-    ReceiverCard, RefreshAge, Remedy, RowCard, RowKind, ScanIntent, ScanModel, SelectedCell,
-    SettingsIntent, SettingsModel, ShareTo, ShareWhat, SiteProgress, SiteSummary, SkyRow,
-    SourceTotal, Stage, StartLock, StreetsArea, StreetsChoice, StreetsEnd, StreetsFault,
+    EmptyWhy, FixWaitModel, Group, HeatStep, Here, Host, HostForm, HostPlatform, Intent, JobModel,
+    KeepChoice, KeepProgress, KeepRadius, KeyName, KeysShown, LinkModel, LinkOver, LocationRemedy,
+    MapCamera, MapIntent, MapModel, MapPoint, NearbyBridge, NodeCard, NodeMark, NodeUpdate, Notice,
+    Numbered, Problem, ReceiverCard, RefreshAge, Remedy, RowCard, RowKind, ScanIntent, ScanModel,
+    SelectedCell, SettingsIntent, SettingsModel, ShareTo, ShareWhat, SiteProgress, SiteSummary,
+    SkyRow, SourceTotal, Stage, StartLock, StreetsArea, StreetsChoice, StreetsEnd, StreetsFault,
     StreetsHeld, StreetsKeepModel, StreetsOrder, SummaryModel, Temperature, TerritoryModel,
     TerritoryPrefs, TerritoryState, TextLine, Tone, TrailDelta, TrailState, Units, UpdateModel,
     UpdateOffer, UpdateOutcome, UpdateRunning, UploadWhich, Wants,
@@ -92,6 +95,30 @@ pub struct AppConfig {
     pub data_dir: String,
     /// The app's build, recorded as each capture's provenance.
     pub build: HostBuild,
+    /// Whether the app runs on a phone or a tablet. The model's lines name it: "this phone", "this
+    /// iPad".
+    pub form: HostForm,
+    /// The platform the app runs on, for the name of a tablet and for a line that describes what
+    /// one platform does.
+    pub platform: HostPlatform,
+}
+
+/// The kind of thing the app runs on.
+#[uniffi::remote(Enum)]
+pub enum HostForm {
+    /// A phone.
+    Phone,
+    /// A tablet: an iPad, or an Android tablet.
+    Tablet,
+}
+
+/// The platform the app runs on.
+#[uniffi::remote(Enum)]
+pub enum HostPlatform {
+    /// Android.
+    Android,
+    /// iOS, or iPadOS on an iPad.
+    Ios,
 }
 
 /// The build a capture records as its provenance.
@@ -392,7 +419,7 @@ fn deps(
     if cfg!(target_os = "android") && temp::found().is_none() {
         return Err(AppError::NoTempDir);
     }
-    let AppConfig { captures_dir, temp_dir, data_dir, build } = config;
+    let AppConfig { captures_dir, temp_dir, data_dir, build, form, platform } = config;
     let Ends { endpoints, releases } = ends;
     let Phone { radio, usb, location, health, wifi, bluetooth, cell } = phone;
     let health = health.map(|feed| {
@@ -415,6 +442,7 @@ fn deps(
             data: PathBuf::from(data_dir),
         },
         build,
+        host: Host { form, platform },
         endpoints,
         releases,
     })

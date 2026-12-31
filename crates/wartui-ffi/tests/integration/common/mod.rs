@@ -19,7 +19,7 @@ use wartui_ffi::{
     App, AppConfig, AppModelNumbered, Completion, DriverError, Heard, Radio, RadioDriver,
     SecretStore, Settings, SettingsStore, StoreFailure, WireSim,
 };
-use wartui_mobile::AppModel;
+use wartui_mobile::{AppModel, HostForm, HostPlatform};
 use wartui_proto::mac;
 
 /// The longest any wait takes before the test fails rather than hangs. The simulator announces
@@ -237,6 +237,8 @@ pub fn config(dir: &Path) -> AppConfig {
         temp_dir: dir.join("temp").to_str().expect("a UTF-8 path").to_owned(),
         data_dir: dir.join("data").to_str().expect("a UTF-8 path").to_owned(),
         build: HostBuild::default(),
+        form: HostForm::Phone,
+        platform: HostPlatform::Android,
     }
 }
 

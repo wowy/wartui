@@ -40,6 +40,7 @@ use wartui_app::upload::batch::{Ended, Found, SendState, SiteSending, Stage, all
 use wartui_app::upload::{Prepare, Refusal, SiteRefusal};
 use wartui_core::store::{UploadRecord, UploadSite};
 
+use crate::host::Host;
 use crate::model::{TextLine, Tone};
 use crate::wording::captures as words;
 use crate::wording::settings as settings_words;
@@ -295,7 +296,7 @@ pub(crate) fn allowed(row: &CaptureRow, running: bool, excluded_unreadable: bool
 
 /// The upload's model at `stage`, `captures` being how many the request named, or `None` with no
 /// upload.
-pub(crate) fn upload_job(stage: &Stage, captures: u32) -> Option<JobModel> {
+pub(crate) fn upload_job(stage: &Stage, captures: u32, host: Host) -> Option<JobModel> {
     let line = |text: &str, tone| TextLine::new(text, tone);
     Some(match stage {
         Stage::Idle => return None,
@@ -309,7 +310,7 @@ pub(crate) fn upload_job(stage: &Stage, captures: u32) -> Option<JobModel> {
             }
         }
         Stage::Sending { all_new, sends, .. } => JobModel::Uploading {
-            progress: sends.iter().map(|send| site_progress(*all_new, send)).collect(),
+            progress: sends.iter().map(|send| site_progress(*all_new, send, host)).collect(),
         },
         Stage::Ended(Ended::NoKeys) => JobModel::UploadRefused {
             lines: vec![line(words::NO_KEYS, Tone::Warning)],
@@ -324,7 +325,7 @@ pub(crate) fn upload_job(stage: &Stage, captures: u32) -> Option<JobModel> {
             needs_keys: needs_keys(found),
         },
         Stage::Ended(Ended::Sent { all_new, sends, died, unsent, .. }) => {
-            let mut outcome = sent_lines(*all_new, sends);
+            let mut outcome = sent_lines(*all_new, sends, host);
             if *died {
                 outcome.push(line(words::UPLOAD_STOPPED, Tone::Fault));
             }
@@ -451,15 +452,15 @@ fn nothing_lines(all_new: bool, found: &[Found]) -> Vec<TextLine> {
 }
 
 /// One site's line as its send goes, under the site's name.
-fn site_progress(all_new: bool, send: &SiteSending) -> SiteProgress {
+fn site_progress(all_new: bool, send: &SiteSending, host: Host) -> SiteProgress {
     let capture = all_new.then(|| TextLine::new(words::capture_date(&send.capture), Tone::Text));
     let site = TextLine::new(words::site_name(send.site), Tone::Text);
-    let line = sending_lines(send).pop().unwrap_or_else(|| TextLine::new("", Tone::Text));
+    let line = sending_lines(send, host).pop().unwrap_or_else(|| TextLine::new("", Tone::Text));
     SiteProgress { capture, site, line: words::headed(send.site, line) }
 }
 
 /// The ended upload's lines: each site's, under its capture's date when `all_new`.
-fn sent_lines(all_new: bool, sends: &[SiteSending]) -> Vec<TextLine> {
+fn sent_lines(all_new: bool, sends: &[SiteSending], host: Host) -> Vec<TextLine> {
     let mut lines = Vec::new();
     let mut capture: Option<&Path> = None;
     for send in sends {
@@ -467,14 +468,14 @@ fn sent_lines(all_new: bool, sends: &[SiteSending]) -> Vec<TextLine> {
             lines.push(TextLine::new(words::capture_date(&send.capture), Tone::Text));
         }
         capture = Some(&send.capture);
-        lines.extend(sending_lines(send));
+        lines.extend(sending_lines(send, host));
     }
     lines
 }
 
 /// One site's lines as its send goes, naming it: one, or a split upload's per part once it has
 /// ended.
-fn sending_lines(send: &SiteSending) -> Vec<TextLine> {
+fn sending_lines(send: &SiteSending, host: Host) -> Vec<TextLine> {
     let site = send.site;
     let line = |text, tone| vec![TextLine::new(text, tone)];
     match &send.state {
@@ -483,7 +484,7 @@ fn sending_lines(send: &SiteSending) -> Vec<TextLine> {
             line(words::sending(site, (1, *parts), 0, *bytes), Tone::Text)
         }
         SendState::Going(progress) => line(words::progress(site, progress), Tone::Text),
-        SendState::Done(outcome) => words::outcome(site, outcome),
+        SendState::Done(outcome) => words::outcome(site, outcome, host),
         SendState::Stopped => line(words::stopped(site), Tone::Warning),
         SendState::Died => line(words::site_stopped(site), Tone::Fault),
     }
@@ -546,7 +547,8 @@ mod tests {
             let later = send("b.db", SendState::Waiting { bytes: 9_200_000 });
             let sends = vec![send("a.db", state), later];
             let stage = Stage::Sending { all_new: true, sends, failed: Vec::new() };
-            let Some(JobModel::Uploading { progress }) = upload_job(&stage, 2) else {
+            let Some(JobModel::Uploading { progress }) = upload_job(&stage, 2, Host::ANDROID_PHONE)
+            else {
                 panic!("not uploading")
             };
             let lines: Vec<_> = progress.into_iter().map(|site| site.line).collect();
@@ -633,7 +635,7 @@ mod tests {
                 found: vec![Found { path: path.clone(), outcome: Ok(outcomes) }],
             })
         };
-        let refused = |stage: &Stage| match upload_job(stage, 1) {
+        let refused = |stage: &Stage| match upload_job(stage, 1, Host::ANDROID_PHONE) {
             Some(JobModel::UploadRefused { needs_keys, .. }) => needs_keys,
             other => panic!("not refused: {other:?}"),
         };
@@ -708,7 +710,9 @@ mod tests {
             ]),
         }];
         let stage = Stage::Confirming { ticket: 7, all_new: false, found };
-        let Some(JobModel::UploadConfirm { ticket, sites, notes }) = upload_job(&stage, 1) else {
+        let Some(JobModel::UploadConfirm { ticket, sites, notes }) =
+            upload_job(&stage, 1, Host::ANDROID_PHONE)
+        else {
             panic!("not a confirm");
         };
         assert_eq!(ticket, 7);
@@ -840,13 +844,13 @@ mod tests {
         });
         for (site, state, line) in send_states().into_iter().chain(errors) {
             let send = SiteSending { capture: PathBuf::from("a.db"), site, state };
-            let progress = site_progress(false, &send);
+            let progress = site_progress(false, &send, Host::ANDROID_PHONE);
             assert_eq!(progress.site.text, words::site_name(site));
             assert_eq!(progress.line.text, line);
             assert_headed(site, line);
 
             // The ended sheet lists every site's lines with no heading, so each names its site.
-            let ended = sent_lines(false, &[send]);
+            let ended = sent_lines(false, &[send], Host::ANDROID_PHONE);
             assert_eq!(ended.last().map(|line| line.tone), Some(progress.line.tone));
             for line in ended {
                 assert!(line.text.contains(words::site_name(site)), "{}", line.text);

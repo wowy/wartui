@@ -22,6 +22,7 @@ use wartui_proto::bus::{UpdateState, Version};
 use wartui_proto::link::BRIDGE_VERSION;
 use wartui_proto::radio_link::update;
 
+use crate::host::Host;
 use crate::update::DownloadError;
 
 /// Why Start, a device row, pairing and a power-cycle are locked while an update runs.
@@ -434,10 +435,10 @@ pub const fn select(error: SelectError, device_ran: bool) -> &'static str {
 
 /// Why the download failed.
 #[must_use]
-pub fn download(error: &DownloadError) -> String {
+pub fn download(error: &DownloadError, host: Host) -> String {
     match error {
         DownloadError::Release(error) => {
-            format!("could not download the release: {}", release(error))
+            format!("could not download the release: {}", release(error, host))
         }
         DownloadError::Image(error) => {
             format!("the release's firmware cannot be used: {}", image(error))
@@ -449,17 +450,19 @@ pub fn download(error: &DownloadError) -> String {
 /// Why a release's asset could not be had. The line holds neither a URL nor the error's text;
 /// `Core::downloaded` logs the whole error at `warn`.
 #[must_use]
-pub fn release(error: &ReleaseError) -> String {
+pub fn release(error: &ReleaseError, host: Host) -> String {
     match error {
-        ReleaseError::Fetch { .. } => "the request failed; check the phone's connection".to_owned(),
+        ReleaseError::Fetch { .. } => {
+            format!("the request failed; check the {}'s connection", host.noun())
+        }
         ReleaseError::Read { .. } => {
-            "the download did not finish; check the phone's connection".to_owned()
+            format!("the download did not finish; check the {}'s connection", host.noun())
         }
         ReleaseError::SumsNotText(_) => "its checksums are not text".to_owned(),
         ReleaseError::Unlisted { .. } => "its checksums do not list the firmware".to_owned(),
         ReleaseError::Mismatch { .. } => "the firmware does not match its checksum".to_owned(),
         ReleaseError::CreateDir { .. } | ReleaseError::Write { .. } => {
-            "it could not be saved on the phone".to_owned()
+            format!("it could not be saved on the {}", host.noun())
         }
     }
 }
@@ -655,8 +658,8 @@ mod tests {
         ]
     }
 
-    /// Every string this module words.
-    fn every_text() -> Vec<String> {
+    /// Every string this module words on `host`.
+    fn every_text(host: Host) -> Vec<String> {
         let mut texts: Vec<String> = [
             UPDATE_RUNNING,
             STOP_IT_FIRST,
@@ -759,20 +762,20 @@ mod tests {
         );
         texts.extend(every_device_failure().iter().map(device_failed));
         for error in every_release_error() {
-            texts.push(release(&error));
-            texts.push(download(&DownloadError::Release(error)));
+            texts.push(release(&error, host));
+            texts.push(download(&DownloadError::Release(error), host));
         }
         for error in every_image_error() {
             texts.push(image(&error).to_owned());
-            texts.push(download(&DownloadError::Image(error)));
+            texts.push(download(&DownloadError::Image(error), host));
         }
-        texts.push(download(&DownloadError::Panicked));
+        texts.push(download(&DownloadError::Panicked, host));
         texts
     }
 
     #[test]
     fn wording_update_never_says_jargon_when_wording_anything() {
-        for text in every_text() {
+        for text in every_text(Host::ANDROID_PHONE) {
             assert!(!text.is_empty());
             assert_eq!(jargon_in(&text), None, "{text}");
         }
@@ -781,7 +784,7 @@ mod tests {
     #[test]
     fn wording_update_puts_no_url_on_screen_when_a_fetch_fails() {
         for error in every_release_error() {
-            let text = download(&DownloadError::Release(error));
+            let text = download(&DownloadError::Release(error), Host::ANDROID_PHONE);
             assert!(text.starts_with("could not download the release: "), "{text}");
             assert!(!text.contains("example.invalid"), "{text}");
             assert!(!text.contains("x.bin"), "{text}");
@@ -803,7 +806,7 @@ mod tests {
         let errors = every_release_error();
         assert_eq!(errors.len(), expected.len());
         for (error, expected) in errors.into_iter().zip(expected) {
-            let text = download(&DownloadError::Release(error));
+            let text = download(&DownloadError::Release(error), Host::ANDROID_PHONE);
             assert_eq!(text, expected);
             for word in ["GATT", "257", "CCCD", "D-Bus", "os error"] {
                 assert!(!text.contains(word), "{text}");

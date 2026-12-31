@@ -1,4 +1,6 @@
 import SwiftUI
+import UIKit
+import WartuiCore
 
 @main
 struct WartuiApp: App {
@@ -7,7 +9,9 @@ struct WartuiApp: App {
 
   init() {
     let log = SystemLog()
-    _gate = State(initialValue: SettingsGate(launch: BindingLaunch.requested(log: log), log: log))
+    let form = HostForm(idiom: UIDevice.current.userInterfaceIdiom)
+    let launch = BindingLaunch.requested(form: form, log: log)
+    _gate = State(initialValue: SettingsGate(launch: launch, log: log))
   }
 
   var body: some Scene {

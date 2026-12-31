@@ -27,6 +27,8 @@ import racing.deadbear.wartui.core.FeedLoss
 import racing.deadbear.wartui.core.Health
 import racing.deadbear.wartui.core.HealthFeed
 import racing.deadbear.wartui.core.HostBuild
+import racing.deadbear.wartui.core.HostForm
+import racing.deadbear.wartui.core.HostPlatform
 import racing.deadbear.wartui.core.LinkOver
 import racing.deadbear.wartui.core.LocationFeed
 import racing.deadbear.wartui.core.LocationFix
@@ -396,6 +398,8 @@ class WartuiApplication : Application() {
                     // Not the cache directory: Android may empty it under an open connection.
                     dataDir = filesDir.absolutePath,
                     build = HostBuild(BuildConfig.VERSION_NAME, BuildConfig.GIT_COMMIT, BuildConfig.RELEASE_TAG),
+                    form = HostForm.PHONE,
+                    platform = HostPlatform.ANDROID,
                 ),
                 radio = radio,
                 settings = settings,

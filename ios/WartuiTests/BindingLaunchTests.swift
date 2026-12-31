@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import UIKit
 import WartuiCore
 
 @testable import Wartui
@@ -15,7 +16,8 @@ struct BindingLaunchTests {
     return BindingLaunch(
       directory: directory, cacheDirectory: caches ?? directory.appending(path: "caches"),
       settings: DefaultsSettingsStore(suite: suite),
-      secrets: KeychainSecretStore(service: suite, log: log), build: BuildInfo(info: [:]), log: log)
+      secrets: KeychainSecretStore(service: suite, log: log),
+      build: BuildInfo(info: [:]), form: .phone, log: log)
   }
 
   /// The core's first model for which `done` holds.
@@ -38,7 +40,7 @@ struct BindingLaunchTests {
   }
 
   @Test func `live launch keeps captures in Application Support and downloads in Caches`() {
-    let launch = BindingLaunch.live(log: RecordingLog())
+    let launch = BindingLaunch.live(form: .phone, log: RecordingLog())
 
     #expect(launch.directory == .applicationSupportDirectory)
     #expect(launch.config.capturesDir.hasSuffix("/Library/Application Support/captures"))
@@ -46,15 +48,30 @@ struct BindingLaunchTests {
     #expect(launch.config.dataDir == URL.cachesDirectory.path(percentEncoded: false))
   }
 
+  @Test(arguments: [HostForm.phone, .tablet])
+  func `launch gives the core its form and iOS`(form: HostForm) {
+    let config = BindingLaunch.live(form: form, log: RecordingLog()).config
+
+    #expect(config.form == form)
+    #expect(config.platform == .ios)
+  }
+
+  @Test func `form is a tablet on an iPad and a phone on an iPhone`() {
+    #expect(HostForm(idiom: .pad) == .tablet)
+    #expect(HostForm(idiom: .phone) == .phone)
+  }
+
   @Test func `requested launch is the live one when no argument asks for another`() {
-    #expect(BindingLaunch.requested(log: RecordingLog()).directory == .applicationSupportDirectory)
+    #expect(
+      BindingLaunch.requested(form: .phone, log: RecordingLog()).directory
+        == .applicationSupportDirectory)
   }
 
   // A Release build has no scratch store.
   #if DEBUG
     @Test func `scratch launch keeps every file in a temporary directory of its own`() {
-      let first = BindingLaunch.scratch(log: RecordingLog())
-      let second = BindingLaunch.scratch(log: RecordingLog())
+      let first = BindingLaunch.scratch(form: .phone, log: RecordingLog())
+      let second = BindingLaunch.scratch(form: .phone, log: RecordingLog())
       let temporary = URL.temporaryDirectory.path(percentEncoded: false)
 
       #expect(first.config.capturesDir.hasPrefix(temporary))
@@ -64,26 +81,29 @@ struct BindingLaunchTests {
     }
 
     @Test func `scratch launch keeps its keys apart from another's`() throws {
-      let first = BindingLaunch.scratch(log: RecordingLog())
+      let first = BindingLaunch.scratch(form: .phone, log: RecordingLog())
       let key = "api-keys.wdgwars"
       defer { try? first.secrets.save(key: key, value: nil) }
 
       try first.secrets.save(key: key, value: "example")
 
-      #expect(try BindingLaunch.scratch(log: RecordingLog()).secrets.get(key: key) == nil)
+      #expect(
+        try BindingLaunch.scratch(form: .phone, log: RecordingLog()).secrets.get(key: key) == nil)
     }
 
     @Test func `scratch launch keeps its settings apart from another's and from the app's`() throws
     {
-      let first = BindingLaunch.scratch(log: RecordingLog())
+      let first = BindingLaunch.scratch(form: .phone, log: RecordingLog())
       let key = "device.serial"
       defer { try? first.settings.save(changes: [SettingChange(key: key, value: nil)]) }
 
       try first.settings.save(changes: [SettingChange(key: key, value: .text("example"))])
 
       #expect(try first.settings.get(key: key) == .text("example"))
-      #expect(try BindingLaunch.scratch(log: RecordingLog()).settings.get(key: key) == nil)
-      #expect(try BindingLaunch.live(log: RecordingLog()).settings.get(key: key) == nil)
+      #expect(
+        try BindingLaunch.scratch(form: .phone, log: RecordingLog()).settings.get(key: key) == nil)
+      #expect(
+        try BindingLaunch.live(form: .phone, log: RecordingLog()).settings.get(key: key) == nil)
     }
   #endif
 
