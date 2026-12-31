@@ -88,11 +88,14 @@ and fails when the app it built names another commit. It creates its simulator e
 only after its builds (`.github/actions/ios-simulator`).
 
 **The iOS tests run on `main` only.** On a pull request the job builds the app and every test and
-runs none. A simulator takes a minute or two to boot on a runner, and the first `xcodebuild
-test-without-building` after the boot waits one to three minutes more before its first test, whatever
-the tests take. `gh workflow run ios-app.yml --ref <branch>` runs them for a branch.
+runs none. A new simulator takes a minute or two to boot on a runner, and its first boot starts so
+many of iOS's own processes that the runner's load average then stays above 400 for minutes. Every
+step is slow under it, whatever it does: listing the simulator's processes took 92 s, and
+`xcodebuild`'s search for destinations 139 s. The first test starts about five and a half minutes
+after `bootstatus` returns. `xcodebuild` itself is not what waits, so no option of its own shortens
+that. `gh workflow run ios-app.yml --ref <branch>` runs the tests for a branch.
 
-One `xcodebuild` runs all three suites, so that wait is paid once. The app's build and the package's
+One `xcodebuild` runs all three suites, so its own start is paid once. The app's build and the package's
 each write an `.xctestrun` file, and `tools/ci/merge_xctestrun.py` makes them one. It also sets the
 screen capture to screenshots. Under Xcode's default, a screen recording of each test, a UI test that
 runs past 30 seconds after another fails: its taps and queries find nothing from then on, and it ends

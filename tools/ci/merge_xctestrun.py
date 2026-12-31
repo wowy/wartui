@@ -3,11 +3,10 @@
 #
 #   tools/ci/merge_xctestrun.py <out.xctestrun> <in.xctestrun>...
 #
-# `xcodebuild build-for-testing` writes one such file for each scheme it builds. The first
-# `xcodebuild test-without-building` after a simulator boots waits minutes before its first test,
-# and each later one starts anew, so the iOS app's job runs its suites from one file. The inputs
-# must come from one derived data directory, and the output must go beside them: the paths inside
-# start at the file's own directory.
+# `xcodebuild build-for-testing` writes one such file for each scheme it builds, and each `xcodebuild
+# test-without-building` takes a while to start on a runner that has just booted a simulator, so the
+# iOS app's job runs its suites from one file. The inputs must come from one derived data directory,
+# and the output must go beside them: the paths inside start at the file's own directory.
 #
 # UI tests go last, as the slowest. Each target's screen capture is set to screenshots: Xcode's
 # default records the screen, and `.claude/rules/ci.md` says how that fails a UI test on a runner.
