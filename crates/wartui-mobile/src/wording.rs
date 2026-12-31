@@ -53,7 +53,7 @@ use wartui_proto::plan::{SCAN_CHANNELS, index_of};
 use wartui_proto::reset::ResetCause;
 
 use crate::flow::Said;
-use crate::host::Host;
+use crate::host::{Host, HostPlatform};
 use crate::model::{LinkOver, TextLine, Tone};
 use crate::settings::{Distance, Temperature, Units};
 
@@ -312,9 +312,16 @@ pub fn disconnect_cause(cause: DisconnectCause, reason: &str, host: Host) -> Str
         DisconnectCause::LocationOff => return location_off(host),
         DisconnectCause::NotAdvertising => "device out of range",
         DisconnectCause::SeveralAdvertising => "several devices nearby",
+        DisconnectCause::NotBonded | DisconnectCause::StaleBond
+            if host.platform == HostPlatform::Ios =>
+        {
+            PAIRING_LOST
+        }
+        // No connect pairs there, so the drop is no refusal.
+        DisconnectCause::MaybeNotBonded if host.platform == HostPlatform::Ios => UNREACHED,
         DisconnectCause::NotBonded => "device not paired",
         DisconnectCause::MaybeNotBonded => "device may not be paired",
-        DisconnectCause::StaleBond => FORGOT,
+        DisconnectCause::StaleBond => return forgot(host),
         DisconnectCause::NoBond => return phone_forgot(host),
         DisconnectCause::PairingNotAccepted => PAIRING_NOT_ACCEPTED,
         DisconnectCause::AwaitingPairing => return accept_pairing(host),
@@ -386,7 +393,7 @@ fn radio(reason: &str, host: Host) -> Option<String> {
         (reasons::NOT_ALLOWED, BLUETOOTH_REFUSED.to_owned()),
         (reasons::LOCATION_REFUSED, SEARCH_NEEDS_PRECISE_LOCATION.to_owned()),
         (reasons::LOCATION_OFF, search_needs_location_on(host)),
-        (reasons::DEVICE_FORGOT, FORGOT.to_owned()),
+        (reasons::DEVICE_FORGOT, forgot(host)),
         (reasons::HOST_FORGOT, phone_forgot(host)),
         (reasons::PAIRING_NOT_ACCEPTED, PAIRING_NOT_ACCEPTED.to_owned()),
     ];
@@ -955,10 +962,19 @@ pub const FORGET_CONFIRM: &str = "forget every pairing?";
 
 /// What follows FORGET ALL PAIRINGS over `over`, for its confirm under [`FORGET_CONFIRM`]. Over
 /// Bluetooth the device drops this phone's link, and the phone must forget the device before it
-/// can pair again.
+/// can pair again. On iOS TRY AGAIN has the app do that, on any iPhone or iPad.
 #[must_use]
 pub fn forget_follows(over: LinkOver, host: Host) -> Vec<String> {
     match over {
+        LinkOver::Bluetooth if host.platform == HostPlatform::Ios => vec![
+            format!(
+                "this {}'s link will end. to reconnect, tap TRY AGAIN and pick the device again.",
+                host.noun()
+            ),
+            "every other phone and computer must pair again too. all but an iPhone or iPad must \
+             first forget the device in Bluetooth settings."
+                .to_owned(),
+        ],
         LinkOver::Bluetooth => vec![
             format!(
                 "this {}'s link will end. to reconnect, forget the device in Bluetooth settings, \
@@ -966,6 +982,11 @@ pub fn forget_follows(over: LinkOver, host: Host) -> Vec<String> {
                 host.noun()
             ),
             "every other phone and computer must do the same.".to_owned(),
+        ],
+        LinkOver::Usb | LinkOver::Simulated if host.platform == HostPlatform::Ios => vec![
+            "every phone and computer paired with this device, this one included, must pair again. \
+             all but an iPhone or iPad must first forget the device in Bluetooth settings."
+                .to_owned(),
         ],
         LinkOver::Usb | LinkOver::Simulated => vec![
             "every phone and computer paired with this device, this one included, must forget it \
@@ -979,6 +1000,16 @@ pub fn forget_follows(over: LinkOver, host: Host) -> Vec<String> {
 pub const FORGOT_ALL_DETAIL: &str =
     "the device forgot every pairing, and takes a new one until a phone or computer pairs";
 
+/// What the device dropping this phone after FORGET ALL PAIRINGS asks of the operator. The window
+/// the clear left open stays open until something pairs, so on iOS TRY AGAIN alone pairs again.
+#[must_use]
+pub const fn forgot_all_detail(host: Host) -> &'static str {
+    match host.platform {
+        HostPlatform::Android => FORGOT_ALL_DETAIL,
+        HostPlatform::Ios => "the device forgot every pairing: tap TRY AGAIN to pair again",
+    }
+}
+
 /// The notice when a second status after FORGET ALL PAIRINGS, over USB or the simulator, still
 /// reads a pairing.
 pub const NOT_FORGOTTEN: &str = "the device still has a pairing: try again";
@@ -986,6 +1017,18 @@ pub const NOT_FORGOTTEN: &str = "the device still has a pairing: try again";
 /// The notice once the device reports every pairing forgotten, over USB or the simulator.
 pub const FORGOTTEN_ALL: &str = "every pairing forgotten: each phone and computer must forget the \
                                  device in its Bluetooth settings and pair again";
+
+/// [`FORGOTTEN_ALL`] for `host`: an iPhone or iPad pairs again with nothing to forget first.
+#[must_use]
+pub const fn forgotten_all(host: Host) -> &'static str {
+    match host.platform {
+        HostPlatform::Android => FORGOTTEN_ALL,
+        HostPlatform::Ios => {
+            "every pairing forgotten: each phone and computer must pair again, and all but an \
+             iPhone or iPad must first forget the device in Bluetooth settings"
+        }
+    }
+}
 
 /// The notice for a `PowerCycle` of a slot that holds no node.
 pub const NO_NODE_IN_SLOT: &str = "no node in that slot";
@@ -1077,8 +1120,8 @@ pub fn may_have_refused(host: Host) -> String {
     format!("the device may have refused this {}", host.noun())
 }
 
-/// What [`refused`] and [`may_have_refused`] ask of the operator: a pairing window, and a stale
-/// bond forgotten first.
+/// What [`refused`] and [`may_have_refused`] ask of Android's operator: a pairing window, and a
+/// stale bond forgotten first. iOS's is [`pick_again_detail`].
 #[must_use]
 pub fn refused_detail(host: Host) -> [String; 2] {
     let minutes = PAIR_WINDOW_SECS / 60;
@@ -1094,8 +1137,23 @@ pub fn refused_detail(host: Host) -> [String; 2] {
     ]
 }
 
-/// A problem's line, and the link line's, when the device dropped the bond this phone holds: the
-/// fix first.
+/// The link line on iOS while a held link is down because the device holds no pairing with this
+/// phone. It carries the fix, since a capture under way is not stopped for it: Disconnect leads to
+/// the no-device screen, whose TRY AGAIN and FIND DEVICES pair.
+pub const PAIRING_LOST: &str = "pairing lost; disconnect, then connect to pair again";
+
+/// A problem's line when the device dropped the bond this phone holds, and Android's link line too
+/// (iOS's is [`PAIRING_LOST`]). Android's gives the fix first, [`FORGOT`]. iOS's says what
+/// happened, since the fix is TRY AGAIN.
+#[must_use]
+pub fn forgot(host: Host) -> String {
+    match host.platform {
+        HostPlatform::Android => FORGOT.to_owned(),
+        HostPlatform::Ios => forgot_detail(host),
+    }
+}
+
+/// The fix on a phone whose operator forgets a device in the OS's settings ([`forgot`]).
 pub const FORGOT: &str = "forget the device in Bluetooth settings, then pair again";
 
 /// Why [`FORGOT`] is the fix.
@@ -1103,6 +1161,27 @@ pub const FORGOT: &str = "forget the device in Bluetooth settings, then pair aga
 pub fn forgot_detail(host: Host) -> String {
     format!("the device no longer has a pairing with this {}", host.noun())
 }
+
+/// What [`forgot`] adds: on Android why, and on iOS the fix.
+#[must_use]
+pub fn stale_detail(host: Host) -> String {
+    match host.platform {
+        HostPlatform::Android => forgot_detail(host),
+        HostPlatform::Ios => pick_again_detail(),
+    }
+}
+
+/// How to pair again on iOS, where TRY AGAIN shows the picker, which lists only a device whose
+/// pairing window is open.
+#[must_use]
+pub fn pick_again_detail() -> String {
+    let minutes = PAIR_WINDOW_SECS / 60;
+    format!("power-cycle the device, then tap TRY AGAIN within {minutes} minutes to pair again")
+}
+
+/// What to do about a device the platform's picker does not list, beside FIND DEVICES: it lists
+/// only a device whose pairing window is open.
+pub const NOT_LISTED: &str = "if your device isn't listed, power-cycle it";
 
 /// A problem's line, and the link line's, when this phone holds no pairing with the device, as
 /// after the operator forgot it in Bluetooth settings. The app ends the link rather than show a
@@ -1115,7 +1194,10 @@ pub fn phone_forgot(host: Host) -> String {
 /// How to pair again after [`phone_forgot`]. The problem's TRY AGAIN button pairs, but the device
 /// takes a new pairing only inside its pairing window, though it still holds this phone's old one.
 #[must_use]
-pub fn phone_forgot_detail() -> String {
+pub fn phone_forgot_detail(host: Host) -> String {
+    if host.platform == HostPlatform::Ios {
+        return pick_again_detail();
+    }
     let minutes = PAIR_WINDOW_SECS / 60;
     format!(
         "power-cycle the device, then tap TRY AGAIN within {minutes} minutes and accept the \
@@ -1611,6 +1693,23 @@ mod tests {
     /// A stack's words, which no line the phone shows may hold.
     const POISON: &str = "GATT status 257 CCCD D-Bus os error 16";
 
+    /// Every `LinkFaultKind`.
+    const EVERY_LINK_FAULT: [LinkFaultKind; 13] = [
+        LinkFaultKind::NotBonded,
+        LinkFaultKind::MaybeNotBonded,
+        LinkFaultKind::RadioFailed,
+        LinkFaultKind::RadioOff,
+        LinkFaultKind::NotAuthorized,
+        LinkFaultKind::LocationRefused,
+        LinkFaultKind::LocationOff,
+        LinkFaultKind::StaleBond,
+        LinkFaultKind::NoBond,
+        LinkFaultKind::PairingNotAccepted,
+        LinkFaultKind::NotAdvertising,
+        LinkFaultKind::SeveralAdvertising,
+        LinkFaultKind::Other,
+    ];
+
     #[test]
     fn wording_covers_every_fault_and_note() {
         for shown in &every_fault() {
@@ -1619,21 +1718,7 @@ mod tests {
         for shown in &every_note() {
             assert!(!note(shown).is_empty(), "{shown:?}");
         }
-        for kind in [
-            LinkFaultKind::NotBonded,
-            LinkFaultKind::MaybeNotBonded,
-            LinkFaultKind::RadioFailed,
-            LinkFaultKind::RadioOff,
-            LinkFaultKind::NotAuthorized,
-            LinkFaultKind::LocationRefused,
-            LinkFaultKind::LocationOff,
-            LinkFaultKind::StaleBond,
-            LinkFaultKind::NoBond,
-            LinkFaultKind::PairingNotAccepted,
-            LinkFaultKind::NotAdvertising,
-            LinkFaultKind::SeveralAdvertising,
-            LinkFaultKind::Other,
-        ] {
+        for kind in EVERY_LINK_FAULT {
             assert!(!link_fault(&link(kind), Host::ANDROID_PHONE).is_empty(), "{kind:?}");
         }
     }
@@ -2082,7 +2167,7 @@ mod tests {
             link_fault(&fault, Host::ANDROID_PHONE),
             disconnect_cause(cause, POISON, Host::ANDROID_PHONE)
         );
-        for text in [phone_forgot(Host::ANDROID_PHONE).to_owned(), phone_forgot_detail()] {
+        for text in [phone_forgot(Host::ANDROID_PHONE), phone_forgot_detail(Host::ANDROID_PHONE)] {
             assert_eq!(jargon_in(&text), None, "{text}");
             assert!(!text.contains("bond"), "{text}");
         }
@@ -2250,6 +2335,75 @@ mod tests {
     }
 
     #[test]
+    fn wording_sends_no_one_to_settings_when_pairing_is_gone_on_ios() {
+        for host in [Host::IPHONE, Host::IPAD] {
+            let mut lines = vec![
+                forgot(host),
+                stale_detail(host),
+                phone_forgot(host),
+                phone_forgot_detail(host),
+                forgot_all_detail(host).to_owned(),
+                NOT_LISTED.to_owned(),
+                forget_follows(LinkOver::Bluetooth, host).remove(0),
+            ];
+            // Each kind a held link fails as, which every cause it words comes through.
+            for kind in EVERY_LINK_FAULT {
+                let fault = LinkFault { kind, detail: "x".to_owned() };
+                lines.push(link_fault(&fault, host));
+            }
+            for cause in [
+                DisconnectCause::AwaitingPairing,
+                DisconnectCause::AwaitingReady,
+                DisconnectCause::UsbTookBridge,
+            ] {
+                lines.push(disconnect_cause(cause, POISON, host));
+            }
+            for reason in [reasons::DEVICE_FORGOT, reasons::HOST_FORGOT] {
+                lines.push(unnamed(reason, host));
+            }
+            for line in lines {
+                assert!(!line.contains("ettings"), "{line}");
+                assert_eq!(jargon_in(&line), None, "{line}");
+                assert_eq!(reasons::desktop_words_in(&line), None, "{line}");
+            }
+            assert_eq!(unnamed(reasons::DEVICE_FORGOT, host), forgot_detail(host));
+            let down = |kind| link_fault(&LinkFault { kind, detail: POISON.to_owned() }, host);
+            let lost = "pairing lost; disconnect, then connect to pair again";
+            assert_eq!(down(LinkFaultKind::StaleBond), lost);
+            assert_eq!(down(LinkFaultKind::NotBonded), lost);
+            assert_eq!(down(LinkFaultKind::MaybeNotBonded), "the device is not answering");
+        }
+    }
+
+    #[test]
+    fn wording_exempts_iphones_from_settings_when_pairings_are_forgotten_over_simulator_on_ios() {
+        let exempt = "all but an iPhone or iPad must first forget the device in Bluetooth settings";
+        let follows = forget_follows(LinkOver::Simulated, Host::IPHONE);
+        assert!(follows[0].contains(exempt), "{follows:?}");
+        let notice = forgotten_all(Host::IPHONE);
+        assert!(notice.contains(exempt), "{notice}");
+        assert_eq!(jargon_in(notice), None);
+        assert_eq!(forgotten_all(Host::ANDROID_PHONE), FORGOTTEN_ALL);
+    }
+
+    #[test]
+    fn wording_says_who_forgets_in_settings_when_forgetting_every_pairing_from_ios() {
+        let lines = forget_follows(LinkOver::Bluetooth, Host::IPHONE);
+        assert_eq!(
+            lines,
+            [
+                "this phone's link will end. to reconnect, tap TRY AGAIN and pick the device \
+                 again.",
+                "every other phone and computer must pair again too. all but an iPhone or iPad \
+                 must first forget the device in Bluetooth settings.",
+            ]
+        );
+        for line in lines {
+            assert_eq!(jargon_in(&line), None, "{line}");
+        }
+    }
+
+    #[test]
     fn wording_names_no_phone_of_its_own_when_host_is_an_ipad() {
         use wartui_app::territory::FetchError;
         use wartui_app::upload::SiteError;
@@ -2262,7 +2416,9 @@ mod tests {
         for over in [LinkOver::Bluetooth, LinkOver::Usb, LinkOver::Simulated] {
             texts.extend(forget_follows(over, Host::IPAD));
         }
-        texts.extend([OPEN_UNTIL_BONDED, FORGOT_ALL_DETAIL, FORGOTTEN_ALL].map(str::to_owned));
+        let ipad_all = forgot_all_detail(Host::IPAD);
+        let forgotten = forgotten_all(Host::IPAD);
+        texts.extend([OPEN_UNTIL_BONDED, ipad_all, forgotten].map(str::to_owned));
         texts.push(settings::WARDRIVE_ESP_OPEN.to_owned());
         texts.extend(LOSSES.map(|loss| feed_loss(loss, Host::IPAD)));
         texts.extend(LOSSES.map(|loss| map::keep_locating(Some(loss), Host::IPAD)));

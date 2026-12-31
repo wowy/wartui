@@ -43,6 +43,12 @@
 //!   [`RadioErrorKind::PairingNotAccepted`], so the driver ends the link rather than raise the
 //!   request again.
 //!
+//! **A phone whose OS pairs in a picker of its own hands that over too**, as a [`PickerDriver`]
+//! ([`Radio::with_picker`]), and the app core shows it in place of a survey
+//! (`wartui_mobile::picker`). It belongs to the radio because its answers are the radio's: a pick
+//! is a request like the others, answered through [`Radio::completed`], and the device picked is
+//! read as a sighting is, so its octets are known when the radio lists it later.
+//!
 //! **Nothing here retries, times out or decides.** The driver in `wartui-bridge` does, so a phone
 //! and a desktop follow one policy. No lock is held across a call into the phone's code.
 
@@ -59,7 +65,11 @@ use wartui_bridge::pipe::{
     self, Connected, Connection, Incoming, RadioError, RadioErrorKind, RadioTraits, Recalled,
     Sighting, WriteKind,
 };
-use wartui_proto::ble::{DOWN_UUID, ID_UUID, SERVICE_UUID, UP_UUID, advertised_octets};
+use wartui_mobile::DevicePicker;
+use wartui_proto::ble::{
+    DOWN_UUID, ID_UUID, PAIRING_UUID, SERVICE_UUID, UP_UUID, advertised_octets,
+};
+use wartui_proto::mac;
 
 /// The smallest ATT MTU, which the driver assumes when the OS says nothing.
 const MIN_MTU: u16 = 23;
@@ -108,7 +118,8 @@ pub struct RadioError {
     pub text: String,
 }
 
-/// The phone's code threw from a [`RadioDriver`] method. The request it made fails.
+/// The phone's code threw from a [`RadioDriver`] or [`PickerDriver`] method. The request it made
+/// fails.
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum DriverError {
     #[error("the radio driver failed: {detail}")]
@@ -131,10 +142,13 @@ impl From<uniffi::UnexpectedUniFFICallbackError> for DriverError {
 /// Report a link's drop before answering a later `connect` to the same peer.
 #[uniffi::export(with_foreign)]
 pub trait RadioDriver: Send + Sync {
-    /// Whether the OS pairs on the first connection behind a dialog of its own (iOS and Android
-    /// both do).
+    /// Whether the OS pairs on the first connection behind a dialog of its own. Android does. A
+    /// phone with a [`PickerDriver`] answers false, since no connect pairs there: with true, a slow
+    /// subscription would tell the operator to accept a pairing request that never shows.
     fn pairs_on_connect(&self) -> Result<bool, DriverError>;
-    /// Whether the OS knows the peer `key` without a scan. Answers [`Completion::Recalled`].
+    /// Whether the OS knows the peer `key` without a scan. Answers [`Completion::Recalled`]. A
+    /// phone with a [`PickerDriver`] answers [`Completion::Failed`] with
+    /// [`RadioErrorKind::NoBond`] for a `key` that is not set up.
     fn recall(&self, request: u64, key: String) -> Result<(), DriverError>;
     /// The peers the OS lists now (connected or bonded). Answers [`Completion::Known`].
     fn known(&self, request: u64) -> Result<(), DriverError>;
@@ -175,7 +189,28 @@ pub trait RadioDriver: Send + Sync {
     fn close(&self, peer: String, unsubscribe: bool) -> Result<(), DriverError>;
 }
 
-/// The answer to one [`RadioDriver`] request.
+/// The OS's own device picker, on a phone that sets devices up and pairs them there. It returns at
+/// once, and is called on any thread, as a [`RadioDriver`] is.
+///
+/// On such a phone (`wartui_bridge::pipe`'s `//!`):
+///
+/// - [`RadioDriver::pairs_on_connect`] answers false.
+/// - [`RadioDriver::recall`] and [`RadioDriver::connect`] answer [`RadioErrorKind::NoBond`] for a
+///   device not set up, the connect whatever `may_pair` is.
+/// - [`RadioDriver::known`] lists the devices set up with their ids, which the phone keeps itself.
+#[uniffi::export(with_foreign)]
+pub trait PickerDriver: Send + Sync {
+    /// Show the picker. Answers [`Completion::Picked`], once, however long the operator takes, or
+    /// [`Completion::Failed`] when it could not be shown. A picker canceled, one that found
+    /// nothing and a removal the operator declined each answer with no device.
+    ///
+    /// `again` is the key, such as `96:C4`, of a device whose pairing is gone. Remove the phone's
+    /// entry for it first, if there is one, wait for the app to be active again, then show the
+    /// picker, which leaves out a device that still has an entry.
+    fn pick(&self, request: u64, again: Option<String>) -> Result<(), DriverError>;
+}
+
+/// The answer to one [`RadioDriver`] or [`PickerDriver`] request.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum Completion {
     /// Done: `start_scan`, `discover`, `subscribe` and `write`.
@@ -186,6 +221,8 @@ pub enum Completion {
     Known { bridges: Vec<Heard> },
     /// `connect` holds a link. `made`: this call made it, rather than finding one the OS held.
     Connected { made: bool },
+    /// The device `pick` set up, with its id, or none when the picker closed with nothing picked.
+    Picked { device: Option<Heard> },
     /// The request failed.
     Failed { error: RadioError },
 }
@@ -197,6 +234,7 @@ impl Completion {
             Self::Recalled { .. } => "Recalled",
             Self::Known { .. } => "Known",
             Self::Connected { .. } => "Connected",
+            Self::Picked { .. } => "Picked",
             Self::Failed { .. } => "Failed",
         }
     }
@@ -236,6 +274,14 @@ pub fn link_uuids() -> LinkUuids {
     LinkUuids { service: uuid(SERVICE_UUID), up: uuid(UP_UUID), down: uuid(DOWN_UUID), id: ID_UUID }
 }
 
+/// The 16-bit service UUID a device lists in its advertisement while its pairing window is open,
+/// for a picker that offers only the devices that pair now.
+#[uniffi::export]
+#[must_use]
+pub fn pairing_uuid() -> u16 {
+    PAIRING_UUID
+}
+
 /// `value` in the canonical 8-4-4-4-12 form, lowercase.
 fn uuid(value: u128) -> String {
     let hex = format!("{value:032x}");
@@ -251,6 +297,8 @@ pub struct Radio {
 
 struct Inner {
     driver: Arc<dyn RadioDriver>,
+    /// The phone's device picker, where it has one.
+    picker: Option<Arc<dyn PickerDriver>>,
     /// The last request id given; the first is 1.
     requests: AtomicU64,
     state: Mutex<State>,
@@ -295,6 +343,7 @@ enum Asked {
     Discover,
     Subscribe,
     Write,
+    Pick,
 }
 
 impl fmt::Display for Asked {
@@ -307,6 +356,7 @@ impl fmt::Display for Asked {
             Self::Discover => "discover",
             Self::Subscribe => "subscribe",
             Self::Write => "write",
+            Self::Pick => "pick",
         })
     }
 }
@@ -316,8 +366,14 @@ impl Radio {
     /// A radio over `driver`, the phone's Bluetooth stack.
     #[uniffi::constructor]
     pub fn new(driver: Arc<dyn RadioDriver>) -> Arc<Self> {
-        let inner = Inner { driver, requests: AtomicU64::new(0), state: Mutex::default() };
-        Arc::new(Self { inner: Arc::new(inner) })
+        Self::over(driver, None)
+    }
+
+    /// A radio over `driver`, on a phone whose OS finds and pairs a new device in `picker`. The app
+    /// started with it shows the picker in place of a survey.
+    #[uniffi::constructor]
+    pub fn with_picker(driver: Arc<dyn RadioDriver>, picker: Arc<dyn PickerDriver>) -> Arc<Self> {
+        Self::over(driver, Some(picker))
     }
 
     /// A device heard by the scan.
@@ -355,6 +411,22 @@ impl Radio {
         if let Some(mut subscription) = subscription {
             subscription.incoming.dropped(error);
         }
+    }
+}
+
+impl Radio {
+    fn over(driver: Arc<dyn RadioDriver>, picker: Option<Arc<dyn PickerDriver>>) -> Arc<Self> {
+        let requests = AtomicU64::new(0);
+        let inner = Inner { driver, picker, requests, state: Mutex::default() };
+        Arc::new(Self { inner: Arc::new(inner) })
+    }
+
+    /// The phone's device picker, for the app core. `None` on a radio made with [`Self::new`]. Not
+    /// exported.
+    #[must_use]
+    pub fn picker(&self) -> Option<Arc<dyn DevicePicker>> {
+        let driver = Arc::clone(self.inner.picker.as_ref()?);
+        Some(Arc::new(PhonePicker { radio: Arc::clone(&self.inner), driver }))
     }
 }
 
@@ -559,6 +631,40 @@ impl pipe::Radio for Radio {
     }
 }
 
+/// The phone's device picker, whose requests are answered through its [`Radio`].
+struct PhonePicker {
+    radio: Arc<Inner>,
+    driver: Arc<dyn PickerDriver>,
+}
+
+impl fmt::Debug for PhonePicker {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PhonePicker").finish_non_exhaustive()
+    }
+}
+
+impl DevicePicker for PhonePicker {
+    fn pick(&self, again: Option<[u8; 2]>) -> BoxFuture<'_, Result<Option<Sighting>, RadioError>> {
+        async move {
+            let asked = Asked::Pick;
+            let again = again.map(|octets| mac::octets(&octets).to_string());
+            match self.radio.ask(asked, |_, id| self.driver.pick(id, again)).await? {
+                Completion::Picked { device: None } => Ok(None),
+                Completion::Picked { device: Some(device) } => {
+                    let sighting = self.radio.sighting(&mut self.radio.lock(), device);
+                    let nameless = || {
+                        let text = format!("{asked}: a device with no id");
+                        RadioError::new(RadioErrorKind::Other, text)
+                    };
+                    sighting.map(Some).ok_or_else(nameless)
+                }
+                other => Err(wrong(asked, &other)),
+            }
+        }
+        .boxed()
+    }
+}
+
 /// A stream of what `receiver` is sent, ending once every sender has gone.
 fn receive<T: Send + 'static>(receiver: mpsc::UnboundedReceiver<T>) -> BoxStream<'static, T> {
     stream::unfold(receiver, |mut receiver| async move {
@@ -661,7 +767,7 @@ impl Connection for PeerLink {
 
 #[cfg(test)]
 mod tests {
-    use super::link_uuids;
+    use super::{link_uuids, pairing_uuid};
 
     #[test]
     fn link_uuids_spell_the_service_when_formatted() {
@@ -670,5 +776,11 @@ mod tests {
         assert_eq!(uuids.up, "f2410002-d870-4eb6-a5a0-ed645732a877");
         assert_eq!(uuids.down, "f2410003-d870-4eb6-a5a0-ed645732a877");
         assert_eq!(uuids.id, 0x5754);
+    }
+
+    #[test]
+    fn pairing_uuid_is_the_one_the_device_lists_when_asked() {
+        assert_eq!(pairing_uuid(), 0x5750);
+        assert_ne!(pairing_uuid(), link_uuids().id);
     }
 }

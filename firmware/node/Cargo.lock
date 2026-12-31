@@ -1693,7 +1693,7 @@ dependencies = [
 
 [[package]]
 name = "wartui-node-fw"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "esp-alloc",
  "esp-bootloader-esp-idf",

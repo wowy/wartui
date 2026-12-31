@@ -50,6 +50,9 @@ impl Host {
     pub(crate) const ANDROID_PHONE: Self =
         Self { form: HostForm::Phone, platform: HostPlatform::Android };
 
+    /// An iPhone, whose lines for a pairing that is gone name no Bluetooth settings.
+    pub(crate) const IPHONE: Self = Self { form: HostForm::Phone, platform: HostPlatform::Ios };
+
     /// An iPad.
     pub(crate) const IPAD: Self = Self { form: HostForm::Tablet, platform: HostPlatform::Ios };
 }

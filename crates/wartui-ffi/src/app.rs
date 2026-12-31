@@ -1,12 +1,14 @@
 //! The app core, `wartui_mobile::App`, as the phone calls it: one object that holds the link, runs
 //! the flow from no bridge to a capture's summary, and publishes a numbered [`AppModel`].
 //!
-//! **An app built on [`App`] calls only these.** It makes a [`Radio`] over its `RadioDriver`,
-//! offers the device on its USB port through [`UsbPorts`], opens [`Settings`] over its stores,
-//! feeds [`LocationFeed`] and [`HealthFeed`], sets [`log_to`](crate::log_to), and reads
-//! [`link_uuids`](crate::link_uuids) and [`max_fix_accuracy_m`](crate::max_fix_accuracy_m). [`App`]
-//! runs the rest: the link, the captures, their shares and uploads, and the updates. The binding
-//! carries nothing else but the `testing` feature's seams below.
+//! **An app built on [`App`] calls only these.** It makes a [`Radio`] over its `RadioDriver`, and
+//! over its `PickerDriver` where the OS finds and pairs a device in a picker of its own, offers the
+//! device on its USB port through [`UsbPorts`], opens [`Settings`] over its stores, feeds
+//! [`LocationFeed`] and [`HealthFeed`], sets [`log_to`](crate::log_to), and reads
+//! [`link_uuids`](crate::link_uuids), [`pairing_uuid`](crate::pairing_uuid) and
+//! [`max_fix_accuracy_m`](crate::max_fix_accuracy_m). [`App`] runs the rest: the link, the
+//! captures, their shares and uploads, and the updates. The binding carries nothing else but the
+//! `testing` feature's seams below.
 //!
 //! **Threads.** The app core spawns its tasks when it starts, so [`App::start`] enters the
 //! library's runtime first, as `WireSim::start` does; a Rust test's seam, `start_with_simulator`,
@@ -427,6 +429,7 @@ fn deps(
         read
     });
     Ok(Deps {
+        picker: radio.as_ref().and_then(|radio| radio.picker()),
         radio: radio.map(|radio| radio as Arc<dyn pipe::Radio>),
         ports: usb.map(|usb| usb as Arc<dyn pipe::Ports>),
         settings: settings.app(),
@@ -676,12 +679,13 @@ pub struct UpdateOutcome {
 /// Finding and connecting a device.
 #[uniffi::remote(Record)]
 pub struct ConnectModel {
-    /// A survey is running.
+    /// A survey is running, or the platform's device picker is on screen.
     pub searching: bool,
-    /// A survey has finished since the app started.
+    /// A survey or a pick has finished since the app started.
     pub searched: bool,
     /// The devices the last survey found, by key: heard, or listed by the phone. Beside a location
-    /// `problem` they are only listed, and may not be near.
+    /// `problem` they are only listed, and may not be near. After a pick, the devices the phone has
+    /// paired, which may not be near either.
     pub nearby: Vec<NearbyBridge>,
     /// The connect's steps, newest last: `connecting to 96:C4`.
     pub progress: Vec<TextLine>,
@@ -690,6 +694,10 @@ pub struct ConnectModel {
     pub problem: Option<Problem>,
     /// Seconds until a scan start would not be held, while one would be: the buttons lock.
     pub retry_in_s: Option<u32>,
+    /// What to do about a device the platform's picker does not list, to show beside FIND DEVICES
+    /// at all times. `None` where the app surveys.
+    #[uniffi(default = None)]
+    pub find_hint: Option<TextLine>,
 }
 
 /// A device a survey found.
@@ -782,7 +790,7 @@ pub struct BridgeCard {
     pub forget_lock: Option<TextLine>,
     /// FORGET ALL PAIRINGS' confirm: the question, then what follows over the link held. Over
     /// Bluetooth the device ends this phone's link, and the phone must forget the device to pair
-    /// again.
+    /// again, or on iOS pick it again.
     pub forget_confirm: Vec<TextLine>,
 }
 
@@ -842,10 +850,12 @@ pub struct SkyRow {
 /// What the Device tab asks for.
 #[uniffi::remote(Enum)]
 pub enum DeviceIntent {
-    /// Survey for the devices nearby, filling the picker.
+    /// Survey for the devices nearby, filling the picker, or show the platform's own device picker
+    /// and connect the one picked.
     FindBridges,
     /// Open the Bluetooth link to `bridge`, a `NearbyBridge.key` (`96:C4`), or with `None`, to
-    /// the device remembered, else the only one nearby.
+    /// the device remembered, else the only one nearby. Where the platform has a device picker,
+    /// it picks the device where none is remembered, and picks it again once its pairing is gone.
     Connect { bridge: Option<String> },
     /// Open the USB link to the device on the phone's port, which the phone has offered through
     /// `UsbPorts.attach`. With none there it changes nothing, and a notice says so.

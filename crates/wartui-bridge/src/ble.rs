@@ -1579,10 +1579,24 @@ async fn listed_alone(radio: &dyn Radio, refused: RadioError) -> Result<Survey, 
         Ok(found) if !found.is_empty() => Ok(Survey { found, unheard: Some(refused) }),
         Ok(_) => Err(refused),
         Err(error) => {
-            tracing::warn!(kind = ?error.kind, said = %error.text, "the OS's listing failed");
+            listing_failed(&error);
             Err(refused)
         }
     }
+}
+
+/// `heard`, then each bridge the OS lists that is not among them, sorted by octets, for a picker
+/// the OS filled in place of a [`survey`]. A listing that fails, or does not answer within
+/// [`LIST_WITHIN`], is logged and leaves `heard` alone.
+pub async fn beside_listed(radio: &dyn Radio, heard: Vec<Sighting>) -> Vec<Sighting> {
+    with_listed(radio, heard.clone()).await.unwrap_or_else(|error| {
+        listing_failed(&error);
+        heard
+    })
+}
+
+fn listing_failed(error: &RadioError) {
+    tracing::warn!(kind = ?error.kind, said = %error.text, "the OS's listing failed");
 }
 
 /// `heard`, then each bridge the OS lists that is not among them, sorted by octets.

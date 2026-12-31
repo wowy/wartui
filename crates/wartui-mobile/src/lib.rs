@@ -45,6 +45,7 @@ pub mod intent;
 mod link;
 pub mod map;
 pub mod model;
+pub mod picker;
 pub mod scan;
 mod scan_budget;
 pub mod settings;
@@ -76,6 +77,7 @@ pub use map::{
     TerritoryPrefs, TerritoryState, TrailDelta, TrailState,
 };
 pub use model::{AppModel, LinkModel, LinkOver, Notice, Numbered, TextLine, Tone, Wants};
+pub use picker::DevicePicker;
 pub use scan::{
     BluetoothTotals, CellTotals, FixWaitModel, LocationRemedy, NodeMark, ScanIntent, ScanModel,
     SourceTotal, StartLock, SummaryModel,

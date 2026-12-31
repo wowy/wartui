@@ -18,22 +18,23 @@ use wartui_app::settings::testing::PhoneStore;
 use wartui_app::settings::{Bridge, Config, Link, Settings};
 use wartui_app::view::PairingShown;
 use wartui_bridge::LinkHandle;
-use wartui_bridge::pipe::{RadioError, RadioErrorKind};
+use wartui_bridge::pipe::{Radio, RadioError, RadioErrorKind};
 use wartui_bridge::remember::BridgeMemory;
 use wartui_core::feed::FixFeed;
 use wartui_core::position::DEFAULT_MAX_AGE;
 use wartui_core::space::{RESERVE, WARN};
 use wartui_core::store::{EndedBy, ended_by, open_readonly};
 use wartui_mobile::{
-    App, AppModel, Deps, DeviceIntent, Intent, LinkOver, Problem, Rejected, Remedy, ScanIntent,
-    SettingsIntent, Stage, StartLock, TextLine, Tone, wording,
+    App, AppModel, Deps, DeviceIntent, DevicePicker, Host, HostForm, HostPlatform, Intent,
+    LinkOver, Problem, Rejected, Remedy, ScanIntent, SettingsIntent, Stage, StartLock, TextLine,
+    Tone, wording,
 };
 
 use crate::common::forgetting::Forgetting;
 use crate::common::usb::SERIAL;
 use crate::common::{
-    PHONE, Quiet, Recalling, Unlocated, WAIT, captures, deps, deps_kept, fleet, on, relayed,
-    reported, unstopped, until, until_saved,
+    PHONE, Picking, Quiet, Recalling, Unlocated, WAIT, captures, deps, deps_kept, fleet, on,
+    relayed, reported, unstopped, until, until_saved,
 };
 
 fn simulate(nodes: u8) -> Intent {
@@ -766,6 +767,367 @@ async fn app_does_not_say_device_refused_when_bonded_link_drops_before_subscript
     let problem = connect_problem(dir.path(), dropped).await;
     assert_ne!(problem.line.text, wording::refused(PHONE));
     assert_ne!(problem.line.text, wording::may_have_refused(PHONE));
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_clears_problem_when_device_announces_itself() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let radio = Forgetting::new(2);
+    radio.fail_subscriptions(RadioError::new(RadioErrorKind::Disconnected, POISON));
+    let app = App::start(Deps { radio: Some(radio.clone()), ..deps(dir.path(), None) });
+    app.send(Intent::Device(DeviceIntent::Connect { bridge: None })).expect("the app takes it");
+    until(&app, |model| model.device.connect.problem.is_some()).await;
+
+    // The transport retries, and gets through.
+    radio.restore_subscriptions();
+    let model = until(&app, |model| model.stage == Stage::Idle).await.value;
+    assert_eq!(model.device.connect.problem, None);
+    assert!(model.device.connect.progress.is_empty());
+    app.shutdown().await;
+}
+
+/// An iPhone, whose OS pairs a device in a picker of its own.
+const IPHONE: Host = Host { form: HostForm::Phone, platform: HostPlatform::Ios };
+
+/// An iPhone's app over `radio`, whose OS finds devices in `picker`.
+fn with_picker(dir: &Path, radio: Arc<dyn Radio>, picker: &Arc<Picking>) -> App {
+    let picker = Some(picker.clone() as Arc<dyn DevicePicker>);
+    App::start(Deps { radio: Some(radio), picker, host: IPHONE, ..deps(dir, None) })
+}
+
+fn connect(bridge: Option<&str>) -> Intent {
+    Intent::Device(DeviceIntent::Connect { bridge: bridge.map(str::to_owned) })
+}
+
+/// The keys of the devices `model` lists.
+fn listed(model: &AppModel) -> Vec<&str> {
+    model.device.connect.nearby.iter().map(|device| device.key.as_str()).collect()
+}
+
+/// An app linked over Bluetooth through `radio`, idle, once the operator picked its device.
+async fn picked(dir: &Path, radio: &Arc<Forgetting>, picker: &Arc<Picking>) -> App {
+    let app = with_picker(dir, radio.clone(), picker);
+    picker.close(Ok(Some(radio.picked())));
+    app.send(connect(None)).expect("the app takes it");
+    until(&app, |model| model.stage == Stage::Idle && model.link.up).await;
+    app
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_connects_picked_device_when_find_devices_runs_with_a_picker() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (radio, picker) = (Forgetting::iphone(2), Arc::new(Picking::default()));
+    let app = with_picker(dir.path(), radio.clone(), &picker);
+    let hint = app.model().value.device.connect.find_hint.expect("a hint");
+    assert_eq!(hint, TextLine::new("if your device isn't listed, power-cycle it", Tone::Hint));
+
+    app.send(Intent::Device(DeviceIntent::FindBridges)).expect("the app takes it");
+    until(&app, |model| model.device.connect.searching).await;
+    // No time limit: the operator is in it. And it takes no scan start.
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    assert!(app.model().value.device.connect.searching);
+    assert_eq!((picker.asked(), radio.scans()), (vec![None], 0));
+
+    picker.close(Ok(Some(radio.picked())));
+    let model = until(&app, |model| model.stage == Stage::Idle).await.value;
+    assert_eq!(model.link.kind, Some(LinkOver::Bluetooth));
+    assert_eq!(listed(&model), [radio.key()]);
+    assert!(!model.device.connect.searching && model.device.connect.searched);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_lists_paired_devices_when_picker_closes_with_nothing_picked_or_fails() {
+    // The picker hides the devices already set up, so the list is how the operator reaches them.
+    let failed = RadioError::new(RadioErrorKind::Other, POISON);
+    for ask in [DeviceIntent::FindBridges, DeviceIntent::Connect { bridge: None }] {
+        for (outcome, line) in
+            [(Ok(None), None), (Err(failed.clone()), Some(wording::SEARCH_FAILED))]
+        {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let radio = Arc::new(Unlocated {
+                kind: RadioErrorKind::Other,
+                listed: vec![[0x02, 0xBB], [0x02, 0xAA]],
+                connects: AtomicUsize::new(0),
+            });
+            let picker = Arc::new(Picking::default());
+            let app = with_picker(dir.path(), radio.clone(), &picker);
+            picker.close(outcome);
+            app.send(Intent::Device(ask.clone())).expect("the app takes it");
+            let model = until(&app, |model| model.device.connect.searched).await.value;
+
+            assert_eq!(listed(&model), ["02:AA", "02:BB"], "{ask:?}");
+            let problem = model.device.connect.problem;
+            assert_eq!(problem.map(|problem| problem.line.text).as_deref(), line, "{ask:?}");
+            assert_eq!(model.stage, Stage::NoBridge, "{ask:?}");
+            assert_eq!(radio.connects.load(Ordering::Relaxed), 0, "{ask:?}");
+            app.shutdown().await;
+        }
+    }
+}
+
+/// Asserts TRY AGAIN on the problem `app` shows picks `radio`'s device again.
+async fn assert_picks_again(app: &App, radio: &Forgetting, picker: &Picking) {
+    let problem = app.model().value.device.connect.problem.expect("a problem");
+    assert_eq!((problem.remedy, problem.bridge), (Remedy::Retry, Some(radio.key())));
+    assert_eq!(problem.over, Some(LinkOver::Bluetooth));
+    assert_connect_picks(app, Some(&radio.key()), radio, picker).await;
+}
+
+/// Asserts a Connect naming `bridge` picks `radio`'s device again.
+async fn assert_connect_picks(
+    app: &App,
+    bridge: Option<&str>,
+    radio: &Forgetting,
+    picker: &Picking,
+) {
+    let before = picker.asked().len();
+    app.send(connect(bridge)).expect("the app takes it");
+    let model = until(app, |model| model.device.connect.searching).await.value;
+    assert_eq!((model.stage, model.device.connect.problem), (Stage::NoBridge, None));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let again = [0, 3].map(|at| u8::from_str_radix(&radio.key()[at..at + 2], 16).expect("hex"));
+    assert_eq!(picker.asked()[before..], [Some(again)]);
+}
+
+/// The problem `app` shows once its line reads `line`.
+async fn until_problem(app: &App, line: &str) -> Problem {
+    let told = |model: &AppModel| {
+        model.device.connect.problem.as_ref().is_some_and(|problem| problem.line.text == line)
+    };
+    until(app, told).await.value.device.connect.problem.expect("a problem")
+}
+
+/// An app whose connect to `radio`'s device, set up on this phone, met a pairing the device
+/// dropped, with the wait still retrying.
+async fn dropped_by_device(dir: &Path, radio: &Arc<Forgetting>, picker: &Arc<Picking>) -> App {
+    radio.picked();
+    radio.peer_forgot();
+    let app = with_picker(dir, radio.clone(), picker);
+    app.send(connect(Some(&radio.key()))).expect("the app takes it");
+    until_problem(&app, &wording::forgot(IPHONE)).await;
+    assert_eq!(app.model().value.stage, Stage::Connecting);
+    app
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_picks_device_again_when_power_cycle_ends_a_try_after_the_device_dropped_pairing() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (radio, picker) = (Forgetting::iphone(2), Arc::new(Picking::default()));
+    let app = dropped_by_device(dir.path(), &radio, &picker).await;
+
+    // The operator does as told. The reboot ends a try as a device not answering, which replaces
+    // the problem.
+    radio.power(false);
+    let problem = until_problem(&app, wording::UNREACHED).await;
+    assert_eq!(problem.bridge, Some(radio.key()));
+    radio.power(true);
+    assert_picks_again(&app, &radio, &picker).await;
+
+    picker.close(Ok(Some(radio.picked())));
+    let model = until(&app, |model| model.stage == Stage::Idle && model.link.up).await.value;
+    assert_eq!(model.device.connect.problem, None);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_picks_device_again_when_its_pick_closed_with_nothing_picked() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (radio, picker) = (Forgetting::iphone(2), Arc::new(Picking::default()));
+    let app = dropped_by_device(dir.path(), &radio, &picker).await;
+    // With none remembered, a Connect that names none means it too.
+    let key = radio.key();
+    for bridge in [Some(key.as_str()), None, Some(key.as_str())] {
+        assert_connect_picks(&app, bridge, &radio, &picker).await;
+        picker.close(Ok(None));
+        let model = until(&app, |model| !model.device.connect.searching).await.value;
+        assert_eq!(model.device.connect.problem, None);
+    }
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_names_device_and_picks_it_again_when_its_pick_failed() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (radio, picker) = (Forgetting::iphone(2), Arc::new(Picking::default()));
+    let app = dropped_by_device(dir.path(), &radio, &picker).await;
+    for _ in 0..2 {
+        assert_connect_picks(&app, Some(&radio.key()), &radio, &picker).await;
+        picker.close(Err(RadioError::new(RadioErrorKind::Other, POISON)));
+        until_problem(&app, wording::SEARCH_FAILED).await;
+        assert_picks_again(&app, &radio, &picker).await;
+        picker.close(Ok(None));
+        until(&app, |model| !model.device.connect.searching).await;
+    }
+    app.shutdown().await;
+}
+
+/// An iPhone's app over `radio` that remembers a device at `mac`.
+fn remembering(dir: &Path, radio: &Arc<Forgetting>, picker: &Arc<Picking>, mac: [u8; 6]) -> App {
+    let memory = BridgeMemory::holding(Some(mac)).on_bluetooth(Some(BLUETOOTH_ADDRESS.to_owned()));
+    let settings = Settings::new(None, Config::default(), memory);
+    App::start(Deps {
+        radio: Some(radio.clone()),
+        picker: Some(picker.clone()),
+        settings,
+        host: IPHONE,
+        ..deps(dir, None)
+    })
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_picks_device_again_when_launch_finds_it_forgotten_in_settings() {
+    // iOS then tells the app of no such device: no scan hears it, and its recall says so.
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (radio, picker) = (Forgetting::iphone(2), Arc::new(Picking::default()));
+    let app = remembering(dir.path(), &radio, &picker, radio.mac());
+
+    until_problem(&app, &wording::phone_forgot(IPHONE)).await;
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(app.model().value.stage, Stage::NoBridge);
+    assert_eq!(picker.asked(), [], "the launch opened the picker");
+    assert_eq!((radio.scans(), radio.connects()), (0, vec![]));
+    assert_picks_again(&app, &radio, &picker).await;
+    // It is the device remembered, so a Connect that names none means it too.
+    picker.close(Ok(None));
+    until(&app, |model| !model.device.connect.searching).await;
+    assert_connect_picks(&app, None, &radio, &picker).await;
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_picks_device_again_when_connect_follows_forget_all_pairings() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (radio, picker) = (Forgetting::iphone(2), Arc::new(Picking::default()));
+    let app = picked(dir.path(), &radio, &picker).await;
+
+    app.send(Intent::Device(DeviceIntent::ForgetPairings)).expect("the app takes it");
+    // Past a status poll, so a status newer than the send has arrived.
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    radio.drop_link();
+    let model = until(&app, |model| model.stage == Stage::NoBridge).await.value;
+    let problem = model.device.connect.problem.expect("a problem");
+    assert_eq!(problem.line.text, wording::forgot(IPHONE));
+    assert_eq!(problem.detail[0].text, wording::forgot_all_detail(IPHONE));
+    assert_picks_again(&app, &radio, &picker).await;
+    app.shutdown().await;
+}
+
+/// Drop `app`'s held link with the pairing gone from the device, as another computer's clear
+/// leaves it, and wait for the link line to say so. The stage stays.
+async fn lose_pairing(app: &App, radio: &Forgetting) {
+    let stage = app.model().value.stage;
+    radio.peer_forgot();
+    radio.drop_link();
+    // The device is near, and refuses the phone's pairing at each reconnect.
+    until(app, |model| !model.link.up).await;
+    radio.restore_link();
+    let lost = |model: &AppModel| model.link.line.text.ends_with(wording::PAIRING_LOST);
+    until(app, lost).await;
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    let model = app.model().value;
+    assert_eq!((model.stage, model.device.connect.problem), (stage, None));
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_shows_pairing_gone_and_picks_when_disconnected_after_held_link_lost_it() {
+    for capturing in [false, true] {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let (radio, picker) = (Forgetting::iphone(2), Arc::new(Picking::default()));
+        let app = picked(dir.path(), &radio, &picker).await;
+        if capturing {
+            until(&app, |model| model.scan.nodes_ok == 2).await;
+            app.send(start(false, 0)).expect("the app takes it");
+            until(&app, |model| model.stage == Stage::WaitingForFix).await;
+            app.send(Intent::Scan(ScanIntent::StartWithoutFix)).expect("the app takes it");
+            until(&app, |model| model.stage == Stage::Scanning).await;
+        }
+        lose_pairing(&app, &radio).await;
+
+        // A capture is saved first, and the problem shows once its stop ends.
+        app.send(Intent::Device(DeviceIntent::Disconnect)).expect("the app takes it");
+        let model = until(&app, |model| model.stage == Stage::NoBridge).await.value;
+        let problem = model.device.connect.problem.expect("a problem");
+        assert_eq!(problem.line.text, wording::forgot(IPHONE), "capturing {capturing}");
+        assert_eq!(problem.detail[0].text, wording::stale_detail(IPHONE));
+        assert_picks_again(&app, &radio, &picker).await;
+        app.shutdown().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_names_no_problem_when_held_link_came_back_before_disconnect() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (radio, picker) = (Forgetting::iphone(2), Arc::new(Picking::default()));
+    let app = picked(dir.path(), &radio, &picker).await;
+    lose_pairing(&app, &radio).await;
+    // Two drops at range can read as a pairing gone, and the next reconnect shows it is not.
+    radio.picked();
+    until(&app, |model| model.link.up).await;
+
+    app.send(Intent::Device(DeviceIntent::Disconnect)).expect("the app takes it");
+    let model = until(&app, |model| model.stage == Stage::NoBridge).await.value;
+    assert_eq!(model.device.connect.problem, None);
+    let asked = picker.asked().len();
+    app.send(connect(Some(&radio.key()))).expect("the app takes it");
+    until(&app, |model| model.stage == Stage::Idle).await;
+    assert_eq!(picker.asked().len(), asked, "an ordinary Connect");
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_opens_link_when_connect_means_another_device_while_one_is_unpaired() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (radio, picker) = (Forgetting::iphone(2), Arc::new(Picking::default()));
+    radio.picked();
+    radio.peer_forgot();
+    // Another device is the one remembered, so a Connect that names none means that one.
+    let app = remembering(dir.path(), &radio, &picker, [0x02, 0, 0x5E, 0x10, 0x02, 0xBB]);
+    app.send(connect(Some(&radio.key()))).expect("the app takes it");
+    until_problem(&app, &wording::forgot(IPHONE)).await;
+    for bridge in [Some("02:BB"), None] {
+        app.send(connect(bridge)).expect("the app takes it");
+        let model = until(&app, |model| {
+            let steps = &model.device.connect.progress;
+            steps.last().is_some_and(|step| step.text == wording::connecting_to(Some("02:BB")))
+        });
+        assert_eq!(model.await.value.stage, Stage::Connecting, "{bridge:?}");
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        assert_eq!(picker.asked(), [], "{bridge:?}");
+    }
+    // The unpaired one is held through it.
+    assert_connect_picks(&app, Some(&radio.key()), &radio, &picker).await;
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_opens_link_when_connect_failed_with_the_pairing_kept() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (radio, picker) = (Forgetting::iphone(2), Arc::new(Picking::default()));
+    radio.picked();
+    radio.fail_subscriptions(RadioError::new(RadioErrorKind::Disconnected, POISON));
+    let app = with_picker(dir.path(), radio.clone(), &picker);
+    for _ in 0..2 {
+        app.send(connect(Some(&radio.key()))).expect("the app takes it");
+        until(&app, |model| model.device.connect.problem.is_some()).await;
+    }
+    assert_eq!(picker.asked(), []);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_surveys_when_platform_has_no_picker() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let radio = Forgetting::new(2);
+    let app = App::start(Deps { radio: Some(radio.clone()), ..deps(dir.path(), None) });
+    app.send(Intent::Device(DeviceIntent::FindBridges)).expect("the app takes it");
+    let model = until(&app, |model| model.device.connect.searched).await.value;
+    assert_eq!(radio.scans(), 1);
+    assert_eq!(listed(&model), [radio.key()]);
+    // FIND DEVICES connects none.
+    assert_eq!(model.stage, Stage::NoBridge);
+    assert_eq!(model.device.connect.find_hint, None);
+    app.shutdown().await;
 }
 
 /// The Bluetooth address a phone holds for a device it has reached over Bluetooth.

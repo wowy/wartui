@@ -10,14 +10,14 @@ pub mod territory;
 pub mod usb;
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::StreamExt as _;
 use futures_util::future::BoxFuture;
 use futures_util::stream::BoxStream;
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 use tokio::time::timeout;
 use wartui_app::disk::testing::FakeDisk;
 use wartui_app::session::HostBuild;
@@ -39,8 +39,8 @@ use wartui_core::space::WARN;
 use wartui_core::store::{CaptureInfo, Checkpoint, Store, StoreConfig, open_readonly};
 use wartui_core::trail::{self, TrailBuilder, TrailPoint, TrailRules, TrailSegment};
 use wartui_mobile::{
-    App, AppModel, Deps, Dirs, Host, HostForm, HostPlatform, Intent, Numbered, SettingsIntent,
-    SpaceOf, TrailDelta, wording,
+    App, AppModel, Deps, DevicePicker, Dirs, Host, HostForm, HostPlatform, Intent, Numbered,
+    SettingsIntent, SpaceOf, TrailDelta, wording,
 };
 use wartui_proto::bus::{RecordKind, Security, Slot};
 use wartui_proto::link::HostToBridge;
@@ -71,6 +71,7 @@ pub const PHONE: Host = Host { form: HostForm::Phone, platform: HostPlatform::An
 pub fn deps(dir: &Path, location: Option<FixFeed>) -> Deps {
     Deps {
         radio: None,
+        picker: None,
         ports: None,
         settings: Settings::default(),
         location,
@@ -230,6 +231,38 @@ impl Radio for Unlocated {
 
     fn abandon<'a>(&'a self, _peer: &'a str) -> BoxFuture<'a, ()> {
         Box::pin(async {})
+    }
+}
+
+/// A phone's device picker the test answers. It notes the device each pick was to offer again, and
+/// stays on screen until the test closes it.
+#[derive(Debug, Default)]
+pub struct Picking {
+    asked: Mutex<Vec<Option<[u8; 2]>>>,
+    closes: Notify,
+    outcome: Mutex<Option<Result<Option<Sighting>, RadioError>>>,
+}
+
+impl Picking {
+    /// The device each pick so far was to offer again, in order.
+    pub fn asked(&self) -> Vec<Option<[u8; 2]>> {
+        self.asked.lock().expect("the asks").clone()
+    }
+
+    /// Close the picker on screen, or the next, with `outcome`.
+    pub fn close(&self, outcome: Result<Option<Sighting>, RadioError>) {
+        *self.outcome.lock().expect("the outcome") = Some(outcome);
+        self.closes.notify_one();
+    }
+}
+
+impl DevicePicker for Picking {
+    fn pick(&self, again: Option<[u8; 2]>) -> BoxFuture<'_, Result<Option<Sighting>, RadioError>> {
+        self.asked.lock().expect("the asks").push(again);
+        Box::pin(async {
+            self.closes.notified().await;
+            self.outcome.lock().expect("the outcome").take().expect("an outcome")
+        })
     }
 }
 

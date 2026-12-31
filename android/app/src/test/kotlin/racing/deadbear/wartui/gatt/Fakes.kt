@@ -159,6 +159,7 @@ class RecordingSink : RadioInterface {
                 is Completion.Recalled -> "Recalled(${outcome.known})"
                 is Completion.Known -> "Known(${outcome.bridges.joinToString { describe(it) }})"
                 is Completion.Connected -> "Connected(made=${outcome.made})"
+                is Completion.Picked -> "Picked(${outcome.device?.let { describe(it) }})"
                 is Completion.Failed -> "Failed(${outcome.error.kind})"
             }
         reports.add("$request $text")

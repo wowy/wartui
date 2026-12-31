@@ -15,8 +15,13 @@
 //! never reach one, and a transport's reason only as `wording::unnamed` words it.
 //! `SeveralAdvertising` alone gives none: the survey that
 //! follows fills the picker. The problem lasts until the next cause replaces it, a `FindBridges`,
-//! `Connect` or `ConnectUsb` clears it, or the device announces itself
-//! ([`ConnectModel::announced`]).
+//! `Connect` or `ConnectUsb` clears it, or the device announces itself.
+//!
+//! **A pairing that is gone is mended where the platform pairs.** Android's operator forgets the
+//! device in Bluetooth settings, which no app may do for them. iOS pairs only in its accessory
+//! picker, and drops its stale entry at the app's request, so there no line names Bluetooth
+//! settings: the remedy is TRY AGAIN, which picks the device again (`crate::app`'s `//!`).
+//! [`Cause::is_unpaired`] says which causes those are.
 //!
 //! **A problem names the link it was on** ([`Problem::over`]), so the phone tries the same one
 //! again, and no USB problem blames a USB host: this phone is the one.
@@ -58,7 +63,9 @@ use wartui_app::view::{
     Fault, FixShown, LinkFault, LinkFaultKind, NodeRow, NodeStatus, PairingShown, ShareShown, View,
 };
 use wartui_bridge::DisconnectCause;
+use wartui_bridge::ble::named_octets;
 use wartui_bridge::pipe::{RadioError, RadioErrorKind};
+use wartui_bridge::spec::BridgeSpec;
 use wartui_core::ota::{Failure, Outcome};
 use wartui_proto::bus::{Slot, Version};
 use wartui_proto::link::{BRIDGE_VERSION, End, Standing};
@@ -187,12 +194,13 @@ pub(crate) struct UpdateShown<'a> {
 /// Finding and connecting a device.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ConnectModel {
-    /// A survey is running.
+    /// A survey is running, or the platform's device picker is on screen.
     pub searching: bool,
-    /// A survey has finished since the app started.
+    /// A survey or a pick has finished since the app started.
     pub searched: bool,
     /// The devices the last survey found, by key: heard, or listed by the phone. Beside a location
-    /// `problem` they are only listed, and may not be near.
+    /// `problem` they are only listed, and may not be near. After a pick, the devices the phone has
+    /// paired, which may not be near either.
     pub nearby: Vec<NearbyBridge>,
     /// The connect's steps, newest last: `connecting to 96:C4`.
     pub progress: Vec<TextLine>,
@@ -201,20 +209,9 @@ pub struct ConnectModel {
     pub problem: Option<Problem>,
     /// Seconds until a scan start would not be held, while one would be: the buttons lock.
     pub retry_in_s: Option<u32>,
-}
-
-impl ConnectModel {
-    /// A `FindBridges`, a `Connect` or a `ConnectUsb`: the last problem and steps go.
-    pub(crate) fn asked(&mut self) {
-        self.problem = None;
-        self.progress.clear();
-    }
-
-    /// The device announced itself: the problem and steps go.
-    pub(crate) fn announced(&mut self) {
-        self.problem = None;
-        self.progress.clear();
-    }
+    /// What to do about a device the platform's picker does not list, to show beside FIND DEVICES
+    /// at all times. `None` where the app surveys.
+    pub find_hint: Option<TextLine>,
 }
 
 /// A device a survey found.
@@ -307,7 +304,7 @@ pub struct BridgeCard {
     pub forget_lock: Option<TextLine>,
     /// FORGET ALL PAIRINGS' confirm: the question, then what follows over the link held. Over
     /// Bluetooth the device ends this phone's link, and the phone must forget the device to pair
-    /// again.
+    /// again, or on iOS pick it again.
     pub forget_confirm: Vec<TextLine>,
 }
 
@@ -367,10 +364,12 @@ pub struct SkyRow {
 /// What the Device tab asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeviceIntent {
-    /// Survey for the devices nearby, filling the picker.
+    /// Survey for the devices nearby, filling the picker, or show the platform's own device picker
+    /// and connect the one picked.
     FindBridges,
     /// Open the Bluetooth link to `bridge`, a [`NearbyBridge::key`] (`96:C4`), or with `None`, to
-    /// the device remembered, else the only one nearby.
+    /// the device remembered, else the only one nearby. Where the platform has a device picker,
+    /// it picks the device where none is remembered, and picks it again once its pairing is gone.
     Connect {
         /// The device's key.
         bridge: Option<String>,
@@ -427,6 +426,32 @@ pub(crate) enum Cause<'a> {
     /// The device dropped this phone's Bluetooth link after this phone had it forget every
     /// pairing.
     ForgotAll,
+}
+
+impl Cause<'_> {
+    /// Whether the pairing with the device is gone, on either side: only a new one reaches it.
+    /// Read only where the platform pairs in a picker of its own. A drop as the phone may have
+    /// been pairing is no sign of it there, since no connect pairs, and picking again would remove
+    /// a pairing that is good.
+    pub(crate) const fn is_unpaired(self) -> bool {
+        match self {
+            Self::ForgotAll => true,
+            Self::NotReady(NotReady::Down { cause, .. } | NotReady::Retried { cause, .. }) => {
+                matches!(
+                    cause,
+                    DisconnectCause::StaleBond
+                        | DisconnectCause::NoBond
+                        | DisconnectCause::NotBonded
+                )
+            }
+            Self::NotReady(_)
+            | Self::Survey(_)
+            | Self::NoneHeard
+            | Self::Silent
+            | Self::Pairing
+            | Self::Through => false,
+        }
+    }
 }
 
 /// The Device tab at `stage`, over `over`, from `view`, the watch's or the capture's latest.
@@ -588,6 +613,12 @@ pub(crate) fn nearby(octets: &[[u8; 2]], remembered: Option<Mac>) -> Vec<NearbyB
 /// The key a device at `mac` is known by: its last two octets.
 pub(crate) fn key_of(mac: Mac) -> String {
     mac::octets(&[mac[4], mac[5]]).to_string()
+}
+
+/// The two octets `key` names, a [`NearbyBridge::key`].
+pub(crate) fn octets_of(key: &str) -> Option<[u8; 2]> {
+    let Ok(spec) = key.parse::<BridgeSpec>();
+    named_octets(&spec)
 }
 
 /// FORGET ALL PAIRINGS sent, as the app follows it to its end (`crate::app`'s `//!`).
@@ -897,11 +928,7 @@ pub(crate) fn problem(
         Cause::Silent => silent(over),
         Cause::Through => not_answering(over),
         Cause::Pairing => accept_pairing(host),
-        Cause::ForgotAll => (
-            fault(wording::FORGOT),
-            vec![hint(wording::FORGOT_ALL_DETAIL)],
-            Remedy::ForgetInSystemSettings,
-        ),
+        Cause::ForgotAll => device_forgot(wording::forgot_all_detail(host), host),
     };
     Some(Problem { line, detail, remedy, bridge, over })
 }
@@ -935,18 +962,18 @@ fn disconnect(
         // A USB takeover comes only once the device has announced itself, never in the wait.
         DisconnectCause::AwaitingReady | DisconnectCause::UsbTookBridge => not_answering(over),
         DisconnectCause::NotBonded => refused(&wording::refused(host), host),
-        // The link dropped as the phone paired, which range also does.
-        DisconnectCause::MaybeNotBonded => refused(&wording::may_have_refused(host), host),
-        DisconnectCause::StaleBond => (
-            fault(wording::FORGOT),
-            vec![hint(wording::forgot_detail(host))],
-            Remedy::ForgetInSystemSettings,
-        ),
+        DisconnectCause::MaybeNotBonded => match host.platform {
+            // The link dropped as the phone paired, which range also does.
+            HostPlatform::Android => refused(&wording::may_have_refused(host), host),
+            // No connect pairs there, so it was range or the device's restart.
+            HostPlatform::Ios => unreached(),
+        },
+        DisconnectCause::StaleBond => device_forgot(&wording::stale_detail(host), host),
         // The operator's TRY AGAIN connects as their Connect does, which may pair, and the device
         // takes the pairing inside its window.
         DisconnectCause::NoBond => (
             fault(wording::phone_forgot(host)),
-            vec![hint(wording::phone_forgot_detail())],
+            vec![hint(wording::phone_forgot_detail(host))],
             Remedy::Retry,
         ),
         // TRY AGAIN raises the request again.
@@ -983,10 +1010,26 @@ fn none_advertising() -> (TextLine, Vec<TextLine>, Remedy) {
     (fault(wording::NONE_ADVERTISING), detail, Remedy::Retry)
 }
 
-/// The device refused this phone, or may have, as `line` says: a pairing window asked for.
+/// The device dropped its pairing with this phone, as `detail` goes on to say. Android's operator
+/// forgets the device in Bluetooth settings, and iOS's picks it again (the module's `//!`).
+fn device_forgot(detail: &str, host: Host) -> (TextLine, Vec<TextLine>, Remedy) {
+    let remedy = match host.platform {
+        HostPlatform::Android => Remedy::ForgetInSystemSettings,
+        HostPlatform::Ios => Remedy::Retry,
+    };
+    (fault(wording::forgot(host)), vec![hint(detail)], remedy)
+}
+
+/// The device refused this phone, or may have, as `line` says: a pairing window asked for. On iOS
+/// TRY AGAIN then picks the device again (the module's `//!`).
 fn refused(line: &str, host: Host) -> (TextLine, Vec<TextLine>, Remedy) {
-    let detail = wording::refused_detail(host).into_iter().map(hint).collect();
-    (fault(line), detail, Remedy::PowerCycleBridge)
+    match host.platform {
+        HostPlatform::Android => {
+            let detail = wording::refused_detail(host).into_iter().map(hint).collect();
+            (fault(line), detail, Remedy::PowerCycleBridge)
+        }
+        HostPlatform::Ios => (fault(line), vec![hint(wording::pick_again_detail())], Remedy::Retry),
+    }
 }
 
 /// The pairing request waits on the operator. Android may post it as a notification, and says so.
@@ -1334,10 +1377,96 @@ mod tests {
         // TRY AGAIN connects to the device named, as the operator's Connect does, which may pair.
         let problem = ended(&down("no bond", DisconnectCause::NoBond));
         assert_eq!(problem.line.text, wording::phone_forgot(Host::ANDROID_PHONE));
-        assert_eq!(texts(&problem.detail), [wording::phone_forgot_detail()]);
+        assert_eq!(texts(&problem.detail), [wording::phone_forgot_detail(Host::ANDROID_PHONE)]);
         assert_eq!(problem.remedy, Remedy::Retry);
         assert_eq!(problem.bridge.as_deref(), Some("96:C4"));
         assert_eq!(problem.over, Some(LinkOver::Bluetooth));
+    }
+
+    #[test]
+    fn device_problem_offers_retry_and_never_settings_when_pairing_is_gone_on_ios() {
+        const CYCLE: &str =
+            "power-cycle the device, then tap TRY AGAIN within 2 minutes to pair again";
+        let poison = "GATT status 257 CCCD D-Bus os error 16";
+        let stale = down(poison, DisconnectCause::StaleBond);
+        let retried =
+            NotReady::Retried { reason: poison.to_owned(), cause: DisconnectCause::StaleBond };
+        let none = down(poison, DisconnectCause::NoBond);
+        let refused = down(poison, DisconnectCause::NotBonded);
+        let cases = |noun: &str| {
+            let dropped = format!("the device no longer has a pairing with this {noun}");
+            let forgot = format!("this {noun} no longer has a pairing with the device");
+            let all = "the device forgot every pairing: tap TRY AGAIN to pair again";
+            [
+                (Cause::NotReady(&stale), dropped.clone(), CYCLE),
+                (Cause::NotReady(&retried), dropped.clone(), CYCLE),
+                (Cause::NotReady(&none), forgot, CYCLE),
+                (Cause::NotReady(&refused), format!("the device refused this {noun}"), CYCLE),
+                (Cause::ForgotAll, dropped, all),
+            ]
+        };
+        for (host, noun) in [(Host::IPHONE, "phone"), (Host::IPAD, "iPad")] {
+            for (cause, line, detail) in cases(noun) {
+                assert!(cause.is_unpaired(), "{cause:?}");
+                let bridge = Some("96:C4".to_owned());
+                let problem =
+                    problem(cause, bridge, Some(LinkOver::Bluetooth), host).expect("a problem");
+                assert_eq!(problem.line, fault(line), "{cause:?}");
+                assert_eq!(problem.detail, [hint(detail)], "{cause:?}");
+                assert_eq!(problem.remedy, Remedy::Retry, "{cause:?}");
+                phone_plain(&problem.line.text);
+                phone_plain(&problem.detail[0].text);
+            }
+        }
+    }
+
+    #[test]
+    fn device_problem_says_not_answering_when_link_drops_as_if_unpaired_on_ios() {
+        // No connect pairs there, so the drop is range's or a restart's.
+        let why = down("dropped", DisconnectCause::MaybeNotBonded);
+        for host in [Host::IPHONE, Host::IPAD] {
+            let over = Some(LinkOver::Bluetooth);
+            let problem = problem(Cause::NotReady(&why), None, over, host).expect("a problem");
+            assert_eq!((problem.line, problem.detail, problem.remedy), unreached());
+        }
+    }
+
+    #[test]
+    fn device_problem_names_no_bluetooth_settings_when_any_cause_ends_link_on_ios() {
+        for host in [Host::IPHONE, Host::IPAD] {
+            for cause in EVERY_CAUSE {
+                let why = down("x", cause);
+                let over = Some(LinkOver::Bluetooth);
+                let Some(problem) = problem(Cause::NotReady(&why), None, over, host) else {
+                    assert_eq!(cause, DisconnectCause::SeveralAdvertising);
+                    continue;
+                };
+                assert_ne!(problem.remedy, Remedy::ForgetInSystemSettings, "{cause:?}");
+                for line in std::iter::once(&problem.line).chain(&problem.detail) {
+                    assert!(!line.text.contains("Bluetooth settings"), "{cause:?} {}", line.text);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn device_cause_is_unpaired_only_when_a_pairing_is_gone() {
+        for cause in EVERY_CAUSE {
+            let gone = matches!(
+                cause,
+                DisconnectCause::StaleBond | DisconnectCause::NoBond | DisconnectCause::NotBonded
+            );
+            assert_eq!(Cause::NotReady(&down("x", cause)).is_unpaired(), gone, "{cause:?}");
+        }
+        for cause in [Cause::NoneHeard, Cause::Silent, Cause::Pairing, Cause::Through] {
+            assert!(!cause.is_unpaired(), "{cause:?}");
+        }
+    }
+
+    #[test]
+    fn device_octets_are_the_keys_when_key_names_two() {
+        assert_eq!(octets_of("96:C4"), Some([0x96, 0xC4]));
+        assert_eq!(octets_of(&key_of(DEVICE)), Some([0x9D, 0x24]));
     }
 
     #[test]
@@ -1810,12 +1939,9 @@ mod tests {
         assert_eq!(problem.line, fault("the device refused this iPad"));
         assert_eq!(
             texts(&problem.detail),
-            [
-                "power-cycle the device and connect within 2 minutes, or open its pairing window \
-                 from a phone or computer on its DATA port",
-                "if this iPad was paired before, forget the device in Bluetooth settings first",
-            ]
+            ["power-cycle the device, then tap TRY AGAIN within 2 minutes to pair again"]
         );
+        assert_eq!(problem.remedy, Remedy::Retry);
     }
 
     #[test]
@@ -1904,17 +2030,6 @@ mod tests {
             phone_plain(&link);
             assert_eq!(link, wording::not_ready(&ended, Host::ANDROID_PHONE));
         }
-    }
-
-    #[test]
-    fn device_model_clears_problem_when_bridge_announces_itself() {
-        let mut connect = ConnectModel {
-            progress: vec![TextLine::new(wording::connecting_to(Some("96:C4")), Tone::Hint)],
-            problem: problem(Cause::Silent, None, None, Host::ANDROID_PHONE),
-            ..ConnectModel::default()
-        };
-        connect.announced();
-        assert_eq!((connect.problem, connect.progress), (None, vec![]));
     }
 
     #[test]

@@ -11,6 +11,9 @@
 //! carrying the bridge's last two octets, the form `--device` takes ([`advertised_octets`]). The
 //! name, [`NAME_PREFIX`] and the same octets (`wartui 96:C4`), is a label a person reads.
 //!
+//! **The wartui pair says whether the bridge pairs now.** Its advertisement lists
+//! [`PAIRING_UUID`] while the pairing window is open.
+//!
 //! **The id is in the wartui pair alone.** That pair advertises from [`link_address`], apart from
 //! the phones' pair and the status beacon on the public address, because a phone that has linked
 //! reconnects by address and would otherwise land on the wartui pair.
@@ -42,6 +45,18 @@ pub const DOWN_UUID: u128 = 0xf241_0003_d870_4eb6_a5a0_ed64_5732_a877;
 pub const NAME_PREFIX: &str = "wartui ";
 /// The 16-bit UUID of the service data that marks a bridge and carries its last two octets.
 pub const ID_UUID: u16 = 0x5754;
+/// The 16-bit service UUID the wartui advertisement lists only while the pairing window is open,
+/// so a phone can offer only the bridges that pair now.
+///
+/// It names no GATT service and carries no data: its presence is the whole message. The flags,
+/// [`SERVICE_UUID`] and the id take 27 of the advertisement's 31 bytes, and a list of one 16-bit
+/// UUID takes the other 4. The id stays two bytes, which [`advertised_octets`] requires. It is in
+/// the advertisement because iOS's accessory picker, matching on a service, hands an app that data
+/// and not the scan response's.
+///
+/// iOS's picker matches on it, to offer only those. It names no bridge: that is the id's job,
+/// whether the window is open or not.
+pub const PAIRING_UUID: u16 = 0x5750;
 
 /// The bridge's last two octets from one advertisement's service data under [`ID_UUID`], or
 /// `None` for a device that is not a bridge: an id that is absent or not two bytes.
