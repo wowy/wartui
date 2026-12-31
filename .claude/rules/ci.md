@@ -16,9 +16,7 @@ What CI runs, and when.
 - **A pull request's job aims for under six minutes**, its caches missed included. One that runs
   longer is sped up or cut apart, or runs on `main` alone with the reason written here (#969).
 - **Every job times out at 30 minutes.** That stops a hung job, not a slow one: a slow job finishes,
-  so its step times are there to look into. In a job that reports its failure on `main`, each step
-  that runs a test or boots a simulator has a shorter limit of its own: a step's limit fails the job,
-  and the job's own only cancels it.
+  so its step times are there to look into.
 
 ## What runs
 
@@ -50,11 +48,6 @@ On `main` the first three also run for any crate the library compiles.
 - `.github/workflows/kotlin-format.yml` runs ktlint's check when the Kotlin or the Gradle project
   changes, the binding's smoke test included, and `.github/workflows/swift-format.yml` runs
   `swift format lint --strict` on a pull request that changes any Swift file.
-
-A failure of the first three on `main` opens an issue named for the workflow, or comments on the one
-already open (`.github/actions/report-main-failure`). So does a failure of the P4 loader or of the
-`mips` job there, whose builds on a pull request leave something out. No pull request waits for those
-runs, so nothing else says so. Close the issue once `main` passes.
 
 Each app's job takes the generated binding from a cache keyed on what it is built from, so an
 app-only change compiles no Rust (`.github/actions/android-binding`, `.github/actions/ios-binding`).

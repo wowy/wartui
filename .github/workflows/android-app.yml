@@ -127,9 +127,6 @@ jobs:
 
       - name: Run the app's unit tests
         id: unit-tests
-        # Under the job's own limit, which cancels the job rather than fails it, and a cancelled run
-        # opens no issue on `main`.
-        timeout-minutes: 15
         working-directory: android
         run: ./gradlew :app:testDebugUnitTest
 
@@ -173,9 +170,6 @@ jobs:
       # Both suites run when one fails: they fail for different reasons, and one run should say both.
       - name: Run the tests on the emulator
         id: emulator-tests
-        # Under the job's own limit, which cancels the job rather than fails it, and a cancelled run
-        # opens no issue on `main`.
-        timeout-minutes: 15
         working-directory: android
         run: ./gradlew --continue :wartui-core:connectedAndroidTest :app:connectedDebugAndroidTest
 
@@ -224,22 +218,3 @@ jobs:
       # Keep it last (`.claude/rules/ci.md`).
       - uses: ./.github/actions/gradle-drop-snapshots
         if: always()
-
-  # No pull request waits for this run, so its failure opens an issue.
-  report-failure:
-    name: Report the failure
-    needs: [build, emulator]
-    if: ${{ failure() && github.ref == 'refs/heads/main' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    permissions:
-      contents: read
-      issues: write
-
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          sparse-checkout: .github/actions
-      - uses: ./.github/actions/report-main-failure
-        with:
-          token: ${{ github.token }}

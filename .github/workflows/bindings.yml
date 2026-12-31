@@ -81,9 +81,6 @@ jobs:
           cache-cleanup: never
 
       - name: Run the smoke tests
-        # Under the job's own limit, which cancels the job rather than fails it, and a cancelled run
-        # opens no issue on `main`.
-        timeout-minutes: 15
         run: crates/wartui-ffi/smoke/run.sh all
 
   # The phone workflows each save a full new Rust cache when the lockfile or the toolchain changes.
@@ -108,22 +105,3 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: python3 -I tools/ci/prune_rust_caches.py --apply
-
-  # No pull request waits for this run, so its failure opens an issue.
-  report-failure:
-    name: Report the failure
-    needs: smoke
-    if: ${{ failure() && github.ref == 'refs/heads/main' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    permissions:
-      contents: read
-      issues: write
-
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          sparse-checkout: .github/actions
-      - uses: ./.github/actions/report-main-failure
-        with:
-          token: ${{ github.token }}

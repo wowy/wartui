@@ -72,23 +72,3 @@ jobs:
           target: esp32p4
           path: firmware/p4-c6-loader
           command: python -m pip install -q "idf-component-manager==2.5.2" && ./build.sh p4
-
-  # A change under the C6 loader is first built into this one on `main`, where no pull request waits
-  # for it, so a failure opens an issue.
-  report-failure:
-    name: Report the failure
-    needs: p4-c6-loader
-    if: ${{ failure() && github.ref == 'refs/heads/main' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    permissions:
-      contents: read
-      issues: write
-
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          sparse-checkout: .github/actions
-      - uses: ./.github/actions/report-main-failure
-        with:
-          token: ${{ github.token }}

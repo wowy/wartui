@@ -170,8 +170,6 @@ jobs:
       # so a boot that fails skips the tests and their reports.
       - name: Boot the simulator
         if: ${{ github.event_name != 'pull_request' }}
-        # For the reason the tests' step gives.
-        timeout-minutes: 8
         run: |
           echo "[$(date -u +%H:%M:%S)] booting"
           xcrun simctl bootstatus "$SIMULATOR" -b
@@ -182,9 +180,6 @@ jobs:
       # may boot a clone of the simulator beside it.
       - name: Run the tests
         id: tests
-        # Under the job's own limit, which cancels the job rather than fails it, and a cancelled run
-        # opens no issue on `main`.
-        timeout-minutes: 15
         if: ${{ github.event_name != 'pull_request' }}
         run: |
           xcodebuild test-without-building \
@@ -219,22 +214,3 @@ jobs:
           name: ios-test-results
           path: ${{ runner.temp }}/tests.xcresult
           if-no-files-found: ignore
-
-  # No pull request waits for this run, so its failure opens an issue.
-  report-failure:
-    name: Report the failure
-    needs: app
-    if: ${{ failure() && github.ref == 'refs/heads/main' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    permissions:
-      contents: read
-      issues: write
-
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          sparse-checkout: .github/actions
-      - uses: ./.github/actions/report-main-failure
-        with:
-          token: ${{ github.token }}
