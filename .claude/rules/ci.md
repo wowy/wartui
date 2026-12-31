@@ -7,15 +7,28 @@ paths:
 
 What CI runs, and when.
 
+## The bar
+
+- **Every job names the kind of break only it catches**, in the comment above it. A job or a step
+  whose breaks another one already catches goes.
+- **A check for one past bug needs more than "it failed once".** It goes once the fix is held some
+  other way: a dependency's floor, a type, or a test in the normal suite.
+- **A pull request's job aims for under six minutes**, its caches missed included. One that runs
+  longer is sped up or cut apart, or runs on `main` alone with the reason written here (#969).
+
+## What runs
+
 CI mirrors the workspace split: host crates on every push and PR; each firmware only when something
 it compiles changes, and `firmware/common` when it, `wartui-proto` or a firmware's `Cargo.toml`
 does. It runs `fmt` and `clippy` in each firmware directory, so a `wartui-proto` change that reaches
 the firmware is checked there too. The host workflow's `cargo machete` job reads every manifest, the
-firmware's included, on every push and PR. Its `Phone targets` job builds the portable crates for
-Android and iOS, and its `licenses` job writes the phone apps' Rust license notices, failing on a
-license nobody has accepted. Its `mips` job packages the Pager's payload, which writes the Pager's
-Rust license notices the same way. The phone workflows are path-filtered, as the firmware ones are,
-and no label starts or skips them: `.github/workflows/bindings.yml` (the binding's smoke tests, the
+firmware's included, on every push and PR. Its `Phone targets` job checks the portable crates for
+Android and iOS on a pull request; `main` skips it, since the phone workflows build the same crates
+there. Its `licenses` job writes the phone apps' Rust license notices, failing on a license nobody
+has accepted. Its `mips` job packages the Pager's payload, which writes the Pager's Rust license
+notices the same way, and on `main` it also builds `wartui` for that target.
+
+The phone workflows are path-filtered, as the firmware ones are, and no label starts or skips them: `.github/workflows/bindings.yml` (the binding's smoke tests, the
 Swift package and its simulator test, the Android AAR and its emulator test) runs when the binding's
 code or its build inputs change, `.github/workflows/android-app.yml` (the app's build, unit tests
 and emulator test) when the app, the Gradle project or the binding's code does, and
@@ -35,7 +48,10 @@ Each PR's one area label, for the release notes, comes from `tools/ci/area.py`, 
 lines each area changed; the `CI scripts` job runs its tests. Each test job writes its suite's count
 to the run's summary from JUnit XML, and fails when the suite ran no tests. CI runs the host suite
 under cargo-nextest's `ci` profile (`.config/nextest.toml`); `cargo test --workspace` stays the
-local command.
+local command. The host's tests and its clippy are two jobs, `Test` and `Lint`: they share no
+compiled code, so one after the other only adds up.
+
+## Caches and runners
 
 Every `setup-gradle` step sets `cache-cleanup: never`. With cleanup on, the dependency cache `main`
 saves alternates between a full copy and one without hundreds of POM and module files. A run that

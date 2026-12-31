@@ -16,8 +16,10 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  wartui:
-    name: Wartui
+  # What a logic break in any host crate fails. `--all-targets` compiles the examples and the
+  # binaries too, so no other job builds them for the host.
+  test:
+    name: Test
     runs-on: ubuntu-latest
 
     steps:
@@ -26,6 +28,49 @@ jobs:
 
       - name: Install dependencies
         run: sudo apt-get update && sudo apt-get install -y libudev-dev libdbus-1-dev
+
+      # nextest, for the JUnit file libtest writes only on nightly. Its `ci` profile is in
+      # `.config/nextest.toml`.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.152
+
+      # A step of its own, so a build that fails skips the tests' report, and the run says how long
+      # each took.
+      - name: Compile the tests
+        run: cargo nextest run --workspace --all-targets --all-features --locked --profile ci --no-run
+
+      - name: Run tests
+        id: tests
+        run: cargo nextest run --workspace --all-targets --all-features --locked --profile ci
+
+      # The count in the run's summary, and a failure when no test ran. A failed test step still
+      # reports; one skipped by a failed build does not. `annotate_only` makes no check run, so the
+      # job needs no more than `contents: read`.
+      - name: Report the test count
+        if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
+        uses: mikepenz/action-junit-report@v6
+        with:
+          report_paths: target/nextest/ci/junit.xml
+          check_name: Rust tests
+          annotate_only: true
+          require_tests: true
+
+  # Formatting, clippy and the rules on which crate may depend on what. Apart from the tests, so
+  # neither waits for the other: clippy shares none of their compiled code.
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install dependencies
+        run: sudo apt-get update && sudo apt-get install -y libudev-dev libdbus-1-dev
+
+      - name: Format
+        run: cargo fmt --all -- --check
 
       # The `phone-targets` job below builds the same crates for the phones. `nusb` is allowed: it
       # is `wartui-usb`'s, which the binding links on Linux and Android for the phone's USB port.
@@ -62,44 +107,8 @@ jobs:
             exit 1
           fi
 
-      - name: Lint
-        run: cargo fmt --all -- --check
-
-      - name: Build
-        run: cargo build --workspace --all-targets --all-features --locked --verbose
-
       - name: Clippy
         run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-
-      # nextest, for the JUnit file libtest writes only on nightly. Its `ci` profile is in
-      # `.config/nextest.toml`.
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest@0.9.152
-
-      - name: Run tests
-        id: tests
-        run: cargo nextest run --workspace --all-targets --all-features --locked --profile ci
-
-      # A waker that differs from its clones makes the radio's thread spin, and only an optimized
-      # build shows it (`rests` in crates/wartui-central/tests/integration/link.rs), so these pass
-      # above whatever the code does. tokio alone optimized is enough.
-      - name: The Bluetooth radio sleeps when optimized
-        run: >-
-          cargo test -p wartui-central --locked
-          --config profile.dev.package.tokio.opt-level=3 sleeps
-
-      # The count in the run's summary, and a failure when no test ran. A failed test step still
-      # reports; one skipped by a failed build does not. `annotate_only` makes no check run, so the
-      # job needs no more than `contents: read`.
-      - name: Report the test count
-        if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
-        uses: mikepenz/action-junit-report@v6
-        with:
-          report_paths: target/nextest/ci/junit.xml
-          check_name: Rust tests
-          annotate_only: true
-          require_tests: true
 
   # Every manifest in the tree, the firmware workspaces' included: machete reads the source and
   # builds nothing, so one job covers them all. Plain mode, not `--with-metadata`, which flags
@@ -144,16 +153,13 @@ jobs:
           tool: cargo-about@0.9.3
       - name: Write the notices
         run: crates/wartui-ffi/package/licenses.sh "$RUNNER_TEMP/rust-crates.txt"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: rust-crates-licenses
-          path: ${{ runner.temp }}/rust-crates.txt
-          if-no-files-found: error
 
   # The portable crates compile for each phone, on every PR: a core change that breaks a phone
-  # build fails here, not first in the path-filtered phone workflows on `main`.
+  # build fails here, not first in the path-filtered phone workflows on `main`. Those build the same
+  # crates in full whenever one changes, so `main` skips this.
   phone-targets:
     name: Phone targets
+    if: github.event_name == 'pull_request'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -181,8 +187,10 @@ jobs:
       - name: Check
         run: cargo check -p wartui-bridge -p wartui-core -p wartui-app -p wartui-ffi -p wartui-mobile --target ${{ matrix.target }} --locked
 
-  # The documented 32-bit MIPS build (`crates/wartui/README.md` § "Building for 32-bit MIPS").
-  # It builds that target, so a dependency that stops compiling there fails the PR.
+  # The Pager's 32-bit MIPS build, so a dependency that stops compiling there fails the PR. A pull
+  # request builds `wartui-pager` alone, the one binary a release ships for that target, as
+  # `release.yml` builds it. `main` also builds `wartui`, which the manual documents
+  # (`crates/wartui/README.md` § "Building for 32-bit MIPS") and no release carries.
   mips:
     name: 32-bit MIPS build
     runs-on: ubuntu-latest
@@ -228,13 +236,9 @@ jobs:
             exit 1
           fi
 
-      # Each binary by `-p`: a workspace build pulls in uniffi-bindgen, which needs 64-bit atomics.
-      # The examples build apart, so their dev-dependencies' features stay out of the binaries.
-      - name: Build
-        run: |
-          cargo zigbuild --release -Z build-std=std,panic_abort --target mipsel-unknown-linux-musl -p wartui -p wartui-pager --locked
-          cargo zigbuild --release -Z build-std=std,panic_abort --target mipsel-unknown-linux-musl -p wartui-usb --example hci_check --locked
-          cargo zigbuild --release -Z build-std=std,panic_abort --target mipsel-unknown-linux-musl -p wartui-central --example link --locked
+      # By `-p`: a workspace build pulls in uniffi-bindgen, which needs 64-bit atomics.
+      - name: Build the Pager binary
+        run: cargo zigbuild --release -Z build-std=std,panic_abort --target mipsel-unknown-linux-musl -p wartui-pager --locked
 
       # Stamps `git describe`'s version, `v1.2.3-14-gdeec97b`, into the payload and its name.
       - name: Package the Pager payload
@@ -243,3 +247,7 @@ jobs:
         with:
           path: dist/wartui-pager-payload-*.tar.gz
           archive: false
+
+      - name: Build wartui
+        if: github.event_name != 'pull_request'
+        run: cargo zigbuild --release -Z build-std=std,panic_abort --target mipsel-unknown-linux-musl -p wartui --locked

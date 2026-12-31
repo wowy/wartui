@@ -2467,8 +2467,8 @@ cargo +nightly zigbuild --release -Z build-std=std,panic_abort \
 
 The result is `target/mipsel-unknown-linux-musl/release/wartui`, one static, stripped file to copy
 onto the device. Keep `-p wartui`: a whole-workspace build includes the UniFFI bindings generator,
-which needs 64-bit atomics the target lacks. CI builds this target on every PR, in the `mips` job
-of `.github/workflows/wartui.yml`.
+which needs 64-bit atomics the target lacks. CI builds this on `main`, in the `mips` job of
+`.github/workflows/wartui.yml`. On a PR that job builds the Pager app alone.
 
 The Pager app builds the same way with `-p wartui-pager`;
 [its manual](../wartui-pager/README.md#installing) packages it as a payload.

@@ -25,6 +25,9 @@ futures-util = "0.3.34"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.151"
 thiserror = "2.0.20"
+# Never below 1.55.0. An older `block_on` waker can differ from its own clones in an optimized build,
+# and the radio's thread then spins (`rests` in `tests/integration/link.rs`). No CI job optimizes
+# tokio, so this floor is what keeps that fault out.
 tokio = { version = "1.55.0", features = ["macros", "rt", "sync", "time"] }
 tracing = "0.1.44"
 # The root `Cargo.toml` patches it to the rev the C6 runs. Never its `log` feature, which prints
