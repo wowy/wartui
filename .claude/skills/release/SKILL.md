@@ -11,7 +11,7 @@ AGENTS.md § "Releasing" says what a pushed `v*` tag builds. The steps:
    updates `Cargo.lock` to match. `wartui-proto` keeps a version of its own, not the workspace's:
    the firmware lockfiles pin it, and a bump would break their `--locked` release builds. Label
    the PR `skip-changelog`. The lock's change runs the phone workflows on it.
-2. Before pushing `vX.Y.Z-rc.N`, check that `main`'s CI, Bindings and Android app included, is
+2. Before pushing `vX.Y.Z-rc.N`, check that `main`'s CI, Bindings and both apps' included, is
    green on the commit being tagged. A cancelled run counts as not green; dispatch another with
    `gh workflow run <file> --ref main`. Then push `vX.Y.Z-rc.N` for a dry run, which
    publishes a pre-release: a draft's assets are not served at the URL a release binary fetches

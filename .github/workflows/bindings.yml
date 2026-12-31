@@ -1,38 +1,32 @@
 name: Bindings
 
-# The phone binding, `crates/wartui-ffi`: its Kotlin and Swift smoke tests, the Swift package and
-# its test in an iOS simulator, and the Android AAR and its test on an emulator. The Android app
-# has a workflow of its own, `android-app.yml`, and the phone-target checks of the portable crates
-# run in `wartui.yml` on every PR.
+# The phone binding's smoke tests, `crates/wartui-ffi/smoke`: a program in Kotlin and one in Swift,
+# each over the library built for this Mac with its `testing` feature. They alone run a radio driver
+# written in each language, and an update from a release served on the machine. The binding as each
+# app ships it is tested where the app is: the AAR in `android-app.yml`, the Swift package in
+# `ios-app.yml`.
 #
 # Path-filtered, as the firmware workflows are. A pull request runs it when the binding's own code
-# changes (the label `bindings` that `.github/labeler.yml` applies marks the same crates), or what
-# it builds with: the Android Gradle project's root, the NDK script, the iOS build info script, the
-# workspace manifest and lock. `main` also runs it when any crate the library compiles changes, so a core change that
-# breaks the binding shows at the merge. Markdown does not count. No label starts or skips it. A
-# branch without such a change asks for it with `gh workflow run bindings.yml --ref <branch>`.
+# changes, or what the smoke programs build with: the Gradle wrapper and its pins, the workspace
+# manifest and lock. `main` also runs it when any crate the library compiles changes, so a core
+# change that breaks the binding shows at the merge, and it prunes the phone workflows' Rust caches
+# there. Markdown does not count. No label starts or skips it. A branch without such a change asks
+# for it with `gh workflow run bindings.yml --ref <branch>`.
 
 on:
   push:
     branches: ["main"]
     paths:
       - crates/wartui-ffi/**
+      - '!crates/wartui-ffi/swift/**'
       - crates/wartui-bindgen/**
       - crates/wartui-mobile/**
-      - android/wartui-core/**
-      - android/*.kts
-      - android/gradle.properties
+      - android/gradlew
       - android/gradle/**
-      - tools/android/ndk.sh
       - Cargo.toml
       - Cargo.lock
       - .github/workflows/bindings.yml
-      - .github/actions/android-binding/**
-      - .github/actions/android-emulator/**
-      - .github/actions/ios-binding/**
-      - .github/actions/ios-simulator/**
-      - tools/ios/build-info.sh
-      - tools/ci/**
+      - tools/ci/prune_rust_caches.py
       - crates/wartui-proto/**
       - crates/wartui-bridge/**
       - crates/wartui-core/**
@@ -43,22 +37,14 @@ on:
   pull_request:
     paths:
       - crates/wartui-ffi/**
+      - '!crates/wartui-ffi/swift/**'
       - crates/wartui-bindgen/**
       - crates/wartui-mobile/**
-      - android/wartui-core/**
-      - android/*.kts
-      - android/gradle.properties
+      - android/gradlew
       - android/gradle/**
-      - tools/android/ndk.sh
       - Cargo.toml
       - Cargo.lock
       - .github/workflows/bindings.yml
-      - .github/actions/android-binding/**
-      - .github/actions/android-emulator/**
-      - .github/actions/ios-binding/**
-      - .github/actions/ios-simulator/**
-      - tools/ios/build-info.sh
-      - tools/ci/**
       - '!**/*.md'
   workflow_dispatch:
 
@@ -96,164 +82,12 @@ jobs:
       - name: Run the smoke tests
         run: crates/wartui-ffi/smoke/run.sh all
 
-  # Three release builds and a simulator's first boot on a fresh runner take up to a quarter of an
-  # hour of macOS runner time.
-  package-ios:
-    name: Swift package and its test in an iOS simulator
-    runs-on: xcode-27
-    # The Xcode the app's workflow builds with, so the binding this job caches on `main` is under
-    # the key `ios-app.yml` asks for: the key names the Xcode that made it.
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
-
-    steps:
-      - uses: actions/checkout@v7
-
-      # Created here and booted only for the test (below).
-      - uses: ./.github/actions/ios-simulator
-
-      # Always built here, since this job tests the build; on `main` the binding it leaves is
-      # cached for the app's workflow.
-      - uses: ./.github/actions/ios-binding
-        with:
-          build: always
-
-      # On the simulator the first step created. Naming it builds for this runner's architecture
-      # alone, the one simulator slice the XCFramework holds, and boots nothing.
-      - name: Build the test for a simulator
-        working-directory: crates/wartui-ffi/swift
-        run: |
-          xcodebuild build-for-testing -scheme WartuiCore \
-            -destination "platform=iOS Simulator,id=$SIMULATOR"
-
-      # After the builds, for the reasons `.github/actions/ios-simulator` gives. A step of its
-      # own, so a boot that fails skips the test and its report. The timestamps show how long the
-      # boot and the wait after it take.
-      - name: Boot the simulator
-        run: |
-          echo "[$(date -u +%H:%M:%S)] booting"
-          xcrun simctl bootstatus "$SIMULATOR" -b
-          echo "[$(date -u +%H:%M:%S)] bootstatus returned"
-
-      - name: Run the test in the simulator
-        id: swift-tests
-        working-directory: crates/wartui-ffi/swift
-        run: |
-          status=0
-          xcodebuild test-without-building -scheme WartuiCore \
-            -destination "platform=iOS Simulator,id=$SIMULATOR" \
-            -resultBundlePath "$RUNNER_TEMP/swift-tests.xcresult" || status=$?
-          echo "[$(date -u +%H:%M:%S)] xcodebuild finished"
-          exit "$status"
-
-      # `xcodebuild` writes no JUnit, and `swift test --xunit-output` cannot run the suite: the
-      # XCFramework has no macOS slice. The result bundle, converted, gives the count.
-      - name: Convert the test results to JUnit
-        if: ${{ !cancelled() && steps.swift-tests.outcome != 'skipped' }}
-        run: |
-          python3 -I tools/ci/xcresult-junit.py "$RUNNER_TEMP/swift-tests.xcresult" \
-            "$RUNNER_TEMP/swift-junit.xml"
-
-      # The count in the run's summary, and a failure when no test ran. A failed test step still
-      # reports; one that never ran does not. `annotate_only` makes no check run, so the job needs
-      # no more than `contents: read`.
-      - name: Report the test count
-        if: ${{ !cancelled() && steps.swift-tests.outcome != 'skipped' }}
-        uses: mikepenz/action-junit-report@v6
-        with:
-          report_paths: ${{ runner.temp }}/swift-junit.xml
-          check_name: Swift package in the simulator
-          annotate_only: true
-          require_tests: true
-
-      - name: Zip the XCFramework with the Swift and the license notices
-        run: |
-          kept=target/phone/ios/artifact
-          mkdir -p "$kept"
-          (cd crates/wartui-ffi/swift && zip -qr "$OLDPWD/$kept/WartuiCoreFFI.xcframework.zip" \
-            WartuiCoreFFI.xcframework)
-          cp crates/wartui-ffi/swift/Sources/WartuiCore/WartuiCore.swift "$kept/"
-          cp crates/wartui-ffi/swift/Sources/WartuiCore/Resources/rust-crates.txt "$kept/"
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: wartui-core-ios
-          path: target/phone/ios/artifact/
-          if-no-files-found: error
-
-  package-android:
-    name: Android AAR and its test on an API 33 emulator
-    runs-on: ubuntu-latest
-
-    steps:
-      - uses: actions/checkout@v7
-      # No cleanup, so the cache `main` saves stays whole: `.claude/rules/ci.md`.
-      - uses: gradle/actions/setup-gradle@v6
-        with:
-          cache-cleanup: never
-
-      # Always built here, since this job tests the build; on `main` the generated binding it
-      # leaves is cached for the app's workflow.
-      - uses: ./.github/actions/android-binding
-        with:
-          build: always
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: wartui-core-android
-          path: target/phone/android/wartui-core.aar
-          if-no-files-found: error
-
-      - uses: ./.github/actions/android-emulator
-
-      - name: Run the test on the emulator
-        id: emulator-tests
-        working-directory: android
-        run: ./gradlew :wartui-core:connectedAndroidTest
-
-      # The count in the run's summary, and a failure when no test ran. A failed test step still
-      # reports; one that never ran does not. `annotate_only` makes no check run, so the job needs
-      # no more than `contents: read`.
-      - name: Report the AAR's test count
-        if: ${{ !cancelled() && steps.emulator-tests.outcome != 'skipped' }}
-        uses: mikepenz/action-junit-report@v6
-        with:
-          report_paths: android/wartui-core/build/outputs/androidTest-results/connected/**/TEST-*.xml
-          check_name: AAR on the emulator
-          annotate_only: true
-          require_tests: true
-
-      - name: Name the failing tests
-        if: failure() && steps.emulator-tests.outcome == 'failure'
-        run: |
-          python3 -I tools/ci/name-failing-tests.py \
-            'android/wartui-core/build/outputs/androidTest-results/connected/**/TEST-*.xml'
-
-      - uses: actions/upload-artifact@v7
-        if: failure() && steps.emulator-tests.outcome == 'failure'
-        with:
-          name: android-test-reports
-          path: |
-            android/wartui-core/build/reports/androidTests/
-            android/wartui-core/build/outputs/androidTest-results/
-          if-no-files-found: ignore
-
-      - name: Show the emulator's log
-        if: failure()
-        run: |
-          if [[ -f $RUNNER_TEMP/emulator.log ]]; then
-            cat "$RUNNER_TEMP/emulator.log"
-          else
-            echo "the emulator never started, so it wrote no log"
-          fi
-
-  # Each build above saves a full new Rust cache when the lockfile or the toolchain changes. This
-  # keeps the newest copy of each: `.claude/rules/ci.md`. It runs after a failed build too, since
-  # the others may have saved. Each app's workflow shares its binding's cache, and a copy it saves
-  # after this job is pruned by the next run.
+  # The phone workflows each save a full new Rust cache when the lockfile or the toolchain changes.
+  # This keeps the newest copy of each: `.claude/rules/ci.md`. It runs after a failed test too, since
+  # the job may have saved. A copy an app's workflow saves after it is pruned by the next run.
   prune-caches:
     name: Prune the Rust caches
-    needs: [smoke, package-ios, package-android]
+    needs: smoke
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     permissions:

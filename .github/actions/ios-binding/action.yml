@@ -1,32 +1,23 @@
 name: iOS binding
 description: >-
-  Lay the binding into the Swift package (`crates/wartui-ffi/swift`: the XCFramework, the
-  generated `WartuiCore.swift` and the Rust crates' license notices), from the cache or from
-  `package/build.sh ios`.
+  Lay the binding into the Swift package (`crates/wartui-ffi/swift`: the XCFramework, for a
+  simulator alone, the generated `WartuiCore.swift` and the Rust crates' license notices), from the
+  cache or from `package/build.sh ios --simulator`.
 
 # The iOS app compiles the Swift package, and the package from these three, so with them in place
-# Xcode needs no Rust. The cache key hashes everything `build.sh ios` reads: the crates the library
-# compiles for iOS, the workspace manifest and lock, the cargo config, `build.sh` and the notices'
-# script, configuration and template (all inside `crates/wartui-ffi`), and `tools/android/ndk.sh`,
-# which gives it `rust_target`. The package's own directory is left out: the build writes into it.
-# The key names Xcode's build too, since `xcodebuild` makes the XCFramework. Markdown is left out,
+# Xcode needs no Rust. CI runs the app in a simulator and nowhere else, so the XCFramework holds no
+# library for a device: `wartui.yml`'s `Phone targets` job checks that target on every pull request.
+# The cache key hashes everything `build.sh ios` reads: the crates the library compiles for iOS, the
+# workspace manifest and lock, the cargo config, `build.sh` and the notices' script, configuration
+# and template (all inside `crates/wartui-ffi`), and `tools/android/ndk.sh`, which gives it
+# `rust_target`. The package's own directory is left out: the build writes into it. The key names Xcode's build too, since `xcodebuild` makes the XCFramework. Markdown is left out,
 # as the workflows' path filters leave it out: a docs-only merge runs nothing on `main` that would
 # save under a new key. The Rust toolchain is left out too: a new stable changes the library's
 # bytes, not its API, and the next change to any of those files builds it afresh. Only `main`
-# saves, as every cache here does. On `main`, `bindings.yml` and `ios-app.yml` start together, so
-# both build and the second save is refused as a duplicate: the price of not making the app wait
-# for the binding's whole workflow.
+# saves, as every cache here does.
 #
 # It does not write `ios/Config/Build.xcconfig`, which names the commit and so belongs to no
 # cache: a job that builds the app runs `tools/ios/build-info.sh` itself.
-
-inputs:
-  build:
-    description: >-
-      `always` builds with `build.sh` whatever the cache holds (the binding's own job, which
-      tests the build and uploads the XCFramework); `on-miss` builds only when the cache has no
-      copy.
-    default: on-miss
 
 runs:
   using: composite
@@ -36,11 +27,10 @@ runs:
       shell: bash
       run: |
         xcode=$(xcodebuild -version | awk 'NR == 1 { version = $2 } NR == 2 { print version "-" $3 }')
-        echo "key=ios-binding-${{ runner.os }}-$xcode-${{ hashFiles('crates/wartui-proto/**', 'crates/wartui-bridge/**', 'crates/wartui-core/**', 'crates/wartui-app/**', 'crates/wartui-mobile/**', 'crates/wartui-ffi/**', '!crates/wartui-ffi/swift/**', '!crates/wartui-ffi/smoke/**', 'crates/wartui-bindgen/**', 'Cargo.toml', 'Cargo.lock', '.cargo/**', 'tools/android/ndk.sh', '!**/*.md') }}" >> "$GITHUB_OUTPUT"
+        echo "key=ios-simulator-binding-${{ runner.os }}-$xcode-${{ hashFiles('crates/wartui-proto/**', 'crates/wartui-bridge/**', 'crates/wartui-core/**', 'crates/wartui-app/**', 'crates/wartui-mobile/**', 'crates/wartui-ffi/**', '!crates/wartui-ffi/swift/**', '!crates/wartui-ffi/smoke/**', 'crates/wartui-bindgen/**', 'Cargo.toml', 'Cargo.lock', '.cargo/**', 'tools/android/ndk.sh', '!**/*.md') }}" >> "$GITHUB_OUTPUT"
 
     - name: Restore the binding
       id: restore
-      if: inputs.build != 'always'
       uses: actions/cache/restore@v6
       with:
         path: |
@@ -50,31 +40,30 @@ runs:
         key: ${{ steps.key.outputs.key }}
 
     - uses: dtolnay/rust-toolchain@stable
-      if: inputs.build == 'always' || steps.restore.outputs.cache-hit != 'true'
+      if: steps.restore.outputs.cache-hit != 'true'
       with:
-        targets: aarch64-apple-ios,aarch64-apple-ios-sim
+        targets: aarch64-apple-ios-sim
 
     # `build.sh` writes the license notices with it. The pin equals `licenses.sh`'s.
     - uses: taiki-e/install-action@v2
-      if: inputs.build == 'always' || steps.restore.outputs.cache-hit != 'true'
+      if: steps.restore.outputs.cache-hit != 'true'
       with:
         tool: cargo-about@0.9.3
 
-    # One cargo cache for every job that builds the iOS libraries, whichever workflow runs it.
-    # Named with the script too: it sets the iOS minimum the libraries are built for, which cargo
+    # Named with the build script too: it sets the iOS minimum the libraries are built for, which cargo
     # does not track, so objects cached under another minimum would be kept. `rust-cache` reads no
     # `key` beside a `shared-key`, so the hash is part of the name.
     - uses: Swatinem/rust-cache@v2
-      if: inputs.build == 'always' || steps.restore.outputs.cache-hit != 'true'
+      if: steps.restore.outputs.cache-hit != 'true'
       with:
         shared-key: ios-binding-${{ hashFiles('crates/wartui-ffi/package/build.sh') }}
         save-if: ${{ github.ref == 'refs/heads/main' }}
 
     - name: Build the binding
       id: build
-      if: inputs.build == 'always' || steps.restore.outputs.cache-hit != 'true'
+      if: steps.restore.outputs.cache-hit != 'true'
       shell: bash
-      run: crates/wartui-ffi/package/build.sh ios
+      run: crates/wartui-ffi/package/build.sh ios --simulator
 
     - name: Save the binding
       if: steps.build.outcome == 'success' && github.ref == 'refs/heads/main'

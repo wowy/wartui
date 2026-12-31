@@ -398,7 +398,12 @@ is module `WartuiCore` over the C module `WartuiCoreFFI` (`uniffi.toml`).
 
 ```sh
 crates/wartui-ffi/package/build.sh [android|ios|all]    # default all
+crates/wartui-ffi/package/build.sh android --abi arm64-v8a|x86_64
+crates/wartui-ffi/package/build.sh ios --simulator
 ```
+
+The last two build one library, in less time, for an app run in one place. `--abi` makes no AAR.
+An XCFramework made with `--simulator` builds no app for a device.
 
 | It makes | Where, under the repository |
 |---|---|
@@ -444,16 +449,17 @@ with. `:app` depends on `:wartui-core` as a project (`implementation(project(":w
 so it builds from the same `generated/` and never from the AAR file. Its
 `./gradlew :wartui-core:connectedAndroidTest` runs the shipped binding on ART
 in a running emulator; the test is JUnit 5, which the `de.mannodermaus.android-junit` plugin runs
-on a device. `./gradlew ktlintCheck` checks the format of the hand-written Kotlin, the smoke
+on a device. CI runs it beside the app's own emulator tests (`.github/workflows/android-app.yml`).
+`./gradlew ktlintCheck` checks the format of the hand-written Kotlin, the smoke
 test's included, against ktlint's defaults, and `./gradlew ktlintFormat` fixes it. CI runs the
 check when the Kotlin or the Gradle project changes.
 
 **An iOS app** adds `swift/` as a local package (Xcode's "Add Package Dependencies", "Add
 Local", or `.package(path: "…/crates/wartui-ffi/swift")`) and imports `WartuiCore`. Its test runs
 on a simulator: `xcodebuild test -scheme WartuiCore -destination 'platform=iOS Simulator,…'`. CI
-builds the package and runs that test when the binding changes, on a PR or on `main`
-(`.github/workflows/bindings.yml` lists the paths); any other branch asks for it with
-`gh workflow run bindings.yml --ref <branch>`.
+builds that test with the iOS app's, on a PR or on `main`, and runs it on `main`
+(`.github/workflows/ios-app.yml`); a branch asks for a run with
+`gh workflow run ios-app.yml --ref <branch>`.
 
 **SQLite's temporary storage.** A share's CSV and an upload sort through temporary files. An Android
 app names their directory once, before `WartuiApp.start`:
@@ -483,8 +489,8 @@ cargo install --locked --features cli cargo-about@0.9.3
 ```
 
 `licenses.sh` refuses any other release. CI installs the same one in five places, which change
-with it: the `licenses` and `mips` jobs in `.github/workflows/wartui.yml`, the `package-ios` job in
-`.github/workflows/bindings.yml`, `.github/actions/android-binding`, which every Android build
+with it: the `licenses` and `mips` jobs in `.github/workflows/wartui.yml`,
+`.github/actions/ios-binding`, `.github/actions/android-binding`, which every Android build
 in CI goes through, the release's APK included, and the `pager` job in
 `.github/workflows/release.yml`. The `licenses` job runs on
 every push and PR, so a dependency change fails it before the merge.

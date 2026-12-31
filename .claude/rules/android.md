@@ -17,6 +17,7 @@ the rules for prose, names and commits, which bind Kotlin too.
 ```sh
 crates/wartui-ffi/smoke/run.sh                             # both bindings, end to end
 crates/wartui-ffi/package/build.sh [android|ios|all]       # the AAR and the Swift package
+crates/wartui-ffi/package/build.sh android --abi arm64-v8a  # one phone's library, and no AAR; or x86_64
 crates/wartui-ffi/package/licenses.sh OUT                  # the Rust crates' license notices the apps ship
 
 cd android && ./gradlew :app:assembleDebug                  # the debug APK, signed with the committed key
