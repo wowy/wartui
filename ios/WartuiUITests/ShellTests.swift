@@ -7,7 +7,7 @@ extension AppUITests {
   struct ShellTests {
     private let fixture = FixtureApp()
 
-    @Test func `shell shows five tabs and opens each`() {
+    @Test func `shell opens its five tabs when tapped, and Scan when OPEN SCAN is tapped`() {
       fixture.launch("shell-device")
       defer { fixture.app.terminate() }
 
@@ -17,22 +17,17 @@ extension AppUITests {
       // Each tab beside words only its screen shows.
       for (name, words) in [
         ("Scan", "connect a device first"), ("Map", "No position yet"),
-        ("Captures", "no captures yet"),
         ("Settings", "about"),
+        ("Captures", "no captures yet"),
       ] {
         fixture.tab(name).tap()
         #expect(fixture.appears(fixture.app.staticTexts[words]), "\(name)")
         #expect(fixture.tab(name).isSelected, "\(name)")
       }
-    }
 
-    @Test func `captures opens the Scan tab when OPEN SCAN is tapped`() {
-      fixture.launch("shell-captures")
-      defer { fixture.app.terminate() }
-
-      #expect(fixture.appears(fixture.app.buttons["OPEN SCAN"]))
+      // The walk ends on Captures, so only the button can bring Scan back.
       fixture.app.buttons["OPEN SCAN"].tap()
-      #expect(fixture.appears(fixture.app.buttons["START WIFI"]))
+      #expect(fixture.appears(fixture.app.staticTexts["connect a device first"]))
       #expect(fixture.tab("Scan").isSelected)
     }
 
