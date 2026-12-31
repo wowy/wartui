@@ -5,4 +5,9 @@
 CODE_SIGN_STYLE = Automatic
 DEVELOPMENT_TEAM =
 
+// The app's bundle identifier, which the test targets' are built from. A bundle identifier belongs
+// to the first team that registers it, so a team that is not Dead Bear Racing's sets its own in
+// `Local.xcconfig`.
+WARTUI_BUNDLE_ID = racing.deadbear.wartui
+
 #include? "Local.xcconfig"

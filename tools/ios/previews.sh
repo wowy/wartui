@@ -47,8 +47,6 @@ devices=(
   ipad-mini:iPad-mini-A20-Pro
 )
 
-bundle=racing.deadbear.wartui
-
 fail() {
   echo "previews.sh: $*" >&2
   exit 1
@@ -107,6 +105,8 @@ if [[ -z $app ]]; then
   app=$work/derived/Build/Products/Debug-iphonesimulator/Wartui.app
 fi
 [[ -d $app ]] || fail "no app at $app"
+# Read from the app, since a developer's `Local.xcconfig` may give it another.
+bundle=$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")
 
 for device in "${devices[@]}"; do
   name=${device%%:*}

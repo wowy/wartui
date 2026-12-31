@@ -2,3 +2,7 @@
 // set your team: its ten-character ID is under Membership details at developer.apple.com/account.
 
 DEVELOPMENT_TEAM = ABCDE12345
+
+// On a team that is not Dead Bear Racing's, a bundle identifier of your own too. Signing a device
+// build registers the identifier to the team that signs it, and the app's own must stay free.
+// WARTUI_BUNDLE_ID = com.example.wartui

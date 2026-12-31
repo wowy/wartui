@@ -39,7 +39,9 @@ xcodebuild -downloadComponent MetalToolchain
 Run step 1 again after a change to the Rust.
 
 To run it on an iPhone or an iPad, name your developer team: copy `Config/Local.xcconfig.example` to
-`Config/Local.xcconfig`, which git ignores, and set the team there.
+`Config/Local.xcconfig`, which git ignores, and set the team there. On a team that is not Dead Bear
+Racing's, set a bundle identifier of your own there too (`WARTUI_BUNDLE_ID`): an identifier belongs
+to the first team that signs a build with it.
 
 ## The tabs
 

@@ -49,7 +49,9 @@ xcconfig: move a project-wide one to the xcconfig. Every warning is an error in 
 writes it through `tools/ios/build-info.sh`, and Xcode reads it before a build starts, so run the
 script again when the commit a build names matters. The repository names no signing team: a
 device build takes one from `ios/Config/Local.xcconfig`, which git ignores
-(`Local.xcconfig.example`).
+(`Local.xcconfig.example`). The bundle identifier is `WARTUI_BUNDLE_ID` in
+`ios/Config/Signing.xcconfig`, which the three targets build theirs from and `Local.xcconfig` may
+set, so a script reads it from the built app and never writes it out.
 
 `ios/Config` is a group in the project, not a synchronized folder like the three source folders:
 each configuration names `Config/Wartui.xcconfig` by a reference into the project's file list

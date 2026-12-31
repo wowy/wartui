@@ -1,5 +1,5 @@
 // The project's build settings, for every target and both configurations. A target's own
-// settings, such as its bundle identifier, stay in the project file. A setting made in Xcode's
+// settings, such as its Info.plist's, stay in the project file. A setting made in Xcode's
 // editor lands in the project file and overrides this one: move it here instead.
 
 #include "Signing.xcconfig"
