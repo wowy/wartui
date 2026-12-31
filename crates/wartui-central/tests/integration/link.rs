@@ -494,7 +494,8 @@ async fn radio_lists_no_device_and_reaches_none_when_the_key_is_malformed() {
 /// when its waker does not equal its own clones: embassy's wait slots and timer queue keep a clone
 /// of the last poll's waker, and wake it when the next poll's differs. Wakers compare by the
 /// address of their vtable, of which an optimized build may keep several copies, so only an
-/// optimized build shows it.
+/// optimized build shows it. tokio's floor in `Cargo.toml` rules that waker out. To check another
+/// tokio, run these with `--config profile.dev.package.tokio.opt-level=3`.
 ///
 /// A slow host polls no more often. It has some tries: embassy's timer queue is one to a process,
 /// and a host that runs many tests at once can fill it with their live tasks, which wakes them all
