@@ -51,10 +51,11 @@ pub const ID_UUID: u16 = 0x5754;
 /// It names no GATT service and carries no data: its presence is the whole message. The flags,
 /// [`SERVICE_UUID`] and the id take 27 of the advertisement's 31 bytes, and a list of one 16-bit
 /// UUID takes the other 4. The id stays two bytes, which [`advertised_octets`] requires. It is in
-/// the advertisement because iOS's accessory picker hands an app that data and not the scan
-/// response's.
+/// the advertisement because iOS's accessory picker, matching on a service, hands an app that data
+/// and not the scan response's.
 ///
-/// No host finds a bridge by it: that is the id's job, whether the window is open or not.
+/// iOS's picker matches on it, to offer only those. It names no bridge: that is the id's job,
+/// whether the window is open or not.
 pub const PAIRING_UUID: u16 = 0x5750;
 
 /// The bridge's last two octets from one advertisement's service data under [`ID_UUID`], or

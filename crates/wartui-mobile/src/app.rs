@@ -90,6 +90,23 @@
 //! and stopping its scan. What it heard fills the picker, keyed by octets: the radio's own key for
 //! a peer stays in this module.
 //!
+//! **Where the platform has a device picker, a pick runs in place of every survey**
+//! (`crate::picker`, [`Deps::picker`]), and is held as one: `searching` is true while it is on
+//! screen, for as long as the operator takes. The device picked is the operator's own choice, so it
+//! connects at once, for FIND DEVICES too. The OS's picker leaves out the devices already set up,
+//! so whatever it came to, `nearby` holds those the OS lists, the one picked among them: with two
+//! set up, the operator reaches the second there. A picker closed with nothing picked sets no
+//! problem, since it says so itself or the operator closed it. One that failed sets a failed
+//! survey's.
+//!
+//! **With a picker, the operator's Connect picks the device again once its pairing is gone.** No
+//! connect pairs there. So the problem holds the device's octets beside it when it came of a
+//! pairing gone (`Trouble::unpaired`): the device dropped it, the phone holds none, or FORGET ALL
+//! PAIRINGS took it. The next `Connect` to that device, or to none named, is a pick that offers it
+//! again. The two are one value, so whatever replaces the problem or clears it takes the octets
+//! too, and any other `Connect` opens a link. TRY AGAIN sends that Connect, and the launch's own
+//! connect never opens the picker.
+//!
 //! **The problem is the connect's, kept until replaced.** Each round of the wait for the device
 //! ends at its first news (`link`'s `//!`) and sets it from that: a notice, or a failure. A round
 //! that ends naming nothing sets it only when none is held, so a named cause is not lost to a
@@ -114,9 +131,9 @@
 //! (`wartui_bridge::ble`, § "Only the operator's Connect pairs"). In the wait for the device that
 //! is a failure that ends the wait at once. Under a watch or a capture the last view's link fault
 //! names it, read as the held thing ends and before the flow closes the link, which clears the
-//! view. Either sets the problem, whose TRY AGAIN is the operator's Connect and may pair, though
-//! the device takes a new pairing only inside its pairing window, which its detail says. Neither
-//! closing the link nor a capture's stop touches it.
+//! view. Either sets the problem, whose TRY AGAIN is the operator's Connect and may pair, or picks
+//! the device again, though the device takes a new pairing only inside its pairing window, which
+//! its detail says. Neither closing the link nor a capture's stop touches it.
 //!
 //! **A pairing request the operator did not accept ends the wait too**, declined or unanswered,
 //! since a retry would raise it again. TRY AGAIN is the operator's Connect, which does. A watch or
@@ -132,7 +149,8 @@
 //!   closing on it would send the operator to forget a device that still keeps every pairing, with
 //!   its window closed. So such a drop is the transport's to reconnect, and a link that comes back
 //!   keeps listening. On evidence the problem is set before the flow closes the link
-//!   (`flow`'s `//!`): forget the device in Bluetooth settings, then pair again.
+//!   (`flow`'s `//!`): forget the device in Bluetooth settings, then pair again, or on iOS pick it
+//!   again.
 //! - Over USB or the simulator the link stays. The first newer status that reads no pairing says
 //!   every pairing went. One that reads a pairing left is believed only from the second, since
 //!   the first may answer a poll the device ran before the clear.
@@ -257,7 +275,7 @@ use wartui_app::upload::{self, Endpoints};
 use wartui_app::view::{Fault, LinkFault, LinkFaultKind, PairingShown, View};
 use wartui_app::watch::Watch;
 use wartui_bridge::ble::{self, Survey};
-use wartui_bridge::pipe::{Ports, Radio, RadioError};
+use wartui_bridge::pipe::{Ports, Radio, RadioError, Sighting};
 use wartui_bridge::{BridgeCore, BridgeInfo, DisconnectCause, LinkHandle};
 use wartui_core::engine::{Command, Snapshot};
 use wartui_core::feed::FixFeed;
@@ -272,6 +290,7 @@ use wartui_core::territory::Held as TerritoryHeld;
 use wartui_core::ubx;
 use wartui_proto::bus::Slot;
 use wartui_proto::link::BRIDGE_VERSION;
+use wartui_proto::mac;
 
 use crate::captures::{
     self, CaptureCard, CapturesIntent, CapturesModel, DeleteWhat, JobModel, ShareTo, ShareWhat,
@@ -289,6 +308,7 @@ use crate::map::streets::StreetsKeep;
 use crate::map::territory::{self, Look, Overlay, Pick, ViewSummary};
 use crate::map::{self, Follow, MapIntent, Outcome, TerritoryState, Trail, TrailDelta};
 use crate::model::{AppModel, LinkModel, LinkOver, Notice, Numbered, TextLine, Tone, Wants};
+use crate::picker::DevicePicker;
 use crate::scan::{self, PhoneRadio, PhoneRadios, ScanIntent, SummaryModel};
 use crate::scan_budget::Budgeted;
 use crate::settings::{self, Applying, ListEdit, Put, SettingsIntent, Tab};
@@ -336,6 +356,9 @@ pub type SpaceOf = Arc<dyn Fn(&Path) -> Box<dyn FreeSpace> + Send + Sync>;
 pub struct Deps {
     /// The phone's Bluetooth, or `None` where the app has none.
     pub radio: Option<Arc<dyn Radio>>,
+    /// The platform's own device picker, which `radio`'s survey gives way to, or `None` where the
+    /// app finds devices by surveying.
+    pub picker: Option<Arc<dyn DevicePicker>>,
     /// The phone's USB port: the device offered on it, or nothing. `None` where the app has none.
     pub ports: Option<Arc<dyn Ports>>,
     /// The saved settings, and the path that saves them.
@@ -658,8 +681,9 @@ enum Held {
     /// Nothing open.
     #[default]
     Nothing,
-    /// A survey, with no link open. `connect_one`: connect the only device it hears.
-    Surveying { task: JoinHandle<Result<Survey, RadioError>>, connect_one: bool },
+    /// A survey or a pick, with no link open. `connect_one`: connect the only device a survey
+    /// hears.
+    Surveying { task: JoinHandle<Searched>, connect_one: bool },
     /// A link, waiting for the bridge, and the wait's notices as they come.
     Opening { link: LinkHandle, notices: Vec<ReadyNotice> },
     /// A link between a watch and a capture, with the bridge it still had announced.
@@ -674,6 +698,53 @@ enum Held {
     Updating { task: JoinHandle<Updated>, progress: watch::Receiver<UpdateRunning> },
 }
 
+/// What a search for a device came to.
+#[derive(Debug)]
+enum Searched {
+    /// A survey ended.
+    Surveyed(Result<Survey, RadioError>),
+    /// The platform's picker closed, with every device the OS lists as paired, `picked` included.
+    Picked { picked: Result<Option<Sighting>, RadioError>, listed: Vec<Sighting> },
+}
+
+/// Pick a device in `picker`, with the device ending in `again` offered again, and list through
+/// `radio` those the OS holds paired.
+async fn pick(
+    picker: Arc<dyn DevicePicker>,
+    radio: Arc<dyn Radio>,
+    again: Option<[u8; 2]>,
+) -> Searched {
+    let picked = picker.pick(again).await;
+    let heard = picked.iter().flatten().cloned().collect();
+    let listed = ble::beside_listed(&*radio, heard).await;
+    Searched::Picked { picked, listed }
+}
+
+/// The connect's problem, as the app holds it.
+#[derive(Debug)]
+struct Trouble {
+    /// What the model shows.
+    problem: device::Problem,
+    /// The device's last two octets, when the problem is that a pairing with it is gone: with a
+    /// picker, the operator's Connect picks it again.
+    unpaired: Option<[u8; 2]>,
+}
+
+impl Trouble {
+    /// The problem `cause` names, for a device keyed `bridge` over `over`.
+    fn of(
+        cause: Cause<'_>,
+        bridge: Option<String>,
+        over: Option<LinkOver>,
+        host: Host,
+    ) -> Option<Self> {
+        let unpaired =
+            bridge.as_deref().filter(|_| cause.is_unpaired()).and_then(device::octets_of);
+        let problem = device::problem(cause, bridge, over, host)?;
+        Some(Self { problem, unpaired })
+    }
+}
+
 /// What the held thing said.
 #[derive(Debug)]
 enum Heard {
@@ -683,8 +754,8 @@ enum Heard {
     Snapshot(bool),
     /// The stop ended. Boxed: what a stop gives back is large.
     Stopped(Box<Result<Result<SessionEnd, Panicked>, JoinError>>),
-    /// The survey ended.
-    Surveyed(Result<Result<Survey, RadioError>, JoinError>),
+    /// The survey or the pick ended.
+    Surveyed(Result<Searched, JoinError>),
     /// The update reported progress.
     UpdateProgress,
     /// The update's task ended. Boxed: what it gives back is large.
@@ -769,6 +840,8 @@ struct Core {
     radio: Option<Arc<dyn Radio>>,
     /// The same radio, for what the budget holds.
     scans: Option<Arc<Budgeted>>,
+    /// The platform's device picker, run in place of a survey.
+    picker: Option<Arc<dyn DevicePicker>>,
     /// The phone's USB port.
     ports: Option<Arc<dyn Ports>>,
     settings: Settings,
@@ -805,9 +878,11 @@ struct Core {
     waiting: Option<TextLine>,
     /// The bridge the wait heard announce itself, for the first watch.
     announced: Option<BridgeInfo>,
-    /// Finding and connecting a device, for the Device tab. `searching` and `retry_in_s` are
-    /// filled as the model is built.
+    /// Finding and connecting a device, for the Device tab. `searching`, `problem`, `retry_in_s`
+    /// and `find_hint` are filled as the model is built.
     connect: ConnectModel,
+    /// Why the last connect or search failed, with what it means for a picker.
+    trouble: Option<Trouble>,
     /// The key of the device the link being opened is for, if known.
     connecting_to: Option<String>,
     /// The pairing window the device last reported, and when.
@@ -943,6 +1018,7 @@ impl Core {
         let core = Self {
             radio: scans.clone().map(|scans| scans as Arc<dyn Radio>),
             scans,
+            picker: deps.picker,
             ports: deps.ports,
             settings: deps.settings,
             location: deps.location,
@@ -965,6 +1041,7 @@ impl Core {
             waiting: None,
             announced: None,
             connect: ConnectModel::default(),
+            trouble: None,
             connecting_to: None,
             pairing_anchor: None,
             forgetting: None,
@@ -1115,7 +1192,7 @@ impl Core {
             return Some(Offer::of(offer::Device::from(core), &view.nodes, tag));
         }
         let (core, _) = self.incompatible.as_ref()?;
-        let remedy = self.connect.problem.as_ref()?.remedy;
+        let remedy = self.trouble.as_ref()?.problem.remedy;
         (remedy == Remedy::UpdateBridge).then(|| Offer::of(offer::Device::from(core), &[], tag))
     }
 
@@ -1194,12 +1271,18 @@ impl Core {
         }
     }
 
-    /// The connect as the model shows it: the survey running, and the scan budget counted now.
+    /// The connect as the model shows it: the search running, the problem held, and the scan budget
+    /// counted now.
     fn connect_shown(&self) -> ConnectModel {
         let held_for = self.scans.as_ref().and_then(|scans| scans.held_for(Instant::now()));
         ConnectModel {
             searching: matches!(self.held, Held::Surveying { .. }),
+            problem: self.trouble.as_ref().map(|trouble| trouble.problem.clone()),
             retry_in_s: device::retry_in_s(held_for),
+            find_hint: self
+                .picker
+                .is_some()
+                .then(|| TextLine::new(wording::NOT_LISTED, Tone::Hint)),
             ..self.connect.clone()
         }
     }
@@ -1264,7 +1347,7 @@ impl Core {
                 && self.settings.saved().bridge.link == Some(Link::Bluetooth));
         if self.radio.is_some() && reached {
             tracing::info!("connecting to the device remembered");
-            self.connect.asked();
+            self.clear_connect();
             self.feed(Event::Launch).await;
         }
     }
@@ -1307,8 +1390,27 @@ impl Core {
     }
 
     /// The problem `cause` names for the link being opened.
-    fn problem(&self, cause: Cause<'_>) -> Option<device::Problem> {
-        device::problem(cause, self.connecting_to.clone(), self.over, self.host)
+    fn link_trouble(&self, cause: Cause<'_>) -> Option<Trouble> {
+        Trouble::of(cause, self.connecting_to.clone(), self.over, self.host)
+    }
+
+    /// The problem `cause` names for a survey or a pick, which is on no link.
+    fn search_trouble(&self, cause: Cause<'_>) -> Option<Trouble> {
+        Trouble::of(cause, None, None, self.host)
+    }
+
+    /// The operator asked for a device, or one announced itself: the last problem and steps go.
+    fn clear_connect(&mut self) {
+        self.trouble = None;
+        self.connect.progress.clear();
+    }
+
+    /// The device a `Connect` to `bridge` picks again rather than connects to: with a picker, the
+    /// one whose pairing the problem shown says is gone, when `bridge` names it or none.
+    fn picks_again(&self, bridge: Option<&str>) -> Option<[u8; 2]> {
+        self.picker.as_ref()?;
+        let Trouble { problem, unpaired } = self.trouble.as_ref()?;
+        unpaired.filter(|_| bridge.is_none() || bridge == problem.bridge.as_deref())
     }
 
     /// Tell the operator `line`, replacing any notice, until [`NOTICE_FOR`] has passed. It takes
@@ -1372,13 +1474,21 @@ impl Core {
             self.say(TextLine::new(wording::NO_USB_PORT, Tone::Warning));
             return;
         }
+        let again = match &intent {
+            Intent::Device(DeviceIntent::Connect { bridge }) => self.picks_again(bridge.as_deref()),
+            _ => None,
+        };
         if let Intent::Device(
             DeviceIntent::FindBridges | DeviceIntent::Connect { .. } | DeviceIntent::ConnectUsb,
         ) = intent
             // Refused then, so the last problem still holds.
             && !self.at.phone_only_runs()
         {
-            self.connect.asked();
+            self.clear_connect();
+        }
+        if let Some(octets) = again {
+            self.feed(Event::PairAgain { octets }).await;
+            return;
         }
         if let Intent::Device(DeviceIntent::Connect { bridge: None }) = intent
             && self.settings.memory().recall().is_none()
@@ -1452,14 +1562,14 @@ impl Core {
         });
         if let Some(detail) = detail {
             let why = NotReady::Down { reason: detail.clone(), cause: DisconnectCause::NoBond };
-            self.connect.problem = self.problem(Cause::NotReady(&why));
+            self.trouble = self.link_trouble(Cause::NotReady(&why));
         }
     }
 
-    /// The survey ended: fill the picker, and with a survey to connect, connect the one heard.
-    /// Where the scan wanted location, the picker holds what the phone lists beside that problem,
-    /// and connects none of it (the module's `//!`).
-    async fn surveyed(&mut self, ended: Result<Result<Survey, RadioError>, JoinError>) {
+    /// The survey or the pick ended: fill the picker, and with a survey to connect, connect the one
+    /// heard. Where the scan wanted location, the picker holds what the phone lists beside that
+    /// problem, and connects none of it (the module's `//!`).
+    async fn surveyed(&mut self, ended: Result<Searched, JoinError>) {
         let connect_one = match std::mem::take(&mut self.held) {
             Held::Surveying { connect_one, .. } => connect_one,
             other => {
@@ -1469,21 +1579,17 @@ impl Core {
         };
         self.connect.searched = true;
         match ended {
-            Ok(Ok(Survey { found, unheard })) => {
-                let octets: Vec<[u8; 2]> = found.iter().map(|sighting| sighting.octets).collect();
-                self.connect.nearby = device::nearby(&octets, self.settings.memory().recall());
+            Ok(Searched::Picked { picked, listed }) => self.picked(picked, &listed).await,
+            Ok(Searched::Surveyed(Ok(Survey { found, unheard }))) => {
+                self.list(&found);
                 if let Some(error) = unheard {
                     tracing::warn!(%error, listed = self.connect.nearby.len(), "survey");
-                    self.connect.problem =
-                        device::problem(Cause::Survey(&error), None, None, self.host);
+                    self.trouble = self.search_trouble(Cause::Survey(&error));
                     return;
                 }
                 tracing::info!(heard = self.connect.nearby.len(), "survey");
                 match self.connect.nearby.as_slice() {
-                    [] => {
-                        self.connect.problem =
-                            device::problem(Cause::NoneHeard, None, None, self.host)
-                    }
+                    [] => self.trouble = self.search_trouble(Cause::NoneHeard),
                     [one] if connect_one => {
                         let connect = Some(one.key.clone());
                         self.feed(Event::Surveyed { connect }).await;
@@ -1492,13 +1598,36 @@ impl Core {
                     [_, ..] => {}
                 }
             }
-            Ok(Err(error)) => {
+            Ok(Searched::Surveyed(Err(error))) => {
                 tracing::warn!(%error, "survey");
-                self.connect.problem =
-                    device::problem(Cause::Survey(&error), None, None, self.host);
+                self.trouble = self.search_trouble(Cause::Survey(&error));
             }
             Err(error) => tracing::error!(%error, "the survey's task"),
         }
+    }
+
+    /// The platform's picker closed: list the devices the OS holds paired, and connect the one
+    /// picked, which the operator chose there.
+    async fn picked(&mut self, picked: Result<Option<Sighting>, RadioError>, listed: &[Sighting]) {
+        self.list(listed);
+        match picked {
+            Ok(Some(device)) => {
+                let key = mac::octets(&device.octets).to_string();
+                tracing::info!(device = key, "picked");
+                self.feed(Event::Surveyed { connect: Some(key) }).await;
+            }
+            Ok(None) => tracing::info!(listed = listed.len(), "the picker closed, none picked"),
+            Err(error) => {
+                tracing::warn!(%error, "the picker");
+                self.trouble = self.search_trouble(Cause::Survey(&error));
+            }
+        }
+    }
+
+    /// Fill the picker with `found`, the device the settings remember marked.
+    fn list(&mut self, found: &[Sighting]) {
+        let octets: Vec<[u8; 2]> = found.iter().map(|sighting| sighting.octets).collect();
+        self.connect.nearby = device::nearby(&octets, self.settings.memory().recall());
     }
 
     /// A round of the wait for the bridge ended.
@@ -1517,20 +1646,20 @@ impl Core {
             };
             tracing::info!(text, "the wait for the device");
             self.waiting = Some(TextLine::new(text, Tone::Hint));
-            self.connect.problem = self.problem(cause);
+            self.trouble = self.link_trouble(cause);
         }
         match waited.ready {
             Ok(Some(info)) => {
                 tracing::info!(firmware = info.fw_version, "the device announced itself");
                 self.announced = Some(info);
-                self.connect.announced();
+                self.clear_connect();
                 self.feed(Event::Announced).await;
             }
             // No bridge yet, and nothing new to say: another round. It names nothing, so it
             // replaces no named cause (the module's `//!`).
             Ok(None) => {
-                if self.connect.problem.is_none() {
-                    self.connect.problem = self.problem(Cause::Silent);
+                if self.trouble.is_none() {
+                    self.trouble = self.link_trouble(Cause::Silent);
                 }
             }
             // A transport that found no pairing, or whose pairing request the operator did not
@@ -1549,7 +1678,7 @@ impl Core {
                 let text = wording::not_ready(&why, self.host);
                 tracing::warn!(text, "the wait for the device ended");
                 self.say(TextLine::new(text, Tone::Fault));
-                self.connect.problem = self.problem(Cause::NotReady(&why));
+                self.trouble = self.link_trouble(Cause::NotReady(&why));
                 self.feed(Event::GaveUp).await;
             }
             // The transport retries, and logs why: the problem says it, and the wait goes on. A
@@ -1564,7 +1693,7 @@ impl Core {
                 if several {
                     self.feed(Event::SeveralAdvertising).await;
                 } else {
-                    self.connect.problem = self.problem(Cause::NotReady(&why));
+                    self.trouble = self.link_trouble(Cause::NotReady(&why));
                 }
             }
         }
@@ -1713,7 +1842,11 @@ impl Core {
         match effect {
             Effect::Open(opening) => self.open(&opening).await,
             Effect::Survey { connect_one } => {
-                self.survey(connect_one).await;
+                self.survey(connect_one, None).await;
+                None
+            }
+            Effect::PairAgain { octets } => {
+                self.survey(false, Some(octets)).await;
                 None
             }
             Effect::OpenPairing => {
@@ -1776,8 +1909,9 @@ impl Core {
         }
     }
 
-    /// Survey for the devices nearby, ending any survey held first.
-    async fn survey(&mut self, connect_one: bool) {
+    /// Survey for the devices nearby, or with a picker run a pick, which offers the device ending
+    /// in `again` again. Either ends any held first.
+    async fn survey(&mut self, connect_one: bool, again: Option<[u8; 2]>) {
         self.end_survey().await;
         if !matches!(self.held, Held::Nothing) {
             tracing::warn!("a survey asked for with a link held");
@@ -1787,11 +1921,17 @@ impl Core {
             self.say(TextLine::new(wording::NO_RADIO, Tone::Fault));
             return;
         };
-        let task = tokio::spawn(async move { ble::survey(&*radio, SURVEY_FOR).await });
+        let task =
+            match self.picker.clone() {
+                Some(picker) => tokio::spawn(pick(picker, radio, again)),
+                None => tokio::spawn(async move {
+                    Searched::Surveyed(ble::survey(&*radio, SURVEY_FOR).await)
+                }),
+            };
         self.held = Held::Surveying { task, connect_one };
     }
 
-    /// End a survey held: abort its task, and stop the scan it may have started.
+    /// End a survey or a pick held: abort its task, and stop the scan it may have started.
     async fn end_survey(&mut self) {
         if !matches!(self.held, Held::Surveying { .. }) {
             return;
@@ -1848,7 +1988,7 @@ impl Core {
             Forgot::Dropped => {
                 self.forgetting = None;
                 tracing::info!("the device dropped this phone after forgetting every pairing");
-                self.connect.problem = self.problem(Cause::ForgotAll);
+                self.trouble = self.link_trouble(Cause::ForgotAll);
                 self.feed(Event::Forgot).await;
                 true
             }
@@ -2440,7 +2580,7 @@ impl Core {
                 match incompatible {
                     Some(core) => {
                         let why = NotReady::Incompatible(core);
-                        self.connect.problem = self.problem(Cause::NotReady(&why));
+                        self.trouble = self.link_trouble(Cause::NotReady(&why));
                         self.incompatible = self.opening.clone().map(|opening| (core, opening));
                         Event::UpdateLeftIncompatible
                     }
@@ -2449,7 +2589,7 @@ impl Core {
                     None => {
                         if opened {
                             self.incompatible = None;
-                            self.connect.announced();
+                            self.clear_connect();
                         }
                         Event::UpdateEnded { link_back: true, ended }
                     }

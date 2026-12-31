@@ -70,6 +70,16 @@
 //!   [`RadioErrorKind::NoBond`], before any connection or pairing starts. The driver ends the run
 //!   there rather than show a pairing request nobody asked for. An adapter that cannot tell
 //!   connects as asked, as btleplug cannot on macOS.
+//! - An adapter whose OS sets a device up in a picker of its own, as iOS's accessory picker does,
+//!   pairs there and never on a connect, and an app's scan hears only the devices set up. The front
+//!   end shows the picker in place of a survey (`wartui_mobile::picker`). So the adapter:
+//!   - fails [`Radio::connect`] to a device not set up as [`RadioErrorKind::NoBond`], whatever
+//!     `may_pair` is, before connecting;
+//!   - lists the devices set up from [`Radio::known`], each with its id. The OS's listing carries
+//!     no service data, so the adapter keeps each id itself from when the device was picked;
+//!   - reports [`RadioErrorKind::PeerForgotBond`] only when a link that drops right after it
+//!     connects, before discovery answers, does so again. A stack that does not name a device's
+//!     lost bond may show it so, and range ends one link that way too.
 //! - An adapter whose OS pairs on connect, and that reports the bond's state, fails the call a
 //!   failed pairing ended (the connect, the discovery, the subscription, a write, or the stream's
 //!   [`Incoming::Dropped`]) as [`RadioErrorKind::PairingFailed`]. The driver reports it as a

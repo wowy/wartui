@@ -68,7 +68,8 @@ the wartui set alone. A wartui host finds the device by the id, and the name is 
 
 `0x5750` is a 16-bit service UUID with no data and no service behind it. It says the device pairs
 now, so a phone can offer only the devices that do. It is in the advertisement, since iOS's
-accessory picker hands an app no scan response data. The device refreshes the set in place when the window opens or closes.
+accessory picker, matching on a service, hands an app no scan response data. The device refreshes
+the set in place when the window opens or closes.
 
 The status UUID is `0547686F-7374-4553-5042-726964675354`. It replaces the service UUID while a
 central is connected, whether a phone or a wartui host, so an app does not try a device that is

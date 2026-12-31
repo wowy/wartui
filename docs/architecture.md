@@ -208,7 +208,9 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   removes those over a day old), `scan_budget` (the phone's
   radio held to four scan starts per 30 s, through `pipe::Radio::scan_slot`), `link`
   (a link opened over the phone's radio, the USB ports it offers or the simulator, whether it is
-  held to one device, and the wait for the bridge in rounds),
+  held to one device, and the wait for the bridge in rounds), `picker` (`DevicePicker`, the
+  platform's own device picker, which `app` runs in place of a survey where the OS pairs a device
+  there, as iOS does),
   the intents a tap sends, a model per tab, and `wording`, the phone's words for what the `View`
   carries, in the terminal's terms, each `match` naming every variant so a new fault fails to
   compile there until it is worded. `host` says what the app runs on, given at start, and a line that
@@ -277,7 +279,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   compile. It holds no hand-written `unsafe`. Everything it spawns runs on its one tokio runtime,
   and no exported function blocks on it. A call into the phone's code returns at once and fails as
   a value, so the phone's Bluetooth stack answers each request later, by its id (`src/radio.rs`,
-  an adapter under `pipe::Radio`'s contract). `UsbPorts` (`src/usb.rs`) is the phone's USB port:
+  an adapter under `pipe::Radio`'s contract). A phone whose OS pairs in a picker of its own hands
+  that over with the radio, as a `PickerDriver`. `UsbPorts` (`src/usb.rs`) is the phone's USB port:
   the phone hands it a descriptor, `wartui-usb`'s `FdPorts` drives the device behind it on Linux
   and Android, and the app core opens it as a `pipe::Ports`. `smoke/run.sh` drives the app core
   through the generated Kotlin and Swift: an update of a fleet behind from a release served on the

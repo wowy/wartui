@@ -116,6 +116,16 @@ impl Forgetting {
         *self.subscriptions_fail.lock().unwrap_or_else(PoisonError::into_inner) = fails;
     }
 
+    /// Let every subscription from now on work again, as a device back in range does.
+    pub fn restore_subscriptions(&self) {
+        *self.subscriptions_fail.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    /// The device, as a picker names it once the operator picks it.
+    pub fn picked(&self) -> Sighting {
+        Sighting { peer: PEER.to_owned(), octets: self.octets, name: None, live: true }
+    }
+
     /// Recall the device by its address from now on, so a connect needs no scan. Its octets stay
     /// unknown, as in an app that has just started and heard nothing.
     pub fn recall_unheard(&self) {

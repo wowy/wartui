@@ -54,13 +54,18 @@
 //! devices and was named none is stopped, and the same survey fills the picker
 //! ([`Event::SeveralAdvertising`]).
 //!
+//! **Where the platform has a device picker, `crate::app` runs that for each survey**, and the
+//! device picked connects as one a survey to connect heard. A `Connect` to a device whose pairing
+//! is gone is then a pick too ([`Event::PairAgain`]), since no connect pairs there, and it drops a
+//! link being opened as a survey does.
+//!
 //! **One link at a time.** With a device connected, another link is refused with a notice, so a
 //! capture never changes link mid-run. One still being opened is dropped for the next.
 //!
 //! **Only the operator's Connect may pair.** `Connect`, and the survey it starts, open a Bluetooth
 //! link that may let the phone pair. The app's own connect at launch ([`Event::Launch`]) opens one
 //! that may not, so a phone that forgot the device shows no pairing request nobody asked for
-//! (`wartui_bridge::ble`, § "Only the operator's Connect pairs").
+//! (`wartui_bridge::ble`, § "Only the operator's Connect pairs"). It never opens a device picker.
 //!
 //! **`OpenPairing` and `PowerCycle` go to the device held**, from `Idle` to `Scanning`; with no
 //! device, before it answers, while a capture stops or while an update runs, they are refused with
@@ -72,9 +77,11 @@
 //! let the transport reconnect: the phone would try its key, which the device no longer holds, and
 //! wait on a stale pairing with nothing to tap. `crate::app` feeds it only on evidence that the
 //! clear landed, never on a drop alone, which may be range: closing then would strand a phone whose
-//! pairing the device still keeps, its window closed. Android offers an app no public way to remove its own pairing, so
-//! the operator forgets the device in Bluetooth settings, then connects and pairs inside the
-//! window the clear left open, which stays open until a phone or computer pairs.
+//! pairing the device still keeps, its window closed. Android offers an app no public way to remove
+//! its own pairing, so the operator forgets the device in Bluetooth settings, then connects and
+//! pairs inside the window the clear left open, which stays open until a phone or computer pairs.
+//! Where the platform has a device picker, the operator's Connect picks it again inside that window
+//! instead.
 //!
 //! **An update runs between captures only.** `Update` from `Idle` or `Summary` moves to `Updating`
 //! and asks for the download first ([`Effect::Download`]), while the watch still holds the link.
@@ -231,6 +238,9 @@ pub(crate) enum Event {
     WatchFailed,
     /// A `Connect` with no device named and none remembered.
     FindToConnect,
+    /// A `Connect` to the device ending in `octets`, whose pairing is gone, where the platform has
+    /// a device picker.
+    PairAgain { octets: [u8; 2] },
     /// A survey ended. `connect`: the key of the one device a survey to connect heard.
     Surveyed { connect: Option<String> },
     /// The transport heard several devices and was named none.
@@ -279,6 +289,8 @@ pub(crate) enum Effect {
     StopCapture,
     /// Survey for the devices nearby, and with `connect_one`, connect the only one heard.
     Survey { connect_one: bool },
+    /// Pick the device ending in `octets` again, whose pairing is gone, in the platform's picker.
+    PairAgain { octets: [u8; 2] },
     /// Open the device's pairing window.
     OpenPairing,
     /// Power-cycle the node in `slot`.
@@ -427,7 +439,8 @@ pub(crate) fn step(at: At, event: Event) -> (At, Vec<Effect>) {
         }
         // The transport reconnects, so the stage holds (the module's `//!`).
         Event::LinkDropped | Event::LinkBack => (at, vec![]),
-        Event::FindToConnect => find(at, true),
+        Event::FindToConnect => find(at, Effect::Survey { connect_one: true }),
+        Event::PairAgain { octets } => find(at, Effect::PairAgain { octets }),
         Event::Surveyed { connect: Some(bridge) } if at.unlinked() => {
             let opening = Opening::Bluetooth { bridge: Some(bridge), may_pair: true };
             (At::Connecting, vec![Effect::Open(opening)])
@@ -523,7 +536,7 @@ fn device(at: At, intent: DeviceIntent) -> (At, Vec<Effect>) {
         DeviceIntent::ConnectUsb => Opening::Usb,
         DeviceIntent::Simulate { nodes } => Opening::Simulated { nodes },
         DeviceIntent::Disconnect => return disconnect(at),
-        DeviceIntent::FindBridges => return find(at, false),
+        DeviceIntent::FindBridges => return find(at, Effect::Survey { connect_one: false }),
         DeviceIntent::OpenPairing => return on_device(at, Effect::OpenPairing),
         DeviceIntent::PowerCycle { slot } => return on_device(at, Effect::PowerCycle { slot }),
         DeviceIntent::ForgetPairings => return forget(at),
@@ -558,9 +571,8 @@ fn update(at: At) -> (At, Vec<Effect>) {
     }
 }
 
-/// What a survey asked for at `at` does, connecting the only device heard when `connect_one`.
-fn find(at: At, connect_one: bool) -> (At, Vec<Effect>) {
-    let survey = Effect::Survey { connect_one };
+/// What `survey`, a survey or a pick, asked for at `at` does.
+fn find(at: At, survey: Effect) -> (At, Vec<Effect>) {
     match at {
         At::NoBridge | At::Summary(Rig::PhoneOnly) => (at, vec![survey]),
         // The link being opened is dropped for the survey.
@@ -752,6 +764,7 @@ mod tests {
             device(DeviceIntent::Simulate { nodes: 3 }),
             device(DeviceIntent::FindBridges),
             Event::FindToConnect,
+            Event::PairAgain { octets: [0x96, 0xC4] },
         ];
         for at in PHONE_ONLY_RUNS {
             for event in asked.clone() {
@@ -1005,6 +1018,17 @@ mod tests {
         assert_eq!((at, effects), (At::NoBridge, vec![Effect::Close, survey]));
         let (at, effects) = step(At::Idle, Event::FindToConnect);
         assert_eq!((at, effects), (At::Idle, vec![Effect::Say(Said::BridgeConnected)]));
+    }
+
+    #[test]
+    fn flow_picks_device_again_when_connect_meets_a_pairing_gone() {
+        let octets = [0x96, 0xC4];
+        let pick = Effect::PairAgain { octets };
+        let (at, effects) = step(At::NoBridge, Event::PairAgain { octets });
+        assert_eq!((at, effects), (At::NoBridge, vec![pick.clone()]));
+        // The transport still retries on the stale pairing, so its link is dropped first.
+        let (at, effects) = step(At::Connecting, Event::PairAgain { octets });
+        assert_eq!((at, effects), (At::NoBridge, vec![Effect::Close, pick]));
     }
 
     #[test]
@@ -1319,6 +1343,7 @@ mod tests {
             device(DeviceIntent::Simulate { nodes: 3 }),
             device(DeviceIntent::FindBridges),
             Event::FindToConnect,
+            Event::PairAgain { octets: [0x96, 0xC4] },
         ];
         for intent in asked {
             let (at, effects) = step(At::Updating, intent.clone());

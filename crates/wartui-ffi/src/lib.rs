@@ -9,6 +9,7 @@
 //! | The phone implements | The phone calls |
 //! |---|---|
 //! | [`RadioDriver`] | [`Radio`]: `heard`, `completed`, `notified`, `dropped` |
+//! | [`PickerDriver`], where the OS pairs in a picker | [`Radio::with_picker`], answered through [`Radio`] |
 //! | (nothing) | [`App`] (`WartuiApp`): `start`, `send`, `model`, `next_model`, `shutdown` |
 //! | | [`UsbPorts`]: `new`, `attach`, `detach`, the phone's USB port, which [`App`] opens |
 //! | [`SettingsStore`] | [`Settings`]: `open`, `unsaved` |
@@ -23,8 +24,8 @@
 //! | | [`source_report_every_ms`], the longest any scanner's feed goes without a report |
 //!
 //! An app calls [`Radio`], [`UsbPorts`], [`Settings`]' `open`, the five feeds, [`log_to`],
-//! [`link_uuids`], [`max_fix_accuracy_m`] and [`source_report_every_ms`], and leaves the rest to
-//! [`App`] (`app.rs`).
+//! [`link_uuids`], [`pairing_uuid`], [`max_fix_accuracy_m`] and [`source_report_every_ms`], and
+//! leaves the rest to [`App`] (`app.rs`).
 //!
 //! Both languages call the app core's `Intent` `WartuiIntent`, the settings form's `Row`
 //! `SettingsRow`, the Settings tab's `Group` `SettingsGroup`, and [`App`] `WartuiApp`
@@ -66,7 +67,10 @@ pub use feeds::{
     source_report_every_ms,
 };
 pub use log::{LogLevel, LogSink, SinkError, log_to};
-pub use radio::{Completion, DriverError, Heard, LinkUuids, Radio, RadioDriver, link_uuids};
+pub use radio::{
+    Completion, DriverError, Heard, LinkUuids, PickerDriver, Radio, RadioDriver, link_uuids,
+    pairing_uuid,
+};
 pub use settings::{SecretStore, Settings, SettingsStore, StoreFailure};
 #[cfg(feature = "testing")]
 pub use testing::{ReleaseServer, WireSim};

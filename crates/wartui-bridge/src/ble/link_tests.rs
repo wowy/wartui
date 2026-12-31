@@ -16,7 +16,7 @@ use super::{
     ALIVE_EVERY, Advertiser, BleTransport, CONNECT_WITHIN, IDENTIFY_EVERY, LAPSED_AFTER,
     LIST_WITHIN, LISTEN_FOR, MAX_RETRY_DELAY, PAIRING_NOTICE_AFTER, RECALL_WITHIN,
     REFUSED_RETRY_FIRST, REFUSED_RETRY_MAX, SCAN_FOR, SCAN_START_WITHIN, WRITE_WITHIN, WriteKind,
-    connect_timeout_text, find_advertiser, survey,
+    beside_listed, connect_timeout_text, find_advertiser, survey,
 };
 use crate::log_capture::Captured;
 use crate::pipe::{RadioError, RadioErrorKind, Sighting};
@@ -694,6 +694,32 @@ async fn ble_survey_fails_for_location_when_os_lists_no_bridge() {
         assert_eq!(start_at.elapsed(), LIST_WITHIN);
         assert_eq!(fake.did().last(), Some(&Did::ScanStopped));
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn ble_beside_listed_adds_each_listed_bridge_once_when_a_device_was_picked() {
+    let listed = |bridge| FakeBridge { advertises: None, listed: true, ..bridge };
+    let fake = radio([listed(bridge_b()), listed(bridge_a())]);
+    let picked = vec![sighted(PEER_B, MAC_B, true)];
+
+    let both = [sighted(PEER_A, MAC_A, false), sighted(PEER_B, MAC_B, true)];
+    assert_eq!(beside_listed(&*fake.radio(), picked).await, both);
+    // No scan starts for it.
+    assert_eq!(fake.did(), [Did::Known]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn ble_beside_listed_keeps_the_picked_bridge_alone_when_the_listing_fails() {
+    let picked = vec![sighted(PEER_B, MAC_B, true)];
+    let fake = radio([FakeBridge { listed: true, ..bridge_a() }]);
+    fake.fails(Call::Known, RadioError::new(RadioErrorKind::Other, POISON));
+    assert_eq!(beside_listed(&*fake.radio(), picked.clone()).await, picked);
+
+    let fake = radio([FakeBridge { listed: true, ..bridge_a() }]);
+    fake.never_answers(Call::Known);
+    let start_at = Instant::now();
+    assert_eq!(beside_listed(&*fake.radio(), picked.clone()).await, picked);
+    assert_eq!(start_at.elapsed(), LIST_WITHIN);
 }
 
 #[tokio::test(start_paused = true)]

@@ -9,7 +9,10 @@ use tokio::sync::mpsc;
 use tokio::time::timeout;
 use wartui_bridge::pipe::{self, Incoming, RadioError, RadioErrorKind, Sighting, WriteKind};
 use wartui_bridge::reasons::FELL_BEHIND;
-use wartui_ffi::{Completion, DriverError, Heard, Radio, RadioDriver};
+use wartui_ffi::{App, Completion, DriverError, Heard, PickerDriver, Radio, RadioDriver, Settings};
+use wartui_mobile::{DeviceIntent, Intent};
+
+use crate::common::config;
 
 /// The longest any wait takes before the test fails rather than hangs.
 const WAIT: Duration = Duration::from_secs(5);
@@ -27,6 +30,8 @@ enum Asked {
     Connect(u64, bool),
     Subscribe(u64),
     Write(u64),
+    /// A pick, and the key of the device to offer again.
+    Pick(u64, Option<String>),
 }
 
 /// A driver that hands each request to the test, and throws from `known`.
@@ -81,6 +86,42 @@ impl RadioDriver for Scripted {
     fn close(&self, _peer: String, _unsubscribe: bool) -> Result<(), DriverError> {
         Ok(())
     }
+}
+
+impl PickerDriver for Scripted {
+    fn pick(&self, request: u64, again: Option<String>) -> Result<(), DriverError> {
+        self.ask(Asked::Pick(request, again))
+    }
+}
+
+/// A picker that throws.
+struct Throwing;
+
+impl PickerDriver for Throwing {
+    fn pick(&self, _request: u64, _again: Option<String>) -> Result<(), DriverError> {
+        Err(DriverError::Failed { detail: "no picker session".to_owned() })
+    }
+}
+
+/// A radio over a [`Scripted`] driver and picker, and what both are asked.
+fn picking() -> (Arc<Radio>, mpsc::UnboundedReceiver<Asked>) {
+    let (asked, requests) = mpsc::unbounded_channel();
+    let picker = Scripted { asked: asked.clone() };
+    (Radio::with_picker(Arc::new(Scripted { asked }), Arc::new(picker)), requests)
+}
+
+/// What a pick through `radio` gives, with `again` offered again, once answered with `outcome`,
+/// and the key the picker was given.
+async fn pick(
+    (radio, requests): (&Arc<Radio>, &mut mpsc::UnboundedReceiver<Asked>),
+    again: Option<[u8; 2]>,
+    outcome: Completion,
+) -> (Result<Option<Sighting>, RadioError>, Option<String>) {
+    let picker = radio.picker().expect("a picker");
+    let picking = tokio::spawn(async move { picker.pick(again).await });
+    let Asked::Pick(id, key) = next(requests).await else { panic!("not a pick") };
+    radio.completed(id, outcome);
+    (picking.await.expect("no panic"), key)
 }
 
 /// A radio over a [`Scripted`] driver, and what the driver is asked.
@@ -272,6 +313,71 @@ async fn radio_keeps_octets_when_identified_device_is_listed_without_an_id() {
     let known = listing.await.expect("no panic").expect("listed");
     let expected = Sighting { peer: "device".to_owned(), octets: OCTETS, name: None, live: false };
     assert_eq!(known, vec![expected]);
+}
+
+#[tokio::test]
+async fn radio_gives_picked_device_when_picker_answers() {
+    let (radio, mut requests) = picking();
+    let device = Completion::Picked { device: Some(advertising("p")) };
+    let (picked, key) = pick((&radio, &mut requests), Some(OCTETS), device).await;
+    let expected = Sighting { peer: "p".to_owned(), octets: OCTETS, name: None, live: true };
+    assert_eq!(picked, Ok(Some(expected)));
+    assert_eq!(key.as_deref(), Some("44:C0"));
+
+    let closed = Completion::Picked { device: None };
+    assert_eq!(pick((&radio, &mut requests), None, closed).await, (Ok(None), None));
+
+    // A radio made without one has none to give.
+    assert!(scripted().0.picker().is_none());
+}
+
+#[tokio::test]
+async fn radio_hands_its_picker_to_app_when_app_starts_with_it() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (radio, mut requests) = picking();
+    let app = App::start(
+        config(dir.path()),
+        Some(radio),
+        Settings::unsaved(),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    .expect("the app starts");
+    assert!(app.model().value.device.connect.find_hint.is_some());
+
+    app.send(Intent::Device(DeviceIntent::FindBridges)).expect("the app takes it");
+    assert!(matches!(next(&mut requests).await, Asked::Pick(_, None)));
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn radio_fails_pick_when_answer_is_no_device_it_can_name() {
+    let (radio, mut requests) = picking();
+    let error = RadioError::new(RadioErrorKind::Unauthorized, "not allowed");
+    let failed = Completion::Failed { error: error.clone() };
+    assert_eq!(pick((&radio, &mut requests), None, failed).await.0, Err(error));
+
+    let nameless = Heard { peer: "stranger".to_owned(), id: None, name: None, live: true };
+    let nameless = Completion::Picked { device: Some(nameless) };
+    for (outcome, said) in [(nameless, "no id"), (Completion::Done, "Done")] {
+        let error = pick((&radio, &mut requests), None, outcome).await.0.unwrap_err();
+        assert_eq!(error.kind, RadioErrorKind::Other);
+        assert!(error.text.contains("pick") && error.text.contains(said), "{error}");
+    }
+}
+
+#[tokio::test]
+async fn radio_fails_pick_when_picker_method_errs() {
+    let (asked, _requests) = mpsc::unbounded_channel();
+    let radio = Radio::with_picker(Arc::new(Scripted { asked }), Arc::new(Throwing));
+    let picker = radio.picker().expect("a picker");
+    let error = timeout(WAIT, picker.pick(None)).await.expect("at once").unwrap_err();
+    assert_eq!(error.kind, RadioErrorKind::Other);
+    assert!(error.text.contains("no picker session"), "{error}");
 }
 
 #[tokio::test]

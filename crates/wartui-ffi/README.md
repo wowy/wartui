@@ -11,6 +11,7 @@ rules as the terminal (`crates/wartui-app/src/view/mod.rs`).
 | The phone implements | The phone calls |
 |---|---|
 | `RadioDriver` | `Radio`: `heard`, `completed`, `notified`, `dropped` |
+| `PickerDriver`, on iOS alone | `Radio.withPicker`, answered through `Radio.completed` |
 | (nothing) | `WartuiApp`: `start`, `send`, `model`, `nextModel`, `nextTrail`, `territoryTile`, `shutdown` |
 | | `UsbPorts`: `attach`, `detach`, the phone's USB port, which `WartuiApp` opens |
 | `SettingsStore` | `Settings`: `open`, `unsaved` |
@@ -22,7 +23,8 @@ rules as the terminal (`crates/wartui-app/src/view/mod.rs`).
 | | `BluetoothFeed`: `push`, `report`, `scanning`, `nextScanning` |
 | | `CellFeed`: `push`, `report`, `scanning`, `nextScanning` |
 
-`linkUuids()` gives the link service's UUIDs. Both languages rename the app core's names that clash
+`linkUuids()` gives the link service's UUIDs, and `pairingUuid()` the one a device lists while its
+pairing window is open. Both languages rename the app core's names that clash
 with a platform's (`uniffi.toml`): its object `App` is `WartuiApp` (SwiftUI's `App`), and its
 `Intent` `WartuiIntent` (Android's `Intent`, Apple's `AppIntent`).
 
@@ -52,7 +54,7 @@ describes. `nextTrail` returns null once the app has shut down.
 
 | An app built on `WartuiApp` uses | It leaves to `WartuiApp` |
 |---|---|
-| `Radio` over its `RadioDriver`; `UsbPorts`, where the phone can be a USB host; `Settings.open` over its two stores; `LocationFeed`; `HealthFeed`; `WifiFeed`; `BluetoothFeed`; `CellFeed`; `logTo`; `linkUuids`; `maxFixAccuracyM`; `sourceReportEveryMs` | The link, the captures, their shares and uploads, the updates, and saving the settings, through `SettingsIntent` |
+| `Radio` over its `RadioDriver`, and its `PickerDriver` where it has one; `UsbPorts`, where the phone can be a USB host; `Settings.open` over its two stores; `LocationFeed`; `HealthFeed`; `WifiFeed`; `BluetoothFeed`; `CellFeed`; `logTo`; `linkUuids`; `pairingUuid`; `maxFixAccuracyM`; `sourceReportEveryMs` | The link, the captures, their shares and uploads, the updates, and saving the settings, through `SettingsIntent` |
 
 The binding carries nothing else beside the `testing` feature's seams (§ "Smoke tests").
 `AppConfig.capturesDir` holds every capture, `tempDir` is where an upload's parts are built
@@ -317,6 +319,24 @@ of it is refused with a notice, and `AllNew` leaves it out.
   order, so wait 500 ms for an end first: a link that ends within it is `PairingFailed`. A request
   nobody answers needs nothing more: the device ends the link, and the library tells that
   `PairingFailed` from a refusal by how long the subscription waited.
+- **Where the OS pairs in a picker of its own, hand it over.** iOS sets a device up and pairs it
+  in its accessory picker, and an app's scan hears only the devices set up there. Implement
+  `PickerDriver` and make the radio with `Radio.withPicker`. The core then shows the picker for
+  FIND DEVICES, and connects the device picked. The app draws `ConnectModel.findHint` beside FIND
+  DEVICES at all times. Such an adapter keeps to these too:
+  - `pick` answers `Completion.Picked`, once, with the device and its `id`. It answers with no
+    device when the picker was canceled, when nothing was found, and when the operator declined a
+    removal.
+  - `pick` with `again` first removes the phone's entry for that device, if there is one, since the
+    picker leaves out a device that has one. It waits for the app to be active again, then shows
+    the picker.
+  - `connect` to a device not set up answers `RadioErrorKind.NoBond` before connecting, whatever
+    `mayPair` is.
+  - `known` lists the devices set up, each with its `id`. The OS lists no service data, so the
+    adapter keeps each `id` itself.
+  - A lost bond the OS does not name may show as a link that drops right after it connects, before
+    `discover` answers. Report `RadioErrorKind.PeerForgotBond` only when that repeats, since range
+    ends a link too.
 - **On Android, ask for a larger MTU before completing `connect`.** Android starts a link at 23;
   the device serves 247, and the transport cuts its writes to the MTU it reads from `mtu`.
 - **A fix is stamped on this device's clock.** `LocationFix.atMs` is when it was taken, in Unix
