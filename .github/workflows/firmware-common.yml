@@ -5,19 +5,10 @@ name: Firmware - Common
 # linted here, from its own workspace, once per firmware, with the features that
 # firmware turns on. Path-filtered: its own sources, `crates/wartui-proto` (which
 # it depends on), each firmware's `Cargo.toml` (where those features are chosen),
-# `rustfmt.toml`, or this file.
+# `rustfmt.toml`, or this file. On pull requests alone: `main` would only repeat the lint on the
+# same files, and builds the crate in each firmware's own workflow.
 
 on:
-  push:
-    branches: ["main"]
-    paths:
-      - firmware/common/**
-      - crates/wartui-proto/**
-      - firmware/node/Cargo.toml
-      - firmware/p4-radio/Cargo.toml
-      - firmware/p4-bridge/Cargo.toml
-      - .github/workflows/firmware-common.yml
-      - rustfmt.toml
   pull_request:
     paths:
       - firmware/common/**
@@ -43,6 +34,7 @@ jobs:
   # clippy step runs even when an earlier one failed, so one push reports every firmware.
   common:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
       - uses: actions/checkout@v7

@@ -1,10 +1,13 @@
 name: Firmware - P4 C6 loader
 
-# Path-filtered: this builds only when something the P4 loader compiles changes — its own
-# sources, `firmware/c6-loader` (the C6 loader it embeds) and what that builds from:
-# `firmware/p4-radio`, `firmware/radio-image`, `firmware/common` and `crates/wartui-proto`,
-# `rustfmt.toml` (fmt resolves it from the repo root), or this file. One workflow per firmware
-# because GitHub's path filter is workflow-wide, never per-job.
+# The P4 loader, which a factory board's first flash runs once. Path-filtered. A pull request builds
+# it only when a loader changes: its own sources, `firmware/c6-loader` (the C6 loader it embeds), or
+# this file. `main` also builds it when anything the C6 loader builds from does:
+# `firmware/p4-radio`, `firmware/radio-image`, `firmware/common`, `crates/wartui-proto` and
+# `rustfmt.toml`. Those reach it only through the C6 loader's image, whose build and size
+# `firmware-c6-loader.yml` checks on every pull request that changes them, and a release builds it
+# before anything ships. One workflow per firmware because GitHub's path filter is workflow-wide,
+# never per-job.
 
 on:
   push:
@@ -27,13 +30,7 @@ on:
       - '!firmware/p4-c6-loader/README.md'
       - firmware/c6-loader/**
       - '!firmware/c6-loader/README.md'
-      - firmware/radio-image/**
-      - firmware/p4-radio/**
-      - '!firmware/p4-radio/README.md'
-      - firmware/common/**
-      - crates/wartui-proto/**
       - .github/workflows/firmware-p4-c6-loader.yml
-      - rustfmt.toml
 
 permissions:
   contents: read
@@ -48,6 +45,7 @@ env:
 jobs:
   p4-c6-loader:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
       - uses: actions/checkout@v7

@@ -15,13 +15,16 @@ What CI runs, and when.
   other way: a dependency's floor, a type, or a test in the normal suite.
 - **A pull request's job aims for under six minutes**, its caches missed included. One that runs
   longer is sped up or cut apart, or runs on `main` alone with the reason written here (#969).
+- **Every job times out at 30 minutes.** That stops a hung job, not a slow one: a slow job finishes,
+  so its step times are there to look into.
 
 ## What runs
 
 CI mirrors the workspace split: host crates on every push and PR; each firmware only when something
-it compiles changes, and `firmware/common` when it, `wartui-proto` or a firmware's `Cargo.toml`
-does. It runs `fmt` and `clippy` in each firmware directory, so a `wartui-proto` change that reaches
-the firmware is checked there too. The host workflow's `cargo machete` job reads every manifest, the
+it compiles changes, and `firmware/common` on a pull request when it, `wartui-proto` or a firmware's
+`Cargo.toml` does. The P4 loader, the longest of them, builds on a pull request only when a loader
+changes. CI runs `fmt` and `clippy` in each firmware directory, so a `wartui-proto` change that
+reaches the firmware is checked there too. The host workflow's `cargo machete` job reads every manifest, the
 firmware's included, on every push and PR. Its `Phone targets` job checks the portable crates for
 Android and iOS on a pull request; `main` skips it, since the phone workflows build the same crates
 there. Its `licenses` job writes the phone apps' Rust license notices, failing on a license nobody
@@ -44,7 +47,7 @@ On `main` the first three also run for any crate the library compiles.
   release served on the machine.
 - `.github/workflows/kotlin-format.yml` runs ktlint's check when the Kotlin or the Gradle project
   changes, the binding's smoke test included, and `.github/workflows/swift-format.yml` runs
-  `swift format lint --strict` when any Swift file changes.
+  `swift format lint --strict` on a pull request that changes any Swift file.
 
 Each app's job takes the generated binding from a cache keyed on what it is built from, so an
 app-only change compiles no Rust (`.github/actions/android-binding`, `.github/actions/ios-binding`).

@@ -78,6 +78,7 @@ jobs:
   app:
     name: iOS app
     runs-on: xcode-27
+    timeout-minutes: 30
     # Xcode 27.3, not the image's default: under 27.1 a UI test target cannot import Swift Testing,
     # which the app's UI tests are written in (`.claude/rules/swift.md` § "Tests").
     env:
@@ -175,7 +176,8 @@ jobs:
           echo "[$(date -u +%H:%M:%S)] bootstatus returned"
 
       # The package's test, the app's UI tests, then its unit tests, in the order the merge gives and
-      # for the reason it gives. A suite that fails does not stop the next. Serial, or `xcodebuild` may boot a clone of the simulator beside it.
+      # for the reason it gives. A suite that fails does not stop the next. Serial, or `xcodebuild`
+      # may boot a clone of the simulator beside it.
       - name: Run the tests
         id: tests
         if: ${{ github.event_name != 'pull_request' }}

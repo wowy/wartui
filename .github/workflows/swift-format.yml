@@ -5,16 +5,11 @@ name: Swift format
 # and reads no cache. The files are named through git, so the generated `WartuiCore.swift`, which
 # git ignores, is not checked.
 #
-# It runs when any Swift file changes, on a pull request or on `main`. No label starts or skips
-# it. A branch without such a change asks for it with
+# It runs on a pull request that changes any Swift file. `main` would only repeat the check on the
+# same files. No label starts or skips it. A branch without such a change asks for it with
 # `gh workflow run swift-format.yml --ref <branch>`.
 
 on:
-  push:
-    branches: ["main"]
-    paths:
-      - '**/*.swift'
-      - .github/workflows/swift-format.yml
   pull_request:
     paths:
       - '**/*.swift'
@@ -34,6 +29,7 @@ jobs:
     # Xcode 27.3's `swift format`, the one the app builds with: another release can format
     # differently.
     runs-on: xcode-27
+    timeout-minutes: 30
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
 
