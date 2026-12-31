@@ -121,13 +121,22 @@ nonisolated struct SystemAccessorySession: AccessorySession {
       name: String(localized: "wartui device"), productImage: productImage, descriptor: descriptor)
   }
 
-  /// The picker takes an image and no SF Symbol, so the symbol is drawn into one.
-  private static var productImage: UIImage {
+  /// The picker takes an image and no SF Symbol, so the symbol is drawn into one, once.
+  private static let productImage: UIImage = {
     let symbol = UIImage(systemName: "antenna.radiowaves.left.and.right")?
       .withTintColor(UIColor(Color.wifi))
     return UIGraphicsImageRenderer(size: CGSize(width: 180, height: 120)).image { _ in
-      symbol?.draw(in: CGRect(x: 40, y: 20, width: 100, height: 80))
+      guard let symbol else { return }
+      symbol.draw(in: fitting(symbol.size, in: CGRect(x: 40, y: 20, width: 100, height: 80)))
     }
+  }()
+
+  /// The largest rectangle of `size`'s aspect ratio within `bounds`, centered there.
+  static func fitting(_ size: CGSize, in bounds: CGRect) -> CGRect {
+    let scale = min(bounds.width / size.width, bounds.height / size.height)
+    let (width, height) = (size.width * scale, size.height * scale)
+    return CGRect(
+      x: bounds.midX - width / 2, y: bounds.midY - height / 2, width: width, height: height)
   }
 }
 
@@ -141,10 +150,8 @@ nonisolated extension Accessory {
 
 nonisolated extension DiscoveredDevice {
   fileprivate init(_ accessory: ASDiscoveredAccessory) {
-    let advertised = accessory.bluetoothAdvertisementData?[CBAdvertisementDataServiceDataKey]
-    let byId = (advertised as? [CBUUID: Data] ?? [:]).map { ($0.key.uuidString, $0.value) }
     self.init(
-      serviceData: Dictionary(byId, uniquingKeysWith: { first, _ in first }), handle: accessory)
+      serviceData: ServiceData.read(accessory.bluetoothAdvertisementData ?? [:]), handle: accessory)
   }
 }
 

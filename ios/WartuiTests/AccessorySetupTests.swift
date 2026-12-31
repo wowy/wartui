@@ -40,6 +40,36 @@ struct AccessorySetupTests {
     #expect(settings.discoveryTimeout == ASPickerDisplaySettings.default.discoveryTimeout)
   }
 
+  // MARK: The advertisement
+
+  /// The keys are UUIDs, and one entry of another type hides none of the others.
+  @Test func `service data is read entry by entry`() {
+    let entries: [AnyHashable: Any] = [
+      CBUUID(string: "5754"): Data([0x9D, 0x6C]), CBUUID(string: "180F"): 87,
+      "5750": Data([0x01]),
+    ]
+
+    let serviceData = ServiceData.read([CBAdvertisementDataServiceDataKey: entries])
+
+    #expect(serviceData == ["5754": Data([0x9D, 0x6C])])
+  }
+
+  @Test func `service data is empty when none is advertised`() {
+    #expect(ServiceData.read([CBAdvertisementDataLocalNameKey: "wartui 9D:6C"]).isEmpty)
+  }
+
+  // MARK: The picker's image
+
+  @Test(arguments: [
+    (CGSize(width: 50, height: 25), CGRect(x: 0, y: 25, width: 100, height: 50)),
+    (CGSize(width: 40, height: 80), CGRect(x: 25, y: 0, width: 50, height: 100)),
+  ])
+  func `product image keeps the symbol's aspect ratio`(symbol: CGSize, drawn: CGRect) {
+    let bounds = CGRect(x: 0, y: 0, width: 100, height: 100)
+
+    #expect(SystemAccessorySession.fitting(symbol, in: bounds) == drawn)
+  }
+
   #if targetEnvironment(simulator)
     /// A simulator has no accessory setup, and says so on the main queue rather than the driver's.
     @Test func `driver answers no adapter over the system's session in a simulator`() async {

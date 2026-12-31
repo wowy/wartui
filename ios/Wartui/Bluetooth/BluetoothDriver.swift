@@ -98,7 +98,7 @@ actor BluetoothDriver {
     case .added(let accessory): keep(accessory)
     case .removed(let accessory): ids.remove(accessory.identifier)
     case .setupFailed(let error):
-      log.warn(.failure(step: "setting a device up in the picker", error))
+      log.warn(step: "setting a device up in the picker", error: error)
     case .pickerDismissed: finishPicking(.picked(device: picking?.added))
     }
   }
@@ -108,12 +108,5 @@ nonisolated extension RadioError {
   /// A failure of `step`, for the core's log. It names the error by its kind, and never its text.
   static func failure(_ kind: RadioErrorKind, step: String, _ error: (any Error)?) -> RadioError {
     RadioError(kind: kind, text: .failure(step: step, error))
-  }
-}
-
-nonisolated extension String {
-  /// A log's line for a failure of `step`.
-  static func failure(step: String, _ error: (any Error)?) -> String {
-    "\(step) failed" + (error.map { ": \($0.logKind)" } ?? "")
   }
 }

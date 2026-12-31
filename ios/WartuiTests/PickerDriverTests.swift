@@ -124,13 +124,14 @@ final class PickerDriverTests {
   }
 
   @Test(arguments: [nil, Data([0x9D]), Data([0x9D, 0x6C, 0x01])])
-  func `picker driver offers nothing when a device lists no octets`(id: Data?) async {
+  func `picker driver offers nothing and logs it when a device lists no octets`(id: Data?) async {
     await openPicker()
 
     session.send(discovered(id))
     await driver.settle()
 
     #expect(session.calls == [.showed(pairingId: pairingUuid())])
+    #expect(log.lines == ["the picker left out a device that lists no octets"])
   }
 
   // MARK: The answer

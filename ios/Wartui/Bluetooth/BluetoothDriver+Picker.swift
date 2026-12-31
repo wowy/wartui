@@ -61,11 +61,13 @@ extension BluetoothDriver: PickerDriver {
   }
 
   /// Offers a device the picker found under its own name. One that lists no octets is no wartui
-  /// device, and is left out.
+  /// device, and is left out. The log says so, since the operator sees only an empty picker.
   func offer(_ device: DiscoveredDevice) {
-    guard var picking, let octets = device.serviceData[linkUuids().id.uuidString],
-      octets.count == 2
-    else { return }
+    guard var picking else { return }
+    guard let octets = device.serviceData[linkUuids().id.uuidString], octets.count == 2 else {
+      log.warn("the picker left out a device that lists no octets")
+      return
+    }
     let item = PickerItem(label: DeviceLabel.name(octets), device: device)
     if let index = picking.offered.firstIndex(where: { $0.item.label == item.label }) {
       picking.offered[index].item = item
@@ -74,7 +76,7 @@ extension BluetoothDriver: PickerDriver {
     }
     self.picking = picking
     session.updatePicker(showing: picking.offered.map(\.item)) { [log] error in
-      if let error { log.warn(.failure(step: "updating the picker", error)) }
+      if let error { log.warn(step: "updating the picker", error: error) }
     }
   }
 

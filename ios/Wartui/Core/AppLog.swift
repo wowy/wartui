@@ -10,6 +10,20 @@ nonisolated protocol AppLog: Sendable {
   func warn(_ message: String)
 }
 
+nonisolated extension AppLog {
+  /// Logs a failure of `step`.
+  func warn(step: String, error: (any Error)?) {
+    warn(.failure(step: step, error))
+  }
+}
+
+nonisolated extension String {
+  /// What a log calls a failure of `step`. It names the error by its kind, and never its text.
+  static func failure(step: String, _ error: (any Error)?) -> String {
+    "\(step) failed" + (error.map { ": \($0.logKind)" } ?? "")
+  }
+}
+
 nonisolated extension Error {
   /// What a log line calls this error: its domain and code, never its text.
   var logKind: String {
