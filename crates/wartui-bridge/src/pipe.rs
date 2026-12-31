@@ -73,6 +73,11 @@
 //! - An adapter whose OS sets a device up in a picker of its own, as iOS's accessory picker does,
 //!   pairs there and never on a connect, and an app's scan hears only the devices set up. The front
 //!   end shows the picker in place of a survey (`wartui_mobile::picker`). So the adapter:
+//!   - reports [`RadioTraits::pairs_on_connect`] false. With true, a slow subscription tells the
+//!     operator to accept a pairing request that never shows;
+//!   - fails [`Radio::recall`] of a key that is not set up as [`RadioErrorKind::NoBond`], as one is
+//!     that the operator forgot in the OS's settings. The driver ends the run there. With `None`
+//!     it scans, which cannot hear that device, and says it is not answering;
 //!   - fails [`Radio::connect`] to a device not set up as [`RadioErrorKind::NoBond`], whatever
 //!     `may_pair` is, before connecting;
 //!   - lists the devices set up from [`Radio::known`], each with its id. The OS's listing carries
@@ -164,8 +169,8 @@ pub trait Abort: Send {
 /// What the driver needs to know of the OS under a [`Radio`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RadioTraits {
-    /// Whether the OS pairs on the first connection, behind a dialog of its own. BlueZ pairs
-    /// beforehand.
+    /// Whether the OS pairs on the first connection, behind a dialog of its own, as Android and
+    /// macOS do. BlueZ pairs beforehand, and iOS in its accessory picker.
     pub pairs_on_connect: bool,
     /// Whether the OS is macOS, whose dialog and settings the driver's notices name.
     pub macos: bool,

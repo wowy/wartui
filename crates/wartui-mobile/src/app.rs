@@ -100,12 +100,21 @@
 //! survey's.
 //!
 //! **With a picker, the operator's Connect picks the device again once its pairing is gone.** No
-//! connect pairs there. So the problem holds the device's octets beside it when it came of a
-//! pairing gone (`Trouble::unpaired`): the device dropped it, the phone holds none, or FORGET ALL
-//! PAIRINGS took it. The next `Connect` to that device, or to none named, is a pick that offers it
-//! again. The two are one value, so whatever replaces the problem or clears it takes the octets
-//! too, and any other `Connect` opens a link. TRY AGAIN sends that Connect, and the launch's own
-//! connect never opens the picker.
+//! connect pairs there. So the core holds that device (`Core::unpaired`) from any cause that says
+//! its pairing is gone: the device dropped it or refused this phone, the phone holds none, or
+//! FORGET ALL PAIRINGS took it. It is held apart from the problem, which later causes replace: the
+//! operator is told to power-cycle the device, and the reboot ends a try as a device not answering.
+//! A `Connect` that names it is then a pick that offers it again, and so is one that names none
+//! while it is the device remembered or none is. A `Connect` to another device opens a link. It is
+//! held through a pick that failed or closed with nothing picked, until it is picked, a device
+//! announces itself or a held link comes back up. A pick for it that failed names it, so TRY AGAIN
+//! sends that `Connect`. The launch's own connect never opens the picker.
+//!
+//! **A held link that finds the pairing gone is not closed for it.** Another computer may have
+//! cleared the pairings during a capture, and a capture is never stopped for that. With a picker
+//! the device is held as unpaired while the link is down, the link line says to disconnect, and the
+//! problem shows once the link closes: at the operator's Disconnect, after a capture's stop, or as
+//! the transport ends.
 //!
 //! **The problem is the connect's, kept until replaced.** Each round of the wait for the device
 //! ends at its first news (`link`'s `//!`) and sets it from that: a notice, or a failure. A round
@@ -276,6 +285,7 @@ use wartui_app::view::{Fault, LinkFault, LinkFaultKind, PairingShown, View};
 use wartui_app::watch::Watch;
 use wartui_bridge::ble::{self, Survey};
 use wartui_bridge::pipe::{Ports, Radio, RadioError, Sighting};
+use wartui_bridge::reasons;
 use wartui_bridge::{BridgeCore, BridgeInfo, DisconnectCause, LinkHandle};
 use wartui_core::engine::{Command, Snapshot};
 use wartui_core::feed::FixFeed;
@@ -704,7 +714,12 @@ enum Searched {
     /// A survey ended.
     Surveyed(Result<Survey, RadioError>),
     /// The platform's picker closed, with every device the OS lists as paired, `picked` included.
-    Picked { picked: Result<Option<Sighting>, RadioError>, listed: Vec<Sighting> },
+    /// `again` ends the device it was to offer again.
+    Picked {
+        again: Option<[u8; 2]>,
+        picked: Result<Option<Sighting>, RadioError>,
+        listed: Vec<Sighting>,
+    },
 }
 
 /// Pick a device in `picker`, with the device ending in `again` offered again, and list through
@@ -717,32 +732,18 @@ async fn pick(
     let picked = picker.pick(again).await;
     let heard = picked.iter().flatten().cloned().collect();
     let listed = ble::beside_listed(&*radio, heard).await;
-    Searched::Picked { picked, listed }
+    Searched::Picked { again, picked, listed }
 }
 
-/// The connect's problem, as the app holds it.
-#[derive(Debug)]
-struct Trouble {
-    /// What the model shows.
-    problem: device::Problem,
-    /// The device's last two octets, when the problem is that a pairing with it is gone: with a
-    /// picker, the operator's Connect picks it again.
-    unpaired: Option<[u8; 2]>,
-}
-
-impl Trouble {
-    /// The problem `cause` names, for a device keyed `bridge` over `over`.
-    fn of(
-        cause: Cause<'_>,
-        bridge: Option<String>,
-        over: Option<LinkOver>,
-        host: Host,
-    ) -> Option<Self> {
-        let unpaired =
-            bridge.as_deref().filter(|_| cause.is_unpaired()).and_then(device::octets_of);
-        let problem = device::problem(cause, bridge, over, host)?;
-        Some(Self { problem, unpaired })
-    }
+/// Whether `fault` says the link is down because the device holds no pairing with this phone.
+const fn says_unpaired(fault: &Fault) -> bool {
+    matches!(
+        fault,
+        Fault::LinkDown(LinkFault {
+            kind: LinkFaultKind::StaleBond | LinkFaultKind::NotBonded,
+            ..
+        })
+    )
 }
 
 /// What the held thing said.
@@ -878,11 +879,12 @@ struct Core {
     waiting: Option<TextLine>,
     /// The bridge the wait heard announce itself, for the first watch.
     announced: Option<BridgeInfo>,
-    /// Finding and connecting a device, for the Device tab. `searching`, `problem`, `retry_in_s`
-    /// and `find_hint` are filled as the model is built.
+    /// Finding and connecting a device, for the Device tab. `searching`, `retry_in_s` and
+    /// `find_hint` are filled as the model is built.
     connect: ConnectModel,
-    /// Why the last connect or search failed, with what it means for a picker.
-    trouble: Option<Trouble>,
+    /// The last two octets of the device whose pairing is gone, held only with a picker: the
+    /// operator's Connect picks it again (the module's `//!`).
+    unpaired: Option<[u8; 2]>,
     /// The key of the device the link being opened is for, if known.
     connecting_to: Option<String>,
     /// The pairing window the device last reported, and when.
@@ -1041,7 +1043,7 @@ impl Core {
             waiting: None,
             announced: None,
             connect: ConnectModel::default(),
-            trouble: None,
+            unpaired: None,
             connecting_to: None,
             pairing_anchor: None,
             forgetting: None,
@@ -1192,7 +1194,7 @@ impl Core {
             return Some(Offer::of(offer::Device::from(core), &view.nodes, tag));
         }
         let (core, _) = self.incompatible.as_ref()?;
-        let remedy = self.trouble.as_ref()?.problem.remedy;
+        let remedy = self.connect.problem.as_ref()?.remedy;
         (remedy == Remedy::UpdateBridge).then(|| Offer::of(offer::Device::from(core), &[], tag))
     }
 
@@ -1271,13 +1273,11 @@ impl Core {
         }
     }
 
-    /// The connect as the model shows it: the search running, the problem held, and the scan budget
-    /// counted now.
+    /// The connect as the model shows it: the search running, and the scan budget counted now.
     fn connect_shown(&self) -> ConnectModel {
         let held_for = self.scans.as_ref().and_then(|scans| scans.held_for(Instant::now()));
         ConnectModel {
             searching: matches!(self.held, Held::Surveying { .. }),
-            problem: self.trouble.as_ref().map(|trouble| trouble.problem.clone()),
             retry_in_s: device::retry_in_s(held_for),
             find_hint: self
                 .picker
@@ -1389,28 +1389,66 @@ impl Core {
         self.commanded().is_some()
     }
 
-    /// The problem `cause` names for the link being opened.
-    fn link_trouble(&self, cause: Cause<'_>) -> Option<Trouble> {
-        Trouble::of(cause, self.connecting_to.clone(), self.over, self.host)
+    /// Hold the problem `cause` names for the link being opened or held, and with a picker the
+    /// device whose pairing it says is gone.
+    fn link_problem(&mut self, cause: Cause<'_>) {
+        if cause.is_unpaired() {
+            self.hold_unpaired();
+        }
+        self.connect.problem =
+            device::problem(cause, self.connecting_to.clone(), self.over, self.host);
     }
 
-    /// The problem `cause` names for a survey or a pick, which is on no link.
-    fn search_trouble(&self, cause: Cause<'_>) -> Option<Trouble> {
-        Trouble::of(cause, None, None, self.host)
+    /// Hold the problem `cause` names for a survey or a pick, which is on no link.
+    fn search_problem(&mut self, cause: Cause<'_>) {
+        self.connect.problem = device::problem(cause, None, None, self.host);
     }
 
-    /// The operator asked for a device, or one announced itself: the last problem and steps go.
+    /// The operator asked for a device, or one announced itself: the last problem and steps go. A
+    /// device whose pairing is gone stays held (the module's `//!`).
     fn clear_connect(&mut self) {
-        self.trouble = None;
+        self.connect.problem = None;
         self.connect.progress.clear();
     }
 
-    /// The device a `Connect` to `bridge` picks again rather than connects to: with a picker, the
-    /// one whose pairing the problem shown says is gone, when `bridge` names it or none.
+    /// The device the link is for, by its last two octets, when it is known.
+    fn linking_to(&self) -> Option<[u8; 2]> {
+        self.connecting_to.as_deref().and_then(device::octets_of)
+    }
+
+    /// Hold the device the link is for as one whose pairing is gone, where the platform has a
+    /// picker to pair it again in.
+    fn hold_unpaired(&mut self) {
+        if self.picker.is_some() {
+            self.unpaired = self.linking_to().or(self.unpaired);
+        }
+    }
+
+    /// The link held is about to close, by the operator or because the transport ended: when it is
+    /// down and its device's pairing is gone, the no-device screen says so. A problem already
+    /// named, such as FORGET ALL PAIRINGS' own, stands. Read before the view is cleared, which
+    /// tells a link that was held from one still being opened, whose problem is on screen.
+    fn keep_unpaired(&mut self) {
+        let gone = self.unpaired.is_some() && self.linking_to() == self.unpaired;
+        if gone && self.view.is_some() && self.connect.problem.is_none() {
+            let reason = reasons::DEVICE_FORGOT.to_owned();
+            let why = NotReady::Down { reason, cause: DisconnectCause::StaleBond };
+            self.link_problem(Cause::NotReady(&why));
+        }
+    }
+
+    /// The device a `Connect` to `bridge` picks again rather than connects to: the one held as
+    /// unpaired, when `bridge` names it, or names none and it is the device remembered or none is.
     fn picks_again(&self, bridge: Option<&str>) -> Option<[u8; 2]> {
-        self.picker.as_ref()?;
-        let Trouble { problem, unpaired } = self.trouble.as_ref()?;
-        unpaired.filter(|_| bridge.is_none() || bridge == problem.bridge.as_deref())
+        let unpaired = self.unpaired?;
+        let meant = match bridge {
+            Some(key) => device::octets_of(key) == Some(unpaired),
+            None => {
+                let remembered = self.settings.memory().recall();
+                remembered.is_none_or(|mac| [mac[4], mac[5]] == unpaired)
+            }
+        };
+        meant.then_some(unpaired)
     }
 
     /// Tell the operator `line`, replacing any notice, until [`NOTICE_FOR`] has passed. It takes
@@ -1562,7 +1600,7 @@ impl Core {
         });
         if let Some(detail) = detail {
             let why = NotReady::Down { reason: detail.clone(), cause: DisconnectCause::NoBond };
-            self.trouble = self.link_trouble(Cause::NotReady(&why));
+            self.link_problem(Cause::NotReady(&why));
         }
     }
 
@@ -1579,17 +1617,19 @@ impl Core {
         };
         self.connect.searched = true;
         match ended {
-            Ok(Searched::Picked { picked, listed }) => self.picked(picked, &listed).await,
+            Ok(Searched::Picked { again, picked, listed }) => {
+                self.picked(again, picked, &listed).await;
+            }
             Ok(Searched::Surveyed(Ok(Survey { found, unheard }))) => {
                 self.list(&found);
                 if let Some(error) = unheard {
                     tracing::warn!(%error, listed = self.connect.nearby.len(), "survey");
-                    self.trouble = self.search_trouble(Cause::Survey(&error));
+                    self.search_problem(Cause::Survey(&error));
                     return;
                 }
                 tracing::info!(heard = self.connect.nearby.len(), "survey");
                 match self.connect.nearby.as_slice() {
-                    [] => self.trouble = self.search_trouble(Cause::NoneHeard),
+                    [] => self.search_problem(Cause::NoneHeard),
                     [one] if connect_one => {
                         let connect = Some(one.key.clone());
                         self.feed(Event::Surveyed { connect }).await;
@@ -1600,26 +1640,36 @@ impl Core {
             }
             Ok(Searched::Surveyed(Err(error))) => {
                 tracing::warn!(%error, "survey");
-                self.trouble = self.search_trouble(Cause::Survey(&error));
+                self.search_problem(Cause::Survey(&error));
             }
             Err(error) => tracing::error!(%error, "the survey's task"),
         }
     }
 
     /// The platform's picker closed: list the devices the OS holds paired, and connect the one
-    /// picked, which the operator chose there.
-    async fn picked(&mut self, picked: Result<Option<Sighting>, RadioError>, listed: &[Sighting]) {
+    /// picked, which the operator chose there. One that failed to offer the device ending in
+    /// `again` names it, so TRY AGAIN picks it.
+    async fn picked(
+        &mut self,
+        again: Option<[u8; 2]>,
+        picked: Result<Option<Sighting>, RadioError>,
+        listed: &[Sighting],
+    ) {
         self.list(listed);
+        let key = |octets: [u8; 2]| mac::octets(&octets).to_string();
         match picked {
             Ok(Some(device)) => {
-                let key = mac::octets(&device.octets).to_string();
+                self.unpaired = self.unpaired.filter(|&octets| octets != device.octets);
+                let key = key(device.octets);
                 tracing::info!(device = key, "picked");
                 self.feed(Event::Surveyed { connect: Some(key) }).await;
             }
             Ok(None) => tracing::info!(listed = listed.len(), "the picker closed, none picked"),
             Err(error) => {
                 tracing::warn!(%error, "the picker");
-                self.trouble = self.search_trouble(Cause::Survey(&error));
+                let over = again.map(|_| LinkOver::Bluetooth);
+                self.connect.problem =
+                    device::problem(Cause::Survey(&error), again.map(key), over, self.host);
             }
         }
     }
@@ -1646,20 +1696,21 @@ impl Core {
             };
             tracing::info!(text, "the wait for the device");
             self.waiting = Some(TextLine::new(text, Tone::Hint));
-            self.trouble = self.link_trouble(cause);
+            self.link_problem(cause);
         }
         match waited.ready {
             Ok(Some(info)) => {
                 tracing::info!(firmware = info.fw_version, "the device announced itself");
                 self.announced = Some(info);
+                self.unpaired = None;
                 self.clear_connect();
                 self.feed(Event::Announced).await;
             }
             // No bridge yet, and nothing new to say: another round. It names nothing, so it
             // replaces no named cause (the module's `//!`).
             Ok(None) => {
-                if self.trouble.is_none() {
-                    self.trouble = self.link_trouble(Cause::Silent);
+                if self.connect.problem.is_none() {
+                    self.link_problem(Cause::Silent);
                 }
             }
             // A transport that found no pairing, or whose pairing request the operator did not
@@ -1678,7 +1729,7 @@ impl Core {
                 let text = wording::not_ready(&why, self.host);
                 tracing::warn!(text, "the wait for the device ended");
                 self.say(TextLine::new(text, Tone::Fault));
-                self.trouble = self.link_trouble(Cause::NotReady(&why));
+                self.link_problem(Cause::NotReady(&why));
                 self.feed(Event::GaveUp).await;
             }
             // The transport retries, and logs why: the problem says it, and the wait goes on. A
@@ -1693,7 +1744,7 @@ impl Core {
                 if several {
                     self.feed(Event::SeveralAdvertising).await;
                 } else {
-                    self.trouble = self.link_trouble(Cause::NotReady(&why));
+                    self.link_problem(Cause::NotReady(&why));
                 }
             }
         }
@@ -1732,6 +1783,11 @@ impl Core {
                 matches!(fault, Fault::LinkDown(LinkFault { kind: LinkFaultKind::StaleBond, .. }))
             }),
         };
+        if up {
+            self.unpaired = None;
+        } else if view.faults.iter().any(says_unpaired) {
+            self.hold_unpaired();
+        }
         self.view = Some(view);
         if self.forgot(seen).await {
             return;
@@ -1767,6 +1823,10 @@ impl Core {
                 log_stop(&end);
                 let file = self.capture_file().unwrap_or_default();
                 self.summary = Some(SummaryModel::of(file, &end.report, end.reason, &end.stats));
+                // No snapshot is read during a stop, so this is what says the link came back.
+                if end.bridge.is_some() {
+                    self.unpaired = None;
+                }
                 match end.link {
                     Some(link) => {
                         let ended = link.ended();
@@ -1988,7 +2048,7 @@ impl Core {
             Forgot::Dropped => {
                 self.forgetting = None;
                 tracing::info!("the device dropped this phone after forgetting every pairing");
-                self.trouble = self.link_trouble(Cause::ForgotAll);
+                self.link_problem(Cause::ForgotAll);
                 self.feed(Event::Forgot).await;
                 true
             }
@@ -1998,7 +2058,7 @@ impl Core {
                 if self.over == Some(LinkOver::Usb) {
                     self.settings.memory().forget_bluetooth();
                 }
-                self.say(TextLine::new(wording::FORGOTTEN_ALL, Tone::Ok));
+                self.say(TextLine::new(wording::forgotten_all(self.host), Tone::Ok));
                 false
             }
             Forgot::NotForgotten => {
@@ -2087,6 +2147,7 @@ impl Core {
 
     /// Let go of what is held: stop a capture or a watch, and close the link.
     async fn close(&mut self) {
+        self.keep_unpaired();
         self.end_sources();
         let link = match std::mem::take(&mut self.held) {
             Held::Nothing => None,
@@ -2580,7 +2641,7 @@ impl Core {
                 match incompatible {
                     Some(core) => {
                         let why = NotReady::Incompatible(core);
-                        self.trouble = self.link_trouble(Cause::NotReady(&why));
+                        self.link_problem(Cause::NotReady(&why));
                         self.incompatible = self.opening.clone().map(|opening| (core, opening));
                         Event::UpdateLeftIncompatible
                     }
@@ -2589,6 +2650,7 @@ impl Core {
                     None => {
                         if opened {
                             self.incompatible = None;
+                            self.unpaired = None;
                             self.clear_connect();
                         }
                         Event::UpdateEnded { link_back: true, ended }

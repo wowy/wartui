@@ -142,10 +142,13 @@ impl From<uniffi::UnexpectedUniFFICallbackError> for DriverError {
 /// Report a link's drop before answering a later `connect` to the same peer.
 #[uniffi::export(with_foreign)]
 pub trait RadioDriver: Send + Sync {
-    /// Whether the OS pairs on the first connection behind a dialog of its own (iOS and Android
-    /// both do).
+    /// Whether the OS pairs on the first connection behind a dialog of its own. Android does. A
+    /// phone with a [`PickerDriver`] answers false, since no connect pairs there: with true, a slow
+    /// subscription would tell the operator to accept a pairing request that never shows.
     fn pairs_on_connect(&self) -> Result<bool, DriverError>;
-    /// Whether the OS knows the peer `key` without a scan. Answers [`Completion::Recalled`].
+    /// Whether the OS knows the peer `key` without a scan. Answers [`Completion::Recalled`]. A
+    /// phone with a [`PickerDriver`] answers [`Completion::Failed`] with
+    /// [`RadioErrorKind::NoBond`] for a `key` that is not set up.
     fn recall(&self, request: u64, key: String) -> Result<(), DriverError>;
     /// The peers the OS lists now (connected or bonded). Answers [`Completion::Known`].
     fn known(&self, request: u64) -> Result<(), DriverError>;
@@ -189,9 +192,12 @@ pub trait RadioDriver: Send + Sync {
 /// The OS's own device picker, on a phone that sets devices up and pairs them there. It returns at
 /// once, and is called on any thread, as a [`RadioDriver`] is.
 ///
-/// On such a phone [`RadioDriver::connect`] answers [`RadioErrorKind::NoBond`] for a device not set
-/// up, whatever `may_pair` is, and [`RadioDriver::known`] lists the devices set up with their ids,
-/// which the phone keeps itself (`wartui_bridge::pipe`'s `//!`).
+/// On such a phone (`wartui_bridge::pipe`'s `//!`):
+///
+/// - [`RadioDriver::pairs_on_connect`] answers false.
+/// - [`RadioDriver::recall`] and [`RadioDriver::connect`] answer [`RadioErrorKind::NoBond`] for a
+///   device not set up, the connect whatever `may_pair` is.
+/// - [`RadioDriver::known`] lists the devices set up with their ids, which the phone keeps itself.
 #[uniffi::export(with_foreign)]
 pub trait PickerDriver: Send + Sync {
     /// Show the picker. Answers [`Completion::Picked`], once, however long the operator takes, or

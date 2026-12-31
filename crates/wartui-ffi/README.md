@@ -330,6 +330,11 @@ of it is refused with a notice, and `AllNew` leaves it out.
   - `pick` with `again` first removes the phone's entry for that device, if there is one, since the
     picker leaves out a device that has one. It waits for the app to be active again, then shows
     the picker.
+  - `pairsOnConnect` answers false, since no connect pairs. With true, a slow subscription tells
+    the operator to accept a pairing request that never shows.
+  - `recall` of a key that is not set up answers `Completion.Failed` with `RadioErrorKind.NoBond`,
+    as when the operator forgot the device in Settings. `known = false` would lead to a scan that
+    cannot hear it, and the app would say the device is not answering.
   - `connect` to a device not set up answers `RadioErrorKind.NoBond` before connecting, whatever
     `mayPair` is.
   - `known` lists the devices set up, each with its `id`. The OS lists no service data, so the

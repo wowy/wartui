@@ -563,6 +563,20 @@ async fn ble_link_retries_when_recall_never_answers() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn ble_link_ends_without_a_scan_when_recall_finds_no_pairing() {
+    // The operator forgot the device in an iPhone's Settings, so no scan there could hear it.
+    let fake = radio([FakeBridge { recalled: true, ..bridge_a() }]);
+    fake.fails(Call::Recall, RadioError::new(RadioErrorKind::NoBond, POISON));
+    let memory = BridgeMemory::holding(Some(MAC_A)).on_bluetooth(Some(PEER_A.to_owned()));
+    let mut handle = start(BleTransport::new(fake.radio()).remember_in(memory));
+
+    assert_eq!(disconnected(&mut handle).await, (NO_BOND.to_owned(), DisconnectCause::NoBond));
+    assert!(ended(&mut handle).await);
+    tokio::time::sleep(MAX_RETRY_DELAY * 3).await;
+    assert_eq!(fake.did(), [Did::Recall(PEER_A.into())]);
+}
+
+#[tokio::test(start_paused = true)]
 async fn ble_link_retries_when_listing_never_answers() {
     // Heard only late, so the listen reads the OS's listing first.
     let late = FakeBridge { advertises: Some(Duration::from_secs(5)), ..bridge_a() };

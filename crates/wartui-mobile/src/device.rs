@@ -430,20 +430,27 @@ pub(crate) enum Cause<'a> {
 
 impl Cause<'_> {
     /// Whether the pairing with the device is gone, on either side: only a new one reaches it.
+    /// Read only where the platform pairs in a picker of its own. A drop as the phone may have
+    /// been pairing is no sign of it there, since no connect pairs, and picking again would remove
+    /// a pairing that is good.
     pub(crate) const fn is_unpaired(self) -> bool {
-        matches!(
-            self,
-            Self::ForgotAll
-                | Self::NotReady(
-                    NotReady::Down {
-                        cause: DisconnectCause::StaleBond | DisconnectCause::NoBond,
-                        ..
-                    } | NotReady::Retried {
-                        cause: DisconnectCause::StaleBond | DisconnectCause::NoBond,
-                        ..
-                    }
+        match self {
+            Self::ForgotAll => true,
+            Self::NotReady(NotReady::Down { cause, .. } | NotReady::Retried { cause, .. }) => {
+                matches!(
+                    cause,
+                    DisconnectCause::StaleBond
+                        | DisconnectCause::NoBond
+                        | DisconnectCause::NotBonded
                 )
-        )
+            }
+            Self::NotReady(_)
+            | Self::Survey(_)
+            | Self::NoneHeard
+            | Self::Silent
+            | Self::Pairing
+            | Self::Through => false,
+        }
     }
 }
 
@@ -955,8 +962,12 @@ fn disconnect(
         // A USB takeover comes only once the device has announced itself, never in the wait.
         DisconnectCause::AwaitingReady | DisconnectCause::UsbTookBridge => not_answering(over),
         DisconnectCause::NotBonded => refused(&wording::refused(host), host),
-        // The link dropped as the phone paired, which range also does.
-        DisconnectCause::MaybeNotBonded => refused(&wording::may_have_refused(host), host),
+        DisconnectCause::MaybeNotBonded => match host.platform {
+            // The link dropped as the phone paired, which range also does.
+            HostPlatform::Android => refused(&wording::may_have_refused(host), host),
+            // No connect pairs there, so it was range or the device's restart.
+            HostPlatform::Ios => unreached(),
+        },
         DisconnectCause::StaleBond => device_forgot(&wording::stale_detail(host), host),
         // The operator's TRY AGAIN connects as their Connect does, which may pair, and the device
         // takes the pairing inside its window.
@@ -1009,10 +1020,16 @@ fn device_forgot(detail: &str, host: Host) -> (TextLine, Vec<TextLine>, Remedy) 
     (fault(wording::forgot(host)), vec![hint(detail)], remedy)
 }
 
-/// The device refused this phone, or may have, as `line` says: a pairing window asked for.
+/// The device refused this phone, or may have, as `line` says: a pairing window asked for. On iOS
+/// TRY AGAIN then picks the device again (the module's `//!`).
 fn refused(line: &str, host: Host) -> (TextLine, Vec<TextLine>, Remedy) {
-    let detail = wording::refused_detail(host).into_iter().map(hint).collect();
-    (fault(line), detail, Remedy::PowerCycleBridge)
+    match host.platform {
+        HostPlatform::Android => {
+            let detail = wording::refused_detail(host).into_iter().map(hint).collect();
+            (fault(line), detail, Remedy::PowerCycleBridge)
+        }
+        HostPlatform::Ios => (fault(line), vec![hint(wording::pick_again_detail())], Remedy::Retry),
+    }
 }
 
 /// The pairing request waits on the operator. Android may post it as a notification, and says so.
@@ -1375,6 +1392,7 @@ mod tests {
         let retried =
             NotReady::Retried { reason: poison.to_owned(), cause: DisconnectCause::StaleBond };
         let none = down(poison, DisconnectCause::NoBond);
+        let refused = down(poison, DisconnectCause::NotBonded);
         let cases = |noun: &str| {
             let dropped = format!("the device no longer has a pairing with this {noun}");
             let forgot = format!("this {noun} no longer has a pairing with the device");
@@ -1383,6 +1401,7 @@ mod tests {
                 (Cause::NotReady(&stale), dropped.clone(), CYCLE),
                 (Cause::NotReady(&retried), dropped.clone(), CYCLE),
                 (Cause::NotReady(&none), forgot, CYCLE),
+                (Cause::NotReady(&refused), format!("the device refused this {noun}"), CYCLE),
                 (Cause::ForgotAll, dropped, all),
             ]
         };
@@ -1402,9 +1421,41 @@ mod tests {
     }
 
     #[test]
+    fn device_problem_says_not_answering_when_link_drops_as_if_unpaired_on_ios() {
+        // No connect pairs there, so the drop is range's or a restart's.
+        let why = down("dropped", DisconnectCause::MaybeNotBonded);
+        for host in [Host::IPHONE, Host::IPAD] {
+            let over = Some(LinkOver::Bluetooth);
+            let problem = problem(Cause::NotReady(&why), None, over, host).expect("a problem");
+            assert_eq!((problem.line, problem.detail, problem.remedy), unreached());
+        }
+    }
+
+    #[test]
+    fn device_problem_names_no_bluetooth_settings_when_any_cause_ends_link_on_ios() {
+        for host in [Host::IPHONE, Host::IPAD] {
+            for cause in EVERY_CAUSE {
+                let why = down("x", cause);
+                let over = Some(LinkOver::Bluetooth);
+                let Some(problem) = problem(Cause::NotReady(&why), None, over, host) else {
+                    assert_eq!(cause, DisconnectCause::SeveralAdvertising);
+                    continue;
+                };
+                assert_ne!(problem.remedy, Remedy::ForgetInSystemSettings, "{cause:?}");
+                for line in std::iter::once(&problem.line).chain(&problem.detail) {
+                    assert!(!line.text.contains("Bluetooth settings"), "{cause:?} {}", line.text);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn device_cause_is_unpaired_only_when_a_pairing_is_gone() {
         for cause in EVERY_CAUSE {
-            let gone = matches!(cause, DisconnectCause::StaleBond | DisconnectCause::NoBond);
+            let gone = matches!(
+                cause,
+                DisconnectCause::StaleBond | DisconnectCause::NoBond | DisconnectCause::NotBonded
+            );
             assert_eq!(Cause::NotReady(&down("x", cause)).is_unpaired(), gone, "{cause:?}");
         }
         for cause in [Cause::NoneHeard, Cause::Silent, Cause::Pairing, Cause::Through] {
@@ -1888,12 +1939,9 @@ mod tests {
         assert_eq!(problem.line, fault("the device refused this iPad"));
         assert_eq!(
             texts(&problem.detail),
-            [
-                "power-cycle the device and connect within 2 minutes, or open its pairing window \
-                 from a phone or computer on its DATA port",
-                "if this iPad was paired before, forget the device in Bluetooth settings first",
-            ]
+            ["power-cycle the device, then tap TRY AGAIN within 2 minutes to pair again"]
         );
+        assert_eq!(problem.remedy, Remedy::Retry);
     }
 
     #[test]
