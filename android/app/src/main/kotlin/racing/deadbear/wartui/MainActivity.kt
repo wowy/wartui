@@ -236,3 +236,5 @@ private fun Intent.benchExtras() =
     )
 
 private fun Intent.floatExtra(name: String): Float? = if (hasExtra(name)) getFloatExtra(name, Float.NaN) else null
+
+// Timing probe, never merged.

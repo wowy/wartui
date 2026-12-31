@@ -74,3 +74,5 @@ nonisolated struct BandLabel: Equatable, Sendable {
     return labels
   }
 }
+
+// Timing probe, never merged.
