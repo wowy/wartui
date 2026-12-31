@@ -8,8 +8,12 @@
 # iOS app's job runs its suites from one file. The inputs must come from one derived data directory,
 # and the output must go beside them: the paths inside start at the file's own directory.
 #
-# UI tests go last, as the slowest. Each target's screen capture is set to screenshots: Xcode's
-# default records the screen, and `.claude/rules/ci.md` says how that fails a UI test on a runner.
+# A target hosted in the app goes last, after the UI tests, which launch that same app. The other way
+# round, the first UI test can launch it while the unit tests' copy is still ending, and fails with
+# "Failed to get background assertion for target app".
+#
+# Each target's screen capture is set to screenshots: Xcode's default records the screen, and
+# `.claude/rules/ci.md` says how that fails a UI test on a runner.
 
 import plistlib
 import sys
@@ -25,7 +29,8 @@ def merge(runs: list[dict]) -> dict:
     for target in targets:
         target["PreferredScreenCaptureFormat"] = "screenshots"
     # Stable, so the targets otherwise keep the order they came in.
-    configuration["TestTargets"] = sorted(targets, key=lambda t: t.get("IsUITestBundle", False))
+    targets.sort(key=lambda t: t.get("IsAppHostedTestBundle", False))
+    configuration["TestTargets"] = targets
     return merged
 
 

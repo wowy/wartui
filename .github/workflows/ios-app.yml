@@ -174,8 +174,8 @@ jobs:
           xcrun simctl bootstatus "$SIMULATOR" -b
           echo "[$(date -u +%H:%M:%S)] bootstatus returned"
 
-      # The package's test, the app's unit tests, then its UI tests. A suite that fails does not stop
-      # the next. Serial, or `xcodebuild` may boot a clone of the simulator beside it.
+      # The package's test, the app's UI tests, then its unit tests, in the order the merge gives and
+      # for the reason it gives. A suite that fails does not stop the next. Serial, or `xcodebuild` may boot a clone of the simulator beside it.
       - name: Run the tests
         id: tests
         if: ${{ github.event_name != 'pull_request' }}
