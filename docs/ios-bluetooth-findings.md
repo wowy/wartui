@@ -121,7 +121,8 @@ With no permission asked, `scanForPeripherals` returned the one device set up in
 service data, with a service named and with none. So the app core's own survey cannot find a new
 device on iOS, and the picker takes its place.
 
-`retrievePeripherals` returned the device by the accessory's `bluetoothIdentifier`, before any scan.
+`retrievePeripherals` returned the device by the accessory's `bluetoothIdentifier`, before any scan. The identifier
+stayed the same through each removal and setup, by `removeAccessory` and in Settings alike.
 
 The central can report `poweredOff` for a few milliseconds before `poweredOn` at launch. An adapter
 waits that out rather than reporting Bluetooth off.
@@ -132,7 +133,8 @@ waits that out rather than reporting Bluetooth off.
 
 | Rule | On iOS |
 |---|---|
-| `NoBond` before connecting | No accessory in the session for the device |
+| `NoBond` before connecting, from `recall` and `connect` | No accessory in the session for the device |
+| `pairs_on_connect` | False: only the picker pairs |
 | `PairingFailed`, `PairingNotAccepted` | Never from a connect: only the picker pairs |
 | `PeerForgotBond` | No error names it. Report it when a link that has just connected drops with error 0 before discovery answers, twice in a row. Once may be range |
 | Pair again | `removeAccessory`, wait for the scene to be active, then the picker |
