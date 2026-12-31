@@ -1,10 +1,14 @@
 name: Android app
 
-# The phone app in `android/app`: its build, its unit tests, and its test on an emulator, a
-# simulated scan started and stopped by touch. The binding it compiles against is tested in
-# `bindings.yml`. Each run uploads the debug APK, `wartui-android-<version>-<commit>-debug.apk`,
-# as a bare file a tester installs over any other debug build (they share the committed key,
-# `android/app/debug.keystore`), and the Compose previews as PNGs, `wartui-app-previews`.
+# The phone app in `android/app`, in two jobs. `Build` packages it and runs its JVM unit tests.
+# `Emulator` runs what needs Android itself: the app's tests, a simulated scan started and stopped by
+# touch among them, and the test of the AAR the app is built on, `:wartui-core`. The jobs run side by
+# side, and neither uses what the other makes. The binding's smoke tests are in `bindings.yml`.
+#
+# `Build` uploads the debug APK, `wartui-android-<version>-<commit>-debug.apk`, as a bare file a
+# tester installs over any other debug build (they share the committed key,
+# `android/app/debug.keystore`). On a pull request that changes the binding, each job compiles it for
+# one ABI: the APK for a phone's, arm64, and the tests for the emulator's, x86_64.
 #
 # Path-filtered, as the firmware workflows are. A pull request runs it when the app changes, or
 # the Gradle project, the brand assets it packages, or the binding's code it compiles against
@@ -31,7 +35,8 @@ on:
       - .github/workflows/android-app.yml
       - .github/actions/android-binding/**
       - .github/actions/android-emulator/**
-      - tools/ci/**
+      - .github/actions/gradle-drop-snapshots/**
+      - tools/ci/name-failing-tests.py
       - crates/wartui-proto/**
       - crates/wartui-bridge/**
       - crates/wartui-core/**
@@ -54,7 +59,8 @@ on:
       - .github/workflows/android-app.yml
       - .github/actions/android-binding/**
       - .github/actions/android-emulator/**
-      - tools/ci/**
+      - .github/actions/gradle-drop-snapshots/**
+      - tools/ci/name-failing-tests.py
       - '!**/*.md'
   workflow_dispatch:
 
@@ -69,8 +75,10 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  app:
-    name: Android app, its unit tests and its test on an API 33 emulator
+  # What does not compile, package or pass on the JVM. On `main` it builds the binding for every ABI,
+  # and the AAR, and saves the binding for later runs.
+  build:
+    name: Build
     runs-on: ubuntu-latest
 
     steps:
@@ -83,11 +91,20 @@ jobs:
       # From the cache `main` saved when no crate it builds from has changed since, so an
       # app-only change compiles no Rust; built otherwise.
       - uses: ./.github/actions/android-binding
+        with:
+          abi: ${{ github.event_name == 'pull_request' && 'arm64-v8a' || '' }}
 
       # Packaging catches what the unit tests do not compile: resources, the manifest, dexing.
       - name: Build the app
         working-directory: android
         run: ./gradlew :app:assembleDebug
+
+      # A release builds the AAR before the app, in its release variant, which nothing else here
+      # compiles. By name, since `build.sh` makes it only when it builds every ABI, and not at all
+      # when the binding comes from the cache.
+      - name: Build the release AAR
+        working-directory: android
+        run: ./gradlew :wartui-core:assembleRelease
 
       # Named with the version built and the commit `BuildConfig.GIT_COMMIT` carries, so the file
       # says what the app's About shows. Uploaded before the tests, so a failing test still leaves
@@ -125,14 +142,36 @@ jobs:
           annotate_only: true
           require_tests: true
 
+      # Keep it last (`.claude/rules/ci.md`).
+      - uses: ./.github/actions/gradle-drop-snapshots
+        if: always()
+
+  # What only Android shows: Compose on ART, the Keystore, MapLibre, the phone's scanners, and the
+  # binding loaded through JNA.
+  emulator:
+    name: Emulator
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+      # No cleanup, so the cache `main` saves stays whole: `.claude/rules/ci.md`.
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-cleanup: never
+
+      - uses: ./.github/actions/android-binding
+        with:
+          abi: x86_64
+
       - uses: ./.github/actions/android-emulator
 
-      - name: Run the test on the emulator
+      # Both suites run when one fails: they fail for different reasons, and one run should say both.
+      - name: Run the tests on the emulator
         id: emulator-tests
         working-directory: android
-        run: ./gradlew :app:connectedDebugAndroidTest
+        run: ./gradlew --continue :wartui-core:connectedAndroidTest :app:connectedDebugAndroidTest
 
-      - name: Report the emulator test count
+      - name: Report the app's test count
         if: ${{ !cancelled() && steps.emulator-tests.outcome != 'skipped' }}
         uses: mikepenz/action-junit-report@v6
         with:
@@ -141,19 +180,28 @@ jobs:
           annotate_only: true
           require_tests: true
 
+      - name: Report the AAR's test count
+        if: ${{ !cancelled() && steps.emulator-tests.outcome != 'skipped' }}
+        uses: mikepenz/action-junit-report@v6
+        with:
+          report_paths: android/wartui-core/build/outputs/androidTest-results/connected/**/TEST-*.xml
+          check_name: AAR on the emulator
+          annotate_only: true
+          require_tests: true
+
       - name: Name the failing tests
         if: failure() && steps.emulator-tests.outcome == 'failure'
         run: |
           python3 -I tools/ci/name-failing-tests.py \
-            'android/app/build/outputs/androidTest-results/connected/**/TEST-*.xml'
+            'android/*/build/outputs/androidTest-results/connected/**/TEST-*.xml'
 
       - uses: actions/upload-artifact@v7
         if: failure() && steps.emulator-tests.outcome == 'failure'
         with:
           name: android-test-reports
           path: |
-            android/app/build/reports/androidTests/
-            android/app/build/outputs/androidTest-results/
+            android/*/build/reports/androidTests/
+            android/*/build/outputs/androidTest-results/
           if-no-files-found: ignore
 
       - name: Show the emulator's log
@@ -165,41 +213,6 @@ jobs:
             echo "the emulator never started, so it wrote no log"
           fi
 
-      # Last, so the previews, which only help a review, never keep a test from running: a failed
-      # download or render fails the job after every test has reported. The runner carries no
-      # `android` CLI. The binary is pinned by version and checksum; a new one changes both.
-      - name: Install the android CLI
-        env:
-          VERSION: 1.1.16919734
-          SHA256: 2aabb936c5e67d580ba164a9ee6c01e5142db55e2cd567b5c57a25d92b1b84cf
-        run: |
-          bin=$RUNNER_TEMP/android-cli
-          mkdir -p "$bin"
-          curl -fsSL "https://dl.google.com/android/cli/$VERSION/linux_x86_64/android" -o "$bin/android"
-          echo "$SHA256  $bin/android" | sha256sum -c -
-          chmod +x "$bin/android"
-          echo "$bin" >> "$GITHUB_PATH"
-
-      - name: Render the previews
-        run: tools/android/previews.sh "$RUNNER_TEMP/previews"
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: wartui-app-previews
-          path: ${{ runner.temp }}/previews
-          if-no-files-found: error
-
-      # Kotlin snapshots the classes of our own modules into Gradle's transforms cache, which then
-      # differs on every run, so `main` would save a full copy of it each time:
-      # `.claude/rules/ci.md`. Last, since `setup-gradle` saves after the job's steps.
-      - name: Drop our own modules' snapshots from the Gradle cache
+      # Keep it last (`.claude/rules/ci.md`).
+      - uses: ./.github/actions/gradle-drop-snapshots
         if: always()
-        run: |
-          if [[ -d ~/.gradle/caches ]]; then
-            find ~/.gradle/caches -mindepth 5 -maxdepth 5 -path '*/transforms/*/transformed/*' \
-              \( -name classes_jar-snapshot.bin -o -name R_jar-snapshot.bin \) -print |
-              while IFS= read -r snapshot; do
-                echo "$snapshot"
-                rm -rf "${snapshot%/transformed/*}"
-              done
-          fi

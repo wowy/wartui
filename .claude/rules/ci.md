@@ -28,22 +28,32 @@ there. Its `licenses` job writes the phone apps' Rust license notices, failing o
 has accepted. Its `mips` job packages the Pager's payload, which writes the Pager's Rust license
 notices the same way, and on `main` it also builds `wartui` for that target.
 
-The phone workflows are path-filtered, as the firmware ones are, and no label starts or skips them: `.github/workflows/bindings.yml` (the binding's smoke tests, the
-Swift package and its simulator test, the Android AAR and its emulator test) runs when the binding's
-code or its build inputs change, `.github/workflows/android-app.yml` (the app's build, unit tests
-and emulator test) when the app, the Gradle project or the binding's code does, and
-`.github/workflows/ios-app.yml` (the app's build, and off a pull request its unit tests and UI test
-in a simulator) when the app, its scripts or the binding's code does. On `main` all three also run
-for any crate the library compiles. `.github/workflows/kotlin-format.yml` runs ktlint's check when
-the Kotlin or the Gradle project changes, the binding's smoke test included, and
-`.github/workflows/swift-format.yml` runs `swift format lint --strict` when any Swift file changes.
-Each workflow's header lists its paths, and `gh workflow run <file> --ref <branch>` runs one by
-hand. Each app's job takes the generated binding from a cache keyed on what it is built from, so an
+The phone workflows are path-filtered, as the firmware ones are, and no label starts or skips them.
+Each workflow's header lists its paths, and `gh workflow run <file> --ref <branch>` runs one by hand.
+On `main` the first three also run for any crate the library compiles.
+
+- `.github/workflows/android-app.yml` runs when the app, the Gradle project or the binding's code
+  changes, in two jobs side by side. `Build` makes the debug APK and the release AAR, runs the JVM
+  unit tests and uploads `wartui-android-<version>-<commit>-debug.apk`, unzipped so it installs as
+  downloaded. `Emulator` runs the app's tests and the AAR's on one emulator.
+- `.github/workflows/ios-app.yml` runs when the app, its scripts or the binding's code changes. It
+  builds the app, its tests and the Swift package's, and off a pull request runs them in one
+  simulator. It uploads no app: a build for a simulator is unsigned and installs nowhere else.
+- `.github/workflows/bindings.yml` runs the binding's smoke tests when its code or what they build
+  with changes. They alone run a radio driver written in Kotlin and in Swift, and an update from a
+  release served on the machine.
+- `.github/workflows/kotlin-format.yml` runs ktlint's check when the Kotlin or the Gradle project
+  changes, the binding's smoke test included, and `.github/workflows/swift-format.yml` runs
+  `swift format lint --strict` when any Swift file changes.
+
+Each app's job takes the generated binding from a cache keyed on what it is built from, so an
 app-only change compiles no Rust (`.github/actions/android-binding`, `.github/actions/ios-binding`).
-Each run of the Android app's job uploads the debug APK,
-`wartui-android-<version>-<commit>-debug.apk`, unzipped so it installs as downloaded, and the
-Compose previews (`wartui-app-previews`). The iOS app's job uploads no app: a build for a simulator
-is unsigned and installs nowhere else. The labeler's `bindings` label marks the binding's own code.
+A job that has to build it builds only the library it runs: a simulator's in the iOS job, and on a
+pull request one ABI in each Android job. No CI job builds the iOS library for a device; `Phone
+targets` checks that target. CI renders no previews: `tools/android/previews.sh` and
+`tools/ios/previews.sh` draw them locally.
+
+The labeler's `bindings` label marks the binding's own code.
 Each PR's one area label, for the release notes, comes from `tools/ci/area.py`, which weighs the
 lines each area changed; the `CI scripts` job runs its tests. Each test job writes its suite's count
 to the run's summary from JUnit XML, and fails when the suite ran no tests. CI runs the host suite
@@ -59,9 +69,10 @@ restores the stripped copy fetches them all again from Maven Central, which answ
 with 429, and one failed request fails the build. Longer retries do not get past that limit: a run
 that retried the same 429 five times over 30 s was refused each time.
 
-The app's job ends by deleting Kotlin's snapshots of our own modules from Gradle's transforms cache.
-They differ on every run, and `setup-gradle` saves a full copy of an entry, hundreds of megabytes,
-when anything in it changes. Keep that step last. The transforms of libraries stay cached.
+Each of the Android app's jobs ends by deleting Kotlin's snapshots of our own modules from Gradle's
+transforms cache (`.github/actions/gradle-drop-snapshots`). They differ on every run, and
+`setup-gradle` saves a full copy of an entry, hundreds of megabytes, when anything in it changes.
+Keep that step last. The transforms of libraries stay cached.
 
 With cleanup off, a dependency bump leaves the old version in the dependency entry. When a job's
 `gradle-dependencies` entry passes 600 MB, set `GRADLE_BUILD_ACTION_CACHE_KEY_PREFIX` to a new value
@@ -73,24 +84,24 @@ would save a full copy each time, as the Gradle snapshots did, and its only pack
 there is nothing to fetch. The binding's cache holds the XCFramework, the generated Swift and the
 license notices, about 30 MB a copy, and no step prunes it. It does not hold
 `ios/Config/Build.xcconfig`, which names the commit: the job runs `tools/ios/build-info.sh` itself
-and fails when the app it built names another commit. Both iOS jobs create their simulator early
-and boot it only after their builds (`.github/actions/ios-simulator`).
+and fails when the app it built names another commit. It creates its simulator early and boots it
+only after its builds (`.github/actions/ios-simulator`).
 
-On a pull request the iOS app's job builds the app and both test targets and runs no test. The
-simulator's boot and the two suites take eight minutes or more, and a pull request's job is held to
-six minutes (#969). `main` runs the tests, and `gh workflow run ios-app.yml --ref <branch>` runs
-them for a branch.
+**The iOS tests run on `main` only.** On a pull request the job builds the app and every test and
+runs none. A simulator takes a minute or two to boot on a runner, and the first `xcodebuild
+test-without-building` after the boot waits one to three minutes more before its first test, whatever
+the tests take. `gh workflow run ios-app.yml --ref <branch>` runs them for a branch.
 
-The job runs both suites from the `.xctestrun` file its build writes, with the screen capture set
-to screenshots in it. Under Xcode's default, a screen recording of each test, a UI test that runs
-past 30 seconds after another fails: its taps and queries find nothing from then on, and it ends
+One `xcodebuild` runs all three suites, so that wait is paid once. The app's build and the package's
+each write an `.xctestrun` file, and `tools/ci/merge_xctestrun.py` makes them one. It also sets the
+screen capture to screenshots. Under Xcode's default, a screen recording of each test, a UI test that
+runs past 30 seconds after another fails: its taps and queries find nothing from then on, and it ends
 with "Failed to terminate". The workflow's step gives the reason. The setting lives in that file or
 in a scheme's test plan, and the project commits no scheme, so a local `xcodebuild test` records.
 
 The `xcode-27` image selects Xcode 27.1, under which a UI test target cannot import Swift Testing.
-The iOS app's job, `package-ios` and the Swift format job set `DEVELOPER_DIR` to Xcode 27.3. Keep
-the first two on one Xcode: the binding's cache key names the Xcode that made it, so a job on
-another never finds the copy `main` saved.
+The iOS app's job and the Swift format job set `DEVELOPER_DIR` to Xcode 27.3. The binding's cache
+key names the Xcode that made it, so a move to another builds it afresh.
 
 The phone workflows' Rust caches (`android-binding`, `ios-binding`, `smoke`) save a full new copy,
 hundreds of megabytes, whenever `Cargo.lock` or the Rust toolchain changes. The last job of

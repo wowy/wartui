@@ -17,6 +17,7 @@ Mockito among them, do not bind Swift.
 
 ```sh
 crates/wartui-ffi/package/build.sh ios                     # the XCFramework and the generated Swift
+crates/wartui-ffi/package/build.sh ios --simulator         # the same for a simulator alone, in half the time
 crates/wartui-ffi/smoke/run.sh swift                       # the smoke program, end to end
 (cd crates/wartui-ffi/swift && xcodebuild test -scheme WartuiCore \
   -destination 'platform=iOS Simulator,name=NAME')         # a simulator `xcrun simctl list devices` shows

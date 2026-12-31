@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 # Convert an Xcode result bundle's tests into JUnit XML, for the test count in a CI run's summary.
 #
-#   tools/ci/xcresult-junit.py <bundle.xcresult> <junit.xml>
+#   tools/ci/xcresult-junit.py <bundle.xcresult> <junit.xml> [TEST_BUNDLE...]
 #
 # `xcodebuild` and `xcresulttool` write no JUnit, and `swift test --xunit-output` cannot run the
 # Swift package's test: the XCFramework has no macOS slice, so the suite runs in the iOS simulator.
 # `xcresulttool get test-results tests` gives the bundle's tests as JSON, a tree of nodes; each
 # "Test Case" node becomes one <testcase>. A parameterized test is one case, as Xcode counts it.
+#
+# Each TEST_BUNDLE named must have run a test, or it exits 1 once the file is written: one run holds
+# several suites, and the count of all of them would hide one that ran nothing.
 import json
 import subprocess
 import sys
@@ -36,6 +39,19 @@ def messages(node, kind):
     return found
 
 
+def bundles(nodes):
+    """The number of test cases each test bundle ran, by the bundle's name."""
+    counts = {}
+    for node in nodes:
+        if node.get("nodeType") in ("Unit test bundle", "UI test bundle"):
+            ran = sum(1 for _ in cases(node.get("children", []), ""))
+            counts[node.get("name")] = counts.get(node.get("name"), 0) + ran
+        else:
+            for name, ran in bundles(node.get("children", [])).items():
+                counts[name] = counts.get(name, 0) + ran
+    return counts
+
+
 def cases(nodes, classname):
     for node in nodes:
         kind = node.get("nodeType")
@@ -50,9 +66,9 @@ def cases(nodes, classname):
 
 
 def main():
-    if len(sys.argv) != 3:
-        fail("usage: xcresult-junit.py <bundle.xcresult> <junit.xml>")
-    bundle, out = sys.argv[1], sys.argv[2]
+    if len(sys.argv) < 3:
+        fail("usage: xcresult-junit.py <bundle.xcresult> <junit.xml> [TEST_BUNDLE...]")
+    bundle, out, *expected = sys.argv[1:]
 
     command = ["xcrun", "xcresulttool", "get", "test-results", "tests", "--path", bundle]
     try:
@@ -101,6 +117,13 @@ def main():
     root.append(suite)
     ET.ElementTree(root).write(out, encoding="utf-8", xml_declaration=True)
     print(f"{count} tests, {failures} failed, {errors} unfinished, {skipped} skipped: {out}")
+
+    ran = bundles(tree.get("testNodes", []))
+    for name, number in ran.items():
+        print(f"  {name}: {number}")
+    empty = [name for name in expected if not ran.get(name)]
+    if empty:
+        fail(f"no test ran in {', '.join(empty)}")
 
 
 main()

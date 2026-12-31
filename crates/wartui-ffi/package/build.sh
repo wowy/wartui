@@ -3,6 +3,12 @@
 # and Swift an iOS app's Swift package builds on.
 #
 #   crates/wartui-ffi/package/build.sh [android|ios|all]    # default all
+#   crates/wartui-ffi/package/build.sh android --abi arm64-v8a|x86_64
+#   crates/wartui-ffi/package/build.sh ios --simulator
+#
+# The last two build one library, for a job or a bench that runs the app in one place: a phone or
+# an emulator, or a simulator. `--abi` makes no AAR, which ships every ABI. An XCFramework made with
+# `--simulator` builds no app for a device.
 #
 # Android: `libwartui_ffi.so` for arm64-v8a and x86_64, the generated Kotlin and the Rust crates'
 # license notices, laid into `android/wartui-core/generated/`; the AAR, copied to
@@ -14,13 +20,25 @@
 # `target/phone/`. Git ignores all of it.
 set -euo pipefail
 
+usage() {
+  echo "usage: $0 [android|ios|all]" >&2
+  echo "       $0 android --abi arm64-v8a|x86_64" >&2
+  echo "       $0 ios --simulator" >&2
+  exit 2
+}
+
 which=${1:-all}
-case "$which" in
-  android | ios | all) ;;
-  *)
-    echo "usage: $0 [android|ios|all]" >&2
-    exit 2
-    ;;
+shift $(($# > 0))
+# What each platform builds: the Rust targets, and whether they are all that ships.
+android_triples=(aarch64-linux-android x86_64-linux-android)
+ios_triples=(aarch64-apple-ios aarch64-apple-ios-sim)
+every_abi=true
+case "$which $*" in
+  "android " | "ios " | "all ") ;;
+  "android --abi arm64-v8a") android_triples=(aarch64-linux-android) every_abi=false ;;
+  "android --abi x86_64") android_triples=(x86_64-linux-android) every_abi=false ;;
+  "ios --simulator") ios_triples=(aarch64-apple-ios-sim) ;;
+  *) usage ;;
 esac
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -125,8 +143,10 @@ android() {
   # An asset of the AAR, which the app's merged assets carry.
   mkdir -p "$module/generated/assets/licenses"
   cp "$notices" "$module/generated/assets/licenses/rust-crates.txt"
-  build_android aarch64-linux-android
-  build_android x86_64-linux-android
+  local triple
+  for triple in "${android_triples[@]}"; do
+    build_android "$triple"
+  done
 
   # `android = true` gives the binding Android's object cleaner, from API 34, and imports
   # `android.os.Build`, so it is set in a config derived here rather than in `uniffi.toml`, which
@@ -141,10 +161,14 @@ android = true
 kotlin_target_version = "$kotlin"
 EOF
   (cd "$root" && "$bindgen" generate \
-    --library "$target/aarch64-linux-android/release/libwartui_ffi.so" \
+    --library "$target/${android_triples[0]}/release/libwartui_ffi.so" \
     --language kotlin --out-dir "$module/generated/kotlin" --config "$config" --no-format)
   check_shipped_api "$module/generated/kotlin/racing/deadbear/wartui/core/wartui_ffi.kt"
 
+  if [[ $every_abi == false ]]; then
+    echo "OK android: $module/generated, for ${android_triples[*]} alone"
+    return
+  fi
   (cd "$android_project" && ./gradlew :wartui-core:assembleRelease)
   cp "$module/build/outputs/aar/wartui-core-release.aar" "$out/android/wartui-core.aar"
   echo "OK android: $out/android/wartui-core.aar"
@@ -157,17 +181,16 @@ swift_package=$ffi/swift
 ios() {
   [[ $(uname -s) == Darwin ]] || fail "the iOS build runs on macOS"
   local triple
-  for triple in aarch64-apple-ios aarch64-apple-ios-sim; do
+  for triple in "${ios_triples[@]}"; do
     rust_target "$triple"
     (cd "$root" && IPHONEOS_DEPLOYMENT_TARGET=$ios_minimum \
       cargo build -p wartui-ffi --release --target "$triple" --locked)
   done
-  local device=$target/aarch64-apple-ios/release/libwartui_ffi.a
-  local simulator=$target/aarch64-apple-ios-sim/release/libwartui_ffi.a
 
   local bindings=$out/ios/bindings
   rm -rf "$bindings"
-  (cd "$root" && "$bindgen" generate --library "$device" --language swift \
+  (cd "$root" && "$bindgen" generate --language swift \
+    --library "$target/${ios_triples[0]}/release/libwartui_ffi.a" \
     --out-dir "$bindings" --no-format)
   check_shipped_api "$bindings/WartuiCore.swift"
 
@@ -181,11 +204,12 @@ ios() {
   cp "$bindings/WartuiCoreFFI.modulemap" "$headers/WartuiCoreFFI/module.modulemap"
 
   local xcframework=$swift_package/WartuiCoreFFI.xcframework
+  local libraries=()
+  for triple in "${ios_triples[@]}"; do
+    libraries+=(-library "$target/$triple/release/libwartui_ffi.a" -headers "$headers")
+  done
   rm -rf "$xcframework"
-  xcodebuild -create-xcframework \
-    -library "$device" -headers "$headers" \
-    -library "$simulator" -headers "$headers" \
-    -output "$xcframework"
+  xcodebuild -create-xcframework "${libraries[@]}" -output "$xcframework"
   mkdir -p "$swift_package/Sources/WartuiCore/Resources"
   cp "$bindings/WartuiCore.swift" "$swift_package/Sources/WartuiCore/"
   # The package's resource, which `RustLicenses` reads.

@@ -12,16 +12,21 @@ description: >-
 # workflows' path filters leave it out: a docs-only merge runs nothing on `main` that would save
 # under a new key. The Rust toolchain is left out too: a new stable changes the library's bytes,
 # not its API, and the next change to any of those files builds it afresh. Only `main` saves, as
-# every cache here does. On `main`, `bindings.yml` and `android-app.yml` start together, so both
-# build and the second save is refused as a duplicate: the price of not making the app wait for
-# the binding's whole workflow. The workflow sets up Gradle first: `build.sh` runs it.
+# every cache here does, and only a build of every ABI, so a copy from the cache suits any job. The
+# workflow sets up Gradle first: `build.sh` runs it.
 
 inputs:
   build:
     description: >-
-      `always` builds with `build.sh` whatever the cache holds (the binding's own job, which
-      tests the build and uploads the AAR); `on-miss` builds only when the cache has no copy.
+      `always` builds with `build.sh` whatever the cache holds (a release's APK, which is built from
+      its own tree); `on-miss` builds only when the cache has no copy.
     default: on-miss
+  abi:
+    description: >-
+      The one ABI to build when the cache has no copy, `arm64-v8a` or `x86_64`, for a job that runs
+      the app in one place. It takes about a minute less, and is never saved. Empty builds every
+      ABI and the AAR.
+    default: ''
 
 runs:
   using: composite
@@ -52,22 +57,25 @@ runs:
       with:
         tool: cargo-about@0.9.3
 
-    # One cargo cache for every job that builds the Android library, whichever workflow runs it.
+    # One cargo cache for every job that builds the Android library. A build of one ABI saves none, or
+    # the cache would lack the other.
     - uses: Swatinem/rust-cache@v2
       if: inputs.build == 'always' || steps.restore.outputs.cache-hit != 'true'
       with:
         shared-key: android-binding
-        save-if: ${{ github.ref == 'refs/heads/main' }}
+        save-if: ${{ github.ref == 'refs/heads/main' && inputs.abi == '' }}
 
     # The runner carries an Android SDK, its command-line tools and NDKs.
     - name: Build the binding
       id: build
       if: inputs.build == 'always' || steps.restore.outputs.cache-hit != 'true'
       shell: bash
-      run: crates/wartui-ffi/package/build.sh android
+      env:
+        ABI: ${{ inputs.abi }}
+      run: crates/wartui-ffi/package/build.sh android ${ABI:+--abi "$ABI"}
 
     - name: Save the generated binding
-      if: steps.build.outcome == 'success' && github.ref == 'refs/heads/main'
+      if: steps.build.outcome == 'success' && github.ref == 'refs/heads/main' && inputs.abi == ''
       uses: actions/cache/save@v6
       with:
         path: android/wartui-core/generated

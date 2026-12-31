@@ -18,7 +18,8 @@ generated binding it builds against ([`crates/wartui-ffi/README.md`](../crates/w
 | A pull request's "Android app" CI run | `wartui-android-<version>-<commit>-debug.apk`, among the run's artifacts |
 
 For a pull request, `<commit>` is the commit CI built, GitHub's merge of the branch into `main`,
-which the app's About box shows. From the run's page in a browser, the download is the APK itself.
+which the app's About box shows. When the pull request changes the binding, that APK is for arm64
+alone: a phone runs it, and an x86_64 emulator does not. From the run's page in a browser, the download is the APK itself.
 `gh run download` unpacks it as a zip into a directory, which does not install, so on the command
 line fetch it by its artifact id, which `gh api repos/wowy/wartui/actions/runs/<run>/artifacts`
 lists:
@@ -720,8 +721,7 @@ tools/android/previews.sh OUT_DIR
 ```
 
 It renders every Compose `@Preview` in `:app` to a PNG, with no device, through the `android` CLI.
-It needs that CLI on `PATH` and an Android SDK. CI's "Android app" run uploads them as the
-artifact `wartui-app-previews`.
+It needs that CLI on `PATH` and an Android SDK. CI renders none.
 
 ## Tests
 
@@ -732,8 +732,8 @@ artifact `wartui-app-previews`.
 | `./gradlew :wartui-core:connectedAndroidTest` | On a running emulator: the shipped binding on ART |
 | `./gradlew ktlintCheck` | The Kotlin's format; `ktlintFormat` fixes it |
 
-CI's `.github/workflows/android-app.yml` builds the app, runs its unit tests and its emulator test,
-and uploads the debug APK. `.github/workflows/bindings.yml` runs `:wartui-core`'s emulator test.
+CI's `.github/workflows/android-app.yml` has a job for each half: one builds the app, runs its unit
+tests and uploads the debug APK, and the other runs both suites on an emulator.
 
 ## Updating dependencies
 
@@ -749,7 +749,7 @@ so each fails until it is regenerated on its branch and committed. With the bind
 ../crates/wartui-ffi/smoke/run.sh kotlin --write-verification-metadata sha256
 ```
 
-That resolves everything CI builds, the previews included. The second command is for the binding's
+That resolves everything CI builds, and what the previews need. The second command is for the binding's
 Kotlin smoke test, a build of its own that checks against the same file and, outside AGP, resolves
 some Kotlin artifacts the first does not. Run both over the committed file, never in place of it:
 Gradle adds what is new and keeps the rest, and AGP's `aapt2` jar is per platform, so a Mac records
