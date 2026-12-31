@@ -73,3 +73,5 @@ pub use testing::{ReleaseServer, WireSim};
 pub use usb::{UsbError, UsbPorts};
 
 uniffi::setup_scaffolding!();
+
+// Timing probe, never merged.
