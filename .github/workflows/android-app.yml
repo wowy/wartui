@@ -99,6 +99,13 @@ jobs:
         working-directory: android
         run: ./gradlew :app:assembleDebug
 
+      # A release builds the AAR before the app, in its release variant, which nothing else here
+      # compiles. By name, since `build.sh` makes it only when it builds every ABI, and not at all
+      # when the binding comes from the cache.
+      - name: Build the release AAR
+        working-directory: android
+        run: ./gradlew :wartui-core:assembleRelease
+
       # Named with the version built and the commit `BuildConfig.GIT_COMMIT` carries, so the file
       # says what the app's About shows. Uploaded before the tests, so a failing test still leaves
       # the APK to look at. Unzipped, so the download installs as it is.

@@ -33,9 +33,9 @@ Each workflow's header lists its paths, and `gh workflow run <file> --ref <branc
 On `main` the first three also run for any crate the library compiles.
 
 - `.github/workflows/android-app.yml` runs when the app, the Gradle project or the binding's code
-  changes, in two jobs side by side. `Build` makes the debug APK, runs the JVM unit tests and uploads
-  `wartui-android-<version>-<commit>-debug.apk`, unzipped so it installs as downloaded. `Emulator`
-  runs the app's tests and the AAR's on one emulator.
+  changes, in two jobs side by side. `Build` makes the debug APK and the release AAR, runs the JVM
+  unit tests and uploads `wartui-android-<version>-<commit>-debug.apk`, unzipped so it installs as
+  downloaded. `Emulator` runs the app's tests and the AAR's on one emulator.
 - `.github/workflows/ios-app.yml` runs when the app, its scripts or the binding's code changes. It
   builds the app, its tests and the Swift package's, and off a pull request runs them in one
   simulator. It uploads no app: a build for a simulator is unsigned and installs nowhere else.
