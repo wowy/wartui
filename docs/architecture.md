@@ -16,8 +16,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   `beacon`, `hci`, `dedup`, `link` (the host link's frames and messages, their frozen core, the
   hand-laid `Ready`, and what the bridge firmware's version means), `radio_link` (the UART packets
   between the P4 and its C6, and their frozen core), `ble` (the GATT identity of the C6's Bluetooth host link, the id a host
-  finds a bridge by, the address its set advertises from, and the rest of the phones' set after a
-  silent central),
+  finds a bridge by, the UUID that says its pairing window is open, the address its set advertises
+  from, and the rest of the phones' set after a silent central),
   `wardrive_esp` (the WardriveESP protocol a phone app reads the bridge in: its frames, commands,
   lines and session), `mac` (the `Mac` type and its text form), `plan` (channel pools, and the
   `Dealer` trait with its two deals, even and weighted, that cut a set of channels), `fleet` (the

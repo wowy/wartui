@@ -137,6 +137,10 @@
 //!   and the status beacon name the public address in their parameters.
 //! - **The id is in the wartui pair alone** (`wartui_proto::ble::ID_UUID`), so a host connects to
 //!   no other device.
+//! - **The wartui advertisement says whether the pairing window is open**: it lists
+//!   `wartui_proto::ble::PAIRING_UUID` while it is. A start builds it from the window as it is
+//!   then, and a window that opens or closes while the set runs refreshes it in place ([`accept`]).
+//!   The window closes by time with no message, so the C6 wakes at its end too.
 //! - **The C6 stops every set itself once a central connects** ([`stop_sets`]). TrouBLE's
 //!   `accept` marks advertising idle and stops nothing, so the other set stays enabled. TrouBLE
 //!   loads its resolving list whenever it believes advertising is idle, the controller refuses
@@ -148,9 +152,9 @@
 //! **The P4 says what the beacon says** (`Down::Beacon`, `wartui_proto::wardrive_esp::beacon`),
 //! and the C6 encodes it. The phones' set and the status beacon are rebuilt and given to the
 //! controller in place every [`BEACON_EVERY`], which swaps the extras' frame, and at once when the
-//! beacon changes. A refresh names only that set, so the wartui pair runs untouched, and no set is
-//! stopped for it, so a central can connect at any moment. A beacon that will not start or refresh
-//! is logged once a connection and changes nothing else: the link is served without it.
+//! beacon changes. A refresh names only the set it is for, and no set is stopped for it, so a
+//! central can connect at any moment. A beacon that will not start or refresh is logged once a
+//! connection and changes nothing else: the link is served without it.
 //!
 //! **The P4 holds the phone's link before its session starts.** An `Up::PhoneLink` goes just ahead
 //! of the `BleState` that names the phone's stream, with no signal reading yet, then
@@ -209,7 +213,7 @@
 //! while it is not advertising, so a `Down::Bonds` that differs from TrouBLE's bonds stops
 //! advertising, is applied, and advertising starts again ([`accept`], [`sync_bonds`]). One that
 //! differs in nothing, as after every hello and in the P4's repeat every 5 s, leaves advertising
-//! running, logs nothing, and leaves a connected central as it is. While a central
+//! as it is, logs nothing, and leaves a connected central as it is. While a central
 //! is connected the bonds are applied once it goes, and a central whose bond the P4 has dropped is
 //! disconnected first ([`revoke`]). The status beacon keeps TrouBLE advertising through a
 //! connection, so once it is dropped the C6 gives the runner [`RESOLVING_SETTLE`] to stop it before
@@ -250,7 +254,9 @@ use esp_radio::ble::controller::{BleConnector, BleConnectorError};
 use static_cell::StaticCell;
 use trouble_host::att::AttClient;
 use trouble_host::prelude::*;
-use wartui_proto::ble::{ByteRing, ID_UUID, NAME_PREFIX, Rest, SERVICE_UUID, link_address};
+use wartui_proto::ble::{
+    ByteRing, ID_UUID, NAME_PREFIX, PAIRING_UUID, Rest, SERVICE_UUID, link_address,
+};
 use wartui_proto::bonds::{BondAddr, BondLevel, BondRecord, Bonds};
 use wartui_proto::bus::Vdd;
 use wartui_proto::heapless::Deque;
@@ -736,8 +742,9 @@ pub fn host_bytes(shared: &Shared, at: u32, bytes: &[u8]) {
 ///
 /// Each `Down::Bonds` signals `bonds_changed`, a repeat that changes nothing included. Its waiters
 /// compare before they act: [`accept`] keeps the advertisement running while TrouBLE's bonds are
-/// the P4's, and [`revoke`] finds the central's bond where it was. The window's end is re-derived
-/// from each, and moves by no more than the message's transit.
+/// the P4's, and as it is while the window is as advertised, and [`revoke`] finds the central's
+/// bond where it was. The window's end is re-derived from each, and moves by no more than the
+/// message's transit.
 pub fn take_bonds(shared: &Shared, bonds: Bonds, window_ms: u32, wardrive_esp: bool) {
     let ble = &shared.ble;
     if ble.admitted.replace(wardrive_esp) != wardrive_esp {
@@ -1002,10 +1009,6 @@ async fn advertise(
         }
     };
 
-    let Some(wartui) = Payload::wartui(name.as_bytes(), bridge) else {
-        shared.error(format_args!("the wartui advertisement would not encode"));
-        core::future::pending().await
-    };
     // The wartui set takes the stack's address; the phones' names the public one (module docs).
     let params = AdvertisementParameters {
         interval_min: ADVERTISE_EVERY,
@@ -1056,6 +1059,11 @@ async fn advertise(
         } else {
             None
         };
+        let pairing = shared.ble.window_open();
+        let Some(wartui) = Payload::wartui(name.as_bytes(), bridge, pairing) else {
+            shared.error(format_args!("the wartui advertisement would not encode"));
+            core::future::pending().await
+        };
         let advertised =
             start_sets(peripheral, &wartui, phones.as_ref(), params, phone_params).await;
         let conn = match advertised {
@@ -1063,13 +1071,16 @@ async fn advertise(
                 if !shared.ble.advertising.replace(true) {
                     shared.ble.advertising_started.signal(());
                 }
-                let free = phones.map(|_| PhoneSet {
+                let sets = Sets {
                     name: name.as_bytes(),
                     bridge,
-                    running: Running { params: phone_params, handle: handles[PHONE_SET] },
-                });
+                    link: Running { params, handle: handles[LINK_SET] },
+                    pairing,
+                    phones: phones
+                        .map(|_| Running { params: phone_params, handle: handles[PHONE_SET] }),
+                };
                 let accepting =
-                    accept(advertiser, peripheral, stack, shared, admitted, rest_ends, free);
+                    accept(advertiser, peripheral, stack, shared, admitted, rest_ends, sets);
                 let accepted = match accepting.await {
                     Ok(accepted) => accepted,
                     Err(restart) => {
@@ -1173,24 +1184,44 @@ fn next_swap() -> Instant {
     Instant::from_millis((Instant::now().as_millis() / every + 1) * every)
 }
 
+/// The bytes a legacy advertisement holds, and a scan response.
+const ADV_MAX: usize = 31;
+
+// Each structure is a length and a type byte ahead of its data.
+const _: () = assert!(
+    (2 + 1) // the flags
+        + (2 + size_of_val(&SERVICE_UUID)) // the link's service
+        + (2 + size_of_val(&ID_UUID) + 2) // the id, with the bridge's two octets
+        + (2 + size_of_val(&PAIRING_UUID)) // the open window
+        <= ADV_MAX,
+    "the wartui advertisement has no room for the pairing window's UUID"
+);
+
 /// One advertisement and its scan response.
 #[derive(Clone, Copy)]
 struct Payload {
-    adv: [u8; 31],
+    adv: [u8; ADV_MAX],
     adv_len: usize,
-    scan: [u8; 31],
+    scan: [u8; ADV_MAX],
     scan_len: usize,
 }
 
 impl Payload {
     /// The wartui link's pair: the link's service and the bridge's id in the advertisement, then
-    /// the name a person reads in the scan response.
-    fn wartui(name: &[u8], bridge: [u8; 2]) -> Option<Self> {
+    /// the name a person reads in the scan response. The advertisement also lists
+    /// [`PAIRING_UUID`] when `pairing`, the window being open.
+    fn wartui(name: &[u8], bridge: [u8; 2], pairing: bool) -> Option<Self> {
         let link = [SERVICE_UUID.to_le_bytes()];
-        Self::encode(
-            &[flags(), AdStructure::CompleteServiceUuids128(&link), id_data(&bridge)],
-            &[AdStructure::CompleteLocalName(name)],
-        )
+        let window = [PAIRING_UUID.to_le_bytes()];
+        let adv = [
+            flags(),
+            AdStructure::CompleteServiceUuids128(&link),
+            id_data(&bridge),
+            AdStructure::CompleteServiceUuids16(&window),
+        ];
+        // The window's list is last, and left out while it is closed.
+        let listed = if pairing { adv.len() } else { adv.len() - 1 };
+        Self::encode(&adv[..listed], &[AdStructure::CompleteLocalName(name)])
     }
 
     /// The phones' pair while no central is connected. A phone app finds a board by its service
@@ -1222,7 +1253,7 @@ impl Payload {
     }
 
     fn encode(adv: &[AdStructure<'_>], scan: &[AdStructure<'_>]) -> Option<Self> {
-        let mut payload = Self { adv: [0; 31], adv_len: 0, scan: [0; 31], scan_len: 0 };
+        let mut payload = Self { adv: [0; ADV_MAX], adv_len: 0, scan: [0; ADV_MAX], scan_len: 0 };
         payload.adv_len = AdStructure::encode_slice(adv, &mut payload.adv).ok()?;
         payload.scan_len = AdStructure::encode_slice(scan, &mut payload.scan).ok()?;
         Some(payload)
@@ -1277,12 +1308,17 @@ struct Running {
     handle: AdvSet,
 }
 
-/// The phones' set while it runs beside the link's, and what [`accept`] rebuilds its pair from:
-/// the name and the bridge's last two octets.
-struct PhoneSet<'a> {
+/// The sets a start runs, and what [`accept`] rebuilds their pairs from.
+struct Sets<'a> {
     name: &'a [u8],
+    /// The bridge's last two octets.
     bridge: [u8; 2],
-    running: Running,
+    /// The wartui link's set.
+    link: Running,
+    /// Whether the link's advertisement says the pairing window is open.
+    pairing: bool,
+    /// The phones' set, when it runs beside the link's.
+    phones: Option<Running>,
 }
 
 /// Why [`accept`] returned with no central: what the next start is for.
@@ -1321,10 +1357,11 @@ fn restarting(restart: Restart, shared: &Shared) {
 /// its sets and can load its resolving list ([`RESOLVING_SETTLE`]), and the next start is the sets
 /// for phones as they now are. A `rest_ends` already past returns [`Restart::Rested`] at once.
 ///
-/// With `phones`, the phones' set runs beside the link's: its pair is rebuilt and given to the
-/// controller in place every [`BEACON_EVERY`] and on each change of the beacon, so a central can
-/// connect at any moment. The refresh names that set alone, so the link's runs untouched. A
-/// refresh that fails is logged once and leaves the last pair advertised.
+/// Each of `sets` is refreshed in place, so a central can connect at any moment: its pair is
+/// rebuilt and given to the controller, and the other set runs untouched. The link's is refreshed
+/// when the pairing window is not as it advertises, which a `Down::Bonds` or the window's own end
+/// brings, and the phones' every [`BEACON_EVERY`] and on each change of the beacon. A refresh
+/// that fails is logged once a set and leaves the last pair advertised.
 async fn accept<'d>(
     advertiser: Advertiser<'d, Controller<'_>, DefaultPacketPool>,
     peripheral: &mut Peripheral<'_, Controller<'_>, DefaultPacketPool>,
@@ -1332,9 +1369,10 @@ async fn accept<'d>(
     shared: &Shared,
     admitted: bool,
     rest_ends: Option<u64>,
-    phones: Option<PhoneSet<'_>>,
+    sets: Sets<'_>,
 ) -> Result<Result<Connection<'d, DefaultPacketPool>, Error>, Restart> {
-    let mut failed = false;
+    let mut pairing = sets.pairing;
+    let (mut link_failed, mut phones_failed) = (false, false);
     let rested = async {
         match rest_ends {
             Some(at) => Timer::at(Instant::from_millis(at)).await,
@@ -1345,35 +1383,60 @@ async fn accept<'d>(
     // Pinned here, so the same sets run through a `Down::Bonds` that changes nothing.
     let mut accepting = pin!(advertiser.accept());
     loop {
+        let open = shared.ble.window_open();
+        if open != pairing {
+            // Taken as said even when the refresh fails, so a failure waits for the next change.
+            pairing = open;
+            let payload = Payload::wartui(sets.name, sets.bridge, open);
+            let what = "refresh the wartui advertisement";
+            refresh_set(
+                peripheral,
+                sets.link,
+                payload,
+                Payload::advertisement,
+                what,
+                &mut link_failed,
+                shared,
+            )
+            .await;
+        }
+        // Armed only while the window is advertised as open, so its end wakes this once.
+        let window_ends = async {
+            match shared.ble.window_until.get() {
+                Some(until) if pairing => Timer::at(until).await,
+                _ => core::future::pending().await,
+            }
+        };
         let refresh = async {
-            match phones {
+            match sets.phones {
                 Some(_) => {
                     select(Timer::at(next_swap()), shared.ble.beacon_changed.wait()).await;
                 }
                 None => core::future::pending().await,
             }
         };
-        let bonds = shared.ble.bonds_changed.wait();
+        // The window's end brings the same look around as a `Down::Bonds` does.
+        let bonds = select(shared.ble.bonds_changed.wait(), window_ends);
         match select4(accepting.as_mut(), bonds, refresh, rested.as_mut()).await {
             Either4::First(conn) => return Ok(conn),
-            Either4::Second(()) if shared.ble.admitted() != admitted => {
+            Either4::Second(_) if shared.ble.admitted() != admitted => {
                 return Err(Restart::Admission);
             }
-            Either4::Second(()) if bonds_differ(stack, shared) => return Err(Restart::Bonds),
-            Either4::Second(()) => {}
+            Either4::Second(_) if bonds_differ(stack, shared) => return Err(Restart::Bonds),
+            Either4::Second(_) => {}
             // Admission ended: the `Down::Bonds` that said so ends these sets.
             Either4::Third(()) if !shared.ble.admitted() => {}
             Either4::Third(()) => {
-                let Some(phones) = &phones else { continue };
-                let payload = free_payload(phones.name, phones.bridge, shared);
+                let Some(phones) = sets.phones else { continue };
+                let payload = free_payload(sets.name, sets.bridge, shared);
                 let what = "refresh the WardriveESP advertisement";
-                refresh_beacon(
+                refresh_set(
                     peripheral,
-                    phones.running,
+                    phones,
                     payload,
                     Payload::advertisement,
                     what,
-                    &mut failed,
+                    &mut phones_failed,
                     shared,
                 )
                 .await;
@@ -1424,7 +1487,7 @@ async fn linked(
         let (_advertiser, handle) = match started {
             Ok(advertiser) => advertiser,
             Err(err) => {
-                beacon_failed(&mut failed, "start the WardriveESP status beacon", &err, shared);
+                advert_failed(&mut failed, "start the WardriveESP status beacon", &err, shared);
                 core::future::pending().await
             }
         };
@@ -1437,16 +1500,8 @@ async fn linked(
             }
             let payload = Payload::linked(&ble.beacon.borrow(), bridge, frame_b());
             let what = "refresh the WardriveESP status beacon";
-            refresh_beacon(
-                peripheral,
-                running,
-                payload,
-                Payload::beacon,
-                what,
-                &mut failed,
-                shared,
-            )
-            .await;
+            refresh_set(peripheral, running, payload, Payload::beacon, what, &mut failed, shared)
+                .await;
         }
         // `_advertiser` drops here, and TrouBLE's runner stops the beacon.
     }
@@ -1454,8 +1509,8 @@ async fn linked(
 
 /// Give the controller `payload` in place of the pair `running` advertises, handed over as `kind`
 /// builds it. A payload that did not encode, or a refresh that fails, is logged as `what` through
-/// [`beacon_failed`].
-async fn refresh_beacon(
+/// [`advert_failed`].
+async fn refresh_set(
     peripheral: &mut Peripheral<'_, Controller<'_>, DefaultPacketPool>,
     running: Running,
     payload: Option<Payload>,
@@ -1474,12 +1529,12 @@ async fn refresh_beacon(
         None => Err(BleHostError::BleHost(Error::InvalidValue)),
     };
     if let Err(err) = updated {
-        beacon_failed(failed, what, &err, shared);
+        advert_failed(failed, what, &err, shared);
     }
 }
 
-/// Log that the beacon would not `what`, unless `failed` says it was logged already.
-fn beacon_failed(failed: &mut bool, what: &str, err: &impl core::fmt::Debug, shared: &Shared) {
+/// Log that Bluetooth could not `what`, unless `failed` says it was logged already.
+fn advert_failed(failed: &mut bool, what: &str, err: &impl core::fmt::Debug, shared: &Shared) {
     if !core::mem::replace(failed, true) {
         shared.log(format_args!("Bluetooth could not {what}: {err:?}"));
     }

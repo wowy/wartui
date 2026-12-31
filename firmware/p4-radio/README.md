@@ -15,7 +15,8 @@ cargo build --release
 
 The C6 runs TrouBLE 0.8 as a GATT peripheral over `esp-radio`'s controller (`src/ble.rs`). It
 advertises the `wartui_proto::ble` service and the device's id, its last two octets, with the name
-`wartui XX:YY` in its scan response. That set advertises from its own static random address, made
+`wartui XX:YY` in its scan response. The advertisement also lists the UUID `0x5750` while the P4's
+pairing window is open. That set advertises from its own static random address, made
 from the device's MAC, because a phone that has linked reconnects by address. It notifies the P4's
 host stream on Up and forwards what a central writes on Down. Beside it sits the WardriveESP
 service, which a phone app reads with no pairing while the P4 admits phones; that service's pair
@@ -87,7 +88,7 @@ The controller answers a central's own parameter request, and the host never see
 waits for the host's answer to every request, and the host has three ways to miss one:
 
 - TrouBLE drops a request for a connection it has yet to accept, and the C6 stops polling the
-  accept while it refreshes the WardriveESP advertisement;
+  accept while it refreshes an advertisement;
 - TrouBLE drops an event that finds a connection's queue full, and the queue holds 2;
 - TrouBLE's `accept` issues an LE Connection Update before its reply, which NimBLE's open link
   layer answers with LMP Collision on a peripheral, and TrouBLE then refuses the central.

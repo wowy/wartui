@@ -1,8 +1,8 @@
 //! The Bluetooth host link's GATT identity, the phones' rest and the C6's notify buffer.
 
 use wartui_proto::ble::{
-    ByteRing, DOWN_UUID, ID_UUID, NAME_PREFIX, REST_FIRST_MS, REST_MAX_MS, Rest, SERVICE_UUID,
-    UP_UUID, advertised_octets, link_address,
+    ByteRing, DOWN_UUID, ID_UUID, NAME_PREFIX, PAIRING_UUID, REST_FIRST_MS, REST_MAX_MS, Rest,
+    SERVICE_UUID, UP_UUID, advertised_octets, link_address,
 };
 
 #[test]
@@ -13,6 +13,7 @@ fn ble_uuids_stay_pinned_when_built() {
     assert_eq!(DOWN_UUID, 0xf241_0003_d870_4eb6_a5a0_ed64_5732_a877);
     assert_eq!(NAME_PREFIX, "wartui ");
     assert_eq!(ID_UUID, 0x5754);
+    assert_eq!(PAIRING_UUID, 0x5750);
 }
 
 #[test]

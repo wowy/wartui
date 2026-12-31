@@ -58,13 +58,17 @@ one. A phone that has linked reconnects by address, so it never lands on the war
 
 | Set | Advertisement | Scan response |
 | --- | --- | --- |
-| wartui | flags, the wartui link's service UUID, the id with the device's last two octets | the name, `wartui XX:YY` |
+| wartui | flags, the wartui link's service UUID, the id with the device's last two octets, and the UUID `0x5750` while the pairing window is open | the name, `wartui XX:YY` |
 | WardriveESP | flags, the WardriveESP service UUID, the advert extras | the name, status bytes 0-8 |
 | status beacon | flags, the status UUID, the advert extras | the status, with the nickname |
 
 The id is service data under `0x5754` that marks the device and carries its last two octets, in
 the wartui set alone. A wartui host finds the device by the id, and the name is a label
 ([`crates/wartui/README.md` § "The Bluetooth link"](../crates/wartui/README.md#the-bluetooth-link)).
+
+`0x5750` is a 16-bit service UUID with no data and no service behind it. It says the device pairs
+now, so a phone can offer only the devices that do. It is in the advertisement, since iOS's
+accessory picker hands an app no scan response data. The device refreshes the set in place when the window opens or closes.
 
 The status UUID is `0547686F-7374-4553-5042-726964675354`. It replaces the service UUID while a
 central is connected, whether a phone or a wartui host, so an app does not try a device that is
