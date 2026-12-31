@@ -3890,7 +3890,7 @@ dependencies = [
 
 [[package]]
 name = "wartui"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -3918,7 +3918,7 @@ dependencies = [
 
 [[package]]
 name = "wartui-app"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "base64 0.23.1",
  "flate2",
@@ -3943,14 +3943,14 @@ dependencies = [
 
 [[package]]
 name = "wartui-bindgen"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "uniffi",
 ]
 
 [[package]]
 name = "wartui-bridge"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "futures-util",
  "portable-atomic",
@@ -3964,7 +3964,7 @@ dependencies = [
 
 [[package]]
 name = "wartui-central"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "bt-hci",
  "bt-hci-transport",
@@ -3990,7 +3990,7 @@ dependencies = [
 
 [[package]]
 name = "wartui-core"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "indexmap",
  "jiff",
@@ -4007,7 +4007,7 @@ dependencies = [
 
 [[package]]
 name = "wartui-desktop"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "btleplug",
  "dbus",
@@ -4033,7 +4033,7 @@ dependencies = [
 
 [[package]]
 name = "wartui-ffi"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "futures-util",
  "tempfile",
@@ -4053,7 +4053,7 @@ dependencies = [
 
 [[package]]
 name = "wartui-mobile"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "flate2",
  "futures-util",
@@ -4070,7 +4070,7 @@ dependencies = [
 
 [[package]]
 name = "wartui-pager"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "bt-hci-transport",
  "embedded-io",
@@ -4110,7 +4110,7 @@ dependencies = [
 
 [[package]]
 name = "wartui-usb"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "bt-hci-transport",
  "embedded-io",
