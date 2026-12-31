@@ -81,6 +81,9 @@ jobs:
           cache-cleanup: never
 
       - name: Run the smoke tests
+        # Under the job's own limit, which cancels the job rather than fails it, and a cancelled run
+        # opens no issue on `main`.
+        timeout-minutes: 15
         run: crates/wartui-ffi/smoke/run.sh all
 
   # The phone workflows each save a full new Rust cache when the lockfile or the toolchain changes.

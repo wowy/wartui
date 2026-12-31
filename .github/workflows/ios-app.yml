@@ -170,13 +170,16 @@ jobs:
       # so a boot that fails skips the tests and their reports.
       - name: Boot the simulator
         if: ${{ github.event_name != 'pull_request' }}
+        # For the reason the tests' step gives.
+        timeout-minutes: 8
         run: |
           echo "[$(date -u +%H:%M:%S)] booting"
           xcrun simctl bootstatus "$SIMULATOR" -b
           echo "[$(date -u +%H:%M:%S)] bootstatus returned"
 
       # The package's test, the app's UI tests, then its unit tests, in the order the merge gives and
-      # for the reason it gives. A suite that fails does not stop the next. Serial, or `xcodebuild` may boot a clone of the simulator beside it.
+      # for the reason it gives. A suite that fails does not stop the next. Serial, or `xcodebuild`
+      # may boot a clone of the simulator beside it.
       - name: Run the tests
         id: tests
         # Under the job's own limit, which cancels the job rather than fails it, and a cancelled run

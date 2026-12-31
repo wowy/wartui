@@ -258,3 +258,23 @@ jobs:
       - name: Build wartui
         if: github.event_name != 'pull_request'
         run: cargo zigbuild --release -Z build-std=std,panic_abort --target mipsel-unknown-linux-musl -p wartui --locked
+
+  # `main` alone builds `wartui` for MIPS, and no pull request waits for it, so a failure opens an
+  # issue. The other jobs ran on the pull request.
+  report-failure:
+    name: Report the failure
+    needs: mips
+    if: ${{ failure() && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      issues: write
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github/actions
+      - uses: ./.github/actions/report-main-failure
+        with:
+          token: ${{ github.token }}

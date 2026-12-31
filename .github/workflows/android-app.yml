@@ -127,6 +127,9 @@ jobs:
 
       - name: Run the app's unit tests
         id: unit-tests
+        # Under the job's own limit, which cancels the job rather than fails it, and a cancelled run
+        # opens no issue on `main`.
+        timeout-minutes: 15
         working-directory: android
         run: ./gradlew :app:testDebugUnitTest
 
