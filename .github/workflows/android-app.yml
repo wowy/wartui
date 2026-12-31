@@ -161,11 +161,15 @@ jobs:
         with:
           cache-cleanup: never
 
+      # Before the binding, which builds while the emulator installs and boots.
+      - uses: ./.github/actions/android-emulator
+
       - uses: ./.github/actions/android-binding
         with:
           abi: x86_64
 
-      - uses: ./.github/actions/android-emulator
+      - name: Wait for the emulator
+        run: .github/actions/android-emulator/emulator.sh wait
 
       # Both suites run when one fails: they fail for different reasons, and one run should say both.
       - name: Run the tests on the emulator
