@@ -9,11 +9,21 @@
 //! saved one. [`Settings`] is the store's only writer within a run, so the transport's thread
 //! never races it on a whole-store save.
 //!
+//! **The path ends at one of two backings.** A desktop's or the Pager's is one text, replaced
+//! whole. A phone's is a value for each setting, so a save writes only those that differ from the
+//! saved copy ([`super::values`]). Both check the same rules first.
+//!
+//! **What could not be read stays named until it is written.** [`Settings::over_values`] opens
+//! whatever a phone's stores hold, and [`Settings::faults`] says what was wrong. A save that lands
+//! ends the faults of the settings it wrote, and no others. While the excluded list is unreadable
+//! no save writes it, whatever the edit carries, since the empty list in force is not the
+//! operator's. [`Settings::start_new_excluded`] alone writes over it.
+//!
 //! **The store is called with no lock on the settings held.** On a phone the store is the app's
 //! code, which may call back into [`Settings`]: one that read them under a held lock would
 //! deadlock. So a save works out what to write under the state's lock, releases it, calls the
 //! store, and locks again to record what landed. Saves still never interleave, or two racing could
-//! leave the saved copy describing text the store does not hold: a second lock guards only "a
+//! leave the saved copy describing what the store does not hold: a second lock guards only "a
 //! save is in progress", taken before the state's. A store's `save` deadlocks on it only by saving
 //! from inside a save.
 //!
@@ -57,10 +67,14 @@ use wartui_proto::mac::Mac;
 use wartui_proto::plan::{ChannelPool, PlanSettings};
 use wartui_proto::sd::SdSpeed;
 
+use super::values::{self, Difference, Fault, SecretStore, Setting, ValueStore, Values};
 use super::{
     ApiKeys, Bridge, Config, Gps, Link, Pager, PagerKeepRadius, PagerMapRefresh, PagerSavedStreets,
     PagerScreen, PagerWifiMode, SerializeError, SettingsStore, excluded_ssid_bytes, serialize,
 };
+
+/// What a phone's stores are called where a save names its store's place. No phone screen shows it.
+const VALUES_PLACE: &str = "the phone's settings";
 
 /// Why a save wrote nothing.
 #[derive(Debug, thiserror::Error)]
@@ -68,7 +82,7 @@ pub enum SaveError {
     /// There is no store: a desktop with no default location and no file named.
     #[error("no settings store")]
     Nowhere,
-    /// The settings break a rule, so writing them would leave text a load refuses.
+    /// The settings break a rule, so writing them would leave what a load refuses.
     #[error(transparent)]
     Invalid(SerializeError),
     /// The store's own failure.
@@ -173,10 +187,13 @@ pub struct Settings {
 #[derive(Debug, Default)]
 struct State {
     /// Where the settings are kept, or `None` with nowhere to keep them.
-    store: Option<Arc<dyn SettingsStore>>,
+    backing: Option<Backing>,
     /// The settings as last loaded or saved. A remembered bridge rewrites only the bridge from
     /// this copy.
     saved: Config,
+    /// What was wrong with a phone's stored settings, until a save writes each. Always empty over a
+    /// text store, which is refused whole.
+    faults: Vec<Fault>,
     /// The bridge `run` remembers, and whether it remembers one. Shared with the transport, so the
     /// remember switch takes effect on the next reconnect and the bridge the transport connects to
     /// reaches the store.
@@ -196,11 +213,45 @@ struct State {
     link_tried: bool,
 }
 
+/// Where the settings are kept.
+#[derive(Debug, Clone)]
+enum Backing {
+    /// One text, on a desktop or the Pager.
+    Text(Arc<dyn SettingsStore>),
+    /// A value for each setting, on a phone.
+    Values(Values),
+}
+
+impl Backing {
+    fn place(&self) -> String {
+        match self {
+            Self::Text(store) => store.place(),
+            Self::Values(_) => VALUES_PLACE.to_owned(),
+        }
+    }
+}
+
 impl Settings {
     /// Settings kept in `store`, last loaded as `saved`, with the bridge `memory` holds.
     #[must_use]
     pub fn new(store: Option<Arc<dyn SettingsStore>>, saved: Config, memory: BridgeMemory) -> Self {
-        let state = State { store, saved, memory, ..State::default() };
+        let backing = store.map(Backing::Text);
+        Self::holding(State { backing, saved, memory, ..State::default() })
+    }
+
+    /// A phone's settings, each a value of its own in `store` and each API key one in `secrets`,
+    /// with the bridge they remember. This never fails: a value that cannot be used gives way to
+    /// its default, and [`Self::faults`] names it.
+    #[must_use]
+    pub fn over_values(store: Arc<dyn ValueStore>, secrets: Arc<dyn SecretStore>) -> Self {
+        let stores = Values { store, secrets };
+        let (saved, faults) = values::open(&stores);
+        let memory = saved.bridge.memory();
+        let backing = Some(Backing::Values(stores));
+        Self::holding(State { backing, saved, faults, memory, ..State::default() })
+    }
+
+    fn holding(state: State) -> Self {
         Self { state: Arc::new(Mutex::new(state)), saving: Arc::default() }
     }
 
@@ -254,8 +305,23 @@ impl Settings {
     /// The store's place, or `None` with no store.
     #[must_use]
     pub fn place(&self) -> Option<String> {
-        let store = self.lock().store.clone();
-        store.map(|store| store.place())
+        let backing = self.lock().backing.clone();
+        backing.map(|backing| backing.place())
+    }
+
+    /// What was wrong with a phone's stored settings as they were opened, less what a save has
+    /// written since. Empty over a text store.
+    #[must_use]
+    pub fn faults(&self) -> Vec<Fault> {
+        self.lock().faults.clone()
+    }
+
+    /// Whether a phone's stored excluded list could not be read. The list in force is then empty,
+    /// which is not what the operator chose, so a front end runs nothing that applies it until
+    /// [`Self::start_new_excluded`] lands.
+    #[must_use]
+    pub fn excluded_unreadable(&self) -> bool {
+        self.lock().excluded_unreadable()
     }
 
     /// Save whether `run` waits for a GPS fix at launch, over the settings as last saved. Nothing
@@ -366,6 +432,22 @@ impl Settings {
         self.write(pending?)
     }
 
+    /// Save an empty excluded list over the settings as last saved, in place of one that cannot be
+    /// read. [`Self::excluded_unreadable`] ends once it lands. Nothing else changes.
+    ///
+    /// # Errors
+    /// Why nothing was saved. The list stays unreadable.
+    pub fn start_new_excluded(&self) -> Result<String, SaveError> {
+        let _saving = self.saving();
+        let pending = {
+            let state = self.lock();
+            let mut written = state.saved.clone();
+            written.excluded_ssids.clear();
+            state.prepare(written).map(Pending::with_new_list)
+        };
+        self.write(pending?)
+    }
+
     /// Save the rows the host holds (`remember`, the fix wait, the receiver's rate, the API keys,
     /// the excluded list), with no engine to tell. The rows a bridge holds are not saved anywhere
     /// on the host and are ignored. `remember` switches the bridge memory as a running capture's
@@ -420,10 +502,22 @@ impl Settings {
     /// Make `pending`'s write, with no lock on the state held, and record it as saved once it
     /// lands. Returns the store's place. The caller holds [`Self::saving`].
     fn write(&self, pending: Pending) -> Result<String, SaveError> {
-        let Pending { store, written, text, secret } = pending;
-        store.save(&text, secret).map_err(SaveError::Store)?;
-        self.lock().saved = written;
-        Ok(store.place())
+        let Pending { written, write } = pending;
+        let (landed, place) = match write {
+            Write::Text { store, text, secret } => {
+                store.save(&text, secret).map_err(SaveError::Store)?;
+                (Vec::new(), store.place())
+            }
+            Write::Values { stores, difference } => {
+                let settings = difference.settings();
+                difference.write(&stores).map_err(SaveError::Store)?;
+                (settings, VALUES_PLACE.to_owned())
+            }
+        };
+        let mut state = self.lock();
+        state.saved = written;
+        state.faults.retain(|fault| !landed.iter().any(|&setting| fault.ended_by(setting)));
+        Ok(place)
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -440,19 +534,39 @@ impl Settings {
 
 /// A save worked out under the state's lock, to make once it is released.
 struct Pending {
-    store: Arc<dyn SettingsStore>,
     /// What becomes the saved copy once the store takes it.
     written: Config,
-    text: String,
-    /// Whether the text holds an API key.
-    secret: bool,
+    write: Write,
+}
+
+/// What a save hands its backing.
+enum Write {
+    /// The whole text, and whether it holds an API key.
+    Text { store: Arc<dyn SettingsStore>, text: String, secret: bool },
+    /// The settings that changed.
+    Values { stores: Values, difference: Difference },
+}
+
+impl Pending {
+    /// Write an empty excluded list whatever the saved copy holds: a phone's stored list may be one
+    /// that could not be read, which the saved copy already has as empty.
+    fn with_new_list(mut self) -> Self {
+        if let Write::Values { stores, difference } = self.write {
+            self.write = Write::Values { stores, difference: difference.with_new_list() };
+        }
+        self
+    }
 }
 
 impl State {
+    fn excluded_unreadable(&self) -> bool {
+        self.faults.contains(&Fault::Unreadable(Setting::ExcludedSsids))
+    }
+
     /// What writing `written` to the store takes, with the bridge [`Self::memory`] holds.
     /// [`Settings::write`] makes it [`Self::saved`] once the store has it.
     fn prepare(&self, mut written: Config) -> Result<Pending, SaveError> {
-        let Some(store) = self.store.clone() else { return Err(SaveError::Nowhere) };
+        let Some(backing) = self.backing.clone() else { return Err(SaveError::Nowhere) };
         // Nothing while remembering is off, so the keys drop out beside `remember = false`.
         written.bridge.mac = self.memory.recall();
         written.bridge.serial = self.memory.recall_serial();
@@ -466,9 +580,21 @@ impl State {
             (true, None) => None,
             (on, _) => Some(on),
         };
-        let text = serialize(&written).map_err(SaveError::Invalid)?;
-        let secret = written.api_keys.any_set();
-        Ok(Pending { store, written, text, secret })
+        if self.excluded_unreadable() {
+            written.excluded_ssids.clone_from(&self.saved.excluded_ssids);
+        }
+        let write = match backing {
+            Backing::Text(store) => {
+                let text = serialize(&written).map_err(SaveError::Invalid)?;
+                Write::Text { store, text, secret: written.api_keys.any_set() }
+            }
+            Backing::Values(stores) => {
+                let valid = written.validate().map_err(SerializeError::Invalid);
+                valid.map_err(SaveError::Invalid)?;
+                Write::Values { stores, difference: Difference::between(&self.saved, &written) }
+            }
+        };
+        Ok(Pending { written, write })
     }
 
     /// Set the remember switch as `edit` says, remembering `connected`, the bridge connected now,

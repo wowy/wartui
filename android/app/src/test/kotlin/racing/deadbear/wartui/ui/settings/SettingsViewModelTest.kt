@@ -40,6 +40,7 @@ import racing.deadbear.wartui.appcore.settingsModel
 import racing.deadbear.wartui.appcore.streetsKeepModel
 import racing.deadbear.wartui.appcore.territoryModel
 import racing.deadbear.wartui.core.AppModel
+import racing.deadbear.wartui.core.Confirm
 import racing.deadbear.wartui.core.KeepProgress
 import racing.deadbear.wartui.core.KeepRadius
 import racing.deadbear.wartui.core.KeyName
@@ -132,6 +133,20 @@ class SettingsViewModelTest {
     private fun notSent(intent: SettingsIntent) = verify(core, never()).send(WartuiIntent.Settings(intent))
 
     private fun excludedModel(vararg ssids: String) = appModel(settings = settingsModel(excluded = ssids.toList()))
+
+    private val listFault = TextLine("excluded ssids could not be read: start a new list to scan again", Tone.WARNING)
+
+    private val listLock = TextLine("the excluded ssids could not be read: start a new list to change them", Tone.WARNING)
+
+    private val newListAsked =
+        Confirm(
+            ticket = 7UL,
+            line = TextLine("the networks you excluded before will be recorded until you add them again", Tone.WARNING),
+        )
+
+    /** The settings while the saved excluded list cannot be read. */
+    private fun unreadModel(newExcluded: Confirm? = null) =
+        settingsModel(faults = listOf(listFault), excludedLock = listLock, newExcluded = newExcluded)
 
     private val fan = rowCard(SettingsRow.FAN)
 
@@ -335,6 +350,59 @@ class SettingsViewModelTest {
             settings.removeExcluded("Example Office")
 
             verify(core, times(2)).send(WartuiIntent.Settings(SettingsIntent.RemoveExcluded("Example Office")))
+        }
+
+    @Test
+    fun `settings view model shows faults and lock when excluded list is unreadable`() =
+        runTest(dispatcher) {
+            val settings = viewModel(appModel(settings = unreadModel()))
+
+            val shown = settings.uiState.value
+            assertEquals(listOf(listFault), shown.faults)
+            assertEquals(listLock, shown.excludedLock)
+            assertNull(shown.newExcludedConfirm)
+        }
+
+    @Test
+    fun `settings view model shows no fault or lock when settings are read`() =
+        runTest(dispatcher) {
+            val settings = viewModel(excludedModel("Example Home"))
+
+            val shown = settings.uiState.value
+            assertEquals(emptyList<TextLine>(), shown.faults)
+            assertNull(shown.excludedLock)
+        }
+
+    @Test
+    fun `settings view model asks core when new list is started`() =
+        runTest(dispatcher) {
+            val settings = viewModel(appModel(settings = unreadModel()))
+
+            settings.startNewExcluded()
+
+            sent(SettingsIntent.StartNewExcluded)
+        }
+
+    @Test
+    fun `settings view model sends confirm with ticket when new list is approved`() =
+        runTest(dispatcher) {
+            val settings = viewModel(appModel(settings = unreadModel(newListAsked)))
+            assertEquals(newListAsked.line, settings.uiState.value.newExcludedConfirm)
+
+            settings.confirmNewExcluded()
+
+            sent(SettingsIntent.ConfirmNewExcluded(newListAsked.ticket))
+        }
+
+    @Test
+    fun `settings view model cancels when new list is declined`() =
+        runTest(dispatcher) {
+            val settings = viewModel(appModel(settings = unreadModel(newListAsked)))
+
+            settings.cancelNewExcluded()
+
+            sent(SettingsIntent.CancelNewExcluded)
+            notSent(SettingsIntent.ConfirmNewExcluded(newListAsked.ticket))
         }
 
     @Test

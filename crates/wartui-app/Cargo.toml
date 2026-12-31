@@ -11,9 +11,9 @@ publish = false
 workspace = true
 
 [features]
-# Fixtures for capture, upload and update tests, here and in each front end: captures to list
-# and send, a local listener to send them to, so no test reaches a real site, and app images that
-# pass every check. No shipped build enables it.
+# Fixtures for settings, capture, upload and update tests, here and in each front end: a phone's
+# stores in memory, captures to list and send, a local listener to send them to, so no test reaches
+# a real site, and app images that pass every check. No shipped build enables it.
 testing = []
 
 [dependencies]
@@ -54,6 +54,6 @@ iana-time-zone = "0.1.65"
 futures-util = "0.3.34"
 tempfile = "3.27.0"
 tokio = { version = "1.53.1", features = ["macros", "rt", "test-util", "time"] }
-# The integration tests build captures with `upload::testing`, so `cargo test -p wartui-app` builds
-# it with them.
+# The integration tests use `upload::testing` and `settings::testing`, so `cargo test -p wartui-app`
+# builds it with them.
 wartui-app = { path = ".", features = ["testing"] }

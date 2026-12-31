@@ -37,8 +37,11 @@
       case .scanRunningWifi: ShellFixture(tab: .scan, model: SampleModel.runningWifi)
       case .scanStopping: ShellFixture(tab: .scan, model: SampleModel.stopping)
       case .scanSummary: ShellFixture(tab: .scan, model: SampleModel.summary)
-      case .settingsRefused:
-        SettingsRefusedScreen(error: SampleModel.refused, resetFailed: false) {}
+      case .scanListUnreadable:
+        ShellFixture(tab: .scan, model: SampleModel.idleListUnreadable)
+      case .settingsListUnreadable:
+        ShellFixture(tab: .settings, model: SampleModel.listUnreadable)
+      case .settingsNewList: ShellFixture(tab: .settings, model: SampleModel.newList)
       }
     }
   }

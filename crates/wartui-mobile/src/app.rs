@@ -70,9 +70,10 @@
 //! row is ignored. An intent on every capture is refused until a read has listed them, so it never
 //! takes an empty list for an empty directory.
 //!
-//! **The Captures cards are built when what they show changes**: the rows, the capture running or
-//! the sites with keys. The model is built after everything the task hears, every snapshot
-//! included, and a card's dates are local-time conversions.
+//! **The Captures cards are built when what they show changes**: the rows, the capture running,
+//! the sites with keys or whether the excluded list is readable. The model is built after
+//! everything the task hears, every snapshot included, and a card's dates are local-time
+//! conversions.
 //!
 //! **Leftover upload directories go at start**, before the first intent is taken:
 //! `upload::remove_leftovers` is safe only before this process's first upload, and the temporary
@@ -1071,6 +1072,7 @@ impl Core {
                 radios,
                 units,
                 self.host,
+                self.settings.excluded_unreadable(),
             ),
             map: map::model(
                 self.map.epoch,
@@ -1086,7 +1088,13 @@ impl Core {
                 ),
             ),
             captures: self.captures_model(),
-            settings: settings::model(&self.tab, stage, self.view.as_ref(), self.controls_live()),
+            settings: settings::model(
+                &self.tab,
+                &self.settings,
+                stage,
+                self.view.as_ref(),
+                self.controls_live(),
+            ),
         }
     }
 
@@ -1140,14 +1148,15 @@ impl Core {
         }
     }
 
-    /// Build a card per row, for the capture running and the sites with keys now.
+    /// Build a card per row, for the capture running, the sites with keys and whether the excluded
+    /// list is readable now.
     fn rebuild_cards(&mut self) {
-        let running = self.running();
-        self.cards = self
-            .rows
-            .iter()
-            .map(|row| captures::card(row, Some(row.path.as_path()) == running, &self.involved))
-            .collect();
+        let (running, unreadable) = (self.running(), self.settings.excluded_unreadable());
+        let card = |row: &CaptureRow| {
+            let running = Some(row.path.as_path()) == running;
+            captures::card(row, running, &self.involved, unreadable)
+        };
+        self.cards = self.rows.iter().map(card).collect();
     }
 
     /// Take `keys` as the saved ones, rebuilding the cards when the sites with keys changed, and
@@ -1384,7 +1393,8 @@ impl Core {
     /// its capture could start.
     fn start_lock(&self, bluetooth: bool) -> Option<TextLine> {
         let (stage, view) = (self.at.stage(), self.view.as_ref());
-        scan::start_lock(stage, self.over, view, self.phone_radios()).of(bluetooth)
+        let unreadable = self.settings.excluded_unreadable();
+        scan::start_lock(stage, self.over, view, self.phone_radios(), unreadable).of(bluetooth)
     }
 
     /// Whether the phone offers anything on its USB port. Whether that is the device is the
@@ -2538,6 +2548,31 @@ impl Core {
                     self.say(TextLine::new(settings_words::NOT_FORMATTED, Tone::Hint));
                 }
             }
+            SettingsIntent::StartNewExcluded => {
+                if self.settings.excluded_unreadable() {
+                    let ticket = self.next_ticket();
+                    self.tab.ask_new_excluded(ticket);
+                }
+            }
+            SettingsIntent::ConfirmNewExcluded { ticket } => self.start_new_excluded(ticket),
+            SettingsIntent::CancelNewExcluded => self.tab.cancel_new_excluded(),
+        }
+    }
+
+    /// The operator's yes to the new excluded list's confirm showing `ticket`. No engine is told:
+    /// one that runs holds an empty list already. The Scan tab's locks and the Settings tab's read
+    /// the settings in every model; the cards are built ahead, so they are built again.
+    fn start_new_excluded(&mut self, ticket: u64) {
+        if !self.tab.take_new_excluded(ticket) {
+            tracing::debug!(ticket, "no new excluded list asked for under that ticket");
+            return;
+        }
+        match self.settings.start_new_excluded() {
+            Ok(_) => self.rebuild_cards(),
+            Err(error) => {
+                tracing::warn!(%error, "new excluded list not saved");
+                self.refuse(settings_words::NEW_EXCLUDED_NOT_SAVED);
+            }
         }
     }
 
@@ -2573,8 +2608,13 @@ impl Core {
 
     /// Make `edit` to the excluded list and put the list in force at once, where Apply would put
     /// what is staged: through the watch's or the capture's controls, or saved with no device.
-    /// Between the two, nothing takes it and the list stays as it was.
+    /// Between the two, nothing takes it and the list stays as it was, as it does while the stored
+    /// list could not be read.
     fn edit_excluded(&mut self, edit: ListEdit) {
+        if let Some(lock) = settings::excluded_lock(&self.settings) {
+            self.say(lock);
+            return;
+        }
         let controls = self.controls();
         let put = match &controls {
             Some(controls) => Put::Live(controls),
@@ -3022,7 +3062,8 @@ impl Core {
 
     /// What `row` allows now.
     fn allowed(&self, row: &CaptureRow) -> captures::Allowed {
-        captures::allowed(row, self.running() == Some(row.path.as_path()))
+        let running = self.running() == Some(row.path.as_path());
+        captures::allowed(row, running, self.settings.excluded_unreadable())
     }
 
     /// The row last read named `name`, or `None`, logged, when no row is.
@@ -3148,9 +3189,11 @@ impl Core {
     }
 
     /// Prepare an upload of `which`, with the keys and excluded SSIDs saved now. The capture
-    /// running is refused, and "all new" leaves it out. The other upload locks are not checked: the
-    /// batch refuses the same captures and words why.
+    /// running is refused, and "all new" leaves it out. Both are refused while the excluded list
+    /// could not be read, which the batch cannot know: it would send what the operator excluded.
+    /// The other upload locks are not checked: the batch refuses the same captures and words why.
     fn prepare_upload(&mut self, which: UploadWhich) {
+        let list_lost = self.settings.excluded_unreadable();
         let (captures, all_new) = match which {
             UploadWhich::One(name) => {
                 let Some(row) = self.row(&name) else { return };
@@ -3158,9 +3201,17 @@ impl Core {
                     self.refuse(words::CAPTURE_RUNNING);
                     return;
                 }
+                if list_lost && let Some(why) = self.allowed(&row).upload {
+                    self.refuse(&why.text);
+                    return;
+                }
                 (vec![row.path], false)
             }
             UploadWhich::AllNew => {
+                if list_lost {
+                    self.refuse(settings_words::EXCLUDED_UNREADABLE);
+                    return;
+                }
                 if let Some(why) = self.list_unread() {
                     self.refuse(why);
                     return;

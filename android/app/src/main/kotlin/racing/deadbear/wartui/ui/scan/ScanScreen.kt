@@ -660,6 +660,22 @@ private fun ScanIdleLockedPreview() {
     )
 }
 
+/** The saved excluded list cannot be read, so neither scan can start. */
+@Preview(widthDp = 411, heightDp = 860)
+@Composable
+private fun ScanIdleListUnreadPreview() {
+    val why = line("the excluded ssids could not be read: start a new list in Settings", CoreTone.WARNING)
+    ScanPreview(
+        ScanUiState.Idle(
+            headline = line("idle - 14 of 14 nodes ready"),
+            position = line("pos none", CoreTone.WARNING),
+            startLock = StartLock(why, why),
+            remedy = null,
+            allowBluetooth = false,
+        ),
+    )
+}
+
 @Preview(widthDp = 411, heightDp = 860)
 @Composable
 private fun ScanFixWaitPreview() {

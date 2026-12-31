@@ -1,28 +1,29 @@
-//! The operator's settings, kept where the phone keeps them.
+//! The operator's settings, kept where the phone keeps them, a value for each.
 //!
 //! `wartui_app::settings` holds the schema, its rules and the one path that saves the settings;
-//! its `SettingsStore` is the seam. The phone implements [`SettingsStore`] over app storage, and
-//! optionally [`SecretStore`] over the Keychain or the Keystore for the API keys, which
-//! `wartui_app::settings::Split` keeps apart. The text is the same TOML a desktop keeps in
-//! `wartui.toml`, so the rules are one.
+//! its `ValueStore` and `SecretStore` are the seams. The phone implements [`SettingsStore`] over
+//! its own preferences, and [`SecretStore`] over the Keychain or the Keystore for the API keys.
+//!
+//! **Opening [`Settings`] cannot fail.** A value the phone cannot give, or that breaks a rule,
+//! gives way to its default, and the app core's `SettingsModel::faults` names it. So a store throws
+//! for what it holds and cannot give, and never answers that nothing is stored: an excluded list
+//! read as empty would record the networks the operator excluded. One that could not be read locks
+//! what applies it instead (`wartui_app::settings`, `values.rs`).
 //!
 //! **An app opens [`Settings`] over its stores and hands it to `App`**, which saves through the
 //! app core's `SettingsIntent`. The app core holds the settings screen, so the edit is checked
 //! and saved where its rows live, and the binding carries no second path to the store.
 //!
 //! **The phone's store fails as a value.** A [`StoreFailure`] reaches the app layer as an
-//! `io::Error` carrying its detail, as a file's failure does on a desktop. A store whose `place`
-//! throws is called [`UNNAMED_PLACE`] in what the app reports, since a place is only a name.
+//! `io::Error` carrying its detail, as a file's failure does on a desktop.
 
 use std::fmt;
 use std::sync::Arc;
 
-use wartui_app::settings::{self as app, Invalid, Malformed, SettingsError as AppError, Split};
+use wartui_app::settings::{self as app, SettingChange, StoredValue};
 
-/// What a store whose `place` throws is called.
-pub const UNNAMED_PLACE: &str = "settings";
-
-/// The phone's store could not do what was asked.
+/// The phone's store could not do what was asked. `detail` is for the log: the step that failed and
+/// the exception's class, never a value or a message that may quote one.
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum StoreFailure {
     #[error("the settings store failed: {detail}")]
@@ -35,84 +36,72 @@ impl From<uniffi::UnexpectedUniFFICallbackError> for StoreFailure {
     }
 }
 
-/// Where the settings text is kept: app storage on a phone. Called on any thread, and free to
-/// read [`Settings`] from inside a call. A `save` must not cause another save.
+/// A value as a phone's store holds it.
+///
+/// The generated description prints its contents, an excluded SSID or a device's address among
+/// them, so an app never logs one.
+#[uniffi::remote(Enum)]
+pub enum StoredValue {
+    /// A switch.
+    Flag(bool),
+    /// A whole number.
+    Number(i64),
+    /// Text.
+    Text(String),
+    /// A list of texts.
+    Texts(Vec<String>),
+}
+
+/// One setting to write. The generated description prints the value, so an app never logs one.
+#[uniffi::remote(Record)]
+pub struct SettingChange {
+    /// The key to store it under.
+    pub key: String,
+    /// Its new value, or `None` to remove it.
+    pub value: Option<StoredValue>,
+}
+
+/// Where the phone keeps the settings but the API keys, each a value under its key.
+///
+/// | Key | Kind |
+/// |---|---|
+/// | `excluded-ssids` | `Texts` |
+/// | `device.remember` | `Flag` |
+/// | `device.mac` | `Text` |
+/// | `device.serial` | `Text` |
+/// | `device.bluetooth-address` | `Text` |
+/// | `device.link` | `Text` |
+/// | `gps.rate-hz` | `Number` |
+/// | `gps.wait-for-fix` | `Flag` |
+///
+/// Called on any thread, and free to read [`Settings`], or an app's model, from inside a call. A
+/// `save` must not cause another save.
 #[uniffi::export(with_foreign)]
 pub trait SettingsStore: Send + Sync {
-    /// The stored text, or `None` when nothing is stored yet.
-    fn load(&self) -> Result<Option<String>, StoreFailure>;
-    /// Replace the stored text. `secret` says it holds an API key, so keep it from other apps
-    /// and backups. With a [`SecretStore`] it never does.
-    fn save(&self, text: String, secret: bool) -> Result<(), StoreFailure>;
-    /// What a notice calls this store.
-    fn place(&self) -> Result<String, StoreFailure>;
+    /// The value under `key`, or `None` when nothing is stored there.
+    ///
+    /// Throw when something is stored and cannot be given: a read that failed, or a value of no
+    /// kind [`StoredValue`] has, such as an array holding something other than text. Never report
+    /// that as nothing stored, above all for `excluded-ssids`. A value of another kind than the
+    /// key's is given as it is: the library sees that it is wrong.
+    fn get(&self, key: String) -> Result<Option<StoredValue>, StoreFailure>;
+    /// Make every one of `changes`, or throw having made none: one call is one batch, atomic where
+    /// the platform has a transaction.
+    fn save(&self, changes: Vec<SettingChange>) -> Result<(), StoreFailure>;
 }
 
-/// Where the API keys are kept apart from the other settings: the Keychain or the Keystore. Its
-/// text is the `[api-keys]` table alone. Called on any thread, as [`SettingsStore`] is: its
-/// `save` inside a save, under the save's lock and no other, so it is free to read [`Settings`]
-/// from inside a call, and a `save` must not cause another save.
+/// Where the phone keeps the API keys, each an item of its own: the Keychain or the Keystore. Its
+/// keys are `api-keys.wdgwars`, `api-keys.wigle-name` and `api-keys.wigle-token`.
+///
+/// Called on any thread, as [`SettingsStore`] is, with the same freedom to read [`Settings`] and
+/// the same rule that a `save` must not cause another save.
 #[uniffi::export(with_foreign)]
 pub trait SecretStore: Send + Sync {
-    /// The stored keys' text, or `None` when none is stored.
-    fn load(&self) -> Result<Option<String>, StoreFailure>;
-    /// Replace the stored keys' text.
-    fn save(&self, text: String) -> Result<(), StoreFailure>;
-}
-
-/// A rule the settings break.
-#[uniffi::remote(Enum)]
-pub enum Invalid {
-    /// `[gps] rate-hz` is outside the receiver's rates.
-    GpsRate(u8),
-    /// A device address is remembered beside `remember = false`.
-    ForgottenMac,
-    /// A USB serial number is remembered beside `remember = false`.
-    ForgottenSerial,
-    /// A Bluetooth address is remembered beside `remember = false`.
-    ForgottenBluetoothAddress,
-    /// An excluded SSID is empty.
-    EmptySsid,
-    /// An excluded SSID is longer than an SSID holds.
-    LongSsid(String),
-    /// An excluded SSID is listed twice.
-    ListedSsid(String),
-}
-
-/// Why the stored settings were refused. `place` is the store's.
-///
-/// What a variant carries is what the phone's refusal screen may show, so it holds no store's or
-/// parser's words. The phone's store raised the read's failure, and keeps its words. The parser's
-/// message can quote the offending value, an API key or an excluded SSID, so only where it points
-/// crosses, and nothing here logs it (`wartui_app::settings`, `TomlError`).
-#[derive(Debug, thiserror::Error, uniffi::Error)]
-pub enum SettingsError {
-    /// The store could not give its text.
-    #[error("reading {place}")]
-    Read { place: String },
-    /// The text is not TOML, or not this schema. `detail` is where, `line 4, column 9`, when the
-    /// parser names a place.
-    #[error("parsing {place}")]
-    Malformed { place: String, detail: Option<String> },
-    /// The settings break a rule.
-    #[error("in {place}: {reason}")]
-    Invalid { place: String, reason: Invalid },
-}
-
-impl From<AppError> for SettingsError {
-    fn from(error: AppError) -> Self {
-        match error {
-            AppError::Read { place, source: _ } => Self::Read { place },
-            AppError::Parse { place, source } => Self::Malformed { place, detail: at(&source) },
-            AppError::Invalid { place, source } => Self::Invalid { place, reason: source },
-        }
-    }
-}
-
-/// Where `malformed` text fails, `line 4, column 9`, when the parser names a place.
-fn at(malformed: &Malformed) -> Option<String> {
-    let (Malformed::Toml(error) | Malformed::BridgeSetting { source: error, .. }) = malformed;
-    error.at.map(|(line, column)| format!("line {line}, column {column}"))
+    /// The text under `key`, or `None` when none is stored. Throw when one is stored and cannot be
+    /// given, a locked keychain included.
+    fn get(&self, key: String) -> Result<Option<String>, StoreFailure>;
+    /// Store `value` under `key`, or remove it when `None`.
+    fn save(&self, key: String, value: Option<String>) -> Result<(), StoreFailure>;
 }
 
 /// The operator's settings, over the phone's stores.
@@ -123,49 +112,35 @@ pub struct Settings {
 
 #[uniffi::export]
 impl Settings {
-    /// Load and validate what `store` holds, with the API keys in `secrets` when one is given,
-    /// and save back the same way.
-    ///
-    /// # Errors
-    /// A store that cannot be read, or text the rules refuse.
+    /// The settings `store` holds, with the API keys in `secrets`, saved back the same way. What
+    /// cannot be used gives way to its default (the module's `//!`), and is removed from `store`,
+    /// so this may save.
     #[uniffi::constructor]
-    pub fn open(
-        store: Arc<dyn SettingsStore>,
-        secrets: Option<Arc<dyn SecretStore>>,
-    ) -> Result<Arc<Self>, SettingsError> {
-        let store: Arc<dyn app::SettingsStore> = Arc::new(Store(store));
-        let store: Arc<dyn app::SettingsStore> = match secrets {
-            Some(secrets) => Arc::new(Split::new(store, Arc::new(Secrets(secrets)))),
-            None => store,
-        };
-        let config = app::load(store.as_ref())?;
-        let memory = config.bridge.memory();
-        Ok(Arc::new(Self::holding(app::Settings::new(Some(store), config, memory))))
+    #[must_use]
+    pub fn open(store: Arc<dyn SettingsStore>, secrets: Arc<dyn SecretStore>) -> Arc<Self> {
+        let (store, secrets) = (Arc::new(Store(store)), Arc::new(Secrets(secrets)));
+        Arc::new(Self { inner: app::Settings::over_values(store, secrets) })
     }
 
     /// Defaults, saved nowhere: for a simulated capture.
     #[uniffi::constructor]
     #[must_use]
     pub fn unsaved() -> Arc<Self> {
-        Arc::new(Self::holding(app::Settings::default()))
-    }
-
-    /// Where they are saved, when they are.
-    #[must_use]
-    pub fn place(&self) -> Option<String> {
-        self.inner.place()
+        Arc::new(Self { inner: app::Settings::default() })
     }
 }
 
 impl Settings {
-    fn holding(inner: app::Settings) -> Self {
-        Self { inner }
-    }
-
     /// The app's settings, shared with every capture that saves through them.
     pub(crate) fn app(&self) -> app::Settings {
         self.inner.clone()
     }
+}
+
+/// A store's failure as the app layer reads one.
+fn io(failure: StoreFailure) -> std::io::Error {
+    let StoreFailure::Failed { detail } = failure;
+    std::io::Error::other(detail)
 }
 
 /// The phone's store as the app layer's.
@@ -177,23 +152,13 @@ impl fmt::Debug for Store {
     }
 }
 
-/// A store's failure as the app layer reads one.
-fn io(failure: StoreFailure) -> std::io::Error {
-    let StoreFailure::Failed { detail } = failure;
-    std::io::Error::other(detail)
-}
-
-impl app::SettingsStore for Store {
-    fn load(&self) -> std::io::Result<Option<String>> {
-        self.0.load().map_err(io)
+impl app::ValueStore for Store {
+    fn get(&self, key: &str) -> std::io::Result<Option<StoredValue>> {
+        self.0.get(key.to_owned()).map_err(io)
     }
 
-    fn save(&self, text: &str, secret: bool) -> std::io::Result<()> {
-        self.0.save(text.to_owned(), secret).map_err(io)
-    }
-
-    fn place(&self) -> String {
-        self.0.place().unwrap_or_else(|_| UNNAMED_PLACE.to_owned())
+    fn save(&self, changes: Vec<SettingChange>) -> std::io::Result<()> {
+        self.0.save(changes).map_err(io)
     }
 }
 
@@ -207,11 +172,11 @@ impl fmt::Debug for Secrets {
 }
 
 impl app::SecretStore for Secrets {
-    fn load(&self) -> std::io::Result<Option<String>> {
-        self.0.load().map_err(io)
+    fn get(&self, key: &str) -> std::io::Result<Option<String>> {
+        self.0.get(key.to_owned()).map_err(io)
     }
 
-    fn save(&self, text: &str) -> std::io::Result<()> {
-        self.0.save(text.to_owned()).map_err(io)
+    fn save(&self, key: &str, value: Option<&str>) -> std::io::Result<()> {
+        self.0.save(key.to_owned(), value.map(str::to_owned)).map_err(io)
     }
 }

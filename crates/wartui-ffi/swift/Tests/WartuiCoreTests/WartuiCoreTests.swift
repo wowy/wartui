@@ -13,17 +13,24 @@ let deadline: Duration = .seconds(30)
 
 /// Settings kept in memory, where an app would use its own storage.
 final class MemoryStore: SettingsStore {
-  private let stored = Mutex<String?>(nil)
+  private let stored = Mutex<[String: StoredValue]>([:])
 
-  var text: String? { stored.withLock { $0 } }
+  func get(key: String) -> StoredValue? { stored.withLock { $0[key] } }
 
-  func load() -> String? { text }
-
-  func save(text: String, secret: Bool) {
-    stored.withLock { $0 = text }
+  func save(changes: [SettingChange]) {
+    stored.withLock { stored in
+      for change in changes { stored[change.key] = change.value }
+    }
   }
+}
 
-  func place() -> String { "memory" }
+/// API keys kept in memory, where an app would use the Keychain.
+final class MemorySecrets: SecretStore {
+  private let stored = Mutex<[String: String]>([:])
+
+  func get(key: String) -> String? { stored.withLock { $0[key] } }
+
+  func save(key: String, value: String?) { stored.withLock { $0[key] = value } }
 }
 
 /// Keeps every log line the library sends.
@@ -140,7 +147,8 @@ func freshDirectory() throws -> URL {
 @Test func `settings keep an edit made through the app core when store is swift`() async throws {
   let store = MemoryStore()
   let dir = try freshDirectory()
-  let app = try simulating(dir, settings: try Settings.open(store: store, secrets: nil))
+  let secrets = MemorySecrets()
+  let app = try simulating(dir, settings: Settings.open(store: store, secrets: secrets))
   try await running(app) {
     // A list edit saves at once, with no device.
     try app.send(intent: .settings(.addExcluded("example-network")))
@@ -153,12 +161,11 @@ func freshDirectory() throws -> URL {
       $0.notice?.line.text == "gps wait from the next scan"
     }
   }
-  let text = store.text ?? ""
-  #expect(text.contains("example-network"), "the store holds \(text)")
-  #expect(text.contains("wait-for-fix = false"), "the store holds \(text)")
+  #expect(store.get(key: "excluded-ssids") == .texts(["example-network"]))
+  #expect(store.get(key: "gps.wait-for-fix") == .flag(false))
 
-  // Read back through the store's `load`.
-  let second = try simulating(dir, settings: try Settings.open(store: store, secrets: nil))
+  // Read back through the store's `get`.
+  let second = try simulating(dir, settings: Settings.open(store: store, secrets: secrets))
   try await running(second) {
     let settings = second.model().value.settings
     #expect(settings.excluded == ["example-network"])

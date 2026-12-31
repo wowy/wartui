@@ -11,6 +11,7 @@ use std::time::{Duration, SystemTime};
 use flate2::read::GzDecoder;
 use tokio::time::timeout;
 use wartui_app::settings::ApiKeys;
+use wartui_app::settings::testing::PhoneStore;
 use wartui_app::upload::Endpoints;
 use wartui_app::upload::testing::{
     EPOCH_MS, dated_capture, serve_once, serve_sequence_held, sighting,
@@ -18,13 +19,13 @@ use wartui_app::upload::testing::{
 use wartui_core::record::Record;
 
 use wartui_mobile::{
-    App, AppModel, CapturesIntent, DeleteWhat, DeviceIntent, Intent, JobModel, ScanIntent, Seams,
-    SettingsIntent, ShareTo, ShareWhat, Stage, TextLine, Tone, UploadWhich, wording,
+    App, AppModel, CapturesIntent, DeleteWhat, Deps, DeviceIntent, Intent, JobModel, ScanIntent,
+    Seams, SettingsIntent, ShareTo, ShareWhat, Stage, TextLine, Tone, UploadWhich, wording,
 };
 
 use crate::common::{
-    Kept, NOWHERE, WAIT, WIGLE_QUEUED, deps, deps_kept, deps_with, fleet, left_open, sightings_in,
-    two_rows, until, wal_of,
+    NOWHERE, WAIT, WIGLE_QUEUED, deps, deps_kept, deps_with, fleet, left_open, list_lost, new_list,
+    sightings_in, two_rows, until, wal_of,
 };
 
 /// The capture each test lists, and its name.
@@ -678,7 +679,7 @@ async fn app_builds_csv_again_when_an_ssid_is_excluded_between_shares() {
     let dir = tempfile::tempdir().expect("temp dir");
     let rows = vec![network(1, "Cafe"), network(2, "HomeNet")];
     let _ = dated_capture(&captures_dir(dir.path()), STAMP, rows, false);
-    let app = App::start(deps_kept(dir.path(), &Kept::holding(""), &Kept::holding("")));
+    let app = App::start(deps_kept(dir.path(), &PhoneStore::empty()));
     loaded(&app, 1).await;
     let first = share_csv(&app, NAME).await;
     let held = csv_in(&first);
@@ -696,6 +697,75 @@ async fn app_builds_csv_again_when_an_ssid_is_excluded_between_shares() {
     assert!(held.contains("Cafe") && !held.contains("HomeNet"), "{held}");
     // The app the first went to may not have read it yet.
     assert!(csv_in(&first).contains("HomeNet"));
+    app.shutdown().await;
+}
+
+/// Why Upload and the CSV share are locked while the excluded list could not be read.
+const LIST_LOST: &str = "the excluded ssids could not be read: start a new list in Settings";
+
+#[tokio::test(start_paused = true)]
+async fn app_refuses_upload_and_csv_when_excluded_list_is_unreadable() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let _ = dated_capture(&captures_dir(dir.path()), STAMP, two_rows(), false);
+    let deps = Deps { endpoints: endpoints(NOWHERE), ..deps_kept(dir.path(), &list_lost()) };
+    let app = App::start(deps);
+    let can = loaded(&app, 1).await.captures.rows[0].can.clone();
+    let why = Some(TextLine::new(LIST_LOST, Tone::Hint));
+    assert_eq!((can.upload, can.share_export), (why.clone(), why));
+    assert_eq!((can.map, can.share_database, can.delete), (None, None, None));
+
+    for refused in [
+        CapturesIntent::PrepareUpload { which: UploadWhich::One(NAME.to_owned()) },
+        CapturesIntent::PrepareUpload { which: UploadWhich::AllNew },
+        csv_of(NAME),
+    ] {
+        send(&app, refused);
+        assert_eq!(told(&app, LIST_LOST).await.captures.job, None);
+        // Cleared, so the next intent's notice is its own.
+        until(&app, |model| model.notice.is_none()).await;
+    }
+    assert!(!dir.path().join("temp").exists(), "nothing was built");
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn app_shares_database_and_deletes_when_excluded_list_is_unreadable() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let captures = captures_dir(dir.path());
+    let _ = dated_capture(&captures, STAMP, two_rows(), false);
+    let app = App::start(deps_kept(dir.path(), &list_lost()));
+    loaded(&app, 1).await;
+
+    let (what, to) = (ShareWhat::Database, ShareTo::Share);
+    send(&app, CapturesIntent::PrepareShare { capture: NAME.to_owned(), what, to });
+    job(&app, |job| matches!(job, JobModel::ShareReady { .. })).await;
+    send(&app, CapturesIntent::DismissJob);
+    send(&app, CapturesIntent::Delete { what: DeleteWhat::Capture(NAME.to_owned()) });
+    let asked = job(&app, |job| matches!(job, JobModel::DeleteConfirm { .. })).await;
+    let JobModel::DeleteConfirm { ticket, .. } = asked else { unreachable!() };
+    send(&app, CapturesIntent::ConfirmDelete { ticket });
+    job(&app, |job| matches!(job, JobModel::Deleted { .. })).await;
+
+    assert!(!captures.join(NAME).exists());
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn app_opens_upload_and_csv_when_new_excluded_list_is_started() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let _ = dated_capture(&captures_dir(dir.path()), STAMP, two_rows(), false);
+    let deps = Deps { endpoints: endpoints(NOWHERE), ..deps_kept(dir.path(), &list_lost()) };
+    let app = App::start(deps);
+    loaded(&app, 1).await;
+
+    // The very model that shows the list new shows the card open.
+    let can = new_list(&app).await.captures.rows[0].can.clone();
+
+    assert_eq!((can.upload, can.share_export), (None, None));
+    share_csv(&app, NAME).await;
+    send(&app, CapturesIntent::DismissJob);
+    // The confirm is as far as it goes: nothing is sent.
+    confirm(&app, UploadWhich::AllNew).await;
     app.shutdown().await;
 }
 

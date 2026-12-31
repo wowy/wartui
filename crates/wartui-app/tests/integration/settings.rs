@@ -2,15 +2,16 @@
 //! memory.
 
 use std::error::Error;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use tokio::sync::mpsc;
 use wartui_app::session::Controls;
 use wartui_app::settings::form::Form;
+use wartui_app::settings::testing::PhoneStore;
 use wartui_app::settings::{
     ApiKeys, Bridge, Config, Gps, Link, Pager, PagerKeepRadius, PagerMapRefresh, PagerRows,
-    PagerSavedStreets, PagerScreen, PagerWifiMode, SaveError, SecretStore, Settings, SettingsEdit,
-    SettingsError, SettingsStore, Split, excluded_ssid_bytes, load, parse, serialize,
+    PagerSavedStreets, PagerScreen, PagerWifiMode, SaveError, Setting, Settings, SettingsEdit,
+    SettingsStore, excluded_ssid_bytes, load, parse, serialize,
 };
 use wartui_app::view::View;
 use wartui_bridge::remember::BridgeMemory;
@@ -1740,243 +1741,41 @@ fn settings_save_keeps_held_bridge_when_remember_is_already_on() {
     assert_eq!(store.config().bridge.mac, Some(OTHER_BRIDGE));
 }
 
-/// A secret store held in memory, which fails its saves while `failing`.
-#[derive(Debug, Default)]
-struct Secrets {
-    text: Mutex<Option<String>>,
-    failing: Mutex<bool>,
-}
-
-impl Secrets {
-    fn holding(text: &str) -> Arc<Self> {
-        Arc::new(Self { text: Mutex::new(Some(text.to_owned())), ..Self::default() })
-    }
-
-    fn text(&self) -> Option<String> {
-        self.text.lock().unwrap().clone()
-    }
-}
-
-impl SecretStore for Secrets {
-    fn load(&self) -> std::io::Result<Option<String>> {
-        Ok(self.text())
-    }
-
-    fn save(&self, text: &str) -> std::io::Result<()> {
-        if *self.failing.lock().unwrap() {
-            return Err(std::io::Error::other("the keychain is locked"));
-        }
-        *self.text.lock().unwrap() = Some(text.to_owned());
-        Ok(())
-    }
-}
-
-/// `settings` and `secrets` split, as a phone keeps them.
-fn split(settings: &Arc<Fake>, secrets: &Arc<Secrets>) -> Split {
-    Split::new(settings.clone(), secrets.clone())
-}
-
-/// [`full`]'s keys alone, as the secret store keeps them.
-fn full_keys() -> Config {
-    Config { api_keys: full().api_keys, ..Config::default() }
-}
-
-#[test]
-fn settings_split_keeps_keys_only_in_secret_store_when_saving() {
-    let (settings, secrets) = (Fake::empty(), Arc::new(Secrets::default()));
-
-    split(&settings, &secrets).save(&serialize(&full()).unwrap(), true).unwrap();
-
-    let secret = secrets.text().expect("the keys saved");
-    assert_eq!(parse(&secret).unwrap(), full_keys(), "the keys and nothing else: {secret}");
-}
-
-#[test]
-fn settings_split_leaves_no_key_in_settings_text_when_saving() {
-    let (settings, secrets) = (Fake::empty(), Arc::new(Secrets::default()));
-
-    split(&settings, &secrets).save(&serialize(&full()).unwrap(), true).unwrap();
-
-    let text = settings.text().expect("the rest saved");
-    assert!(!text.contains("api-keys"), "{text}");
-    assert_eq!(parse(&text).unwrap(), Config { api_keys: ApiKeys::default(), ..full() });
-}
-
-#[test]
-fn settings_split_merges_secret_keys_when_loading() {
-    let (settings, secrets) = (Fake::empty(), Arc::new(Secrets::default()));
-    let store = split(&settings, &secrets);
-    store.save(&serialize(&full()).unwrap(), true).unwrap();
-
-    assert_eq!(load(&store).unwrap(), full());
-    let secrets_only = split(&Fake::empty(), &secrets);
-    assert_eq!(load(&secrets_only).unwrap(), full_keys(), "with no other settings stored");
-}
-
-#[test]
-fn settings_split_moves_keys_to_secret_store_when_settings_text_holds_them() {
-    // Written before the split, or by hand.
-    let settings = Fake::holding(&serialize(&full()).unwrap());
-    let secrets = Secrets::holding("[api-keys]\nwdgwars = \"fromkeychain\"\n");
-    let store: Arc<dyn SettingsStore> = Arc::new(split(&settings, &secrets));
-
-    let loaded = load(store.as_ref()).unwrap();
-    assert_eq!(loaded.api_keys.wdgwars, "fromkeychain", "the secret store's wins");
-    assert_eq!(loaded.api_keys.wigle_name, full().api_keys.wigle_name, "the text's survives");
-    let saved = Settings::new(Some(store), loaded.clone(), full().bridge.memory());
-    saved.save_wait_for_fix(false).unwrap();
-
-    assert!(!settings.text().unwrap().contains("wigle"), "moved out of the settings");
-    let secret = parse(&secrets.text().unwrap()).unwrap();
-    assert_eq!(secret.api_keys, loaded.api_keys);
-}
-
-#[test]
-fn settings_split_clears_key_in_secret_store_when_key_is_cleared() {
-    let (settings, secrets) = (Fake::empty(), Arc::new(Secrets::default()));
-    let store = split(&settings, &secrets);
-    store.save(&serialize(&full()).unwrap(), true).unwrap();
-    let cleared =
-        Config { api_keys: ApiKeys { wdgwars: String::new(), ..full().api_keys }, ..full() };
-
-    store.save(&serialize(&cleared).unwrap(), true).unwrap();
-
-    assert_eq!(parse(&secrets.text().unwrap()).unwrap().api_keys.wdgwars, "");
-    assert_eq!(load(&store).unwrap(), cleared);
-}
-
-#[test]
-fn settings_split_fails_save_and_keeps_settings_text_when_secret_store_fails() {
-    let settings = Fake::holding("excluded-ssids = [\"HomeNet\"]\n");
-    let secrets = Arc::new(Secrets::default());
-    *secrets.failing.lock().unwrap() = true;
-
-    let error = split(&settings, &secrets).save(&serialize(&full()).unwrap(), true).unwrap_err();
-
-    assert_eq!(error.to_string(), "the keychain is locked");
-    assert_eq!(settings.saves(), 0);
-    assert_eq!(settings.text().as_deref(), Some("excluded-ssids = [\"HomeNet\"]\n"));
-}
-
-#[test]
-fn settings_split_fails_load_when_secret_text_is_malformed() {
-    for text in ["wdgwars = ", "[api-keys]\nwdgwars = \"a\"\n[gps]\nwait-for-fix = false\n"] {
-        let store = split(&Fake::empty(), &Secrets::holding(text));
-        let error = store.load().unwrap_err();
-        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData, "{text:?}");
-    }
-}
-
-/// What a split store refuses to load when its secret store holds `text`, with every source
-/// under it.
-fn secret_load_error(text: &str) -> String {
-    let error = load(&split(&Fake::empty(), &Secrets::holding(text))).unwrap_err();
-    assert!(matches!(error, SettingsError::Read { .. }), "{error:?}");
-    chain_of(&error)
-}
-
-#[test]
-fn settings_split_load_quotes_no_value_when_secret_key_unquoted() {
-    let chain = secret_load_error("[api-keys]\nwdgwars = abc123\n");
-    assert!(!chain.contains("abc123"), "{chain}");
-    assert!(chain.contains("line 2, column "), "{chain}");
-}
-
-#[test]
-fn settings_split_load_quotes_no_value_when_secret_key_name_misspelled() {
-    let chain = secret_load_error("[api-keys]\nwigle = \"abc123\"\n");
-    assert!(!chain.contains("abc123"), "{chain}");
-    assert!(chain.contains("line 2, column "), "{chain}");
-}
-
-#[test]
-fn settings_split_load_names_no_field_when_secret_api_keys_field_unknown() {
-    let chain = secret_load_error("[api-keys]\nAIDc0ffee1234 = \"abc123\"\n");
-    assert!(!chain.contains("AIDc0ffee1234"), "{chain}");
-    assert!(chain.contains("unknown field"), "{chain}");
-    assert!(chain.contains("line 2, column "), "{chain}");
-}
-
-#[test]
-fn settings_split_load_names_no_field_when_secret_top_level_field_unknown() {
-    let chain = secret_load_error("AIDc0ffee1234 = \"abc123\"\n");
-    assert!(!chain.contains("AIDc0ffee1234"), "{chain}");
-    assert!(chain.contains("unknown field"), "{chain}");
-    assert!(chain.contains("line 1, column "), "{chain}");
-}
-
-#[test]
-fn settings_split_load_quotes_no_value_when_secret_api_keys_not_a_table() {
-    let chain = secret_load_error("api-keys = \"abc123\"\n");
-    assert!(!chain.contains("abc123"), "{chain}");
-    assert!(chain.contains("line 1, column "), "{chain}");
-}
-
-#[test]
-fn settings_split_load_quotes_no_value_when_settings_api_keys_not_a_table() {
-    // The merge gives text whose keys do not read back, so `load` refuses it with the place.
-    let settings = Fake::holding("api-keys = \"abc123\"\n");
-    let store = split(&settings, &Secrets::holding(&serialize(&full_keys()).unwrap()));
-    let chain = load_error_of(&store);
-    assert!(chain.starts_with("parsing wartui.toml: "), "{chain}");
-    assert!(!chain.contains("abc123"), "{chain}");
-}
-
-#[test]
-fn settings_split_hands_back_settings_text_when_it_does_not_parse() {
-    // So `load` refuses it with the place, as it does for a file.
-    let settings = Fake::holding("pool = \"eu\"\n");
-    let store = split(&settings, &Secrets::holding(&serialize(&full_keys()).unwrap()));
-    assert!(load_error_of(&store).contains("wartui channels"), "{}", load_error_of(&store));
-    let unparsable =
-        split(&Fake::holding("[gps"), &Secrets::holding(&serialize(&full_keys()).unwrap()));
-    assert_eq!(unparsable.load().unwrap().as_deref(), Some("[gps"));
-}
-
-/// What `store` refuses to load, each error in the chain joined by `: `.
-fn load_error_of(store: &dyn SettingsStore) -> String {
-    let error = load(store).unwrap_err();
-    let mut chain = error.to_string();
-    let mut source = error.source();
-    while let Some(next) = source {
-        chain.push_str(&format!(": {next}"));
-        source = next.source();
-    }
-    chain
-}
-
-/// Settings last loaded as [`full`], kept in `file` and `secrets` split, as a phone keeps them.
-fn split_full(file: &Arc<Fake>, secrets: &Arc<Secrets>) -> Settings {
-    let store: Arc<dyn SettingsStore> = Arc::new(split(file, secrets));
-    Settings::new(Some(store), full(), full().bridge.memory())
+/// Stores holding [`full`] but the Pager's settings, as a phone keeps them, and what they hold.
+fn phone_full() -> (Arc<PhoneStore>, Config) {
+    let config = Config {
+        bridge: Bridge { remember: None, ..full().bridge },
+        pager: Pager::default(),
+        ..full()
+    };
+    (PhoneStore::holding(&config), config)
 }
 
 #[test]
 fn settings_save_api_keys_saves_keys_and_changes_nothing_else_when_a_key_changes() {
-    let (file, secrets) = (Fake::empty(), Arc::new(Secrets::default()));
-    let settings = split_full(&file, &secrets);
+    let (store, held) = phone_full();
+    let settings = store.settings();
     let keys = ApiKeys { wdgwars: "newkey000111".to_owned(), ..full().api_keys };
 
-    assert_eq!(settings.save_api_keys(&keys).unwrap(), "wartui.toml");
+    assert_eq!(settings.save_api_keys(&keys).unwrap(), "the phone's settings");
 
-    assert_eq!(settings.saved(), Config { api_keys: keys.clone(), ..full() });
-    let secret = parse(&secrets.text().expect("the keys saved")).unwrap();
-    assert_eq!(secret.api_keys, keys, "the keychain holds them");
-    assert_eq!(file.config(), Config { api_keys: ApiKeys::default(), ..full() }, "the rest");
+    let wanted = Config { api_keys: keys, ..held };
+    assert_eq!(settings.saved(), wanted);
+    assert_eq!(store.config(), wanted);
+    assert_eq!(store.writes(), [["api-keys.wdgwars"]], "the keychain holds it, and nothing else");
 }
 
 #[test]
-fn settings_save_api_keys_saves_key_empty_when_it_is_cleared() {
-    let (file, secrets) = (Fake::empty(), Arc::new(Secrets::default()));
-    let settings = split_full(&file, &secrets);
+fn settings_save_api_keys_removes_key_when_it_is_cleared() {
+    let (store, _) = phone_full();
+    let settings = store.settings();
     let keys = ApiKeys { wigle_token: String::new(), ..full().api_keys };
 
     settings.save_api_keys(&keys).unwrap();
 
     assert_eq!(settings.saved().api_keys.wigle_token, "");
-    let secret = parse(&secrets.text().expect("the keys saved")).unwrap();
-    assert_eq!(secret.api_keys.wigle_token, "");
-    assert_eq!(secret.api_keys.wdgwars, full().api_keys.wdgwars, "the others stay");
+    assert_eq!(store.secret(Setting::WigleToken), None);
+    assert_eq!(store.config().api_keys, keys, "the others stay");
 }
 
 #[test]

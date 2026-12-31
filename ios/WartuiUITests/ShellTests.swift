@@ -2,7 +2,7 @@ import Testing
 import XCUIAutomation
 
 extension AppUITests {
-  /// Drives the shell and the refusal screen over canned models.
+  /// Drives the shell, over canned models and over the real core.
   @MainActor
   struct ShellTests {
     private let fixture = FixtureApp()
@@ -36,16 +36,46 @@ extension AppUITests {
       #expect(fixture.tab("Scan").isSelected)
     }
 
-    @Test func `refused settings show their title and ask before a reset`() {
-      fixture.launch("settings-refused")
+    /// The real core, over an excluded list stored as text and not as a list.
+    @Test func `unreadable excluded list locks the scan until a new one is started`() {
+      fixture.launchOverScratchStore(settings: ["excluded-ssids": "example"])
       defer { fixture.app.terminate() }
+      let app = fixture.app
+      let fault = app.staticTexts[
+        "excluded ssids could not be read: start a new list to scan again"]
+      let lock = app.staticTexts[
+        "the excluded ssids could not be read: start a new list in Settings"]
+      let startNewList = app.buttons["START NEW LIST"]
+      let question = app.alerts["Start a new list?"]
 
-      let title = fixture.app.staticTexts["The settings could not be opened"]
-      #expect(fixture.appears(title))
-      #expect(!fixture.app.tabBars.firstMatch.exists)
-      fixture.app.buttons["RESET SETTINGS"].tap()
-      #expect(fixture.appears(fixture.app.alerts.buttons["yes"]))
-      #expect(fixture.app.alerts.buttons["no"].exists)
+      #expect(fixture.appears(fixture.tab("Scan")))
+      fixture.tab("Scan").tap()
+      #expect(fixture.appears(lock))
+      #expect(!app.buttons["START WIFI"].isEnabled)
+
+      // "no" keeps the stored list, and the button can ask again.
+      fixture.tab("Settings").tap()
+      #expect(fixture.appears(fault))
+      startNewList.tap()
+      #expect(fixture.appears(question.buttons["no"]))
+      #expect(
+        question.staticTexts[
+          "the networks you excluded before will be recorded until you add them again"
+        ].exists)
+      question.buttons["no"].tap()
+      #expect(fixture.leaves(question))
+      #expect(fault.exists)
+
+      startNewList.tap()
+      #expect(fixture.appears(question.buttons["yes"]))
+      question.buttons["yes"].tap()
+      #expect(fixture.leaves(startNewList))
+      #expect(!fault.exists)
+      #expect(fixture.leaves(question))
+
+      fixture.tab("Scan").tap()
+      #expect(fixture.appears(app.staticTexts["connect a device first"]))
+      #expect(!lock.exists)
     }
   }
 }

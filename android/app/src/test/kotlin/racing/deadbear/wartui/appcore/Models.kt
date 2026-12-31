@@ -132,6 +132,9 @@ fun settingsModel(
     sd: TextLine? = null,
     canFormatSd: Boolean = false,
     sdFormat: Confirm? = null,
+    faults: List<TextLine> = emptyList(),
+    excludedLock: TextLine? = null,
+    newExcluded: Confirm? = null,
 ): SettingsModel =
     SettingsModel(
         rows = rows,
@@ -144,6 +147,9 @@ fun settingsModel(
         canFormatSd = canFormatSd,
         sdFormat = sdFormat,
         units = Units(Distance.METERS, Temperature.CELSIUS),
+        faults = faults,
+        excludedLock = excludedLock,
+        newExcluded = newExcluded,
     )
 
 /** A device's stepper [row], unlocked, able to move both ways. */

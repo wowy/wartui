@@ -39,6 +39,7 @@ import racing.deadbear.wartui.core.TerritoryState
 import racing.deadbear.wartui.core.TextLine
 import racing.deadbear.wartui.core.Units
 import racing.deadbear.wartui.platform.prefs.PhonePrefsState
+import racing.deadbear.wartui.ui.StatusLine
 import racing.deadbear.wartui.ui.kit.BlockButton
 import racing.deadbear.wartui.ui.kit.ConfirmSheet
 import racing.deadbear.wartui.ui.kit.ConfirmSheetContent
@@ -76,7 +77,8 @@ data class SettingsActions(
  * The Settings tab, drawn from [state]: the phone's settings, the way to the device's, and About.
  * Every row here takes effect at once, so the tab has no APPLY. The device's rows are staged on the
  * device settings page, behind the gear on the Device tab's card, where the device they set is
- * shown. It holds no state: the Wi-Fi scan throttling sheet is up while [state] says so.
+ * shown. Above them is a line for each stored setting that could not be read. It holds no state:
+ * the Wi-Fi scan throttling sheet is up while [state] says so.
  */
 @Composable
 fun SettingsScreen(
@@ -93,6 +95,7 @@ fun SettingsScreen(
                     .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            state.faults.forEach { StatusLine(it, maxLines = Int.MAX_VALUE) }
             PhoneBox(state, actions)
             DeviceBox(state, actions.onOpenDeviceSettings)
             AboutBox(actions.onOpenLicenses)
@@ -159,7 +162,14 @@ private fun PhoneBox(
         UnitsRow(shown.units, loaded, actions.onDistance, actions.onTemperature)
         PageRow(stringResource(R.string.settings_map), actions.onOpenMap)
         PageRow(stringResource(R.string.settings_api_keys), actions.onOpenKeys)
-        PageRow(stringResource(R.string.settings_excluded, state.excluded.size), actions.onOpenExcluded)
+        // A list that cannot be read has no count: 0 would say that nothing was excluded.
+        val excluded =
+            if (state.excludedLock == null) {
+                stringResource(R.string.settings_excluded, state.excluded.size)
+            } else {
+                stringResource(R.string.excluded_title)
+            }
+        PageRow(excluded, actions.onOpenExcluded)
         SkippedMessagesButton(state.skippedMessages, actions.onShowSkippedMessages)
     }
 }
@@ -441,8 +451,11 @@ internal val SampleSettings =
         prefs = PhonePrefsState(),
         keys = KeysShown(wdgwars = "abc••••••456", wigleName = null, wigleToken = null),
         clearConfirm = null,
+        faults = emptyList(),
         excluded = listOf("Example Home", "Example Office", "Example Hotspot"),
         excludedRefusal = null,
+        excludedLock = null,
+        newExcludedConfirm = null,
         map = MapPageState(),
         territory = sampleTerritory(TerritoryState.OFF),
         streets = sampleStreets(),
@@ -507,6 +520,23 @@ private fun SettingsNoDevicePreview() {
 private fun SettingsPhoneRadiosPreview() {
     SettingsPreview(
         SampleSettings.copy(prefs = PhonePrefsState(phoneWifi = true, phoneBluetooth = true), throttleNote = true),
+    )
+}
+
+/** The saved excluded list and a key that could not be read. */
+@Preview(widthDp = 411, heightDp = 1500)
+@Composable
+private fun SettingsFaultsPreview() {
+    SettingsPreview(
+        SampleSettings.copy(
+            faults =
+                listOf(
+                    previewLine("excluded ssids could not be read: start a new list to scan again", CoreTone.WARNING),
+                    previewLine("WDGWars key could not be read: set it again", CoreTone.WARNING),
+                ),
+            excluded = emptyList(),
+            excludedLock = SampleExcludedLock,
+        ),
     )
 }
 

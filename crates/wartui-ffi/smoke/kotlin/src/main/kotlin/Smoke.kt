@@ -1,9 +1,9 @@
 // The binding end to end from Kotlin: the app core run from intents over a simulated fleet behind
 // this build, through an update from a release served on this machine, a capture, its CSV shared and
 // an upload refused as test data, then the app core over a radio written here that loops back to
-// a simulated bridge. Also the first example a phone developer reads: the loopback driver is
-// shaped as an Android `BluetoothGattCallback` adapter is. Nothing here reaches a site off this
-// machine.
+// a simulated bridge, then over settings whose excluded list cannot be read. Also the first example
+// a phone developer reads: the loopback driver is shaped as an Android `BluetoothGattCallback`
+// adapter is. Nothing here reaches a site off this machine.
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -37,12 +37,14 @@ import racing.deadbear.wartui.core.RefreshAge
 import racing.deadbear.wartui.core.ReleaseServer
 import racing.deadbear.wartui.core.ScanIntent
 import racing.deadbear.wartui.core.SecretStore
+import racing.deadbear.wartui.core.SettingChange
 import racing.deadbear.wartui.core.Settings
 import racing.deadbear.wartui.core.SettingsIntent
 import racing.deadbear.wartui.core.SettingsStore
 import racing.deadbear.wartui.core.ShareTo
 import racing.deadbear.wartui.core.ShareWhat
 import racing.deadbear.wartui.core.Stage
+import racing.deadbear.wartui.core.StoredValue
 import racing.deadbear.wartui.core.TerritoryPrefs
 import racing.deadbear.wartui.core.TerritoryState
 import racing.deadbear.wartui.core.UploadEndpoints
@@ -53,6 +55,7 @@ import racing.deadbear.wartui.core.WireSim
 import racing.deadbear.wartui.core.logTo
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executors
 import kotlin.system.exitProcess
@@ -90,28 +93,26 @@ class Lines : LogSink {
 
 /** Settings kept in memory, where an app would use its own storage. */
 class MemoryStore : SettingsStore {
-    @Volatile var text: String? = null
+    private val values = ConcurrentHashMap<String, StoredValue>()
 
-    override fun load(): String? = text
+    override fun get(key: String): StoredValue? = values[key]
 
-    override fun save(
-        text: String,
-        secret: Boolean,
-    ) {
-        this.text = text
+    override fun save(changes: List<SettingChange>) {
+        changes.forEach { (key, value) -> if (value == null) values.remove(key) else values[key] = value }
     }
-
-    override fun place(): String = "memory"
 }
 
 /** API keys kept in memory, where an app would use the Keystore. */
 class MemorySecrets : SecretStore {
-    @Volatile var text: String? = null
+    private val values = ConcurrentHashMap<String, String>()
 
-    override fun load(): String? = text
+    override fun get(key: String): String? = values[key]
 
-    override fun save(text: String) {
-        this.text = text
+    override fun save(
+        key: String,
+        value: String?,
+    ) {
+        if (value == null) values.remove(key) else values[key] = value
     }
 }
 
@@ -284,8 +285,8 @@ suspend fun app(dir: Path) =
             app.send(WartuiIntent.Settings(SettingsIntent.SetKey(KeyName.WDGWARS, key)))
             app.send(WartuiIntent.Settings(SettingsIntent.Apply))
             until(app, "the key shown") { it.settings.keys.wdgwars != null }
-            check(secrets.text?.contains(key) == true) { "the secret store holds ${secrets.text}" }
-            check(store.text?.contains(key) != true) { "the key is in the settings: ${store.text}" }
+            check(secrets.get("api-keys.wdgwars") == key) { "the secret store does not hold the key" }
+            check(store.get("api-keys.wdgwars") == null) { "the key is in the settings" }
 
             // A node behind this build is never assigned, so the fleet is brought up to date
             // before it can scan.
@@ -392,11 +393,50 @@ suspend fun loopback(dir: Path) {
             check(idle.link.kind == LinkOver.BLUETOOTH) { "the link: ${idle.link}" }
             // Saved behind the announcement.
             withTimeout(DEADLINE_MS) {
-                while (store.text?.contains("\"$PEER\"") != true) delay(50)
+                while (store.get("device.bluetooth-address") != StoredValue.Text(PEER)) delay(50)
             }
         }
     } finally {
         pumps.cancel()
+    }
+}
+
+/**
+ * The app core over settings whose excluded list cannot be read: a store that lost it gives text in
+ * its place. No scan can start, since it would record the networks the operator excluded, until
+ * they start a new list.
+ */
+suspend fun unreadableList(dir: Path) {
+    val store = MemoryStore()
+    val list = "excluded-ssids"
+    store.save(listOf(SettingChange(list, StoredValue.Text("unreadable"))))
+    val config =
+        AppConfig(
+            capturesDir = dir.resolve("unreadable-captures").toString(),
+            tempDir = dir.toString(),
+            dataDir = dir.resolve("unreadable-data").toString(),
+            build = HostBuild(hostVersion = "smoke", hostCommit = null, releaseTag = null),
+            form = HostForm.PHONE,
+            platform = HostPlatform.ANDROID,
+        )
+    val app = WartuiApp.start(config, null, Settings.open(store, MemorySecrets()), null, null)
+    running(app) {
+        app.send(WartuiIntent.Device(DeviceIntent.Simulate(3u)))
+        val locked = until(app, "idle on three nodes") { it.stage == Stage.IDLE && it.scan.nodesOk == 3u }
+        val lock = locked.scan.startLock
+        check(lock.wifi != null && lock.wifiBluetooth != null) { "a scan can start: $lock" }
+        check(locked.settings.excludedLock != null) { "the list takes changes" }
+
+        app.send(WartuiIntent.Settings(SettingsIntent.StartNewExcluded))
+        val asked = until(app, "the question") { it.settings.newExcluded != null }
+        val confirm = checkNotNull(asked.settings.newExcluded)
+        app.send(WartuiIntent.Settings(SettingsIntent.ConfirmNewExcluded(confirm.ticket)))
+        until(app, "Start unlocked") {
+            it.scan.startLock.wifi == null &&
+                it.scan.startLock.wifiBluetooth == null &&
+                it.settings.excludedLock == null
+        }
+        check(store.get(list) != StoredValue.Text("unreadable")) { "the lost list is still stored" }
     }
 }
 
@@ -408,6 +448,7 @@ fun main() {
             val dir = Files.createTempDirectory("wartui-smoke")
             app(dir)
             loopback(dir)
+            unreadableList(dir)
             check(sink.lines.isNotEmpty()) { "the log sink saw nothing" }
         }
     } catch (failure: Throwable) {

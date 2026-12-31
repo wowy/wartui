@@ -21,7 +21,6 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import racing.deadbear.wartui.appcore.AppCore
 import racing.deadbear.wartui.appcore.LogcatBenchLog
-import racing.deadbear.wartui.core.SettingsException
 import racing.deadbear.wartui.platform.net.TrafficRxBytes
 import racing.deadbear.wartui.platform.permissions.PermissionGate
 import racing.deadbear.wartui.platform.store.SettingsGateState
@@ -36,8 +35,6 @@ import racing.deadbear.wartui.ui.map.MapViewModel
 import racing.deadbear.wartui.ui.map.TerritoryFetchWatch
 import racing.deadbear.wartui.ui.map.benchCamera
 import racing.deadbear.wartui.ui.scan.ScanViewModel
-import racing.deadbear.wartui.ui.settings.SettingsRefusedScreen
-import racing.deadbear.wartui.ui.settings.SettingsRefusedViewModel
 import racing.deadbear.wartui.ui.settings.SettingsViewModel
 import racing.deadbear.wartui.ui.shell.Shell
 import racing.deadbear.wartui.ui.shell.ShellViewModel
@@ -45,9 +42,9 @@ import racing.deadbear.wartui.ui.shell.screenStaysOn
 import racing.deadbear.wartui.ui.theme.WartuiTheme
 
 /**
- * The app's one activity: the shell and its tabs over the app core the process holds, or, when
- * the settings could not be opened and no core runs, the screen that says why. It lends the
- * permission gate, the system's screens and the file launcher its result launchers while it lives.
+ * The app's one activity: the shell and its tabs over the app core the process holds. It lends
+ * the permission gate, the system's screens and the file launcher its result launchers while it
+ * lives.
  *
  * The capture's notification opens it with an action, read into [taps] until the tabs act on it.
  * Android opens it too, as the device is plugged in and the operator accepts. It is single-top, so
@@ -89,8 +86,6 @@ class MainActivity : ComponentActivity() {
                     SettingsGateState.Opening -> Unit
 
                     is SettingsGateState.Open -> Tabs(state.core)
-
-                    is SettingsGateState.Refused -> Refused(state.error)
                 }
             }
         }
@@ -226,19 +221,6 @@ class MainActivity : ComponentActivity() {
                 runOnUiThread { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
             }
         }
-    }
-
-    @Composable
-    private fun Refused(error: SettingsException) {
-        val refused = viewModel { SettingsRefusedViewModel(app.settings) }
-        val confirming by refused.confirming.collectAsStateWithLifecycle()
-        SettingsRefusedScreen(
-            error = error,
-            confirmingReset = confirming,
-            onReset = refused::reset,
-            onConfirmReset = refused::confirmReset,
-            onCancelReset = refused::cancelReset,
-        )
     }
 }
 

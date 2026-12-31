@@ -12,7 +12,8 @@
 //! names the switches to turn on as the Settings tab labels them, and only those the phone has a
 //! radio for: a switch it lacks unlocks nothing. While a device is being connected both are
 //! locked, whatever the phone could scan: a capture without the device is the operator's choice,
-//! made by canceling the connect.
+//! made by canceling the connect. An excluded list that could not be read locks both ahead of any
+//! other reason, since a capture would record the networks the operator excluded.
 //!
 //! **With no device nothing names a node or a link** ([`ScanModel::no_device`],
 //! [`ScanModel::nodes_line`]), and none is marked ([`ScanModel::nodes`]). One line says the phone's
@@ -39,6 +40,7 @@ use crate::host::Host;
 use crate::model::{LinkOver, TextLine, Tone};
 use crate::settings::Units;
 use crate::wording;
+use crate::wording::settings as settings_words;
 use crate::wording::update as update_words;
 
 /// What the Scan tab shows.
@@ -325,8 +327,10 @@ const NO_POSITION: &str = "pos none";
 
 /// The Scan tab at `stage`, over `over`, `None` with no device, from `view`, the watch's or the
 /// capture's latest, and `summary`, the last capture stopped. `radios` is what a capture with no
-/// device would scan with, and its lengths are in `units`.
+/// device would scan with, and its lengths are in `units`. `excluded_unreadable` when the stored
+/// excluded list could not be read.
 #[must_use]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn model(
     stage: Stage,
     over: Option<LinkOver>,
@@ -335,6 +339,7 @@ pub(crate) fn model(
     radios: PhoneRadios,
     units: Units,
     host: Host,
+    excluded_unreadable: bool,
 ) -> ScanModel {
     let (ok, others) = view.map(nodes).unwrap_or_default();
     let total = view.map_or(0, |view| count(view.nodes.len()));
@@ -386,7 +391,7 @@ pub(crate) fn model(
             waited_s: elapsed(view),
         }),
         summary: summary.filter(|_| stage == Stage::Summary).cloned(),
-        start_lock: start_lock(stage, over, view, radios),
+        start_lock: start_lock(stage, over, view, radios, excluded_unreadable),
         location_remedy: view.and_then(|view| view.platform).and_then(|p| p.loss).and_then(remedy),
     }
 }
@@ -415,15 +420,20 @@ fn no_device(stage: Stage, over: Option<LinkOver>, radios: PhoneRadios) -> Optio
     Some(TextLine::new(line, Tone::Hint))
 }
 
-/// Why each scan type's Start is locked at `stage`, over `over` with `view` and `radios`.
+/// Why each scan type's Start is locked at `stage`, over `over` with `view` and `radios`, and first
+/// whether it is for an excluded list that could not be read (`excluded_unreadable`).
 #[must_use]
 pub(crate) fn start_lock(
     stage: Stage,
     over: Option<LinkOver>,
     view: Option<&View>,
     radios: PhoneRadios,
+    excluded_unreadable: bool,
 ) -> StartLock {
     let locked = |why: &str| StartLock::both(Some(TextLine::new(why, Tone::Warning)));
+    if excluded_unreadable {
+        return locked(settings_words::EXCLUDED_UNREADABLE);
+    }
     let each = |why: &dyn Fn(bool) -> Option<String>| {
         let lock = |bluetooth| why(bluetooth).map(|why| TextLine::new(why, Tone::Warning));
         StartLock { wifi: lock(false), wifi_bluetooth: lock(true) }
@@ -688,12 +698,13 @@ mod tests {
             PhoneRadios::default(),
             Units::default(),
             Host::ANDROID_PHONE,
+            false,
         )
     }
 
     /// The tab at `stage` with no device, from `view`, the phone's radios as `radios`.
     fn alone(stage: Stage, view: Option<&View>, radios: PhoneRadios) -> ScanModel {
-        model(stage, None, view, None, radios, Units::default(), Host::ANDROID_PHONE)
+        model(stage, None, view, None, radios, Units::default(), Host::ANDROID_PHONE, false)
     }
 
     /// Each Start's lock, Wi-Fi's first.
@@ -724,6 +735,28 @@ mod tests {
         };
         let snapshot = FleetEngine::new(config, now).snapshot(now, StoreStats::default());
         View::of(&snapshot, HostLink::None)
+    }
+
+    #[test]
+    fn start_lock_names_lost_list_first_when_excluded_list_is_unreadable() {
+        let every = [
+            Stage::NoBridge,
+            Stage::Connecting,
+            Stage::Idle,
+            Stage::WaitingForFix,
+            Stage::Scanning,
+            Stage::Stopping,
+            Stage::Summary,
+            Stage::Updating,
+        ];
+        let why = "the excluded ssids could not be read: start a new list in Settings";
+        let lost = StartLock::both(Some(TextLine::new(why, Tone::Warning)));
+        for stage in every {
+            for over in [None, Some(LinkOver::Usb)] {
+                let shown = start_lock(stage, over, None, PhoneRadios::default(), true);
+                assert_eq!(shown, lost, "{stage:?} over {over:?}");
+            }
+        }
     }
 
     #[test]
@@ -784,6 +817,7 @@ mod tests {
                 phone,
                 Units::default(),
                 Host::ANDROID_PHONE,
+                false,
             );
             assert_eq!(locks(&shown), said, "{phone:?}");
             assert_eq!(shown.no_device, None);
@@ -813,8 +847,16 @@ mod tests {
         let view = View::of(&snapshot(), Link::Bluetooth);
         for stage in [Stage::Idle, Stage::WaitingForFix, Stage::Scanning, Stage::Summary] {
             let over = Some(LinkOver::Bluetooth);
-            let shown =
-                model(stage, over, Some(&view), None, phone, Units::default(), Host::ANDROID_PHONE);
+            let shown = model(
+                stage,
+                over,
+                Some(&view),
+                None,
+                phone,
+                Units::default(),
+                Host::ANDROID_PHONE,
+                false,
+            );
             assert_eq!(shown.no_device, None, "{stage:?}");
             assert_eq!(shown.nodes_line.map(|line| line.text).as_deref(), Some("0 of 0 ok"));
         }
@@ -1026,7 +1068,7 @@ mod tests {
         let on_ipad = |stage, view: &View| {
             let over = Some(LinkOver::Bluetooth);
             let radios = PhoneRadios::default();
-            model(stage, over, Some(view), None, radios, Units::default(), Host::IPAD)
+            model(stage, over, Some(view), None, radios, Units::default(), Host::IPAD, false)
         };
         let fixed = on_ipad(Stage::Scanning, &placed_by_phone(Some(4.0)));
         assert_eq!(fixed.position.text, "pos (iPad) ±4 m");

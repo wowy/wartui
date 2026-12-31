@@ -11,7 +11,7 @@
 //! | [`RadioDriver`] | [`Radio`]: `heard`, `completed`, `notified`, `dropped` |
 //! | (nothing) | [`App`] (`WartuiApp`): `start`, `send`, `model`, `next_model`, `shutdown` |
 //! | | [`UsbPorts`]: `new`, `attach`, `detach`, the phone's USB port, which [`App`] opens |
-//! | [`SettingsStore`] | [`Settings`]: `open`, `unsaved`, `place` |
+//! | [`SettingsStore`] | [`Settings`]: `open`, `unsaved` |
 //! | [`SecretStore`] | |
 //! | [`LogSink`] | [`log_to`] |
 //! | | [`LocationFeed`]: `push`, `lost`, `wanted`, `next_wanted`, `state` |
@@ -26,9 +26,9 @@
 //! [`link_uuids`], [`max_fix_accuracy_m`] and [`source_report_every_ms`], and leaves the rest to
 //! [`App`] (`app.rs`).
 //!
-//! Both languages call the rule enum `Invalid` `BrokenRule`, the app core's `Intent`
-//! `WartuiIntent`, the settings form's `Row` `SettingsRow`, the Settings tab's `Group`
-//! `SettingsGroup`, and [`App`] `WartuiApp` (`uniffi.toml`).
+//! Both languages call the app core's `Intent` `WartuiIntent`, the settings form's `Row`
+//! `SettingsRow`, the Settings tab's `Group` `SettingsGroup`, and [`App`] `WartuiApp`
+//! (`uniffi.toml`).
 //!
 //! **Threads.** Calls arrive on any thread, a new one each time on Kotlin. Every task runs on the
 //! library's one runtime (`runtime`), and no exported function blocks on it: an exported
@@ -67,9 +67,7 @@ pub use feeds::{
 };
 pub use log::{LogLevel, LogSink, SinkError, log_to};
 pub use radio::{Completion, DriverError, Heard, LinkUuids, Radio, RadioDriver, link_uuids};
-pub use settings::{
-    SecretStore, Settings, SettingsError, SettingsStore, StoreFailure, UNNAMED_PLACE,
-};
+pub use settings::{SecretStore, Settings, SettingsStore, StoreFailure};
 #[cfg(feature = "testing")]
 pub use testing::{ReleaseServer, WireSim};
 pub use usb::{UsbError, UsbPorts};

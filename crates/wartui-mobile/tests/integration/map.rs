@@ -31,7 +31,7 @@ use crate::common::territory::{
     seed, seed_cells, send, stored, territory, unix_now,
 };
 use crate::common::{
-    Held, Kept, WAIT, deps, deps_kept, deps_with, fleet, north, trail_capture, trail_of, until,
+    Held, WAIT, deps, deps_kept, deps_with, fleet, north, trail_capture, trail_of, until, with_key,
 };
 
 /// The two captures the saved tests list, newest first.
@@ -953,10 +953,8 @@ async fn territory_asks_with_new_key_at_once_when_key_is_replaced_during_a_fetch
     let dir = tempfile::tempdir().expect("temp dir");
     let site = Site::holding();
     site.fail_next("401 Unauthorized");
-    let file = Kept::holding("");
-    let keychain = Kept::holding(&format!("[api-keys]\nwdgwars = \"{KEY}\"\n"));
-    let app =
-        App::start(Deps { endpoints: site.endpoints(), ..deps_kept(dir.path(), &file, &keychain) });
+    let phone = with_key(KEY);
+    let app = App::start(Deps { endpoints: site.endpoints(), ..deps_kept(dir.path(), &phone) });
     send(&app, MapIntent::Visible(true));
     send(&app, overlay_on(RefreshAge::ThreeHours));
 

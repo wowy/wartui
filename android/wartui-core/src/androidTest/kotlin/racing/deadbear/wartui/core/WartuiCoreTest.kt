@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertInstanceOf
 import org.junit.jupiter.api.assertNotNull
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 
 /** The longest any wait takes. */
@@ -26,18 +27,27 @@ class WartuiCoreTest {
 
     /** Settings kept in memory, where an app would use its own storage. */
     class MemoryStore : SettingsStore {
-        @Volatile var text: String? = null
+        private val values = ConcurrentHashMap<String, StoredValue>()
 
-        override fun load(): String? = text
+        override fun get(key: String): StoredValue? = values[key]
+
+        override fun save(changes: List<SettingChange>) {
+            changes.forEach { (key, value) -> if (value == null) values.remove(key) else values[key] = value }
+        }
+    }
+
+    /** API keys kept in memory, where an app would use the Keystore. */
+    class MemorySecrets : SecretStore {
+        private val values = ConcurrentHashMap<String, String>()
+
+        override fun get(key: String): String? = values[key]
 
         override fun save(
-            text: String,
-            secret: Boolean,
+            key: String,
+            value: String?,
         ) {
-            this.text = text
+            if (value == null) values.remove(key) else values[key] = value
         }
-
-        override fun place(): String = "memory"
     }
 
     /** Keeps every log line the library sends. */
@@ -157,8 +167,9 @@ class WartuiCoreTest {
     fun `settings keep an edit made through the app core when store is kotlin`() =
         runBlocking {
             val store = MemoryStore()
+            val secrets = MemorySecrets()
             val captures = freshCaptures("captures-settings")
-            val app = simulating(captures, settings = Settings.open(store, null))
+            val app = simulating(captures, settings = Settings.open(store, secrets))
             running(app) {
                 // A list edit saves at once, with no device.
                 app.send(WartuiIntent.Settings(SettingsIntent.AddExcluded("example-network")))
@@ -167,12 +178,11 @@ class WartuiCoreTest {
                 app.send(WartuiIntent.Settings(SettingsIntent.Step(SettingsRow.WAIT_FOR_FIX, 1)))
                 until(app, "the save") { it.notice?.line?.text == "gps wait from the next scan" }
             }
-            val text = store.text
-            assertTrue(text?.contains("example-network") == true, "the store holds $text")
-            assertTrue(text?.contains("wait-for-fix = false") == true, "the store holds $text")
+            assertEquals(StoredValue.Texts(listOf("example-network")), store.get("excluded-ssids"))
+            assertEquals(StoredValue.Flag(false), store.get("gps.wait-for-fix"))
 
-            // Read back through the store's `load`.
-            val second = simulating(captures, settings = Settings.open(store, null))
+            // Read back through the store's `get`.
+            val second = simulating(captures, settings = Settings.open(store, secrets))
             running(second) {
                 val settings = second.model().value.settings
                 assertEquals(listOf("example-network"), settings.excluded)

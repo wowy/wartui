@@ -522,6 +522,19 @@ private val TestCard =
         can = Open.copy(upload = previewLine("test data", CoreTone.HINT)),
     )
 
+/**
+ * The cards while the saved excluded list cannot be read, which locks what applies the list. None
+ * is running: no scan can start.
+ */
+private val ListUnreadCards =
+    previewLine("the excluded ssids could not be read: start a new list in Settings", CoreTone.HINT).let { why ->
+        listOf(
+            sampleCard("wartui-2026-12-07-180211.db", "2026-12-07 18:02", "3 MB"),
+            SentCard,
+            sampleCard("wartui-2026-12-01-204000.db", "2026-12-01 20:40", "12 MB"),
+        ).map { it.copy(can = Open.copy(upload = why, shareExport = why)) }
+    }
+
 private val UnreadableCard =
     sampleCard(
         "wartui-2026-11-20-110500.db",
@@ -628,6 +641,23 @@ private fun CapturesExpandedLockedPreview() {
                     expanded = TestCard.capture,
                     lock = TestCard.can.upload,
                     job = TestCard.capture to RowJob.Told(Handed.Saved(1)),
+                ),
+        ),
+    )
+}
+
+@Preview(widthDp = 411, heightDp = 1000)
+@Composable
+private fun CapturesListUnreadPreview() {
+    val open = ListUnreadCards.last()
+    CapturesPreview(
+        SampleList.copy(
+            rows =
+                rows(
+                    *ListUnreadCards.toTypedArray(),
+                    expanded = open.capture,
+                    lock = open.can.upload,
+                    job = open.capture to RowJob.Told(Handed.Saved(1)),
                 ),
         ),
     )

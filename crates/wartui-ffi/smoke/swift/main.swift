@@ -54,30 +54,27 @@ final class Lines: LogSink {
 
 /// Settings kept in memory, where an app would use its own storage.
 final class MemoryStore: SettingsStore {
-  private let stored = Mutex<String?>(nil)
+  private let stored = Mutex<[String: StoredValue]>([:])
 
-  var text: String? { stored.withLock { $0 } }
+  func get(key: String) -> StoredValue? { stored.withLock { $0[key] } }
 
-  func load() -> String? { text }
-
-  func save(text: String, secret: Bool) {
-    stored.withLock { $0 = text }
+  func save(changes: [SettingChange]) {
+    stored.withLock { stored in
+      for change in changes { stored[change.key] = change.value }
+    }
   }
 
-  func place() -> String { "memory" }
+  /// Whether any setting is `text`.
+  func holds(_ text: String) -> Bool { stored.withLock { $0.values.contains(.text(text)) } }
 }
 
 /// API keys kept in memory, where an app would use the Keychain.
 final class MemorySecrets: SecretStore {
-  private let stored = Mutex<String?>(nil)
+  private let stored = Mutex<[String: String]>([:])
 
-  var text: String? { stored.withLock { $0 } }
+  func get(key: String) -> String? { stored.withLock { $0[key] } }
 
-  func load() -> String? { text }
-
-  func save(text: String) {
-    stored.withLock { $0 = text }
-  }
+  func save(key: String, value: String?) { stored.withLock { $0[key] = value } }
 }
 
 /// A radio whose one bridge is `sim`. Each request returns at once and yields its answer to a
@@ -218,7 +215,7 @@ func app(_ dir: URL) async throws {
   let location = LocationFeed()
   let store = MemoryStore()
   let secrets = MemorySecrets()
-  let settings = try Settings.open(store: store, secrets: secrets)
+  let settings = Settings.open(store: store, secrets: secrets)
   let captures = dir.appendingPathComponent("app-captures")
   let config = AppConfig(
     capturesDir: captures.path,
@@ -253,10 +250,10 @@ func app(_ dir: URL) async throws {
     try app.send(intent: .settings(.setKey(key: .wdgwars, text: key)))
     try app.send(intent: .settings(.apply))
     _ = await until(app, "the key shown") { $0.settings.keys.wdgwars != nil }
-    guard secrets.text?.contains(key) == true else {
-      fail("the secret store holds \(secrets.text ?? "nothing")")
+    guard secrets.get(key: "api-keys.wdgwars") == key else {
+      fail("the secret store holds \(secrets.get(key: "api-keys.wdgwars") ?? "nothing")")
     }
-    guard store.text?.contains(key) != true else { fail("the key is in the settings") }
+    guard !store.holds(key) else { fail("the key is in the settings") }
 
     // A node behind this build is never assigned, so the fleet is brought up to date before
     // it can scan.
@@ -351,7 +348,7 @@ func loopback(_ dir: URL) async throws {
   let radio = Radio(driver: driver)
   driver.attach(radio)
   let store = MemoryStore()
-  let settings = try Settings.open(store: store, secrets: MemorySecrets())
+  let settings = Settings.open(store: store, secrets: MemorySecrets())
   let config = AppConfig(
     capturesDir: dir.appendingPathComponent("loopback-captures").path,
     tempDir: dir.path,
@@ -371,7 +368,7 @@ func loopback(_ dir: URL) async throws {
     guard idle.link.kind == .bluetooth else { fail("the link: \(idle.link)") }
     // Saved behind the announcement.
     try await within("the device remembered") {
-      while store.text?.contains("\"\(peer)\"") != true {
+      while store.get(key: "device.bluetooth-address") != .text(peer) {
         try await Task.sleep(for: .milliseconds(50))
       }
     }

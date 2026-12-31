@@ -33,8 +33,14 @@ data class SettingsUiState(
     val keys: KeysShown,
     /** The key CLEAR's confirmation asks about while it is up. */
     val clearConfirm: KeyName?,
+    /** A line for each stored setting that could not be read or used. */
+    val faults: List<TextLine>,
     val excluded: List<String>,
     val excludedRefusal: TextLine?,
+    /** Why the excluded list takes no change, while the saved one cannot be read. [excluded] is empty then. */
+    val excludedLock: TextLine?,
+    /** What starting a new excluded list gives up, while the model asks whether to. */
+    val newExcludedConfirm: TextLine?,
     val map: MapPageState,
     /** The map's territory overlay, as the core gives it, for the map page's territories box. */
     val territory: TerritoryModel,

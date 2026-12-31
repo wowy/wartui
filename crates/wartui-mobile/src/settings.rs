@@ -40,6 +40,19 @@
 //! starts from the saved list once the device announces itself, and its first view seeds the
 //! list.
 //!
+//! **A stored setting that could not be used costs that setting alone, and the tab names it**
+//! ([`SettingsModel::faults`]). Its default is in force. A line stays until a save writes its
+//! setting, or the app is launched again.
+//!
+//! **An excluded list that could not be read locks what applies it**, since the empty list in force
+//! would record and send the networks the operator excluded. The Scan tab's Start, an upload and a
+//! CSV share each say so, and so does an ADD or a REMOVE ([`SettingsModel::excluded_lock`]). A
+//! capture's database is shared whole either way, and a delete sends nothing, so both stay open.
+//! `StartNewExcluded` asks, and its yes saves an empty list in place of the lost one, which ends
+//! the locks once it lands. It needs no engine: none has recorded with the list, and one that runs
+//! holds an empty list already. So it works at every stage, and a device arriving or going leaves
+//! its confirm open, as Discard does.
+//!
 //! **A save that lands says nothing**, for a key and for the excluded list alike: the page shows
 //! the masked key or the list, which is the confirmation. A failed save and a refusal say so.
 //!
@@ -133,6 +146,15 @@ pub struct SettingsModel {
     pub sd_format: Option<Confirm>,
     /// How lengths, speeds and temperatures are worded.
     pub units: Units,
+    /// A line per stored setting that could not be read or used, each saying what holds or what to
+    /// do. The device remembered is one line, however much of it failed.
+    pub faults: Vec<TextLine>,
+    /// Why the excluded list takes no change: the stored one could not be read. `Some` until a new
+    /// list is started, and `StartNewExcluded` is offered only then.
+    pub excluded_lock: Option<TextLine>,
+    /// `Some` while starting a new excluded list awaits its yes. Its `line` is what the yes gives
+    /// up, not the question: each app asks that in its own title above it.
+    pub new_excluded: Option<Confirm>,
 }
 
 /// One row of the Settings tab.
@@ -226,7 +248,8 @@ impl fmt::Debug for KeysShown {
 pub struct Confirm {
     /// What the yes takes.
     pub ticket: u64,
-    /// The question the yes answers: `erase everything on the 29.7 GB card?`.
+    /// What the yes answers: the question itself for a format, `erase everything on the 29.7 GB
+    /// card?`, and what is given up for a new excluded list.
     pub line: TextLine,
 }
 
@@ -288,6 +311,14 @@ pub enum SettingsIntent {
     ConfirmFormatSd { ticket: u64 },
     /// Drop the format confirm.
     CancelFormatSd,
+    /// Ask to start an empty excluded list in place of one that could not be read. Nothing is saved
+    /// until `ConfirmNewExcluded`. Ignored while the list is readable.
+    StartNewExcluded,
+    /// The operator's yes to the new list's confirm showing `ticket`. Any other ticket does
+    /// nothing.
+    ConfirmNewExcluded { ticket: u64 },
+    /// Drop the new list's confirm.
+    CancelNewExcluded,
 }
 
 impl fmt::Debug for SettingsIntent {
@@ -314,6 +345,11 @@ impl fmt::Debug for SettingsIntent {
                 f.debug_struct("ConfirmFormatSd").field("ticket", ticket).finish()
             }
             Self::CancelFormatSd => f.write_str("CancelFormatSd"),
+            Self::StartNewExcluded => f.write_str("StartNewExcluded"),
+            Self::ConfirmNewExcluded { ticket } => {
+                f.debug_struct("ConfirmNewExcluded").field("ticket", ticket).finish()
+            }
+            Self::CancelNewExcluded => f.write_str("CancelNewExcluded"),
         }
     }
 }
@@ -516,6 +552,8 @@ pub(crate) struct Tab {
     excluded_refusal: Option<TextLine>,
     /// The format confirm awaiting its yes.
     sd_format: Option<Confirm>,
+    /// The new excluded list's confirm awaiting its yes.
+    new_excluded: Option<Confirm>,
     /// The units the phone chose.
     units: Units,
     /// What a live Apply or list edit put in force that the device's reports have yet to show.
@@ -530,6 +568,7 @@ impl Tab {
             seeded: seed,
             excluded_refusal: None,
             sd_format: None,
+            new_excluded: None,
             units: Units::default(),
             hold: Hold::default(),
         }
@@ -873,6 +912,22 @@ impl Tab {
     pub(crate) fn cancel_format(&mut self) -> bool {
         self.sd_format.take().is_some()
     }
+
+    /// Open the new excluded list's confirm under `ticket`.
+    pub(crate) fn ask_new_excluded(&mut self, ticket: u64) {
+        let line = TextLine::new(words::NEW_EXCLUDED_CONFIRM, Tone::Warning);
+        self.new_excluded = Some(Confirm { ticket, line });
+    }
+
+    /// Take the new list's confirm when it shows `ticket`; `false` leaves any other in place.
+    pub(crate) fn take_new_excluded(&mut self, ticket: u64) -> bool {
+        self.new_excluded.take_if(|confirm| confirm.ticket == ticket).is_some()
+    }
+
+    /// Drop the new list's confirm.
+    pub(crate) fn cancel_new_excluded(&mut self) {
+        self.new_excluded = None;
+    }
 }
 
 /// Make `form`'s excluded list `ssids`, through the form's own remove and add.
@@ -937,11 +992,12 @@ fn card(form: &Form, row: Row, device: Option<&View>, updating: bool) -> Option<
     })
 }
 
-/// The Settings tab at `stage`, from `view`, the watch's or the capture's latest. `controls_live`
-/// says a watch or a capture takes commands.
+/// The Settings tab at `stage`, over `settings`, from `view`, the watch's or the capture's latest.
+/// `controls_live` says a watch or a capture takes commands.
 #[must_use]
 pub(crate) fn model(
     tab: &Tab,
+    settings: &Settings,
     stage: Stage,
     view: Option<&View>,
     controls_live: bool,
@@ -964,7 +1020,17 @@ pub(crate) fn model(
         can_format_sd: can_format(device, controls_live).is_some(),
         sd_format: tab.sd_format.clone(),
         units: tab.units,
+        faults: words::faults(&settings.faults()),
+        excluded_lock: excluded_lock(settings),
+        new_excluded: tab.new_excluded.clone(),
     }
+}
+
+/// Why the excluded list of `settings` takes no change, or `None` while it does.
+pub(crate) fn excluded_lock(settings: &Settings) -> Option<TextLine> {
+    settings
+        .excluded_unreadable()
+        .then(|| TextLine::new(words::EXCLUDED_NOT_CHANGED, Tone::Warning))
 }
 
 #[cfg(test)]
@@ -1130,6 +1196,11 @@ mod tests {
     /// The tab over `view`, idle.
     fn idle(view: &View) -> Tab {
         Tab::new(Form::open(view, &kept("")))
+    }
+
+    /// [`super::model`] over settings with nothing wrong.
+    fn model(tab: &Tab, stage: Stage, view: Option<&View>, controls_live: bool) -> SettingsModel {
+        super::model(tab, &Settings::default(), stage, view, controls_live)
     }
 
     fn card_of(model: &SettingsModel, row: Row) -> Option<&RowCard> {

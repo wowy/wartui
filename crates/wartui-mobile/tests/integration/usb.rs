@@ -7,7 +7,8 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use tokio::time::timeout;
-use wartui_app::settings::{Config, Link, Settings, load};
+use wartui_app::settings::testing::PhoneStore;
+use wartui_app::settings::{Bridge, Config, Link, Settings};
 use wartui_app::update::release::Releases;
 use wartui_bridge::pipe::{Ports, Radio};
 use wartui_bridge::remember::BridgeMemory;
@@ -22,7 +23,7 @@ use crate::common::forgetting::Forgetting;
 use crate::common::release;
 use crate::common::usb::{FakePorts, SERIAL};
 use crate::common::{
-    Kept, Quiet, Recalling, WAIT, captures, deps, deps_kept, fleet, reported, until, until_saved,
+    Quiet, Recalling, WAIT, captures, deps, deps_kept, fleet, reported, until, until_saved,
 };
 
 const CONNECT_USB: Intent = Intent::Device(DeviceIntent::ConnectUsb);
@@ -67,16 +68,17 @@ async fn scan_model_names_usb_when_link_is_usb() {
 #[tokio::test]
 async fn app_saves_usb_link_when_device_answers_on_usb() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let file = Kept::holding("[device]\nlink = \"bluetooth\"\n");
+    let bridge = Bridge { link: Some(Link::Bluetooth), ..Bridge::default() };
+    let phone = PhoneStore::holding(&Config { bridge, ..Config::default() });
     let ports = FakePorts::bridge();
-    let kept = deps_kept(dir.path(), &file, &Arc::default());
+    let kept = deps_kept(dir.path(), &phone);
     let app = App::start(Deps { ports: Some(ports as Arc<dyn Ports>), ..kept });
 
     app.send(CONNECT_USB).expect("the app takes it");
     until(&app, |model| model.stage == Stage::Idle).await;
     // Saved behind the announcement.
     timeout(WAIT, async {
-        while !file.text().is_some_and(|text| text.contains("link = \"usb\"")) {
+        while phone.config().bridge.link != Some(Link::Usb) {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -290,37 +292,41 @@ const SIMULATED: &str = "02:00:00:00:BB:01";
 
 /// A phone's settings that remember the simulated device by its serial number and its Bluetooth
 /// address, `link` the one used last.
-fn remembering(link: &str) -> Arc<Kept> {
-    Kept::holding(&format!(
-        "[device]\nmac = \"{SIMULATED}\"\nserial = \"{SERIAL}\"\n\
-         bluetooth-address = \"{BLUETOOTH}\"\nlink = \"{link}\"\n"
-    ))
+fn remembering(link: Link) -> Arc<PhoneStore> {
+    let bridge = Bridge {
+        remember: None,
+        mac: mac::parse(SIMULATED),
+        serial: Some(SERIAL.to_owned()),
+        bluetooth_address: Some(BLUETOOTH.to_owned()),
+        link: Some(link),
+    };
+    PhoneStore::holding(&Config { bridge, ..Config::default() })
 }
 
 const FORGET_PAIRINGS: Intent = Intent::Device(DeviceIntent::ForgetPairings);
 
-/// Forget every pairing over the USB link `app` holds, and wait for the settings in `file` to
+/// Forget every pairing over the USB link `app` holds, and wait for the settings in `phone` to
 /// follow: the way back over Bluetooth goes, and the device stays remembered.
-async fn forget_over_usb(app: &App, file: &Kept) {
+async fn forget_over_usb(app: &App, phone: &Arc<PhoneStore>) {
     reported(app).await;
     app.send(FORGET_PAIRINGS).expect("the app takes it");
     let told = |model: &AppModel| {
         model.notice.as_ref().is_some_and(|told| told.line.text == wording::FORGOTTEN_ALL)
     };
     until(app, told).await;
-    let saved = until_saved(file, |saved| saved.bluetooth_address.is_none()).await;
+    let saved = until_saved(phone, |saved| saved.bluetooth_address.is_none()).await;
     assert!(app.model().value.link.up, "saved with the link still up");
     assert_eq!(saved.mac, mac::parse(SIMULATED));
     assert_eq!(saved.serial.as_deref(), Some(SERIAL));
     assert_ne!(saved.link, Some(Link::Bluetooth), "a launch would connect");
 }
 
-/// Asserts an app opened on the settings in `file`, with Bluetooth and no cable, connects to
+/// Asserts an app opened on the settings in `phone`, with Bluetooth and no cable, connects to
 /// nothing.
-async fn assert_launch_connects_nothing(dir: &Path, file: &Arc<Kept>) {
+async fn assert_launch_connects_nothing(dir: &Path, phone: &Arc<PhoneStore>) {
     let radio = Arc::new(Recalling::default());
     let ports = Some(FakePorts::empty() as Arc<dyn Ports>);
-    let kept = deps_kept(dir, file, &Arc::default());
+    let kept = deps_kept(dir, phone);
     let app = App::start(Deps { radio: Some(radio.clone()), ports, ..kept });
     // The launch comes before any intent, so an answered one says it is over.
     app.send(CONNECT_USB).expect("the app takes it");
@@ -336,15 +342,15 @@ async fn assert_launch_connects_nothing(dir: &Path, file: &Arc<Kept>) {
 #[tokio::test]
 async fn app_connects_nothing_at_launch_when_every_pairing_was_forgotten_over_usb() {
     let dir = tempfile::tempdir().expect("temp dir");
-    for link in ["usb", "bluetooth"] {
-        let file = remembering(link);
+    for link in [Link::Usb, Link::Bluetooth] {
+        let phone = remembering(link);
         let ports = Some(FakePorts::bridge() as Arc<dyn Ports>);
-        let app = App::start(Deps { ports, ..deps_kept(dir.path(), &file, &Arc::default()) });
+        let app = App::start(Deps { ports, ..deps_kept(dir.path(), &phone) });
         app.send(CONNECT_USB).expect("the app takes it");
         until(&app, |model| model.stage == Stage::Idle && model.link.up).await;
-        forget_over_usb(&app, &file).await;
+        forget_over_usb(&app, &phone).await;
         app.shutdown().await;
-        assert_launch_connects_nothing(dir.path(), &file).await;
+        assert_launch_connects_nothing(dir.path(), &phone).await;
     }
 }
 
@@ -353,29 +359,29 @@ async fn app_connects_nothing_at_launch_when_pairings_forgotten_over_usb_after_b
     // One run links over Bluetooth, which saves that link, and then over USB. The link is saved
     // again only beside another change, which forgetting the address is.
     let dir = tempfile::tempdir().expect("temp dir");
-    let file = remembering("usb");
+    let phone = remembering(Link::Usb);
     let ports = Some(FakePorts::bridge() as Arc<dyn Ports>);
     let radio = Some(Forgetting::new(2) as Arc<dyn Radio>);
-    let kept = deps_kept(dir.path(), &file, &Arc::default());
+    let kept = deps_kept(dir.path(), &phone);
     let app = App::start(Deps { radio, ports, ..kept });
     until(&app, |model| model.stage == Stage::Idle && model.link.up).await;
-    until_saved(&file, |saved| saved.link == Some(Link::Bluetooth)).await;
+    until_saved(&phone, |saved| saved.link == Some(Link::Bluetooth)).await;
     app.send(Intent::Device(DeviceIntent::Disconnect)).expect("the app takes it");
     until(&app, |model| model.stage == Stage::NoBridge).await;
 
     app.send(CONNECT_USB).expect("the app takes it");
     assert_idle_over_usb(&app).await;
-    forget_over_usb(&app, &file).await;
+    forget_over_usb(&app, &phone).await;
     app.shutdown().await;
-    assert_launch_connects_nothing(dir.path(), &file).await;
+    assert_launch_connects_nothing(dir.path(), &phone).await;
 }
 
 #[tokio::test]
 async fn app_keeps_bluetooth_address_when_device_does_not_confirm_a_forget_over_usb() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let file = remembering("usb");
+    let phone = remembering(Link::Usb);
     let ports = FakePorts::bridge();
-    let kept = deps_kept(dir.path(), &file, &Arc::default());
+    let kept = deps_kept(dir.path(), &phone);
     let app = App::start(Deps { ports: Some(ports.clone() as Arc<dyn Ports>), ..kept });
     app.send(CONNECT_USB).expect("the app takes it");
     until(&app, |model| model.stage == Stage::Idle && model.link.up).await;
@@ -387,6 +393,6 @@ async fn app_keeps_bluetooth_address_when_device_does_not_confirm_a_forget_over_
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(app.model().value.notice, None);
     app.shutdown().await;
-    let saved = load(&*file).expect("the settings load").bridge;
+    let saved = phone.config().bridge;
     assert_eq!(saved.bluetooth_address.as_deref(), Some(BLUETOOTH));
 }

@@ -35,7 +35,9 @@ fixtures=(
   scan-running-wifi
   scan-stopping
   scan-summary
-  settings-refused
+  scan-list-unreadable
+  settings-list-unreadable
+  settings-new-list
 )
 
 # Each device's short name, and its type under `com.apple.CoreSimulator.SimDeviceType`.

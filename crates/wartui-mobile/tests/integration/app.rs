@@ -14,7 +14,8 @@ use tokio::time::timeout;
 use wartui_app::capture::dated_path;
 use wartui_app::disk::testing::FakeDisk;
 use wartui_app::settings::form::Row;
-use wartui_app::settings::{Bridge, Config, Link, Settings, load};
+use wartui_app::settings::testing::PhoneStore;
+use wartui_app::settings::{Bridge, Config, Link, Settings};
 use wartui_app::view::PairingShown;
 use wartui_bridge::LinkHandle;
 use wartui_bridge::pipe::{RadioError, RadioErrorKind};
@@ -31,7 +32,7 @@ use wartui_mobile::{
 use crate::common::forgetting::Forgetting;
 use crate::common::usb::SERIAL;
 use crate::common::{
-    Kept, PHONE, Quiet, Recalling, Unlocated, WAIT, captures, deps, deps_kept, fleet, on, relayed,
+    PHONE, Quiet, Recalling, Unlocated, WAIT, captures, deps, deps_kept, fleet, on, relayed,
     reported, unstopped, until, until_saved,
 };
 
@@ -837,8 +838,9 @@ async fn app_connects_nothing_at_launch_when_remembering_is_off() {
 async fn app_connects_nothing_at_launch_when_remembering_is_off_and_last_link_was_bluetooth() {
     let dir = tempfile::tempdir().expect("temp dir");
     let radio = Forgetting::new(2);
-    let file = Kept::holding("[device]\nremember = false\nlink = \"bluetooth\"\n");
-    let kept = deps_kept(dir.path(), &file, &Arc::default());
+    let bridge = Bridge { remember: Some(false), link: Some(Link::Bluetooth), ..Bridge::default() };
+    let phone = PhoneStore::holding(&Config { bridge, ..Config::default() });
+    let kept = deps_kept(dir.path(), &phone);
     let app = App::start(Deps { radio: Some(radio.clone()), ..kept });
     assert_connects_nothing(&app, &radio).await;
     app.shutdown().await;
@@ -849,24 +851,24 @@ async fn app_connects_at_launch_when_remembering_went_off_and_on_over_bluetooth(
     // Off forgets the device. On remembers the one connected by its address alone: its Bluetooth
     // address comes with the next connection.
     let dir = tempfile::tempdir().expect("temp dir");
-    let file: Arc<Kept> = Arc::default();
+    let phone = PhoneStore::empty();
     let radio = Forgetting::new(2);
-    let kept = deps_kept(dir.path(), &file, &Arc::default());
+    let kept = deps_kept(dir.path(), &phone);
     let app = App::start(Deps { radio: Some(radio.clone()), ..kept });
     app.send(Intent::Device(DeviceIntent::Connect { bridge: None })).expect("the app takes it");
     until(&app, |model| model.stage == Stage::Idle).await;
-    until_saved(&file, |saved| {
+    until_saved(&phone, |saved| {
         saved.bluetooth_address.is_some() && saved.link == Some(Link::Bluetooth)
     })
     .await;
     let flip = || Intent::Settings(SettingsIntent::Step { row: Row::RememberBridge, delta: 1 });
     app.send(flip()).expect("the app takes it");
-    until_saved(&file, |saved| saved.remember == Some(false)).await;
+    until_saved(&phone, |saved| saved.remember == Some(false)).await;
     app.send(flip()).expect("the app takes it");
-    until_saved(&file, |saved| saved.mac.is_some()).await;
+    until_saved(&phone, |saved| saved.mac.is_some()).await;
     app.shutdown().await;
 
-    let saved = load(&*file).expect("the settings load").bridge;
+    let saved = phone.config().bridge;
     assert_eq!(saved.mac, Some(radio.mac()));
     assert_eq!(saved.link, Some(Link::Bluetooth));
     assert_eq!(saved.bluetooth_address, None);
@@ -874,7 +876,7 @@ async fn app_connects_at_launch_when_remembering_went_off_and_on_over_bluetooth(
     // The app opens again, over a radio that has connected to nothing.
     let radio = Forgetting::new(2);
     assert_eq!(saved.mac, Some(radio.mac()), "the same device");
-    let kept = deps_kept(dir.path(), &file, &Arc::default());
+    let kept = deps_kept(dir.path(), &phone);
     let app = App::start(Deps { radio: Some(radio.clone()), ..kept });
     let model = until(&app, |model| model.stage == Stage::Idle).await.value;
     assert_eq!(model.link.kind, Some(LinkOver::Bluetooth));

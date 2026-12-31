@@ -13,6 +13,7 @@ use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use wartui_app::disk::testing::FakeDisk;
 use wartui_app::settings::form::Row;
+use wartui_app::settings::testing::PhoneStore;
 use wartui_app::settings::{ApiKeys, Settings};
 use wartui_bridge::pipe::{Connected, Radio, RadioError, RadioTraits, Recalled, Sighting};
 use wartui_core::feed::{FixFeed, LocationFix, Pushed};
@@ -30,7 +31,7 @@ use wartui_mobile::{
 use wartui_proto::bus::Security;
 
 use crate::common::{
-    Kept, Quiet, Recalling, WAIT, captures, deps, deps_kept, fleet, on, sightings_in, until,
+    Quiet, Recalling, WAIT, captures, deps, deps_kept, fleet, on, sightings_in, until,
 };
 
 /// The phone's radios, as an app holds them.
@@ -472,8 +473,7 @@ async fn app_commits_capture_with_no_device_when_shut_down() {
 #[tokio::test(start_paused = true)]
 async fn app_saves_settings_when_capture_with_no_device_runs_or_has_stopped() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let (file, keychain) = (Kept::holding(""), Kept::holding(""));
-    let kept = deps_kept(dir.path(), &file, &keychain);
+    let kept = deps_kept(dir.path(), &PhoneStore::empty());
     let settings: Settings = kept.settings.clone();
     let (app, _phone) = wifi_on(kept);
     let add = |ssid: &str| Intent::Settings(SettingsIntent::AddExcluded(ssid.to_owned()));

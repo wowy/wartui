@@ -81,11 +81,11 @@ import racing.deadbear.wartui.platform.prefs.StreetsSync
 import racing.deadbear.wartui.platform.prefs.TerritorySync
 import racing.deadbear.wartui.platform.prefs.UnitsSync
 import racing.deadbear.wartui.platform.prefs.phonePrefsStore
-import racing.deadbear.wartui.platform.store.Boot
-import racing.deadbear.wartui.platform.store.FileSettingsStore
+import racing.deadbear.wartui.platform.store.DataStoreSettingsStore
 import racing.deadbear.wartui.platform.store.KeystoreSecretStore
 import racing.deadbear.wartui.platform.store.SettingsGate
 import racing.deadbear.wartui.platform.store.SettingsGateState
+import racing.deadbear.wartui.platform.store.settingsDataStore
 import racing.deadbear.wartui.platform.usb.AndroidUsbHost
 import racing.deadbear.wartui.platform.usb.BindingPortsSink
 import racing.deadbear.wartui.platform.usb.PlatformUsbGate
@@ -121,7 +121,7 @@ import kotlin.time.Duration.Companion.milliseconds
  * The app's object graph, built by hand once per process.
  *
  * The app core lives as long as the process: an activity that is destroyed does not shut it
- * down, so a capture outlives a rotation. It starts only once the settings open ([settings]),
+ * down, so a capture outlives a rotation. It starts once the settings are read ([settings]),
  * over the phone's Bluetooth as its radio, a `Radio` over [GattDriver], whose queue runs in the
  * process's scope, over the phone's USB port, which [usb] offers a device on, and over the phone's
  * location, health, Wi-Fi scans, Bluetooth scans and cell towers, which the pumps feed once it runs.
@@ -133,7 +133,7 @@ import kotlin.time.Duration.Companion.milliseconds
  */
 class WartuiApplication : Application() {
     /** The settings, and the app core once they open, for the activity. */
-    lateinit var settings: SettingsGate<Settings>
+    lateinit var settings: SettingsGate
         private set
 
     /** The runtime permissions, for every ViewModel that asks. */
@@ -247,12 +247,12 @@ class WartuiApplication : Application() {
         prompter = LocationPrompter(gate, skippedMessages)
         notifications = NotificationPrompter(gate, skippedMessages)
         bluetooth = BluetoothPrompter(gate, skippedMessages)
-        // The store's file is read and written on its scope, so that scope runs on the I/O pool.
-        val prefsScope = CoroutineScope(scope.coroutineContext + Dispatchers.IO)
+        // A DataStore's file is read and written on its scope, so that scope runs on the I/O pool.
+        val filesScope = CoroutineScope(scope.coroutineContext + Dispatchers.IO)
         phonePrefs =
             DataStorePhonePrefs(
-                phonePrefsStore(prefsScope) { preferencesDataStoreFile(PHONE_PREFS) },
-                prefsScope,
+                phonePrefsStore(filesScope) { preferencesDataStoreFile(PHONE_PREFS) },
+                filesScope,
                 LogcatLog(),
             )
         // The tile cache follows the map preferences, and its tiles go whenever streets are off,
@@ -284,28 +284,19 @@ class WartuiApplication : Application() {
         cellRadio = cellScanner.hasCellular
         // With no radio the core gets no cell source, so no capture shows or stores one.
         val cell = if (cellRadio) CellFeed(Build.MODEL, cellScanner.technologies()) else null
-        val secrets = KeystoreSecretStore(File(filesDir, "api-keys"), KEY_ALIAS, LogcatLog())
-        val store = FileSettingsStore(File(filesDir, SETTINGS_FILE), LogcatLog())
+        val store = DataStoreSettingsStore(settingsDataStore(filesScope) { preferencesDataStoreFile(SETTINGS) }, LogcatLog())
+        val secrets = KeystoreSecretStore(filesDir, KEY_ALIAS, LogcatLog())
         settings =
-            SettingsGate(
-                file = File(filesDir, SETTINGS_FILE),
-                secrets = secrets,
-                boot =
-                    object : Boot<Settings> {
-                        override fun settings(): Settings = Settings.open(store, secrets)
-
-                        override fun core(settings: Settings): AppCore =
-                            startCore(scope, captures, settings, location, health, usbPorts, wifi, bluetoothFeed, cell)
-                    },
-                io = Dispatchers.IO,
-            )
+            SettingsGate(Dispatchers.IO) {
+                startCore(scope, captures, Settings.open(store, secrets), location, health, usbPorts, wifi, bluetoothFeed, cell)
+            }
         // Asked for at each tile: the core starts once the settings open, on a thread of its own.
         MapLibreSetup.territories = TerritoryTileReader { z, x, y -> openCore()?.territoryTile(z, x, y) }
         // Before the core starts, so the gate's first reading of the port comes before any link.
         usbHost = AndroidUsbHost(this, LogcatLog())
         usb = PlatformUsbGate(usbHost, BindingPortsSink(usbPorts), prompts, ::linkIsUsb, scope)
         // Off the main thread: the settings file's read and the keys' decryption come before the
-        // first frame otherwise. The activity draws nothing until the gate opens or refuses.
+        // first frame otherwise. The activity draws nothing until the gate opens.
         scope.launch { settings.open() }
 
         scope.launch {
@@ -425,7 +416,7 @@ class WartuiApplication : Application() {
     }
 
     private companion object {
-        const val SETTINGS_FILE = "wartui.toml"
+        const val SETTINGS = "settings"
         const val PHONE_PREFS = "phone_prefs"
         const val KEY_ALIAS = "wartui-api-keys"
         const val NANOS_PER_MICRO = 1_000L

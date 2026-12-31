@@ -55,7 +55,7 @@ so copy them off first, then back:
 
 ```sh
 adb shell am force-stop racing.deadbear.wartui
-adb exec-out "run-as racing.deadbear.wartui tar c files/captures files/wartui.toml files/datastore 2>/dev/null" > wartui-files.tar
+adb exec-out "run-as racing.deadbear.wartui tar c files/captures files/datastore 2>/dev/null" > wartui-files.tar
 tar tvf wartui-files.tar                       # check the captures are in it
 adb uninstall racing.deadbear.wartui
 adb install wartui-android-….apk
@@ -68,15 +68,14 @@ adb shell run-as racing.deadbear.wartui ls -l files/captures   # the captures ar
 | It copies | What it is |
 |---|---|
 | `files/captures` | The captures |
-| `files/wartui.toml` | The settings: the remembered device, the excluded SSIDs and the rest |
-| `files/datastore` | The phone's own preferences: screen, vibration, units and the map's |
+| `files/datastore` | The settings: the remembered device, the excluded SSIDs and the rest. The phone's own preferences: screen, vibration, units and the map's |
 
 - **Force-stop first**, so no capture's SQLite write-ahead log is mid-write when it is copied.
 - **A path the app has not written yet is skipped.** `adb exec-out` mixes the phone's error
   output into the archive, so `2>/dev/null` sits inside the quotes, where it runs on the phone,
   and `tar`'s warning about the missing path goes nowhere.
-- **The API keys are not copied.** `files/api-keys` is sealed by an Android Keystore key that the
-  uninstall deletes, so enter them again in Settings, under `api keys`.
+- **The API keys are not copied.** Each `files/api-keys.*` is sealed by an Android Keystore key that
+  the uninstall deletes, so enter them again in Settings, under `api keys`.
 - **The map's saved streets are not copied.** `mbgl-offline.db` refills as the map is used.
 - **`run-as` needs a debuggable build at both ends**, so this restores into a debug build only.
 
@@ -236,9 +235,22 @@ device` included, the API keys and the excluded SSIDs take effect at once.
 An API key typed but not yet SET survives the phone turning, but not leaving the page or the app
 being closed. SET puts the keyboard away, so the other keys' fields show.
 
-Settings that do not open, such as a `wartui.toml` that does not parse, show in place of the tabs,
-with RESET SETTINGS: Wartui does not run on defaults in their place, since a capture would record
-the networks the operator excluded.
+### Settings that cannot be read
+
+One setting that cannot be used costs that setting alone. The app goes back to its default, and a
+line at the top of the Settings tab says so until the next launch. A lost API key's line stays until
+a new key is set.
+
+The excluded SSIDs are the exception, since an empty list would record the networks you excluded.
+While they cannot be read:
+
+- Both STARTs, UPLOAD and the CSV share are locked, and say why. A capture's database can still be
+  shared: it is shared whole, whatever the list holds.
+- The `excluded ssids` page offers START NEW LIST alone. It asks first, then saves an empty list,
+  which ends the locks. Add your networks again before you scan.
+
+A settings file that is damaged loses every setting in it. The excluded SSIDs then read as a list
+that cannot be read, and the rest go back to their defaults with no line of their own.
 
 ## Capturing with no device
 
