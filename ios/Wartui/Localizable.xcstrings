@@ -156,6 +156,9 @@
     "waited %@" : {
       "comment" : "How long the capture has waited for a position. The argument is a clock: 0:00:12."
     },
+    "wartui device" : {
+      "comment" : "What the accessory picker searches for. Each device it finds has a name of its own."
+    },
     "wifi sightings" : {
       "comment" : "What the channel chart counts, beside its title."
     },

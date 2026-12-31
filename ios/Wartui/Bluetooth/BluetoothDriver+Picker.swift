@@ -1,0 +1,96 @@
+import AccessorySetupKit
+import Foundation
+import WartuiCore
+
+/// A pick, from its request until its answer.
+nonisolated struct Picking {
+  let request: UInt64
+  /// What the picker offers, in the order found, each with its octets.
+  ///
+  /// A device found has no identifier, and the one added has no service data. The label is what the
+  /// two share, so it is what finds the octets of the one added.
+  var offered: [(item: PickerItem, octets: Data)] = []
+  /// The device set up, which the answer names once the picker is gone.
+  var added: Heard?
+  /// Removes a device and shows the picker. It ends with the picker up or the answer given, and
+  /// nothing cancels it: the binding has no call that ends a pick.
+  var opening: Task<Void, Never>?
+}
+
+extension BluetoothDriver: PickerDriver {
+  nonisolated func pick(request: UInt64, again: String?) {
+    start(request) { driver in
+      driver.picking = Picking(request: request)
+      driver.picking?.opening = Task { await driver.openPicker(again: again) }
+    }
+  }
+
+  /// Shows the picker, first removing the device whose key is `again`, which the picker leaves out
+  /// while it is set up.
+  private func openPicker(again: String?) async {
+    if let accessory = accessory(for: again) {
+      do {
+        try await session.remove(accessory.identifier)
+      } catch {
+        switch (error as? ASError)?.code {
+        case .userCancelled, .userRestricted: finishPicking(.picked(device: nil))
+        default:
+          finishPicking(.failed(error: .failure(.other, step: "removing the accessory", error)))
+        }
+        return
+      }
+      // iOS's question about the removal can still hold the scene inactive, and it shows no picker
+      // over one.
+      await scenes.waitUntilActive()
+    }
+
+    do {
+      try await session.showPicker(pairingId: pairingUuid())
+    } catch {
+      // No dismissal follows a picker that was not shown.
+      switch (error as? ASError)?.code {
+      case .userCancelled: finishPicking(.picked(device: nil))
+      default: finishPicking(.failed(error: .failure(.other, step: "showing the picker", error)))
+      }
+    }
+  }
+
+  private func accessory(for key: String?) -> Accessory? {
+    guard let key else { return nil }
+    return session.accessories.first { ids.octets(for: $0.identifier).map(DeviceLabel.key) == key }
+  }
+
+  /// Offers a device the picker found under its own name. One that lists no octets is no wartui
+  /// device, and is left out.
+  func offer(_ device: DiscoveredDevice) {
+    guard var picking, let octets = device.serviceData[linkUuids().id.uuidString],
+      octets.count == 2
+    else { return }
+    let item = PickerItem(label: DeviceLabel.name(octets), device: device)
+    if let index = picking.offered.firstIndex(where: { $0.item.label == item.label }) {
+      picking.offered[index].item = item
+    } else {
+      picking.offered.append((item, octets))
+    }
+    self.picking = picking
+    session.updatePicker(showing: picking.offered.map(\.item)) { [log] error in
+      if let error { log.warn(.failure(step: "updating the picker", error)) }
+    }
+  }
+
+  /// Keeps the octets of the device the picker set up, by the identifier it has from now on.
+  func keep(_ accessory: Accessory) {
+    guard let octets = picking?.offered.first(where: { $0.item.label == accessory.label })?.octets
+    else { return }
+    ids.save(octets, for: accessory.identifier)
+    picking?.added = Heard(
+      peer: accessory.identifier.uuidString, id: octets, name: accessory.label, live: true)
+  }
+
+  /// Answers the pick, unless it has been answered.
+  func finishPicking(_ outcome: Completion) {
+    guard let request = picking?.request else { return }
+    picking = nil
+    answer(request, outcome)
+  }
+}
