@@ -148,17 +148,8 @@ jobs:
       # Not on a pull request, which stops at the builds (this file's header). Every step below
       # carries this condition or follows from the tests' step, so a pull request skips them all.
       #
-      # After the build, for the reasons `.github/actions/ios-simulator` gives. A step of its own,
-      # so a boot that fails skips the tests and their reports.
-      - name: Boot the simulator
-        if: ${{ github.event_name != 'pull_request' }}
-        run: |
-          echo "[$(date -u +%H:%M:%S)] booting"
-          xcrun simctl bootstatus "$SIMULATOR" -b
-          echo "[$(date -u +%H:%M:%S)] bootstatus returned"
-
-      # One file, so one `xcodebuild` runs every suite: the first after a boot waits minutes before
-      # its first test, and each later one starts anew.
+      # One file, so one `xcodebuild` runs every suite, and pays its start once. Before the boot, which
+      # slows every step after it.
       #
       # The script also turns off the screen recording Xcode makes of each UI test by default, under
       # which a UI test that runs past 30 seconds after another fails. The stop of one test's
@@ -174,8 +165,17 @@ jobs:
           python3 -I tools/ci/merge_xctestrun.py "$products/all.xctestrun" \
             "$products"/WartuiCore_*.xctestrun "$products"/Wartui_*.xctestrun
 
-      # The package's test, the app's unit tests, then its UI tests. A suite that fails does not stop
-      # the next. Serial, or `xcodebuild` may boot a clone of the simulator beside it.
+      # After the build, for the reasons `.github/actions/ios-simulator` gives. A step of its own,
+      # so a boot that fails skips the tests and their reports.
+      - name: Boot the simulator
+        if: ${{ github.event_name != 'pull_request' }}
+        run: |
+          echo "[$(date -u +%H:%M:%S)] booting"
+          xcrun simctl bootstatus "$SIMULATOR" -b
+          echo "[$(date -u +%H:%M:%S)] bootstatus returned"
+
+      # The package's test, the app's UI tests, then its unit tests, in the order the merge gives and
+      # for the reason it gives. A suite that fails does not stop the next. Serial, or `xcodebuild` may boot a clone of the simulator beside it.
       - name: Run the tests
         id: tests
         if: ${{ github.event_name != 'pull_request' }}

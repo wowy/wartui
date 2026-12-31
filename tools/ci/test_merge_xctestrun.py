@@ -7,10 +7,10 @@ import unittest
 from merge_xctestrun import merge
 
 
-def target(name, ui=False):
+def target(name, hosted=False):
     made = {"BlueprintName": name, "PreferredScreenCaptureFormat": "screenRecording"}
-    if ui:
-        made["IsUITestBundle"] = True
+    if hosted:
+        made["IsAppHostedTestBundle"] = True
     return made
 
 
@@ -26,12 +26,12 @@ def merged(*runs):
 
 
 class Merge(unittest.TestCase):
-    def test_every_run_s_targets_are_kept_with_ui_tests_last(self):
-        targets = merged(run(target("Core")), run(target("UI", ui=True), target("App")))
-        self.assertEqual([t["BlueprintName"] for t in targets], ["Core", "App", "UI"])
+    def test_every_run_s_targets_are_kept_with_the_app_hosted_one_last(self):
+        targets = merged(run(target("Core")), run(target("App", hosted=True), target("UI")))
+        self.assertEqual([t["BlueprintName"] for t in targets], ["Core", "UI", "App"])
 
     def test_no_target_records_the_screen(self):
-        targets = merged(run(target("Core")), run(target("UI", ui=True)))
+        targets = merged(run(target("Core")), run(target("App", hosted=True)))
         self.assertEqual({t["PreferredScreenCaptureFormat"] for t in targets}, {"screenshots"})
 
     def test_another_format_is_refused(self):
