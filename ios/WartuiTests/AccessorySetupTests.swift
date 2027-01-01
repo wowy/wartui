@@ -45,17 +45,17 @@ struct AccessorySetupTests {
   /// The keys are UUIDs, and one entry of another type hides none of the others.
   @Test func `service data is read entry by entry`() {
     let entries: [AnyHashable: Any] = [
-      CBUUID(string: "5754"): Data([0x9D, 0x6C]), CBUUID(string: "180F"): 87,
+      CBUUID(string: "5754"): Data([0x44, 0xC0]), CBUUID(string: "180F"): 87,
       "5750": Data([0x01]),
     ]
 
     let serviceData = ServiceData.read([CBAdvertisementDataServiceDataKey: entries])
 
-    #expect(serviceData == ["5754": Data([0x9D, 0x6C])])
+    #expect(serviceData == ["5754": Data([0x44, 0xC0])])
   }
 
   @Test func `service data is empty when none is advertised`() {
-    #expect(ServiceData.read([CBAdvertisementDataLocalNameKey: "wartui 9D:6C"]).isEmpty)
+    #expect(ServiceData.read([CBAdvertisementDataLocalNameKey: "wartui 44:C0"]).isEmpty)
   }
 
   // MARK: The picker's image
@@ -87,7 +87,7 @@ struct AccessorySetupTests {
   #endif
 
   @Test(arguments: [
-    (Data([0x9D, 0x6C]), "wartui 9D:6C"), (Data([0x0A, 0x00]), "wartui 0A:00"),
+    (Data([0x44, 0xC0]), "wartui 44:C0"), (Data([0x0A, 0x00]), "wartui 0A:00"),
   ])
   func `label names a device by its octets`(octets: Data, label: String) {
     #expect(DeviceLabel.name(octets) == label)
@@ -97,13 +97,13 @@ struct AccessorySetupTests {
     let suite = "test.\(UUID().uuidString)"
     defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
     let (first, second) = (UUID(), UUID())
-    AccessoryIds(suite: suite).save(Data([0x9D, 0x6C]), for: first)
-    AccessoryIds(suite: suite).save(Data([0xE6, 0xA0]), for: second)
+    AccessoryIds(suite: suite).save(Data([0x44, 0xC0]), for: first)
+    AccessoryIds(suite: suite).save(Data([0x96, 0xC4]), for: second)
 
     AccessoryIds(suite: suite).remove(first)
 
     #expect(AccessoryIds(suite: suite).octets(for: first) == nil)
-    #expect(AccessoryIds(suite: suite).octets(for: second) == Data([0xE6, 0xA0]))
+    #expect(AccessoryIds(suite: suite).octets(for: second) == Data([0x96, 0xC4]))
   }
 
   // MARK: The wait for a scene

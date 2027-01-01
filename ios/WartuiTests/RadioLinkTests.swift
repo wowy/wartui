@@ -537,7 +537,7 @@ struct RadioLinkTests {
   {
     _ = try await dropEarly(.unknown)
 
-    bench.session.send(.added(Accessory(identifier: bench.device, label: "wartui 9D:6C")))
+    bench.session.send(.added(Accessory(identifier: bench.device, label: "wartui 44:C0")))
 
     #expect(try await dropEarly(.unknown) == .disconnected)
   }
@@ -545,7 +545,7 @@ struct RadioLinkTests {
   @Test func `radio driver counts early drops of each device when two drop`() async throws {
     let other = UUID()
     central.set(.disconnected, of: other)
-    bench.session.accessories.append(Accessory(identifier: other, label: "wartui E6:A0"))
+    bench.session.accessories.append(Accessory(identifier: other, label: "wartui 96:C4"))
     _ = try await dropEarly(.unknown)
 
     driver.connect(request: 4, peer: other.uuidString, mayPair: false)

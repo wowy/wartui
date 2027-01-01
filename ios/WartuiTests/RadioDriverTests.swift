@@ -27,8 +27,8 @@ nonisolated final class RadioBench {
       session: session, ids: ids, scenes: FakeScenes(), log: RecordingLog(), clock: clock,
       makeCentral: { [central] in central.make(on: $0, handler: $1) })
     driver.attach(radio)
-    ids.save(Data([0x9D, 0x6C]), for: device)
-    session.accessories = [Accessory(identifier: device, label: "wartui 9D:6C")]
+    ids.save(Data([0x44, 0xC0]), for: device)
+    session.accessories = [Accessory(identifier: device, label: "wartui 44:C0")]
     central.set(.disconnected, of: device)
   }
 
@@ -187,7 +187,7 @@ struct RadioDriverTests {
     #expect(central.made == 0)
   }
 
-  @Test(arguments: [UUID().uuidString, "9D:6C"])
+  @Test(arguments: [UUID().uuidString, "44:C0"])
   func `radio driver fails a recall as no bond when the device is not set up`(key: String) async {
     bench.session.send(.activated)
 
@@ -213,16 +213,16 @@ struct RadioDriverTests {
 
   @Test func `radio driver lists the devices set up with their octets when asked`() async {
     let other = UUID()
-    bench.ids.save(Data([0xE6, 0xA0]), for: other)
-    bench.session.accessories.append(Accessory(identifier: other, label: "wartui E6:A0"))
+    bench.ids.save(Data([0x96, 0xC4]), for: other)
+    bench.session.accessories.append(Accessory(identifier: other, label: "wartui 96:C4"))
     bench.session.send(.activated)
 
     driver.known(request: 1)
     await driver.settle()
 
     let devices = [
-      Heard(peer: peer, id: Data([0x9D, 0x6C]), name: "wartui 9D:6C", live: false),
-      Heard(peer: other.uuidString, id: Data([0xE6, 0xA0]), name: "wartui E6:A0", live: false),
+      Heard(peer: peer, id: Data([0x44, 0xC0]), name: "wartui 44:C0", live: false),
+      Heard(peer: other.uuidString, id: Data([0x96, 0xC4]), name: "wartui 96:C4", live: false),
     ]
     #expect(radio.answers(to: 1) == [.known(bridges: devices)])
     #expect(central.made == 0)
@@ -334,16 +334,16 @@ struct RadioDriverTests {
 
   @Test func `radio driver reports only devices with the id when it scans`() async {
     await scan()
-    let id = Data([0x9D, 0x6C])
+    let id = Data([0x44, 0xC0])
 
     central.send(heard(["180F": Data([0x57])]))
-    central.send(heard(["5754": id], name: "wartui 9D:6C"))
+    central.send(heard(["5754": id], name: "wartui 44:C0"))
     central.send(heard(["5754": id]))
     await driver.settle()
 
     #expect(
       radio.reports.dropFirst() == [
-        .heard(Heard(peer: peer, id: id, name: "wartui 9D:6C", live: true)),
+        .heard(Heard(peer: peer, id: id, name: "wartui 44:C0", live: true)),
         .heard(Heard(peer: peer, id: id, name: nil, live: true)),
       ])
   }
@@ -352,7 +352,7 @@ struct RadioDriverTests {
     await scan()
 
     driver.stopScan()
-    central.send(heard(["5754": Data([0x9D, 0x6C])]))
+    central.send(heard(["5754": Data([0x44, 0xC0])]))
     await driver.settle()
 
     #expect(central.calls == [.startedScan, .stoppedScan])

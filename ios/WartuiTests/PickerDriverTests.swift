@@ -20,7 +20,7 @@ final class PickerDriverTests {
   private let driver: BluetoothDriver
 
   private let identifier = UUID()
-  private let octets = Data([0x9D, 0x6C])
+  private let octets = Data([0x44, 0xC0])
 
   init() {
     ids = AccessoryIds(suite: suite)
@@ -52,7 +52,7 @@ final class PickerDriverTests {
   /// Sets up `octets` as an accessory of an active session.
   private func setUpDevice() {
     ids.save(octets, for: identifier)
-    session.accessories = [Accessory(identifier: identifier, label: "wartui 9D:6C")]
+    session.accessories = [Accessory(identifier: identifier, label: "wartui 44:C0")]
     session.send(.activated)
   }
 
@@ -111,19 +111,19 @@ final class PickerDriverTests {
     await openPicker()
 
     session.send(discovered(octets))
-    session.send(discovered(Data([0xE6, 0xA0])))
+    session.send(discovered(Data([0x96, 0xC4])))
     session.send(discovered(octets))
     await driver.settle()
 
     #expect(
       session.calls.dropFirst() == [
-        .updated(labels: ["wartui 9D:6C"]),
-        .updated(labels: ["wartui 9D:6C", "wartui E6:A0"]),
-        .updated(labels: ["wartui 9D:6C", "wartui E6:A0"]),
+        .updated(labels: ["wartui 44:C0"]),
+        .updated(labels: ["wartui 44:C0", "wartui 96:C4"]),
+        .updated(labels: ["wartui 44:C0", "wartui 96:C4"]),
       ])
   }
 
-  @Test(arguments: [nil, Data([0x9D]), Data([0x9D, 0x6C, 0x01])])
+  @Test(arguments: [nil, Data([0x44]), Data([0x44, 0xC0, 0x01])])
   func `picker driver offers nothing and logs it when a device lists no octets`(id: Data?) async {
     await openPicker()
 
@@ -138,10 +138,10 @@ final class PickerDriverTests {
 
   @Test func `picker driver keeps the octets under the identifier when a device is added`() async {
     await openPicker()
-    session.send(discovered(Data([0xE6, 0xA0])))
+    session.send(discovered(Data([0x96, 0xC4])))
     session.send(discovered(octets))
 
-    session.send(added("wartui 9D:6C"))
+    session.send(added("wartui 44:C0"))
     await driver.settle()
 
     #expect(ids.octets(for: identifier) == octets)
@@ -150,7 +150,7 @@ final class PickerDriverTests {
   @Test func `picker driver answers the device added once the picker is dismissed`() async {
     await openPicker()
     session.send(discovered(octets))
-    session.send(added("wartui 9D:6C"))
+    session.send(added("wartui 44:C0"))
     await driver.settle()
     #expect(radio.answers.isEmpty)
 
@@ -158,7 +158,7 @@ final class PickerDriverTests {
     await driver.settle()
 
     let device = Heard(
-      peer: identifier.uuidString, id: octets, name: "wartui 9D:6C", live: true)
+      peer: identifier.uuidString, id: octets, name: "wartui 44:C0", live: true)
     #expect(radio.answers == [.init(request: 1, outcome: .picked(device: device))])
   }
 
@@ -210,7 +210,7 @@ final class PickerDriverTests {
   @Test func `picker driver removes the device and waits for a scene when it picks again`() async {
     setUpDevice()
 
-    driver.pick(request: 1, again: "9D:6C")
+    driver.pick(request: 1, again: "44:C0")
     #expect(await session.nextCall() == .removed(identifier))
     await scenes.waited()
     await driver.settle()
@@ -225,7 +225,7 @@ final class PickerDriverTests {
   @Test func `picker driver shows the picker at once when the device is not set up`() async {
     setUpDevice()
 
-    driver.pick(request: 1, again: "E6:A0")
+    driver.pick(request: 1, again: "96:C4")
 
     #expect(await session.nextCall() == .showed(pairingId: pairingUuid()))
   }
@@ -235,7 +235,7 @@ final class PickerDriverTests {
     session.failRemoving(with: code)
     setUpDevice()
 
-    driver.pick(request: 1, again: "9D:6C")
+    driver.pick(request: 1, again: "44:C0")
 
     #expect(await radio.nextAnswer() == .init(request: 1, outcome: .picked(device: nil)))
     #expect(session.calls == [.removed(identifier)])
@@ -245,7 +245,7 @@ final class PickerDriverTests {
     session.failRemoving(with: .unknown)
     setUpDevice()
 
-    driver.pick(request: 1, again: "9D:6C")
+    driver.pick(request: 1, again: "44:C0")
 
     let error = RadioError(kind: .other, text: "removing the accessory failed: ASErrorDomain 1")
     #expect(await radio.nextAnswer() == .init(request: 1, outcome: .failed(error: error)))
@@ -254,13 +254,13 @@ final class PickerDriverTests {
 
   @Test func `driver drops the octets when their accessory is removed`() async {
     let other = UUID()
-    ids.save(Data([0xE6, 0xA0]), for: other)
+    ids.save(Data([0x96, 0xC4]), for: other)
     setUpDevice()
 
-    session.send(.removed(Accessory(identifier: identifier, label: "wartui 9D:6C")))
+    session.send(.removed(Accessory(identifier: identifier, label: "wartui 44:C0")))
     await driver.settle()
 
     #expect(ids.octets(for: identifier) == nil)
-    #expect(ids.octets(for: other) == Data([0xE6, 0xA0]))
+    #expect(ids.octets(for: other) == Data([0x96, 0xC4]))
   }
 }
