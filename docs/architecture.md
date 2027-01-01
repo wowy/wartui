@@ -520,9 +520,10 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   each sends, and the cards draw the paired devices, a connect under way, why one failed, the
   device, its nodes and its GPS receiver. `CarrierPlace` puts each node in its slot, for this
   tab's tiles and the Scan tab's pips. `SkyWatch` tells the core when the receiver's satellites
-  are on screen. `DeviceTab` puts the connected device's screen and a node's (`NodeScreen`) in the
-  two columns of a split view, and `NodeChoice` holds which node is open. It also presents
-  `DeviceSettingsSheet`, a form of the device's rows, its SD card and its pairings.
+  are on screen. `DeviceTab` puts the connected device's screen and a node's (`NodeScreen`) side by
+  side at a regular width, and pushes the node's over the device's at a compact one. `NodeChoice`
+  holds which node is open. The tab also presents `DeviceSettingsSheet`, a form of the device's
+  rows, its SD card and its pairings.
   `DeviceSettings.swift` picks and names those rows and says which buttons the sheet's bar shows; the
   core holds what is staged. `DeviceOpening` is what a fixture starts the tab with open. `Scan/` holds the Scan
   tab: `ScanAction` names each stage's

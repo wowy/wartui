@@ -4,8 +4,10 @@ import WartuiCore
 /// The Device tab: finding a device, connecting to it, and the device, its nodes and its GPS
 /// receiver, by the core's stage.
 ///
-/// A connected device's screen and a node's card are the two columns of a split view: side by side
-/// at a regular width, and the card pushed over the screen at a compact one.
+/// A connected device's screen and a node's card stand side by side at a regular width, and the card
+/// is pushed over the screen at a compact one. They are no `NavigationSplitView`: iPadOS works out
+/// how far its floating tab bar reaches once, as the tab comes in front, and gives a split view less
+/// room there. The tab would keep that once the device goes, with its prompt under the bar.
 struct DeviceTab: View {
   let stage: Stage
   let link: TextLine
@@ -44,8 +46,23 @@ struct DeviceTab: View {
   }
 
   var body: some View {
-    Group {
-      if DevicePhase(stage) == .connected { columns } else { screen }
+    NavigationStack(path: pages) {
+      Group {
+        if DevicePhase(stage) == .connected { columns } else { screen }
+      }
+      .screenGround()
+      // The prompt heads it.
+      .toolbarVisibility(.hidden, for: .navigationBar)
+      .navigationDestination(for: UInt8.self) { slot in
+        Group {
+          if let node = NodeChoice(slot: slot).node(among: device.nodes) {
+            NodeScreen(node: node, notice: shownNotice, send: send)
+              .navigationTitle(Text(verbatim: node.label))
+              .navigationBarTitleDisplayMode(.inline)
+          }
+        }
+        .screenGround()
+      }
     }
     .onChange(of: device.nodes.map(\.slot)) { choice.keep(among: device.nodes) }
     .onChange(of: device.bridge == nil) { _, isGone in
@@ -60,38 +77,40 @@ struct DeviceTab: View {
     }
   }
 
+  private var hasTwoColumns: Bool { sizeClass == .regular }
+
   private var columns: some View {
-    let node = choice.node(among: device.nodes)
-    return NavigationSplitView(
-      columnVisibility: .constant(.all), preferredCompactColumn: compactColumn
-    ) {
+    HStack(spacing: 0) {
       screen
         .onAppear { updateSky { $0.isScreenShown = true } }
         .onDisappear { updateSky { $0.isScreenShown = false } }
         .onChange(of: scenePhase) { updateSky() }
         .onChange(of: isInFront) { updateSky() }
         .onChange(of: device.receiver == nil) { updateSky() }
-        // Its prompt heads it, and the system's sidebar button would hide it.
-        .toolbarVisibility(.hidden, for: .navigationBar)
-        .toolbar(removing: .sidebarToggle)
-        .navigationSplitViewColumnWidth(Layout.deviceColumnWidth)
-    } detail: {
-      if let node {
-        // At a regular width the device's screen, beside it, has the notice.
-        NodeScreen(node: node, notice: sizeClass == .regular ? nil : shownNotice, send: send)
-      } else {
-        ContentUnavailableView { EmptyTitle("tap a node") }.screenGround()
+        // The column is as narrow as an iPhone, so it keeps an iPhone's layout.
+        .environment(\.horizontalSizeClass, .compact)
+        .frame(width: hasTwoColumns ? Layout.deviceColumnWidth : nil)
+      if hasTwoColumns {
+        if let node = choice.node(among: device.nodes) {
+          // The device's screen, beside it, has the notice.
+          NodeScreen(node: node, notice: nil, send: send)
+        } else {
+          ContentUnavailableView { EmptyTitle("tap a node") }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
       }
     }
-    .navigationSplitViewStyle(.balanced)
-    .sharedGround()
   }
 
-  /// The column a compact width shows: a node's page while one is open. Back closes the node.
-  private var compactColumn: Binding<NavigationSplitViewColumn> {
+  /// The pages over the tab's own screen: the open node's, where the width is compact. Back closes
+  /// the node.
+  private var pages: Binding<[UInt8]> {
     Binding(
-      get: { choice.node(among: device.nodes) == nil ? .sidebar : .detail },
-      set: { if $0 == .sidebar { choice.slot = nil } })
+      get: {
+        guard !hasTwoColumns, let node = choice.node(among: device.nodes) else { return [] }
+        return [node.slot]
+      },
+      set: { if !hasTwoColumns { choice.slot = $0.last } })
   }
 
   private var shownNotice: Notice? { notice.flatMap(device.shown) }

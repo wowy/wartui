@@ -71,11 +71,11 @@ extension AppUITests {
       let tile = app.buttons["N4, stale"]
       let disconnect = app.buttons["DISCONNECT"]
       let powerCycle = app.buttons["POWER-CYCLE N4"]
-      let title = app.navigationBars["N4"]
       let question = app.alerts["Power-cycle N4?"]
 
       #expect(fixture.appears(tile))
       let isCompact = app.windows.firstMatch.horizontalSizeClass == .compact
+      let title = isCompact ? app.navigationBars["N4"] : app.staticTexts["N4"]
       #expect(app.staticTexts["tap a node"].exists == !isCompact)
       #expect(!tile.isSelected)
       tile.tap()
@@ -98,6 +98,17 @@ extension AppUITests {
 
       if isCompact {
         title.buttons.firstMatch.tap()
+        #expect(fixture.leaves(title))
+        #expect(fixture.appears(disconnect))
+        #expect(!tile.isSelected)
+
+        // The system's swipe back closes it too.
+        tile.tap()
+        #expect(fixture.appears(title))
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
+          .press(
+            forDuration: 0.1,
+            thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)))
         #expect(fixture.leaves(title))
         #expect(fixture.appears(disconnect))
         #expect(!tile.isSelected)
@@ -188,6 +199,33 @@ extension AppUITests {
         $0.frame.minY >= title.frame.minY && $0.frame.maxY <= forget.frame.minY && $0.isHittable
       }
       #expect(isInSight)
+    }
+
+    /// The real core over its simulated device. The tab comes back in front with the device already
+    /// connected, which is when iPadOS works out how far its floating bar reaches.
+    @Test func `prompt is clear of the tab bar when a connected device goes`() {
+      fixture.launchOverScratchStore()
+      defer { fixture.app.terminate() }
+      let app = fixture.app
+      let simulate = app.buttons["SIMULATE"]
+      let disconnect = app.buttons["DISCONNECT"]
+      let prompt = app.staticTexts["no device"].firstMatch
+      // By name and not `fixture.tab`, since an iPad's bar is no `TabBar` element.
+      let tab = app.buttons["Device"].firstMatch
+
+      #expect(fixture.appears(simulate))
+      simulate.tap()
+      #expect(fixture.appears(disconnect))
+      app.buttons["Scan"].firstMatch.tap()
+      #expect(fixture.appears(app.buttons["START WIFI"]))
+      tab.tap()
+      #expect(fixture.appears(disconnect))
+      disconnect.tap()
+
+      #expect(fixture.appears(simulate))
+      // Over the bar on an iPhone, and under it on an iPad.
+      let (line, bar) = (prompt.frame, tab.frame)
+      #expect(line.maxY <= bar.minY || line.minY >= bar.maxY)
     }
 
     @Test func `device tab's buttons scroll with its content at the largest text size`() {

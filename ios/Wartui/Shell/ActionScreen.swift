@@ -3,7 +3,8 @@ import WartuiCore
 
 /// A tab that scrolls and ends in buttons: the core's line as the prompt, with something small at
 /// the end of its row, or under it at the accessibility text sizes, then the core's notice while
-/// there is one, and the content. A page whose navigation bar heads it has no line.
+/// there is one, and the content. A page whose navigation bar heads it has no line. The ground is the
+/// caller's (`screenGround`), since two of these can stand side by side on one.
 ///
 /// The buttons stand in a bar over the tab bar where the width is compact, and under the content at
 /// the trailing edge where it is regular. At the accessibility text sizes a bar of them could cover
@@ -76,7 +77,6 @@ struct ActionScreen<Accessory: View, Content: View, Actions: View>: View {
     }
     .themeFont(.body)
     .foregroundStyle(.text)
-    .screenGround()
   }
 
   private var promptLayout: AnyLayout {

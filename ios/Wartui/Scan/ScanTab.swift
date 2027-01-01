@@ -21,6 +21,7 @@ struct ScanTab: View {
         ScanButton(action: action, locks: scan.startLock, send: send)
       }
     }
+    .screenGround()
   }
 
   @ViewBuilder private var content: some View {
