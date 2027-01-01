@@ -344,6 +344,7 @@ of it is refused with a notice, and `AllNew` leaves it out.
   - Call `Radio.devicesChanged` when the OS adds or removes a device set up with the app outside a
     pick, as when the operator forgets one in Settings. Update what `known` lists first. The core
     then asks for the list again, unless a device is connected, being connected or searched for.
+    A call during a pick does no harm, since the core lists the devices again when the pick ends.
   - A lost bond the OS does not name may show as a link that drops right after it connects, before
     `discover` answers. Report `RadioErrorKind.PeerForgotBond` only when that repeats, since range
     ends a link too.

@@ -419,7 +419,8 @@ impl Radio {
 
     /// The phone's OS added or removed a device set up with the app, outside a pick, as when the
     /// operator forgets one in the phone's settings. The app then asks for the list again
-    /// ([`RadioDriver::known`]). Only a phone with a [`PickerDriver`] calls it. Returns at once.
+    /// ([`RadioDriver::known`]). A call during a pick does no harm, since the app lists the devices
+    /// again when the pick ends. Only a phone with a [`PickerDriver`] calls it. Returns at once.
     pub fn devices_changed(&self) {
         tracing::debug!("the devices set up changed");
         self.inner.changes.notify_one();

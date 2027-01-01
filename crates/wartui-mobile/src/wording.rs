@@ -2402,7 +2402,7 @@ mod tests {
     }
 
     #[test]
-    fn wording_exempts_iphones_from_settings_when_pairings_are_forgotten_over_simulator_on_ios() {
+    fn wording_exempts_iphones_from_settings_when_forgetting_over_usb_or_simulator_from_ios() {
         for over in [LinkOver::Simulated, LinkOver::Usb] {
             assert_eq!(
                 forget_follows(over, Host::IPHONE),
@@ -2418,9 +2418,12 @@ mod tests {
              an iPhone or iPad first forget the device in Bluetooth settings"
         );
         assert_eq!(jargon_in(notice), None);
-        let android = forgotten_all(Host::ANDROID_PHONE);
+    }
+
+    #[test]
+    fn wording_sends_all_to_settings_when_every_pairing_is_forgotten_on_android() {
         assert_eq!(
-            android,
+            forgotten_all(Host::ANDROID_PHONE),
             "the device forgot every pairing: each phone and computer must forget the device in its \
              Bluetooth settings and pair again"
         );

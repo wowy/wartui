@@ -118,7 +118,7 @@ pub fn applied(edit: &SettingsEdit, applied: &Applied) -> TextLine {
     }
     if let Some(on) = edit.wardrive_esp {
         text.push_str(if on {
-            "; wardrive esp on sent to the device, any phone in range can connect"
+            "; wardrive esp on sent to the device, so any phone in range can connect"
         } else {
             "; wardrive esp off sent to the device"
         });
@@ -327,8 +327,8 @@ mod tests {
         let edit = SettingsEdit { wardrive_esp: Some(true), ..SettingsEdit::default() };
         let applied =
             Applied { remember: None, wait_for_fix_moved: false, saved: Ok("x".to_owned()) };
-        let said = "settings applied; wardrive esp on sent to the device, any phone in range can \
-                    connect; saved";
+        let said = "settings applied; wardrive esp on sent to the device, so any phone in range \
+                    can connect; saved";
         assert_eq!(super::applied(&edit, &applied), TextLine::new(said, Tone::Ok));
     }
 
