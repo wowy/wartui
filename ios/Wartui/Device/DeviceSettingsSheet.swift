@@ -42,9 +42,6 @@ struct DeviceSettingsSheet: View {
   var body: some View {
     NavigationStack {
       Form {
-        if let notice {
-          Section { TonedText(notice.line) }
-        }
         Section {
           ForEach(settings.deviceRows, id: \.row) { SettingRow(card: $0, send: send) }
         }
@@ -64,6 +61,16 @@ struct DeviceSettingsSheet: View {
         }
       }
       .listSectionSpacing(.compact)
+      // Pinned, since APPLY can be tapped with the form scrolled down.
+      .safeAreaBar(edge: .top) {
+        if let notice {
+          TonedText(notice.line)
+            // In line with the rows' text.
+            .padding(.horizontal, Layout.screenMargin(for: .compact) + Layout.cardPadding)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+      }
       .themeFont(.body)
       // Here and not on its button, which a form takes away as it scrolls off the screen.
       .alert(

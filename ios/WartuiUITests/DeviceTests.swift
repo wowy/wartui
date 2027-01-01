@@ -157,6 +157,37 @@ extension AppUITests {
       #expect(fixture.appears(app.buttons["DISCONNECT"]))
     }
 
+    /// The real core over its simulated device.
+    @Test func `settings sheet says what APPLY did when its form is scrolled down`() throws {
+      fixture.launchOverScratchStore()
+      defer { fixture.app.terminate() }
+      let app = fixture.app
+      let gear = app.buttons["device settings"]
+      let title = app.navigationBars["device settings"]
+      let forget = app.buttons["FORGET ALL PAIRINGS"]
+      // The tab behind the sheet has the notice too, so only one over the form counts.
+      let notices = app.staticTexts.matching(
+        NSPredicate(format: "label BEGINSWITH 'settings applied'"))
+
+      #expect(fixture.appears(app.buttons["SIMULATE"]))
+      app.buttons["SIMULATE"].tap()
+      try #require(fixture.appears(gear))
+      gear.tap()
+      try #require(fixture.appears(title))
+      app.steppers["fan"].buttons["Decrement"].tap()
+      #expect(fixture.appears(app.buttons["APPLY"]))
+      app.swipeUp()
+      #expect(forget.isHittable)
+
+      app.buttons["APPLY"].tap()
+      #expect(fixture.appears(app.buttons["DONE"]))
+      #expect(fixture.appears(notices.firstMatch))
+      let isInSight = notices.allElementsBoundByIndex.contains {
+        $0.frame.minY >= title.frame.minY && $0.frame.maxY <= forget.frame.minY && $0.isHittable
+      }
+      #expect(isInSight)
+    }
+
     @Test func `device tab's buttons scroll with its content at the largest text size`() {
       fixture.launch("device-problem", atLargestText: true)
       defer { fixture.app.terminate() }
