@@ -28,6 +28,9 @@ fixtures=(
   shell-map
   shell-captures
   shell-settings
+  device-paired
+  device-connecting
+  device-problem
   device-simulated
   scan-idle
   scan-waiting

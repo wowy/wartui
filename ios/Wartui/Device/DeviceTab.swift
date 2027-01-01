@@ -1,7 +1,7 @@
 import SwiftUI
 import WartuiCore
 
-/// The Device tab: the device's card, or with none, a debug build's way to a simulated one.
+/// The Device tab: finding a device, connecting to it, and the device's card, by the core's stage.
 struct DeviceTab: View {
   let stage: Stage
   let link: TextLine
@@ -9,68 +9,71 @@ struct DeviceTab: View {
   let send: (DeviceIntent) -> Void
 
   var body: some View {
+    let phase = DevicePhase(stage)
     ActionScreen(link) {
-      if let card = device.bridge { DeviceCard(card: card) }
+      switch phase {
+      case .noDevice:
+        problem
+        if !device.connect.nearby.isEmpty {
+          PairedDevicesCard(connect: device.connect, send: send)
+        }
+      case .connecting:
+        ConnectingCard(progress: device.connect.progress)
+        problem
+      case .connected:
+        if let card = device.bridge { DeviceCard(card: card) }
+      }
     } actions: {
-      #if DEBUG
-        if stage == .noBridge {
-          Button("SIMULATE") { send(.simulatedCarrier) }.buttonStyle(.secondaryAction)
-        }
-      #endif
-    }
-  }
-}
-
-#if DEBUG
-  nonisolated extension DeviceIntent {
-    /// A simulated device with every place of the largest carrier filled. Its captures are test
-    /// data.
-    static var simulatedCarrier: DeviceIntent { .simulate(nodes: 14) }
-  }
-#endif
-
-/// The device at a glance: its link, firmware, health and bonds.
-private struct DeviceCard: View {
-  let card: BridgeCard
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      ViewThatFits(in: .horizontal) {
-        HStack {
-          TonedText(card.name)
-          Spacer(minLength: 16)
-          TonedText(card.link)
-        }
-        VStack(alignment: .leading, spacing: 8) {
-          TonedText(card.name)
-          TonedText(card.link)
-        }
-      }
-      DeviceLines(lines: [card.firmware, card.uptime])
-      DeviceLines(lines: [card.temperature, card.fan].compactMap(\.self))
-      if let sd = card.sd { TonedText(sd) }
-      TonedText(card.bonds)
-    }
-    .padding(Layout.cardPadding)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .glassCard(.lineCard)
-  }
-}
-
-/// Lines that share a row while they fit.
-private struct DeviceLines: View {
-  let lines: [TextLine]
-
-  var body: some View {
-    if !lines.isEmpty {
-      ViewThatFits(in: .horizontal) {
-        HStack(spacing: 16) { each }
-        VStack(alignment: .leading, spacing: 8) { each }
+      ForEach(DeviceAction.shown(in: phase), id: \.self) { action in
+        DeviceButton(action: action, device: device, send: send)
       }
     }
   }
 
-  private var each: some View {
-    ForEach(Array(lines.enumerated()), id: \.offset) { _, line in TonedText(line) }
+  @ViewBuilder private var problem: some View {
+    if let problem = device.connect.problem {
+      ProblemCard(problem: problem, isLocked: device.connect.isLocked, send: send)
+    }
+  }
+}
+
+/// One of the tab's buttons, with its hint under it. A tap that ends a capture asks first.
+private struct DeviceButton: View {
+  let action: DeviceAction
+  let device: DeviceModel
+  let send: (DeviceIntent) -> Void
+
+  @State private var isAsking = false
+  /// The line the alert asks, as it read at the tap: the core's goes when the capture ends, which
+  /// one short of storage does by itself.
+  @State private var question = ""
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      styled
+        .disabled(action.isLocked(in: device))
+        .alert(Text(verbatim: question), isPresented: $isAsking) {
+          Button("yes", role: .destructive) { send(action.intent) }
+          Button("no", role: .cancel) {}
+        }
+      if let hint = action.hint(in: device) { TonedText(hint) }
+    }
+  }
+
+  @ViewBuilder private var styled: some View {
+    let button = Button(action.title(in: device), action: tap)
+    switch action {
+    case .findDevices: button.buttonStyle(.action(.start))
+    case .simulate, .cancel, .disconnect: button.buttonStyle(.secondaryAction)
+    }
+  }
+
+  private func tap() {
+    if let line = action.question(in: device) {
+      question = line.text
+      isAsking = true
+    } else {
+      send(action.intent)
+    }
   }
 }

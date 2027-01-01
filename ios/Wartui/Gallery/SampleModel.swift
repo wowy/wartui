@@ -11,7 +11,8 @@
       notice: nil,
       device: DeviceModel(
         connect: ConnectModel(
-          searching: false, searched: false, nearby: [], progress: [], problem: nil, retryInS: nil),
+          searching: false, searched: false, nearby: [], progress: [], problem: nil, retryInS: nil,
+          findHint: hint("if your device isn't listed, power-cycle it")),
         bridge: nil, slots: 0, nodes: [], nodesLine: hint("no nodes"), receiver: nil, faults: [],
         notes: [], disconnectConfirm: nil,
         update: UpdateModel(offer: nil, running: nil, outcome: nil)),
@@ -43,7 +44,38 @@
         units: Units(distance: .meters, temperature: .celsius), faults: [], excludedLock: nil,
         newExcluded: nil))
 
-    // Each model below is the one before it, changed, so a field the binding adds is given once.
+    // Each model below is an earlier one, changed, so a field the binding adds is given once.
+
+    /// Two devices set up, with none connected.
+    static let paired = noDevice.with { model in
+      model.device.connect.searched = true
+      model.device.connect.nearby = [
+        NearbyBridge(name: "wartui 44:C0", key: "44:C0", remembered: true),
+        NearbyBridge(name: "wartui 96:C4", key: "96:C4", remembered: false),
+      ]
+    }
+
+    static let connecting = noDevice.with { model in
+      model.stage = .connecting
+      model.link = LinkModel(
+        kind: .bluetooth, up: false, line: hint("connecting to the device"))
+      model.device.connect.progress = [hint("connecting to 44:C0")]
+      model.scan.headline = hint("connecting to the device")
+      let lock = warning("the device has not answered yet")
+      model.scan.startLock = StartLock(wifi: lock, wifiBluetooth: lock)
+    }
+
+    /// A connect that failed, on a device that lost its pairing.
+    static let problem = noDevice.with { model in
+      model.device.connect.problem = Problem(
+        line: TextLine(
+          text: "the device no longer has a pairing with this phone", tone: .fault),
+        detail: [
+          hint(
+            "power-cycle the device, then tap TRY AGAIN within 2 minutes to pair again")
+        ],
+        remedy: .retry, bridge: "44:C0", over: .bluetooth)
+    }
 
     /// A simulated device on a full carrier, with no capture running.
     static let idle = noDevice.with { model in

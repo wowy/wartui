@@ -193,11 +193,5 @@ struct ScanActionTests {
 
       #expect(core.sent == [.scan(intent)])
     }
-
-    @Test func `simulated device fills the largest carrier`() {
-      AppStore(core: core).send(.device(.simulatedCarrier))
-
-      #expect(core.sent == [.device(.simulate(nodes: 14))])
-    }
   }
 #endif

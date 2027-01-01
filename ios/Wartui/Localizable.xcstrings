@@ -45,14 +45,26 @@
     "BLE sightings" : {
       "comment" : "The summary's row for the Bluetooth sightings recorded."
     },
+    "CANCEL" : {
+      "comment" : "The button that stops connecting to a device."
+    },
     "Captures" : {
       "comment" : "A tab: the captures stored."
+    },
+    "DISCONNECT" : {
+      "comment" : "The button that closes the link to the device."
     },
     "DONE" : {
       "comment" : "The button that puts a capture's summary away."
     },
     "Device" : {
       "comment" : "A tab: the wartui device."
+    },
+    "FIND DEVICES" : {
+      "comment" : "The button that opens the phone's picker of devices to pair with."
+    },
+    "FIND DEVICES IN %lld S" : {
+      "comment" : "The button that finds devices, locked for this many more seconds."
     },
     "Map" : {
       "comment" : "A tab: the map."
@@ -96,6 +108,9 @@
     "Stop the capture?" : {
       "comment" : "The title of the stop's confirmation."
     },
+    "TRY AGAIN" : {
+      "comment" : "The button that connects to the device again after a connect failed."
+    },
     "The last batch is written and the capture file closed." : {
       "comment" : "What a stop does, in its confirmation."
     },
@@ -126,14 +141,26 @@
     "commit" : {
       "comment" : "The commit the app was built from, on the about card."
     },
+    "connecting" : {
+      "comment" : "The title of the card that says what a connect is doing."
+    },
     "file" : {
       "comment" : "The summary's row for the capture file's name."
+    },
+    "last used" : {
+      "comment" : "Marks the paired device the app connected to last."
     },
     "no" : {
       "comment" : "The confirmation's no."
     },
     "no captures yet" : {
       "comment" : "The Captures tab with nothing stored."
+    },
+    "not connected" : {
+      "comment" : "The title of the card that says why a device did not connect."
+    },
+    "paired devices" : {
+      "comment" : "The title of the card that lists the devices set up on this phone."
     },
     "rows dropped" : {
       "comment" : "The summary's row for the rows lost."
