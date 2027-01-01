@@ -264,11 +264,11 @@ first in the capture, even if it later recovered. `analyze` prints no figure, an
 
 Peak windows slide rather than fall on clock seconds, so a burst astride a second counts once.
 They are half-open: a sighting and one exactly a second earlier share no one-second window, so a
-steady 1 Hz source reads `1/s`. Every stored sighting counts, including those an export leaves out,
-since the figure is what came over the link. Time is the host's arrival time, so a backlog the
-device replays after a reconnect counts as the burst it was on the link. Where the wall clock steps
-back, every window restarts and the `peak` line says how many times `wall clock reversed`; a peak
-around the step is a lower bound.
+steady 1 Hz source reads `1/s`. Every stored sighting of a node's counts, including those an export
+leaves out, since the figure is what came over the link. What a phone's or the Pager's own radios
+heard does not. Time is the host's arrival time, so a backlog the device replays after a reconnect
+counts as the burst it was on the link. Where the wall clock steps back, every window restarts and
+the `peak` line says how many times `wall clock reversed`; a peak around the step is a lower bound.
 
 Counts follow the assumptions below; `lost on USB` and `lost on Bluetooth` are approximate, and
 include what the device received while it did not serve this host: a link that was down, or over
@@ -279,8 +279,8 @@ is not counted. `batches` and `device` print zeros, since "0 lost" is the answer
 the most the queue held since the device booted, so it can predate the capture. Left out:
 
 - the `ended` line, when the capture does not record that wartui ended it
-- the `peak` lines, when the capture holds no sighting
-- `peak wifi` or `peak ble`, when the capture holds no sighting of that kind
+- the `peak` lines, when the capture holds no sighting of a node's
+- `peak wifi` or `peak ble`, when it holds none of that kind
 - the `device` line, when the capture holds no status reply
 - `peak by node`, when no node heard anything
 - every line about the device's queues, its links and its nodes, when the capture has no device
@@ -1595,7 +1595,8 @@ rows in the capture.
 
 Each observation gets the best position available, resolved fresh: GPS, then `--lat`/`--lon`, then
 none. The GPS is a receiver named with `--gps PATH`, then the device's receiver, then one the host
-found, each while its fix is recent. Rows
+found, each while its fix is recent. What a phone's or the Pager's own radios heard is placed where
+the host was when it was heard (`docs/sources.md` § "Through the engine"). Rows
 record which tier answered, so a garage-to-road capture is honest about both. A row's stored source
 is `gps`, `static` or `none`. A fourth, `platform`, is a phone's location services, which no
 `wartui` command feeds. No record is dropped

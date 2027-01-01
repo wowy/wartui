@@ -1,9 +1,13 @@
 //! Where an observation was made.
 //!
-//! A chain of tiers resolved per record, in the order the caller builds it: the first tier that
+//! A chain of tiers resolved per node record, in the order the caller builds it: the first tier that
 //! holds a position places the row, and with none the row is unpositioned. **A record is never
 //! dropped for want of a position**: an unpositioned observation still proves a network exists, and
 //! export decides whether it can be uploaded.
+//!
+//! A host source's sighting reaches the engine seconds after it was heard, so the engine places it
+//! from the fixes this chain gave around then (`engine/history.rs`), each by how old it was when the
+//! chain gave it ([`PositionChain::resolve_timed`]).
 //!
 //! A tier is one of three providers ([`Provider`]):
 //!
@@ -87,10 +91,11 @@ pub struct Fix {
     pub accuracy: Option<f64>,
     /// Which kind of tier this came from.
     pub source: PositionSource,
-    /// When the fix itself was taken, in Unix milliseconds.
+    /// When the fix itself was taken, in Unix milliseconds: satellite time from a receiver, and the
+    /// host's clock from a platform. A position worked out between two fixes has a time between
+    /// theirs.
     ///
-    /// Separate from the observation's receive time, so a stale fix on a fresh observation is
-    /// visible.
+    /// Separate from the observation's own time, so a stale fix on a fresh observation is visible.
     pub at_ms: Option<i64>,
 }
 
@@ -183,19 +188,18 @@ impl Tier {
     }
 
     /// The receiver's last fix, or the feed's, if recent within `max_age` of `now_ms`, or the
-    /// static position.
-    fn yields(&self, now_ms: i64, max_age: Duration) -> Option<Fix> {
-        match &self.provider {
-            Provider::Receiver(gps) => {
-                let (fix, received_at_ms) = gps.latest()?;
-                is_fresh(received_at_ms, now_ms, max_age).then_some(fix)
-            }
+    /// static position. Beside it, the time it is aged by, on the host's clock: `None` for the
+    /// static position, which does not age.
+    fn yields(&self, now_ms: i64, max_age: Duration) -> Option<(Fix, Option<i64>)> {
+        let (fix, held_at_ms) = match &self.provider {
+            Provider::Receiver(gps) => gps.latest()?,
             Provider::Fixes(feed) => {
                 let fix = feed.latest()?;
-                is_fresh(fix.at_ms?, now_ms, max_age).then_some(fix)
+                (fix, fix.at_ms?)
             }
-            Provider::Static(fix) => Some(*fix),
-        }
+            Provider::Static(fix) => return Some((*fix, None)),
+        };
+        is_fresh(held_at_ms, now_ms, max_age).then_some((fix, Some(held_at_ms)))
     }
 
     /// The fix run this tier holds. A static tier holds none: it is test data.
@@ -293,10 +297,20 @@ impl PositionChain {
     /// Takes the time rather than reading a clock, so the engine stays pure.
     #[must_use]
     pub fn resolve(&self, now_ms: i64) -> Fix {
+        self.resolve_timed(now_ms).0
+    }
+
+    /// [`Self::resolve`], with when the fix held on the host's clock, in Unix milliseconds: when a
+    /// receiver's arrived, or when a feed's was taken. `None` for a static position, and with none.
+    ///
+    /// Not the fix's own [`Fix::at_ms`], which a receiver gives in satellite time. Compare this one
+    /// with host times.
+    #[must_use]
+    pub fn resolve_timed(&self, now_ms: i64) -> (Fix, Option<i64>) {
         self.tiers
             .iter()
             .find_map(|tier| tier.yields(now_ms, self.max_age))
-            .unwrap_or_else(Fix::none)
+            .unwrap_or((Fix::none(), None))
     }
 
     /// The receiver that places rows as of `now_ms`: the one [`Self::resolve`] takes its position
@@ -429,6 +443,24 @@ mod tests {
         assert_eq!(fix.source, PositionSource::Gps);
         assert!((fix.lat.expect("a latitude") - 48.117_3).abs() < 1e-4);
         assert_eq!(fix.accuracy, Some(4.5), "the receiver's own error estimate rides along");
+    }
+
+    #[test]
+    fn position_chain_times_fix_by_host_clock_when_receiver_stamps_satellite_time() {
+        let (gps, chain) = chain_with_gps();
+        gps.feed(GGA, 10_000);
+        let (fix, held_at_ms) = chain.resolve_timed(12_000);
+        assert_eq!(held_at_ms, Some(10_000), "when it arrived");
+        assert_ne!(fix.at_ms, held_at_ms);
+        assert_eq!(fix, chain.resolve(12_000));
+        // Taken a second before it arrived, which a platform's fix says itself.
+        let feed = FixFeed::new(DEFAULT_MAX_AGE);
+        assert_eq!(feed.push(platform_fix(9_000), 10_000), Pushed::Taken);
+        let (_, held_at_ms) = self::chain(vec![Tier::fixes(feed)]).resolve_timed(12_000);
+        assert_eq!(held_at_ms, Some(9_000));
+        // Past the limit, the static position, which has no time.
+        let (fix, held_at_ms) = chain.resolve_timed(15_001);
+        assert_eq!((fix.source, held_at_ms), (PositionSource::Static, None));
     }
 
     #[test]

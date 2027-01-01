@@ -886,7 +886,6 @@ fn pager_wifi_names_itself_the_pagers_wifi_source_when_either_mode_runs() {
         assert_eq!(info.kind, wartui_core::record::SourceKind::Pager);
         assert_eq!(info.radio, wartui_core::record::SourceRadio::Wifi);
         assert_eq!(info.capabilities, capabilities);
-        assert_eq!(info.max_age, wartui_core::source::DEFAULT_MAX_AGE);
         assert_eq!(info.name, "pineapd");
     }
 }

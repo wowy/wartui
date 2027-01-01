@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use tokio::sync::watch;
 use wartui_central::{Advert, ListenState};
 use wartui_core::record::{SourceKind, SourceRadio};
-use wartui_core::source::{DEFAULT_MAX_AGE, Sighting, SightingFeed, SourceState};
+use wartui_core::source::{Sighting, SightingFeed, SourceState};
 use wartui_pager::source::blue5::{Blue5, Heard, NAME_MAX, Page, Poller, STATUS, devices_path};
 use wartui_pager::source::bluetooth::{Beside, Hear};
 use wartui_pager::source::window::{FORGET_AFTER_S, MAX_PAGES};
@@ -515,7 +515,7 @@ fn blue5_stops_its_thread_when_dropped() {
 fn pager_bluetooth_names_itself_the_pagers_bluetooth_source_when_it_runs() {
     let info = PagerBluetooth::info("blue5");
     assert_eq!((info.id, info.kind), (PAGER_BLUETOOTH, SourceKind::Pager));
-    assert_eq!((info.radio, info.max_age), (SourceRadio::Bluetooth, DEFAULT_MAX_AGE));
+    assert_eq!(info.radio, SourceRadio::Bluetooth);
 }
 
 /// A radio the test plays: who listens on it, if anybody, and what it tells them.

@@ -81,8 +81,9 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   into, bounded and never blocking, which `runtime::drive` drains into the engine as
   `Event::Source` and `Event::SourceState`, with `source::channel`, the channel a Wi-Fi frequency
   names, which the phone's and the Pager's Wi-Fi sources share, and `source::sim`, the three
-  simulated sources `--sim` runs, 6 GHz Wi-Fi, Bluetooth and cell towers. The engine places and
-  records a source's sightings (`engine/source.rs`), deduplicates them in a table per source
+  simulated sources `--sim` runs, 6 GHz Wi-Fi, Bluetooth and cell towers. The engine records
+  a source's sightings (`engine/source.rs`), places each where the host was when it was heard, from
+  the last half minute of fixes (`engine/history.rs`), deduplicates them in a table per source
   (`engine/dedup.rs`), and asks the fleet for Wi-Fi alone in a run whose Bluetooth a source has
   (`engine/scan.rs`). `engine/deaf.rs` judges each node's channels from its `Listen` records,
   in windows for as long as the run lasts, counting dwells only while the device moves

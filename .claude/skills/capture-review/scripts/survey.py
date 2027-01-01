@@ -38,7 +38,10 @@ NOT_FAULTS = ("power_on", "external")
 
 # Mirrors store::SCHEMA_VERSION in crates/wartui-core/src/store/schema.rs. The survey reads this
 # shape only, as the store does.
-SCHEMA_VERSION = 19
+SCHEMA_VERSION = 20
+
+# The fleet's `source` row. Mirrors SourceId::FLEET in crates/wartui-core/src/record.rs.
+FLEET = 1
 
 # Mirrors plan::MAX_NODES in crates/wartui-proto/src/plan/mod.rs.
 MAX_NODES = 14
@@ -1586,12 +1589,14 @@ def observations(db, ctx):
              "AND channel NOT IN (...) "
              "GROUP BY 1, 2")
 
+    # The fleet's rows alone: a host source's `rx_at` is when it heard the network, up to 30 s
+    # before the row was stored, so it steps back with the clock right.
     rev = db.one("SELECT COUNT(*) FROM (SELECT rx_at - LAG(rx_at) OVER (ORDER BY id) d "
-                 "FROM observation) WHERE d < -2000")
+                 f"FROM observation WHERE source = {FLEET}) WHERE d < -2000")
     if rev:
-        flag("WARN", "clock", f"observation rx_at stepped back by >2 s {rev} time(s)",
+        flag("WARN", "clock", f"node observation rx_at stepped back by >2 s {rev} time(s)",
              "SELECT id, rx_at, rx_at - LAG(rx_at) OVER (ORDER BY id) d FROM observation "
-             "ORDER BY d LIMIT 10")
+             f"WHERE source = {FLEET} ORDER BY d LIMIT 10")
 
     # Fleet-wide throughput over time, in 5-minute buckets.
     start = ctx.get("start") or db.one("SELECT MIN(rx_at) FROM observation")
@@ -1675,7 +1680,9 @@ def gps(db, ctx):
         if stale:
             flag("WARN", "gps", f"{stale} observations carry a fix older than gps_max_age_ms "
                  f"({limit})", "SELECT * FROM observation WHERE rx_at - pos_at > " + str(limit))
-        neg = sum(1 for a in ages if a < -1000)
+        # The fleet's rows alone: a host source's sighting can be placed by a fix taken after it.
+        neg = db.one("SELECT COUNT(*) FROM observation WHERE pos_at IS NOT NULL "
+                     f"AND rx_at - pos_at < -1000 AND source = {FLEET}")
         if neg:
             flag("INFO", "clock", f"{neg} observations whose fix is >1 s newer than the sighting "
                  "(pos_at > rx_at): GPS time and host clock disagree")

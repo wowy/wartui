@@ -14,7 +14,8 @@ use wartui_core::engine::{
     StoreStats,
 };
 use wartui_core::feed::{FixFeed, LocationFix, Pushed as FixPushed};
-use wartui_core::position::{DEFAULT_MAX_AGE, PositionChain, PositionSource, Tier};
+use wartui_core::gps::Gps;
+use wartui_core::position::{DEFAULT_MAX_AGE, Fix, PositionChain, PositionSource, Tier};
 use wartui_core::record::{
     CellObservation, HostLink, Observation, Origin, Record, SourceId, SourceKind, SourceRadio,
     SourceSeen,
@@ -149,7 +150,7 @@ fn state(id: SourceId, state: SourceState) -> Event {
 fn engine_records_observation_when_source_sighting_arrives() {
     let clock = Clock::new();
     let mut engine = running(&clock);
-    // Heard two seconds before the engine takes it: the row carries the moment it was taken.
+    // Heard two seconds before the engine takes it: the row carries the moment it was heard.
     let heard = clock.at(1).unix_ms;
 
     let batch = take(&mut engine, &clock, 3, wifi(AP, b"six", -60, heard));
@@ -159,7 +160,7 @@ fn engine_records_observation_when_source_sighting_arrives() {
     let row = rows[0];
     assert_eq!(row.origin, Origin::Host(WIFI));
     assert_eq!(row.origin.slot(), None);
-    assert_eq!(row.rx_at_ms, clock.at(3).unix_ms, "the moment the engine took it");
+    assert_eq!(row.rx_at_ms, heard, "not the moment the engine took it");
     assert_eq!(row.bssid, AP);
     assert_eq!(row.ssid, b"six");
     assert_eq!(row.security, Security::Wpa3Psk);
@@ -475,29 +476,247 @@ fn engine_places_source_sighting_through_position_chain() {
         PositionChain::new(vec![Tier::fixed(37.7749, -122.4194, Some(16.0))], DEFAULT_MAX_AGE);
     let mut engine = running_with(EngineConfig { position, ..EngineConfig::default() }, &clock);
 
-    let batch = take(&mut engine, &clock, 1, wifi(AP, b"six", -60, clock.at(1).unix_ms));
+    // A typed-in position holds for the whole run, however long ago the sighting was heard.
+    for (i, secs_ago) in [0, 25].into_iter().enumerate() {
+        let heard = clock.at(30 - secs_ago).unix_ms;
+        let batch = take(&mut engine, &clock, 30, wifi(address(i), b"six", -60, heard));
 
-    let fix = observations(&batch)[0].fix;
-    assert_eq!((fix.lat, fix.lon), (Some(37.7749), Some(-122.4194)));
-    assert_eq!(fix.source, PositionSource::Static);
+        let fix = observations(&batch)[0].fix;
+        assert_eq!((fix.lat, fix.lon), (Some(37.7749), Some(-122.4194)));
+        assert_eq!(fix.source, PositionSource::Static);
+    }
+}
+
+/// An engine placed by a platform's feed alone, and the feed.
+fn placed_by_feed(clock: &Clock) -> (FleetEngine, FixFeed) {
+    let feed = FixFeed::new(DEFAULT_MAX_AGE);
+    let position = PositionChain::new(vec![Tier::fixes(feed.clone())], DEFAULT_MAX_AGE);
+    (running_with(EngineConfig { position, ..EngineConfig::default() }, clock), feed)
+}
+
+/// A platform's fix at `lat`, 10, taken at `now` and ticked into the engine then.
+fn move_to(engine: &mut FleetEngine, feed: &FixFeed, lat: f64, now: Now) {
+    let fix = LocationFix {
+        lat,
+        lon: 10.0,
+        alt_msl: None,
+        accuracy_m: Some(5.0),
+        at_ms: now.unix_ms,
+        mock: false,
+    };
+    assert_eq!(feed.push(fix, now.unix_ms), FixPushed::Taken);
+    engine.handle(Event::Tick, now);
+}
+
+/// Where the host is at each of `secs`, a fix a second: as many degrees north as seconds have
+/// passed, over ten.
+fn drive_north(engine: &mut FleetEngine, feed: &FixFeed, clock: &Clock, secs: &[u64]) {
+    for &at in secs {
+        move_to(engine, feed, at as f64 / 10.0, clock.at(at));
+    }
+}
+
+#[track_caller]
+fn assert_lat(fix: &Fix, expected: f64) {
+    assert!(fix.lat.is_some_and(|lat| (lat - expected).abs() < 1e-9), "{fix:?}, not {expected}");
+}
+
+#[test]
+fn engine_places_sighting_where_heard_when_fixes_are_on_each_side() {
+    let clock = Clock::new();
+    let (mut engine, feed) = placed_by_feed(&clock);
+    drive_north(&mut engine, &feed, &clock, &[1, 2, 3, 4, 5, 6, 7, 8]);
+
+    // A scan's result, heard midway between two fixes and handed over 5.5 s later.
+    let heard = clock.at_ms(2_500).unix_ms;
+    let batch = take(&mut engine, &clock, 8, wifi(AP, b"six", -60, heard));
+
+    let rows = observations(&batch);
+    assert_eq!(rows.len(), 1);
+    assert_lat(&rows[0].fix, 0.25);
+    assert_eq!(rows[0].fix.source, PositionSource::Platform);
+    assert_eq!((rows[0].rx_at_ms, rows[0].fix.at_ms), (heard, Some(heard)));
+}
+
+#[test]
+fn engine_places_cell_where_heard_when_fixes_are_on_each_side() {
+    let clock = Clock::new();
+    let (mut engine, feed) = placed_by_feed(&clock);
+    drive_north(&mut engine, &feed, &clock, &[1, 2, 3, 4, 5, 6, 7, 8]);
+
+    let heard = clock.at_ms(2_500).unix_ms;
+    let rows = take_cell(&mut engine, &clock, 8, cell_heard(tower(), -95, heard));
+
+    assert_eq!(rows.len(), 1);
+    assert_lat(&rows[0].fix, 0.25);
+    assert_eq!(rows[0].rx_at_ms, heard);
+}
+
+#[test]
+fn engine_places_sighting_at_fix_unmoved_when_one_is_on_one_side_alone() {
+    let clock = Clock::new();
+    let (mut engine, feed) = placed_by_feed(&clock);
+    drive_north(&mut engine, &feed, &clock, &[10, 11]);
+
+    // Before the first fix and after the last: neither is extended past its own place.
+    let early = wifi(address(1), b"six", -60, clock.at(7).unix_ms);
+    let late = wifi(address(2), b"six", -60, clock.at(13).unix_ms);
+    let batch = engine.handle(drained(WIFI, vec![early, late]), clock.at(13));
+
+    let rows = observations(&batch);
+    assert_lat(&rows[0].fix, 1.0);
+    assert_lat(&rows[1].fix, 1.1);
+}
+
+#[test]
+fn engine_places_sighting_at_nearer_fix_when_sources_differ() {
+    // The device's receiver takes over from the phone's location services, half a degree off.
+    let clock = Clock::new();
+    let (gps, feed) = (Gps::bridged(DEFAULT_MAX_AGE), FixFeed::new(DEFAULT_MAX_AGE));
+    let tiers = vec![Tier::receiver(gps.clone()), Tier::fixes(feed.clone())];
+    let position = PositionChain::new(tiers, DEFAULT_MAX_AGE);
+    let mut engine = running_with(EngineConfig { position, ..EngineConfig::default() }, &clock);
+    move_to(&mut engine, &feed, 47.5, clock.at(1));
+    gps.feed(&gga("103441.00", 48), clock.at(5).unix_ms);
+    engine.handle(Event::Tick, clock.at(5));
+
+    let heard = [(1, 2_500), (2, 3_500)];
+    let sightings = heard.map(|(i, ms)| wifi(address(i), b"six", -60, clock.at_ms(ms).unix_ms));
+    let batch = engine.handle(drained(WIFI, sightings.to_vec()), clock.at(6));
+
+    let rows = observations(&batch);
+    assert_eq!(rows[0].fix.source, PositionSource::Platform);
+    assert_lat(&rows[0].fix, 47.5);
+    assert_eq!(rows[1].fix.source, PositionSource::Gps);
+    assert_lat(&rows[1].fix, 48.0);
+}
+
+#[test]
+fn engine_records_sighting_unplaced_when_heard_with_no_fix_near() {
+    let clock = Clock::new();
+    let (mut engine, feed) = placed_by_feed(&clock);
+    // A tunnel between the two.
+    drive_north(&mut engine, &feed, &clock, &[1, 21]);
+
+    let heard = clock.at(11).unix_ms;
+    let batch = take(&mut engine, &clock, 21, wifi(AP, b"six", -60, heard));
+
+    let rows = observations(&batch);
+    assert_eq!(rows.len(), 1, "recorded, though the fix it is taken at is no place it was heard");
+    assert_eq!((rows[0].fix, rows[0].rx_at_ms), (Fix::none(), heard));
+}
+
+/// `body` as an NMEA sentence.
+fn sentence(body: &str) -> Vec<u8> {
+    let sum = body.bytes().fold(0u8, |sum, byte| sum ^ byte);
+    format!("${body}*{sum:02X}").into_bytes()
+}
+
+/// A receiver's fix at `lat` whole degrees north, at `time` by the satellites.
+fn gga(time: &str, lat: u8) -> Vec<u8> {
+    sentence(&format!("GPGGA,{time},{lat:02}00.000,N,01000.000,E,1,08,0.9,545.4,M,46.9,M,,"))
+}
+
+#[test]
+fn engine_places_sighting_where_heard_when_satellite_time_is_hours_from_host_time() {
+    // The tests' clock starts at 13:34:37 on 2026-05-01. The satellites say three hours earlier,
+    // as they do beside a host whose clock is that far wrong.
+    let clock = Clock::new();
+    let gps = Gps::bridged(DEFAULT_MAX_AGE);
+    let position = PositionChain::new(vec![Tier::receiver(gps.clone())], DEFAULT_MAX_AGE);
+    let mut engine = running_with(EngineConfig { position, ..EngineConfig::default() }, &clock);
+    let rmc = sentence("GPRMC,103438.00,A,4800.000,N,01000.000,E,0.0,0.0,010526,,");
+    for (secs, lines) in [(1, vec![rmc, gga("103438.00", 48)]), (3, vec![gga("103440.00", 49)])] {
+        for line in lines {
+            gps.feed(&line, clock.at(secs).unix_ms);
+        }
+        engine.handle(Event::Tick, clock.at(secs));
+    }
+
+    let heard = clock.at(2).unix_ms;
+    let batch = take(&mut engine, &clock, 4, wifi(AP, b"six", -60, heard));
+
+    let row = observations(&batch)[0];
+    assert_lat(&row.fix, 48.5);
+    assert_eq!(row.rx_at_ms, heard);
+    let three_hours_ms = 3 * 60 * 60 * 1000;
+    assert_eq!(row.fix.at_ms, Some(heard - three_hours_ms), "still by the satellites");
+}
+
+/// A steady drive north, a fix a second, in which the host's wall clock steps by `step_ms` half a
+/// second after the fix at 40 s. Each sighting was heard 6 s before the engine takes it, and its
+/// platform stamps it by the clock as it is then.
+#[track_caller]
+fn assert_placed_where_heard_across_a_step(step_ms: i64) {
+    let clock = Clock::new();
+    let (mut engine, feed) = placed_by_feed(&clock);
+    let at = |ms: u64| {
+        let now = clock.at_ms(ms);
+        Now { unix_ms: now.unix_ms + if ms > 40_500 { step_ms } else { 0 }, ..now }
+    };
+    for secs in 1..=50 {
+        move_to(&mut engine, &feed, secs as f64 / 10.0, at(secs * 1_000));
+        // At 43.5 s, one heard before the step, and at 50.5 s, one heard after it.
+        let (i, heard_at) = match secs {
+            43 => (1, 3.75),
+            50 => (2, 4.45),
+            _ => continue,
+        };
+        let now = at(secs * 1_000 + 500);
+        let heard = now.unix_ms - 6_000;
+        let sighting = wifi(address(i), b"six", -60, heard);
+        let batch = engine.handle(drained(WIFI, vec![sighting]), now);
+
+        let rows = observations(&batch);
+        assert_lat(&rows[0].fix, heard_at);
+        assert_eq!(rows[0].rx_at_ms, heard, "by the clock as it is now");
+    }
+}
+
+#[test]
+fn engine_places_sighting_where_heard_when_host_clock_steps_back() {
+    assert_placed_where_heard_across_a_step(-20_000);
+}
+
+#[test]
+fn engine_places_sighting_where_heard_when_host_clock_steps_forward() {
+    assert_placed_where_heard_across_a_step(20_000);
+}
+
+#[test]
+fn engine_records_drain_in_heard_order_when_platform_gives_none() {
+    let clock = Clock::new();
+    let (mut engine, feed) = placed_by_feed(&clock);
+    drive_north(&mut engine, &feed, &clock, &[1, 2, 3, 4, 5, 6]);
+
+    let heard = [(1, 5_000), (2, 1_500), (3, 3_500), (4, 1_500)];
+    let sightings = heard.map(|(i, ms)| wifi(address(i), b"six", -60, clock.at_ms(ms).unix_ms));
+    let batch = engine.handle(drained(WIFI, sightings.to_vec()), clock.at(6));
+
+    let rows = observations(&batch);
+    let order: Vec<_> = rows.iter().map(|row| (row.bssid, row.rx_at_ms)).collect();
+    let expected = [(2, 1_500), (4, 1_500), (3, 3_500), (1, 5_000)];
+    assert_eq!(order, expected.map(|(i, ms)| (address(i), clock.at_ms(ms).unix_ms)));
 }
 
 #[test]
 fn engine_refuses_source_sighting_when_older_than_limit_at_drain() {
     let clock = Clock::new();
     let mut engine = running(&clock);
-    // Fresh at its push, it waited in the feed past the 5 s limit.
-    let heard = clock.at(1).unix_ms;
+    // Fresh at its push, it waited in the feed past the 30 s limit.
+    let heard = |ms| clock.at_ms(ms).unix_ms;
 
-    let late = take(&mut engine, &clock, 7, wifi(AP, b"six", -60, heard));
+    let late = take(&mut engine, &clock, 40, wifi(AP, b"six", -60, heard(9_999)));
+    let at_limit = take(&mut engine, &clock, 40, wifi(address(1), b"six", -60, heard(10_000)));
     // One stamped ahead of the clock is taken as heard then.
-    let ahead = take(&mut engine, &clock, 7, wifi(address(1), b"six", -60, clock.at(9).unix_ms));
+    let ahead = take(&mut engine, &clock, 40, wifi(address(2), b"six", -60, heard(42_000)));
 
     assert!(observations(&late).is_empty());
-    assert_eq!(observations(&ahead).len(), 1);
+    assert_eq!(observations(&at_limit).len(), 1);
+    assert_eq!(observations(&ahead)[0].rx_at_ms, clock.at(40).unix_ms);
     assert_eq!(view(&engine, &clock, WIFI).refused, 1);
-    let bands = engine.snapshot(clock.at(7), StoreStats::default()).unique_wifi_aps_by_band;
-    assert_eq!((bands.ghz2_4, bands.ghz5, bands.ghz6), (0, 0, 1));
+    let bands = engine.snapshot(clock.at(40), StoreStats::default()).unique_wifi_aps_by_band;
+    assert_eq!((bands.ghz2_4, bands.ghz5, bands.ghz6), (0, 0, 2));
 }
 
 #[test]
@@ -522,17 +741,12 @@ fn sighting_feed_refuses_sighting_when_older_than_limit() {
     let feed = SightingFeed::new(info(WIFI, SourceRadio::Wifi));
     let now_ms = 1_000_000;
 
-    assert_eq!(feed.push(wifi(AP, b"", -60, now_ms - 5_001), now_ms), Pushed::Stale);
-    assert_eq!(feed.push(wifi(AP, b"", -60, now_ms - 5_000), now_ms), Pushed::Taken);
+    assert_eq!(feed.push(wifi(AP, b"", -60, now_ms - 30_001), now_ms), Pushed::Stale);
+    assert_eq!(feed.push(wifi(AP, b"", -60, now_ms - 30_000), now_ms), Pushed::Taken);
     assert_eq!(feed.push(wifi(AP, b"", -60, now_ms + 60_000), now_ms), Pushed::Taken, "ahead");
 
     let drained = feed.drain();
     assert_eq!((drained.sightings.len(), drained.refused), (2, 1));
-
-    // A bench may widen the limit.
-    let wide = info(WIFI, SourceRadio::Wifi).with_max_age(Duration::from_secs(8));
-    let feed = SightingFeed::new(wide);
-    assert_eq!(feed.push(wifi(AP, b"", -60, now_ms - 7_000), now_ms), Pushed::Taken);
 }
 
 /// The configuration of a Wi-Fi + BT run whose Bluetooth the Bluetooth source has.
@@ -1176,7 +1390,7 @@ fn take_cell(
 fn engine_records_cell_once_when_heard_twice_within_a_minute() {
     let clock = Clock::new();
     let mut engine = running(&clock);
-    // Heard two seconds before the engine takes it: the row carries the moment it was taken.
+    // Heard two seconds before the engine takes it: the row carries the moment it was heard.
     let sighting = Sighting::Cell {
         heard_at_ms: clock.at(1).unix_ms,
         cell: tower(),
@@ -1186,7 +1400,7 @@ fn engine_records_cell_once_when_heard_twice_within_a_minute() {
     };
     let first = take_cell(&mut engine, &clock, 3, sighting);
     let [row] = first.as_slice() else { panic!("{first:?}") };
-    assert_eq!((row.source, row.cell, row.rx_at_ms), (CELL, tower(), clock.at(3).unix_ms));
+    assert_eq!((row.source, row.cell, row.rx_at_ms), (CELL, tower(), clock.at(1).unix_ms));
     assert_eq!((row.arfcn, row.dbm), (Some(5_110), -95));
     assert_eq!(row.operator.as_ref().map(OperatorName::as_str), Some("Test Net"));
 

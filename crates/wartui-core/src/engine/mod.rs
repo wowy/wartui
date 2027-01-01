@@ -26,7 +26,8 @@
 //!
 //! A receiver on the host beside the fleet reaches the engine as [`Event::Source`] and
 //! [`Event::SourceState`], drained from its feed by the runtime (`source.rs`). Its sightings are
-//! deduplicated in a table of its own (`dedup.rs`), and the fleet's in no host table.
+//! placed where the host was when they were heard (`history.rs`) and deduplicated in a table of its
+//! own (`dedup.rs`), and the fleet's in no host table.
 //!
 //! [`Command::StopScan`] asks the P4 to idle every node.
 //! [`Command::StartWithoutFix`] ends a run's wait for a GPS fix.
@@ -86,6 +87,7 @@ mod deaf;
 mod dedup;
 mod event;
 mod heard;
+mod history;
 mod lag;
 mod motion;
 mod node;
@@ -145,6 +147,7 @@ use crate::record::{
 use crate::space::RESERVE;
 use crate::ubx;
 use heard::Heard;
+use history::History;
 use lag::Arrivals;
 use motion::Track;
 use rx::{FromNode, LastBatch};
@@ -217,6 +220,9 @@ pub struct FleetEngine {
     arrivals: Arrivals,
     /// Where the device was over the last minute, for whether it is moving (`motion.rs`).
     track: Track,
+    /// Where the host was over the last half minute, for placing a host source's sighting where it
+    /// was heard (`history.rs`).
+    history: History,
     /// What spaces the requests to calibrate a deaf node (`deaf.rs`).
     calibrations: deaf::Calibrations,
     /// The bridge's last answer to a power-cycle.
@@ -295,6 +301,7 @@ impl FleetEngine {
             // Caught up, as on `Connected`.
             arrivals: Arrivals::default(),
             track: Track::default(),
+            history: History::default(),
             calibrations: deaf::Calibrations::default(),
             power_answer: None,
             sd_answer: None,
@@ -498,7 +505,9 @@ impl FleetEngine {
     }
 
     fn on_tick(&mut self, now: Now, batch: &mut ActionBatch) {
-        self.track.note(&self.config.position.resolve(now.unix_ms), now.mono);
+        let current = self.config.position.resolve_timed(now.unix_ms);
+        self.track.note(&current.0, now.mono);
+        self.history.note(current, now, self.config.position.max_age());
         self.note_departures(now);
         self.start_without_fleet(batch);
         self.check_fix_wait(now, batch);

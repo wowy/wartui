@@ -23,7 +23,7 @@ use super::StoreError;
 /// cannot see a change in meaning or a pragma, so the author bumps for a change in meaning by hand.
 ///
 /// Captures stamped 1 span several shapes, so 1 names no shape and the count starts at 2.
-pub const SCHEMA_VERSION: i32 = 19;
+pub const SCHEMA_VERSION: i32 = 20;
 
 /// The schema, applied to every capture [`Store::create`] makes.
 pub(super) const SCHEMA: &str = r"
@@ -153,8 +153,11 @@ CREATE TABLE IF NOT EXISTS source (
 -- One row per Wi-Fi or Bluetooth sighting. `id` is from the one sequence `cell_observation` shares,
 -- so a range of ids covers both tables. `source` names its `source` row. It carries no foreign key:
 -- the writer runs with `foreign_keys` on, and a sighting whose source row was not yet written would
--- fail its whole batch, which is lost. `slot` is the node's bus name for the fleet's rows, NULL for
--- any other source. `channel` is the number within its band, 0 for BLE, and names no band;
+-- fail its whole batch, which is lost. `rx_at` is when the engine took a node's sighting, and when
+-- a host source heard its own, up to 30 s before the rows around it, so rows are not in `rx_at`
+-- order by `id`. `lat` to `pos_at` say where the host was then. `slot` is the node's bus name for
+-- the fleet's rows, NULL for any other source. `channel` is the number within its band, 0 for BLE,
+-- and names no band;
 -- `freq_mhz` is the center frequency a Wi-Fi sighting was heard on, NULL for BLE and for a node's
 -- channel outside the scan table. `raw_body` is a node record's own bytes, NULL for any other
 -- source.
@@ -184,13 +187,13 @@ CREATE TABLE IF NOT EXISTS observation (
 
 -- One row per cell sighting, which only a source on the host makes. `id` is from the sequence
 -- `observation.id` uses, so no id is in both tables and an export's id range covers the two.
--- `rx_at` is when the engine took it. `source` names its `source` row and carries no foreign key,
--- as on `observation`. `tech` is `gsm`, `wcdma`, `lte` or `nr`. `mcc` and `mnc` are digits kept as
--- text, since a leading zero is part of an MNC. `area` is the LAC of a GSM or WCDMA cell and the
--- TAC of an LTE or NR one. With `cell_id` they are the cell's whole identity: a cell that lacks a
--- part is never stored. `arfcn` is the channel number and `operator` the network's name, each NULL
--- when unknown. `dbm` is the signal, which each technology measures its own way. The position
--- columns are `observation`'s.
+-- `rx_at` is when the source heard it, as a host source's is on `observation`. `source` names its
+-- `source` row and carries no foreign key, as there. `tech` is `gsm`, `wcdma`, `lte` or `nr`. `mcc`
+-- and `mnc` are digits kept as text, since a leading zero is part of an MNC. `area` is the LAC of a
+-- GSM or WCDMA cell and the TAC of an LTE or NR one. With `cell_id` they are the cell's whole
+-- identity: a cell that lacks a part is never stored. `arfcn` is the channel number and `operator`
+-- the network's name, each NULL when unknown. `dbm` is the signal, which each technology measures
+-- its own way. The position columns are `observation`'s.
 CREATE TABLE IF NOT EXISTS cell_observation (
   id INTEGER PRIMARY KEY,
   rx_at INTEGER NOT NULL,
