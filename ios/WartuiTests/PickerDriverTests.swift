@@ -1,5 +1,6 @@
 import AccessorySetupKit
 import Foundation
+import Synchronization
 import Testing
 import WartuiCore
 
@@ -332,5 +333,21 @@ final class PickerDriverTests {
 
     #expect(ids.octets(for: identifier) == nil)
     #expect(ids.octets(for: other) == Data([0x96, 0xC4]))
+  }
+
+  @Test func `driver reports the change once, after the octets go, when a device is forgotten`()
+    async
+  {
+    setUpDevice()
+    let left = Mutex<[Data?]>([])
+    radio.atChange { [ids, identifier] in
+      left.withLock { $0.append(ids.octets(for: identifier)) }
+    }
+
+    session.send(.removed(Accessory(identifier: identifier, label: "wartui 44:C0")))
+    await driver.settle()
+
+    #expect(radio.reports == [.devicesChanged])
+    #expect(left.withLock { $0 } == [nil])
   }
 }
