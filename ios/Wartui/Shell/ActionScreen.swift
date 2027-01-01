@@ -2,8 +2,8 @@ import SwiftUI
 import WartuiCore
 
 /// A tab that scrolls and ends in buttons: the core's line as the prompt, with something small at
-/// the end of its row, or under it at the accessibility text sizes, then the core's notice while there
-/// is one, and the content.
+/// the end of its row, or under it at the accessibility text sizes, then the core's notice while
+/// there is one, and the content.
 ///
 /// The buttons stand in a bar over the tab bar where the width is compact, and under the content at
 /// the trailing edge where it is regular.
