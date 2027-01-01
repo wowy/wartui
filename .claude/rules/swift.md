@@ -25,7 +25,7 @@ crates/wartui-ffi/smoke/run.sh swift                       # the smoke program, 
 tools/ios/build-info.sh                                    # the version and commit the app says it is
 (cd ios && xcodebuild test -project Wartui.xcodeproj -scheme Wartui \
   -destination 'platform=iOS Simulator,name=NAME')         # the app, its unit tests and its UI tests
-tools/ios/previews.sh OUT_DIR                              # each fixture screen as a PNG, at three widths
+tools/ios/previews.sh OUT_DIR [FIXTURE...]                 # each fixture screen as a PNG, at three widths, or those named
 xcodebuild -downloadComponent MetalToolchain               # once per Xcode: the app's shader needs it
 
 git ls-files -co --exclude-standard '*.swift' | xargs swift format lint --strict   # the Swift's format

@@ -188,5 +188,5 @@ That runs the unit tests and the UI tests. Three UI tests run over a scratch sto
 capture by touch, a DISCONNECT that asks first while a capture runs, and an unreadable excluded list
 until a new one is started.
 
-`tools/ios/previews.sh OUT_DIR` draws each fixture as a PNG at three widths, on simulators it
-creates. [`.claude/rules/swift.md`](../.claude/rules/swift.md) holds the Swift standards.
+`tools/ios/previews.sh OUT_DIR [FIXTURE...]` draws each fixture, or those named, as a PNG at three
+widths, on simulators it creates. [`.claude/rules/swift.md`](../.claude/rules/swift.md) holds the Swift standards.
