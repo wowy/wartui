@@ -18,9 +18,9 @@ struct ActionScreen<Accessory: View, Content: View, Actions: View>: View {
 
   @Environment(\.horizontalSizeClass) private var sizeClass
   @Environment(\.dynamicTypeSize) private var typeSize
-  /// How far an iPad window's controls reach in from the scroll view's edge. They stand in the
-  /// prompt's row in a narrow window. `containerCornerOffset` moves nothing inside a scroll view, so
-  /// the prompt's own row takes this as padding.
+  /// How far an iPad window's controls reach in from the scroll view's edge, where they stand in the
+  /// prompt's row: a narrow window has no row above it for them. `containerCornerOffset` moves
+  /// nothing inside a scroll view, so the prompt takes this as padding.
   @State private var controlsWidth: CGFloat = 0
 
   init(
@@ -47,9 +47,9 @@ struct ActionScreen<Accessory: View, Content: View, Actions: View>: View {
             promptLayout {
               PromptLine(Text(verbatim: line.text), color: line.tone.color)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, max(0, controlsWidth - margin))
               accessory
             }
-            .padding(.leading, max(0, controlsWidth - margin))
           }
           if let notice { NoticeCard(notice: notice) }
           content
@@ -63,7 +63,8 @@ struct ActionScreen<Accessory: View, Content: View, Actions: View>: View {
       }
     }
     .onGeometryChange(for: CGFloat.self) {
-      $0.containerCornerInsets.topLeading.width
+      let controls = $0.containerCornerInsets.topLeading
+      return controls.height > $0.safeAreaInsets.top ? controls.width : 0
     } action: {
       controlsWidth = $0
     }
