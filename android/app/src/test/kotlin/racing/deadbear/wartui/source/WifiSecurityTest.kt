@@ -42,6 +42,14 @@ class WifiSecurityTest {
                 Arguments.of("[RSN-PSK-SHA256-CCMP][ESS]", WifiSecurity.WPA2_PSK),
                 // A list of ciphers after the key.
                 Arguments.of("[RSN-PSK-CCMP+TKIP][ESS]", WifiSecurity.WPA2_PSK),
+                // A Galaxy Z Flip 8 writes the cipher's key width.
+                Arguments.of("[WPA2-PSK-CCMP-128][RSN-PSK-CCMP-128][ESS]", WifiSecurity.WPA2_PSK),
+                Arguments.of("[RSN-SAE-CCMP-128][ESS][MFPR][MFPC]", WifiSecurity.WPA3_PSK),
+                Arguments.of("[WPA2-PSK-CCMP-128][RSN-PSK+SAE-CCMP-128][ESS][MFPC]", WifiSecurity.WPA2_WPA3_PSK),
+                Arguments.of("[WPA2-EAP/SHA1-CCMP-128][RSN-EAP/SHA1-CCMP-128][ESS][PASSPOINT]", WifiSecurity.WPA2_ENTERPRISE),
+                Arguments.of("[RSN-PSK-CCMP-128+TKIP][ESS]", WifiSecurity.WPA2_PSK),
+                Arguments.of("[RSN-PSK-SHA256-CCMP-128][ESS]", WifiSecurity.WPA2_PSK),
+                Arguments.of("[RSN-EAP-FILS-SHA256-CCMP-128][ESS]", WifiSecurity.UNDEFINED),
                 // Android writes `?` for a cipher it has no name for, GCMP-128 among them.
                 Arguments.of("[RSN-SAE-?][ESS]", WifiSecurity.WPA3_PSK),
                 Arguments.of("[RSN-OWE_TRANSITION-?][ESS]", WifiSecurity.OPEN),

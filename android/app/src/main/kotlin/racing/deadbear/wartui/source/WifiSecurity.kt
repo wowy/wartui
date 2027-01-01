@@ -28,9 +28,14 @@ fun securityOf(capabilities: String): WifiSecurity {
 /** A bracketed token's text. */
 private val TOKEN = Regex("""\[([^\]]*)]""")
 
-/** A token's trailing cipher list, which Android writes after its keys: `-CCMP+TKIP`. */
-private val CIPHERS =
-    Regex("""-(?:None|CCMP|GCMP-256|TKIP|SMS4|\?)(?:\+(?:None|CCMP|GCMP-256|TKIP|SMS4|\?))*$""")
+/** One cipher's name, with the key width that `CCMP` and `GCMP` may carry. */
+private const val CIPHER = """(?:None|(?:CCMP|GCMP)(?:-\d+)?|TKIP|SMS4|\?)"""
+
+/**
+ * A token's trailing cipher list, which Android writes after its keys: `-CCMP+TKIP`. Stock Android
+ * writes `CCMP` and a Galaxy Z Flip 8 `CCMP-128`, so a key width is part of the cipher's name.
+ */
+private val CIPHERS = Regex("""-$CIPHER(?:\+$CIPHER)*$""")
 
 /** The key managements the node's ladder has a rung for, grouped as `classify` reads them. */
 private enum class Family { PSK, EAP, SAE, OWE }
