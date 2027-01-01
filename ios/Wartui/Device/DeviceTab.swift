@@ -3,6 +3,9 @@ import WartuiCore
 
 /// The Device tab: finding a device, connecting to it, and the device, its nodes and its GPS
 /// receiver, by the core's stage.
+///
+/// A connected device's screen and a node's card are the two columns of a split view: side by side
+/// at a regular width, and the card pushed over the screen at a compact one.
 struct DeviceTab: View {
   let stage: Stage
   let link: TextLine
@@ -11,12 +14,14 @@ struct DeviceTab: View {
   let send: (DeviceIntent) -> Void
 
   @Environment(\.scenePhase) private var scenePhase
+  @Environment(\.horizontalSizeClass) private var sizeClass
   @State private var sky: SkyWatch
+  @State private var choice: NodeChoice
 
-  /// `isSkyOpen` opens the satellites at once, for a fixture.
+  /// `isSkyOpen` opens the satellites at once, and `openNode` the node in that slot, for a fixture.
   init(
     stage: Stage, link: TextLine, notice: Notice?, device: DeviceModel, isSkyOpen: Bool = false,
-    send: @escaping (DeviceIntent) -> Void
+    openNode: UInt8? = nil, send: @escaping (DeviceIntent) -> Void
   ) {
     self.stage = stage
     self.link = link
@@ -24,11 +29,55 @@ struct DeviceTab: View {
     self.device = device
     self.send = send
     _sky = State(initialValue: SkyWatch(isOpen: isSkyOpen))
+    _choice = State(initialValue: NodeChoice(slot: openNode))
   }
 
   var body: some View {
+    Group {
+      if DevicePhase(stage) == .connected { columns } else { screen }
+    }
+    .onChange(of: device.nodes.map(\.slot)) { choice.keep(among: device.nodes) }
+  }
+
+  private var columns: some View {
+    let node = choice.node(among: device.nodes)
+    return NavigationSplitView(
+      columnVisibility: .constant(.all), preferredCompactColumn: compactColumn
+    ) {
+      screen
+        .onAppear { updateSky { $0.isScreenShown = true } }
+        .onDisappear { updateSky { $0.isScreenShown = false } }
+        .onChange(of: scenePhase) { updateSky() }
+        .onChange(of: device.receiver == nil) { updateSky() }
+        // Its prompt heads it, and the system's sidebar button would hide it.
+        .toolbarVisibility(.hidden, for: .navigationBar)
+        .toolbar(removing: .sidebarToggle)
+        .navigationSplitViewColumnWidth(Layout.deviceColumnWidth)
+    } detail: {
+      if let node {
+        // At a regular width the device's screen, beside it, has the notice.
+        NodeScreen(node: node, notice: sizeClass == .regular ? nil : shownNotice, send: send)
+      } else {
+        ContentUnavailableView { EmptyTitle("tap a node") }.screenGround()
+      }
+    }
+    .navigationSplitViewStyle(.balanced)
+    .sharedGround()
+  }
+
+  /// The column a compact width shows: a node's page while one is open. Back closes the node.
+  private var compactColumn: Binding<NavigationSplitViewColumn> {
+    Binding(
+      get: { choice.node(among: device.nodes) == nil ? .sidebar : .detail },
+      set: { if $0 == .sidebar { choice.slot = nil } })
+  }
+
+  private var shownNotice: Notice? { notice.flatMap(device.shown) }
+
+  /// The tab's own screen, which is all of it until a device is connected.
+  private var screen: some View {
     let phase = DevicePhase(stage)
-    ActionScreen(link, notice: notice.flatMap(device.shown)) {
+    return ActionScreen(link, notice: shownNotice) {
       switch phase {
       case .noDevice:
         problem
@@ -46,15 +95,13 @@ struct DeviceTab: View {
         DeviceButton(action: action, device: device, send: send)
       }
     }
-    .onAppear { updateSky { $0.isTabShown = true } }
-    .onDisappear { updateSky { $0.isTabShown = false } }
-    .onChange(of: scenePhase) { updateSky() }
-    .onChange(of: device.receiver == nil) { updateSky() }
   }
 
   @ViewBuilder private var connected: some View {
     if let card = device.bridge { DeviceCard(card: card) }
-    NodeTilesCard(line: device.nodesLine, places: device.places) { _ in }
+    NodeTilesCard(line: device.nodesLine, places: device.places, chosen: choice.slot) {
+      choice.slot = $0
+    }
     if let receiver = device.receiver {
       GPSReceiverCard(
         receiver: receiver,

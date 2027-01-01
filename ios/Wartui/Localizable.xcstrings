@@ -69,6 +69,9 @@
     "FIND DEVICES IN %lld S" : {
       "comment" : "The button that finds devices, locked for this many more seconds."
     },
+    "It goes off for a second, then boots again." : {
+      "comment" : "What a power-cycle does to the node, in its confirmation."
+    },
     "Map" : {
       "comment" : "A tab: the map."
     },
@@ -77,6 +80,12 @@
     },
     "OPEN SCAN" : {
       "comment" : "The button that opens the Scan tab, where a capture is started."
+    },
+    "POWER-CYCLE %@" : {
+      "comment" : "The button that power-cycles a node, by its label: POWER-CYCLE N4."
+    },
+    "Power-cycle %@?" : {
+      "comment" : "The title of a power-cycle's confirmation, by the node's label: Power-cycle N4?"
     },
     "QWIIC GPS receiver" : {
       "comment" : "The title of the card for the GPS receiver on the device. QWIIC is the port's label on the case."
@@ -129,6 +138,12 @@
     "about %@" : {
       "comment" : "VoiceOver's reading of a unique count, which is an estimate: about 1,204."
     },
+    "address" : {
+      "comment" : "A node's row for the last two octets of its address."
+    },
+    "batches lost" : {
+      "comment" : "A node's row for its batches of sightings lost on the way to the device."
+    },
     "channel" : {
       "comment" : "VoiceOver's name for the channel chart's horizontal axis."
     },
@@ -152,6 +167,9 @@
     },
     "file" : {
       "comment" : "The summary's row for the capture file's name."
+    },
+    "firmware" : {
+      "comment" : "A node's row for its firmware's version."
     },
     "last used" : {
       "comment" : "Marks the paired device the app connected to last."
@@ -179,6 +197,24 @@
     },
     "satellites" : {
       "comment" : "Opens the list of the satellites the GPS receiver sees."
+    },
+    "scans" : {
+      "comment" : "A node's row for the channels it scans."
+    },
+    "sightings" : {
+      "comment" : "A node's row for the sightings it reported."
+    },
+    "status" : {
+      "comment" : "A node's row for how it is doing, such as alive or stale."
+    },
+    "supply" : {
+      "comment" : "A node's row for its power supply, shown when it dropped."
+    },
+    "tap a node" : {
+      "comment" : "What stands beside the device's screen on an iPad until a node is tapped."
+    },
+    "temperature" : {
+      "comment" : "A node's row for its temperature."
     },
     "time" : {
       "comment" : "The summary's row for how long the capture ran."

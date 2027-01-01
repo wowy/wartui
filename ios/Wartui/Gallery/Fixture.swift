@@ -23,6 +23,7 @@
     case deviceSimulated = "device-simulated"
     case deviceConnected = "device-connected"
     case deviceSky = "device-sky"
+    case deviceNode = "device-node"
     case scanIdle = "scan-idle"
     case scanWaiting = "scan-waiting"
     case scanRunning = "scan-running"

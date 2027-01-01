@@ -211,11 +211,98 @@
     }
   }
 
+  @MainActor
+  struct NodeChoiceTests {
+    private let nodes = SampleModel.connected.device.nodes
+    private let n4 = NodeChoice(slot: 3)
+
+    @Test func `node choice holds when its node stays`() {
+      var choice = n4
+      var changed = nodes
+      changed[3].status.text = "alive"
+      changed.remove(at: 0)
+
+      choice.keep(among: changed)
+
+      #expect(choice == n4)
+      #expect(choice.node(among: changed)?.status.text == "alive")
+    }
+
+    @Test func `node choice clears when its node goes, and stays clear when the node is back`() {
+      var choice = n4
+
+      choice.keep(among: nodes.filter { $0.label != "N4" })
+      #expect(choice == NodeChoice())
+
+      choice.keep(among: nodes)
+      #expect(choice.node(among: nodes) == nil)
+    }
+
+    @Test func `node choice clears when the device goes`() {
+      var choice = n4
+
+      choice.keep(among: SampleModel.noDevice.device.nodes)
+
+      #expect(choice == NodeChoice())
+    }
+
+    @Test func `node choice finds its node by the slot and not by the tile`() {
+      var moved = nodes
+      moved[0].slot = 3
+      moved[3].slot = 0
+
+      #expect(n4.node(among: moved)?.label == "N1")
+    }
+  }
+
+  @MainActor
+  struct NodeRowsTests {
+    private let stale = SampleModel.connected.device.nodes[3]
+
+    private func words(_ node: NodeCard) -> [String] {
+      ValueRow.rows(of: node).map { "\($0.label): \($0.value)" }
+    }
+
+    @Test func `node's rows leave out the temperature and the supply when the core gives none`() {
+      var node = stale
+      node.temperature = nil
+      node.supply = nil
+
+      #expect(
+        words(node) == [
+          "status: stale", "address: 57:84", "firmware: v0.14.2", "scans: 1-11,36-48",
+          "sightings: \(48_912.formatted())", "batches lost: 0",
+        ])
+    }
+
+    @Test func `node's rows hold the temperature and the supply when the core gives them`() {
+      var node = stale
+      node.supply = TextLine(text: "supply dropped", tone: .warning)
+
+      #expect(
+        words(node) == [
+          "status: stale", "address: 57:84", "firmware: v0.14.2", "scans: 1-11,36-48",
+          "temperature: 52 °C", "supply: supply dropped",
+          "sightings: \(48_912.formatted())", "batches lost: 0",
+        ])
+    }
+
+    @Test func `node's rows wear the tones the core gives`() {
+      var node = stale
+      node.firmware.tone = .warning
+      node.temperature = TextLine(text: "71 °C, hot", tone: .fault)
+
+      let tones = ValueRow.rows(of: node).map(\.tone)
+
+      #expect(tones == [.warning, .text, .warning, .text, .fault, .text, .text])
+    }
+  }
+
   struct SkyWatchTests {
     /// A watch on the tab in front of the operator, with a receiver that talks.
     private func watch(isOpen: Bool) -> SkyWatch {
       var watch = SkyWatch(isOpen: isOpen)
-      watch.isTabShown = true
+      watch.isScreenShown = true
       return watch
     }
 
@@ -234,10 +321,10 @@
       var watch = watch(isOpen: true)
       #expect(watch.report(hasReceiver: true, isForeground: true) == .showSky(true))
 
-      watch.isTabShown = false
+      watch.isScreenShown = false
       #expect(watch.report(hasReceiver: true, isForeground: true) == .showSky(false))
 
-      watch.isTabShown = true
+      watch.isScreenShown = true
       #expect(watch.report(hasReceiver: true, isForeground: true) == .showSky(true))
     }
 
@@ -270,7 +357,7 @@
       var watch = watch(isOpen: false)
       #expect(watch.report(hasReceiver: true, isForeground: true) == nil)
 
-      watch.isTabShown = false
+      watch.isScreenShown = false
       #expect(watch.report(hasReceiver: false, isForeground: false) == nil)
     }
   }

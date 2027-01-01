@@ -37,6 +37,7 @@ fixtures=(
   device-simulated
   device-connected
   device-sky
+  device-node
   scan-idle
   scan-waiting
   scan-running

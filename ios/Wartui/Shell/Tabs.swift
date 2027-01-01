@@ -103,7 +103,7 @@ private struct FaultsCard: View {
 }
 
 /// The line an empty state shows, in the theme's type rather than the system's.
-private struct EmptyTitle: View {
+struct EmptyTitle: View {
   let title: LocalizedStringKey
 
   init(_ title: LocalizedStringKey) {

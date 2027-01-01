@@ -3,13 +3,13 @@ import WartuiCore
 
 /// A tab that scrolls and ends in buttons: the core's line as the prompt, with something small at
 /// the end of its row, or under it at the accessibility text sizes, then the core's notice while
-/// there is one, and the content.
+/// there is one, and the content. A page whose navigation bar heads it has no line.
 ///
 /// The buttons stand in a bar over the tab bar where the width is compact, and under the content at
 /// the trailing edge where it is regular. At the accessibility text sizes a bar of them could cover
 /// most of a small phone, so they go under the content at a compact width too, and scroll with it.
 struct ActionScreen<Accessory: View, Content: View, Actions: View>: View {
-  let line: TextLine
+  let line: TextLine?
   let notice: Notice?
   let accessory: Accessory
   let content: Content
@@ -19,7 +19,7 @@ struct ActionScreen<Accessory: View, Content: View, Actions: View>: View {
   @Environment(\.dynamicTypeSize) private var typeSize
 
   init(
-    _ line: TextLine,
+    _ line: TextLine?,
     notice: Notice?,
     @ViewBuilder accessory: () -> Accessory = { EmptyView() },
     @ViewBuilder content: () -> Content,
@@ -38,10 +38,12 @@ struct ActionScreen<Accessory: View, Content: View, Actions: View>: View {
     ScrollView {
       GlassEffectContainer {
         VStack(alignment: .leading, spacing: gap) {
-          promptLayout {
-            PromptLine(Text(verbatim: line.text), color: line.tone.color)
-              .frame(maxWidth: .infinity, alignment: .leading)
-            accessory
+          if let line {
+            promptLayout {
+              PromptLine(Text(verbatim: line.text), color: line.tone.color)
+                .frame(maxWidth: .infinity, alignment: .leading)
+              accessory
+            }
           }
           if let notice { NoticeCard(notice: notice) }
           content

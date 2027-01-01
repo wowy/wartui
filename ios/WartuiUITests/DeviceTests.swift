@@ -62,6 +62,49 @@ extension AppUITests {
       #expect(app.buttons["DISCONNECT"].isEnabled)
     }
 
+    /// At a compact width the node has a page of its own, and at a regular one it stands beside the
+    /// device's screen.
+    @Test func `node's tile opens its card, and POWER-CYCLE asks before it acts`() throws {
+      fixture.launch("device-connected")
+      defer { fixture.app.terminate() }
+      let app = fixture.app
+      let tile = app.buttons["N4, stale"]
+      let disconnect = app.buttons["DISCONNECT"]
+      let powerCycle = app.buttons["POWER-CYCLE N4"]
+      let title = app.navigationBars["N4"]
+      let question = app.alerts["Power-cycle N4?"]
+
+      #expect(fixture.appears(tile))
+      let isCompact = app.windows.firstMatch.horizontalSizeClass == .compact
+      #expect(app.staticTexts["tap a node"].exists == !isCompact)
+      #expect(!tile.isSelected)
+      tile.tap()
+      #expect(fixture.appears(title))
+      #expect(fixture.appears(app.staticTexts["57:84"]))
+      #expect(app.staticTexts[48_912.formatted()].exists)
+      #expect(powerCycle.isEnabled)
+      #expect(powerCycle.frame.height >= 44)
+
+      powerCycle.tap()
+      try #require(fixture.appears(question))
+      #expect(
+        question.staticTexts["It goes off for a second, then boots again."].exists)
+      #expect(question.buttons["yes"].exists)
+      question.buttons["no"].tap()
+      #expect(fixture.leaves(question))
+      #expect(title.exists)
+
+      if isCompact {
+        title.buttons.firstMatch.tap()
+        #expect(fixture.leaves(title))
+        #expect(fixture.appears(disconnect))
+        #expect(!tile.isSelected)
+      } else {
+        #expect(tile.isSelected)
+        #expect(disconnect.isHittable)
+      }
+    }
+
     @Test func `device tab's buttons scroll with its content at the largest text size`() {
       fixture.launch("device-problem", atLargestText: true)
       defer { fixture.app.terminate() }

@@ -38,6 +38,7 @@
       case .deviceConnected: ShellFixture(tab: .device, model: SampleModel.connected)
       case .deviceSky:
         ShellFixture(tab: .device, model: SampleModel.connectedSky, isSkyOpen: true)
+      case .deviceNode: ShellFixture(tab: .device, model: SampleModel.connected, openNode: 3)
       case .scanIdle: ShellFixture(tab: .scan, model: SampleModel.idle)
       case .scanWaiting: ShellFixture(tab: .scan, model: SampleModel.waiting)
       case .scanRunning: ShellFixture(tab: .scan, model: SampleModel.running)
@@ -58,16 +59,22 @@
   private struct ShellFixture: View {
     let tab: AppTab
     let isSkyOpen: Bool
+    let openNode: UInt8?
     @State private var store: AppStore
 
-    init(tab: AppTab, model: AppModel = SampleModel.noDevice, isSkyOpen: Bool = false) {
+    init(
+      tab: AppTab, model: AppModel = SampleModel.noDevice, isSkyOpen: Bool = false,
+      openNode: UInt8? = nil
+    ) {
       self.tab = tab
       self.isSkyOpen = isSkyOpen
+      self.openNode = openNode
       _store = State(initialValue: AppStore(core: FakeAppCore(model)))
     }
 
     var body: some View {
-      Shell(store: store, opening: tab, isSkyOpen: isSkyOpen).task { await store.follow() }
+      Shell(store: store, opening: tab, isSkyOpen: isSkyOpen, openNode: openNode)
+        .task { await store.follow() }
     }
   }
 

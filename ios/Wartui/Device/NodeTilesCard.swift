@@ -6,6 +6,8 @@ import WartuiCore
 struct NodeTilesCard: View {
   let line: TextLine
   let places: [CarrierPlace<NodeCard>]
+  /// The `slot` of the node that is open.
+  var chosen: UInt8?
   /// Takes the node's `slot`.
   let open: (UInt8) -> Void
 
@@ -21,7 +23,7 @@ struct NodeTilesCard: View {
         LazyVGrid(columns: columns, spacing: Self.gap) {
           ForEach(places) { place in
             if let node = place.node {
-              NodeTile(node: node) { open(node.slot) }
+              NodeTile(node: node, isChosen: node.slot == chosen) { open(node.slot) }
             } else {
               EmptyTile()
             }
@@ -48,36 +50,60 @@ private enum Tile {
   static let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
 }
 
+/// What a tile holds: its node's label, and a mark under it.
+private struct TileLabel: View {
+  let label: String
+  let isMarked: Bool
+
+  var body: some View {
+    VStack(spacing: 2) {
+      Text(verbatim: label).themeFont(.body)
+      if isMarked {
+        Image(systemName: "exclamationmark.triangle.fill").themeFont(.label)
+      }
+    }
+  }
+}
+
+/// A tile's size. Each is as tall as one with a mark, so a row stays level at every text size.
+private struct TileFrame<Content: View>: View {
+  @ViewBuilder let content: Content
+
+  var body: some View {
+    ZStack {
+      TileLabel(label: "N", isMarked: true).hidden()
+      content
+    }
+    .frame(maxWidth: .infinity, minHeight: Tile.height)
+  }
+}
+
 private struct NodeTile: View {
   let node: NodeCard
+  let isChosen: Bool
   let open: () -> Void
 
   var body: some View {
     let color = node.status.tone.color
     Button(action: open) {
-      VStack(spacing: 2) {
-        Text(verbatim: node.label).themeFont(.body)
-        if node.isMarked {
-          Image(systemName: "exclamationmark.triangle.fill").themeFont(.label)
-        }
-      }
-      .foregroundStyle(color)
-      .frame(maxWidth: .infinity, minHeight: Tile.height)
-      .background(color.opacity(0.2), in: Tile.shape)
-      .contentShape([.interaction, .hoverEffect], Tile.shape)
+      TileFrame { TileLabel(label: node.label, isMarked: node.isMarked) }
+        .foregroundStyle(color)
+        .background(color.opacity(0.2), in: Tile.shape)
+        .overlay { if isChosen { Tile.shape.strokeBorder(.text, lineWidth: 2) } }
+        .contentShape([.interaction, .hoverEffect], Tile.shape)
     }
     // Plain, since a bordered button's own padding leaves no room for a label at this width.
     .buttonStyle(.plain)
     .hoverEffect()
     .accessibilityLabel(Text(verbatim: node.spoken))
+    .accessibilityAddTraits(isChosen ? .isSelected : [])
   }
 }
 
 private struct EmptyTile: View {
   var body: some View {
-    Tile.shape
-      .strokeBorder(.hairline)
-      .frame(minHeight: Tile.height)
+    TileFrame { Color.clear }
+      .overlay { Tile.shape.strokeBorder(.hairline) }
       .accessibilityHidden(true)
   }
 }
@@ -107,7 +133,7 @@ nonisolated extension NodeCard {
     let device = SampleModel.connected.device
     GlassEffectContainer {
       VStack(spacing: 12) {
-        NodeTilesCard(line: device.nodesLine, places: device.places) { _ in }
+        NodeTilesCard(line: device.nodesLine, places: device.places, chosen: 3) { _ in }
         NodeTilesCard(line: SampleModel.noDevice.device.nodesLine, places: []) { _ in }
       }
     }

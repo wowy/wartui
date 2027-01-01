@@ -514,12 +514,15 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   does so when disk space is very low, and never while an app is running. A share's and an upload's
   temporary files go in the system's temporary directory. The launch argument `-WartuiStore
   scratch`, in debug builds alone, gives the core directories, a defaults suite and a Keychain
-  service of that launch's own. `Shell/` holds the five tabs, Device, Scan, Map, Captures and Settings,
-  and `ActionScreen`, the frame of a tab with buttons. `Device/` holds the Device tab: `DeviceAction` names each phase's
-  buttons and the intent each sends, and the cards draw the paired devices, a connect under way, why
-  one failed, the device, its nodes and its GPS receiver. `CarrierPlace` puts each node in its slot, for
-  this tab's tiles and the Scan tab's pips. `SkyWatch` tells the core when the receiver's satellites are
-  on screen. `Scan/` holds the Scan tab: `ScanAction` names each stage's
+  service of that launch's own. `Shell/` holds the five tabs, Device, Scan, Map, Captures and
+  Settings, `ActionScreen`, the frame of a screen with buttons, and `ValueRows`, a card's labeled
+  values. `Device/` holds the Device tab: `DeviceAction` names each phase's buttons and the intent
+  each sends, and the cards draw the paired devices, a connect under way, why one failed, the
+  device, its nodes and its GPS receiver. `CarrierPlace` puts each node in its slot, for this
+  tab's tiles and the Scan tab's pips. `SkyWatch` tells the core when the receiver's satellites
+  are on screen. `DeviceTab` puts the connected device's screen and a node's (`NodeScreen`) in the
+  two columns of a split view, and `NodeChoice` holds which node is open. `Scan/` holds the Scan
+  tab: `ScanAction` names each stage's
   buttons and the intent each sends, and the cards draw the binding's `ScanModel`. `Theme/` holds
   the look: the color, type and spacing tokens, the styles that put them on SwiftUI's own elements
   (the ground, glass cards, chips, the prompt line, the counts, the buttons) and the scanline

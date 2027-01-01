@@ -5,13 +5,17 @@ import WartuiCore
 struct Shell: View {
   let store: AppStore
   let isSkyOpen: Bool
+  let openNode: UInt8?
   @State private var selected: AppTab
 
   /// Opens on `tab`, or on the one the model calls for. It is read once: a later model moves nobody
-  /// off the tab they are on. `isSkyOpen` is the Device tab's.
-  init(store: AppStore, opening tab: AppTab? = nil, isSkyOpen: Bool = false) {
+  /// off the tab they are on. `isSkyOpen` and `openNode` are the Device tab's.
+  init(
+    store: AppStore, opening tab: AppTab? = nil, isSkyOpen: Bool = false, openNode: UInt8? = nil
+  ) {
     self.store = store
     self.isSkyOpen = isSkyOpen
+    self.openNode = openNode
     _selected = State(initialValue: tab ?? .first(for: store.model))
   }
 
@@ -36,7 +40,7 @@ struct Shell: View {
     case .device:
       DeviceTab(
         stage: store.model.stage, link: link, notice: notice, device: store.model.device,
-        isSkyOpen: isSkyOpen
+        isSkyOpen: isSkyOpen, openNode: openNode
       ) {
         store.send(.device($0))
       }

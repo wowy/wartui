@@ -67,10 +67,19 @@ While a device is connected, the tab shows:
 
 - **The device**: its firmware, temperature, fan, SD card and pairings.
 - **The nodes**: how many are in each state, and a tile for each slot, in the color of its node's
-  state. A triangle marks a node that needs a look. An outline is a slot with no node.
+  state. A triangle marks a node that needs a look. An outline is a slot with no node. Tap a tile to
+  open its node.
 - **The GPS receiver**, while one on the QWIIC port talks: its fix, the time, the altitude and the
   speed. Open `satellites` for each satellite's signal, and whether the fix uses it.
 - **Faults and notes**, under the cards.
+
+A node's card shows its status, address, firmware, the channels it scans, its temperature, its
+sightings and the batches lost on the way to the device. It has a line for the supply only when that
+dropped. POWER-CYCLE turns the node off for a second, and asks first. While it cannot run it is
+gray, with the reason under it.
+
+On an iPhone, and in a narrow iPad window, the node opens as a page of its own. On a wider iPad it
+stands beside the device, and its tile is outlined.
 
 ### Scan
 
@@ -180,7 +189,7 @@ iOS empties `Library/Caches` when storage is very low.
 - Keep the link with the screen off or the app in the background, where iOS suspends the app
   ([§ "Scan"](#scan)).
 - Keep the screen on by itself during a capture.
-- Open a node from its tile, change a device's settings or forget every pairing it keeps.
+- Change a device's settings or forget every pairing it keeps.
 - Use the phone's location, so no sighting it records has a position from the phone.
 - Draw the map.
 - List, share, save, upload or delete captures.
