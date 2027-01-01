@@ -49,6 +49,9 @@ to the first team that signs a build with it.
 An iPhone shows the five tabs along the bottom. An iPad shows them along the top, and they open into
 a sidebar. The first line of each is a prompt that says what the device, or the scan, is doing.
 
+A notice shows on a card under the prompt, on every tab, for 8 seconds. It says what just happened,
+such as `disconnected; wartui-2026-12-08-14-22-33.db saved` after a DISCONNECT that ended a capture.
+
 | Tab | What it shows |
 |---|---|
 | Device | With no device, the paired devices and FIND DEVICES ([§ "Pairing a device"](#pairing-a-device)), and SIMULATE in a debug build. Once connected, the device's name, firmware, temperature, fan, SD card and pairings, and DISCONNECT, which asks first while a capture runs |
@@ -58,6 +61,9 @@ a sidebar. The first line of each is a prompt that says what the device, or the 
 | Settings | The app's version and commit. Above them, a line for each stored setting that could not be used, and START NEW LIST when the excluded SSIDs could not be read |
 
 ### Scan
+
+**Before a capture, set Auto-Lock to Never** in iOS's Settings, under Display & Brightness, and keep
+the app open. With Auto-Lock on, the screen locks and iOS suspends the app, which stops the link.
 
 | When | What it shows | Its buttons |
 |---|---|---|
@@ -92,8 +98,9 @@ The device needs firmware 3.1.8 or later. An older one never shows in the search
 The app asks for no Bluetooth permission: the picker gives it the devices you set up, and no other.
 
 After that, the app connects to the device last used by itself when it opens. To connect another one
-set up before, tap FIND DEVICES and close the picker, which hides the devices already set up. The tab
-then lists them under `paired devices`: tap one to connect.
+set up before, or the same one after DISCONNECT or CANCEL, tap FIND DEVICES and close the picker,
+which hides the devices already set up. The tab then lists them under `paired devices`: tap one to
+connect.
 
 **A device that does not show is outside its 2 minutes, or connected to something else.** It takes
 one Bluetooth connection at a time. Power-cycle it, then tap FIND DEVICES again.
@@ -155,8 +162,9 @@ iOS empties `Library/Caches` when storage is very low.
 ## What it does not do
 
 - Connect a device over a cable. iOS gives an app no USB serial device.
-- Keep the link with the screen off or the app in the background. iOS suspends the app, so keep it
-  open while it captures.
+- Keep the link with the screen off or the app in the background, where iOS suspends the app
+  ([§ "Scan"](#scan)).
+- Keep the screen on by itself during a capture.
 - Show a device's nodes, change its settings or forget every pairing it keeps.
 - Use the phone's location, so no sighting it records has a position from the phone.
 - Draw the map.
