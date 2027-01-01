@@ -80,8 +80,10 @@ extension AppUITests {
       #expect(!tile.isSelected)
       tile.tap()
       #expect(fixture.appears(title))
-      #expect(fixture.appears(app.staticTexts["57:84"]))
-      #expect(app.staticTexts[48_912.formatted()].exists)
+      // A row is one element: its label, and its value.
+      #expect(fixture.appears(fixture.element("address")))
+      #expect(fixture.element("address").value as? String == "57:84")
+      #expect(fixture.element("sightings").value as? String == 48_912.formatted())
       #expect(powerCycle.isEnabled)
       #expect(powerCycle.frame.height >= 44)
 

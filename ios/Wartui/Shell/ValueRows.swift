@@ -31,10 +31,13 @@ struct ValueRows: View {
           Text(verbatim: row.value)
             .monospacedDigit()
             .foregroundStyle(row.tone.color)
-            .accessibilityLabel(Text(verbatim: row.spoken ?? row.value))
         } label: {
           Text(verbatim: row.label).foregroundStyle(.textSecondary)
         }
+        // One stop for VoiceOver, which reads the label and then the value.
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: row.label))
+        .accessibilityValue(Text(verbatim: row.spoken ?? row.value))
       }
     }
     .labeledContentStyle(.valueRow)
