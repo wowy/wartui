@@ -96,8 +96,8 @@ The gear on the device's card opens the device's settings, in a sheet:
 
 What came of an APPLY shows under the sheet's bar for 8 seconds.
 
-The sheet closes by itself when the device goes. While only the link is down it stays open, and
-FORMAT SD CARD and FORGET ALL PAIRINGS are gray:
+The sheet closes by itself when the device goes. While only the link is down it stays open. The SD
+card leaves it until the link is back, and FORGET ALL PAIRINGS is gray:
 
 - **With nothing staged**, the settings lock too.
 - **With a change staged**, it waits. APPLY says `the device is not connected, so nothing was
@@ -238,8 +238,9 @@ with the simulated device:
 - the device's settings: an APPLY that says what it did with the sheet scrolled down
 - an unreadable excluded list, until a new one is started
 
-They pass on an iPhone and on an iPad, in portrait and in landscape. CI runs them on an iPhone alone,
-so run them on an iPad too after a change to a layout.
+They pass on an iPhone in portrait, and on an iPad in portrait and in landscape. CI runs them on an
+iPhone alone, so run them on an iPad too after a change to a layout.
 
 `tools/ios/previews.sh OUT_DIR [FIXTURE...]` draws each fixture, or those named, as a PNG at three
-widths, on simulators it creates. [`.claude/rules/swift.md`](../.claude/rules/swift.md) holds the Swift standards.
+widths, on simulators it creates. [`.claude/rules/swift.md`](../.claude/rules/swift.md) holds the
+Swift standards.

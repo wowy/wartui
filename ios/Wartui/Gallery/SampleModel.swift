@@ -66,14 +66,19 @@
     }
 
     /// A connect that failed, on a device that forgot this iPhone.
-    static let problem = noDevice.with { model in
-      model.device.connect.problem = Problem(
-        line: TextLine(text: "the device forgot this iPhone", tone: .fault),
-        detail: [
-          hint(
-            "power-cycle the device, then tap TRY AGAIN within 2 minutes to pair again")
-        ],
-        remedy: .retry, bridge: "44:C0", over: .bluetooth)
+    static let problem = problem(on: .phone)
+
+    /// The same failure, worded for `form`.
+    static func problem(on form: HostForm) -> AppModel {
+      noDevice.with { model in
+        model.device.connect.problem = Problem(
+          line: TextLine(text: "the device forgot this \(noun(of: form))", tone: .fault),
+          detail: [
+            hint(
+              "power-cycle the device, then tap TRY AGAIN within 2 minutes to pair again")
+          ],
+          remedy: .retry, bridge: "44:C0", over: .bluetooth)
+      }
     }
 
     /// After a DISCONNECT that ended a capture, while the core says its file was saved.
@@ -259,17 +264,20 @@
         canStepUp: canStepUp, note: note)
     }
 
-    /// What FORGET ALL PAIRINGS asks. The core names the host it runs on.
+    /// What the core calls the host it runs on.
+    private static func noun(of form: HostForm) -> String {
+      switch form {
+      case .phone: "iPhone"
+      case .tablet: "iPad"
+      }
+    }
+
+    /// What FORGET ALL PAIRINGS asks.
     private static func forgetConfirm(on form: HostForm) -> [TextLine] {
-      let host =
-        switch form {
-        case .phone: "iPhone"
-        case .tablet: "iPad"
-        }
-      return [
+      [
         "forget every pairing?",
-        "the device will disconnect this \(host). to reconnect, tap TRY AGAIN and pick the device "
-          + "again.",
+        "the device will disconnect this \(noun(of: form)). to reconnect, tap TRY AGAIN and pick "
+          + "the device again.",
         "you must also pair every other phone and computer again. on all but an iPhone or iPad, "
           + "first forget the device in Bluetooth settings.",
       ].map(text)

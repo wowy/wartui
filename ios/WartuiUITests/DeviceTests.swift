@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import UIKit
 import XCUIAutomation
 
 extension AppUITests {
@@ -32,8 +33,9 @@ extension AppUITests {
       app.terminate()
 
       fixture.launch("device-problem")
-      #expect(
-        fixture.appears(app.staticTexts["the device forgot this iPhone"]))
+      // As the core words it, by what the app runs on.
+      let host = UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone"
+      #expect(fixture.appears(app.staticTexts["the device forgot this \(host)"]))
       #expect(
         app.staticTexts[
           "power-cycle the device, then tap TRY AGAIN within 2 minutes to pair again"

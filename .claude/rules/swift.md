@@ -245,7 +245,7 @@ reaching Sketch, which side is the record, synthetic mock data and who writes. T
   note beside it.
 - **A screen whose layout changes there has two more iPad frames**: 1133 pt, an iPad mini's in
   landscape, and a compact iPad window, drawn 375 pt wide.
-- **The iPad frames show what iPadOS adds**: the sidebar the tabs adapt into, a split view where a
+- **The iPad frames show what iPadOS adds**: the sidebar the tabs adapt into, two columns where a
   list has a detail, and both orientations.
 - **The app icon** starts from Apple's
   [App Icon Template](https://sketch.com/s/a443d962-d989-4c5b-b1db-fb7fb3946995). The bear comes
