@@ -932,7 +932,7 @@ pub const fn row(row: Row) -> &'static str {
         Row::WardriveEsp => "wardrive esp",
         Row::RememberBridge => "remember device",
         Row::WaitForFix => "wait for gps",
-        Row::GpsRate => "update rate",
+        Row::GpsRate => "gps update rate",
         Row::SdLog => "sd debug log",
         Row::SdSpeed => "sd speed",
     }
