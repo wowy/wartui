@@ -643,21 +643,44 @@ fn engine_places_sighting_where_heard_when_satellite_time_is_hours_from_host_tim
     assert_eq!(row.fix.at_ms, Some(heard - three_hours_ms), "still by the satellites");
 }
 
-#[test]
-fn engine_places_sighting_by_new_fixes_when_host_clock_steps_back() {
+/// A steady drive north, a fix a second, in which the host's wall clock steps by `step_ms` half a
+/// second after the fix at 40 s. Each sighting was heard 6 s before the engine takes it, and its
+/// platform stamps it by the clock as it is then.
+#[track_caller]
+fn assert_placed_where_heard_across_a_step(step_ms: i64) {
     let clock = Clock::new();
     let (mut engine, feed) = placed_by_feed(&clock);
-    drive_north(&mut engine, &feed, &clock, &[20, 21, 22, 23]);
+    let at = |ms: u64| {
+        let now = clock.at_ms(ms);
+        Now { unix_ms: now.unix_ms + if ms > 40_500 { step_ms } else { 0 }, ..now }
+    };
+    for secs in 1..=50 {
+        move_to(&mut engine, &feed, secs as f64 / 10.0, at(secs * 1_000));
+        // At 43.5 s, one heard before the step, and at 50.5 s, one heard after it.
+        let (i, heard_at) = match secs {
+            43 => (1, 3.75),
+            50 => (2, 4.45),
+            _ => continue,
+        };
+        let now = at(secs * 1_000 + 500);
+        let heard = now.unix_ms - 6_000;
+        let sighting = wifi(address(i), b"six", -60, heard);
+        let batch = engine.handle(drained(WIFI, vec![sighting]), now);
 
-    // A minute's drive later by the monotonic clock, the wall clock is back at 20 s.
-    let stepped = |ms| Now { mono: clock.at(83).mono, ..clock.at_ms(ms) };
-    move_to(&mut engine, &feed, 9.0, stepped(19_500));
-    move_to(&mut engine, &feed, 9.2, stepped(21_500));
-    let heard = clock.at_ms(20_500).unix_ms;
-    let batch = engine.handle(drained(WIFI, vec![wifi(AP, b"six", -60, heard)]), stepped(21_500));
+        let rows = observations(&batch);
+        assert_lat(&rows[0].fix, heard_at);
+        assert_eq!(rows[0].rx_at_ms, heard, "by the clock as it is now");
+    }
+}
 
-    // Between the two new ones. The old fixes, kept, would have placed it at 2.05.
-    assert_lat(&observations(&batch)[0].fix, 9.1);
+#[test]
+fn engine_places_sighting_where_heard_when_host_clock_steps_back() {
+    assert_placed_where_heard_across_a_step(-20_000);
+}
+
+#[test]
+fn engine_places_sighting_where_heard_when_host_clock_steps_forward() {
+    assert_placed_where_heard_across_a_step(20_000);
 }
 
 #[test]

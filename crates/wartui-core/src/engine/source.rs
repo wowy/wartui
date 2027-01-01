@@ -218,7 +218,7 @@ impl FleetEngine {
             return;
         }
         let heard_at_ms = sighting.heard_at_ms().min(now.unix_ms);
-        let fix = self.history.place(heard_at_ms, current, self.config.position.max_age());
+        let fix = self.history.place(heard_at_ms, current, now, self.config.position.max_age());
         let (key, rssi, gain_db, names) = match &sighting {
             Sighting::Wifi { bssid, ssid, rssi, rcoi, .. } => {
                 let mut names = Vec::new();

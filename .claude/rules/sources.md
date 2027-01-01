@@ -39,9 +39,10 @@ changing the rule.
   → `docs/sources.md` § "The feed"
 - **A host source's sighting is placed where the host was when it was heard, and `rx_at` is that
   time**, so a row's time and position are of one moment. The position is between the fixes on each
-  side, by the host's clock, never a receiver's satellite time, and never further than the chain's
-  age limit from a fix. One with no fix near is recorded unplaced. So rows are not in `rx_at` order
-  by `id`, and a reader that walks them by `id` allows for a host source's row up to 30 s late.
+  side, kept by the monotonic clock, never by the wall clock, which steps mid-capture, or a
+  receiver's satellite time. It is never further than the chain's age limit from a fix. One with no
+  fix near is recorded unplaced. So rows are not in `rx_at` order by `id`, and a reader that walks
+  them by `id` allows for a host source's row up to 30 s late.
   → `crates/wartui-core/src/engine/history.rs` `//!`; `docs/sources.md` § "Through the engine"
 - **A sighting reaches the store only through the engine**, as `Event::Source`. That is what
   orders it against a stop, drops an excluded SSID before it is recorded, places it and

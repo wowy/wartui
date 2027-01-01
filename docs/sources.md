@@ -82,9 +82,11 @@ sightings. A sighting never goes from a feed to the store directly.
   or is recorded, as it does a node's. A cell's operator name is not an SSID, and is never matched.
 - **The engine places it where the host was when it was heard**, for a cell as for a network. A
   node's sighting reaches the engine as it is heard, and is placed where the host is then.
-  - The engine keeps the live fixes of the last 35 s, about one a second, each by its time on the
-    host's clock: when a receiver's fix arrived, since its own stamp is satellite time, and when a
-    platform's was taken (`crates/wartui-core/src/engine/history.rs`).
+  - The engine keeps the live fixes of the last 35 s, about one a second, each by when a receiver's
+    arrived, since its own stamp is satellite time, or when a platform's was taken
+    (`crates/wartui-core/src/engine/history.rs`).
+  - They are kept by the monotonic clock, and a sighting is placed by its age. A wall clock corrected
+    during a capture moves neither.
   - With a fix on each side of the heard time, both from one kind of source, the position is on the
     straight line between them, and its accuracy is the worse of the two.
   - With a fix on one side alone, or two kinds of source, it is the nearer fix, unmoved.

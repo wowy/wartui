@@ -6,8 +6,8 @@
 //! export decides whether it can be uploaded.
 //!
 //! A host source's sighting reaches the engine seconds after it was heard, so the engine places it
-//! from the fixes this chain gave around then (`engine/history.rs`), by their times on the host's
-//! clock ([`PositionChain::resolve_timed`]).
+//! from the fixes this chain gave around then (`engine/history.rs`), each by how old it was when the
+//! chain gave it ([`PositionChain::resolve_timed`]).
 //!
 //! A tier is one of three providers ([`Provider`]):
 //!

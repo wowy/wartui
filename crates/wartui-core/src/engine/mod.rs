@@ -507,7 +507,7 @@ impl FleetEngine {
     fn on_tick(&mut self, now: Now, batch: &mut ActionBatch) {
         let current = self.config.position.resolve_timed(now.unix_ms);
         self.track.note(&current.0, now.mono);
-        self.history.note(current, now.unix_ms, self.config.position.max_age());
+        self.history.note(current, now, self.config.position.max_age());
         self.note_departures(now);
         self.start_without_fleet(batch);
         self.check_fix_wait(now, batch);
