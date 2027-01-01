@@ -49,7 +49,7 @@ struct ChannelsCard: View {
   }
 
   @ViewBuilder private var titles: some View {
-    Text("channels").themeFont(.body).foregroundStyle(.text)
+    Text("channels").themeFont(.body).foregroundStyle(.text).accessibilityAddTraits(.isHeader)
     Text("wifi sightings").themeFont(.body).foregroundStyle(.textTertiary)
   }
 
