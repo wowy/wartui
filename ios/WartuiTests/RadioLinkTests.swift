@@ -359,7 +359,9 @@ struct RadioLinkTests {
     #expect(!radio.reports.contains { if case .dropped = $0 { true } else { false } })
   }
 
-  /// iOS may not say that a connect it had not made has ended, so the peripheral's own state counts.
+  /// The peripheral can read `disconnected` while the event for the link's end is still queued, and a
+  /// connect goes then. Until that event a canceled connect stays `disconnecting`, so this covers no
+  /// event that never comes.
   @Test func `radio driver connects at once when the last link reads disconnected`() async throws {
     _ = try await bench.connecting()
     driver.abandon(peer: peer)
