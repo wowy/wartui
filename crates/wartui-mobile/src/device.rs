@@ -287,8 +287,8 @@ pub struct BridgeCard {
     pub fan: Option<TextLine>,
     /// The SD card: `SD 29.7 GB, 29.6 GB free`.
     pub sd: Option<TextLine>,
-    /// The bonds the device holds, of the most it keeps: `2 of 4 pairings used`. A new one past the most
-    /// evicts the oldest. `pairings unknown` before the first status or with the link down.
+    /// The bonds the device holds, of the most it keeps: `2 of 4 pairings used`. A new one past the
+    /// most evicts the oldest. `pairings unknown` before the first status or with the link down.
     pub bonds: TextLine,
     /// Whether a phone that holds no bond may pair, counted down each second.
     pub pairing: PairingShown,
