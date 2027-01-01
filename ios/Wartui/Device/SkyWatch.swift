@@ -10,8 +10,6 @@ nonisolated struct SkyWatch: Equatable, Sendable {
   /// The connected device's screen has appeared, and no node's page is over it. iOS says it
   /// appeared when it makes it behind another tab too, so this is not enough by itself.
   var isScreenShown = false
-  /// The Device tab is the one selected.
-  var isTabInFront = true
   /// What the core was last told. It starts at false.
   private var isShown = false
 
@@ -19,8 +17,11 @@ nonisolated struct SkyWatch: Equatable, Sendable {
     self.isOpen = isOpen
   }
 
-  /// What to tell the core now, or nil when it has been told already.
-  mutating func report(hasReceiver: Bool, isForeground: Bool) -> DeviceIntent? {
+  /// What to tell the core now, or nil when it has been told already. `isTabInFront` is whether the
+  /// Device tab is the one selected.
+  mutating func report(
+    isTabInFront: Bool, hasReceiver: Bool, isForeground: Bool
+  ) -> DeviceIntent? {
     let shows = isOpen && isScreenShown && isTabInFront && hasReceiver && isForeground
     guard shows != isShown else { return nil }
     isShown = shows

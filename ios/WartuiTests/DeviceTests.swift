@@ -308,33 +308,37 @@
 
     @Test func `sky is asked for when the satellites open and let go when they close`() {
       var watch = watch(isOpen: false)
-      #expect(watch.report(hasReceiver: true, isForeground: true) == nil)
+      #expect(watch.report(isTabInFront: true, hasReceiver: true, isForeground: true) == nil)
 
       watch.isOpen = true
-      #expect(watch.report(hasReceiver: true, isForeground: true) == .showSky(true))
+      #expect(
+        watch.report(isTabInFront: true, hasReceiver: true, isForeground: true) == .showSky(true))
 
       watch.isOpen = false
-      #expect(watch.report(hasReceiver: true, isForeground: true) == .showSky(false))
+      #expect(
+        watch.report(isTabInFront: true, hasReceiver: true, isForeground: true) == .showSky(false))
     }
 
     @Test func `sky is let go when the tab is left and asked for again on the way back`() {
       var watch = watch(isOpen: true)
-      #expect(watch.report(hasReceiver: true, isForeground: true) == .showSky(true))
+      #expect(
+        watch.report(isTabInFront: true, hasReceiver: true, isForeground: true) == .showSky(true))
 
       watch.isScreenShown = false
-      #expect(watch.report(hasReceiver: true, isForeground: true) == .showSky(false))
+      #expect(
+        watch.report(isTabInFront: true, hasReceiver: true, isForeground: true) == .showSky(false))
 
       watch.isScreenShown = true
-      #expect(watch.report(hasReceiver: true, isForeground: true) == .showSky(true))
+      #expect(
+        watch.report(isTabInFront: true, hasReceiver: true, isForeground: true) == .showSky(true))
     }
 
     /// iOS makes the connected screen while its tab is away, and says that it appeared.
     @Test func `sky waits for the tab when the device connects behind another`() {
       var watch = watch(isOpen: true)
 
-      let told = [false, true, false].map { isTabInFront in
-        watch.isTabInFront = isTabInFront
-        return watch.report(hasReceiver: true, isForeground: true)
+      let told = [false, true, false].map {
+        watch.report(isTabInFront: $0, hasReceiver: true, isForeground: true)
       }
 
       #expect(told == [nil, .showSky(true), .showSky(false)])
@@ -343,7 +347,9 @@
     @Test func `sky is let go when the receiver goes and asked for again when it is back`() {
       var watch = watch(isOpen: true)
 
-      let told = [true, false, true].map { watch.report(hasReceiver: $0, isForeground: true) }
+      let told = [true, false, true].map {
+        watch.report(isTabInFront: true, hasReceiver: $0, isForeground: true)
+      }
 
       #expect(told == [.showSky(true), .showSky(false), .showSky(true)])
     }
@@ -351,7 +357,9 @@
     @Test func `sky is let go when the app leaves the foreground and asked for again after`() {
       var watch = watch(isOpen: true)
 
-      let told = [true, false, true].map { watch.report(hasReceiver: true, isForeground: $0) }
+      let told = [true, false, true].map {
+        watch.report(isTabInFront: true, hasReceiver: true, isForeground: $0)
+      }
 
       #expect(told == [.showSky(true), .showSky(false), .showSky(true)])
     }
@@ -360,17 +368,19 @@
       var watch = watch(isOpen: true)
       let states = [(true, true), (true, true), (false, true), (false, false), (true, false)]
 
-      let told = states.map { watch.report(hasReceiver: $0.0, isForeground: $0.1) }
+      let told = states.map {
+        watch.report(isTabInFront: true, hasReceiver: $0.0, isForeground: $0.1)
+      }
 
       #expect(told == [.showSky(true), nil, .showSky(false), nil, nil])
     }
 
     @Test func `closed satellites ask for nothing when the tab comes and goes`() {
       var watch = watch(isOpen: false)
-      #expect(watch.report(hasReceiver: true, isForeground: true) == nil)
+      #expect(watch.report(isTabInFront: true, hasReceiver: true, isForeground: true) == nil)
 
       watch.isScreenShown = false
-      #expect(watch.report(hasReceiver: false, isForeground: false) == nil)
+      #expect(watch.report(isTabInFront: true, hasReceiver: false, isForeground: false) == nil)
     }
   }
 #endif

@@ -158,10 +158,10 @@ struct DeviceTab: View {
   /// Makes `change` and tells the core where that brings the satellites on screen or takes them off.
   private func updateSky(_ change: (inout SkyWatch) -> Void = { _ in }) {
     var next = sky
-    next.isTabInFront = isInFront
     change(&next)
     let intent = next.report(
-      hasReceiver: device.receiver != nil, isForeground: scenePhase != .background)
+      isTabInFront: isInFront, hasReceiver: device.receiver != nil,
+      isForeground: scenePhase != .background)
     sky = next
     if let intent { send(intent) }
   }
