@@ -274,8 +274,8 @@ pub enum Remedy {
 pub struct BridgeCard {
     /// `device 96:C4`: the last two octets only.
     pub name: TextLine,
-    /// `bluetooth, MTU 182`, or `MTU 182` on iOS, or `reconnecting` with the link down. `link down` once nothing tries
-    /// for it, while a capture stops. The header's line says why.
+    /// `bluetooth, MTU 182`, or `MTU 182` on iOS, or `reconnecting` with the link down. `link down` once only
+    /// the operator can bring it back.
     pub link: TextLine,
     /// `firmware 0.7.0`.
     pub firmware: TextLine,
@@ -720,17 +720,21 @@ pub(crate) fn retry_in_s(held_for: Option<Duration>) -> Option<u32> {
 /// lost to USB included, except after the two causes it ends on: only the operator's Connect may
 /// raise a pairing request (`wartui_bridge::ble`'s `//!`). A card shows those only while a capture
 /// stops.
-fn down_line(view: &View) -> TextLine {
-    let ended = view.faults.iter().any(|fault| {
-        matches!(
-            fault,
-            Fault::LinkDown(LinkFault {
-                kind: LinkFaultKind::NoBond | LinkFaultKind::PairingNotAccepted,
-                ..
-            })
-        )
+///
+/// On iOS no retry mends a lost pairing either, since only the picker pairs there, so the card does
+/// not promise one.
+fn down_line(view: &View, host: Host) -> TextLine {
+    let needs_operator = view.faults.iter().any(|fault| match fault {
+        Fault::LinkDown(LinkFault { kind, .. }) => match kind {
+            LinkFaultKind::NoBond | LinkFaultKind::PairingNotAccepted => true,
+            LinkFaultKind::StaleBond | LinkFaultKind::NotBonded => {
+                host.platform == HostPlatform::Ios
+            }
+            _ => false,
+        },
+        _ => false,
     });
-    if ended {
+    if needs_operator {
         TextLine::new(wording::LINK_DOWN, Tone::Fault)
     } else {
         TextLine::new(wording::RECONNECTING, Tone::Warning)
@@ -752,7 +756,7 @@ fn card(
     let link = if view.link.up {
         TextLine::new(wording::device_link(over, view.link.host, host), Tone::Ok)
     } else {
-        down_line(view)
+        down_line(view, host)
     };
     let pairing = pairing.unwrap_or(PairingShown::Closed);
     let pairing_lock = if updating {
@@ -1395,6 +1399,19 @@ mod tests {
         let shown = shown(Stage::Idle, &view, None);
         assert_eq!(texts(&shown.faults), [wording::fault(&view.faults[0], Host::ANDROID_PHONE)]);
         assert_eq!(shown.bridge, None, "a device this app cannot read has no card");
+    }
+
+    #[test]
+    fn device_card_does_not_say_reconnecting_on_ios_when_the_pairing_is_lost() {
+        for cause in [DisconnectCause::StaleBond, DisconnectCause::NotBonded] {
+            let link = |host| down_line(&dropped(cause), host);
+            let down = TextLine::new(wording::LINK_DOWN, Tone::Fault);
+            assert_eq!(link(Host::IPHONE), down, "{cause:?}");
+            let trying = TextLine::new(wording::RECONNECTING, Tone::Warning);
+            assert_eq!(link(Host::ANDROID_PHONE), trying, "{cause:?}");
+        }
+        let away = down_line(&dropped(DisconnectCause::MaybeNotBonded), Host::IPHONE);
+        assert_eq!(away.text, wording::RECONNECTING);
     }
 
     #[test]

@@ -147,7 +147,7 @@
       model.link = LinkModel(
         kind: .bluetooth, up: false,
         line: TextLine(
-          text: "link down: the device no longer has a pairing with this phone", tone: .fault))
+          text: "link down: pairing lost; disconnect, then connect to pair again", tone: .fault))
       for index in model.scan.nodes.indices { model.scan.nodes[index].tone = .warning }
       model.scan.nodesOk = 0
       model.scan.nodesLine = warning(
