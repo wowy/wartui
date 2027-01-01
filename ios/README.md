@@ -81,7 +81,7 @@ gray, with the reason under it.
 On an iPhone, and in a narrow iPad window, the node opens as a page of its own. On a wider iPad it
 stands beside the device, and its tile is outlined.
 
-The gear on the device's card opens the device's settings:
+The gear on the device's card opens the device's settings, in a sheet:
 
 - **The settings**: channels, scan plan, sparse nodes, fan, WardriveESP, the SD debug log, the SD
   speed, and the GPS update rate while the device has a receiver. A change waits for APPLY, and
@@ -89,10 +89,18 @@ The gear on the device's card opens the device's settings:
   now says why in its value's place.
 - **The SD card**: its state, and FORMAT SD CARD, which asks first and erases it.
 - **The pairings**: how many the device holds, and FORGET ALL PAIRINGS, which asks first. The device
-  then forgets every phone and computer, this one included.
+  then forgets every phone and computer, this one included, and disconnects this one. Tap TRY AGAIN
+  and pick the device to pair again. The button is gray while a capture runs, with the reason under
+  it.
 
-The sheet closes by itself when the device goes. While only the link is down it stays open, with
-what cannot run locked.
+What came of an APPLY shows under the sheet's bar for 8 seconds.
+
+The sheet closes by itself when the device goes. While only the link is down it stays open, and
+FORMAT SD CARD and FORGET ALL PAIRINGS are gray:
+
+- **With nothing staged**, the settings lock too.
+- **With a change staged**, it waits. APPLY says `the device is not connected, so nothing was
+  applied` and keeps the change for when the link is back. DISCARD drops it.
 
 ### Scan
 
@@ -145,7 +153,7 @@ When a connection fails, the `not connected` card says why, and has TRY AGAIN wh
 
 | The card says | What to do |
 |---|---|
-| `the device forgot this iPhone` | Power-cycle the device and tap TRY AGAIN within 2 minutes. iOS asks to remove the device first, then the picker finds it again. |
+| `the device forgot this iPhone`, or `iPad` | Power-cycle the device and tap TRY AGAIN within 2 minutes. After FORGET ALL PAIRINGS, TRY AGAIN alone is enough. iOS asks to remove the device first, then the picker finds it again. |
 | `Bluetooth is off` | Turn Bluetooth on in iOS's Settings. The app then connects by itself. |
 | `the search for devices failed` | Try again. If it fails again, restart the phone: iOS's picker can stop opening until then. |
 | `the device is not answering` | Power the device and come closer, or disconnect the phone or computer using it. The app keeps trying by itself. |
@@ -177,7 +185,7 @@ A debug build takes two, in the scheme's arguments in Xcode, or after the bundle
 
 | Argument | What it opens |
 |---|---|
-| `-WartuiFixture NAME` | One screen over sample data, with no app core and no stored settings. `Wartui/Gallery/Fixture.swift` lists the names |
+| `-WartuiFixture NAME` | One screen over sample data, with no app core and no stored settings, such as `device-connected`, `device-sky`, `device-node` or `device-settings`. `Wartui/Gallery/Fixture.swift` lists the names |
 | `-WartuiStore scratch` | The app itself, over new settings, captures and API keys of that launch's own, apart from the ones it keeps. It has no radio: FIND DEVICES says `Bluetooth is not available to the app` |
 
 ```sh
@@ -217,9 +225,19 @@ xcodebuild test -project Wartui.xcodeproj -scheme Wartui \
   -destination 'platform=iOS Simulator,name=NAME'
 ```
 
-That runs the unit tests and the UI tests. Five UI tests run over a scratch store: a whole simulated
-capture by touch, a DISCONNECT that asks first while a capture runs, two of the simulated device's
-settings, and an unreadable excluded list until a new one is started.
+That runs the unit tests and the UI tests. These UI tests run over a scratch store, all but the last
+with the simulated device:
+
+- a whole capture by touch
+- a DISCONNECT that asks first while a capture runs
+- a DISCONNECT after which the tab bar leaves the first line clear
+- a POWER-CYCLE of the open node
+- the device's settings: a change dropped by DISCARD, and both questions answered no
+- the device's settings: an APPLY that says what it did with the sheet scrolled down
+- an unreadable excluded list, until a new one is started
+
+They pass on an iPhone and on an iPad, in portrait and in landscape. CI runs them on an iPhone alone,
+so run them on an iPad too after a change to a layout.
 
 `tools/ios/previews.sh OUT_DIR [FIXTURE...]` draws each fixture, or those named, as a PNG at three
 widths, on simulators it creates. [`.claude/rules/swift.md`](../.claude/rules/swift.md) holds the Swift standards.

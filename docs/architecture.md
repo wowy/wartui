@@ -534,7 +534,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   `ChannelBand` splits the binding's bars into runs, and `ChannelsCard` draws them as glowing bars
   or as 3D boxes, by a switch the card carries. `Gallery/`, in debug builds alone, holds a screen
   for each `Fixture`, opened by the launch argument `-WartuiFixture NAME`: the theme's gallery, and
-  over a fake core the tabs, each stage of a capture and an excluded list that could not be read.
+  over a fake core the tabs, the connected device with a node, its satellites or its settings open,
+  each stage of a capture and an excluded list that could not be read.
   `tools/ios/previews.sh` draws each as a PNG on three simulators. `Config/Wartui.xcconfig` holds
   the project's build settings, for every target and both configurations: iOS 27, Swift 6, and
   every warning an error. It includes `Signing.xcconfig`, which names no team and reads a

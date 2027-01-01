@@ -133,7 +133,8 @@ the project.
   `TabView` with `Tab` and `.sidebarAdaptable`, `List`, `Form`, `LabeledContent`, `Gauge`,
   `ContentUnavailableView`, sheets, alerts and confirmation dialogs, toolbars, `ShareLink`,
   MapKit's `Map` and Swift Charts. A custom component needs the plan to name it, with the native
-  options it ruled out.
+  options it ruled out. A `NavigationSplitView` does not go inside a tab beside a screen that is not
+  one, for the reason in `DeviceTab`'s doc comment (`ios/Wartui/Device/DeviceTab.swift`).
 - Follow Apple's Human Interface Guidelines:
   [Designing for iOS](https://developer.apple.com/design/human-interface-guidelines/designing-for-ios)
   and
@@ -154,10 +155,11 @@ the project.
   two tabs' screens. A tab with a screen of its own gets a folder.
 - **A fixture is a screen a debug build opens at launch**, by `-WartuiFixture NAME`
   (`ios/Wartui/Gallery/Fixture.swift`): the theme's gallery (`gallery-*`), each tab with no device
-  (`shell-*`), the Device tab's other states (`device-*`), each stage of a capture (`scan-*`), and
-  the excluded list that could not be read (`scan-list-unreadable`, `settings-*`). It draws canned models from a `FakeAppCore` and opens no store. With no
-  argument the app itself opens. A UI test names a fixture, or a scratch store, so it never reads
-  the simulator's stored settings.
+  (`shell-*`), the Device tab's other states, its open node, satellites and settings sheet among
+  them (`device-*`), each stage of a capture (`scan-*`), and the excluded list that could not be
+  read (`scan-list-unreadable`, `settings-*`). It draws canned models from a `FakeAppCore` and opens
+  no store. With no argument the app itself opens. A UI test names a fixture, or a scratch store, so
+  it never reads the simulator's stored settings.
 - **`-WartuiStore scratch` opens the app itself over files of that launch's own**, in the temporary
   directory, with a defaults suite and a Keychain service to match (`BindingLaunch.scratch`,
   `ios/Wartui/Core/AppLaunch.swift`). It is for a UI test over the real core, and only a debug
@@ -269,7 +271,8 @@ reaching Sketch, which side is the record, synthetic mock data and who writes. T
   ends with "Failed to terminate". CI runs with screenshots (`.claude/rules/ci.md`).
 - A UI test asks `FixtureApp` whether an element appears, leaves or unlocks (`appears`, `leaves`,
   `unlocks`). It never calls `waitForExistence` or its siblings itself: each pauses about a second
-  before its first look.
+  before its first look. It opens a tab through `FixtureApp` too (`open(tab:)`), since iPadOS's
+  floating bar and its sidebar are no `TabBar` element.
 - Write a fake by hand, behind a protocol this project owns, at a boundary. Add no mocking
   library: Swift cannot make a conforming type at run time, so each one generates code and brings
   a dependency.
