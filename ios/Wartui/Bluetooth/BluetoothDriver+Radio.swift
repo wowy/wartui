@@ -296,20 +296,22 @@ extension BluetoothDriver: RadioDriver {
   ///
   /// iOS names no bond the peer lost. It shows as a link that drops with `CBError.unknown` before
   /// discovery answers. Once may be anything, so only the second in a row is taken for one. Range is
-  /// `connectionTimeout` and the device's own end `peripheralDisconnected`, and neither counts
-  /// (`docs/ios-bluetooth-findings.md` § "Failures").
+  /// `connectionTimeout` and the device's own end `peripheralDisconnected`. Neither counts, and
+  /// either starts the count again (`docs/ios-bluetooth-findings.md` § "Failures").
   private func drop(of link: Link, _ error: (any Error)?) -> RadioError {
     var kind = RadioErrorKind(end: error)
     if !link.hasDiscovered, (error as? CBError)?.code == .unknown {
       let inARow = radio.bondDrops[link.id.peer, default: 0] + 1
       radio.bondDrops[link.id.peer] = inARow
       if inARow > 1 { kind = .peerForgotBond }
+    } else {
+      forgetBondDrops(of: link.id.peer)
     }
     return .failure(kind, step: "holding the link", error)
   }
 
-  /// Starts the count of drops that look like a lost bond again: the peer answered on its bond, or
-  /// has a new one.
+  /// Starts the count of drops that look like a lost bond again: the peer answered on its bond, has
+  /// a new one, or its link dropped for another reason.
   func forgetBondDrops(of peer: UUID) { radio.bondDrops[peer] = nil }
 
   /// Takes a link out, answers what waits on it, and reports the drop of one that was up.

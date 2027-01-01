@@ -511,11 +511,14 @@ struct RadioLinkTests {
   }
 
   @Test(arguments: [CBError.Code.connectionTimeout, .peripheralDisconnected])
-  func `radio driver counts only error 0 when links drop early`(code: CBError.Code) async throws {
+  func `radio driver counts only error 0 in a row when links drop early`(
+    code: CBError.Code
+  ) async throws {
     #expect(try await dropEarly(code) == .disconnected)
     #expect(try await dropEarly(code) == .disconnected)
     #expect(try await dropEarly(.unknown) == .disconnected)
     #expect(try await dropEarly(code) == .disconnected)
+    #expect(try await dropEarly(.unknown) == .disconnected)
     #expect(try await dropEarly(.unknown) == .peerForgotBond)
   }
 
