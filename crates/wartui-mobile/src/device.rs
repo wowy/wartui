@@ -274,7 +274,7 @@ pub enum Remedy {
 pub struct BridgeCard {
     /// `device 96:C4`: the last two octets only.
     pub name: TextLine,
-    /// `bluetooth, MTU 182`, or `reconnecting` with the link down. `link down` once nothing tries
+    /// `bluetooth, MTU 182`, or `MTU 182` on iOS, or `reconnecting` with the link down. `link down` once nothing tries
     /// for it, while a capture stops. The header's line says why.
     pub link: TextLine,
     /// `firmware 0.7.0`.
@@ -750,7 +750,7 @@ fn card(
     let updating = stage == Stage::Updating;
     let status = view.bridge_status;
     let link = if view.link.up {
-        TextLine::new(wording::device_link(over, view.link.host), Tone::Ok)
+        TextLine::new(wording::device_link(over, view.link.host, host), Tone::Ok)
     } else {
         down_line(view)
     };
@@ -1285,6 +1285,46 @@ mod tests {
 
     fn header(view: &View) -> TextLine {
         wording::link_line(Some(LinkOver::Bluetooth), Some(view), None, Host::ANDROID_PHONE)
+    }
+
+    #[test]
+    fn link_line_keeps_saying_the_connection_dropped_when_reconnects_fail() {
+        let why = |host, reason: &str| {
+            let mut view = dropped(DisconnectCause::Other);
+            let link = LinkFault { kind: LinkFaultKind::Other, detail: reason.to_owned() };
+            view.faults = vec![Fault::LinkDown(link)];
+            wording::link_line(Some(LinkOver::Bluetooth), Some(&view), None, host).text
+        };
+        for host in [Host::ANDROID_PHONE, Host::IPHONE, Host::IPAD] {
+            let first = why(host, "the Bluetooth connection dropped");
+            assert_eq!(first, "link down: the Bluetooth connection dropped");
+            let away =
+                "could not connect to 44:C0 in 10s; check the device is powered and in range";
+            assert_eq!(why(host, away), first, "{host:?}");
+        }
+        // A cause the operator has to act on still shows.
+        let off = wording::link_line(
+            Some(LinkOver::Bluetooth),
+            Some(&dropped(DisconnectCause::RadioOff)),
+            None,
+            Host::IPHONE,
+        );
+        assert_eq!(off.text, "link down: Bluetooth is off");
+    }
+
+    #[test]
+    fn device_card_names_bluetooth_when_up_on_android_alone() {
+        let on = |host, mtu| {
+            wording::device_link(
+                LinkOver::Bluetooth,
+                wartui_app::view::HostShown::Bluetooth { mtu },
+                host,
+            )
+        };
+        assert_eq!(on(Host::ANDROID_PHONE, Some(247)), "bluetooth, MTU 247");
+        assert_eq!(on(Host::ANDROID_PHONE, None), "bluetooth");
+        assert_eq!(on(Host::IPHONE, Some(247)), "MTU 247");
+        assert_eq!(on(Host::IPHONE, None), "connected");
     }
 
     #[test]
