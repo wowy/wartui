@@ -175,6 +175,34 @@ struct ScanActionTests {
   }
 }
 
+@MainActor
+struct ScanPromptTests {
+  private let headline = TextLine(text: "scan wifi", tone: .ok)
+  private let down = TextLine(text: "link down: the Bluetooth connection dropped", tone: .fault)
+
+  @Test(arguments: [Stage.idle, .waitingForFix, .scanning])
+  func `scan tab says the link is down while the device is away`(stage: Stage) {
+    let link = LinkModel(kind: .bluetooth, up: false, line: down)
+
+    #expect(link.prompt(over: headline, at: stage) == down)
+  }
+
+  @Test(arguments: [Stage.noBridge, .connecting, .updating, .stopping, .summary])
+  func `scan tab keeps its own line when no scan needs the device`(stage: Stage) {
+    let link = LinkModel(kind: .bluetooth, up: false, line: down)
+
+    #expect(link.prompt(over: headline, at: stage) == headline)
+  }
+
+  @Test func `scan tab keeps its own line when the link is up or there is no device`() {
+    let up = LinkModel(kind: .bluetooth, up: true, line: TextLine(text: "44:C0 up", tone: .ok))
+    let none = LinkModel(kind: nil, up: false, line: TextLine(text: "no device", tone: .hint))
+
+    #expect(up.prompt(over: headline, at: .scanning) == headline)
+    #expect(none.prompt(over: headline, at: .scanning) == headline)
+  }
+}
+
 // A Release build has no fake core.
 #if DEBUG
   @MainActor
@@ -192,12 +220,6 @@ struct ScanActionTests {
       AppStore(core: core).send(.scan(action.intent(utcOffsetS: -21_600)))
 
       #expect(core.sent == [.scan(intent)])
-    }
-
-    @Test func `simulated device fills the largest carrier`() {
-      AppStore(core: core).send(.device(.simulatedCarrier))
-
-      #expect(core.sent == [.device(.simulate(nodes: 14))])
     }
   }
 #endif

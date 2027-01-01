@@ -2,12 +2,14 @@ import SwiftUI
 import WartuiCore
 
 /// A tab that scrolls and ends in buttons: the core's line as the prompt, with something small at
-/// the end of its row, or under it at the accessibility text sizes, then the content.
+/// the end of its row, or under it at the accessibility text sizes, then the core's notice while
+/// there is one, and the content.
 ///
 /// The buttons stand in a bar over the tab bar where the width is compact, and under the content at
 /// the trailing edge where it is regular.
 struct ActionScreen<Accessory: View, Content: View, Actions: View>: View {
   let line: TextLine
+  let notice: Notice?
   let accessory: Accessory
   let content: Content
   let actions: Actions
@@ -19,11 +21,13 @@ struct ActionScreen<Accessory: View, Content: View, Actions: View>: View {
 
   init(
     _ line: TextLine,
+    notice: Notice?,
     @ViewBuilder accessory: () -> Accessory = { EmptyView() },
     @ViewBuilder content: () -> Content,
     @ViewBuilder actions: () -> Actions
   ) {
     self.line = line
+    self.notice = notice
     self.accessory = accessory()
     self.content = content()
     self.actions = actions()
@@ -40,6 +44,7 @@ struct ActionScreen<Accessory: View, Content: View, Actions: View>: View {
               .frame(maxWidth: .infinity, alignment: .leading)
             accessory
           }
+          if let notice { NoticeCard(notice: notice) }
           content
           if sizeClass == .regular { trailingActions }
         }

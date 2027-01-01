@@ -684,8 +684,9 @@ pub struct ConnectModel {
     /// A survey or a pick has finished since the app started.
     pub searched: bool,
     /// The devices the last survey found, by key: heard, or listed by the phone. Beside a location
-    /// `problem` they are only listed, and may not be near. After a pick, the devices the phone has
-    /// paired, which may not be near either.
+    /// `problem` they are only listed, and may not be near. Where the platform has a device picker,
+    /// the devices the phone has paired, which may not be near either: filled with no search, at a
+    /// start that connects nothing, as a pick closes, and each time a connect or a link ends.
     pub nearby: Vec<NearbyBridge>,
     /// The connect's steps, newest last: `connecting to 96:C4`.
     pub progress: Vec<TextLine>,
@@ -759,8 +760,8 @@ pub enum Remedy {
 pub struct BridgeCard {
     /// `device 96:C4`: the last two octets only.
     pub name: TextLine,
-    /// `bluetooth, MTU 182`, or `reconnecting` with the link down. `link down` once nothing tries
-    /// for it, while a capture stops. The header's line says why.
+    /// `bluetooth, MTU 182`, or `MTU 182` on iOS, or `reconnecting` with the link down. `link down`
+    /// once only the operator can bring it back.
     pub link: TextLine,
     /// `firmware 0.7.0`.
     pub firmware: TextLine,

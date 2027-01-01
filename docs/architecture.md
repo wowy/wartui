@@ -500,7 +500,11 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   over the binding's object, `BindingLaunch`, which opens the settings and starts the core,
   `SettingsGate`, which has it start one core and no more, `AppStore`, the
   observable model every screen reads and sends intents through, and the system log. The core gets
-  no radio, location, health or USB. `Stores/` holds the two stores the binding asks for: the
+  no location, health or USB. `Bluetooth/` holds what it reaches a device over: `BluetoothDriver`, an
+  actor that is both the binding's `RadioDriver` and its `PickerDriver`. Its executor is the one
+  queue CoreBluetooth and AccessorySetupKit call back on, so the core's calls and iOS's events run in
+  the order they came. It reaches both through protocols, `Central` and `AccessorySession`, and its
+  tests script each. `AccessoryIds` keeps each device's two octets, which iOS does not list. `Stores/` holds the two stores the binding asks for: the
   settings in the app's `UserDefaults`, a value for each, and each API key in a Keychain item that
   stays on the device. The captures go under Application Support, which the phone's backups
   hold, since a capture cannot be made again. Two more places are left out of the backups. The
@@ -510,8 +514,9 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   temporary files go in the system's temporary directory. The launch argument `-WartuiStore
   scratch`, in debug builds alone, gives the core directories, a defaults suite and a Keychain
   service of that launch's own. `Shell/` holds the five tabs, Device, Scan, Map, Captures and Settings,
-  and `ActionScreen`, the frame of a tab with buttons. `Device/` holds the Device tab: the device's card, and in debug builds the
-  button that starts a simulated one. `Scan/` holds the Scan tab: `ScanAction` names each stage's
+  and `ActionScreen`, the frame of a tab with buttons. `Device/` holds the Device tab: `DeviceAction` names each phase's
+  buttons and the intent each sends, and the cards draw the paired devices, a connect under way, why
+  one failed, and the device. `Scan/` holds the Scan tab: `ScanAction` names each stage's
   buttons and the intent each sends, and the cards draw the binding's `ScanModel`. `Theme/` holds
   the look: the color, type and spacing tokens, the styles that put them on SwiftUI's own elements
   (the ground, glass cards, chips, the prompt line, the counts, the buttons) and the scanline

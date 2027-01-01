@@ -3,14 +3,16 @@
 //! **Where the OS finds a new device for the app, a survey cannot.** iOS sets a device up in its
 //! accessory picker: an app's own scan hears only the devices set up there, and pairing happens
 //! inside the picker, so no connect pairs. The picker in turn leaves out the devices already set
-//! up. So `crate::app` runs a pick where it would survey, and lists what the OS holds beside it.
+//! up. So `crate::app` runs a pick where it would survey, and lists what the OS holds itself, as a
+//! pick closes and whenever none is connected.
 //!
 //! **A device whose pairing is gone is picked again.** The phone keeps an entry for each device set
 //! up, and the picker leaves such a device out for as long as its entry stands, though the device
 //! itself forgot the phone. So a pick is told which device to offer again, and drops the entry first.
 //!
-//! **A pick has no time limit and no scan start of ours**: the operator is in it, and the OS runs
-//! its own search.
+//! **A pick has no time limit here and no scan start of ours**: the operator is in it, and the OS
+//! runs its own search. An adapter may limit how long the OS takes to open the picker, and answer a
+//! failure.
 
 use std::fmt;
 

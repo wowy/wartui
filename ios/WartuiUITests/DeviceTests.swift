@@ -1,0 +1,87 @@
+import Foundation
+import Testing
+import XCUIAutomation
+
+extension AppUITests {
+  @MainActor
+  struct DeviceTests {
+    private let fixture = FixtureApp()
+    private let findHint = "if your device isn't listed, power-cycle it"
+
+    /// No test taps FIND DEVICES or a row: over a real core the phone's own picker follows.
+    @Test func `device tab lists the paired devices, shows a connect, and says why one failed`() {
+      let app = fixture.app
+      defer { app.terminate() }
+
+      fixture.launch("device-paired")
+      let remembered = app.buttons["wartui 44:C0, last used"]
+      #expect(fixture.appears(remembered))
+      #expect(remembered.isEnabled)
+      #expect(remembered.frame.height >= 44)
+      #expect(app.buttons["wartui 96:C4"].isEnabled)
+      #expect(app.staticTexts["paired devices"].exists)
+      #expect(app.buttons["FIND DEVICES"].isEnabled)
+      #expect(app.staticTexts[findHint].exists)
+      #expect(!app.staticTexts["not connected"].exists)
+      app.terminate()
+
+      fixture.launch("device-connecting")
+      #expect(fixture.appears(app.staticTexts["connecting to 44:C0"]))
+      #expect(app.buttons["CANCEL"].isEnabled)
+      #expect(!app.buttons["FIND DEVICES"].exists)
+      app.terminate()
+
+      fixture.launch("device-problem")
+      #expect(
+        fixture.appears(
+          app.staticTexts["the device no longer has a pairing with this phone"]))
+      #expect(
+        app.staticTexts[
+          "power-cycle the device, then tap TRY AGAIN within 2 minutes to pair again"
+        ].exists)
+      #expect(app.staticTexts["not connected"].exists)
+      #expect(app.buttons["TRY AGAIN"].isEnabled)
+      #expect(app.buttons["FIND DEVICES"].isEnabled)
+      #expect(app.staticTexts[findHint].exists)
+    }
+
+    /// The real core over its simulated device, with a capture running.
+    @Test func `DISCONNECT asks first when a capture runs, and then lets the device go`() throws {
+      fixture.launchOverScratchStore()
+      defer { fixture.app.terminate() }
+      let app = fixture.app
+      let disconnect = app.buttons["DISCONNECT"]
+      let question = app.alerts["stop the capture and disconnect?"]
+      let saved = app.staticTexts.matching(
+        NSPredicate(format: "label BEGINSWITH 'disconnected; ' AND label ENDSWITH '.db saved'")
+      ).firstMatch
+
+      #expect(fixture.appears(app.buttons["SIMULATE"]))
+      app.buttons["SIMULATE"].tap()
+      #expect(fixture.appears(disconnect))
+      fixture.tab("Scan").tap()
+      #expect(fixture.unlocks(app.buttons["START WIFI"]))
+      app.buttons["START WIFI"].tap()
+      #expect(fixture.appears(app.buttons["STOP"]))
+
+      fixture.tab("Device").tap()
+      #expect(fixture.appears(disconnect))
+      disconnect.tap()
+      try #require(fixture.appears(question))
+      question.buttons["no"].tap()
+      #expect(fixture.leaves(question))
+      fixture.tab("Scan").tap()
+      #expect(fixture.appears(app.buttons["STOP"]))
+
+      fixture.tab("Device").tap()
+      #expect(fixture.appears(disconnect))
+      disconnect.tap()
+      #expect(fixture.appears(question.buttons["yes"]))
+      question.buttons["yes"].tap()
+      // First, since the core takes the notice away after 8 s.
+      #expect(fixture.appears(saved))
+      #expect(fixture.appears(app.buttons["FIND DEVICES"]))
+      #expect(!disconnect.exists)
+    }
+  }
+}

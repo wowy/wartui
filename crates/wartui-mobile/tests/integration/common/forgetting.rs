@@ -52,6 +52,12 @@ pub struct Forgetting {
     scans: AtomicUsize,
     /// Whether each connect asked for might pair, in order.
     connects: Mutex<Vec<bool>>,
+    /// The other devices set up, which are never in range.
+    others: Mutex<Vec<[u8; 2]>>,
+    /// Whether a listing waits to answer.
+    listing_held: watch::Sender<bool>,
+    /// The listings asked for.
+    listings: AtomicUsize,
 }
 
 /// The simulated device's halves, each here while no link holds it.
@@ -87,6 +93,9 @@ impl Forgetting {
             recalls: AtomicBool::new(false),
             scans: AtomicUsize::new(0),
             connects: Mutex::new(Vec::new()),
+            others: Mutex::new(Vec::new()),
+            listing_held: watch::Sender::new(false),
+            listings: AtomicUsize::new(0),
         })
     }
 
@@ -172,6 +181,21 @@ impl Forgetting {
         self.recalls.store(true, Ordering::SeqCst);
     }
 
+    /// Set up another device, ending in `octets`, which is never in range.
+    pub fn set_up_another(&self, octets: [u8; 2]) {
+        self.others.lock().unwrap_or_else(PoisonError::into_inner).push(octets);
+    }
+
+    /// Hold every listing's answer from now on, or let them answer.
+    pub fn hold_listings(&self, held: bool) {
+        self.listing_held.send_replace(held);
+    }
+
+    /// The listings of the devices the OS holds paired asked for so far.
+    pub fn listings(&self) -> usize {
+        self.listings.load(Ordering::SeqCst)
+    }
+
     /// The scans asked for so far.
     pub fn scans(&self) -> usize {
         self.scans.load(Ordering::SeqCst)
@@ -214,10 +238,20 @@ impl Radio for Forgetting {
     }
 
     fn known(&self) -> BoxFuture<'_, Result<Vec<Sighting>, RadioError>> {
-        let set_up = self.in_picker && !self.not_set_up();
-        let device =
-            Sighting { peer: PEER.to_owned(), octets: self.octets, name: None, live: false };
-        async move { Ok(set_up.then_some(device).into_iter().collect()) }.boxed()
+        self.listings.fetch_add(1, Ordering::SeqCst);
+        let mut held = self.listing_held.subscribe();
+        async move {
+            let _ = held.wait_for(|held| !held).await;
+            let others = self.others.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            let set_up = self.in_picker && !self.not_set_up();
+            let device = set_up.then(|| (PEER.to_owned(), self.octets));
+            let others = others.into_iter().map(|octets| (format!("{octets:02x?}"), octets));
+            let listed = device.into_iter().chain(others);
+            Ok(listed
+                .map(|(peer, octets)| Sighting { peer, octets, name: None, live: false })
+                .collect())
+        }
+        .boxed()
     }
 
     fn connect<'a>(

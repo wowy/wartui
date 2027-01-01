@@ -28,11 +28,16 @@ fixtures=(
   shell-map
   shell-captures
   shell-settings
+  device-paired
+  device-connecting
+  device-problem
+  device-notice
   device-simulated
   scan-idle
   scan-waiting
   scan-running
   scan-running-wifi
+  scan-link-down
   scan-stopping
   scan-summary
   scan-list-unreadable

@@ -2,6 +2,15 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>NSAccessorySetupBluetoothServices</key>
+	<array>
+		<string>F2410001-D870-4EB6-A5A0-ED645732A877</string>
+		<string>5750</string>
+	</array>
+	<key>NSAccessorySetupKitSupports</key>
+	<array>
+		<string>Bluetooth</string>
+	</array>
 	<key>WartuiCommit</key>
 	<string>$(WARTUI_COMMIT)</string>
 	<key>WartuiReleaseTag</key>

@@ -11,13 +11,15 @@ struct BindingLaunchTests {
   private let suite = "test.\(UUID().uuidString)"
 
   /// A launch over `directory` and this test's own stores.
-  private func launch(over directory: URL, caches: URL? = nil) -> BindingLaunch {
+  private func launch(
+    over directory: URL, caches: URL? = nil, makeRadio: (@Sendable () -> Radio)? = nil
+  ) -> BindingLaunch {
     let log = RecordingLog()
     return BindingLaunch(
       directory: directory, cacheDirectory: caches ?? directory.appending(path: "caches"),
       settings: DefaultsSettingsStore(suite: suite),
       secrets: KeychainSecretStore(service: suite, log: log),
-      build: BuildInfo(info: [:]), form: .phone, log: log)
+      build: BuildInfo(info: [:]), form: .phone, makeRadio: makeRadio, log: log)
   }
 
   /// The core's first model for which `done` holds.
@@ -67,8 +69,57 @@ struct BindingLaunchTests {
         == .applicationSupportDirectory)
   }
 
+  /// Never started here: a live radio activates the accessory session of whoever runs the test.
+  @Test func `live launch gives the core a radio`() {
+    #expect(BindingLaunch.live(form: .phone, log: RecordingLog()).makeRadio != nil)
+  }
+
+  @Test func `launch activates the accessory session when it is started and not when it is made`()
+    throws
+  {
+    try withTemporaryDirectory { directory in
+      let session = FakeAccessorySession()
+      let ids = AccessoryIds(suite: suite)
+      let launch = launch(over: directory) {
+        .bluetooth(session: session, ids: ids, scenes: FakeScenes(), log: RecordingLog())
+      }
+      #expect(!session.isActivated)
+
+      _ = launch.start()
+
+      #expect(session.isActivated)
+    }
+  }
+
+  /// The answer to the pick reaches the core only through the radio attached to the driver.
+  @Test(.timeLimit(.minutes(1)))
+  func `core shows the phone's picker when asked to find a device`() async throws {
+    let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let session = FakeAccessorySession()
+    let ids = AccessoryIds(suite: suite)
+    let core = launch(over: directory) {
+      .bluetooth(session: session, ids: ids, scenes: FakeScenes(), log: RecordingLog())
+    }.start()
+    session.send(.activated)
+
+    try core.send(.device(.findBridges))
+    #expect(await session.nextCall() == .showed(pairingId: pairingUuid()))
+    let picking = try await model(of: core) { $0.device.connect.searching }
+    #expect(picking.device.connect.findHint != nil)
+
+    session.send(.pickerDismissed)
+    let closed = try await model(of: core) { $0.device.connect.searched }
+    #expect(!closed.device.connect.searching)
+    #expect(closed.stage == .noBridge)
+  }
+
   // A Release build has no scratch store.
   #if DEBUG
+    @Test func `scratch launch gives the core no radio`() {
+      #expect(BindingLaunch.scratch(form: .phone, log: RecordingLog()).makeRadio == nil)
+    }
+
     @Test func `scratch launch keeps every file in a temporary directory of its own`() {
       let first = BindingLaunch.scratch(form: .phone, log: RecordingLog())
       let second = BindingLaunch.scratch(form: .phone, log: RecordingLog())

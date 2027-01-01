@@ -199,8 +199,9 @@ pub struct ConnectModel {
     /// A survey or a pick has finished since the app started.
     pub searched: bool,
     /// The devices the last survey found, by key: heard, or listed by the phone. Beside a location
-    /// `problem` they are only listed, and may not be near. After a pick, the devices the phone has
-    /// paired, which may not be near either.
+    /// `problem` they are only listed, and may not be near. Where the platform has a device picker,
+    /// the devices the phone has paired, which may not be near either: filled with no search, at a
+    /// start that connects nothing, as a pick closes, and each time a connect or a link ends.
     pub nearby: Vec<NearbyBridge>,
     /// The connect's steps, newest last: `connecting to 96:C4`.
     pub progress: Vec<TextLine>,
@@ -273,8 +274,8 @@ pub enum Remedy {
 pub struct BridgeCard {
     /// `device 96:C4`: the last two octets only.
     pub name: TextLine,
-    /// `bluetooth, MTU 182`, or `reconnecting` with the link down. `link down` once nothing tries
-    /// for it, while a capture stops. The header's line says why.
+    /// `bluetooth, MTU 182`, or `MTU 182` on iOS, or `reconnecting` with the link down. `link down`
+    /// once only the operator can bring it back.
     pub link: TextLine,
     /// `firmware 0.7.0`.
     pub firmware: TextLine,
@@ -719,17 +720,21 @@ pub(crate) fn retry_in_s(held_for: Option<Duration>) -> Option<u32> {
 /// lost to USB included, except after the two causes it ends on: only the operator's Connect may
 /// raise a pairing request (`wartui_bridge::ble`'s `//!`). A card shows those only while a capture
 /// stops.
-fn down_line(view: &View) -> TextLine {
-    let ended = view.faults.iter().any(|fault| {
-        matches!(
-            fault,
-            Fault::LinkDown(LinkFault {
-                kind: LinkFaultKind::NoBond | LinkFaultKind::PairingNotAccepted,
-                ..
-            })
-        )
+///
+/// On iOS no retry mends a lost pairing either, since only the picker pairs there, so the card does
+/// not promise one.
+fn down_line(view: &View, host: Host) -> TextLine {
+    let needs_operator = view.faults.iter().any(|fault| match fault {
+        Fault::LinkDown(LinkFault { kind, .. }) => match kind {
+            LinkFaultKind::NoBond | LinkFaultKind::PairingNotAccepted => true,
+            LinkFaultKind::StaleBond | LinkFaultKind::NotBonded => {
+                host.platform == HostPlatform::Ios
+            }
+            _ => false,
+        },
+        _ => false,
     });
-    if ended {
+    if needs_operator {
         TextLine::new(wording::LINK_DOWN, Tone::Fault)
     } else {
         TextLine::new(wording::RECONNECTING, Tone::Warning)
@@ -749,9 +754,9 @@ fn card(
     let updating = stage == Stage::Updating;
     let status = view.bridge_status;
     let link = if view.link.up {
-        TextLine::new(wording::device_link(over, view.link.host), Tone::Ok)
+        TextLine::new(wording::device_link(over, view.link.host, host), Tone::Ok)
     } else {
-        down_line(view)
+        down_line(view, host)
     };
     let pairing = pairing.unwrap_or(PairingShown::Closed);
     let pairing_lock = if updating {
@@ -922,7 +927,10 @@ pub(crate) fn problem(
             | RadioErrorKind::NoBond
             | RadioErrorKind::PairingFailed
             | RadioErrorKind::PairingNotAccepted
-            | RadioErrorKind::Other => (fault(wording::SEARCH_FAILED), vec![], Remedy::Retry),
+            | RadioErrorKind::Other => {
+                let detail = wording::search_failed_detail(host).map(hint);
+                (fault(wording::SEARCH_FAILED), detail.into_iter().collect(), Remedy::Retry)
+            }
         },
         Cause::NoneHeard => none_advertising(),
         Cause::Silent => silent(over),
@@ -1287,6 +1295,60 @@ mod tests {
     }
 
     #[test]
+    fn link_line_keeps_saying_the_connection_dropped_when_reconnects_fail() {
+        let why = |host, reason: &str| {
+            let mut view = dropped(DisconnectCause::Other);
+            let link = LinkFault { kind: LinkFaultKind::Other, detail: reason.to_owned() };
+            view.faults = vec![Fault::LinkDown(link)];
+            wording::link_line(Some(LinkOver::Bluetooth), Some(&view), None, host).text
+        };
+        for host in [Host::ANDROID_PHONE, Host::IPHONE, Host::IPAD] {
+            let first = why(host, "the Bluetooth connection dropped");
+            assert_eq!(first, "link down: the Bluetooth connection dropped");
+            let away =
+                "could not connect to 44:C0 in 10s; check the device is powered and in range";
+            assert_eq!(why(host, away), first, "{host:?}");
+        }
+        // A cause the operator has to act on still shows.
+        let off = wording::link_line(
+            Some(LinkOver::Bluetooth),
+            Some(&dropped(DisconnectCause::RadioOff)),
+            None,
+            Host::IPHONE,
+        );
+        assert_eq!(off.text, "link down: Bluetooth is off");
+    }
+
+    #[test]
+    fn device_card_names_bluetooth_when_up_on_android_alone() {
+        let on = |host, mtu| {
+            wording::device_link(
+                LinkOver::Bluetooth,
+                wartui_app::view::HostShown::Bluetooth { mtu },
+                host,
+            )
+        };
+        assert_eq!(on(Host::ANDROID_PHONE, Some(247)), "bluetooth, MTU 247");
+        assert_eq!(on(Host::ANDROID_PHONE, None), "bluetooth");
+        assert_eq!(on(Host::IPHONE, Some(247)), "MTU 247");
+        assert_eq!(on(Host::IPHONE, None), "connected");
+    }
+
+    #[test]
+    fn link_line_names_bluetooth_when_up_on_android_alone() {
+        let view = view(&snapshot(NodeBoard::Carrier14, &[]));
+        let tail = &view.bridge.as_ref().expect("a device").mac_tail;
+        for (host, line) in [
+            (Host::ANDROID_PHONE, format!("BT {tail} up")),
+            (Host::IPHONE, format!("{tail} up")),
+            (Host::IPAD, format!("{tail} up")),
+        ] {
+            let header = wording::link_line(Some(LinkOver::Bluetooth), Some(&view), None, host);
+            assert_eq!(header, TextLine::new(line, Tone::Ok), "{host:?}");
+        }
+    }
+
+    #[test]
     fn device_model_leaves_why_the_link_is_down_to_the_header_when_a_fault_names_it() {
         let view = dropped(DisconnectCause::StaleBond);
         let why = wording::fault(&view.faults[0], Host::ANDROID_PHONE);
@@ -1340,6 +1402,19 @@ mod tests {
         let shown = shown(Stage::Idle, &view, None);
         assert_eq!(texts(&shown.faults), [wording::fault(&view.faults[0], Host::ANDROID_PHONE)]);
         assert_eq!(shown.bridge, None, "a device this app cannot read has no card");
+    }
+
+    #[test]
+    fn device_card_does_not_say_reconnecting_on_ios_when_the_pairing_is_lost() {
+        for cause in [DisconnectCause::StaleBond, DisconnectCause::NotBonded] {
+            let link = |host| down_line(&dropped(cause), host);
+            let down = TextLine::new(wording::LINK_DOWN, Tone::Fault);
+            assert_eq!(link(Host::IPHONE), down, "{cause:?}");
+            let trying = TextLine::new(wording::RECONNECTING, Tone::Warning);
+            assert_eq!(link(Host::ANDROID_PHONE), trying, "{cause:?}");
+        }
+        let away = down_line(&dropped(DisconnectCause::MaybeNotBonded), Host::IPHONE);
+        assert_eq!(away.text, wording::RECONNECTING);
     }
 
     #[test]
@@ -1962,6 +2037,15 @@ mod tests {
             let problem =
                 problem(Cause::Survey(&error), None, None, Host::ANDROID_PHONE).expect("a problem");
             assert_eq!(problem.line, fault(wording::SEARCH_FAILED), "{kind:?}");
+            // iOS's picker can stay stuck until the phone restarts.
+            for (host, told) in [
+                (Host::IPHONE, "if it fails again, restart this phone"),
+                (Host::IPAD, "if it fails again, restart this iPad"),
+            ] {
+                let on_ios = super::problem(Cause::Survey(&error), None, None, host);
+                let detail = on_ios.expect("a problem").detail;
+                assert_eq!(texts(&detail), [told], "{kind:?}");
+            }
             assert_eq!(problem.detail, [], "{kind:?}");
             assert_eq!(problem.remedy, Remedy::Retry, "{kind:?}");
         }

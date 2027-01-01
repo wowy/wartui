@@ -144,16 +144,17 @@ the project.
   semantic color.
 - `ios/Wartui/Theme/` is where the tokens and the styles live. Only `TonedText.swift` there imports
   `WartuiCore`, so a widget's target can take the rest of the folder.
-- **Two folders name the binding's objects**, `TonedText.swift` aside: `ios/Wartui/Core/`, which
-  holds the `AppCore` seam, its launch and the `AppStore` the views read, and `ios/Wartui/Stores/`,
-  the app's `UserDefaults` and the Keychain. A view takes the binding's model values from the store and
-  sends its intents through it.
+- **Three folders name the binding's objects**, `TonedText.swift` aside: `ios/Wartui/Core/`, which
+  holds the `AppCore` seam, its launch and the `AppStore` the views read, `ios/Wartui/Stores/`,
+  the app's `UserDefaults` and the Keychain, and `ios/Wartui/Bluetooth/`, the binding's radio and
+  device picker. A view takes the binding's model values from the store and sends its intents
+  through it.
 - `ios/Wartui/Shell/` holds the tabs and the frame of a screen with buttons (`ActionScreen`).
   `ios/Wartui/Device/` and `ios/Wartui/Scan/` hold those
   two tabs' screens. A tab with a screen of its own gets a folder.
 - **A fixture is a screen a debug build opens at launch**, by `-WartuiFixture NAME`
   (`ios/Wartui/Gallery/Fixture.swift`): the theme's gallery (`gallery-*`), each tab with no device
-  (`shell-*`), the Device tab with one (`device-*`), each stage of a capture (`scan-*`), and
+  (`shell-*`), the Device tab's other states (`device-*`), each stage of a capture (`scan-*`), and
   the excluded list that could not be read (`scan-list-unreadable`, `settings-*`). It draws canned models from a `FakeAppCore` and opens no store. With no
   argument the app itself opens. A UI test names a fixture, or a scratch store, so it never reads
   the simulator's stored settings.

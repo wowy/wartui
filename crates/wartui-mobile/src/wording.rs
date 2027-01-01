@@ -164,6 +164,14 @@ pub const GPS_UNREADABLE: &str = "gps unreadable";
 /// radio's words go to the log.
 pub const SEARCH_FAILED: &str = "the search for devices failed";
 
+/// What to do about [`SEARCH_FAILED`] on iOS. Its picker can stop opening for good, and only a
+/// restart of the phone brings it back (`docs/ios-bluetooth-findings.md`).
+#[must_use]
+pub fn search_failed_detail(host: Host) -> Option<String> {
+    (host.platform == HostPlatform::Ios)
+        .then(|| format!("if it fails again, restart this {}", host.noun()))
+}
+
 /// The detail of the USB box for a device that is not a wartui device's DATA port.
 pub const NOT_DATA_PORT: &str = "this is not a wartui device's DATA port";
 
@@ -793,10 +801,14 @@ pub fn nodes_line(ok: u32, total: u32, others: &[(String, NodeStatus)]) -> Strin
     line
 }
 
-/// The header's link line: `BT 96:C4 up`, `SIM up`, `no device`, or `link down: {why}`. Until a
-/// view arrives it is `waiting`, the wait's last notice, else [`CONNECTING`]. It names no failure
-/// then: the Device tab's problem does. With the link down it says what [`in_header`] picks, which
-/// the tabs' lists leave out.
+/// The header's link line: `BT 96:C4 up`, `SIM up`, `no device`, or `link down: {why}`. On iOS it
+/// is `96:C4 up`, since Bluetooth is the one link to a device there. Until a view arrives it is
+/// `waiting`, the wait's last notice, else [`CONNECTING`]. It names no failure then: the Device
+/// tab's problem does. With the link down it says what [`in_header`] picks, which the tabs' lists
+/// leave out.
+///
+/// A view has a device that answered, so one out of reach is a connection that dropped. It says so
+/// through every reconnect that fails for that alone, where [`UNREACHED`] would read as news.
 #[must_use]
 pub fn link_line(
     over: Option<LinkOver>,
@@ -812,6 +824,10 @@ pub fn link_line(
         let tail = view.bridge.as_ref().map(|bridge| format!(" {}", bridge.mac_tail));
         let tail = tail.as_deref().unwrap_or_default();
         let line = match over {
+            LinkOver::Bluetooth if host.platform == HostPlatform::Ios => {
+                let tail = view.bridge.as_ref().map_or("device", |bridge| &bridge.mac_tail);
+                format!("{tail} up")
+            }
             LinkOver::Bluetooth => format!("BT{tail} up"),
             LinkOver::Usb => format!("USB{tail} up"),
             LinkOver::Simulated => "SIM up".to_owned(),
@@ -819,6 +835,9 @@ pub fn link_line(
         return TextLine::new(line, Tone::Ok);
     }
     match in_header(view) {
+        Some(InHeader::Fault(Fault::LinkDown(why))) if link_fault(why, host) == UNREACHED => {
+            TextLine::new(format!("link down: {}", reasons::BLUETOOTH_DROPPED), Tone::Fault)
+        }
         Some(InHeader::Fault(down)) => TextLine::new(fault(down, host), Tone::Fault),
         Some(InHeader::Note(held)) => TextLine::new(note(held), Tone::Warning),
         None => TextLine::new(LINK_DOWN, Tone::Fault),
@@ -1249,11 +1268,17 @@ pub fn device_name(tail: &str) -> String {
     format!("device {tail}")
 }
 
-/// The device card's link with the link up: `bluetooth, MTU 182`, `usb` or `simulated`.
+/// The device card's link with the link up: `bluetooth, MTU 182`, `usb` or `simulated`. On iOS it
+/// is `MTU 182`, since Bluetooth is the one link to a device there.
 #[must_use]
-pub fn device_link(over: LinkOver, host: HostShown) -> String {
+pub fn device_link(over: LinkOver, link: HostShown, host: Host) -> String {
     match over {
-        LinkOver::Bluetooth => match host {
+        LinkOver::Bluetooth if host.platform == HostPlatform::Ios => match link {
+            HostShown::Bluetooth { mtu: Some(mtu) } => format!("MTU {mtu}"),
+            HostShown::Bluetooth { mtu: None } | HostShown::Usb { .. } => "connected".to_owned(),
+            HostShown::None => "no device".to_owned(),
+        },
+        LinkOver::Bluetooth => match link {
             HostShown::Bluetooth { mtu: Some(mtu) } => format!("bluetooth, MTU {mtu}"),
             HostShown::Bluetooth { mtu: None } | HostShown::Usb { .. } => "bluetooth".to_owned(),
             HostShown::None => "no device".to_owned(),
