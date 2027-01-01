@@ -28,6 +28,9 @@ pub const FORMAT_STALE: &str = "SD card not formatted: that confirm has closed";
 /// The notice when the link is down at the format's yes.
 pub const SD_NOT_CONNECTED: &str = "the device is not connected, so it cannot format its SD card";
 
+/// The notice when the link is down at an Apply, which leaves everything staged.
+pub const NOT_APPLIED: &str = "the device is not connected, so nothing was applied";
+
 /// The notice once the format is sent.
 pub const FORMATTING: &str = "formatting the SD card…";
 
@@ -404,6 +407,13 @@ mod tests {
                 "wait for gps could not be read: back to on"
             ]
         );
+    }
+
+    #[test]
+    fn wording_never_says_jargon_when_device_is_not_connected() {
+        for text in [NOT_APPLIED, SD_NOT_CONNECTED] {
+            assert_eq!(crate::wording::jargon_in(text), None, "{text}");
+        }
     }
 
     #[test]

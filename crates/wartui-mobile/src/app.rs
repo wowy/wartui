@@ -2821,11 +2821,17 @@ impl Core {
     }
 
     /// Put what is staged in force: through the watch's or the capture's controls, or saved with
-    /// no device. Between the two, nothing takes it and it stays staged.
+    /// no device. Between the two, and while the device's link is down, nothing takes it and it
+    /// stays staged (`crate::settings` `//!`).
     fn apply_settings(&mut self) {
         let live =
             self.commanded().map(|(controls, snapshots)| (controls, snapshots.borrow().clone()));
         let applying = match live {
+            // A capture with no device has no link to wait for.
+            Some((_, snapshot)) if self.over.is_some() && !snapshot.link_up => {
+                self.tab.clear_refusal();
+                Applying::Staged(TextLine::new(settings_words::NOT_APPLIED, Tone::Warning))
+            }
             Some((controls, snapshot)) => self.tab.apply_live(&controls, &snapshot, Instant::now()),
             None => {
                 self.tab.clear_refusal();

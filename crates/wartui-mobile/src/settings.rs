@@ -79,6 +79,12 @@
 //! everything staged. With no device, Apply saves through `Settings::save` and seeds the form from
 //! the saved settings.
 //!
+//! **While a device's link is down, Apply sends and saves nothing and leaves everything staged.**
+//! `Controls::apply` would take the edit all the same, and the Bluetooth transport drops what was
+//! queued before the device's next `Ready`, so the rows would read as applied and never reach the
+//! device. The same Apply goes through once the link is back. A list ADD or REMOVE needs no link,
+//! since the phone's engine holds the list.
+//!
 //! **A live Apply holds the form it applied until the device's reports show it.** The device
 //! reports a row a status or two after the engine sends it, so a fresh seed would show the old
 //! value, clean, and a step would start from it. The applied form is both the form and its seed
