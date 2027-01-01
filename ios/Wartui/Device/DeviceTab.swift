@@ -11,7 +11,7 @@ struct DeviceTab: View {
 
   var body: some View {
     let phase = DevicePhase(stage)
-    ActionScreen(link, notice: notice) {
+    ActionScreen(link, notice: notice.flatMap(device.shown)) {
       switch phase {
       case .noDevice:
         problem
@@ -35,6 +35,14 @@ struct DeviceTab: View {
     if let problem = device.connect.problem {
       ProblemCard(problem: problem, isLocked: device.connect.isLocked, send: send)
     }
+  }
+}
+
+extension DeviceModel {
+  /// The notice as this tab shows it: none where the problem on its card says the same. The other
+  /// tabs have no such card, so they show every notice.
+  func shown(_ notice: Notice) -> Notice? {
+    notice.line.text == connect.problem?.line.text ? nil : notice
   }
 }
 

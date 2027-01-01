@@ -51,6 +51,7 @@ a sidebar. The first line of each is a prompt that says what the device, or the 
 
 A notice shows on a card under the prompt, on every tab, for 8 seconds. It says what just happened,
 such as `disconnected; wartui-2026-12-08-14-22-33.db saved` after a DISCONNECT that ended a capture.
+The Device tab leaves it out where its `not connected` card says the same.
 
 | Tab | What it shows |
 |---|---|

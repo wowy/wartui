@@ -116,6 +116,24 @@
     }
   }
 
+  @MainActor
+  struct DeviceNoticeTests {
+    private let lost = Notice(
+      id: 1, line: TextLine(text: "this phone no longer has a pairing", tone: .fault))
+
+    @Test func `device tab leaves out a notice its problem repeats`() {
+      var device = SampleModel.problem.device
+      device.connect.problem?.line = lost.line
+
+      #expect(device.shown(lost) == nil)
+    }
+
+    @Test func `device tab shows a notice that says something else`() {
+      #expect(SampleModel.problem.device.shown(lost) == lost)
+      #expect(SampleModel.noDevice.device.shown(lost) == lost)
+    }
+  }
+
   struct NearbyBridgeTests {
     @Test func `nearby device connects by its key`() {
       let nearby = NearbyBridge(name: "wartui 96:C4", key: "96:C4", remembered: false)
