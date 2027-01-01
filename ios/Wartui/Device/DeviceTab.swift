@@ -13,6 +13,8 @@ struct DeviceTab: View {
   let device: DeviceModel
   let settings: SettingsModel
   let opening: DeviceOpening
+  /// Whether this tab is the one selected.
+  let isInFront: Bool
   let send: (DeviceIntent) -> Void
   let sendSettings: (SettingsIntent) -> Void
 
@@ -24,8 +26,8 @@ struct DeviceTab: View {
 
   init(
     stage: Stage, link: TextLine, notice: Notice?, device: DeviceModel, settings: SettingsModel,
-    opening: DeviceOpening = DeviceOpening(), send: @escaping (DeviceIntent) -> Void,
-    sendSettings: @escaping (SettingsIntent) -> Void
+    opening: DeviceOpening = DeviceOpening(), isInFront: Bool,
+    send: @escaping (DeviceIntent) -> Void, sendSettings: @escaping (SettingsIntent) -> Void
   ) {
     self.stage = stage
     self.link = link
@@ -33,6 +35,7 @@ struct DeviceTab: View {
     self.device = device
     self.settings = settings
     self.opening = opening
+    self.isInFront = isInFront
     self.send = send
     self.sendSettings = sendSettings
     _sky = State(initialValue: SkyWatch(isOpen: opening.isSkyOpen))
@@ -66,6 +69,7 @@ struct DeviceTab: View {
         .onAppear { updateSky { $0.isScreenShown = true } }
         .onDisappear { updateSky { $0.isScreenShown = false } }
         .onChange(of: scenePhase) { updateSky() }
+        .onChange(of: isInFront) { updateSky() }
         .onChange(of: device.receiver == nil) { updateSky() }
         // Its prompt heads it, and the system's sidebar button would hide it.
         .toolbarVisibility(.hidden, for: .navigationBar)
@@ -135,6 +139,7 @@ struct DeviceTab: View {
   /// Makes `change` and tells the core where that brings the satellites on screen or takes them off.
   private func updateSky(_ change: (inout SkyWatch) -> Void = { _ in }) {
     var next = sky
+    next.isTabInFront = isInFront
     change(&next)
     let intent = next.report(
       hasReceiver: device.receiver != nil, isForeground: scenePhase != .background)

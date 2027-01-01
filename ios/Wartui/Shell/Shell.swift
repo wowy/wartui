@@ -36,7 +36,8 @@ struct Shell: View {
     case .device:
       DeviceTab(
         stage: store.model.stage, link: link, notice: notice, device: store.model.device,
-        settings: store.model.settings, opening: device, send: { store.send(.device($0)) },
+        settings: store.model.settings, opening: device, isInFront: selected == .device,
+        send: { store.send(.device($0)) },
         sendSettings: { store.send(.settings($0)) })
     case .scan:
       ScanTab(

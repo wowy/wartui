@@ -7,8 +7,11 @@ import WartuiCore
 nonisolated struct SkyWatch: Equatable, Sendable {
   /// The operator opened the satellites. They stay open while the screen or the app is away.
   var isOpen: Bool
-  /// The connected device's screen is in front, with no other tab and no node's page over it.
+  /// The connected device's screen has appeared, and no node's page is over it. iOS says it
+  /// appeared when it makes it behind another tab too, so this is not enough by itself.
   var isScreenShown = false
+  /// The Device tab is the one selected.
+  var isTabInFront = true
   /// What the core was last told. It starts at false.
   private var isShown = false
 
@@ -18,7 +21,7 @@ nonisolated struct SkyWatch: Equatable, Sendable {
 
   /// What to tell the core now, or nil when it has been told already.
   mutating func report(hasReceiver: Bool, isForeground: Bool) -> DeviceIntent? {
-    let shows = isOpen && isScreenShown && hasReceiver && isForeground
+    let shows = isOpen && isScreenShown && isTabInFront && hasReceiver && isForeground
     guard shows != isShown else { return nil }
     isShown = shows
     return .showSky(shows)

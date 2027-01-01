@@ -328,6 +328,18 @@
       #expect(watch.report(hasReceiver: true, isForeground: true) == .showSky(true))
     }
 
+    /// iOS makes the connected screen while its tab is away, and says that it appeared.
+    @Test func `sky waits for the tab when the device connects behind another`() {
+      var watch = watch(isOpen: true)
+
+      let told = [false, true, false].map { isTabInFront in
+        watch.isTabInFront = isTabInFront
+        return watch.report(hasReceiver: true, isForeground: true)
+      }
+
+      #expect(told == [nil, .showSky(true), .showSky(false)])
+    }
+
     @Test func `sky is let go when the receiver goes and asked for again when it is back`() {
       var watch = watch(isOpen: true)
 
