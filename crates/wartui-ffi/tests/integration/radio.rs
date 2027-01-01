@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures_util::StreamExt as _;
+use futures_util::{FutureExt as _, StreamExt as _};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 use wartui_bridge::pipe::{self, Incoming, RadioError, RadioErrorKind, Sighting, WriteKind};
@@ -354,6 +354,22 @@ async fn radio_hands_its_picker_to_app_when_app_starts_with_it() {
     app.send(Intent::Device(DeviceIntent::FindBridges)).expect("the app takes it");
     assert!(matches!(next(&mut requests).await, Asked::Pick(_, None)));
     app.shutdown().await;
+}
+
+#[tokio::test]
+async fn radio_wakes_wait_when_devices_change_before_or_after_it_begins() {
+    let (radio, _requests) = picking();
+    let picker = radio.picker().expect("a picker");
+    let mut waiting = picker.changed();
+    assert_eq!(waiting.as_mut().now_or_never(), None, "nothing changed yet");
+    radio.devices_changed();
+    timeout(WAIT, waiting).await.expect("a wait begun before the change");
+
+    // Two with nothing waiting count as one.
+    radio.devices_changed();
+    radio.devices_changed();
+    timeout(WAIT, picker.changed()).await.expect("a wait begun after the change");
+    assert_eq!(picker.changed().now_or_never(), None, "the next wait is for the next change");
 }
 
 #[tokio::test]

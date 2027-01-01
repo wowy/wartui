@@ -1147,6 +1147,46 @@ async fn app_lists_device_set_up_when_it_starts_with_a_picker_and_none_remembere
 }
 
 #[tokio::test(start_paused = true)]
+async fn app_drops_device_from_list_when_forgotten_in_settings_at_rest() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (radio, picker) = (Forgetting::iphone(2), Arc::new(Picking::default()));
+    radio.picked();
+    radio.set_up_another([0x02, 0xBB]);
+    let app = with_picker(dir.path(), radio.clone(), &picker);
+    until(&app, |model| listed(model).len() == 2).await;
+
+    radio.forget();
+    picker.change();
+    let model = until(&app, |model| listed(model).len() == 1).await.value;
+    assert_eq!(listed(&model), ["02:BB"]);
+    // It is no search, and no reason to show the picker.
+    let connect = &model.device.connect;
+    assert!(!connect.searching && !connect.searched && connect.problem.is_none());
+    assert_eq!(picker.asked(), []);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_lists_nothing_when_devices_change_while_one_is_connected() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (radio, picker) = (Forgetting::iphone(2), Arc::new(Picking::default()));
+    let app = picked(dir.path(), &radio, &picker).await;
+    let (listings, before) = (radio.listings(), listed(&app.model().value).join(" "));
+
+    radio.set_up_another([0x02, 0xBB]);
+    picker.change();
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    let model = app.model().value;
+    assert_eq!((radio.listings(), listed(&model).join(" ")), (listings, before));
+    assert_eq!(model.stage, Stage::Idle);
+
+    // The end of the link lists them, the change included.
+    let model = disconnected(&app, |model| listed(model).len() == 2).await;
+    assert_eq!(listed(&model), ["02:BB", radio.key().as_str()]);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn app_lists_remembered_device_when_disconnected_after_its_launch_connected() {
     let dir = tempfile::tempdir().expect("temp dir");
     let (radio, picker) = (Forgetting::iphone(2), Arc::new(Picking::default()));

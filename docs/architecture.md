@@ -281,12 +281,13 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   and no exported function blocks on it. A call into the phone's code returns at once and fails as
   a value, so the phone's Bluetooth stack answers each request later, by its id (`src/radio.rs`,
   an adapter under `pipe::Radio`'s contract). A phone whose OS pairs in a picker of its own hands
-  that over with the radio, as a `PickerDriver`. `UsbPorts` (`src/usb.rs`) is the phone's USB port:
-  the phone hands it a descriptor, `wartui-usb`'s `FdPorts` drives the device behind it on Linux
-  and Android, and the app core opens it as a `pipe::Ports`. `smoke/run.sh` drives the app core
-  through the generated Kotlin and Swift: an update of a fleet behind from a release served on the
-  machine, a capture, its share as a CSV and its upload refused as test data, a connect over a
-  loopback radio, and, from Kotlin, settings whose excluded list cannot be read
+  that over with the radio, as a `PickerDriver`, and says when the devices set up there
+  change. `UsbPorts` (`src/usb.rs`) is the phone's USB port: the phone hands it a descriptor,
+  `wartui-usb`'s `FdPorts` drives the device behind it on Linux and Android, and the app core opens
+  it as a `pipe::Ports`. `smoke/run.sh` drives the app core through the generated Kotlin and
+  Swift: an update of a fleet behind from a release served on the machine, a capture, its share as
+  a CSV and its upload refused as test data, a connect over a loopback radio, and, from Kotlin,
+  settings whose excluded list cannot be read
   (`crates/wartui-ffi/README.md`). `package/build.sh` makes what an app depends on,
   an Android AAR (`:wartui-core`, in the Gradle project at the repository's `android/`) and the
   Swift package in `swift/` over an XCFramework, each with a test that runs on an emulator or a

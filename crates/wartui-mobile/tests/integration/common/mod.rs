@@ -240,6 +240,7 @@ impl Radio for Unlocated {
 pub struct Picking {
     asked: Mutex<Vec<Option<[u8; 2]>>>,
     closes: Notify,
+    changes: Notify,
     outcome: Mutex<Option<Result<Option<Sighting>, RadioError>>>,
 }
 
@@ -254,6 +255,11 @@ impl Picking {
         *self.outcome.lock().expect("the outcome") = Some(outcome);
         self.closes.notify_one();
     }
+
+    /// Say the OS added or removed a device set up with the app.
+    pub fn change(&self) {
+        self.changes.notify_one();
+    }
 }
 
 impl DevicePicker for Picking {
@@ -263,6 +269,10 @@ impl DevicePicker for Picking {
             self.closes.notified().await;
             self.outcome.lock().expect("the outcome").take().expect("an outcome")
         })
+    }
+
+    fn changed(&self) -> BoxFuture<'_, ()> {
+        Box::pin(self.changes.notified())
     }
 }
 

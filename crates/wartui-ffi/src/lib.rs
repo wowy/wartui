@@ -9,7 +9,7 @@
 //! | The phone implements | The phone calls |
 //! |---|---|
 //! | [`RadioDriver`] | [`Radio`]: `heard`, `completed`, `notified`, `dropped` |
-//! | [`PickerDriver`], where the OS pairs in a picker | [`Radio::with_picker`], answered through [`Radio`] |
+//! | [`PickerDriver`], where the OS pairs in a picker | [`Radio::with_picker`], answered through [`Radio`], and `devices_changed` |
 //! | (nothing) | [`App`] (`WartuiApp`): `start`, `send`, `model`, `next_model`, `shutdown` |
 //! | | [`UsbPorts`]: `new`, `attach`, `detach`, the phone's USB port, which [`App`] opens |
 //! | [`SettingsStore`] | [`Settings`]: `open`, `unsaved` |
