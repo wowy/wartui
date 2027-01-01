@@ -1115,6 +1115,142 @@ async fn app_opens_link_when_connect_failed_with_the_pairing_kept() {
     app.shutdown().await;
 }
 
+/// The devices `model` lists, each with whether it is the one remembered.
+fn marked(model: &AppModel) -> Vec<(&str, bool)> {
+    let nearby = &model.device.connect.nearby;
+    nearby.iter().map(|device| (device.key.as_str(), device.remembered)).collect()
+}
+
+/// Send `app` a Disconnect, and give the model once no link is open and `seen` holds.
+async fn disconnected(app: &App, seen: impl Fn(&AppModel) -> bool) -> AppModel {
+    app.send(Intent::Device(DeviceIntent::Disconnect)).expect("the app takes it");
+    until(app, |model| model.stage == Stage::NoBridge && seen(model)).await.value
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_lists_device_set_up_when_it_starts_with_a_picker_and_none_remembered() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (radio, picker) = (Forgetting::iphone(2), Arc::new(Picking::default()));
+    radio.picked();
+    let app = with_picker(dir.path(), radio.clone(), &picker);
+
+    let model = until(&app, |model| !listed(model).is_empty()).await.value;
+    assert_eq!(marked(&model), [(radio.key().as_str(), false)]);
+    // The list is no search: the operator asked for nothing.
+    let connect = &model.device.connect;
+    assert!(!connect.searching && !connect.searched);
+    assert_eq!((&connect.problem, connect.progress.len()), (&None, 0));
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(app.model().value.stage, Stage::NoBridge);
+    assert_eq!((picker.asked(), radio.connects(), radio.scans()), (vec![], vec![], 0));
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_lists_remembered_device_when_disconnected_after_its_launch_connected() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (radio, picker) = (Forgetting::iphone(2), Arc::new(Picking::default()));
+    radio.picked();
+    let app = remembering(dir.path(), &radio, &picker, radio.mac());
+    let model = until(&app, |model| model.stage == Stage::Idle).await.value;
+    // The launch connected it, so nothing was listed.
+    assert_eq!(listed(&model), [""; 0]);
+
+    let model = disconnected(&app, |model| !listed(model).is_empty()).await;
+    assert_eq!(marked(&model), [(radio.key().as_str(), true)]);
+    assert!(!model.device.connect.searched);
+    assert_eq!(picker.asked(), []);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_lists_device_set_up_when_a_connect_is_canceled() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (radio, picker) = (Forgetting::iphone(2), Arc::new(Picking::default()));
+    radio.picked();
+    radio.power(false);
+    let app = remembering(dir.path(), &radio, &picker, radio.mac());
+    until_problem(&app, wording::UNREACHED).await;
+    let model = app.model().value;
+    assert_eq!((model.stage, listed(&model)), (Stage::Connecting, vec![]));
+
+    let model = disconnected(&app, |model| !listed(model).is_empty()).await;
+    assert_eq!(marked(&model), [(radio.key().as_str(), true)]);
+    // Why the connect failed stays beside the list.
+    let problem = model.device.connect.problem.expect("a problem");
+    assert_eq!(problem.line.text, wording::UNREACHED);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_marks_last_device_connected_when_disconnected_with_two_set_up() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (radio, picker) = (Forgetting::iphone(2), Arc::new(Picking::default()));
+    radio.picked();
+    radio.set_up_another([0x02, 0xBB]);
+    let app = remembering(dir.path(), &radio, &picker, [0x02, 0, 0x5E, 0x10, 0x02, 0xBB]);
+    // The launch's connect to the other, which is out of range, is canceled.
+    until(&app, |model| model.stage == Stage::Connecting).await;
+    let key = radio.key();
+    let marks = |model: &AppModel, last: &str| {
+        let mut marked = marked(model);
+        marked.sort_unstable();
+        let mut expected = [("02:BB", last == "02:BB"), (key.as_str(), last == key)];
+        expected.sort_unstable();
+        marked == expected
+    };
+    disconnected(&app, |model| marks(model, "02:BB")).await;
+
+    app.send(connect(Some(&key))).expect("the app takes it");
+    until(&app, |model| model.stage == Stage::Idle).await;
+    disconnected(&app, |model| marks(model, &key)).await;
+    assert_eq!(picker.asked(), []);
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_drops_listing_when_it_answers_with_the_picker_on_screen() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (radio, picker) = (Forgetting::iphone(2), Arc::new(Picking::default()));
+    radio.picked();
+    radio.hold_listings(true);
+    let app = with_picker(dir.path(), radio.clone(), &picker);
+    app.send(Intent::Device(DeviceIntent::FindBridges)).expect("the app takes it");
+    until(&app, |model| model.device.connect.searching).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(radio.listings(), 1, "the start's list");
+    let before = app.model().value.device;
+
+    radio.hold_listings(false);
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(app.model().value.device, before);
+
+    picker.close(Ok(None));
+    let model = until(&app, |model| model.device.connect.searched).await.value;
+    assert_eq!(listed(&model), [radio.key()]);
+    assert_eq!(radio.listings(), 2, "the pick's own list");
+    app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_lists_by_survey_alone_when_platform_has_no_picker() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let radio = Forgetting::new(2);
+    radio.set_up_another([0x02, 0xBB]);
+    let app = App::start(Deps { radio: Some(radio.clone()), ..deps(dir.path(), None) });
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!((radio.listings(), listed(&app.model().value)), (0, vec![]));
+
+    // A connect's own scan may list, so count from the device connected.
+    app.send(connect(Some(&radio.key()))).expect("the app takes it");
+    until(&app, |model| model.stage == Stage::Idle).await;
+    let before = radio.listings();
+    disconnected(&app, |_| true).await;
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!((radio.listings(), listed(&app.model().value)), (before, vec![]));
+    app.shutdown().await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn app_surveys_when_platform_has_no_picker() {
     let dir = tempfile::tempdir().expect("temp dir");

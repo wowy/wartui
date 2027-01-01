@@ -97,10 +97,10 @@ The device needs firmware 3.1.8 or later. An older one never shows in the search
 
 The app asks for no Bluetooth permission: the picker gives it the devices you set up, and no other.
 
-After that, the app connects to the device last used by itself when it opens. To connect another one
-set up before, or the same one after DISCONNECT or CANCEL, tap FIND DEVICES and close the picker,
-which hides the devices already set up. The tab then lists them under `paired devices`: tap one to
-connect.
+After that, the app connects to the device last used by itself when it opens. Whenever none is
+connected, the Device tab lists each device already set up under `paired devices`, with the last one
+marked `last used`. Tap one to connect it: the same one after DISCONNECT or CANCEL, or another. FIND
+DEVICES is for a device not set up yet, and iOS's picker hides the others.
 
 **A device that does not show is outside its 2 minutes, or connected to something else.** It takes
 one Bluetooth connection at a time. Power-cycle it, then tap FIND DEVICES again.

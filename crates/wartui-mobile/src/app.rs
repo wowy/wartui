@@ -93,11 +93,16 @@
 //! **Where the platform has a device picker, a pick runs in place of every survey**
 //! (`crate::picker`, [`Deps::picker`]), and is held as one: `searching` is true while it is on
 //! screen, for as long as the operator takes. The device picked is the operator's own choice, so it
-//! connects at once, for FIND DEVICES too. The OS's picker leaves out the devices already set up,
-//! so whatever it came to, `nearby` holds those the OS lists, the one picked among them: with two
-//! set up, the operator reaches the second there. A picker closed with nothing picked sets no
-//! problem, since it says so itself or the operator closed it. One that failed sets a failed
-//! survey's.
+//! connects at once, for FIND DEVICES too. A picker closed with nothing picked sets no problem,
+//! since it says so itself or the operator closed it. One that failed sets a failed survey's.
+//!
+//! **With a picker, `nearby` holds the devices already set up whenever none is connected.** The
+//! OS's picker leaves those out, so the list is how the operator reaches one. The core asks the OS
+//! for them as a pick closes, at a start whose launch connects nothing, and each time the flow
+//! comes to `NoBridge` with nothing held (`Core::list_set_up`), so the device last connected is the
+//! one marked. The last two run on the job channel and are no search: they hold nothing, connect
+//! nothing, and leave `searching`, `searched` and the problem alone. A list that arrives once a
+//! connect or a pick has begun is dropped, since a pick's own is newer.
 //!
 //! **With a picker, the operator's Connect picks the device again once its pairing is gone.** No
 //! connect pairs there. So the core holds that device (`Core::unpaired`) from any cause that says
@@ -808,6 +813,8 @@ enum Done {
     Keep(Result<territory::KeepReport, Unwound>),
     /// The start's read of what the territory cache holds ended: `None` when it could not be read.
     TerritoryStored(Option<territory::Stored>),
+    /// The OS listed the devices set up, for [`Core::list_set_up`].
+    SetUp(Vec<Sighting>),
     /// A tapped cell's read ended.
     Picked(Pick, Result<Option<TerritoryHeld>, Unwound>),
     /// A read of what is stored in view ended.
@@ -1350,6 +1357,7 @@ impl Core {
             self.clear_connect();
             self.feed(Event::Launch).await;
         }
+        self.list_set_up();
     }
 
     /// The controls of the watch or the capture held, with its snapshots. None while an update
@@ -1680,6 +1688,24 @@ impl Core {
         self.connect.nearby = device::nearby(&octets, self.settings.memory().recall());
     }
 
+    /// Whether no device is connected, being connected or searched for, and no capture runs.
+    const fn rests(&self) -> bool {
+        matches!((self.at, &self.held), (At::NoBridge, Held::Nothing))
+    }
+
+    /// With a picker, ask the OS for the devices set up, reporting on the job channel, when nothing
+    /// is connected or under way (the module's `//!`).
+    fn list_set_up(&self) {
+        let (Some(radio), Some(_), true) = (self.radio.clone(), &self.picker, self.rests()) else {
+            return;
+        };
+        let jobs = self.jobs.clone();
+        tokio::spawn(async move {
+            let listed = ble::beside_listed(&*radio, Vec::new()).await;
+            let _ = jobs.send(Done::SetUp(listed));
+        });
+    }
+
     /// A round of the wait for the bridge ended.
     async fn ready(&mut self, waited: ReadyWaited) {
         let notices = match &mut self.held {
@@ -1856,9 +1882,11 @@ impl Core {
     /// Step the flow on `event`, and run each effect, stepping again on what each came to. The
     /// cards are rebuilt when the capture running changed, and the map follows it: a scan that
     /// starts is shown, replacing any capture picked, and one that stops while shown stays, read
-    /// once more.
+    /// once more. One that came to `NoBridge` lists the devices set up, once its effects have
+    /// closed the link.
     async fn feed(&mut self, event: Event) {
         let was_running = self.running().map(Path::to_path_buf);
+        let before = self.at;
         self.step(event).await;
         if self.running() != was_running.as_deref() {
             self.rebuild_cards();
@@ -1872,6 +1900,9 @@ impl Core {
                 }
                 self.send_follow();
             }
+        }
+        if before != At::NoBridge {
+            self.list_set_up();
         }
     }
 
@@ -3114,6 +3145,12 @@ impl Core {
             Done::TerritoryStored(stored) => {
                 if let Some(stored) = stored {
                     self.overlay.stored_read(stored);
+                }
+            }
+            Done::SetUp(listed) => {
+                if self.rests() {
+                    tracing::info!(listed = listed.len(), "the devices set up");
+                    self.list(&listed);
                 }
             }
             Done::Picked(pick, held) => {

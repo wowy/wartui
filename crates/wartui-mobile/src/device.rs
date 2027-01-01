@@ -199,8 +199,9 @@ pub struct ConnectModel {
     /// A survey or a pick has finished since the app started.
     pub searched: bool,
     /// The devices the last survey found, by key: heard, or listed by the phone. Beside a location
-    /// `problem` they are only listed, and may not be near. After a pick, the devices the phone has
-    /// paired, which may not be near either.
+    /// `problem` they are only listed, and may not be near. Where the platform has a device picker,
+    /// the devices the phone has paired, which may not be near either: filled at start, as a pick
+    /// closes, and each time no device is connected, with no search.
     pub nearby: Vec<NearbyBridge>,
     /// The connect's steps, newest last: `connecting to 96:C4`.
     pub progress: Vec<TextLine>,

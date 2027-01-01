@@ -349,6 +349,8 @@ async fn radio_hands_its_picker_to_app_when_app_starts_with_it() {
     .expect("the app starts");
     assert!(app.model().value.device.connect.find_hint.is_some());
 
+    // With none remembered, the start asks for the devices set up.
+    assert!(matches!(next(&mut requests).await, Asked::Known(_)));
     app.send(Intent::Device(DeviceIntent::FindBridges)).expect("the app takes it");
     assert!(matches!(next(&mut requests).await, Asked::Pick(_, None)));
     app.shutdown().await;
