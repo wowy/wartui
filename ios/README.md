@@ -172,8 +172,9 @@ xcodebuild test -project Wartui.xcodeproj -scheme Wartui \
   -destination 'platform=iOS Simulator,name=NAME'
 ```
 
-That runs the unit tests and the UI tests. Two UI tests run over a scratch store: a whole simulated
-capture by touch, and an unreadable excluded list until a new one is started.
+That runs the unit tests and the UI tests. Three UI tests run over a scratch store: a whole simulated
+capture by touch, a DISCONNECT that asks first while a capture runs, and an unreadable excluded list
+until a new one is started.
 
 `tools/ios/previews.sh OUT_DIR` draws each fixture as a PNG at three widths, on simulators it
 creates. [`.claude/rules/swift.md`](../.claude/rules/swift.md) holds the Swift standards.

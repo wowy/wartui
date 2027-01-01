@@ -43,5 +43,39 @@ extension AppUITests {
       #expect(app.buttons["FIND DEVICES"].isEnabled)
       #expect(app.staticTexts[findHint].exists)
     }
+
+    /// The real core over its simulated device, with a capture running.
+    @Test func `DISCONNECT asks first when a capture runs, and then lets the device go`() throws {
+      fixture.launchOverScratchStore()
+      defer { fixture.app.terminate() }
+      let app = fixture.app
+      let disconnect = app.buttons["DISCONNECT"]
+      let question = app.alerts["stop the capture and disconnect?"]
+
+      #expect(fixture.appears(app.buttons["SIMULATE"]))
+      app.buttons["SIMULATE"].tap()
+      #expect(fixture.appears(disconnect))
+      fixture.tab("Scan").tap()
+      #expect(fixture.unlocks(app.buttons["START WIFI"]))
+      app.buttons["START WIFI"].tap()
+      #expect(fixture.appears(app.buttons["STOP"]))
+
+      fixture.tab("Device").tap()
+      #expect(fixture.appears(disconnect))
+      disconnect.tap()
+      try #require(fixture.appears(question))
+      question.buttons["no"].tap()
+      #expect(fixture.leaves(question))
+      fixture.tab("Scan").tap()
+      #expect(fixture.appears(app.buttons["STOP"]))
+
+      fixture.tab("Device").tap()
+      #expect(fixture.appears(disconnect))
+      disconnect.tap()
+      #expect(fixture.appears(question.buttons["yes"]))
+      question.buttons["yes"].tap()
+      #expect(fixture.appears(app.buttons["FIND DEVICES"]))
+      #expect(!disconnect.exists)
+    }
   }
 }
