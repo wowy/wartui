@@ -47,7 +47,8 @@ to the first team that signs a build with it.
 ## The tabs
 
 An iPhone shows the five tabs along the bottom. An iPad shows them along the top, and they open into
-a sidebar. The first line of each is a prompt that says what the device, or the scan, is doing.
+a sidebar. The first line of each is a prompt that says what the device, or the scan, is doing. The
+iPad app has one window, which you can resize.
 
 A notice shows on a card under the prompt, on every tab, for 8 seconds. It says what just happened,
 such as `disconnected; wartui-2026-12-08-14-22-33.db saved` after a DISCONNECT that ended a capture.

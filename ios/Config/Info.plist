@@ -11,6 +11,11 @@
 	<array>
 		<string>Bluetooth</string>
 	</array>
+	<key>UIApplicationSceneManifest</key>
+	<dict>
+		<key>UIApplicationSupportsMultipleScenes</key>
+		<false/>
+	</dict>
 	<key>WartuiCommit</key>
 	<string>$(WARTUI_COMMIT)</string>
 	<key>WartuiReleaseTag</key>
