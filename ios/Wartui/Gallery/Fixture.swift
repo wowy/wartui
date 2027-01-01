@@ -25,6 +25,7 @@
     case scanWaiting = "scan-waiting"
     case scanRunning = "scan-running"
     case scanRunningWifi = "scan-running-wifi"
+    case scanLinkDown = "scan-link-down"
     case scanStopping = "scan-stopping"
     case scanSummary = "scan-summary"
     case scanListUnreadable = "scan-list-unreadable"

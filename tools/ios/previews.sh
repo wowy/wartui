@@ -37,6 +37,7 @@ fixtures=(
   scan-waiting
   scan-running
   scan-running-wifi
+  scan-link-down
   scan-stopping
   scan-summary
   scan-list-unreadable

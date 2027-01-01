@@ -38,7 +38,9 @@ struct Shell: View {
         store.send(.device($0))
       }
     case .scan:
-      ScanTab(stage: store.model.stage, notice: notice, scan: store.model.scan) {
+      ScanTab(
+        stage: store.model.stage, link: store.model.link, notice: notice, scan: store.model.scan
+      ) {
         store.send(.scan($0))
       }
     case .map:

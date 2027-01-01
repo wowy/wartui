@@ -39,6 +39,7 @@
       case .scanWaiting: ShellFixture(tab: .scan, model: SampleModel.waiting)
       case .scanRunning: ShellFixture(tab: .scan, model: SampleModel.running)
       case .scanRunningWifi: ShellFixture(tab: .scan, model: SampleModel.runningWifi)
+      case .scanLinkDown: ShellFixture(tab: .scan, model: SampleModel.runningLinkDown)
       case .scanStopping: ShellFixture(tab: .scan, model: SampleModel.stopping)
       case .scanSummary: ShellFixture(tab: .scan, model: SampleModel.summary)
       case .scanListUnreadable:

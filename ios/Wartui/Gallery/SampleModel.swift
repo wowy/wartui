@@ -142,6 +142,19 @@
       model.scan.notes = [hint("storage 812 MB free: the capture stops at 256 MB")]
     }
 
+    /// A capture still open after the device lost this phone's pairing.
+    static let runningLinkDown = runningWifi.with { model in
+      model.link = LinkModel(
+        kind: .bluetooth, up: false,
+        line: TextLine(
+          text: "link down: the device no longer has a pairing with this phone", tone: .fault))
+      for index in model.scan.nodes.indices { model.scan.nodes[index].tone = .warning }
+      model.scan.nodesOk = 0
+      model.scan.nodesLine = warning(
+        "0 of 13 ok   " + model.scan.nodes.map { "\($0.label) stale" }.joined(separator: ", "))
+      model.scan.faults = []
+    }
+
     static let stopping = running.with { model in
       model.stage = .stopping
       model.scan.headline = hint("the scan is stopping")

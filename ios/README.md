@@ -84,6 +84,8 @@ the app open. With Auto-Lock on, the screen locks and iOS suspends the app, whic
   is a slot with no node.
 - **STOP asks first.** A yes writes the last batch and closes the capture file.
 - **Faults and notes are listed under the cards**, such as low storage.
+- **The first line says `link down` and why while the device is away.** The capture stays open and
+  keeps its counts. After a dropped connection it goes on once the device is back.
 
 ## Pairing a device
 

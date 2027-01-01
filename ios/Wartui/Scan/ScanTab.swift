@@ -4,12 +4,13 @@ import WartuiCore
 /// The Scan tab: a capture from its start to its summary, by the core's stage.
 struct ScanTab: View {
   let stage: Stage
+  let link: LinkModel
   let notice: Notice?
   let scan: ScanModel
   let send: (ScanIntent) -> Void
 
   var body: some View {
-    ActionScreen(scan.headline, notice: notice) {
+    ActionScreen(link.prompt(over: scan.headline, at: stage), notice: notice) {
       if stage == .scanning, let elapsed = scan.elapsedS {
         Text(verbatim: ScanText.clock(elapsed)).monospacedDigit().chip()
       }
@@ -35,6 +36,19 @@ struct ScanTab: View {
       RunningCards(scan: scan)
     case .summary:
       if let summary = scan.summary { SummaryCards(summary: summary) }
+    }
+  }
+}
+
+extension LinkModel {
+  /// The Scan tab's first line at `stage`: `headline`, or the link's own line while the device the
+  /// app holds is away, since a capture stays open then and records nothing from it. The core leaves
+  /// the reason out of the tab's faults, for the line that says it.
+  func prompt(over headline: TextLine, at stage: Stage) -> TextLine {
+    guard kind != nil, !up else { return headline }
+    switch stage {
+    case .idle, .waitingForFix, .scanning: return line
+    case .noBridge, .connecting, .updating, .stopping, .summary: return headline
     }
   }
 }
