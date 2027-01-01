@@ -2827,7 +2827,8 @@ impl Core {
         let live =
             self.commanded().map(|(controls, snapshots)| (controls, snapshots.borrow().clone()));
         let applying = match live {
-            // A capture with no device has no link to wait for.
+            // A device's link is down. A capture with no device has no `over`, and its link never
+            // reads as up.
             Some((_, snapshot)) if self.over.is_some() && !snapshot.link_up => {
                 self.tab.clear_refusal();
                 Applying::Staged(TextLine::new(settings_words::NOT_APPLIED, Tone::Warning))
