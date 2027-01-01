@@ -16,7 +16,7 @@ extension AppUITests {
       // Each tab beside words only its screen shows.
       for (name, words) in [
         ("Scan", "connect a device first"), ("Map", "No position yet"),
-        ("Settings", "about"),
+        ("Settings", "about"), ("Device", "if your device isn't listed, power-cycle it"),
         ("Captures", "no captures yet"),
       ] {
         fixture.open(tab: name)

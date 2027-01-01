@@ -233,6 +233,7 @@ with the simulated device:
 - a DISCONNECT that asks first while a capture runs
 - a DISCONNECT after which the tab bar leaves the first line clear
 - a POWER-CYCLE of the open node
+- a FORGET ALL PAIRINGS that the device carries out
 - the device's settings: a change dropped by DISCARD, and both questions answered no
 - the device's settings: an APPLY that says what it did with the sheet scrolled down
 - an unreadable excluded list, until a new one is started

@@ -60,13 +60,17 @@ struct FixtureApp {
       .firstMatch
   }
 
-  /// Opens a tab. An iPad mini in portrait has no room for the floating bar's last one, which takes
-  /// a tap once the bar is dragged along.
+  /// Opens a tab. An iPad mini in portrait has no room for the whole floating bar. At launch its
+  /// last tab is there but takes no tap, and once the bar is dragged along its first is gone.
   func open(tab name: String) {
     let tab = tab(name)
-    tab.tap()
-    guard !tab.isSelected, !tab.wait(for: \.isSelected, toEqual: true, timeout: 2) else { return }
-    self.tab("Captures").press(forDuration: 0.1, thenDragTo: self.tab("Device"))
+    if tab.exists {
+      tab.tap()
+      guard !tab.isSelected, !tab.wait(for: \.isSelected, toEqual: true, timeout: 2) else { return }
+      self.tab("Captures").press(forDuration: 0.1, thenDragTo: self.tab("Device"))
+    } else {
+      self.tab("Scan").press(forDuration: 0.1, thenDragTo: self.tab("Captures"))
+    }
     tab.tap()
   }
 

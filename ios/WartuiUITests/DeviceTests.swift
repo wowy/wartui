@@ -204,6 +204,31 @@ extension AppUITests {
       #expect(fixture.appears(app.buttons["DISCONNECT"]))
     }
 
+    /// The real core over its simulated device, which answers that it holds no pairing any more.
+    @Test func `FORGET ALL PAIRINGS's yes has the device forget them`() throws {
+      fixture.launchOverScratchStore()
+      defer { fixture.app.terminate() }
+      let app = fixture.app
+      let gear = app.buttons["device settings"]
+      let forget = app.buttons["FORGET ALL PAIRINGS"]
+      let question = app.alerts["forget every pairing?"]
+      let notice = app.staticTexts.matching(
+        NSPredicate(format: "label BEGINSWITH 'the device forgot every pairing: '")
+      ).firstMatch
+
+      #expect(fixture.appears(app.buttons["SIMULATE"]))
+      app.buttons["SIMULATE"].tap()
+      try #require(fixture.appears(gear))
+      gear.tap()
+      try #require(fixture.appears(app.navigationBars["device settings"]))
+      if !forget.isHittable { app.swipeUp() }
+      forget.tap()
+      try #require(fixture.appears(question))
+      question.buttons["yes"].tap()
+
+      #expect(fixture.appears(notice))
+    }
+
     /// The real core over its simulated device. In large text, or an iPhone's form scrolls too little
     /// to hide a notice that scrolls with it.
     @Test func `settings sheet says what APPLY did when its form is scrolled down`() throws {
@@ -249,8 +274,16 @@ extension AppUITests {
       let hideSidebar = app.buttons["Hide Sidebar"]
 
       #expect(fixture.appears(simulate))
-      // An iPad in landscape opens the sidebar, which has no bar to stand under.
-      if hideSidebar.exists { hideSidebar.tap() }
+      // An iPad in landscape opens the sidebar, which has no bar to stand under. iPadOS keeps it
+      // closed for the next launch, so it is opened again after.
+      let hadSidebar = hideSidebar.exists
+      if hadSidebar { hideSidebar.tap() }
+      defer {
+        if hadSidebar {
+          app.buttons["ToggleSideBar"].tap()
+          #expect(fixture.appears(hideSidebar))
+        }
+      }
       simulate.tap()
       #expect(fixture.appears(disconnect))
       fixture.open(tab: "Scan")
