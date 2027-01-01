@@ -79,6 +79,9 @@ private struct TabScreen<Content: View>: View {
   var body: some View {
     VStack(alignment: .leading, spacing: Layout.cardGap(for: sizeClass)) {
       PromptLine(Text(verbatim: line.text), color: line.tone.color)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        // Past an iPad window's controls, which stand in its row in a narrow window.
+        .containerCornerOffset(.leading, sizeToFit: true)
       if let notice { NoticeCard(notice: notice) }
       content
     }

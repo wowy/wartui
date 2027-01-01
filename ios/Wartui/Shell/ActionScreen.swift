@@ -17,6 +17,10 @@ struct ActionScreen<Accessory: View, Content: View, Actions: View>: View {
 
   @Environment(\.horizontalSizeClass) private var sizeClass
   @Environment(\.dynamicTypeSize) private var typeSize
+  /// How far an iPad window's controls reach in from the scroll view's edge. They stand in the
+  /// prompt's row in a narrow window. `containerCornerOffset` moves nothing inside a scroll view, so
+  /// the prompt's own row takes this as padding.
+  @State private var controlsWidth: CGFloat = 0
 
   init(
     _ line: TextLine?,
@@ -44,6 +48,7 @@ struct ActionScreen<Accessory: View, Content: View, Actions: View>: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
               accessory
             }
+            .padding(.leading, max(0, controlsWidth - margin))
           }
           if let notice { NoticeCard(notice: notice) }
           content
@@ -55,6 +60,11 @@ struct ActionScreen<Accessory: View, Content: View, Actions: View>: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
       }
+    }
+    .onGeometryChange(for: CGFloat.self) {
+      $0.containerCornerInsets.topLeading.width
+    } action: {
+      controlsWidth = $0
     }
     // Margins and not padding, which would cut a card's glow off at the scroll view's edge.
     .contentMargins(.horizontal, margin, for: .scrollContent)
