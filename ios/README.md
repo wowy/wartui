@@ -110,7 +110,7 @@ When a connection fails, the `not connected` card says why, and has TRY AGAIN wh
 | The card says | What to do |
 |---|---|
 | `the device no longer has a pairing with this phone` | Power-cycle the device and tap TRY AGAIN within 2 minutes. iOS asks to remove the device first, then the picker finds it again. |
-| `Bluetooth is off` | Turn Bluetooth on in Control Center, then tap TRY AGAIN. |
+| `Bluetooth is off` | Turn Bluetooth on in iOS's Settings. The app then connects by itself. |
 | `the device is not answering` | Power the device and come closer, or disconnect the phone or computer using it. The app keeps trying by itself. |
 
 To remove a device from the phone, forget it in iOS's Settings. TRY AGAIN or FIND DEVICES sets it up
